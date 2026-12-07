@@ -685,3 +685,120 @@ module Main where
     assert_eq!(run_entry(&dir, "Main.cinch"), Ok(0));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn dollar_operator_works_infix_and_as_first_class_function() {
+    let dir = write_project(&[(
+        "Main.cinch",
+        r#"
+module Main where
+  import Data.Option
+  import Data.List
+  import Function.Combinators
+
+  inc :: Int -> Int
+  inc x = x + 1
+
+  double :: Int -> Int
+  double x = x * 2
+
+  apply-both :: (Int -> Int) -> (Int -> Int) -> Int -> Int
+  apply-both f g x = ($) f (($) g x)
+
+  main :: Int
+  main =
+    let
+      a = inc $ inc $ 40
+      b = inc $ case Some 41 of
+        Some n -> n
+        None -> 0
+      c = ($) inc 41
+      d = flip ($) 41 inc
+      e = apply-both inc double 20
+      fs = map (flip ($) 20) [inc, double]
+      f-ok = case fs of
+        [21, 40] -> True
+        _ -> False
+    in if a == 42 && b == 42 && c == 42 && d == 42 && e == 41 && f-ok then 0 else 1
+"#,
+    )]);
+    assert_eq!(run_entry(&dir, "Main.cinch"), Ok(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nested_cases_and_infix_block_operands_parse_without_parens() {
+    let dir = write_project(&[(
+        "Main.cinch",
+        r#"
+module Main where
+  import Data.Option
+  import Category.Monad
+  import Effect.Sequencing
+
+  nested-case :: Option Int -> Option Int -> Int
+  nested-case ox oy = case ox of
+    Some a -> case oy of
+      Some b -> a + b
+      None -> a
+    None -> 0
+
+  infix-cases :: Option Int -> Option Int -> Bool
+  infix-cases ox oy =
+    case ox of
+      Some a -> a == 1
+      None -> False
+    && case oy of
+      Some b -> b == 2
+      None -> False
+
+  case-prec :: Option Int -> Int
+  case-prec ox =
+    2 * case ox of
+      Some n -> n
+      None -> 0
+    + 1
+
+  if-and-let-cases :: Bool -> Option Int -> Int
+  if-and-let-cases flag ox =
+    let
+      v = case ox of
+        Some n -> n
+        None -> 0
+    in if flag then case ox of
+      Some n -> n + v
+      None -> 0
+    else case ox of
+      Some n -> n
+      None -> 1
+
+  do-with-case :: using (seq :: OptionSequencing) => Option Int -> Option Int
+  do-with-case ox = do
+    a <- case ox of
+      Some n -> Some (n + 1)
+      None -> None
+    pure a
+
+  bind-lambda :: Option Int -> Option Int
+  bind-lambda ox = ox >>= \x -> Some (x + 22)
+
+  main :: Int
+  main =
+    let
+      ok1 = nested-case (Some 20) (Some 22) == 42
+      ok2 = infix-cases (Some 1) (Some 2) && not (infix-cases (Some 1) None)
+      ok3 = case-prec (Some 3) == 7
+      ok4 = if-and-let-cases True (Some 21) == 42 && if-and-let-cases False None == 1
+      ok5 = case do-with-case (Some 41) of
+        Some 42 -> True
+        _ -> False
+      ok6 = case bind-lambda (Some 20) of
+        Some 42 -> True
+        _ -> False
+    in if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 then 0 else 1
+"#,
+    )]);
+    assert_eq!(run_entry(&dir, "Main.cinch"), Ok(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

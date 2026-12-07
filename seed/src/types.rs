@@ -3957,10 +3957,10 @@ pub enum Ty {
     /// handler's type), and `resumption` the clause's promise about its
     /// one-shot continuation: `%aff` at most once, `%1` exactly once.
     Handler {
-        label: EffLabel,
+        label: Box<EffLabel>,
         input: Box<Ty>,
         output: Box<Ty>,
-        eff: EffRow,
+        eff: Box<EffRow>,
         resumption: Mult,
     },
     /// A universe as a type: `Type i` or `Prop` (the kind of types and of
@@ -4982,12 +4982,12 @@ impl Ty {
             Ty::Via(inner, inst) => Ty::Via(Box::new(go(inner)), inst.clone()),
             Ty::Ptr { role, pointee } => Ty::Ptr { role: role.clone(), pointee: Box::new(go(pointee)) },
             Ty::Handler { label, input, output, eff, resumption } => Ty::Handler {
-                label: EffLabel {
+                label: Box::new(EffLabel {
                     head: label.head.clone(),
                     arg: label.arg.as_ref().map(|a| r.region(a)),
                     ty_arg: label.ty_arg.as_ref().map(|t| Box::new(go(t))),
-                },
-                input: Box::new(go(input)), output: Box::new(go(output)), eff: r.row(eff), resumption: *resumption,
+                }),
+                input: Box::new(go(input)), output: Box::new(go(output)), eff: Box::new(r.row(eff)), resumption: *resumption,
             },
             Ty::Idx(term) => Ty::Idx(Box::new(term.map_types(&mut |t| t.rename_vars(r)))),
             Ty::Prp(prop) => Ty::Prp(Box::new(prop.map_types(&mut |t| t.rename_vars(r)))),
@@ -5382,6 +5382,7 @@ pub(crate) struct MetaWatermarks {
     pub row_subst: usize,
     pub idx_subst: usize,
     pub prop_subst: usize,
+    pub flex_regions: usize,
 }
 
 #[derive(Clone, Default)]
@@ -5840,6 +5841,22 @@ impl<T: Clone> ChunkVec<T> {
             self.chunks.pop();
         }
         value
+    }
+
+    fn truncate(&mut self, new_len: usize) {
+        while self.len > new_len {
+            let chunk_start = ((self.len - 1) / CHUNK) * CHUNK;
+            if new_len <= chunk_start {
+                self.chunks.pop();
+                self.len = chunk_start;
+            } else {
+                let keep = new_len - chunk_start;
+                if let Some(last) = self.chunks.last_mut() {
+                    std::sync::Arc::make_mut(last).truncate(keep);
+                }
+                self.len = new_len;
+            }
+        }
     }
 
     fn iter(&self) -> impl Iterator<Item = &T> {
@@ -6793,6 +6810,26 @@ impl Unifier {
             row_subst: self.row_subst.len(),
             idx_subst: self.idx_subst.len(),
             prop_subst: self.prop_subst.len(),
+            flex_regions: self.flex_regions.len(),
+        }
+    }
+
+    /// Reclaim metavariables allocated after `wm` once no surviving type,
+    /// scheme, or constraint references them.
+    pub(crate) fn reclaim_to(&mut self, wm: &MetaWatermarks) {
+        if self.open_snapshots > 0 || self.pending_bindings > 0 || !self.skolem_scopes.is_empty() {
+            return;
+        }
+        self.subst.truncate(wm.subst);
+        self.row_subst.truncate(wm.row_subst);
+        self.idx_subst.truncate(wm.idx_subst);
+        self.prop_subst.truncate(wm.prop_subst);
+        self.lacks.retain(|(id, _)| id.0 < wm.row_subst);
+        self.level_floor.retain(|&id, _| id < wm.subst);
+        if wm.flex_regions < self.flex_regions.len() {
+            for r in self.flex_regions.drain(wm.flex_regions..) {
+                self.region_subst.remove(&r);
+            }
         }
     }
 
@@ -6974,14 +7011,14 @@ impl Unifier {
             Ty::Ptr { role, pointee } => Ty::Ptr { role: role.clone(), pointee: Box::new(z(&pointee)) },
             Ty::Region(r) => Ty::Region(self.resolve_region(*r)),
             Ty::Handler { label, input, output, eff, resumption } => Ty::Handler {
-                label: EffLabel {
+                label: Box::new(EffLabel {
                     head: label.head.clone(),
                     arg: label.arg.as_ref().map(|a| self.resolve_region(a)),
                     ty_arg: label.ty_arg.as_ref().map(|t| Box::new(z(t))),
-                },
+                }),
                 input: Box::new(z(&input)),
                 output: Box::new(z(&output)),
-                eff: self.resolve_row(&eff),
+                eff: Box::new(self.resolve_row(&eff)),
                 resumption: *resumption,
             },
             t => t.clone(),
@@ -7122,7 +7159,7 @@ impl Unifier {
                 label: label.clone(),
                 input: Box::new(self.gen_ty(&input, names)),
                 output: Box::new(self.gen_ty(&output, names)),
-                eff: self.gen_row(&eff, names),
+                eff: Box::new(self.gen_row(&eff, names)),
                 resumption: *resumption,
             },
             t => t.clone(),

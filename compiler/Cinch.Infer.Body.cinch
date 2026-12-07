@@ -51,7 +51,7 @@ module Cinch.Infer.Body where
   import Cinch.Infer.TypeConv (context-data-param-kinds, prelim-align-up, prelim-max-nat, result-type)
   import Cinch.Infer.Promoted (convert, convert-index, convert-promoted, imported-scheme, make-scheme, parameters)
   import Cinch.Infer.Imports (context-add-alias, context-add-data-param-kinds, context-add-kind, context-add-promoted-ctor, context-add-promoted-fn, context-add-promoted-rejection, context-data-families, context-promoted-fns, context-set-data-families, context-set-type-families, contract-text, indexed)
-  import Cinch.Infer.Proof (array-or-ad-canonical, bind-family-pat-vars, closed-imported-kind, collect-pat-var-names-list, find-data-param-kinds, foreign-defining-owner, has-any-pdk, imported-kinds, imported-refinement, infer-nat-vars-in-arg, infer-nat-vars-in-pats, kind-arrow, kind-domains, param-data-kinds-of, register-nominal-kind, rewrite-wildcards-list, source-effect-kind, upsert-data-family, upsert-type-family)
+  import Cinch.Infer.Proof (array-or-ad-canonical, bind-family-pat-vars, closed-imported-kind, collect-pat-var-names-list, find-data-param-kinds, foreign-defining-owner, has-any-pdk, imported-kinds, imported-refinement, infer-nat-vars-in-arg, infer-nat-vars-in-pats, kernel-canonical-type, kind-arrow, kind-domains, param-data-kinds-of, register-nominal-kind, rewrite-wildcards-list, source-effect-kind, upsert-data-family, upsert-type-family)
 
   export NominalStep, add-binding, applied-family, byte-length-body, check-defining-foreign-scheme, check-imported-constructor, check-imported-contract, check-imported-foreign-scheme, check-imported-refinements, check-imported-value, checked-imported-classes, class-kinds, clause-index, collect-body-contracts, collect-family-metadata, collect-nominal-kinds, collect-nominal-rows, context-add-total, context-native-transitions, context-with-import-indexes, context-with-native-transitions, core-value-scheme, decl-has-hint, decl-trust-contract, erase-intrinsic-param-guards, foreign-opaque-names, imported-foreign-row, imported-foreign-value, imported-runtime-class-kinds, indexed-clauses, insert-binding-trie, json-length, json-rows, method-slot-valid, native-transition-instance, prepare-import-syntax, prepare-instance-syntax, prepare-interface-nominal-plan, qualify-foreign-type, reg-trie-insert, register-foreign, register-imported-core-value, register-total-value, reverse-prepend, source-instance-nominals, source-native-transition-contracts, split-body-context, stage-generated-context, typed-class
 
@@ -1029,7 +1029,7 @@ module Cinch.Infer.Body where
     case (field "kind" row, field "type" row) of
       (JStr kind, JStr text) -> if kind == "intrinsic" || kind == "import" then
           (case parse-scheme "defining-foreign-interface" (string-to-bytes text) of
-            Parsed syntax [] -> case make-scheme False classes kinds [] (qualify-foreign-type (context-aliases kinds) kinds syntax) st of
+            Parsed syntax [] -> case make-scheme False classes kinds [] (qualify-foreign-type (context-aliases kinds) kinds (if kind == "intrinsic" then kernel-canonical-type syntax else syntax)) st of
               (declared, checked) -> if scheme-equivalent
                   (map-scheme-types (normalize checked) declared)
                   (map-scheme-types (normalize checked) actual) then checked
@@ -1131,9 +1131,12 @@ module Cinch.Infer.Body where
       None -> False
       Some row -> if (case field "kind" row of JStr category -> category == "intrinsic"; other -> False) then
         (case field "external" row of
-          JStr symbol -> (case u32-wrapping-operation symbol of
-            Some operation -> True
-            None -> (case (field "total_body" metadata, resolved-text metadata) of (JNull, Some checked) -> True; other -> False))
+          JStr symbol -> (case (mvar-plan symbol, array-or-ad-canonical symbol) of
+            (Some _, _) -> False
+            (_, Some _) -> False
+            (None, None) -> (case u32-wrapping-operation symbol of
+              Some operation -> True
+              None -> (case (field "total_body" metadata, resolved-text metadata) of (JNull, Some checked) -> True; other -> False)))
           other -> False)
         else True
   foreign-import-nominal :: String -> List Decl -> Option String

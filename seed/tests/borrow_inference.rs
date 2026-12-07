@@ -29,7 +29,7 @@ fn alias_case(body: Core) -> Core {
 fn reader() -> FnDef {
     unit("Main.read", vec![Class::Obj], Core::Case {
         scrut: Box::new(var(0)), alts: vec![CAlt {
-            pat: CPat::Con { tag: 0, fields: vec![], classes: vec![] },
+            pat: CPat::Con { tag: 0, fields: vec![].into(), classes: vec![].into() },
             weight: None, body: Box::new(Core::Bool(true)),
         }],
     })
@@ -88,7 +88,7 @@ fn the_verifier_rejects_anonymous_owned_arguments_to_borrowers() {
     for computed_head in [false, true] {
         for arg in [Core::ConstBytes(vec![1, 2, 3]),
             Core::Global(GlobalId("Main.thunk".into()), vec![]),
-            Core::Lam { fn_id: GlobalId("Dep.function".into()), env: vec![], classes: vec![] }] {
+            Core::Lam { fn_id: GlobalId("Dep.function".into()), env: vec![].into(), classes: vec![].into() }] {
             // Recreate the pre-fix Core directly, bypassing argument naming.
             let mut p = imported_reader_program(arg, computed_head);
             p.borrowed.insert("Dep.inspect".into(), vec![true]);
@@ -185,9 +185,9 @@ fn nested_variable_patterns_keep_a_recursive_borrow_in_tail_position() {
 fn mutual_recursion_propagates_owned_and_borrowed_modes_independently() {
     let relay = |name: &str| Core::App(Box::new(Core::Global(GlobalId(name.into()), vec![])), vec![var(0), var(1)]);
     let right = Core::If(Box::new(Core::Bool(true)),
-        CBranch { weight: None, body: Box::new(relay("Main.left")) },
-        CBranch { weight: None, body: Box::new(Core::Let(LocalId(2), Class::Raw,
-            Box::new(call("Main.read", var(0))), Box::new(var(1)))) });
+        CBranch::new(relay("Main.left")),
+        CBranch::new(Core::Let(LocalId(2), Class::Raw,
+            Box::new(call("Main.read", var(0))), Box::new(var(1)))));
     let p = counted(vec![reader(), unit("Main.left", vec![Class::Obj, Class::Obj], relay("Main.right")),
         unit("Main.right", vec![Class::Obj, Class::Obj], right)]);
     for name in ["Main.left", "Main.right"] {
@@ -210,7 +210,7 @@ fn reuse_facts_survive_revisits_but_do_not_escape_the_inference_pass() {
             Core::App(Box::new(Core::Ctor(GlobalId("Main.Box".into()), vec![])), vec![var(2)])
         } else { Core::Int(0) };
         let body = Core::Case { scrut: Box::new(var(0)), alts: vec![CAlt {
-            pat: CPat::Con { tag: 0, fields: vec![LocalId(2)], classes: vec![Class::Raw] },
+            pat: CPat::Con { tag: 0, fields: vec![LocalId(2)].into(), classes: vec![Class::Raw].into() },
             weight: None, body: Box::new(Core::Let(LocalId(3), Class::Raw,
                 Box::new(call("Main.read", var(1))), Box::new(result))),
         }] };
@@ -257,7 +257,7 @@ fn computed_heads_reuse_cells_inside_and_outside_the_match() {
                 Box::new(Core::Global(GlobalId("Main.worker".into()), vec![])))));
         let apply = |h| Core::App(Box::new(h), vec![Core::Unit]);
         let matched = Core::Case { scrut: Box::new(var(0)), alts: vec![CAlt {
-            pat: CPat::Con { tag: 0, fields: vec![LocalId(1)], classes: vec![Class::Raw] },
+            pat: CPat::Con { tag: 0, fields: vec![LocalId(1)].into(), classes: vec![Class::Raw].into() },
             weight: None, body: Box::new(if match_in_head { head.clone() } else { apply(head.clone()) }),
         }] };
         let body = if match_in_head { apply(matched) } else { matched };
@@ -391,7 +391,7 @@ fn returning_an_alias_does_not_let_the_caller_return_a_dead_frame_block() {
 #[test]
 fn nested_aliases_that_are_stored_or_captured_keep_the_parameter_owned() {
     let store = Core::App(Box::new(Core::Ctor(GlobalId("Main.Hold".into()), vec![])), vec![var(2)]);
-    let capture = Core::Lam { fn_id: GlobalId("Main.worker".into()), env: vec![var(2)], classes: vec![] };
+    let capture = Core::Lam { fn_id: GlobalId("Main.worker".into()), env: vec![var(2)].into(), classes: vec![].into() };
     for body in [store, capture] {
         let body = alias_case(Core::Let(LocalId(2), Class::Obj, Box::new(var(1)), Box::new(body)));
         let p = counted(vec![unit("Main.retain", vec![Class::Obj], body)]);

@@ -365,19 +365,19 @@ impl Tables {
             prims: HashMap::new(),
         };
         for f in &program.fns {
-            tables.arity.insert(f.id.0.clone(), f.params.len());
-            tables.params.insert(f.id.0.clone(), f.repr.params.clone());
+            tables.arity.insert(f.id.0.to_string(), f.params.len());
+            tables.params.insert(f.id.0.to_string(), f.repr.params.clone());
             if f.meta.prim_body {
-                tables.prim_bodies.insert(f.id.0.clone());
+                tables.prim_bodies.insert(f.id.0.to_string());
             }
             if let Some(op) = f.prim {
-                tables.prims.insert(f.id.0.clone(), op);
+                tables.prims.insert(f.id.0.to_string(), op);
             }
             if is_lambda_unit(&f.id.0) && f.prim.is_none() && f.ctor.is_none() {
-                tables.lambdas.insert(f.id.0.clone(), (f.repr.params.clone(), f.body.clone()));
+                tables.lambdas.insert(f.id.0.to_string(), (f.repr.params.clone(), f.body.clone()));
             }
             if let Some((tag, fields)) = f.ctor {
-                tables.ctors.insert(f.id.0.clone(), (tag, fields));
+                tables.ctors.insert(f.id.0.to_string(), (tag, fields));
             }
         }
         // Static records close their lambdas, which reads every unit's arity:
@@ -388,14 +388,14 @@ impl Tables {
                     if matches!(&**head, Core::Ctor(..)) && args.iter().all(static_field) {
                         let mut record = f.body.clone();
                         close_lambdas(&mut record, &tables.arity);
-                        tables.static_records.insert(f.id.0.clone(), record);
+                        tables.static_records.insert(f.id.0.to_string(), record);
                     } else if let Core::Global(g, _) = &**head {
                         if g.0 != f.id.0
                             && !args.is_empty()
-                            && tables.arity.get(&g.0).is_some_and(|a| *a > args.len())
+                            && tables.arity.get(g.0.as_str()).is_some_and(|a| *a > args.len())
                             && args.iter().all(static_field)
                         {
-                            tables.static_wrappers.insert(f.id.0.clone(), f.body.clone());
+                            tables.static_wrappers.insert(f.id.0.to_string(), f.body.clone());
                         }
                     }
                 }
@@ -404,7 +404,7 @@ impl Tables {
         for inst in &program.instances {
             tables
                 .instances
-                .insert(inst.id.0.clone(), (inst.subdict_count, inst.methods.clone()));
+                .insert(inst.id.0.to_string(), (inst.subdict_count, inst.methods.clone()));
         }
         tables
     }
@@ -415,16 +415,16 @@ impl Tables {
     /// the admission rule and to a saturated copy.
     fn extend(&mut self, foreign: &[FnDef]) {
         for f in foreign {
-            self.arity.insert(f.id.0.clone(), f.params.len());
-            self.params.insert(f.id.0.clone(), f.repr.params.clone());
+            self.arity.insert(f.id.0.to_string(), f.params.len());
+            self.params.insert(f.id.0.to_string(), f.repr.params.clone());
             if f.meta.prim_body {
-                self.prim_bodies.insert(f.id.0.clone());
+                self.prim_bodies.insert(f.id.0.to_string());
             }
             if let Some(op) = f.prim {
-                self.prims.insert(f.id.0.clone(), op);
+                self.prims.insert(f.id.0.to_string(), op);
             }
             if let Some((tag, fields)) = f.ctor {
-                self.ctors.insert(f.id.0.clone(), (tag, fields));
+                self.ctors.insert(f.id.0.to_string(), (tag, fields));
             }
         }
     }
@@ -2028,7 +2028,7 @@ fn gvn_atom_depth(e: &Core, scope: &Scope, tables: &Tables, depth: u8) -> Option
                     Core::Int(n) => Some(GvnAtom::Int(*n)),
                     Core::Unit => Some(GvnAtom::Unit),
                     Core::ConstBig { nat, digits } => Some(GvnAtom::Big(*nat, digits.clone())),
-                    Core::Global(id, _) => Some(GvnAtom::Global(id.0.clone())),
+                    Core::Global(id, _) => Some(GvnAtom::Global(id.0.to_string())),
                     _ => Some(GvnAtom::Var(root.0)),
                 }
             } else {
@@ -2039,7 +2039,7 @@ fn gvn_atom_depth(e: &Core, scope: &Scope, tables: &Tables, depth: u8) -> Option
         Core::Bool(b) => Some(GvnAtom::Bool(*b)),
         Core::Unit => Some(GvnAtom::Unit),
         Core::ConstBig { nat, digits } => Some(GvnAtom::Big(*nat, digits.clone())),
-        Core::Global(id, _) => Some(GvnAtom::Global(id.0.clone())),
+        Core::Global(id, _) => Some(GvnAtom::Global(id.0.to_string())),
         Core::App(head, args) if depth > 0 && args.len() == 2 => {
             let is_nat = match resolve_prim_op(head, tables) {
                 Some(PrimOp::Nat(NatOp::Cmp)) => Some(true),
@@ -2078,8 +2078,8 @@ fn gvn_key_with(e: &Core, scope: &Scope, tables: &Tables, allow_let_only: bool) 
             | "cinch.runtime.intSub"
             | "cinch.runtime.intMul"
             | "cinch.runtime.intNeg"
-            | "cinch.runtime.intCmp" => GvnOp::PureGlobal(id.0.clone()),
-            "cinch.runtime.natSub" if allow_let_only => GvnOp::PureGlobal(id.0.clone()),
+            | "cinch.runtime.intCmp" => GvnOp::PureGlobal(id.0.to_string()),
+            "cinch.runtime.natSub" if allow_let_only => GvnOp::PureGlobal(id.0.to_string()),
             _ => return None,
         }
     } else {
@@ -2492,9 +2492,9 @@ fn is_value(e: &Core, tables: &Tables) -> bool {
         | Core::SyntaxLit(..) => true,
         // A nullary reference executes its body instead of producing a
         // function value. Its work cannot move past another strict binding.
-        Core::Global(id, _) => tables.arity.get(&id.0).is_some_and(|arity| *arity > 0),
+        Core::Global(id, _) => tables.arity.get(id.0.as_str()).is_some_and(|arity| *arity > 0),
         Core::App(head, args) => {
-            matches!(&**head, Core::Ctor(id, _) if tables.ctors.contains_key(&id.0))
+            matches!(&**head, Core::Ctor(id, _) if tables.ctors.contains_key(id.0.as_str()))
                 && args.iter().all(|a| is_value(a, tables))
         }
         _ => false,
@@ -2509,13 +2509,13 @@ fn ctor_app(e: &Core, tables: &Tables) -> Option<usize> {
     match e {
         Core::App(head, args) => match &**head {
             Core::Ctor(id, _) => {
-                let (tag, _) = *tables.ctors.get(&id.0)?;
+                let (tag, _) = *tables.ctors.get(id.0.as_str())?;
                 args.iter().all(|a| is_value(a, tables)).then_some(tag)
             }
             _ => None,
         },
         Core::Ctor(id, _) => {
-            let (tag, 0) = *tables.ctors.get(&id.0)? else { return None };
+            let (tag, 0) = *tables.ctors.get(id.0.as_str())? else { return None };
             Some(tag)
         }
         _ => None,
@@ -2529,7 +2529,7 @@ fn pure_ctor_app(e: &Core, tables: &Tables) -> Option<usize> {
     match e {
         Core::App(head, args) => match &**head {
             Core::Ctor(id, _) => {
-                let (tag, arity) = *tables.ctors.get(&id.0)?;
+                let (tag, arity) = *tables.ctors.get(id.0.as_str())?;
                 (arity == args.len()
                     && args.iter().all(|a| is_value(a, tables) || pure_construction(a)))
                     .then_some(tag)
@@ -2537,7 +2537,7 @@ fn pure_ctor_app(e: &Core, tables: &Tables) -> Option<usize> {
             _ => None,
         },
         Core::Ctor(id, _) => {
-            let (tag, 0) = *tables.ctors.get(&id.0)? else { return None };
+            let (tag, 0) = *tables.ctors.get(id.0.as_str())? else { return None };
             Some(tag)
         }
         _ => None,
@@ -2694,7 +2694,8 @@ fn occurrences(e: &Core, in_join: bool, out: &mut HashMap<LocalId, Occ>) {
             occurrences(v, in_join, out);
             return;
         }
-        Core::Release { block, moved, rest, token, body } => {
+        Core::Release(rel) => {
+            let crate::core::CoreRelease { block, moved, rest, token, body  } = &**rel;
             read(block, out);
             for (x, _) in moved.iter().chain(rest.iter()) {
                 read(x, out);
@@ -2925,10 +2926,32 @@ struct Ticks {
     pre_inline: usize,
     dead_binder: usize,
     prim_fold: usize,
+    lss: crate::core::LssStats,
     changed: bool,
 }
 
 impl Ticks {
+    fn merge_from(&mut self, other: &Ticks) {
+        self.ticks += other.ticks;
+        self.case_merge += other.case_merge;
+        self.known_ctor += other.known_ctor;
+        self.known_ctor_computed += other.known_ctor_computed;
+        self.projection += other.projection;
+        self.dict_call += other.dict_call;
+        self.contified += other.contified;
+        self.closure_calls += other.closure_calls;
+        self.specialised += other.specialised;
+        self.saturate += other.saturate;
+        self.case_of_case += other.case_of_case;
+        self.joins += other.joins;
+        self.duplicated += other.duplicated;
+        self.inline += other.inline;
+        self.pre_inline += other.pre_inline;
+        self.dead_binder += other.dead_binder;
+        self.prim_fold += other.prim_fold;
+        self.changed |= other.changed;
+    }
+
     fn fire(&mut self, rule: Rule) {
         self.ticks += 1;
         self.changed = true;
@@ -3044,7 +3067,7 @@ fn pass(
             let dict = matches!(&**value, Core::InstDict(_, subs, _) if subs.iter().all(capture_value));
             let lam = matches!(&**value, Core::Lam { env, .. } if env.iter().all(capture_value));
             let is_const = matches!(&**value, Core::Bool(_) | Core::Int(_) | Core::Unit)
-                || matches!(&**value, Core::Global(id, _) if tables.arity.get(&id.0).is_some_and(|a| *a > 0));
+                || matches!(&**value, Core::Global(id, _) if tables.arity.get(id.0.as_str()).is_some_and(|a| *a > 0));
             let gvn_entry = if gvn_replaced || !matches!(let_class, Class::Raw | Class::TObj | Class::Obj) {
                 None
             } else {
@@ -3243,7 +3266,7 @@ fn pass(
             for alt in alts.iter_mut() {
                 let saved = match (scrut_root, &alt.pat) {
                     (Some(root), CPat::Con { tag, fields, .. }) => {
-                        Some((root, scope.case_ctor.insert(root, (*tag, fields.clone()))))
+                        Some((root, scope.case_ctor.insert(root, (*tag, fields.clone().into_vec()))))
                     }
                     _ => None,
                 };
@@ -3511,7 +3534,7 @@ fn resolve_prim_op(head: &Core, tables: &Tables) -> Option<PrimOp> {
         Core::Prim(op) => Some(*op),
         Core::Global(id, _) => tables
             .prims
-            .get(&id.0)
+            .get(id.0.as_str())
             .copied()
             .or_else(|| prim_machine_global_op(&id.0)),
         _ => None,
@@ -4431,7 +4454,7 @@ fn weighted(e: &Core, tables: &Tables) -> usize {
         Core::If(..) => 20,
         Core::Global(..) => 10,
         Core::Ctor(id, _) => {
-            if tables.ctors.get(&id.0).is_some_and(|(_, fields)| *fields == 0) {
+            if tables.ctors.get(id.0.as_str()).is_some_and(|(_, fields)| *fields == 0) {
                 0
             } else {
                 60
@@ -4469,7 +4492,7 @@ fn interesting_arg(e: &Core, tables: &Tables) -> bool {
         | Core::Lam { .. }
         | Core::Prim(_) => true,
         Core::Ctor(..) => true,
-        Core::Global(id, _) => tables.ctors.contains_key(&id.0) || tables.prim_bodies.contains(&id.0),
+        Core::Global(id, _) => tables.ctors.contains_key(id.0.as_str()) || tables.prim_bodies.contains(id.0.as_str()),
         _ => matches!(e, Core::App(head, _) if matches!(&**head, Core::Ctor(..))),
     }
 }
@@ -4605,7 +4628,8 @@ fn free_locals_in(e: &Core, out: &mut Vec<LocalId>, heads: bool) {
                 use_local(*x, bound, out);
                 go(body, bound, out, heads);
             }
-            Core::Release { block, moved, rest, token, body } => {
+            Core::Release(rel) => {
+                let crate::core::CoreRelease { block, moved, rest, token, body  } = &**rel;
                 use_local(*block, bound, out);
                 for (l, _) in moved.iter().chain(rest) {
                     use_local(*l, bound, out);
@@ -4887,7 +4911,7 @@ fn case_of_case(
     // through the parameters.
     for (id, params, body) in joins.into_iter().rev() {
         t.joins += 1;
-        out = Core::Join { id, params, body: Box::new(body), rest: Box::new(out) };
+        out = Core::Join { id, params: params.into(), body: Box::new(body), rest: Box::new(out) };
     }
     for (x, c, v) in prefix.into_iter().rev() {
         out = Core::Let(x, c, Box::new(v), Box::new(out));
@@ -5301,7 +5325,7 @@ fn known_constructor_computed(
         Core::Case { scrut, alts } => match &**scrut {
             Core::App(head, args) => match &**head {
                 Core::Ctor(id, _) => {
-                    let Some((tag, _)) = tables.ctors.get(&id.0).copied() else { return false };
+                    let Some((tag, _)) = tables.ctors.get(id.0.as_str()).copied() else { return false };
                     (args.clone(), tag, id.0.clone(), alts.clone())
                 }
                 _ => return false,
@@ -5316,7 +5340,7 @@ fn known_constructor_computed(
             }
             let Core::App(head, args) = &**value else { return false };
             let Core::Ctor(id, _) = &**head else { return false };
-            let Some((tag, _)) = tables.ctors.get(&id.0).copied() else { return false };
+            let Some((tag, _)) = tables.ctors.get(id.0.as_str()).copied() else { return false };
             // The block's only reader is the decision this rule deletes.
             if uses_of(body, *x) != 1 {
                 return false;
@@ -5388,7 +5412,7 @@ fn is_identity_bearing(name: &str) -> bool {
 /// means `crate::rc` has already run: those nodes name binders by identity and
 /// a rewrite that deletes a block must not leave them behind.
 fn carries_count_ops(e: &Core) -> bool {
-    if matches!(e, Core::Dup(..) | Core::Drop(..) | Core::Release { .. } | Core::Reuse { .. }) {
+    if matches!(e, Core::Dup(..) | Core::Drop(..) | Core::Release(_) | Core::Reuse { .. }) {
         return true;
     }
     let mut found = false;
@@ -5423,7 +5447,7 @@ fn projection(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
     };
     let Core::App(head, args) = &record else { return false };
     let Core::Ctor(id, _) = &**head else { return false };
-    let Some((_, fields)) = tables.ctors.get(&id.0).copied() else { return false };
+    let Some((_, fields)) = tables.ctors.get(id.0.as_str()).copied() else { return false };
     if fields != args.len() || field.slot >= fields {
         return false;
     }
@@ -5536,7 +5560,7 @@ fn arg_shape(
         let resolved = resolve_local(e, local_env);
         let from_local = from_local || !std::ptr::eq(resolved, e);
         match resolved {
-            Core::Global(g, v) if tables.arity.get(&g.0).is_some_and(|a| *a > 0) => {
+            Core::Global(g, v) if tables.arity.get(g.0.as_str()).is_some_and(|a| *a > 0) => {
                 *has_func = true;
                 Some((format!("g:{}", g.0), Core::Global(g.clone(), v.clone())))
             }
@@ -5545,7 +5569,7 @@ fn arg_shape(
                 go(&record, local_env, tables, fns, base, free, classes, depth + 1, true, has_func, has_computed)
             }
             Core::Lam { fn_id, env, classes: v } if env.iter().all(capture_value) => {
-                let (params, _) = fns.get(&fn_id.0)?;
+                let (params, _) = fns.get(fn_id.0.as_str())?;
                 if free.len() + env.len() > SHAPE_MAX_FREE {
                     return None;
                 }
@@ -5560,16 +5584,16 @@ fn arg_shape(
                     classes.push(class);
                 }
                 *has_func = true;
-                Some((format!("l:{}/{}", fn_id.0, env.len()), Core::Lam { fn_id: fn_id.clone(), env: slots, classes: v.clone() }))
+                Some((format!("l:{}/{}", fn_id.0, env.len()), Core::Lam { fn_id: fn_id.clone(), env: slots.into(), classes: v.clone() }))
             }
             Core::Bool(b) => Some((format!("b:{b}"), Core::Bool(*b))),
             Core::Int(n) => Some((format!("i:{n}"), Core::Int(*n))),
-            Core::Ctor(c, v) if tables.ctors.get(&c.0).is_some_and(|(_, ar)| *ar == 0) => {
+            Core::Ctor(c, v) if tables.ctors.get(c.0.as_str()).is_some_and(|(_, ar)| *ar == 0) => {
                 Some((format!("c:{}", c.0), Core::Ctor(c.clone(), v.clone())))
             }
             Core::App(head, args) if depth < SHAPE_MAX_DEPTH => {
                 let Core::Ctor(c, v) = &**head else { return None };
-                let (params, fields) = fns.get(&c.0)?;
+                let (params, fields) = fns.get(c.0.as_str())?;
                 let field_classes = if fields.len() == args.len() { fields } else { params };
                 if field_classes.len() != args.len() {
                     return None;
@@ -5740,11 +5764,11 @@ fn redirect_self_calls(e: &mut Core, unit: &str, arity: usize, position: usize, 
 fn is_bindable_shape(e: &Core, tables: &Tables) -> bool {
     match e {
         Core::Var(_) | Core::Bool(_) | Core::Int(_) => true,
-        Core::Global(g, _) => tables.arity.get(&g.0).is_some_and(|a| *a > 0) || tables.static_records.contains_key(&g.0),
-        Core::Ctor(c, _) => tables.ctors.get(&c.0).is_some_and(|(_, ar)| *ar == 0),
+        Core::Global(g, _) => tables.arity.get(g.0.as_str()).is_some_and(|a| *a > 0) || tables.static_records.contains_key(g.0.as_str()),
+        Core::Ctor(c, _) => tables.ctors.get(c.0.as_str()).is_some_and(|(_, ar)| *ar == 0),
         Core::Lam { env, .. } => env.iter().all(capture_value),
         Core::App(head, args) => {
-            matches!(&**head, Core::Ctor(c, _) if tables.ctors.contains_key(&c.0))
+            matches!(&**head, Core::Ctor(c, _) if tables.ctors.contains_key(c.0.as_str()))
                 && args.iter().all(|a| capture_value(a) || is_bindable_shape(a, tables))
         }
         _ => false,
@@ -5781,7 +5805,7 @@ fn collect_spec_sites(
         }
         Core::App(head, args) => {
             if let Core::Global(g, _) = &**head {
-                if let Some(&def) = candidates.get(&g.0) {
+                if let Some(&def) = candidates.get(g.0.as_str()) {
                     if def.params.len() == args.len() {
                         let callee_base = spec_base(&g.0);
                         let mut best: Option<(usize, ArgShape)> = None;
@@ -5797,7 +5821,7 @@ fn collect_spec_sites(
                                 {
                                     continue;
                                 }
-                                let memoized = specs.copies.contains_key(&(g.0.clone(), i, shape.key.clone()));
+                                let memoized = specs.copies.contains_key(&(g.0.to_string(), i, shape.key.clone()));
                                 if !memoized && caller_base == callee_base && matches!(shape.kind, ShapeKind::Int | ShapeKind::Ctor) {
                                     continue;
                                 }
@@ -5811,7 +5835,7 @@ fn collect_spec_sites(
                             }
                         }
                         if let Some((i, shape)) = best {
-                            out.push((ui, g.0.clone(), i, shape));
+                            out.push((ui, g.0.to_string(), i, shape));
                         }
                     }
                 }
@@ -5825,14 +5849,19 @@ fn collect_spec_sites(
     }
 }
 
+struct SplitCand {
+    arity: usize,
+    interesting_func_params: Vec<bool>,
+    param_classes: Vec<Class>,
+}
+
 /// Whether `target` (or an alias of it) is consumed in a way that benefits from
 /// splitting a function-bearing `if` around `body`: called directly, matched,
 /// projected, or passed to an eligible specialized callee.
 fn used_for_func_spec(
     e: &Core,
     target: LocalId,
-    candidates: &HashMap<String, &FnDef>,
-    tables: &Tables,
+    candidates: &HashMap<String, SplitCand>,
 ) -> bool {
     let mut aliases: HashSet<LocalId> = HashSet::new();
     aliases.insert(target);
@@ -5851,12 +5880,11 @@ fn used_for_func_spec(
                     return true;
                 }
                 if let Core::Global(g, _) = &**head {
-                    if let Some(&def) = candidates.get(&g.0) {
-                        if def.params.len() == args.len() {
+                    if let Some(def) = candidates.get(g.0.as_str()) {
+                        if def.arity == args.len() {
                             for (i, a) in args.iter().enumerate() {
                                 if matches!(a, Core::Var(v) if aliases.contains(v))
-                                    && !def.meta.linear.iter().any(|(k, _)| *k == i)
-                                    && interesting_param(&def.body, LocalId(i), &g.0, i, ShapeKind::Func, tables)
+                                    && def.interesting_func_params.get(i).copied().unwrap_or(false)
                                 {
                                     return true;
                                 }
@@ -5888,7 +5916,7 @@ fn used_for_func_spec(
 fn split_func_branches_in(
     e: &mut Core,
     local_env: &mut HashMap<LocalId, Core>,
-    candidates: &HashMap<String, &FnDef>,
+    candidates: &HashMap<String, SplitCand>,
     tables: &Tables,
     shapes: &HashMap<String, (Vec<Class>, Vec<Class>)>,
     fresh: &mut Fresh,
@@ -5911,7 +5939,7 @@ fn split_func_branches_in(
                         && nodes(body) <= 60
                         && !carries_join(body)
                         && !carries_quote(body)
-                        && used_for_func_spec(body, *h, candidates, tables)
+                        && used_for_func_spec(body, *h, candidates)
                 } else {
                     false
                 }
@@ -5928,12 +5956,12 @@ fn split_func_branches_in(
                 rename_binders(&mut else_body, &mut renames, fresh);
                 let h2 = fresh.local();
                 subst(&mut else_body, h, &Core::Var(h2));
-                let then_expr = Core::Let(h, cls, then_b.body, body);
-                let else_expr = Core::Let(h2, cls, else_b.body, Box::new(else_body));
+                let then_expr = Core::Let(h, cls, then_b.0.body, body);
+                let else_expr = Core::Let(h2, cls, else_b.0.body, Box::new(else_body));
                 *e = Core::If(
                     cond,
-                    crate::core::CBranch { weight: then_b.weight, body: Box::new(then_expr) },
-                    crate::core::CBranch { weight: else_b.weight, body: Box::new(else_expr) },
+                    crate::core::CBranch(Box::new(crate::core::CBranchInner { weight: then_b.0.weight, body: Box::new(then_expr) })),
+                    crate::core::CBranch(Box::new(crate::core::CBranchInner { weight: else_b.0.weight, body: Box::new(else_expr) })),
                 );
                 *budget -= 1;
                 t.fire(Rule::SpecialiseArgument);
@@ -5956,16 +5984,13 @@ fn split_func_branches_in(
         Core::App(head, args) => {
             if *budget > 0 {
                 let split_pos = if let Core::Global(g, _) = &**head {
-                    candidates.get(&g.0).and_then(|&def| {
-                        if def.params.len() != args.len() {
+                    candidates.get(g.0.as_str()).and_then(|def| {
+                        if def.arity != args.len() {
                             return None;
                         }
                         args.iter().enumerate().find_map(|(i, a)| {
                             let Core::If(_, then_b, else_b) = a else { return None };
-                            if def.meta.linear.iter().any(|(k, _)| *k == i) {
-                                return None;
-                            }
-                            if !interesting_param(&def.body, LocalId(i), &g.0, i, ShapeKind::Func, tables) {
+                            if !def.interesting_func_params.get(i).copied().unwrap_or(false) {
                                 return None;
                             }
                             let both_func = arg_shape(&then_b.body, local_env, tables, shapes, args.len())
@@ -5977,12 +6002,12 @@ fn split_func_branches_in(
                             }
                             let prefix_ok = (0..i).all(|j| {
                                 capture_value(&args[j])
-                                    || def.repr.params.get(j).is_some_and(|c| matches!(c, Class::Raw | Class::Obj | Class::TObj))
+                                    || def.param_classes.get(j).is_some_and(|c| matches!(c, Class::Raw | Class::Obj | Class::TObj))
                             });
                             let tail_nodes: usize = args[i + 1..].iter().map(nodes).sum();
                             let tail_ok = tail_nodes <= 30
                                 && args[i + 1..].iter().all(|a| !carries_join(a) && !carries_quote(a));
-                            (prefix_ok && tail_ok).then_some((i, def.repr.params.clone()))
+                            (prefix_ok && tail_ok).then_some((i, def.param_classes.clone()))
                         })
                     })
                 } else {
@@ -6007,14 +6032,14 @@ fn split_func_branches_in(
                         let mut renames: HashMap<LocalId, LocalId> = HashMap::new();
                         rename_binders(a, &mut renames, fresh);
                     }
-                    args[i] = *then_b.body;
-                    else_args[i] = *else_b.body;
+                    args[i] = *then_b.0.body;
+                    else_args[i] = *else_b.0.body;
                     let then_call = Core::App(head.clone(), args);
                     let else_call = Core::App(head, else_args);
                     let mut rebuilt = Core::If(
                         cond,
-                        crate::core::CBranch { weight: then_b.weight, body: Box::new(then_call) },
-                        crate::core::CBranch { weight: else_b.weight, body: Box::new(else_call) },
+                        crate::core::CBranch(Box::new(crate::core::CBranchInner { weight: then_b.0.weight, body: Box::new(then_call) })),
+                        crate::core::CBranch(Box::new(crate::core::CBranchInner { weight: else_b.0.weight, body: Box::new(else_call) })),
                     );
                     for (tmp, cls, val) in bindings.into_iter().rev() {
                         rebuilt = Core::Let(tmp, cls, Box::new(val), Box::new(rebuilt));
@@ -6042,48 +6067,102 @@ fn split_func_branches_in(
 /// parameter calls a memoized specialized copy of the callee.
 fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut Fresh, specs: &mut SpecState, t: &mut Ticks) {
     let shapes: HashMap<String, (Vec<Class>, Vec<Class>)> =
-        program.fns.iter().map(|f| (f.id.0.clone(), (f.repr.params.clone(), f.repr.fields.clone()))).collect();
+        program.fns.iter().map(|f| (f.id.0.to_string(), (f.repr.params.clone(), f.repr.fields.clone()))).collect();
     // First split bounded `if` expressions carrying `ShapeKind::Func` shapes so
     // each branch exposes its static closure/record shape to specialization.
     {
         let mut split_budget: usize = 16;
-        let cand_meta: HashMap<String, FnDef> = program
-            .fns
-            .iter()
-            .filter(|f| {
-                f.prim.is_none()
-                    && f.ctor.is_none()
-                    && !f.meta.prim_body
-                    && !f.params.is_empty()
-                    && nodes(&f.body) <= SPEC_MAX_NODES
-                    && !is_lambda_unit(&f.id.0)
-            })
-            .map(|f| (f.id.0.clone(), f.clone()))
-            .collect();
-        let cand_refs: HashMap<String, &FnDef> = cand_meta.iter().map(|(k, v)| (k.clone(), v)).collect();
-        for f in program.fns.iter_mut() {
-            if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body || split_budget == 0 {
-                continue;
+        let make_split_cand = |f: &FnDef| -> Option<(String, SplitCand)> {
+            if !(f.prim.is_none()
+                && f.ctor.is_none()
+                && !f.meta.prim_body
+                && !f.params.is_empty()
+                && nodes(&f.body) <= SPEC_MAX_NODES
+                && !is_lambda_unit(&f.id.0))
+            {
+                return None;
             }
-            let mut local_env: HashMap<LocalId, Core> = HashMap::new();
-            let mut body = std::mem::replace(&mut f.body, Core::Unit);
-            CURRENT.with(|c| c.borrow_mut().clone_from(&f.id.0));
-            split_func_branches_in(&mut body, &mut local_env, &cand_refs, tables, &shapes, fresh, &mut split_budget, t);
-            f.body = body;
+            let interesting_func_params: Vec<bool> = (0..f.params.len())
+                .map(|i| {
+                    !f.meta.linear.iter().any(|(k, _)| *k == i)
+                        && interesting_param(&f.body, LocalId(i), &f.id.0, i, ShapeKind::Func, tables)
+                })
+                .collect();
+            if !interesting_func_params.iter().any(|&b| b) {
+                return None;
+            }
+            Some((
+                f.id.0.to_string(),
+                SplitCand {
+                    arity: f.params.len(),
+                    interesting_func_params,
+                    param_classes: f.repr.params.clone(),
+                },
+            ))
+        };
+        #[cfg(not(target_os = "wasi"))]
+        let cand_meta: HashMap<String, SplitCand> = {
+            use rayon::prelude::*;
+            program.fns.par_iter().filter_map(make_split_cand).collect()
+        };
+        #[cfg(target_os = "wasi")]
+        let cand_meta: HashMap<String, SplitCand> =
+            program.fns.iter().filter_map(make_split_cand).collect();
+        if !cand_meta.is_empty() {
+            for f in program.fns.iter_mut() {
+                if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body || split_budget == 0 {
+                    continue;
+                }
+                let mut local_env: HashMap<LocalId, Core> = HashMap::new();
+                let mut body = std::mem::replace(&mut f.body, Core::Unit);
+                CURRENT.with(|c| { let mut s = c.borrow_mut(); s.clear(); s.push_str(f.id.0.as_str()); });
+                split_func_branches_in(&mut body, &mut local_env, &cand_meta, tables, &shapes, fresh, &mut split_budget, t);
+                f.body = body;
+            }
         }
     }
+    let fn_index: HashMap<crate::core::InternedStr, usize> =
+        program.fns.iter().enumerate().map(|(idx, f)| (f.id.0, idx)).collect();
     let candidates: HashMap<String, &FnDef> = program.fns.iter()
         .filter(|f| f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body && !f.params.is_empty()
             && nodes(&f.body) <= SPEC_MAX_NODES && !is_lambda_unit(&f.id.0))
-        .map(|f| (f.id.0.clone(), f))
+        .map(|f| (f.id.0.to_string(), f))
         .collect();
-    let mut sites: Vec<(usize, String, usize, ArgShape)> = Vec::new();
-    for (ui, f) in program.fns.iter().enumerate() {
-        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body { continue; }
-        let mut local_env: HashMap<LocalId, Core> = HashMap::new();
-        let caller_base = spec_base(&f.id.0);
-        collect_spec_sites(&f.body, ui, caller_base, &candidates, &mut local_env, tables, &shapes, specs, &mut sites);
-    }
+    #[cfg(not(target_os = "wasi"))]
+    let sites: Vec<(usize, String, usize, ArgShape)> = {
+        use rayon::prelude::*;
+        let per_unit: Vec<Vec<(usize, String, usize, ArgShape)>> = program
+            .fns
+            .par_iter()
+            .enumerate()
+            .map(|(ui, f)| {
+                let mut out = Vec::new();
+                if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body {
+                    let mut local_env: HashMap<LocalId, Core> = HashMap::new();
+                    let caller_base = spec_base(&f.id.0);
+                    collect_spec_sites(&f.body, ui, caller_base, &candidates, &mut local_env, tables, &shapes, specs, &mut out);
+                }
+                out
+            })
+            .collect();
+        let total: usize = per_unit.iter().map(|v| v.len()).sum();
+        let mut flat = Vec::with_capacity(total);
+        for v in per_unit {
+            flat.extend(v);
+        }
+        flat
+    };
+    #[cfg(target_os = "wasi")]
+    let sites: Vec<(usize, String, usize, ArgShape)> = {
+        let mut sites = Vec::new();
+        for (ui, f) in program.fns.iter().enumerate() {
+            if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body { continue; }
+            let mut local_env: HashMap<LocalId, Core> = HashMap::new();
+            let caller_base = spec_base(&f.id.0);
+            collect_spec_sites(&f.body, ui, caller_base, &candidates, &mut local_env, tables, &shapes, specs, &mut sites);
+        }
+        sites
+    };
     let mut new_fns: Vec<FnDef> = Vec::new();
     let mut redirects: Vec<(usize, String, usize, String, String)> = Vec::new();
     for (ui, callee, i, shape) in sites {
@@ -6101,7 +6180,8 @@ fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut 
                     continue;
                 }
                 if specs.made >= SPEC_TOTAL || specs.per_callee.get(&callee_base).copied().unwrap_or(0) >= SPEC_PER_CALLEE { continue; }
-                let Some(def) = program.fns.iter().find(|f| f.id.0 == callee) else { continue };
+                let Some(&def_idx) = fn_index.get(callee.as_str()) else { continue };
+                let def = &program.fns[def_idx];
                 if def.meta.linear.iter().any(|(k, _)| *k == i) { continue; }
                 if def.repr.params.get(i).is_some_and(|c| matches!(c, Class::Wide) || c.is_val()) { continue; }
                 if matches!(shape.kind, ShapeKind::Int | ShapeKind::Bool)
@@ -6111,7 +6191,7 @@ fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut 
                 }
                 if !interesting_param(&def.body, LocalId(i), &callee, i, shape.kind, tables) { continue; }
                 let n = def.params.len();
-                let copy_id = GlobalId(format!("{callee}.sp{}", specs.made));
+                let copy_id = GlobalId(format!("{callee}.sp{}", specs.made).into());
                 fresh.local = fresh.local.max(n + shape.free.len());
                 let mut body = def.body.clone();
                 let mut renames: HashMap<LocalId, LocalId> = HashMap::new();
@@ -6148,18 +6228,18 @@ fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut 
                         projection.mark_dead_scalar_parameter(&copy, i, bound);
                     }
                 }
-                tables.arity.insert(copy_id.0.clone(), copy.params.len());
-                tables.params.insert(copy_id.0.clone(), copy.repr.params.clone());
-                specs.copies.insert(key, copy_id.0.clone());
+                tables.arity.insert(copy_id.0.to_string(), copy.params.len());
+                tables.params.insert(copy_id.0.to_string(), copy.repr.params.clone());
+                specs.copies.insert(key, copy_id.0.to_string());
                 *specs.per_callee.entry(callee_base).or_default() += 1;
                 specs.made += 1;
                 new_fns.push(copy);
-                copy_id.0
+                copy_id.0.to_string()
             }
         };
         if let Some(projection) = fresh.projection.as_deref_mut() {
             let n = candidates[&callee].params.len();
-            let target = GlobalId(name.clone());
+            let target = GlobalId(name.clone().into());
             for (j, expression) in shape.free.iter().enumerate() {
                 projection.meet_capture(&target, LocalId(n + j), &program.fns[ui].id, expression);
             }
@@ -6254,7 +6334,7 @@ fn rewrite_sites(
                         }
                         args[i] = Core::Unit;
                         args.extend(shape.free);
-                        **head = Core::Global(GlobalId(name.to_string()), classes);
+                        **head = Core::Global(GlobalId(name.to_string().into()), classes);
                         t.fire(Rule::SpecialiseArgument);
                         for (_, _, val) in &mut bindings {
                             rewrite_sites(val, callee, i, key, name, local_env, tables, shapes, fresh, t);
@@ -6269,7 +6349,7 @@ fn rewrite_sites(
                 } else {
                     args[i] = Core::Unit;
                     args.extend(shape.free);
-                    **head = Core::Global(GlobalId(name.to_string()), classes);
+                    **head = Core::Global(GlobalId(name.to_string().into()), classes);
                     t.fire(Rule::SpecialiseArgument);
                 }
             }
@@ -6286,9 +6366,9 @@ fn rewrite_sites(
 /// it (`default-hooks`, as a value or as its nullary call).
 fn static_record_of(e: &Core, tables: &Tables) -> Option<Core> {
     match e {
-        Core::Global(g, _) => tables.static_records.get(&g.0).cloned(),
+        Core::Global(g, _) => tables.static_records.get(g.0.as_str()).cloned(),
         Core::App(head, args) if args.is_empty() => match &**head {
-            Core::Global(g, _) => tables.static_records.get(&g.0).cloned(),
+            Core::Global(g, _) => tables.static_records.get(g.0.as_str()).cloned(),
             _ => None,
         },
         _ => None,
@@ -6305,10 +6385,10 @@ fn closed_lambda(e: &mut Core, arity: &HashMap<String, usize>) -> bool {
     // a parameter: a zero-arity unit's reference *is* its evaluation, so a
     // closure whose every parameter is erased (`I64 %0 -> Int`) stays a
     // closure, applied later with no words.
-    if !env.is_empty() || !arity.get(&fn_id.0).is_some_and(|n| *n > 0) {
+    if !env.is_empty() || !arity.get(fn_id.0.as_str()).is_some_and(|n| *n > 0) {
         return false;
     }
-    *e = Core::Global(fn_id.clone(), classes.clone());
+    *e = Core::Global(fn_id.clone(), classes.to_vec());
     true
 }
 
@@ -6348,7 +6428,7 @@ fn known_closure_call(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
             };
             let Core::App(ctor_head, ctor_args) = &record else { return false };
             let Core::Ctor(id, _) = &**ctor_head else { return false };
-            let Some((_, arity)) = tables.ctors.get(&id.0).copied() else { return false };
+            let Some((_, arity)) = tables.ctors.get(id.0.as_str()).copied() else { return false };
             if arity != ctor_args.len() || field.slot >= arity {
                 return false;
             }
@@ -6361,18 +6441,18 @@ fn known_closure_call(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
             if !env.iter().all(capture_value) {
                 return false;
             }
-            let Some(arity) = tables.arity.get(&fn_id.0).copied() else { return false };
+            let Some(arity) = tables.arity.get(fn_id.0.as_str()).copied() else { return false };
             if arity != env.len() + args.len() || args.is_empty() {
                 return false;
             }
             let Core::App(_, args) = e else { unreachable!() };
-            let mut all = env;
+            let mut all = env.into_vec();
             all.extend(std::mem::take(args));
-            *e = Core::App(Box::new(Core::Global(fn_id, classes)), all);
+            *e = Core::App(Box::new(Core::Global(fn_id, classes.into_vec())), all);
             true
         }
         Core::Global(fn_id, classes) if matches!(&**head, Core::Proj(..)) => {
-            let Some(arity) = tables.arity.get(&fn_id.0).copied() else { return false };
+            let Some(arity) = tables.arity.get(fn_id.0.as_str()).copied() else { return false };
             if arity != args.len() || args.is_empty() {
                 return false;
             }
@@ -6413,10 +6493,10 @@ fn is_lambda_unit(name: &str) -> bool {
 fn contify(e: &mut Core, tables: &Tables, fresh: &mut Fresh, inside: &[String]) -> Option<String> {
     let Core::Let(k, _, value, body) = &*e else { return None };
     let Core::Lam { fn_id, env, .. } = &**value else { return None };
-    if inside.contains(&fn_id.0) {
+    if inside.iter().any(|x| x == fn_id.0.as_str()) {
         return None;
     }
-    let (classes, unit_body) = tables.lambdas.get(&fn_id.0)?;
+    let (classes, unit_body) = tables.lambdas.get(fn_id.0.as_str())?;
     if classes.len() < env.len() || !env.iter().all(capture_value) || carries_join(unit_body) {
         return None;
     }
@@ -6476,8 +6556,8 @@ fn contify(e: &mut Core, tables: &Tables, fresh: &mut Fresh, inside: &[String]) 
     let Core::Let(_, _, _, body) = std::mem::replace(e, Core::Unit) else { unreachable!() };
     let mut rest = *body;
     jumpify(&mut rest, k, id, &passed, true);
-    *e = Core::Join { id, params, body: Box::new(copy), rest: Box::new(rest) };
-    Some(lam)
+    *e = Core::Join { id, params: params.into(), body: Box::new(copy), rest: Box::new(rest) };
+    Some(lam.to_string())
 }
 
 /// A closure capture `contify` may read where the closure stood.
@@ -6584,12 +6664,12 @@ fn direct_dict_call(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
             other => other,
         };
         let Core::InstDict(inst, subs, _) = built else { return false };
-        let Some((subdicts, methods)) = tables.instances.get(&inst.0) else { return false };
+        let Some((subdicts, methods)) = tables.instances.get(inst.0.as_str()) else { return false };
         if *subdicts != subs.len() || !subs.iter().all(capture_value) {
             return false;
         }
         let Some(method) = methods.get(*idx) else { return false };
-        let Some(arity) = tables.arity.get(&method.0).copied() else { return false };
+        let Some(arity) = tables.arity.get(method.0.as_str()).copied() else { return false };
         // A strict slot (arity equal to the captures) holds a value the
         // dictionary computed once; only a closure slot is a call.
         if arity <= subs.len() || arity != subs.len() + args.len() {
@@ -6599,7 +6679,7 @@ fn direct_dict_call(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
     };
     if let Core::App(_, args) = e {
         let (method, subs) = replacement;
-        let mut all = subs;
+        let mut all = subs.into_vec();
         all.extend(std::mem::take(args));
         *e = Core::App(Box::new(Core::Global(method, Vec::new())), all);
         return true;
@@ -6672,7 +6752,7 @@ fn saturate_partial(
             if let Some(wrapper_body) = wrapper_name.and_then(|w| tables.static_wrappers.get(w)) {
                 if let Core::App(inner_head, given) = wrapper_body {
                     let arity = match &**inner_head {
-                        Core::Global(id, _) => tables.arity.get(&id.0).copied(),
+                        Core::Global(id, _) => tables.arity.get(id.0.as_str()).copied(),
                         _ => None,
                     };
                     if let Some(arity) = arity {
@@ -6697,9 +6777,9 @@ fn saturate_partial(
         }
         if let Core::App(inner_head, given) = &**outer_head {
             let arity = match &**inner_head {
-                Core::Global(id, _) => tables.arity.get(&id.0).copied(),
+                Core::Global(id, _) => tables.arity.get(id.0.as_str()).copied(),
                 Core::Prim(op) => Some(op.arity()),
-                Core::Ctor(id, _) => tables.ctors.get(&id.0).map(|(_, a)| *a),
+                Core::Ctor(id, _) => tables.ctors.get(id.0.as_str()).map(|(_, a)| *a),
                 _ => None,
             };
             if let Some(arity) = arity {
@@ -6742,8 +6822,8 @@ fn saturate_partial(
     let Core::App(head, given) = &**value else { return false };
     let (arity, params) = match &**head {
         Core::Global(id, classes) => (
-            tables.arity.get(&id.0).copied(),
-            tables.params.get(&id.0).map(|params| params.iter().map(|c| c.subst(classes)).collect::<Vec<_>>()),
+            tables.arity.get(id.0.as_str()).copied(),
+            tables.params.get(id.0.as_str()).map(|params| params.iter().map(|c| c.subst(classes)).collect::<Vec<_>>()),
         ),
         Core::Prim(op) => (Some(op.arity()), Some(crate::codegen::prim_param_classes(*op))),
         _ => return false,
@@ -6919,14 +6999,14 @@ struct SpecTarget {
 fn resolve_static(e: &Core, env: &[(LocalId, Core)], tables: &Tables) -> Option<Core> {
     match e {
         Core::Var(x) => env.iter().rev().find(|(l, _)| l == x).map(|(_, v)| v.clone()),
-        Core::Global(g, _) => tables.arity.get(&g.0).is_some_and(|a| *a > 0).then(|| e.clone()),
+        Core::Global(g, _) => tables.arity.get(g.0.as_str()).is_some_and(|a| *a > 0).then(|| e.clone()),
         Core::InstDict(g, subs, classes) => {
             let subs = subs.iter().map(|s| resolve_static(s, env, tables)).collect::<Option<Vec<_>>>()?;
-            Some(Core::InstDict(g.clone(), subs, classes.clone()))
+            Some(Core::InstDict(g.clone(), subs.into(), classes.clone()))
         }
         Core::Lam { fn_id, env: captured, classes } => {
             let captured = captured.iter().map(|s| resolve_static(s, env, tables)).collect::<Option<Vec<_>>>()?;
-            Some(Core::Lam { fn_id: fn_id.clone(), env: captured, classes: classes.clone() })
+            Some(Core::Lam { fn_id: fn_id.clone(), env: captured.into(), classes: classes.clone() })
         }
         _ => None,
     }
@@ -6947,7 +7027,7 @@ fn holds_dict(e: &Core) -> bool {
 fn spec_walk(
     e: &mut Core,
     env: &mut Vec<(LocalId, Core)>,
-    targets: &HashMap<String, SpecTarget>,
+    targets: &HashMap<crate::core::InternedStr, SpecTarget>,
     tables: &Tables,
     state: &mut DictSpecState,
     requests: &mut Vec<(String, usize, usize, Core)>,
@@ -7003,7 +7083,7 @@ fn spec_walk(
                 };
                 let classes = classes.clone();
                 args.remove(i);
-                **head = Core::Global(GlobalId(name), classes);
+                **head = Core::Global(GlobalId(name.into()), classes);
                 return true;
             }
             changed
@@ -7023,7 +7103,7 @@ fn spec_walk(
 fn spec_clone(src: &FnDef, name: String, i: usize, value: Core, fresh: &mut Fresh) -> FnDef {
     let mut body = src.body.clone();
     let mut renames: HashMap<LocalId, LocalId> = HashMap::new();
-    CURRENT.with(|c| c.borrow_mut().clone_from(&src.id.0));
+    CURRENT.with(|c| { let mut s = c.borrow_mut(); s.clear(); s.push_str(src.id.0.as_str()); });
     rename_binders(&mut body, &mut renames, fresh);
     let bound = fresh.local();
     subst(&mut body, LocalId(i), &Core::Var(bound));
@@ -7032,7 +7112,7 @@ fn spec_clone(src: &FnDef, name: String, i: usize, value: Core, fresh: &mut Fres
     }
     let class = src.repr.params.get(i).copied().unwrap_or(Class::Obj);
     let mut out = src.clone();
-    out.id = GlobalId(name);
+    out.id = GlobalId(name.into());
     out.body = Core::Let(bound, class, Box::new(value), Box::new(body));
     out.params.remove(i);
     if i < out.repr.params.len() {
@@ -7056,52 +7136,95 @@ fn spec_clone(src: &FnDef, name: String, i: usize, value: Core, fresh: &mut Fres
     out
 }
 
+fn spec_target_for(index: usize, f: &FnDef, main: Option<crate::core::InternedStr>) -> Option<SpecTarget> {
+    if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body || f.params.is_empty() || main == Some(f.id.0) {
+        return None;
+    }
+    let size = nodes(&f.body);
+    if size > SPEC_UNIT_NODES {
+        return None;
+    }
+    let n = f.params.len();
+    let mut mentioned = vec![false; n];
+    crate::core::walk_locals(&f.body, &mut |l| {
+        if l.0 < n {
+            mentioned[l.0] = true;
+        }
+    });
+    let wants = (0..n)
+        .map(|i| {
+            mentioned[i]
+                && f.repr.params.get(i).is_some_and(|c| matches!(c, Class::Obj))
+                && !f.meta.linear.iter().any(|(k, _)| *k == i)
+        })
+        .collect::<Vec<_>>();
+    if wants.iter().any(|w| *w) {
+        Some(SpecTarget { arity: n, wants, nodes: size, index })
+    } else {
+        None
+    }
+}
+
 /// Run the pass to its fixpoint (bounded): rewrite calls whose static
 /// arguments have clones, create the clones that are missing, repeat over
 /// the new clones. `true` when anything changed.
 fn spec_static_args(program: &mut Program, tables: &mut Tables, fresh: &mut Fresh, state: &mut DictSpecState) -> bool {
-    let main = program.main.as_ref().map(|m| m.0.clone());
-    let mut any = false;
-    for _ in 0..16 {
-        let mut targets: HashMap<String, SpecTarget> = HashMap::new();
-        for (index, f) in program.fns.iter().enumerate() {
-            if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body || f.params.is_empty() || main.as_deref() == Some(f.id.0.as_str()) {
-                continue;
-            }
-            let size = nodes(&f.body);
-            if size > SPEC_UNIT_NODES {
-                continue;
-            }
-            let wants = (0..f.params.len())
-                .map(|i| {
-                    f.repr.params.get(i).is_some_and(|c| matches!(c, Class::Obj))
-                        && !f.meta.linear.iter().any(|(k, _)| *k == i)
-                        && mentions(&f.body, LocalId(i))
-                })
-                .collect::<Vec<_>>();
-            if wants.iter().any(|w| *w) {
-                targets.insert(f.id.0.clone(), SpecTarget { arity: f.params.len(), wants, nodes: size, index });
-            }
+    let main = program.main.as_ref().map(|m| m.0);
+    let mut targets: HashMap<crate::core::InternedStr, SpecTarget> = HashMap::new();
+    for (index, f) in program.fns.iter().enumerate() {
+        if let Some(t) = spec_target_for(index, f, main) {
+            targets.insert(f.id.0, t);
         }
+    }
+    let mut any = false;
+    let mut active: Option<Vec<usize>> = None;
+    for _ in 0..16 {
         let mut requests: Vec<(String, usize, usize, Core)> = Vec::new();
+        let mut next_active: Vec<usize> = Vec::new();
         let mut changed = false;
-        for f in program.fns.iter_mut() {
-            if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
-                continue;
+        match &active {
+            None => {
+                for (idx, f) in program.fns.iter_mut().enumerate() {
+                    if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+                        continue;
+                    }
+                    let mut env = Vec::new();
+                    if spec_walk(&mut f.body, &mut env, &targets, tables, state, &mut requests) {
+                        changed = true;
+                        next_active.push(idx);
+                    }
+                }
             }
-            let mut env = Vec::new();
-            changed |= spec_walk(&mut f.body, &mut env, &targets, tables, state, &mut requests);
+            Some(indices) => {
+                for &idx in indices {
+                    let f = &mut program.fns[idx];
+                    if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+                        continue;
+                    }
+                    let mut env = Vec::new();
+                    if spec_walk(&mut f.body, &mut env, &targets, tables, state, &mut requests) {
+                        changed = true;
+                        next_active.push(idx);
+                    }
+                }
+            }
         }
         for (name, index, i, value) in requests {
             let clone = spec_clone(&program.fns[index], name, i, value, fresh);
-            tables.arity.insert(clone.id.0.clone(), clone.params.len());
-            tables.params.insert(clone.id.0.clone(), clone.repr.params.clone());
+            let new_idx = program.fns.len();
+            tables.arity.insert(clone.id.0.to_string(), clone.params.len());
+            tables.params.insert(clone.id.0.to_string(), clone.repr.params.clone());
+            if let Some(t) = spec_target_for(new_idx, &clone, main) {
+                targets.insert(clone.id.0, t);
+            }
             program.fns.push(clone);
+            next_active.push(new_idx);
             changed = true;
         }
         if !changed {
             break;
         }
+        active = Some(next_active);
         any = true;
     }
     any
@@ -7163,32 +7286,48 @@ pub(crate) fn simplify_with_foreign_and_projection(
     let mut benefit = BenefitTally::default();
     let mut dict_specs = DictSpecState::default();
     let mut specs = SpecState::default();
-    for _ in 0..opts.max_iterations {
+    let mem_prof = std::env::var_os("CINCH_MEM_PROFILE").is_some();
+    let mut step_t0 = std::time::Instant::now();
+    let mut log_simp = |iter: u32, tag: &str, fns_len: usize| {
+        if mem_prof {
+            let dt = step_t0.elapsed().as_secs_f64();
+            step_t0 = std::time::Instant::now();
+            if let Some((rss, hwm)) = crate::driver::read_proc_mem_mib() {
+                eprintln!("cinch.mem.simplify iter={iter} step={tag} dt_s={dt:.2} fns={fns_len} rss_mib={rss:.1} hwm_mib={hwm:.1}");
+            }
+        }
+    };
+    let mut prev_devirt: usize = 1;
+    for iter in 0..opts.max_iterations {
         ticks.changed = false;
         if opts.inline && unbox_product_params(program, &mut tables, &mut fresh) {
             ticks.changed = true;
         }
+        log_simp(iter, "unbox", program.fns.len());
         if opts.inline && spec_static_args(program, &mut tables, &mut fresh, &mut dict_specs) {
             ticks.changed = true;
         }
+        log_simp(iter, "spec_static", program.fns.len());
         if opts.specialise_arguments {
             specialise_arguments(program, &mut tables, &mut fresh, &mut specs, &mut ticks);
         }
+        log_simp(iter, "specialise_args", program.fns.len());
         if opts.inline {
             let table = inline_table(program, foreign, &tables, opts);
+            log_simp(iter, "inline_table", program.fns.len());
             if !table.is_empty() {
                 for f in program.fns.iter_mut() {
                     if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
                         continue;
                     }
-                    CURRENT.with(|c| c.borrow_mut().clone_from(&f.id.0));
+                    CURRENT.with(|c| { let mut s = c.borrow_mut(); s.clear(); s.push_str(f.id.0.as_str()); });
                     if fresh.projection.is_some() { fresh.unit = Some(f.id.clone()); }
                     let mut body = std::mem::replace(&mut f.body, Core::Unit);
                     let mut here = InlineFacts::default();
                     let mut stack: Vec<String> = Vec::new();
                     let loop_body = table.is_loop(&f.id.0);
                     let own = allowances
-                        .entry(f.id.0.clone())
+                        .entry(f.id.0.to_string())
                         .or_insert_with(|| nodes(&body) / UNIT_ALLOWANCE_DIVISOR + UNIT_ALLOWANCE_FLOOR);
                     let before = *own;
                     let mut remaining = before;
@@ -7213,7 +7352,7 @@ pub(crate) fn simplify_with_foreign_and_projection(
                     *own = remaining;
                     f.body = body;
                     if here.sites > 0 {
-                        let entry = facts.entry(f.id.0.clone()).or_default();
+                        let entry = facts.entry(f.id.0.to_string()).or_default();
                         entry.sites += here.sites;
                         entry.nodes += here.nodes;
                         entry.callees.extend(here.callees);
@@ -7221,6 +7360,63 @@ pub(crate) fn simplify_with_foreign_and_projection(
                 }
             }
         }
+        log_simp(iter, "inline_done", program.fns.len());
+        #[cfg(not(target_os = "wasi"))]
+        if fresh.projection.is_none() {
+            use rayon::prelude::*;
+            let base_local = fresh.local;
+            let base_join = fresh.join;
+            let results: Vec<(Ticks, usize, usize)> = program
+                .fns
+                .par_iter_mut()
+                .map(|f| {
+                    if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+                        return (Ticks::default(), 0, 0);
+                    }
+                    let mut scope = Scope::default();
+                    let classes = unit_classes(f);
+                    let mut body = std::mem::replace(&mut f.body, Core::Unit);
+                    CURRENT.with(|c| { let mut s = c.borrow_mut(); s.clear(); s.push_str(f.id.0.as_str()); });
+                    let mut occ: HashMap<LocalId, Occ> = HashMap::new();
+                    if opts.occurrence {
+                        occurrences(&body, false, &mut occ);
+                    }
+                    let mut unit_fresh = Fresh {
+                        local: crate::core::max_local(&body).max(f.arity()).max(base_local),
+                        join: base_join,
+                        projection: None,
+                        unit: None,
+                    };
+                    let mut unit_ticks = Ticks::default();
+                    pass(&mut body, &mut scope, &tables, &classes, &occ, opts, &mut unit_fresh, &mut unit_ticks);
+                    f.body = body;
+                    (unit_ticks, unit_fresh.local, unit_fresh.join)
+                })
+                .collect();
+            for (ut, ul, uj) in results {
+                ticks.merge_from(&ut);
+                fresh.local = fresh.local.max(ul);
+                fresh.join = fresh.join.max(uj);
+            }
+        } else {
+            for f in program.fns.iter_mut() {
+                if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+                    continue;
+                }
+                let mut scope = Scope::default();
+                let classes = unit_classes(f);
+                let mut body = std::mem::replace(&mut f.body, Core::Unit);
+                CURRENT.with(|c| { let mut s = c.borrow_mut(); s.clear(); s.push_str(f.id.0.as_str()); });
+                if fresh.projection.is_some() { fresh.unit = Some(f.id.clone()); }
+                let mut occ: HashMap<LocalId, Occ> = HashMap::new();
+                if opts.occurrence {
+                    occurrences(&body, false, &mut occ);
+                }
+                pass(&mut body, &mut scope, &tables, &classes, &occ, opts, &mut fresh, &mut ticks);
+                f.body = body;
+            }
+        }
+        #[cfg(target_os = "wasi")]
         for f in program.fns.iter_mut() {
             if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
                 continue;
@@ -7228,7 +7424,7 @@ pub(crate) fn simplify_with_foreign_and_projection(
             let mut scope = Scope::default();
             let classes = unit_classes(f);
             let mut body = std::mem::replace(&mut f.body, Core::Unit);
-            CURRENT.with(|c| c.borrow_mut().clone_from(&f.id.0));
+            CURRENT.with(|c| { let mut s = c.borrow_mut(); s.clear(); s.push_str(f.id.0.as_str()); });
             if fresh.projection.is_some() { fresh.unit = Some(f.id.clone()); }
             let mut occ: HashMap<LocalId, Occ> = HashMap::new();
             if opts.occurrence {
@@ -7237,8 +7433,11 @@ pub(crate) fn simplify_with_foreign_and_projection(
             pass(&mut body, &mut scope, &tables, &classes, &occ, opts, &mut fresh, &mut ticks);
             f.body = body;
         }
-        if opts.specialise_arguments {
-            let devirt = crate::lambda_set::devirtualize(program, &mut fresh.local);
+        log_simp(iter, "pass", program.fns.len());
+        if opts.specialise_arguments && (iter <= 1 || prev_devirt > 0) {
+            let (devirt, lss_stats) = crate::lambda_set::devirtualize(program, &mut fresh.local);
+            ticks.lss.merge_from(&lss_stats);
+            prev_devirt = devirt;
             if devirt > 0 {
                 // Devirtualization closed-world specializes bodies against the
                 // current call graph; invalidate specialization caches so later
@@ -7251,9 +7450,11 @@ pub(crate) fn simplify_with_foreign_and_projection(
                 ticks.changed = true;
             }
         }
+        log_simp(iter, "devirt", program.fns.len());
         if strip_dead_ev_checks(program, foreign) {
             ticks.changed = true;
         }
+        log_simp(iter, "strip_ev", program.fns.len());
         report.iterations += 1;
         if !ticks.changed {
             break;
@@ -7281,6 +7482,7 @@ pub(crate) fn simplify_with_foreign_and_projection(
         InlineModel::Benefit => "benefit",
     };
     report.benefit = benefit;
+    report.lss = ticks.lss;
     let mut units: Vec<String> = facts.keys().cloned().collect();
     units.sort();
     report.inlined_units = units;
@@ -7536,15 +7738,15 @@ fn code_size(e: &Core, tables: &Tables) -> usize {
             // A constructor application: one block, five units plus a field
             // each (a nullary constructor is a static block, so nothing).
             Core::Ctor(id, _) => {
-                let fields = tables.ctors.get(&id.0).map_or(args.len(), |(_, f)| *f);
+                let fields = tables.ctors.get(id.0.as_str()).map_or(args.len(), |(_, f)| *f);
                 if fields == 0 {
                     args.iter().map(|a| code_size(a, tables)).sum()
                 } else {
                     5 + fields + args.iter().map(|a| code_size(a, tables)).sum::<usize>()
                 }
             }
-            Core::Global(g, _) if tables.ctors.contains_key(&g.0) => {
-                let fields = tables.ctors.get(&g.0).map_or(args.len(), |(_, f)| *f);
+            Core::Global(g, _) if tables.ctors.contains_key(g.0.as_str()) => {
+                let fields = tables.ctors.get(g.0.as_str()).map_or(args.len(), |(_, f)| *f);
                 if fields == 0 {
                     args.iter().map(|a| code_size(a, tables)).sum()
                 } else {
@@ -7552,7 +7754,7 @@ fn code_size(e: &Core, tables: &Tables) -> usize {
                 }
             }
             // An inline `prim` fragment's instruction sequence, priced like `Core::Prim`.
-            Core::Global(g, _) if tables.prim_bodies.contains(&g.0) => 1 + args.iter().map(|a| code_size(a, tables)).sum::<usize>(),
+            Core::Global(g, _) if tables.prim_bodies.contains(g.0.as_str()) => 1 + args.iter().map(|a| code_size(a, tables)).sum::<usize>(),
             // A direct call: four units, which is Flambda 2's price for
             // `Apply` with a `Direct` call kind.
             Core::Global(..) => 4 + args.iter().map(|a| code_size(a, tables)).sum::<usize>(),
@@ -7732,6 +7934,8 @@ impl InlineTable {
 
 struct InlineBody {
     body: Core,
+    /// Precomputed node count of `body`, so site checks never walk `body`.
+    nodes: usize,
     /// The callee's parameter classes (`UnitRepr::params`), so a bound
     /// argument's `let` carries the class the count pass needs.
     params: Vec<Class>,
@@ -7803,7 +8007,7 @@ pub fn unfoldable_names(program: &Program) -> std::collections::BTreeSet<String>
     for f in &program.fns {
         let mut out = Vec::new();
         collect_refs(&f.body, &tables.arity, false, &mut calls, &mut values, &mut out);
-        edges.insert(f.id.0.clone(), out);
+        edges.insert(f.id.0.to_string(), out);
     }
     let recursive = recursive_units(&edges);
     unfoldable_units(program, &[], &tables, &recursive).into_keys().collect()
@@ -7826,7 +8030,7 @@ fn inline_table(
     for f in &program.fns {
         let mut out = Vec::new();
         collect_refs(&f.body, &tables.arity, false, &mut calls, &mut values, &mut out);
-        edges.insert(f.id.0.clone(), out);
+        edges.insert(f.id.0.to_string(), out);
     }
     for f in foreign {
         // A foreign body's own calls are not sites of this program: only a
@@ -7843,7 +8047,7 @@ fn inline_table(
             &mut scratch_values,
             &mut out,
         );
-        edges.insert(f.id.0.clone(), out);
+        edges.insert(f.id.0.to_string(), out);
     }
     let recursive = recursive_units(&edges);
     let unfold = unfoldable_units(program, foreign, tables, &recursive);
@@ -7855,30 +8059,21 @@ fn inline_table(
     table.loops = program
         .fns
         .iter()
-        .map(|f| f.id.0.clone())
-        .filter(|name| name.contains("#tail") || recursive.contains(name))
+        .map(|f| f.id.0.to_string())
+        .filter(|name| name.contains("#tail") || recursive.contains(name.as_str()))
         .collect();
-    for f in program.fns.iter().chain(foreign.iter()) {
-        // A `prim` unit's body is inline target IR, not Core, and a ctor unit
-        // is admitted only when its body is a static block (a nullary
-        // constructor's value), which `candidate` decides.
+    let eval_candidate = |f: &FnDef| -> Option<(String, InlineBody)> {
         if f.prim.is_some() || f.meta.prim_body {
-            continue;
+            return None;
         }
-        // `#[inline(never)]`: the function must not be inlined (attribute
-        // annotations specification section 5), at any level.
         if f.hints.inline == Some(crate::core::InlineHint::Never) {
-            continue;
+            return None;
         }
         let name = &f.id.0;
-        let sites = calls.get(name).copied().unwrap_or(0);
+        let sites = calls.get(name.as_str()).copied().unwrap_or(0);
         let n = nodes(&f.body);
-        let admit = candidate(f, program, &tables, &values, &recursive, &unfold, sites, n, opts);
+        let admit = candidate(f, program, tables, &values, &recursive, &unfold, sites, n, opts);
         if trace {
-            // Every candidate the sweep considered, with the numbers the
-            // rules decide on: the body's node count and code size, its
-            // sites, and the locals the body reads free (exactly its
-            // parameters for a body the copy can be closed over).
             let free: Vec<usize> = copy_free_locals(&f.body).into_iter().map(|l| l.0).collect();
             let detail = match &admit {
                 Ok(a) => format!(
@@ -7889,30 +8084,64 @@ fn inline_table(
             };
             eprintln!(
                 "cinch-inline-candidate: {name}: {n} nodes, {} code size, {sites} site(s), {} parameter(s), free {free:?}: {detail}",
-                code_size(&f.body, &tables),
+                code_size(&f.body, tables),
                 f.arity(),
             );
         }
-        if let Ok(admitted) = admit {
-            table.insert(
-                name.clone(),
-                InlineBody {
-                    body: f.body.clone(),
-                    params: admitted.params,
-                    cases: admitted.cases,
-                    fold: admitted.fold,
-                    charge: admitted.charge,
-                    certain: admitted.certain,
-                    weight: admitted.weight,
-                    size: admitted.size,
-                    benefit: admitted.benefit,
-                    case_fold_benefit: admitted.case_fold_benefit,
-                    sites,
-                    recursive: admitted.recursive,
-                    valued: admitted.valued,
-                    required_isa: f.hints.required_isa,
-                },
-            );
+        let admitted = admit.ok()?;
+        let can_ever_inline = !admitted.recursive
+            && (admitted.certain
+                || match opts.inline_model {
+                    InlineModel::Threshold => true,
+                    InlineModel::Benefit => {
+                        let best_eff =
+                            admitted.size.saturating_sub(admitted.case_fold_benefit);
+                        let best_growth = best_eff.saturating_mul(sites.max(1));
+                        let best_removed =
+                            admitted.benefit.saturating_add(admitted.case_fold_benefit);
+                        best_growth.saturating_sub(best_removed)
+                            <= opts.inline_size_threshold
+                    }
+                });
+        Some((
+            name.to_string(),
+            InlineBody {
+                body: if can_ever_inline { f.body.clone() } else { Core::Unit },
+                nodes: n,
+                params: admitted.params,
+                cases: admitted.cases,
+                fold: admitted.fold,
+                charge: admitted.charge,
+                certain: admitted.certain,
+                weight: admitted.weight,
+                size: admitted.size,
+                benefit: admitted.benefit,
+                case_fold_benefit: admitted.case_fold_benefit,
+                sites,
+                recursive: admitted.recursive,
+                valued: admitted.valued,
+                required_isa: f.hints.required_isa,
+            },
+        ))
+    };
+    #[cfg(not(target_os = "wasi"))]
+    if !trace {
+        use rayon::prelude::*;
+        let admitted_prog: Vec<Option<(String, InlineBody)>> =
+            program.fns.par_iter().map(eval_candidate).collect();
+        for item in admitted_prog.into_iter().flatten() {
+            table.insert(item.0, item.1);
+        }
+        for f in foreign.iter() {
+            if let Some((k, v)) = eval_candidate(f) {
+                table.insert(k, v);
+            }
+        }
+        return table;
+    }
+    for f in program.fns.iter().chain(foreign.iter()) {
+        if let Some((k, v)) = eval_candidate(f) {
+            table.insert(k, v);
         }
     }
     table
@@ -8074,15 +8303,15 @@ fn candidate(
             .collect()
     };
     let size = code_size(&f.body, tables);
-    let is_recursive = recursive.contains(name);
-    let valued = values.contains(name);
+    let is_recursive = recursive.contains(name.as_str());
+    let valued = values.contains(name.as_str());
     // The class rule is the threshold model's certain copy: a body cheap by
     // construction, under a per-shape node cap, is copied to every site with
     // no size test. The benefit model reaches the same conclusion from its
     // own numbers ([`SimplifyOptions::inline_small_size`]), so this arm is
     // only taken under the threshold model.
     if opts.inline_model == InlineModel::Threshold {
-        if let Some(shape) = unfold.get(name) {
+        if let Some(shape) = unfold.get(name.as_str()) {
             if shape.cases == 0 {
                 let cap = if shape.chain { opts.inline_unfold } else { opts.inline_small };
                 if n <= cap {
@@ -8248,18 +8477,18 @@ fn collect_refs(
 ) {
     match e {
         Core::Global(g, _) => {
-            values.insert(g.0.clone());
-            edges.push(g.0.clone());
+            values.insert(g.0.to_string());
+            edges.push(g.0.to_string());
         }
         Core::ClosureIs { fn_id, .. } => {
-            values.insert(fn_id.0.clone());
-            edges.push(fn_id.0.clone());
+            values.insert(fn_id.0.to_string());
+            edges.push(fn_id.0.to_string());
         }
         Core::App(head, args) => {
             match &**head {
-                Core::Global(g, _) if !quoted && arity.get(&g.0) == Some(&args.len()) => {
-                    *calls.entry(g.0.clone()).or_insert(0) += 1;
-                    edges.push(g.0.clone());
+                Core::Global(g, _) if !quoted && arity.get(g.0.as_str()) == Some(&args.len()) => {
+                    *calls.entry(g.0.to_string()).or_insert(0) += 1;
+                    edges.push(g.0.to_string());
                 }
                 other => collect_refs(other, arity, quoted, calls, values, edges),
             }
@@ -8351,7 +8580,7 @@ fn unfold_body(
         Core::Global(..) | Core::Prim(_) | Core::Foreign(_) => true,
         // A constructor with no fields is a static block, so a copy of it is
         // a constant. One with fields allocates per copy.
-        Core::Ctor(id, _) => tables.ctors.get(&id.0).is_some_and(|(_, fields)| *fields == 0),
+        Core::Ctor(id, _) => tables.ctors.get(id.0.as_str()).is_some_and(|(_, fields)| *fields == 0),
         Core::Proj(inner, _)
         | Core::DictProj(inner, ..)
         | Core::ClosureIs { closure: inner, .. }
@@ -8363,7 +8592,7 @@ fn unfold_body(
             Core::Global(g, _) => {
                 // A constructor unit is an allocation, admitted only where
                 // the decision over it folds.
-                if tables.ctors.contains_key(&g.0) {
+                if tables.ctors.contains_key(g.0.as_str()) {
                     return scrutinee && args.iter().all(|a| value(a, shape));
                 }
                 shape.chain = true;
@@ -8438,8 +8667,8 @@ fn unfoldable_units(
         .collect();
     let mut known: HashMap<String, Option<Shape>> = HashMap::new();
     for f in program.fns.iter().chain(foreign.iter()) {
-        let name = f.id.0.clone();
-        if known.contains_key(&name) {
+        let name = f.id.0.to_string();
+        if known.contains_key(name.as_str()) {
             continue;
         }
         classify(&name, &bodies, tables, recursive, &mut known);
@@ -8456,8 +8685,8 @@ fn unfoldable_units(
 fn body_callees(e: &Core, out: &mut Vec<String>) {
     if let Core::App(head, args) = e {
         if let Core::Global(g, _) = &**head {
-            if !out.contains(&g.0) {
-                out.push(g.0.clone());
+            if !out.iter().any(|x| x == g.0.as_str()) {
+                out.push(g.0.to_string());
             }
         }
         body_callees(head, out);
@@ -8674,8 +8903,14 @@ fn inline_unit(
                 inline_unit(a, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, caller_isa, tally, opts);
             }
         }
-        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+        Core::Quote { holes, .. } => {
             // A quotation's retained body is a code unit of its own.
+            for h in holes {
+                inline_unit(h, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, caller_isa, tally, opts);
+            }
+            return;
+        }
+        Core::DeclsQuote { holes, .. } => {
             for h in holes {
                 inline_unit(h, table, tables, known_ctors, fresh, budget, facts, t, stack, depth, loop_body, caller_isa, tally, opts);
             }
@@ -8690,7 +8925,7 @@ fn inline_unit(
     let Core::App(head, args) = e else { return };
     let Core::Global(g, _) = &**head else { return };
     let Some(callee) = table.get(&g.0) else { return };
-    if tables.arity.get(&g.0) != Some(&args.len()) {
+    if tables.arity.get(g.0.as_str()) != Some(&args.len()) {
         return;
     }
     // SIGILL soundness guard: never inline a function requiring ISA extensions
@@ -8734,7 +8969,7 @@ fn inline_unit(
         trace_refusal("fold", &g.0);
         return;
     }
-    let added = nodes(&callee.body);
+    let added = callee.nodes;
     match opts.inline_model {
         // The site test (design/inline-unfolding-policy.md section 10): the
         // copy pays for the call it removes and for every argument that
@@ -8820,7 +9055,7 @@ fn inline_unit(
             facts.sites
         );
     }
-    facts.callees.push(g.0.clone());
+    facts.callees.push(g.0.to_string());
     t.fire(Rule::Inline);
     let name = g.0.clone();
     let args = args.clone();
@@ -8881,7 +9116,7 @@ fn inline_unit(
     // with the callee on the stack. Without this a delegation stays a call
     // (`Eq_Nat.==` would still name `natCmp` through a second wrapper), and
     // the chain is what the depth cap and the stack bound.
-    stack.push(name);
+    stack.push(name.to_string());
     inline_unit(&mut copy, table, tables, known_ctors, fresh, budget, facts, t, stack, depth + 1, loop_body, caller_isa, tally, opts);
     stack.pop();
     *e = copy;
@@ -8952,7 +9187,8 @@ fn rename_binders_scoped(
             rename(x, renames);
             rename_binders_scoped(body, renames, fresh, joins);
         }
-        Core::Release { block, moved, rest, token, body } => {
+        Core::Release(rel) => {
+            let crate::core::CoreRelease { block, moved, rest, token, body  } = &mut **rel;
             rename(block, renames);
             for (x, _) in moved.iter_mut().chain(rest.iter_mut()) {
                 rename(x, renames);
@@ -9043,7 +9279,12 @@ fn rename_binders_scoped(
             rename_binders_scoped(&mut th.body, renames, fresh, joins);
             rename_binders_scoped(&mut el.body, renames, fresh, joins);
         }
-        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+        Core::Quote { holes, .. } => {
+            for h in holes {
+                rename_binders_scoped(h, renames, fresh, joins);
+            }
+        }
+        Core::DeclsQuote { holes, .. } => {
             for h in holes {
                 rename_binders_scoped(h, renames, fresh, joins);
             }
@@ -9108,17 +9349,17 @@ fn sink_partial_escape(e: &mut Core, tables: &Tables, fresh: &mut Fresh) -> bool
                 unreachable!()
             };
             if in_t {
-                th.body = Box::new(Core::Let(l, c, Box::new(val.clone()), th.body));
+                th.0.body = Box::new(Core::Let(l, c, Box::new(val.clone()), th.0.body));
             }
             if in_e {
                 let target_l = if in_t {
                     let nl = fresh.local();
-                    subst(&mut el.body, l, &Core::Var(nl));
+                    subst(&mut el.0.body, l, &Core::Var(nl));
                     nl
                 } else {
                     l
                 };
-                el.body = Box::new(Core::Let(target_l, c, Box::new(val), el.body));
+                el.0.body = Box::new(Core::Let(target_l, c, Box::new(val), el.0.body));
             }
             *e = Core::If(cond, th, el);
             true
@@ -9183,89 +9424,208 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
         classes: Vec<Class>,
     }
 
-    fn has_matching_ctor_call(
+    fn collect_ctor_call_sites(
         e: &Core,
-        target: &str,
-        arity: usize,
-        param_idx: usize,
-        tag: usize,
-        k: usize,
         tables: &Tables,
         plans: &std::collections::BTreeMap<String, crate::core::CtorLayout>,
-    ) -> bool {
-        if let Core::App(h, args) = e {
-            if matches!(&**h, Core::Global(g, _) if g.0 == target) && args.len() == arity {
-                if let Core::App(ch, cargs) = &args[param_idx] {
-                    if let Core::Ctor(cid, _) = &**ch {
-                        if tables.ctors.get(&cid.0) == Some(&(tag, k))
-                            && cargs.len() == k
-                            && !plans.contains_key(&cid.0)
-                        {
-                            return true;
+        sites: &mut HashSet<(GlobalId, usize, usize, usize, usize)>,
+    ) {
+        match e {
+            Core::App(h, args) => {
+                if let Core::Global(g, _) = &**h {
+                    let arity = args.len();
+                    for (pi, arg) in args.iter().enumerate() {
+                        if let Core::App(ch, cargs) = arg {
+                            if let Core::Ctor(cid, _) = &**ch {
+                                if let Some(&(tag, k)) = tables.ctors.get(cid.0.as_str()) {
+                                    if cargs.len() == k && !plans.contains_key(cid.0.as_str()) {
+                                        sites.insert((g.clone(), arity, pi, tag, k));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+                collect_ctor_call_sites(h, tables, plans, sites);
+                for a in args {
+                    collect_ctor_call_sites(a, tables, plans, sites);
+                }
             }
+            Core::Let(_, _, v, b) | Core::Join { body: v, rest: b, .. } => {
+                collect_ctor_call_sites(v, tables, plans, sites);
+                collect_ctor_call_sites(b, tables, plans, sites);
+            }
+            Core::If(c, t, f) => {
+                collect_ctor_call_sites(c, tables, plans, sites);
+                collect_ctor_call_sites(&t.body, tables, plans, sites);
+                collect_ctor_call_sites(&f.body, tables, plans, sites);
+            }
+            Core::Case { scrut, alts } => {
+                collect_ctor_call_sites(scrut, tables, plans, sites);
+                for a in alts {
+                    collect_ctor_call_sites(&a.body, tables, plans, sites);
+                }
+            }
+            Core::Lam { env, .. }
+            | Core::InstDict(_, env, _)
+            | Core::Reuse { args: env, .. } => {
+                for a in env {
+                    collect_ctor_call_sites(a, tables, plans, sites);
+                }
+            }
+            Core::Jump { args, .. } => {
+                for a in args {
+                    collect_ctor_call_sites(a, tables, plans, sites);
+                }
+            }
+            Core::DeclsQuote { holes, .. } => {
+                for h in holes {
+                    collect_ctor_call_sites(h, tables, plans, sites);
+                }
+            }
+            Core::Quote { holes, body, .. } => {
+                for h in holes {
+                    collect_ctor_call_sites(h, tables, plans, sites);
+                }
+                if let Some(b) = body {
+                    collect_ctor_call_sites(b, tables, plans, sites);
+                }
+            }
+            Core::DictProj(x, ..)
+            | Core::Proj(x, _)
+            | Core::ClosureIs { closure: x, .. }
+            | Core::ClosureEnv { closure: x, .. }
+            | Core::Demand(x, _)
+            | Core::LazyInit(_, x)
+            | Core::BoxInit(_, x, _)
+            | Core::BoxGet(x, _)
+            | Core::BoxClear(x, _)
+            | Core::RefSet(_, x, _)
+            | Core::Dup(_, _, x)
+            | Core::Drop(_, _, x) => collect_ctor_call_sites(x, tables, plans, sites),
+            Core::Release(rel) => collect_ctor_call_sites(&rel.body, tables, plans, sites),
+            _ => {}
         }
-        let mut found = false;
-        visit_children(e, &mut |child| {
-            if !found && has_matching_ctor_call(child, target, arity, param_idx, tag, k, tables, plans) {
-                found = true;
-            }
-        });
-        found
     }
 
-    fn rewrite_direct_calls(
+    fn rewrite_direct_calls_batch(
         e: &mut Core,
-        target: &str,
-        ww: &str,
-        arity: usize,
-        param_idx: usize,
-        tag: usize,
-        k: usize,
+        self_id: &GlobalId,
+        rewrites: &HashMap<GlobalId, (GlobalId, usize, usize, usize, usize)>,
         tables: &Tables,
         plans: &std::collections::BTreeMap<String, crate::core::CtorLayout>,
     ) {
-        if let Core::App(h, args) = e {
-            for a in args.iter_mut() {
-                rewrite_direct_calls(a, target, ww, arity, param_idx, tag, k, tables, plans);
-            }
-            if matches!(&**h, Core::Global(g, _) if g.0 == target) && args.len() == arity {
-                let matches_ctor = match &args[param_idx] {
-                    Core::App(ch, cargs) => matches!(&**ch, Core::Ctor(cid, _)
-                        if tables.ctors.get(&cid.0) == Some(&(tag, k))
-                            && cargs.len() == k
-                            && !plans.contains_key(&cid.0)),
-                    _ => false,
+        match e {
+            Core::App(h, args) => {
+                for a in args.iter_mut() {
+                    rewrite_direct_calls_batch(a, self_id, rewrites, tables, plans);
+                }
+                let matched = if let Core::Global(g, _) = &**h {
+                    if g != self_id {
+                        rewrites.get(g).cloned()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
                 };
-                if matches_ctor {
-                    let Core::App(_, cargs) = std::mem::replace(&mut args[param_idx], Core::Unit) else {
-                        unreachable!()
-                    };
-                    let mut new_args = Vec::with_capacity(args.len() - 1 + k);
-                    let old_args = std::mem::take(args);
-                    for (i, a) in old_args.into_iter().enumerate() {
-                        if i == param_idx {
-                            new_args.extend(cargs.clone());
-                        } else {
-                            new_args.push(a);
+                if let Some((ww, arity, param_idx, tag, k)) = matched {
+                    if args.len() == arity {
+                        let matches_ctor = match &args[param_idx] {
+                            Core::App(ch, cargs) => matches!(&**ch, Core::Ctor(cid, _)
+                                if tables.ctors.get(cid.0.as_str()) == Some(&(tag, k))
+                                    && cargs.len() == k
+                                    && !plans.contains_key(cid.0.as_str())),
+                            _ => false,
+                        };
+                        if matches_ctor {
+                            let Core::App(_, cargs) = std::mem::replace(&mut args[param_idx], Core::Unit) else {
+                                unreachable!()
+                            };
+                            let mut new_args = Vec::with_capacity(args.len() - 1 + k);
+                            let old_args = std::mem::take(args);
+                            for (i, a) in old_args.into_iter().enumerate() {
+                                if i == param_idx {
+                                    new_args.extend(cargs.clone());
+                                } else {
+                                    new_args.push(a);
+                                }
+                            }
+                            *h = Box::new(Core::Global(ww, vec![]));
+                            *args = new_args;
+                            return;
                         }
                     }
-                    *h = Box::new(Core::Global(GlobalId(ww.to_string()), vec![]));
-                    *args = new_args;
                 }
-            } else {
-                rewrite_direct_calls(h, target, ww, arity, param_idx, tag, k, tables, plans);
+                rewrite_direct_calls_batch(h, self_id, rewrites, tables, plans);
             }
-            return;
-        }
-        for child in child_slots(e) {
-            rewrite_direct_calls(child, target, ww, arity, param_idx, tag, k, tables, plans);
+            Core::Let(_, _, v, b) | Core::Join { body: v, rest: b, .. } => {
+                rewrite_direct_calls_batch(v, self_id, rewrites, tables, plans);
+                rewrite_direct_calls_batch(b, self_id, rewrites, tables, plans);
+            }
+            Core::If(c, t, f) => {
+                rewrite_direct_calls_batch(c, self_id, rewrites, tables, plans);
+                rewrite_direct_calls_batch(&mut t.body, self_id, rewrites, tables, plans);
+                rewrite_direct_calls_batch(&mut f.body, self_id, rewrites, tables, plans);
+            }
+            Core::Case { scrut, alts } => {
+                rewrite_direct_calls_batch(scrut, self_id, rewrites, tables, plans);
+                for a in alts {
+                    rewrite_direct_calls_batch(&mut a.body, self_id, rewrites, tables, plans);
+                }
+            }
+            Core::Lam { env, .. }
+            | Core::InstDict(_, env, _)
+            | Core::Reuse { args: env, .. } => {
+                for a in env {
+                    rewrite_direct_calls_batch(a, self_id, rewrites, tables, plans);
+                }
+            }
+            Core::Jump { args, .. } => {
+                for a in args {
+                    rewrite_direct_calls_batch(a, self_id, rewrites, tables, plans);
+                }
+            }
+            Core::DeclsQuote { holes, .. } => {
+                for h in holes {
+                    rewrite_direct_calls_batch(h, self_id, rewrites, tables, plans);
+                }
+            }
+            Core::Quote { holes, body, .. } => {
+                for h in holes {
+                    rewrite_direct_calls_batch(h, self_id, rewrites, tables, plans);
+                }
+                if let Some(b) = body {
+                    rewrite_direct_calls_batch(b, self_id, rewrites, tables, plans);
+                }
+            }
+            Core::DictProj(x, ..)
+            | Core::Proj(x, _)
+            | Core::ClosureIs { closure: x, .. }
+            | Core::ClosureEnv { closure: x, .. }
+            | Core::Demand(x, _)
+            | Core::LazyInit(_, x)
+            | Core::BoxInit(_, x, _)
+            | Core::BoxGet(x, _)
+            | Core::BoxClear(x, _)
+            | Core::RefSet(_, x, _)
+            | Core::Dup(_, _, x)
+            | Core::Drop(_, _, x) => rewrite_direct_calls_batch(x, self_id, rewrites, tables, plans),
+            Core::Release(rel) => rewrite_direct_calls_batch(&mut rel.body, self_id, rewrites, tables, plans),
+            _ => {}
         }
     }
 
-    let existing: HashSet<String> = program.fns.iter().map(|f| f.id.0.clone()).collect();
+    let existing: HashSet<GlobalId> = program.fns.iter().map(|f| f.id.clone()).collect();
+    let mut ctor_call_sites: HashSet<(GlobalId, usize, usize, usize, usize)> = HashSet::new();
+    for caller in &program.fns {
+        if caller.prim.is_none() && caller.ctor.is_none() && !caller.meta.prim_body {
+            collect_ctor_call_sites(&caller.body, tables, &program.plans, &mut ctor_call_sites);
+        }
+    }
+    if ctor_call_sites.is_empty() {
+        return false;
+    }
     let mut candidates: Vec<Candidate> = Vec::new();
     for (idx, f) in program.fns.iter().enumerate() {
         if f.prim.is_some()
@@ -9276,12 +9636,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
             || f.repr.params.len() != f.arity()
             || f.repr.params.contains(&Class::Wide)
             || f.repr.result == Some(Class::Wide)
-            || carries_quote(&f.body)
         {
-            continue;
-        }
-        let ww_name = format!("{}#ww", f.id.0);
-        if existing.contains(&ww_name) {
             continue;
         }
         let Core::Case { scrut, alts } = &f.body else { continue };
@@ -9304,27 +9659,23 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
         if f.arity() - 1 + k > 8 {
             continue;
         }
-        if mentions(&alts[0].body, LocalId(pi)) {
+        if !ctor_call_sites.contains(&(f.id.clone(), f.arity(), pi, *tag, k)) {
             continue;
         }
-        // Only unbox when there is an actual direct constructor-argument call site
-        // (self-recursive accumulator loop or direct caller).
-        let called_with_ctor = program.fns.iter().any(|caller| {
-            caller.prim.is_none()
-                && caller.ctor.is_none()
-                && !caller.meta.prim_body
-                && has_matching_ctor_call(&caller.body, &f.id.0, f.arity(), pi, *tag, k, tables, &program.plans)
-        });
-        if !called_with_ctor {
+        let ww_name = format!("{}#ww", f.id.0);
+        if existing.contains(&GlobalId(ww_name.as_str().into())) {
+            continue;
+        }
+        if carries_quote(&f.body) || mentions(&alts[0].body, LocalId(pi)) {
             continue;
         }
         candidates.push(Candidate {
             fn_idx: idx,
-            name: f.id.0.clone(),
+            name: f.id.0.to_string(),
             param_idx: pi,
             tag: *tag,
-            fields: fields.clone(),
-            classes: classes.clone(),
+            fields: fields.clone().into_vec(),
+            classes: classes.clone().into_vec(),
         });
     }
     if candidates.is_empty() {
@@ -9421,7 +9772,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
         }
 
         let ww_def = FnDef {
-            id: GlobalId(ww_name.clone()),
+            id: GlobalId(ww_name.clone().into()),
             params: ww_params,
             body: *ww_body,
             prim: None,
@@ -9460,10 +9811,10 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
             alts: vec![CAlt {
                 pat: CPat::Con {
                     tag: cand.tag,
-                    fields: wrapper_fields,
-                    classes: cand.classes,
+                    fields: (wrapper_fields).into(),
+                    classes: (cand.classes).into(),
                 },
-                body: Box::new(Core::App(Box::new(Core::Global(GlobalId(ww_name.clone()), vec![])), call_args)),
+                body: Box::new(Core::App(Box::new(Core::Global(GlobalId(ww_name.clone().into()), vec![])), call_args)),
                 weight: None,
             }],
         };
@@ -9477,13 +9828,16 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
     }
 
     program.fns.extend(new_workers);
-    for (target, ww, arity, pi, tag, k) in &rewrites {
-        for f in program.fns.iter_mut() {
-            if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body || f.id.0 == *target {
-                continue;
-            }
-            rewrite_direct_calls(&mut f.body, target, ww, *arity, *pi, *tag, *k, tables, &program.plans);
+    let rewrite_map: HashMap<GlobalId, (GlobalId, usize, usize, usize, usize)> = rewrites
+        .into_iter()
+        .map(|(target, ww, arity, pi, tag, k)| (GlobalId(target.into()), (GlobalId(ww.into()), arity, pi, tag, k)))
+        .collect();
+    for f in program.fns.iter_mut() {
+        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+            continue;
         }
+        let self_id = f.id.clone();
+        rewrite_direct_calls_batch(&mut f.body, &self_id, &rewrite_map, tables, &program.plans);
     }
     true
 }
@@ -9632,7 +9986,7 @@ pub fn prune_excluding(program: &mut Program, keep: &[String], excluded: &HashSe
         if in_excluded(&inst.id.0) {
             continue;
         }
-        live_instances.insert(inst.id.0.clone());
+        live_instances.insert(inst.id.0.to_string());
         root(&inst.id.0, &mut live, &mut work);
         for m in &inst.methods {
             root(&m.0, &mut live, &mut work);
@@ -9686,8 +10040,8 @@ pub fn prune_excluding(program: &mut Program, keep: &[String], excluded: &HashSe
             if let Some(methods) = methods_of.get(name.as_str()) {
                 if live_instances.insert(name.clone()) {
                     for m in methods.iter() {
-                        if present.contains(m.0.as_str()) && live.insert(m.0.clone()) {
-                            work.push(m.0.clone());
+                        if present.contains(m.0.as_str()) && live.insert(m.0.to_string()) {
+                            work.push(m.0.to_string());
                         }
                     }
                 }
@@ -9704,18 +10058,18 @@ pub fn prune_excluding(program: &mut Program, keep: &[String], excluded: &HashSe
     let live_types: HashSet<(String, String)> = program
         .fns
         .iter()
-        .filter(|f| f.ctor.is_some() && live.contains(&f.id.0))
+        .filter(|f| f.ctor.is_some() && live.contains(f.id.0.as_str()))
         .filter_map(siblings)
         .collect();
     for f in &program.fns {
         if f.ctor.is_some() && siblings(f).is_some_and(|k| live_types.contains(&k)) {
-            live.insert(f.id.0.clone());
+            live.insert(f.id.0.to_string());
         }
     }
     let before: usize = program.fns.len();
     let mut removed_nodes = 0;
     program.fns.retain(|f| {
-        let keep = live.contains(&f.id.0);
+        let keep = live.contains(f.id.0.as_str());
         if !keep {
             removed_nodes += nodes(&f.body);
         }
@@ -9726,7 +10080,7 @@ pub fn prune_excluding(program: &mut Program, keep: &[String], excluded: &HashSe
     program.frame.retain(|unit, _| live.contains(unit));
     if !excluded.is_empty() {
         program.foreigns.retain(|name, plan| plan.export || !in_excluded(name) || reached.contains(name));
-        program.instances.retain(|i| !in_excluded(&i.id.0) || live_instances.contains(&i.id.0));
+        program.instances.retain(|i| !in_excluded(&i.id.0) || live_instances.contains(i.id.0.as_str()));
     }
     PruneReport { kept: program.fns.len(), removed: before - program.fns.len(), removed_nodes }
 }
@@ -9743,15 +10097,15 @@ pub fn units_mentioned(e: &Core, out: &mut Vec<String>) {
 /// body, which code generation emits inline.
 fn unit_mentions(e: &Core, out: &mut Vec<String>) {
     match e {
-        Core::Global(g, _) | Core::Ctor(g, _) => out.push(g.0.clone()),
+        Core::Global(g, _) | Core::Ctor(g, _) => out.push(g.0.to_string()),
         // The instance whose dictionary this builds (its methods are
         // reached through it, `prune_excluding`).
-        Core::InstDict(g, ..) => out.push(g.0.clone()),
+        Core::InstDict(g, ..) => out.push(g.0.to_string()),
         // A string literal is a static block of its representation
         // constructor, and a reuse allocates the constructor it names.
-        Core::ConstString { ctor, .. } | Core::Reuse { ctor, .. } => out.push(ctor.0.clone()),
+        Core::ConstString { ctor, .. } | Core::Reuse { ctor, .. } => out.push(ctor.0.to_string()),
         Core::Foreign(name) => out.push(name.clone()),
-        Core::Lam { fn_id, .. } | Core::ClosureIs { fn_id, .. } => out.push(fn_id.0.clone()),
+        Core::Lam { fn_id, .. } | Core::ClosureIs { fn_id, .. } => out.push(fn_id.0.to_string()),
         Core::App(h, args) => {
             unit_mentions(h, out);
             for a in args {
@@ -9782,7 +10136,7 @@ fn unit_mentions(e: &Core, out: &mut Vec<String>) {
 fn strip_dead_ev_checks(program: &mut Program, foreign: &[FnDef]) -> bool {
     let mut defined: HashSet<String> = HashSet::new();
     for f in program.fns.iter().chain(foreign.iter()) {
-        defined.insert(f.id.0.clone());
+        defined.insert(f.id.0.to_string());
     }
     let mut may_yield: HashSet<String> = HashSet::new();
     let mut edges: Vec<(String, Vec<String>)> = Vec::new();
@@ -9794,9 +10148,9 @@ fn strip_dead_ev_checks(program: &mut Program, foreign: &[FnDef]) -> bool {
         let mut callees = Vec::new();
         collect_yield_info(&f.body, &defined, &mut direct, &mut callees);
         if direct {
-            may_yield.insert(f.id.0.clone());
+            may_yield.insert(f.id.0.to_string());
         } else if !callees.is_empty() {
-            edges.push((f.id.0.clone(), callees));
+            edges.push((f.id.0.to_string(), callees));
         }
     }
     loop {
@@ -9847,8 +10201,8 @@ fn collect_yield_info(
         Core::App(head, args) => {
             match head.as_ref() {
                 Core::Global(g, _) => {
-                    if defined.contains(&g.0) {
-                        callees.push(g.0.clone());
+                    if defined.contains(g.0.as_str()) {
+                        callees.push(g.0.to_string());
                     } else {
                         *direct = true;
                     }
@@ -9889,7 +10243,7 @@ fn expr_may_yield(e: &Core, may_yield: &HashSet<String>, defined: &HashSet<Strin
         Core::EvAllocEntry | Core::Demand(..) | Core::Foreign(_) => return true,
         Core::App(head, args) => {
             let head_yields = match head.as_ref() {
-                Core::Global(g, _) => !defined.contains(&g.0) || may_yield.contains(&g.0),
+                Core::Global(g, _) => !defined.contains(g.0.as_str()) || may_yield.contains(g.0.as_str()),
                 Core::Prim(PrimOp::Ev { op, .. }) => *op != crate::core::EvOp::IsYielding,
                 Core::Prim(_) | Core::Ctor(..) => false,
                 _ => true,
@@ -9974,7 +10328,7 @@ fn strip_yield_guards_in(
         if can_strip {
             let r_id = *r;
             let else_body = match std::mem::replace(body.as_mut(), Core::Unit) {
-                Core::If(_, _, else_b) => else_b.body,
+                Core::If(_, _, else_b) => else_b.0.body,
                 _ => unreachable!(),
             };
             if matches!(else_body.as_ref(), Core::Var(r2) if *r2 == r_id) {
@@ -10109,8 +10463,8 @@ mod prim_fold_tests {
         let cond = prim_app(eq_i64, vec![prim_app(add_i64, vec![Core::Int(3), Core::Int(4)]), Core::Int(7)]);
         let branch = Core::If(
             Box::new(cond),
-            CBranch { weight: None, body: Box::new(Core::Int(42)) },
-            CBranch { weight: None, body: Box::new(Core::Int(99)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(42)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(99)) })),
         );
         assert!(alpha_eq(&run_pass(branch), &Core::Int(42)));
     }
@@ -10229,43 +10583,43 @@ mod prim_fold_tests {
         // if flag then (if not flag then 1 else 2) else (if flag then 3 else 4) -> if flag then 2 else 4
         let nested_bool = Core::If(
             Box::new(Core::Var(flag)),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: None,
                 body: Box::new(Core::If(
                     Box::new(prim_app(PrimOp::NotBool, vec![Core::Var(flag)])),
-                    CBranch { weight: None, body: Box::new(Core::Int(1)) },
-                    CBranch { weight: None, body: Box::new(Core::Int(2)) },
+                    CBranch::new(Core::Int(1)),
+                    CBranch::new(Core::Int(2)),
                 )),
-            },
-            CBranch {
+            })),
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: None,
                 body: Box::new(Core::If(
                     Box::new(Core::Var(flag)),
-                    CBranch { weight: None, body: Box::new(Core::Int(3)) },
-                    CBranch { weight: None, body: Box::new(Core::Int(4)) },
+                    CBranch::new(Core::Int(3)),
+                    CBranch::new(Core::Int(4)),
                 )),
-            },
+            })),
         );
         let expected_bool = Core::If(
             Box::new(Core::Var(flag)),
-            CBranch { weight: None, body: Box::new(Core::Int(2)) },
-            CBranch { weight: None, body: Box::new(Core::Int(4)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(2)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(4)) })),
         );
         assert!(alpha_eq(&run_pass(nested_bool), &expected_bool));
 
         // if x == 7 then x + 3 else 0 -> if x == 7 then 10 else 0
         let eq_prop = Core::If(
             Box::new(prim_app(eq_i64, vec![Core::Var(x), Core::Int(7)])),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: None,
                 body: Box::new(prim_app(add, vec![Core::Var(x), Core::Int(3)])),
-            },
-            CBranch { weight: None, body: Box::new(Core::Int(0)) },
+            })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(0)) })),
         );
         let expected_eq = Core::If(
             Box::new(prim_app(eq_i64, vec![Core::Var(x), Core::Int(7)])),
-            CBranch { weight: None, body: Box::new(Core::Int(10)) },
-            CBranch { weight: None, body: Box::new(Core::Int(0)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(10)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(0)) })),
         );
         assert!(alpha_eq(&run_pass(eq_prop), &expected_eq));
 
@@ -10275,18 +10629,18 @@ mod prim_fold_tests {
             scrut: Box::new(Core::Var(scrut)),
             alts: vec![
                 CAlt {
-                    pat: CPat::Con { tag: 1, fields: vec![f0], classes: vec![Class::Raw] },
+                    pat: CPat::Con { tag: 1, fields: vec![f0].into(), classes: vec![Class::Raw].into() },
                     weight: None,
                     body: Box::new(Core::Case {
                         scrut: Box::new(Core::Var(scrut)),
                         alts: vec![
                             CAlt {
-                                pat: CPat::Con { tag: 0, fields: vec![], classes: vec![] },
+                                pat: CPat::Con { tag: 0, fields: vec![].into(), classes: vec![].into() },
                                 weight: None,
                                 body: Box::new(Core::Int(99)),
                             },
                             CAlt {
-                                pat: CPat::Con { tag: 1, fields: vec![g0], classes: vec![Class::Raw] },
+                                pat: CPat::Con { tag: 1, fields: vec![g0].into(), classes: vec![Class::Raw].into() },
                                 weight: None,
                                 body: Box::new(prim_app(add, vec![Core::Var(g0), Core::Int(1)])),
                             },
@@ -10294,7 +10648,7 @@ mod prim_fold_tests {
                     }),
                 },
                 CAlt {
-                    pat: CPat::Con { tag: 0, fields: vec![], classes: vec![] },
+                    pat: CPat::Con { tag: 0, fields: vec![].into(), classes: vec![].into() },
                     weight: None,
                     body: Box::new(Core::Int(0)),
                 },
@@ -10304,12 +10658,12 @@ mod prim_fold_tests {
             scrut: Box::new(Core::Var(scrut)),
             alts: vec![
                 CAlt {
-                    pat: CPat::Con { tag: 1, fields: vec![f0], classes: vec![Class::Raw] },
+                    pat: CPat::Con { tag: 1, fields: vec![f0].into(), classes: vec![Class::Raw].into() },
                     weight: None,
                     body: Box::new(prim_app(add, vec![Core::Var(f0), Core::Int(1)])),
                 },
                 CAlt {
-                    pat: CPat::Con { tag: 0, fields: vec![], classes: vec![] },
+                    pat: CPat::Con { tag: 0, fields: vec![].into(), classes: vec![].into() },
                     weight: None,
                     body: Box::new(Core::Int(0)),
                 },
@@ -10334,29 +10688,29 @@ mod prim_fold_tests {
         // if a < b then (if a >= b then 99 else (if b > a then 7 else 88)) else 7  ->  7
         let implied = Core::If(
             Box::new(prim_app(lt_i64, vec![Core::Var(a), Core::Var(b)])),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: None,
                 body: Box::new(Core::If(
                     Box::new(prim_app(ge_i64, vec![Core::Var(a), Core::Var(b)])),
-                    CBranch { weight: None, body: Box::new(Core::Int(99)) },
-                    CBranch {
+                    CBranch::new(Core::Int(99)),
+                    CBranch(Box::new(crate::core::CBranchInner {
                         weight: None,
                         body: Box::new(Core::If(
                             Box::new(prim_app(gt_i64, vec![Core::Var(b), Core::Var(a)])),
-                            CBranch { weight: None, body: Box::new(Core::Int(7)) },
-                            CBranch { weight: None, body: Box::new(Core::Int(88)) },
+                            CBranch::new(Core::Int(7)),
+                            CBranch::new(Core::Int(88)),
                         )),
-                    },
+                    })),
                 )),
-            },
-            CBranch { weight: None, body: Box::new(Core::Int(7)) },
+            })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(7)) })),
         );
         assert!(alpha_eq(&run_pass(implied), &Core::Int(7)));
 
         // Branch equality propagation (`if a == b then (a - b) + (b ^ a) else 1`) -> `if a == b then 0 else 1`
         let eq_zero = Core::If(
             Box::new(prim_app(eq_i64, vec![Core::Var(a), Core::Var(b)])),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: None,
                 body: Box::new(prim_app(
                     add_i64,
@@ -10365,13 +10719,13 @@ mod prim_fold_tests {
                         prim_app(xor_i64, vec![Core::Var(b), Core::Var(a)]),
                     ],
                 )),
-            },
-            CBranch { weight: None, body: Box::new(Core::Int(1)) },
+            })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(1)) })),
         );
         let expected_eq_zero = Core::If(
             Box::new(prim_app(eq_i64, vec![Core::Var(a), Core::Var(b)])),
-            CBranch { weight: None, body: Box::new(Core::Int(0)) },
-            CBranch { weight: None, body: Box::new(Core::Int(1)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(0)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(1)) })),
         );
         assert!(alpha_eq(&run_pass(eq_zero), &expected_eq_zero));
 
@@ -10465,44 +10819,44 @@ mod prim_fold_tests {
         let cmp_ab = prim_app(eq_i64, vec![prim_app(nat_cmp, vec![Core::Var(a), Core::Var(b)]), Core::Int(0)]);
         let nested_nat_cmp = Core::If(
             Box::new(cmp_ab.clone()),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: None,
                 body: Box::new(Core::If(
                     Box::new(cmp_ab.clone()),
-                    CBranch { weight: None, body: Box::new(nat7.clone()) },
-                    CBranch { weight: None, body: Box::new(Core::ConstBig { nat: true, digits: "99".into() }) },
+                    CBranch::new(nat7.clone()),
+                    CBranch::new(Core::ConstBig { nat: true, digits: "99".into() }),
                 )),
-            },
-            CBranch { weight: None, body: Box::new(Core::ConstBig { nat: true, digits: "3".into() }) },
+            })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::ConstBig { nat: true, digits: "3".into() }) })),
         );
         let expected_nat_cmp = Core::If(
             Box::new(cmp_ab),
-            CBranch { weight: None, body: Box::new(nat7) },
-            CBranch { weight: None, body: Box::new(Core::ConstBig { nat: true, digits: "3".into() }) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(nat7) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::ConstBig { nat: true, digits: "3".into() }) })),
         );
         assert!(alpha_eq(&run_pass(nested_nat_cmp), &expected_nat_cmp));
 
         // Short-circuit `&&` (`If(a == 7, b == 3, false)`) propagates both constants into `then`:
         let conj_cond = Core::If(
             Box::new(prim_app(eq_i64, vec![Core::Var(a), Core::Int(7)])),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: None,
                 body: Box::new(prim_app(eq_i64, vec![Core::Var(b), Core::Int(3)])),
-            },
-            CBranch { weight: None, body: Box::new(Core::Bool(false)) },
+            })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Bool(false)) })),
         );
         let conj_if = Core::If(
             Box::new(conj_cond.clone()),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: None,
                 body: Box::new(prim_app(add_i64, vec![Core::Var(a), Core::Var(b)])),
-            },
-            CBranch { weight: None, body: Box::new(Core::Int(0)) },
+            })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(0)) })),
         );
         let expected_conj = Core::If(
             Box::new(conj_cond),
-            CBranch { weight: None, body: Box::new(Core::Int(10)) },
-            CBranch { weight: None, body: Box::new(Core::Int(0)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(10)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(0)) })),
         );
         assert!(alpha_eq(&run_pass(conj_if), &expected_conj));
 
@@ -10511,12 +10865,12 @@ mod prim_fold_tests {
             scrut: Box::new(Core::Var(a)),
             alts: vec![
                 CAlt {
-                    pat: CPat::Con { tag: 0, fields: vec![LocalId(5)], classes: vec![Class::Raw] },
+                    pat: CPat::Con { tag: 0, fields: vec![LocalId(5)].into(), classes: vec![Class::Raw].into() },
                     weight: None,
                     body: Box::new(Core::Int(42)),
                 },
                 CAlt {
-                    pat: CPat::Con { tag: 1, fields: vec![], classes: vec![] },
+                    pat: CPat::Con { tag: 1, fields: vec![].into(), classes: vec![].into() },
                     weight: None,
                     body: Box::new(Core::Int(42)),
                 },
@@ -10556,7 +10910,7 @@ mod prim_fold_tests {
         let nat_eq_cond = prim_app(eq_i64, vec![prim_app(nat_cmp, vec![Core::Var(a), Core::Var(b)]), Core::Int(0)]);
         let nat_alias_if = Core::If(
             Box::new(nat_eq_cond.clone()),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: None,
                 body: Box::new(Core::Let(
                     LocalId(9),
@@ -10564,8 +10918,8 @@ mod prim_fold_tests {
                     Box::new(prim_app(nat_sub, vec![Core::Var(a), Core::Var(b)])),
                     Box::new(Core::Var(LocalId(9))),
                 )),
-            },
-            CBranch { weight: None, body: Box::new(Core::ConstBig { nat: true, digits: "7".into() }) },
+            })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::ConstBig { nat: true, digits: "7".into() }) })),
         );
         let mut nat_classes = HashMap::new();
         nat_classes.insert(a, Class::TObj);
@@ -10827,21 +11181,21 @@ mod int_domain_tests {
         // 3. Path-sensitive bitmask guard: `if (x & 3) == 0 then (if (x & 1) == 0 then 1 else 2) else 3` -> `2` eliminated!
         let bitmask_guard = Core::If(
             Box::new(prim_app(eq_u64, vec![prim_app(and_u64, vec![Core::Var(x), Core::Int(3)]), Core::Int(0)])),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: None,
                 body: Box::new(Core::If(
                     Box::new(prim_app(eq_u64, vec![prim_app(and_u64, vec![Core::Var(x), Core::Int(1)]), Core::Int(0)])),
-                    CBranch { weight: None, body: Box::new(Core::Int(1)) },
-                    CBranch { weight: None, body: Box::new(Core::Int(2)) },
+                    CBranch::new(Core::Int(1)),
+                    CBranch::new(Core::Int(2)),
                 )),
-            },
-            CBranch { weight: None, body: Box::new(Core::Int(3)) },
+            })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(3)) })),
         );
         let out_bitmask = run_pass_with_classes(bitmask_guard, classes.clone());
         let expected_bitmask = Core::If(
             Box::new(prim_app(eq_u64, vec![prim_app(and_u64, vec![Core::Var(x), Core::Int(3)]), Core::Int(0)])),
-            CBranch { weight: None, body: Box::new(Core::Int(1)) },
-            CBranch { weight: None, body: Box::new(Core::Int(3)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(1)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(3)) })),
         );
         assert!(alpha_eq(&out_bitmask, &expected_bitmask), "expected bitmask guard elimination, got {out_bitmask:?}");
 
@@ -10850,22 +11204,22 @@ mod int_domain_tests {
         //    Also `if x < 16 (U64) then (x & 0x0f) else 0` -> `x` in then branch!
         let range_guard = Core::If(
             Box::new(prim_app(le_i64, vec![Core::Var(n), Core::Int(64)])),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: None,
                 body: Box::new(Core::If(
                     Box::new(prim_app(lt_i64, vec![Core::Var(x), Core::Var(n)])),
-                    CBranch {
+                    CBranch(Box::new(crate::core::CBranchInner {
                         weight: None,
                         body: Box::new(Core::If(
                             Box::new(prim_app(lt_i64, vec![Core::Var(x), Core::Int(64)])),
-                            CBranch { weight: None, body: Box::new(Core::Int(1)) },
-                            CBranch { weight: None, body: Box::new(Core::Int(2)) },
+                            CBranch::new(Core::Int(1)),
+                            CBranch::new(Core::Int(2)),
                         )),
-                    },
-                    CBranch { weight: None, body: Box::new(Core::Int(3)) },
+                    })),
+                    CBranch::new(Core::Int(3)),
                 )),
-            },
-            CBranch { weight: None, body: Box::new(Core::Int(4)) },
+            })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(4)) })),
         );
         let out_range = run_pass_with_classes(range_guard, classes.clone());
         let text = format!("{out_range:?}");
@@ -10874,17 +11228,17 @@ mod int_domain_tests {
         // 5. Unsigned bound `x < 16` implies `x & 0x0f == x` via reduced product.
         let u_mask = Core::If(
             Box::new(prim_app(lt_u64, vec![Core::Var(x), Core::Int(16)])),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: None,
                 body: Box::new(prim_app(and_u64, vec![Core::Var(x), Core::Int(0x0f)])),
-            },
-            CBranch { weight: None, body: Box::new(Core::Int(0)) },
+            })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(0)) })),
         );
         let out_u_mask = run_pass_with_classes(u_mask, classes.clone());
         let expected_u_mask = Core::If(
             Box::new(prim_app(lt_u64, vec![Core::Var(x), Core::Int(16)])),
-            CBranch { weight: None, body: Box::new(Core::Var(x)) },
-            CBranch { weight: None, body: Box::new(Core::Int(0)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Var(x)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(0)) })),
         );
         assert!(alpha_eq(&out_u_mask, &expected_u_mask), "expected x < 16 to prove x & 0xf == x, got {out_u_mask:?}");
 
@@ -10895,8 +11249,8 @@ mod int_domain_tests {
             Box::new(prim_app(PrimOp::Bytes(BytesOp::LenI64), vec![Core::Var(b)])),
             Box::new(Core::If(
                 Box::new(prim_app(ge_i64, vec![Core::Var(y), Core::Int(0)])),
-                CBranch { weight: None, body: Box::new(Core::Int(1)) },
-                CBranch { weight: None, body: Box::new(Core::Int(2)) },
+                CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(1)) })),
+                CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Int(2)) })),
             )),
         );
         let out_len = run_pass_with_classes(len_guard, classes.clone());
@@ -11247,15 +11601,15 @@ mod join_copy_tests {
         let inner = JoinId(4);
         let external = JoinId(77);
         let original = Core::Join {
-            id: outer, params: Vec::new(),
+            id: outer, params: Vec::new().into(),
             body: Box::new(Core::Jump { id: external, args: Vec::new() }),
             rest: Box::new(Core::Join {
-                id: inner, params: Vec::new(),
+                id: inner, params: Vec::new().into(),
                 body: Box::new(Core::Jump { id: outer, args: Vec::new() }),
                 rest: Box::new(Core::If(
                     Box::new(Core::Var(LocalId(0))),
-                    CBranch { weight: None, body: Box::new(Core::Jump { id: inner, args: Vec::new() }) },
-                    CBranch { weight: None, body: Box::new(Core::Jump { id: external, args: Vec::new() }) },
+                    CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Jump { id: inner, args: Vec::new() }) })),
+                    CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Jump { id: external, args: Vec::new() }) })),
                 )),
             }),
         };

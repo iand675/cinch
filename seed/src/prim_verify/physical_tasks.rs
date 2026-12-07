@@ -441,12 +441,14 @@ fn physical_find_core_site<'a>(expression: &'a Core, address: usize) -> Option<&
             find(value).or_else(|| find(body)),
         Core::If(test, yes, no) => find(test).or_else(|| find(&yes.body)).or_else(|| find(&no.body)),
         Core::Case { scrut, alts } => find(scrut).or_else(|| alts.iter().find_map(|alt| find(&alt.body))),
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Jump { args: env, .. }
+        Core::Lam { env, .. } | Core::InstDict(_, env, _)
         | Core::Reuse { args: env, .. } | Core::DeclsQuote { holes: env, .. } => env.iter().find_map(find),
+        Core::Jump { args: env, .. } => env.iter().find_map(find),
         Core::DictProj(child, ..) | Core::Proj(child, _) | Core::Demand(child, _)
         | Core::LazyInit(_, child) | Core::BoxInit(_, child, _) | Core::BoxGet(child, _)
         | Core::BoxClear(child, _) | Core::RefSet(_, child, _) | Core::Dup(_, _, child)
-        | Core::Drop(_, _, child) | Core::Release { body: child, .. } => find(child),
+        | Core::Drop(_, _, child) => find(child),
+        Core::Release(rel) => { let child = &rel.body; find(child) },
         Core::Quote { holes, body, .. } => holes.iter().find_map(find)
             .or_else(|| body.as_deref().and_then(find)),
         _ => None,
@@ -496,7 +498,7 @@ fn physical_callback_type(registry: &UfRegistry, closure: &CoreVal,
             }
         }
         CoreVal::Function(name) => {
-            let worker = crate::core::GlobalId(name.clone());
+            let worker = crate::core::GlobalId(name.clone().into());
             let original = production.original_unit(&worker)?;
             match production.source_header().checked_closure_type(original) {
                 Ok(ty) => ty,
@@ -583,7 +585,7 @@ fn physical_apply_callback(g: &mut SemGraph, closure: &CoreVal, argument: CoreVa
         CoreVal::BoundFunction { name, captured, .. } => (name, captured.as_slice()),
         _ => return Err("native runtime callback is not an actual resolved closure".into()),
     };
-    let worker = production.definition(&crate::core::GlobalId(name.clone()))?;
+    let worker = production.definition(&crate::core::GlobalId(name.clone().into()))?;
     let constructor = worker.ctor.is_some()
         || matches!(worker.prim.as_ref(), Some(PrimOp::Value(ValOp::Construct { .. })));
     if !constructor && (worker.prim.is_some() || worker.meta.prim_body) {
@@ -597,7 +599,7 @@ fn physical_apply_callback(g: &mut SemGraph, closure: &CoreVal, argument: CoreVa
         .ok_or("runtime callback lost its actual producing callsite")?;
     record_physical_protocol_invocation(g, registry, production, caller, expression,
         worker, &expanded, reach, true, dma)?;
-    if visiting.contains(&worker.id.0) {
+    if visiting.contains(worker.id.0.as_str()) {
         return Err(format!("actual runtime callback {} needs its recursive invocation-domain proof", worker.id.0));
     }
     if !constructor {
@@ -606,7 +608,7 @@ fn physical_apply_callback(g: &mut SemGraph, closure: &CoreVal, argument: CoreVa
     let ownership = begin_physical_closure_call(g, registry, closure, worker, &expanded,
         reach, production, dma)?;
     let frame = enter_physical_callback(g, registry, &worker.id, reach, &expanded)?;
-    visiting.insert(worker.id.0.clone());
+    visiting.insert(worker.id.0.to_string());
     let environment = expanded.iter().enumerate()
         .map(|(slot, value)| (LocalId(slot), value.clone())).collect();
     let callback_pod = PodContext { proof_owner: Some(&worker.id), proof_site: None,
@@ -621,7 +623,7 @@ fn physical_apply_callback(g: &mut SemGraph, closure: &CoreVal, argument: CoreVa
             primitives, definitions, signatures, inlinable, callback_pod, visiting, word_bits,
             registry, false)
     };
-    visiting.remove(&worker.id.0);
+    visiting.remove(worker.id.0.as_str());
     match result {
         Ok(result) => {
             if let Err(error) = finish_physical_closure_call(g, registry, ownership,

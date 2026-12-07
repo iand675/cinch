@@ -65,6 +65,66 @@ fn utf8_bounded_spans_preserve_exact_fringe_and_alias_semantics() {
     run(include_str!("fixtures/utf8-span-controls.cinch"));
 }
 
+/// Whole-buffer checks agree with Rust for every byte pair and mixed-width scalar boundaries.
+#[test]
+fn utf8_validation_and_first_error_agree_with_rust() {
+    fn observe(input: &[u8]) -> u64 {
+        match std::str::from_utf8(input) {
+            Ok(_) => 1,
+            Err(error) => 2 + error.valid_up_to() as u64,
+        }
+    }
+
+    let mut expected = 0u64;
+    let mut buffer = [0; 48];
+    for pair in 0..=u16::MAX {
+        let start = usize::from(pair % 33);
+        buffer[start..start + 2].copy_from_slice(&pair.to_le_bytes());
+        expected = expected
+            .wrapping_mul(1099511628211)
+            .wrapping_add(observe(&buffer));
+        buffer[start..start + 2].fill(0);
+    }
+
+    let vectors: &[&[u8]] = &[
+        b"",
+        b"\xc2\x80",
+        b"\xdf\xbf",
+        b"\xe0\xa0\x80",
+        b"\xed\x9f\xbf",
+        b"\xee\x80\x80",
+        b"\xf0\x90\x80\x80",
+        b"\xf4\x8f\xbf\xbf",
+        b"\xc0\xbf",
+        b"\xe0\x9f\xbf",
+        b"\xed\xa0\x80",
+        b"\xf0\x8f\xbf\xbf",
+        b"\xf4\x90\x80\x80",
+        b"\xf5\x80\x80\x80",
+        b"\xf0\x90A\x80",
+        b"\xc2\xa2\xe2\x82\xac\xf0\x9f\x9a\x80",
+    ];
+    let mut cases = String::new();
+    for vector in vectors {
+        for width in 0..=vector.len() {
+            let partial = &vector[..width];
+            let literal = partial.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+            let mut input = [0; 16].to_vec();
+            input.extend_from_slice(partial);
+            let final_code = observe(&input);
+            input.resize(48, 0);
+            let padded_code = observe(&input);
+            cases.push_str(&format!(
+                " && vector-ok (bytes-from-u8s [{literal}]) {final_code} {padded_code}"
+            ));
+        }
+    }
+
+    run(&include_str!("fixtures/utf8-validation-consumer.cinch")
+        .replace("PAIR_CHECKSUM", &expected.to_string())
+        .replace("VECTOR_CASES", &cases));
+}
+
 /// Every byte-layer declaration, constructor and arithmetic helper has canonical documentation.
 #[test]
 fn utf8_declarations_have_canonical_documentation() {

@@ -327,6 +327,22 @@ module Cinch.Load where
       (string-concat-all [owner, ".", text (field "name" row)]) <> method-exports owner rest
     other -> []
 
+  exported-instance-local :: String -> String
+  exported-instance-local identity =
+    let bs = string-to-bytes identity in
+    let n = bytes-len bs in
+    case final-dot bs n of
+      Some at | at + 1 < n ->
+        (case string-from-bytes (bytes-slice bs (at + 1) n) of Some local -> local; None -> identity)
+      other -> identity
+
+  exported-instance-rows :: Json -> List (String, String, String)
+  exported-instance-rows rows = case rows of
+    JArr row rest ->
+      let id = text (field "id" row) in
+      (exported-instance-local id, "instance", id) : (exported-instance-rows rest)
+    other -> []
+
   signature-exports :: Json -> List (String, String, String)
   signature-exports rows = case rows of
     JArr row rest -> named-exports (field "exports" row) "signature" (text (field "identity" row))

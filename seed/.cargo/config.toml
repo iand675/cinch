@@ -2,9 +2,11 @@
 # Keep local compiler builds to one worker. Full suites must also run one
 # at a time; separate Cargo processes do not share this worker limit.
 jobs = 1
-# One Cargo worker may otherwise launch several LLVM code-generation
-# workers inside rustc. Keep that layer serial as well.
-rustflags = ["-C", "codegen-units=1"]
+# Splitting the large `cinch` crate across 32 codegen units keeps each
+# LLVM module small (cutting peak rustc RSS from ~8.4 GiB to ~3.4 GiB),
+# while `jobs = 1` above keeps LLVM codegen workers serial via Cargo's
+# jobserver.
+rustflags = ["-C", "codegen-units=32"]
 
 # Cargo runs the test binaries with a larger default thread stack.
 #

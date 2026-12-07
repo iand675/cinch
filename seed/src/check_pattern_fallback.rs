@@ -214,8 +214,7 @@ impl Checker {
     }
 
     fn matrix_fallback_scope_matches(&self, frame: &MatrixFallback, expected: &Ty) -> bool {
-        self.ev_writes.len() == frame.writes
-            && self.uni.zonk(expected) == frame.type_key[0]
+        self.uni.zonk(expected) == frame.type_key[0]
             && self.matrix_fallback_types(&frame.rows, &frame.types, &frame.expected)
                 .zip(&frame.type_key).all(|(now, previous)| self.uni.zonk(now) == *previous)
     }
@@ -276,11 +275,10 @@ impl Checker {
         let mut free = Vec::new();
         free_locals(&body, &mut Vec::new(), &mut free);
         let mut frame = frame.borrow_mut();
-        if candidate && !scope_read && writes == self.ev_writes.len()
-            && self.matrix_fallback_scope_matches(&frame, expected)
-            && free.iter().all(|local| frame.outer.contains(local))
-            && matrix_body_is_settled(&body)
-        {
+        let scope_matches = self.matrix_fallback_scope_matches(&frame, expected);
+        let free_ok = free.iter().all(|local| frame.outer.contains(local));
+        let settled = self.matrix_body_is_settled(&body, &frame.outer, frame.usage_boundary);
+        if candidate && !scope_read && scope_matches && free_ok && settled {
             let (outer_uses, inner_uses): (HashMap<_, _>, HashMap<_, _>) = uses.into_iter()
                 .partition(|(local, _)| local.0 < frame.usage_boundary);
             for (local, usage) in &outer_uses {
@@ -291,6 +289,58 @@ impl Checker {
         } else {
             for (local, usage) in uses { self.uses.entry(local).or_default().seq_add(&usage); }
             Ok(body)
+        }
+    }
+
+    // Deferred proof dictionaries and quotation authority must not be decided
+    // after the observation scope has closed. Ordinary dictionary holes whose
+    // scope is confined to outer or fallback-local binders (with no evidence
+    // index) resolve identically from every branch and can share one Join.
+    fn matrix_body_is_settled(&self, body: &ECore, outer: &HashSet<LocalId>, usage_boundary: usize) -> bool {
+        match body {
+            ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_)
+            | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Lit(_) | ECore::Bool(_)
+            | ECore::Unit | ECore::Var(_) | ECore::Global(..) | ECore::Ctor(..) | ECore::Prim(_)
+            | ECore::Fault | ECore::LazyAlloc | ECore::BoxAlloc => true,
+            ECore::Hole(id) => self.wants.iter().find(|w| w.id == *id).is_some_and(|w| {
+                w.evidence_index.is_none()
+                    && w.scope.iter().all(|(local, _)| outer.contains(local) || local.0 >= usage_boundary)
+            }),
+            ECore::Lam { body, .. } => self.matrix_body_is_settled(body, outer, usage_boundary),
+            ECore::Let(_, value, rest) => {
+                self.matrix_body_is_settled(value, outer, usage_boundary)
+                    && self.matrix_body_is_settled(rest, outer, usage_boundary)
+            }
+            ECore::LitFold { body, .. } => self.matrix_body_is_settled(body, outer, usage_boundary),
+            ECore::App(head, args) => {
+                self.matrix_body_is_settled(head, outer, usage_boundary)
+                    && args.iter().all(|a| self.matrix_body_is_settled(a, outer, usage_boundary))
+            }
+            ECore::InstDict(_, args, _, _) => {
+                args.iter().all(|a| self.matrix_body_is_settled(a, outer, usage_boundary))
+            }
+            ECore::DictProj(value, ..) | ECore::Proj(value, ..)
+            | ECore::Demand(value, _) | ECore::LazyInit(_, value) | ECore::BoxInit(_, value, _)
+            | ECore::BoxGet(value, _) | ECore::BoxClear(value, _) | ECore::RefSet(_, value, _) => {
+                self.matrix_body_is_settled(value, outer, usage_boundary)
+            }
+            ECore::If(test, yes, no) => {
+                self.matrix_body_is_settled(test, outer, usage_boundary)
+                    && self.matrix_body_is_settled(&yes.body, outer, usage_boundary)
+                    && self.matrix_body_is_settled(&no.body, outer, usage_boundary)
+            }
+            ECore::Case { scrut, alts } => {
+                self.matrix_body_is_settled(scrut, outer, usage_boundary)
+                    && alts.iter().all(|alt| self.matrix_body_is_settled(&alt.body, outer, usage_boundary))
+            }
+            ECore::Join { body, rest, .. } => {
+                self.matrix_body_is_settled(body, outer, usage_boundary)
+                    && self.matrix_body_is_settled(rest, outer, usage_boundary)
+            }
+            ECore::Jump { args, .. } => {
+                args.iter().all(|a| self.matrix_body_is_settled(a, outer, usage_boundary))
+            }
+            _ => false,
         }
     }
 }
@@ -308,29 +358,6 @@ fn matrix_guard_may_observe_write(body: &ECore) -> bool {
         ECore::Case { scrut, alts } => matrix_guard_may_observe_write(scrut)
             || alts.iter().any(|alt| matrix_guard_may_observe_write(&alt.body)),
         _ => true,
-    }
-}
-
-// Deferred proof dictionaries and quotation authority must not be decided
-// after the observation scope has closed. Keep those genuine source checks
-// local rather than assuming an unresolved hole is context-independent.
-fn matrix_body_is_settled(body: &ECore) -> bool {
-    match body {
-        ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_)
-        | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Lit(_) | ECore::Bool(_)
-        | ECore::Unit | ECore::Var(_) | ECore::Global(..) | ECore::Ctor(..) | ECore::Prim(_) => true,
-        ECore::Let(_, value, rest) => matrix_body_is_settled(value) && matrix_body_is_settled(rest),
-        ECore::LitFold { body, .. } => matrix_body_is_settled(body),
-        ECore::App(head, args) => matrix_body_is_settled(head) && args.iter().all(matrix_body_is_settled),
-        ECore::InstDict(_, args, _, _) => args.iter().all(matrix_body_is_settled),
-        ECore::DictProj(value, ..) | ECore::Proj(value, ..) => matrix_body_is_settled(value),
-        ECore::If(test, yes, no) => matrix_body_is_settled(test)
-            && matrix_body_is_settled(&yes.body) && matrix_body_is_settled(&no.body),
-        ECore::Case { scrut, alts } => matrix_body_is_settled(scrut)
-            && alts.iter().all(|alt| matrix_body_is_settled(&alt.body)),
-        ECore::Join { body, rest, .. } => matrix_body_is_settled(body) && matrix_body_is_settled(rest),
-        ECore::Jump { args, .. } => args.iter().all(matrix_body_is_settled),
-        _ => false,
     }
 }
 

@@ -43,12 +43,16 @@ fn find_retained_node<'a>(expression: &'a Core, predicate: &impl Fn(&Core) -> bo
             find(value).or_else(|| find(body)),
         Core::If(test, yes, no) => find(test).or_else(|| find(&yes.body)).or_else(|| find(&no.body)),
         Core::Case { scrut, alts } => find(scrut).or_else(|| alts.iter().find_map(|alt| find(&alt.body))),
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Jump { args: env, .. }
-        | Core::Reuse { args: env, .. } | Core::DeclsQuote { holes: env, .. } => env.iter().find_map(find),
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            env.iter().find_map(find)
+        }
+        Core::Jump { args: env, .. } => env.iter().find_map(find),
+        Core::DeclsQuote { holes, .. } => holes.iter().find_map(find),
         Core::DictProj(child, ..) | Core::Proj(child, _) | Core::Demand(child, _)
         | Core::LazyInit(_, child) | Core::BoxInit(_, child, _) | Core::BoxGet(child, _)
         | Core::BoxClear(child, _) | Core::RefSet(_, child, _) | Core::Dup(_, _, child)
-        | Core::Drop(_, _, child) | Core::Release { body: child, .. } => find(child),
+        | Core::Drop(_, _, child) => find(child),
+        Core::Release(rel) => find(&rel.body),
         Core::Quote { holes, body, .. } => holes.iter().find_map(find)
             .or_else(|| body.as_deref().and_then(find)),
         _ => None,
@@ -124,7 +128,7 @@ impl ProductionProofAttachment for ProductionProbe {
                 literal_caller.id);
         }
         for (original, expected, protocol) in &self.checks {
-            let identity = GlobalId((*original).to_owned());
+            let identity = GlobalId((*original).into());
             let mut copies = Vec::new();
             for origin in view.origins().entries().iter().filter(|origin| origin.original() == &identity) {
                 copies.push(view.definition(origin.residual()).expect("actual retained assertion definition"));

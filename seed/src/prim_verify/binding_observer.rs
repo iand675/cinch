@@ -196,10 +196,10 @@ pub fn build_core_binding_obligation_with_context(
 
     let program = context.program();
     let all_fns: HashMap<_, _> = program.fns.iter().filter(|function| function.ctor.is_none())
-        .map(|function| (function.id.0.clone(), function)).collect();
+        .map(|function| (function.id.0.to_string(), function)).collect();
     let primitives = collect_program_prim_bodies(program);
     let tags: HashMap<_, _> = program.fns.iter().filter_map(|function| match function.ctor {
-        Some((tag, 0)) => Some((function.id.0.clone(), tag as u64)),
+        Some((tag, 0)) => Some((function.id.0.to_string(), tag as u64)),
         _ => None,
     }).collect();
     let pod = PodContext { layouts: &program.value_layouts, ctor_tags: &tags,
@@ -241,7 +241,7 @@ pub fn build_core_binding_obligation_with_context(
     uf.implementation_names = Some(BTreeSet::new());
     let mut memory = DmaMem::default();
     let reach = graph.bool_const(true);
-    let mut visiting = HashSet::from([request.owner.0.clone()]);
+    let mut visiting = HashSet::from([request.owner.0.to_string()]);
     let signatures = HashMap::new();
     let inlinable = HashSet::new();
     for (local, rhs) in selected {

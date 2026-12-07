@@ -1773,7 +1773,7 @@ impl<'a> Parser<'a> {
                 ));
             }
             let eq = self.parse_equation_rest(name, true)?;
-            let decl = Decl::Equation { modifier, eq };
+            let decl = Decl::Equation { modifier, eq: std::sync::Arc::new(eq) };
             Ok(match name_tm {
                 Some(t) => Decl::NameSpliced { name_tm: Box::new(t), inner: Box::new(decl) },
                 None => decl,
@@ -1831,6 +1831,7 @@ impl<'a> Parser<'a> {
                     // operator `|` (surface grammar local amendments
                     // section 6: the contextual Pipe rule).
                     Tok::Pipe => "|".to_string(),
+                    Tok::Dollar => "$".to_string(),
                     t => {
                         return Err(self.err(format!(
                             "expected an operator name in parentheses, found {}",
@@ -2191,6 +2192,7 @@ impl<'a> Parser<'a> {
                         // local amendments section 6): a bare `|` in
                         // operator-name position is the operator `|`.
                         Tok::Pipe => "|".to_string(),
+                        Tok::Dollar => "$".to_string(),
                         t => {
                             return Err(p.err(format!(
                                 "expected an operator name in parentheses, found {}",
@@ -2888,7 +2890,7 @@ impl<'a> Parser<'a> {
                     });
                     out.push(Decl::Equation {
                         modifier: Some(Name::new("proof", m.span)),
-                        eq: Equation {
+                        eq: std::sync::Arc::new(Equation {
                             name,
                             pats,
                             guard: None,
@@ -2896,7 +2898,7 @@ impl<'a> Parser<'a> {
                             locals: Vec::new(),
                             attrs: Vec::new(),
                             span,
-                        },
+                        }),
                     });
                 }
                 other => out.push(other),
@@ -3167,6 +3169,10 @@ impl<'a> Parser<'a> {
                 Tok::Pipe => {
                     self.bump();
                     ops.push(Name::new("|", op_span));
+                }
+                Tok::Dollar => {
+                    self.bump();
+                    ops.push(Name::new("$", op_span));
                 }
                 t => {
                     return Err(self.err(format!(
@@ -3570,7 +3576,7 @@ impl<'a> Parser<'a> {
                 "memo bindings (`~ pattern = term`) are not supported in the bootstrap slice",
             )),
             Tok::If => self.parse_if(),
-            Tok::Case => self.parse_case(),
+            Tok::Case | Tok::Do => self.parse_annotation(),
             // `forget p from e`, `narrow e to T with w`, and `by <tactic>`
             // are contextual forms at term start: `forget`/`from`/`narrow`/`by`
             // stay ordinary names everywhere else (patterns, argument spines,
@@ -3583,7 +3589,6 @@ impl<'a> Parser<'a> {
             }
             Tok::VarId(s) if s == "assert" && self.starts_assert_by() => self.parse_assert_by(),
             Tok::VarId(s) if s == "have" && self.starts_have_by() => self.parse_have_by(),
-            Tok::Do => self.parse_do(),
             Tok::Handle => self.parse_handle(),
             Tok::With => self.parse_with(),
             Tok::Forall => Err(self.err(
@@ -4498,14 +4503,14 @@ impl<'a> Parser<'a> {
                     }
                     tokens.push(Token { tok: Tok::RParen, span, virtual_: false });
                     terms.push(Term::MacroCall {
-                        path,
-                        args: TokenTree {
+                        path: Box::new(path),
+                        args: Box::new(TokenTree {
                             tokens,
                             span,
                             lexical: None,
                             globals: None,
                             declarations: None,
-                        },
+                        }),
                         span,
                     });
                 }
@@ -4540,7 +4545,7 @@ impl<'a> Parser<'a> {
         };
         Ok(Term::Narrow {
             value: Box::new(value),
-            target,
+            target: Box::new(target),
             witness: Box::new(witness),
             span,
         })
@@ -4553,15 +4558,23 @@ impl<'a> Parser<'a> {
             self.bump();
             let ty = self.parse_type()?;
             let span = t.span();
-            return Ok(Term::Ann(Box::new(t), ty, span));
+            return Ok(Term::Ann(Box::new(t), Box::new(ty), span));
         }
         Ok(t)
     }
 
-    /// `application { operator, application }`, with `$` taking a full term
-    /// on its right and ending the chain.
+    /// `operand { operator, operand }`, with `$` taking a full term
+    /// on its right and ending the chain. Layout-delimited `case` and `do`
+    /// blocks act as operands directly, and other term-starting forms
+    /// (`\`, `let`, `letrec`, `if`, `handle`, `with`) are accepted as the
+    /// final right operand of any infix operator without extra parentheses.
     fn parse_infix_chain(&mut self) -> Result<Term> {
-        let mut terms = vec![self.parse_application()?];
+        let first = match self.peek_tok() {
+            Tok::Case => self.parse_case()?,
+            Tok::Do => self.parse_do()?,
+            _ => self.parse_application()?,
+        };
+        let mut terms = vec![first];
         let mut ops: Vec<Name> = Vec::new();
         loop {
             let span = self.peek().span;
@@ -4596,7 +4609,20 @@ impl<'a> Parser<'a> {
                 return Ok(Term::Infix(vec![lhs, rhs], vec![name], chain_span));
             }
             ops.push(name);
-            terms.push(self.parse_application()?);
+            match self.peek_tok() {
+                Tok::Case => terms.push(self.parse_case()?),
+                Tok::Do => terms.push(self.parse_do()?),
+                Tok::Backslash
+                | Tok::Let
+                | Tok::Letrec
+                | Tok::If
+                | Tok::Handle
+                | Tok::With => {
+                    terms.push(self.parse_term()?);
+                    break;
+                }
+                _ => terms.push(self.parse_application()?),
+            }
         }
         let span = terms[0].span();
         if ops.is_empty() {
@@ -4698,7 +4724,7 @@ impl<'a> Parser<'a> {
                     self.bump();
                     let args = self.parse_token_tree()?;
                     let span = t.span();
-                    t = Term::MacroCall { path, args, span };
+                    t = Term::MacroCall { path: Box::new(path), args: Box::new(args), span };
                 }
                 Tok::LBrace => Err(self.err(
                     "record construction must place `R { x = e, ... }` directly on a constructor name",
@@ -4810,7 +4836,9 @@ impl<'a> Parser<'a> {
                     self.bump();
                     return Ok(Term::Unit(span));
                 }
-                if (matches!(self.peek_tok(), Tok::Op(_)) || matches!(self.peek_tok(), Tok::Pipe))
+                if (matches!(self.peek_tok(), Tok::Op(_))
+                    || matches!(self.peek_tok(), Tok::Pipe)
+                    || matches!(self.peek_tok(), Tok::Dollar))
                     && matches!(self.peek_tok_at(1), Some(Tok::RParen))
                 {
                     let op = match self.bump().tok {
@@ -4818,6 +4846,7 @@ impl<'a> Parser<'a> {
                         // The contextual Pipe rule (surface grammar
                         // local amendments section 6).
                         Tok::Pipe => "|".to_string(),
+                        Tok::Dollar => "$".to_string(),
                         _ => unreachable!(),
                     };
                     self.bump();
@@ -4983,9 +5012,9 @@ impl<'a> Parser<'a> {
             cond: Box::new(c),
             then: Box::new(t),
             els: Box::new(e),
-            cond_attrs,
-            then_attrs,
-            else_attrs,
+            cond_attrs: cond_attrs.into(),
+            then_attrs: then_attrs.into(),
+            else_attrs: else_attrs.into(),
             span,
         })
     }
@@ -5147,7 +5176,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.expect(&Tok::In, "`in` after the representation scope")?;
                 let body = self.parse_term()?;
-                return Ok(Term::WithRepr { ty: *inner, inst, body: Box::new(body), span });
+                return Ok(Term::WithRepr { ty: inner, inst, body: Box::new(body), span });
             }
         }
         self.pos = saved;
@@ -5458,7 +5487,7 @@ impl<'a> Parser<'a> {
             self.expect(&Tok::Arrow, "`->` after the dependent binder")?;
             let eff = self.parse_effect_row_opt()?;
             let res = self.parse_type()?;
-            return Ok(Type::DepFun(name, Box::new(ann), mult, eff, Box::new(res), span));
+            return Ok(Type::DepFun(name, Box::new(ann), mult.map(Box::new), eff.map(Box::new), Box::new(res), span));
         }
         if self.at(&Tok::LBrace) {
             return Err(self.err(
@@ -5473,8 +5502,8 @@ impl<'a> Parser<'a> {
             let res = self.parse_type()?;
             return Ok(Type::Fun {
                 arg: Box::new(arg),
-                mult,
-                eff,
+                mult: mult.map(Box::new),
+                eff: eff.map(Box::new),
                 res: Box::new(res),
                 span,
             });
@@ -5494,7 +5523,7 @@ impl<'a> Parser<'a> {
                 // `Thunk {e}` / `Lazy {e}`: an effect row as a type argument.
                 let row = self.parse_effect_row_opt()?.expect("`{` was present");
                 let span = ty.span();
-                ty = Type::AppRow(Box::new(ty), row, span);
+                ty = Type::AppRow(Box::new(ty), Box::new(row), span);
             } else {
                 break;
             }
@@ -5915,7 +5944,7 @@ fn resolve_module_decl(d: &mut Decl, fix: &FixityTable) -> Result<()> {
             resolve_term(name_tm, fix)?;
             resolve_module_decl(inner, fix)?;
         }
-        Decl::Equation { eq, .. } => resolve_equation(eq, fix)?,
+        Decl::Equation { eq, .. } => resolve_equation(std::sync::Arc::make_mut(eq), fix)?,
         Decl::Instance(inst) => {
             resolve_type(&mut inst.target, fix)?;
             for (_, t) in &mut inst.method_sigs {
@@ -6400,9 +6429,9 @@ fn reduce(vals: &mut Vec<Term>, op: Name, span: Span) -> Result<()> {
             cond: Box::new(cond),
             then: Box::new(then),
             els: Box::new(els),
-            cond_attrs: Vec::new(),
-            then_attrs: Vec::new(),
-            else_attrs: Vec::new(),
+            cond_attrs: crate::core::CompactVec::new(),
+            then_attrs: crate::core::CompactVec::new(),
+            else_attrs: crate::core::CompactVec::new(),
             span,
         };
         if op.text == "&&" {
@@ -7010,7 +7039,7 @@ mod tests {
         match eq_body(m, "m") {
             Term::Ann(e, ty, _) => {
                 assert!(matches!(e.as_ref(), Term::Var(_)));
-                assert!(matches!(ty, Type::Con(_, _)));
+                assert!(matches!(ty.as_ref(), Type::Con(_, _)));
             }
             other => panic!("expected an annotation, got {other:?}"),
         }
@@ -7083,7 +7112,7 @@ mod tests {
             .decls
             .iter()
             .filter_map(|d| match d {
-                Decl::Equation { eq, .. } => Some(eq),
+                Decl::Equation { eq, .. } => Some(eq.as_ref()),
                 _ => None,
             })
             .collect();

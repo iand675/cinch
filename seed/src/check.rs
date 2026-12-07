@@ -251,7 +251,7 @@ impl<B> DictExpr<B> {
     fn index_with(&self, uni: &Unifier, binder: &dyn Fn(&B) -> ITerm) -> ITerm {
         let (head, types, dictionaries) = match self {
             Self::Binder(binding) => return binder(binding),
-            Self::Instance(head, dictionaries, types) => (IndexHead::Dictionary(head.0.clone()),
+            Self::Instance(head, dictionaries, types) => (IndexHead::Dictionary(head.0.to_string()),
                 types.iter().map(|ty| uni.zonk(ty)).collect(), dictionaries.iter().map(|dictionary| dictionary.index_with(uni, binder)).collect()),
             Self::Marker => (IndexHead::Marker, Vec::new(), Vec::new()),
         };
@@ -340,6 +340,10 @@ impl CheckerUnifier {
 
     fn watermarks(&self) -> crate::types::MetaWatermarks {
         self.0.borrow().watermarks()
+    }
+
+    fn reclaim_to(&self, wm: &crate::types::MetaWatermarks) {
+        self.0.borrow_mut().reclaim_to(wm);
     }
 
     fn enter_snapshot(&self) -> (crate::types::MetaWatermarks, UniRollbackGuard<'_>) {
@@ -630,8 +634,8 @@ pub(crate) fn poly_family_of(k: usize) -> String {
 /// the other's artifacts, so symbol attribution stays exact.
 pub(crate) fn poly_instance_id(method: &GlobalId) -> GlobalId {
     match method.0.rsplit_once(".poly") {
-        Some((base, n)) => GlobalId(format!("{base}.inst{n}")),
-        None => GlobalId(format!("{}.inst", method.0)),
+        Some((base, n)) => GlobalId(format!("{base}.inst{n}").into()),
+        None => GlobalId(format!("{}.inst", method.0).into()),
     }
 }
 
@@ -782,7 +786,7 @@ fn hoist_lambdas_in(e: &mut ECore, hint: &str, counter: &mut usize, fns: &mut Ve
             env.sort_by_key(|l| l.0);
             let mut fn_params = env.clone();
             fn_params.extend(params.iter().copied());
-            let id = GlobalId(format!("{hint}.lam{}", *counter));
+            let id = GlobalId(format!("{hint}.lam{}", *counter).into());
             *counter += 1;
             fns.push(HoistedFn {
                 id: id.clone(),
@@ -828,7 +832,7 @@ fn hoist_lambdas_in(e: &mut ECore, hint: &str, counter: &mut usize, fns: &mut Ve
             fn_params.extend(lam_params.iter().copied());
             let n = *counter;
             *counter += 1;
-            let id = GlobalId(format!("{hint}.poly{n}"));
+            let id = GlobalId(format!("{hint}.poly{n}").into());
             fns.push(HoistedFn {
                 id: id.clone(),
                 params: fn_params,
@@ -1204,14 +1208,14 @@ fn remap_ecore(e: &ECore, r: &Remap) -> ECore {
         },
         ECore::If(c, t, f) => ECore::If(
             Box::new(remap_ecore(c, r)),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: t.weight,
                 body: Box::new(remap_ecore(&t.body, r)),
-            },
-            CBranch {
+            })),
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: f.weight,
                 body: Box::new(remap_ecore(&f.body, r)),
-            },
+            })),
         ),
         ECore::Demand(d, t) => ECore::Demand(Box::new(remap_ecore(d, r)), r.ty(t)),
         ECore::LazyAlloc => ECore::LazyAlloc,
@@ -1544,7 +1548,7 @@ fn reify_value(v: &crate::core::Value, string_ctor: &str) -> Option<ECore> {
             if ctor == string_ctor {
                 return match fields.as_slice() {
                     [Value::Bytes(b)] => Some(ECore::ConstString {
-                        ctor: GlobalId(ctor.clone()),
+                        ctor: GlobalId(ctor.clone().into()),
                         bytes: b.borrow().clone(),
                     }),
                     _ => None,
@@ -1552,7 +1556,7 @@ fn reify_value(v: &crate::core::Value, string_ctor: &str) -> Option<ECore> {
             }
             // A compile-time value carries no types: its constructor's
             // instantiation is unrecorded.
-            let mut core = ECore::Ctor(GlobalId(ctor.clone()), Vec::new());
+            let mut core = ECore::Ctor(GlobalId(ctor.clone().into()), Vec::new());
             for f in fields {
                 core = app_spine(core, vec![reify_value(f, string_ctor)?]);
             }
@@ -1728,7 +1732,7 @@ impl<'a> LowerCx<'a> {
     }
 
     fn unit_name(&self) -> String {
-        self.unit.as_ref().map_or_else(|| "a closed expression".to_string(), |u| u.0.clone())
+        self.unit.as_ref().map_or_else(|| "a closed expression".to_string(), |u| u.0.to_string())
     }
 
     /// The class of a type at lowering. A metavariable still unbound here
@@ -1983,7 +1987,7 @@ fn ecore_has_ev(e: &ECore) -> bool {
 
 /// Whether `e` (or a transitive call to `poly_defs`) contains a type-parameterized
 /// effect label mentioning one of `tparams`.
-fn ecore_uses_poly_ev(e: &ECore, tparams: &[String], poly_defs: &HashMap<GlobalId, EvPolyDef>, uni: &Unifier) -> bool {
+fn ecore_uses_poly_ev(e: &ECore, tparams: &[String], poly_defs: &HashMap<GlobalId, Arc<EvPolyDef>>, uni: &Unifier) -> bool {
     let label_poly = |l: &EffLabel| {
         l.ty_arg.as_ref().is_some_and(|t| tparams.iter().any(|p| uni.zonk(t).mentions_param(p)))
     };
@@ -2176,8 +2180,8 @@ fn subst_ev_ecore(
         ECore::Jump { id, args } => ECore::Jump { id: *id, args: args.iter().map(go).collect() },
         ECore::If(c, t, f) => ECore::If(
             Box::new(go(c)),
-            CBranch { weight: t.weight, body: Box::new(go(&t.body)) },
-            CBranch { weight: f.weight, body: Box::new(go(&f.body)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: t.weight, body: Box::new(go(&t.body)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: f.weight, body: Box::new(go(&f.body)) })),
         ),
         ECore::Case { scrut, alts } => ECore::Case {
             scrut: Box::new(go(scrut)),
@@ -2203,6 +2207,221 @@ fn subst_ev_ecore(
             name_holes: name_holes.clone(),
         },
         other => other.clone(),
+    }
+}
+
+fn collect_ecore_locals(e: &ECore, out: &mut HashSet<LocalId>) {
+    match e {
+        ECore::Var(l) => { out.insert(*l); }
+        ECore::Let(l, v, b) => {
+            out.insert(*l);
+            collect_ecore_locals(v, out);
+            collect_ecore_locals(b, out);
+        }
+        ECore::Lam { params, body } => {
+            out.extend(params.iter().copied());
+            collect_ecore_locals(body, out);
+        }
+        ECore::PolyIntro { body, .. } => collect_ecore_locals(body, out),
+        ECore::Join { params, body, rest, .. } => {
+            out.extend(params.iter().map(|(l, _)| *l));
+            collect_ecore_locals(body, out);
+            collect_ecore_locals(rest, out);
+        }
+        ECore::Jump { args, .. } => {
+            for a in args { collect_ecore_locals(a, out); }
+        }
+        ECore::LazyInit(l, v) | ECore::BoxInit(l, v, _) | ECore::RefSet(l, v, _) => {
+            out.insert(*l);
+            collect_ecore_locals(v, out);
+        }
+        ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _)
+        | ECore::BoxGet(d, _) | ECore::BoxClear(d, _) | ECore::EffCheck(d, _)
+        | ECore::LitFold { body: d, .. }
+        | ECore::WithRepr { body: d, .. } => collect_ecore_locals(d, out),
+        ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } | ECore::Perform { args, .. } => {
+            for a in args { collect_ecore_locals(a, out); }
+        }
+        ECore::App(f, args) => {
+            collect_ecore_locals(f, out);
+            for a in args { collect_ecore_locals(a, out); }
+        }
+        ECore::HandleEvidence { handler, body, .. } => {
+            collect_ecore_locals(handler, out);
+            collect_ecore_locals(body, out);
+        }
+        ECore::If(c, t, f) => {
+            collect_ecore_locals(c, out);
+            collect_ecore_locals(&t.body, out);
+            collect_ecore_locals(&f.body, out);
+        }
+        ECore::Case { scrut, alts } => {
+            collect_ecore_locals(scrut, out);
+            for a in alts {
+                match &a.pat {
+                    CPat::Var(l, _) => { out.insert(*l); }
+                    CPat::Con { fields, .. } => { out.extend(fields.iter().copied()); }
+                    CPat::Wild => {}
+                }
+                collect_ecore_locals(&a.body, out);
+            }
+        }
+        ECore::Quote { holes, body, .. } => {
+            for h in holes { collect_ecore_locals(h, out); }
+            collect_ecore_locals(body, out);
+        }
+        ECore::DeclsQuote { holes, .. } => {
+            for h in holes { collect_ecore_locals(h, out); }
+        }
+        _ => {}
+    }
+}
+
+fn ecore_node_count_bounded(e: &ECore, limit: usize) -> usize {
+    fn go(e: &ECore, limit: usize, count: &mut usize) {
+        if *count > limit {
+            return;
+        }
+        *count += 1;
+        match e {
+            ECore::Let(_, v, b) => { go(v, limit, count); go(b, limit, count); }
+            ECore::Lam { body, .. } | ECore::PolyIntro { body, .. } | ECore::LitFold { body, .. }
+            | ECore::WithRepr { body, .. } | ECore::LazyInit(_, body) | ECore::BoxInit(_, body, _)
+            | ECore::RefSet(_, body, _) | ECore::DictProj(body, ..) | ECore::Proj(body, ..)
+            | ECore::Demand(body, _) | ECore::BoxGet(body, _) | ECore::BoxClear(body, _)
+            | ECore::EffCheck(body, _) => go(body, limit, count),
+            ECore::Join { body, rest, .. } => { go(body, limit, count); go(rest, limit, count); }
+            ECore::Jump { args, .. } | ECore::InstDict(_, args, _, _)
+            | ECore::MkClos { env: args, .. } | ECore::Perform { args, .. } => {
+                for a in args { go(a, limit, count); }
+            }
+            ECore::App(f, args) => {
+                go(f, limit, count);
+                for a in args { go(a, limit, count); }
+            }
+            ECore::HandleEvidence { handler, body, .. } => {
+                go(handler, limit, count);
+                go(body, limit, count);
+            }
+            ECore::If(c, t, f) => {
+                go(c, limit, count);
+                go(&t.body, limit, count);
+                go(&f.body, limit, count);
+            }
+            ECore::Case { scrut, alts } => {
+                go(scrut, limit, count);
+                for a in alts { go(&a.body, limit, count); }
+            }
+            ECore::Quote { holes, body, .. } => {
+                for h in holes { go(h, limit, count); }
+                go(body, limit, count);
+            }
+            ECore::DeclsQuote { holes, .. } => {
+                for h in holes { go(h, limit, count); }
+            }
+            _ => {}
+        }
+    }
+    let mut count = 0;
+    go(e, limit, &mut count);
+    count
+}
+
+fn zonk_ecore(e: &mut ECore, uni: &Unifier) {
+    match e {
+        ECore::Global(_, tys) | ECore::Ctor(_, tys) => {
+            for t in tys { *t = uni.zonk(t); }
+        }
+        ECore::MkClos { env, .. } => {
+            for a in env { zonk_ecore(a, uni); }
+        }
+        ECore::HandleEvidence { label, dispatch_slots, handler, body, body_ty, out_ty, .. } => {
+            if let Some(t) = label.ty_arg.as_mut() { **t = uni.zonk(t); }
+            for (_, tys, _) in dispatch_slots {
+                for t in tys { *t = uni.zonk(t); }
+            }
+            zonk_ecore(handler, uni);
+            zonk_ecore(body, uni);
+            *body_ty = uni.zonk(body_ty);
+            *out_ty = uni.zonk(out_ty);
+        }
+        ECore::Perform { label, args, arg_tys, ret_ty, .. } => {
+            if let Some(t) = label.ty_arg.as_mut() { **t = uni.zonk(t); }
+            for a in args { zonk_ecore(a, uni); }
+            for t in arg_tys { *t = uni.zonk(t); }
+            *ret_ty = uni.zonk(ret_ty);
+        }
+        ECore::EffCheck(inner, ty)
+        | ECore::Demand(inner, ty)
+        | ECore::BoxGet(inner, ty)
+        | ECore::BoxClear(inner, ty) => {
+            zonk_ecore(inner, uni);
+            *ty = uni.zonk(ty);
+        }
+        ECore::LitFold { body, .. } => zonk_ecore(body, uni),
+        ECore::WithRepr { body, result_ty, .. } => {
+            zonk_ecore(body, uni);
+            *result_ty = uni.zonk(result_ty);
+        }
+        ECore::DictProj(d, _, site, ty) => {
+            zonk_ecore(d, uni);
+            if let Some((_, own)) = site {
+                for t in own { *t = uni.zonk(t); }
+            }
+            *ty = uni.zonk(ty);
+        }
+        ECore::Proj(d, _, ty, before) => {
+            zonk_ecore(d, uni);
+            *ty = uni.zonk(ty);
+            for t in before { *t = uni.zonk(t); }
+        }
+        ECore::InstDict(_, args, tys, _) => {
+            for a in args { zonk_ecore(a, uni); }
+            for t in tys { *t = uni.zonk(t); }
+        }
+        ECore::App(f, args) => {
+            zonk_ecore(f, uni);
+            for a in args { zonk_ecore(a, uni); }
+        }
+        ECore::Lam { body, .. } => zonk_ecore(body, uni),
+        ECore::PolyIntro { body, ty, .. } => {
+            zonk_ecore(body, uni);
+            *ty = uni.zonk(ty);
+        }
+        ECore::Let(_, v, b) => {
+            zonk_ecore(v, uni);
+            zonk_ecore(b, uni);
+        }
+        ECore::Join { params, body, rest, .. } => {
+            for (_, ty) in params { *ty = uni.zonk(ty); }
+            zonk_ecore(body, uni);
+            zonk_ecore(rest, uni);
+        }
+        ECore::Jump { args, .. } => {
+            for a in args { zonk_ecore(a, uni); }
+        }
+        ECore::If(c, t, f) => {
+            zonk_ecore(c, uni);
+            zonk_ecore(&mut t.body, uni);
+            zonk_ecore(&mut f.body, uni);
+        }
+        ECore::Case { scrut, alts } => {
+            zonk_ecore(scrut, uni);
+            for a in alts { zonk_ecore(&mut a.body, uni); }
+        }
+        ECore::LazyInit(_, t) => zonk_ecore(t, uni),
+        ECore::BoxInit(_, v, ty) | ECore::RefSet(_, v, ty) => {
+            zonk_ecore(v, uni);
+            *ty = uni.zonk(ty);
+        }
+        ECore::Quote { holes, body, .. } => {
+            for h in holes { zonk_ecore(h, uni); }
+            zonk_ecore(body, uni);
+        }
+        ECore::DeclsQuote { holes, .. } => {
+            for h in holes { zonk_ecore(h, uni); }
+        }
+        _ => {}
     }
 }
 
@@ -2805,12 +3024,17 @@ fn free_locals_core(e: &crate::core::Core, bound: &mut HashSet<LocalId>, out: &m
             }
             free_locals_core(v, bound, out);
         }
-        C::InstDict(_, args, _) | C::Lam { env: args, .. } | C::Jump { args, .. } | C::Reuse { args, .. } => {
+        C::InstDict(_, args, _) | C::Lam { env: args, .. } | C::Reuse { args, .. } => {
             if let C::Reuse { token, .. } = e {
                 if !bound.contains(token) {
                     out.push(*token);
                 }
             }
+            for a in args {
+                free_locals_core(a, bound, out);
+            }
+        }
+        C::Jump { args, .. } => {
             for a in args {
                 free_locals_core(a, bound, out);
             }
@@ -2878,7 +3102,8 @@ fn free_locals_core(e: &crate::core::Core, bound: &mut HashSet<LocalId>, out: &m
             }
             free_locals_core(b, bound, out);
         }
-        C::Release { block, moved, rest, token, body } => {
+        C::Release(rel) => {
+            let crate::core::CoreRelease { block, moved, rest, token, body  } = &**rel;
             if !bound.contains(block) {
                 out.push(*block);
             }
@@ -2969,15 +3194,15 @@ fn renumber_core(e: &crate::core::Core, params: &[LocalId]) -> crate::core::Core
                     }
                 }
                 let nr = go(rest, env, next);
-                C::Join { id: *id, params: nparams, body: Box::new(nb), rest: Box::new(nr) }
+                C::Join { id: *id, params: (nparams).into(), body: Box::new(nb), rest: Box::new(nr) }
             }
             C::Jump { id, args } => {
                 C::Jump { id: *id, args: args.iter().map(|a| go(a, env, next)).collect() }
             }
             C::If(c, t, f) => C::If(
                 Box::new(go(c, env, next)),
-                CBranch { weight: t.weight, body: Box::new(go(&t.body, env, next)) },
-                CBranch { weight: f.weight, body: Box::new(go(&f.body, env, next)) },
+                CBranch(Box::new(crate::core::CBranchInner { weight: t.weight, body: Box::new(go(&t.body, env, next)) })),
+                CBranch(Box::new(crate::core::CBranchInner { weight: f.weight, body: Box::new(go(&f.body, env, next)) })),
             ),
             C::Case { scrut, alts } => {
                 let ns = go(scrut, env, next);
@@ -2998,7 +3223,7 @@ fn renumber_core(e: &crate::core::Core, params: &[LocalId]) -> crate::core::Core
                                 saved.push((*f, env.insert(*f, nf)));
                                 nfields.push(nf);
                             }
-                            (CPat::Con { tag: *tag, fields: nfields, classes: classes.clone() }, saved)
+                            (CPat::Con { tag: *tag, fields: (nfields).into(), classes: classes.clone() }, saved)
                         }
                         CPat::Wild => (CPat::Wild, Vec::new()),
                     };
@@ -3015,7 +3240,8 @@ fn renumber_core(e: &crate::core::Core, params: &[LocalId]) -> crate::core::Core
             }
             C::Dup(l, c, b) => C::Dup(lookup(*l, env), *c, Box::new(go(b, env, next))),
             C::Drop(l, c, b) => C::Drop(lookup(*l, env), *c, Box::new(go(b, env, next))),
-            C::Release { block, moved, rest, token, body } => {
+            C::Release(rel) => {
+                let crate::core::CoreRelease { block, moved, rest, token, body  } = &**rel;
                 let nblock = lookup(*block, env);
                 let nmoved = moved.iter().map(|(l, c)| (lookup(*l, env), *c)).collect();
                 let nrest = rest.iter().map(|(l, c)| (lookup(*l, env), *c)).collect();
@@ -3034,7 +3260,7 @@ fn renumber_core(e: &crate::core::Core, params: &[LocalId]) -> crate::core::Core
                         None => { env.remove(&t); }
                     }
                 }
-                C::Release { block: nblock, moved: nmoved, rest: nrest, token: ntok, body: Box::new(nb) }
+                C::Release(Box::new(crate::core::CoreRelease { block: nblock, moved: nmoved, rest: nrest, token: ntok, body: Box::new(nb) }))
             }
             C::Reuse { token, ctor, args, already_set } => C::Reuse {
                 token: lookup(*token, env),
@@ -3092,7 +3318,7 @@ fn outline_ev_cont(
     let idx = cx.ev_counter.get();
     cx.ev_counter.set(idx + 1);
     let base = cx.unit.as_ref().map(|g| g.0.as_str()).unwrap_or("ev");
-    let cont_id = GlobalId(format!("{base}$evk{idx}"));
+    let cont_id = GlobalId(format!("{base}$evk{idx}").into());
     let body_renum = renumber_core(&body, &all_params);
     let mut hints = crate::core::FnHints::default();
     hints.inline = Some(crate::core::InlineHint::Never);
@@ -3150,7 +3376,7 @@ fn ev_bind_yielding(
     let k_clo = C::Lam {
         fn_id: cont_id,
         env: fvs.iter().map(|fv| C::Var(*fv)).collect(),
-        classes: identity,
+        classes: identity.into(),
     };
     let capture_branch = C::Let(
         k_clo_l,
@@ -3213,13 +3439,13 @@ fn hoist_ev_dispatch(
         let take_arg = ev_prim_call(EvOp::TakeYieldArg, arg_class, vec![C::Int(0)]);
         let op_clo = C::Proj(
             Box::new(C::Var(h_l)),
-            crate::core::ProjField {
+            Box::new(crate::core::ProjField {
                 slot: *slot,
                 access: None,
                 class: Class::Obj,
-                before: vec![Class::Obj; *slot],
+                before: vec![Class::Obj; *slot].into(),
                 mutable: false,
-            },
+            }),
         );
         let invoke = if n_args == 0 {
             C::App(Box::new(C::Var(clo_local)), vec![C::Var(k_l)])
@@ -3235,10 +3461,10 @@ fn hoist_ev_dispatch(
             let mut inner_body = C::App(Box::new(C::Var(clo_local)), call_args);
             for (i, fl) in field_locals.iter().enumerate().rev() {
                 let fc = cx.class(&arg_tys[i]);
-                let before: Vec<Class> = arg_tys[..i].iter().map(|t| cx.class(t)).collect();
+                let before: crate::core::CompactVec<Class> = arg_tys[..i].iter().map(|t| cx.class(t)).collect();
                 let proj = C::Proj(
                     Box::new(C::Var(arg_local)),
-                    crate::core::ProjField { slot: i, access: None, class: fc, before, mutable: false },
+                    Box::new(crate::core::ProjField { slot: i, access: None, class: fc, before, mutable: false }),
                 );
                 inner_body = C::Let(*fl, fc, Box::new(proj), Box::new(inner_body));
             }
@@ -3265,7 +3491,7 @@ fn hoist_ev_dispatch(
     let idx = cx.ev_counter.get();
     cx.ev_counter.set(idx + 1);
     let base = cx.unit.as_ref().map(|g| g.0.as_str()).unwrap_or("ev");
-    let dispatch_id = GlobalId(format!("{base}$evd{idx}"));
+    let dispatch_id = GlobalId(format!("{base}$evd{idx}").into());
     let mut hints = crate::core::FnHints::default();
     hints.inline = Some(crate::core::InlineHint::Never);
     let def = FnDef {
@@ -3371,7 +3597,7 @@ fn lower_ev(
             // Normal return branch: invoke slot 0 (return clause) on res_local.
             let ret_clo = C::Proj(
                 Box::new(C::Var(h_local)),
-                crate::core::ProjField::slot(0, Class::Obj),
+                Box::new(crate::core::ProjField::slot(0, Class::Obj)),
             );
             let normal_branch = C::App(Box::new(ret_clo), vec![C::Var(res_local)]);
 
@@ -3383,8 +3609,8 @@ fn lower_ev(
                 let dclo_expr = match &dispatch_id {
                     Some(did) => C::Lam {
                         fn_id: did.clone(),
-                        env: vec![C::Var(h_local)],
-                        classes: identity.clone(),
+                        env: vec![C::Var(h_local)].into(),
+                        classes: identity.clone().into(),
                     },
                     None => ev_prim_call(EvOp::IdClosure, Class::Obj, vec![C::Int(0)]),
                 };
@@ -3428,8 +3654,8 @@ fn lower_ev(
                         Class::Obj,
                         Box::new(C::Lam {
                             fn_id: did.clone(),
-                            env: vec![C::Var(h_local)],
-                            classes: identity.clone(),
+                            env: vec![C::Var(h_local)].into(),
+                            classes: identity.clone().into(),
                         }),
                         Box::new(C::Let(
                             k_l,
@@ -3696,7 +3922,7 @@ fn lower_ev(
             for (local, _) in &params { cx.inferred.borrow_mut().remove(local); }
             let rest = lower_ev(rest, cx, next_id, bubble);
             cx.join_params.borrow_mut().remove(id);
-            C::Join { id: *id, params, body: Box::new(body), rest: Box::new(rest) }
+            C::Join { id: *id, params: params.into(), body: Box::new(body), rest: Box::new(rest) }
         }
         ECore::Jump { id, args } => {
             let mut values = Vec::with_capacity(args.len());
@@ -3728,8 +3954,8 @@ fn lower_ev(
                 let cv = lower_ev(c_unwrapped, cx, next_id, &C::Zero(Class::Raw));
                 let br = C::If(
                     Box::new(C::Var(cl)),
-                    CBranch { weight: t.weight, body: Box::new(tb) },
-                    CBranch { weight: f.weight, body: Box::new(fb) },
+                    CBranch(Box::new(crate::core::CBranchInner { weight: t.weight, body: Box::new(tb) })),
+                    CBranch(Box::new(crate::core::CBranchInner { weight: f.weight, body: Box::new(fb) })),
                 );
                 let ret_c = cx.expr_class(&t.body).or_else(|| cx.expr_class(&f.body));
                 ev_bind_yielding(cx, next_id, cl, Class::Raw, cv, br, ret_c, bubble)
@@ -3737,8 +3963,8 @@ fn lower_ev(
                 let cv = lower_plain(c, cx);
                 C::If(
                     Box::new(cv),
-                    CBranch { weight: t.weight, body: Box::new(tb) },
-                    CBranch { weight: f.weight, body: Box::new(fb) },
+                    CBranch(Box::new(crate::core::CBranchInner { weight: t.weight, body: Box::new(tb) })),
+                    CBranch(Box::new(crate::core::CBranchInner { weight: f.weight, body: Box::new(fb) })),
                 )
             }
         }
@@ -3764,7 +3990,7 @@ fn lower_ev(
                             CPat::Con {
                                 tag: *tag,
                                 fields: fields.clone(),
-                                classes,
+                                classes: classes.into(),
                             }
                         }
                         CPat::Wild => CPat::Wild,
@@ -3863,11 +4089,11 @@ fn lower_ev(
             let res_c = cx.class(ty);
             let proj = C::Proj(
                 Box::new(C::Var(dl)),
-                crate::core::ProjField {
+                Box::new(crate::core::ProjField {
                     class: res_c,
                     before: before.iter().map(|t| cx.class(t)).collect(),
                     ..f.clone()
-                },
+                }),
             );
             ev_bind_yielding(cx, next_id, dl, dc, dv, proj, Some(res_c), bubble)
         }
@@ -3928,8 +4154,8 @@ fn lower_ev(
             }
             let mut core = C::Lam {
                 fn_id: fn_id.clone(),
-                env: env_cores,
-                classes: crate::repr::identity(cx.tparams.len()),
+                env: env_cores.into(),
+                classes: crate::repr::identity(cx.tparams.len()).into(),
             };
             for (l, c, expr) in lifts.into_iter().rev() {
                 let lv = lower_ev(expr, cx, next_id, &C::Zero(c));
@@ -3944,7 +4170,7 @@ fn lower_ev(
                     && tys.iter().enumerate().all(|(i, ty)| matches!(cx.ck.uni.zonk(ty), Ty::Param(ref n) if cx.tparams.get(i).is_some_and(|t| t.as_str() == n.as_str())))
                     && args.iter().enumerate().all(|(i, arg)| matches!(arg, ECore::Var(LocalId(j)) if *j == i) || matches!(arg, ECore::Unit))
             });
-            let symbol = if is_self { GlobalId(format!("{}#self", g.0)) } else { g.clone() };
+            let symbol = if is_self { GlobalId(format!("{}#self", g.0).into()) } else { g.clone() };
             let mut lifts = Vec::new();
             let mut arg_cores = Vec::with_capacity(args.len());
             for a in args {
@@ -3958,7 +4184,7 @@ fn lower_ev(
                     arg_cores.push(lower_plain(a, cx));
                 }
             }
-            let mut core = C::InstDict(symbol, arg_cores, cx.classes(tys));
+            let mut core = C::InstDict(symbol, arg_cores.into(), cx.classes(tys).into());
             for (l, c, expr) in lifts.into_iter().rev() {
                 let lv = lower_ev(expr, cx, next_id, &C::Zero(c));
                 core = ev_bind_yielding(cx, next_id, l, c, lv, core, Some(Class::Obj), bubble);
@@ -3974,7 +4200,7 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
     let low = |x: &ECore| lower_plain(x, cx);
     match e {
         ECore::Int(v) => C::Int(*v),
-        ECore::Wide(v) => C::Wide(*v),
+        ECore::Wide(v) => C::Wide(Box::new(*v)),
         ECore::ConstBig { nat, digits } => C::ConstBig {
             nat: *nat,
             digits: digits.clone(),
@@ -4048,11 +4274,11 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
         }
         ECore::Proj(d, f, ty, before) => C::Proj(
             Box::new(low(d)),
-            crate::core::ProjField {
+            Box::new(crate::core::ProjField {
                 class: cx.class(ty),
                 before: before.iter().map(|t| cx.class(t)).collect(),
                 ..f.clone()
-            },
+            }),
         ),
         ECore::InstDict(g, args, tys, explicit) => {
             let own = cx.ck.self_instance.and_then(|index| cx.ck.instance_list.get(index));
@@ -4061,8 +4287,8 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
                     && tys.iter().enumerate().all(|(i, ty)| matches!(cx.ck.uni.zonk(ty), Ty::Param(ref n) if cx.tparams.get(i).is_some_and(|t| t.as_str() == n.as_str())))
                     && args.iter().enumerate().all(|(i, arg)| matches!(arg, ECore::Var(LocalId(j)) if *j == i) || matches!(arg, ECore::Unit))
             });
-            let symbol = if is_self { GlobalId(format!("{}#self", g.0)) } else { g.clone() };
-            C::InstDict(symbol, args.iter().map(low).collect(), cx.classes(tys))
+            let symbol = if is_self { GlobalId(format!("{}#self", g.0).into()) } else { g.clone() };
+            C::InstDict(symbol, args.iter().map(low).collect(), cx.classes(tys).into())
         }
         ECore::App(f, args) => {
             if let ECore::Ctor(g, _) = &**f {
@@ -4088,9 +4314,9 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
             body: Some(Box::new(low(body))),
         },
         ECore::DeclsQuote { template, holes, name_holes } => C::DeclsQuote {
-            template: template.clone(),
+            template: template.clone().into(),
             holes: holes.iter().map(low).collect(),
-            name_holes: name_holes.clone(),
+            name_holes: name_holes.clone().into(),
         },
         ECore::SyntaxLit(toks, scope) => C::SyntaxLit(toks.clone(), scope.clone()),
         ECore::StrLit(s) => C::StrLit(s.clone()),
@@ -4100,7 +4326,7 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
             env: env.iter().map(low).collect(),
             // A closure's unit is the definition's own hoisted lambda or
             // `letrec` member: it shares the definition's parameters.
-            classes: crate::repr::identity(cx.tparams.len()),
+            classes: crate::repr::identity(cx.tparams.len()).into(),
         },
         ECore::Let(l, v, body) => {
             let c = cx.let_class(*l, v);
@@ -4114,19 +4340,19 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
             for (local, class) in &params { cx.inferred.borrow_mut().insert(*local, *class); }
             let body = low(body);
             for (local, _) in &params { cx.inferred.borrow_mut().remove(local); }
-            C::Join { id: *id, params, body: Box::new(body), rest: Box::new(low(rest)) }
+            C::Join { id: *id, params: params.into(), body: Box::new(body), rest: Box::new(low(rest)) }
         }
         ECore::Jump { id, args } => C::Jump { id: *id, args: args.iter().map(low).collect() },
         ECore::If(c, t, f) => C::If(
             Box::new(low(c)),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: t.weight,
                 body: Box::new(low(&t.body)),
-            },
-            CBranch {
+            })),
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: f.weight,
                 body: Box::new(low(&f.body)),
-            },
+            })),
         ),
         ECore::Demand(d, ty) => {
             let cls = cx.class(ty);
@@ -4374,7 +4600,7 @@ enum ValueKind {
 struct ValueInfo {
     module: String,
     name: String,
-    scheme: Scheme,
+    scheme: Arc<Scheme>,
     kind: ValueKind,
 }
 
@@ -4646,7 +4872,7 @@ pub struct CheckedValueDeclaration<'a> {
 
 impl<'a> CheckedValueDeclaration<'a> {
     pub fn identity(&self) -> GlobalId {
-        GlobalId(format!("{}.{}", self.value.module, self.value.name))
+        GlobalId(format!("{}.{}", self.value.module, self.value.name).into())
     }
     pub fn module(&self) -> &'a str { &self.value.module }
     pub fn name(&self) -> &'a str { &self.value.name }
@@ -6106,7 +6332,7 @@ struct Checker {
     /// definition).
     module_surface: HashMap<String, HashMap<String, SurfaceName>>,
     /// Top-level signature schemes, keyed by `(module, name)`.
-    top_schemes: HashMap<(String, String), Scheme>,
+    top_schemes: HashMap<(String, String), Arc<Scheme>>,
     /// Parameter identity captured at this check's actual lowering boundary.
     source_captures: HashMap<GlobalId, crate::source_carriers::SourceCapture>,
     source_primitive_calls: Option<HashMap<LocalId, crate::source_carriers::SourcePrimitiveCall>>,
@@ -6224,6 +6450,10 @@ struct Checker {
     /// Checked bodies retained for termination checks of computations inside
     /// erased evidence. A pure arrow alone grants no termination authority.
     erasure_bodies: HashMap<GlobalId, (Vec<LocalId>, ECore)>,
+    /// When false (no user module uses proofs, refinements, rewrites, machines,
+    /// contracts, or mutation laws), large non-prelude user functions skip
+    /// retaining full `ECore` clones in `erasure_bodies`.
+    retain_all_user_erasure_bodies: bool,
     /// Actual pending evidence uses which crossed a write. Ordinary queries
     /// allocate no per-program metadata and cannot themselves create debts.
     native_no_byte_debts: RefCell<Vec<NativeNoByteDebt>>,
@@ -6416,7 +6646,7 @@ struct Checker {
     /// Effect heads declared with a `Type`-kinded parameter (`effect Throw e`).
     type_param_effects: HashSet<String>,
     /// Saved polymorphic ECore definitions performing/handling a type-parameterized effect.
-    ev_poly_defs: HashMap<GlobalId, EvPolyDef>,
+    ev_poly_defs: HashMap<GlobalId, Arc<EvPolyDef>>,
     /// Specialized `$ev_<hash>` units already emitted for `ev_poly_defs`.
     ev_poly_emitted: HashSet<GlobalId>,
     /// Definition sites, independent of their public spelling and row label.
@@ -6458,6 +6688,8 @@ struct Checker {
     prop_param_locals: HashSet<LocalId>,
     editor_references: RefCell<Option<Vec<CheckedReference>>>,
     editor_modules: HashSet<String>,
+    /// Only enabled for incremental-session checks that consume `instance_searches`.
+    record_instance_searches: bool,
     /// The instance-search buckets the checks so far consulted, as
     /// `(declaration, class, head symbol)` (design/compilation-speed.md
     /// section 3, "negative lookups are dependencies"). A row is recorded
@@ -6660,7 +6892,7 @@ struct Checker {
     pending_prims: Vec<(String, ast::PrimDecl, Scheme)>,
     /// Source equations captured per `(module, name)` so `prim ... spec <fn>`
     /// can lower source specifications directly into `prim_verify::sem::SemGraph`.
-    spec_equations: HashMap<(String, String), ast::Equation>,
+    spec_equations: HashMap<(String, String), Arc<ast::Equation>>,
     /// Checked `prim` plans in declaration order (core specification
     /// section 11's manifest).
     prims: Vec<crate::core::PrimPlan>,
@@ -6925,7 +7157,7 @@ pub struct StageInput {
 }
 
 fn fn_id(module: &str, name: &str) -> GlobalId {
-    GlobalId(format!("{module}.{name}"))
+    GlobalId(format!("{module}.{name}").into())
 }
 
 /// Two checked declarations of the same primitive denote the same index
@@ -6933,7 +7165,7 @@ fn fn_id(module: &str, name: &str) -> GlobalId {
 fn value_index_id(value: &ValueInfo) -> String {
     match value.kind {
         ValueKind::Prim(PrimOp::Bytes(BytesOp::Len | BytesOp::LenI64)) => BYTE_LENGTH_INDEX.to_string(),
-        _ => fn_id(&value.module, &value.name).0,
+        _ => fn_id(&value.module, &value.name).0.to_string(),
     }
 }
 
@@ -6958,7 +7190,7 @@ fn value_names_head(value: &ValueInfo, head: &str) -> bool {
 fn index_value_label(value: &ValueInfo) -> String {
     match value.kind {
         ValueKind::Prim(PrimOp::Bytes(BytesOp::Len)) => "byte-length".into(),
-        _ => fn_id(&value.module, &value.name).0,
+        _ => fn_id(&value.module, &value.name).0.to_string(),
     }
 }
 
@@ -7155,6 +7387,7 @@ impl Checker {
             logical_refs: HashMap::new(),
             logical_refs_dirty: false,
             erasure_bodies: HashMap::new(),
+            retain_all_user_erasure_bodies: true,
             native_no_byte_debts: RefCell::new(Vec::new()),
             erasure_type_params: HashMap::new(),
             pending_runtime_arithmetic: RefCell::new(Vec::new()),
@@ -7246,6 +7479,7 @@ impl Checker {
             prop_param_locals: HashSet::new(),
             editor_references: RefCell::new(None),
             editor_modules: HashSet::new(),
+            record_instance_searches: false,
             instance_searches: RefCell::new(Vec::new()),
             current_declaration: String::new(),
             scoped_type_env: RefCell::new(Vec::new()),
@@ -7404,7 +7638,7 @@ impl Checker {
     fn value_head_key(value: &ValueInfo) -> String {
         match value.kind {
             ValueKind::Prim(PrimOp::Bytes(BytesOp::Len)) => BYTE_LENGTH_INDEX.to_string(),
-            _ => fn_id(&value.module, &value.name).0,
+            _ => fn_id(&value.module, &value.name).0.to_string(),
         }
     }
 
@@ -7416,10 +7650,10 @@ impl Checker {
 
     fn unindex_qualified_key(&mut self, key: &(String, String), value: &ValueInfo) {
         let fid = fn_id(&value.module, &value.name).0;
-        if let Some(keys) = self.qualified_by_fn_id.get_mut(&fid) {
+        if let Some(keys) = self.qualified_by_fn_id.get_mut(fid.as_str()) {
             keys.retain(|k| k != key);
             if keys.is_empty() {
-                self.qualified_by_fn_id.remove(&fid);
+                self.qualified_by_fn_id.remove(fid.as_str());
             }
         }
         let head = Self::value_head_key(value);
@@ -7446,7 +7680,7 @@ impl Checker {
         }
         let inserted = self.qualified.get(&key).expect("just inserted");
         let fid = fn_id(&inserted.module, &inserted.name).0;
-        Self::push_unique_key(self.qualified_by_fn_id.entry(fid).or_default(), &key);
+        Self::push_unique_key(self.qualified_by_fn_id.entry(fid.to_string()).or_default(), &key);
         let head = Self::value_head_key(inserted);
         Self::push_unique_key(self.qualified_by_head.entry(head).or_default(), &key);
         if let ValueKind::PrimDecl { unit, .. } = &inserted.kind {
@@ -10083,7 +10317,7 @@ impl Checker {
             _ => return None,
         };
         if fields.len() != field_types.len() { return None; }
-        let mut out = ECore::Ctor(GlobalId(ctor.clone()), args);
+        let mut out = ECore::Ctor(GlobalId(ctor.clone().into()), args);
         for (field, ty) in fields.iter().zip(field_types) {
             out = app_spine(out, vec![self.reify_constant(field, &ty, string_ctor)?]);
         }
@@ -10256,7 +10490,7 @@ impl Checker {
             ITerm::Inst(call) => {
                 let dictionaries = call.dictionaries.iter().map(|term| self.reify_idx(term, names, nat, span)).collect::<Result<Vec<_>>>()?;
                 match &call.head {
-                    IndexHead::Dictionary(head) => ECore::InstDict(GlobalId(head.clone()), dictionaries, call.types.clone(), false),
+                    IndexHead::Dictionary(head) => ECore::InstDict(GlobalId(head.clone().into()), dictionaries, call.types.clone(), false),
                     IndexHead::Marker => ECore::Unit,
                     IndexHead::DeclarationPending(_) => return Err(Error::at(span, "provisional declaration evidence cannot become runtime code")),
                     IndexHead::Function(head) => {
@@ -10272,7 +10506,7 @@ impl Checker {
                                 let function = ECore::DictProj(Box::new(dictionary), idx,
                                     self.runtime_method_site(&value.module, &value.scheme, &call.types)?, carrier);
                                 app_spine(function, arguments)
-                            } else { app_spine(ECore::Global(GlobalId(head.clone()), call.types.clone()), arguments) }
+                            } else { app_spine(ECore::Global(GlobalId(head.clone().into()), call.types.clone()), arguments) }
                         } else { return Err(Error::at(span, "instantiated index function is no longer available")); }
                     }
                 }
@@ -10280,7 +10514,7 @@ impl Checker {
             ITerm::Fn(g) if g == BYTE_LENGTH_INDEX => ECore::Prim(PrimOp::Bytes(BytesOp::Len)),
             ITerm::Fn(g) => {
                 self.check_executable(&g, span)?;
-                ECore::Global(GlobalId(g.to_string()), Vec::new())
+                ECore::Global(GlobalId(g.to_string().into()), Vec::new())
             }
             ITerm::App(f, args) => {
                 let mut cores = vec![self.reify_idx(&f, names, nat, span)?];
@@ -10830,6 +11064,9 @@ impl Checker {
     /// no enclosing declaration (a probe, a law's sample evaluation) is
     /// recorded against the empty name and belongs to no item.
     pub(crate) fn record_instance_search(&self, class: &str, head: &str) {
+        if !self.record_instance_searches {
+            return;
+        }
         self.instance_searches.borrow_mut().push((
             self.current_declaration.clone(),
             class.to_string(),
@@ -11473,7 +11710,7 @@ impl Checker {
         if n < 2 {
             return Err(Error::at(span, "a tuple needs at least two components"));
         }
-        self.word_block_ctor(GlobalId(format!("Tuple.{n}")), n, span)
+        self.word_block_ctor(GlobalId(format!("Tuple.{n}").into()), n, span)
     }
 
     fn word_block_ctor(&mut self, id: GlobalId, n: usize, span: ast::Span) -> Result<GlobalId> {
@@ -13008,7 +13245,7 @@ impl Checker {
         }
         let value_scheme = |value: ValueInfo| {
             let label = index_value_label(&value);
-            (value.scheme, Some(label))
+            ((*value.scheme).clone(), Some(label))
         };
         let scheme = if name.local_binding().is_some() {
             let scopes = self.scoped_type_env.borrow();
@@ -14286,7 +14523,7 @@ impl Checker {
                     cur = f;
                 }
                 ast::Type::AppRow(f, r, _) => {
-                    args.push(Arg::Row(r.clone()));
+                    args.push(Arg::Row((**r).clone()));
                     cur = f;
                 }
                 _ => break,
@@ -16680,7 +16917,7 @@ impl Checker {
             },
             Ty::Region(r) => Ty::Region(regions.get(r.as_str()).cloned().unwrap_or_else(|| r.to_string()).into()),
             Ty::Handler { label, input, output, eff, resumption } => Ty::Handler {
-                label: EffLabel {
+                label: Box::new(EffLabel {
                     head: label.head.clone(),
                     arg: label
                         .arg
@@ -16690,10 +16927,10 @@ impl Checker {
                         .ty_arg
                         .as_ref()
                         .map(|t| Box::new(Checker::subst_namespaces(t, types, rows, regions, evidence))),
-                },
+                }),
                 input: Box::new(Checker::subst_namespaces(input, types, rows, regions, evidence)),
                 output: Box::new(Checker::subst_namespaces(output, types, rows, regions, evidence)),
-                eff: subst_row_full(eff, types, rows, regions, evidence),
+                eff: Box::new(subst_row_full(eff, types, rows, regions, evidence)),
                 resumption: *resumption,
             },
             // Var-headed application substitutes with beta-reduction: a
@@ -16951,7 +17188,7 @@ impl Checker {
                     def_parts(&self.pending_rec[i].1, &mut parts);
                 }
             }
-            if let Some(call) = self.stage_calls.borrow().get(&global.0).cloned() {
+            if let Some(call) = self.stage_calls.borrow().get(global.0.as_str()).cloned() {
                 calls.insert(global.0.clone(), call);
             }
         }
@@ -17001,13 +17238,13 @@ impl Checker {
         }
         let mut ids = HashMap::new();
         for &i in &units {
-            let id = GlobalId(format!("{}.letrec#{}", self.current_module, self.lam_counter));
+            let id = GlobalId(format!("{}.letrec#{}", self.current_module, self.lam_counter).into());
             self.lam_counter += 1;
             ids.insert(self.pending_rec[i].0.clone(), id);
         }
         let first_call = self.stage_calls.borrow().len();
         for (offset, original) in calls.keys().enumerate() {
-            ids.insert(GlobalId(original.clone()), GlobalId(format!("<checked-stage-call:{}>", first_call + offset)));
+            ids.insert(GlobalId(original.clone()), GlobalId(format!("<checked-stage-call:{}>", first_call + offset).into()));
         }
         let mut call_rows = HashMap::new();
         let mut call_regions = HashMap::new();
@@ -17088,7 +17325,7 @@ impl Checker {
                     evidence: call.arguments.evidence.iter().map(|(name, index)| (name.clone(), rename.index(index))).collect(),
                     rows: call_rows[original].clone(), regions: call_regions[original].clone(),
                 };
-                (ids[&GlobalId(original.clone())].0.clone(), StageCall { target: rename.unit(&call.target), arguments })
+                (ids[&GlobalId(original.as_str().into())].0.to_string(), StageCall { target: rename.unit(&call.target), arguments })
             }).collect();
             let copies: Vec<_> = units.iter().map(|&i|
                 (ids[&self.pending_rec[i].0].clone(), remap_ecore(&self.pending_rec[i].1, &rename))).collect();
@@ -17844,7 +18081,7 @@ impl Checker {
         let wanted = uni.zonk_class(wanted);
         let scope = match &container {
             Some(g) => g.0.clone(),
-            None => format!("{}.{}", inst.module, inst.name),
+            None => format!("{}.{}", inst.module, inst.name).into(),
         };
         for arg in &wanted.args {
             let Some(rv) = self.refine_view(arg) else {
@@ -17880,13 +18117,13 @@ impl Checker {
                 }
                 // One check per (dictionary, point, method): the same
                 // transfer resolved at several uses checks once.
-                let key = (scope.clone(), rv.pred.to_string(), mname.clone());
+                let key = (scope.to_string(), rv.pred.to_string(), mname.clone());
                 if !self.transfer_seen.borrow_mut().insert(key) {
                     continue;
                 }
                 let _ = &obligs;
                 self.transfer_obligs.borrow_mut().push(TransferOblig {
-                    container: scope.clone(),
+                    container: scope.to_string(),
                     module: inst.module.clone(),
                     instance: inst.name.clone(),
                     class: wanted.class.clone(),
@@ -18240,7 +18477,7 @@ mod index_substitution_tests {
             residual_fun: false, span,
         });
         let stage_id = GlobalId("<checked-stage-call:0>".into());
-        checker.stage_calls.borrow_mut().insert(stage_id.0.clone(), StageCall {
+        checker.stage_calls.borrow_mut().insert(stage_id.0.to_string(), StageCall {
             target: GlobalId("Library.helper".into()),
             arguments: StageTypeBindings {
                 types: HashMap::from([("a".into(), parameter.clone())]),
@@ -18282,7 +18519,7 @@ mod index_substitution_tests {
         assert_eq!(checker.prop_calls[1].want, *new_want);
         assert_eq!(checker.prop_calls[1].evidence.items[0].2, new_inner);
         assert_eq!(checker.prop_calls[1].evidence.value_sorts, vec![(params[0], IntSort::Nat), (outer, IntSort::Nat)]);
-        let call = checker.stage_calls.borrow()[&new_stage.0].clone();
+        let call = checker.stage_calls.borrow()[new_stage.0.as_str()].clone();
         assert_eq!(call.arguments.types["a"], caller_argument);
         checker.solve_wants().unwrap();
         let expected = Ty::Tuple(vec![checker.uni.zonk(&caller_argument), Ty::Idx(Box::new(ITerm::Evidence(IndexEvidence::Local(new_inner.0)))),
@@ -18314,7 +18551,7 @@ mod index_substitution_tests {
         let ty = Ty::fun_eff(Ty::Unit, row.clone(), Ty::Region("region#rigid".into()));
         let solved = checker.uni.fresh_row();
         checker.uni.unify_rows(&solved, &row).unwrap();
-        checker.stage_calls.borrow_mut().insert(stage.0.clone(), StageCall {
+        checker.stage_calls.borrow_mut().insert(stage.0.to_string(), StageCall {
             target: GlobalId("Library.helper".into()),
             arguments: StageTypeBindings {
                 types: HashMap::from([("a".into(), ty.clone())]),
@@ -18331,12 +18568,12 @@ mod index_substitution_tests {
         let (_, copied) = checker.copy_checked_definition(&ECore::Global(stage.clone(), vec![ty]), &HashMap::new(), &scope, &Ty::Unit);
         let ECore::Global(copied, _) = copied else { panic!("lost stage call") };
         assert_ne!(copied, stage);
-        let call = checker.stage_calls.borrow()[&copied.0].clone();
+        let call = checker.stage_calls.borrow()[copied.0.as_str()].clone();
         let expected = EffRow::closed(vec![EffLabel::with_arg("Read", "caller-region")]);
         assert_eq!(checker.uni.resolve_row(&EffRow { labels: vec![], tail: call.arguments.rows["e"].clone() }), expected);
         assert_eq!(call.arguments.regions["r"], "caller-region");
         assert_eq!(call.arguments.types["a"], Ty::fun_eff(Ty::Unit, expected, Ty::Region("caller-region".into())));
-        assert_eq!(checker.stage_calls.borrow()[&stage.0].arguments.regions["r"], "region#rigid");
+        assert_eq!(checker.stage_calls.borrow()[stage.0.as_str()].arguments.regions["r"], "region#rigid");
     }
 
     #[test]
@@ -18361,11 +18598,12 @@ mod index_substitution_tests {
         scope.evidence_params.push(IndexEvidence::Local(0));
         scope.ctx.push(("provider".into(), ClassApp { class: "Measure".into(), args: vec![identity(1)] }));
         scope.obligs.push(PropOblig::Pred(PTerm::Eq(Box::new(ITerm::Evidence(IndexEvidence::Local(0))), Box::new(ITerm::num(42)))));
-        let template = ast::Term::Ann(Box::new(ast::Term::Var(ast::VarPath { quals: vec![], name: name.clone() })), ast::Type::Elaborated(Box::new(scope), span), span);
+        let template = ast::Term::Ann(Box::new(ast::Term::Var(ast::VarPath { quals: vec![], name: name.clone() })), Box::new(ast::Type::Elaborated(Box::new(scope), span)), span);
         let quote = ECore::Quote { template: Box::new(template), holes: vec![], body: Box::new(ECore::Var(LocalId(0))) };
         let ECore::Quote { template, body, .. } = rewrite_locals(&quote, &HashMap::from([(LocalId(0), LocalId(1)), (LocalId(1), LocalId(2))])) else { panic!("lost quote") };
         assert!(matches!(*body, ECore::Var(LocalId(1))));
-        let ast::Term::Ann(body, ast::Type::Elaborated(scope, _), _) = *template else { panic!("lost checked annotation") };
+        let ast::Term::Ann(body, ty, _) = *template else { panic!("lost checked annotation") };
+        let ast::Type::Elaborated(scope, _) = *ty else { panic!("lost checked annotation") };
         assert_eq!(scope.ty, Ty::Tuple(vec![identity(1), identity(2)]));
         assert_eq!(scope.evidence_params, vec![IndexEvidence::Local(1)]);
         assert_eq!(scope.ctx[0].1.args, vec![identity(2)]);
@@ -18634,7 +18872,7 @@ mod owned_effect_scope_tests {
         let path = ast::ConPath { segments: vec![ast::Name::new("Event", span)] };
         assert_eq!(checker.effect_head(&path, false).unwrap(), "Main.Event");
         let annotation = ast::Type::Fun { arg: Box::new(ast::Type::Unit(span)), mult: None,
-            eff: Some(ast::EffectRow { labels: vec![(path.clone(), vec![])], label_tys: vec![], tail: None, span }),
+            eff: Some(Box::new(ast::EffectRow { labels: vec![(path.clone(), vec![])], label_tys: vec![], tail: None, span })),
             res: Box::new(ast::Type::Unit(span)), span };
         let captured = ast::capture_type_in_declaration_scope(&annotation, &[], Some(std::sync::Arc::new(ast::GlobalScope::new("Before"))), &[], &[], &[]).unwrap();
         let ast::Type::Fun { eff: Some(row), .. } = captured else { panic!("function annotation") };
@@ -18663,7 +18901,7 @@ mod owned_effect_qualified_scope_tests {
         let path = ast::ConPath { segments: vec![ast::Name::new("Owner", span), ast::Name::new("Secret", span)] };
         assert!(checker.effect_head(&path, false).is_err());
         let annotation = ast::Type::Fun { arg: Box::new(ast::Type::Unit(span)), mult: None,
-            eff: Some(ast::EffectRow { labels: vec![(path, vec![])], label_tys: vec![], tail: None, span }),
+            eff: Some(Box::new(ast::EffectRow { labels: vec![(path, vec![])], label_tys: vec![], tail: None, span })),
             res: Box::new(ast::Type::Unit(span)), span };
         let captured = ast::capture_type_in_declaration_scope(&annotation, &[], Some(std::sync::Arc::new(ast::GlobalScope::new("Outside"))), &[], &[], &[]).unwrap();
         let ast::Type::Fun { eff: Some(row), .. } = captured else { panic!("function annotation") };
@@ -18747,13 +18985,13 @@ mod elaborated_join_tests {
         let lowered = lower_ev(&join, &cx, &mut next, &Core::Zero(Class::TObj));
         cx.finish().unwrap();
         let Core::Join { params, body, rest, .. } = lowered else { panic!("lowered join") };
-        assert_eq!(params, vec![(parameter, Class::TObj)]);
+        assert_eq!(params.as_slice(), &[(parameter, Class::TObj)]);
         assert!(matches!(*body, Core::Let(_, Class::TObj, _, _)));
         let Core::Let(argument, class, _, continuation) = *rest else { panic!("jump argument evaluation") };
         assert_eq!(class, Class::TObj);
         let Core::If(_, _, no_yield) = *continuation else { panic!("yield guard") };
-        assert!(matches!(*no_yield.body, Core::Jump { id: target, args }
-            if target == id && matches!(args.as_slice(), [Core::Var(local)] if *local == argument)));
+        assert!(matches!(&*no_yield.body, Core::Jump { id: target, args }
+            if *target == id && matches!(args.as_slice(), [Core::Var(local)] if *local == argument)));
         assert!(cx.join_params.borrow().is_empty());
         assert!(!cx.inferred.borrow().contains_key(&parameter));
     }

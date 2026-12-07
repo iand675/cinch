@@ -1,0 +1,322 @@
+module Cinch.RuntimeIr.Workers where
+
+  import Cinch.RuntimeIr.Cache
+  import Cinch.RuntimeIr.Discovery
+  import Cinch.Object (llvm-data-bytes)
+  import Cinch.Core.Syntax (CDischarge, CForget, CGuard, CIf, CLet, CProved, CRefine, CRefineProof, CRequire, CoreTerm, core-type)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Grind.Simplex (core-alternative-covers)
+  import Cinch.Foreign
+  import Cinch.SourceEmission
+  import Cinch.Index
+  import Cinch.Instance
+  import Cinch.Type.Syntax (UType)
+  import Cinch.Type (scheme-body, scheme-params)
+  import Cinch.Report
+  import Algebra.Semigroup
+  import Text.Show (nat-to-string)
+  import Text.Lex (Span)
+  import Data.Array
+  import Cinch.Document
+  import Data.HashMap (hash-map-lookup, hash-map-to-list)
+  import Cinch.RuntimeIr.Plan (RuntimeContext, WorkerQueue, Writer, allocate-loop-arguments, argument-words, arity, cat, class-bindings, continue-if, definition-rigids, demand-key, display-global-name, emit-lines, fresh, global, insn2, insn4, join, line, line-label, load-loop-arguments, loop-metadata, program-borrow-modes, program-wasm, refuse, runtime-parameters, scheme-supported, specialized-name, start-tail-worker, symbol, term-uses-ev, value-llvm, value-llvms, value-parameters, with-representations, word-type, worker-definition, worker-linkage, worker-open, writer-program)
+  import Cinch.RuntimeIr.Llvm (count-op, is-published-monomorphic-dict, wide-code)
+  import Cinch.RuntimeIr.Ownership (drop-locals, typed-arguments, typed-values)
+  import Cinch.RuntimeIr.Array (all-i64-types, allocate-typed-loop-args, borrowed-parameter-roots, call-fastcc, capture-roots, capture-types, captured-bindings, def-isa-mask, definition-result-llvm, ev-root-pairs, foreign-null-declarations, function-hints, function-is-multiversion, known-rec-locals, llvm-hint, load-typed-loop-args, memo-worker, parameter-roots, pattern-types, plain-demand, recursive-width, runtime-source-captures, runtime-source-enter, runtime-source-reset, self-binding, self-loop-call-args, self-tail-present, store-typed-loop-args, tail-group-singleton, take-types, trmc-borrow-loop-safe, trmc-worker-eligible, typed-call-fastcc, value-param-llvms, value-sret-info, worker-open-isa, worker-uses-arena)
+  import Cinch.RuntimeIr.Expr (app-stub, arena-helper-worker, array-worker, builtin-borrow-worker, builtin-worker, constructor-worker, cpr-worker, cpr-ww-worker, csr-worker, dictionary-worker, ev-catch-dispatch-worker, ev-dispatch-worker, ev-worker, expression, external-dict-worker, external-lent-worker, external-worker, foreign-worker, global-tail-clauses, lambda-worker, match-clause, mvar-worker, primitive-intrinsic-worker, recursive-locals, runtime-source-demand, runtime-source-worker, self-loop-return, tail-borrow-operands, tail-result, trmc-loop-worker-borrowed, worker, worker-clauses, worker-clauses-arena, worker-clauses-sret, worker-result, ww-worker)
+
+  export dispatch-demand, workers
+
+  self-loop-worker-borrowed :: List CoreDefinition -> List Nat -> CoreDefinition -> List Local -> List Local -> List UType -> Nat -> List Bool -> Writer -> Writer
+  self-loop-worker-borrowed definitions classes d prefix roots types arity mask w =
+    let bname = cat [specialized-name (d.name) classes, "#b"] in
+    let result = definition-result-llvm (w.context) d in
+    let param-llvms = value-llvms (w.context) (take-types arity types) in
+    let params = value-parameters arity 0 in
+    let typed = typed-values param-llvms params in
+    let init-typed = typed-values param-llvms (map (\word -> word <> ".initial") params) in
+    let isa-mask = def-isa-mask (writer-program w) definitions d in
+    if isa-mask /= 0 then
+      let hw-name = cat [bname, "$mv_hw_", nat-to-string isa-mask] in
+      let base-name = cat [bname, "$mv_base"] in
+      let ms = nat-to-string isa-mask in
+      let disp-head = line (line w (cat ["define private fastcc ", result, " ", symbol bname, "(", join (typed-arguments typed), ")", worker-open w])) "entry:" in
+      let checked = emit-lines disp-head [
+        "  %isa.feat = call i64 @cinch_cpu_features()",
+        cat ["  %isa.m = and i64 %isa.feat, ", ms],
+        cat ["  %isa.ok = icmp eq i64 %isa.m, ", ms],
+        "  br i1 %isa.ok, label %isa.hw, label %isa.base",
+        "isa.hw:"
+      ] in
+      case typed-call-fastcc checked result (symbol hw-name) typed of
+        (w-hw, res-hw) ->
+          let w-mid = emit-lines w-hw [cat ["  ret ", result, " ", res-hw], "isa.base:"] in
+          case typed-call-fastcc w-mid result (symbol base-name) typed of
+            (w-base, res-base) ->
+              let wrapped = emit-lines w-base [cat ["  ret ", result, " ", res-base], "}"] in
+              let hw-start = line (line wrapped (cat ["define private fastcc ", result, " ", symbol hw-name, "(", join (typed-arguments init-typed), ") inlinehint", worker-open-isa wrapped isa-mask])) "entry:" in
+              let hw-looped = load-typed-loop-args typed (line (line (allocate-typed-loop-args typed hw-start) "  br label %self.loop") "self.loop:") in
+              let hw-done = line (self-loop-clauses-borrowed definitions (d.name) classes param-llvms result ((IsaScope isa-mask True) : (LoopMarker : prefix)) roots mask (d.clauses) hw-looped) "}" in
+              let base-start = line (line hw-done (cat ["define private fastcc ", result, " ", symbol base-name, "(", join (typed-arguments init-typed), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
+              let base-looped = load-typed-loop-args typed (line (line (allocate-typed-loop-args typed base-start) "  br label %self.loop") "self.loop:") in
+              line (self-loop-clauses-borrowed definitions (d.name) classes param-llvms result ((IsaScope 0 False) : (LoopMarker : prefix)) roots mask (d.clauses) base-looped) "}"
+    else
+    let started = line (line w (cat ["define private fastcc ", result, " ", symbol bname, "(", join (typed-arguments init-typed), ")", llvm-hint w (d.name), worker-open w])) "entry:" in
+    let looped = load-typed-loop-args typed (line (line (allocate-typed-loop-args typed started) "  br label %self.loop") "self.loop:") in
+    line (self-loop-clauses-borrowed definitions (d.name) classes param-llvms result (LoopMarker : prefix) roots mask (d.clauses) looped) "}"
+
+  self-loop-clauses-borrowed :: List CoreDefinition -> String -> List Nat -> List String -> String -> List Local -> List Local -> List Bool -> List CoreClause -> Writer -> Writer
+  self-loop-clauses-borrowed definitions self classes param-llvms result prefix roots mask clauses w = case clauses of
+    [] -> line w "  unreachable"
+    (CoreClause sp patterns body) : rest ->
+      let (one, failed) = fresh w "nexttaileq" in
+      case match-clause patterns body prefix 0 failed one of
+        (matched, bindings, rebuilt) ->
+          let done = self-loop-result-borrowed definitions self classes param-llvms result (bindings <> prefix) roots mask matched failed rebuilt in
+          self-loop-clauses-borrowed definitions self classes param-llvms result prefix roots mask rest (line-label done failed)
+
+  self-loop-result-borrowed :: List CoreDefinition -> String -> List Nat -> List String -> String -> List Local -> List Local -> List Bool -> Writer -> String -> CoreTerm -> Writer
+  self-loop-result-borrowed definitions self classes param-llvms result locals roots mask w failed term = case term of
+    CIf sp ty test yes no -> case expression definitions locals w test of
+      (tested, condition) ->
+        let (one, otherwise) = fresh tested "tailno" in
+        let selected = continue-if one condition otherwise in
+        let first = self-loop-result-borrowed definitions self classes param-llvms result locals roots mask selected failed yes in
+        self-loop-result-borrowed definitions self classes param-llvms result locals roots mask (line-label first otherwise) failed no
+    CGuard sp ty condition body -> if core-alternative-covers term then
+      self-loop-result-borrowed definitions self classes param-llvms result locals roots mask w failed body
+      else (case expression definitions locals w condition of
+        (ready, value) -> self-loop-result-borrowed definitions self classes param-llvms result locals roots mask (continue-if ready value failed) failed body)
+    CLet sp ty id name sc rhs body -> case scheme-params sc of
+      [] -> if scheme-supported (w.context) sc && word-type (w.context) (scheme-body sc) then
+        (case expression definitions locals w rhs of
+          (ready, value) ->
+            let bound = Local id (scheme-body sc) value in
+            let scoped = bound : locals in
+            let owned = (Discard (scheme-body sc) value) : roots in
+            let (one, cleanup) = fresh ready "tailcleanup" in
+            let emitted = self-loop-result-borrowed definitions self classes param-llvms result scoped owned mask one cleanup body in
+            let released = count-op False (scheme-body sc) value (line-label emitted cleanup) in
+            insn2 released "  br label %" failed)
+        else self-loop-return definitions result locals roots w failed term
+      other -> self-loop-return definitions result locals roots w failed term
+    CRequire sp ty body -> self-loop-result-borrowed definitions self classes param-llvms result locals roots mask w failed body
+    CProved sp ty ev body -> self-loop-result-borrowed definitions self classes param-llvms result locals roots mask w failed body
+    CRefine sp ty ev body -> self-loop-result-borrowed definitions self classes param-llvms result locals roots mask w failed body
+    CRefineProof sp ty witness body -> self-loop-result-borrowed definitions self classes param-llvms result locals roots mask w failed body
+    CDischarge sp ty ev _ body -> self-loop-result-borrowed definitions self classes param-llvms result locals roots mask w failed body
+    CForget sp ty body -> self-loop-result-borrowed definitions self classes param-llvms result locals roots mask w failed body
+    other -> case self-loop-call-args self classes (list-length param-llvms) w term of
+      Some args -> case tail-borrow-operands definitions locals roots w args mask of
+        (evaluated, values, remaining) ->
+          let ready = drop-locals remaining evaluated in
+          line (store-typed-loop-args param-llvms values 0 ready) "  br label %self.loop"
+      None -> self-loop-return definitions result locals roots w failed term
+
+  -- | Emit a private borrowed-parameter single-function self-tail loop worker.
+  global-tail-worker-borrowed :: List CoreDefinition -> CoreDefinition -> List Nat -> List Local -> List Local -> Writer -> Nat -> Nat -> Nat -> List Bool -> Writer
+  global-tail-worker-borrowed definitions d classes prefix roots w group width arity mask =
+    let bname = cat [specialized-name (d.name) classes, "#b"] in
+    let (prepared, loop) = (case function-hints (writer-program w) (d.name) of
+        FunctionHints inline cold (Some count) mv ->
+          (case loop-metadata count w of (next, metadata) -> (next, Some (bname, metadata)))
+        other -> (w, Some (bname, ""))) in
+    let widened = value-parameters arity 0 in
+    let init-params = map (\word -> word <> ".initial") widened in
+    let isa-mask = def-isa-mask (writer-program w) definitions d in
+    if isa-mask /= 0 then
+      let hw-name = cat [bname, "$mv_hw_", nat-to-string isa-mask] in
+      let base-name = cat [bname, "$mv_base"] in
+      let ms = nat-to-string isa-mask in
+      let md = case loop of Some (ln, meta) -> meta; None -> "" in
+      let disp-head = line (line prepared (cat ["define private fastcc i64 ", symbol bname, "(", join (argument-words widened), ")", worker-open prepared])) "entry:" in
+      let checked = emit-lines disp-head [
+        "  %isa.feat = call i64 @cinch_cpu_features()",
+        cat ["  %isa.m = and i64 %isa.feat, ", ms],
+        cat ["  %isa.ok = icmp eq i64 %isa.m, ", ms],
+        "  br i1 %isa.ok, label %isa.hw, label %isa.base",
+        "isa.hw:"
+      ] in
+      case call-fastcc checked (symbol hw-name) widened of
+        (w-hw, res-hw) ->
+          let w-mid = emit-lines w-hw [cat ["  ret i64 ", res-hw], "isa.base:"] in
+          case call-fastcc w-mid (symbol base-name) widened of
+            (w-base, res-base) ->
+              let disp-done = emit-lines w-base [cat ["  ret i64 ", res-base], "}"] in
+              let hw-start = line (line disp-done (cat ["define private fastcc i64 ", symbol hw-name, "(", join (argument-words init-params), ") inlinehint", worker-open-isa disp-done isa-mask])) "entry:" in
+              let hw-looped = load-loop-arguments widened (line (line (allocate-loop-arguments widened hw-start) "  br label %self.loop") "self.loop:") in
+              let hw-done = line (global-tail-clauses definitions ((IsaScope isa-mask True) : (LoopMarker : prefix)) roots 0 (GlobalTail group arity (Some (hw-name, md)) mask) (d.clauses) hw-looped) "}" in
+              let base-start = line (line hw-done (cat ["define private fastcc i64 ", symbol base-name, "(", join (argument-words init-params), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
+              let base-looped = load-loop-arguments widened (line (line (allocate-loop-arguments widened base-start) "  br label %self.loop") "self.loop:") in
+              line (global-tail-clauses definitions ((IsaScope 0 False) : (LoopMarker : prefix)) roots 0 (GlobalTail group arity (Some (base-name, md)) mask) (d.clauses) base-looped) "}"
+    else
+    let started = line (line prepared (cat ["define private fastcc i64 ", symbol bname, "(", join (argument-words init-params), ")", llvm-hint prepared (d.name), worker-open prepared])) "entry:" in
+    let looped = load-loop-arguments widened (line (line (allocate-loop-arguments widened started) "  br label %self.loop") "self.loop:") in
+    line (global-tail-clauses definitions (LoopMarker : prefix) roots 0 (GlobalTail group arity loop mask) (d.clauses) looped) "}"
+
+  -- | Emit a private borrowed-parameter companion worker (`@"<spec>#b"`).
+  borrow-worker :: List CoreDefinition -> String -> List Nat -> Writer -> Writer
+  borrow-worker definitions name classes w = case worker-definition name w of
+    Some d -> case hash-map-lookup name (program-borrow-modes (writer-program w)) of
+      Some mask -> case class-bindings (scheme-params (d.scheme)) classes of
+        None -> refuse w (Span 0 0 1 1) "borrow worker needs representation classes"
+        Some bounds -> case definition-rigids d bounds of
+          None -> refuse w (Span 0 0 1 1) "borrow worker openings are invalid"
+          Some rigids -> let scoped = with-representations bounds rigids w in
+            if not (scheme-supported (scoped.context) (d.scheme)) then refuse scoped (Span 0 0 1 1) "borrow worker scheme unsupported"
+            else case d.clauses of
+              (CoreClause at patterns body) : rest ->
+                let parameters = runtime-parameters patterns in
+                let arity = list-length parameters in
+                let types = pattern-types parameters in
+                let prefix = self-binding scoped d classes in
+                let roots = borrowed-parameter-roots parameters 0 mask in
+                let trmc-ok = not (wide-code classes) && trmc-worker-eligible scoped d classes patterns types arity && trmc-borrow-loop-safe scoped d classes arity mask in
+                case (if wide-code classes then None else hash-map-lookup name ((writer-program scoped).tail-groups)) of
+                  Some (group, width) ->
+                    if trmc-ok && arity == width && tail-group-singleton group (hash-map-to-list ((writer-program scoped).tail-groups)) then
+                      trmc-loop-worker-borrowed definitions d classes prefix roots types arity mask scoped
+                    else global-tail-worker-borrowed definitions d classes prefix roots scoped group width arity mask
+                  None -> if trmc-ok then
+                      trmc-loop-worker-borrowed definitions d classes prefix roots types arity mask scoped
+                    else if self-tail-present name classes arity (d.clauses) then
+                      self-loop-worker-borrowed definitions classes d prefix roots types arity mask scoped
+                    else
+                      let bname = cat [specialized-name name classes, "#b"] in
+                      let result = definition-result-llvm (scoped.context) d in
+                      let call-args = typed-values (value-llvms (scoped.context) types) (value-parameters arity 0) in
+                      let params = typed-arguments call-args in
+                      let mv-mask = if function-is-multiversion (writer-program scoped) name then def-isa-mask (writer-program scoped) definitions d else 0 in
+                      if mv-mask /= 0 then
+                        let hw-name = cat [bname, "$mv_hw_", nat-to-string mv-mask] in
+                        let base-name = cat [bname, "$mv_base"] in
+                        let ms = nat-to-string mv-mask in
+                        let disp-head = line (line scoped (cat ["define private fastcc ", result, " ", symbol bname, "(", join params, ")", worker-open scoped])) "entry:" in
+                        let checked = emit-lines disp-head [
+                          "  %isa.feat = call i64 @cinch_cpu_features()",
+                          cat ["  %isa.m = and i64 %isa.feat, ", ms],
+                          cat ["  %isa.ok = icmp eq i64 %isa.m, ", ms],
+                          "  br i1 %isa.ok, label %isa.hw, label %isa.base",
+                          "isa.hw:"
+                        ] in
+                        case typed-call-fastcc checked result (symbol hw-name) call-args of
+                          (w-hw, res-hw) ->
+                            let w-mid = emit-lines w-hw [cat ["  ret ", result, " ", res-hw], "isa.base:"] in
+                            case typed-call-fastcc w-mid result (symbol base-name) call-args of
+                              (w-base, res-base) ->
+                                let disp-done = emit-lines w-base [cat ["  ret ", result, " ", res-base], "}"] in
+                                let hw-start = line (line disp-done (cat ["define private fastcc ", result, " ", symbol hw-name, "(", join params, ") inlinehint", worker-open-isa disp-done mv-mask])) "entry:" in
+                                let hw-done = line (worker-clauses definitions ((IsaScope mv-mask True) : prefix) roots 0 (d.clauses) hw-start) "}" in
+                                let base-start = line (line hw-done (cat ["define private fastcc ", result, " ", symbol base-name, "(", join params, ")", llvm-hint hw-done name, worker-open hw-done])) "entry:" in
+                                line (worker-clauses definitions ((IsaScope 0 False) : prefix) roots 0 (d.clauses) base-start) "}"
+                      else
+                      let started = line (line scoped (cat ["define private fastcc ", result, " ", symbol bname, "(", join params, ")", llvm-hint scoped name, worker-open scoped])) "entry:" in
+                      if worker-uses-arena name started then
+                        let entered = line started "  %arena.phase = call i64 @cinch_arena_enter_phase(i64 4096)" in
+                        line (worker-clauses-arena definitions prefix roots 0 (Some "%arena.phase") (d.clauses) entered) "}"
+                      else line (worker-clauses definitions prefix roots 0 (d.clauses) started) "}"
+              [] -> refuse scoped (Span 0 0 1 1) "borrow worker has no clauses"
+      None -> refuse w (Span 0 0 1 1) "borrow worker definition or mask is absent"
+    None -> refuse w (Span 0 0 1 1) "borrow worker definition or mask is absent"
+
+  recursive-worker :: List CoreDefinition -> RecursiveWorker -> List RecursiveWorker -> List (Nat, Nat) -> List (Nat, Nat) -> List Local -> Writer -> Writer
+  recursive-worker definitions member group bounds rigids saved w = case member of
+    RecursiveWorker id ty name patterns body ->
+      let sp = Span 0 0 1 1 in
+      let scoped = with-representations bounds rigids w in
+      let captures = capture-types saved in
+      let offset = list-length captures in
+      let parameters = runtime-parameters patterns in
+      let arity = list-length parameters in
+      let width = recursive-width group in
+      let prefix = captured-bindings saved 0 in
+      let captured = runtime-source-captures saved prefix scoped in
+      if not (word-type (scoped.context) (core-type body)) then refuse scoped sp "recursive worker result needs a runtime representation" else
+        let all-param-tys = captures <> pattern-types parameters in
+        if not (all-i64-types (scoped.context) all-param-tys) || value-llvm (scoped.context) (core-type body) /= "i64" then
+          let sret-opt = value-sret-info (scoped.context) (core-type body) in
+          let ret-llvm = (case sret-opt of Some info -> "void"; None -> value-llvm (scoped.context) (core-type body)) in
+          let base-params = typed-arguments (typed-values (value-param-llvms (scoped.context) all-param-tys) (value-parameters (offset + arity) 0)) in
+          let full-params = (case sret-opt of Some (sret-attr, sz, al) -> (cat [sret-attr, " %sret"]) : base-params; None -> base-params) in
+          let started = line (line captured (cat ["define ", worker-linkage scoped name, ret-llvm, " ", symbol name, "(", join full-params, ")", worker-open scoped])) "entry:" in
+          let knowns = known-rec-locals group captures prefix in
+          (case recursive-locals sp captures prefix group body started of
+            (ready, siblings) ->
+              let roots = capture-roots captures 0 <> parameter-roots parameters offset <> siblings in
+              case sret-opt of
+                Some (sret-attr, sz, al) -> line (worker-clauses-sret definitions (knowns <> siblings <> prefix) roots offset sz al [CoreClause sp patterns body] ready) "}"
+                None -> line (worker-clauses definitions (knowns <> siblings <> prefix) roots offset [CoreClause sp patterns body] ready) "}")
+        else
+        let (started, failed) = fresh (start-tail-worker "" name (offset + arity) (offset + width) False captured) "tailmiss" in
+        (case match-clause patterns body prefix offset failed started of
+          (matched, bindings, rebuilt) ->
+            let knowns = known-rec-locals group captures prefix in
+            case recursive-locals sp captures prefix group rebuilt matched of
+            (ready, siblings) ->
+              let roots = capture-roots captures 0 <> parameter-roots parameters offset <> siblings in
+              if term-uses-ev rebuilt then
+                let ret-llvm = value-llvm (ready.context) (core-type body) in
+                case worker-result definitions ((EvFunction ret-llvm (ev-root-pairs roots)) : (bindings <> knowns <> siblings <> prefix)) roots ready failed rebuilt of
+                  (done, result) -> line (line (line-label (insn4 done "  ret " ret-llvm " " result) failed) "  unreachable") "}"
+              else
+                let done = tail-result definitions (bindings <> knowns <> siblings <> prefix) roots (LocalTail group prefix width) ready failed rebuilt in
+                line (line (line-label done failed) "  unreachable") "}")
+  dispatch-demand :: List CoreDefinition -> Demand -> Writer -> Writer
+  dispatch-demand definitions demand claimed = case demand of
+    SourceDemand actual source -> dispatch-demand-with-source definitions actual (runtime-source-worker source (runtime-source-reset claimed))
+    actual -> let reset = runtime-source-reset claimed in
+      case runtime-source-demand actual reset of
+        SourceDemand bare source -> dispatch-demand-with-source definitions bare (runtime-source-worker source reset)
+        bare -> dispatch-demand-with-source definitions bare reset
+  dispatch-demand-with-source :: List CoreDefinition -> Demand -> Writer -> Writer
+  dispatch-demand-with-source definitions demand claimed = case demand of
+    SourceDemand actual source -> dispatch-demand definitions demand claimed
+    Demand name classes -> case worker-definition name claimed of
+      Some d ->
+        if display-global-name name == "Effect.Benchmark.black-box" && not (program-wasm (writer-program claimed)) && not (wide-code classes) then
+          let spec-name = specialized-name name classes in
+          (line (line (line (line (line claimed (cat ["define ", worker-linkage claimed spec-name, "i64 ", symbol spec-name, "(i64 %arg0) noinline", worker-open claimed])) "entry:") "  %bb = call i64 asm sideeffect \"\", \"=r,0\"(i64 %arg0)") "  ret i64 %bb") "}")
+        else worker definitions classes (runtime-source-enter d classes claimed) d
+      None -> refuse claimed (Span 0 0 1 1) "demanded runtime definition is absent"
+    ConstructorDemand name classes -> constructor-worker name classes claimed
+    LambdaDemand name saved-bound saved-rigid saved parameter body -> lambda-worker definitions name saved-bound saved-rigid saved parameter body claimed
+    RecursiveDemand member group saved-bound saved-rigid saved -> recursive-worker definitions member group saved-bound saved-rigid saved claimed
+    StubDemand name classes ret-class -> app-stub name classes ret-class claimed
+    DictionaryDemand name classes -> dictionary-worker definitions name classes claimed
+    ArrayDemand name classes -> array-worker name classes claimed
+    MVarDemand name classes -> mvar-worker name classes claimed
+    BuiltinDemand name -> builtin-worker name claimed
+    SymbolEquality -> global claimed "define internal i64 @\"cinch.runtime.symEq\"(i64 %a, i64 %b) alwaysinline {\n  %same = icmp eq i64 %a, %b\n  %result = zext i1 %same to i64\n  ret i64 %result\n}"
+    MemoWorker -> memo-worker claimed
+    ExternalDemand unit -> external-worker unit claimed
+    ExternalLentDemand unit -> external-lent-worker unit claimed
+    ExternalDictDemand unit -> external-dict-worker unit claimed
+    ForeignDemand plan -> foreign-worker plan claimed
+    ForeignNullFault -> foreign-null-declarations claimed
+    PrimitiveIntrinsicDemand symbol -> primitive-intrinsic-worker symbol claimed
+    PrimitiveUseDemand symbol decl -> global claimed decl
+    CprDemand name classes -> cpr-worker definitions name classes claimed
+    CprWwDemand name classes -> cpr-ww-worker definitions name classes claimed
+    CsrDemand name classes -> csr-worker definitions name classes claimed
+    WwDemand name classes -> ww-worker definitions name classes claimed
+    BorrowDemand name classes -> borrow-worker definitions name classes claimed
+    BuiltinBorrowDemand name -> builtin-borrow-worker name claimed
+    EvDemand name classes actuals -> ev-worker definitions name classes actuals claimed
+    EvDispatchDemand name bounds rigids out-ty operations -> ev-dispatch-worker name bounds rigids out-ty operations claimed
+    EvCatchDispatchDemand name err-code ok-code -> ev-catch-dispatch-worker name err-code ok-code claimed
+    ArenaHelperDemand key -> arena-helper-worker key claimed
+    MemcpyDemand -> global claimed "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)"
+    MemsetDemand -> global claimed "declare void @llvm.memset.p0.i64(ptr writeonly, i8, i64, i1 immarg)"
+
+  workers :: List CoreDefinition -> Writer -> Writer
+  workers definitions w = case w of
+    Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining) blk -> case pending of
+      -- Between units nothing is in scope, so a later name is the module's.
+      [] -> Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue [] keys dictionaries "" serial unit-mode) inlining) blk
+      demand : rest ->
+        let emitted-dictionary = dictionaries || (case plain-demand demand of DictionaryDemand name classes -> not (is-published-monomorphic-dict datas name classes); other -> False) in
+        -- A unit starts its own numbering and names what it lifts by its
+        -- demand key, which is what makes the unit unique in the queue.
+        let claimed = Writer 0 globals code errors layouts (RuntimeContext datas [] [] (WorkerQueue rest keys emitted-dictionary (llvm-data-bytes (demand-key demand)) serial unit-mode) inlining) "entry" in
+        workers definitions (dispatch-demand definitions demand claimed)
+

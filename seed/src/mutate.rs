@@ -455,6 +455,23 @@ fn strip_compile_fail_attrs(decl: &ast::Decl) -> Result<(Option<CompileFailSpec>
     }
 }
 
+fn decl_has_compile_fail_attr(mut decl: &ast::Decl) -> bool {
+    while let ast::Decl::Attributed { attrs, inner } = decl {
+        if attrs.iter().any(|attr| attr.name() == "compile_fail") {
+            return true;
+        }
+        decl = inner;
+    }
+    false
+}
+
+/// Fast zero-allocation check for whether any module contains a `#[compile_fail]` attribute.
+pub fn any_compile_fail_attr(modules: &[ast::Module]) -> bool {
+    modules
+        .iter()
+        .any(|m| m.decls.iter().any(decl_has_compile_fail_attr))
+}
+
 /// Extract every `#[compile_fail]` declaration (plus sibling equations of the
 /// same function/proof name in the same module) out of `modules`.
 pub fn extract_compile_fail_cases(
@@ -468,6 +485,9 @@ pub fn extract_compile_fail_cases(
         let mut cf_by_index: HashMap<usize, (CompileFailSpec, ast::Decl, String)> = HashMap::new();
         let mut cf_value_names: HashMap<String, usize> = HashMap::new();
         for (idx, d) in m.decls.iter().enumerate() {
+            if !decl_has_compile_fail_attr(d) {
+                continue;
+            }
             let (spec_opt, stripped) = strip_compile_fail_attrs(d)?;
             if let Some(spec) = spec_opt {
                 if !decl_allows_compile_fail(&stripped) {
@@ -838,7 +858,7 @@ fn unwrap_decl_equation(d: &ast::Decl) -> Option<&ast::Equation> {
 fn replace_decl_equation_body(d: &mut ast::Decl, new_body: ast::Term) {
     match d {
         ast::Decl::Attributed { inner, .. } => replace_decl_equation_body(inner, new_body),
-        ast::Decl::Equation { eq, .. } => eq.body = new_body,
+        ast::Decl::Equation { eq, .. } => std::sync::Arc::make_mut(eq).body = new_body,
         _ => {}
     }
 }
@@ -876,7 +896,7 @@ pub fn build_bv_equiv_check_modules(
                 if orig_eq.is_some() {
                     return None; // multi-clause
                 }
-                orig_eq = Some(eq.clone());
+                orig_eq = Some((**eq).clone());
             }
             _ => {}
         }
@@ -913,7 +933,7 @@ pub fn build_bv_equiv_check_modules(
     });
     cm.decls.push(ast::Decl::Equation {
         modifier: None,
-        eq: oeq,
+        eq: std::sync::Arc::new(oeq),
     });
     cm.decls.push(ast::Decl::ValueSig {
         name: ast::Name::new(&mut_name, sig_span),
@@ -924,7 +944,7 @@ pub fn build_bv_equiv_check_modules(
     });
     cm.decls.push(ast::Decl::Equation {
         modifier: None,
-        eq: meq,
+        eq: std::sync::Arc::new(meq),
     });
 
     // Synthesize:
@@ -978,7 +998,7 @@ pub fn build_bv_equiv_check_modules(
     });
     cm.decls.push(ast::Decl::Equation {
         modifier: Some(ast::Name::new("proof", sig_span)),
-        eq: ast::Equation {
+        eq: std::sync::Arc::new(ast::Equation {
             attrs: Vec::new(),
             name: ast::Name::new(&proof_name, sig_span),
             pats: arg_names
@@ -999,7 +1019,7 @@ pub fn build_bv_equiv_check_modules(
             ),
             locals: Vec::new(),
             span: sig_span,
-        },
+        }),
     });
 
     Some(check_mods)
@@ -1340,9 +1360,9 @@ fn build_schemata_modules(
                     cond: Box::new(cond),
                     then: Box::new(mbody.clone()),
                     els: Box::new(dispatch),
-                    cond_attrs: Vec::new(),
-                    then_attrs: Vec::new(),
-                    else_attrs: Vec::new(),
+                    cond_attrs: crate::core::CompactVec::new(),
+                    then_attrs: crate::core::CompactVec::new(),
+                    else_attrs: crate::core::CompactVec::new(),
                     span: sp,
                 };
             }

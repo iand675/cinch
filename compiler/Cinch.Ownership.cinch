@@ -26,6 +26,7 @@ module Cinch.Ownership where
   import Cinch.Core.Grind.Simplex (erased-pattern)
   import Cinch.Type.Syntax (KType, UApp, UCon, UEnd, UError, UFun, UFunEff, UPi, URefine, URequire, URow, UType, UUsageArrow)
   import Cinch.Type.Subst (refinement-view)
+  import Cinch.Parallel (chunk-list, flatten-lists)
 
   export term-uses-id, terms-use-id, term-use-count, pattern-binds-id
   export reuse-scrutinee-params, arm-has-reuse-alloc, alts-have-reuse-alloc
@@ -42,9 +43,33 @@ module Cinch.Ownership where
   record ImportedBorrows where
     imported-fns :: HashMap String (List Bool)
     imported-methods :: HashMap String (List Bool)
+    imported-non-escape :: HashMap String (List Bool)
 
   empty-imported-borrows :: ImportedBorrows
-  empty-imported-borrows = ImportedBorrows hash-map-empty hash-map-empty
+  empty-imported-borrows = ImportedBorrows hash-map-empty hash-map-empty hash-map-empty
+
+  any-true-flag :: List Bool -> Bool
+  any-true-flag xs = case xs of
+    [] -> False
+    b : rest -> b || any-true-flag rest
+
+  split-non-escape-with-lent :: List Bool -> Option (List Bool) -> Nat -> (List Bool, List Bool)
+  split-non-escape-with-lent ne lent-opt idx = case ne of
+    [] -> ([], [])
+    flag : rest ->
+      let lflag = case lent-opt of Some lm -> nth-bool lm idx; None -> False in
+      case split-non-escape-with-lent rest lent-opt (idx + 1) of
+        (bm, cm) -> ((flag && lflag) : bm, (flag && not lflag) : cm)
+
+  imported-frame-masks :: String -> Nat -> ImportedBorrows -> (Option (List Bool), Option (List Bool))
+  imported-frame-masks name n-args imported =
+    case lookup-exact-mask name n-args (imported.imported-non-escape) of
+      None -> (None, None)
+      Some ne ->
+        let lent-opt = lookup-exact-mask name n-args (imported.imported-fns) in
+        case split-non-escape-with-lent ne lent-opt 0 of
+          (bm, cm) ->
+            (if any-true-flag bm then Some bm else None, if any-true-flag cm then Some cm else None)
 
   drop-bools :: Nat -> List Bool -> List Bool
   drop-bools n xs =
@@ -567,6 +592,14 @@ module Cinch.Ownership where
     CApply sp ty f x -> frame-borrow-app pids fborrows in-case-scrut term unsafe
     CApplyEff sp ty row f x -> frame-borrow-app pids fborrows in-case-scrut term unsafe
     CErasedApply sp ty row f x -> frame-borrow-app pids fborrows in-case-scrut term unsafe
+    CPrimitive sp ty op args | op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" ->
+      (case args of
+        CArgument _ clo rest ->
+          let u1 = (case unwrap-var-id clo of
+                Some _ -> unsafe
+                None -> frame-borrow-term pids fborrows False clo unsafe) in
+          frame-borrow-list pids fborrows (runtime-term-children rest) u1
+        other -> frame-borrow-list pids fborrows (runtime-term-children args) unsafe)
     CLambda sp ty pat body ->
       frame-borrow-term (filter-pattern-pids pat pids) fborrows False body unsafe
     CRecursiveFunctions sp ty members body ->
@@ -650,26 +683,57 @@ module Cinch.Ownership where
           Some mask | any-true mask -> ((d, list-length mask) : elig, hash-map-insert (d.name) mask m)
           other -> (elig, m)
 
-  frame-borrow-sweep :: List (CoreDefinition, Nat) -> HashMap String (List Bool) -> Bool -> (HashMap String (List Bool), Bool)
-  frame-borrow-sweep elig fborrows changed = case elig of
-    [] -> (fborrows, changed)
+  apply-bool-updates :: List (String, List Bool) -> HashMap String (List Bool) -> Bool -> (HashMap String (List Bool), Bool)
+  apply-bool-updates updates m changed = case updates of
+    [] -> (m, changed)
+    (name, mask) : rest -> apply-bool-updates rest (hash-map-insert name mask m) True
+
+  frame-borrow-batch :: HashMap String (List Bool) -> List (CoreDefinition, Nat) -> List (String, List Bool) -> (List (String, List Bool), List (CoreDefinition, Nat))
+  frame-borrow-batch fborrows batch updates = case batch of
+    [] -> (reverse updates, [])
     (d, arity) : rest ->
       let name = d.name in
       let cur = (case hash-map-lookup name fborrows of Some m -> m; None -> []) in
-      if not (any-true cur) then frame-borrow-sweep rest fborrows changed
+      if not (any-true cur) then frame-borrow-batch fborrows rest updates
       else
         let bad = frame-borrow-clauses (d.clauses) cur fborrows [] in
         let next = clear-indices cur bad in
         let diff = not (same-bools cur next) in
-        let m2 = if diff then hash-map-insert name next fborrows else fborrows in
-        frame-borrow-sweep rest m2 (changed || diff)
+        let u1 = if diff then (name, next) : updates else updates in
+        case frame-borrow-batch fborrows rest u1 of
+          (us, active) ->
+            let active1 = if any-true next then (d, arity) : active else active in
+            (us, active1)
+
+  prepend-rev :: forall a. List a -> List a -> List a
+  prepend-rev xs acc = case xs of
+    [] -> acc
+    x : rest -> prepend-rev rest (x : acc)
+
+  frame-borrow-merge-batches :: List (List (String, List Bool), List (CoreDefinition, Nat)) -> HashMap String (List Bool) -> Bool -> List (CoreDefinition, Nat) -> (HashMap String (List Bool), Bool, List (CoreDefinition, Nat))
+  frame-borrow-merge-batches batches m changed active-rev = case batches of
+    [] -> (m, changed, reverse active-rev)
+    (us, act) : rest ->
+      case apply-bool-updates us m changed of
+        (m1, ch1) -> frame-borrow-merge-batches rest m1 ch1 (prepend-rev act active-rev)
+
+  frame-borrow-sweep :: List (CoreDefinition, Nat) -> HashMap String (List Bool) -> (HashMap String (List Bool), Bool, List (CoreDefinition, Nat))
+  frame-borrow-sweep elig fborrows =
+    if list-length elig < 32 then
+      case frame-borrow-batch fborrows elig [] of
+        (us, active) -> case apply-bool-updates us fborrows False of
+          (m1, ch1) -> (m1, ch1, active)
+    else
+      let chunks = chunk-list 16 elig in
+      let batches = parMap (\batch -> frame-borrow-batch fborrows batch []) chunks in
+      frame-borrow-merge-batches batches fborrows False []
 
   frame-borrow-fixpoint :: Nat -> List (CoreDefinition, Nat) -> HashMap String (List Bool) -> HashMap String (List Bool)
   frame-borrow-fixpoint fuel elig fborrows =
     if fuel == 0 then hash-map-empty
-    else case frame-borrow-sweep elig fborrows False of
-      (next, True) -> frame-borrow-fixpoint (fuel - 1) elig next
-      (next, False) -> next
+    else case frame-borrow-sweep elig fborrows of
+      (next, True, active) -> frame-borrow-fixpoint (fuel - 1) active next
+      (next, False, _) -> next
 
   -- | Refine ARC borrow masks (`borrows`) to the subset of parameters that
   -- never receive owned calls, `dup`, capture, `#csr`/`#cpr`/`#ww` folding,
@@ -721,6 +785,14 @@ module Cinch.Ownership where
     CApply sp ty f x -> escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped
     CApplyEff sp ty row f x -> escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped
     CErasedApply sp ty row f x -> escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped
+    CPrimitive sp ty op args | op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" ->
+      (case args of
+        CArgument _ clo rest ->
+          let e1 = (case unwrap-var-id clo of
+                Some _ -> escaped
+                None -> escape-term pids singles borrows consumed imported False False clo escaped) in
+          escape-list pids singles borrows consumed imported False (runtime-term-children rest) e1
+        other -> escape-list pids singles borrows consumed imported False (runtime-term-children args) escaped)
     CLambda sp ty pat body ->
       escape-term (filter-pattern-pids pat pids) singles borrows consumed imported False False body escaped
     CRecursiveFunctions sp ty members body ->
@@ -754,12 +826,13 @@ module Cinch.Ownership where
         if is-readonly-builtin-name name then
           escape-readonly-args pids singles borrows consumed imported args escaped
         else
+          let (imp-b, imp-c) = imported-frame-masks name n-args imported in
           let bmask = if in-case-scrut then None else (case hash-map-lookup name borrows of
                 Some bm | list-length bm == n-args -> Some bm
-                other -> None) in
+                other -> imp-b) in
           let cmask = (case hash-map-lookup name consumed of
                 Some cm | list-length cm == n-args -> Some cm
-                other -> None) in
+                other -> imp-c) in
           (case (bmask, cmask) of
             (None, None) -> escape-list pids singles borrows consumed imported False args escaped
             other -> escape-call-args pids singles borrows consumed imported args bmask cmask escaped)
@@ -770,8 +843,12 @@ module Cinch.Ownership where
       CMethod sp ty name owner slot actuals evidence ->
         escape-list pids singles borrows consumed imported False args escaped
       other ->
-        let e1 = escape-term pids singles borrows consumed imported False False h escaped in
-        escape-list pids singles borrows consumed imported False args e1
+        case unwrap-var-id h of
+          Some sid | not in-tail && has-id sid singles ->
+            escape-list pids singles borrows consumed imported False args escaped
+          other2 ->
+            let e1 = escape-term pids singles borrows consumed imported False False h escaped in
+            escape-list pids singles borrows consumed imported False args e1
 
   escape-readonly-args :: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> List Nat -> List Nat
   escape-readonly-args pids singles borrows consumed imported args escaped = case args of
@@ -848,26 +925,40 @@ module Cinch.Ownership where
         Some arity -> ((d, arity) : elig, hash-map-insert (d.name) (rep-bool arity True) m)
         None -> (elig, m)
 
-  consumed-sweep :: List (CoreDefinition, Nat) -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> (HashMap String (List Bool), Bool)
-  consumed-sweep elig borrows consumed imported changed = case elig of
-    [] -> (consumed, changed)
+  consumed-batch :: HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List (CoreDefinition, Nat) -> List (String, List Bool) -> (List (String, List Bool), List (CoreDefinition, Nat))
+  consumed-batch borrows consumed imported batch updates = case batch of
+    [] -> (reverse updates, [])
     (d, arity) : rest ->
       let name = d.name in
       let cur = (case hash-map-lookup name consumed of Some m -> m; None -> []) in
-      if not (any-true cur) then consumed-sweep rest borrows consumed imported changed
+      if not (any-true cur) then consumed-batch borrows consumed imported rest updates
       else
         let esc = escape-clauses (d.clauses) borrows consumed imported [] in
         let next = clear-indices cur esc in
         let diff = not (same-bools cur next) in
-        let m2 = if diff then hash-map-insert name next consumed else consumed in
-        consumed-sweep rest borrows m2 imported (changed || diff)
+        let u1 = if diff then (name, next) : updates else updates in
+        case consumed-batch borrows consumed imported rest u1 of
+          (us, active) ->
+            let active1 = if any-true next then (d, arity) : active else active in
+            (us, active1)
+
+  consumed-sweep :: List (CoreDefinition, Nat) -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> (HashMap String (List Bool), Bool, List (CoreDefinition, Nat))
+  consumed-sweep elig borrows consumed imported =
+    if list-length elig < 32 then
+      case consumed-batch borrows consumed imported elig [] of
+        (us, active) -> case apply-bool-updates us consumed False of
+          (m1, ch1) -> (m1, ch1, active)
+    else
+      let chunks = chunk-list 16 elig in
+      let batches = parMap (\batch -> consumed-batch borrows consumed imported batch []) chunks in
+      frame-borrow-merge-batches batches consumed False []
 
   consumed-fixpoint :: Nat -> List (CoreDefinition, Nat) -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> HashMap String (List Bool)
   consumed-fixpoint fuel elig borrows consumed imported =
     if fuel == 0 then hash-map-empty
-    else case consumed-sweep elig borrows consumed imported False of
-      (next, True) -> consumed-fixpoint (fuel - 1) elig borrows next imported
-      (next, False) -> next
+    else case consumed-sweep elig borrows consumed imported of
+      (next, True, active) -> consumed-fixpoint (fuel - 1) active borrows next imported
+      (next, False, _) -> next
 
   prune-bool-map :: List (CoreDefinition, Nat) -> HashMap String (List Bool) -> HashMap String (List Bool) -> HashMap String (List Bool)
   prune-bool-map elig m out = case elig of
@@ -938,7 +1029,17 @@ module Cinch.Ownership where
     CApply sp ty f x -> frame-use-app needle borrows consumed imported in-tail in-case-scrut term
     CApplyEff sp ty row f x -> frame-use-app needle borrows consumed imported in-tail in-case-scrut term
     CErasedApply sp ty row f x -> frame-use-app needle borrows consumed imported in-tail in-case-scrut term
-    CPrimitive sp ty op args -> frame-use-args-chain needle borrows consumed imported args
+    CPrimitive sp ty op args ->
+      if op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" then
+        (case args of
+          CArgument _ first rest ->
+            let m1 = (case unwrap-var-id first of
+                  Some sid | sid == needle -> (1 :: Nat)
+                  other -> frame-use-term needle borrows consumed imported False False first) in
+            combine-frame-mode m1 (frame-use-args-chain needle borrows consumed imported rest)
+          other -> frame-use-args-chain needle borrows consumed imported args)
+      else
+        frame-use-args-chain needle borrows consumed imported args
     CTuple sp ty fields -> frame-use-args-chain needle borrows consumed imported fields
     CDecision sp ty pred cond -> frame-use-term needle borrows consumed imported False False cond
     CLambda sp ty pat body ->
@@ -982,12 +1083,13 @@ module Cinch.Ownership where
         else if is-readonly-builtin-name name then
           frame-use-readonly-args needle borrows consumed imported args
         else
+          let (imp-b, imp-c) = imported-frame-masks name n-args imported in
           let bmask = if in-case-scrut then None else (case hash-map-lookup name borrows of
                 Some bm | list-length bm == n-args -> Some bm
-                other -> None) in
+                other -> imp-b) in
           let cmask = (case hash-map-lookup name consumed of
                 Some cm | list-length cm == n-args -> Some cm
-                other -> None) in
+                other -> imp-c) in
           frame-use-call-args needle borrows consumed imported args bmask cmask 0
       CQualifiedUse sp ty name role actuals evidence | not (same-str role "foreign") && not (same-str role "constructor") ->
         if in-tail && terms-use-id needle args then 0
@@ -996,9 +1098,14 @@ module Cinch.Ownership where
         if in-tail && terms-use-id needle args then 0
         else frame-use-call-args needle borrows consumed imported args None None 0
       other ->
-        -- Direct `needle` passed to a constructor/foreign/indirect call escapes (CLocal -> 0),
-        -- while a sub-expression like `Cons (read-pair p) Nil` recurses into `read-pair p`.
-        combine-frame-mode (frame-use-term needle borrows consumed imported False False h) (frame-use-list needle borrows consumed imported args)
+        case unwrap-var-id h of
+          Some sid | sid == needle ->
+            if in-tail || terms-use-id needle args then 0
+            else combine-frame-mode 2 (frame-use-list needle borrows consumed imported args)
+          other2 ->
+            -- Direct `needle` passed to a constructor/foreign/indirect call escapes (CLocal -> 0),
+            -- while a sub-expression like `Cons (read-pair p) Nil` recurses into `read-pair p`.
+            combine-frame-mode (frame-use-term needle borrows consumed imported False False h) (frame-use-list needle borrows consumed imported args)
 
   frame-use-readonly-args :: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> Nat
   frame-use-readonly-args needle borrows consumed imported args = case args of
@@ -1110,7 +1217,7 @@ module Cinch.Ownership where
     || same-str op "<" || same-str op "<=" || same-str op ">" || same-str op ">="
     || same-str op "&&" || same-str op "||"
     || same-str op "decision-true" || same-str op "decision-false"
-    || same-str op "#closure-is" || same-str op "#closure-env"
+    || same-str op "#closure-is" || same-str op "#closure-is-fn" || same-str op "#closure-env"
 
   is-empty-effect-row :: UType -> Bool
   is-empty-effect-row row = case row of
@@ -1504,33 +1611,35 @@ module Cinch.Ownership where
     (CoreClause sp pats body) : rest ->
       term-is-unique-alloc ret-uniq [] body && clauses-return-unique ret-uniq rest
 
-  init-returns-unique :: List CoreDefinition -> HashMap String Bool -> HashMap String Bool
-  init-returns-unique defs out = case defs of
-    [] -> out
+  init-returns-unique :: List CoreDefinition -> List CoreDefinition -> HashMap String Bool -> (List CoreDefinition, HashMap String Bool)
+  init-returns-unique defs active out = case defs of
+    [] -> (reverse active, out)
     d : rest ->
       let eligible = case (d.givens, d.openings, d.clauses) of
             ([], [], first : more) -> True
             other -> False in
-      init-returns-unique rest (hash-map-insert (d.name) eligible out)
+      if eligible then init-returns-unique rest (d : active) (hash-map-insert (d.name) True out)
+      else init-returns-unique rest active out
 
-  step-returns-unique :: List CoreDefinition -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool
-  step-returns-unique defs prev out = case defs of
-    [] -> out
+  step-returns-unique :: List CoreDefinition -> HashMap String Bool -> List CoreDefinition -> HashMap String Bool -> Bool -> (List CoreDefinition, HashMap String Bool, Bool)
+  step-returns-unique active prev next-active out changed = case active of
+    [] -> (reverse next-active, out, changed)
     d : rest ->
-      let was = case hash-map-lookup (d.name) prev of Some True -> True; other -> False in
-      let now = was && clauses-return-unique prev (d.clauses) in
-      step-returns-unique rest prev (hash-map-insert (d.name) now out)
+      if clauses-return-unique prev (d.clauses) then
+        step-returns-unique rest prev (d : next-active) (hash-map-insert (d.name) True out) changed
+      else
+        step-returns-unique rest prev next-active out True
 
   fixpoint-returns-unique :: Nat -> List CoreDefinition -> HashMap String Bool -> HashMap String Bool
-  fixpoint-returns-unique fuel defs prev =
+  fixpoint-returns-unique fuel active prev =
     if fuel == 0 then prev
-    else
-      let next = step-returns-unique defs prev hash-map-empty in
-      if same-arena-phases defs prev next then next
-      else fixpoint-returns-unique (fuel - 1) defs next
+    else case step-returns-unique active prev [] hash-map-empty False of
+      (next-active, next, True) -> fixpoint-returns-unique (fuel - 1) next-active next
+      (_, next, False) -> next
 
   -- | Compute the greatest fixed point of definitions whose every exit path
   -- returns a freshly-allocated uniquely-owned non-nullary constructor/tuple.
   compute-returns-unique :: List CoreDefinition -> HashMap String Bool
   compute-returns-unique defs =
-    fixpoint-returns-unique 4096 defs (init-returns-unique defs hash-map-empty)
+    case init-returns-unique defs [] hash-map-empty of
+      (active, initial) -> fixpoint-returns-unique 4096 active initial

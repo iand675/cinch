@@ -52,7 +52,7 @@ fn actual_tuples_join_and_reassembly_retain_checked_source_authority() {
     let program = checked(SOURCE);
     let context = program.context();
     for name in ["pair", "project", "join", "reassemble", "rebuild", "triple", "bytes-reassembly"] {
-        let identity = GlobalId(format!("Main.{name}"));
+        let identity = GlobalId(format!("Main.{name}").into());
         let certificate = derive_checked_structural(&context, &identity)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert!(std::ptr::eq(certificate.context().program(), program.program()));

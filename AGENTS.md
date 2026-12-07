@@ -10,6 +10,10 @@ Specifically, before considering a compiler feature complete:
 - **Stage 3 fixed point:** Rebuild the bootstrap ladder and pass `tooling/bootstrap.sh check` (or `tooling/bootstrap.sh --seed-stage3 auto check` inside a feature lane, followed by a full cold `tooling/bootstrap.sh check` on the `main` integration wave) so Stages 2 and 3 reach a verified fixed point (with all smokes, interface self-check, and changed-source probe passing).
 - **Stage 3 test parity:** Route integration tests through `common::source_frontend` / `common::drive_with_profile` (never hardcoding Rust-seed-only entry points) and verify they pass directly against the Stage 3 self-hosted compiler via `tooling/run-stage-targets.sh --stage 3 ...`, as well as against the Rust seed.
 
+## Cinch coding style
+
+Before writing or refactoring Cinch code (`compiler/`, `seed/prelude/`, `packages/`, `examples/`), read [design/coding-style.md](design/coding-style.md). In particular: reuse `seed/prelude/` instead of reinventing helpers, avoid sprawling `if-else` chains, rely on qualified modules rather than type-prefixed function/field/constructor names, use Haskell-style typeclasses (`Foldable`, `Functor`, `Semigroup`, etc.), `do` blocks (`OptionSequencing`/`ResultSequencing`), `$`, and combinators, choose `%0`/`%1`/`%aff`/`%many` multiplicities deliberately, prefer single grouped `let` blocks or `where` blocks over chained `let ... in` nesting, use instances and effects tastefully in `compiler/`, and verify that new abstractions lower to optimal Core/LLVM IR (or raise any uneliminated overhead to the user).
+
 ## Formal verification and TLA+-style state machines
 
 Never write standalone or simulated `machine` / `refines` models that duplicate protocol or state-machine logic separately from the shipped implementation.

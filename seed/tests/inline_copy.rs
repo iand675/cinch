@@ -16,7 +16,7 @@ use cinch::core::{
 use cinch::simplify::{simplify, SimplifyOptions};
 
 fn gid(name: &str) -> GlobalId {
-    GlobalId(name.to_string())
+    GlobalId(name.into())
 }
 
 fn unit(name: &str, params: Vec<Class>, body: Core) -> FnDef {
@@ -50,7 +50,7 @@ fn case_bearing_callee() -> FnDef {
         Core::Case {
             scrut: Box::new(Core::Var(LocalId(0))),
             alts: vec![CAlt::new(
-                CPat::Con { tag: 0, fields: vec![LocalId(1)], classes: vec![] },
+                CPat::Con { tag: 0, fields: vec![LocalId(1)].into(), classes: vec![].into() },
                 Core::Var(LocalId(1)),
             )],
         },
@@ -177,7 +177,7 @@ fn benefit_field_projector_keeps_computed_argument_order() {
     projector.body = Core::Case {
         scrut: Box::new(Core::Var(LocalId(0))),
         alts: vec![CAlt::new(
-            CPat::Con { tag: 0, fields: vec![LocalId(2)], classes: vec![] },
+            CPat::Con { tag: 0, fields: vec![LocalId(2)].into(), classes: vec![].into() },
             Core::Var(LocalId(2)),
         )],
     };

@@ -7,7 +7,7 @@ module Cinch.Pipeline.Cli where
   import Cinch.Driver (link-and-report, link-only-and-report)
   import Cinch.Ir (emit-checked-diagnostics, emit-checked-program)
   import Cinch.RuntimeIr.PostPass (check-runtime-entry)
-  import Cinch.RuntimeIr (emit-runtime-program-for-profile-tuned, emit-runtime-program-for-profile-cached)
+  import Cinch.RuntimeIr (emit-runtime-program-for-profile-tuned, emit-runtime-program-for-profile-tuned-with-stats, LssStats, lss-stats-summary, emit-runtime-program-for-profile-cached)
   import Cinch.RuntimeIr.Cache (empty-unit-ir-cache)
   import Cinch.Parallel (CompileTuning, default-tuning, tuning-with-strategy, tuning-with-workers, tuning-with-prim-verify, tuning-with-jpl, tuning-with-replay-only, tuning-with-deny-todo, tuning-with-target-profile, tuning-is-latency, tuning-is-release, tuning-lowering-scope, parse-compile-strategy, parse-nat-word, apply-worker-budget)
   import Cinch.Host (compiler-epoch)
@@ -48,6 +48,7 @@ module Cinch.Pipeline.Cli where
 
   export BodiesOnly, CheckOnly, CompileAndRun, CompileOnly, EmitOnly, EmitWithInterfaces, Eq_PipelineMode
   export compile-source-with-query-cache, emit-object-client-query-cached, query-cache-config-epoch
+  export compile-object-lss-stats-tuned, compile-source-lss-stats-tuned
   export IncrementalStep, InterfacesOnly, IrOnly, ObjectOnly, PipelineMode, RuntimeOutput, ServeEnv, ServeIr
   export ServeStream, StepFailure, StepSuccess, TypesOnly, admitted-build-interfaces
   export after-check-artifacts-tuned, after-check-tuned, after-emit, after-object-client-hashed-tuned
@@ -1191,6 +1192,51 @@ module Cinch.Pipeline.Cli where
     case with-string-sink-file (path-to-string ir) 65536 (\sink -> sb-sink-push-str sink text) of
       Err _ -> False
       Ok _ -> True
+
+  write-runtime-module-with-stats :: forall r. using (io :: Io r) => Path -> Result (List Diagnostic) (String, LssStats) ->{IO r} Int
+  write-runtime-module-with-stats ir result = case result of
+    Err found -> write-runtime-output ir (failure-output (render-diagnostics found) pipeline-emit-refused)
+    Ok (text, stats) -> if not (stream-ir-to-file ir text) then pipeline-write-failed
+      else case fs-write (refusal-path ir) (string-to-bytes "") of
+        Err _ -> pipeline-write-failed
+        Ok _ -> do
+          _ <- ioWrite (string-to-bytes (string-concat (lss-stats-summary stats) "\n"))
+          pipeline-ok
+
+  compile-object-lss-stats-tuned :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> String -> Path ->{IO r, Diverge} Int
+  compile-object-lss-stats-tuned tuning inlining debug reclaim selection mode manifest object-config source ir = case selection of
+    Err message -> write-failure ir message pipeline-bad-args
+    Ok profile ->
+      let arena = arena-new phase-arena-first-chunk in
+      let status = (case load-object-client reclaim (read-interface-inputs manifest) (read-runtime-object-config object-config) of
+        Err message -> write-failure ir message pipeline-interface-failed
+        Ok (checked, provider, metadata, _, _) ->
+          if not (provider-matches-profile metadata profile) then
+            write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed
+          else
+            let interfaces = checked.interfaces-members in
+            let headers = module-name-index (interface-fixity-headers interfaces) in
+            case fs-read (path-from-string source) of
+              Err error -> write-failure ir "bootstrap.object: cannot read source" pipeline-read-failed
+              Ok src -> case checked-object-bytes profile (\name bytes -> parse-for-tuning tuning name bytes headers) (\bytes program -> check-object-client-tuned tuning profile bytes program checked) source src of
+                Err (message, code) -> write-failure ir message code
+                Ok (_, prog) -> write-runtime-module-with-stats ir (emit-runtime-program-for-profile-tuned-with-stats tuning profile (effective-inlining tuning inlining) debug reclaim prog (Some provider))) in
+      case arena-leave arena of _ -> status
+
+  compile-source-lss-stats-tuned :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Result String TargetProfile -> String -> Path ->{IO r, Diverge} Int
+  compile-source-lss-stats-tuned tuning inlining reclaim selection source ir = case selection of
+    Err message -> write-failure ir message pipeline-bad-args
+    Ok profile -> case fs-read (path-from-string source) of
+      Err e -> pipeline-read-failed
+      Ok src -> case parse-for-tuning tuning source src hash-map-empty of
+        Failed bundle -> write-failure ir (render-bundle bundle) pipeline-parse-failed
+        Parsed prog recoverable -> case recoverable of
+          _ : _ -> write-failure ir (render-bundle (Bundle source src recoverable)) pipeline-parse-failed
+          [] -> case target-view-program profile prog of
+            Err message -> write-failure ir message pipeline-check-refused
+            Ok view -> case check-source-phase-tuned tuning profile [] resolve-program view of
+              Err found -> write-failure ir (render-source-diagnostics src found) pipeline-check-refused
+              Ok checked -> write-runtime-module-with-stats ir (emit-runtime-program-for-profile-tuned-with-stats tuning profile (effective-inlining tuning inlining) False reclaim checked None)
 
   write-runtime-module :: forall r. using (io :: Io r) => Path -> Result (List Diagnostic) String ->{IO r} Int
   write-runtime-module ir result = case result of

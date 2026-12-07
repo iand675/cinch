@@ -6,20 +6,25 @@ pub use crate::lexer::Span;
 use crate::{Error, Result};
 use std::sync::{Arc, OnceLock};
 
+#[derive(Clone, Debug, Default)]
+struct NameExtra {
+    local: Option<LocalBinding>,
+    scoped: Option<Arc<ScopedReference>>,
+    declaration: Option<LocalBinding>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Name {
     pub text: String,
     pub span: Span,
     // Checker transformations clone syntax before resolving patterns. All
     // copies of this lexical node must retain the same checked binding.
-    resolved: Arc<OnceLock<ResolvedName>>,
-    local: Option<LocalBinding>,
-    scoped: Option<Arc<ScopedReference>>,
-    declaration: Option<LocalBinding>,
+    resolved: Arc<OnceLock<Box<ResolvedName>>>,
+    extra: Option<Box<NameExtra>>,
 }
 
 /// Opaque identity of one lexical name occurrence, preserved by syntax clones.
-pub(crate) struct SyntaxNode(Arc<OnceLock<ResolvedName>>);
+pub(crate) struct SyntaxNode(Arc<OnceLock<Box<ResolvedName>>>);
 
 impl SyntaxNode {
     pub(crate) fn matches(&self, name: &Name) -> bool {
@@ -54,7 +59,7 @@ impl std::fmt::Debug for LocalBinding {
 
 impl Name {
     pub fn new(text: impl Into<String>, span: Span) -> Self {
-        Name { text: text.into(), span, resolved: Arc::new(OnceLock::new()), local: None, scoped: None, declaration: None }
+        Name { text: text.into(), span, resolved: Arc::new(OnceLock::new()), extra: None }
     }
 
     /// Identity of a lexical syntax node, preserved through checker clones.
@@ -68,19 +73,25 @@ impl Name {
 
     /// A binding selected by the compiler's definition-site resolver.
     /// Source tokens and reified spellings cannot manufacture this metadata.
-    pub fn resolved_binding(&self) -> Option<&ResolvedName> { self.resolved.get() }
+    pub fn resolved_binding(&self) -> Option<&ResolvedName> { self.resolved.get().map(|b| &**b) }
 
-    pub fn local_binding(&self) -> Option<&LocalBinding> { self.local.as_ref() }
+    pub fn local_binding(&self) -> Option<&LocalBinding> {
+        self.extra.as_deref().and_then(|e| e.local.as_ref())
+    }
 
-    pub fn scoped_reference(&self) -> Option<&ScopedReference> { self.scoped.as_deref() }
+    pub fn scoped_reference(&self) -> Option<&ScopedReference> {
+        self.extra.as_deref().and_then(|e| e.scoped.as_deref())
+    }
 
     /// A member of a native declaration group. Its printed name is descriptive;
     /// only the quotation machinery can create the opaque identity.
-    pub(crate) fn declaration_binding(&self) -> Option<&LocalBinding> { self.declaration.as_ref() }
+    pub(crate) fn declaration_binding(&self) -> Option<&LocalBinding> {
+        self.extra.as_deref().and_then(|e| e.declaration.as_ref())
+    }
 
     pub(crate) fn with_declaration_binding(&self, binding: LocalBinding) -> Self {
         let mut name = Self::new(self.text.clone(), self.span);
-        name.declaration = Some(binding);
+        name.extra.get_or_insert_with(Default::default).declaration = Some(binding);
         name
     }
 
@@ -89,24 +100,35 @@ impl Name {
     }
 
     fn in_global_scope(&self, scope: &GlobalScope, kind: RefKind, path: Vec<String>) -> Self {
-        if self.local.is_some() || self.resolved_binding().is_some() || self.scoped.is_some() || self.declaration.is_some() { return self.clone(); }
+        if self.local_binding().is_some()
+            || self.resolved_binding().is_some()
+            || self.scoped_reference().is_some()
+            || self.declaration_binding().is_some()
+        {
+            return self.clone();
+        }
         let mut name = self.clone();
-        name.scoped = Some(Arc::new(scope.reference(kind, path)));
+        name.extra.get_or_insert_with(Default::default).scoped = Some(Arc::new(scope.reference(kind, path)));
         name
     }
 
     pub(crate) fn bound(text: impl Into<String>, span: Span, binding: LocalBinding) -> Self {
         let mut name = Self::new(text, span);
-        name.local = Some(binding);
+        name.extra.get_or_insert_with(Default::default).local = Some(binding);
         name
     }
 
     pub(crate) fn record_binding(&self, kind: RefKind, module: &str, name: &str) {
-        let _ = self.resolved.set(ResolvedName { kind, module: module.into(), name: name.into() });
+        let _ = self.resolved.set(Box::new(ResolvedName { kind, module: module.into(), name: name.into() }));
     }
 
     fn resolved(text: String, span: Span, kind: RefKind, module: String, name: String) -> Self {
-        Self { text, span, resolved: Arc::new(OnceLock::from(ResolvedName { kind, module, name })), local: None, scoped: None, declaration: None }
+        Self {
+            text,
+            span,
+            resolved: Arc::new(OnceLock::from(Box::new(ResolvedName { kind, module, name }))),
+            extra: None,
+        }
     }
 }
 
@@ -302,12 +324,12 @@ pub enum Type {
     /// Type application `F a`.
     App(Box<Type>, Box<Type>, Span),
     /// `Thunk {e}` / `Lazy {e}`: an effect row used as a type argument.
-    AppRow(Box<Type>, EffectRow, Span),
+    AppRow(Box<Type>, Box<EffectRow>, Span),
     /// `a -> b` with optional multiplicity and effect row.
     Fun {
         arg: Box<Type>,
-        mult: Option<Name>,
-        eff: Option<EffectRow>,
+        mult: Option<Box<Name>>,
+        eff: Option<Box<EffectRow>>,
         res: Box<Type>,
         span: Span,
     },
@@ -317,7 +339,7 @@ pub enum Type {
     Using(Vec<Oblig>, Box<Type>, Span),
     /// Dependent function `(x :: A) -> B` with optional multiplicity and
     /// effect row.
-    DepFun(Name, Box<Type>, Option<Name>, Option<EffectRow>, Box<Type>, Span),
+    DepFun(Name, Box<Type>, Option<Box<Name>>, Option<Box<EffectRow>>, Box<Type>, Span),
     /// Dependent pair `Sigma (n :: A). B`.
     Sigma(Name, Box<Type>, Box<Type>, Span),
     /// Existential proposition `exists (n :: A). P` in `Prop`.
@@ -657,15 +679,15 @@ pub enum Term {
         cond: Box<Term>,
         then: Box<Term>,
         els: Box<Term>,
-        cond_attrs: Vec<Attribute>,
-        then_attrs: Vec<Attribute>,
-        else_attrs: Vec<Attribute>,
+        cond_attrs: crate::core::CompactVec<Attribute>,
+        then_attrs: crate::core::CompactVec<Attribute>,
+        else_attrs: crate::core::CompactVec<Attribute>,
         span: Span,
     },
     /// `case scrut of { alts }`.
     Case(Box<Term>, Vec<Alt>, Span),
     /// `e :: ty`.
-    Ann(Box<Term>, Type, Span),
+    Ann(Box<Term>, Box<Type>, Span),
     /// Infix chain awaiting fixity resolution: `terms` and `ops` interleave,
     /// `terms.len() == ops.len() + 1`.
     Infix(Vec<Term>, Vec<Name>, Span),
@@ -695,7 +717,7 @@ pub enum Term {
     /// `with (x = e) in body`, a lexical capability supply.
     With { name: Name, value: Box<Term>, body: Box<Term>, span: Span },
     /// `with (T via Inst) in body`, a lexical representation selection.
-    WithRepr { ty: Type, inst: ConPath, body: Box<Term>, span: Span },
+    WithRepr { ty: Box<Type>, inst: ConPath, body: Box<Term>, span: Span },
     /// `f @{x = e, ...}`, explicit capability supplies at a call.
     CapApply { head: Box<Term>, supplies: Vec<(Name, Term)>, span: Span },
     /// The selected sequencing provider's `pure`/`bind` method, built by
@@ -717,7 +739,7 @@ pub enum Term {
     /// `m!(tokens)`: a macro invocation with a balanced token tree
     /// argument (grammar: `macro_call`). In compile-time code it applies
     /// the macro to `Syntax` values; in runtime code it expands in place.
-    MacroCall { path: VarPath, args: TokenTree, span: Span },
+    MacroCall { path: Box<VarPath>, args: Box<TokenTree>, span: Span },
     /// A template hole standing for a spliced value (elaboration of
     /// quotations; never produced by the parser).
     SpliceHole { idx: usize, span: Span },
@@ -736,7 +758,7 @@ pub enum Term {
     /// carrying a `Dec` of the stronger predicate.
     Narrow {
         value: Box<Term>,
-        target: Type,
+        target: Box<Type>,
         witness: Box<Term>,
         span: Span,
     },
@@ -977,7 +999,7 @@ impl Decl {
                 for field in &mut record.fields { field.ty.visit_mut(visit); }
             }
             Decl::ValueSig { ty, .. } => ty.visit_mut(visit),
-            Decl::Equation { eq, .. } => eq.visit_types_mut(visit),
+            Decl::Equation { eq, .. } => std::sync::Arc::make_mut(eq).visit_types_mut(visit),
             Decl::NameSpliced { name_tm, inner } => {
                 name_tm.visit_types_mut(visit);
                 inner.visit_types_mut(visit);
@@ -1742,7 +1764,7 @@ pub enum Decl {
         ty: Type,
         span: Span,
     },
-    Equation { modifier: Option<Name>, eq: Equation },
+    Equation { modifier: Option<Name>, eq: std::sync::Arc<Equation> },
     /// A declaration whose name is computed: `$( e ) :: ty` and
     /// `$( e ) pats = body` inside a `quoteDecls` template (D46 name
     /// splices). The name-producing term is a template hole; at splice
@@ -2363,8 +2385,8 @@ pub(crate) fn collect_equation_refs(eq: &Equation, out: &mut Vec<RefSite>) {
 /// Every top-level name a type references.
 pub fn collect_type_refs(t: &Type, out: &mut Vec<RefSite>) {
     let row = match t {
-        Type::AppRow(_, row, _) => Some(row),
-        Type::Fun { eff, .. } | Type::DepFun(_, _, _, eff, _, _) => eff.as_ref(),
+        Type::AppRow(_, row, _) => Some(row.as_ref()),
+        Type::Fun { eff, .. } | Type::DepFun(_, _, _, eff, _, _) => eff.as_deref(),
         _ => None,
     };
     if let Some(row) = row {
@@ -2856,7 +2878,7 @@ fn hyg_type_scoped(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> 
         Type::App(a, b, s) => {
             Type::App(Box::new(hyg_type(a, cx, sc)?), Box::new(hyg_type(b, cx, sc)?), *s)
         }
-        Type::AppRow(a, r, s) => Type::AppRow(Box::new(hyg_type(a, cx, sc)?), hyg_effect_row(r, cx, sc)?, *s),
+        Type::AppRow(a, r, s) => Type::AppRow(Box::new(hyg_type(a, cx, sc)?), Box::new(hyg_effect_row(r, cx, sc)?), *s),
         Type::Via(a, inst, s) => Type::Via(Box::new(hyg_type(a, cx, sc)?), inst.clone(), *s),
         Type::Proj(a, field, s) => Type::Proj(Box::new(hyg_type(a, cx, sc)?), field.clone(), *s),
         Type::Lam(n, b, s) => {
@@ -2869,7 +2891,7 @@ fn hyg_type_scoped(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> 
         Type::Fun { arg, mult, eff, res, span } => Type::Fun {
             arg: Box::new(hyg_type(arg, cx, sc)?),
             mult: mult.clone(),
-            eff: eff.as_ref().map(|row| hyg_effect_row(row, cx, sc)).transpose()?,
+            eff: eff.as_ref().map(|row| hyg_effect_row(row, cx, sc).map(Box::new)).transpose()?,
             res: Box::new(hyg_type(res, cx, sc)?),
             span: *span,
         },
@@ -2922,7 +2944,7 @@ fn hyg_type_scoped(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> 
             let f = fresh_name(cx, &n.text);
             sc.types.push((n.text.clone(), f.clone()));
             let b = hyg_type(b, cx, sc)?;
-            let eff = eff.as_ref().map(|row| hyg_effect_row(row, cx, sc)).transpose()?;
+            let eff = eff.as_ref().map(|row| hyg_effect_row(row, cx, sc).map(Box::new)).transpose()?;
             sc.types.pop();
             Type::DepFun(Name::new(f, n.span), Box::new(a), mult.clone(), eff, Box::new(b), *s)
         }
@@ -3297,7 +3319,7 @@ fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> 
             }
             Term::Case(Box::new(scrut), out, *s)
         }
-        Term::Ann(e, ty, s) => Term::Ann(Box::new(hyg_term(e, cx, sc)?), hyg_type(ty, cx, sc)?, *s),
+        Term::Ann(e, ty, s) => Term::Ann(Box::new(hyg_term(e, cx, sc)?), Box::new(hyg_type(ty, cx, sc)?), *s),
         Term::Forget { atoms, value, span } => Term::Forget {
             atoms: atoms
                 .iter()
@@ -3308,7 +3330,7 @@ fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> 
         },
         Term::Narrow { value, target, witness, span } => Term::Narrow {
             value: Box::new(hyg_term(value, cx, sc)?),
-            target: hyg_type(target, cx, sc)?,
+            target: Box::new(hyg_type(target, cx, sc)?),
             witness: Box::new(hyg_term(witness, cx, sc)?),
             span: *span,
         },
@@ -3427,7 +3449,7 @@ fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> 
             }
         }
         Term::WithRepr { ty, inst, body, span } => Term::WithRepr {
-            ty: hyg_type(ty, cx, sc)?,
+            ty: Box::new(hyg_type(ty, cx, sc)?),
             inst: inst.clone(),
             body: Box::new(hyg_term(body, cx, sc)?),
             span: *span,
@@ -3470,7 +3492,7 @@ fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> 
         },
         Term::MacroCall { path, args, span } => {
             let path = if sc.capture { capture_value(path, sc, cx) } else { qualify_value(cx, path, *span)? };
-            Term::MacroCall { path, args: scoped_tokens(args, sc, cx), span: *span }
+            Term::MacroCall { path: Box::new(path), args: Box::new(scoped_tokens(args, sc, cx)), span: *span }
         }
     })
 }
@@ -3886,7 +3908,7 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
         }
         Decl::Equation { modifier, eq } => Decl::Equation {
             modifier: modifier.clone(),
-            eq: hyg_equation(eq, cx, sc)?,
+            eq: std::sync::Arc::new(hyg_equation(eq, cx, sc)?),
         },
         // The name slot is the generated declaration's chosen name: it
         // binds at the insertion site as written (the splice is caller
@@ -4186,10 +4208,10 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
             Decl::Instance(i)
         }
         Decl::Equation { modifier, eq } => {
-            let mut eq = eq.clone();
+            let mut eq = (**eq).clone();
             for term in eq.terms_mut() { *term = subst_holes(term, vals); }
             eq.locals = eq.locals.iter().map(|l| subst_holes_local(l, vals)).collect();
-            Decl::Equation { modifier: modifier.clone(), eq }
+            Decl::Equation { modifier: modifier.clone(), eq: std::sync::Arc::new(eq) }
         }
     }
 }
@@ -4236,8 +4258,8 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
         Term::MacroCall { path, args, span } => {
             let idx = holes.len();
             holes.push(HoleExpr::Macro {
-                path: path.clone(),
-                args: args.clone(),
+                path: (**path).clone(),
+                args: (**args).clone(),
                 span: *span,
             });
             *t = Term::SpliceHole { idx, span: *span };
@@ -4503,6 +4525,7 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
             }
         }
         Decl::Equation { eq, .. } => {
+            let eq = std::sync::Arc::make_mut(eq);
             for term in eq.terms_mut() { collect_template_holes_with_macros(term, holes, false); }
             for l in &mut eq.locals {
                 if let LocalDecl::Eq { body, .. }

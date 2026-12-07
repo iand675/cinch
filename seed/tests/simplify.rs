@@ -12,7 +12,7 @@ use cinch::core::{
 use cinch::simplify::{simplify, InlineModel, SimplifyOptions};
 
 fn gid(name: &str) -> GlobalId {
-    GlobalId(name.to_string())
+    GlobalId(name.into())
 }
 
 fn unit(name: &str, params: Vec<Class>, body: Core) -> FnDef {
@@ -39,7 +39,7 @@ fn program(fns: Vec<FnDef>) -> Program {
 }
 
 fn con(pattern_tag: usize, fields: &[usize]) -> CPat {
-    CPat::Con { tag: pattern_tag, fields: fields.iter().map(|i| LocalId(*i)).collect(), classes: vec![] }
+    CPat::Con { tag: pattern_tag, fields: fields.iter().map(|i| LocalId(*i)).collect(), classes: vec![].into() }
 }
 
 /// `case x of Red -> 1; _ -> case x of Blue -> 2; Green -> 3` becomes one
@@ -295,7 +295,7 @@ fn direct_dict_call_needs_the_method_arity() {
     let site = |args: Vec<Core>| {
         Core::App(
             Box::new(Core::DictProj(
-                Box::new(Core::InstDict(gid("Main.Add_Int"), vec![], vec![])),
+                Box::new(Core::InstDict(gid("Main.Add_Int"), vec![].into(), vec![].into())),
                 0,
                 None,
                 Class::Obj,
@@ -1004,7 +1004,7 @@ fn benefit_field_projector_exception_refuses_computed_body() {
     let getter = unit("Main.invert", vec![Class::Obj], Core::Case {
         scrut: Box::new(Core::Var(LocalId(0))),
         alts: vec![CAlt::new(
-            CPat::Con { tag: 0, fields: vec![LocalId(1)], classes: vec![Class::Raw] },
+            CPat::Con { tag: 0, fields: vec![LocalId(1)].into(), classes: vec![Class::Raw].into() },
             prim(cinch::core::PrimOp::NotBool, vec![Core::Var(LocalId(1))]),
         )],
     });
@@ -1344,7 +1344,7 @@ fn projection_of_a_constructor_application_is_the_field() {
             Box::new(Core::Ctor(gid("Some"), vec![])),
             vec![Core::Var(LocalId(0))],
         )),
-        cinch::core::ProjField::slot(0, Class::Obj),
+        Box::new(cinch::core::ProjField::slot(0, Class::Obj)),
     );
     let mut p = program(vec![
         ctor_unit("Some", 1, 1),
@@ -1365,7 +1365,7 @@ fn projection_refuses_a_slot_past_the_last_field() {
             Box::new(Core::Ctor(gid("Some"), vec![])),
             vec![Core::Var(LocalId(0))],
         )),
-        cinch::core::ProjField::slot(3, Class::Obj),
+        Box::new(cinch::core::ProjField::slot(3, Class::Obj)),
     );
     let mut p = program(vec![
         ctor_unit("Some", 1, 1),
@@ -1386,7 +1386,7 @@ fn projection_refuses_a_computed_field() {
             Box::new(Core::Ctor(gid("Some"), vec![])),
             vec![Core::App(Box::new(Core::Global(gid("Main.g"), vec![])), vec![Core::Var(LocalId(0))])],
         )),
-        cinch::core::ProjField::slot(0, Class::Obj),
+        Box::new(cinch::core::ProjField::slot(0, Class::Obj)),
     );
     let mut p = program(vec![
         ctor_unit("Some", 1, 1),

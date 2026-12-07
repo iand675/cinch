@@ -2625,6 +2625,7 @@ fn write_artifacts<'a>(
     link_plan: &LinkPlan,
     mode: Mode,
     contract_hashes: &std::collections::BTreeMap<&str, String>,
+    early_iface_assumptions: Option<(Vec<String>, Vec<String>, Vec<String>)>,
 ) -> Result<std::collections::BTreeMap<&'a str, crate::interface::JsonValue>> {
     use crate::interface::JsonValue as J;
 
@@ -2655,7 +2656,7 @@ fn write_artifacts<'a>(
             }
         }
     }
-    if mode != Mode::EmitObject {
+    if mode != Mode::EmitObject && early_iface_assumptions.is_none() {
         let path = out_dir.join(format!("{entry}.cpk"));
         let rows: Vec<_> = ifaces.iter().map(|iface| (iface, contract_hashes[iface.module.as_str()].as_str())).collect();
         if optimisation_metadata.is_empty() {
@@ -2666,14 +2667,20 @@ fn write_artifacts<'a>(
             crate::package_interfaces::publish(&path, &rows, &J::obj([("optimisations", optimisations)]))?;
         }
     }
-    let mut prims: Vec<String> = Vec::new();
-    let mut foreign: Vec<String> = Vec::new();
-    let mut declared: Vec<String> = Vec::new();
-    for i in ifaces {
-        prims.extend(i.assumptions.primitives.iter().cloned());
-        foreign.extend(i.assumptions.foreign.iter().cloned());
-        declared.extend(i.assumptions.declared.iter().cloned());
-    }
+    let (mut prims, mut foreign, mut declared) = match early_iface_assumptions {
+        Some(assumptions) => assumptions,
+        None => {
+            let mut prims: Vec<String> = Vec::new();
+            let mut foreign: Vec<String> = Vec::new();
+            let mut declared: Vec<String> = Vec::new();
+            for i in ifaces {
+                prims.extend(i.assumptions.primitives.iter().cloned());
+                foreign.extend(i.assumptions.foreign.iter().cloned());
+                declared.extend(i.assumptions.declared.iter().cloned());
+            }
+            (prims, foreign, declared)
+        }
+    };
     // A rewrite's justification identities are declared assumptions when
     // no instance discharges them (decision D55).
     for r in &program.rewrites {
@@ -3038,6 +3045,22 @@ fn write_artifacts<'a>(
     // section 10): the cap it was given, the passes it ran, and the tick
     // count per rule, so a change in the pass's work is visible in the
     // artifact rather than inferred from IR size.
+    let lss = J::obj([
+        ("devirtualized_calls", (opt.simplify.lss.devirtualized_calls as u64).into()),
+        ("guarded_devirt_calls", (opt.simplify.lss.guarded_devirt_calls as u64).into()),
+        ("poly_clones", (opt.simplify.lss.poly_clones as u64).into()),
+        ("factory_clones", (opt.simplify.lss.factory_clones as u64).into()),
+        ("dicts_concretized", (opt.simplify.lss.dicts_concretized as u64).into()),
+        ("webs_obj", (opt.simplify.lss.webs_obj as u64).into()),
+        ("webs_raw", (opt.simplify.lss.webs_raw as u64).into()),
+        ("webs_enum", (opt.simplify.lss.webs_enum as u64).into()),
+        ("webs_adt", (opt.simplify.lss.webs_adt as u64).into()),
+        ("pruned_slots", (opt.simplify.lss.pruned_slots as u64).into()),
+        ("deduped_slots", (opt.simplify.lss.deduped_slots as u64).into()),
+        ("flattened_slots", (opt.simplify.lss.flattened_slots as u64).into()),
+        ("contified_webs", (opt.simplify.lss.contified_webs as u64).into()),
+        ("remaining_indirect_apply", (opt.simplify.lss.remaining_indirect_apply as u64).into()),
+    ]);
     let simplifier = J::obj([
         ("max_iterations", (opt.simplify.max_iterations as u64).into()),
         ("iterations", (opt.simplify.iterations as u64).into()),
@@ -3060,6 +3083,7 @@ fn write_artifacts<'a>(
         ("inlined_nodes", (opt.simplify.inlined_nodes as u64).into()),
         ("pruned", (opt.simplify.pruned as u64).into()),
         ("pruned_nodes", (opt.simplify.pruned_nodes as u64).into()),
+        ("lss", lss),
     ]);
     // The inlining decision's own verdict (crate::simplify, benefit model):
     // which model ran, the sites it inlined, and the sites it refused per
@@ -5953,10 +5977,10 @@ impl<'a> CountedProgramView<'a> {
     /// `None` is the actual closed-executable branch of `count_program`.
     pub fn boundary(&self) -> Option<&'a crate::rc::Boundary<'a>> { self.boundary }
     pub fn borrowed_parameters(&self, unit: &crate::core::GlobalId) -> Option<&'a [bool]> {
-        self.program.borrowed.get(&unit.0).map(Vec::as_slice)
+        self.program.borrowed.get(unit.0.as_str()).map(Vec::as_slice)
     }
     pub fn lent_entry(&self, unit: &crate::core::GlobalId) -> Option<&'a crate::core::LentEntry> {
-        self.program.lent_entries.get(&unit.0)
+        self.program.lent_entries.get(unit.0.as_str())
     }
 }
 
@@ -6006,20 +6030,145 @@ fn count_program_impl(
     } else {
         let sources: Vec<PathBuf> = opts.package_objects.iter().chain(&opts.lent_objects).cloned().collect();
         let imported = package_lent_modes(&sources)?;
+        let imported_non_escape = package_non_escape_modes(&sources)?;
         check_lent_imports(&opts.package_objects, &imported)?;
         let boundary = crate::rc::Boundary { modules, imported: &imported, closed: false };
         match attachment {
             Some((origins, source_header, attachment)) => {
-                let program = crate::rc::insert_open_with_projection(
+                let mut program = crate::rc::insert_open_with_projection(
                     program, profile, &boundary, origins.projection_mut())?;
+                program.imported_non_escape = imported_non_escape;
                 attachment.after_count(CountedProgramView {
                     program: &program, profile, origins, boundary: Some(&boundary), source_header, emit_modules: &opts.emit_modules,
                 })?;
                 Ok(program)
             }
-            None => crate::rc::insert_open(program, profile, &boundary),
+            None => {
+                let mut program = crate::rc::insert_open(program, profile, &boundary)?;
+                program.imported_non_escape = imported_non_escape;
+                Ok(program)
+            }
         }
     }
+}
+
+/// Optional per-unit non-escape parameter summaries published by package objects
+/// (`"non_escape": [bool, ...]`). Missing summaries default to absent so older/
+/// pinned prebuilt base `.cpk` artifacts remain readable without lockfile churn.
+fn package_non_escape_modes(objects: &[PathBuf]) -> Result<std::collections::BTreeMap<String, Vec<bool>>> {
+    let mut out = std::collections::BTreeMap::new();
+    for object in objects {
+        let abi = read_package_execution(object)?;
+        for unit in abi.get("units").and_then(serde_json::Value::as_array).into_iter().flatten() {
+            let (Some(symbol), Some(non_esc)) = (
+                unit.get("symbol").and_then(serde_json::Value::as_str),
+                unit.get("non_escape").and_then(serde_json::Value::as_array),
+            ) else {
+                continue;
+            };
+            let modes: Option<Vec<bool>> = non_esc.iter().map(serde_json::Value::as_bool).collect();
+            let Some(modes) = modes else {
+                return Err(Error::plain(format!("{}: malformed non_escape modes for {symbol}", object.display())));
+            };
+            out.insert(symbol.to_string(), modes);
+        }
+    }
+    Ok(out)
+}
+
+fn parse_abi_class(val: &serde_json::Value) -> Option<crate::core::Class> {
+    match val.as_str()? {
+        "R" => Some(crate::core::Class::Raw),
+        "O" => Some(crate::core::Class::Obj),
+        "T" => Some(crate::core::Class::TObj),
+        "W" => Some(crate::core::Class::Wide),
+        _ => None,
+    }
+}
+
+/// Optional per-unit higher-order / lambda-set summaries (`"lss"`) and
+/// physical unit signatures published by `.cpk` package objects.
+fn package_lss_and_units(
+    objects: &[PathBuf],
+) -> Result<(
+    std::collections::BTreeMap<String, crate::core::ImportedLssSummary>,
+    std::collections::BTreeMap<String, crate::core::ImportedUnitAbi>,
+)> {
+    let mut lss_out = std::collections::BTreeMap::new();
+    let mut unit_out = std::collections::BTreeMap::new();
+    for object in objects {
+        let abi = read_package_execution(object)?;
+        for unit in abi.get("units").and_then(serde_json::Value::as_array).into_iter().flatten() {
+            let Some(symbol) = unit.get("symbol").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if let Some(params_arr) = unit.get("params").and_then(serde_json::Value::as_array) {
+                if let Some(params) = params_arr.iter().map(parse_abi_class).collect::<Option<Vec<_>>>() {
+                    let result = match unit.get("result") {
+                        None | Some(serde_json::Value::Null) => None,
+                        Some(v) => parse_abi_class(v),
+                    };
+                    unit_out.insert(symbol.to_string(), crate::core::ImportedUnitAbi { params, result });
+                }
+            }
+            let Some(lss) = unit.get("lss").and_then(serde_json::Value::as_object) else {
+                continue;
+            };
+            let ret_closed = lss
+                .get("ret_closed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let ret_params = lss
+                .get("ret_params")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|v| v.as_u64().map(|n| n as usize))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| Error::plain(format!("{}: malformed lss.ret_params for {symbol}", object.display())))
+                })
+                .transpose()?
+                .unwrap_or_default();
+            let ret_targets = lss
+                .get("ret_targets")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|row| {
+                            let items = row.as_array()?;
+                            let sym = items.first()?.as_str()?.to_string();
+                            let env_len = items.get(1)?.as_u64()? as usize;
+                            let arity = items.get(2)?.as_u64()? as usize;
+                            Some((sym, env_len, arity))
+                        })
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| Error::plain(format!("{}: malformed lss.ret_targets for {symbol}", object.display())))
+                })
+                .transpose()?
+                .unwrap_or_default();
+            let called_params = lss
+                .get("called_params")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(serde_json::Value::as_bool)
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| Error::plain(format!("{}: malformed lss.called_params for {symbol}", object.display())))
+                })
+                .transpose()?
+                .unwrap_or_default();
+            lss_out.insert(
+                symbol.to_string(),
+                crate::core::ImportedLssSummary {
+                    ret_closed,
+                    ret_params,
+                    ret_targets,
+                    called_params,
+                },
+            );
+        }
+    }
+    Ok((lss_out, unit_out))
 }
 
 /// The lent conventions the package objects publish: each unit row with a
@@ -6205,16 +6354,63 @@ fn object_paths(objects: &[PathBuf]) -> Vec<String> {
 
 /// Write an optional monotonic driver-phase timestamp without changing compilation results.
 ///
+pub(crate) fn read_proc_mem_mib() -> Option<(f64, f64)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let mut rss = None;
+    let mut hwm = None;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            rss = rest.split_whitespace().next()?.parse::<f64>().ok().map(|kb| kb / 1024.0);
+        } else if let Some(rest) = line.strip_prefix("VmHWM:") {
+            hwm = rest.split_whitespace().next()?.parse::<f64>().ok().map(|kb| kb / 1024.0);
+        }
+    }
+    Some((rss?, hwm?))
+}
+
+/// Ask the system allocator to return unused free heap pages to the OS.
+/// On Linux glibc, dropping gigabytes of AST/checker data structures otherwise
+/// leaves pages resident in allocator arenas and inflates peak RSS across phases.
+pub(crate) fn trim_allocator() {
+    #[cfg(not(target_os = "wasi"))]
+    unsafe {
+        let _ = mimalloc::MiMalloc;
+        extern "C" {
+            fn mi_collect(force: bool);
+        }
+        mi_collect(true);
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        extern "C" {
+            fn malloc_trim(pad: libc::size_t) -> libc::c_int;
+        }
+        let _ = malloc_trim(0);
+    }
+}
+
 /// A caller creates the clock only when `CINCH_TRACE_DRIVER_PHASES` is present.
 /// Trace output uses stderr and ignores write errors; no timestamp enters an artifact.
 fn trace_driver_phase(started: Option<std::time::Instant>, phase: &str) {
-    if let Some(started) = started {
+    let mem_profile = std::env::var_os("CINCH_MEM_PROFILE").is_some();
+    if started.is_some() || mem_profile {
         use std::io::Write;
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "cinch.driver.phase {phase} elapsed_seconds={:.6}",
-            started.elapsed().as_secs_f64()
-        );
+        static MEM_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let elapsed = started
+            .unwrap_or_else(|| *MEM_START.get_or_init(std::time::Instant::now))
+            .elapsed()
+            .as_secs_f64();
+        if let Some((rss, hwm)) = mem_profile.then(read_proc_mem_mib).flatten() {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "cinch.driver.phase {phase} elapsed_seconds={elapsed:.6} rss_mib={rss:.1} hwm_mib={hwm:.1}"
+            );
+        } else if started.is_some() {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "cinch.driver.phase {phase} elapsed_seconds={elapsed:.6}"
+            );
+        }
     }
 }
 
@@ -6540,6 +6736,11 @@ fn driver_with_profile_opts_impl(
             .ok_or_else(|| Error::plain(format!("{file:?}: no module {name}")))?;
         modules.push(m);
     }
+    drop(parse_tokens);
+    drop(parsed_by_file);
+    drop(exported_fixities);
+    drop(prelude_fixities);
+    drop(files_using_prelude);
     // Compile-time reachability (design/base-as-a-package.md, "Host and
     // target are different questions"): a module the build-time path
     // reaches has to resolve for the host, and the build compiles the
@@ -6567,6 +6768,7 @@ fn driver_with_profile_opts_impl(
         hashes.insert(name.clone(), digest.clone());
         files.insert(name.clone(), key);
     }
+    drop(source_hashes);
     // The embedded family is hashed too, so its interfaces witness their
     // sources. A source module beside the entry shadows a family copy of
     // the same name and keeps its own hash (the insert above).
@@ -6584,7 +6786,7 @@ fn driver_with_profile_opts_impl(
     let manifest_path = out_dir.join(format!("{entry_stem}.manifest.json"));
     let prior_inputs = read_stage_snap(&out_dir.join(format!("{entry_stem}.stage.snap")));
     let scx = StagingCx {
-        fixities: module_fixities.clone(),
+        fixities: module_fixities,
         files,
         prior_inputs,
         mode: stage_mode,
@@ -6594,8 +6796,13 @@ fn driver_with_profile_opts_impl(
         machine_inspect_only: false,
         machine_trace_query: None,
     };
+    let prelude_module_names: Vec<String> = prelude
+        .modules
+        .iter()
+        .map(|m| m.name.text.clone())
+        .collect();
     trace_driver_phase(phase_trace, "check.begin");
-    let (program, ifaces, hashes, report, source_header) =
+    let (program, ifaces, iface_hashes, report, source_header) =
         if let Some(attachment) = proof_attachment.as_deref_mut() {
             let (mut checked, ifaces, hashes, report) =
                 check::check_program_with_interface_hashes_source(&prelude.modules, &modules,
@@ -6606,11 +6813,24 @@ fn driver_with_profile_opts_impl(
             let (program, header) = checked.into_production_parts();
             (program, ifaces, hashes, report, Some(header))
         } else {
-            let (program, ifaces, hashes, report) =
-                check::check_program_with_interface_hashes(&prelude.modules, &modules,
-                    &hashes, &scx, &adapters, profile, &project.module_preludes)?;
+            let prelude_modules = prelude.modules;
+            let (program, ifaces, hashes, report) = check::with_compact_native_tables(|| {
+                check::check_program_with_interface_hashes_owned(prelude_modules, modules,
+                    &hashes, &scx, &adapters, profile, &project.module_preludes)
+            })?;
             (program, ifaces, hashes, report, None)
         };
+    let project_entry_modules = project.entry_modules;
+    let project_order = project.order;
+    let project_availability = project.availability;
+    drop(project.sources);
+    drop(project.module_file);
+    drop(project.module_preludes);
+    drop(project.packages);
+    drop(hashes);
+    drop(scx);
+    trim_allocator();
+    let hashes = iface_hashes;
     if opts.model_fail_on_capped() {
         if let Some(m) = report.machines.iter().find(|m| m.capped) {
             return Err(Error::at(
@@ -6630,9 +6850,47 @@ fn driver_with_profile_opts_impl(
     // Metadata boundary checks (design note, section 3).
     // Each interface's contract hash, rendered once for this compile: the
     // chain check and the artifacts written below both read it.
-    let contract_hashes = ifaces.iter().map(|iface| iface.module.as_str()).zip(hashes).collect();
-    crate::interface::verify_chain_with(&ifaces, &contract_hashes).map_err(|e| Error::plain(e.to_string()))?;
-    crate::interface::check_coherence(&ifaces).map_err(|e| Error::plain(e.to_string()))?;
+    let dump = CoreDump::new(opts, profile, &project_entry_modules, &out_dir, &entry_stem);
+    let (ifaces, hashes, early_iface_assumptions) = {
+        let contract_hashes: std::collections::BTreeMap<&str, String> =
+            ifaces.iter().map(|iface| iface.module.as_str()).zip(hashes.iter().cloned()).collect();
+        crate::interface::verify_chain_with(&ifaces, &contract_hashes)
+            .map_err(|e| Error::plain(e.to_string()))?;
+        crate::interface::check_coherence(&ifaces)
+            .map_err(|e| Error::plain(e.to_string()))?;
+        if mode != Mode::Check
+            && mode != Mode::EmitObject
+            && !opts.emit_interface_optimisations
+            && opts.interface_optimisations.is_none()
+            && dump.stage().is_none()
+        {
+            std::fs::create_dir_all(&out_dir)
+                .map_err(|e| Error::plain(format!("{}: {e}", out_dir.display())))?;
+            let path = out_dir.join(format!("{entry_stem}.cpk"));
+            let rows: Vec<_> = ifaces
+                .iter()
+                .map(|iface| (iface, contract_hashes[iface.module.as_str()].as_str()))
+                .collect();
+            crate::package_interfaces::publish_interfaces(&path, &rows)?;
+            let mut prims: Vec<String> = Vec::new();
+            let mut foreign: Vec<String> = Vec::new();
+            let mut declared: Vec<String> = Vec::new();
+            for i in &ifaces {
+                prims.extend(i.assumptions.primitives.iter().cloned());
+                foreign.extend(i.assumptions.foreign.iter().cloned());
+                declared.extend(i.assumptions.declared.iter().cloned());
+            }
+            drop(contract_hashes);
+            drop(ifaces);
+            trim_allocator();
+            (Vec::new(), Vec::new(), Some((prims, foreign, declared)))
+        } else {
+            drop(contract_hashes);
+            (ifaces, hashes, None)
+        }
+    };
+    let contract_hashes: std::collections::BTreeMap<&str, String> =
+        ifaces.iter().map(|iface| iface.module.as_str()).zip(hashes).collect();
     trace_driver_phase(phase_trace, "contracts.end");
     trace_driver_phase(phase_trace, "interface_bodies.begin");
     // Interface optimisations (design/inline-unfolding-policy.md section
@@ -6645,12 +6903,12 @@ fn driver_with_profile_opts_impl(
     // a source module shadows the external one.
     let mut program = program;
     if !opts.package_objects.is_empty() {
-        let mut present: HashSet<String> = program.fns.iter().map(|f| f.id.0.clone()).collect();
+        let mut present: HashSet<String> = program.fns.iter().map(|f| f.id.0.to_string()).collect();
         for object in &opts.package_objects {
             let pkg_cpk = package_execution_path(object);
             if let Ok(table) = crate::ifaceopt::load_package(&pkg_cpk) {
                 for tpl in table.templates {
-                    if present.insert(tpl.id.0.clone()) {
+                    if present.insert(tpl.id.0.to_string()) {
                         program.fns.push(tpl);
                     }
                 }
@@ -6660,9 +6918,9 @@ fn driver_with_profile_opts_impl(
     let (mut program, foreign) = if let Some(package) = &opts.interface_optimisations {
         let table = crate::ifaceopt::load_package(package)?;
         if !table.templates.is_empty() {
-            let mut present: HashSet<String> = program.fns.iter().map(|f| f.id.0.clone()).collect();
+            let mut present: HashSet<String> = program.fns.iter().map(|f| f.id.0.to_string()).collect();
             for tpl in table.templates {
-                if present.insert(tpl.id.0.clone()) {
+                if present.insert(tpl.id.0.to_string()) {
                     program.fns.push(tpl);
                 }
             }
@@ -6707,10 +6965,27 @@ fn driver_with_profile_opts_impl(
         (program, Vec::new())
     };
     trace_driver_phase(phase_trace, "interface_bodies.end");
+    if !opts.package_objects.is_empty() || !opts.lent_objects.is_empty() {
+        let sources: Vec<PathBuf> = opts
+            .package_objects
+            .iter()
+            .chain(&opts.lent_objects)
+            .cloned()
+            .collect();
+        let (imported_lss, imported_units) = package_lss_and_units(&sources)?;
+        let mut ext_mods = HashSet::new();
+        for object in &opts.package_objects {
+            ext_mods.extend(package_object_modules(object)?);
+        }
+        let mut ext_list: Vec<String> = ext_mods.into_iter().collect();
+        ext_list.sort();
+        program.imported_lss = imported_lss;
+        program.imported_units = imported_units;
+        program.external_modules = ext_list;
+    }
     // Core dumps (design/core-output.md section 2): the checked program
     // prints here, and the ownership stage prints the count pass applied to
     // that same program, which is why the two are target independent.
-    let dump = CoreDump::new(opts, profile, &project.entry_modules, &out_dir, &entry_stem);
     let mut core_rows: Vec<CoreRow> = Vec::new();
     if dump.wants(crate::coretext::Stage::Checked)
         || (mode == Mode::Check && dump.stage().is_some())
@@ -6730,6 +7005,7 @@ fn driver_with_profile_opts_impl(
     if let Some(owned) = &owned_program {
         dump.write(owned, crate::coretext::Stage::Owned, &ifaces, &mut core_rows)?;
     }
+    drop(owned_program);
     // A closed program is pruned by reach before it is optimised: the
     // embedded prelude is checked whole, but driving, specialisation, the
     // simplifier and code generation only see what the program reaches, so
@@ -6760,18 +7036,103 @@ fn driver_with_profile_opts_impl(
                 }
             }
         }
-        let prelude_modules: std::collections::HashSet<String> = prelude
-            .modules
+        let prelude_modules: std::collections::HashSet<String> = prelude_module_names
             .iter()
-            .map(|m| m.name.text.clone())
-            .filter(|m| !project.order.contains(m))
+            .filter(|m| !project_order.contains(m))
+            .cloned()
             .collect();
         crate::simplify::prune_excluding(&mut program, &roots, &prelude_modules);
+        trim_allocator();
     }
+    drop(project_order);
     // Specialization (supercompilation and JIT specification sections
     // 2-5): every residual program is rechecked before installation, and
     // the report records where specialization stopped.
     trace_driver_phase(phase_trace, "optimization.begin");
+    if std::env::var_os("CINCH_MEM_PROFILE").is_some() {
+        let mut core_nodes = 0usize;
+        let mut app_args = 0usize;
+        let mut calts = 0usize;
+        let mut cpat_fields = 0usize;
+        let mut str_bytes = 0usize;
+        fn walk_stats(e: &crate::core::Core, cn: &mut usize, aa: &mut usize, ca: &mut usize, cf: &mut usize, sb: &mut usize) {
+            *cn += 1;
+            match e {
+                crate::core::Core::App(h, args) => {
+                    *aa += args.capacity();
+                    walk_stats(h, cn, aa, ca, cf, sb);
+                    for a in args { walk_stats(a, cn, aa, ca, cf, sb); }
+                }
+                crate::core::Core::Case { scrut, alts } => {
+                    *ca += alts.capacity();
+                    walk_stats(scrut, cn, aa, ca, cf, sb);
+                    for a in alts {
+                        if let crate::core::CPat::Con { fields, classes, .. } = &a.pat {
+                            *cf += fields.len() + classes.len();
+                        }
+                        walk_stats(&a.body, cn, aa, ca, cf, sb);
+                    }
+                }
+                crate::core::Core::Let(_, _, v, b) => {
+                    walk_stats(v, cn, aa, ca, cf, sb);
+                    walk_stats(b, cn, aa, ca, cf, sb);
+                }
+                crate::core::Core::If(c, t, f) => {
+                    walk_stats(c, cn, aa, ca, cf, sb);
+                    walk_stats(&t.body, cn, aa, ca, cf, sb);
+                    walk_stats(&f.body, cn, aa, ca, cf, sb);
+                }
+                crate::core::Core::Join { body, rest, .. } => {
+                    walk_stats(body, cn, aa, ca, cf, sb);
+                    walk_stats(rest, cn, aa, ca, cf, sb);
+                }
+                crate::core::Core::Jump { args, .. } => {
+                    *aa += args.capacity();
+                    for a in args { walk_stats(a, cn, aa, ca, cf, sb); }
+                }
+                crate::core::Core::ConstString { bytes, .. } | crate::core::Core::ConstBytes(bytes) => {
+                    *sb += bytes.capacity();
+                }
+                crate::core::Core::DictProj(x, ..) | crate::core::Core::Proj(x, _)
+                | crate::core::Core::ClosureIs { closure: x, .. } | crate::core::Core::ClosureEnv { closure: x, .. }
+                | crate::core::Core::Demand(x, _) | crate::core::Core::LazyInit(_, x)
+                | crate::core::Core::BoxInit(_, x, _) | crate::core::Core::BoxGet(x, _)
+                | crate::core::Core::BoxClear(x, _) | crate::core::Core::RefSet(_, x, _)
+                | crate::core::Core::Dup(_, _, x) | crate::core::Core::Drop(_, _, x) => {
+                    walk_stats(x, cn, aa, ca, cf, sb);
+                }
+                crate::core::Core::Release(r) => walk_stats(&r.body, cn, aa, ca, cf, sb),
+                crate::core::Core::InstDict(_, args, _) | crate::core::Core::Lam { env: args, .. }
+                | crate::core::Core::Reuse { args, .. } => {
+                    for a in args { walk_stats(a, cn, aa, ca, cf, sb); }
+                }
+                crate::core::Core::Quote { holes, body, .. } => {
+                    for h in holes { walk_stats(h, cn, aa, ca, cf, sb); }
+                    if let Some(b) = body { walk_stats(b, cn, aa, ca, cf, sb); }
+                }
+                _ => {}
+            }
+        }
+        for f in &program.fns {
+            walk_stats(&f.body, &mut core_nodes, &mut app_args, &mut calts, &mut cpat_fields, &mut str_bytes);
+        }
+        eprintln!(
+            "cinch.mem.program fns={} core_nodes={} app_args={} calts={} cpat_fields={} str_kib={} rewrites={} prims={} laws={} plans={} foreigns={} sizeof_core={} sizeof_calt={}",
+            program.fns.len(),
+            core_nodes,
+            app_args,
+            calts,
+            cpat_fields,
+            str_bytes / 1024,
+            program.rewrites.len(),
+            program.prims.len(),
+            program.laws.len(),
+            program.plans.len(),
+            program.foreigns.len(),
+            std::mem::size_of::<crate::core::Core>(),
+            std::mem::size_of::<crate::core::CAlt<crate::core::Core>>(),
+        );
+    }
     let checked_templates = if (opts.emit_interface_optimisations || mode == Mode::EmitObject)
         && !opts.interface_package_only
     {
@@ -6825,11 +7186,12 @@ fn driver_with_profile_opts_impl(
             collector_origins = Some(origins);
             (program, report, Vec::new())
         } else {
-        let (program, opt) =
-            crate::specialize::optimize_with_foreign(&program, profile, &foreign, &opts.simplifier())?;
-        (program, opt, Vec::new())
+            let (program, opt) =
+                crate::specialize::optimize_with_foreign_owned(program, profile, &foreign, &opts.simplifier())?;
+            (program, opt, Vec::new())
         }
     };
+    trim_allocator();
     trace_driver_phase(phase_trace, "optimization.end");
     // Core-IR forward-mode (JVP) and reverse-mode (VJP) automatic differentiation
     // (`seed/src/ad.rs`). Runs before Typed Array IR optimization so differentiated
@@ -6858,7 +7220,7 @@ fn driver_with_profile_opts_impl(
         // These are the array producer's actual fusion records, not a body
         // diff or a name-based inference that an unchanged ID preserved locals.
         for fusion in &array_report.fusions {
-            let identity = crate::core::GlobalId(fusion.unit.clone());
+            let identity = crate::core::GlobalId(fusion.unit.clone().into());
             let definition = program.fns.iter().find(|definition| definition.id == identity)
                 .ok_or_else(|| Error::plain("array fusion report lost its actual rewritten unit"))?;
             origins.projection_mut().invalidate_body_locals(&identity, definition.arity());
@@ -6902,10 +7264,8 @@ fn driver_with_profile_opts_impl(
     program.private_modules = if emit_modules.is_empty() {
         Vec::new()
     } else {
-        prelude
-            .modules
-            .iter()
-            .map(|m| m.name.text.clone())
+        prelude_module_names
+            .into_iter()
             .filter(|m| !emit_modules.contains(m))
             .collect()
     };
@@ -6996,13 +7356,17 @@ fn driver_with_profile_opts_impl(
         &opt,
         profile,
         &build,
-        &project.availability,
+        &project_availability,
         &adapters,
         opts,
         &link_plan,
         mode,
         &contract_hashes,
+        early_iface_assumptions,
     )?;
+    drop(report);
+    drop(checked_templates);
+    drop(project_availability);
     trace_driver_phase(phase_trace, "artifacts.end");
     if mode == Mode::Check {
         // A check reaches no later stage, so `--dump-core=owned` and
@@ -7026,6 +7390,7 @@ fn driver_with_profile_opts_impl(
     // a link against package objects keeps every parameter owned.
     // Open objects and libraries infer modes too, keeping an owned public
     // symbol over each lent worker (`insert_open`, `package_lent_modes`).
+    trace_driver_phase(phase_trace, "rc.begin");
     let program = if let Some(attachment) = proof_attachment {
         let origins = collector_origins.as_mut()
             .ok_or_else(|| Error::plain("the actual collector did not produce proof provenance"))?;
@@ -7036,6 +7401,7 @@ fn driver_with_profile_opts_impl(
     } else {
         count_program(program, profile, opts, mode, &emit_modules)?
     };
+    trace_driver_phase(phase_trace, "rc.end");
     // Coalescing comes after counting and after the reuse insertion inside
     // it, which reads the dups where counting put them (Lean's order:
     // `expandResetReuse` then `coalesceRC`, `CoalesceRC.lean`). It moves
@@ -7043,11 +7409,13 @@ fn driver_with_profile_opts_impl(
     // last, which shortens the live ranges the backend carries.
     let mut program = program;
     crate::coalesce::coalesce(&mut program, profile)?;
+    trace_driver_phase(phase_trace, "coalesce.end");
     // Frame allocation comes after counting, where every allocation and
     // every reference is explicit (design/stack-allocation.md): the pass
     // turns a block whose references all die in its activation into a
     // 16-byte-aligned stack slot and elides its count operations.
     let program = stack_alloc(program, profile, opts);
+    trace_driver_phase(phase_trace, "stack.end");
     // The lowered stage is the exact code-generation input, so it prints
     // here, after specialization, reference counting and frame allocation.
     if dump.wants(crate::coretext::Stage::Lowered) && mode != Mode::Check {
@@ -7080,13 +7448,120 @@ fn driver_with_profile_opts_impl(
             optimisation_metadata,
         );
     }
+    drop(contract_hashes);
+    drop(ifaces);
+    trim_allocator();
+    trace_driver_phase(phase_trace, "codegen.begin");
+    if mode == Mode::EmitIr && !opts.shared && (opts.per_module || out.is_some()) {
+        if opts.per_module {
+            let dir = out.ok_or_else(|| {
+                Error::plain("emit-ir --per-module requires `-o <out-dir>`")
+            })?;
+            std::fs::create_dir_all(dir)
+                .map_err(|e| Error::plain(format!("{}: {e}", dir.display())))?;
+            let tmp_path = dir.join(".cinch-emit-ir.tmp");
+            {
+                let file = std::fs::File::create(&tmp_path)
+                    .map_err(|e| Error::plain(format!("{}: {e}", tmp_path.display())))?;
+                let mut writer = std::io::BufWriter::with_capacity(1 << 20, file);
+                if emit_modules.is_empty() {
+                    codegen::emit_for_owned_to_writer(profile, program, &mut writer)?;
+                } else {
+                    codegen::emit_for_modules_owned_to_writer(profile, program, &emit_modules, &mut writer)?;
+                }
+            }
+            trim_allocator();
+            trace_driver_phase(phase_trace, "codegen.end");
+            let written = cinch_bootstrap::shard_ir::write_per_module_streaming_hashed(&tmp_path, dir)
+                .map_err(Error::plain)?;
+            let _ = std::fs::remove_file(&tmp_path);
+            let mut modules_json = Vec::with_capacity(written.len());
+            for (name, ll_path, sha) in written {
+                let file_name = ll_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_string();
+                modules_json.push(cinch_bootstrap::json::obj([
+                    ("name", cinch_bootstrap::json::Json::Str(name)),
+                    ("ir", cinch_bootstrap::json::Json::Str(file_name)),
+                    ("sha256", cinch_bootstrap::json::Json::Str(sha)),
+                ]));
+            }
+            let index = cinch_bootstrap::json::obj([
+                ("schema", cinch_bootstrap::json::Json::Int(1)),
+                ("modules", cinch_bootstrap::json::Json::Array(modules_json)),
+            ]);
+            let index_path = dir.join("modules.json");
+            std::fs::write(&index_path, format!("{}\n", index.to_pretty()))
+                .map_err(|e| Error::plain(format!("{}: {e}", index_path.display())))?;
+            return Ok(0);
+        }
+        if let Some(out) = out {
+            use std::io::Write as _;
+            struct HashingWriter<W> {
+                inner: W,
+                hasher: sha2::Sha256,
+            }
+            impl<W: std::io::Write> std::io::Write for HashingWriter<W> {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    let n = self.inner.write(buf)?;
+                    sha2::Digest::update(&mut self.hasher, &buf[..n]);
+                    Ok(n)
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    self.inner.flush()
+                }
+            }
+            let file = std::fs::File::create(out)
+                .map_err(|e| Error::plain(format!("{}: {e}", out.display())))?;
+            let buf_writer = std::io::BufWriter::with_capacity(1 << 20, file);
+            if let Some((cache_path, epoch, tokens_hash, _)) = query_cache_ctx {
+                let mut writer = HashingWriter {
+                    inner: buf_writer,
+                    hasher: <sha2::Sha256 as sha2::Digest>::new(),
+                };
+                if emit_modules.is_empty() {
+                    codegen::emit_for_owned_to_writer(profile, program, &mut writer)?;
+                } else {
+                    codegen::emit_for_modules_owned_to_writer(profile, program, &emit_modules, &mut writer)?;
+                }
+                writer.flush().map_err(|e| Error::plain(format!("{}: {e}", out.display())))?;
+                let ir_sha256 = format!("{:x}", sha2::Digest::finalize(writer.hasher));
+                crate::query_cache::save_build(
+                    &cache_path,
+                    &crate::query_cache::BuildCacheEntry {
+                        epoch,
+                        tokens_hash,
+                        ir_sha256,
+                        link_key: String::new(),
+                        out_sha256: String::new(),
+                    },
+                );
+            } else {
+                let mut writer = buf_writer;
+                if emit_modules.is_empty() {
+                    codegen::emit_for_owned_to_writer(profile, program, &mut writer)?;
+                } else {
+                    codegen::emit_for_modules_owned_to_writer(profile, program, &emit_modules, &mut writer)?;
+                }
+            }
+            trim_allocator();
+            trace_driver_phase(phase_trace, "codegen.end");
+            return Ok(0);
+        }
+    }
     let ir = if opts.shared {
-        codegen::emit_shared_for_modules(profile, &program, &emit_modules)?
+        let ir = codegen::emit_shared_for_modules(profile, &program, &emit_modules)?;
+        drop(program);
+        ir
     } else if emit_modules.is_empty() {
-        codegen::emit_for(profile, &program)?
+        codegen::emit_for_owned(profile, program)?
     } else {
-        codegen::emit_for_modules(profile, &program, &emit_modules)?
+        codegen::emit_for_modules_owned(profile, program, &emit_modules)?
     };
+    trim_allocator();
+    trace_driver_phase(phase_trace, "codegen.end");
     match mode {
         Mode::Check | Mode::EmitObject => unreachable!(),
         Mode::EmitIr => {
@@ -7094,7 +7569,7 @@ fn driver_with_profile_opts_impl(
                 let dir = out.ok_or_else(|| {
                     Error::plain("emit-ir --per-module requires `-o <out-dir>`")
                 })?;
-                let written = cinch_bootstrap::shard_ir::write_per_module_text(&ir, dir, None)
+                let written = cinch_bootstrap::shard_ir::write_per_module_owned(ir, dir, None)
                     .map_err(Error::plain)?;
                 let mut modules_json = Vec::with_capacity(written.len());
                 for (name, ll_path) in &written {

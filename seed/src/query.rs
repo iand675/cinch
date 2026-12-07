@@ -658,7 +658,7 @@ impl<'a> QueryState<'a> {
         let mut out: Vec<String> = Vec::new();
         for f in fns {
             if f.id.0 == name || f.id.0.starts_with(&prefix) {
-                out.push(f.id.0.clone());
+                out.push(f.id.0.to_string());
             }
         }
         // An instance's dictionary factory and methods are spelled

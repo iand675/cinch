@@ -41,7 +41,10 @@ module Cinch.Parse.Type where
   op-name-of :: Token -> Option String
   op-name-of t = case t of
     TOp s -> Some s
-    TPunct p -> if p == "|" then Some "|" else None
+    TPunct p ->
+      if p == "|" then Some "|"
+      else if p == "$" then Some "$"
+      else None
     _ -> None
 
   -- The operators an expression chain may continue with: the operator

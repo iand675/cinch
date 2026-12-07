@@ -536,12 +536,12 @@ impl OpIndex {
         let mut fn_bodies = HashMap::new();
         for f in &program.fns {
             if let Some(p) = f.prim {
-                unit_prim.insert(f.id.0.clone(), p);
+                unit_prim.insert(f.id.0.to_string(), p);
                 if let PrimOp::ArrayCompute { op, .. } = p {
-                    unit_op.insert(f.id.0.clone(), op);
+                    unit_op.insert(f.id.0.to_string(), op);
                 }
             } else if f.ctor.is_none() {
-                fn_bodies.insert(f.id.0.clone(), (f.params.len(), f.body.clone()));
+                fn_bodies.insert(f.id.0.to_string(), (f.params.len(), f.body.clone()));
             }
         }
         let mut helper_alias = HashMap::new();
@@ -551,7 +551,7 @@ impl OpIndex {
             }
             let (head, _) = flatten_app(&f.body);
             if let Some(op) = Self::resolve_head_op(&unit_op, head) {
-                helper_alias.insert(f.id.0.clone(), (op, f.params.len(), f.body.clone()));
+                helper_alias.insert(f.id.0.to_string(), (op, f.params.len(), f.body.clone()));
             }
         }
         Self {
@@ -565,7 +565,7 @@ impl OpIndex {
     fn resolve_head_op(unit_op: &HashMap<String, ArrayComputeOp>, head: &Core) -> Option<ArrayComputeOp> {
         match head {
             Core::Prim(PrimOp::ArrayCompute { op, .. }) => Some(*op),
-            Core::Global(g, _) => unit_op.get(&g.0).copied(),
+            Core::Global(g, _) => unit_op.get(g.0.as_str()).copied(),
             _ => None,
         }
     }
@@ -573,7 +573,7 @@ impl OpIndex {
     fn resolve_any_prim(&self, head: &Core) -> Option<PrimOp> {
         match head {
             Core::Prim(p) => Some(*p),
-            Core::Global(g, _) => self.unit_prim.get(&g.0).copied(),
+            Core::Global(g, _) => self.unit_prim.get(g.0.as_str()).copied(),
             _ => None,
         }
     }
@@ -582,14 +582,14 @@ impl OpIndex {
         let (head, args) = flatten_app(expr);
         if let Some(op) = Self::resolve_head_op(&self.unit_op, head) {
             let label = match head {
-                Core::Global(g, _) => g.0.clone(),
+                Core::Global(g, _) => g.0.to_string(),
                 _ => op.name().to_string(),
             };
             return Some((op, label, args.into_iter().cloned().collect()));
         }
         // Resolve through an imported or local wrapper helper!
         if let Core::Global(g, _) = head {
-            if let Some((op, arity, body)) = self.helper_alias.get(&g.0) {
+            if let Some((op, arity, body)) = self.helper_alias.get(g.0.as_str()) {
                 if *arity == args.len() {
                     let subst_map: HashMap<LocalId, &Core> = args
                         .iter()
@@ -615,7 +615,7 @@ impl OpIndex {
             Core::Global(g, _) => (g, &[][..]),
             _ => return None,
         };
-        let (arity, body) = self.fn_bodies.get(&fn_id.0)?;
+        let (arity, body) = self.fn_bodies.get(fn_id.0.as_str())?;
         if *arity != env.len() + 1 {
             return None;
         }
@@ -667,7 +667,7 @@ impl OpIndex {
             Core::Global(g, _) => (g, &[][..]),
             _ => return false,
         };
-        let Some((arity, body)) = self.fn_bodies.get(&fn_id.0) else {
+        let Some((arity, body)) = self.fn_bodies.get(fn_id.0.as_str()) else {
             return false;
         };
         if *arity != env.len() + 2 {
@@ -743,7 +743,7 @@ fn ensure_prim_unit(program: &mut Program, op: ArrayComputeOp) -> GlobalId {
         crate::types::Ty::Adt(_, _) | crate::types::Ty::Bytes => Class::Obj,
         _ => Class::Raw,
     };
-    let id = GlobalId(sym);
+    let id = GlobalId(sym.into());
     program.fns.push(FnDef {
         id: id.clone(),
         params: (0..args.len()).map(|i| format!("p{i}")).collect(),
@@ -837,8 +837,8 @@ impl<'a> FusionRewriter<'a> {
             }
             Core::If(c, t, e) => Core::If(
                 Box::new(self.rewrite(*c)),
-                CBranch::weighted(t.weight, self.rewrite(*t.body)),
-                CBranch::weighted(e.weight, self.rewrite(*e.body)),
+                CBranch::weighted(t.0.weight, self.rewrite(*t.0.body)),
+                CBranch::weighted(e.0.weight, self.rewrite(*e.0.body)),
             ),
             Core::Join { id, params, body, rest } => Core::Join {
                 id,
@@ -1384,16 +1384,16 @@ fn check_closure_for_gpu(
                 for ev in env {
                     walk(unit, op_name, ev, idx, visited, report);
                 }
-                if visited.insert(fn_id.0.clone()) {
-                    if let Some((_, body)) = idx.fn_bodies.get(&fn_id.0) {
+                if visited.insert(fn_id.0.to_string()) {
+                    if let Some((_, body)) = idx.fn_bodies.get(fn_id.0.as_str()) {
                         walk(unit, op_name, body, idx, visited, report);
                     }
                 }
             }
             Core::Global(g, _) => {
-                if let Some(p) = idx.unit_prim.get(&g.0) {
+                if let Some(p) = idx.unit_prim.get(g.0.as_str()) {
                     walk(unit, op_name, &Core::Prim(*p), idx, visited, report);
-                } else if !visited.insert(g.0.clone()) {
+                } else if !visited.insert(g.0.to_string()) {
                     // Recursive call inside a GPU kernel!
                     report.gpu_diagnostics.push(GpuDiagnostic {
                         unit: unit.to_string(),
@@ -1403,7 +1403,7 @@ fn check_closure_for_gpu(
                             g.0
                         ),
                     });
-                } else if let Some((_, body)) = idx.fn_bodies.get(&g.0) {
+                } else if let Some((_, body)) = idx.fn_bodies.get(g.0.as_str()) {
                     walk(unit, op_name, body, idx, visited, report);
                 }
             }
@@ -1698,7 +1698,7 @@ pub fn optimize_program(program: &mut Program, target: ArrayTarget) -> Result<Ar
             }
             let mut rewriter = FusionRewriter {
                 idx: &idx,
-                unit_name: f.id.0.clone(),
+                unit_name: f.id.0.to_string(),
                 fusions: Vec::new(),
                 needed_prims: BTreeSet::new(),
                 let_producers: HashMap::new(),

@@ -73,9 +73,9 @@ fn term_if(cond: Term, then: Term, els: Term, span: Span) -> Term {
         cond: Box::new(cond),
         then: Box::new(then),
         els: Box::new(els),
-        cond_attrs: Vec::new(),
-        then_attrs: Vec::new(),
-        else_attrs: Vec::new(),
+        cond_attrs: crate::core::CompactVec::new(),
+        then_attrs: crate::core::CompactVec::new(),
+        else_attrs: crate::core::CompactVec::new(),
         span,
     }
 }

@@ -90,8 +90,8 @@ impl Shape {
             | Core::BoxClear(value, _) | Core::RefSet(_, value, _) => {
                 self.visit(value, false, scope);
             }
-            Core::Dup(_, _, body) | Core::Drop(_, _, body)
-            | Core::Release { body, .. } => self.visit(body, tail, scope),
+            Core::Dup(_, _, body) | Core::Drop(_, _, body) => self.visit(body, tail, scope),
+            Core::Release(rel) => self.visit(&rel.body, tail, scope),
             Core::Quote { holes, body, .. } => {
                 for hole in holes {
                     self.visit(hole, false, scope);

@@ -20,7 +20,7 @@ impl Checker {
                 let name = id.0.rsplit_once('.').unwrap().1;
                 self.check_equations(name, id, scheme, &equations.iter().collect::<Vec<_>>(), Vec::new())?;
             }
-            for function in &self.fns[before..] { cx.fns.insert(function.id.0.clone(), function.clone()); }
+            for function in &self.fns[before..] { cx.fns.insert(function.id.0.to_string(), function.clone()); }
             Ok(Some(equality.core))
         })();
         self.fns.truncate(before);
@@ -47,14 +47,14 @@ impl Checker {
             let name = format!("$law-equality-{}", self.lam_counter); self.lam_counter += 1;
             let id = fn_id(&self.current_module, &name);
             let scheme = Scheme::mono(Ty::fun(carrier.clone(), Ty::fun(carrier.clone(), Ty::Bool)));
-            self.add_value(ValueInfo { module: self.current_module.clone(), name: name.clone(), scheme: scheme.clone(), kind: ValueKind::TopFn }, span)?;
+            self.add_value(ValueInfo { module: self.current_module.clone(), name: name.clone(), scheme: Arc::new(scheme.clone()), kind: ValueKind::TopFn }, span)?;
             identities.push((carrier.clone(), id.clone()));
             let mut body = native_law_boolean(true, span);
             for (index, field) in fields.iter().enumerate().rev() {
                 let Some(equality) = self.native_law_equality_source(field, span, definitions, identities)? else { return Ok(None) };
                 let local = |side: &str| ast::Term::Var(ast::VarPath { quals: Vec::new(), name: ast::Name::new(format!("{side}-{index}"), span) });
                 let comparison = ast::Term::App(Box::new(equality.source), vec![local("left"), local("right")], span);
-                body = ast::Term::If { cond: Box::new(comparison), then: Box::new(body), els: Box::new(native_law_boolean(false, span)), cond_attrs: Vec::new(), then_attrs: Vec::new(), else_attrs: Vec::new(), span };
+                body = ast::Term::If { cond: Box::new(comparison), then: Box::new(body), els: Box::new(native_law_boolean(false, span)), cond_attrs: crate::core::CompactVec::new(), then_attrs: crate::core::CompactVec::new(), else_attrs: crate::core::CompactVec::new(), span };
             }
             let pattern = |side: &str| ast::Pat::Tuple((0..fields.len()).map(|index| ast::Pat::Var(ast::Name::new(format!("{side}-{index}"), span), span)).collect(), span);
             let equation = ast::Equation { attrs: Vec::new(), name: ast::Name::new(&name, span), pats: vec![pattern("left"), pattern("right")], guard: None, body, locals: Vec::new(), span };
@@ -81,7 +81,7 @@ impl Checker {
                 let id = fn_id(&self.current_module, &name);
                 let ty = Ty::fun(carrier.clone(), Ty::fun(carrier.clone(), Ty::Bool));
                 let scheme = Scheme::mono(ty);
-                self.add_value(ValueInfo { module: self.current_module.clone(), name: name.clone(), scheme: scheme.clone(), kind: ValueKind::TopFn }, span)?;
+                self.add_value(ValueInfo { module: self.current_module.clone(), name: name.clone(), scheme: Arc::new(scheme.clone()), kind: ValueKind::TopFn }, span)?;
                 identities.push((carrier, id.clone()));
                 let mut equations = Vec::new();
                 for (left_index, (left, fields, erased)) in constructors.iter().enumerate() {
@@ -100,7 +100,7 @@ impl Checker {
                             for (index, equality) in comparisons.iter().rev() {
                                 let local = |side: &str| ast::Term::Var(ast::VarPath { quals: Vec::new(), name: ast::Name::new(format!("{side}-{index}"), span) });
                                 let comparison = ast::Term::App(Box::new(equality.clone()), vec![local("left"), local("right")], span);
-                                body = ast::Term::If { cond: Box::new(comparison), then: Box::new(body), els: Box::new(native_law_boolean(false, span)), cond_attrs: Vec::new(), then_attrs: Vec::new(), else_attrs: Vec::new(), span };
+                                body = ast::Term::If { cond: Box::new(comparison), then: Box::new(body), els: Box::new(native_law_boolean(false, span)), cond_attrs: crate::core::CompactVec::new(), then_attrs: crate::core::CompactVec::new(), else_attrs: crate::core::CompactVec::new(), span };
                             }
                         }
                         equations.push(ast::Equation { attrs: Vec::new(), name: ast::Name::new(&name, span), pats: vec![left_pattern, right_pattern], guard: None, body, locals: Vec::new(), span });

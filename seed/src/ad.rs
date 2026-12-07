@@ -430,7 +430,10 @@ fn expr_contains_ad(e: &Core, ad_stubs: &HashSet<GlobalId>) -> bool {
         Core::Join { body, rest, .. } => {
             expr_contains_ad(body, ad_stubs) || expr_contains_ad(rest, ad_stubs)
         }
-        Core::Jump { args, .. } | Core::InstDict(_, args, _) => {
+        Core::Jump { args, .. } => {
+            args.iter().any(|a| expr_contains_ad(a, ad_stubs))
+        }
+        Core::InstDict(_, args, _) => {
             args.iter().any(|a| expr_contains_ad(a, ad_stubs))
         }
         Core::Lam { env, .. } => env.iter().any(|a| expr_contains_ad(a, ad_stubs)),
@@ -442,9 +445,10 @@ fn expr_contains_ad(e: &Core, ad_stubs: &HashSet<GlobalId>) -> bool {
         | Core::BoxClear(x, _)
         | Core::RefSet(_, x, _)
         | Core::LazyInit(_, x) => expr_contains_ad(x, ad_stubs),
-        Core::Dup(_, _, b) | Core::Drop(_, _, b) | Core::Release { body: b, .. } => {
+        Core::Dup(_, _, b) | Core::Drop(_, _, b) => {
             expr_contains_ad(b, ad_stubs)
         }
+        Core::Release(r) => expr_contains_ad(&r.body, ad_stubs),
         _ => false,
     }
 }
@@ -518,7 +522,10 @@ fn expr_calls_global(e: &Core, target: &GlobalId) -> bool {
         Core::Join { body, rest, .. } => {
             expr_calls_global(body, target) || expr_calls_global(rest, target)
         }
-        Core::Jump { args, .. } | Core::InstDict(_, args, _) => {
+        Core::Jump { args, .. } => {
+            args.iter().any(|a| expr_calls_global(a, target))
+        }
+        Core::InstDict(_, args, _) => {
             args.iter().any(|a| expr_calls_global(a, target))
         }
         _ => false,
@@ -566,18 +573,18 @@ fn inline_calls_in_expr(
         ),
         Core::If(c, t, f) => Core::If(
             Box::new(inline_calls_in_expr(c, wrappers, next_local, next_join, changed)),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: t.weight,
                 body: Box::new(inline_calls_in_expr(
                     &t.body, wrappers, next_local, next_join, changed,
                 )),
-            },
-            CBranch {
+            })),
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: f.weight,
                 body: Box::new(inline_calls_in_expr(
                     &f.body, wrappers, next_local, next_join, changed,
                 )),
-            },
+            })),
         ),
         Core::Case { scrut, alts } => Core::Case {
             scrut: Box::new(inline_calls_in_expr(
@@ -714,14 +721,14 @@ impl AdContext {
     fn fresh_unit_id(&mut self, base: &str, suffix: &str) -> GlobalId {
         let n = self.fresh_unit_counter;
         self.fresh_unit_counter += 1;
-        GlobalId(format!("{base}${suffix}{n}"))
+        GlobalId(format!("{base}${suffix}{n}").into())
     }
 
     /// Ensure a specialized `Tuple.N@<classes>` constructor unit exists and return its `GlobalId`.
     fn ensure_tuple_ctor(&mut self, classes: &[Class]) -> GlobalId {
         let n = classes.len();
         debug_assert!(n >= 2);
-        let id = GlobalId(spec_name(&format!("Tuple.{n}"), classes));
+        let id = GlobalId((spec_name(&format!("Tuple.{n}"), classes)).into());
         if !self.fns.contains_key(&id) {
             self.add_fn(FnDef {
                 id: id.clone(),
@@ -746,7 +753,7 @@ impl AdContext {
     }
 
     fn ensure_option_ctors(&mut self, payload_cls: Class) -> (GlobalId, GlobalId) {
-        let none_id = GlobalId(spec_name("Data.Core.None", &[payload_cls]));
+        let none_id = GlobalId((spec_name("Data.Core.None", &[payload_cls])).into());
         if !self.fns.contains_key(&none_id) {
             self.add_fn(FnDef {
                 id: none_id.clone(),
@@ -767,7 +774,7 @@ impl AdContext {
                 },
             });
         }
-        let some_id = GlobalId(spec_name("Data.Core.Some", &[payload_cls]));
+        let some_id = GlobalId((spec_name("Data.Core.Some", &[payload_cls])).into());
         if !self.fns.contains_key(&some_id) {
             self.add_fn(FnDef {
                 id: some_id.clone(),
@@ -827,12 +834,12 @@ impl AdContext {
             scrut: Box::new(opt_expr),
             alts: vec![
                 CAlt {
-                    pat: CPat::Con { tag: 0, fields: Vec::new(), classes: Vec::new() },
+                    pat: CPat::Con { tag: 0, fields: (Vec::new()).into(), classes: (Vec::new()).into() },
                     weight: None,
                     body: Box::new(fallback),
                 },
                 CAlt {
-                    pat: CPat::Con { tag: 1, fields: vec![v], classes: vec![Class::Obj] },
+                    pat: CPat::Con { tag: 1, fields: (vec![v]).into(), classes: (vec![Class::Obj]).into() },
                     weight: None,
                     body: Box::new(Core::Var(v)),
                 },
@@ -880,7 +887,7 @@ impl AdContext {
                 Core::Case {
                     scrut: Box::new(primal),
                     alts: vec![CAlt {
-                        pat: CPat::Con { tag: 0, fields: binders, classes },
+                        pat: CPat::Con { tag: 0, fields: (binders).into(), classes: classes.into() },
                         weight: None,
                         body: Box::new(tup),
                     }],
@@ -905,8 +912,8 @@ impl AdContext {
                     alts: vec![CAlt {
                         pat: CPat::Con {
                             tag,
-                            fields: binders,
-                            classes: field_classes.clone(),
+                            fields: (binders).into(),
+                            classes: (field_classes.clone()).into(),
                         },
                         weight: None,
                         body: Box::new(rebuilt),
@@ -923,12 +930,12 @@ impl AdContext {
                     scrut: Box::new(primal),
                     alts: vec![
                         CAlt {
-                            pat: CPat::Con { tag: 0, fields: Vec::new(), classes: Vec::new() },
+                            pat: CPat::Con { tag: 0, fields: (Vec::new()).into(), classes: (Vec::new()).into() },
                             weight: None,
                             body: Box::new(Core::Ctor(none_id, Vec::new())),
                         },
                         CAlt {
-                            pat: CPat::Con { tag: 1, fields: vec![v], classes: vec![icls] },
+                            pat: CPat::Con { tag: 1, fields: (vec![v]).into(), classes: (vec![icls]).into() },
                             weight: None,
                             body: Box::new(Core::App(Box::new(Core::Ctor(some_id, Vec::new())), vec![z])),
                         },
@@ -986,7 +993,7 @@ impl AdContext {
                 let inner_case = Core::Case {
                     scrut: Box::new(b),
                     alts: vec![CAlt {
-                        pat: CPat::Con { tag: 0, fields: b_fields, classes: classes.clone() },
+                        pat: CPat::Con { tag: 0, fields: (b_fields).into(), classes: (classes.clone()).into() },
                         weight: None,
                         body: Box::new(tup),
                     }],
@@ -994,7 +1001,7 @@ impl AdContext {
                 Core::Case {
                     scrut: Box::new(a),
                     alts: vec![CAlt {
-                        pat: CPat::Con { tag: 0, fields: a_fields, classes },
+                        pat: CPat::Con { tag: 0, fields: (a_fields).into(), classes: classes.into() },
                         weight: None,
                         body: Box::new(inner_case),
                     }],
@@ -1023,7 +1030,7 @@ impl AdContext {
                 let inner_case = Core::Case {
                     scrut: Box::new(b),
                     alts: vec![CAlt {
-                        pat: CPat::Con { tag, fields: b_fields, classes: field_classes.clone() },
+                        pat: CPat::Con { tag, fields: (b_fields).into(), classes: (field_classes.clone()).into() },
                         weight: None,
                         body: Box::new(rebuilt),
                     }],
@@ -1031,7 +1038,7 @@ impl AdContext {
                 Core::Case {
                     scrut: Box::new(a),
                     alts: vec![CAlt {
-                        pat: CPat::Con { tag, fields: a_fields, classes: field_classes.clone() },
+                        pat: CPat::Con { tag, fields: (a_fields).into(), classes: (field_classes.clone()).into() },
                         weight: None,
                         body: Box::new(inner_case),
                     }],
@@ -1051,12 +1058,12 @@ impl AdContext {
                     scrut: Box::new(Core::Var(lb)),
                     alts: vec![
                         CAlt {
-                            pat: CPat::Con { tag: 0, fields: Vec::new(), classes: Vec::new() },
+                            pat: CPat::Con { tag: 0, fields: (Vec::new()).into(), classes: (Vec::new()).into() },
                             weight: None,
                             body: Box::new(some_va),
                         },
                         CAlt {
-                            pat: CPat::Con { tag: 1, fields: vec![vb], classes: vec![icls] },
+                            pat: CPat::Con { tag: 1, fields: (vec![vb]).into(), classes: (vec![icls]).into() },
                             weight: None,
                             body: Box::new(some_sum),
                         },
@@ -1071,12 +1078,12 @@ impl AdContext {
                         scrut: Box::new(a),
                         alts: vec![
                             CAlt {
-                                pat: CPat::Con { tag: 0, fields: Vec::new(), classes: Vec::new() },
+                                pat: CPat::Con { tag: 0, fields: (Vec::new()).into(), classes: (Vec::new()).into() },
                                 weight: None,
                                 body: Box::new(Core::Var(lb)),
                             },
                             CAlt {
-                                pat: CPat::Con { tag: 1, fields: vec![va], classes: vec![icls] },
+                                pat: CPat::Con { tag: 1, fields: (vec![va]).into(), classes: (vec![icls]).into() },
                                 weight: None,
                                 body: Box::new(on_some_a),
                             },
@@ -1102,7 +1109,7 @@ impl AdContext {
     fn resolve_target_fn(&self, func: &Core) -> Option<(GlobalId, Vec<Core>)> {
         match func {
             Core::Global(g, _) => Some((g.clone(), Vec::new())),
-            Core::Lam { fn_id, env, .. } => Some((fn_id.clone(), env.clone())),
+            Core::Lam { fn_id, env, .. } => Some((fn_id.clone(), env.to_vec())),
             Core::App(h, partial_args) => {
                 let (gid, mut env) = self.resolve_target_fn(h)?;
                 env.extend(partial_args.iter().cloned());
@@ -1201,7 +1208,7 @@ impl AdContext {
             }
             Core::If(c, t, f) => Ok(Core::If(
                 Box::new(self.lower_ad_calls_rec(c, local_classes, let_bindings, next_local, changed)?),
-                CBranch {
+                CBranch(Box::new(crate::core::CBranchInner {
                     weight: t.weight,
                     body: Box::new(self.lower_ad_calls_rec(
                         &t.body,
@@ -1210,8 +1217,8 @@ impl AdContext {
                         next_local,
                         changed,
                     )?),
-                },
-                CBranch {
+                })),
+                CBranch(Box::new(crate::core::CBranchInner {
                     weight: f.weight,
                     body: Box::new(self.lower_ad_calls_rec(
                         &f.body,
@@ -1220,7 +1227,7 @@ impl AdContext {
                         next_local,
                         changed,
                     )?),
-                },
+                })),
             )),
             Core::Case { scrut, alts } => {
                 let s2 = self.lower_ad_calls_rec(scrut, local_classes, let_bindings, next_local, changed)?;
@@ -1270,7 +1277,7 @@ impl AdContext {
                 for a in env {
                     e2.push(self.lower_ad_calls_rec(a, local_classes, let_bindings, next_local, changed)?);
                 }
-                Ok(Core::Lam { fn_id: fn_id.clone(), env: e2, classes: classes.clone() })
+                Ok(Core::Lam { fn_id: fn_id.clone(), env: e2.into(), classes: classes.clone() })
             }
             other => Ok(other.clone()),
         }
@@ -1611,7 +1618,7 @@ impl AdContext {
                                         refined_scrut = AdType::Product {
                                             ctor: ctor_id,
                                             fields: field_tys,
-                                            field_classes: classes.clone(),
+                                            field_classes: classes.clone().into_vec(),
                                         };
                                     } else {
                                         refined_scrut = refined_scrut.merge(&AdType::Tuple(field_tys));
@@ -2020,7 +2027,7 @@ impl AdContext {
                         .collect();
                     if cap_tys.iter().any(AdType::is_active) {
                         env.closure_targets
-                            .insert(*x, (fn_id.clone(), cap_env.clone(), cap_tys));
+                            .insert(*x, (fn_id.clone(), cap_env.to_vec(), cap_tys));
                     }
                 }
                 let (rp, rt) = self.jvp_expr(rhs, env, binds, next_local, &x_ty)?;
@@ -2055,15 +2062,15 @@ impl AdContext {
                     let f_tup = wrap_jvp_binds(f_binds, self.mk_tuple(vec![(fp, rcls), (ft, rcls)]));
                     let if_expr = Core::If(
                         Box::new(cp),
-                        CBranch { weight: t_br.weight, body: Box::new(t_tup) },
-                        CBranch { weight: f_br.weight, body: Box::new(f_tup) },
+                        CBranch(Box::new(crate::core::CBranchInner { weight: t_br.weight, body: Box::new(t_tup) })),
+                        CBranch(Box::new(crate::core::CBranchInner { weight: f_br.weight, body: Box::new(f_tup) })),
                     );
                     Ok(Self::emit_pair_bind(if_expr, rcls, binds, next_local))
                 } else {
                     let if_expr = Core::If(
                         Box::new(cp),
-                        CBranch { weight: t_br.weight, body: Box::new(wrap_jvp_binds(t_binds, tp)) },
-                        CBranch { weight: f_br.weight, body: Box::new(wrap_jvp_binds(f_binds, fp)) },
+                        CBranch(Box::new(crate::core::CBranchInner { weight: t_br.weight, body: Box::new(wrap_jvp_binds(t_binds, tp)) })),
+                        CBranch(Box::new(crate::core::CBranchInner { weight: f_br.weight, body: Box::new(wrap_jvp_binds(f_binds, fp)) })),
                     );
                     let rcls = self.infer_expr_class(expr, expected, &env.local_classes);
                     let lp = Self::emit_atom(if_expr, rcls, binds, next_local);
@@ -2127,7 +2134,7 @@ impl AdContext {
                                             CAlt {
                                                 pat: CPat::Con {
                                                     tag: *tag,
-                                                    fields: t_fields,
+                                                    fields: (t_fields).into(),
                                                     classes: classes.clone(),
                                                 },
                                                 weight: None,
@@ -2144,7 +2151,7 @@ impl AdContext {
                                 new_alts.push(CAlt {
                                     pat: CPat::Con {
                                         tag: *tag,
-                                        fields: p_fields,
+                                        fields: (p_fields).into(),
                                         classes: classes.clone(),
                                     },
                                     weight: alt.weight,
@@ -2215,7 +2222,7 @@ impl AdContext {
                                     nf.push(pf);
                                     sv.push((fl, env.primal_map.insert(fl, pf)));
                                 }
-                                (CPat::Con { tag: *tag, fields: nf, classes: classes.clone() }, sv)
+                                (CPat::Con { tag: *tag, fields: (nf).into(), classes: classes.clone() }, sv)
                             }
                             CPat::Var(l, c) => {
                                 let pf = LocalId(*next_local);
@@ -2287,7 +2294,7 @@ impl AdContext {
                     let r_tup = wrap_jvp_binds(r_binds, self.mk_tuple(vec![(rp, rcls), (rt, rcls)]));
                     let jexpr = Core::Join {
                         id: *id,
-                        params: new_params,
+                        params: (new_params).into(),
                         body: Box::new(b_tup),
                         rest: Box::new(r_tup),
                     };
@@ -2295,7 +2302,7 @@ impl AdContext {
                 } else {
                     let jexpr = Core::Join {
                         id: *id,
-                        params: new_params,
+                        params: (new_params).into(),
                         body: Box::new(wrap_jvp_binds(b_binds, bp)),
                         rest: Box::new(wrap_jvp_binds(r_binds, rp)),
                     };
@@ -2334,7 +2341,7 @@ impl AdContext {
                     let (ap, _) = self.jvp_expr(a, env, binds, next_local, ct)?;
                     p_env.push(ap);
                 }
-                let lam = Core::Lam { fn_id: fn_id.clone(), env: p_env, classes: classes.clone() };
+                let lam = Core::Lam { fn_id: fn_id.clone(), env: p_env.into(), classes: classes.clone() };
                 Ok((lam.clone(), lam))
             }
             other => {
@@ -2567,11 +2574,11 @@ impl AdContext {
                 let cond = Self::call_global(p.fge_id(), vec![x, p.lit(0.0)]);
                 let tangent = Core::If(
                     Box::new(cond),
-                    CBranch { weight: None, body: Box::new(dx.clone()) },
-                    CBranch {
+                    CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(dx.clone()) })),
+                    CBranch(Box::new(crate::core::CBranchInner {
                         weight: None,
                         body: Box::new(Self::call_global(p.neg_id(), vec![dx])),
-                    },
+                    })),
                 );
                 Ok((primal, tangent))
             }
@@ -2916,8 +2923,8 @@ impl AdContext {
                         alts: vec![CAlt {
                             pat: CPat::Con {
                                 tag: 0,
-                                fields: vec![lp, lt],
-                                classes: vec![Class::Raw, Class::Raw],
+                                fields: (vec![lp, lt]).into(),
+                                classes: (vec![Class::Raw, Class::Raw]).into(),
                             },
                             weight: None,
                             body: Box::new(Core::Var(lt)),
@@ -2941,7 +2948,7 @@ impl AdContext {
                             ..Default::default()
                         },
                     });
-                    let mapper = Core::Lam { fn_id: helper_id, env: cap_vals, classes: Vec::new() };
+                    let mapper = Core::Lam { fn_id: helper_id, env: cap_vals.into(), classes: crate::core::CompactVec::new() };
                     let zip_with = self.ensure_compute_op(ArrayComputeOp::ZipWithF32);
                     let t_opt = Core::App(Box::new(zip_with), vec![mapper, a, da.clone()]);
                     let tangent = self.unwrap_option_obj(t_opt, da, next_local);
@@ -2997,8 +3004,8 @@ impl AdContext {
                             alts: vec![CAlt {
                                 pat: CPat::Con {
                                     tag: 0,
-                                    fields: vec![lp, lt],
-                                    classes: vec![Class::Raw, Class::Raw],
+                                    fields: (vec![lp, lt]).into(),
+                                    classes: (vec![Class::Raw, Class::Raw]).into(),
                                 },
                                 weight: None,
                                 body: Box::new(Core::Var(lt)),
@@ -3022,7 +3029,7 @@ impl AdContext {
                                 ..Default::default()
                             },
                         });
-                        let tab_fn = Core::Lam { fn_id: helper_id, env: cap_vals, classes: Vec::new() };
+                        let tab_fn = Core::Lam { fn_id: helper_id, env: cap_vals.into(), classes: crate::core::CompactVec::new() };
                         let tangent = Core::App(Box::new(head), vec![n, tab_fn]);
                         return Ok((primal, tangent));
                     }
@@ -3364,7 +3371,7 @@ impl AdContext {
                                     alts: vec![CAlt {
                                         pat: CPat::Con {
                                             tag: *tag,
-                                            fields: fresh_fs.clone(),
+                                            fields: (fresh_fs.clone()).into(),
                                             classes: classes.clone(),
                                         },
                                         weight: None,
@@ -3448,7 +3455,7 @@ impl AdContext {
             let tup = self.mk_tuple(vec![(Core::Var(y_var), ret_cls), (Core::Var(ldx), pb_ret_cls)]);
             Core::Let(ldx, pb_ret_cls, Box::new(dx_call), Box::new(tup))
         } else {
-            let pb_closure = Core::Lam { fn_id: pb_id, env: cap_env, classes: Vec::new() };
+            let pb_closure = Core::Lam { fn_id: pb_id, env: cap_env.into(), classes: crate::core::CompactVec::new() };
             self.mk_tuple(vec![(Core::Var(y_var), ret_cls), (pb_closure, Class::Obj)])
         };
         let mut body = result_pair;
@@ -3818,8 +3825,8 @@ impl AdContext {
                 *next_local += 2;
                 let if_pair = Core::If(
                     cond.clone(),
-                    CBranch { weight: t_br.weight, body: Box::new(t_vjp) },
-                    CBranch { weight: f_br.weight, body: Box::new(f_vjp) },
+                    CBranch(Box::new(crate::core::CBranchInner { weight: t_br.weight, body: Box::new(t_vjp) })),
+                    CBranch(Box::new(crate::core::CBranchInner { weight: f_br.weight, body: Box::new(f_vjp) })),
                 );
                 fwd_binds.push((pair_var, Class::Obj, if_pair));
                 fwd_binds.push((
@@ -4189,7 +4196,7 @@ impl AdContext {
                 let proj = Core::Case {
                     scrut: Box::new(Core::Var(ltup)),
                     alts: vec![CAlt {
-                        pat: CPat::Con { tag: 0, fields: fields.clone(), classes: tup_classes.clone() },
+                        pat: CPat::Con { tag: 0, fields: (fields.clone()).into(), classes: (tup_classes.clone()).into() },
                         weight: None,
                         body: Box::new(Core::Var(fields[idx])),
                     }],
@@ -4349,15 +4356,15 @@ impl AdContext {
             },
         });
 
-        let adapt_clo = Core::Lam { fn_id: adapt_id, env: cap_vals, classes: Vec::new() };
+        let adapt_clo = Core::Lam { fn_id: adapt_id, env: cap_vals.into(), classes: crate::core::CompactVec::new() };
         let out_pair = self.mk_tuple(vec![(Core::Var(ly), out_cls), (adapt_clo, Class::Obj)]);
         Core::Case {
             scrut: Box::new(arm_vjp),
             alts: vec![CAlt {
                 pat: CPat::Con {
                     tag: 0,
-                    fields: vec![ly, lpb],
-                    classes: vec![out_cls, Class::Obj],
+                    fields: (vec![ly, lpb]).into(),
+                    classes: (vec![out_cls, Class::Obj]).into(),
                 },
                 weight: None,
                 body: Box::new(out_pair),
@@ -4582,7 +4589,7 @@ impl AdContext {
                     Core::Case {
                         scrut: Box::new(pb_applied),
                         alts: vec![CAlt {
-                            pat: CPat::Con { tag: 0, fields: fs.clone(), classes: fcs },
+                            pat: CPat::Con { tag: 0, fields: (fs.clone()).into(), classes: (fcs).into() },
                             weight: None,
                             body: Box::new(Core::Var(*fs.last().unwrap())),
                         }],
@@ -4593,8 +4600,8 @@ impl AdContext {
                     alts: vec![CAlt {
                         pat: CPat::Con {
                             tag: 0,
-                            fields: vec![ly, lpb],
-                            classes: vec![Class::Raw, Class::Obj],
+                            fields: (vec![ly, lpb]).into(),
+                            classes: (vec![Class::Raw, Class::Obj]).into(),
                         },
                         weight: None,
                         body: Box::new(dx_extracted),
@@ -4621,7 +4628,7 @@ impl AdContext {
                 let mapper = if g_cap.is_empty() {
                     Core::Global(helper_id, Vec::new())
                 } else {
-                    Core::Lam { fn_id: helper_id, env: g_cap, classes: Vec::new() }
+                    Core::Lam { fn_id: helper_id, env: g_cap.into(), classes: crate::core::CompactVec::new() }
                 };
                 let lm = LocalId(*next_local);
                 *next_local += 1;
@@ -4826,8 +4833,8 @@ impl AdContext {
                                     CAlt {
                                         pat: CPat::Con {
                                             tag: *tag,
-                                            fields: dz_fields.clone(),
-                                            classes: field_classes.clone(),
+                                            fields: (dz_fields.clone()).into(),
+                                            classes: (field_classes.clone()).into(),
                                         },
                                         weight: None,
                                         body: Box::new(Core::Var(dz_fields[idx])),
@@ -4870,8 +4877,8 @@ impl AdContext {
                                 alts: vec![CAlt {
                                     pat: CPat::Con {
                                         tag: 0,
-                                        fields: fs.clone(),
-                                        classes: tclasses.clone(),
+                                        fields: (fs.clone()).into(),
+                                        classes: (tclasses.clone()).into(),
                                     },
                                     weight: None,
                                     body: Box::new(Core::Var(fs[idx])),
@@ -4993,8 +5000,8 @@ impl AdContext {
                 let cond = Self::call_global(p.fge_id(), vec![a0(), p.lit(0.0)]);
                 let c = Core::If(
                     Box::new(cond),
-                    CBranch { weight: None, body: Box::new(dz.clone()) },
-                    CBranch { weight: None, body: Box::new(Self::call_global(p.neg_id(), vec![dz])) },
+                    CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(dz.clone()) })),
+                    CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Self::call_global(p.neg_id(), vec![dz])) })),
                 );
                 add_to(&args[0], c, p);
             }
@@ -5428,7 +5435,7 @@ fn project_pair_field(
     Core::Case {
         scrut: Box::new(pair),
         alts: vec![CAlt {
-            pat: CPat::Con { tag: 0, fields: vec![l0, l1], classes: vec![c0, c1] },
+            pat: CPat::Con { tag: 0, fields: (vec![l0, l1]).into(), classes: (vec![c0, c1]).into() },
             weight: None,
             body: Box::new(Core::Var(if idx == 0 { l0 } else { l1 })),
         }],
@@ -5490,7 +5497,12 @@ fn max_local_in_expr(e: &Core, out: &mut usize) {
             max_local_in_expr(body, out);
             max_local_in_expr(rest, out);
         }
-        Core::Jump { args, .. } | Core::InstDict(_, args, _) => {
+        Core::Jump { args, .. } => {
+            for a in args {
+                max_local_in_expr(a, out);
+            }
+        }
+        Core::InstDict(_, args, _) => {
             for a in args {
                 max_local_in_expr(a, out);
             }
@@ -5512,7 +5524,8 @@ fn max_local_in_expr(e: &Core, out: &mut usize) {
             *out = (*out).max(l.0);
             max_local_in_expr(b, out);
         }
-        Core::Release { block, moved, rest, body, .. } => {
+        Core::Release(rel) => {
+            let crate::core::CoreRelease { block, moved, rest, body, ..  } = &**rel;
             *out = (*out).max(block.0);
             for (l, _) in moved.iter().chain(rest.iter()) {
                 *out = (*out).max(l.0);
@@ -5646,7 +5659,12 @@ fn collect_callees(e: &Core, out: &mut Vec<GlobalId>) {
             collect_callees(body, out);
             collect_callees(rest, out);
         }
-        Core::Jump { args, .. } | Core::InstDict(_, args, _) => {
+        Core::Jump { args, .. } => {
+            for a in args {
+                collect_callees(a, out);
+            }
+        }
+        Core::InstDict(_, args, _) => {
             for a in args {
                 collect_callees(a, out);
             }
@@ -5723,7 +5741,12 @@ fn collect_free_locals(e: &Core, bound: &HashSet<LocalId>, out: &mut Vec<LocalId
             collect_free_locals(body, &b2, out);
             collect_free_locals(rest, bound, out);
         }
-        Core::Jump { args, .. } | Core::InstDict(_, args, _) => {
+        Core::Jump { args, .. } => {
+            for a in args {
+                collect_free_locals(a, bound, out);
+            }
+        }
+        Core::InstDict(_, args, _) => {
             for a in args {
                 collect_free_locals(a, bound, out);
             }
@@ -5761,8 +5784,8 @@ fn remap_locals(e: &Core, map: &HashMap<LocalId, LocalId>) -> Core {
         ),
         Core::If(c, t, f) => Core::If(
             Box::new(remap_locals(c, map)),
-            CBranch { weight: t.weight, body: Box::new(remap_locals(&t.body, map)) },
-            CBranch { weight: f.weight, body: Box::new(remap_locals(&f.body, map)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: t.weight, body: Box::new(remap_locals(&t.body, map)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: f.weight, body: Box::new(remap_locals(&f.body, map)) })),
         ),
         Core::Case { scrut, alts } => Core::Case {
             scrut: Box::new(remap_locals(scrut, map)),
@@ -5837,8 +5860,8 @@ fn subst_local_in_expr(e: &Core, target: LocalId, by: &Core) -> Core {
         ),
         Core::If(c, t, f) => Core::If(
             Box::new(subst_local_in_expr(c, target, by)),
-            CBranch { weight: t.weight, body: Box::new(subst_local_in_expr(&t.body, target, by)) },
-            CBranch { weight: f.weight, body: Box::new(subst_local_in_expr(&f.body, target, by)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: t.weight, body: Box::new(subst_local_in_expr(&t.body, target, by)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: f.weight, body: Box::new(subst_local_in_expr(&f.body, target, by)) })),
         ),
         Core::Case { scrut, alts } => Core::Case {
             scrut: Box::new(subst_local_in_expr(scrut, target, by)),
@@ -5915,8 +5938,8 @@ fn freshen_expr(e: &Core, next_local: &mut usize, next_join: &mut usize) -> Core
             ),
             Core::If(c, t, f) => Core::If(
                 Box::new(go(c, lmap, jmap, nl, nj)),
-                CBranch { weight: t.weight, body: Box::new(go(&t.body, lmap, jmap, nl, nj)) },
-                CBranch { weight: f.weight, body: Box::new(go(&f.body, lmap, jmap, nl, nj)) },
+                CBranch(Box::new(crate::core::CBranchInner { weight: t.weight, body: Box::new(go(&t.body, lmap, jmap, nl, nj)) })),
+                CBranch(Box::new(crate::core::CBranchInner { weight: f.weight, body: Box::new(go(&f.body, lmap, jmap, nl, nj)) })),
             ),
             Core::Case { scrut, alts } => Core::Case {
                 scrut: Box::new(go(scrut, lmap, jmap, nl, nj)),
@@ -5937,7 +5960,7 @@ fn freshen_expr(e: &Core, next_local: &mut usize, next_join: &mut usize) -> Core
                                 restore_map(lmap, fl, p);
                             }
                             CAlt {
-                                pat: CPat::Con { tag: *tag, fields: nf, classes: classes.clone() },
+                                pat: CPat::Con { tag: *tag, fields: (nf).into(), classes: classes.clone() },
                                 weight: a.weight,
                                 body: Box::new(b2),
                             }
@@ -5976,7 +5999,7 @@ fn freshen_expr(e: &Core, next_local: &mut usize, next_join: &mut usize) -> Core
                 }
                 let r2 = go(rest, lmap, jmap, nl, nj);
                 restore_map(jmap, *id, prev_j);
-                Core::Join { id: nid, params: np, body: Box::new(b2), rest: Box::new(r2) }
+                Core::Join { id: nid, params: (np).into(), body: Box::new(b2), rest: Box::new(r2) }
             }
             Core::Jump { id, args } => Core::Jump {
                 id: jmap.get(id).copied().unwrap_or(*id),
@@ -6013,14 +6036,14 @@ fn replace_jump_with_call(
         ),
         Core::If(c, t, f) => Core::If(
             c.clone(),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: t.weight,
                 body: Box::new(replace_jump_with_call(&t.body, target_join, fn_id, cap_args)),
-            },
-            CBranch {
+            })),
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: f.weight,
                 body: Box::new(replace_jump_with_call(&f.body, target_join, fn_id, cap_args)),
-            },
+            })),
         ),
         Core::Case { scrut, alts } => Core::Case {
             scrut: scrut.clone(),
@@ -6055,7 +6078,7 @@ fn wrap_jvp_binds(binds: Vec<JvpBind>, mut body: Core) -> Core {
             JvpBind::UnpackPair { p, t, cls, pair } => Core::Case {
                 scrut: Box::new(pair),
                 alts: vec![CAlt {
-                    pat: CPat::Con { tag: 0, fields: vec![p, t], classes: vec![cls, cls] },
+                    pat: CPat::Con { tag: 0, fields: (vec![p, t]).into(), classes: (vec![cls, cls]).into() },
                     weight: None,
                     body: Box::new(body),
                 }],
@@ -6112,8 +6135,8 @@ fn freshen_with_seed(
             ),
             Core::If(c, t, f) => Core::If(
                 Box::new(go(c, lmap, jmap, nl, nj)),
-                CBranch { weight: t.weight, body: Box::new(go(&t.body, lmap, jmap, nl, nj)) },
-                CBranch { weight: f.weight, body: Box::new(go(&f.body, lmap, jmap, nl, nj)) },
+                CBranch(Box::new(crate::core::CBranchInner { weight: t.weight, body: Box::new(go(&t.body, lmap, jmap, nl, nj)) })),
+                CBranch(Box::new(crate::core::CBranchInner { weight: f.weight, body: Box::new(go(&f.body, lmap, jmap, nl, nj)) })),
             ),
             Core::Case { scrut, alts } => Core::Case {
                 scrut: Box::new(go(scrut, lmap, jmap, nl, nj)),
@@ -6134,7 +6157,7 @@ fn freshen_with_seed(
                                 restore_map(lmap, fl, p);
                             }
                             CAlt {
-                                pat: CPat::Con { tag: *tag, fields: nf, classes: classes.clone() },
+                                pat: CPat::Con { tag: *tag, fields: (nf).into(), classes: classes.clone() },
                                 weight: a.weight,
                                 body: Box::new(b2),
                             }
@@ -6173,7 +6196,7 @@ fn freshen_with_seed(
                 }
                 let r2 = go(rest, lmap, jmap, nl, nj);
                 restore_map(jmap, *id, prev_j);
-                Core::Join { id: nid, params: np, body: Box::new(b2), rest: Box::new(r2) }
+                Core::Join { id: nid, params: (np).into(), body: Box::new(b2), rest: Box::new(r2) }
             }
             Core::Jump { id, args } => Core::Jump {
                 id: jmap.get(id).copied().unwrap_or(*id),
@@ -6219,7 +6242,7 @@ fn beta_reduce_expr(
             let r2 = beta_reduce_expr(rhs, known_lams, changed);
             let prev = if let Core::Lam { fn_id, env, .. } = &r2 {
                 if env.iter().all(|a| matches!(a, Core::Var(_) | Core::Int(_) | Core::Bool(_) | Core::Unit)) {
-                    known_lams.insert(*x, (fn_id.clone(), env.clone()))
+                    known_lams.insert(*x, (fn_id.clone(), env.to_vec()))
                 } else {
                     None
                 }
@@ -6239,7 +6262,7 @@ fn beta_reduce_expr(
             match &h2 {
                 Core::Lam { fn_id, env, .. } => {
                     *changed = true;
-                    let mut full = env.clone();
+                    let mut full = env.to_vec();
                     full.extend(args2);
                     Core::App(Box::new(Core::Global(fn_id.clone(), Vec::new())), full)
                 }
@@ -6290,8 +6313,8 @@ fn beta_reduce_expr(
         }
         Core::If(c, t, f) => Core::If(
             Box::new(beta_reduce_expr(c, known_lams, changed)),
-            CBranch { weight: t.weight, body: Box::new(beta_reduce_expr(&t.body, known_lams, changed)) },
-            CBranch { weight: f.weight, body: Box::new(beta_reduce_expr(&f.body, known_lams, changed)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: t.weight, body: Box::new(beta_reduce_expr(&t.body, known_lams, changed)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: f.weight, body: Box::new(beta_reduce_expr(&f.body, known_lams, changed)) })),
         ),
         Core::Join { id, params, body, rest } => Core::Join {
             id: *id,
@@ -6434,7 +6457,7 @@ fn specialize_ad_lams_in_expr(
                     }
                     spec_body = freshen_with_seed(&spec_body, &local_remap, &mut next_l, &mut next_j);
 
-                    let spec_id = GlobalId(format!("{}$adsp{}", fn_id.0, *counter));
+                    let spec_id = GlobalId(format!("{}$adsp{}", fn_id.0, *counter).into());
                     *counter += 1;
                     let mut spec_def = target_def.clone();
                     spec_def.id = spec_id.clone();
@@ -6446,7 +6469,7 @@ fn specialize_ad_lams_in_expr(
                     return if rem_env.is_empty() {
                         Core::Global(spec_id, Vec::new())
                     } else {
-                        Core::Lam { fn_id: spec_id, env: rem_env, classes: classes.clone() }
+                        Core::Lam { fn_id: spec_id, env: rem_env.into(), classes: classes.clone() }
                     };
                 }
             }
@@ -6479,18 +6502,18 @@ fn specialize_ad_lams_in_expr(
             Box::new(specialize_ad_lams_in_expr(
                 c, fn_map, ad_fns, let_bindings, new_fns, counter, changed,
             )),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: t.weight,
                 body: Box::new(specialize_ad_lams_in_expr(
                     &t.body, fn_map, ad_fns, let_bindings, new_fns, counter, changed,
                 )),
-            },
-            CBranch {
+            })),
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: f.weight,
                 body: Box::new(specialize_ad_lams_in_expr(
                     &f.body, fn_map, ad_fns, let_bindings, new_fns, counter, changed,
                 )),
-            },
+            })),
         ),
         Core::Case { scrut, alts } => Core::Case {
             scrut: Box::new(specialize_ad_lams_in_expr(
@@ -6619,7 +6642,10 @@ fn expr_calls_any(e: &Core, targets: &HashSet<GlobalId>) -> bool {
         Core::Join { body, rest, .. } => {
             expr_calls_any(body, targets) || expr_calls_any(rest, targets)
         }
-        Core::Jump { args, .. } | Core::Lam { env: args, .. } => {
+        Core::Jump { args, .. } => {
+            args.iter().any(|a| expr_calls_any(a, targets))
+        }
+        Core::Lam { env: args, .. } => {
             args.iter().any(|a| expr_calls_any(a, targets))
         }
         _ => false,
@@ -6697,7 +6723,7 @@ fn specialize_ho_calls_in_expr(
                                     &mut next_l,
                                     &mut next_j,
                                 );
-                                let spec_id = GlobalId(format!("{}$hosp{}", g.0, *counter));
+                                let spec_id = GlobalId(format!("{}$hosp{}", g.0, *counter).into());
                                 *counter += 1;
                                 let mut spec_def = target_def.clone();
                                 spec_def.id = spec_id.clone();
@@ -6732,18 +6758,18 @@ fn specialize_ho_calls_in_expr(
             Box::new(specialize_ho_calls_in_expr(
                 c, fn_map, ho_helpers, let_bindings, new_fns, counter, changed,
             )),
-            CBranch {
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: t.weight,
                 body: Box::new(specialize_ho_calls_in_expr(
                     &t.body, fn_map, ho_helpers, let_bindings, new_fns, counter, changed,
                 )),
-            },
-            CBranch {
+            })),
+            CBranch(Box::new(crate::core::CBranchInner {
                 weight: f.weight,
                 body: Box::new(specialize_ho_calls_in_expr(
                     &f.body, fn_map, ho_helpers, let_bindings, new_fns, counter, changed,
                 )),
-            },
+            })),
         ),
         Core::Case { scrut, alts } => Core::Case {
             scrut: Box::new(specialize_ho_calls_in_expr(

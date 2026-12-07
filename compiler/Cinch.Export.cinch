@@ -30,10 +30,11 @@ module Cinch.Export where
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-is-empty)
   import Data.List (sort-by)
   import Data.Ordering (Ordering, LT, EQ, GT)
+  import Cinch.Usage (UsageShape)
   import Cinch.Export.Index (ExportIndex, abstract-type-row, append, binding-index, constructor-present, core-def-index)
   import Cinch.Export.Index (data-index, equation-method-present, field, find-binding, foreign-drop-prefix, guarded-instances)
   import Cinch.Export.Index (has-symbol, imported-refinement-type, indexed-binding, insert-row, insert-string, instance-rows)
-  import Cinch.Export.Index (is-safety-fact-hint, layouts, mutator-symbol-index, native-declaration-name, native-decls-by-home)
+  import Cinch.Export.Index (is-safety-fact-hint, layouts, loaded-share-usage, mutator-symbol-index, native-declaration-name, native-decls-by-home)
   import Cinch.Export.Index (resolved-value-scheme, row-kind, safety-hint-index, set-field, signature-rows, sort-list, sort-rows)
   import Cinch.Export.Index (strings, text, type-row, unboxed-layouts, value-row)
 
@@ -70,12 +71,16 @@ module Cinch.Export where
   -- Constructors and erased equation methods have their own checked
   -- tables. Neither needs an ordinary value row.
   exports :: Elaboration -> ExportIndex -> List LoadedInterface -> Json -> Json -> Result String (Json, Json)
-  exports typed index interfaces surface rows = let references = index.references in case rows of
+  exports typed index interfaces surface rows =
+    let share-usage = loaded-share-usage interfaces hash-map-empty in
+    exports-with-share typed index interfaces share-usage surface rows
+  exports-with-share :: Elaboration -> ExportIndex -> List LoadedInterface -> HashMap String UsageShape -> Json -> Json -> Result String (Json, Json)
+  exports-with-share typed index interfaces share-usage surface rows = let references = index.references in case rows of
     JArr row rest -> let name = text (field "name" row) in let symbol = text (field "symbol" row) in
-      case exports typed index interfaces surface rest of
+      case exports-with-share typed index interfaces share-usage surface rest of
         Err error -> Err error
         Ok (values, types) -> case indexed-data symbol index of
-          Some declaration -> case type-row typed interfaces references surface name declaration of
+          Some declaration -> case type-row typed interfaces share-usage references surface name declaration of
             Err error -> Err error
             Ok actual -> Ok (values, insert-row "name" actual types)
           None -> case find-class symbol (elaboration-classes typed) of

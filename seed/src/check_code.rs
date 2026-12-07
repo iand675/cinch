@@ -26,9 +26,13 @@ impl Checker {
     ) -> Result<Option<(ValueInfo, Ty)>> {
         let mut term = head;
         let mut annotations = Vec::new();
-        while let ast::Term::Ann(body, annotation @ ast::Type::Elaborated(..), _) = term {
-            annotations.push(annotation);
-            term = body;
+        while let ast::Term::Ann(body, annotation, _) = term {
+            if matches!(annotation.as_ref(), ast::Type::Elaborated(..)) {
+                annotations.push(annotation.as_ref());
+                term = body;
+            } else {
+                break;
+            }
         }
         if annotations.is_empty() {
             return Ok(None);
@@ -82,9 +86,9 @@ impl Checker {
     ) -> Result<ECore> {
         let core = self.fn_ref(value, types, span)?;
         let mut calls = self.stage_calls.borrow_mut();
-        let id = GlobalId(format!("<checked-stage-call:{}>", calls.len()));
+        let id = GlobalId(format!("<checked-stage-call:{}>", calls.len()).into());
         calls.insert(
-            id.0.clone(),
+            id.0.to_string(),
             StageCall {
                 target: fn_id(&value.module, &value.name),
                 arguments,
@@ -109,8 +113,8 @@ impl Checker {
         types: StageTypeBindings,
     ) -> GlobalId {
         cx.fresh += 1;
-        let id = GlobalId(format!("<stage-invocation:{}>", cx.fresh));
-        cx.invocations.insert(id.0.clone(), (target, types));
+        let id = GlobalId(format!("<stage-invocation:{}>", cx.fresh).into());
+        cx.invocations.insert(id.0.to_string(), (target, types));
         id
     }
 
@@ -144,7 +148,7 @@ impl Checker {
         cx: &mut StageCx,
         call: &StageCall,
     ) -> Result<StageTypeBindings> {
-        let Some((source, native)) = self.stage_definition_scopes.get(&call.target.0).cloned()
+        let Some((source, native)) = self.stage_definition_scopes.get(call.target.0.as_str()).cloned()
         else {
             return Ok(StageTypeBindings::default());
         };
@@ -251,17 +255,19 @@ impl Checker {
 
     fn instantiate_code_template(&mut self, cx: &mut StageCx, template: &ast::Term) -> ast::Term {
         let mut template = template.clone();
-        if let ast::Term::Ann(_, ast::Type::Elaborated(scope, _), _) = &mut template {
-            self.fill_stage_scope(&mut cx.code_types, scope);
-            scope.ty = self.stage_resolve_type(cx, &scope.ty);
-            // The instantiated native type retains shared inference identities.
-            // Re-quantifying here would let every insertion choose another type.
-            scope.params.clear();
-            scope.evidence_params.clear();
-            scope.con_params.clear();
-            scope.idx_params.clear();
-            scope.row_params.clear();
-            scope.region_params.clear();
+        if let ast::Term::Ann(_, ty, _) = &mut template {
+            if let ast::Type::Elaborated(scope, _) = ty.as_mut() {
+                self.fill_stage_scope(&mut cx.code_types, scope);
+                scope.ty = self.stage_resolve_type(cx, &scope.ty);
+                // The instantiated native type retains shared inference identities.
+                // Re-quantifying here would let every insertion choose another type.
+                scope.params.clear();
+                scope.evidence_params.clear();
+                scope.con_params.clear();
+                scope.idx_params.clear();
+                scope.row_params.clear();
+                scope.region_params.clear();
+            }
         }
         template
     }
@@ -309,7 +315,7 @@ impl Checker {
         ECore::Quote {
             template: Box::new(ast::Term::Ann(
                 Box::new(ast::Term::SpliceHole { idx: 0, span }),
-                ast::Type::Elaborated(Box::new(scope), span),
+                Box::new(ast::Type::Elaborated(Box::new(scope), span)),
                 span,
             )),
             holes: vec![core],
@@ -319,11 +325,13 @@ impl Checker {
 
     fn lower_code_expectation(&self, template: &ast::Term) -> Box<ast::Term> {
         let mut template = template.clone();
-        if let ast::Term::Ann(_, ast::Type::Elaborated(scope, _), _) = &mut template {
-            let (ty, parameters, rows) = self.uni.generalize_for_code(&scope.ty);
-            scope.ty = ty;
-            scope.params.extend(parameters);
-            scope.row_params.extend(rows);
+        if let ast::Term::Ann(_, ty, _) = &mut template {
+            if let ast::Type::Elaborated(scope, _) = ty.as_mut() {
+                let (ty, parameters, rows) = self.uni.generalize_for_code(&scope.ty);
+                scope.ty = ty;
+                scope.params.extend(parameters);
+                scope.row_params.extend(rows);
+            }
         }
         Box::new(template)
     }

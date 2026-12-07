@@ -348,7 +348,7 @@ pub fn for_module_in(
     let prefix = format!("{}.", iface.module);
     let defined: HashSet<&str> = program.fns.iter().map(|f| f.id.0.as_str()).collect();
     for f in &program.fns {
-        if !f.id.0.starts_with(&prefix) || !class.contains(&f.id.0) {
+        if !f.id.0.starts_with(&prefix) || !class.contains(f.id.0.as_str()) {
             continue;
         }
         if let Some(body) = exportable(f, &defined) {
@@ -441,7 +441,7 @@ fn exportable_template(f: &FnDef, defined: &HashSet<&str>) -> Option<TemplateExp
             return None;
         }
         return Some(TemplateExport {
-            unit: f.id.0.clone(),
+            unit: f.id.0.to_string(),
             tparams: f.repr.tparams,
             arity: f.params.len(),
             params: f.repr.params.clone(),
@@ -469,7 +469,7 @@ fn exportable_template(f: &FnDef, defined: &HashSet<&str>) -> Option<TemplateExp
     }
     encode_core_with(&f.body, true)?;
     Some(TemplateExport {
-        unit: f.id.0.clone(),
+        unit: f.id.0.to_string(),
         tparams: f.repr.tparams,
         arity: f.params.len(),
         params: f.repr.params.clone(),
@@ -510,7 +510,7 @@ fn exportable(f: &FnDef, defined: &HashSet<&str>) -> Option<BodyExport> {
     }
     encode_core(&f.body)?;
     Some(BodyExport {
-        unit: f.id.0.clone(),
+        unit: f.id.0.to_string(),
         arity: f.params.len(),
         params: f.repr.params.clone(),
         body: f.body.clone(),
@@ -676,7 +676,7 @@ pub fn encode_core_with(e: &Core, allow_template_nodes: bool) -> Option<JsonValu
             rec(inner)?,
             (field.slot as u64).into(),
             class_str(field.class).into(),
-            encode_access(field.access.as_ref()),
+            encode_access(field.access.as_deref()),
             field.mutable.into(),
             class_str_all(&field.before).into(),
         ]),
@@ -691,18 +691,30 @@ pub fn encode_core_with(e: &Core, allow_template_nodes: bool) -> Option<JsonValu
                 class_str(*class).into(),
             ])
         }
-        Core::ClosureIs { closure, fn_id, env_len } => JsonValue::Arr(vec![
-            "closure-is".into(),
-            rec(closure)?,
-            fn_id.0.clone().into(),
-            (*env_len as u64).into(),
-        ]),
-        Core::ClosureEnv { closure, index, class } => JsonValue::Arr(vec![
-            "closure-env".into(),
-            rec(closure)?,
-            (*index as u64).into(),
-            class_str(*class).into(),
-        ]),
+        Core::ClosureIs { closure, fn_id, env_len, check_env_len } => {
+            let mut arr = vec![
+                "closure-is".into(),
+                rec(closure)?,
+                fn_id.0.clone().into(),
+                (*env_len as u64).into(),
+            ];
+            if !*check_env_len {
+                arr.push(false.into());
+            }
+            JsonValue::Arr(arr)
+        }
+        Core::ClosureEnv { closure, index, class, borrowed } => {
+            let mut arr = vec![
+                "closure-env".into(),
+                rec(closure)?,
+                (*index as u64).into(),
+                class_str(*class).into(),
+            ];
+            if *borrowed {
+                arr.push(true.into());
+            }
+            JsonValue::Arr(arr)
+        }
         Core::App(head, args) => JsonValue::Arr(vec![
             "app".into(),
             rec(head)?,
@@ -863,25 +875,25 @@ pub fn decode_core_with(value: &JsonValue, allow_param: bool) -> Result<Core, Pa
         "int" => Core::Int(signed(arg(1)?)?),
         "wide" => {
             let text = arg(1)?.as_str()?;
-            Core::Wide(text.parse::<u128>().map_err(|_| ParseError::from(format!("invalid wide constant {text}")))?)
+            Core::Wide(Box::new(text.parse::<u128>().map_err(|_| ParseError::from(format!("invalid wide constant {text}")))?))
         }
         "bool" => Core::Bool(arg(1)?.as_bool()?),
         "unit" => Core::Unit,
         "big" => Core::ConstBig { nat: arg(1)?.as_bool()?, digits: arg(2)?.as_str()?.to_string() },
         "bytes" => Core::ConstBytes(bytes(arg(1)?)?),
         "string" => Core::ConstString {
-            ctor: GlobalId(arg(1)?.as_str()?.to_string()),
+            ctor: GlobalId(arg(1)?.as_str()?.to_string().into()),
             bytes: bytes(arg(2)?)?,
         },
         "sym" => Core::ConstSym(arg(1)?.as_str()?.to_string()),
         "lit" => Core::StrLit(arg(1)?.as_str()?.to_string()),
         "var" => Core::Var(local(1)?),
         "global" => Core::Global(
-            GlobalId(arg(1)?.as_str()?.to_string()),
+            GlobalId(arg(1)?.as_str()?.to_string().into()),
             decode_classes_with(arg(2)?.as_str()?, allow_param)?,
         ),
         "ctor" => Core::Ctor(
-            GlobalId(arg(1)?.as_str()?.to_string()),
+            GlobalId(arg(1)?.as_str()?.to_string().into()),
             decode_classes_with(arg(2)?.as_str()?, allow_param)?,
         ),
         "prim" => {
@@ -897,29 +909,31 @@ pub fn decode_core_with(value: &JsonValue, allow_param: bool) -> Result<Core, Pa
             // The encoder's order: slot, class, access, mutable, and the
             // earlier fields' classes (absent in an interface written
             // before wide fields, where every earlier field is a word).
-            ProjField {
+            Box::new(ProjField {
                 slot: num(arg(2)?)?,
                 class: one_class(3)?,
-                access: decode_access(arg(4)?)?,
+                access: decode_access(arg(4)?)?.map(Box::new),
                 mutable: arg(5)?.as_bool()?,
                 before: match parts.get(6) {
-                    Some(v) => decode_classes_with(v.as_str()?, allow_param)?,
-                    None => Vec::new(),
+                    Some(v) => decode_classes_with(v.as_str()?, allow_param)?.into(),
+                    None => crate::core::CompactVec::new(),
                 },
-            },
+            }),
         ),
         "dictproj" => {
             Core::DictProj(Box::new(decode_core_with(arg(1)?, allow_param)?), num(arg(2)?)?, None, one_class(3)?)
         }
         "closure-is" => Core::ClosureIs {
             closure: Box::new(decode_core_with(arg(1)?, allow_param)?),
-            fn_id: GlobalId(arg(2)?.as_str()?.to_string()),
+            fn_id: GlobalId(arg(2)?.as_str()?.to_string().into()),
             env_len: num(arg(3)?)?,
+            check_env_len: parts.get(4).and_then(|v| v.as_bool().ok()).unwrap_or(true),
         },
         "closure-env" => Core::ClosureEnv {
             closure: Box::new(decode_core_with(arg(1)?, allow_param)?),
             index: num(arg(2)?)?,
             class: one_class(3)?,
+            borrowed: parts.get(4).and_then(|v| v.as_bool().ok()).unwrap_or(false),
         },
         "app" => {
             let head = Box::new(decode_core_with(arg(1)?, allow_param)?);
@@ -962,22 +976,22 @@ pub fn decode_core_with(value: &JsonValue, allow_param: bool) -> Result<Core, Pa
         "dup" => Core::Dup(local(1)?, one_class(2)?, Box::new(decode_core_with(arg(3)?, allow_param)?)),
         "drop" => Core::Drop(local(1)?, one_class(2)?, Box::new(decode_core_with(arg(3)?, allow_param)?)),
         "lam" if allow_param => {
-            let fn_id = GlobalId(arg(1)?.as_str()?.to_string());
+            let fn_id = GlobalId(arg(1)?.as_str()?.to_string().into());
             let mut env = Vec::new();
             for e in arg(2)?.as_array()? {
                 env.push(decode_core_with(e, allow_param)?);
             }
             let classes = decode_classes_with(arg(3)?.as_str()?, allow_param)?;
-            Core::Lam { fn_id, env, classes }
+            Core::Lam { fn_id, env: env.into(), classes: classes.into() }
         }
         "instdict" if allow_param => {
-            let id = GlobalId(arg(1)?.as_str()?.to_string());
+            let id = GlobalId(arg(1)?.as_str()?.to_string().into());
             let mut subs = Vec::new();
             for s in arg(2)?.as_array()? {
                 subs.push(decode_core_with(s, allow_param)?);
             }
             let classes = decode_classes_with(arg(3)?.as_str()?, allow_param)?;
-            Core::InstDict(id, subs, classes)
+            Core::InstDict(id, subs.into(), classes.into())
         }
         other => return Err(ParseError::from(format!("unknown optimisation node {other}"))),
     })
@@ -988,7 +1002,7 @@ fn decode_branch_with(value: &JsonValue, allow_param: bool) -> Result<CBranch<Co
     if parts.len() != 2 {
         return Err(ParseError::from("optimisation branch needs two fields".to_string()));
     }
-    Ok(CBranch { weight: weight(&parts[0])?, body: Box::new(decode_core_with(&parts[1], allow_param)?) })
+    Ok(CBranch(Box::new(crate::core::CBranchInner { weight: weight(&parts[0])?, body: Box::new(decode_core_with(&parts[1], allow_param)?) })))
 }
 
 fn weight(value: &JsonValue) -> Result<Option<u32>, ParseError> {
@@ -1038,7 +1052,7 @@ fn decode_pat_with(value: &JsonValue, allow_param: bool) -> Result<CPat, ParseEr
                         .to_string(),
                 ));
             }
-            CPat::Con { tag: num(parts.get(1).ok_or_else(|| ParseError::from("pattern needs a tag".to_string()))?)?, fields, classes }
+            CPat::Con { tag: num(parts.get(1).ok_or_else(|| ParseError::from("pattern needs a tag".to_string()))?)?, fields: fields.into(), classes: classes.into() }
         }
         other => return Err(ParseError::from(format!("unknown optimisation pattern {other}"))),
     })
@@ -1212,7 +1226,7 @@ pub fn template_defs(artifact: &Optimisation) -> Vec<FnDef> {
 fn template_def(tpl: TemplateExport) -> FnDef {
     let params = (0..tpl.arity).map(|i| format!("a{i}")).collect();
     FnDef {
-        id: GlobalId(tpl.unit),
+        id: GlobalId(tpl.unit.into()),
         params,
         body: tpl.body,
         prim: None,
@@ -1238,7 +1252,7 @@ fn template_def(tpl: TemplateExport) -> FnDef {
 fn body_def(body: BodyExport) -> FnDef {
     let params = (0..body.arity).map(|i| format!("a{i}")).collect();
     FnDef {
-        id: GlobalId(body.unit),
+        id: GlobalId(body.unit.into()),
         params,
         body: body.body,
         prim: None,

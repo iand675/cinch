@@ -263,7 +263,7 @@ impl<'a> Reader<'a, '_> {
         Ok(Reading { document, ty, origin })
     }
     fn tuple_abi(&self, arity: usize) -> Result<()> {
-        let identity = GlobalId(format!("Tuple.{arity}"));
+        let identity = GlobalId(format!("Tuple.{arity}").into());
         let mut definitions = self.context.program().fns.iter().filter(|definition| definition.id == identity);
         let definition = definitions.next().ok_or("structural tuple has no actual generated constructor")?;
         if definitions.next().is_some() || arity < 2 || definition.ctor != Some((0, arity))
@@ -282,7 +282,7 @@ impl<'a> Reader<'a, '_> {
         }
         let mut nil = None; let mut cons = None;
         for (name, tag) in datatype.constructors() {
-            let identity = GlobalId(format!("Data.Core.{name}"));
+            let identity = GlobalId(format!("Data.Core.{name}").into());
             let constructor = self.context.constructor(&identity)?;
             let definition = constructor.definition();
             let scheme = constructor.scheme();
@@ -340,7 +340,7 @@ impl<'a> Reader<'a, '_> {
                 let ty = expected.ok_or("wide native word lacks its exact structural source carrier")?;
                 let digits = match ty {
                     Ty::Prim(crate::types::Scalar::U128) => value.to_string(),
-                    Ty::Prim(crate::types::Scalar::I128) => (*value as i128).to_string(),
+                    Ty::Prim(crate::types::Scalar::I128) => (**value as i128).to_string(),
                     _ => return Err("wide native number cannot stand for this structural carrier".into()),
                 };
                 let number = digits.parse::<serde_json::Number>()

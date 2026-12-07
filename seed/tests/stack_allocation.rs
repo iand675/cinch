@@ -267,7 +267,9 @@ fn a_disabled_pass_emits_the_ir_the_compiler_had_before_it() {
 fn a_program_with_no_candidate_keeps_byte_identical_ir() {
     // Nothing here is a `let`-bound allocation, so the pass decides nothing
     // and the two runs must agree byte for byte (the oracle the design note
-    // asks for, at the scale a test can check).
+    // asks for, at the scale a test can check). Note: runs without
+    // `CINCH_NO_PRUNE=1` because uncalled stdlib modules kept by `NO_PRUNE`
+    // contain defunctionalized blocks that legitimately stack-allocate.
     const PLAIN: &str = r#"
 module Main where
   import Data.List
@@ -283,8 +285,29 @@ module Main where
     False -> 1
 "#;
     let dir = dir("oracle");
-    let on = emit_ir(&dir, PLAIN, &[]);
-    let off = emit_ir(&dir, PLAIN, &["--no-stack-alloc"]);
+    let emit = |flags: &[&str]| -> String {
+        let entry = source(&dir, PLAIN);
+        let out = dir.join("prog.ll");
+        let mut args: Vec<String> = vec!["emit-ir".into(), "--no-inline".into()];
+        args.extend(flags.iter().map(|f| f.to_string()));
+        args.push(entry.display().to_string());
+        args.push("-o".into());
+        args.push(out.display().to_string());
+        let output = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .env("CINCH_NO_CPR", "1")
+            .args(&args)
+            .output()
+            .expect("run cinch");
+        assert!(
+            output.status.success(),
+            "emit-ir {flags:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::read_to_string(&out).expect("emitted IR")
+    };
+    let on = emit(&[]);
+    let off = emit(&["--no-stack-alloc"]);
     assert_eq!(on, off, "the pass changed a module it decided nothing about");
     assert_eq!(slots(&stack_of(&dir)), 0);
     let _ = std::fs::remove_dir_all(&dir);
@@ -632,7 +655,7 @@ use cinch::core::{
 };
 
 fn test_gid(name: &str) -> GlobalId {
-    GlobalId(name.to_string())
+    GlobalId(name.into())
 }
 
 fn test_unit(name: &str, params: Vec<cinch::repr::Class>, body: Core) -> FnDef {
@@ -665,8 +688,8 @@ fn duplicated_block(field: cinch::repr::Class) -> Program {
     use cinch::repr::Class;
     let con = |binder: usize| CPat::Con {
         tag: 0,
-        fields: vec![LocalId(binder)],
-        classes: vec![field],
+        fields: vec![LocalId(binder)].into(),
+        classes: vec![field].into(),
     };
     let body = Core::Let(
         LocalId(0),
@@ -736,15 +759,15 @@ fn consuming_callee() -> FnDef {
     test_unit(
         "Main.first",
         vec![Class::Obj],
-        Core::Release {
+        Core::Release(Box::new(cinch::core::CoreRelease {
             block: LocalId(0),
             moved: vec![],
             rest: vec![],
             // No token: the `Release` finds the block unshared and keeps it
             // alive itself.
             token: None,
-            body: Box::new(Core::Int(0)),
-        },
+            body: Core::Int(0),
+        })),
     )
 }
 
@@ -919,7 +942,7 @@ fn consumed_block() -> Program {
             Box::new(Core::Case {
                 scrut: Box::new(Core::Var(LocalId(0))),
                 alts: vec![CAlt::new(
-                    CPat::Con { tag: 0, fields: vec![LocalId(1), LocalId(2)], classes: vec![Class::Raw, Class::Raw] },
+                    CPat::Con { tag: 0, fields: vec![LocalId(1), LocalId(2)].into(), classes: vec![Class::Raw, Class::Raw].into() },
                     Core::Int(0),
                 )],
             }),

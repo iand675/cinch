@@ -26,6 +26,10 @@
     },
     {
       "classes": "",
+      "symbol": "Data.Option.Monad_Option"
+    },
+    {
+      "classes": "",
       "symbol": "Data.Option.SeqOption"
     },
     {
@@ -3014,6 +3018,18 @@
       "symbol": "Effect.Stm.tvar-write"
     },
     {
+      "classes": "OO",
+      "symbol": "Function.Combinators.$"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Function.Combinators.$"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Function.Combinators.$"
+    },
+    {
       "classes": "T",
       "symbol": "Function.Combinators.apply-n-times"
     },
@@ -3036,6 +3052,10 @@
     {
       "classes": "TTT",
       "symbol": "Function.Combinators.curry"
+    },
+    {
+      "classes": "OTT",
+      "symbol": "Function.Combinators.flip"
     },
     {
       "classes": "TTT",

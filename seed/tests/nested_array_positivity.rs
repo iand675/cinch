@@ -194,3 +194,49 @@ fn recursive_array_runtime_owners_survive_persistent_aliases() {
     }
     common::cleanup(&directory);
 }
+
+#[test]
+fn positivity_diagnostic_points_to_the_constructor_field_type() {
+    let bad_field = "(Tree -> Unit)";
+    for (constructor, field, ordinal) in [
+        ("BadFirst :: (Tree -> Unit) -> Tree", bad_field, 1),
+        ("BadSecond :: Int -> (Tree -> Unit) -> Tree", bad_field, 2),
+        (
+            "BadNamed :: Nat -> (callback :: (Tree -> Unit)) -> Tree",
+            bad_field,
+            2,
+        ),
+        (
+            "BadQuantified :: forall (n :: Nat). Int -> Nat -> (Tree -> Unit) -> Tree",
+            bad_field,
+            3,
+        ),
+        ("BadUsage :: Int %1 -> (Tree -> Unit) -> Tree", bad_field, 2),
+        ("BadNested :: Int -> Array (Tree -> Unit) -> Tree", "Array", 2),
+    ] {
+        let source = format!(
+            "module Main where\n  data Tree where\n    Tip :: Tree\n    {constructor}\n  main :: Int\n  main = 0\n"
+        );
+        let name = constructor.split_once(" :: ").unwrap().0;
+        // A parenthesized type can start at its opening parenthesis or at
+        // the first token inside it. Both locations select the same field.
+        let column = 5 + constructor.find(field).unwrap();
+        let wanted = format!("field {ordinal} of constructor `{name}`");
+        let error = check_sources(&source, "positivity-field.cinch").unwrap_err();
+        assert!(
+            error.lines().any(|line| {
+                line.contains(&wanted)
+                    && [column, column + 1]
+                        .iter()
+                        .any(|col| {
+                            line.starts_with(&format!("4:{col}:"))
+                                || line.contains(&format!("positivity-field.cinch:4:{col})"))
+                        })
+            }),
+            "expected {wanted} at line 4, column {column} or {}: {error}",
+            column + 1,
+        );
+        let positive = source.replace(bad_field, "(Unit -> Tree)");
+        check_sources(&positive, "positivity-field-control.cinch").unwrap();
+    }
+}

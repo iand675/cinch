@@ -1352,12 +1352,12 @@ fn begin_physical_closure_call(g: &mut SemGraph, registry: &mut UfRegistry,
         || expanded.len() != worker.arity() || worker.repr.params.len() != worker.arity() {
         return Err("closure application has no actual saturated worker/parameter boundary".into());
     }
-    if matches!(program.lent_entries.get(&worker.id.0), Some(crate::core::LentEntry::Imported { .. })) {
+    if matches!(program.lent_entries.get(worker.id.0.as_str()), Some(crate::core::LentEntry::Imported { .. })) {
         return Err("closure application lacks the imported worker's actual body/cleanup proof".into());
     }
     take_physical_closure_saved(g, registry, closure, worker, expanded, reach, production, memory)?;
     let mut lent = Vec::new();
-    if let Some(modes) = program.borrowed.get(&worker.id.0) {
+    if let Some(modes) = program.borrowed.get(worker.id.0.as_str()) {
         if modes.len() != worker.arity() {
             return Err("closure worker borrowed modes differ from its actual argument ABI".into());
         }
@@ -1638,7 +1638,7 @@ fn finish_core_physical_protocol(pod: PodContext<'_>, root: &FnDef,
     // neither a header safety schema nor observed snapshots close the public
     // ownership/capture/callback/mutable-memory domain.
     for entry in audit.entries {
-        if let Some(names) = &mut registry.implementation_names { names.insert(entry.definition.0.clone()); }
+        if let Some(names) = &mut registry.implementation_names { names.insert(entry.definition.0.to_string()); }
         physical_event(registry, memory, entry.assumptions, entry.implementation,
             PhysicalEffect::ProtocolAudit { definition: entry.definition,
                 assumptions: entry.assumptions, receipt: entry.receipt });

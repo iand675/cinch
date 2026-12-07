@@ -35,13 +35,14 @@ module Cinch.RuntimeIr.PostPass where
   import Data.List (split-at)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
   import Cinch.RuntimeIr.Plan (BindingIndex, CallableBindings, DataIndex, ForeignBindings, GlobalOutput, InlinePlan, NoInline, ProgramInfo, RuntimeContext, UnfoldShape, WorkerQueue, Writer, arguments, arity, assemble-ir-module, base, cat, constructor, definition-all-parameters, definition-context, definition-parameters, definition-uses-ev, definition-value-dependencies, demand-key, display-global-name, empty-queue, encode-val-class, entry, erased-kind, exposed-worker, field-owner, fresh, function-open, index-data, insn4, insn6, is-val-class, is-wasm-arch, join, line, line-label, list-is-singleton, list-non-empty, list-null, named, nat-to-i64-clamped, pattern-type, program-ownership, refuse, render-globals, runtime-givens, runtime-source-class, specialized-name, symbol, target-caps-of-wasm, type-value-size-align, wide-scalar, word-class, worker-definition, writer-program, ww-plan)
-  import Cinch.RuntimeIr.Llvm (class-owner, count-line-class-obj, count-line-leaf, immortal-word, instance-binding, is-immortal-enum-type, is-leaf-drop-type, method-at, method-own-classes, method-reference, request-shape-for, runtime-source-count, same-classes, unsupported)
-  import Cinch.RuntimeIr.Ownership (apply-words, builtin-known, count-line-class, emit-bubble-walk, external-prim-isa-mask, foreign-c-result, foreign-c-type-for, foreign-marshal-one, inline-body-shape, lookup-hints, name-listed, typed-call, wide-refusal)
+  import Cinch.RuntimeIr.Llvm (class-owner, count-line-class-obj, count-line-leaf, immortal-word, instance-binding, is-immortal-enum-type, is-leaf-drop-type, is-published-monomorphic-dict, method-at, method-own-classes, method-reference, request-shape-for, runtime-source-count, same-classes, unsupported)
+  import Cinch.RuntimeIr.Ownership (apply-words, builtin-known, count-line-class, emit-bubble-walk, external-prim-isa-mask, foreign-c-result, foreign-c-type-for, foreign-marshal-one, in-loop-locals, inline-body-shape, lookup-hints, name-listed, program-imported-borrows, typed-call, wide-refusal)
   import Cinch.RuntimeIr.Array (cpr-plan, definition-has-non-word, definition-result-llvm, par-prefix, pattern-types, peel-arrows, plain-demand, primitive-worker-isa)
   import Cinch.RuntimeIr.Foreign (csr-plan, version-present, with-versions)
-  import Cinch.RuntimeIr.Expr (apply-terms-class, closure, demand-worker, dispatch-demand, expression, foreign-pointer-check, foreign-result-word, match-fields-for, match-parameters-for, proof-worker-stages-named, request-demand, runtime-source-worker, source-tail-clauses, static-closure-with, workers)
+  import Cinch.RuntimeIr.Expr (apply-terms-class, closure, demand-worker, expression, foreign-pointer-check, foreign-result-word, match-fields-for, match-parameters-for, proof-worker-stages-named, request-demand, runtime-source-worker, source-tail-clauses, static-closure-with)
+  import Cinch.RuntimeIr.Workers (dispatch-demand, workers)
 
-  export apply-entry-with-linkage, check-bench-boundary, check-runtime-entry, check-test-boundary, collect-program-bench-attrs, collect-program-test-attrs, data-word-class, declarations-counting-vp-arch, emit-runtime-library-with-object, emit-runtime-library-with-object-mode, empty-writer, entry-mode, entry-parameters, foreign-export-bridges, foreign-export-roots, index-bindings, inline-plan, instance-definitions, par-preamble, program-data, program-uses-view-proxies, resolve-global-alloc-init, runtime-entry, settled-workers-with-plan-cached, settled-workers-with-plan-tuned
+  export apply-entry-with-linkage, check-bench-boundary, check-runtime-entry, check-test-boundary, collect-program-bench-attrs, collect-program-test-attrs, collect-specialize-hints, data-word-class, declarations-counting-vp-arch, emit-runtime-library-with-object, emit-runtime-library-with-object-mode, empty-writer, entry-mode, entry-parameters, foreign-export-bridges, foreign-export-roots, index-bindings, inline-plan, instance-definitions, par-preamble, program-data, program-uses-view-proxies, resolve-global-alloc-init, runtime-entry, settled-workers-with-plan-cached, settled-workers-with-plan-tuned
 
   program-data :: ProgramInfo -> List CoreData
   program-data info = case info.index-of of DataIndex datas types constructors unpacked vlayouts -> datas
@@ -72,10 +73,6 @@ module Cinch.RuntimeIr.PostPass where
   terms-use-view-proxies terms = case terms of
     [] -> False
     t : rest -> term-uses-view-proxies t || terms-use-view-proxies rest
-  program-imported-borrows :: ProgramInfo -> ImportedBorrows
-  program-imported-borrows info = case info.object of
-    Some provider -> ImportedBorrows (object-lent-fns provider) (object-lent-methods provider)
-    None -> empty-imported-borrows
   same-ownership-plan :: List CoreDefinition -> OwnershipPlan -> OwnershipPlan -> Bool
   same-ownership-plan definitions left right = case left of
     OwnershipPlan b1 fb1 c1 a1 m1 u1 -> case right of
@@ -98,7 +95,7 @@ module Cinch.RuntimeIr.PostPass where
         let role = checked-role binding in
         let name = checked-name binding in
         let next-methods = if role == "method" then prepend-binding name binding methods else methods in
-        let next-externals = if role == "external" then hash-map-insert name binding externals else externals in
+        let next-externals = if role == "external" || (role == "constructor" && string-starts-with "i." name) then hash-map-insert name binding externals else externals in
         let next-instances = if role == "instance" || role == "implicit-instance" then hash-map-insert name binding instances else instances in
         case checked-body-binding binding of
           Some body -> let function = binding-function body in
@@ -112,13 +109,33 @@ module Cinch.RuntimeIr.PostPass where
   index-function-hints ds hints = case ds of
     [] -> hints
     (DInlineHint sp name (Ok hint)) : rest ->
-      if hint == "simp" || hint == "no-alloc" || hint == "no-raw-ptr" || hint == "byval" || hint == "sret" || hint == "trust-contract" || string-starts-with "trust-contract:" hint || string-starts-with "alloc=" hint || string-starts-with "global-allocator=" hint then index-function-hints rest hints
+      if hint == "simp" || hint == "no-alloc" || hint == "no-raw-ptr" || hint == "byval" || hint == "sret" || hint == "trust-contract" || string-starts-with "trust-contract:" hint || string-starts-with "alloc=" hint || string-starts-with "global-allocator=" hint || string-starts-with "specialize=" hint then index-function-hints rest hints
       else let table = (case hints of Some entries -> entries; None -> hash-map-empty) in (case lookup-hints name table of
         FunctionHints inline cold loop mv -> let updated = if hint == "cold" then FunctionHints inline True loop mv else if hint == "multiversion" then FunctionHints inline cold loop True else FunctionHints hint cold loop mv in
           index-function-hints rest (Some (hash-map-insert name updated table)))
     (DUnrollHint sp name (Ok count)) : rest -> let table = (case hints of Some entries -> entries; None -> hash-map-empty) in (case lookup-hints name table of
       FunctionHints inline cold loop mv -> index-function-hints rest (Some (hash-map-insert name (FunctionHints inline cold (Some count) mv) table)))
     other : rest -> index-function-hints rest hints
+  parse-specialize-depth :: String -> Option Nat
+  parse-specialize-depth hint =
+    if hint == "specialize=1" then Some 1
+    else if hint == "specialize=2" then Some 2
+    else if hint == "specialize=3" then Some 3
+    else if hint == "specialize=4" then Some 4
+    else None
+  collect-specialize-hints-decls :: List Decl -> HashMap String Nat -> HashMap String Nat
+  collect-specialize-hints-decls ds acc = case ds of
+    [] -> acc
+    (DInlineHint _ name (Ok hint)) : rest ->
+      let next = case parse-specialize-depth hint of
+            Some depth -> hash-map-insert name depth acc
+            None -> acc in
+      collect-specialize-hints-decls rest next
+    other : rest -> collect-specialize-hints-decls rest acc
+  collect-specialize-hints :: List Module -> HashMap String Nat -> HashMap String Nat
+  collect-specialize-hints modules acc = case modules of
+    [] -> acc
+    m : rest -> collect-specialize-hints rest (collect-specialize-hints-decls (module-decls m) acc)
   index-foreign-with-isa :: List CheckedBinding -> ForeignBindings -> Bool -> (ForeignBindings, Bool)
   index-foreign-with-isa bindings index has-isa = case bindings of
     [] -> (index, has-isa)
@@ -216,11 +233,6 @@ module Cinch.RuntimeIr.PostPass where
       else if not duplicate && is-leaf-drop-type (w.context) ty then count-line-leaf (runtime-source-class code w) (code == 1) True value w
       else count-line-class-obj (runtime-source-class code w) (code == 1) duplicate True value w
     None -> refuse w (Span 0 0 1 1) "reference operation needs a checked runtime representation"
-  in-loop-locals :: List Local -> Bool
-  in-loop-locals locals = case locals of
-    [] -> False
-    LoopMarker : rest -> True
-    other : rest -> in-loop-locals rest
   index-definitions :: List CoreDefinition -> HashMap String CoreDefinition -> HashMap String CoreDefinition
   index-definitions reversed table = case reversed of
     [] -> table
@@ -616,7 +628,7 @@ module Cinch.RuntimeIr.PostPass where
   emit-one-demand definitions info plan demand =
     let key = demand-key demand in
     let base-version-count = list-length (info.versions) in
-    let emitted-dict = case plain-demand demand of DictionaryDemand name classes -> True; other -> False in
+    let emitted-dict = case plain-demand demand of DictionaryDemand name classes -> not (is-published-monomorphic-dict info name classes); other -> False in
     let unit-writer = Writer 0 (GlobalOutput (sb-with-capacity 256) hash-map-empty [] (runtime-source-trace info)) (sb-with-capacity 512) [] (LayoutPlan [])
           (RuntimeContext info [] [] (WorkerQueue [] hash-map-empty emitted-dict (llvm-data-bytes key) 0 True) plan) "entry" in
     case dispatch-demand definitions demand unit-writer of
@@ -1313,7 +1325,7 @@ module Cinch.RuntimeIr.PostPass where
     let w0 = empty-writer-with-plan planned-tails NoInline in
     let frame-unsafe = if allow-cross-def then collect-frame-unsafe-defs definitions w0 hash-map-empty else hash-map-empty in
     let new-frame-borrows = if allow-cross-def then compute-frame-borrows definitions new-borrows frame-unsafe else hash-map-empty in
-    let new-consumed = if allow-cross-def then compute-consumed-params definitions new-frame-borrows empty-imported-borrows else hash-map-empty in
+    let new-consumed = if allow-cross-def then compute-consumed-params definitions new-frame-borrows imported-borrows else hash-map-empty in
     let new-arenas = compute-arena-phases definitions new-tails in
     let new-concurrent = program-uses-concurrency definitions in
     let base-ret-uniq = if allow-cross-def then compute-returns-unique definitions else hash-map-empty in

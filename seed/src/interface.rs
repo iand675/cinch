@@ -2018,6 +2018,12 @@ impl From<String> for JsonValue {
     }
 }
 
+impl From<crate::core::InternedStr> for JsonValue {
+    fn from(s: crate::core::InternedStr) -> JsonValue {
+        JsonValue::Str(s.to_string())
+    }
+}
+
 impl From<u64> for JsonValue {
     fn from(n: u64) -> JsonValue {
         JsonValue::Num(n)

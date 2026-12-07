@@ -254,7 +254,7 @@ module Cinch.PartialEval.Domain where
         Some fs -> pe-all-discardable-with ctors arities fs
         None -> False
       CPrimitive _ ty op args ->
-        if (op == "#closure-is" || op == "#closure-env" || (pe-is-pure-prim-op False op && not (op == "-" && pe-named ty "Nat") && not (pe-is-keepalive-op op))) then
+        if (op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" || (pe-is-pure-prim-op False op && not (op == "-" && pe-named ty "Nat") && not (pe-is-keepalive-op op))) then
           (case pe-arg-list args of
             Some fs -> pe-all-discardable-with ctors arities fs
             None -> False)

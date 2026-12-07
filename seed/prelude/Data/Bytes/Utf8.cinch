@@ -4,9 +4,9 @@
 -- rune operations accept scalar values only; encoding invalid values emits U+FFFD.
 -- Repair groups consecutive malformed bytes by default; repair-each replaces each
 -- malformed byte. Replacements are arbitrary bytes and every returned buffer is
--- fresh, including empty or already valid input. Complete ASCII blocks use portable
--- 16-byte SIMD via Data.Wide and 8-byte SWAR; non-ASCII fringes enforce shortest
--- encoding, scalar bounds and checked Data.Bytes loads.
+-- fresh, including empty or already valid input. On 64-bit targets, large-buffer
+-- validity checks share the runtime UTF-8 validator with Data.String. Counting and
+-- the exact error scan skip ASCII blocks with portable SIMD and SWAR.
 module Data.Bytes.Utf8 where
   import Data.Bool
   import Data.Bytes
@@ -14,7 +14,9 @@ module Data.Bytes.Utf8 where
   import Data.Machine
   import Data.Nat
   import Data.Option
+  import Data.String (utf8-valid-from)
   import Data.Wide
+  import Prim.Machine (word-size32)
 
   export Utf8Status, Utf8End, Utf8Valid, Utf8Invalid, Utf8OutOfBounds, Utf8Step
   export utf8-scalar-step, utf8-end-step
@@ -361,9 +363,25 @@ module Data.Bytes.Utf8 where
     let at = invalid-from source limit 0 in
     if 0 <= at && lt-i64 at limit then Some (nat-from-i64 at) else None
 
+  -- | Reject malformed leading scalars cheaply before calling the bulk validator.
+  -- This worker is called only with at least 32 bytes; the prefix ends at a scalar boundary.
+  valid-after-prefix :: Bytes -> I64 -> I64 -> Bool
+  valid-after-prefix source limit at =
+    if lt-i64 at 4 then
+      let step = scan-raw source limit at in
+      if scan-valid step then valid-after-prefix source limit (wrapping-add-i64 at (scan-width step))
+      else False
+    else utf8-valid-from source 0
+
   -- | Whether every byte participates in a shortest-form scalar encoding; empty input is valid.
+  -- Use Keiser–Lemire bulk validation (https://arxiv.org/abs/2010.03090)
+  -- for long buffers on 64-bit targets. The native UTF-8 ABI takes a 64-bit
+  -- pointer word; 32-bit code uses the portable scanner.
   utf8-valid :: Bytes -> Bool
-  utf8-valid source = case utf8-first-invalid source of None -> True; Some at -> False
+  utf8-valid source =
+    let limit = bytes-len-i64 source in
+    if word-size32 0 || lt-i64 limit 32 then eq-i64 (invalid-from source limit 0) limit
+    else valid-after-prefix source limit 0
 
   -- | Count decoded scalars with 16-byte SIMD ASCII blocks, treating each malformed byte as one replacement scalar.
   count-from :: Bytes -> I64 -> I64 -> I64 -> I64

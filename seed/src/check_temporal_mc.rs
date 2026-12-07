@@ -1948,12 +1948,12 @@ impl Checker {
                 crate::core::FnMeta::default(),
                 &mut lcx,
             )?;
-            cx.fns.insert(h.id.0, fndef);
+            cx.fns.insert(h.id.0.to_string(), fndef);
         }
         let core = lower(&ec, &lcx);
         lcx.finish()?;
         for extra in lcx.extra_fns.borrow_mut().drain(..) {
-            cx.fns.insert(extra.id.0.clone(), extra);
+            cx.fns.insert(extra.id.0.to_string(), extra);
         }
         self.eval_core(cx, &core, &mut Vec::new())
     }
@@ -2086,7 +2086,7 @@ impl Checker {
             // Compute static field footprint for POR analysis.
             self.ensure_fn(&mut cx, &action_id.0)?;
             let mut footprint = ActionFootprint::default();
-            if let Some(fndef) = cx.fns.get(&action_id.0) {
+            if let Some(fndef) = cx.fns.get(action_id.0.as_str()) {
                 let state_param = fndef.params.len().checked_sub(1).map(LocalId);
                 let state_ctor = match &state_ty {
                     Ty::Adt(id, _) => Some(id.as_str()),
