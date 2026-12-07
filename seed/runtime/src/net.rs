@@ -1382,6 +1382,8 @@ mod tests {
             .expect("utf-8")
     }
 
+    const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
     /// A listener on a loopback port with a peer thread that echoes one
     /// line and then closes its side (so the client reaches the end of
     /// the stream).
@@ -1389,7 +1391,11 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("local addr").port();
         std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().expect("accept");
+            let Ok((mut s, _)) = listener.accept() else {
+                return;
+            };
+            let _ = s.set_read_timeout(Some(IO_TIMEOUT));
+            let _ = s.set_write_timeout(Some(IO_TIMEOUT));
             let mut line = Vec::new();
             let mut b = [0u8; 1];
             while s.read(&mut b).unwrap_or(0) == 1 {
@@ -1485,6 +1491,8 @@ mod tests {
         let host = bytes_of("127.0.0.1");
         let h = unsafe { cinch_net_tcp_connect(host, i64::from(port)) };
         assert!(h > 0, "connect: {h} (port {port})");
+        assert_eq!(cinch_net_set_read_timeout(h, 2000), 0);
+        assert_eq!(cinch_net_set_write_timeout(h, 2000), 0);
         let line = bytes_of("hello\n");
         assert_eq!(unsafe { cinch_net_write(h, line) }, 6);
         let reply = unsafe { cinch_net_read(h, 1024) };
@@ -1545,15 +1553,30 @@ mod tests {
             .parse()
             .expect("numeric port");
         assert!(port > 0);
+        // Connect synchronously on the test thread before calling blocking
+        // `cinch_net_tcp_accept`: if loopback `connect` is refused (e.g. under
+        // a network-restricted sandbox), fail immediately instead of blocking
+        // forever in `accept` while a background client thread panics.
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let mut client = match TcpStream::connect_timeout(&addr, IO_TIMEOUT) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = cinch_net_listener_close(l);
+                panic!("connect to loopback listener 127.0.0.1:{port} failed: {e}");
+            }
+        };
+        client.set_read_timeout(Some(IO_TIMEOUT)).expect("client read timeout");
+        client.set_write_timeout(Some(IO_TIMEOUT)).expect("client write timeout");
         let client_thread = std::thread::spawn(move || {
-            let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-            s.write_all(b"ping").expect("write");
+            client.write_all(b"ping").expect("write");
             let mut buf = [0u8; 4];
-            std::io::Read::read_exact(&mut s, &mut buf).expect("read");
+            std::io::Read::read_exact(&mut client, &mut buf).expect("read");
             assert_eq!(&buf, b"pong");
         });
         let accepted = cinch_net_tcp_accept(l);
         assert!(accepted > 0, "accept: {accepted}");
+        assert_eq!(cinch_net_set_read_timeout(accepted, 2000), 0);
+        assert_eq!(cinch_net_set_write_timeout(accepted, 2000), 0);
         let got = unsafe { cinch_net_read(accepted, 16) };
         assert!(got > 0);
         assert_eq!(text_of(got), "ping");
@@ -1566,6 +1589,7 @@ mod tests {
         assert_eq!(cinch_net_listener_addr(l), -INVALID_ARGUMENT);
         // UDP datagram loopback round trip.
         let udp_rx = UdpSocket::bind("127.0.0.1:0").expect("bind udp");
+        udp_rx.set_read_timeout(Some(IO_TIMEOUT)).expect("udp read timeout");
         let udp_port = udp_rx.local_addr().expect("udp addr").port();
         let sent = unsafe { cinch_net_udp_send(host, i64::from(udp_port), bytes_of("syslog!")) };
         assert_eq!(sent, 7);
@@ -1583,6 +1607,7 @@ mod tests {
         let u1 = unsafe { cinch_net_udp_bind(host, 0) };
         let u2 = unsafe { cinch_net_udp_bind(host, 0) };
         assert!(u1 > 0 && u2 > 0);
+        assert_eq!(cinch_net_set_read_timeout(u1, 2000), 0);
         let addr1 = text_of(cinch_net_udp_addr(u1));
         let port1: u16 = addr1.rsplit(':').next().unwrap().parse().unwrap();
         assert_eq!(unsafe { cinch_net_udp_send_to(u2, host, i64::from(port1), bytes_of("dgram-hi")) }, 8);
@@ -1605,16 +1630,28 @@ mod tests {
         let ul = unsafe { cinch_net_unix_listen(sock_w) };
         assert!(ul > 0, "unix listen: {ul}");
         assert_eq!(text_of(cinch_net_listener_addr(ul)), sock_path.display().to_string());
-        let sp_clone = sock_path.clone();
+        // Connect synchronously before calling blocking `cinch_net_tcp_accept`
+        // so a connect failure fails immediately instead of hanging in accept.
+        let mut client = match UnixStream::connect(&sock_path) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = cinch_net_listener_close(ul);
+                let _ = std::fs::remove_file(&sock_path);
+                panic!("unix connect to {} failed: {e}", sock_path.display());
+            }
+        };
+        client.set_read_timeout(Some(IO_TIMEOUT)).expect("unix client read timeout");
+        client.set_write_timeout(Some(IO_TIMEOUT)).expect("unix client write timeout");
         let t = std::thread::spawn(move || {
-            let mut c = UnixStream::connect(&sp_clone).expect("unix connect");
-            c.write_all(b"unix-ping").expect("write");
+            client.write_all(b"unix-ping").expect("write");
             let mut buf = [0u8; 9];
-            c.read_exact(&mut buf).expect("read");
+            client.read_exact(&mut buf).expect("read");
             assert_eq!(&buf, b"unix-pong");
         });
         let acc = cinch_net_tcp_accept(ul);
         assert!(acc > 0, "unix accept: {acc}");
+        assert_eq!(cinch_net_set_read_timeout(acc, 2000), 0);
+        assert_eq!(cinch_net_set_write_timeout(acc, 2000), 0);
         let msg = unsafe { cinch_net_read(acc, 64) };
         assert!(msg > 0);
         assert_eq!(text_of(msg), "unix-ping");
@@ -1628,6 +1665,7 @@ mod tests {
         let dgram_path = std::env::temp_dir().join(format!("cinch_unix_dgram_{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&dgram_path);
         let rx = UnixDatagram::bind(&dgram_path).expect("bind unix dgram");
+        rx.set_read_timeout(Some(IO_TIMEOUT)).expect("unix dgram read timeout");
         let sent = unsafe {
             cinch_net_unix_dgram_send(bytes_of(&dgram_path.display().to_string()), bytes_of("<14>hi"))
         };
