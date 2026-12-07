@@ -10758,6 +10758,7 @@ impl Checker {
 
         type Origins = HashMap<LocalId, Vec<(usize, SizeRel)>>;
         type Aliases = HashMap<LocalId, LocalId>;
+        type PositiveVars = HashSet<LocalId>;
         type CtorPattern = (usize, Vec<LocalId>, Vec<(usize, SizeRel)>);
 
         fn merge_origin_vec(dst: &mut Vec<(usize, SizeRel)>, col: usize, rel: SizeRel) {
@@ -10769,6 +10770,14 @@ impl Checker {
             } else {
                 dst.push((col, rel));
             }
+        }
+
+        fn strictify_origins(src: &[(usize, SizeRel)]) -> Vec<(usize, SizeRel)> {
+            let mut out = Vec::with_capacity(src.len());
+            for &(col, _) in src {
+                merge_origin_vec(&mut out, col, SizeRel::Lt);
+            }
+            out
         }
 
         fn resolve_alias(mut local: LocalId, aliases: &Aliases) -> LocalId {
@@ -10789,12 +10798,296 @@ impl Checker {
             )
         }
 
+        fn flatten_app<'a>(e: &'a ECore) -> (&'a ECore, Vec<&'a ECore>) {
+            let mut groups = Vec::new();
+            let mut cur = e;
+            while let ECore::App(head, args) = cur {
+                groups.push(args.as_slice());
+                cur = head;
+            }
+            let flat: Vec<&'a ECore> = groups.into_iter().rev().flatten().collect();
+            (cur, flat)
+        }
+
+        fn unwrap_value<'a>(mut e: &'a ECore) -> &'a ECore {
+            loop {
+                match e {
+                    ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } => e = body,
+                    ECore::Proj(inner, _, _, _) => e = inner,
+                    ECore::App(_, _) => {
+                        let (head, args) = flatten_app(e);
+                        let is_nonzero = match head {
+                            ECore::Ctor(gid, _) | ECore::Global(gid, _) => {
+                                gid.0 == "NonZero" || gid.0.ends_with(".NonZero")
+                            }
+                            _ => false,
+                        };
+                        if is_nonzero {
+                            if let Some(val) = args.iter().find(|a| !is_erased_prefix_arg(a)) {
+                                e = val;
+                                continue;
+                            }
+                        }
+                        return e;
+                    }
+                    _ => return e,
+                }
+            }
+        }
+
+        fn ecore_int_literal(checker: &Checker, e: &ECore) -> Option<i64> {
+            match unwrap_value(e) {
+                ECore::Int(v) => Some(*v),
+                ECore::ConstBig { digits, .. } => digits.parse::<i64>().ok(),
+                ECore::Lit(idx) => checker
+                    .literal_pends
+                    .get(*idx)
+                    .and_then(|p| p.value.parse::<i64>().ok()),
+                _ => None,
+            }
+        }
+
+        fn ecore_var_root(e: &ECore, aliases: &Aliases) -> Option<LocalId> {
+            match unwrap_value(e) {
+                ECore::Var(local) => Some(resolve_alias(*local, aliases)),
+                _ => None,
+            }
+        }
+
+        fn ty_returns_nat(checker: &Checker, ty: &Ty) -> bool {
+            match checker.uni.zonk(ty) {
+                Ty::Nat => true,
+                Ty::Sigma { dom, .. } => ty_returns_nat(checker, &dom),
+                Ty::Fun(_, _, _, ret) => ty_returns_nat(checker, &ret),
+                Ty::Pi { cod, .. } => ty_returns_nat(checker, &cod),
+                Ty::Qual(_, body) => ty_returns_nat(checker, &body),
+                Ty::Forall(sc) => ty_returns_nat(checker, &sc.ty),
+                Ty::Via(inner, _) => ty_returns_nat(checker, &inner),
+                _ => false,
+            }
+        }
+
+        fn is_nat_dict_or_ty(checker: &Checker, dict: &ECore, ty: &Ty) -> bool {
+            if ty_returns_nat(checker, ty) {
+                return true;
+            }
+            match dict {
+                ECore::InstDict(gid, _, tys, _) => {
+                    gid.0.ends_with("_Nat")
+                        || gid.0.contains("Nat")
+                        || tys.iter().any(|t| matches!(checker.uni.zonk(t), Ty::Nat))
+                }
+                _ => false,
+            }
+        }
+
+        fn dict_proj_info(checker: &Checker, dict: &ECore, slot: usize) -> Option<(String, bool)> {
+            let class_app = match dict {
+                ECore::Hole(want_id) => checker
+                    .wants
+                    .iter()
+                    .find(|w| w.id == *want_id)?
+                    .class
+                    .clone(),
+                ECore::InstDict(inst_id, ..) => checker
+                    .instance_list
+                    .iter()
+                    .find(|i| i.base_id == *inst_id)?
+                    .target
+                    .clone(),
+                _ => return None,
+            };
+            let is_nat = class_app
+                .args
+                .iter()
+                .any(|t| matches!(checker.uni.zonk(t), Ty::Nat));
+            let sig = if let Some((m, n)) = class_app.class.as_str().rsplit_once('.') {
+                checker.qualified_sigs.get(&(m.to_string(), n.to_string()))
+            } else {
+                checker
+                    .class_sigs
+                    .get(class_app.class.as_str())
+                    .and_then(|v| v.first())
+            }?;
+            let (method_name, _) = sig.methods.get(slot)?;
+            Some((method_name.clone(), is_nat))
+        }
+
+        fn nat_arith_op<'a>(
+            checker: &Checker,
+            head: &'a ECore,
+            args: &[&'a ECore],
+        ) -> Option<(&'static str, &'a ECore, &'a ECore)> {
+            let value_args: Vec<&'a ECore> = args
+                .iter()
+                .copied()
+                .filter(|a| !is_erased_prefix_arg(a))
+                .collect();
+            if value_args.len() < 2 {
+                return None;
+            }
+            let lhs = value_args[value_args.len() - 2];
+            let rhs = value_args[value_args.len() - 1];
+            match head {
+                ECore::Prim(PrimOp::Nat(NatOp::Sub)) => Some(("-", lhs, rhs)),
+                ECore::Prim(PrimOp::Nat(NatOp::Div)) => Some(("/", lhs, rhs)),
+                ECore::Prim(PrimOp::Nat(NatOp::Rem)) => Some(("%", lhs, rhs)),
+                ECore::Global(gid, _) => match gid.0.as_str() {
+                    "Data.Nat.nat-sub" => Some(("-", lhs, rhs)),
+                    "Data.Nat.nat-div" => Some(("/", lhs, rhs)),
+                    "Data.Nat.nat-rem" => Some(("%", lhs, rhs)),
+                    _ => None,
+                },
+                ECore::DictProj(dict, slot, _, ty) => {
+                    let (method, is_nat_dict) = dict_proj_info(checker, dict, *slot)?;
+                    if !(is_nat_dict || is_nat_dict_or_ty(checker, dict, ty)) {
+                        return None;
+                    }
+                    match method.as_str() {
+                        "-" => Some(("-", lhs, rhs)),
+                        "/" => Some(("/", lhs, rhs)),
+                        "%" => Some(("%", lhs, rhs)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+
+        fn extract_cmp_op<'a>(
+            checker: &Checker,
+            cond: &'a ECore,
+        ) -> Option<(&'static str, &'a ECore, &'a ECore)> {
+            let (head, args) = flatten_app(unwrap_value(cond));
+            let val_args: Vec<&'a ECore> = args
+                .iter()
+                .copied()
+                .filter(|a| !is_erased_prefix_arg(a))
+                .collect();
+            if val_args.len() < 2 {
+                return None;
+            }
+            let lhs = val_args[val_args.len() - 2];
+            let rhs = val_args[val_args.len() - 1];
+            match head {
+                ECore::Prim(PrimOp::Cmp { ty: Scalar::I64, op }) => {
+                    let (inner_head, inner_args) = flatten_app(unwrap_value(lhs));
+                    if matches!(inner_head, ECore::Prim(PrimOp::Nat(NatOp::Cmp)))
+                        && inner_args.len() >= 2
+                        && ecore_int_literal(checker, rhs) == Some(0)
+                    {
+                        let op_s = match op {
+                            CmpOp::Eq => "==",
+                            CmpOp::Ne => "/=",
+                            CmpOp::Lt => "<",
+                            CmpOp::Le => "<=",
+                            CmpOp::Gt => ">",
+                            CmpOp::Ge => ">=",
+                        };
+                        return Some((op_s, inner_args[inner_args.len() - 2], inner_args[inner_args.len() - 1]));
+                    }
+                    None
+                }
+                ECore::DictProj(dict, slot, _, _) => {
+                    let (method, _) = dict_proj_info(checker, dict, *slot)?;
+                    match method.as_str() {
+                        "==" => Some(("==", lhs, rhs)),
+                        "/=" => Some(("/=", lhs, rhs)),
+                        "<" => Some(("<", lhs, rhs)),
+                        "<=" => Some(("<=", lhs, rhs)),
+                        ">" => Some((">", lhs, rhs)),
+                        ">=" => Some((">=", lhs, rhs)),
+                        _ => None,
+                    }
+                }
+                ECore::Global(gid, _) => {
+                    let tail = gid.0.rsplit('.').next().unwrap_or(&gid.0);
+                    match tail {
+                        "==" => Some(("==", lhs, rhs)),
+                        "/=" => Some(("/=", lhs, rhs)),
+                        "<" => Some(("<", lhs, rhs)),
+                        "<=" => Some(("<=", lhs, rhs)),
+                        ">" => Some((">", lhs, rhs)),
+                        ">=" => Some((">=", lhs, rhs)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+
+        fn extract_nat_guards(
+            checker: &Checker,
+            cond: &ECore,
+            aliases: &Aliases,
+        ) -> (Vec<LocalId>, Vec<LocalId>) {
+            let cond = unwrap_value(cond);
+            if let ECore::If(a, t, e) = cond {
+                let (at, af) = extract_nat_guards(checker, a, aliases);
+                match (unwrap_value(&t.body), unwrap_value(&e.body)) {
+                    // `a && b` desugars to `if a then b else False`
+                    (b, ECore::Bool(false)) => {
+                        let (bt, _) = extract_nat_guards(checker, b, aliases);
+                        let mut pos_then = at;
+                        pos_then.extend(bt);
+                        return (pos_then, Vec::new());
+                    }
+                    // `a || b` desugars to `if a then True else b`
+                    (ECore::Bool(true), b) => {
+                        let (_, bf) = extract_nat_guards(checker, b, aliases);
+                        let mut pos_else = af;
+                        pos_else.extend(bf);
+                        return (Vec::new(), pos_else);
+                    }
+                    _ => {}
+                }
+            }
+            let (head, args) = flatten_app(cond);
+            if let ECore::Global(gid, _) = head {
+                let tail = gid.0.rsplit('.').next().unwrap_or(&gid.0);
+                if tail == "not" && args.len() == 1 {
+                    let (t, f) = extract_nat_guards(checker, args[0], aliases);
+                    return (f, t);
+                }
+            }
+            let Some((op, lhs, rhs)) = extract_cmp_op(checker, cond) else {
+                return (Vec::new(), Vec::new());
+            };
+            let lv = ecore_var_root(lhs, aliases);
+            let rv = ecore_var_root(rhs, aliases);
+            let ll = ecore_int_literal(checker, lhs);
+            let rl = ecore_int_literal(checker, rhs);
+            let mut pos_then = Vec::new();
+            let mut pos_else = Vec::new();
+            match (op, lv, rl, ll, rv) {
+                // x == 0 / 0 == x  =>  else branch has x >= 1
+                ("==", Some(v), Some(0), _, _) | ("==", _, _, Some(0), Some(v)) => pos_else.push(v),
+                // x /= 0 / 0 /= x  =>  then branch has x >= 1
+                ("/=", Some(v), Some(0), _, _) | ("/=", _, _, Some(0), Some(v)) => pos_then.push(v),
+                // x > k (k >= 0) => then has x >= 1; k > x (k >= 1) => else has x >= k >= 1
+                (">", Some(v), Some(k), _, _) if k >= 0 => pos_then.push(v),
+                (">", _, _, Some(k), Some(v)) if k >= 1 => pos_else.push(v),
+                // x >= k (k >= 1) => then has x >= 1; k >= x (k >= 0) => else has x > k >= 0 => x >= 1
+                (">=", Some(v), Some(k), _, _) if k >= 1 => pos_then.push(v),
+                (">=", _, _, Some(k), Some(v)) if k >= 0 => pos_else.push(v),
+                // k < x (k >= 0) => then has x >= 1; x < k (k >= 1) => else has x >= k >= 1
+                ("<", _, _, Some(k), Some(v)) if k >= 0 => pos_then.push(v),
+                ("<", Some(v), Some(k), _, _) if k >= 1 => pos_else.push(v),
+                // k <= x (k >= 1) => then has x >= 1; x <= k (k >= 0) => else has x > k >= 0 => x >= 1
+                ("<=", _, _, Some(k), Some(v)) if k >= 1 => pos_then.push(v),
+                ("<=", Some(v), Some(k), _, _) if k >= 0 => pos_else.push(v),
+                _ => {}
+            }
+            (pos_then, pos_else)
+        }
+
         fn term_origins(
             checker: &Checker,
             e: &ECore,
             origins: &Origins,
             aliases: &Aliases,
             ctors: &[CtorPattern],
+            positive_vars: &PositiveVars,
             depth: usize,
         ) -> Vec<(usize, SizeRel)> {
             if depth > 32 {
@@ -10803,23 +11096,79 @@ impl Checker {
             match e {
                 ECore::Var(local) => origins.get(local).cloned().unwrap_or_default(),
                 ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } => {
-                    term_origins(checker, body, origins, aliases, ctors, depth + 1)
+                    term_origins(checker, body, origins, aliases, ctors, positive_vars, depth + 1)
                 }
-                ECore::App(head, args) => {
-                    let mut groups = vec![args.as_slice()];
-                    let mut cur = &**head;
-                    while let ECore::App(inner, inner_args) = cur {
-                        groups.push(inner_args.as_slice());
-                        cur = inner;
+                ECore::Proj(inner, _, _, _) => {
+                    term_origins(checker, inner, origins, aliases, ctors, positive_vars, depth + 1)
+                }
+                ECore::App(_, _) => {
+                    let (cur, flat) = flatten_app(e);
+                    if let Some((op, lhs, rhs)) = nat_arith_op(checker, cur, &flat) {
+                        match op {
+                            "-" => {
+                                // `Data.Nat.nat-sub :: using (b <= a) => (a :: Nat) -> (b :: Nat) -> Nat`
+                                // Cinch's refinement checker already proves `b <= a`, so `a - b < a`
+                                // whenever `b >= 1` (literal >= 1 or guarded positive var).
+                                let lhs_o = term_origins(checker, lhs, origins, aliases, ctors, positive_vars, depth + 1);
+                                if !lhs_o.is_empty() {
+                                    let rhs_pos = ecore_int_literal(checker, rhs).is_some_and(|k| k >= 1)
+                                        || ecore_var_root(rhs, aliases).is_some_and(|v| positive_vars.contains(&v));
+                                    if rhs_pos {
+                                        return strictify_origins(&lhs_o);
+                                    }
+                                    if ecore_int_literal(checker, rhs) == Some(0) {
+                                        return lhs_o;
+                                    }
+                                }
+                            }
+                            "/" => {
+                                // `nat-div a d` strictly decreases `a` iff `a >= 1` and `d >= 2`.
+                                let lhs_o = term_origins(checker, lhs, origins, aliases, ctors, positive_vars, depth + 1);
+                                if !lhs_o.is_empty() {
+                                    if let Some(d) = ecore_int_literal(checker, rhs) {
+                                        let lhs_pos = ecore_var_root(lhs, aliases)
+                                            .is_some_and(|v| positive_vars.contains(&v));
+                                        if d >= 2 && lhs_pos {
+                                            return strictify_origins(&lhs_o);
+                                        }
+                                        if d >= 1 {
+                                            return lhs_o;
+                                        }
+                                    }
+                                }
+                            }
+                            "%" => {
+                                // `nat-rem a (d :: NonZero Nat) :: refined (r < d) Nat` always
+                                // yields a `Nat` strictly smaller than `d`.
+                                let rhs_o = term_origins(
+                                    checker,
+                                    unwrap_value(rhs),
+                                    origins,
+                                    aliases,
+                                    ctors,
+                                    positive_vars,
+                                    depth + 1,
+                                );
+                                if !rhs_o.is_empty() {
+                                    return strictify_origins(&rhs_o);
+                                }
+                            }
+                            _ => {}
+                        }
                     }
-                    let flat: Vec<&ECore> = groups.into_iter().rev().flatten().collect();
                     match cur {
+                        ECore::Ctor(gid, _) if gid.0 == "NonZero" || gid.0.ends_with(".NonZero") => {
+                            if let Some(val) = flat.iter().find(|a| !is_erased_prefix_arg(a)) {
+                                return term_origins(checker, val, origins, aliases, ctors, positive_vars, depth + 1);
+                            }
+                            Vec::new()
+                        }
                         ECore::Ctor(gid, _) => {
-                            ctor_reconstruction_origins(checker, gid, &flat, origins, aliases, ctors, depth + 1)
+                            ctor_reconstruction_origins(checker, gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
                         }
                         ECore::Global(gid, _) if gid.0 == "Data.List.:" => {
                             let cons_gid = GlobalId("Data.Core.Cons".into());
-                            ctor_reconstruction_origins(checker, &cons_gid, &flat, origins, aliases, ctors, depth + 1)
+                            ctor_reconstruction_origins(checker, &cons_gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
                         }
                         _ => Vec::new(),
                     }
@@ -10835,6 +11184,7 @@ impl Checker {
             origins: &Origins,
             aliases: &Aliases,
             ctors: &[CtorPattern],
+            positive_vars: &PositiveVars,
             depth: usize,
         ) -> bool {
             if depth > 32 {
@@ -10842,22 +11192,16 @@ impl Checker {
             }
             match arg {
                 ECore::Var(v) => resolve_alias(*v, aliases) == resolve_alias(field, aliases),
-                ECore::App(head, args) => {
-                    let mut groups = vec![args.as_slice()];
-                    let mut cur = &**head;
-                    while let ECore::App(inner, inner_args) = cur {
-                        groups.push(inner_args.as_slice());
-                        cur = inner;
-                    }
-                    let flat: Vec<&ECore> = groups.into_iter().rev().flatten().collect();
+                ECore::App(_, _) => {
+                    let (cur, flat) = flatten_app(arg);
                     let field_origins = origins.get(&field).map(|v| v.as_slice()).unwrap_or(&[]);
                     let reconstructed = match cur {
                         ECore::Ctor(gid, _) => {
-                            ctor_reconstruction_origins(checker, gid, &flat, origins, aliases, ctors, depth + 1)
+                            ctor_reconstruction_origins(checker, gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
                         }
                         ECore::Global(gid, _) if gid.0 == "Data.List.:" => {
                             let cons_gid = GlobalId("Data.Core.Cons".into());
-                            ctor_reconstruction_origins(checker, &cons_gid, &flat, origins, aliases, ctors, depth + 1)
+                            ctor_reconstruction_origins(checker, &cons_gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
                         }
                         _ => return false,
                     };
@@ -10874,6 +11218,7 @@ impl Checker {
             origins: &Origins,
             aliases: &Aliases,
             ctors: &[CtorPattern],
+            positive_vars: &PositiveVars,
             depth: usize,
         ) -> Vec<(usize, SizeRel)> {
             let Some((module, cname)) = gid.0.rsplit_once('.') else {
@@ -10895,7 +11240,7 @@ impl Checker {
                     && args
                         .iter()
                         .zip(pat_fields)
-                        .all(|(a, &f)| arg_matches_field(checker, a, f, origins, aliases, ctors, depth + 1))
+                        .all(|(a, &f)| arg_matches_field(checker, a, f, origins, aliases, ctors, positive_vars, depth + 1))
                 {
                     for &(col, rel) in pat_origins {
                         merge_origin_vec(&mut best, col, rel);
@@ -10903,6 +11248,52 @@ impl Checker {
                 }
             }
             best
+        }
+
+        fn ho_combinator_kind(checker: &Checker, head: &ECore) -> Option<&'static str> {
+            match head {
+                ECore::Global(gid, _) => match gid.0.as_str() {
+                    "Data.List.map" | "List.map" | "map" => Some("map"),
+                    "Data.List.foldr" | "List.foldr" | "foldr" => Some("foldr"),
+                    "Data.List.foldl" | "List.foldl" | "foldl" => Some("foldl"),
+                    _ => None,
+                },
+                ECore::DictProj(dict, slot, _, _) => {
+                    let (method, _) = dict_proj_info(checker, dict, *slot)?;
+                    match method.as_str() {
+                        "map" | "fmap" => Some("map"),
+                        "foldr" => Some("foldr"),
+                        "foldl" => Some("foldl"),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+
+        fn bind_lam_element<'a>(
+            f: &'a ECore,
+            elem_arg_idx: usize,
+            elem_origins: &[(usize, SizeRel)],
+            origins: &Origins,
+        ) -> Option<(Origins, &'a ECore)> {
+            let mut cur = f;
+            let mut idx = elem_arg_idx;
+            loop {
+                match cur {
+                    ECore::Lam { params, body } => {
+                        if idx < params.len() {
+                            let mut next = origins.clone();
+                            next.insert(params[idx], elem_origins.to_vec());
+                            return Some((next, body));
+                        }
+                        idx -= params.len();
+                        cur = body;
+                    }
+                    ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } => cur = body,
+                    _ => return None,
+                }
+            }
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -10913,6 +11304,7 @@ impl Checker {
             origins: &Origins,
             aliases: &Aliases,
             ctors: &[CtorPattern],
+            positive_vars: &PositiveVars,
             params: &[LocalId],
             self_graphs: &mut Vec<SizeGraph>,
             peer_calls: &mut Vec<LogicalCallSite>,
@@ -10939,14 +11331,105 @@ impl Checker {
                 ECore::App(f, args) => {
                     // `fn_ref` may already apply dictionaries and implicit
                     // indices. Audit the complete spine once.
-                    let mut groups = vec![args.as_slice()];
-                    let mut head = &**f;
-                    while let ECore::App(function, arguments) = head {
-                        groups.push(arguments.as_slice());
-                        head = function;
+                    let (head, arguments) = flatten_app(e);
+                    // Higher-order structural descent through `map`/`foldr`/`foldl`:
+                    // elements visited from a collection `xs` are strictly smaller
+                    // than `xs`'s enclosing container.
+                    if let Some(kind) = ho_combinator_kind(checker, head) {
+                        let val_args: Vec<&ECore> = arguments
+                            .iter()
+                            .copied()
+                            .filter(|a| !is_erased_prefix_arg(a))
+                            .collect();
+                        let (func_arg, extra_args, xs_arg, elem_pos): (Option<&ECore>, Vec<&ECore>, Option<&ECore>, usize) = match kind {
+                            "map" if val_args.len() >= 2 => {
+                                let n = val_args.len();
+                                (Some(val_args[n - 2]), val_args[..n - 2].to_vec(), Some(val_args[n - 1]), 0)
+                            }
+                            "foldr" if val_args.len() >= 3 => {
+                                let n = val_args.len();
+                                (Some(val_args[n - 3]), vec![val_args[n - 2]], Some(val_args[n - 1]), 0)
+                            }
+                            "foldl" if val_args.len() >= 3 => {
+                                let n = val_args.len();
+                                (Some(val_args[n - 3]), vec![val_args[n - 2]], Some(val_args[n - 1]), 1)
+                            }
+                            _ => (None, Vec::new(), None, 0),
+                        };
+                        if let (Some(func_arg), Some(xs_arg)) = (func_arg, xs_arg) {
+                            let xs_origins = term_origins(checker, xs_arg, origins, aliases, ctors, positive_vars, 0);
+                            if !xs_origins.is_empty() {
+                                let elem_origins = strictify_origins(&xs_origins);
+                                if let Some((lam_origins, lam_body)) = bind_lam_element(func_arg, elem_pos, &elem_origins, origins) {
+                                    for a in extra_args {
+                                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                    }
+                                    walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                    walk(checker, lam_body, id, &lam_origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                    return;
+                                }
+                                // Eta-reduced `map f xs` or `map (f prefix...) xs` where `f` is a direct SCC callee.
+                                if kind == "map" {
+                                    let (f_head, f_args) = flatten_app(func_arg);
+                                    if let ECore::Global(callee_gid, _) = f_head {
+                                        if callee_gid == id {
+                                            let total_len = f_args.len() + 1;
+                                            let prefix = total_len.saturating_sub(params.len());
+                                            if total_len >= params.len()
+                                                && f_args[..prefix.min(f_args.len())]
+                                                    .iter()
+                                                    .all(|a| is_erased_prefix_arg(a))
+                                            {
+                                                let mut graph = SizeGraph::new(0, 0, params.len(), params.len());
+                                                for (dst_col, argument) in f_args[prefix..].iter().enumerate() {
+                                                    for (src_col, rel) in term_origins(checker, argument, origins, aliases, ctors, positive_vars, 0) {
+                                                        graph.add_edge(src_col, dst_col, rel);
+                                                    }
+                                                }
+                                                let last_col = params.len() - 1;
+                                                for &(src_col, rel) in &elem_origins {
+                                                    graph.add_edge(src_col, last_col, rel);
+                                                }
+                                                self_graphs.push(graph);
+                                                for a in extra_args {
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                }
+                                                for a in f_args {
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                }
+                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                return;
+                                            }
+                                        } else if let Some((m, n)) = callee_gid.0.rsplit_once('.') {
+                                            let key = (m.to_string(), n.to_string());
+                                            if checker.logical.contains(&key) {
+                                                let mut recorded: Vec<(bool, Vec<(usize, SizeRel)>)> = f_args
+                                                    .iter()
+                                                    .map(|arg| {
+                                                        (
+                                                            is_erased_prefix_arg(arg),
+                                                            term_origins(checker, arg, origins, aliases, ctors, positive_vars, 0),
+                                                        )
+                                                    })
+                                                    .collect();
+                                                recorded.push((false, elem_origins));
+                                                peer_calls.push(LogicalCallSite { callee: key, args: recorded });
+                                                for a in extra_args {
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                }
+                                                for a in f_args {
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                }
+                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     if let ECore::Global(g, _) = head {
-                        let arguments: Vec<_> = groups.into_iter().rev().flatten().collect();
                         if g == id {
                             let prefix = arguments.len().saturating_sub(params.len());
                             if arguments.len() < params.len()
@@ -10959,7 +11442,7 @@ impl Checker {
                                 let mut graph = SizeGraph::new(0, 0, params.len(), params.len());
                                 for (dst_col, argument) in arguments[prefix..].iter().enumerate() {
                                     for (src_col, rel) in
-                                        term_origins(checker, argument, origins, aliases, ctors, 0)
+                                        term_origins(checker, argument, origins, aliases, ctors, positive_vars, 0)
                                     {
                                         graph.add_edge(src_col, dst_col, rel);
                                     }
@@ -10967,7 +11450,7 @@ impl Checker {
                                 self_graphs.push(graph);
                             }
                             for argument in arguments {
-                                walk(checker, argument, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                             }
                         } else {
                             if let Some((m, n)) = g.0.rsplit_once('.') {
@@ -10978,7 +11461,7 @@ impl Checker {
                                         .map(|arg| {
                                             (
                                                 is_erased_prefix_arg(arg),
-                                                term_origins(checker, arg, origins, aliases, ctors, 0),
+                                                term_origins(checker, arg, origins, aliases, ctors, positive_vars, 0),
                                             )
                                         })
                                         .collect();
@@ -10989,13 +11472,13 @@ impl Checker {
                                 }
                             }
                             for argument in arguments {
-                                walk(checker, argument, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                             }
                         }
                     } else {
-                        walk(checker, f, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                        walk(checker, f, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                         for argument in args {
-                            walk(checker, argument, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                         }
                     }
                 }
@@ -11009,55 +11492,60 @@ impl Checker {
                 | ECore::WithRepr { body: d, .. }
                 | ECore::PolyIntro { body: d, .. }
                 | ECore::BoxInit(_, d, _) => {
-                    walk(checker, d, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad)
+                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad)
                 }
                 ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } => {
                     for a in args {
-                        walk(checker, a, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::Lam { body, .. } => {
-                    walk(checker, body, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad)
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad)
                 }
                 ECore::Let(l, v, b) => {
-                    walk(checker, v, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                    walk(checker, v, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                     let mut nested_origins = origins.clone();
                     let mut nested_aliases = aliases.clone();
-                    let vo = term_origins(checker, v, origins, aliases, ctors, 0);
+                    let vo = term_origins(checker, v, origins, aliases, ctors, positive_vars, 0);
                     if !vo.is_empty() {
                         nested_origins.insert(*l, vo);
                     }
                     if let ECore::Var(src) = &**v {
                         nested_aliases.insert(*l, resolve_alias(*src, aliases));
                     }
-                    walk(checker, b, id, &nested_origins, &nested_aliases, ctors, params, self_graphs, peer_calls, bad);
+                    walk(checker, b, id, &nested_origins, &nested_aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                 }
                 ECore::Join { body, rest, .. } => {
-                    walk(checker, body, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
-                    walk(checker, rest, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, rest, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                 }
                 ECore::Jump { args, .. } => {
                     for arg in args {
-                        walk(checker, arg, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                        walk(checker, arg, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::If(c, t, f) => {
-                    walk(checker, c, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
-                    walk(checker, &t.body, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
-                    walk(checker, &f.body, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                    walk(checker, c, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    let (pos_then, pos_else) = extract_nat_guards(checker, c, aliases);
+                    let mut then_pos = positive_vars.clone();
+                    then_pos.extend(pos_then);
+                    let mut else_pos = positive_vars.clone();
+                    else_pos.extend(pos_else);
+                    walk(checker, &t.body, id, origins, aliases, ctors, &then_pos, params, self_graphs, peer_calls, bad);
+                    walk(checker, &f.body, id, origins, aliases, ctors, &else_pos, params, self_graphs, peer_calls, bad);
                 }
                 ECore::LazyInit(_, t) => {
-                    walk(checker, t, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad)
+                    walk(checker, t, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad)
                 }
                 ECore::Quote { holes, body, .. } => {
                     for h in holes {
-                        walk(checker, h, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                        walk(checker, h, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                     }
-                    walk(checker, body, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                 }
                 ECore::Case { scrut, alts } => {
-                    walk(checker, scrut, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
-                    let scrut_origins = term_origins(checker, scrut, origins, aliases, ctors, 0);
+                    walk(checker, scrut, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    let scrut_origins = term_origins(checker, scrut, origins, aliases, ctors, positive_vars, 0);
                     let scrut_root = match &**scrut {
                         ECore::Var(l) => Some(resolve_alias(*l, aliases)),
                         _ => None,
@@ -11072,10 +11560,7 @@ impl Checker {
                         match &a.pat {
                             CPat::Con { tag, fields, .. } => {
                                 if !scrut_origins.is_empty() {
-                                    let strict_origins: Vec<(usize, SizeRel)> = scrut_origins
-                                        .iter()
-                                        .map(|&(col, _)| (col, SizeRel::Lt))
-                                        .collect();
+                                    let strict_origins = strictify_origins(&scrut_origins);
                                     for field in fields {
                                         nested_origins.insert(*field, strict_origins.clone());
                                     }
@@ -11092,7 +11577,7 @@ impl Checker {
                             }
                             CPat::Wild => {}
                         }
-                        walk(checker, &a.body, id, &nested_origins, &nested_aliases, &nested_ctors, params, self_graphs, peer_calls, bad);
+                        walk(checker, &a.body, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, self_graphs, peer_calls, bad);
                     }
                 }
                 _ => {}
@@ -11103,6 +11588,7 @@ impl Checker {
         for (col, &param) in params.iter().enumerate() {
             init_origins.insert(param, vec![(col, SizeRel::Le)]);
         }
+        let init_pos = PositiveVars::new();
         let mut self_graphs = Vec::new();
         let mut peer_calls = Vec::new();
         let mut bad = Vec::new();
@@ -11113,6 +11599,7 @@ impl Checker {
             &init_origins,
             &Aliases::new(),
             &[],
+            &init_pos,
             params,
             &mut self_graphs,
             &mut peer_calls,

@@ -3,11 +3,15 @@
 module Cinch.Logical where
   import Cinch.Ast
   import Text.Lex (Span)
-  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CCase, CCast, CDischarge, CErasedApply, CForget, CLet, CLocal, CPAs, CPConstructor, CPDone, CPField, CPTuple, CPVar, CPolyElim, CProved, CQualElim, CQualifiedUse, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CUse, CorePattern, CoreTerm, term-children)
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CDischarge, CErasedApply, CForget, CIf, CInt, CLambda, CLet, CLocal, CMethod, CPAs, CPConstructor, CPDone, CPField, CPInt, CPTuple, CPVar, CPolyElim, CPrimitive, CProved, CQualElim, CQualifiedUse, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CUse, CorePattern, CoreTerm, core-type, term-children)
   import Cinch.Core.Ops (CoreClause, CoreDefinition)
   import Cinch.Core.Sct (SGEdge, SizeGraph, SctResult, SctOk, sct-verify, sct-verify-witness, sct-describe-failure)
-  import Cinch.Nominal (interface-global, global-data-core-cons)
-  import Cinch.Type.Syntax (Store, UEnd, UFun, UFunEff, UPi, URow, UType, UUsageArrow, add-error)
+  import Cinch.ExportType (export-global)
+  import Cinch.Total (parse-decimal-value)
+  import Text.Scan (string-ends-with)
+  import Cinch.Nominal (interface-global, global-data-core-cons, global-algebra-arithmetic-nonzero)
+  import Cinch.Type.Syntax (Store, UCon, UEnd, UForall, UFun, UFunEff, UPi, UQual, URefine, URequire, URow, UType, UUsageArrow, UVia, add-error)
+  import Cinch.Type.Subst (normalize)
   import Cinch.Type (scheme-body)
   import Cinch.Contracts (expr-references)
   import Algebra.Semigroup
@@ -106,6 +110,15 @@ module Cinch.Logical where
   spec-unwind-apply :: CoreTerm -> List CoreTerm -> (CoreTerm, List CoreTerm)
   spec-unwind-apply term args = case term of
     CApply _ _ f x -> spec-unwind-apply f (x : args)
+    CErasedApply _ _ _ f _ -> spec-unwind-apply f args
+    CPolyElim _ _ f _ -> spec-unwind-apply f args
+    CQualElim _ _ f _ -> spec-unwind-apply f args
+    CForget _ _ inner -> spec-unwind-apply inner args
+    CCast _ _ inner -> spec-unwind-apply inner args
+    CProved _ _ _ inner -> spec-unwind-apply inner args
+    CRefine _ _ _ inner -> spec-unwind-apply inner args
+    CRefineProof _ _ _ inner -> spec-unwind-apply inner args
+    CDischarge _ _ _ _ inner -> spec-unwind-apply inner args
     other -> (term, args)
 
   spec-args-match-ids :: List CoreTerm -> List Nat -> List (Nat, List (Nat, Bool)) -> Bool
@@ -123,49 +136,254 @@ module Cinch.Logical where
       if cname == symbol && spec-args-match-ids args ids locals then cols
       else spec-ctor-match symbol args locals rest
 
-  spec-term-origins :: List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> CoreTerm -> List (Nat, Bool)
-  spec-term-origins locals ctors term = case term of
-    CLocal sp ty id name actuals -> spec-lookup-origin id locals
-    CForget sp ty value -> spec-term-origins locals ctors value
-    CCast sp ty value -> spec-term-origins locals ctors value
+  spec-is-nat-type :: Store -> UType -> Bool
+  spec-is-nat-type st ty = case normalize st ty of
+    UCon name _ -> name == "Nat" || name == "Data.Nat.Nat" || name == "Data.Core.Nat" || string-ends-with ".Nat" name
+    URefine _ _ carrier _ -> spec-is-nat-type st carrier
+    URequire _ body -> spec-is-nat-type st body
+    UForall _ body -> spec-is-nat-type st body
+    UQual _ body -> spec-is-nat-type st body
+    UFun _ result -> spec-is-nat-type st result
+    UPi _ _ _ _ result -> spec-is-nat-type st result
+    UVia inner _ -> spec-is-nat-type st inner
+    other -> False
+
+  spec-nat-has :: Nat -> List Nat -> Bool
+  spec-nat-has wanted xs = case xs of [] -> False; x : rest -> x == wanted || spec-nat-has wanted rest
+
+  spec-unwrap-value :: CoreTerm -> CoreTerm
+  spec-unwrap-value term = case term of
+    CForget _ _ inner -> spec-unwrap-value inner
+    CCast _ _ inner -> spec-unwrap-value inner
+    CProved _ _ _ inner -> spec-unwrap-value inner
+    CRefine _ _ _ inner -> spec-unwrap-value inner
+    CRefineProof _ _ _ inner -> spec-unwrap-value inner
+    CDischarge _ _ _ _ inner -> spec-unwrap-value inner
+    CPolyElim _ _ inner _ -> spec-unwrap-value inner
+    CQualElim _ _ inner _ -> spec-unwrap-value inner
     CApply _ _ _ _ -> case spec-unwind-apply term [] of
-      (CUse _ _ symbol role _, args) ->
-        if role == "constructor" then spec-ctor-match symbol args locals ctors
-        else if symbol == "Data.List.:" || symbol == interface-global "Data.List.:" then spec-ctor-match global-data-core-cons args locals ctors
-        else []
+      (CUse _ _ sym _ _, first : _) | sym == "NonZero" || sym == global-algebra-arithmetic-nonzero || sym == "Data.Core.NonZero" || sym == interface-global "Data.Core.NonZero" || string-ends-with ".NonZero" sym ->
+        spec-unwrap-value first
+      other -> term
+    other -> term
+
+  spec-int-literal :: CoreTerm -> Option Int
+  spec-int-literal term = case spec-unwrap-value term of
+    CInt _ _ text -> parse-decimal-value text
+    other -> None
+
+  spec-local-id :: CoreTerm -> Option Nat
+  spec-local-id term = case spec-unwrap-value term of
+    CLocal _ _ id _ _ -> Some id
+    other -> None
+
+  spec-decoded-sym :: String -> String
+  spec-decoded-sym sym = case export-global sym of
+    Ok readable -> readable
+    Err _ -> sym
+
+  spec-op-tail :: String -> String -> Bool
+  spec-op-tail sym suffix =
+    let decoded = spec-decoded-sym sym in
+    decoded == suffix || decoded == ("b." <> suffix) || string-ends-with ("." <> suffix) decoded
+
+  spec-is-sub-sym :: String -> Bool
+  spec-is-sub-sym sym = spec-op-tail sym "-" || spec-op-tail sym "nat-sub"
+
+  spec-is-div-sym :: String -> Bool
+  spec-is-div-sym sym = spec-op-tail sym "/" || spec-op-tail sym "nat-div"
+
+  spec-is-rem-sym :: String -> Bool
+  spec-is-rem-sym sym = spec-op-tail sym "%" || spec-op-tail sym "nat-rem"
+
+  spec-is-cmp-sym :: String -> Option String
+  spec-is-cmp-sym sym =
+    if spec-op-tail sym "==" then Some "=="
+    else if spec-op-tail sym "/=" then Some "/="
+    else if spec-op-tail sym "<" then Some "<"
+    else if spec-op-tail sym "<=" then Some "<="
+    else if spec-op-tail sym ">" then Some ">"
+    else if spec-op-tail sym ">=" then Some ">="
+    else None
+
+  spec-last-two :: List CoreTerm -> Option (CoreTerm, CoreTerm)
+  spec-last-two xs = case xs of
+    [a, b] -> Some (a, b)
+    _ : rest -> spec-last-two rest
+    [] -> None
+
+  spec-head-sym :: CoreTerm -> Option String
+  spec-head-sym head = case head of
+    CUse _ _ sym _ _ -> Some sym
+    CQualifiedUse _ _ sym _ _ _ -> Some sym
+    CMethod _ _ sym _ _ _ _ -> Some sym
+    other -> None
+
+  spec-nat-arith-op :: Store -> CoreTerm -> Option (String, CoreTerm, CoreTerm)
+  spec-nat-arith-op st term = case spec-unwrap-value term of
+    CPrimitive _ ty op (CArgument _ a (CArgument _ b (CArgumentsEnd _))) | spec-is-nat-type st ty ->
+      if op == "-" || op == "/" || op == "%" then Some (op, a, b) else None
+    CApply _ ty _ _ ->
+      case spec-unwind-apply (spec-unwrap-value term) [] of
+        (head, args) -> case (spec-head-sym head, spec-last-two args) of
+          (Some sym, Some (lhs, rhs)) ->
+            if not (spec-is-nat-type st ty || spec-is-nat-type st (core-type lhs)) then None
+            else if spec-is-sub-sym sym then Some ("-", lhs, rhs)
+            else if spec-is-div-sym sym then Some ("/", lhs, rhs)
+            else if spec-is-rem-sym sym then Some ("%", lhs, rhs)
+            else None
+          other -> None
+    other -> None
+
+  spec-cmp-op :: CoreTerm -> Option (String, CoreTerm, CoreTerm)
+  spec-cmp-op cond = case spec-unwrap-value cond of
+    CPrimitive _ _ op (CArgument _ a (CArgument _ b (CArgumentsEnd _))) ->
+      if op == "==" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=" then Some (op, a, b) else None
+    CApply _ _ _ _ -> case spec-unwind-apply (spec-unwrap-value cond) [] of
+      (head, args) -> case (spec-head-sym head, spec-last-two args) of
+        (Some sym, Some (lhs, rhs)) -> (case spec-is-cmp-sym sym of Some op -> Some (op, lhs, rhs); None -> None)
+        other -> None
+    other -> None
+
+  spec-nat-guards :: CoreTerm -> (List Nat, List Nat)
+  spec-nat-guards cond = case spec-unwrap-value cond of
+    CIf _ _ a yes no ->
+      let (at, af) = spec-nat-guards a in
+      case (spec-head-sym (spec-unwrap-value yes), spec-head-sym (spec-unwrap-value no)) of
+        (_, Some ns) | spec-op-tail ns "False" ->
+          let (bt, _) = spec-nat-guards yes in (at <> bt, [])
+        (Some ys, _) | spec-op-tail ys "True" ->
+          let (_, bf) = spec-nat-guards no in ([], af <> bf)
+        other -> ([], [])
+    CPrimitive _ _ "&&" (CArgument _ a (CArgument _ b (CArgumentsEnd _))) ->
+      let (at, _) = spec-nat-guards a in
+      let (bt, _) = spec-nat-guards b in
+      (at <> bt, [])
+    CPrimitive _ _ "||" (CArgument _ a (CArgument _ b (CArgumentsEnd _))) ->
+      let (_, af) = spec-nat-guards a in
+      let (_, bf) = spec-nat-guards b in
+      ([], af <> bf)
+    CPrimitive _ _ "not" (CArgument _ inner (CArgumentsEnd _)) ->
+      let (t, f) = spec-nat-guards inner in (f, t)
+    other -> case spec-unwind-apply (spec-unwrap-value cond) [] of
+      (head, [inner]) | (case spec-head-sym head of Some sym -> spec-op-tail sym "not"; None -> False) ->
+        let (t, f) = spec-nat-guards inner in (f, t)
+      (head, [a, b]) | (case spec-head-sym head of Some sym -> spec-op-tail sym "&&" || spec-op-tail sym "$26$26"; None -> False) ->
+        let (at, _) = spec-nat-guards a in
+        let (bt, _) = spec-nat-guards b in
+        (at <> bt, [])
+      (head, [a, b]) | (case spec-head-sym head of Some sym -> spec-op-tail sym "||" || spec-op-tail sym "$7c$7c"; None -> False) ->
+        let (_, af) = spec-nat-guards a in
+        let (_, bf) = spec-nat-guards b in
+        ([], af <> bf)
+      _ -> case spec-cmp-op cond of
+        None -> ([], [])
+        Some (op, lhs, rhs) ->
+          let lv = spec-local-id lhs in
+          let rv = spec-local-id rhs in
+          let ll = spec-int-literal lhs in
+          let rl = spec-int-literal rhs in
+          if op == "==" then
+            (case (lv, rl, ll, rv) of
+              (Some v, Some 0, _, _) -> ([], [v])
+              (_, _, Some 0, Some v) -> ([], [v])
+              _ -> ([], []))
+          else if op == "/=" then
+            (case (lv, rl, ll, rv) of
+              (Some v, Some 0, _, _) -> ([v], [])
+              (_, _, Some 0, Some v) -> ([v], [])
+              _ -> ([], []))
+          else if op == ">" then
+            (case (lv, rl, ll, rv) of
+              (Some v, Some k, _, _) | k >= 0 -> ([v], [])
+              (_, _, Some k, Some v) | k >= 1 -> ([], [v])
+              _ -> ([], []))
+          else if op == ">=" then
+            (case (lv, rl, ll, rv) of
+              (Some v, Some k, _, _) | k >= 1 -> ([v], [])
+              (_, _, Some k, Some v) | k >= 0 -> ([], [v])
+              _ -> ([], []))
+          else if op == "<" then
+            (case (lv, rl, ll, rv) of
+              (_, _, Some k, Some v) | k >= 0 -> ([v], [])
+              (Some v, Some k, _, _) | k >= 1 -> ([], [v])
+              _ -> ([], []))
+          else if op == "<=" then
+            (case (lv, rl, ll, rv) of
+              (_, _, Some k, Some v) | k >= 1 -> ([v], [])
+              (Some v, Some k, _, _) | k >= 0 -> ([], [v])
+              _ -> ([], []))
+          else ([], [])
+
+  spec-term-origins :: Store -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List Nat -> CoreTerm -> List (Nat, Bool)
+  spec-term-origins st locals ctors pos-vars term = case spec-nat-arith-op st term of
+    Some (op, lhs, rhs) ->
+      if op == "-" then
+        let lhs-o = spec-term-origins st locals ctors pos-vars lhs in
+        (case lhs-o of
+          [] -> []
+          _ : _ ->
+            let lit-pos = case spec-int-literal rhs of Some k -> k >= 1; None -> False in
+            let var-pos = case spec-local-id rhs of Some v -> spec-nat-has v pos-vars; None -> False in
+            if lit-pos || var-pos then logical-strictify lhs-o else (case spec-int-literal rhs of Some 0 -> lhs-o; other -> []))
+      else if op == "/" then
+        let lhs-o = spec-term-origins st locals ctors pos-vars lhs in
+        (case (lhs-o, spec-int-literal rhs) of
+          (_ : _, Some d) ->
+            let lhs-pos = case spec-local-id lhs of Some v -> spec-nat-has v pos-vars; None -> False in
+            if d >= 2 && lhs-pos then logical-strictify lhs-o else if d >= 1 then lhs-o else []
+          other -> [])
+      else if op == "%" then
+        let rhs-o = spec-term-origins st locals ctors pos-vars (spec-unwrap-value rhs) in
+        logical-strictify rhs-o
+      else []
+    None -> case spec-unwrap-value term of
+      CLocal sp ty id name actuals -> spec-lookup-origin id locals
+      CApply _ _ _ _ -> case spec-unwind-apply (spec-unwrap-value term) [] of
+        (CUse _ _ symbol role _, args) ->
+          if role == "constructor" then spec-ctor-match symbol args locals ctors
+          else if symbol == "Data.List.:" || symbol == interface-global "Data.List.:" then spec-ctor-match global-data-core-cons args locals ctors
+          else []
+        other -> []
       other -> []
-    other -> []
 
   spec-add-arg-edges :: Nat -> List (Nat, Bool) -> List SGEdge -> List SGEdge
   spec-add-arg-edges dst-col srcs acc = case srcs of
     [] -> acc
     (src-col, strict) : rest -> spec-add-arg-edges dst-col rest (logical-insert-edge src-col dst-col strict acc)
 
-  spec-build-edges :: Nat -> List CoreTerm -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List SGEdge -> List SGEdge
-  spec-build-edges dst-col args locals ctors acc = case args of
+  spec-build-edges :: Store -> Nat -> List CoreTerm -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List Nat -> List SGEdge -> List SGEdge
+  spec-build-edges st dst-col args locals ctors pos-vars acc = case args of
     [] -> acc
     arg : rest ->
-      let srcs = spec-term-origins locals ctors arg in
-      spec-build-edges (dst-col + 1) rest locals ctors (spec-add-arg-edges dst-col srcs acc)
+      let srcs = spec-term-origins st locals ctors pos-vars arg in
+      spec-build-edges st (dst-col + 1) rest locals ctors pos-vars (spec-add-arg-edges dst-col srcs acc)
 
-  spec-collect-terms :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List CoreTerm -> Option (List SizeGraph)
-  spec-collect-terms callees self-idx src-arity locals ctors terms = case terms of
+  spec-collect-terms :: Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List Nat -> List CoreTerm -> Option (List SizeGraph)
+  spec-collect-terms st callees self-idx src-arity locals ctors pos-vars terms = case terms of
     [] -> Some []
-    first : rest -> case spec-collect-term callees self-idx src-arity locals ctors first of
+    first : rest -> case spec-collect-term st callees self-idx src-arity locals ctors pos-vars first of
       None -> None
-      Some g1 -> case spec-collect-terms callees self-idx src-arity locals ctors rest of
+      Some g1 -> case spec-collect-terms st callees self-idx src-arity locals ctors pos-vars rest of
         None -> None
         Some g2 -> Some (g1 <> g2)
 
-  spec-collect-alternatives :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, Bool) -> CoreTerm -> Option (List SizeGraph)
-  spec-collect-alternatives callees self-idx src-arity locals ctors val-origins arms = case arms of
+  spec-pat-is-zero :: CorePattern -> Bool
+  spec-pat-is-zero pat = case pat of
+    CPInt _ _ text -> case parse-decimal-value text of Some 0 -> True; other -> False
+    CPAs _ _ _ _ inner -> spec-pat-is-zero inner
+    other -> False
+
+  spec-collect-alternatives :: Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List Nat -> Option Nat -> List (Nat, Bool) -> CoreTerm -> Option (List SizeGraph)
+  spec-collect-alternatives st callees self-idx src-arity locals ctors pos-vars scrut-id val-origins arms = case arms of
     CAlternativesEnd sp -> Some []
     CAlternative sp pattern body rest ->
       let next-locals = case val-origins of [] -> locals; _ : _ -> spec-remember pattern val-origins locals in
       let next-ctors = case val-origins of [] -> ctors; _ : _ -> spec-pattern-ctors pattern val-origins ctors in
-      (case spec-collect-term callees self-idx src-arity next-locals next-ctors body of
+      let rest-pos = if spec-pat-is-zero pattern then (case scrut-id of Some id -> id : pos-vars; None -> pos-vars) else pos-vars in
+      (case spec-collect-term st callees self-idx src-arity next-locals next-ctors pos-vars body of
         None -> None
-        Some g1 -> case spec-collect-alternatives callees self-idx src-arity locals ctors val-origins rest of
+        Some g1 -> case spec-collect-alternatives st callees self-idx src-arity locals ctors rest-pos scrut-id val-origins rest of
           None -> None
           Some g2 -> Some (g1 <> g2))
     other -> None
@@ -176,8 +394,88 @@ module Cinch.Logical where
     CQualifiedUse _ _ symbol _ _ _ -> callees symbol
     other -> None
 
-  spec-collect-term :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> CoreTerm -> Option (List SizeGraph)
-  spec-collect-term callees self-idx src-arity locals ctors term = case term of
+  spec-ho-kind :: CoreTerm -> Option String
+  spec-ho-kind head = case spec-head-sym head of
+    Some sym ->
+      if sym == "map" || sym == "Data.List.map" || sym == interface-global "Data.List.map" || string-ends-with ".map" sym || spec-op-tail sym "fmap" then Some "map"
+      else if sym == "foldr" || sym == "Data.List.foldr" || sym == interface-global "Data.List.foldr" || string-ends-with ".foldr" sym then Some "foldr"
+      else if sym == "foldl" || sym == "Data.List.foldl" || sym == interface-global "Data.List.foldl" || string-ends-with ".foldl" sym then Some "foldl"
+      else None
+    None -> None
+
+  spec-last-three :: List CoreTerm -> Option (CoreTerm, CoreTerm, CoreTerm)
+  spec-last-three xs = case xs of
+    [a, b, c] -> Some (a, b, c)
+    _ : rest -> spec-last-three rest
+    other -> None
+
+  spec-try-ho-call :: Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List Nat -> CoreTerm -> List CoreTerm -> Option (Option (List SizeGraph))
+  spec-try-ho-call st callees self-idx src-arity locals ctors pos-vars head args = case spec-ho-kind head of
+    None -> None
+    Some kind ->
+      if kind == "map" then
+        (case spec-last-two args of
+          Some (func-arg, xs-arg) ->
+            let xs-origins = spec-term-origins st locals ctors pos-vars xs-arg in
+            (case xs-origins of
+              [] -> None
+              _ : _ ->
+                let elem-o = logical-strictify xs-origins in
+                case spec-unwrap-value func-arg of
+                  CLambda _ _ pat body ->
+                    let lam-locals = spec-remember pat elem-o locals in
+                    Some (case spec-collect-term st callees self-idx src-arity locals ctors pos-vars xs-arg of
+                      None -> None
+                      Some g1 -> case spec-collect-term st callees self-idx src-arity lam-locals ctors pos-vars body of
+                        None -> None
+                        Some g2 -> Some (g1 <> g2))
+                  other -> case spec-unwind-apply other [] of
+                    (f-head, f-args) -> case spec-head-callee callees f-head of
+                      Some (dst-idx, dst-arity) ->
+                        if list-length f-args + 1 == dst-arity then
+                          Some (case spec-collect-terms st callees self-idx src-arity locals ctors pos-vars f-args of
+                            None -> None
+                            Some g1 -> case spec-collect-term st callees self-idx src-arity locals ctors pos-vars xs-arg of
+                              None -> None
+                              Some g2 ->
+                                let base-edges = spec-build-edges st 0 f-args locals ctors pos-vars [] in
+                                let edges = spec-add-arg-edges (list-length f-args) elem-o base-edges in
+                                Some ((SizeGraph self-idx dst-idx src-arity dst-arity edges) : (g1 <> g2)))
+                        else None
+                      None -> None)
+          None -> None)
+      else if kind == "foldr" then
+        (case spec-last-three args of
+          Some (func-arg, z-arg, xs-arg) ->
+            let xs-origins = spec-term-origins st locals ctors pos-vars xs-arg in
+            (case (xs-origins, spec-unwrap-value func-arg) of
+              (_ : _, CLambda _ _ elem-pat body) ->
+                let lam-locals = spec-remember elem-pat (logical-strictify xs-origins) locals in
+                Some (case spec-collect-terms st callees self-idx src-arity locals ctors pos-vars [z-arg, xs-arg] of
+                  None -> None
+                  Some g1 -> case spec-collect-term st callees self-idx src-arity lam-locals ctors pos-vars body of
+                    None -> None
+                    Some g2 -> Some (g1 <> g2))
+              other -> None)
+          None -> None)
+      else if kind == "foldl" then
+        (case spec-last-three args of
+          Some (func-arg, z-arg, xs-arg) ->
+            let xs-origins = spec-term-origins st locals ctors pos-vars xs-arg in
+            (case (xs-origins, spec-unwrap-value func-arg) of
+              (_ : _, CLambda _ _ acc-pat (CLambda _ _ elem-pat body)) ->
+                let lam-locals = spec-remember elem-pat (logical-strictify xs-origins) locals in
+                Some (case spec-collect-terms st callees self-idx src-arity locals ctors pos-vars [z-arg, xs-arg] of
+                  None -> None
+                  Some g1 -> case spec-collect-term st callees self-idx src-arity lam-locals ctors pos-vars body of
+                    None -> None
+                    Some g2 -> Some (g1 <> g2))
+              other -> None)
+          None -> None)
+      else None
+
+  spec-collect-term :: Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List Nat -> CoreTerm -> Option (List SizeGraph)
+  spec-collect-term st callees self-idx src-arity locals ctors pos-vars term = case term of
     CUse sp ty symbol role actuals -> case callees symbol of
       Some (dst-idx, dst-arity) ->
         if dst-arity == 0 then Some [SizeGraph self-idx dst-idx src-arity 0 []] else None
@@ -187,42 +485,55 @@ module Cinch.Logical where
         if dst-arity == 0 then Some [SizeGraph self-idx dst-idx src-arity 0 []] else None
       None -> Some []
     CApply sp ty f x -> case spec-unwind-apply term [] of
-      (head, args) -> case spec-head-callee callees head of
-        Some (dst-idx, dst-arity) ->
-          if list-length args == dst-arity then
-            case spec-collect-terms callees self-idx src-arity locals ctors args of
+      (head, args) -> case spec-try-ho-call st callees self-idx src-arity locals ctors pos-vars head args of
+        Some res -> res
+        None -> case spec-head-callee callees head of
+          Some (dst-idx, dst-arity) ->
+            if list-length args == dst-arity then
+              case spec-collect-terms st callees self-idx src-arity locals ctors pos-vars args of
+                None -> None
+                Some arg-graphs ->
+                  let edges = spec-build-edges st 0 args locals ctors pos-vars [] in
+                  Some ((SizeGraph self-idx dst-idx src-arity dst-arity edges) : arg-graphs)
+            else None
+          None ->
+            case spec-collect-term st callees self-idx src-arity locals ctors pos-vars head of
               None -> None
-              Some arg-graphs ->
-                let edges = spec-build-edges 0 args locals ctors [] in
-                Some ((SizeGraph self-idx dst-idx src-arity dst-arity edges) : arg-graphs)
-          else None
-        None ->
-          case spec-collect-term callees self-idx src-arity locals ctors head of
-            None -> None
-            Some g1 -> case spec-collect-terms callees self-idx src-arity locals ctors args of
-              None -> None
-              Some g2 -> Some (g1 <> g2)
+              Some g1 -> case spec-collect-terms st callees self-idx src-arity locals ctors pos-vars args of
+                None -> None
+                Some g2 -> Some (g1 <> g2)
     CApplyEff sp ty row f x -> None
     CRecursiveFunctions sp ty members body -> None
     CRecursiveValues sp ty region members body -> None
+    CIf sp ty cond yes no ->
+      case spec-collect-term st callees self-idx src-arity locals ctors pos-vars cond of
+        None -> None
+        Some g0 ->
+          let (pt, pf) = spec-nat-guards cond in
+          (case spec-collect-term st callees self-idx src-arity locals ctors (pt <> pos-vars) yes of
+            None -> None
+            Some g1 -> case spec-collect-term st callees self-idx src-arity locals ctors (pf <> pos-vars) no of
+              None -> None
+              Some g2 -> Some (g0 <> g1 <> g2))
     CCase sp ty value arms ->
-      case spec-collect-term callees self-idx src-arity locals ctors value of
+      case spec-collect-term st callees self-idx src-arity locals ctors pos-vars value of
         None -> None
         Some g1 ->
-          let val-origins = spec-term-origins locals ctors value in
-          (case spec-collect-alternatives callees self-idx src-arity locals ctors val-origins arms of
+          let val-origins = spec-term-origins st locals ctors pos-vars value in
+          let scrut-id = spec-local-id value in
+          (case spec-collect-alternatives st callees self-idx src-arity locals ctors pos-vars scrut-id val-origins arms of
             None -> None
             Some g2 -> Some (g1 <> g2))
     CLet sp ty id source scheme value body ->
-      case spec-collect-term callees self-idx src-arity locals ctors value of
+      case spec-collect-term st callees self-idx src-arity locals ctors pos-vars value of
         None -> None
         Some g1 ->
-          let val-origins = spec-term-origins locals ctors value in
+          let val-origins = spec-term-origins st locals ctors pos-vars value in
           let next-locals = case val-origins of [] -> locals; _ : _ -> (id, val-origins) : locals in
-          (case spec-collect-term callees self-idx src-arity next-locals ctors body of
+          (case spec-collect-term st callees self-idx src-arity next-locals ctors pos-vars body of
             None -> None
             Some g2 -> Some (g1 <> g2))
-    other -> spec-collect-terms callees self-idx src-arity locals ctors (term-children term)
+    other -> spec-collect-terms st callees self-idx src-arity locals ctors pos-vars (term-children term)
 
   pure-signature :: UType -> Bool
   pure-signature ty = case ty of
@@ -244,15 +555,15 @@ module Cinch.Logical where
     [] -> None
     CoreClause sp patterns body : rest -> spec-def-arity-rest (list-length patterns) rest
 
-  spec-collect-clauses :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List CoreClause -> Option (List SizeGraph)
-  spec-collect-clauses callees self-idx arity clauses = case clauses of
+  spec-collect-clauses :: Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List CoreClause -> Option (List SizeGraph)
+  spec-collect-clauses st callees self-idx arity clauses = case clauses of
     [] -> Some []
     CoreClause sp patterns body : rest ->
       let locals = spec-parameters patterns 0 in
       let ctors = spec-parameter-ctors patterns 0 in
-      case spec-collect-term callees self-idx arity locals ctors body of
+      case spec-collect-term st callees self-idx arity locals ctors [] body of
         None -> None
-        Some g1 -> case spec-collect-clauses callees self-idx arity rest of
+        Some g1 -> case spec-collect-clauses st callees self-idx arity rest of
           None -> None
           Some g2 -> Some (g1 <> g2)
 
@@ -270,15 +581,15 @@ module Cinch.Logical where
     [] -> None
     (k, v) : rest -> if k == name then Some v else spec-lookup-callee rest name
 
-  spec-collect-defs :: (String -> Option (Nat, Nat)) -> List CoreDefinition -> Option (List SizeGraph)
-  spec-collect-defs callees defs = case defs of
+  spec-collect-defs :: Store -> (String -> Option (Nat, Nat)) -> List CoreDefinition -> Option (List SizeGraph)
+  spec-collect-defs st callees defs = case defs of
     [] -> Some []
     CoreDefinition sp name sc openings givens private clauses : rest ->
       case callees name of
         None -> None
-        Some (self-idx, arity) -> case spec-collect-clauses callees self-idx arity clauses of
+        Some (self-idx, arity) -> case spec-collect-clauses st callees self-idx arity clauses of
           None -> None
-          Some g1 -> case spec-collect-defs callees rest of
+          Some g1 -> case spec-collect-defs st callees rest of
             None -> None
             Some g2 -> Some (g1 <> g2)
 
@@ -287,19 +598,19 @@ module Cinch.Logical where
     [] -> []
     (CoreDefinition _ name _ _ _ _ _) : rest -> name : spec-def-names rest
 
-  check-specification-scc-reason :: List CoreDefinition -> Option String
-  check-specification-scc-reason defs = case spec-index-defs defs 0 [] [] of
+  check-specification-scc-reason :: Store -> List CoreDefinition -> Option String
+  check-specification-scc-reason st defs = case spec-index-defs defs 0 [] [] of
     None -> Some ""
     Some (entries, arities) ->
       let callees = \name -> spec-lookup-callee entries name in
-      (case spec-collect-defs callees defs of
+      (case spec-collect-defs st callees defs of
         None -> Some ""
         Some graphs -> case sct-verify-witness arities graphs of
           SctOk -> None
           err -> Some (sct-describe-failure (spec-def-names defs) err))
 
-  check-specification-scc :: List CoreDefinition -> Bool
-  check-specification-scc defs = case check-specification-scc-reason defs of
+  check-specification-scc :: Store -> List CoreDefinition -> Bool
+  check-specification-scc st defs = case check-specification-scc-reason st defs of
     None -> True
     Some _ -> False
 
@@ -307,7 +618,7 @@ module Cinch.Logical where
   check-specification definition st = case definition of
     CoreDefinition sp name sc openings givens private clauses ->
       if not (pure-signature (scheme-body sc)) then add-error sp "a spec definition must be pure" st
-      else case check-specification-scc-reason [definition] of
+      else case check-specification-scc-reason st [definition] of
         None -> st
         Some reason -> add-error sp (if reason == "" then "a spec definition must terminate by structural descent and must be pure" else "a spec definition must terminate by structural descent and must be pure: " <> reason) st
 

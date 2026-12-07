@@ -102,6 +102,56 @@ fn mutually_recursive_even_odd_specs_pass_sct() {
 }
 
 #[test]
+fn guarded_nat_arithmetic_ackermann_gcd_and_halving_pass_sct() {
+    let source = r#"module Main where
+  spec countdown :: Nat -> Nat
+  countdown n = if n == 0 then 0 else countdown (n - 1)
+
+  spec nat-ack :: Nat -> Nat -> Nat
+  nat-ack m n =
+    if m == 0 then n + 1
+    else if n == 0 then nat-ack (m - 1) 1
+    else nat-ack (m - 1) (nat-ack m (n - 1))
+
+  spec gcd :: Nat -> Nat -> Nat
+  gcd a b = if b == 0 then a else gcd b (a % b)
+
+  spec log2-nat :: Nat -> Nat
+  log2-nat n = if n <= 1 then 0 else 1 + log2-nat (n / 2)
+
+  main :: Int
+  main = 42
+"#;
+    assert_eq!(run_source(source).unwrap(), 42);
+}
+
+#[test]
+fn higher_order_map_and_foldr_structural_descent_pass_sct() {
+    let source = r#"module Main where
+  data Tree where
+    Node :: Nat -> List Tree -> Tree
+
+  spec sum-nats :: List Nat -> Nat
+  sum-nats xs = case xs of
+    [] -> 0
+    x : rest -> x + sum-nats rest
+
+  spec tree-sum :: Tree -> Nat
+  tree-sum (Node x children) = x + sum-nats (map (\c -> tree-sum c) children)
+
+  spec tree-sum-eta :: Tree -> Nat
+  tree-sum-eta (Node x children) = x + sum-nats (map tree-sum-eta children)
+
+  spec tree-count :: Tree -> Nat
+  tree-count (Node _ children) = 1 + foldr (\c acc -> tree-count c + acc) 0 children
+
+  main :: Int
+  main = 42
+"#;
+    assert_eq!(run_source(source).unwrap(), 42);
+}
+
+#[test]
 fn non_terminating_multi_arg_and_swapped_and_mutual_cycles_are_rejected() {
     refuses(
         "reset-without-decrease",
@@ -202,5 +252,29 @@ fn non_terminating_multi_arg_and_swapped_and_mutual_cycles_are_rejected() {
   main = 0
 "#,
         &["must terminate", "idempotent call cycle", "param#0 -> param#0 (<=)"],
+    );
+
+    refuses_all(
+        "unguarded-nat-div-is-rejected",
+        r#"module Main where
+  spec bad-div :: Nat -> Nat
+  bad-div n = bad-div (n / 2)
+
+  main :: Int
+  main = 0
+"#,
+        &["must terminate", "idempotent call cycle"],
+    );
+
+    refuses_all(
+        "signed-int-subtraction-is-rejected",
+        r#"module Main where
+  spec bad-int :: Int -> Int
+  bad-int n = if n == 0 then 0 else bad-int (n - 1)
+
+  main :: Int
+  main = 0
+"#,
+        &["must terminate", "idempotent call cycle"],
     );
 }
