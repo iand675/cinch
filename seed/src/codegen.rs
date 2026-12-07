@@ -18200,7 +18200,8 @@ int main(void) {{
             assert!(!ir.contains("@llvm.global_ctors"));
             assert!(m["constructors"].as_object().unwrap().keys().any(|k| k.contains("StrBuf")));
             let string_iface = ifaces.iter().find(|i| i.module == "Data.String").unwrap();
-            assert!(string_iface.exports.types.iter().all(|t| t.ctors.iter().all(|c| c.name != "StrBuf")));
+            assert!(string_iface.exports.types.iter().all(|t| t.ctors.iter().filter(|c| !c.private).all(|c| c.name != "StrBuf")));
+            assert!(string_iface.exports.types.iter().any(|t| t.name == "String" && t.ctors.iter().any(|c| c.name == "StrBuf" && c.private)));
             // Blocks describe themselves: the consumer registers no table.
             let mut consumer = "declare void @cinch_reclaim_enable()\n".to_string();
             consumer.push_str(APPLY_DEF);

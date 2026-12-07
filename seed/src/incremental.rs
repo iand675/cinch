@@ -320,7 +320,7 @@ fn surface_rows(iface: &Iface, id: &str) -> String {
                 }
             }
         }
-        for c in &t.ctors {
+        for c in t.ctors.iter().filter(|c| !c.private) {
             if local == c.name {
                 out.push_str(&format!("ctor|{}|{}|{:?}|{:?}", c.name, c.tag, c.fields, c.erased));
                 // Matching an unboxed constructor binds its payload directly.
@@ -454,7 +454,7 @@ pub fn item_ids_from(iface: &Iface, module: &str) -> Vec<String> {
     }
     for t in &iface.exports.types {
         out.push(item_id(ItemKind::Type, module, &t.name));
-        for c in &t.ctors {
+        for c in t.ctors.iter().filter(|c| !c.private) {
             out.push(item_id(ItemKind::Value, module, &c.name));
         }
     }
@@ -1689,7 +1689,7 @@ impl Session {
         }
         for t in &iface.exports.types {
             out.push(item_id(ItemKind::Type, module, &t.name));
-            for c in &t.ctors {
+            for c in t.ctors.iter().filter(|c| !c.private) {
                 out.push(item_id(ItemKind::Value, module, &c.name));
             }
         }
@@ -2442,7 +2442,7 @@ impl Session {
                 out.insert(v.symbol.clone(), item_id(ItemKind::Value, m, &v.name));
             }
             for t in &iface.exports.types {
-                for c in &t.ctors {
+                for c in t.ctors.iter().filter(|c| !c.private) {
                     out.insert(format!("{m}.{}", c.name), item_id(ItemKind::Value, m, &c.name));
                 }
             }
@@ -2499,7 +2499,7 @@ impl Session {
             }
         }
         for t in &iface.exports.types {
-            for c in &t.ctors {
+            for c in t.ctors.iter().filter(|c| !c.private) {
                 let sym = format!("{module}.{}", c.name);
                 if let Some(id) = consider(&sym, item_id(ItemKind::Value, &module, &c.name)) {
                     return Some(id);
@@ -2612,7 +2612,7 @@ impl Session {
                         if item_id(ItemKind::Type, m, &t.name) != id {
                             continue;
                         }
-                        for c in &t.ctors {
+                        for c in t.ctors.iter().filter(|c| !c.private) {
                             let ctor_id = item_id(ItemKind::Value, m, &c.name);
                             g.insert_edge(&ctor_id, &id, EdgeKind::Surface);
                         }
@@ -2694,7 +2694,7 @@ impl Session {
                     item_id(ItemKind::Type, m, &t.name),
                     ItemKind::Type,
                 ));
-                for c in &t.ctors {
+                for c in t.ctors.iter().filter(|c| !c.private) {
                     out.entry(c.name.clone()).or_default().push((
                         item_id(ItemKind::Value, m, &c.name),
                         ItemKind::Value,

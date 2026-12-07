@@ -500,8 +500,7 @@ module Cinch.Infer.Temporal where
       if total <= 1 then merge-body-outcomes (check-body-work-batch classes kinds families env clauses st work []) backwards st
       else
         let chunks = chunk-list (tuning-chunk-size tuning total) work in
-        -- Per-module `.cpk` compilation treats opaque ADTs with non-scalar fields inside UType/TypeContext as non-Share.
-        let batches = map (\batch -> check-body-work-batch classes kinds families env clauses st batch []) chunks in
+        let batches = parMap (\batch -> check-body-work-batch classes kinds families env clauses st batch []) chunks in
         merge-body-outcomes (flatten-lists batches) backwards st
   finish-binding :: Store -> CheckedBinding -> CheckedBinding
   finish-binding st b = case b of
@@ -576,8 +575,7 @@ module Cinch.Infer.Temporal where
     if total <= 1 then apply-core-errors (check-core-batch globals definitions []) st
     else
       let chunks = chunk-list (tuning-chunk-size tuning total) definitions in
-      -- Per-module `.cpk` compilation treats opaque ADTs with non-scalar fields inside TypingContext as non-Share.
-      let batches = map (\batch -> check-core-batch globals batch []) chunks in
+      let batches = parMap (\batch -> check-core-batch globals batch []) chunks in
       apply-core-errors (flatten-lists batches) st
   check-field-globals :: TypingContext -> List CoreDictionaryField -> Store -> Store
   check-field-globals globals fields st = case fields of [] -> st; field : rest -> check-field-globals globals rest (check-core-closed globals [field.field-definition] st)

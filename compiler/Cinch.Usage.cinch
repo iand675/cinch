@@ -10,7 +10,7 @@ module Cinch.Usage where
   import Cinch.Parse.Type (parse-scheme)
   import Cinch.Load (nominal-owner)
   import Cinch.Nominal (interface-global, nominal-entry-valid, global-data-core-list, global-data-core-option)
-  import Cinch.Builtin (cell-type-name)
+  import Cinch.Builtin (array-type-name, cell-type-name)
   import Cinch.ExportType (export-global, export-parameters)
   import Cinch.Document
   import Text.Parse (ParseOutcome, Parsed)
@@ -19,8 +19,8 @@ module Cinch.Usage where
   import Effect.Sequencing (ResultSequencing, OptionSequencing)
   import Relation.Eq (Eq)
 
-  export UsageShape, Eq_UsageShape, usage-single-field, usage-fields-for, read-usage-shape, usage-fields-json
-  export usage-equal, usage-shape-closed, prepare-usage-shape
+  export UsageShape, Eq_UsageShape, usage-single-field, usage-fields-for, read-usage-shape, usage-fields-json, usage-fields-json-with-nominals
+  export usage-equal, usage-shape-closed, prepare-usage-shape, usage-json-references
   export UsageConstructor, usage-constructor-claims, usage-constructor-key, usage-constructor-agrees
 
   -- | A validated field table supplies no source constructor names, descriptors, tags or bodies.
@@ -103,35 +103,73 @@ module Cinch.Usage where
       && automatic == first.only && role == kind-text (first.kind) && binding-syntax-matches rest more
     other -> False
 
+  has-dot-chars :: List Char -> Bool
+  has-dot-chars cs = case cs of [] -> False; c : rest -> char-code c == 46 || has-dot-chars rest
+
+  has-dot :: String -> Bool
+  has-dot name = has-dot-chars (unpack name)
+
+  usage-args-kind :: List Kind -> Kind
+  usage-args-kind ks = case ks of [] -> KType; first : rest -> KFun first (usage-args-kind rest)
+
+  usage-app-args :: using (seq :: OptionSequencing) => List Quant -> TypeExpr -> Option (List (UType, Kind))
+  usage-app-args params args = case args of
+    TArgsEnd sp -> Some []
+    TArg sp first rest -> case first of
+      TName at region -> (case parameter region params of
+        Some bound | kind-equal (bound.kind) KRegion -> do
+          more <- usage-app-args params rest
+          Some ((UBound (bound.id) (bound.name) KRegion, KRegion) : more)
+        other -> do
+          carrier <- field-type params first
+          more <- usage-app-args params rest
+          Some ((carrier, KType) : more))
+      other -> do
+        carrier <- field-type params first
+        more <- usage-app-args params rest
+        Some ((carrier, KType) : more)
+    other -> None
+
+  usage-arg-kinds :: List (UType, Kind) -> List Kind
+  usage-arg-kinds items = case items of [] -> []; (ty, k) : rest -> k : (usage-arg-kinds rest)
+
+  apply-usage-args :: UType -> List (UType, Kind) -> UType
+  apply-usage-args head items = case items of [] -> head; (ty, k) : rest -> apply-usage-args (UApp head ty) rest
+
   -- Keep the actual defining identity. Instantiation looks up structural
   -- properties of the container and its element in the checked context.
   usage-container :: String -> Option String
-  usage-container name = if cell-type-name name then Some name
+  usage-container name = if cell-type-name name || array-type-name name then Some name
     else if name == "Data.Core.List" then Some (global-data-core-list)
     else if name == "Data.Core.Option" then Some (global-data-core-option)
     else None
 
-  -- | Decode only closed first-order fields with actual kernel carrier kinds.
+  -- | Decode only closed first-order fields with actual kernel or nominal carrier kinds.
   field-type :: using (seq :: OptionSequencing) => List Quant -> TypeExpr -> Option UType
   field-type params syntax = case syntax of
     TName sp name -> (case parameter name params of
       Some bound -> if kind-equal bound.kind KType then Some (UBound bound.id bound.name KType) else None
-      None -> if scalar name then Some (UCon name KType) else None)
+      None -> if scalar name then Some (UCon name KType)
+        else if has-dot name then Some (UCon (interface-global name) KType)
+        else None)
     TTuple sp fields -> do
       values <- field-types params fields
       Some (UTuple values)
-    TApp sp (TName at name) (TArg arg value (TArgsEnd end)) -> do
+    TApp sp (TName at name) (TArg arg (TName rt region) (TArg vt value (TArgsEnd end))) | name == "Ref" || name == "Mut" -> do
+      bound <- parameter region params
+      carrier <- field-type params value
+      if kind-equal bound.kind KRegion then
+        Some (UApp (UApp (UCon name borrow-constructor-kind) (UBound bound.id bound.name KRegion)) carrier)
+        else None
+    TApp sp (TName at name) (TArg arg value (TArgsEnd end)) | (case usage-container name of Some _ -> True; None -> False) -> do
       owner <- usage-container name
       carrier <- field-type params value
       Some (UApp (UCon owner (KFun KType KType)) carrier)
-    TApp sp (TName at name) (TArg arg (TName rt region) (TArg vt value (TArgsEnd end))) ->
-      if name == "Ref" || name == "Mut" then do
-        bound <- parameter region params
-        carrier <- field-type params value
-        if kind-equal bound.kind KRegion then
-          Some (UApp (UApp (UCon name borrow-constructor-kind) (UBound bound.id bound.name KRegion)) carrier)
-          else None
-      else None
+    TApp sp (TName at name) args | has-dot name -> do
+      decoded <- usage-app-args params args
+      case decoded of
+        [] -> None
+        first : rest -> Some (apply-usage-args (UCon (interface-global name) (usage-args-kind (usage-arg-kinds decoded))) decoded)
     other -> None
 
   -- | Decode every tuple member; an unsupported member never becomes an empty successful shape.
@@ -230,12 +268,34 @@ module Cinch.Usage where
   decode-usage-fields :: UsageHeader -> Result String (List (String, List UType))
   decode-usage-fields (UsageHeader owner symbol params rows) = decoded-constructors owner params rows
 
+  usage-type-nominals-known :: (String -> Option Kind) -> UType -> Bool
+  usage-type-nominals-known kinds ty = case ty of
+    UCon name expected ->
+      if scalar name || cell-type-name name || array-type-name name || name == "Ref" || name == "Mut" then True
+      else declared-owner-kind name expected kinds
+    UBound _ _ _ -> True
+    UApp first last -> usage-type-nominals-known kinds first && usage-type-nominals-known kinds last
+    UTuple fields -> usage-type-nominals-known kinds fields
+    UArg first rest -> usage-type-nominals-known kinds first && usage-type-nominals-known kinds rest
+    UEnd -> True
+    other -> False
+
+  usage-fields-nominals-known :: (String -> Option Kind) -> List UType -> Bool
+  usage-fields-nominals-known kinds fields = case fields of
+    [] -> True
+    first : rest -> usage-type-nominals-known kinds first && usage-fields-nominals-known kinds rest
+
+  usage-constructors-nominals-known :: (String -> Option Kind) -> List (String, List UType) -> Bool
+  usage-constructors-nominals-known kinds rows = case rows of
+    [] -> True
+    (name, fields) : rest -> usage-fields-nominals-known kinds fields && usage-constructors-nominals-known kinds rest
+
   admit-usage-header :: using (seq :: ResultSequencing String) => UsageHeader -> (Unit -> Result String (List (String, List UType))) -> (String -> Option Kind) -> Result String UsageShape
   admit-usage-header (UsageHeader owner symbol params rows) fields kinds =
     if not (declared-owner-kind symbol (kind-arrow params) kinds) then Err "ownership owner kind disagrees with its defining header"
     else do
       checked <- fields ()
-      Ok (UsageShape symbol params checked)
+      if usage-constructors-nominals-known kinds checked then Ok (UsageShape symbol params checked) else Err "ownership field references an unknown or mismatched nominal"
 
   -- | Compare the full defining kind before field instantiation, including erased Region roles.
   declared-owner-kind :: String -> Kind -> (String -> Option Kind) -> Bool
@@ -407,32 +467,70 @@ module Cinch.Usage where
       (if kind-equal role (first.kind) then Some name else None) else bound-name id role rest more
     other -> None
 
+  unwrap-usage-spine :: UType -> List UType -> (UType, List UType)
+  unwrap-usage-spine ty args = case ty of
+    UApp first last -> unwrap-usage-spine first (last : args)
+    other -> (ty, args)
+
+  checked-nominal-args :: Bool -> List Quant -> List (String, String, Bool) -> List UType -> Option (List (String, Kind))
+  checked-nominal-args allow-nominals params names args = case args of
+    [] -> Some []
+    first : rest -> case first of
+      UBound id region KRegion -> (case (bound-name id KRegion params names, checked-nominal-args allow-nominals params names rest) of
+        (Some rname, Some more) -> Some ((rname, KRegion) : more)
+        other -> None)
+      other -> (case (checked-field allow-nominals params names first, checked-nominal-args allow-nominals params names rest) of
+        (Some text, Some more) -> Some ((text, KType) : more)
+        other -> None)
+
+  checked-arg-kinds :: List (String, Kind) -> List Kind
+  checked-arg-kinds items = case items of [] -> []; (text, k) : rest -> k : (checked-arg-kinds rest)
+
+  checked-arg-words :: List (String, Kind) -> String
+  checked-arg-words items = case items of [] -> ""; (text, k) : rest -> string-concat-all [" ", text, checked-arg-words rest]
+
   -- | Print only the same closed first-order carriers accepted by the ownership reader.
-  checked-field :: List Quant -> List (String, String, Bool) -> UType -> Option String
-  checked-field params names ty = case ty of
-    UCon name KType -> if scalar name then Some name else None
-    UBound id name KType -> bound-name id KType params names
-    UTuple fields -> (case checked-tuple params names fields of Some text -> Some (string-concat-all ["(", text, ")"]); None -> None)
-    UApp (UCon name kind) carrier -> if kind-equal kind (KFun KType KType) then
+  checked-field :: Bool -> List Quant -> List (String, String, Bool) -> UType -> Option String
+  checked-field allow-nominals params names ty = case ty of
+    UCon name KType -> if scalar name then Some name else if allow-nominals then
       (case export-global name of
-        Ok public -> (case usage-container public of
-          Some container -> (case checked-field params names carrier of
-            Some value -> Some (string-concat-all ["(", public, " ", value, ")"])
-            None -> None)
+        Ok public | has-dot public -> Some public
+        other -> None)
+      else None
+    UBound id name KType -> bound-name id KType params names
+    UTuple fields -> (case checked-tuple allow-nominals params names fields of Some text -> Some (string-concat-all ["(", text, ")"]); None -> None)
+    UApp first last -> case unwrap-usage-spine ty [] of
+      (UCon name kind, [UBound id region KRegion, carrier]) | (name == "Ref" || name == "Mut") && kind-equal kind borrow-constructor-kind ->
+        (case (bound-name id KRegion params names, checked-field allow-nominals params names carrier) of
+          (Some rname, Some value) -> Some (string-concat-all ["(", name, " ", rname, " ", value, ")"])
           other -> None)
-        Err text -> None) else None
-    UApp (UApp (UCon name kind) (UBound id region KRegion)) carrier ->
-      if (name == "Ref" || name == "Mut") && kind-equal kind borrow-constructor-kind then
-        (case (bound-name id KRegion params names, checked-field params names carrier) of
-          (Some region, Some value) -> Some (string-concat-all ["(", name, " ", region, " ", value, ")"])
-          other -> None) else None
+      (UCon name kind, [carrier]) | kind-equal kind (KFun KType KType) ->
+        (case export-global name of
+          Ok public -> (case usage-container public of
+            Some container -> (case checked-field allow-nominals params names carrier of
+              Some value -> Some (string-concat-all ["(", public, " ", value, ")"])
+              None -> None)
+            None -> if allow-nominals && has-dot public then
+              (case checked-field allow-nominals params names carrier of
+                Some value -> Some (string-concat-all ["(", public, " ", value, ")"])
+                None -> None)
+              else None)
+          Err text -> None)
+      (UCon name kind, args) | allow-nominals ->
+        (case export-global name of
+          Ok public | has-dot public -> (case checked-nominal-args allow-nominals params names args of
+            Some rendered | kind-equal kind (usage-args-kind (checked-arg-kinds rendered)) ->
+              Some (string-concat-all ["(", public, checked-arg-words rendered, ")"])
+            other -> None)
+          other -> None)
+      other -> None
     other -> None
 
   -- | Preserve every tuple component; callbacks, hidden indices and unsupported fields yield no proof.
-  checked-tuple :: List Quant -> List (String, String, Bool) -> UType -> Option String
-  checked-tuple params names fields = case fields of
+  checked-tuple :: Bool -> List Quant -> List (String, String, Bool) -> UType -> Option String
+  checked-tuple allow-nominals params names fields = case fields of
     UEnd -> Some ""
-    UArg first rest -> (case (checked-field params names first, checked-tuple params names rest) of
+    UArg first rest -> (case (checked-field allow-nominals params names first, checked-tuple allow-nominals params names rest) of
       (Some value, Some more) -> Some (string-concat-all [value, (case rest of UEnd -> ""; other -> ", "), more])
       other -> None)
     other -> None
@@ -458,12 +556,12 @@ module Cinch.Usage where
     other -> False
 
   -- | Export all ordinary fields and refuse constrained, erased, dependent or effectful constructor arrows.
-  checked-fields :: String -> List Quant -> List (String, String, Bool) -> UType -> Option Json
-  checked-fields owner params names ty = case ty of
-    UFun first rest -> (case (checked-field params names first, checked-fields owner params names rest) of
+  checked-fields :: Bool -> String -> List Quant -> List (String, String, Bool) -> UType -> Option Json
+  checked-fields allow-nominals owner params names ty = case ty of
+    UFun first rest -> (case (checked-field allow-nominals params names first, checked-fields allow-nominals owner params names rest) of
       (Some field, Some more) -> Some (JArr (JStr field) more)
       other -> None)
-    UPi id name first (URow UEnd) rest -> (case (checked-field params names first, checked-fields owner params names rest) of
+    UPi id name first (URow UEnd) rest -> (case (checked-field allow-nominals params names first, checked-fields allow-nominals owner params names rest) of
       (Some field, Some more) -> Some (JArr (JStr field) more)
       other -> None)
     other -> if checked-result owner params ty then Some JArrEnd else None
@@ -477,26 +575,56 @@ module Cinch.Usage where
   result-words params = case params of [] -> ""; (name, kind, automatic) : rest -> string-concat-all [" ", name, result-words rest]
 
   -- | Emit one usage-only row per actual constructor; one unsupported constructor suppresses the entire proof.
-  checked-constructors :: String -> String -> List Quant -> List (String, String, Bool) -> List CoreConstructor -> Option Json
-  checked-constructors owner identity params names constructors = case constructors of
+  checked-constructors :: Bool -> String -> String -> List Quant -> List (String, String, Bool) -> List CoreConstructor -> Option Json
+  checked-constructors allow-nominals owner identity params names constructors = case constructors of
     [] -> Some JArrEnd
     first : rest -> let scheme = first.constructor-scheme in
       (case scheme-requirements scheme of
         requirement : more -> None
-        [] -> (case (constructor-pairs (scheme-params scheme) params (scheme-body scheme), export-global (first.constructor-name), checked-constructors owner identity params names rest) of
+        [] -> (case (constructor-pairs (scheme-params scheme) params (scheme-body scheme), export-global (first.constructor-name), checked-constructors allow-nominals owner identity params names rest) of
           (Some pairs, Ok name, Some more) -> if nominal-owner name /= nominal-owner identity then None else
-            (case checked-fields owner params names (substitute-bound pairs (scheme-body scheme)) of
+            (case checked-fields allow-nominals owner params names (substitute-bound pairs (scheme-body scheme)) of
               Some fields -> Some (JArr (JObj "identity" (JStr name) (JObj "fields" fields (JObj "result" (JStr (result-text identity names)) JObjEnd))) more)
               None -> None)
           other -> None))
 
   -- | Derive optional ownership facts only from a complete checked source datatype, never an opaque import.
-  usage-fields-json :: CoreData -> Option Json
-  usage-fields-json declaration = case (core-data-constructors declaration, export-global (core-data-name declaration), export-parameters (core-data-params declaration)) of
+  usage-fields-json-mode :: Bool -> CoreData -> Option Json
+  usage-fields-json-mode allow-nominals declaration = case (core-data-constructors declaration, export-global (core-data-name declaration), export-parameters (core-data-params declaration)) of
     (first : rest, Ok identity, Ok names) -> if valid-roles names then
-      checked-constructors (core-data-name declaration) identity (core-data-params declaration) names (first : rest) else None
+      checked-constructors allow-nominals (core-data-name declaration) identity (core-data-params declaration) names (first : rest) else None
     other -> None
+
+  usage-fields-json :: CoreData -> Option Json
+  usage-fields-json declaration = usage-fields-json-mode False declaration
+
+  usage-fields-json-with-nominals :: CoreData -> Option Json
+  usage-fields-json-with-nominals declaration = usage-fields-json-mode True declaration
 
   -- | Keep the first proof tier restricted to explicitly representable Type and Region parameters.
   valid-roles :: List (String, String, Bool) -> Bool
   valid-roles params = case params of [] -> True; (name, role, automatic) : rest -> (role == "Type" || role == "Region") && valid-roles rest
+
+  usage-sep-char :: Char -> Bool
+  usage-sep-char c = let code = char-code c in code == 32 || code == 40 || code == 41 || code == 44
+
+  usage-field-tokens :: List Char -> List Char -> List String -> List String
+  usage-field-tokens chars cur acc = case chars of
+    [] -> (case cur of
+      [] -> acc
+      other -> let tok = pack (reverse cur) in if has-dot tok then tok : acc else acc)
+    c : rest -> if usage-sep-char c then
+      (case cur of
+        [] -> usage-field-tokens rest [] acc
+        other -> let tok = pack (reverse cur) in usage-field-tokens rest [] (if has-dot tok then tok : acc else acc))
+      else usage-field-tokens rest (c : cur) acc
+
+  usage-fields-refs :: Json -> List String -> List String
+  usage-fields-refs rows acc = case rows of
+    JArr (JStr spelling) rest -> usage-fields-refs rest (usage-field-tokens (unpack spelling) [] acc)
+    other -> acc
+
+  usage-json-references :: Json -> List String
+  usage-json-references rows = case rows of
+    JArr row rest -> usage-fields-refs (field "fields" row) (usage-json-references rest)
+    other -> []

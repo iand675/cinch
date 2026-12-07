@@ -26458,23 +26458,44 @@ impl Checker {
                                 .iter()
                                 .map(|f| Checker::subst_ty(f, &map).to_string())
                                 .collect::<Vec<_>>();
-                            // A constructor is surface exactly when it
-                            // is a named entry of the export set
-                            // (D143's rule), recorded under its
-                            // exported spelling. Unnamed constructors
-                            // (module-private like `StrBuf`, D298)
-                            // must not leak through the export table
-                            // to importing modules.
-                            for &ctor_local in aliases.get(&(d.module.as_str(), cname.as_str())).into_iter().flatten() {
-                                ctors.push(CtorExport {
-                                    name: ctor_local.to_owned(),
-                                    symbol: format!("{}.{}", d.module, cname),
-                                    scheme: render_scheme(&v.scheme),
-                                    resolved: self.resolved_interface_scheme(&d.module, cname),
-                                    tag: *tag as u64,
-                                    fields: fields.clone(),
-                                    erased: field_erased.clone(),
-                                });
+                            // Public constructors are emitted under each
+                            // exported spelling (D143). Non-exported
+                            // constructors (e.g. `StrBuf`) are retained with
+                            // `private: true` so downstream compilers can
+                            // reason about layout, Share, and exhaustiveness
+                            // while surface resolution keeps them hidden.
+                            let exported_aliases: Vec<&str> = aliases
+                                .get(&(d.module.as_str(), cname.as_str()))
+                                .into_iter()
+                                .flatten()
+                                .copied()
+                                .collect();
+                            if exported_aliases.is_empty() {
+                                if !codata {
+                                    ctors.push(CtorExport {
+                                        name: cname.clone(),
+                                        symbol: format!("{}.{}", d.module, cname),
+                                        scheme: render_scheme(&v.scheme),
+                                        resolved: self.resolved_interface_scheme(&d.module, cname),
+                                        tag: *tag as u64,
+                                        fields: fields.clone(),
+                                        erased: field_erased.clone(),
+                                        private: true,
+                                    });
+                                }
+                            } else {
+                                for ctor_local in exported_aliases {
+                                    ctors.push(CtorExport {
+                                        name: ctor_local.to_owned(),
+                                        symbol: format!("{}.{}", d.module, cname),
+                                        scheme: render_scheme(&v.scheme),
+                                        resolved: self.resolved_interface_scheme(&d.module, cname),
+                                        tag: *tag as u64,
+                                        fields: fields.clone(),
+                                        erased: field_erased.clone(),
+                                        private: false,
+                                    });
+                                }
                             }
                         }
                     }

@@ -155,7 +155,9 @@ impl Signatures {
             }
             for ty in &iface.exports.types {
                 for ctor in &ty.ctors {
-                    signatures.insert(format!("{}.{}", iface.module, ctor.name), &ctor.scheme);
+                    if !ctor.private {
+                        signatures.insert(format!("{}.{}", iface.module, ctor.name), &ctor.scheme);
+                    }
                 }
             }
         }

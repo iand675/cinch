@@ -836,6 +836,9 @@ fn interface_index(iface: Option<&Value>) -> HashMap<Vec<String>, InterfaceEntry
             );
             if let Some(ctors) = ty.get("ctors").and_then(Value::as_array) {
                 for ctor in ctors {
+                    if ctor.get("private").and_then(Value::as_bool).unwrap_or(false) {
+                        continue;
+                    }
                     let ctor_name = json_str(ctor, "name");
                     let ctor_id = ctor.get("symbol").and_then(Value::as_str).map(str::to_string)
                         .unwrap_or_else(|| format!("{module}.{name}.{ctor_name}"));

@@ -425,6 +425,7 @@ pub struct CtorExport {
     pub tag: u64,
     pub fields: Vec<String>,
     pub erased: Vec<bool>,
+    pub private: bool,
 }
 
 /// A scheme whose nominal occurrences were resolved at the definition site.
@@ -1061,7 +1062,7 @@ impl Iface {
                         (
                             "ctors",
                             JsonValue::arr(&t.ctors, |c| {
-                                JsonValue::obj([
+                                let mut row = JsonValue::obj([
                                     ("name", (&c.name).into()),
                                     ("symbol", (&c.symbol).into()),
                                     ("scheme", (&c.scheme).into()),
@@ -1069,7 +1070,13 @@ impl Iface {
                                     ("tag", c.tag.into()),
                                     ("fields", (&c.fields).into()),
                                     ("erased", (&c.erased).into()),
-                                ])
+                                ]);
+                                if c.private {
+                                    if let JsonValue::Obj(map) = &mut row {
+                                        map.insert("private".into(), JsonValue::Bool(true));
+                                    }
+                                }
+                                row
                             }),
                         ),
                         ("fields", (&t.fields).into()),
@@ -1493,6 +1500,10 @@ impl Iface {
                         .iter()
                         .map(|e| e.as_bool().map_err(|p| p))
                         .collect::<Result<Vec<_>, _>>()?,
+                    private: match co.get("private") {
+                        Some(v) => v.as_bool()?,
+                        None => false,
+                    },
                 });
             }
             let exported = TypeExport {
@@ -3056,6 +3067,7 @@ mod tests {
                     tag: 0,
                     fields: vec!["a".into()],
                     erased: vec![false],
+                    private: false,
                 },
                 CtorExport {
                     name: "Node".into(),
@@ -3065,6 +3077,7 @@ mod tests {
                     tag: 1,
                     fields: vec!["Tree a".into(), "Tree a".into()],
                     erased: vec![false, false],
+                    private: false,
                 },
             ],
             fields: vec![],
@@ -3218,6 +3231,54 @@ mod tests {
     }
 
     /// Optional field evidence retains complete constructor coverage without changing public visibility.
+    #[test]
+    fn private_constructor_round_trips_in_interface() {
+        let mut iface = Iface::new("Boxes", "checked-source");
+        let parameters = vec![ParameterExport { name: "a".into(), kind: "Type".into(), implicit: false }];
+        iface.exports.types.push(TypeExport {
+            name: "Boxed".into(),
+            identity: "Boxes.Boxed".into(),
+            params: vec!["a".into()],
+            parameters,
+            kind: "data".into(),
+            ctors: vec![
+                CtorExport {
+                    name: "PublicBox".into(),
+                    symbol: "Boxes.PublicBox".into(),
+                    scheme: "forall a. a -> Boxed a".into(),
+                    resolved: None,
+                    tag: 0,
+                    fields: vec!["a".into()],
+                    erased: vec![false],
+                    private: false,
+                },
+                CtorExport {
+                    name: "HiddenBox".into(),
+                    symbol: "Boxes.HiddenBox".into(),
+                    scheme: "forall a. a -> Boxed a".into(),
+                    resolved: None,
+                    tag: 1,
+                    fields: vec!["a".into()],
+                    erased: vec![false],
+                    private: true,
+                },
+            ],
+            ownership: None,
+            fields: vec![],
+            refinement: None,
+            capability: false,
+        });
+        let text = iface.to_json();
+        assert!(text.contains("\"private\":true"), "private ctor must serialize private flag");
+        assert!(!text.contains("\"private\":false"), "public ctor must omit private flag");
+        let decoded = Iface::from_json(&text).expect("round-trip private constructor");
+        assert_eq!(decoded, iface);
+        assert!(!decoded.exports.types[0].ctors[0].private);
+        assert!(decoded.exports.types[0].ctors[1].private);
+        let bad = text.replace("\"private\":true", "\"private\":1");
+        assert!(Iface::from_json(&bad).is_err(), "non-boolean private flag must be rejected");
+    }
+
     #[test]
     fn private_usage_contract_round_trips_without_public_constructors() {
         let mut iface = Iface::new("Cells", "checked-source");

@@ -304,9 +304,15 @@ module Cinch.Load where
     JArr (JStr name) rest -> (name, kind, identity) : (named-exports rest kind identity)
     other -> []
 
+  ctor-private :: Json -> Bool
+  ctor-private row = case field "private" row of
+    JBool True -> True
+    other -> False
+
   ctor-exports :: Json -> List (String, String, String)
   ctor-exports rows = case rows of
-    JArr row rest -> (text (field "name" row), "constructor", text (field "symbol" row)) : (ctor-exports rest)
+    JArr row rest -> if ctor-private row then ctor-exports rest
+      else (text (field "name" row), "constructor", text (field "symbol" row)) : (ctor-exports rest)
     other -> []
 
   type-exports :: Json -> List (String, String, String)
@@ -446,7 +452,8 @@ module Cinch.Load where
 
   constructor-rows :: String -> Json -> HashMap String Json -> HashMap String Json
   constructor-rows kind rows acc = if kind == "codata" then acc else case rows of
-    JArr entry rest -> hash-map-insert (text (field "symbol" entry)) entry (constructor-rows kind rest acc)
+    JArr entry rest -> if ctor-private entry then constructor-rows kind rest acc
+      else hash-map-insert (text (field "symbol" entry)) entry (constructor-rows kind rest acc)
     other -> acc
 
   method-table :: Json -> HashMap String Json
@@ -538,17 +545,26 @@ module Cinch.Load where
     JArrEnd -> case names of JArrEnd -> True; other -> False
     other -> False
 
-  ctors-valid :: Option PackedBodyTable -> Json -> List String -> Bool
-  ctors-valid bodies rows seen = case rows of
+  ctor-private-field-valid :: Json -> Bool
+  ctor-private-field-valid row = not (has-field "private" row) || (case field "private" row of JBool b -> True; other -> False)
+
+  ctors-valid :: Option PackedBodyTable -> Json -> List String -> List String -> Bool
+  ctors-valid bodies rows seen-public seen-private = case rows of
     JArr row rest ->
       let name = text (field "name" row) in
-      string-length name > 0 && not (member name seen)
-      && string-length (text (field "symbol" row)) > 0
+      let symbol = text (field "symbol" row) in
+      let is-private = ctor-private row in
+      let unique-ok = if is-private then not (member symbol seen-private) else not (member name seen-public) in
+      let next-public = if is-private then seen-public else name : seen-public in
+      let next-private = if is-private then symbol : seen-private else seen-private in
+      string-length name > 0 && unique-ok
+      && string-length symbol > 0
       && string-length (text (field "scheme" row)) > 0 && nat-p (field "tag" row)
+      && ctor-private-field-valid row
       && resolved-entry-valid row && measure-bodies-valid bodies (resolved-measures row)
       && strings-p (field "fields" row) && bools-p (field "erased" row)
       && array-length (field "fields" row) == array-length (field "erased" row)
-      && ctors-valid bodies rest (name : seen)
+      && ctors-valid bodies rest next-public next-private
     JArrEnd -> True
     other -> False
 
@@ -572,7 +588,7 @@ module Cinch.Load where
     string-length (text (field "identity" row)) > 0
     && member kind ["data", "record", "codata", "opaque", "refinement", "signature", "type_family", "effect"]
     && parameters-valid (field "parameters" row) (field "params" row) []
-    && ctors-valid bodies (field "ctors" row) [] && strings-p (field "fields" row)
+    && ctors-valid bodies (field "ctors" row) [] [] && strings-p (field "fields" row)
     && ownership-header-valid row
     && (if kind == "codata" then
       (case field "ctors" row of JArr observation JArrEnd -> record-contract-valid row && (case field "resolved" observation of JNull -> False; other -> True); other -> False)

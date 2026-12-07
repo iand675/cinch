@@ -138,7 +138,15 @@ fn mvar_rows_preserve_kernel_and_public_capability_contracts() {
         .iter()
         .find(|row| row.name == "MVar")
         .unwrap();
-    assert!(public_type.ctors.is_empty() && reexported_type.ctors.is_empty());
+    assert!(
+        public_type.ctors.iter().all(|c| c.private)
+            && reexported_type.ctors.iter().all(|c| c.private)
+            && public_type.ctors.iter().any(|c| c.symbol == "MVarOwner.MkMVar" && c.private)
+            && reexported_type.ctors.iter().any(|c| c.symbol == "MVarOwner.MkMVar" && c.private),
+        "MVar should expose no public constructors while retaining private MkMVar: public={:?}, reexported={:?}",
+        public_type.ctors,
+        reexported_type.ctors
+    );
     let proof = public_type
         .ownership
         .as_ref()
@@ -1304,7 +1312,12 @@ fn omit_optional_private_usage(value: &mut serde_json::Value) {
         serde_json::Value::Object(row) => {
             if row.contains_key("identity") && row.contains_key("parameters") {
                 if row.contains_key("constructors") { row.remove("usage"); }
-                if row.contains_key("ctors") { row.remove("ownership"); }
+                if row.contains_key("ctors") {
+                    row.remove("ownership");
+                    if let Some(serde_json::Value::Array(ctors)) = row.get_mut("ctors") {
+                        ctors.retain(|c| !c.get("private").and_then(|v| v.as_bool()).unwrap_or(false));
+                    }
+                }
             }
             for value in row.values_mut() { omit_optional_private_usage(value); }
         }

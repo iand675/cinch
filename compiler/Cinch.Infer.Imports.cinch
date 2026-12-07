@@ -1260,6 +1260,7 @@ module Cinch.Infer.Imports where
               Some fields -> Some (RecordShape name (record-labels fields) (Some fields))
               None -> None)
           else if variety == "record" && runtime-constructors-complete name (field "ctors" metadata)
+            && (case field "private" constructor of JBool True -> False; other -> True)
             && (case field "symbol" constructor of JStr symbol -> name == interface-global symbol; other -> False) then
             Some (RecordShape name (record-context-names (field "fields" metadata)) None)
           else None

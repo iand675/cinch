@@ -957,25 +957,78 @@ impl Checker {
         })
     }
 
+    fn is_unexported_type(&self, module: &str, name: &str) -> bool {
+        match self.module_surface.get(module) {
+            Some(sm) => !sm.values().any(|s| s.module == module && s.name == name),
+            None => false,
+        }
+    }
+
     /// Print a first-order ownership field from checked types and actual nominal parameter roles.
     fn interface_usage_field(&self, ty: &Ty, parameters: &[crate::interface::ParameterExport]) -> Option<String> {
+        self.interface_usage_field_refs(ty, parameters, false, &mut std::collections::BTreeSet::new())
+    }
+
+    fn interface_usage_field_refs(
+        &self,
+        ty: &Ty,
+        parameters: &[crate::interface::ParameterExport],
+        allow_nominals: bool,
+        refs: &mut std::collections::BTreeSet<(String, String)>,
+    ) -> Option<String> {
         let region = |name: &str| parameters.iter().any(|p| p.name == name && p.kind == "Region");
         match ty {
             Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_) => Some(ty.to_string()),
             Ty::Param(name) if parameters.iter().any(|p| p.name == name.as_str() && p.kind == "Type") => Some(name.to_string()),
-            Ty::Tuple(fields) => Some(format!("({})", fields.iter().map(|field| self.interface_usage_field(field, parameters))
+            Ty::Tuple(fields) => Some(format!("({})", fields.iter().map(|field| self.interface_usage_field_refs(field, parameters, allow_nominals, refs))
                 .collect::<Option<Vec<_>>>()?.join(", "))),
             // Adt carries the checked defining identity here. Registration reserves this
             // kernel head; a qualified source nominal never acquires its bare identity.
             Ty::Adt(name, arguments) if matches!(name.as_str(), "AtomicCell" | "SelectCell") && arguments.is_empty() => Some(name.to_string()),
-            Ty::Adt(name, arguments) if matches!(name.as_str(), "TVar" | "MVarCell" | "RwLockCell" | "ChannelCell" | crate::known::LIST | crate::known::OPTION) =>
+            Ty::Adt(name, arguments) if matches!(name.as_str(), "TVar" | "MVarCell" | "RwLockCell" | "ChannelCell" | "Array" | "Tensor" | "Columnar" | crate::known::LIST | crate::known::OPTION) =>
                 match arguments.as_slice() {
-                    [element] => Some(format!("({name} {})", self.interface_usage_field(element, parameters)?)),
+                    [element] => {
+                        if allow_nominals {
+                            if let Some((m, n)) = name.rsplit_once('.') {
+                                if self.types.get(n).is_some_and(|ts| ts.iter().any(|t| t.module == m)) {
+                                    refs.insert((m.to_string(), n.to_string()));
+                                }
+                            }
+                        }
+                        Some(format!("({name} {})", self.interface_usage_field_refs(element, parameters, allow_nominals, refs)?))
+                    }
                     _ => None,
                 },
+            Ty::Adt(name, arguments) if allow_nominals && name.contains('.') => {
+                let info = self.known_type(name)?;
+                if info.refine.is_some()
+                    || info.param_kinds.len() != arguments.len()
+                    || (self.qualified_sigs.contains_key(&(info.module.clone(), info.name.clone()))
+                        && !self.is_user_capability(&self.signature_key(&info.module, &info.name)))
+                {
+                    return None;
+                }
+                let mut rendered = Vec::with_capacity(arguments.len());
+                for (pk, arg) in info.param_kinds.iter().zip(arguments) {
+                    match pk {
+                        ParamKind::Type => rendered.push(self.interface_usage_field_refs(arg, parameters, allow_nominals, refs)?),
+                        ParamKind::Region => match arg {
+                            Ty::Region(r) if region(r.as_str()) => rendered.push(r.to_string()),
+                            _ => return None,
+                        },
+                        _ => return None,
+                    }
+                }
+                refs.insert((info.module.clone(), info.name.clone()));
+                if rendered.is_empty() {
+                    Some(name.to_string())
+                } else {
+                    Some(format!("({name} {})", rendered.join(" ")))
+                }
+            }
             Ty::Ref(name, carrier) | Ty::Mut(name, carrier) if region(name.as_str()) =>
                 Some(format!("({} {name} {})", if matches!(ty, Ty::Ref(..)) { "Ref" } else { "Mut" },
-                    self.interface_usage_field(carrier, parameters)?)),
+                    self.interface_usage_field_refs(carrier, parameters, allow_nominals, refs)?)),
             _ => None,
         }
     }
@@ -983,6 +1036,16 @@ impl Checker {
     /// Retain actual complete private fields solely for structural task-property checking.
     fn interface_usage_nominal(
         &self, info: &TypeKind, parameters: &[crate::interface::ParameterExport],
+    ) -> Option<crate::interface::NominalContract> {
+        self.interface_usage_nominal_with_refs(info, parameters, false, &mut std::collections::BTreeSet::new())
+    }
+
+    fn interface_usage_nominal_with_refs(
+        &self,
+        info: &TypeKind,
+        parameters: &[crate::interface::ParameterExport],
+        allow_nominals: bool,
+        refs: &mut std::collections::BTreeSet<(String, String)>,
     ) -> Option<crate::interface::NominalContract> {
         if !info.data_family || info.opaque || info.refine.is_some() || info.ctors.is_empty()
             || self.codata_types.contains(&(info.module.clone(), info.name.clone()))
@@ -998,6 +1061,7 @@ impl Checker {
             format!("({owner} {})", parameters.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(" "))
         };
         let mut usage = Vec::new();
+        let mut local_refs = std::collections::BTreeSet::new();
         for (name, _) in &info.ctors {
             let constructor = self.ctor_of_type(info, name).ok()?;
             let scheme = &constructor.scheme;
@@ -1010,12 +1074,13 @@ impl Checker {
             if !parts.local_idx.is_empty() || parts.res_args != arguments || parts.fields.iter().any(|(_, _, erased)| *erased) {
                 return None;
             }
-            let fields = parts.fields.iter().map(|(_, ty, _)| self.interface_usage_field(ty, parameters))
+            let fields = parts.fields.iter().map(|(_, ty, _)| self.interface_usage_field_refs(ty, parameters, allow_nominals, &mut local_refs))
                 .collect::<Option<Vec<_>>>()?;
             usage.push(crate::interface::ConstructorUsage {
                 identity: format!("{}.{}", info.module, name), fields, result: result.clone(),
             });
         }
+        refs.extend(local_refs);
         Some(crate::interface::NominalContract {
             identity: owner, kind: "data".into(), parameters: parameters.to_vec(),
             constructors: Some(info.ctors.iter().map(|(name, _)| format!("{}.{}", info.module, name)).collect()),
@@ -1024,6 +1089,7 @@ impl Checker {
     }
 
     fn resolved_interface_scheme(&self, module: &str, name: &str) -> Option<crate::interface::ResolvedScheme> {
+        let scheme_owner = module;
         let source = self.interface_source_schemes.get(&(module.to_string(), name.to_string()))?;
         // Identities were captured by checked definition-site conversion.
         // Finalization reads those actual values, never re-resolves a source
@@ -1047,10 +1113,15 @@ impl Checker {
             let (module, name) = crate::known::split(crate::known::LIST);
             references.insert((module.to_string(), name.to_string()));
         }
+        let mut visited: std::collections::BTreeSet<(String, String)> = references.clone();
+        let mut queue: Vec<(String, String)> = references.into_iter().collect();
         let mut nominals = Vec::new();
-        for (module, name) in &references {
-            let Some(info) = self.types.get(name).and_then(|ts| ts.iter().find(|t| &t.module == module)) else {
-                let eff = self.effects.values().find(|e| &e.module == module && &e.name == name)?;
+        let mut idx = 0;
+        while idx < queue.len() {
+            let (module, name) = queue[idx].clone();
+            idx += 1;
+            let Some(info) = self.types.get(&name).and_then(|ts| ts.iter().find(|t| t.module == module)) else {
+                let eff = self.effects.values().find(|e| e.module == module && e.name == name)?;
                 let mut parameters = Vec::new();
                 if let Some(p) = &eff.type_param {
                     parameters.push(crate::interface::ParameterExport {
@@ -1086,10 +1157,19 @@ impl Checker {
             }) { return None }
             let refinement = if refined { Some(self.resolved_refinement_template(info)?) } else { None };
             let signature = self.qualified_sigs.contains_key(&(module.clone(), name.clone()))
-                && !self.is_user_capability(&self.signature_key(module, name));
+                && !self.is_user_capability(&self.signature_key(&module, &name));
             let params = info.refine.as_ref().map(|r| r.params.as_slice()).unwrap_or(&[]);
-            let parameters = self.interface_parameters(module, name, params, &info.param_kinds);
-            let usage = self.interface_usage_nominal(info, &parameters).and_then(|proof| proof.usage);
+            let parameters = self.interface_parameters(&module, &name, params, &info.param_kinds);
+            let is_local_helper = module == scheme_owner && self.is_unexported_type(&module, &name);
+            let mut usage_refs = std::collections::BTreeSet::new();
+            let usage = self.interface_usage_nominal_with_refs(info, &parameters, is_local_helper, &mut usage_refs).and_then(|proof| proof.usage);
+            if is_local_helper {
+                for dep in usage_refs {
+                    if visited.insert(dep.clone()) {
+                        queue.push(dep);
+                    }
+                }
+            }
             nominals.push(crate::interface::NominalContract {
                 refinement, usage,
                 identity: format!("{module}.{name}"),
@@ -1098,6 +1178,7 @@ impl Checker {
                 constructors: if refined || signature || info.opaque { None } else { Some(info.ctors.iter().map(|(c, _)| format!("{module}.{c}")).collect()) },
             });
         }
+        nominals.sort_by(|a, b| a.identity.cmp(&b.identity));
         Some(crate::interface::ResolvedScheme { scheme: source.text.clone(), nominals, measures })
     }
 }

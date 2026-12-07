@@ -787,8 +787,7 @@ module Cinch.RuntimeIr.PostPass where
               else if miss-count == 1 then emit-demand-batch definitions info plan misses []
               else
                 let chunks = chunk-list (tuning-chunk-size tuning miss-count) misses in
-                -- Per-module `.cpk` compilation treats opaque ADTs with non-scalar fields inside ProgramInfo/InlinePlan as non-Share.
-                let batches = map (\batch -> emit-demand-batch definitions info plan batch []) chunks in
+                let batches = parMap (\batch -> emit-demand-batch definitions info plan batch []) chunks in
                 flatten-lists batches in
         let fresh-map = index-emitted-units fresh-units hash-map-empty in
         case merge-frontier-ordered frontier cache fresh-map state [] of

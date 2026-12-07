@@ -1158,6 +1158,7 @@ module Cinch.Infer.Context where
   runtime-constructor-names :: Json -> Json -> Bool
   runtime-constructor-names constructors names = case (constructors, names) of
     (JArr row rest, JArr (JStr name) more) -> (case field "symbol" row of JStr actual -> actual == name; other -> False)
+      && (case resolved-text row of Some _ -> True; None -> False)
       && runtime-constructor-names rest more
     (JArrEnd, JArrEnd) -> True
     other -> False

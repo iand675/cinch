@@ -7,12 +7,12 @@ module Cinch.ExportNominal where
   import Cinch.Type (Requirement, Scheme, map-scheme-types, map-type-immediate, scheme-body, scheme-params, scheme-requirements)
   import Cinch.Core.Syntax (CoreData, CoreConstructor, CoreEffect, CoreOperation, core-data-name, core-data-params, core-data-constructors)
   import Cinch.ExportType (export-global, export-parameters)
-  import Cinch.Usage (usage-fields-json)
+  import Cinch.Usage (usage-fields-json, usage-fields-json-with-nominals, usage-json-references)
   import Cinch.Load (LoadedInterface, contract-nominals, nominal-owner)
   import Cinch.Nominal (kernel-type-name, interface-global, global-data-core-list, nominal-entry-valid)
   import Cinch.Instance (CoreClass)
   import Cinch.Document
-  import Cinch.Ast (Decl, DRefine, DSig, DMethod, DFun, DData, DOpaque, DTypeFamily, DClass, DInstance, DForeign, DPrim, decls-of, TypeExpr, TName, TIndex, TNegate, TInfix, TFun, TApp, TArg, TArgsEnd, TypeParam, decl-name, type-expr-span)
+  import Cinch.Ast (Decl, DSource, DRefine, DSig, DMethod, DFun, DData, DOpaque, DTypeFamily, DClass, DInstance, DForeign, DPrim, decls-of, TypeExpr, TName, TIndex, TNegate, TInfix, TFun, TApp, TArg, TArgsEnd, TypeParam, decl-name, type-expr-span)
   import Cinch.Contracts (declaration-references)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 
@@ -56,19 +56,22 @@ module Cinch.ExportNominal where
   has-region-quant quants = case quants of
     [] -> False
     first : rest -> kind-equal (first.kind) KRegion || has-region-quant rest
-  data-nominal :: List Decl -> CoreData -> Result String Json
-  data-nominal declarations declaration =
+  data-nominal-with :: Bool -> List Decl -> CoreData -> Result String Json
+  data-nominal-with allow-nominals declarations declaration =
     let owner = core-data-name declaration in
     let quants = core-data-params declaration in
     let params = if has-region-quant quants then nominal-header-params owner declarations quants else quants in
+    let usage = if allow-nominals then usage-fields-json-with-nominals declaration else usage-fields-json declaration in
     case (export-global owner, export-parameters params, constructor-names (core-data-name declaration) (core-data-constructors declaration)) of
       (Ok name, Ok parameters, Ok constructors) -> Ok (JObj "identity" (JStr name)
         (JObj "kind" (JStr "data") (JObj "parameters" (parameter-json parameters)
           (JObj "params" (parameter-names parameters) (JObj "constructors" constructors
-            (JObj "refinement" JNull (case usage-fields-json declaration of Some fields -> JObj "usage" fields JObjEnd; None -> JObjEnd)))))))
+            (JObj "refinement" JNull (case usage of Some fields -> JObj "usage" fields JObjEnd; None -> JObjEnd)))))))
       (Err error, other, more) -> Err error
       (other, Err error, more) -> Err error
       (other, more, Err error) -> Err error
+  data-nominal :: List Decl -> CoreData -> Result String Json
+  data-nominal declarations declaration = data-nominal-with False declarations declaration
   class-nominal :: CoreClass -> Result String Json
   class-nominal description = case (export-global (description.name), export-parameters (description.params)) of
     (Ok name, Ok parameters) -> Ok (JObj "identity" (JStr name)
@@ -243,20 +246,50 @@ module Cinch.ExportNominal where
     description : rest -> case export-global (description.name) of
       Ok identity -> if name == identity then class-nominal description else source-class-nominal name rest effects
       Err error -> Err error
-  source-nominal :: String -> List Decl -> List CoreData -> List CoreClass -> List CoreEffect -> Result String Json
-  source-nominal name declarations datas classes effects = case datas of
+  surface-row-matches :: String -> Json -> Bool
+  surface-row-matches wanted row = case export-global (text (field "symbol" row)) of
+    Ok identity -> identity == wanted
+    Err error -> False
+  surface-exports-symbol :: String -> Json -> Bool
+  surface-exports-symbol wanted rows = case rows of
+    JArr row rest -> surface-row-matches wanted row || surface-exports-symbol wanted rest
+    other -> False
+  dsource-omits-export :: String -> String -> List Decl -> Bool
+  dsource-omits-export owner identity ds = case ds of
+    [] -> False
+    (DSource sp name context) : rest ->
+      if name == owner then not (surface-exports-symbol identity (field "exports" context))
+      else dsource-omits-export owner identity rest
+    other : rest -> dsource-omits-export owner identity rest
+  is-unexported-local-type :: String -> List Decl -> Bool
+  is-unexported-local-type identity ds =
+    dsource-omits-export (nominal-owner identity) identity ds
+  source-nominal :: Bool -> String -> List Decl -> List CoreData -> List CoreClass -> List CoreEffect -> Result String Json
+  source-nominal allow-nominals name declarations datas classes effects = case datas of
     [] -> case source-abstract-type declarations name of Some found -> found; None -> source-class-nominal name classes effects
     declaration : rest -> case export-global (core-data-name declaration) of
-      Ok identity -> if identity == name then data-nominal declarations declaration else source-nominal name declarations rest classes effects
+      Ok identity -> if identity == name then data-nominal-with allow-nominals declarations declaration else source-nominal allow-nominals name declarations rest classes effects
       Err error -> Err error
+  nominal-rows-closed :: List String -> List String -> List Decl -> List CoreData -> List CoreClass -> List CoreEffect -> List LoadedInterface -> Json -> Result String Json
+  nominal-rows-closed queue seen declarations datas classes effects interfaces acc = case queue of
+    [] -> Ok acc
+    name : rest -> if has-name name seen then nominal-rows-closed rest seen declarations datas classes effects interfaces acc else
+      case imported-nominal name interfaces of
+        Some row -> case insert-nominal row acc of
+          Err error -> Err error
+          Ok next -> nominal-rows-closed rest (name : seen) declarations datas classes effects interfaces next
+        None ->
+          let is-helper = is-unexported-local-type name declarations in
+          case source-nominal is-helper name declarations datas classes effects of
+            Err error -> Err error
+            Ok row -> case insert-nominal row acc of
+              Err error -> Err error
+              Ok next ->
+                let extra = if is-helper then usage-json-references (field "usage" row) else [] in
+                nominal-rows-closed (extra <> rest) (name : seen) declarations datas classes effects interfaces next
   nominal-rows :: List String -> List Decl -> List CoreData -> List CoreClass -> List CoreEffect -> List LoadedInterface -> Result String Json
-  nominal-rows names declarations datas classes effects interfaces = case names of
-    [] -> Ok JArrEnd
-    name : rest -> let actual = case imported-nominal name interfaces of Some row -> Ok row; None -> source-nominal name declarations datas classes effects in
-      case (actual, nominal-rows rest declarations datas classes effects interfaces) of
-        (Ok row, Ok more) -> Ok (JArr row more)
-        (Err error, other) -> Err error
-        (other, Err error) -> Err error
+  nominal-rows names declarations datas classes effects interfaces =
+    nominal-rows-closed names [] declarations datas classes effects interfaces JArrEnd
   scheme-nominals :: Scheme -> List Decl -> List CoreData -> List CoreClass -> List CoreEffect -> List LoadedInterface -> Result String Json
   scheme-nominals scheme declarations datas classes effects interfaces = case combine (quant-references (scheme-params scheme))
     (combine (requirement-references (scheme-requirements scheme)) (type-references (scheme-body scheme))) of

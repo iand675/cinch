@@ -440,16 +440,21 @@ module Cinch.Export.Index where
   constructor-hidden-parameters parameters visible = case parameters of
     [] -> False
     first : rest -> not (constructor-id-member (first.id) visible) || constructor-hidden-parameters rest visible
-  constructor-row :: Elaboration -> List LoadedInterface -> DeclarationReferences -> String -> Nat -> String -> Scheme -> Result String Json
-  constructor-row typed interfaces references name tag symbol scheme =
+  private-ctor-name :: String -> String
+  private-ctor-name symbol = case export-global symbol of
+    Ok identity -> last-name (unpack identity) []
+    Err _ -> last-name (unpack symbol) []
+  constructor-row :: Bool -> Elaboration -> List LoadedInterface -> DeclarationReferences -> String -> Nat -> String -> Scheme -> Result String Json
+  constructor-row is-private typed interfaces references name tag symbol scheme =
     let hidden = constructor-hidden-parameters (scheme-params scheme) (type-free-bound (constructor-result (scheme-body scheme))) in
     let resolved = if hidden then Ok JNull else resolved-value-scheme typed interfaces references symbol scheme in
     let (fields, spelling) = export-constructor-display hidden scheme in
+    let tail = if is-private then JObj "private" (JBool True) JObjEnd else JObjEnd in
     case (export-global symbol, fields, resolved, spelling) of
       (Ok identity, Ok fields, Ok resolved, Ok spelling) -> Ok (JObj "name" (JStr name)
         (JObj "symbol" (JStr identity) (JObj "tag" (JNum (nat-to-int tag))
           (JObj "scheme" (JStr spelling) (JObj "resolved" resolved
-            (JObj "fields" (strings fields) (JObj "erased" (bools (constructor-field-erasure (scheme-body scheme))) JObjEnd)))))))
+            (JObj "fields" (strings fields) (JObj "erased" (bools (constructor-field-erasure (scheme-body scheme))) tail)))))))
       (Err error, other, more, spelling) -> Err error
       (other, Err error, more, spelling) -> Err error
       (other, more, Err error, spelling) -> Err error
@@ -457,9 +462,11 @@ module Cinch.Export.Index where
   constructor-rows :: Elaboration -> List LoadedInterface -> DeclarationReferences -> Json -> Nat -> List CoreConstructor -> Result String Json
   constructor-rows typed interfaces references surface tag constructors = case constructors of
     [] -> Ok JArrEnd
-    first : rest -> case public-name (first.constructor-name) surface of
-      None -> constructor-rows typed interfaces references surface (tag + 1) rest
-      Some name -> case (constructor-row typed interfaces references name tag (first.constructor-name) (first.constructor-scheme), constructor-rows typed interfaces references surface (tag + 1) rest) of
+    first : rest ->
+      let (is-private, name) = case public-name (first.constructor-name) surface of
+            Some exported -> (False, exported)
+            None -> (True, private-ctor-name (first.constructor-name)) in
+      case (constructor-row is-private typed interfaces references name tag (first.constructor-name) (first.constructor-scheme), constructor-rows typed interfaces references surface (tag + 1) rest) of
         (Ok row, Ok more) -> Ok (JArr row more)
         (Err error, other) -> Err error
         (other, Err error) -> Err error
@@ -500,7 +507,7 @@ module Cinch.Export.Index where
       let storage = constructor.constructor-scheme in
       case observation-scheme-body labels (scheme-body storage) of
         Err error -> Err error
-        Ok body -> case constructor-row typed interfaces references name 0 owner (qualified (scheme-params storage) (scheme-requirements storage) body) of
+        Ok body -> case constructor-row False typed interfaces references name 0 owner (qualified (scheme-params storage) (scheme-requirements storage) body) of
           Ok row -> Ok (JArr row JArrEnd)
           Err error -> Err error
     other -> Err "codata must have one checked observation layout"
