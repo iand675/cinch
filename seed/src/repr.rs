@@ -506,7 +506,7 @@ pub fn repr_of(ty: &Ty, params: &[String], types: &dyn TypeReprs, miss: &mut dyn
         Ty::Prim(s) if s.is_wide() => Class::Wide,
         Ty::Bool | Ty::Unit | Ty::Sym | Ty::Prim(_) | Ty::Region(_) | Ty::Ptr { .. } => Class::Raw,
         // Erased evidence and types occupy no counted word.
-        Ty::Sort(_) | Ty::Idx(_) | Ty::Prp(_) => Class::Raw,
+        Ty::Sort(_) | Ty::Idx(_) | Ty::Prp(_) | Ty::Row(_) => Class::Raw,
         Ty::Bytes => Class::Obj,
         Ty::Param(n) => match params.iter().position(|p| p == n) {
             Some(i) => Class::Param(i as u16),
@@ -572,7 +572,7 @@ pub fn repr_of(ty: &Ty, params: &[String], types: &dyn TypeReprs, miss: &mut dyn
             "Same" => Class::Obj,
             // Capability evidence and structured-concurrency handles are
             // runtime-owned words.
-            "Io" | "Scope" | "Task" | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
+            "Runtime" | "Scope" | "Task" | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
             | "Secret" | "SchemaSnapshot" | "Database" | "SchemaRead" => Class::Raw,
             _ => match types.adt(name, args) {
                 AdtRepr::Obj => Class::Obj,

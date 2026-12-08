@@ -122,7 +122,7 @@ fn unspine_or_flat<'a>(value: &'a J, tag: &str, end: &str) -> R<Vec<&'a J>> {
     }
     Ok(items.iter().collect())
 }
-const NONZERO_REFINEMENT: &str = "i.Algebra$2eArithmetic$2eNonZero";
+const NONZERO_REFINEMENT: &str = "i.algebra$2farithmetic$2eNonZero";
 
 // These are language-owned decision syntax/constructors, not portable user
 // functions. A captured ordinary or lexical binding must never become one.
@@ -172,7 +172,7 @@ impl Encoder<'_> {
             && (self.resolve)(RefKind::Type, &parts).as_deref() == Some(NONZERO_REFINEMENT);
         let result = ordinary.or_else(|| kernel.map(String::from))
             .or_else(|| refinement_constructor.then(|| NONZERO_REFINEMENT.into()))
-            .ok_or_else(|| err(&format!("unresolved source reference {}", parts.join("."))))?;
+            .ok_or_else(|| err(&format!("unresolved source reference {}", parts.join("/"))))?;
         let matches_binding = |binding: &ast::ResolvedName| -> bool {
             if binding.kind() != kind && !(refinement_constructor && binding.kind() == RefKind::Type) { return false; }
             if binding.module() == "<builtin>" { return result == binding.name() || kernel == Some(result.as_str()); }
@@ -251,6 +251,7 @@ impl Encoder<'_> {
             Type::Lam(n, body, _) => node("TIndexLambda", [local(&n.text)?.into(), self.ty(body)?]),
             Type::Sigma(n, domain, body, _) => node("TSigma", [local(&n.text)?.into(), self.ty(domain)?, self.ty(body)?]),
             Type::Exists(n, domain, body, _) => node("TExists", [local(&n.text)?.into(), self.ty(domain)?, self.ty(body)?]),
+            Type::Refine { base, pred, .. } => node("TRefined", [self.predicate_type(pred)?, self.ty(base)?]),
             Type::Infix(values, ops, _) if values.len() == ops.len() + 1 => {
                 let mut values = values.iter();
                 let mut result = self.ty(values.next().ok_or_else(|| err("empty infix type"))?)?;
@@ -417,7 +418,14 @@ impl Encoder<'_> {
                     };
                     if path.len() != 1 { return Err(err("unsupported deep record field initializer")); }
                     let ast::OpticSeg::Field(label) = &path[0] else { return Err(err("unsupported record path")); };
-                    let value = value.as_ref().ok_or_else(|| err("unsupported record pun"))?;
+                    let pun_term;
+                    let value = match value {
+                        Some(v) => v,
+                        None => {
+                            pun_term = Term::Var(ast::VarPath { quals: Vec::new(), name: label.clone() });
+                            &pun_term
+                        }
+                    };
                     rows.push(node("ERecordField", [local(&label.text)?.into(), self.term(value, locals)?]));
                 }
                 node("ERecord", [self.global(RefKind::Value, p)?.into(), J::Arr(rows)])
@@ -689,8 +697,8 @@ impl Encoder<'_> {
                     let mut methods: BTreeMap<&str, Vec<&ast::Equation>> = BTreeMap::new();
                     for eq in &instance.methods { methods.entry(&eq.name.text).or_default().push(eq); }
                     for (label, clauses) in methods { members.push(node("DFun", [local(label)?.into(), self.clauses(&clauses)?])); }
-                    let inst_name = instance.name.as_ref().map(|n| n.text.as_str()).unwrap_or("");
-                    Some(node("DInstance", [(!instance.named).into(), self.definition(inst_name), self.params(&params)?, target, J::Arr(members)]))
+                    let inst_name = instance.name.as_ref().map(|n| n.text.clone()).unwrap_or_else(|| format!("_inst_{}_{}", instance.span.line(), instance.span.col()));
+                    Some(node("DInstance", [(!instance.named).into(), self.definition(&inst_name), self.params(&params)?, target, J::Arr(members)]))
                 },
                 Decl::Prim(primitive) if attributes_supported => {
                     let spec = match &primitive.spec { Some(spec) => self.term(spec, &[])?, None => J::Null };
@@ -744,7 +752,7 @@ fn condition_document(term: &Term) -> R<J> {
     fn syntax(term: &Term) -> R<J> {
         Ok(match term {
             Term::Var(path) if path.quals.is_empty() => node("EVar", [local(&path.name.text)?.into()]),
-            Term::Con(path) => node("ECon", [path.parts().join(".").into(), node("EArgsEnd", [])]),
+            Term::Con(path) => node("ECon", [path.parts().join("/").into(), node("EArgsEnd", [])]),
             Term::Int(value, _) => node("ELitInt", [value.into()]),
             Term::App(head, args, _) => {
                 let mut result = syntax(head)?;
@@ -763,7 +771,7 @@ fn condition(value: &J) -> R<()> {
             ("EVar", [label]) => Term::Var(ast::VarPath { quals: Vec::new(), name: ast::Name::new(local(text(label)?)?, span) }),
             ("ECon", [label, tail]) if matches!(parts(tail)?, ("EArgsEnd", [])) => {
                 let label = text(label)?;
-                let segments = label.split('.').map(|part| local(part).map(|part| ast::Name::new(part, span))).collect::<R<Vec<_>>>()?;
+                let segments = label.split('/').map(|part| local(part).map(|part| ast::Name::new(part, span))).collect::<R<Vec<_>>>()?;
                 Term::Con(ast::ConPath { segments })
             },
             ("ELitInt", [literal]) if integer(text(literal)?) => Term::Int(text(literal)?.into(), span),
@@ -1099,7 +1107,7 @@ fn pattern(value: &J, bound: &mut BTreeSet<String>) -> R<()> {
 }
 fn vector_pair(fallback: &J, candidate: &J) -> R<()> {
     let fallback = raw(text(fallback)?)?;
-    if !matches!((fallback.as_str(), text(candidate)?), ("Data.Core.Nil", "b.Vec.Nil") | ("Data.Core.Cons", "b.Vec.Cons")) {
+    if !matches!((fallback.as_str(), text(candidate)?), ("data/core.Nil", "b.Vec.Nil") | ("data/core.Cons", "b.Vec.Cons")) {
         return Err(err("invalid compiler constructor alternative"));
     }
     Ok(())
@@ -1452,17 +1460,17 @@ mod tests {
 
     static INTERFACES: LazyLock<Vec<crate::interface::Iface>> = LazyLock::new(|| {
         crate::driver::check_sources_ifaces(
-            "module Main where\n\
-             \x20 import Effect.Test.Mutate\n\
+            "module main\n\
+             \x20 import effect/test/mutate\n\
              \x20 export main, plugin\n\
-             \x20 data Hidden where\n\
-             \x20   Hidden :: Bool -> Hidden\n\
-             \x20 helper :: Hidden -> Bool\n\
+             \x20 data Hidden\n\
+             \x20   Hidden : Bool -> Hidden\n\
+             \x20 helper : Hidden -> Bool\n\
              \x20 helper value = case value of Hidden answer -> answer\n\
              \x20 #[mutator]\n\
-             \x20 plugin :: MutateCtx -> CoreExpr -> List Mutant\n\
+             \x20 plugin : MutateCtx -> CoreExpr -> List Mutant\n\
              \x20 plugin _ expression = if helper (Hidden True) then [mutant \"preserve\" expression] else []\n\
-             \x20 main :: Int\n\
+             \x20 main : Int\n\
              \x20 main = 0\n",
             "<native-wire-contract-test>",
         ).expect("real checked native declarations").1
@@ -1480,13 +1488,13 @@ mod tests {
 
     #[test]
     fn native_wire_actual_nonzero_decision_bodies_roundtrip() {
-        let original = iface("Data.NonZero");
+        let original = iface("data/non-zero");
         let decoded = crate::interface::Iface::from_json(&original.to_json()).expect("independent decision artifact parser");
         assert_eq!(decoded.exports.extra["native_module"], original.exports.extra["native_module"]);
-        let native = table("Data.NonZero");
+        let native = table("data/non-zero");
         let declarations = rows(&native, "declarations");
         let bindings = rows(&native, "bindings");
-        for expected in ["Data.NonZero.non-zero", "Data.NonZero.non-zero-nat"] {
+        for expected in ["data/non-zero.non-zero", "data/non-zero.non-zero-nat"] {
             assert!(declarations.iter().any(|row| matches!(parts(row), Ok(("DFun", [J::Str(identity), _])) if raw(identity).as_deref() == Ok(expected))),
                 "missing actual checked decision body {expected}: {native:?}");
             assert!(bindings.iter().any(|row| matches!(row, J::Obj(fields) if fields.get("identity") == Some(&J::from(expected)))),
@@ -1504,67 +1512,67 @@ mod tests {
         assert!(references(&native, "b.No"));
         assert!(!references(&native, "b.Dec.Yes"));
         assert!(!references(&native, "b.Dec.No"));
-        validate_native_module(&native, "Data.NonZero", &original.source_hash).unwrap();
+        validate_native_module(&native, "data/non-zero", &original.source_hash).unwrap();
         assert!(global_name(&J::from("b.Dec.Forged")).is_err());
         assert!(expression(&node("ECon", ["NonZero".into(), node("EArgsEnd", [])]), &BTreeSet::new()).is_err());
     }
 
     #[test]
     fn native_wire_actual_property_and_mutate_tables_roundtrip() {
-        for module in ["Effect.Test.Property", "Effect.Test.Mutate", "Main"] {
+        for module in ["effect/test/property", "effect/test/mutate", "main"] {
             let original = iface(module);
             let decoded = crate::interface::Iface::from_json(&original.to_json()).expect("independent artifact parser");
             assert_eq!(decoded.exports.extra["native_module"], original.exports.extra["native_module"]);
             assert_eq!(decoded.iface_hash(), original.iface_hash());
             validate_native_module(&table(module), module, &original.source_hash).unwrap();
         }
-        let property = table("Effect.Test.Property");
+        let property = table("effect/test/property");
         let declarations = rows(&property, "declarations");
-        assert!(declarations.iter().any(|d| matches!(parts(d), Ok(("DClass", [J::Str(id), _, _])) if raw(id).as_deref() == Ok("Effect.Test.Property.MutateValue"))));
+        assert!(declarations.iter().any(|d| matches!(parts(d), Ok(("DClass", [J::Str(id), _, _])) if raw(id).as_deref() == Ok("effect/test/property.MutateValue"))));
         assert!(declarations.iter().any(|d| matches!(parts(d), Ok(("DInstance", _)))));
-        assert!(rows(&property, "bindings").iter().any(|b| matches!(b, J::Obj(fields) if fields["identity"] == J::from("Effect.Test.Property.perturb-finite"))));
-        let mutate = table("Effect.Test.Mutate");
+        assert!(rows(&property, "bindings").iter().any(|b| matches!(b, J::Obj(fields) if fields["identity"] == J::from("effect/test/property.perturb-finite"))));
+        let mutate = table("effect/test/mutate");
         let bindings = rows(&mutate, "bindings");
         for plugin in ["default-mutators", "swap-non-comm", "rebracket-non-assoc", "duplicate-non-idempotent", "flip-comparison", "flip-boolean-branch"] {
-            assert!(bindings.iter().any(|b| matches!(b, J::Obj(fields) if fields["identity"] == J::from(format!("Effect.Test.Mutate.{plugin}")) && fields["mutator"] == J::Bool(true))), "{plugin} must carry its actual checked body and scheme");
+            assert!(bindings.iter().any(|b| matches!(b, J::Obj(fields) if fields["identity"] == J::from(format!("effect/test/mutate.{plugin}")) && fields["mutator"] == J::Bool(true))), "{plugin} must carry its actual checked body and scheme");
         }
-        assert!(bindings.iter().any(|b| matches!(b, J::Obj(fields) if fields["identity"] == J::from("Effect.Test.Mutate.mutate-values"))));
-        let local = iface("Main");
+        assert!(bindings.iter().any(|b| matches!(b, J::Obj(fields) if fields["identity"] == J::from("effect/test/mutate.mutate-values"))));
+        let local = iface("main");
         assert!(!local.exports.values.iter().any(|v| v.name == "helper"));
         assert!(!local.exports.types.iter().any(|t| t.name == "Hidden"));
-        let private_declarations = rows(&table("Main"), "declarations");
-        assert!(private_declarations.iter().any(|d| matches!(parts(d), Ok(("DData", [J::Str(id), _, _])) if raw(id).as_deref() == Ok("Main.Hidden"))));
-        assert!(private_declarations.iter().any(|d| matches!(parts(d), Ok(("DFun", [J::Str(id), _])) if raw(id).as_deref() == Ok("Main.helper"))));
+        let private_declarations = rows(&table("main"), "declarations");
+        assert!(private_declarations.iter().any(|d| matches!(parts(d), Ok(("DData", [J::Str(id), _, _])) if raw(id).as_deref() == Ok("main.Hidden"))));
+        assert!(private_declarations.iter().any(|d| matches!(parts(d), Ok(("DFun", [J::Str(id), _])) if raw(id).as_deref() == Ok("main.helper"))));
     }
 
     #[test]
     fn native_wire_rejects_untrusted_malformed_and_inconsistent_metadata() {
-        let original = iface("Main");
-        let valid = table("Main");
-        assert!(validate_native_module(&valid, "Other", &original.source_hash).is_err());
-        assert!(validate_native_module(&valid, "Main", "different-admitted-source").is_err());
+        let original = iface("main");
+        let valid = table("main");
+        assert!(validate_native_module(&valid, "other", &original.source_hash).is_err());
+        assert!(validate_native_module(&valid, "main", "different-admitted-source").is_err());
         let J::Obj(mut missing_body) = valid.clone() else { unreachable!() };
         let J::Arr(declarations) = missing_body.get_mut("declarations").unwrap() else { unreachable!() };
-        declarations.retain(|d| !matches!(parts(d), Ok(("DFun", [J::Str(id), _])) if raw(id).as_deref() == Ok("Main.plugin")));
-        assert!(validate_native_module(&J::Obj(missing_body), "Main", &original.source_hash).is_err());
+        declarations.retain(|d| !matches!(parts(d), Ok(("DFun", [J::Str(id), _])) if raw(id).as_deref() == Ok("main.plugin")));
+        assert!(validate_native_module(&J::Obj(missing_body), "main", &original.source_hash).is_err());
         let J::Obj(mut missing_marker) = valid.clone() else { unreachable!() };
         let J::Arr(declarations) = missing_marker.get_mut("declarations").unwrap() else { unreachable!() };
         declarations.retain(|d| !matches!(parts(d), Ok(("DMutator", _))));
-        assert!(validate_native_module(&J::Obj(missing_marker), "Main", &original.source_hash).is_err());
+        assert!(validate_native_module(&J::Obj(missing_marker), "main", &original.source_hash).is_err());
         let J::Obj(mut duplicate) = valid.clone() else { unreachable!() };
         let J::Arr(declarations) = duplicate.get_mut("declarations").unwrap() else { unreachable!() };
         declarations.push(declarations[0].clone());
-        assert!(validate_native_module(&J::Obj(duplicate), "Main", &original.source_hash).is_err());
+        assert!(validate_native_module(&J::Obj(duplicate), "main", &original.source_hash).is_err());
         for malformed in [
-            node("DFun", [interface::interface_global("Main.untrusted").into(), J::Arr(vec![J::Arr(vec![J::Arr(vec![]), node("EVar", ["not-in-scope".into()])])])]),
-            node("DData", [interface::interface_global("Other.Hidden").into(), J::Arr(vec![]), J::Arr(vec![])]),
-            node("DSig", [interface::interface_global("Main.bad").into(), node("TFun", [node("TArgsEnd", []), node("TName", ["Int".into()])])]),
-            node("DFun", [interface::interface_global("Main.bad").into()]),
+            node("DFun", [interface::interface_global("main.untrusted").into(), J::Arr(vec![J::Arr(vec![J::Arr(vec![]), node("EVar", ["not-in-scope".into()])])])]),
+            node("DData", [interface::interface_global("other.Hidden").into(), J::Arr(vec![]), J::Arr(vec![])]),
+            node("DSig", [interface::interface_global("main.bad").into(), node("TFun", [node("TArgsEnd", []), node("TName", ["Int".into()])])]),
+            node("DFun", [interface::interface_global("main.bad").into()]),
         ] {
             let J::Obj(mut bad) = valid.clone() else { unreachable!() };
             let J::Arr(declarations) = bad.get_mut("declarations").unwrap() else { unreachable!() };
             declarations.push(malformed);
-            assert!(validate_native_module(&J::Obj(bad), "Main", &original.source_hash).is_err());
+            assert!(validate_native_module(&J::Obj(bad), "main", &original.source_hash).is_err());
         }
         let mut untrusted = original.clone();
         let J::Obj(metadata) = untrusted.exports.extra.get_mut("native_module").unwrap() else { unreachable!() };
@@ -1574,12 +1582,12 @@ mod tests {
 
     #[test]
     fn native_wire_real_char_primitives_retain_source_and_proof_syntax() {
-        let original = iface("Data.Char");
-        let table = table("Data.Char");
+        let original = iface("data/char");
+        let table = table("data/char");
         let declarations = rows(&table, "declarations");
         let unsupported = rows(&table, "unsupported");
         for member in ["char-to-u32", "raw-u32-to-char"] {
-            let identity = format!("Data.Char.{member}");
+            let identity = format!("data/char.{member}");
             assert!(!unsupported.contains(&J::from(&identity)), "actual primitive is transportable: {identity}");
             let declaration = declarations.iter().find(|row| matches!(parts(row),
                 Ok(("DPrim", [J::Str(symbol), _, _, _])) if raw(symbol).as_deref() == Ok(identity.as_str())))
@@ -1612,7 +1620,7 @@ mod tests {
 
     #[test]
     fn native_wire_primitive_validation_does_not_grant_proof_word_authority() {
-        let table = table("Data.Char");
+        let table = table("data/char");
         let declarations = rows(&table, "declarations");
         let declaration = declarations.iter().find(|row| matches!(parts(row), Ok(("DPrim", _)))).unwrap();
         let ("DPrim", [_, _, _, bodies]) = parts(declaration).unwrap() else { unreachable!() };
@@ -1631,7 +1639,7 @@ mod tests {
             },
             {
                 let J::Arr(mut fields) = source.clone() else { unreachable!() };
-                fields[6] = J::Arr(vec![J::Arr(vec!["Data.Char.forged".into(), node("TName", ["I64".into()])])]);
+                fields[6] = J::Arr(vec![J::Arr(vec!["data/char.forged".into(), node("TName", ["I64".into()])])]);
                 J::Arr(fields)
             },
             {

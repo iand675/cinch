@@ -282,7 +282,7 @@ impl<'a> Reader<'a, '_> {
         }
         let mut nil = None; let mut cons = None;
         for (name, tag) in datatype.constructors() {
-            let identity = GlobalId(format!("Data.Core.{name}").into());
+            let identity = GlobalId(format!("data/core.{name}").into());
             let constructor = self.context.constructor(&identity)?;
             let definition = constructor.definition();
             let scheme = constructor.scheme();

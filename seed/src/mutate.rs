@@ -621,7 +621,7 @@ fn is_valid_ident_path(s: &str) -> bool {
     if s.is_empty() || s.starts_with('"') || s.ends_with('"') {
         return false;
     }
-    s.split('.').all(|seg| {
+    s.split('/').all(|seg| {
         !seg.is_empty()
             && seg
                 .chars()
@@ -629,7 +629,7 @@ fn is_valid_ident_path(s: &str) -> bool {
     })
 }
 
-/// Parse `#[check_mutations]` or `#[check_mutations(mutators = [ident1, Mod.ident2])]`.
+/// Parse `#[check_mutations]` or `#[check_mutations(mutators = [ident1, mod/ident2])]`.
 /// Strictly rejects string literals so mutators are always language-level identifiers.
 pub fn parse_check_mutations_attr(attr: &ast::Attribute) -> Result<CheckMutationsSpec> {
     let Some(raw_args) = attr.args.as_deref() else {

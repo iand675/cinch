@@ -238,9 +238,9 @@ mod tests {
 
     #[test]
     fn equal_spellings_share_one_handle() {
-        let a = intern("Data.List.map");
-        let b = intern("Data.List.map");
-        let c = Interned::from(String::from("Data.List.map"));
+        let a = intern("data/list.map");
+        let b = intern("data/list.map");
+        let c = Interned::from(String::from("data/list.map"));
         assert_eq!(a, b);
         assert_eq!(a, c);
         assert_eq!(a.as_ptr(), c.as_ptr());

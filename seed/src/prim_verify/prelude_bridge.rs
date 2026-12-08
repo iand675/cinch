@@ -534,14 +534,14 @@ fn render_when(when: &[Term]) -> String {
             Term::App(head, args, _) => {
                 let h = match head.as_ref() {
                     Term::Var(v) => v.name.text.clone(),
-                    Term::Con(c) => c.parts().join("."),
+                    Term::Con(c) => c.parts().join("/"),
                     _ => "?".to_string(),
                 };
                 let a: Vec<String> = args
                     .iter()
                     .map(|x| match x {
                         Term::Var(v) => v.name.text.clone(),
-                        Term::Con(c) => c.parts().join("."),
+                        Term::Con(c) => c.parts().join("/"),
                         Term::Int(n, _) => n.clone(),
                         _ => "?".to_string(),
                     })
@@ -1750,7 +1750,7 @@ fn build_source_spec_obligation<V: std::borrow::Borrow<Equation>>(
             let target_mod = if vp.quals.is_empty() {
                 module.to_string()
             } else {
-                vp.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join(".")
+                vp.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("/")
             };
             let key = (target_mod.clone(), vp.name.text.clone());
             let eq: &Equation = eqs.get(&key).ok_or_else(|| {
@@ -1921,7 +1921,7 @@ fn lower_spec_term_ctx(
             let full = if vp.quals.is_empty() {
                 vp.name.text.clone()
             } else {
-                let mut s = vp.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join(".");
+                let mut s = vp.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("/");
                 s.push('.');
                 s.push_str(&vp.name.text);
                 s
@@ -2195,7 +2195,7 @@ fn lower_spec_term_ctx(
                     let full = if vp.quals.is_empty() {
                         vp.name.text.clone()
                     } else {
-                        let mut s = vp.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join(".");
+                        let mut s = vp.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("/");
                         s.push('.');
                         s.push_str(&vp.name.text);
                         s

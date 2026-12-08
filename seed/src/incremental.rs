@@ -541,6 +541,11 @@ fn surface_refs(d: &Decl, out: &mut Vec<RefSite>) {
             }
         }
         Decl::Instance(i) => {
+            for b in &i.forall_binders {
+                if let Some(ann) = &b.ann {
+                    ast::collect_type_refs(ann, out);
+                }
+            }
             ast::collect_type_refs(&i.target, out);
             for c in &i.ctx {
                 match c {
@@ -2858,7 +2863,7 @@ fn resolve_ref(
         }
     };
     if !r.quals.is_empty() {
-        let qual = r.quals.join(".");
+        let qual = r.quals.join("/");
         if qual == module {
             if let Some(items) = exports.get(&r.name) {
                 let own: Vec<String> = items

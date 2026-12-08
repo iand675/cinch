@@ -22,6 +22,7 @@ fn resolved(name: &str, link: LinkSpec) -> (PathBuf, ResolvedPackage) {
             link,
             prelude: cinch::driver::PreludeSpec::Default,
             matched: Vec::new(),
+            meta_plugins: Vec::new(),
         },
     )
 }

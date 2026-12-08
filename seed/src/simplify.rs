@@ -1144,9 +1144,9 @@ fn eval_domain_depth(e: &Core, scope: &Scope, tables: &Tables, depth: u8) -> Opt
                     "cinch.runtime.bytesLenI64"
                     | "cinch.runtime.arrayLenI64"
                     | "cinch.runtime.natToI64"
-                    | "Data.Bytes.bytes-len-i64"
-                    | "Data.Nat.nat-to-i64" => return Some(IntDomain::nonneg_i64()),
-                    "Data.Bytes.bytes-get-u8" | "Data.Bytes.bytes-get-u8-at" => {
+                    | "data/bytes.bytes-len-i64"
+                    | "data/nat.nat-to-i64" => return Some(IntDomain::nonneg_i64()),
+                    "data/bytes.bytes-get-u8" | "data/bytes.bytes-get-u8-at" => {
                         return IntDomain::for_scalar(Scalar::U8);
                     }
                     _ => {}
@@ -3472,7 +3472,7 @@ fn parse_fixed_scalar_token(s: &str) -> Option<Scalar> {
 /// equivalent `PrimOp`. Trapping (`raw-sdiv`, `raw-srem`, `raw-udiv`,
 /// `raw-urem`) and overflow-flag (`ov-*`) operations are deliberately excluded.
 fn prim_machine_global_op(name: &str) -> Option<PrimOp> {
-    let rest = name.strip_prefix("Prim.Machine.")?;
+    let rest = name.strip_prefix("prim/machine.")?;
     if let Some((from_s, to_s)) = rest.split_once("-to-") {
         let (mode, clean_from) = if let Some(f) = from_s.strip_prefix("wrapping-") {
             (ConvMode::Wrapping, f)
@@ -3515,7 +3515,7 @@ fn prim_machine_global_op(name: &str) -> Option<PrimOp> {
 /// abstract-domain evaluation only. Trapping `raw-*div`/`raw-*rem` stay excluded
 /// from `prim_machine_global_op` so division by zero is never speculatively folded.
 fn prim_machine_divrem_rot_op(name: &str) -> Option<PrimOp> {
-    let rest = name.strip_prefix("Prim.Machine.")?;
+    let rest = name.strip_prefix("prim/machine.")?;
     let (op_name, ty_name) = rest.rsplit_once('-')?;
     let ty = parse_fixed_scalar_token(ty_name)?;
     match op_name {
@@ -10499,7 +10499,7 @@ mod prim_fold_tests {
         assert!(alpha_eq(&run_pass(eff_mul.clone()), &eff_mul));
 
         // Prim.Machine global folding works, while raw-sdiv-i64 is NEVER folded
-        let g_and = Core::Global(GlobalId("Prim.Machine.bit-and-i64".into()), vec![]);
+        let g_and = Core::Global(GlobalId("prim/machine.bit-and-i64".into()), vec![]);
         let x = Core::Var(LocalId(0));
         let nested_g = Core::App(
             Box::new(g_and.clone()),
@@ -10511,7 +10511,7 @@ mod prim_fold_tests {
         let expected_g = Core::App(Box::new(g_and), vec![x, Core::Int(0x0F)]);
         assert!(alpha_eq(&run_pass(nested_g), &expected_g));
 
-        let g_sdiv = Core::Global(GlobalId("Prim.Machine.raw-sdiv-i64".into()), vec![]);
+        let g_sdiv = Core::Global(GlobalId("prim/machine.raw-sdiv-i64".into()), vec![]);
         let sdiv_zero = Core::App(Box::new(g_sdiv), vec![Core::Int(10), Core::Int(0)]);
         assert!(alpha_eq(&run_pass(sdiv_zero.clone()), &sdiv_zero));
     }

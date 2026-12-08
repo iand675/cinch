@@ -452,12 +452,12 @@ impl PromotedEnv {
             );
         };
 
-        add("Data.Bool.not", vec![], vec![Ty::Bool], Ty::Bool, false, NativeBuiltin::Not);
-        add("Data.Tuple.fst", vec!["a", "b"], vec![Ty::Tuple(vec![a.clone(), b.clone()])], a.clone(), false, NativeBuiltin::Fst);
-        add("Data.Tuple.snd", vec!["a", "b"], vec![Ty::Tuple(vec![a.clone(), b.clone()])], b.clone(), false, NativeBuiltin::Snd);
+        add("data/bool.not", vec![], vec![Ty::Bool], Ty::Bool, false, NativeBuiltin::Not);
+        add("function/combinators.fst", vec!["a", "b"], vec![Ty::Tuple(vec![a.clone(), b.clone()])], a.clone(), false, NativeBuiltin::Fst);
+        add("function/combinators.snd", vec!["a", "b"], vec![Ty::Tuple(vec![a.clone(), b.clone()])], b.clone(), false, NativeBuiltin::Snd);
 
         add(
-            "Data.List.append",
+            "data/list.append",
             vec!["a"],
             vec![list_ty(a.clone()), list_ty(a.clone())],
             list_ty(a.clone()),
@@ -465,7 +465,7 @@ impl PromotedEnv {
             NativeBuiltin::ListAppend,
         );
         add(
-            "Data.List.reverse",
+            "data/list.reverse",
             vec!["a"],
             vec![list_ty(a.clone())],
             list_ty(a.clone()),
@@ -473,7 +473,7 @@ impl PromotedEnv {
             NativeBuiltin::ListReverse,
         );
         add(
-            "Data.List.length",
+            "data/list.length",
             vec!["a"],
             vec![list_ty(a.clone())],
             Ty::Nat,
@@ -481,7 +481,7 @@ impl PromotedEnv {
             NativeBuiltin::ListLength,
         );
         add(
-            "Data.List.list-length",
+            "data/list.list-length",
             vec!["a"],
             vec![list_ty(a.clone())],
             Ty::Nat,
@@ -489,7 +489,7 @@ impl PromotedEnv {
             NativeBuiltin::ListLength,
         );
         add(
-            "Category.Foldable.length",
+            "category/foldable.length",
             vec!["a"],
             vec![list_ty(a.clone())],
             Ty::Nat,
@@ -497,7 +497,7 @@ impl PromotedEnv {
             NativeBuiltin::ListLength,
         );
         add(
-            "Data.List.map",
+            "data/list.map",
             vec!["a", "b"],
             vec![Ty::fun(a.clone(), b.clone()), list_ty(a.clone())],
             list_ty(b.clone()),
@@ -505,7 +505,7 @@ impl PromotedEnv {
             NativeBuiltin::ListMap,
         );
         add(
-            "Category.Functor.map",
+            "category/functor.map",
             vec!["a", "b"],
             vec![Ty::fun(a.clone(), b.clone()), list_ty(a.clone())],
             list_ty(b.clone()),
@@ -513,7 +513,7 @@ impl PromotedEnv {
             NativeBuiltin::ListMap,
         );
         add(
-            "Data.List.foldl",
+            "data/list.foldl",
             vec!["a", "b"],
             vec![
                 Ty::fun(b.clone(), Ty::fun(a.clone(), b.clone())),
@@ -525,7 +525,7 @@ impl PromotedEnv {
             NativeBuiltin::ListFoldl,
         );
         add(
-            "Data.List.foldr",
+            "data/list.foldr",
             vec!["a", "b"],
             vec![
                 Ty::fun(a.clone(), Ty::fun(b.clone(), b.clone())),
@@ -537,7 +537,7 @@ impl PromotedEnv {
             NativeBuiltin::ListFoldr,
         );
         add(
-            "Data.List.filter",
+            "data/list.filter",
             vec!["a"],
             vec![Ty::fun(a.clone(), Ty::Bool), list_ty(a.clone())],
             list_ty(a.clone()),
@@ -545,7 +545,7 @@ impl PromotedEnv {
             NativeBuiltin::ListFilter,
         );
         add(
-            "Data.List.zip-with",
+            "data/list.zip-with",
             vec!["a", "b", "c"],
             vec![
                 Ty::fun(a.clone(), Ty::fun(b.clone(), c.clone())),
@@ -557,7 +557,7 @@ impl PromotedEnv {
             NativeBuiltin::ListZipWith,
         );
         add(
-            "Data.List.take",
+            "data/list.take",
             vec!["a"],
             vec![Ty::Nat, list_ty(a.clone())],
             list_ty(a.clone()),
@@ -565,7 +565,7 @@ impl PromotedEnv {
             NativeBuiltin::ListTake,
         );
         add(
-            "Data.List.drop",
+            "data/list.drop",
             vec!["a"],
             vec![Ty::Nat, list_ty(a.clone())],
             list_ty(a.clone()),
@@ -573,7 +573,7 @@ impl PromotedEnv {
             NativeBuiltin::ListDrop,
         );
         add(
-            "Data.List.replicate",
+            "data/list.replicate",
             vec!["a"],
             vec![Ty::Nat, a.clone()],
             list_ty(a.clone()),
@@ -581,7 +581,7 @@ impl PromotedEnv {
             NativeBuiltin::ListReplicate,
         );
         add(
-            "Data.List.null",
+            "data/list.null",
             vec!["a"],
             vec![list_ty(a.clone())],
             Ty::Bool,
@@ -589,7 +589,7 @@ impl PromotedEnv {
             NativeBuiltin::ListNull,
         );
         add(
-            "Data.List.sum",
+            "data/list.sum",
             vec![],
             vec![list_ty(Ty::Nat)],
             Ty::Nat,
@@ -597,7 +597,7 @@ impl PromotedEnv {
             NativeBuiltin::ListSum,
         );
         add(
-            "Data.List.product",
+            "data/list.product",
             vec![],
             vec![list_ty(Ty::Nat)],
             Ty::Nat,
@@ -605,7 +605,7 @@ impl PromotedEnv {
             NativeBuiltin::ListProduct,
         );
         add(
-            "Data.String.string-concat",
+            "data/string.string-concat",
             vec![],
             vec![str_ty.clone(), str_ty.clone()],
             str_ty.clone(),
@@ -613,7 +613,7 @@ impl PromotedEnv {
             NativeBuiltin::StrConcat,
         );
         add(
-            "Data.Nat.nat-min",
+            "data/nat.nat-min",
             vec![],
             vec![Ty::Nat, Ty::Nat],
             Ty::Nat,
@@ -621,7 +621,7 @@ impl PromotedEnv {
             NativeBuiltin::NatMin,
         );
         add(
-            "Data.Nat.nat-max",
+            "data/nat.nat-max",
             vec![],
             vec![Ty::Nat, Ty::Nat],
             Ty::Nat,
@@ -634,6 +634,12 @@ impl PromotedEnv {
 
     pub fn register(&mut self, func: PromotedFn) {
         Arc::make_mut(&mut self.fns).insert(func.identity.clone(), func);
+    }
+
+    pub fn unregister(&mut self, identity: &str) {
+        if self.fns.contains_key(identity) {
+            Arc::make_mut(&mut self.fns).remove(identity);
+        }
     }
 
     pub fn get(&self, identity: &str) -> Option<&PromotedFn> {
@@ -949,7 +955,7 @@ impl PromotedEnv {
                     Some(t) => {
                         // Partially reduce known prefix: `[a, b | t] ++ ys -> [a, b | append t ys]`
                         let stuck = PVal::Neutral(Ty::Adt(
-                            format!("{PROMOTED_FN_PREFIX}Data.List.append").into(),
+                            format!("{PROMOTED_FN_PREFIX}data/list.append").into(),
                             vec![t.to_ty()?, ys.to_ty()?],
                         ));
                         items.shrink_to_fit();
@@ -975,7 +981,7 @@ impl PromotedEnv {
                     }
                     let rest_ty = tail?.to_ty()?;
                     let rest_len = ITerm::TyFamily(
-                        format!("{PROMOTED_FN_PREFIX}Data.List.length").into(),
+                        format!("{PROMOTED_FN_PREFIX}data/list.length").into(),
                         vec![rest_ty],
                     );
                     let sum = ITerm::Bin(
@@ -1001,7 +1007,7 @@ impl PromotedEnv {
                 let out_tail = match tail {
                     None => None,
                     Some(t) => Some(PVal::Neutral(Ty::Adt(
-                        format!("{PROMOTED_FN_PREFIX}Data.List.map").into(),
+                        format!("{PROMOTED_FN_PREFIX}data/list.map").into(),
                         vec![f.to_ty()?, t.to_ty()?],
                     ))),
                 };
@@ -1398,24 +1404,24 @@ mod tests {
         let list = PVal::from_list(vec![PVal::Nat(2), PVal::Nat(3), PVal::Nat(4)], None)
             .to_ty()
             .unwrap();
-        // `Data.List.reverse [2, 3, 4]` -> `[4, 3, 2]`
-        let rev = env.eval_to_ty("Data.List.reverse", &[list.clone()]).unwrap();
+        // `data/list.reverse [2, 3, 4]` -> `[4, 3, 2]`
+        let rev = env.eval_to_ty("data/list.reverse", &[list.clone()]).unwrap();
         let expected_rev = PVal::from_list(vec![PVal::Nat(4), PVal::Nat(3), PVal::Nat(2)], None)
             .to_ty()
             .unwrap();
         assert_eq!(rev, expected_rev);
 
-        // `Data.List.product [2, 3, 4]` -> `24`
-        let prod = env.eval_to_iterm("Data.List.product", &[list.clone()]).unwrap();
+        // `data/list.product [2, 3, 4]` -> `24`
+        let prod = env.eval_to_iterm("data/list.product", &[list.clone()]).unwrap();
         assert_eq!(prod, ITerm::Num("24".into()));
 
-        // Partial symbolic append: `Data.List.append [2, 3] rest` -> `Cons 2 (Cons 3 rest)`
+        // Partial symbolic append: `data/list.append [2, 3] rest` -> `Cons 2 (Cons 3 rest)`
         let prefix = PVal::from_list(vec![PVal::Nat(2), PVal::Nat(3)], None)
             .to_ty()
             .unwrap();
         let rest = Ty::Param("rest".into());
         let app = env
-            .eval_to_ty("Data.List.append", &[prefix, rest.clone()])
+            .eval_to_ty("data/list.append", &[prefix, rest.clone()])
             .unwrap();
         let expected_app = PVal::from_list(vec![PVal::Nat(2), PVal::Nat(3)], Some(PVal::Neutral(rest)))
             .to_ty()
@@ -1443,7 +1449,7 @@ mod tests {
             .to_ty()
             .unwrap();
         let dbl_ref = Ty::Adt("fnref:Main.double".into(), vec![]);
-        let mapped = env.eval_to_ty("Data.List.map", &[dbl_ref, xs]).unwrap();
+        let mapped = env.eval_to_ty("data/list.map", &[dbl_ref, xs]).unwrap();
         let expected = PVal::from_list(vec![PVal::Nat(4), PVal::Nat(6), PVal::Nat(8)], None)
             .to_ty()
             .unwrap();

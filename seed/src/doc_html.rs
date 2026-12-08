@@ -471,22 +471,25 @@ fn render_source_page(module: &ModuleDoc, source_text: &str) -> String {
             "<div class=\"src-line\" id=\"L{num}\"><a class=\"src-num\" href=\"#L{num}\">{num}</a><span class=\"src-code\">{highlighted}</span></div>\n"
         ));
     }
+    let root_rel = "../".repeat(1 + module.module.matches('/').count());
     let body = format!(
-        r#"<div class="crumbs"><a href="../index.html">Modules</a> / <a href="../{mod_name}.html">{mod_name}</a> / <span>Source</span></div>
+        r#"<div class="crumbs"><a href="{root_rel}index.html">Modules</a> / <a href="{root_rel}{mod_name}.html">{mod_name}</a> / <span>Source</span></div>
 <div class="module-head">
   <h1>{mod_name} <span class="muted">source</span></h1>
   <p class="meta"><code>{src_path}</code></p>
 </div>
 <div class="source-well">{rows}</div>"#,
+        root_rel = root_rel,
         mod_name = esc(&module.module),
         src_path = esc(&module.source),
         rows = rows,
     );
     let nav = format!(
-        "<a href=\"../index.html\">Modules</a><a href=\"../{m}.html\">{m}</a>",
+        "<a href=\"{root_rel}index.html\">Modules &amp; Search</a><a href=\"{root_rel}{m}.html\">{m}</a>",
+        root_rel = root_rel,
         m = esc(&module.module)
     );
-    page_shell(&format!("{} · Source", module.module), "../", &body, &nav)
+    page_shell(&format!("{} · Source", module.module), &root_rel, &body, &nav)
 }
 
 fn render_module_page(
@@ -496,6 +499,26 @@ fn render_module_page(
     symbol_targets: &HashMap<String, String>,
     instances_by_symbol: &HashMap<String, Vec<(String, String, String)>>,
 ) -> String {
+    let root_rel = "../".repeat(module.module.matches('/').count());
+    let rel_type_targets: HashMap<String, (String, String)> = if root_rel.is_empty() {
+        type_targets.clone()
+    } else {
+        type_targets
+            .iter()
+            .map(|(k, (href, id))| (k.clone(), (format!("{root_rel}{href}"), id.clone())))
+            .collect()
+    };
+    let rel_symbol_targets: HashMap<String, String> = if root_rel.is_empty() {
+        symbol_targets.clone()
+    } else {
+        symbol_targets
+            .iter()
+            .map(|(k, href)| (k.clone(), format!("{root_rel}{href}")))
+            .collect()
+    };
+    let type_targets = &rel_type_targets;
+    let symbol_targets = &rel_symbol_targets;
+
     let mut types = Vec::new();
     let mut signatures = Vec::new();
     let mut values = Vec::new();
@@ -548,7 +571,7 @@ fn render_module_page(
         let anchor = decl_anchor(&decl.kind, &decl.name);
         let pretty = pretty_signature(&decl.signature, true);
         let sig_html = link_highlighted_code(&pretty, type_targets);
-        let src_href = format!("source/{}.html#L{}", esc(&module.module), decl.line);
+        let src_href = format!("{root_rel}source/{}.html#L{}", esc(&module.module), decl.line);
         let mut body_html = String::new();
         if let Some(doc) = &decl.doc {
             body_html.push_str(&render_doc_markdown(&doc.markdown, symbol_targets));
@@ -676,7 +699,8 @@ fn render_module_page(
             ""
         };
         sidebar.push_str(&format!(
-            "<li><a href=\"{m}.html\"{current}>{m}</a></li>",
+            "<li><a href=\"{root_rel}{m}.html\"{current}>{m}</a></li>",
+            root_rel = root_rel,
             m = esc(&m.module)
         ));
     }
@@ -686,30 +710,31 @@ fn render_module_page(
         r#"<div class="doc-layout">
   {sidebar}
   <div class="doc-main">
-    <div class="crumbs"><a href="index.html">Modules</a> / <span>{mod_name}</span></div>
+    <div class="crumbs"><a href="{root_rel}index.html">Modules</a> / <span>{mod_name}</span></div>
     <div class="module-head">
       <h1>{mod_name}</h1>
       <div class="module-meta">
         <code>import {mod_name}</code>
-        <a href="source/{mod_name}.html">View source ↗</a>
+        <a href="{root_rel}source/{mod_name}.html">View source ↗</a>
       </div>
     </div>
     {sections}
   </div>
 </div>"#,
         sidebar = sidebar,
+        root_rel = root_rel,
         mod_name = esc(&module.module),
         sections = sections,
     );
 
-    let nav = "<a href=\"index.html\">Modules &amp; Search</a>";
-    page_shell(&format!("{} · Cinch Docs", module.module), "", &body, nav)
+    let nav = format!("<a href=\"{root_rel}index.html\">Modules &amp; Search</a>");
+    page_shell(&format!("{} · Cinch Docs", module.module), &root_rel, &body, &nav)
 }
 
 fn render_index_page(title: &str, modules: &[ModuleDoc], total_symbols: usize) -> String {
     let mut groups: BTreeMap<String, Vec<&ModuleDoc>> = BTreeMap::new();
     for m in modules {
-        let family = m.module.split('.').next().unwrap_or(&m.module).to_string();
+        let family = m.module.split('/').next().unwrap_or(&m.module).to_string();
         groups.entry(family).or_default().push(m);
     }
 
@@ -734,7 +759,7 @@ fn render_index_page(title: &str, modules: &[ModuleDoc], total_symbols: usize) -
     let body = format!(
         r#"<section class="hero-search" id="search">
   <h1>{title}</h1>
-  <p class="hero-sub">{mod_count} modules · {sym_count} indexed declarations. Search by name, type signature (<code>(a -&gt; b) -&gt; List a -&gt; List b</code>), module (<code>+Data.List</code>), or kind (<code>is:type</code>).</p>
+  <p class="hero-sub">{mod_count} modules · {sym_count} indexed declarations. Search by name, type signature (<code>(a -&gt; b) -&gt; List a -&gt; List b</code>), module (<code>+data/list</code>), or kind (<code>is:type</code>).</p>
   <div class="search-box">
     <input id="hoogle-input" type="search" placeholder="Search by name or type signature, e.g. Result e a -> Option a" autocomplete="off" />
     <button type="button" id="hoogle-clear" aria-label="Clear">×</button>
@@ -775,8 +800,15 @@ pub fn generate_html_site(
     for path in source_paths {
         let text = fs::read_to_string(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        let mod_name_opt = crate::cinchdoc::root_relative_module_name(root, &path);
         // Load matching `.cinchif` if `--iface-dir` was given
-        let provisional = parse_source(&text, None, &path.to_string_lossy(), None, legacy)?;
+        let provisional = parse_source(
+            &text,
+            mod_name_opt.as_deref(),
+            &path.to_string_lossy(),
+            None,
+            legacy,
+        )?;
         let iface_val: Option<Value> = iface_dir.and_then(|dir| {
             let candidate = dir.join(format!("{}.cinchif", provisional.module));
             fs::read_to_string(candidate)
@@ -784,7 +816,13 @@ pub fn generate_html_site(
                 .and_then(|s| serde_json::from_str(&s).ok())
         });
         let parsed = if let Some(ref iface) = iface_val {
-            parse_source(&text, None, &path.to_string_lossy(), Some(iface), legacy)?
+            parse_source(
+                &text,
+                mod_name_opt.as_deref(),
+                &path.to_string_lossy(),
+                Some(iface),
+                legacy,
+            )?
         } else {
             provisional
         };
@@ -871,12 +909,18 @@ pub fn generate_html_site(
             &instances_by_symbol,
         );
         let mod_path: PathBuf = out_dir.join(format!("{}.html", m.module));
+        if let Some(parent) = mod_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
         fs::write(&mod_path, html)
             .map_err(|e| format!("{}: {e}", mod_path.display()))?;
 
         if let Some(src_text) = raw_sources.get(&m.module) {
             let src_html = render_source_page(m, src_text);
             let src_path = source_out.join(format!("{}.html", m.module));
+            if let Some(parent) = src_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
             fs::write(&src_path, src_html)
                 .map_err(|e| format!("{}: {e}", src_path.display()))?;
         }

@@ -686,7 +686,11 @@ fn term(body: &mut Term, visit: &mut impl FnMut(&mut Name, RefKind)) {
         Term::With { value, body, .. } => { term(value, visit); term(body, visit); }
         Term::WithRepr { ty, body, .. } => { type_node(ty, visit); term(body, visit); }
         Term::CapApply { head, supplies, .. } => {
-            term(head, visit); for (_, value) in supplies { term(value, visit); }
+            term(head, visit);
+            for (_, value) in supplies {
+                if let Some(t) = value.as_term_mut() { term(t, visit); }
+                if let Some(ty) = value.as_type_mut() { type_node(ty, visit); }
+            }
         }
         Term::QuoteBlock { body, .. } => match body {
             QuoteBody::Decls(decls) => for decl in decls { declaration(decl, visit); },

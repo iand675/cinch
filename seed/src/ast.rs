@@ -281,7 +281,7 @@ pub struct EffectRow {
     pub span: Span,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Specificity {
     Specified,
     Inferred,
@@ -761,6 +761,46 @@ impl TypeArg {
     }
 }
 
+/// A named supply RHS in `@{ x = ... }`: may parse as a capability/value
+/// term, a type/row/region expression, or both when syntactically ambiguous
+/// (e.g. `Int`, `List Int`, `r`, `4`).
+#[derive(Clone, Debug)]
+pub enum CapSupplyVal {
+    Term(Term),
+    Type(Type),
+    Both(Term, Type),
+}
+
+impl CapSupplyVal {
+    pub fn as_term(&self) -> Option<&Term> {
+        match self {
+            CapSupplyVal::Term(t) | CapSupplyVal::Both(t, _) => Some(t),
+            CapSupplyVal::Type(_) => None,
+        }
+    }
+
+    pub fn as_term_mut(&mut self) -> Option<&mut Term> {
+        match self {
+            CapSupplyVal::Term(t) | CapSupplyVal::Both(t, _) => Some(t),
+            CapSupplyVal::Type(_) => None,
+        }
+    }
+
+    pub fn as_type(&self) -> Option<&Type> {
+        match self {
+            CapSupplyVal::Type(ty) | CapSupplyVal::Both(_, ty) => Some(ty),
+            CapSupplyVal::Term(_) => None,
+        }
+    }
+
+    pub fn as_type_mut(&mut self) -> Option<&mut Type> {
+        match self {
+            CapSupplyVal::Type(ty) | CapSupplyVal::Both(_, ty) => Some(ty),
+            CapSupplyVal::Term(_) => None,
+        }
+    }
+}
+
 /// The kind of block quotation (`quote-decls`, `quote-type`, `quote-instance`, `quote-value`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuoteKind {
@@ -886,8 +926,8 @@ pub enum Term {
     WithRepr { ty: Box<Type>, inst: ConPath, body: Box<Term>, span: Span },
     /// `f @T` or `f @_`: explicit type application.
     TypeApp(Box<Term>, TypeArg, Span),
-    /// `f @{x = e, ...}`, explicit capability supplies at a call.
-    CapApply { head: Box<Term>, supplies: Vec<(Name, Term)>, span: Span },
+    /// `f @{x = e, ...}`, explicit capability or named type/row/region supplies at a call.
+    CapApply { head: Box<Term>, supplies: Vec<(Name, CapSupplyVal)>, span: Span },
     /// The selected sequencing provider's `pure`/`bind` method.
     SeqOp(SeqKind, Span),
     /// Elaborate the body in the enclosing continuation-passing context.
@@ -1225,7 +1265,10 @@ impl Term {
             }
             Term::CapApply { head, supplies, .. } => {
                 head.visit_types_mut(visit);
-                for (_, value) in supplies { value.visit_types_mut(visit); }
+                for (_, value) in supplies {
+                    if let Some(t) = value.as_term_mut() { t.visit_types_mut(visit); }
+                    if let Some(ty) = value.as_type_mut() { ty.visit_mut(visit); }
+                }
             }
             Term::QuoteBlock { body, .. } => match body {
                 QuoteBody::Decls(decls) => for d in decls { d.visit_types_mut(visit); },
@@ -1269,6 +1312,7 @@ impl Equation {
 }
 
 fn visit_inst_types_mut(instance: &mut InstDecl, visit: &mut impl FnMut(&mut Type)) {
+    visit_binder_types(&mut instance.forall_binders, visit);
     visit_obligation_types(&mut instance.ctx, visit);
     instance.target.visit_mut(visit);
     for equation in &mut instance.methods { equation.visit_types_mut(visit); }
@@ -1546,6 +1590,7 @@ pub struct InstDecl {
     pub named: bool,
     pub name: Option<Name>,
     pub params: Vec<Name>,
+    pub forall_binders: Vec<TypeBinder>,
     pub ctx: Vec<Oblig>,
     pub target: Type,
     pub methods: Vec<Equation>,
@@ -1691,11 +1736,12 @@ pub struct CodataDecl {
     pub span: Span,
 }
 
-/// `type Alias params = Type`.
+/// `type Alias params [: Kind] = Type`.
 #[derive(Clone, Debug)]
 pub struct TypeAliasDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
+    pub kind: Option<Type>,
     pub rhs: Type,
     pub span: Span,
 }
@@ -2027,6 +2073,9 @@ pub struct Module {
     pub name: Name,
     /// False for an unnamed root module (`module (params)` or implicit file root).
     pub explicit_name: bool,
+    /// Set to `Some(parent_full_name)` when this module was flattened from a
+    /// nested `Decl::Module` inside `parent`.
+    pub parent_module: Option<String>,
     pub params: Vec<ParamDecl>,
     pub imports: Vec<Import>,
     pub decls: Vec<Decl>,
@@ -2284,8 +2333,9 @@ pub fn collect_term_refs(t: &Term, out: &mut Vec<RefSite>) {
         }
         Term::CapApply { head, supplies, .. } => {
             collect_term_refs(head, out);
-            for (_, e) in supplies {
-                collect_term_refs(e, out);
+            for (_, v) in supplies {
+                if let Some(e) = v.as_term() { collect_term_refs(e, out); }
+                if let Some(ty) = v.as_type() { collect_type_refs(ty, out); }
             }
         }
         Term::CpsWrap(e, _) => collect_term_refs(e, out),
@@ -2363,6 +2413,11 @@ pub fn splice_sig_members(decls: Vec<Decl>) -> Vec<Decl> {
 }
 
 fn collect_inst_refs(i: &InstDecl, out: &mut Vec<RefSite>) {
+    for b in &i.forall_binders {
+        if let Some(ann) = &b.ann {
+            collect_type_refs(ann, out);
+        }
+    }
     collect_type_refs(&i.target, out);
     for c in &i.ctx {
         match c {
@@ -2544,6 +2599,9 @@ pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
                 if let Some(ann) = &b.ann {
                     collect_type_refs(ann, out);
                 }
+            }
+            if let Some(k) = &a.kind {
+                collect_type_refs(k, out);
             }
             collect_type_refs(&a.rhs, out);
         }
@@ -2849,7 +2907,12 @@ fn qualify_value(cx: &HygCx, path: &VarPath, span: Span) -> Result<VarPath> {
     if let Some(binding) = path.name.resolved_binding() {
         let mut name = path.name.clone();
         name.text = binding.name.clone();
-        return Ok(VarPath { quals: vec![Name::new(binding.module.clone(), span)], name });
+        let quals = if binding.module == "<builtin>" {
+            Vec::new()
+        } else {
+            binding.module.split('/').map(|s| Name::new(s, span)).collect()
+        };
+        return Ok(VarPath { quals, name });
     }
     if path.quals.is_empty() {
         if let Some(name) = owned_declaration_name(cx, RefKind::Value, &path.name) {
@@ -2864,7 +2927,11 @@ fn qualify_value(cx: &HygCx, path: &VarPath, span: Span) -> Result<VarPath> {
     let site = RefSite { kind: RefKind::Value, quals: path.quals.iter().map(|n| n.text.clone()).collect(), name: path.name.text.clone(), span };
     match (cx.resolve)(&site) {
         Some((module, name)) => Ok(VarPath {
-            quals: vec![Name::new(module.clone(), span)],
+            quals: if module == "<builtin>" {
+                Vec::new()
+            } else {
+                module.split('/').map(|s| Name::new(s, span)).collect()
+            },
             name: Name::resolved(name.clone(), path.name.span, RefKind::Value, module, name),
         }),
         None if path.quals.is_empty() && builtin_syntax_form(&path.name.text) => {
@@ -2893,7 +2960,11 @@ fn qualify_con(cx: &HygCx, path: &ConPath, span: Span) -> Result<ConPath> {
         let mut name = path.segments.last().unwrap().clone();
         name.text = binding.name.clone();
         let mut segments = Vec::new();
-        if binding.module != "<builtin>" { segments.push(Name::new(binding.module.clone(), span)); }
+        if binding.module != "<builtin>" {
+            for seg in binding.module.split('/') {
+                segments.push(Name::new(seg, span));
+            }
+        }
         segments.push(name);
         return Ok(ConPath { segments });
     }
@@ -2911,9 +2982,11 @@ fn qualify_con(cx: &HygCx, path: &ConPath, span: Span) -> Result<ConPath> {
         Some((module, name)) if module == "<builtin>" => Ok(ConPath {
             segments: vec![Name::resolved(name.clone(), path.segments.last().unwrap().span, RefKind::Value, module, name)],
         }),
-        Some((module, name)) => Ok(ConPath {
-            segments: vec![Name::new(module.clone(), span), Name::resolved(name.clone(), path.segments.last().unwrap().span, RefKind::Value, module, name)],
-        }),
+        Some((module, name)) => {
+            let mut segments: Vec<Name> = module.split('/').map(|s| Name::new(s, span)).collect();
+            segments.push(Name::resolved(name.clone(), path.segments.last().unwrap().span, RefKind::Value, module, name));
+            Ok(ConPath { segments })
+        }
         None => Err(Error::at(
             span,
             format!(
@@ -3627,7 +3700,43 @@ fn hyg_field_inits(fields: &[RecordFieldInit], cx: &mut HygCx, sc: &mut HygScope
 
 fn hyg_inst_decl(i: &InstDecl, cx: &mut HygCx, sc: &mut HygScope) -> Result<InstDecl> {
     let mut i = i.clone();
+    let pushed = i.forall_binders.len();
+    for b in &mut i.forall_binders {
+        if let Some(ann) = &b.ann {
+            b.ann = Some(hyg_type(ann, cx, sc)?);
+        }
+        let f = fresh_name(cx, &b.name.text);
+        sc.types.push((b.name.text.clone(), f.clone()));
+        b.name = Name::new(f, b.name.span);
+    }
+    let mut out_ctx = Vec::with_capacity(i.ctx.len());
+    for c in &i.ctx {
+        out_ctx.push(match c.clone() {
+            Oblig::Class(mut cl) => {
+                cl.class = if sc.capture {
+                    capture_con(&cl.class, RefKind::Type, sc, cx)
+                } else {
+                    qualify_type_con(cx, &cl.class, cl.span)?
+                };
+                for a in &mut cl.args {
+                    *a = hyg_type(a, cx, sc)?;
+                }
+                Oblig::Class(cl)
+            }
+            Oblig::Pred(t) => Oblig::Pred(hyg_type(&t, cx, sc)?),
+            Oblig::Preserves { method, pred, span } => Oblig::Preserves {
+                method,
+                pred: hyg_type(&pred, cx, sc)?,
+                span,
+            },
+            Oblig::Splice(tm, span) => Oblig::Splice(Box::new(hyg_term(&tm, cx, sc)?), span),
+        });
+    }
+    i.ctx = out_ctx;
     i.target = hyg_type(&i.target, cx, sc)?;
+    for _ in 0..pushed {
+        sc.types.pop();
+    }
     let mut methods = Vec::new();
     for m in &i.methods {
         methods.push(hyg_equation(m, cx, sc)?);
@@ -3869,8 +3978,13 @@ fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> 
         Term::CapApply { head, supplies, span } => {
             let head = hyg_term(head, cx, sc)?;
             let mut out = Vec::new();
-            for (n, e) in supplies {
-                out.push((n.clone(), hyg_term(e, cx, sc)?));
+            for (n, v) in supplies {
+                let nv = match v {
+                    CapSupplyVal::Term(e) => CapSupplyVal::Term(hyg_term(e, cx, sc)?),
+                    CapSupplyVal::Type(ty) => CapSupplyVal::Type(hyg_type(ty, cx, sc)?),
+                    CapSupplyVal::Both(e, ty) => CapSupplyVal::Both(hyg_term(e, cx, sc)?, hyg_type(ty, cx, sc)?),
+                };
+                out.push((n.clone(), nv));
             }
             Term::CapApply { head: Box::new(head), supplies: out, span: *span }
         }
@@ -4640,7 +4754,14 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
             head: Box::new(subst_holes(head, vals)),
             supplies: supplies
                 .iter()
-                .map(|(n, e)| (n.clone(), subst_holes(e, vals)))
+                .map(|(n, v)| {
+                    let nv = match v {
+                        CapSupplyVal::Term(e) => CapSupplyVal::Term(subst_holes(e, vals)),
+                        CapSupplyVal::Type(ty) => CapSupplyVal::Type(ty.clone()),
+                        CapSupplyVal::Both(e, ty) => CapSupplyVal::Both(subst_holes(e, vals), ty.clone()),
+                    };
+                    (n.clone(), nv)
+                })
                 .collect(),
             span: *span,
         },
@@ -5195,8 +5316,15 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
         }
         Term::CapApply { head, supplies, .. } => {
             collect_template_holes_with_macros(head, holes, macros);
-            for (_, e) in supplies {
-                collect_template_holes_with_macros(e, holes, macros);
+            for (_, v) in supplies {
+                match v {
+                    CapSupplyVal::Term(e) => collect_template_holes_with_macros(e, holes, macros),
+                    CapSupplyVal::Type(ty) => collect_type_holes(ty, holes),
+                    CapSupplyVal::Both(e, ty) => {
+                        collect_template_holes_with_macros(e, holes, macros);
+                        collect_type_holes(ty, holes);
+                    }
+                }
             }
         }
         Term::CpsWrap(e, _) => collect_template_holes_with_macros(e, holes, macros),

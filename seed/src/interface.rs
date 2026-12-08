@@ -205,6 +205,40 @@ pub fn verify_chain(ifaces: &[Iface]) -> Result<(), CoherenceError> {
     verify_chain_with(ifaces, &contract_hashes(ifaces))
 }
 
+fn iface_parent<'a>(iface: &'a Iface) -> Option<&'a str> {
+    iface.exports.extra.get("parent_module").and_then(|v| match v {
+        JsonValue::Str(s) => Some(s.as_str()),
+        _ => None,
+    })
+}
+
+fn family_root_iface<'a>(mut module: &'a str, by_module: &BTreeMap<&'a str, &'a Iface>) -> &'a str {
+    let mut steps = 0usize;
+    while let Some(iface) = by_module.get(module) {
+        let Some(parent) = iface_parent(iface) else {
+            break;
+        };
+        if !by_module.contains_key(parent) || steps >= by_module.len() {
+            break;
+        }
+        module = parent;
+        steps += 1;
+    }
+    module
+}
+
+fn same_nested_family(a: &str, b: &str, by_module: &BTreeMap<&str, &Iface>) -> bool {
+    if a == b {
+        return false;
+    }
+    let ra = family_root_iface(a, by_module);
+    let rb = family_root_iface(b, by_module);
+    ra == rb
+        && (a == ra || iface_parent(by_module[a]).is_some())
+        && (b == rb || iface_parent(by_module[b]).is_some())
+        && (iface_parent(by_module[a]).is_some() || iface_parent(by_module[b]).is_some())
+}
+
 /// [`verify_chain`] against hashes the caller already computed with
 /// [`contract_hashes`], so a compile renders each interface for its hash
 /// once and reuses it for the artifacts it writes.
@@ -230,13 +264,25 @@ pub fn verify_chain_with(ifaces: &[Iface], hashes: &BTreeMap<&str, String>) -> R
                         f.module, imp.module
                     )))
                 }
-                Some(_) => {
-                    let actual = &hashes[imp.module.as_str()];
-                    if actual != &imp.iface_hash {
-                        return Err(CoherenceError(format!(
-                            "{} was checked against {} at {}, but the loaded interface is {}",
-                            f.module, imp.module, imp.iface_hash, actual
-                        )));
+                Some(&target) => {
+                    if imp.iface_hash == "intra-family" {
+                        if !same_nested_family(f.module.as_str(), target.module.as_str(), &by_module)
+                            || f.source_hash.is_empty()
+                            || f.source_hash != target.source_hash
+                        {
+                            return Err(CoherenceError(format!(
+                                "{} claims intra-family link to {}, which is not in the same checked source family",
+                                f.module, imp.module
+                            )));
+                        }
+                    } else {
+                        let actual = &hashes[imp.module.as_str()];
+                        if actual != &imp.iface_hash {
+                            return Err(CoherenceError(format!(
+                                "{} was checked against {} at {}, but the loaded interface is {}",
+                                f.module, imp.module, imp.iface_hash, actual
+                            )));
+                        }
                     }
                 }
             }
@@ -1570,8 +1616,16 @@ impl Iface {
                 if !exported.fields.iter().all(|name| !name.is_empty() && labels.insert(name)) {
                     return Err(ParseError("record field labels must be nonempty and unique".into()));
                 }
+                let owner_mod = exported.identity.rsplit_once('.').map(|(m, _)| m);
                 if exported.ctors.iter().any(|ctor| {
-                    ctor.symbol != exported.identity || ctor.tag != 0 || ctor.fields.len() != exported.fields.len()
+                    let same_ctor = if exported.kind == "codata" {
+                        ctor.symbol == exported.identity
+                    } else {
+                        ctor.symbol == exported.identity
+                            || (exported.ctors.len() == 1
+                                && ctor.symbol.rsplit_once('.').map(|(m, _)| m) == owner_mod)
+                    };
+                    !same_ctor || ctor.tag != 0 || ctor.fields.len() != exported.fields.len()
                 }) {
                     return Err(ParseError("record labels disagree with its constructor contract".into()));
                 }
@@ -1731,7 +1785,7 @@ impl Iface {
             });
             let descriptor = foreign.last().unwrap();
             if descriptor.external == "cinch.compiler.core-value"
-                && (get("module")?.as_str()? != "Effect.Test.Mutate"
+                && (get("module")?.as_str()? != "effect/test/mutate"
                     || descriptor.symbol != "core-value" || descriptor.kind != "intrinsic"
                     || descriptor.abi != "ccall" || !descriptor.effects.is_empty() || !descriptor.params.is_empty())
             {
@@ -1897,7 +1951,7 @@ impl Iface {
             }
         }
         let mut extra = BTreeMap::new();
-        for key in ["type_families", "data_families", "promoted_ctors", "data_param_kinds", "promoted_fns", "native_module"] {
+        for key in ["type_families", "data_families", "promoted_ctors", "data_param_kinds", "promoted_fns", "native_module", "parent_module", "type_aliases"] {
             if let Some(v) = exports_obj.get(key) {
                 extra.insert(key.to_string(), v.clone());
             }
@@ -3045,7 +3099,7 @@ mod tests {
     fn sample() -> Iface {
         let mut f = Iface::new("Main", "abc123");
         f.imports.push(IfaceRef {
-            module: "Prelude".into(),
+            module: "prelude".into(),
             iface_hash: "deadbeef".into(),
         });
         f.exports.values.push(ValueExport {
@@ -3063,7 +3117,7 @@ mod tests {
             keyed_ordering: None,
             kernel: None,
             name: "plus".into(),
-            scheme: "forall a. using (add :: Add a) => a -> a -> a".into(),
+            scheme: "forall a. (add: Add a) => a -> a -> a".into(),
             resolved: None,
             symbol: "Main.plus".into(),
             arity: 3,
@@ -3243,7 +3297,7 @@ mod tests {
     #[test]
     fn strings_escape_round_trip() {
         let mut f = sample();
-        f.exports.values[0].scheme = "a ->{IO | e} \"quoted\\n\\u{1F600}\"".into();
+        f.exports.values[0].scheme = "a -> [IO, ..e] \"quoted\\n\\u{1F600}\"".into();
         let text = f.to_json();
         let back = Iface::from_json(&text).expect("parse");
         assert_eq!(f, back);
@@ -3454,13 +3508,60 @@ mod tests {
     #[test]
     fn chain_detects_stale_metadata() {
         let mut f = sample();
-        let dep = Iface::new("Prelude", "src");
+        let dep = Iface::new("prelude", "src");
         let mut fixed = f.clone();
         fixed.imports[0].iface_hash = dep.iface_hash();
         assert!(verify_chain(&[fixed.clone(), dep.clone()]).is_ok());
         // A stale hash must be caught.
         f.imports[0].iface_hash = "0".into();
         assert!(verify_chain(&[f, dep]).is_err());
+    }
+
+    #[test]
+    fn m1_2a_intra_family_verify_chain_rejects_tamper_and_accepts_same_source_family() {
+        let mut parent = Iface::new("parent", "same-file-hash");
+        parent.imports.push(IfaceRef {
+            module: "parent/word".into(),
+            iface_hash: "intra-family".into(),
+        });
+        let mut child = Iface::new("parent/word", "same-file-hash");
+        child.exports.extra.insert("parent_module".into(), JsonValue::Str("parent".into()));
+        child.imports.push(IfaceRef {
+            module: "parent".into(),
+            iface_hash: parent.iface_hash(),
+        });
+        assert!(verify_chain(&[parent.clone(), child.clone()]).is_ok());
+
+        // Mismatched source_hash must be rejected.
+        let mut diff_hash = child.clone();
+        diff_hash.source_hash = "tampered-hash".into();
+        assert!(verify_chain(&[parent.clone(), diff_hash]).is_err());
+
+        // Empty source_hash must be rejected.
+        let mut empty_p = parent.clone();
+        empty_p.source_hash = String::new();
+        let mut empty_c = child.clone();
+        empty_c.source_hash = String::new();
+        empty_c.imports[0].iface_hash = empty_p.iface_hash();
+        assert!(verify_chain(&[empty_p, empty_c]).is_err());
+
+        // Unrelated module claiming "intra-family" without parent_module lineage must be rejected.
+        let mut stranger = Iface::new("other", "same-file-hash");
+        stranger.imports.push(IfaceRef {
+            module: "parent".into(),
+            iface_hash: "intra-family".into(),
+        });
+        let mut solo_parent = Iface::new("parent", "same-file-hash");
+        assert!(verify_chain(&[stranger, solo_parent.clone()]).is_err());
+
+        // Even with parent_module pointing to a non-family root, must fail.
+        let mut spoof = Iface::new("other", "same-file-hash");
+        spoof.exports.extra.insert("parent_module".into(), JsonValue::Str("stranger-root".into()));
+        spoof.imports.push(IfaceRef {
+            module: "parent".into(),
+            iface_hash: "intra-family".into(),
+        });
+        assert!(verify_chain(&[spoof, solo_parent]).is_err());
     }
 
     #[test]
@@ -4559,7 +4660,7 @@ fn binding_of(
     }
     let mut sig = String::new();
     sig.push_str(&name);
-    sig.push_str(" :: ");
+    sig.push_str(": ");
     if borrows {
         sig.push_str("forall region. ");
     }
@@ -4575,9 +4676,9 @@ fn binding_of(
         .collect();
     if !param_tys.is_empty() {
         sig.push_str(&param_tys.join(" -> "));
-        sig.push_str(" ");
+        sig.push_str(" -> ");
     }
-    sig.push_str("->{Foreign Component, Diverge} ");
+    sig.push_str("[Foreign Component] ");
     sig.push_str(&result.spelling());
     Ok(WitBinding {
         wit_name: f.name.clone(),
@@ -4612,15 +4713,15 @@ fn type_decl_source(
     let mut ctors = Vec::new();
     match &d.kind {
         K::Enum(cases) => {
-            src.push_str(&format!("  data {surface} where\n"));
+            src.push_str(&format!("  data {surface}\n"));
             for c in cases {
                 let n = pascal_case(&c.name);
                 ctors.push(n.clone());
-                src.push_str(&format!("    {n} :: {surface}\n"));
+                src.push_str(&format!("    | {n}: {surface}\n"));
             }
         }
         K::Variant(cases) => {
-            src.push_str(&format!("  data {surface} where\n"));
+            src.push_str(&format!("  data {surface}\n"));
             for c in cases {
                 let n = pascal_case(&c.name);
                 ctors.push(n.clone());
@@ -4636,29 +4737,34 @@ fn type_decl_source(
                         arrow.push_str(" -> ");
                     }
                 }
-                src.push_str(&format!("    {n} :: {arrow}{surface}\n"));
+                src.push_str(&format!("    | {n}: {arrow}{surface}\n"));
             }
         }
         K::Record(fields) => {
-            src.push_str(&format!("  record {surface} where\n"));
-            for f in fields {
-                let (s, _) = cx.surface(&f.ty, Pos::Out)?;
-                src.push_str(&format!("    {} :: {}\n", camel_case(&f.name), s.spelling()));
+            if fields.is_empty() {
+                src.push_str(&format!("  data {surface} = {{}}\n"));
+            } else {
+                src.push_str(&format!("  data {surface} = {{\n"));
+                for f in fields {
+                    let (s, _) = cx.surface(&f.ty, Pos::Out)?;
+                    src.push_str(&format!("    {}: {},\n", camel_case(&f.name), s.spelling()));
+                }
+                src.push_str("  }\n");
             }
         }
         K::Flags(_) => {
             ctors.push(surface.to_string());
             src.push_str(&format!(
-                "  data {surface} where\n    {surface} :: U32 -> {surface}\n"
+                "  data {surface}\n    | {surface}: U32 -> {surface}\n"
             ));
         }
         K::Union(ts) => {
-            src.push_str(&format!("  data {surface} where\n"));
+            src.push_str(&format!("  data {surface}\n"));
             for (i, t) in ts.iter().enumerate() {
                 let n = format!("{surface}Case{i}");
                 ctors.push(n.clone());
                 let (s, _) = cx.surface(t, Pos::Out)?;
-                src.push_str(&format!("    {n} :: {} -> {surface}\n", s.spelling()));
+                src.push_str(&format!("    | {n}: {} -> {surface}\n", s.spelling()));
             }
         }
         // `type n = t` resolves away: the vocabulary names the
@@ -4900,7 +5006,7 @@ pub fn build_wit_adapter(
         // A resource value is the adapter's `i32` handle-table index
         // under the exact lifetime rules of the crossing (section 4):
         // `own` transfers once, `borrow` is call-scoped.
-        let src = format!("  data {surface} where\n    {surface} :: U32 -> {surface}\n");
+        let src = format!("  data {surface}\n    | {surface}: U32 -> {surface}\n");
         if ctor_names.iter().any(|x| x == &surface) {
             return Err(crate::Error::plain(format!(
                 "WIT: two generated constructors share the name `{surface}` (one vocabulary namespace)"
@@ -5022,7 +5128,7 @@ pub fn build_wit_adapter(
             }
             ctor_names.push(c.to_string());
         }
-        vocab.push_str("  data ForeignFailure where\n    ForeignFailure :: U32 -> ForeignFailure\n");
+        vocab.push_str("  data ForeignFailure\n    | ForeignFailure: U32 -> ForeignFailure\n");
         declared_types.push("ForeignFailure".to_string());
     }
     for c in ["ForeignError", "ContractViolation"] {
@@ -5034,7 +5140,7 @@ pub fn build_wit_adapter(
         ctor_names.push(c.to_string());
     }
     vocab.push_str(&format!(
-        "  data BoundaryError where\n    ForeignError :: {payload} -> BoundaryError\n    ContractViolation :: BoundaryError\n"
+        "  data BoundaryError\n    | ForeignError: {payload} -> BoundaryError\n    | ContractViolation: BoundaryError\n"
     ));
     declared_types.push("BoundaryError".to_string());
     if streams {
@@ -5047,9 +5153,9 @@ pub fn build_wit_adapter(
             ctor_names.push(c.to_string());
         }
         vocab.push_str(
-            "  data WasiStream a where\n    WasiStream :: U32 -> WasiStream a\n\
-             \x20 data WasiFuture a where\n    WasiFuture :: U32 -> WasiFuture a\n\
-             \x20 data StreamError where\n    StreamFailed :: StreamError\n",
+            "  data WasiStream a\n    | WasiStream: U32 -> WasiStream a\n\
+             \x20 data WasiFuture a\n    | WasiFuture: U32 -> WasiFuture a\n\
+             \x20 data StreamError\n    | StreamFailed: StreamError\n",
         );
         for t in ["WasiStream", "WasiFuture", "StreamError"] {
             declared_types.push(t.to_string());

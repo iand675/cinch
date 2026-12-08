@@ -79,7 +79,7 @@ pub fn prepare(
     let span = source[0].span;
     let selector = "mutation-test-index";
     let mut harness = Module {
-        attrs: Vec::new(), name: name(&entry_module, span), explicit_name: false, params: Vec::new(),
+        attrs: Vec::new(), name: name(&entry_module, span), explicit_name: false, parent_module: None, params: Vec::new(),
         inner_attrs: Vec::new(),
         imports: Vec::new(), decls: vec![Decl::Foreign(ForeignDecl {
             is_import: true, abi: "ccall".into(), symbol: "cinch_active_mutation_test_index".into(),
@@ -97,7 +97,7 @@ pub fn prepare(
         let test_span = discovery.span.unwrap_or(module.span);
         let scheme = scheme_of(&module.name.text, &test_name)?;
         let (takes_unit, kind) = entry_shape(&scheme).ok_or_else(|| Error::at(test_span, format!(
-            "mutation test `{}` must return Int, Bool, Unit, Result e a, Effect.Test.Check, or List Effect.Test.Check, directly or from one Unit argument (optionally using Io)", test_name
+            "mutation test `{}` must return Int, Bool, Unit, Result e a, effect/test.Check, or List effect/test.Check, directly or from one Unit argument (optionally using Io)", test_name
         )))?;
         let mut case = MutationTestCase { index, name: format!("{}.{}", module.name.text, test_name), ignored: false, should_fail: false, fail_expected: None, timeout_ms: None, serial: false };
         parse_metadata(&discovery.attrs, &mut case)?;
@@ -151,12 +151,12 @@ pub fn prepare(
                 } else { apply(var(&check_one, test_span), vec![value], test_span) }
             }
         };
-        if needed_strings { add_import(module, import("Data.String", &string_alias, test_span)); }
-        if needed_checks { add_import(module, import("Effect.Test", &check_alias, test_span)); }
-        if needed_core { add_import(module, import("Data.Core", &core_alias, test_span)); }
+        if needed_strings { add_import(module, import("data/string", &string_alias, test_span)); }
+        if needed_checks { add_import(module, import("effect/test", &check_alias, test_span)); }
+        if needed_core { add_import(module, import("data/core", &core_alias, test_span)); }
         // Keep the checked source row in the explicit adapter signature;
-        // reporting adds IO, with its capability supplied lexically below.
-        let body = Term::With { name: name("mutation-io", test_span), value: Box::new(apply(var("newIO", test_span), vec![Term::Unit(test_span)], test_span)), body: Box::new(converted), span: test_span };
+        // `main: [IO r] Int` supplies root host runtime authority top-down.
+        let body = converted;
         module.decls.push(equation(&adapter, vec![Pat::Unit(test_span)], body, test_span));
         export_generated(module, &adapter, test_span);
         let alias = format!("MutationSource{index}");
@@ -176,10 +176,11 @@ fn entry_shape(scheme: &Scheme) -> Option<(bool, ReturnKind)> {
     if !scheme.row_params.is_empty() { return None; }
     if !scheme.params.is_empty() || !scheme.con_params.is_empty() || !scheme.idx_params.is_empty()
         || !scheme.val_params.is_empty() || !scheme.obligs.is_empty()
-        || scheme.ctx.iter().any(|(_, class)| class.class != "Io" || class.args.len() != 1) { return None; }
+        || !scheme.ctx.is_empty() { return None; }
     let (takes_unit, result) = match &scheme.ty {
         Ty::Fun(domain, _, _, result) if matches!(domain.as_ref(), Ty::Unit) => (true, result.as_ref()),
         Ty::Pi { dom, cod, .. } if matches!(dom.as_ref(), Ty::Unit) => (true, cod.as_ref()),
+        Ty::Thunk { inner, .. } => (false, inner.as_ref()),
         ty => (false, ty),
     };
     let kind = match result {
@@ -187,8 +188,8 @@ fn entry_shape(scheme: &Scheme) -> Option<(bool, ReturnKind)> {
         Ty::Bool => ReturnKind::Bool,
         Ty::Unit => ReturnKind::Unit,
         Ty::Adt(head, args) if head.as_str() == crate::known::RESULT && args.len() == 2 => ReturnKind::Result(matches!(&args[0], Ty::Adt(head, args) if head.as_str() == crate::known::STRING && args.is_empty())),
-        Ty::Adt(head, args) if head.as_str() == "Effect.Test.Check" && args.is_empty() => ReturnKind::Check,
-        Ty::Adt(head, args) if head.as_str() == crate::known::LIST && matches!(args.as_slice(), [Ty::Adt(head, args)] if head.as_str() == "Effect.Test.Check" && args.is_empty()) => ReturnKind::CheckList,
+        Ty::Adt(head, args) if head.as_str() == "effect/test.Check" && args.is_empty() => ReturnKind::Check,
+        Ty::Adt(head, args) if head.as_str() == crate::known::LIST && matches!(args.as_slice(), [Ty::Adt(head, args)] if head.as_str() == "effect/test.Check" && args.is_empty()) => ReturnKind::CheckList,
         _ => return None,
     };
     Some((takes_unit, kind))
@@ -287,14 +288,14 @@ fn split_options(raw: &str) -> Vec<&str> {
 }
 
 fn name(text: &str, span: Span) -> Name { Name::new(text, span) }
-fn path(text: &str, span: Span) -> ConPath { ConPath { segments: text.split('.').map(|s| name(s, span)).collect() } }
+fn path(text: &str, span: Span) -> ConPath { ConPath { segments: text.split('/').map(|s| name(s, span)).collect() } }
 fn type_con(text: &str, span: Span) -> Type { Type::Con(path(text, span), span) }
 fn var(text: &str, span: Span) -> Term { qualified_var("", text, span) }
-fn qualified_var(owner: &str, text: &str, span: Span) -> Term { Term::Var(VarPath { quals: if owner.is_empty() { Vec::new() } else { owner.split('.').map(|s| name(s, span)).collect() }, name: name(text, span) }) }
+fn qualified_var(owner: &str, text: &str, span: Span) -> Term { Term::Var(VarPath { quals: if owner.is_empty() { Vec::new() } else { owner.split('/').map(|s| name(s, span)).collect() }, name: name(text, span) }) }
 fn apply(head: Term, args: Vec<Term>, span: Span) -> Term { Term::App(Box::new(head), args, span) }
 fn int(value: i64, span: Span) -> Term { Term::Ann(Box::new(Term::Int(value.to_string(), span)), Box::new(type_con("Int", span)), span) }
 fn alt(pat: Pat, body: Term, span: Span) -> Alt { Alt::Arm(AltArm { attrs: Vec::new(), pat, guard: None, guard_attrs: Vec::new(), body, span }) }
-fn con_pat(alias: &str, constructor: &str, args: Vec<Pat>, span: Span) -> Pat { Pat::Con(path(&format!("{alias}.{constructor}"), span), args, span) }
+fn con_pat(alias: &str, constructor: &str, args: Vec<Pat>, span: Span) -> Pat { Pat::Con(path(&format!("{alias}/{constructor}"), span), args, span) }
 fn equation(text: &str, pats: Vec<Pat>, body: Term, span: Span) -> Decl { Decl::Equation { modifier: None, eq: std::sync::Arc::new(Equation { attrs: Vec::new(), name: name(text, span), pats, guard: None, body, locals: Vec::new(), span }) } }
 fn signature(text: &str, scheme: Scheme, span: Span) -> Decl {
     let mut ty = Type::Elaborated(Box::new(Scheme::mono(scheme.ty)), span);
@@ -327,12 +328,12 @@ fn exit_scheme(effect: EffRow, needs_io: bool) -> Scheme {
     let mut scheme = Scheme::mono(Ty::fun_mult(Ty::Unit, Mult::Many, effect, Ty::Int));
     scheme.region_params = vec!["mutation-r".into()];
     if needs_io {
-        scheme.ctx.push(("mutation-io".into(), ClassApp { class: "Io".into(), args: vec![Ty::Region("mutation-r".into())] }));
+        scheme.ctx.push(("mutation-io".into(), ClassApp { class: "Runtime".into(), args: vec![Ty::Region("mutation-r".into())] }));
     }
     scheme
 }
 fn check_scheme(list: bool) -> Scheme {
-    let check = Ty::Adt("Effect.Test.Check".into(), Vec::new());
+    let check = Ty::Adt("effect/test.Check".into(), Vec::new());
     let domain = if list { Ty::Adt(crate::known::LIST.into(), vec![check]) } else { check };
     let mut scheme = exit_scheme(EffRow { labels: vec![EffLabel::with_arg("IO", "mutation-r")], tail: RowTail::Closed }, true);
     scheme.ty = Ty::fun_mult(domain, Mult::Many, EffRow::closed(vec![EffLabel::with_arg("IO", "mutation-r")]), Ty::Int);
@@ -440,11 +441,11 @@ mod tests {
             "<effect-test-library>", &prelude.base, &HashMap::new(),
         ).unwrap().modules;
         source.extend(crate::driver::parse_source(
-            "module Main where\n  import Effect.Test\n  import Data.String\n  import Data.Result\n  main :: Int\n  main = 9\n  #[test]\n  boolean :: Unit -> Bool\n  boolean () = True\n  #[test]\n  integer :: Int\n  integer = 0\n  #[test]\n  unit :: Unit -> Unit\n  unit () = ()\n  #[test]\n  result :: Unit -> Result String Int\n  result () = Err \"needle\"\n  #[test]\n  check :: Unit -> Check\n  check () = Fail \"label\" \"needle\"\n  #[test]\n  checks :: Unit -> List Check\n  checks () = [Pass \"first\", Fail \"second\" \"needle\"]\n  #[test]\n  output :: forall r. using (io :: Io r) => Unit ->{IO r} Bool\n  output () = case ioWrite (string-to-bytes \"hello\") of _ -> True\n",
+            "module main\n  import effect/test\n  import data/string\n  import data/result\n  main : Int\n  main = 9\n  #[test]\n  boolean : Unit -> Bool\n  boolean () = True\n  #[test]\n  integer : Int\n  integer = 0\n  #[test]\n  unit : Unit -> Unit\n  unit () = ()\n  #[test]\n  result : Unit -> Result String Int\n  result () = Err \"needle\"\n  #[test]\n  check : Unit -> Check\n  check () = Fail \"label\" \"needle\"\n  #[test]\n  checks : Unit -> List Check\n  checks () = [Pass \"first\", Fail \"second\" \"needle\"]\n  #[test]\n  output : Unit -> [IO r] Bool\n  output () = case ioWrite (string-to-bytes \"hello\") of _ -> True\n",
             "<mutation-harness-test>", &prelude.base, &HashMap::new(),
         ).unwrap().modules);
         let harness = prepare(&source, |_, test| {
-            let check = Ty::Adt("Effect.Test.Check".into(), Vec::new());
+            let check = Ty::Adt("effect/test.Check".into(), Vec::new());
             let result = match test {
                 "boolean" => Ty::Bool,
                 "output" => {
@@ -476,37 +477,38 @@ mod tests {
             "<test-library>", &prelude.base, &HashMap::new(),
         ).unwrap().modules;
         modules.extend(crate::driver::parse_source(r#"
-module Main where
-  import Data.Bytes
-  import Effect.Test
-  main :: Int
+module main
+  import data/bytes
+  import effect/test
+  main : Int
   main = 9
   #[test]
-  positive :: Unit -> Bool
+  positive : Unit -> Bool
   positive _ = True
   #[test]
   #[should_fail("needle")]
-  expected-negative :: Unit -> Check
+  expected-negative : Unit -> Check
   expected-negative _ = Fail "label" "needle"
   #[test]
   #[should_fail("absent")]
-  wrong-negative :: Unit -> Check
+  wrong-negative : Unit -> Check
   wrong-negative _ = Fail "label" "needle"
   #[test]
-  actual-failure :: Unit -> Bool
+  actual-failure : Unit -> Bool
   actual-failure _ = False
   #[test(timeout = 25)]
-  hangs :: Unit ->{Diverge} Int
+  #[diverges]
+  hangs : Unit -> Int
   hangs _ = hangs ()
   #[test(ignore)]
   #[should_fail("needle")]
-  oversized-negative :: forall r. using (io :: Io r) => Unit ->{IO r} Check
+  oversized-negative : Unit -> [IO r] Check
   oversized-negative _ = case ioWrite (bytes-new 4194305) of
     _ -> Fail "label" "needle"
 "#, "<native-harness-tests>", &prelude.base, &HashMap::new()).unwrap().modules);
         let profile = crate::core::TargetProfile::native();
         let mut staging = crate::check::StagingCx::default();
-        staging.entry_modules = vec!["Main".into()];
+        staging.entry_modules = vec!["main".into()];
         let (mut checked, _, _, _, _) = crate::check::check_program_multi_full_prepared(
             &prelude.modules, &modules, &HashMap::new(), &staging, &[], &profile, None, &mut Vec::new(),
         ).unwrap();

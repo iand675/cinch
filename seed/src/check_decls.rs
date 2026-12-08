@@ -8,14 +8,14 @@ fn prim_scheme(op: PrimOp) -> Scheme {
     let ty = if let PrimOp::MVar { op, .. } = op {
         let mut args = args;
         let last = args.pop().expect("MVar intrinsic argument");
-        let mut labels = vec![EffLabel::plain("MVar")];
-        if op.blocking() { labels.push(EffLabel::plain("Diverge")); }
+        let _ = op;
+        let labels = vec![EffLabel::plain("MVar")];
         Ty::funs(&args, Ty::fun_eff(last, EffRow::closed(labels), res))
     } else if let PrimOp::RwLock { op, .. } = op {
         let mut args = args;
         let last = args.pop().expect("RwLock intrinsic argument");
-        let mut labels = vec![EffLabel::plain("MVar")];
-        if op.blocking() { labels.push(EffLabel::plain("Diverge")); }
+        let _ = op;
+        let labels = vec![EffLabel::plain("MVar")];
         Ty::funs(&args, Ty::fun_eff(last, EffRow::closed(labels), res))
     } else if matches!(op, PrimOp::Atomic(_)) {
         let mut args = args;
@@ -25,8 +25,7 @@ fn prim_scheme(op: PrimOp) -> Scheme {
     } else if let PrimOp::Channel { op, .. } = op {
         let mut args = args;
         let last = args.pop().expect("Channel intrinsic argument");
-        let mut labels = vec![EffLabel::plain("Channel")];
-        if op.blocking() { labels.push(EffLabel::plain("Diverge")); }
+        let labels = vec![EffLabel::plain("Channel")];
         let last_fn = if op.linear_last_arg() {
             Ty::fun_mult(last, Mult::One, EffRow::closed(labels), res)
         } else {
@@ -36,8 +35,8 @@ fn prim_scheme(op: PrimOp) -> Scheme {
     } else if let PrimOp::Select(op) = op {
         let mut args = args;
         let last = args.pop().expect("Select intrinsic argument");
-        let mut labels = vec![EffLabel::plain("Channel")];
-        if op.blocking() { labels.push(EffLabel::plain("Diverge")); }
+        let _ = op;
+        let labels = vec![EffLabel::plain("Channel")];
         Ty::funs(&args, Ty::fun_eff(last, EffRow::closed(labels), res))
     } else {
         Ty::funs(&args, res)
@@ -66,7 +65,7 @@ fn prim_scheme(op: PrimOp) -> Scheme {
         }
         _ => {}
     }
-    scheme
+    scheme.sync_legacy_quantifiers()
 }
 
 /// What a compiler intrinsic guarantees of its result, over `$it` (the
@@ -395,7 +394,9 @@ fn data_type_references(ty: &ast::Type, module: &str) -> Vec<String> {
                     None => segment.scoped_reference().is_none(),
                 }
             }
-            [owner, name] => *owner == module && !name.is_empty(),
+            [quals @ .., name] if !quals.is_empty() => {
+                quals.join("/") == module && !name.is_empty()
+            }
             _ => false,
         };
         let Some(name) = parts.last() else { return };
@@ -472,7 +473,7 @@ fn builtin_type_name(name: &str) -> bool {
             | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
             | "Scope" | "Task"
-            | "Thunk" | "Lazy" | "Later" | "Ref" | "Mut" | "Io"
+            | "Thunk" | "Lazy" | "Later" | "Ref" | "Mut" | "Runtime"
             | "RawPtr" | "Borrowed" | "Retained" | "Owned" | "Out" | "MaybeNull"
             | "CChar" | "CUchar" | "CShort" | "CUshort" | "CInt" | "CUint"
             | "CLong" | "CULong" | "CLongLong" | "CULongLong" | "CSize" | "SizeT"
@@ -497,14 +498,14 @@ fn reserved_data_type_name(name: &str) -> bool {
 
 /// The effect labels a foreign binding's row must account for (foreign
 /// function interface specification section 4: I/O, global state,
-/// blocking, divergence, reentrancy, thread affinity and failure).
+/// blocking, reentrancy, thread affinity and failure).
 const ACCOUNTED_EFFECTS: &str =
-    "`Foreign <boundary>`, `IO`, `Global`, `Blocking`, `Diverge`, `Fail`, `Reentrant`, `ThreadAffine`";
+    "`Foreign <boundary>`, `IO`, `Fs`, `Net`, `Clock`, `Global`, `Blocking`, `Fail`, `Reentrant`, `ThreadAffine`";
 
 fn accounted_effect(head: &str) -> bool {
     matches!(
         head,
-        "Foreign" | "IO" | "Global" | "Blocking" | "Diverge" | "Fail" | "Reentrant" | "ThreadAffine"
+        "Foreign" | "IO" | "Fs" | "Net" | "Clock" | "Global" | "Blocking" | "Fail" | "Reentrant" | "ThreadAffine"
     )
 }
 
@@ -762,9 +763,17 @@ fn for_each_subterm(t: &ast::Term, f: &mut dyn FnMut(&ast::Term)) {
             }
             for field in fields {
                 match field {
-                    ast::RecordFieldInit::Field { value: Some(x), .. } => for_each_subterm(x, f),
+                    ast::RecordFieldInit::Field { path, value, .. } => {
+                        for seg in path {
+                            if let ast::OpticSeg::Ix(ix, _) = seg {
+                                for_each_subterm(ix, f);
+                            }
+                        }
+                        if let Some(x) = value {
+                            for_each_subterm(x, f);
+                        }
+                    }
                     ast::RecordFieldInit::Splice(tm, _) => for_each_subterm(tm, f),
-                    ast::RecordFieldInit::Field { value: None, .. } => {}
                 }
             }
         }
@@ -803,7 +812,9 @@ fn for_each_subterm(t: &ast::Term, f: &mut dyn FnMut(&ast::Term)) {
         ast::Term::CapApply { head, supplies, .. } => {
             for_each_subterm(head, f);
             for (_, x) in supplies {
-                for_each_subterm(x, f);
+                if let Some(t) = x.as_term() {
+                    for_each_subterm(t, f);
+                }
             }
         }
     }
@@ -901,33 +912,101 @@ impl Checker {
             if vars.contains(&binder.name.text) {
                 return Err(Error::at(binder.name.span, "duplicate signature parameter"));
             }
-            let hint = binder.ann.as_ref().map(|annotation| self.binder_kind(annotation, &vars)).transpose()?;
-            let kind = self.resolve_binder_kind(&binder.name.text, hint.as_ref(), notes, binder.name.span)?;
+            let explicit_row = matches!(binder.ann.as_ref(),
+                Some(ast::Type::Con(path, _)) if path.parts().as_slice() == ["Row"]);
+            let explicit_region = matches!(binder.ann.as_ref(),
+                Some(ast::Type::Con(path, _)) if path.parts().as_slice() == ["Region"]);
+            let kind = if explicit_row {
+                None
+            } else if explicit_region {
+                Some(ParamKind::Region)
+            } else {
+                let hint = binder.ann.as_ref().map(|annotation| self.binder_kind(annotation, &vars)).transpose()?;
+                Some(self.resolve_binder_kind(&binder.name.text, hint.as_ref(), notes, binder.name.span)?)
+            };
             vars.push(binder.name.text.clone());
-            binders.push((binder.name.text.clone(), kind, runtime));
+            binders.push((binder.name.text.clone(), kind, runtime, binder.specificity, explicit_row));
         }
         let mut row_params = Vec::new(); let mut region_params = Vec::new();
         collect_row_names(&ty, &mut row_params, &mut region_params);
         for (_, class) in &ctx { for arg in &class.args { collect_row_names(arg, &mut row_params, &mut region_params); } }
-        for (_, kind, _) in &binders {
-            if let ParamKind::Val(carrier) = kind { collect_row_names(carrier, &mut row_params, &mut region_params); }
+        for (_, kind, _, _, _) in &binders {
+            if let Some(ParamKind::Val(carrier)) = kind { collect_row_names(carrier, &mut row_params, &mut region_params); }
+        }
+        for (name, kind, _, _, explicit_row) in &binders {
+            if *explicit_row && !row_params.contains(name) {
+                row_params.push(name.clone());
+            } else if matches!(kind, Some(ParamKind::Region)) && !region_params.contains(name) {
+                region_params.push(name.clone());
+            }
         }
         let mut scheme = Scheme::mono(ty);
         let mut kinds = HashMap::new();
-        for (name, kind, runtime) in binders {
-            if row_params.contains(&name) || region_params.contains(&name) { continue; }
+        let mut quantifiers = Vec::new();
+        for (name, kind_opt, runtime, specificity, explicit_row) in binders {
+            if explicit_row || row_params.contains(&name) {
+                if let Some(idx) = row_params.iter().position(|r| r == &name) {
+                    quantifiers.push(crate::types::QuantParam { name, slot: crate::types::QuantSlot::Row(idx), specificity });
+                }
+                continue;
+            }
+            if region_params.contains(&name) {
+                if let Some(idx) = region_params.iter().position(|r| r == &name) {
+                    quantifiers.push(crate::types::QuantParam { name, slot: crate::types::QuantSlot::Region(idx), specificity });
+                }
+                continue;
+            }
+            let kind = kind_opt.expect("non-row member binder has resolved kind");
             match kind {
-                ParamKind::Type | ParamKind::Data(_) => scheme.params.push(name.into()),
-                ParamKind::Region => { if !region_params.contains(&name) { region_params.push(name); } },
-                ParamKind::Con(arity) => { scheme.con_params.push((name.clone().into(), arity)); scheme.params.push(name.into()); }
+                ParamKind::Type | ParamKind::Data(_) => {
+                    let idx = scheme.params.len();
+                    scheme.params.push(name.clone());
+                    quantifiers.push(crate::types::QuantParam { name, slot: crate::types::QuantSlot::Type(idx), specificity });
+                }
+                ParamKind::Region => {
+                    let idx = region_params.len();
+                    region_params.push(name.clone());
+                    quantifiers.push(crate::types::QuantParam { name, slot: crate::types::QuantSlot::Region(idx), specificity });
+                }
+                ParamKind::Row => {
+                    let idx = if let Some(pos) = row_params.iter().position(|r| r == &name) {
+                        pos
+                    } else {
+                        let pos = row_params.len();
+                        row_params.push(name.clone());
+                        pos
+                    };
+                    quantifiers.push(crate::types::QuantParam { name, slot: crate::types::QuantSlot::Row(idx), specificity });
+                }
+                ParamKind::Con(arity) => {
+                    let ci = scheme.con_params.len();
+                    scheme.con_params.push((name.clone(), arity));
+                    scheme.params.push(name.clone());
+                    quantifiers.push(crate::types::QuantParam { name, slot: crate::types::QuantSlot::Con(ci), specificity });
+                }
                 ParamKind::Val(carrier) => {
                     kinds.insert(name.clone(), Ty::Idx(Box::new(ITerm::Var(name.clone().into()))));
-                    if runtime { scheme.val_params.push((name.into(), carrier)); }
-                    else { scheme.idx_params.push(IxParam::Val(name.into(), carrier)); }
+                    if runtime {
+                        let vi = scheme.val_params.len();
+                        scheme.val_params.push((name.clone(), carrier));
+                        quantifiers.push(crate::types::QuantParam { name, slot: crate::types::QuantSlot::Val(vi), specificity });
+                    } else {
+                        let ii = scheme.idx_params.len();
+                        scheme.idx_params.push(IxParam::Val(name.clone().into(), carrier));
+                        quantifiers.push(crate::types::QuantParam { name, slot: crate::types::QuantSlot::Idx(ii), specificity });
+                    }
                 }
                 ParamKind::Prop => {
                     kinds.insert(name.clone(), Ty::Prp(Box::new(PTerm::Var(name.clone()))));
-                    if runtime { scheme.prop_params.push(name.into()); } else { scheme.idx_params.push(IxParam::Prop(name.into())); }
+                    if runtime {
+                        let pi = scheme.prop_params.len();
+                        scheme.prop_params.push(name.clone());
+                        quantifiers.push(crate::types::QuantParam { name, slot: crate::types::QuantSlot::Prop(pi), specificity });
+                    } else {
+                        let ii = scheme.idx_params.len();
+                        scheme.idx_params.push(IxParam::Prop(name.clone().into()));
+                        quantifiers.push(crate::types::QuantParam { name, slot: crate::types::QuantSlot::Idx(ii), specificity });
+                    }
                 }
             }
         }
@@ -944,6 +1023,7 @@ impl Checker {
             }
         }
         scheme.row_params = row_params; scheme.region_params = region_params;
+        scheme.quantifiers = quantifiers;
         Ok(scheme)
     }
 
@@ -989,14 +1069,13 @@ impl Checker {
             opaque: false,
             refine: None,
         });
-        // `Io r`: runtime capability evidence for identity `r` (design
-        // section 4, decision D21). The value is a uniform word; the
-        // identity lives in the type.
-        self.types.entry("Io".to_string()).or_default().push(TypeKind {
+        // `Runtime r`: pure capability handle for factories storing runtime identity `r`
+        // without performing effects yet (Draft 0.3 §7.4).
+        self.types.entry("Runtime".to_string()).or_default().push(TypeKind {
             strict_positive_payload: None,
             data_family: false,
             module: "<builtin>".into(),
-            name: "Io".into(), identity: "Io".into(),
+            name: "Runtime".into(), identity: "Runtime".into(),
             arity: 1,
             param_kinds: vec![ParamKind::Type],
             ctors: Vec::new(),
@@ -1028,41 +1107,6 @@ impl Checker {
             self.values.entry(n.into()).or_default().push(info.clone());
             self.insert_qualified(("<builtin>".into(), n.into()), info);
         }
-        // `newIO`: construct a fresh runtime identity (design section 6,
-        // `Runtime.newIO`). Each use instantiates a fresh identity; the
-        // uniform word is a unit marker until the runtime grows I/O.
-        let new_io = ValueInfo {
-            module: "<builtin>".into(),
-            name: "newIO".into(),
-            scheme: Arc::new(Scheme {
-            evidence_params: Vec::new(),
-            con_params: Vec::new(),
-            obligs: Vec::new(),
-                params: Vec::new(),
-                idx_params: Vec::new(),
-                val_params: Vec::new(),
-                prop_params: Vec::new(),
-                row_params: Vec::new(),
-                region_params: vec!["r".into()],
-                ctx: Vec::new(),
-                ty: Ty::fun(Ty::Unit, Ty::Adt("Io".into(), vec![Ty::Region("r".into())])),
-            }),
-            kind: ValueKind::TopFn,
-        };
-        self.values.entry("newIO".into()).or_default().push(new_io.clone());
-        self.insert_qualified(("<builtin>".into(), "newIO".into()), new_io.clone());
-        // The qualified spelling `Runtime.newIO` from the design note.
-        self.insert_qualified(("Runtime".into(), "newIO".into()), new_io);
-        self.fns.push(FnDef {
-            id: GlobalId("<builtin>.newIO".into()),
-            params: vec!["_".into()],
-            body: crate::core::Core::Unit,
-            prim: None,
-            ctor: None,
-            hints: crate::core::FnHints::default(),
-            meta: crate::core::FnMeta::default(),
-            repr: crate::core::UnitRepr { tparams: 0, params: vec![Class::Raw], fields: Vec::new(), ..Default::default() },
-        });
         // Builtin `Represent t c` signature (ADT representation instances):
         // connects a source ADT `t` to a packed carrier `c`.
         {
@@ -1079,11 +1123,12 @@ impl Checker {
                     prop_params: Vec::new(),
                     row_params: Vec::new(),
                     region_params: Vec::new(),
+                    quantifiers: Vec::new(),
                     evidence_params: Vec::new(),
                     ctx: vec![("r".into(), repr_class_app.clone())],
                     obligs: Vec::new(),
                     ty: mty,
-                };
+                }.sync_legacy_quantifiers();
                 let vinfo = ValueInfo {
                     module: "<builtin>".into(),
                     name: mname.into(),
@@ -1120,6 +1165,7 @@ impl Checker {
             }
         }
         self.install_index_families();
+        self.install_optics_api();
         self.install_staging_api();
         self.install_concurrency_api();
         self.install_parallel_api();
@@ -1164,31 +1210,18 @@ impl Checker {
             tail: RowTail::Rigid(tail.to_string().into()),
         };
         let closed = |labels: Vec<EffLabel>| EffRow { labels, tail: RowTail::Closed };
-        let plain = EffLabel::plain;
         let arg = EffLabel::with_arg;
-        let io_ctx = || {
-            vec![(
-                "io".to_string(),
-                ClassApp {
-                    class: "Io".to_string(),
-                    args: vec![Ty::Region("r".to_string().into())],
-                },
-            )]
-        };
         let mut reg = |this: &mut Self, name: &str, scheme: Scheme, op: ConcOp| {
             let info = ValueInfo {
                 module: "<builtin>".to_string(),
                 name: name.to_string(),
-                scheme: Arc::new(scheme),
+                scheme: Arc::new(scheme.sync_legacy_quantifiers()),
                 kind: ValueKind::Prim(PrimOp::Conc(op)),
             };
             this.values.entry(name.to_string()).or_default().push(info.clone());
             this.insert_qualified(("<builtin>".to_string(), name.to_string()), info);
         };
-        // `withScope body`: the body sees a fresh structured scope; the
-        // scope joins or cancels its children before the result returns,
-        // so cleanup may not complete (`Diverge`) and the body's effects
-        // flow through the result row.
+        // `withScope body`: structured concurrency scope carrying `[IO r]`.
         reg(
             self,
             "withScope",
@@ -1202,7 +1235,8 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: vec!["e".to_string().into()],
                 region_params: vec!["r".to_string().into(), "s".to_string()],
-                ctx: io_ctx(),
+                quantifiers: Vec::new(),
+                ctx: Vec::new(),
                 ty: Ty::fun_mult(
                     Ty::fun_mult(
                         crate::check::conc_scope_ty("r", "s"),
@@ -1212,7 +1246,7 @@ impl Checker {
                     ),
                     Mult::Many,
                     EffRow {
-                        labels: vec![plain("Diverge")],
+                        labels: vec![arg("IO", "r")],
                         tail: RowTail::Rigid("e".to_string().into()),
                     },
                     a.clone(),
@@ -1220,9 +1254,7 @@ impl Checker {
             },
             ConcOp::WithScope,
         );
-        // `spawn scope body`: the body's effects are the spawning
-        // scope's responsibility (`{Async r | eb}`), and the body runs
-        // exactly once on a task thread.
+        // `spawn scope body`: `Concurrent e => Scope r s -> [e] Result x a -> [Async r, ..e] Task s x a`.
         reg(
             self,
             "spawn",
@@ -1236,15 +1268,23 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: vec!["eb".to_string().into()],
                 region_params: vec!["r".to_string().into(), "s".to_string()],
-                ctx: Vec::new(),
+                quantifiers: Vec::new(),
+                ctx: vec![(
+                    String::new(),
+                    ClassApp {
+                        class: "Concurrent".into(),
+                        args: vec![Ty::Row(open("eb"))],
+                    },
+                )],
                 ty: Ty::fun_mult(
                     crate::check::conc_scope_ty("r", "s"),
                     Mult::Many,
                     EffRow::pure(),
                     Ty::fun_mult(
-                        Ty::fun_mult(unit.clone(), Mult::Many, open("eb"), {
-                            crate::check::conc_result_ty(&x, &a)
-                        }),
+                        Ty::Thunk {
+                            eff: open("eb"),
+                            inner: Box::new(crate::check::conc_result_ty(&x, &a)),
+                        },
                         Mult::Many,
                         EffRow {
                             labels: vec![arg("Async", "r")],
@@ -1256,10 +1296,7 @@ impl Checker {
             },
             ConcOp::Spawn,
         );
-        // `joinAllOrCancel scope h1 h2`: the two-handle shape of the
-        // sketch (concurrency specification, section 2); wider joins
-        // elaborate to a wider `JoinN` unit. Each handle is consumed
-        // exactly once here: this is the handle's join.
+        // `joinAllOrCancel scope h1 h2`
         reg(
             self,
             "joinAllOrCancel",
@@ -1273,6 +1310,7 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: Vec::new(),
                 region_params: vec!["r".to_string().into(), "s".to_string()],
+                quantifiers: Vec::new(),
                 ctx: Vec::new(),
                 ty: Ty::fun_mult(
                     crate::check::conc_scope_ty("r", "s"),
@@ -1285,7 +1323,7 @@ impl Checker {
                         Ty::fun_mult(
                             crate::check::conc_task_ty("s", &x, &w),
                             Mult::One,
-                            closed(vec![arg("Async", "r"), arg("Cancel", "r"), plain("Diverge")]),
+                            closed(vec![arg("Async", "r"), arg("Cancel", "r")]),
                             crate::check::conc_result_ty(
                                 &x,
                                 &Ty::Tuple(vec![v.clone(), w.clone()]),
@@ -1296,8 +1334,7 @@ impl Checker {
             },
             ConcOp::JoinN(2),
         );
-        // The `Io r` operations (runtime capabilities, effects and
-        // sequencing spec): effect-labeled per the P6 vocabulary.
+        // Evidence-carrying `[IO r]` & `[Cancel r]` operations (no `Io r` class constraint).
         reg(
             self,
             "ioWrite",
@@ -1311,7 +1348,8 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: Vec::new(),
                 region_params: vec!["r".to_string().into()],
-                ctx: io_ctx(),
+                quantifiers: Vec::new(),
+                ctx: Vec::new(),
                 ty: Ty::fun_mult(
                     bytes.clone(),
                     Mult::Many,
@@ -1334,11 +1372,12 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: Vec::new(),
                 region_params: vec!["r".to_string().into()],
-                ctx: io_ctx(),
+                quantifiers: Vec::new(),
+                ctx: Vec::new(),
                 ty: Ty::fun_mult(
                     nat.clone(),
                     Mult::Many,
-                    closed(vec![arg("IO", "r"), plain("Diverge")]),
+                    closed(vec![arg("IO", "r")]),
                     Ty::Adt(crate::known::OPTION.into(), vec![bytes.clone()]),
                 ),
             },
@@ -1357,38 +1396,276 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: Vec::new(),
                 region_params: vec!["r".to_string().into()],
-                ctx: io_ctx(),
+                quantifiers: Vec::new(),
+                ctx: Vec::new(),
                 ty: Ty::fun_mult(
-                    nat,
+                    nat.clone(),
                     Mult::Many,
                     closed(vec![arg("IO", "r"), arg("Cancel", "r")]),
-                    unit,
+                    unit.clone(),
                 ),
             },
             ConcOp::IoSleep,
         );
+        for pname in ["pollCancel", "poll-cancel"] {
+            reg(
+                self,
+                pname,
+                Scheme {
+                    evidence_params: Vec::new(),
+                    con_params: Vec::new(),
+                    obligs: Vec::new(),
+                    params: Vec::new(),
+                    idx_params: Vec::new(),
+                    val_params: Vec::new(),
+                    prop_params: Vec::new(),
+                    row_params: Vec::new(),
+                    region_params: vec!["r".to_string().into()],
+                    quantifiers: Vec::new(),
+                    ctx: Vec::new(),
+                    ty: Ty::fun_mult(
+                        Ty::Unit,
+                        Mult::Many,
+                        closed(vec![arg("Cancel", "r")]),
+                        bool_ty.clone(),
+                    ),
+                },
+                ConcOp::PollCancel,
+            );
+        }
         reg(
             self,
-            "pollCancel",
+            "sleep-or-cancel",
             Scheme {
-            evidence_params: Vec::new(),
-            con_params: Vec::new(),
-            obligs: Vec::new(),
+                evidence_params: Vec::new(),
+                con_params: Vec::new(),
+                obligs: Vec::new(),
                 params: Vec::new(),
                 idx_params: Vec::new(),
                 val_params: Vec::new(),
                 prop_params: Vec::new(),
                 row_params: Vec::new(),
                 region_params: vec!["r".to_string().into()],
-                ctx: io_ctx(),
+                quantifiers: Vec::new(),
+                ctx: Vec::new(),
                 ty: Ty::fun_mult(
-                    Ty::Unit,
+                    nat.clone(),
                     Mult::Many,
-                    closed(vec![arg("Cancel", "r")]),
-                    bool_ty,
+                    closed(vec![arg("IO", "r"), arg("Cancel", "r")]),
+                    bool_ty.clone(),
                 ),
             },
-            ConcOp::PollCancel,
+            ConcOp::SleepOrCancel,
+        );
+        reg(
+            self,
+            "recv-or-cancel",
+            Scheme {
+                evidence_params: Vec::new(),
+                con_params: Vec::new(),
+                obligs: Vec::new(),
+                params: vec!["a".to_string().into()],
+                idx_params: Vec::new(),
+                val_params: Vec::new(),
+                prop_params: Vec::new(),
+                row_params: Vec::new(),
+                region_params: vec!["r".to_string().into()],
+                quantifiers: Vec::new(),
+                ctx: Vec::new(),
+                ty: Ty::fun_mult(
+                    Ty::Adt("ChannelCell".into(), vec![a.clone()]),
+                    Mult::Many,
+                    closed(vec![arg("Cancel", "r")]),
+                    Ty::Adt(crate::known::OPTION.into(), vec![a.clone()]),
+                ),
+            },
+            ConcOp::RecvOrCancel,
+        );
+        reg(
+            self,
+            "with-background",
+            Scheme {
+                evidence_params: Vec::new(),
+                con_params: Vec::new(),
+                obligs: Vec::new(),
+                params: vec!["a".to_string().into()],
+                idx_params: Vec::new(),
+                val_params: Vec::new(),
+                prop_params: Vec::new(),
+                row_params: vec!["eb".to_string().into(), "ef".to_string().into()],
+                region_params: vec!["r".to_string().into()],
+                quantifiers: Vec::new(),
+                ctx: vec![(
+                    String::new(),
+                    ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(open("eb"))] },
+                )],
+                ty: Ty::fun_mult(
+                    Ty::Thunk { eff: open("eb"), inner: Box::new(unit.clone()) },
+                    Mult::Many,
+                    EffRow::pure(),
+                    Ty::fun_mult(
+                        Ty::Thunk { eff: open("ef"), inner: Box::new(a.clone()) },
+                        Mult::Many,
+                        closed(vec![arg("Async", "r"), arg("Cancel", "r")]),
+                        a.clone(),
+                    ),
+                ),
+            },
+            ConcOp::WithBackground,
+        );
+        reg(
+            self,
+            "timeout",
+            Scheme {
+                evidence_params: Vec::new(),
+                con_params: Vec::new(),
+                obligs: Vec::new(),
+                params: vec!["a".to_string().into()],
+                idx_params: Vec::new(),
+                val_params: Vec::new(),
+                prop_params: Vec::new(),
+                row_params: vec!["e".to_string().into()],
+                region_params: vec!["r".to_string().into()],
+                quantifiers: Vec::new(),
+                ctx: vec![(
+                    String::new(),
+                    ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(open("e"))] },
+                )],
+                ty: Ty::fun_mult(
+                    nat,
+                    Mult::Many,
+                    EffRow::pure(),
+                    Ty::fun_mult(
+                        Ty::Thunk { eff: open("e"), inner: Box::new(a.clone()) },
+                        Mult::Many,
+                        EffRow { labels: vec![arg("Async", "r"), arg("Cancel", "r")], tail: RowTail::Rigid("e".to_string().into()) },
+                        Ty::Adt(crate::known::OPTION.into(), vec![a.clone()]),
+                    ),
+                ),
+            },
+            ConcOp::Timeout,
+        );
+        reg(
+            self,
+            "race",
+            Scheme {
+                evidence_params: Vec::new(),
+                con_params: Vec::new(),
+                obligs: Vec::new(),
+                params: vec!["a".to_string().into()],
+                idx_params: Vec::new(),
+                val_params: Vec::new(),
+                prop_params: Vec::new(),
+                row_params: vec!["e".to_string().into()],
+                region_params: vec!["r".to_string().into()],
+                quantifiers: Vec::new(),
+                ctx: vec![(
+                    String::new(),
+                    ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(open("e"))] },
+                )],
+                ty: Ty::fun_mult(
+                    Ty::Thunk { eff: open("e"), inner: Box::new(a.clone()) },
+                    Mult::Many,
+                    EffRow::pure(),
+                    Ty::fun_mult(
+                        Ty::Thunk { eff: open("e"), inner: Box::new(a.clone()) },
+                        Mult::Many,
+                        EffRow { labels: vec![arg("Async", "r"), arg("Cancel", "r")], tail: RowTail::Rigid("e".to_string().into()) },
+                        a.clone(),
+                    ),
+                ),
+            },
+            ConcOp::Race,
+        );
+        let blocking_open = EffRow {
+            labels: vec![EffLabel::plain("Blocking")],
+            tail: RowTail::Rigid("e".to_string().into()),
+        };
+        reg(
+            self,
+            "run-blocking",
+            Scheme {
+                evidence_params: Vec::new(),
+                con_params: Vec::new(),
+                obligs: Vec::new(),
+                params: vec!["a".to_string().into()],
+                idx_params: Vec::new(),
+                val_params: Vec::new(),
+                prop_params: Vec::new(),
+                row_params: vec!["e".to_string().into()],
+                region_params: vec!["r".to_string().into()],
+                quantifiers: Vec::new(),
+                ctx: vec![(
+                    String::new(),
+                    ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(open("e"))] },
+                )],
+                ty: Ty::fun_mult(
+                    Ty::Thunk { eff: blocking_open.clone(), inner: Box::new(a.clone()) },
+                    Mult::Many,
+                    EffRow { labels: vec![arg("Async", "r")], tail: RowTail::Rigid("e".to_string().into()) },
+                    a.clone(),
+                ),
+            },
+            ConcOp::RunBlocking,
+        );
+        reg(
+            self,
+            "run-blocking-with-cancel",
+            Scheme {
+                evidence_params: Vec::new(),
+                con_params: Vec::new(),
+                obligs: Vec::new(),
+                params: vec!["a".to_string().into()],
+                idx_params: Vec::new(),
+                val_params: Vec::new(),
+                prop_params: Vec::new(),
+                row_params: vec!["e".to_string().into()],
+                region_params: vec!["r".to_string().into()],
+                quantifiers: Vec::new(),
+                ctx: vec![(
+                    String::new(),
+                    ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(open("e"))] },
+                )],
+                ty: Ty::fun_mult(
+                    Ty::Thunk { eff: closed(vec![arg("IO", "r")]), inner: Box::new(unit) },
+                    Mult::Many,
+                    EffRow::pure(),
+                    Ty::fun_mult(
+                        Ty::Thunk { eff: blocking_open, inner: Box::new(a.clone()) },
+                        Mult::Many,
+                        EffRow { labels: vec![arg("Async", "r"), arg("Cancel", "r")], tail: RowTail::Rigid("e".to_string().into()) },
+                        a.clone(),
+                    ),
+                ),
+            },
+            ConcOp::RunBlockingWithCancel,
+        );
+        reg(
+            self,
+            "run-blocking-or-abandon",
+            Scheme {
+                evidence_params: Vec::new(),
+                con_params: Vec::new(),
+                obligs: Vec::new(),
+                params: vec!["a".to_string().into()],
+                idx_params: Vec::new(),
+                val_params: Vec::new(),
+                prop_params: Vec::new(),
+                row_params: Vec::new(),
+                region_params: vec!["r".to_string().into()],
+                quantifiers: Vec::new(),
+                ctx: vec![(
+                    String::new(),
+                    ClassApp { class: "Share".into(), args: vec![a.clone()] },
+                )],
+                ty: Ty::fun_mult(
+                    Ty::Thunk { eff: closed(vec![EffLabel::plain("Blocking")]), inner: Box::new(a.clone()) },
+                    Mult::Many,
+                    closed(vec![arg("Async", "r"), arg("Cancel", "r")]),
+                    Ty::Adt(crate::known::OPTION.into(), vec![a]),
+                ),
+            },
+            ConcOp::RunBlockingOrAbandon,
         );
     }
 
@@ -1426,7 +1703,7 @@ impl Checker {
             let info = ValueInfo {
                 module: "<builtin>".to_string(),
                 name: name.to_string(),
-                scheme: Arc::new(scheme),
+                scheme: Arc::new(scheme.sync_legacy_quantifiers()),
                 // Placeholder classes: the elaboration records the exact
                 // ones at each call site, because the pair's components
                 // and the result array's element class decide the block's
@@ -1456,7 +1733,11 @@ impl Checker {
                     "e2".to_string().into(),
                 ],
                 region_params: Vec::new(),
-                ctx: Vec::new(),
+                quantifiers: Vec::new(),
+                ctx: vec![
+                    (String::new(), ClassApp { class: "ParSafe".into(), args: vec![Ty::Row(open("e1"))] }),
+                    (String::new(), ClassApp { class: "ParSafe".into(), args: vec![Ty::Row(open("e2"))] }),
+                ],
                 obligs: Vec::new(),
                 ty: Ty::fun_mult(
                     thunk("e1", &a),
@@ -1485,7 +1766,8 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: vec!["e".to_string().into()],
                 region_params: Vec::new(),
-                ctx: Vec::new(),
+                quantifiers: Vec::new(),
+                ctx: vec![(String::new(), ClassApp { class: "ParSafe".into(), args: vec![Ty::Row(open("e"))] })],
                 obligs: Vec::new(),
                 ty: Ty::fun_mult(
                     Ty::Nat,
@@ -1514,7 +1796,8 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: vec!["e".to_string().into()],
                 region_params: Vec::new(),
-                ctx: Vec::new(),
+                quantifiers: Vec::new(),
+                ctx: vec![(String::new(), ClassApp { class: "ParSafe".into(), args: vec![Ty::Row(open("e"))] })],
                 obligs: Vec::new(),
                 ty: Ty::fun_mult(
                     Ty::fun_mult(a.clone(), Mult::Many, open("e"), b.clone()),
@@ -1556,12 +1839,13 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: Vec::new(),
                 region_params: Vec::new(),
+                quantifiers: Vec::new(),
                 ctx: Vec::new(),
                 ty: crate::types::Ty::fun(
                     crate::types::Ty::Adt("Code".to_string().into(), vec![a.clone()]),
                     a,
                 ),
-            }),
+            }.sync_legacy_quantifiers()),
             kind: ValueKind::Prim(PrimOp::Eval),
         };
         self.values.entry("eval".to_string()).or_default().push(info.clone());
@@ -1610,10 +1894,7 @@ impl Checker {
         }
 
         let effects = EffRow {
-            labels: vec![
-                EffLabel::with_arg("Foreign", "Component"),
-                EffLabel::plain("Diverge"),
-            ],
+            labels: vec![EffLabel::with_arg("Foreign", "Component")],
             tail: RowTail::Closed,
         };
         for ad in adapters {
@@ -1646,9 +1927,10 @@ impl Checker {
                     prop_params: Vec::new(),
                     row_params: Vec::new(),
                     region_params,
+                    quantifiers: Vec::new(),
                     ctx: Vec::new(),
                     ty,
-                };
+                }.sync_legacy_quantifiers();
                 let info = ValueInfo {
                     module: "<builtin>".to_string(),
                     name: b.name.clone(),
@@ -1771,10 +2053,7 @@ impl Checker {
         use crate::types::{EffLabel, EffRow, RowTail, Ty};
         let a = Ty::Param("a".to_string().into());
         let effects = EffRow {
-            labels: vec![
-                EffLabel::with_arg("Foreign", "Component"),
-                EffLabel::plain("Diverge"),
-            ],
+            labels: vec![EffLabel::with_arg("Foreign", "Component")],
             tail: RowTail::Closed,
         };
         let stream_a = Ty::Adt(vocabulary_identity("WasiStream", facade).into(), vec![a.clone()]);
@@ -1819,9 +2098,10 @@ impl Checker {
                 // As in [`Checker::install_wit_api`]: the `Foreign`
                 // boundary name renames like a region per call.
                 region_params: vec!["Component".to_string().into()],
+                quantifiers: Vec::new(),
                 ctx: Vec::new(),
                 ty,
-            };
+            }.sync_legacy_quantifiers();
             let unit = format!("cinch.wit.{name}");
             let info = ValueInfo {
                 module: "<builtin>".to_string(),
@@ -2479,6 +2759,7 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: Vec::new(),
                 region_params: Vec::new(),
+                quantifiers: Vec::new(),
                 ctx: Vec::new(),
                 ty: Ty::fun_mult(snap_ty, Mult::Many, EffRow::pure(), decls_ty),
             }),
@@ -2519,9 +2800,10 @@ impl Checker {
             prop_params: Vec::new(),
             row_params,
             region_params: Vec::new(),
+            quantifiers: Vec::new(),
             ctx: Vec::new(),
             ty,
-        };
+        }.sync_legacy_quantifiers();
         let info = ValueInfo {
             module: "<builtin>".into(),
             name: name.into(),
@@ -2683,6 +2965,7 @@ impl Checker {
             prop_params: Vec::new(),
             row_params: Vec::new(),
             region_params: Vec::new(),
+            quantifiers: Vec::new(),
             ctx: Vec::new(),
             ty: Ty::fun_mult(
                 Ty::Adt("Box".into(), vec![Ty::Param("a".to_string().into())]),
@@ -2690,7 +2973,7 @@ impl Checker {
                 EffRow::pure(),
                 Ty::Param("a".to_string().into()),
             ),
-        };
+        }.sync_legacy_quantifiers();
         let unbox_gid = GlobalId("<builtin>.unbox".to_string().into());
         self.add_value(
             ValueInfo {
@@ -2723,6 +3006,884 @@ impl Checker {
         self.install_index_values();
     }
 
+    fn install_optics_api(&mut self) {
+        use crate::types::{
+            EffRow, Mult, RowTail, TypeFamilyRhs, TypeFamilyRule, TypeFamilyRuleSet,
+        };
+        let adt = |n: &str, args: Vec<Ty>| Ty::Adt(n.to_string().into(), args);
+        let p = |n: &str| Ty::Param(n.to_string().into());
+        let nil = || adt(crate::types::PROMOTED_NIL, Vec::new());
+        let cons = |h: Ty, t: Ty| adt(crate::types::PROMOTED_CONS, vec![h, t]);
+        let k_ctor = |n: &str| crate::check::Checker::optic_kind_ctor(n);
+        let list_of = |elem: Ty| adt(crate::known::LIST, vec![elem]);
+        let opt_of = |elem: Ty| adt(crate::known::OPTION, vec![elem]);
+        let ix_optic = |k: Ty, is: Ty, s: Ty, t: Ty, a: Ty, b: Ty| {
+            adt("IxOptic", vec![k, is, s, t, a, b])
+        };
+        let ix_tuple = |is: Ty| adt("IxTuple", vec![is]);
+        let join_ty = |k1: Ty, k2: Ty| adt("Join", vec![k1, k2]);
+        let append_ty = |xs: Ty, ys: Ty| adt("Append", vec![xs, ys]);
+        let out_ty = |f: Ty, g: Ty| adt("Out", vec![f, g]);
+        let optic_kind_ty = adt("OpticKind", Vec::new());
+        let list_type_kind = list_of(Ty::Sort(Sort::Type(0)));
+
+        // 1. `data OpticKind = K_Iso | K_Lens | K_Prism | K_Review | K_Affine | K_Traversal | K_Getter | K_Fold | K_Setter`
+        let kinds = [
+            "K_Iso",
+            "K_Lens",
+            "K_Prism",
+            "K_Review",
+            "K_Affine",
+            "K_Traversal",
+            "K_Getter",
+            "K_Fold",
+            "K_Setter",
+        ];
+        self.register_family(
+            "OpticKind",
+            Vec::new(),
+            kinds
+                .iter()
+                .enumerate()
+                .map(|(tag, kname)| ((*kname).to_string(), tag, Vec::new(), Vec::new(), Vec::new()))
+                .collect(),
+        );
+        if let Some(tk) = self.types.get("OpticKind").and_then(|v| v.first()).cloned() {
+            self.qualified_types
+                .insert(("optic".into(), "OpticKind".into()), tk);
+        }
+        for kname in kinds {
+            if let Some(val) = self.qualified.get(&("<builtin>".into(), (*kname).into())).cloned() {
+                self.qualified.insert(("optic".into(), (*kname).into()), val);
+            }
+        }
+
+        // 2. Closed type families: `Join`, `Append`, `IxTuple`, and open `Out`
+        let join_kind_pairs: Vec<(&str, &str, &str)> = {
+            let mut pairs = Vec::new();
+            for &k1 in &kinds {
+                for &k2 in &kinds {
+                    if let Some(res) = crate::check::Checker::optic_join_kind(k1, k2) {
+                        pairs.push((k1, k2, res));
+                    }
+                }
+            }
+            pairs
+        };
+        let join_rules: Vec<TypeFamilyRule> = join_kind_pairs
+            .into_iter()
+            .map(|(k1, k2, res)| TypeFamilyRule {
+                pat_vars: Vec::new(),
+                lhs_args: vec![k_ctor(k1), k_ctor(k2)],
+                rhs: TypeFamilyRhs::Type(k_ctor(res)),
+            })
+            .collect();
+        self.uni.register_type_family(TypeFamilyRuleSet {
+            identity: "Join".into(),
+            arity: 2,
+            closed: true,
+            returns_idx: false,
+            rules: join_rules,
+        });
+        let join_tk = TypeKind {
+            strict_positive_payload: None,
+            data_family: false,
+            module: "<builtin>".into(),
+            name: "Join".into(),
+            identity: "Join".into(),
+            arity: 2,
+            param_kinds: vec![
+                ParamKind::Data(optic_kind_ty.clone()),
+                ParamKind::Data(optic_kind_ty.clone()),
+            ],
+            ctors: Vec::new(),
+            fields: None,
+            field_erased: Vec::new(),
+            opaque: false,
+            refine: None,
+        };
+        self.types.entry("Join".into()).or_default().push(join_tk.clone());
+        self.qualified_types.insert(("<builtin>".into(), "Join".into()), join_tk.clone());
+        self.qualified_types.insert(("optic".into(), "Join".into()), join_tk);
+
+        self.uni.register_type_family(TypeFamilyRuleSet {
+            identity: "Append".into(),
+            arity: 2,
+            closed: true,
+            returns_idx: false,
+            rules: vec![
+                TypeFamilyRule {
+                    pat_vars: vec!["ys".into()],
+                    lhs_args: vec![nil(), p("ys")],
+                    rhs: TypeFamilyRhs::Type(p("ys")),
+                },
+                TypeFamilyRule {
+                    pat_vars: vec!["x".into(), "xs".into(), "ys".into()],
+                    lhs_args: vec![cons(p("x"), p("xs")), p("ys")],
+                    rhs: TypeFamilyRhs::Type(cons(p("x"), append_ty(p("xs"), p("ys")))),
+                },
+            ],
+        });
+        let append_tk = TypeKind {
+            strict_positive_payload: None,
+            data_family: false,
+            module: "<builtin>".into(),
+            name: "Append".into(),
+            identity: "Append".into(),
+            arity: 2,
+            param_kinds: vec![
+                ParamKind::Data(list_type_kind.clone()),
+                ParamKind::Data(list_type_kind.clone()),
+            ],
+            ctors: Vec::new(),
+            fields: None,
+            field_erased: Vec::new(),
+            opaque: false,
+            refine: None,
+        };
+        self.types.entry("Append".into()).or_default().push(append_tk.clone());
+        self.qualified_types.insert(("<builtin>".into(), "Append".into()), append_tk.clone());
+        self.qualified_types.insert(("optic".into(), "Append".into()), append_tk);
+
+        self.uni.register_type_family(TypeFamilyRuleSet {
+            identity: "IxTuple".into(),
+            arity: 1,
+            closed: true,
+            returns_idx: false,
+            rules: vec![
+                TypeFamilyRule {
+                    pat_vars: Vec::new(),
+                    lhs_args: vec![nil()],
+                    rhs: TypeFamilyRhs::Type(Ty::Unit),
+                },
+                TypeFamilyRule {
+                    pat_vars: vec!["i0".into()],
+                    lhs_args: vec![cons(p("i0"), nil())],
+                    rhs: TypeFamilyRhs::Type(p("i0")),
+                },
+                TypeFamilyRule {
+                    pat_vars: vec!["i0".into(), "i1".into()],
+                    lhs_args: vec![cons(p("i0"), cons(p("i1"), nil()))],
+                    rhs: TypeFamilyRhs::Type(Ty::Tuple(vec![p("i0"), p("i1")])),
+                },
+                TypeFamilyRule {
+                    pat_vars: vec!["i0".into(), "i1".into(), "i2".into()],
+                    lhs_args: vec![cons(p("i0"), cons(p("i1"), cons(p("i2"), nil())))],
+                    rhs: TypeFamilyRhs::Type(Ty::Tuple(vec![p("i0"), p("i1"), p("i2")])),
+                },
+                TypeFamilyRule {
+                    pat_vars: vec!["i0".into(), "i1".into(), "i2".into(), "i3".into()],
+                    lhs_args: vec![cons(
+                        p("i0"),
+                        cons(p("i1"), cons(p("i2"), cons(p("i3"), nil()))),
+                    )],
+                    rhs: TypeFamilyRhs::Type(Ty::Tuple(vec![p("i0"), p("i1"), p("i2"), p("i3")])),
+                },
+                TypeFamilyRule {
+                    pat_vars: vec!["i0".into(), "i1".into(), "rest".into()],
+                    lhs_args: vec![cons(p("i0"), cons(p("i1"), p("rest")))],
+                    rhs: TypeFamilyRhs::Type(Ty::Tuple(vec![
+                        p("i0"),
+                        ix_tuple(cons(p("i1"), p("rest"))),
+                    ])),
+                },
+            ],
+        });
+        let ix_tuple_tk = TypeKind {
+            strict_positive_payload: None,
+            data_family: false,
+            module: "<builtin>".into(),
+            name: "IxTuple".into(),
+            identity: "IxTuple".into(),
+            arity: 1,
+            param_kinds: vec![ParamKind::Data(list_type_kind.clone())],
+            ctors: Vec::new(),
+            fields: None,
+            field_erased: Vec::new(),
+            opaque: false,
+            refine: None,
+        };
+        self.types.entry("IxTuple".into()).or_default().push(ix_tuple_tk.clone());
+        self.qualified_types.insert(("<builtin>".into(), "IxTuple".into()), ix_tuple_tk.clone());
+        self.qualified_types.insert(("optic".into(), "IxTuple".into()), ix_tuple_tk);
+
+        self.uni.register_type_family(TypeFamilyRuleSet {
+            identity: "Out".into(),
+            arity: 2,
+            closed: false,
+            returns_idx: false,
+            rules: vec![
+                TypeFamilyRule {
+                    pat_vars: vec![
+                        "k1".into(), "is1".into(), "s".into(), "t".into(), "a1".into(), "b1".into(),
+                        "k2".into(), "is2".into(), "a2".into(), "b2".into(), "c".into(), "d".into(),
+                    ],
+                    lhs_args: vec![
+                        ix_optic(p("k1"), p("is1"), p("s"), p("t"), p("a1"), p("b1")),
+                        ix_optic(p("k2"), p("is2"), p("a2"), p("b2"), p("c"), p("d")),
+                    ],
+                    rhs: TypeFamilyRhs::Type(ix_optic(
+                        join_ty(p("k1"), p("k2")),
+                        append_ty(p("is1"), p("is2")),
+                        p("s"),
+                        p("t"),
+                        p("c"),
+                        p("d"),
+                    )),
+                },
+                TypeFamilyRule {
+                    pat_vars: vec![
+                        "k".into(), "is".into(), "s1".into(), "s2".into(), "a1".into(), "a2".into(),
+                        "a3".into(), "b".into(),
+                    ],
+                    lhs_args: vec![
+                        ix_optic(p("k"), p("is"), p("s1"), p("s2"), p("a1"), p("a2")),
+                        Ty::fun_mult(p("a3"), Mult::Many, EffRow::pure(), p("b")),
+                    ],
+                    rhs: TypeFamilyRhs::Type(ix_optic(
+                        join_ty(p("k"), k_ctor("K_Getter")),
+                        p("is"),
+                        p("s1"),
+                        p("s1"),
+                        p("b"),
+                        p("b"),
+                    )),
+                },
+                TypeFamilyRule {
+                    pat_vars: vec!["a".into(), "b1".into(), "b2".into(), "c".into(), "e".into()],
+                    lhs_args: vec![
+                        Ty::fun_mult(
+                            p("a"),
+                            Mult::Many,
+                            EffRow { labels: Vec::new(), tail: RowTail::Rigid("e".into()) },
+                            p("b1"),
+                        ),
+                        Ty::fun_mult(
+                            p("b2"),
+                            Mult::Many,
+                            EffRow { labels: Vec::new(), tail: RowTail::Rigid("e".into()) },
+                            p("c"),
+                        ),
+                    ],
+                    rhs: TypeFamilyRhs::Type(Ty::fun_mult(
+                        p("a"),
+                        Mult::Many,
+                        EffRow { labels: Vec::new(), tail: RowTail::Rigid("e".into()) },
+                        p("c"),
+                    )),
+                },
+            ],
+        });
+        let out_tk = TypeKind {
+            strict_positive_payload: None,
+            data_family: false,
+            module: "<builtin>".into(),
+            name: "Out".into(),
+            identity: "Out".into(),
+            arity: 2,
+            param_kinds: vec![ParamKind::Type, ParamKind::Type],
+            ctors: Vec::new(),
+            fields: None,
+            field_erased: Vec::new(),
+            opaque: false,
+            refine: None,
+        };
+        self.types.entry("Out".into()).or_default().push(out_tk.clone());
+        self.qualified_types.insert(("<builtin>".into(), "Out".into()), out_tk.clone());
+        self.qualified_types.insert(("optic".into(), "Out".into()), out_tk);
+
+        // 3. Concrete `OpticSeq a` and `IxOptic (k :: OpticKind) (is :: List Type) s t a b`
+        self.register_family(
+            "OpticSeq",
+            vec![("a".into(), ParamKind::Type)],
+            vec![
+                ("OpticNil".into(), 0, Vec::new(), Vec::new(), vec![p("a")]),
+                (
+                    "OpticCons".into(),
+                    1,
+                    Vec::new(),
+                    vec![
+                        ("head".into(), p("a")),
+                        ("tail".into(), adt("OpticSeq", vec![p("a")])),
+                    ],
+                    vec![p("a")],
+                ),
+            ],
+        );
+        let fold_slot_ty = Ty::fun(
+            p("s"),
+            adt("OpticSeq", vec![Ty::Tuple(vec![ix_tuple(p("is")), p("a")])]),
+        );
+        let over_slot_ty = Ty::fun(
+            Ty::fun(ix_tuple(p("is")), Ty::fun(p("a"), p("b"))),
+            Ty::fun(p("s"), p("t")),
+        );
+        let review_slot_ty = Ty::fun(p("b"), p("t"));
+        self.register_family(
+            "IxOptic",
+            vec![
+                ("k".into(), ParamKind::Data(optic_kind_ty.clone())),
+                ("is".into(), ParamKind::Data(list_type_kind.clone())),
+                ("s".into(), ParamKind::Type),
+                ("t".into(), ParamKind::Type),
+                ("a".into(), ParamKind::Type),
+                ("b".into(), ParamKind::Type),
+            ],
+            vec![(
+                "MkIxOptic".into(),
+                0,
+                Vec::new(),
+                vec![
+                    ("fold".into(), fold_slot_ty),
+                    ("over".into(), over_slot_ty),
+                    ("review".into(), review_slot_ty),
+                ],
+                vec![p("k"), p("is"), p("s"), p("t"), p("a"), p("b")],
+            )],
+        );
+        if let Some(tk) = self.types.get("IxOptic").and_then(|v| v.first()).cloned() {
+            self.qualified_types.insert(("optic".into(), "IxOptic".into()), tk);
+        }
+
+        // 4. Builtin Optic Type Aliases (`Optic`, `Optic'`, `Iso`, `Lens`, `Prism`, ...)
+        let reg_alias = |this: &mut Self,
+                         name: &str,
+                         params: Vec<&str>,
+                         param_kinds: Vec<ParamKind>,
+                         rhs_ty: Ty| {
+            let params_s: Vec<String> = params.into_iter().map(str::to_string).collect();
+            let placeholder_rhs = ast::Type::Unit(ast::Span::new(0, 0));
+            for m in ["<builtin>", "optic"] {
+                let info = crate::check::TypeAliasInfo {
+                    module: m.to_string(),
+                    name: name.to_string(),
+                    identity: if m == "<builtin>" {
+                        name.to_string()
+                    } else {
+                        format!("{m}.{name}")
+                    },
+                    params: params_s.clone(),
+                    param_kinds: param_kinds.clone(),
+                    return_kind: Some(ParamKind::Type),
+                    rhs_ast: placeholder_rhs.clone(),
+                    span: ast::Span::new(0, 0),
+                };
+                this.type_aliases.entry(name.to_string()).or_default().push(info.clone());
+                this.qualified_type_aliases
+                    .insert((m.to_string(), name.to_string()), info);
+                this.expanded_type_aliases
+                    .borrow_mut()
+                    .insert((m.to_string(), name.to_string()), (rhs_ty.clone(), param_kinds.clone()));
+            }
+        };
+        let pk_k = || ParamKind::Data(optic_kind_ty.clone());
+        reg_alias(
+            self,
+            "Optic",
+            vec!["k", "s", "t", "a", "b"],
+            vec![pk_k(), ParamKind::Type, ParamKind::Type, ParamKind::Type, ParamKind::Type],
+            ix_optic(p("k"), nil(), p("s"), p("t"), p("a"), p("b")),
+        );
+        reg_alias(
+            self,
+            "Optic'",
+            vec!["k", "s", "a"],
+            vec![pk_k(), ParamKind::Type, ParamKind::Type],
+            ix_optic(p("k"), nil(), p("s"), p("s"), p("a"), p("a")),
+        );
+        for (alias_name, kname) in [
+            ("Iso", "K_Iso"),
+            ("Lens", "K_Lens"),
+            ("Prism", "K_Prism"),
+            ("Affine", "K_Affine"),
+            ("Traversal", "K_Traversal"),
+            ("Setter", "K_Setter"),
+            ("Getter", "K_Getter"),
+            ("Fold", "K_Fold"),
+        ] {
+            reg_alias(
+                self,
+                alias_name,
+                vec!["s", "a"],
+                vec![ParamKind::Type; 2],
+                ix_optic(k_ctor(kname), nil(), p("s"), p("s"), p("a"), p("a")),
+            );
+        }
+        for (alias_name, kname) in [
+            ("PLens", "K_Lens"),
+            ("PPrism", "K_Prism"),
+            ("PTraversal", "K_Traversal"),
+            ("PSetter", "K_Setter"),
+        ] {
+            reg_alias(
+                self,
+                alias_name,
+                vec!["s", "t", "a", "b"],
+                vec![ParamKind::Type; 4],
+                ix_optic(k_ctor(kname), nil(), p("s"), p("t"), p("a"), p("b")),
+            );
+        }
+        for (alias_name, kname) in [
+            ("IxTraversal", "K_Traversal"),
+            ("IxFold", "K_Fold"),
+            ("IxAffine", "K_Affine"),
+            ("IxGetter", "K_Getter"),
+        ] {
+            reg_alias(
+                self,
+                alias_name,
+                vec!["i", "s", "a"],
+                vec![ParamKind::Type; 3],
+                ix_optic(k_ctor(kname), cons(p("i"), nil()), p("s"), p("s"), p("a"), p("a")),
+            );
+        }
+        reg_alias(
+            self,
+            "IxSetter",
+            vec!["i", "s", "t", "a", "b"],
+            vec![ParamKind::Type; 5],
+            ix_optic(k_ctor("K_Setter"), cons(p("i"), nil()), p("s"), p("t"), p("a"), p("b")),
+        );
+
+        // 5. Marker / class signatures: `Is`, `Compose`, `Each`, `Ix`
+        let reg_sig = |this: &mut Self,
+                       name: &str,
+                       params: Vec<String>,
+                       param_kinds: Vec<ParamKind>,
+                       methods: Vec<(String, Scheme)>| {
+            let sig_info = SigInfo {
+                module: "<builtin>".into(),
+                name: name.into(),
+                params: params.clone(),
+                param_kinds: param_kinds.clone(),
+                methods,
+                defaults: Vec::new(),
+                laws: Vec::new(),
+            };
+            let tk = TypeKind {
+                strict_positive_payload: None,
+                data_family: false,
+                module: "<builtin>".into(),
+                name: name.into(),
+                identity: name.into(),
+                arity: params.len(),
+                param_kinds,
+                ctors: Vec::new(),
+                fields: None,
+                field_erased: Vec::new(),
+                opaque: false,
+                refine: None,
+            };
+            this.types.entry(name.into()).or_default().push(tk.clone());
+            this.qualified_types.insert(("<builtin>".into(), name.into()), tk.clone());
+            this.qualified_types.insert(("optic".into(), name.into()), tk);
+            this.sigs.entry(name.into()).or_default().push(sig_info.clone());
+            this.class_sigs.entry(name.into()).or_default().push(sig_info.clone());
+            this.qualified_sigs.insert(("<builtin>".into(), name.into()), sig_info.clone());
+            this.qualified_sigs.insert(("optic".into(), name.into()), sig_info);
+        };
+        reg_sig(
+            self,
+            "Is",
+            vec!["have".into(), "need".into()],
+            vec![pk_k(), pk_k()],
+            Vec::new(),
+        );
+        let mk_scheme = |params: Vec<&str>,
+                         row_params: Vec<&str>,
+                         ctx: Vec<(String, ClassApp)>,
+                         ty: Ty| {
+            Scheme {
+                params: params.into_iter().map(str::to_string).collect(),
+                con_params: Vec::new(),
+                idx_params: Vec::new(),
+                val_params: Vec::new(),
+                prop_params: Vec::new(),
+                row_params: row_params.into_iter().map(str::to_string).collect(),
+                region_params: Vec::new(),
+                quantifiers: Vec::new(),
+                evidence_params: Vec::new(),
+                ctx,
+                obligs: Vec::new(),
+                ty,
+            }
+            .sync_legacy_quantifiers()
+        };
+        let compose_ctx = vec![(
+            "c".into(),
+            ClassApp {
+                class: "Compose".into(),
+                args: vec![p("f"), p("g")],
+            },
+        )];
+        let compose_scheme = mk_scheme(
+            vec!["f", "g"],
+            Vec::new(),
+            compose_ctx,
+            Ty::fun(p("f"), Ty::fun(p("g"), out_ty(p("f"), p("g")))),
+        );
+        reg_sig(
+            self,
+            "Compose",
+            vec!["f".into(), "g".into()],
+            vec![ParamKind::Type, ParamKind::Type],
+            vec![(">>>".into(), compose_scheme.clone())],
+        );
+
+        let each_ctx = vec![(
+            "each".into(),
+            ClassApp {
+                class: "Each".into(),
+                args: vec![p("s"), p("t"), p("i"), p("a"), p("b")],
+            },
+        )];
+        let each_fold_scheme = mk_scheme(
+            vec!["s", "t", "i", "a", "b", "r"],
+            Vec::new(),
+            each_ctx.clone(),
+            Ty::fun(
+                Ty::fun(p("i"), Ty::fun(p("a"), Ty::fun(p("r"), p("r")))),
+                Ty::fun(p("r"), Ty::fun(p("s"), p("r"))),
+            ),
+        );
+        let each_over_scheme = mk_scheme(
+            vec!["s", "t", "i", "a", "b"],
+            Vec::new(),
+            each_ctx,
+            Ty::fun(Ty::fun(p("i"), Ty::fun(p("a"), p("b"))), Ty::fun(p("s"), p("t"))),
+        );
+        reg_sig(
+            self,
+            "Each",
+            vec!["s".into(), "t".into(), "i".into(), "a".into(), "b".into()],
+            vec![ParamKind::Type; 5],
+            vec![
+                ("each-fold".into(), each_fold_scheme.clone()),
+                ("each-over".into(), each_over_scheme.clone()),
+            ],
+        );
+
+        let ix_ctx = vec![(
+            "ix".into(),
+            ClassApp {
+                class: "Ix".into(),
+                args: vec![p("s"), p("k"), p("a")],
+            },
+        )];
+        let ix_preview_scheme = mk_scheme(
+            vec!["s", "k", "a"],
+            Vec::new(),
+            ix_ctx.clone(),
+            Ty::fun(p("k"), Ty::fun(p("s"), opt_of(p("a")))),
+        );
+        let ix_over_scheme = mk_scheme(
+            vec!["s", "k", "a"],
+            Vec::new(),
+            ix_ctx,
+            Ty::fun(
+                p("k"),
+                Ty::fun(Ty::fun(p("a"), p("a")), Ty::fun(p("s"), p("s"))),
+            ),
+        );
+        reg_sig(
+            self,
+            "Ix",
+            vec!["s".into(), "k".into(), "a".into()],
+            vec![ParamKind::Type; 3],
+            vec![
+                ("ix-preview".into(), ix_preview_scheme.clone()),
+                ("ix-over".into(), ix_over_scheme.clone()),
+            ],
+        );
+
+        // 6. Optic combinator values + Compose/Each/Ix methods
+        let reg_val = |this: &mut Self, name: &str, scheme: Scheme, kind: ValueKind| {
+            for m in ["<builtin>", "optic"] {
+                let info = ValueInfo {
+                    module: m.into(),
+                    name: name.into(),
+                    scheme: Arc::new(scheme.clone()),
+                    kind: kind.clone(),
+                };
+                if m == "<builtin>" {
+                    this.values.entry(name.into()).or_default().push(info.clone());
+                }
+                this.qualified.insert((m.into(), name.into()), info);
+            }
+        };
+
+        reg_val(self, ">>>", compose_scheme.clone(), ValueKind::Method { idx: 0 });
+        reg_val(self, "compose", compose_scheme, ValueKind::TopFn);
+        reg_val(self, "each-fold", each_fold_scheme, ValueKind::Method { idx: 0 });
+        reg_val(self, "each-over", each_over_scheme, ValueKind::Method { idx: 1 });
+        reg_val(self, "ix-preview", ix_preview_scheme, ValueKind::Method { idx: 0 });
+        reg_val(self, "ix-over", ix_over_scheme, ValueKind::Method { idx: 1 });
+
+        let is_c = |need: &str| {
+            vec![(
+                "w".into(),
+                ClassApp {
+                    class: "Is".into(),
+                    args: vec![p("k"), k_ctor(need)],
+                },
+            )]
+        };
+        let eff_e = || EffRow {
+            labels: Vec::new(),
+            tail: RowTail::Rigid("e".into()),
+        };
+
+        reg_val(
+            self,
+            "get",
+            mk_scheme(
+                vec!["k", "is", "s", "a"],
+                Vec::new(),
+                is_c("K_Getter"),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("s"), p("a"), p("a")),
+                    Ty::fun(p("s"), p("a")),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "iget",
+            mk_scheme(
+                vec!["k", "is", "s", "a"],
+                Vec::new(),
+                is_c("K_Getter"),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("s"), p("a"), p("a")),
+                    Ty::fun(p("s"), Ty::Tuple(vec![ix_tuple(p("is")), p("a")])),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "preview",
+            mk_scheme(
+                vec!["k", "is", "s", "a"],
+                Vec::new(),
+                is_c("K_Affine"),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("s"), p("a"), p("a")),
+                    Ty::fun(p("s"), opt_of(p("a"))),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "ipreview",
+            mk_scheme(
+                vec!["k", "is", "s", "a"],
+                Vec::new(),
+                is_c("K_Affine"),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("s"), p("a"), p("a")),
+                    Ty::fun(p("s"), opt_of(Ty::Tuple(vec![ix_tuple(p("is")), p("a")]))),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "review",
+            mk_scheme(
+                vec!["k", "is", "s", "a"],
+                Vec::new(),
+                is_c("K_Review"),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("s"), p("a"), p("a")),
+                    Ty::fun(p("a"), p("s")),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "to-list",
+            mk_scheme(
+                vec!["k", "is", "s", "a"],
+                Vec::new(),
+                is_c("K_Fold"),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("s"), p("a"), p("a")),
+                    Ty::fun(p("s"), list_of(p("a"))),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "ito-list",
+            mk_scheme(
+                vec!["k", "is", "s", "a"],
+                Vec::new(),
+                is_c("K_Fold"),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("s"), p("a"), p("a")),
+                    Ty::fun(p("s"), list_of(Ty::Tuple(vec![ix_tuple(p("is")), p("a")]))),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "ifold",
+            mk_scheme(
+                vec!["k", "is", "s", "a", "r"],
+                vec!["e"],
+                is_c("K_Fold"),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("s"), p("a"), p("a")),
+                    Ty::fun(
+                        Ty::fun_mult(
+                            ix_tuple(p("is")),
+                            Mult::Many,
+                            EffRow::pure(),
+                            Ty::fun_mult(
+                                p("a"),
+                                Mult::Many,
+                                EffRow::pure(),
+                                Ty::fun_mult(p("r"), Mult::Many, eff_e(), p("r")),
+                            ),
+                        ),
+                        Ty::fun(
+                            p("r"),
+                            Ty::fun_mult(p("s"), Mult::Many, eff_e(), p("r")),
+                        ),
+                    ),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "set",
+            mk_scheme(
+                vec!["k", "is", "s", "t", "a", "b"],
+                Vec::new(),
+                is_c("K_Setter"),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("t"), p("a"), p("b")),
+                    Ty::fun(p("b"), Ty::fun_mult(p("s"), Mult::One, EffRow::pure(), p("t"))),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "iset",
+            mk_scheme(
+                vec!["k", "is", "s", "t", "a", "b"],
+                Vec::new(),
+                is_c("K_Setter"),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("t"), p("a"), p("b")),
+                    Ty::fun(p("b"), Ty::fun_mult(p("s"), Mult::One, EffRow::pure(), p("t"))),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "over",
+            mk_scheme(
+                vec!["k", "is", "s", "t", "a", "b"],
+                vec!["e"],
+                is_c("K_Setter"),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("t"), p("a"), p("b")),
+                    Ty::fun(
+                        Ty::fun_mult(p("a"), Mult::Many, eff_e(), p("b")),
+                        Ty::fun_mult(p("s"), Mult::One, eff_e(), p("t")),
+                    ),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "iover",
+            mk_scheme(
+                vec!["k", "is", "s", "t", "a", "b"],
+                vec!["e"],
+                is_c("K_Setter"),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("t"), p("a"), p("b")),
+                    Ty::fun(
+                        Ty::fun(
+                            ix_tuple(p("is")),
+                            Ty::fun_mult(p("a"), Mult::Many, eff_e(), p("b")),
+                        ),
+                        Ty::fun_mult(p("s"), Mult::One, eff_e(), p("t")),
+                    ),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "filtered",
+            mk_scheme(
+                vec!["a"],
+                Vec::new(),
+                Vec::new(),
+                Ty::fun(
+                    Ty::fun(p("a"), Ty::Bool),
+                    ix_optic(k_ctor("K_Traversal"), nil(), p("a"), p("a"), p("a"), p("a")),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "no-ix",
+            mk_scheme(
+                vec!["k", "is", "s", "t", "a", "b"],
+                Vec::new(),
+                Vec::new(),
+                Ty::fun(
+                    ix_optic(p("k"), p("is"), p("s"), p("t"), p("a"), p("b")),
+                    ix_optic(p("k"), nil(), p("s"), p("t"), p("a"), p("b")),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "reindexed",
+            mk_scheme(
+                vec!["k", "is", "js", "s", "t", "a", "b"],
+                Vec::new(),
+                Vec::new(),
+                Ty::fun(
+                    Ty::fun(ix_tuple(p("is")), ix_tuple(p("js"))),
+                    Ty::fun(
+                        ix_optic(p("k"), p("is"), p("s"), p("t"), p("a"), p("b")),
+                        ix_optic(p("k"), p("js"), p("s"), p("t"), p("a"), p("b")),
+                    ),
+                ),
+            ),
+            ValueKind::TopFn,
+        );
+        reg_val(
+            self,
+            "mapped",
+            mk_scheme(
+                vec!["a", "b"],
+                Vec::new(),
+                Vec::new(),
+                ix_optic(k_ctor("K_Setter"), nil(), list_of(p("a")), list_of(p("b")), p("a"), p("b")),
+            ),
+            ValueKind::TopFn,
+        );
+    }
+
     /// Register a builtin indexed family with its constructors. A
     /// constructor is `(name, tag, local index binders, (field binder,
     /// field type) fields, result arguments)`.
@@ -2748,7 +3909,7 @@ impl Checker {
                 }
                 match k {
                     ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => type_params.push(p.clone()),
-                    ParamKind::Region => {},
+                    ParamKind::Region | ParamKind::Row => {},
                     ParamKind::Val(t) => idx_params.push(IxParam::Val(p.clone().into(), t.clone())),
                     ParamKind::Prop => idx_params.push(IxParam::Prop(p.clone().into())),
                 }
@@ -2769,6 +3930,51 @@ impl Checker {
                     Ty::fun_mult(t.clone(), default_mult(t), EffRow::pure(), rest)
                 };
             }
+            let region_params: Vec<String> = params.iter().filter_map(|(name, kind)| (*kind == ParamKind::Region).then(|| name.clone())).collect();
+            let mut quantifiers = Vec::new();
+            for (p, k) in &params {
+                if !all.iter().any(|t| ty_mentions(t, p)) {
+                    continue;
+                }
+                match k {
+                    ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => {
+                        if let Some(ti) = type_params.iter().position(|x| x == p) {
+                            quantifiers.push(crate::types::QuantParam {
+                                name: p.clone(),
+                                slot: crate::types::QuantSlot::Type(ti),
+                                specificity: crate::types::Specificity::Specified,
+                            });
+                        }
+                    }
+                    ParamKind::Region | ParamKind::Row => {
+                        if let Some(ri) = region_params.iter().position(|x| x == p) {
+                            quantifiers.push(crate::types::QuantParam {
+                                name: p.clone(),
+                                slot: crate::types::QuantSlot::Region(ri),
+                                specificity: crate::types::Specificity::Specified,
+                            });
+                        }
+                    }
+                    ParamKind::Val(_) | ParamKind::Prop => {
+                        if let Some(ii) = idx_params.iter().position(|ix| ix.name() == p) {
+                            quantifiers.push(crate::types::QuantParam {
+                                name: p.clone(),
+                                slot: crate::types::QuantSlot::Idx(ii),
+                                specificity: crate::types::Specificity::Specified,
+                            });
+                        }
+                    }
+                }
+            }
+            for ix in &local_idx {
+                if let Some(ii) = idx_params.iter().position(|p| p.name() == ix.name()) {
+                    quantifiers.push(crate::types::QuantParam {
+                        name: ix.name().to_string(),
+                        slot: crate::types::QuantSlot::Idx(ii),
+                        specificity: crate::types::Specificity::Specified,
+                    });
+                }
+            }
             let scheme = Scheme {
             evidence_params: Vec::new(),
             con_params: Vec::new(),
@@ -2778,7 +3984,8 @@ impl Checker {
                 val_params: Vec::new(),
                 prop_params: Vec::new(),
                 row_params: Vec::new(),
-                region_params: params.iter().filter_map(|(name, kind)| (*kind == ParamKind::Region).then(|| name.clone())).collect(),
+                region_params,
+                quantifiers,
                 ctx: Vec::new(),
                 ty,
             };
@@ -2903,6 +4110,7 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: Vec::new(),
                 region_params: vec!["region".to_string().into()],
+                quantifiers: Vec::new(),
                 ctx: vec![(
                     "copy".to_string().into(),
                     ClassApp {
@@ -3088,9 +4296,10 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: Vec::new(),
                 region_params: vec!["region".to_string().into()],
+                quantifiers: Vec::new(),
                 ctx: Vec::new(),
                 ty: Ty::fun_mult(ref_ty, Mult::Many, EffRow::pure(), step_ty),
-            }),
+            }.sync_legacy_quantifiers()),
             kind: ValueKind::TopFn,
         };
         self.add_value(step_value, ast::Span::new(0, 0))
@@ -3122,12 +4331,13 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: Vec::new(),
                 region_params: Vec::new(),
+                quantifiers: Vec::new(),
                 ctx: Vec::new(),
                 ty: Ty::Prp(Box::new(PTerm::Eq(
                     Box::new(ITerm::Var("x".to_string().into())),
                     Box::new(ITerm::Var("x".to_string().into())),
                 ))),
-            }),
+            }.sync_legacy_quantifiers()),
             kind: ValueKind::ProofCtor,
         };
         self.add_value(refl, ast::Span::new(0, 0))
@@ -3149,6 +4359,7 @@ impl Checker {
                 prop_params: Vec::new(),
                 row_params: Vec::new(),
                 region_params: Vec::new(),
+                quantifiers: Vec::new(),
                 ctx: Vec::new(),
                 ty: Ty::fun(
                     Ty::Prp(Box::new(PTerm::Eq(
@@ -3166,7 +4377,7 @@ impl Checker {
                         )),
                     ))),
                 ),
-            }),
+            }.sync_legacy_quantifiers()),
             kind: ValueKind::ProofCtor,
         };
         self.add_value(congr, ast::Span::new(0, 0))
@@ -3188,9 +4399,10 @@ impl Checker {
                     prop_params,
                     row_params: Vec::new(),
                     region_params: Vec::new(),
+                    quantifiers: Vec::new(),
                     ctx: Vec::new(),
                     ty,
-                }),
+                }.sync_legacy_quantifiers()),
                 kind: ValueKind::ProofCtor,
             }
         };
@@ -3469,6 +4681,33 @@ impl Checker {
             &set.safety,
             &format!("{}.{}", module, name.text),
         )?;
+        if set.safety.diverges.is_some() {
+            if matches!(
+                modifier.as_ref().map(|m| m.text.as_str()),
+                Some("spec" | "proof" | "corec" | "corec proof")
+            ) {
+                return Err(Error::at(
+                    set.safety.diverges.unwrap(),
+                    "`#[diverges]` cannot attach to `spec`, `proof`, or `corec` definitions",
+                ));
+            }
+            if set.decreases.is_some() {
+                return Err(Error::at(
+                    set.safety.diverges.unwrap(),
+                    "a function cannot carry both `#[diverges]` and `#[decreases]`",
+                ));
+            }
+            self.diverges_defs.insert(fn_key.to_string());
+        }
+        if let Some((measures, dec_span)) = set.decreases {
+            if self.diverges_defs.contains(fn_key.as_str()) {
+                return Err(Error::at(
+                    dec_span,
+                    "a function cannot carry both `#[diverges]` and `#[decreases]`",
+                ));
+            }
+            self.decreases_attrs.insert(fn_key.to_string(), (measures, dec_span));
+        }
         if let Some(hp) = set.hotpatch {
             self.record_hotpatch_entry(&module, "fn", &name.text, hp);
         }
@@ -3817,24 +5056,111 @@ impl Checker {
         })
     }
 
-    /// Register every data and record declaration head of this module
-    /// before any constructor or field type converts, and record each
-    /// declaration's strongly connected group.
-    ///
-    /// Two data declarations may therefore name each other in any textual
-    /// order; the module's data and record declarations resolve as one
-    /// block, and the positivity check judges each declaration's group as a
-    /// whole (core specification section 2, mutual inductive groups). A
-    /// record is a data declaration with one constructor, so it is a member
-    /// of a group like any other. Resolution stays module-local: codata, a
-    /// refinement, an opaque type or a signature declaration written later
-    /// is still not visible to an earlier declaration, and a qualified name
-    /// still resolves through the imports.
-    fn predeclare_nominal_heads(
+    fn is_builtin_codata_name(name: &str) -> bool {
+        Scalar::parse(name).is_some()
+            || matches!(
+                name,
+                "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym"
+                    | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"
+                    | "Thunk" | "Lazy" | "Later" | "Ref" | "Mut" | "Runtime"
+                    | "Type" | "Prop"
+            )
+    }
+
+    /// Record syntactic declaration names for a module in Pass 1 so export
+    /// surfaces can resolve before Pass 2/3 types, signatures, and values are built.
+    fn collect_declared_surface_names(
         &mut self,
         module: &str,
         flat: &[(Vec<ast::Attribute>, ast::Decl)],
-    ) -> Result<()> {
+    ) {
+        let entry = self.declared_surface_names.entry(module.to_string()).or_default();
+        for (_, d) in flat {
+            match d {
+                ast::Decl::Data(data) => match &data.body {
+                    ast::DataBody::Ctors(ctors) => {
+                        if !reserved_data_type_name(&data.name.text) {
+                            entry.insert(data.name.text.clone());
+                            for c in ctors {
+                                entry.insert(c.name.text.clone());
+                            }
+                        }
+                    }
+                    ast::DataBody::Record { ctor, .. } => {
+                        if !reserved_data_type_name(&data.name.text) {
+                            entry.insert(data.name.text.clone());
+                            let ctor_name = ctor.as_ref().unwrap_or(&data.name);
+                            entry.insert(ctor_name.text.clone());
+                        }
+                    }
+                },
+                ast::Decl::Codata(rec) => {
+                    if !Self::is_builtin_codata_name(&rec.name.text) {
+                        entry.insert(rec.name.text.clone());
+                    }
+                }
+                ast::Decl::OpaqueType(o) => {
+                    if !builtin_type_name(&o.name.text) {
+                        entry.insert(o.name.text.clone());
+                    }
+                }
+                ast::Decl::TypeFamily(tf) => {
+                    if !reserved_data_type_name(&tf.name.text) {
+                        entry.insert(tf.name.text.clone());
+                    }
+                }
+                ast::Decl::TypeAlias(ta) => {
+                    if !builtin_type_name(&ta.name.text) {
+                        entry.insert(ta.name.text.clone());
+                    }
+                }
+                ast::Decl::Prop(p) => {
+                    entry.insert(p.name.text.clone());
+                }
+                ast::Decl::Signature(sig) => {
+                    if !matches!(sig.name.text.as_str(), "Copy" | "Share" | "Boxed") {
+                        entry.insert(sig.name.text.clone());
+                        for (mname, _) in &sig.methods {
+                            entry.insert(mname.text.clone());
+                        }
+                    }
+                }
+                ast::Decl::Effect(eff) => {
+                    entry.insert(eff.name.text.clone());
+                    for (mname, _) in &eff.ops {
+                        entry.insert(mname.text.clone());
+                    }
+                }
+                ast::Decl::ValueSig { name, .. } => {
+                    entry.insert(name.text.clone());
+                }
+                ast::Decl::Equation { eq, .. } => {
+                    entry.insert(eq.name.text.clone());
+                }
+                ast::Decl::Foreign(f) => {
+                    entry.insert(f.name.text.clone());
+                }
+                ast::Decl::Static(s) => {
+                    entry.insert(s.name.text.clone());
+                }
+                ast::Decl::Prim(p) => {
+                    entry.insert(p.name.text.clone());
+                }
+                ast::Decl::Instance(inst) => {
+                    if let Some(n) = &inst.name {
+                        entry.insert(n.text.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Register syntactic nominal, opaque, codata, and signature heads before
+    /// any kind or type conversion runs (Step 3a).
+    fn collect_module_pass2_heads(&mut self, state: &CollectedModuleState<'_>) -> Result<()> {
+        let module = state.module.name.text.as_str();
+        let flat = &state.flat;
         /// One pre-registered head: what the name resolves to before its
         /// own declaration is collected.
         struct Head<'a> {
@@ -3843,6 +5169,7 @@ impl Checker {
             /// The type names the declaration's body mentions.
             references: Vec<String>,
             data_family: bool,
+            type_family: bool,
             /// The collecting branch's actual reserved-name policy for this declaration kind.
             reserved: bool,
             fields: Option<Vec<String>>,
@@ -3868,6 +5195,7 @@ impl Checker {
                                 params: &data.params,
                                 references,
                                 data_family: true,
+                                type_family: false,
                                 reserved: reserved_data_type_name(&data.name.text),
                                 fields: None,
                                 field_erased: Vec::new(),
@@ -3890,6 +5218,7 @@ impl Checker {
                                 params: &data.params,
                                 references,
                                 data_family: false,
+                                type_family: false,
                                 reserved: matches!(data.name.text.as_str(), "Array" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"),
                                 fields: Some(fnames),
                                 field_erased: ferased,
@@ -3917,6 +5246,7 @@ impl Checker {
                         params: &tf.params,
                         references: Vec::new(),
                         data_family: false,
+                        type_family: true,
                         reserved: reserved_data_type_name(&tf.name.text),
                         fields: None,
                         field_erased: Vec::new(),
@@ -3926,62 +5256,53 @@ impl Checker {
                 _ => {}
             }
         }
-        if heads.is_empty() {
-            return Ok(());
-        }
-        let index: HashMap<&str, usize> = heads
-            .iter()
-            .enumerate()
-            .map(|(i, h)| (h.name.text.as_str(), i))
-            .collect();
-        let mut edges: Vec<Vec<usize>> = vec![Vec::new(); heads.len()];
-        for (from, h) in heads.iter().enumerate() {
-            for reference in &h.references {
-                let Some(&to) = index.get(reference.as_str()) else { continue };
-                if !edges[from].contains(&to) {
-                    edges[from].push(to);
+        if !heads.is_empty() {
+            let index: HashMap<&str, usize> = heads
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (h.name.text.as_str(), i))
+                .collect();
+            let mut edges: Vec<Vec<usize>> = vec![Vec::new(); heads.len()];
+            for (from, h) in heads.iter().enumerate() {
+                for reference in &h.references {
+                    let Some(&to) = index.get(reference.as_str()) else { continue };
+                    if !edges[from].contains(&to) {
+                        edges[from].push(to);
+                    }
                 }
             }
-        }
-        for component in crate::core::strongly_connected(&edges) {
-            if component.len() == 1 && !edges[component[0]].contains(&component[0]) {
-                continue;
+            for component in crate::core::strongly_connected(&edges) {
+                if component.len() == 1 && !edges[component[0]].contains(&component[0]) {
+                    continue;
+                }
+                let members: Vec<String> = component
+                    .iter()
+                    .map(|&i| nominal_identity(module, heads[i].name))
+                    .collect();
+                for &i in &component {
+                    self.data_groups
+                        .insert((module.to_string(), heads[i].name.text.clone()), members.clone());
+                }
             }
-            let members: Vec<String> = component
-                .iter()
-                .map(|&i| nominal_identity(module, heads[i].name))
-                .collect();
-            for &i in &component {
-                self.data_groups
-                    .insert((module.to_string(), heads[i].name.text.clone()), members.clone());
-            }
-        }
-        for h in heads {
-            if h.reserved {
-                // Match the collecting branch's policy exactly. Other
-                // kernel spellings may name a qualified source-owned
-                // nominal; omitting its head would lose that ownership.
-                continue;
-            }
-            // A name this module already declares is a duplicate; the
-            // pre-pass is the first thing this module's collection does,
-            // so this is the same rule the per-declaration branches state.
-            if self
-                .types
-                .get(&h.name.text)
-                .map(|l| l.iter().any(|t| t.module == module))
-                .unwrap_or(false)
-            {
-                return Err(Error::at(h.name.span, format!("duplicate type {}", h.name.text)));
-            }
-            let (params, param_kinds) = self.nominal_params(h.params)?;
-            // Earlier constructors can refer to a later member of this block.
-            // Keep that member's explicit telescope available before either body checks.
-            self.interface_binders.insert((module.to_string(), h.name.text.clone()), h.params.to_vec());
-            self.types
-                .entry(h.name.text.clone())
-                .or_default()
-                .push(TypeKind {
+            for h in heads {
+                if h.reserved {
+                    continue;
+                }
+                if self
+                    .types
+                    .get(&h.name.text)
+                    .map(|l| l.iter().any(|t| t.module == module))
+                    .unwrap_or(false)
+                    || self
+                        .qualified_type_aliases
+                        .contains_key(&(module.to_string(), h.name.text.clone()))
+                {
+                    return Err(Error::at(h.name.span, format!("duplicate type {}", h.name.text)));
+                }
+                let params: Vec<String> = h.params.iter().map(|b| b.name.text.clone()).collect();
+                let param_kinds = vec![ParamKind::Type; params.len()];
+                self.interface_binders.insert((module.to_string(), h.name.text.clone()), h.params.to_vec());
+                let tk = TypeKind {
                     strict_positive_payload: None,
                     data_family: h.data_family,
                     module: module.to_string(),
@@ -3994,23 +5315,685 @@ impl Checker {
                     field_erased: h.field_erased,
                     opaque: false,
                     refine: None,
-                });
-            if h.capability {
-                let sig_key = self.signature_key(module, &h.name.text);
-                let info = SigInfo {
-                    module: module.to_string(),
-                    name: h.name.text.clone(),
-                    params,
-                    param_kinds,
-                    methods: Vec::new(),
-                    defaults: Vec::new(),
-                    laws: Vec::new(),
                 };
-                self.capability_types.insert(sig_key.clone());
-                self.sigs.entry(h.name.text.clone()).or_default().push(info.clone());
-                self.class_sigs.entry(sig_key).or_default().push(info.clone());
-                self.qualified_sigs.insert((module.to_string(), h.name.text.clone()), info);
+                self.types
+                    .entry(h.name.text.clone())
+                    .or_default()
+                    .push(tk.clone());
+                if h.type_family {
+                    self.qualified_types
+                        .insert((module.to_string(), h.name.text.clone()), tk);
+                }
+                if h.capability {
+                    let sig_key = self.signature_key(module, &h.name.text);
+                    let info = SigInfo {
+                        module: module.to_string(),
+                        name: h.name.text.clone(),
+                        params,
+                        param_kinds,
+                        methods: Vec::new(),
+                        defaults: Vec::new(),
+                        laws: Vec::new(),
+                    };
+                    self.capability_types.insert(sig_key.clone());
+                    self.sigs.entry(h.name.text.clone()).or_default().push(info.clone());
+                    self.class_sigs.entry(sig_key).or_default().push(info.clone());
+                    self.qualified_sigs.insert((module.to_string(), h.name.text.clone()), info);
+                }
             }
+        }
+        for (decl_attrs, d) in flat {
+            match d {
+                ast::Decl::OpaqueType(o) => {
+                    let set = self.validate_attr_site(decl_attrs, AttrSite::TypeDecl)?;
+                    if set.repr.as_ref().is_some_and(|r| r.unboxed) {
+                        return Err(Error::at(o.name.span, "repr(unboxed) requires a data or record declaration"));
+                    }
+                    match &o.kind {
+                        ast::Type::Con(p, _) if p.parts() == ["Type"] => {}
+                        other => {
+                            return Err(Error::at(
+                                other.span(),
+                                "an opaque type's kind is `Type` in this slice (`opaque type T :: Type`)",
+                            ))
+                        }
+                    }
+                    if builtin_type_name(&o.name.text) {
+                        return Err(Error::at(
+                            o.name.span,
+                            format!("{} is a builtin type and cannot be redefined", o.name.text),
+                        ));
+                    }
+                    if self
+                        .types
+                        .get(&o.name.text)
+                        .map(|l| l.iter().any(|t| t.module == module))
+                        .unwrap_or(false)
+                    {
+                        return Err(Error::at(o.name.span, format!("duplicate type {}", o.name.text)));
+                    }
+                    let tk = TypeKind {
+                        strict_positive_payload: None,
+                        data_family: false,
+                        module: module.to_string(),
+                        name: o.name.text.clone(),
+                        identity: nominal_identity(module, &o.name),
+                        arity: o.params.len(),
+                        param_kinds: vec![ParamKind::Type; o.params.len()],
+                        ctors: Vec::new(),
+                        fields: None,
+                        field_erased: Vec::new(),
+                        opaque: true,
+                        refine: None,
+                    };
+                    self.types.entry(o.name.text.clone()).or_default().push(tk.clone());
+                    self.qualified_types
+                        .insert((module.to_string(), o.name.text.clone()), tk);
+                }
+                ast::Decl::Codata(rec) => {
+                    let set = self.validate_attr_site(decl_attrs, AttrSite::TypeDecl)?;
+                    if let Some(fr) = &set.repr {
+                        return Err(Error::at(
+                            rec.name.span,
+                            format!(
+                                "`#[repr({})]` attaches to a `data` or `record` declaration (attribute annotations specification section 4.1)",
+                                fr.spelled
+                            ),
+                        ));
+                    }
+                    if Self::is_builtin_codata_name(&rec.name.text) {
+                        return Err(Error::at(
+                            rec.name.span,
+                            format!("{} is a builtin type former and cannot be redefined", rec.name.text),
+                        ));
+                    }
+                    if self
+                        .types
+                        .get(&rec.name.text)
+                        .map(|l| l.iter().any(|t| t.module == module))
+                        .unwrap_or(false)
+                    {
+                        return Err(Error::at(rec.name.span, format!("duplicate type {}", rec.name.text)));
+                    }
+                    let mut obs_names: Vec<String> = Vec::new();
+                    for raw_f in &rec.fields {
+                        let f = match raw_f {
+                            ast::FieldDecl::Field(f) => f,
+                            ast::FieldDecl::Splice(_, sp) => {
+                                return Err(Error::at(
+                                    *sp,
+                                    "M1.1 stub: unexpanded `$(#fields ...)` splice in codata declaration",
+                                ));
+                            }
+                        };
+                        let fset = self.validate_attr_site(&f.attrs, AttrSite::Field)?;
+                        if fset.unpack.is_some() {
+                            return Err(Error::at(f.span, "unpack and nounpack apply to record fields, not codata observations"));
+                        }
+                        if let Some(fr) = &fset.repr {
+                            return Err(Error::at(
+                                f.span,
+                                format!(
+                                    "a codata observation takes no representation (found `#[repr({})]`; attribute annotations specification section 4.1)",
+                                    fr.spelled
+                                ),
+                            ));
+                        }
+                        if obs_names.iter().any(|n| n == &f.name.text) {
+                            return Err(Error::at(
+                                f.name.span,
+                                format!("duplicate observation {}", f.name.text),
+                            ));
+                        }
+                        obs_names.push(f.name.text.clone());
+                    }
+                    self.types.entry(rec.name.text.clone()).or_default().push(TypeKind {
+                        strict_positive_payload: None,
+                        data_family: false,
+                        module: module.to_string(),
+                        name: rec.name.text.clone(),
+                        identity: nominal_identity(module, &rec.name),
+                        arity: rec.params.len(),
+                        param_kinds: vec![ParamKind::Type; rec.params.len()],
+                        ctors: Vec::new(),
+                        fields: Some(obs_names),
+                        field_erased: Vec::new(),
+                        opaque: false,
+                        refine: None,
+                    });
+                    self.codata_types.insert((module.to_string(), rec.name.text.clone()));
+                }
+                ast::Decl::Signature(sig) => {
+                    if matches!(sig.name.text.as_str(), "Copy" | "Share" | "Boxed") {
+                        return Err(Error::at(
+                            sig.name.span,
+                            format!("{} is a compiler-known class with structural instances; it cannot be declared", sig.name.text),
+                        ));
+                    }
+                    if self
+                        .sigs
+                        .get(&sig.name.text)
+                        .map(|l| l.iter().any(|s| s.module == module))
+                        .unwrap_or(false)
+                    {
+                        return Err(Error::at(sig.name.span, format!("duplicate signature {}", sig.name.text)));
+                    }
+                    let params: Vec<String> = sig.params.iter().map(|p| p.name.text.clone()).collect();
+                    let param_kinds = vec![ParamKind::Type; params.len()];
+                    let sig_key = self.signature_key(module, &sig.name.text);
+                    let info = SigInfo {
+                        module: module.to_string(),
+                        name: sig.name.text.clone(),
+                        params,
+                        param_kinds: param_kinds.clone(),
+                        methods: Vec::new(),
+                        defaults: Vec::new(),
+                        laws: Vec::new(),
+                    };
+                    let tk = TypeKind {
+                        strict_positive_payload: None,
+                        data_family: false,
+                        module: module.to_string(),
+                        name: sig.name.text.clone(),
+                        identity: sig_key.clone(),
+                        arity: info.params.len(),
+                        param_kinds,
+                        ctors: Vec::new(),
+                        fields: None,
+                        field_erased: Vec::new(),
+                        opaque: false,
+                        refine: None,
+                    };
+                    self.types.entry(sig.name.text.clone()).or_default().push(tk.clone());
+                    self.qualified_types
+                        .insert((module.to_string(), sig.name.text.clone()), tk);
+                    self.sigs.entry(sig.name.text.clone()).or_default().push(info.clone());
+                    self.class_sigs.entry(sig_key).or_default().push(info.clone());
+                    self.qualified_sigs.insert((module.to_string(), sig.name.text.clone()), info);
+                }
+                ast::Decl::TypeAlias(ta) => {
+                    if builtin_type_name(&ta.name.text) {
+                        return Err(Error::at(
+                            ta.name.span,
+                            format!("{} is a builtin type and cannot be redefined", ta.name.text),
+                        ));
+                    }
+                    if self
+                        .types
+                        .get(&ta.name.text)
+                        .is_some_and(|ts| ts.iter().any(|t| t.module == module))
+                        || self
+                            .qualified_type_aliases
+                            .contains_key(&(module.to_string(), ta.name.text.clone()))
+                    {
+                        return Err(Error::at(
+                            ta.name.span,
+                            format!("duplicate type {}", ta.name.text),
+                        ));
+                    }
+                    let params: Vec<String> = ta.params.iter().map(|b| b.name.text.clone()).collect();
+                    let param_kinds = vec![ParamKind::Type; params.len()];
+                    self.interface_binders
+                        .insert((module.to_string(), ta.name.text.clone()), ta.params.clone());
+                    let info = crate::check::TypeAliasInfo {
+                        module: module.to_string(),
+                        name: ta.name.text.clone(),
+                        identity: nominal_identity(module, &ta.name),
+                        params,
+                        param_kinds,
+                        return_kind: None,
+                        rhs_ast: ta.rhs.clone(),
+                        span: ta.span,
+                    };
+                    self.type_aliases
+                        .entry(ta.name.text.clone())
+                        .or_default()
+                        .push(info.clone());
+                    self.qualified_type_aliases
+                        .insert((module.to_string(), ta.name.text.clone()), info);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve nominal and signature explicit parameter kind annotations once
+    /// export surfaces are built (Step 3b).
+    fn collect_module_pass2_param_kinds(&mut self, state: &CollectedModuleState<'_>) -> Result<()> {
+        let module = state.module.name.text.as_str();
+        self.current_module = module.to_string();
+        self.build_scope(module, false);
+        for (decl_attrs, d) in &state.flat {
+            match d {
+                ast::Decl::Data(data) => {
+                    let is_cap = decl_attrs.iter().any(|a| a.name() == "capability");
+                    let reserved = match &data.body {
+                        ast::DataBody::Ctors(_) => reserved_data_type_name(&data.name.text),
+                        ast::DataBody::Record { .. } => matches!(
+                            data.name.text.as_str(),
+                            "Array" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"
+                        ),
+                    };
+                    if reserved {
+                        continue;
+                    }
+                    let (_, param_kinds) = self.nominal_params(&data.params)?;
+                    if let Some(entry) = self
+                        .types
+                        .get_mut(&data.name.text)
+                        .and_then(|ts| ts.iter_mut().find(|t| t.module == module))
+                    {
+                        entry.param_kinds = param_kinds.clone();
+                    }
+                    if is_cap {
+                        let sig_key = self.signature_key(module, &data.name.text);
+                        if let Some(entry) = self
+                            .sigs
+                            .get_mut(&data.name.text)
+                            .and_then(|ss| ss.iter_mut().find(|s| s.module == module))
+                        {
+                            entry.param_kinds = param_kinds.clone();
+                        }
+                        if let Some(entry) = self
+                            .class_sigs
+                            .get_mut(&sig_key)
+                            .and_then(|ss| ss.iter_mut().find(|s| s.module == module))
+                        {
+                            entry.param_kinds = param_kinds.clone();
+                        }
+                        if let Some(entry) = self
+                            .qualified_sigs
+                            .get_mut(&(module.to_string(), data.name.text.clone()))
+                        {
+                            entry.param_kinds = param_kinds;
+                        }
+                    }
+                }
+                ast::Decl::TypeFamily(tf) => {
+                    if reserved_data_type_name(&tf.name.text) {
+                        continue;
+                    }
+                    let (_, param_kinds) = self.nominal_params(&tf.params)?;
+                    if let Some(entry) = self
+                        .types
+                        .get_mut(&tf.name.text)
+                        .and_then(|ts| ts.iter_mut().find(|t| t.module == module))
+                    {
+                        entry.param_kinds = param_kinds.clone();
+                    }
+                    if let Some(entry) = self
+                        .qualified_types
+                        .get_mut(&(module.to_string(), tf.name.text.clone()))
+                    {
+                        entry.param_kinds = param_kinds;
+                    }
+                }
+                ast::Decl::OpaqueType(o) => {
+                    if builtin_type_name(&o.name.text) {
+                        continue;
+                    }
+                    let (_, param_kinds) = self.nominal_params(&o.params)?;
+                    if let Some(entry) = self
+                        .types
+                        .get_mut(&o.name.text)
+                        .and_then(|ts| ts.iter_mut().find(|t| t.module == module))
+                    {
+                        entry.param_kinds = param_kinds.clone();
+                    }
+                    if let Some(entry) = self
+                        .qualified_types
+                        .get_mut(&(module.to_string(), o.name.text.clone()))
+                    {
+                        entry.param_kinds = param_kinds;
+                    }
+                }
+                ast::Decl::Codata(rec) => {
+                    if Self::is_builtin_codata_name(&rec.name.text) {
+                        continue;
+                    }
+                    let (_, param_kinds) = self.nominal_params(&rec.params)?;
+                    if let Some(entry) = self
+                        .types
+                        .get_mut(&rec.name.text)
+                        .and_then(|ts| ts.iter_mut().find(|t| t.module == module))
+                    {
+                        entry.param_kinds = param_kinds;
+                    }
+                }
+                ast::Decl::Signature(sig) => {
+                    if matches!(
+                        sig.name.text.as_str(),
+                        "Copy" | "Share" | "Boxed" | "Kernel" | "Runtime" | "Direct" | "Concurrent" | "ParSafe"
+                    ) {
+                        continue;
+                    }
+                    let params: Vec<String> = sig.params.iter().map(|p| p.name.text.clone()).collect();
+                    let mut param_kinds: Vec<ParamKind> = Vec::with_capacity(sig.params.len());
+                    for b in &sig.params {
+                        param_kinds.push(match &b.ann {
+                            Some(ann) => self.binder_kind(ann, &params)?,
+                            None => ParamKind::Type,
+                        });
+                    }
+                    let sig_key = self.signature_key(module, &sig.name.text);
+                    if let Some(entry) = self
+                        .types
+                        .get_mut(&sig.name.text)
+                        .and_then(|ts| ts.iter_mut().find(|t| t.module == module && t.identity == sig_key))
+                    {
+                        entry.param_kinds = param_kinds.clone();
+                    }
+                    if let Some(entry) = self
+                        .qualified_types
+                        .get_mut(&(module.to_string(), sig.name.text.clone()))
+                    {
+                        entry.param_kinds = param_kinds.clone();
+                    }
+                    if let Some(entry) = self
+                        .sigs
+                        .get_mut(&sig.name.text)
+                        .and_then(|ss| ss.iter_mut().find(|s| s.module == module))
+                    {
+                        entry.param_kinds = param_kinds.clone();
+                    }
+                    if let Some(entry) = self
+                        .class_sigs
+                        .get_mut(&sig_key)
+                        .and_then(|ss| ss.iter_mut().find(|s| s.module == module))
+                    {
+                        entry.param_kinds = param_kinds.clone();
+                    }
+                    if let Some(entry) = self
+                        .qualified_sigs
+                        .get_mut(&(module.to_string(), sig.name.text.clone()))
+                    {
+                        entry.param_kinds = param_kinds;
+                    }
+                }
+                ast::Decl::TypeAlias(ta) => {
+                    let (params, param_kinds) = self.nominal_params(&ta.params)?;
+                    let return_kind = match &ta.kind {
+                        Some(k) => Some(self.binder_kind(k, &params)?),
+                        None => None,
+                    };
+                    if let Some(entry) = self
+                        .qualified_type_aliases
+                        .get_mut(&(module.to_string(), ta.name.text.clone()))
+                    {
+                        entry.param_kinds = param_kinds.clone();
+                        entry.return_kind = return_kind.clone();
+                    }
+                    if let Some(entries) = self.type_aliases.get_mut(&ta.name.text) {
+                        for entry in entries.iter_mut().filter(|e| e.module == module) {
+                            entry.param_kinds = param_kinds.clone();
+                            entry.return_kind = return_kind.clone();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn collect_ast_type_con_paths(ty: &ast::Type, out: &mut Vec<ast::ConPath>) {
+        match ty {
+            ast::Type::Con(p, _) => out.push(p.clone()),
+            ast::Type::App(f, a, _) => {
+                Self::collect_ast_type_con_paths(f, out);
+                Self::collect_ast_type_con_paths(a, out);
+            }
+            ast::Type::Fun { arg, res, .. } => {
+                Self::collect_ast_type_con_paths(arg, out);
+                Self::collect_ast_type_con_paths(res, out);
+            }
+            ast::Type::DepFun(_, dom, _, res, _) => {
+                Self::collect_ast_type_con_paths(dom, out);
+                Self::collect_ast_type_con_paths(res, out);
+            }
+            ast::Type::Forall(binders, body, _) => {
+                for b in binders {
+                    if let Some(ann) = &b.ann {
+                        Self::collect_ast_type_con_paths(ann, out);
+                    }
+                }
+                Self::collect_ast_type_con_paths(body, out);
+            }
+            ast::Type::Constraint(obligs, body, _) => {
+                for o in obligs {
+                    match o {
+                        ast::Oblig::Class(c) => {
+                            for a in &c.args {
+                                Self::collect_ast_type_con_paths(a, out);
+                            }
+                        }
+                        ast::Oblig::Pred(p) | ast::Oblig::Preserves { pred: p, .. } => {
+                            Self::collect_ast_type_con_paths(p, out);
+                        }
+                        ast::Oblig::Splice(..) => {}
+                    }
+                }
+                Self::collect_ast_type_con_paths(body, out);
+            }
+            ast::Type::Comp(row, inner, _) => {
+                for (p, _) in &row.labels {
+                    out.push(p.clone());
+                }
+                for lt in row.label_tys.iter().flatten() {
+                    Self::collect_ast_type_con_paths(lt, out);
+                }
+                Self::collect_ast_type_con_paths(inner, out);
+            }
+            ast::Type::Via(inner, _, _)
+            | ast::Type::Lam(_, inner, _)
+            | ast::Type::Proj(inner, _, _) => {
+                Self::collect_ast_type_con_paths(inner, out);
+            }
+            ast::Type::Sigma(_, dom, cod, _) | ast::Type::Exists(_, dom, cod, _) => {
+                Self::collect_ast_type_con_paths(dom, out);
+                Self::collect_ast_type_con_paths(cod, out);
+            }
+            ast::Type::Tuple(items, _) | ast::Type::List(items, _) => {
+                for item in items {
+                    Self::collect_ast_type_con_paths(item, out);
+                }
+            }
+            ast::Type::Infix(terms, _, _) => {
+                for t in terms {
+                    Self::collect_ast_type_con_paths(t, out);
+                }
+            }
+            ast::Type::Refine { base, pred, .. } => {
+                Self::collect_ast_type_con_paths(base, out);
+                Self::collect_ast_type_con_paths(pred, out);
+            }
+            ast::Type::Elaborated(..) => {}
+            ast::Type::IndexAnnotated(base, idx_ty, _) => {
+                Self::collect_ast_type_con_paths(base, out);
+                Self::collect_ast_type_con_paths(idx_ty, out);
+            }
+            ast::Type::Var(..)
+            | ast::Type::Unit(_)
+            | ast::Type::Num(..)
+            | ast::Type::StrLit(..)
+            | ast::Type::IndexOperand(..)
+            | ast::Type::Splice(..)
+            | ast::Type::SpliceConstraint(..) => {}
+        }
+    }
+
+    fn type_alias_deps(&mut self, alias: &crate::check::TypeAliasInfo) -> Vec<(String, String)> {
+        self.current_module = alias.module.clone();
+        self.build_scope(&alias.module, false);
+        let mut paths = Vec::new();
+        Self::collect_ast_type_con_paths(&alias.rhs_ast, &mut paths);
+        let mut deps = Vec::new();
+        for p in paths {
+            if p.parts().len() == 1 && alias.params.iter().any(|param| param == p.parts()[0]) {
+                continue;
+            }
+            if let Some(target) = self.lookup_type_alias_path(&p) {
+                let key = (target.module, target.name);
+                if key.0 != "<builtin>" && !deps.contains(&key) {
+                    deps.push(key);
+                }
+            }
+        }
+        deps
+    }
+
+    fn check_type_alias_cycles(&mut self) -> Result<()> {
+        let saved_module = self.current_module.clone();
+        let mut keys: Vec<(String, String)> = self
+            .qualified_type_aliases
+            .keys()
+            .filter(|(m, _)| m != "<builtin>")
+            .cloned()
+            .collect();
+        keys.sort();
+        let mut adj: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
+        for key in &keys {
+            let Some(alias) = self.qualified_type_aliases.get(key).cloned() else {
+                continue;
+            };
+            let deps = self.type_alias_deps(&alias);
+            adj.insert(key.clone(), deps);
+        }
+        if !saved_module.is_empty() {
+            self.current_module = saved_module.clone();
+            self.build_scope(&saved_module, false);
+        }
+        let mut state: HashMap<(String, String), u8> = HashMap::new();
+        let mut stack: Vec<(String, String)> = Vec::new();
+        fn dfs(
+            node: &(String, String),
+            adj: &HashMap<(String, String), Vec<(String, String)>>,
+            aliases: &HashMap<(String, String), crate::check::TypeAliasInfo>,
+            state: &mut HashMap<(String, String), u8>,
+            stack: &mut Vec<(String, String)>,
+        ) -> Result<()> {
+            match state.get(node).copied().unwrap_or(0) {
+                2 => return Ok(()),
+                1 => {
+                    let pos = stack.iter().position(|k| k == node).unwrap_or(0);
+                    let mut cycle: Vec<String> = stack[pos..]
+                        .iter()
+                        .map(|(_, n)| n.clone())
+                        .collect();
+                    cycle.push(node.1.clone());
+                    let span = aliases.get(&stack[pos]).map(|a| a.span).unwrap_or(ast::Span::new(1, 1));
+                    return Err(Error::at(
+                        span,
+                        format!("cyclic type alias: {}", cycle.join(" -> ")),
+                    ));
+                }
+                _ => {}
+            }
+            state.insert(node.clone(), 1);
+            stack.push(node.clone());
+            if let Some(deps) = adj.get(node) {
+                for dep in deps {
+                    dfs(dep, adj, aliases, state, stack)?;
+                }
+            }
+            stack.pop();
+            state.insert(node.clone(), 2);
+            Ok(())
+        }
+        for key in &keys {
+            dfs(key, &adj, &self.qualified_type_aliases, &mut state, &mut stack)?;
+        }
+        Ok(())
+    }
+
+    fn expand_pending_type_aliases(&mut self, defer_unknown: bool) -> Result<()> {
+        let saved_module = self.current_module.clone();
+        let mut keys: Vec<(String, String)> = self
+            .qualified_type_aliases
+            .keys()
+            .filter(|(m, _)| m != "<builtin>")
+            .filter(|k| !self.expanded_type_aliases.borrow().contains_key(*k))
+            .cloned()
+            .collect();
+        keys.sort();
+        let mut adj: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
+        for key in &keys {
+            let Some(alias) = self.qualified_type_aliases.get(key).cloned() else {
+                continue;
+            };
+            let deps = self.type_alias_deps(&alias);
+            adj.insert(key.clone(), deps);
+        }
+        let mut visited: HashSet<(String, String)> = HashSet::new();
+        let mut order: Vec<(String, String)> = Vec::new();
+        fn topo(
+            node: &(String, String),
+            adj: &HashMap<(String, String), Vec<(String, String)>>,
+            visited: &mut HashSet<(String, String)>,
+            order: &mut Vec<(String, String)>,
+        ) {
+            if !visited.insert(node.clone()) {
+                return;
+            }
+            if let Some(deps) = adj.get(node) {
+                for dep in deps {
+                    topo(dep, adj, visited, order);
+                }
+            }
+            order.push(node.clone());
+        }
+        for key in &keys {
+            topo(key, &adj, &mut visited, &mut order);
+        }
+        for key in order {
+            if self.expanded_type_aliases.borrow().contains_key(&key) {
+                continue;
+            }
+            let Some(alias) = self.qualified_type_aliases.get(&key).cloned() else {
+                continue;
+            };
+            self.current_module = alias.module.clone();
+            self.build_scope(&alias.module, false);
+            let binders = self
+                .interface_binders
+                .get(&(alias.module.clone(), alias.name.clone()))
+                .cloned()
+                .unwrap_or_default();
+            let rhs_res = self.with_declared_parameter_kinds(&binders, |c| {
+                match alias.return_kind.as_ref() {
+                    Some(ParamKind::Prop) => {
+                        Ok(Ty::Prp(Box::new(c.conv_prop(&alias.rhs_ast, &alias.params)?)))
+                    }
+                    Some(k) => c.conv_kind(&alias.rhs_ast, &alias.params, Some(k)),
+                    None => c.conv_kind(&alias.rhs_ast, &alias.params, None),
+                }
+            });
+            match rhs_res {
+                Ok(rhs_ty) => {
+                    self.expanded_type_aliases
+                        .borrow_mut()
+                        .insert(key, (rhs_ty, alias.param_kinds.clone()));
+                }
+                Err(e) => {
+                    if defer_unknown
+                        && (e.message.starts_with("unknown type ")
+                            || e.message.contains("not yet expanded")
+                            || e.message.starts_with("unknown constructor "))
+                    {
+                        continue;
+                    }
+                    if !saved_module.is_empty() {
+                        self.current_module = saved_module;
+                        self.build_scope(&self.current_module.clone(), false);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        if !saved_module.is_empty() {
+            self.current_module = saved_module.clone();
+            self.build_scope(&saved_module, false);
         }
         Ok(())
     }
@@ -4023,6 +6006,12 @@ fn inst_decl_name(inst: &ast::InstDecl) -> String {
     }
 }
 
+struct CollectedModuleState<'a> {
+    module: &'a ast::Module,
+    flat: Vec<(Vec<ast::Attribute>, ast::Decl)>,
+    module_eqs_by_name: HashMap<String, Vec<ast::Equation>>,
+}
+
 impl Checker {
     fn collect_module(
         &mut self,
@@ -4030,6 +6019,26 @@ impl Checker {
         prelude_name: &str,
         imports: &[String],
     ) -> Result<()> {
+        let mut state = self.collect_module_pass1(m, prelude_name, imports)?;
+        if !self.nested_children.contains_key(&m.name.text) {
+            self.build_scope(&m.name.text, false);
+            self.finish_module_surface(&m.name.text)?;
+        }
+        self.collect_module_pass2_heads(&state)?;
+        self.collect_module_pass2_param_kinds(&state)?;
+        self.check_type_alias_cycles()?;
+        self.expand_pending_type_aliases(true)?;
+        self.collect_module_pass2(&mut state)?;
+        self.expand_pending_type_aliases(false)?;
+        self.collect_module_pass3(state, true)
+    }
+
+    fn collect_module_pass1<'a>(
+        &mut self,
+        m: &'a ast::Module,
+        prelude_name: &str,
+        imports: &[String],
+    ) -> Result<CollectedModuleState<'a>> {
         let module = m.name.text.clone();
         self.current_module = module.clone();
         self.module_names.insert(module.clone());
@@ -4045,18 +6054,37 @@ impl Checker {
         // Module header safety state (attribute annotations
         // specification section 10): `#[profile "jpl"]` and
         // `#[deny-warnings]` scope the whole module.
-        let (safety, mod_hotpatch) = validate_module_attrs(&m.attrs)?;
+        let all_mod_attrs: Vec<_> = m.inner_attrs.iter().chain(&m.attrs).cloned().collect();
+        let (safety, mod_hotpatch) = validate_module_attrs(&all_mod_attrs)?;
         self.module_safety.entry(module.clone()).or_insert(safety);
         if let Some(hp) = mod_hotpatch {
             self.record_hotpatch_entry(&module, "module", &module, hp);
         }
-        // A parameter block (`module M (x :: T, ...) where`, module
-        // parameters as module arguments): the module's values are reached
-        // only through instantiation units. The parameter types convert
-        // once every name is collected ([`Checker::finish_module_params`]).
+        if let Some(parent) = &m.parent_module {
+            self.parent_module.entry(module.clone()).or_insert_with(|| parent.clone());
+            let short = module
+                .strip_prefix(parent)
+                .and_then(|s| s.strip_prefix('/'))
+                .unwrap_or(module.as_str())
+                .to_string();
+            self.nested_children.entry(parent.clone()).or_default().insert(short);
+        }
+        // A parameter block (`module (x: T, ...)`, module parameters as
+        // module arguments): nested child modules inherit each ancestor's
+        // *own* declared parameters without duplicating earlier ancestors.
         if !m.params.is_empty() {
+            self.own_mod_param_asts.insert(module.clone(), m.params.clone());
+        }
+        let mut effective_params: Vec<ast::ParamDecl> = Vec::new();
+        for anc in self.parent_chain(&module).into_iter().rev() {
+            if let Some(aps) = self.own_mod_param_asts.get(&anc) {
+                effective_params.extend(aps.iter().cloned());
+            }
+        }
+        effective_params.extend(m.params.iter().cloned());
+        if !effective_params.is_empty() {
             self.param_modules.insert(module.clone());
-            self.mod_param_asts.insert(module.clone(), m.params.clone());
+            self.mod_param_asts.insert(module.clone(), effective_params);
         }
         // An applied import (`import M (args) as N`) instantiates M as the
         // unit N: M's own names stay out of the unqualified scope (they are
@@ -4064,14 +6092,13 @@ impl Checker {
         // direct use).
         let mut applied: Vec<String> = Vec::new();
         let mut views: Vec<ImportView> = Vec::new();
-        let mut stage_imports: Vec<String> = Vec::new();
+        let stage_imports: Vec<String> = Vec::new();
         for d in &m.decls {
             if let ast::Decl::Import(i) = d {
-                // Imports key on the full dotted name (`import
-                // Category.Functor` resolves `module Category.Functor`);
-                // the qualifier defaults to the path's last segment
-                // (`Functor.bump`).
-                let target = i.path.parts().join(".");
+                let raw_target = i.path.parts().join("/");
+                let target = self
+                    .resolve_nested_module(&module, &raw_target)
+                    .unwrap_or(raw_target);
                 let short = i
                     .path
                     .parts()
@@ -4136,8 +6163,6 @@ impl Checker {
         self.module_stage_imports.entry(module.clone()).or_insert(stage_imports);
         self.module_imports.entry(module.clone()).or_insert_with(||
             imports.iter().filter(|i| !applied.contains(i)).cloned().collect());
-        let mut schemes: HashMap<String, Scheme> = HashMap::new();
-        let mut eqs: Vec<(String, Arc<ast::Equation>)> = Vec::new();
 
         // Attributes are validated at their attachment position as the
         // position's owner is collected, so the annotated declaration is
@@ -4195,11 +6220,9 @@ impl Checker {
             });
         }
 
-        // Every data and record head in the module registers before any
-        // constructor or field type converts, so those declarations may
-        // name each other in any textual order (mutual inductive groups,
-        // core specification section 2).
-        self.predeclare_nominal_heads(&module, &flat)?;
+        // Record syntactic declaration names for export-surface resolution
+        // before Pass 2/3 types, signatures, and values are built (Step 1).
+        self.collect_declared_surface_names(&module, &flat);
 
         // Pre-index ordinary equations by function name so pure functions can
         // be compiled into the native compile-time evaluator as soon as their
@@ -4216,50 +6239,10 @@ impl Checker {
         }
 
         for (decl_attrs, d) in &flat {
-            // A parameterized module carries its parameters into every
-            // definition, which the compile-time and evidence fragments do
-            // not model in the bootstrap slice (module parameters as
-            // module arguments).
-            if self.param_modules.contains(&module) {
-                match d {
-                    ast::Decl::Machine(m) => {
-                        return Err(Error::at(
-                            m.span,
-                            "a `machine` declaration in a parameterized module is not supported in the bootstrap slice",
-                        ));
-                    }
-                    ast::Decl::Import(i) if !i.args.is_empty() => {
-                        return Err(Error::at(
-                            i.span,
-                            "an instantiation inside a parameterized module is not supported in the bootstrap slice (functor composition)",
-                        ));
-                    }
-                    ast::Decl::ValueSig { modifier: Some(m), span: s, .. }
-                        if matches!(m.text.as_str(), "stage" | "macro") =>
-                    {
-                        return Err(Error::at(
-                            *s,
-                            "compile-time definitions (`stage`/`macro`) in a parameterized module are not supported in the bootstrap slice",
-                        ));
-                    }
-                    ast::Decl::Equation { modifier: Some(m), eq, .. }
-                        if matches!(m.text.as_str(), "stage" | "macro") =>
-                    {
-                        return Err(Error::at(
-                            eq.span,
-                            "compile-time definitions (`stage`/`macro`) in a parameterized module are not supported in the bootstrap slice",
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            // The declarations with per-family effects validate inside
-            // their own collection below; the rest take the ordinary
-            // declaration position here (attribute annotations
-            // specification section 1.1).
             match d {
                 ast::Decl::Data(..)
                 | ast::Decl::Codata(..)
+                | ast::Decl::Effect(..)
                 | ast::Decl::ValueSig { .. }
                 | ast::Decl::Equation { .. }
                 | ast::Decl::Foreign(..)
@@ -4268,14 +6251,6 @@ impl Checker {
                     self.validate_attr_site(decl_attrs, AttrSite::Decl)?;
                 }
             }
-            if decl_attrs.iter().any(|attribute| attribute.name() == "mutator") {
-                let name = match d {
-                    ast::Decl::ValueSig { name, .. } => Some(name),
-                    ast::Decl::Equation { eq, .. } => Some(&eq.name),
-                    _ => None,
-                };
-                if let Some(name) = name { self.mutation_plugin_ids.insert(fn_id(&module, &name.text)); }
-            }
             let binders = match d {
                 ast::Decl::Data(x) => Some((&x.name, &x.params)),
                 ast::Decl::TypeFamily(x) => Some((&x.name, &x.params)),
@@ -4283,6 +6258,7 @@ impl Checker {
                 ast::Decl::Prop(x) => Some((&x.name, &x.params)),
                 ast::Decl::OpaqueType(x) => Some((&x.name, &x.params)),
                 ast::Decl::Signature(x) => Some((&x.name, &x.params)),
+                ast::Decl::TypeAlias(x) => Some((&x.name, &x.params)),
                 _ => None,
             };
             if let Some((name, params)) = binders {
@@ -4291,8 +6267,13 @@ impl Checker {
             match d {
                 ast::Decl::Import(i) => {
                     let parts = i.path.parts();
-                    let name = parts.join(".");
-                    if name != prelude_name && !imports.iter().any(|x| x == &name) {
+                    let raw_name = parts.join("/");
+                    let name = self
+                        .resolve_nested_module(&module, &raw_name)
+                        .unwrap_or_else(|| raw_name.clone());
+                    if name != prelude_name
+                        && !imports.iter().any(|x| x == &name || x == &raw_name)
+                    {
                         return Err(Error::at(
                             i.span,
                             format!(
@@ -4330,6 +6311,125 @@ impl Checker {
                         ));
                     }
                 }
+                _ => {}
+            }
+        }
+        Ok(CollectedModuleState {
+            module: m,
+            flat,
+            module_eqs_by_name,
+        })
+    }
+
+    fn collect_module_pass2(&mut self, state: &mut CollectedModuleState<'_>) -> Result<()> {
+        let module = state.module.name.text.clone();
+        self.current_module = module.clone();
+        self.build_scope(&module, false);
+        for (decl_attrs, d) in &state.flat {
+            self.collect_module_type_decl(&module, decl_attrs, d)?;
+        }
+        Ok(())
+    }
+
+    fn collect_module_pass3(
+        &mut self,
+        state: CollectedModuleState<'_>,
+        finish_surface_immediately: bool,
+    ) -> Result<()> {
+        let m = state.module;
+        let module = m.name.text.clone();
+        self.current_module = module.clone();
+        self.build_scope(&module, false);
+        let mut schemes: HashMap<String, Scheme> = HashMap::new();
+        let mut eqs: Vec<(String, Arc<ast::Equation>)> = Vec::new();
+        for (decl_attrs, d) in &state.flat {
+            // A parameterized module carries its parameters into every
+            // definition, which the compile-time and evidence fragments do
+            // not model in the bootstrap slice (module parameters as
+            // module arguments).
+            if self.param_modules.contains(&module) {
+                match d {
+                    ast::Decl::Machine(m) => {
+                        return Err(Error::at(
+                            m.span,
+                            "a `machine` declaration in a parameterized module is not supported in the bootstrap slice",
+                        ));
+                    }
+                    ast::Decl::Import(i) if !i.args.is_empty() => {
+                        return Err(Error::at(
+                            i.span,
+                            "an instantiation inside a parameterized module is not supported in the bootstrap slice (functor composition)",
+                        ));
+                    }
+                    ast::Decl::ValueSig { modifier: Some(m), span: s, .. }
+                        if matches!(m.text.as_str(), "stage" | "macro") =>
+                    {
+                        return Err(Error::at(
+                            *s,
+                            "compile-time definitions (`stage`/`macro`) in a parameterized module are not supported in the bootstrap slice",
+                        ));
+                    }
+                    ast::Decl::Equation { modifier: Some(m), eq, .. }
+                        if matches!(m.text.as_str(), "stage" | "macro") =>
+                    {
+                        return Err(Error::at(
+                            eq.span,
+                            "compile-time definitions (`stage`/`macro`) in a parameterized module are not supported in the bootstrap slice",
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            if decl_attrs.iter().any(|attribute| attribute.name() == "mutator") {
+                let name = match d {
+                    ast::Decl::ValueSig { name, .. } => Some(name),
+                    ast::Decl::Equation { eq, .. } => Some(&eq.name),
+                    _ => None,
+                };
+                if let Some(name) = name {
+                    self.mutation_plugin_ids.insert(fn_id(&module, &name.text));
+                }
+            }
+            match d {
+                ast::Decl::ValueSig { .. }
+                | ast::Decl::Equation { .. }
+                | ast::Decl::Foreign(..)
+                | ast::Decl::Static(..)
+                | ast::Decl::Prim(..) => {
+                    self.collect_module_value_decl(
+                        &module,
+                        decl_attrs,
+                        d,
+                        &state.module_eqs_by_name,
+                        &mut schemes,
+                        &mut eqs,
+                    )?;
+                }
+                ast::Decl::Instance(inst) => {
+                    self.pending_instance_heads
+                        .push((module.clone(), inst.clone()));
+                    self.instance_defs_pending.entry(module.clone()).or_default().push(inst.clone());
+                }
+                ast::Decl::Machine(m) => {
+                    self.pending_machines.push((module.clone(), m.clone()));
+                }
+                _ => {}
+            }
+        }
+        self.finish_collected_module_values(m, &module, &state.module_eqs_by_name, schemes, eqs, finish_surface_immediately)
+    }
+
+    fn collect_module_value_decl(
+        &mut self,
+        module_str: &str,
+        decl_attrs: &[ast::Attribute],
+        d: &ast::Decl,
+        module_eqs_by_name: &HashMap<String, Vec<ast::Equation>>,
+        schemes: &mut HashMap<String, Scheme>,
+        eqs: &mut Vec<(String, Arc<ast::Equation>)>,
+    ) -> Result<()> {
+        let module = module_str.to_string();
+        match d {
                 ast::Decl::ValueSig { name, modifier, ty, span, .. } => {
                     let key = (module.clone(), name.text.clone());
                     if schemes.contains_key(&name.text) || self.deferred_headers.contains_key(&key) {
@@ -4337,7 +6437,7 @@ impl Checker {
                     }
                     let ordinary = !matches!(modifier.as_ref().map(|m| m.text.as_str()), Some("stage" | "macro"));
                     if self.defer_generated_headers && ordinary && !self.header_types_available(ty) {
-                        self.deferred_headers.insert(key, (d.clone(), decl_attrs.clone()));
+                        self.deferred_headers.insert(key, (d.clone(), decl_attrs.to_vec()));
                     } else {
                         let scheme = self.collect_value_header(&module, d, decl_attrs)?;
                         if ordinary {
@@ -4373,6 +6473,33 @@ impl Checker {
                         &set.safety,
                         &format!("{}.{}", module, eq.name.text),
                     )?;
+                    if set.safety.diverges.is_some() {
+                        if matches!(
+                            modifier.as_ref().map(|m| m.text.as_str()),
+                            Some("spec" | "proof" | "corec" | "corec proof")
+                        ) {
+                            return Err(Error::at(
+                                set.safety.diverges.unwrap(),
+                                "`#[diverges]` cannot attach to `spec`, `proof`, or `corec` definitions",
+                            ));
+                        }
+                        if set.decreases.is_some() {
+                            return Err(Error::at(
+                                set.safety.diverges.unwrap(),
+                                "a function cannot carry both `#[diverges]` and `#[decreases]`",
+                            ));
+                        }
+                        self.diverges_defs.insert(fn_key.to_string());
+                    }
+                    if let Some((measures, dec_span)) = set.decreases {
+                        if self.diverges_defs.contains(fn_key.as_str()) {
+                            return Err(Error::at(
+                                dec_span,
+                                "a function cannot carry both `#[diverges]` and `#[decreases]`",
+                            ));
+                        }
+                        self.decreases_attrs.insert(fn_key.to_string(), (measures, dec_span));
+                    }
                     if let Some(hp) = set.hotpatch {
                         self.record_hotpatch_entry(&module, "fn", &eq.name.text, hp);
                     }
@@ -4460,7 +6587,7 @@ impl Checker {
                 }
                 ast::Decl::Foreign(f) => {
                     if f.symbol == "cinch.compiler.core-value" {
-                        if module != "Effect.Test.Mutate" || f.name.text != "core-value" || !f.is_import || f.abi != "ccall" {
+                        if module != "effect/test/mutate" || f.name.text != "core-value" || !f.is_import || f.abi != "ccall" {
                             return Err(Error::at(f.span, "core-value is a compiler-owned checked quotation intrinsic"));
                         }
                         let scheme = self.conv_scheme(&f.ty)?;
@@ -4471,7 +6598,7 @@ impl Checker {
                             && scheme.evidence_params.is_empty()
                             && matches!(&scheme.ty, Ty::Fun(domain, Mult::Many, effects, result)
                                 if **domain == Ty::Param(scheme.params[0].as_str().into()) && effects.is_pure()
-                                && **result == Ty::Adt("Effect.Test.Mutate.CoreExpr".into(), Vec::new()));
+                                && **result == Ty::Adt("effect/test/mutate.CoreExpr".into(), Vec::new()));
                         if !valid { return Err(Error::at(f.span, "core-value intrinsic must have type forall a. a -> CoreExpr")); }
                         self.module_foreign.push((module.clone(), crate::interface::ForeignExport {
                             symbol: f.name.text.clone(), abi: "ccall".into(), external: f.symbol.clone(),
@@ -4486,7 +6613,7 @@ impl Checker {
                         self.remember_interface_scheme(&module, &f.name.text, &f.ty, &scheme, &[]);
                         self.top_schemes.insert((module.clone(), f.name.text.clone()), Arc::new(scheme.clone()));
                         self.add_value(ValueInfo { module: module.clone(), name: f.name.text.clone(), scheme: Arc::new(scheme), kind: ValueKind::TopFn }, f.span)?;
-                        continue;
+                        return Ok(());
                     }
                     if PrimOp::from_symbol(&f.symbol).is_none() {
                         self.promoted_rejections.insert(
@@ -4684,7 +6811,18 @@ impl Checker {
                         // (`build_foreign_contracts`).
                         let s = self.conv_scheme(&f.ty)?;
                         self.remember_interface_scheme(&module, &f.name.text, &f.ty, &s, &[]);
-                        if !s.params.is_empty() || !s.ctx.is_empty() {
+                        let only_host_root_region = s.params.is_empty()
+                            && s.ctx.is_empty()
+                            && s.con_params.is_empty()
+                            && s.idx_params.is_empty()
+                            && s.val_params.is_empty()
+                            && s.prop_params.is_empty()
+                            && s.row_params.is_empty()
+                            && s.region_params.len() <= 1
+                            && s.quantifiers.iter().all(|q| matches!(q.slot, QuantSlot::Region(_)));
+                        if (!s.params.is_empty() || !s.ctx.is_empty() || !s.quantifiers.is_empty())
+                            && !only_host_root_region
+                        {
                             return Err(Error::at(
                                 f.span,
                                 "a foreign binding cannot be polymorphic or constrained",
@@ -4895,58 +7033,22 @@ impl Checker {
                     self.remember_interface_scheme(&module, &p.name.text, &p.ty, &s, &[]);
                     self.pending_prims.push((module.clone(), p.clone(), s));
                 }
-                ast::Decl::OpaqueType(o) => {
-                    let set = self.validate_attr_site(decl_attrs, AttrSite::TypeDecl)?;
-                    if set.repr.as_ref().is_some_and(|r| r.unboxed) {
-                        return Err(Error::at(o.name.span, "repr(unboxed) requires a data or record declaration"));
-                    }
-                    // The kind is `Type` in this slice (foreign function
-                    // interface specification section 2 declares opaque
-                    // resources kinded `Type`).
-                    match &o.kind {
-                        ast::Type::Con(p, _) if p.parts() == ["Type"] => {}
-                        other => {
-                            return Err(Error::at(
-                                other.span(),
-                                "an opaque type's kind is `Type` in this slice (`opaque type T :: Type`)",
-                            ))
-                        }
-                    }
-                    if builtin_type_name(&o.name.text) {
-                        return Err(Error::at(
-                            o.name.span,
-                            format!("{} is a builtin type and cannot be redefined", o.name.text),
-                        ));
-                    }
-                    if self
-                        .types
-                        .get(&o.name.text)
-                        .map(|l| l.iter().any(|t| t.module == module))
-                        .unwrap_or(false)
-                    {
-                        return Err(Error::at(o.name.span, format!("duplicate type {}", o.name.text)));
-                    }
-                    let (params, param_kinds) = self.nominal_params(&o.params)?;
-                    // Abstract: no constructors and no fields, so values
-                    // arise only from foreign calls and there is no
-                    // layout projection (foreign function interface
-                    // specification section 2).
-                    let tk = TypeKind {
-                        strict_positive_payload: None,
-                        data_family: false,
-                        module: module.clone(),
-                        name: o.name.text.clone(), identity: nominal_identity(&module, &o.name),
-                        arity: params.len(),
-                        param_kinds: param_kinds.clone(),
-                        ctors: Vec::new(),
-                        fields: None,
-                        field_erased: Vec::new(),
-                        opaque: true,
-                        refine: None,
-                    };
-                    self.types.entry(o.name.text.clone()).or_default().push(tk.clone());
-                    self.qualified_types
-                        .insert((module.clone(), o.name.text.clone()), tk);
+                _ => {}
+            }
+            Ok(())
+        }
+
+    fn collect_module_type_decl(
+        &mut self,
+        module_str: &str,
+        decl_attrs: &[ast::Attribute],
+        d: &ast::Decl,
+    ) -> Result<()> {
+        let module = module_str.to_string();
+        match d {
+                ast::Decl::OpaqueType(_) => {
+                    // Validated and registered in Step 3a (`collect_module_pass2_heads`),
+                    // with parameter kinds resolved in Step 3b (`collect_module_pass2_param_kinds`).
                 }
                 ast::Decl::Data(data) => {
                     let set = self.validate_attr_site(decl_attrs, AttrSite::TypeDecl)?;
@@ -4989,10 +7091,35 @@ impl Checker {
                         // its parameters; index parameters may be computed
                         // (`Vec (k + 1) a`).
                         let mut local_idx: Vec<IxParam> = Vec::new();
+                        let mut local_specs: Vec<Specificity> = Vec::new();
+                        let mut header_spec_overrides: HashMap<String, Specificity> = HashMap::new();
+                        let mut relisted_header: HashSet<String> = HashSet::new();
+                        let mut explicit_forall_order: Vec<(String, Specificity)> = Vec::new();
                         let mut vars = params.clone();
                         let mut rest = &c.ty;
+                        let had_explicit_forall = matches!(rest, ast::Type::Forall(..));
                         while let ast::Type::Forall(binders, body, _) = rest {
                             for b in binders {
+                                explicit_forall_order.push((b.name.text.clone(), b.specificity));
+                                if let Some(hidx) = params.iter().position(|p| p == &b.name.text) {
+                                    if !relisted_header.insert(b.name.text.clone()) {
+                                        return Err(Error::at(
+                                            b.name.span,
+                                            format!("duplicate binder {}", b.name.text),
+                                        ));
+                                    }
+                                    if let Some(ann) = &b.ann {
+                                        let bk = self.binder_kind(ann, &vars)?;
+                                        if bk != param_kinds[hidx] {
+                                            return Err(Error::at(
+                                                b.name.span,
+                                                format!("constructor binder {} kind does not match family parameter", b.name.text),
+                                            ));
+                                        }
+                                    }
+                                    header_spec_overrides.insert(b.name.text.clone(), b.specificity);
+                                    continue;
+                                }
                                 if vars.contains(&b.name.text) {
                                     return Err(Error::at(
                                         b.name.span,
@@ -5005,21 +7132,34 @@ impl Checker {
                                 };
                                 vars.push(b.name.text.clone());
                                 match k {
-                                    ParamKind::Region | ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => {
+                                    ParamKind::Row | ParamKind::Region | ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => {
                                         return Err(Error::at(
                                             b.name.span,
                                             "constructor-local type parameters are not supported in this slice; move the parameter to the family",
                                         ))
                                     }
                                     ParamKind::Val(t) => {
-                                        local_idx.push(IxParam::Val(b.name.text.clone().into(), t))
+                                        local_idx.push(IxParam::Val(b.name.text.clone().into(), t));
+                                        local_specs.push(b.specificity);
                                     }
                                     ParamKind::Prop => {
-                                        local_idx.push(IxParam::Prop(b.name.text.clone().into()))
+                                        local_idx.push(IxParam::Prop(b.name.text.clone().into()));
+                                        local_specs.push(b.specificity);
                                     }
                                 }
                             }
                             rest = body;
+                        }
+                        let mut pending_auto: Vec<ast::TypeBinder> = Vec::new();
+                        if !had_explicit_forall {
+                            let auto_binders = self.collect_free_auto_binders(rest, &vars);
+                            for b in auto_binders {
+                                if vars.contains(&b.name.text) {
+                                    continue;
+                                }
+                                vars.push(b.name.text.clone());
+                                pending_auto.push(b);
+                            }
                         }
                         let mut fields: Vec<(String, Ty, Mult, ast::Span)> = Vec::new();
                         let mut cur = rest;
@@ -5077,6 +7217,7 @@ impl Checker {
                                             Ty::Param(params[i].clone().into())
                                         }
                                         ParamKind::Region => Ty::Region(params[i].clone().into()),
+                                        ParamKind::Row => Ty::Row(EffRow { labels: Vec::new(), tail: RowTail::Rigid(params[i].clone().into()) }),
                                         ParamKind::Val(_) | ParamKind::Data(_) => continue,
                                         ParamKind::Prop => {
                                             Ty::Prp(Box::new(PTerm::Var(params[i].clone())))
@@ -5101,6 +7242,54 @@ impl Checker {
                                         c.name.text, data.name.text, other
                                     ),
                                 ))
+                            }
+                        }
+                        if !pending_auto.is_empty() {
+                            let mut discovered_rows = Vec::new();
+                            let mut discovered_regions = Vec::new();
+                            for (_, fty, _, _) in &fields {
+                                collect_row_names(fty, &mut discovered_rows, &mut discovered_regions);
+                            }
+                            for arg in &res_args {
+                                collect_row_names(arg, &mut discovered_rows, &mut discovered_regions);
+                            }
+                            let ctor_notes = self.kind_constraints.borrow().clone();
+                            for b in pending_auto {
+                                if discovered_rows.contains(&b.name.text) {
+                                    continue;
+                                }
+                                if discovered_regions.contains(&b.name.text) {
+                                    return Err(Error::at(
+                                        b.name.span,
+                                        "constructor-local type parameters are not supported in this slice; move the parameter to the family",
+                                    ));
+                                }
+                                let k = self.resolve_binder_kind(
+                                    &b.name.text,
+                                    None,
+                                    &ctor_notes,
+                                    b.name.span,
+                                )?;
+                                match k {
+                                    ParamKind::Row
+                                    | ParamKind::Region
+                                    | ParamKind::Type
+                                    | ParamKind::Data(_)
+                                    | ParamKind::Con(_) => {
+                                        return Err(Error::at(
+                                            b.name.span,
+                                            "constructor-local type parameters are not supported in this slice; move the parameter to the family",
+                                        ));
+                                    }
+                                    ParamKind::Val(t) => {
+                                        local_idx.push(IxParam::Val(b.name.text.clone().into(), t));
+                                        local_specs.push(b.specificity);
+                                    }
+                                    ParamKind::Prop => {
+                                        local_idx.push(IxParam::Prop(b.name.text.clone().into()));
+                                        local_specs.push(b.specificity);
+                                    }
+                                }
                             }
                         }
                         // Positivity (core specification section 2; the
@@ -5146,7 +7335,7 @@ impl Checker {
                             }
                             match k {
                                 ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => type_params.push(p.clone()),
-                                ParamKind::Region => {},
+                                ParamKind::Region | ParamKind::Row => {},
                                 ParamKind::Val(t) => {
                                     idx_params.push(IxParam::Val(p.clone().into(), t.clone()))
                                 }
@@ -5180,15 +7369,122 @@ impl Checker {
                             }
                         }
                         type_params.retain(|name| !region_params.contains(name));
+                        let con_params = higher_kinded_parameters(&params, &param_kinds);
+                        let mut header_quants: Vec<QuantParam> = Vec::new();
+                        let header_ix_count = idx_params.len().saturating_sub(local_idx.len());
+                        let mut hdr_ix_pos = 0usize;
+                        for (p, (k, binder)) in params.iter().zip(param_kinds.iter().zip(&data.params)) {
+                            let spec = header_spec_overrides.get(p).copied().unwrap_or(binder.specificity);
+                            match k {
+                                ParamKind::Con(_) => {
+                                    if let Some(ci) = con_params.iter().position(|(n, _)| n == p) {
+                                        header_quants.push(QuantParam {
+                                            name: p.clone(),
+                                            specificity: spec,
+                                            slot: QuantSlot::Con(ci),
+                                        });
+                                    }
+                                }
+                                ParamKind::Type | ParamKind::Data(_) => {
+                                    if let Some(ti) = type_params.iter().position(|n| n == p) {
+                                        header_quants.push(QuantParam {
+                                            name: p.clone(),
+                                            specificity: spec,
+                                            slot: QuantSlot::Type(ti),
+                                        });
+                                    } else if let Some(ri) = region_params.iter().position(|n| n == p) {
+                                        header_quants.push(QuantParam {
+                                            name: p.clone(),
+                                            specificity: spec,
+                                            slot: QuantSlot::Region(ri),
+                                        });
+                                    }
+                                }
+                                ParamKind::Region | ParamKind::Row => {
+                                    if let Some(ri) = region_params.iter().position(|n| n == p) {
+                                        header_quants.push(QuantParam {
+                                            name: p.clone(),
+                                            specificity: spec,
+                                            slot: QuantSlot::Region(ri),
+                                        });
+                                    }
+                                }
+                                ParamKind::Val(_) | ParamKind::Prop => {
+                                    if hdr_ix_pos < header_ix_count && idx_params.get(hdr_ix_pos).is_some_and(|ip| ip.name() == p) {
+                                        header_quants.push(QuantParam {
+                                            name: p.clone(),
+                                            specificity: spec,
+                                            slot: QuantSlot::Idx(hdr_ix_pos),
+                                        });
+                                        hdr_ix_pos += 1;
+                                    }
+                                }
+                            }
+                        }
+                        let mut extra_row_quants: Vec<QuantParam> = Vec::new();
+                        for (ri, rname) in row_params.iter().enumerate() {
+                            if !header_quants.iter().any(|q| &q.name == rname) {
+                                extra_row_quants.push(QuantParam {
+                                    name: rname.clone(),
+                                    specificity: Specificity::Specified,
+                                    slot: QuantSlot::Row(ri),
+                                });
+                            }
+                        }
+                        let mut local_quants: Vec<QuantParam> = Vec::new();
+                        for (li, (ix, spec)) in local_idx.iter().zip(local_specs.iter().copied()).enumerate() {
+                            let ix_idx = header_ix_count + li;
+                            local_quants.push(QuantParam {
+                                name: ix.name().to_string(),
+                                specificity: spec,
+                                slot: QuantSlot::Idx(ix_idx),
+                            });
+                        }
+                        let is_complete_explicit_forall = had_explicit_forall
+                            && header_quants
+                                .iter()
+                                .all(|hq| explicit_forall_order.iter().any(|(name, _)| name == &hq.name));
+                        let quantifiers: Vec<QuantParam> = if is_complete_explicit_forall {
+                            let mut ordered = Vec::with_capacity(
+                                header_quants.len() + extra_row_quants.len() + local_quants.len(),
+                            );
+                            for (name, spec) in &explicit_forall_order {
+                                if let Some(mut q) = header_quants
+                                    .iter()
+                                    .chain(extra_row_quants.iter())
+                                    .chain(local_quants.iter())
+                                    .find(|q| &q.name == name)
+                                    .cloned()
+                                {
+                                    q.specificity = *spec;
+                                    ordered.push(q);
+                                }
+                            }
+                            for rq in extra_row_quants {
+                                if !ordered.iter().any(|q| q.name == rq.name) {
+                                    ordered.push(rq);
+                                }
+                            }
+                            ordered
+                        } else {
+                            let mut ordered = Vec::with_capacity(
+                                header_quants.len() + extra_row_quants.len() + local_quants.len(),
+                            );
+                            ordered.extend(header_quants);
+                            ordered.extend(extra_row_quants);
+                            ordered.extend(local_quants);
+                            ordered
+                        };
                         let scheme = Scheme {
-            evidence_params: Vec::new(),
-            con_params: higher_kinded_parameters(&params, &param_kinds),
-            obligs: Vec::new(),
+                            quantifiers,
+                            evidence_params: Vec::new(),
+                            con_params,
+                            obligs: Vec::new(),
                             params: type_params,
                             idx_params,
                             val_params: Vec::new(),
                             prop_params: Vec::new(),
-                            row_params: Vec::new(),
+                            row_params,
                             region_params: region_params.clone(),
                             ctx: Vec::new(),
                             ty: crate::types::regionize(&scheme_ty, &region_params),
@@ -5329,6 +7625,7 @@ impl Checker {
                                         Ty::Param(p.clone().into())
                                     }
                                     ParamKind::Region => Ty::Region(p.clone().into()),
+                                    ParamKind::Row => Ty::Row(EffRow { labels: Vec::new(), tail: RowTail::Rigid(p.clone().into()) }),
                                     ParamKind::Val(_) => Ty::Idx(Box::new(ITerm::Var(p.clone().into()))),
                                     ParamKind::Prop => Ty::Prp(Box::new(PTerm::Var(p.clone()))),
                                 })
@@ -5345,7 +7642,7 @@ impl Checker {
                                     ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => {
                                         type_params.push(p.clone())
                                     }
-                                    ParamKind::Region => {}
+                                    ParamKind::Region | ParamKind::Row => {}
                                     ParamKind::Val(t) => {
                                         idx_params.push(IxParam::Val(p.clone().into(), t.clone()))
                                     }
@@ -5400,7 +7697,8 @@ impl Checker {
                                     };
                                 }
                             }
-                            let scheme = Scheme {
+                            let mut scheme = Scheme {
+                                quantifiers: Vec::new(),
                                 evidence_params: Vec::new(),
                                 con_params: higher_kinded_parameters(&params, &param_kinds),
                                 obligs: Vec::new(),
@@ -5418,7 +7716,12 @@ impl Checker {
                                     .collect(),
                                 ctx: Vec::new(),
                                 ty: scheme_ty,
-                            };
+                            }.sync_legacy_quantifiers();
+                            for q in &mut scheme.quantifiers {
+                                if let Some(b) = data.params.iter().find(|b| b.name.text == q.name) {
+                                    q.specificity = b.specificity;
+                                }
+                            }
                             self.remember_interface_constructor(
                                 &module,
                                 &ctor_name.text,
@@ -5569,13 +7872,13 @@ impl Checker {
                     let info = self.lookup_type_path(&ti.family).map_err(|_| {
                         Error::at(
                             ti.family.span(),
-                            format!("unknown type family {}", ti.family.parts().join(".")),
+                            format!("unknown type family {}", ti.family.parts().join("/")),
                         )
                     })?;
                     if !self.uni.is_type_family(&info.identity) {
                         return Err(Error::at(
                             ti.family.span(),
-                            format!("{} is not a type family", ti.family.parts().join(".")),
+                            format!("{} is not a type family", ti.family.parts().join("/")),
                         ));
                     }
                     if ti.lhs_args.len() != info.arity {
@@ -5634,45 +7937,6 @@ impl Checker {
                     self.prop_defs_by_id.insert(canon, info);
                 }
                 ast::Decl::Codata(rec) => {
-                    // A codata type is not a `data` or `record`
-                    // declaration: no representation attribute applies
-                    // (attribute annotations specification section 4.1).
-                    let set = self.validate_attr_site(decl_attrs, AttrSite::TypeDecl)?;
-                    if let Some(fr) = &set.repr {
-                        return Err(Error::at(
-                            rec.name.span,
-                            format!(
-                                "`#[repr({})]` attaches to a `data` or `record` declaration (attribute annotations specification section 4.1)",
-                                fr.spelled
-                            ),
-                        ));
-                    }
-                    // A codata type is a record of delayed observations
-                    // (codata and guardedness design, section 2): it
-                    // registers like a record, but construction is the
-                    // observed form and elimination is observation only.
-                    if Scalar::parse(&rec.name.text).is_some()
-                        || matches!(
-                            rec.name.text.as_str(),
-                            "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym"
-                                | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"
-                                | "Thunk" | "Lazy" | "Later" | "Ref" | "Mut" | "Io"
-                                | "Type" | "Prop"
-                        )
-                    {
-                        return Err(Error::at(
-                            rec.name.span,
-                            format!("{} is a builtin type former and cannot be redefined", rec.name.text),
-                        ));
-                    }
-                    if self
-                        .types
-                        .get(&rec.name.text)
-                        .map(|l| l.iter().any(|t| t.module == module))
-                        .unwrap_or(false)
-                    {
-                        return Err(Error::at(rec.name.span, format!("duplicate type {}", rec.name.text)));
-                    }
                     let (params, param_kinds) = self.nominal_params(&rec.params)?;
                     let mut obs_names: Vec<String> = Vec::new();
                     let mut fields: Vec<&ast::FieldItem> = Vec::with_capacity(rec.fields.len());
@@ -5686,42 +7950,16 @@ impl Checker {
                                 ));
                             }
                         };
-                        let fset = self.validate_attr_site(&f.attrs, AttrSite::Field)?;
-                        if fset.unpack.is_some() {
-                            return Err(Error::at(f.span, "unpack and nounpack apply to record fields, not codata observations"));
-                        }
-                        if let Some(fr) = &fset.repr {
-                            return Err(Error::at(
-                                f.span,
-                                format!(
-                                    "a codata observation takes no representation (found `#[repr({})]`; attribute annotations specification section 4.1)",
-                                    fr.spelled
-                                ),
-                            ));
-                        }
-                        if obs_names.iter().any(|n| n == &f.name.text) {
-                            return Err(Error::at(
-                                f.name.span,
-                                format!("duplicate observation {}", f.name.text),
-                            ));
-                        }
                         obs_names.push(f.name.text.clone());
                         fields.push(f);
                     }
-                    // Register the type before converting observation
-                    // types, which may mention the type being declared
+                    // The head is already registered in Step 3a (`collect_module_pass2_heads`),
+                    // so observation types may mention the type being declared
                     // (`tail :: Later (Stream a)`).
-                    self.types.entry(rec.name.text.clone()).or_default().push(TypeKind {
-                        strict_positive_payload: None,
-                        data_family: false,
-                        module: module.clone(),
-                        name: rec.name.text.clone(), identity: nominal_identity(&module, &rec.name),
-                        arity: params.len(),
-                        param_kinds: param_kinds.clone(),
-                        ctors: Vec::new(),
-                        fields: Some(obs_names.clone()),
-                        field_erased: Vec::new(), opaque: false, refine: None,
-                    });
+                    debug_assert!(self
+                        .types
+                        .get(&rec.name.text)
+                        .is_some_and(|l| l.iter().any(|t| t.module == module)));
                     let mut vars = params.clone();
                     let mut obs_tys = Vec::new();
                     for f in &fields {
@@ -5738,6 +7976,7 @@ impl Checker {
                         .map(|(p, k)| match k {
                             ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => Ty::Param(p.clone().into()),
                             ParamKind::Region => Ty::Region(p.clone().into()),
+                            ParamKind::Row => Ty::Row(EffRow { labels: Vec::new(), tail: RowTail::Rigid(p.clone().into()) }),
                             ParamKind::Val(_) => Ty::Idx(Box::new(ITerm::Var(p.clone().into()))),
                             ParamKind::Prop => Ty::Prp(Box::new(PTerm::Var(p.clone()))),
                         })
@@ -5752,7 +7991,7 @@ impl Checker {
                         }
                         match k {
                             ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => type_params.push(p.clone()),
-                            ParamKind::Region => {},
+                            ParamKind::Region | ParamKind::Row => {},
                             ParamKind::Val(t) => {
                                 idx_params.push(IxParam::Val(p.clone().into(), t.clone()))
                             }
@@ -5783,10 +8022,11 @@ impl Checker {
                             };
                         }
                     }
-                    let scheme = Scheme {
-            evidence_params: Vec::new(),
-            con_params: higher_kinded_parameters(&params, &param_kinds),
-            obligs: Vec::new(),
+                    let mut scheme = Scheme {
+                        quantifiers: Vec::new(),
+                        evidence_params: Vec::new(),
+                        con_params: higher_kinded_parameters(&params, &param_kinds),
+                        obligs: Vec::new(),
                         params: type_params,
                         idx_params,
                         val_params: Vec::new(),
@@ -5795,7 +8035,12 @@ impl Checker {
                         region_params: params.iter().zip(&param_kinds).filter_map(|(name, kind)| (*kind == ParamKind::Region).then(|| name.clone())).collect(),
                         ctx: Vec::new(),
                         ty: scheme_ty,
-                    };
+                    }.sync_legacy_quantifiers();
+                    for q in &mut scheme.quantifiers {
+                        if let Some(b) = rec.params.iter().find(|b| b.name.text == q.name) {
+                            q.specificity = b.specificity;
+                        }
+                    }
                     // The observations' closures occupy one block word
                     // each; the constructor exists for the block
                     // allocation and is never a callable value.
@@ -5830,20 +8075,7 @@ impl Checker {
                     self.codata_types.insert((module.clone(), rec.name.text.clone()));
                 }
                 ast::Decl::Signature(sig) => {
-                    if matches!(sig.name.text.as_str(), "Copy" | "Share" | "Boxed") {
-                        return Err(Error::at(
-                            sig.name.span,
-                            format!("{} is a compiler-known class with structural instances; it cannot be declared", sig.name.text),
-                        ));
-                    }
-                    if self
-                        .sigs
-                        .get(&sig.name.text)
-                        .map(|l| l.iter().any(|s| s.module == module))
-                        .unwrap_or(false)
-                    {
-                        return Err(Error::at(sig.name.span, format!("duplicate signature {}", sig.name.text)));
-                    }
+                    // Builtin and duplicate signature checks ran in Step 3a (`collect_module_pass2_heads`).
                     let params: Vec<String> =
                         sig.params.iter().map(|p| p.name.text.clone()).collect();
                     // Parameter kinds come from their annotations (`f ::
@@ -5871,6 +8103,12 @@ impl Checker {
                         self.kind_constraints.borrow_mut().clear();
                         let mut rest = mty;
                         let mut own_ctx: Vec<(String, ClassApp)> = Vec::new();
+                        if !Self::has_explicit_top_forall(mty) {
+                            for b in self.collect_free_auto_binders(mty, &params) {
+                                extra.push(b.name.text.clone());
+                                own_binders.push(b);
+                            }
+                        }
                         loop {
                             match rest {
                                 ast::Type::Forall(binders, body, _) => {
@@ -5933,7 +8171,9 @@ impl Checker {
                             };
                             match self.resolve_binder_kind(&binder.name.text, hint.as_ref(), &notes, binder.name.span) {
                                 Ok(ParamKind::Con(arity)) => if let Some(contract) = &mut contract {
-                                    contract.con_params.push((binder.name.text.clone().into(), arity));
+                                    if !contract.con_params.iter().any(|(n, _)| n == &binder.name.text) {
+                                        contract.con_params.push((binder.name.text.clone().into(), arity));
+                                    }
                                 },
                                 Ok(ParamKind::Type) => {},
                                 _ => { contract = None; break }
@@ -5983,6 +8223,12 @@ impl Checker {
                         self.kind_constraints.borrow_mut().clear();
                         let mut rest = lty;
                         let mut law_using: Vec<ast::Oblig> = Vec::new();
+                        if !Self::has_explicit_top_forall(lty) {
+                            for b in self.collect_free_auto_binders(lty, &params) {
+                                extra.push(b.name.text.clone());
+                                own_binders.push(b);
+                            }
+                        }
                         loop {
                             match rest {
                                 ast::Type::Forall(binders, body, _) => {
@@ -6115,12 +8361,36 @@ impl Checker {
                         fields: None,
                         field_erased: Vec::new(), opaque: false, refine: None,
                     };
-                    self.types.entry(sig.name.text.clone()).or_default().push(tk.clone());
+                    let sig_key = self.signature_key(&module, &sig.name.text);
+                    if let Some(entry) = self
+                        .types
+                        .get_mut(&sig.name.text)
+                        .and_then(|ts| ts.iter_mut().find(|t| t.module == module && t.identity == sig_key))
+                    {
+                        *entry = tk.clone();
+                    } else {
+                        self.types.entry(sig.name.text.clone()).or_default().push(tk.clone());
+                    }
                     self.qualified_types
                         .insert((module.clone(), sig.name.text.clone()), tk);
-                    self.sigs.entry(sig.name.text.clone()).or_default().push(info.clone());
-                    self.class_sigs.entry(self.signature_key(&module, &sig.name.text))
-                        .or_default().push(info.clone());
+                    if let Some(entry) = self
+                        .sigs
+                        .get_mut(&sig.name.text)
+                        .and_then(|ss| ss.iter_mut().find(|s| s.module == module))
+                    {
+                        *entry = info.clone();
+                    } else {
+                        self.sigs.entry(sig.name.text.clone()).or_default().push(info.clone());
+                    }
+                    if let Some(entry) = self
+                        .class_sigs
+                        .get_mut(&sig_key)
+                        .and_then(|ss| ss.iter_mut().find(|s| s.module == module))
+                    {
+                        *entry = info.clone();
+                    } else {
+                        self.class_sigs.entry(sig_key).or_default().push(info.clone());
+                    }
                     self.qualified_sigs.insert((module.clone(), sig.name.text.clone()), info.clone());
                     if !sig.laws.is_empty() {
                         let contracts = sig.laws.iter().zip(&info.laws).map(|((name, source), (_, checked))| {
@@ -6140,6 +8410,7 @@ impl Checker {
                     }
                 }
                 ast::Decl::Effect(eff) => {
+                    let eff_attrs = self.validate_attr_site(decl_attrs, AttrSite::EffectDecl)?;
                     let head = declared_effect_head(&module, &eff.name);
                     let site = (module.clone(), eff.name.text.clone());
                     if self.effects.contains_key(&head) {
@@ -6170,7 +8441,14 @@ impl Checker {
                     for (op_idx, (mname, mty)) in eff.ops.iter().enumerate() {
                         let is_multishot = eff.op_multishot.get(op_idx).copied().unwrap_or(false);
                         let mut extra: Vec<String> = Vec::new();
+                        let mut own_binders: Vec<ast::TypeBinder> = Vec::new();
                         let mut rest = mty;
+                        if !Self::has_explicit_top_forall(mty) {
+                            for b in self.collect_free_auto_binders(mty, &base_vars) {
+                                extra.push(b.name.text.clone());
+                                own_binders.push(b);
+                            }
+                        }
                         loop {
                             match rest {
                                 ast::Type::Forall(binders, body, _) => {
@@ -6184,6 +8462,7 @@ impl Checker {
                                             ));
                                         }
                                         extra.push(b.name.text.clone());
+                                        own_binders.push(b.clone());
                                     }
                                     rest = body;
                                 }
@@ -6203,11 +8482,11 @@ impl Checker {
                         // the operation's last argument arrow.
                         let mut rest_ty = &ty;
                         let mut found_label = false;
+                        let want = EffRow::closed(vec![label.clone()]);
                         loop {
                             match rest_ty {
                                 Ty::Fun(a, _, e, b) => {
                                     let _ = a;
-                                    let want = EffRow::closed(vec![label.clone()]);
                                     if e == &want {
                                         found_label = true;
                                         break;
@@ -6216,12 +8495,26 @@ impl Checker {
                                         return Err(Error::at(
                                             mname.span,
                                             format!(
-                                                "effect operation {} must perform exactly its effect's label {{{label}}}",
+                                                "effect operation {} must perform exactly its effect's label [{label}]",
                                                 mname.text
                                             ),
                                         ));
                                     }
                                     rest_ty = b;
+                                }
+                                Ty::Thunk { eff, .. } => {
+                                    if eff == &want {
+                                        found_label = true;
+                                    } else {
+                                        return Err(Error::at(
+                                            mname.span,
+                                            format!(
+                                                "effect operation {} must perform exactly its effect's label [{label}]",
+                                                mname.text
+                                            ),
+                                        ));
+                                    }
+                                    break;
                                 }
                                 _ => break,
                             }
@@ -6230,7 +8523,7 @@ impl Checker {
                             return Err(Error::at(
                                 mname.span,
                                 format!(
-                                    "effect operation {} must perform its effect's label {{{label}}}",
+                                    "effect operation {} must perform its effect's label [{label}]",
                                     mname.text
                                 ),
                             ));
@@ -6239,10 +8532,25 @@ impl Checker {
                             .into_iter()
                             .filter(|p| !row_params.contains(p) && !region_params.contains(p))
                             .collect();
+                        let mut quantifiers: Vec<QuantParam> = Vec::new();
+                        for (name, spec) in base_vars
+                            .iter()
+                            .map(|n| (n, Specificity::Specified))
+                            .chain(own_binders.iter().map(|b| (&b.name.text, b.specificity)))
+                        {
+                            if let Some(ti) = type_params.iter().position(|p| p == name) {
+                                quantifiers.push(QuantParam { name: name.clone(), specificity: spec, slot: QuantSlot::Type(ti) });
+                            } else if let Some(ri) = row_params.iter().position(|p| p == name) {
+                                quantifiers.push(QuantParam { name: name.clone(), specificity: spec, slot: QuantSlot::Row(ri) });
+                            } else if let Some(ri) = region_params.iter().position(|p| p == name) {
+                                quantifiers.push(QuantParam { name: name.clone(), specificity: spec, slot: QuantSlot::Region(ri) });
+                            }
+                        }
                         let scheme = Scheme {
-            evidence_params: Vec::new(),
-            con_params: Vec::new(),
-            obligs: Vec::new(),
+                            quantifiers,
+                            evidence_params: Vec::new(),
+                            con_params: Vec::new(),
+                            obligs: Vec::new(),
                             params: type_params,
                             idx_params: Vec::new(),
                             val_params: Vec::new(),
@@ -6251,7 +8559,7 @@ impl Checker {
                             region_params,
                             ctx: Vec::new(),
                             ty,
-                        };
+                        }.sync_legacy_quantifiers();
                         let slot = ops.len() + 1;
                         let info = ValueInfo {
                             module: module.clone(),
@@ -6269,6 +8577,16 @@ impl Checker {
                         op_multishot.push(is_multishot);
                     }
                     let ops_for_iface = ops.clone();
+                    let is_direct = eff_attrs.direct;
+                    if is_direct && op_multishot.iter().any(|&m| m) {
+                        return Err(Error::at(
+                            eff.name.span,
+                            format!(
+                                "effect `{}` cannot carry `#[direct]` when one of its operations is `#[multishot]`",
+                                eff.name.text
+                            ),
+                        ));
+                    }
                     self.effects.insert(
                         head,
                         EffectInfo {
@@ -6277,6 +8595,7 @@ impl Checker {
                             type_param,
                             ops,
                             op_multishot,
+                            is_direct,
                         },
                     );
                     let inherited: Vec<ast::TypeBinder> = eff.params.iter().map(|p| ast::TypeBinder {
@@ -6288,18 +8607,21 @@ impl Checker {
                         self.remember_interface_scheme(&module, &mname.text, mty, op_scheme, &inherited);
                     }
                 }
-                ast::Decl::Instance(inst) => {
-                    self.pending_instance_heads
-                        .push((module.clone(), inst.clone()));
-                    self.instance_defs_pending.entry(module.clone()).or_default().push(inst.clone());
-                }
-                ast::Decl::Attributed { .. } => {}
-                ast::Decl::Machine(m) => {
-                    self.pending_machines.push((module.clone(), m.clone()));
-                }
                 _ => {}
             }
+            Ok(())
         }
+
+    fn finish_collected_module_values(
+        &mut self,
+        m: &ast::Module,
+        module_str: &str,
+        module_eqs_by_name: &HashMap<String, Vec<ast::Equation>>,
+        schemes: HashMap<String, Scheme>,
+        eqs: Vec<(String, Arc<ast::Equation>)>,
+        finish_surface_immediately: bool,
+    ) -> Result<()> {
+        let module = module_str.to_string();
 
         // Top-level values resolve by name from other bodies, including
         // their own (recursion): they are registered as their signature
@@ -6371,8 +8693,12 @@ impl Checker {
         self.collect_data_imports(&module, m)?;
         // The export surface and the import hygiene check run once the
         // module's names are registered (surface grammar local
-        // amendments section 11).
-        self.finish_module_surface(&module)?;
+        // amendments section 11). If this module encloses nested child
+        // modules, its surface finishes after all nested children collect.
+        if finish_surface_immediately && !self.nested_children.contains_key(&module) {
+            self.declared_surface_names.remove(&module);
+            self.finish_module_surface(&module)?;
+        }
         Ok(())
     }
 
@@ -6714,7 +9040,32 @@ impl Checker {
                         "`#[profile \"jpl\"]` annotates a module header (attribute annotations specification section 10)",
                     ));
                 }
-                "test" | "bench" | "ignore" | "should_fail" | "timeout" | "retries" | "tag" | "serial"
+                "diverges" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(a.span, site.placement_error("diverges")));
+                    }
+                    out.safety.fill_from(a)?;
+                }
+                "decreases" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(a.span, site.placement_error("decreases")));
+                    }
+                    let measures = parse_decreases_args(a)?;
+                    if out.decreases.is_some() {
+                        return Err(Error::at(
+                            a.span,
+                            "one function carries one `#[decreases(...)]` measure attribute",
+                        ));
+                    }
+                    out.decreases = Some((measures, a.span));
+                }
+                "test" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(a.span, site.placement_error(&name)));
+                    }
+                    out.safety.test = true;
+                }
+                "bench" | "ignore" | "should_fail" | "timeout" | "retries" | "tag" | "serial"
                 | "group" | "warmup" | "measurement" | "samples" | "throughput_bytes" | "throughput_elements" => {
                     if site != AttrSite::FnDecl {
                         return Err(Error::at(a.span, site.placement_error(&name)));
@@ -6768,6 +9119,15 @@ impl Checker {
                     if site != AttrSite::TypeDecl {
                         return Err(Error::at(a.span, site.placement_error(&name)));
                     }
+                }
+                "direct" => {
+                    if site != AttrSite::EffectDecl {
+                        return Err(Error::at(a.span, site.placement_error(&name)));
+                    }
+                    if !arg_text(args).is_empty() {
+                        return Err(Error::at(a.span, "`#[direct]` takes no arguments"));
+                    }
+                    out.direct = true;
                 }
                 _ => {
                     if !macro_owned {
@@ -6837,10 +9197,10 @@ impl Checker {
                     ast::Type::Con(cp, _) if self.lookup_sig(cp).is_ok() => {
                         let (class, args) = self.class_app_of(&p.ty, &[])?;
                         let app = ClassApp { class, args };
-                        if app.class == "Io" {
+                        if app.class == "Runtime" {
                             return Err(Error::at(
                                 p.span,
-                                "a runtime capability is lexical evidence (decision D21) and cannot be a module parameter",
+                                "a runtime capability is lexical evidence and cannot be a module parameter",
                             ));
                         }
                         if app.class == "Copy" {
@@ -6875,7 +9235,7 @@ impl Checker {
                 };
                 out.push(ModParam {
                     name: p.name.text.clone(),
-                    sig: format!("{} :: {}", p.name.text, rendered),
+                    sig: format!("{}: {}", p.name.text, rendered),
                     ty,
                     class,
                 });
@@ -7201,6 +9561,7 @@ impl Checker {
         // `spec`/`proof` definitions (core specification sections 3
         // and 8).
         self.check_logical_cycles()?;
+        self.check_runtime_cycles()?;
         self.check_erased_computations(module)?;
 
         // Constructors as code generation units: the block stores the
@@ -7517,8 +9878,10 @@ impl Checker {
 
     fn check_instance_inner(&mut self, module: &str, inst: &ast::InstDecl, declaration: &GlobalId) -> Result<()> {
         let inst_name = inst_decl_name(inst);
-        let params: Vec<String> = inst.params.iter().map(|p| p.text.clone()).collect();
-        let (class, args) = self.class_app_of(&inst.target, &params)?;
+        let resolved = self.resolve_instance_header(inst)?;
+        let params = resolved.params;
+        let class = resolved.class;
+        let args = resolved.args;
         if class == "Represent" {
             return self.check_represent_instance(module, inst, declaration);
         }
@@ -7605,19 +9968,64 @@ impl Checker {
             // parameters. A refinement carrier substitutes its container
             // for the body's elaboration (the transfer rule).
             let mut map = HashMap::new();
-            let mut extra: Vec<String> = Vec::new();
-            for p in &mscheme.params {
-                match sig.params.iter().position(|s| s == p) {
-                    Some(i) => {
-                        map.insert(p.clone(), args[i].clone());
-                    }
-                    None => {
-                        map.insert(p.clone(), Ty::Param(self.fresh_param(p).into()));
-                        extra.push(p.clone().to_string());
+            let mut reg_map = HashMap::new();
+            let mut extra_params: Vec<String> = Vec::new();
+            let mut extra_con_params: Vec<(String, usize)> = Vec::new();
+            let mut extra_val_params: Vec<(String, Ty)> = Vec::new();
+            let mut extra_prop_params: Vec<String> = Vec::new();
+            let mut extra_row_params: Vec<String> = Vec::new();
+            let mut extra_region_params: Vec<String> = Vec::new();
+            for (i, sp) in sig.params.iter().enumerate() {
+                map.insert(sp.clone(), args[i].clone());
+                if sig.param_kinds.get(i).is_some_and(|k| *k == ParamKind::Region) {
+                    if let Ty::Region(r) | Ty::Param(r) = &args[i] {
+                        reg_map.insert(sp.clone(), r.to_string());
                     }
                 }
             }
-            let ty = Self::subst_ty(&mscheme.ty, &map);
+            for p in &mscheme.params {
+                if !sig.params.contains(p) {
+                    let fp = self.fresh_param(p);
+                    map.insert(p.clone(), Ty::Param(fp.into()));
+                    extra_params.push(p.clone());
+                }
+            }
+            for (p, arity) in &mscheme.con_params {
+                if !sig.params.contains(p) {
+                    extra_con_params.push((p.clone(), *arity));
+                }
+            }
+            for (n, carrier) in &mscheme.val_params {
+                if !sig.params.contains(n) {
+                    extra_val_params.push((n.clone(), carrier.clone()));
+                }
+            }
+            for n in &mscheme.prop_params {
+                if !sig.params.contains(n) {
+                    extra_prop_params.push(n.clone());
+                }
+            }
+            for r in &mscheme.row_params {
+                if !sig.params.contains(r) {
+                    extra_row_params.push(r.clone());
+                }
+            }
+            for r in &mscheme.region_params {
+                if !sig.params.contains(r) {
+                    extra_region_params.push(r.clone());
+                }
+            }
+            let empty_rows = HashMap::new();
+            let empty_row_exprs = HashMap::new();
+            let empty_ev = HashMap::new();
+            let ty = Self::subst_namespaces_rows(
+                &mscheme.ty,
+                &map,
+                &empty_rows,
+                &empty_row_exprs,
+                &reg_map,
+                &empty_ev,
+            );
             if transfer {
                 pres_methods.push((mname.clone(), GlobalId(format!("{module}.{inst_name}.{mname}").into()), ty.clone()));
             }
@@ -7652,7 +10060,7 @@ impl Checker {
                         let qual = if p.quals.is_empty() {
                             None
                         } else {
-                            Some(p.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("."))
+                            Some(p.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("/"))
                         };
                         checker
                             .lookup_value(qual.as_deref(), &p.name.text)
@@ -7694,23 +10102,35 @@ impl Checker {
                 }
             }
             let uses_refinement_ops = eqs.iter().any(|e| term_uses_refinement_ops(self, &e.body));
-            let body_map: HashMap<String, Ty> = if transfer && !from_default && !uses_refinement_ops {
-                let mut bmap = HashMap::new();
-                for p in &mscheme.params {
-                    match sig.params.iter().position(|s| s == p) {
-                        Some(i) => {
-                            bmap.insert(p.clone(), base_args[i].clone());
+            let (body_map, body_reg_map): (HashMap<String, Ty>, HashMap<String, String>) =
+                if transfer && !from_default && !uses_refinement_ops {
+                    let mut bmap = HashMap::new();
+                    let mut bregs = HashMap::new();
+                    for (i, sp) in sig.params.iter().enumerate() {
+                        bmap.insert(sp.clone(), base_args[i].clone());
+                        if sig.param_kinds.get(i).is_some_and(|k| *k == ParamKind::Region) {
+                            if let Ty::Region(r) | Ty::Param(r) = &base_args[i] {
+                                bregs.insert(sp.clone(), r.to_string());
+                            }
                         }
-                        None => {
+                    }
+                    for p in &mscheme.params {
+                        if !sig.params.contains(p) {
                             bmap.insert(p.clone(), Ty::Param(self.fresh_param(p).into()));
                         }
                     }
-                }
-                bmap
-            } else {
-                map.clone()
-            };
-            let body_ty = Self::subst_ty(&mscheme.ty, &body_map);
+                    (bmap, bregs)
+                } else {
+                    (map.clone(), reg_map.clone())
+                };
+            let body_ty = Self::subst_namespaces_rows(
+                &mscheme.ty,
+                &body_map,
+                &empty_rows,
+                &empty_row_exprs,
+                &body_reg_map,
+                &empty_ev,
+            );
             // Method function parameters are the instance's subdicts followed
             // by any extra constraints of the method itself; the class
             // constraint is satisfied by this instance and takes no parameter.
@@ -7722,7 +10142,17 @@ impl Checker {
             let inst_ctx = InstCtx::dicts(&self.instance_list[self_idx].ctx);
             let mut ctx: Vec<(String, ClassApp)> = inst_ctx;
             for (n, c) in mscheme.ctx.iter().skip(1) {
-                ctx.push((n.clone().to_string(), Self::subst_class(c, &body_map)));
+                ctx.push((
+                    n.clone().to_string(),
+                    Self::subst_class_namespaces_rows(
+                        c,
+                        &body_map,
+                        &empty_rows,
+                        &empty_row_exprs,
+                        &body_reg_map,
+                        &empty_ev,
+                    ),
+                ));
             }
             let gid = GlobalId(format!("{module}.{inst_name}.{mname}").into());
             let mut own_obligs: Vec<PropOblig> = Vec::new();
@@ -7747,19 +10177,78 @@ impl Checker {
                 }
                 own_obligs = s.obligs;
             }
-            let scheme = Scheme {
+            for (_, carrier) in &mut extra_val_params {
+                *carrier = Self::subst_namespaces_rows(
+                    carrier,
+                    &body_map,
+                    &empty_rows,
+                    &empty_row_exprs,
+                    &body_reg_map,
+                    &empty_ev,
+                );
+            }
+            let mut method_quantifiers: Vec<QuantParam> = Vec::new();
+            for mq in &mscheme.quantifiers {
+                if sig.params.contains(&mq.name) {
+                    continue;
+                }
+                let slot = match mq.slot {
+                    QuantSlot::Con(_) => extra_con_params
+                        .iter()
+                        .position(|(n, _)| n == &mq.name)
+                        .map(QuantSlot::Con),
+                    QuantSlot::Type(_) => extra_params
+                        .iter()
+                        .position(|n| n == &mq.name)
+                        .map(QuantSlot::Type),
+                    QuantSlot::Val(_) => extra_val_params
+                        .iter()
+                        .position(|(n, _)| n == &mq.name)
+                        .map(QuantSlot::Val),
+                    QuantSlot::Prop(_) => extra_prop_params
+                        .iter()
+                        .position(|n| n == &mq.name)
+                        .map(QuantSlot::Prop),
+                    QuantSlot::Row(_) => extra_row_params
+                        .iter()
+                        .position(|n| n == &mq.name)
+                        .map(QuantSlot::Row),
+                    QuantSlot::Region(_) => extra_region_params
+                        .iter()
+                        .position(|n| n == &mq.name)
+                        .map(QuantSlot::Region),
+                    QuantSlot::Idx(_) => None,
+                };
+                if let Some(slot) = slot {
+                    method_quantifiers.push(QuantParam {
+                        name: mq.name.clone(),
+                        slot,
+                        specificity: mq.specificity,
+                    });
+                }
+            }
+            let mut scheme = Scheme {
+                quantifiers: method_quantifiers,
                 evidence_params: Vec::new(),
-                con_params: Vec::new(),
+                con_params: extra_con_params,
                 obligs: own_obligs,
-                params: extra,
+                params: extra_params,
                 idx_params: Vec::new(),
-                val_params: Vec::new(),
-                prop_params: Vec::new(),
-                row_params: mscheme.row_params.clone(),
-                region_params: mscheme.region_params.clone(),
+                val_params: extra_val_params,
+                prop_params: extra_prop_params,
+                row_params: extra_row_params,
+                region_params: extra_region_params,
                 ctx,
                 ty: body_ty,
             };
+            if scheme.quantifiers.is_empty() {
+                scheme = scheme.sync_legacy_quantifiers();
+                for q in &mut scheme.quantifiers {
+                    if let Some(mq) = mscheme.quantifiers.iter().find(|mq| mq.name == q.name) {
+                        q.specificity = mq.specificity;
+                    }
+                }
+            }
             // A default is written against the method's general type; at a
             // function carrier (`Monoid (t -> u)`) the instance's method
             // type has more arrows than the default binds, so the taken
@@ -8057,10 +10546,14 @@ impl Checker {
                 ),
             ));
         }
-        let (params, ctx, base_id, target, iname) = {
+        let (params, val_params, prop_params, row_params, region_params, ctx, base_id, target, iname) = {
             let inst = &self.instance_list[idx];
             (
                 inst.params.clone(),
+                inst.val_params.clone(),
+                inst.prop_params.clone(),
+                inst.row_params.clone(),
+                inst.region_params.clone(),
                 inst.ctx.clone(),
                 inst.base_id.clone(),
                 inst.target.clone(),
@@ -8071,7 +10564,23 @@ impl Checker {
         for p in &params {
             fresh.insert(p.clone(), self.uni.fresh());
         }
-        let target = Self::subst_class(&target, &fresh);
+        for (p, _) in &val_params {
+            fresh.insert(p.clone(), self.uni.fresh_idx());
+        }
+        for p in &prop_params {
+            fresh.insert(p.clone(), self.uni.fresh_prop());
+        }
+        let mut fresh_rows: HashMap<String, RowTail> = HashMap::new();
+        for r in &row_params {
+            fresh_rows.insert(r.clone(), self.uni.fresh_row().tail);
+        }
+        let mut fresh_regs: HashMap<String, String> = HashMap::new();
+        for r in &region_params {
+            let fr = self.fresh_param(r);
+            self.uni.note_flex_region(fr.as_str());
+            fresh_regs.insert(r.clone(), fr);
+        }
+        let target = Self::subst_full_class(&target, &fresh, &fresh_rows, &fresh_regs);
         let target_app = Ty::Adt(target.class.clone().into(), target.args.clone());
         let trial = self.uni.snapshot();
         if self.uni.unify(&target_app, wanted).is_err() {
@@ -8086,7 +10595,11 @@ impl Checker {
         }
         self.uni.commit(trial);
         let mut sub: HashMap<String, Ty> = HashMap::new();
-        for p in &params {
+        for p in params
+            .iter()
+            .chain(val_params.iter().map(|(n, _)| n))
+            .chain(prop_params.iter())
+        {
             let t = self.uni.zonk(&fresh[p]);
             if t == fresh[p] {
                 return Err(Error::at(
@@ -8098,9 +10611,29 @@ impl Checker {
             }
             sub.insert(p.clone(), t);
         }
+        let mut sub_row_exprs: HashMap<String, EffRow> = HashMap::new();
+        for (r, tail) in &fresh_rows {
+            let resolved = self.uni.borrow().resolve_row(&EffRow {
+                labels: Vec::new(),
+                tail: tail.clone(),
+            });
+            sub_row_exprs.insert(r.clone(), resolved);
+        }
+        let mut sub_regs: HashMap<String, String> = HashMap::new();
+        for (r, fr) in &fresh_regs {
+            let resolved = self.uni.borrow().resolve_region(fr.as_str()).to_string();
+            sub_regs.insert(r.clone(), resolved);
+        }
         let mut subs = Vec::new();
         for (n, c) in &InstCtx::dicts(&ctx) {
-            let c = Self::subst_class(c, &sub);
+            let c = Self::subst_class_namespaces_rows(
+                c,
+                &sub,
+                &fresh_rows,
+                &sub_row_exprs,
+                &sub_regs,
+                &HashMap::new(),
+            );
             let id = self.new_want(c.clone(), span, &Env::default());
             let _ = n;
             subs.push(ECore::Hole(id));
@@ -8122,10 +10655,15 @@ impl Checker {
         let pending = self.unit_decls.get(module).cloned().unwrap_or_default();
         for imp in pending {
             let span = imp.span;
-            let mut target = imp.path.parts().join(".");
+            let raw_target = imp.path.parts().join("/");
+            let mut target = self
+                .resolve_nested_module(module, &raw_target)
+                .unwrap_or(raw_target);
             if !self.module_names.contains(&target) {
                 if let Some(last) = imp.path.parts().last() {
-                    target = last.to_string();
+                    if self.module_names.contains(*last) {
+                        target = last.to_string();
+                    }
                 }
             }
             let params = self.module_params.get(&target).cloned().ok_or_else(|| {
@@ -8198,13 +10736,67 @@ impl Checker {
             // functions with the arguments applied; types, constructors
             // and signatures re-export the target's unchanged (a module
             // parameter is never a type).
-            let vals: Vec<ValueInfo> = self
+            let mut vals: Vec<ValueInfo> = self
                 .values
                 .values()
                 .flatten()
                 .filter(|v| v.module == target)
                 .cloned()
                 .collect();
+            let mut seen_val_names: HashSet<String> = vals.iter().map(|v| v.name.clone()).collect();
+            let mut tys: Vec<TypeKind> = self
+                .types
+                .values()
+                .flatten()
+                .filter(|t| t.module == target)
+                .cloned()
+                .collect();
+            let mut seen_type_names: HashSet<String> = tys.iter().map(|t| t.name.clone()).collect();
+            let mut sgs: Vec<SigInfo> = self
+                .sigs
+                .values()
+                .flatten()
+                .filter(|s| s.module == target)
+                .cloned()
+                .collect();
+            let mut seen_sig_names: HashSet<String> = sgs.iter().map(|s| s.name.clone()).collect();
+            if let Some(surface) = self.module_surface.get(&target) {
+                for (exp_name, d) in surface {
+                    if d.module != target && self.is_ancestor_module(&target, &d.module) {
+                        if !seen_val_names.contains(exp_name) {
+                            if let Some(mut v) = self.qualified.get(&(d.module.clone(), d.name.clone())).cloned() {
+                                v.name = exp_name.clone();
+                                seen_val_names.insert(exp_name.clone());
+                                vals.push(v);
+                            }
+                        }
+                        if !seen_type_names.contains(exp_name) {
+                            if let Some(mut t) = self
+                                .qualified_types
+                                .get(&(d.module.clone(), d.name.clone()))
+                                .cloned()
+                                .or_else(|| {
+                                    self.types
+                                        .get(&d.name)
+                                        .and_then(|ts| ts.iter().find(|t| t.module == d.module))
+                                        .cloned()
+                                })
+                            {
+                                t.name = exp_name.clone();
+                                seen_type_names.insert(exp_name.clone());
+                                tys.push(t);
+                            }
+                        }
+                        if !seen_sig_names.contains(exp_name) {
+                            if let Some(mut s) = self.qualified_sigs.get(&(d.module.clone(), d.name.clone())).cloned() {
+                                s.name = exp_name.clone();
+                                seen_sig_names.insert(exp_name.clone());
+                                sgs.push(s);
+                            }
+                        }
+                    }
+                }
+            }
             for v in vals {
                 if matches!(v.kind, ValueKind::TopFn) {
                     let mut u = v.clone();
@@ -8214,23 +10806,9 @@ impl Checker {
                     self.insert_qualified((unit.text.clone(), v.name.clone()), v);
                 }
             }
-            let tys: Vec<TypeKind> = self
-                .types
-                .values()
-                .flatten()
-                .filter(|t| t.module == target)
-                .cloned()
-                .collect();
             for t in tys {
                 self.qualified_types.insert((unit.text.clone(), t.name.clone()), t);
             }
-            let sgs: Vec<SigInfo> = self
-                .sigs
-                .values()
-                .flatten()
-                .filter(|s| s.module == target)
-                .cloned()
-                .collect();
             for s in sgs {
                 self.qualified_sigs.insert((unit.text.clone(), s.name.clone()), s);
             }
@@ -8253,6 +10831,10 @@ impl Checker {
                     module: unit.text.clone(),
                     name: bi.name.clone(),
                     params: bi.params.clone(),
+                    val_params: bi.val_params.clone(),
+                    prop_params: bi.prop_params.clone(),
+                    row_params: bi.row_params.clone(),
+                    region_params: bi.region_params.clone(),
                     ctx: bi.ctx.clone(),
                     target: bi.target.clone(),
                     base_id: uid,
@@ -8308,8 +10890,29 @@ impl Checker {
         let mut wrappers: Vec<FnDef> = Vec::new();
         for u in &self.units {
             let k = self.module_params.get(&u.target).map(|p| p.len()).unwrap_or(0);
-            for &name in names_by_module.get(u.target.as_str()).into_iter().flatten() {
-                let gid = fn_id(&u.target, name);
+            let mut emit_list: Vec<(String, GlobalId)> = names_by_module
+                .get(u.target.as_str())
+                .into_iter()
+                .flatten()
+                .map(|&name| (name.to_string(), fn_id(&u.target, name)))
+                .collect();
+            let mut seen_emit: HashSet<String> = emit_list.iter().map(|(n, _)| n.clone()).collect();
+            if let Some(surface) = self.module_surface.get(&u.target) {
+                for (exp_name, d) in surface {
+                    if d.module != u.target
+                        && self.is_ancestor_module(&u.target, &d.module)
+                        && !seen_emit.contains(exp_name)
+                    {
+                        if let Some(v) = self.qualified.get(&(d.module.clone(), d.name.clone())) {
+                            if matches!(v.kind, ValueKind::TopFn) {
+                                seen_emit.insert(exp_name.clone());
+                                emit_list.push((exp_name.clone(), fn_id(&d.module, &d.name)));
+                            }
+                        }
+                    }
+                }
+            }
+            for (name, gid) in emit_list {
                 // A logical definition is erased and emits no unit.
                 let Some(&fd) = functions.get(&gid) else {
                     continue;
@@ -8324,7 +10927,7 @@ impl Checker {
                 // target's beyond the module parameters.
                 let tp = fd.repr.tparams;
                 wrappers.push(FnDef {
-                    id: fn_id(&u.name, name),
+                    id: fn_id(&u.name, &name),
                     params: (0..n).map(|i| format!("p{i}")).collect(),
                     body: crate::core::Core::App(
                         Box::new(crate::core::Core::Global(gid, crate::repr::identity(tp))),
@@ -8500,6 +11103,1717 @@ impl Checker {
         Ok(())
     }
 
+    /// Verify termination across mutual recursion cycles among runtime
+    /// definitions that are not marked `#[diverges]` or `corec`.
+    /// Mutual SCCs whose members all carry `#[decreases(...)]` are checked
+    /// pairwise inside `verify_decreases_attribute`; mixed SCCs (where some
+    /// members carry `#[decreases]` and others do not) are rejected.
+    fn check_runtime_cycles(&mut self) -> Result<()> {
+        if !self.runtime_refs_dirty {
+            return Ok(());
+        }
+        let names: Vec<(String, String)> = self
+            .runtime_refs
+            .keys()
+            .filter(|(m, n)| {
+                let key = (m.clone(), n.clone());
+                let id = fn_id(m, n);
+                !self.logical.contains(&key)
+                    && !self.corec.contains(&key)
+                    && !self.diverges_defs.contains(id.0.as_str())
+            })
+            .cloned()
+            .collect();
+        let index: HashMap<&(String, String), usize> =
+            names.iter().enumerate().map(|(i, name)| (name, i)).collect();
+        let edges: Vec<Vec<usize>> = names
+            .iter()
+            .map(|name| {
+                self.runtime_refs[name]
+                    .iter()
+                    .filter_map(|reference| index.get(reference).copied())
+                    .collect()
+            })
+            .collect();
+        let mut sccs: Vec<Vec<usize>> = crate::core::strongly_connected(&edges)
+            .into_iter()
+            .filter(|members| members.len() > 1)
+            .collect();
+        sccs.sort_by_key(|members| members.iter().copied().min().unwrap_or(usize::MAX));
+        for members in sccs {
+            let dec_flags: Vec<bool> = members
+                .iter()
+                .map(|&m| {
+                    let id = fn_id(&names[m].0, &names[m].1);
+                    self.decreases_attrs.contains_key(id.0.as_str())
+                })
+                .collect();
+            if dec_flags.iter().all(|&d| d) {
+                // Every member in this mutual SCC has `#[decreases(...)]`; verify
+                // pairwise mutual descent now that `self.runtime_refs` is complete.
+                for &m_idx in &members {
+                    let (ref mod_m, ref name_m) = names[m_idx];
+                    let id = fn_id(mod_m, name_m);
+                    if let Some((measures, dec_span)) = self.decreases_attrs.get(id.0.as_str()).cloned() {
+                        let eq_arcs: Vec<Arc<ast::Equation>> = self
+                            .top_eqs_by_module
+                            .get(mod_m)
+                            .and_then(|me| {
+                                me.groups
+                                    .iter()
+                                    .find(|g| g.first().map(|&p| self.top_eqs[p].1.as_str()) == Some(name_m.as_str()))
+                                    .map(|g| g.iter().map(|&p| Arc::clone(&self.top_eqs[p].2)).collect())
+                            })
+                            .unwrap_or_default();
+                        let eq_refs: Vec<&ast::Equation> = eq_arcs.iter().map(|e| e.as_ref()).collect();
+                        let mut doms = Vec::new();
+                        if let Some(scheme) = self.top_schemes.get(&(mod_m.clone(), name_m.clone())) {
+                            let mut cur = &scheme.ty;
+                            loop {
+                                match cur {
+                                    Ty::Fun(d, _, _, c) => {
+                                        doms.push(d.as_ref().clone());
+                                        cur = c.as_ref();
+                                    }
+                                    Ty::Pi { dom, cod, .. } => {
+                                        doms.push(dom.as_ref().clone());
+                                        cur = cod.as_ref();
+                                    }
+                                    _ => break,
+                                }
+                            }
+                        }
+                        self.verify_decreases_attribute(mod_m, name_m, &eq_refs, &doms, &measures, dec_span)?;
+                    }
+                }
+                continue;
+            }
+            if dec_flags.iter().any(|&d| d) {
+                let mut member_names: Vec<String> = members
+                    .iter()
+                    .map(|&m| format!("{} ({})", names[m].1, if self.decreases_attrs.contains_key(fn_id(&names[m].0, &names[m].1).0.as_str()) { "has #[decreases]" } else { "missing #[decreases]" }))
+                    .collect();
+                member_names.sort();
+                return Err(Error::plain(format!(
+                    "mutually recursive SCC has mixed `#[decreases]` annotations across [{}]; every function in a mutually recursive `#[decreases]` cycle must carry `#[decreases(...)]`",
+                    member_names.join(", ")
+                )));
+            }
+            let first = members[0];
+            let scc_index: HashMap<(String, String), usize> = members
+                .iter()
+                .enumerate()
+                .map(|(i, &m)| (names[m].clone(), i))
+                .collect();
+            let mut arities = Vec::with_capacity(members.len());
+            for &m in &members {
+                let Some((arity, _)) = self.runtime_call_sites.get(&names[m]) else {
+                    return Err(Error::plain(format!(
+                        "mutually recursive definitions `{}` are not proved terminating; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`",
+                        names[first].1
+                    )));
+                };
+                arities.push(*arity);
+            }
+            let mut graphs = Vec::new();
+            let mut sct_ok = true;
+            'collect: for (src_idx, &m) in members.iter().enumerate() {
+                let src_arity = arities[src_idx];
+                let sites = &self.runtime_call_sites[&names[m]].1;
+                for site in sites {
+                    let Some(&dst_idx) = scc_index.get(&site.callee) else {
+                        continue;
+                    };
+                    let dst_arity = arities[dst_idx];
+                    let prefix = site.args.len().saturating_sub(dst_arity);
+                    if site.args.len() < dst_arity
+                        || site.args[..prefix].iter().any(|(erased_ok, _)| !*erased_ok)
+                    {
+                        sct_ok = false;
+                        break 'collect;
+                    }
+                    let mut g = crate::sct::SizeGraph::new(src_idx, dst_idx, src_arity, dst_arity);
+                    for (dst_col, (_, origins)) in site.args[prefix..].iter().enumerate() {
+                        for &(src_col, rel) in origins {
+                            g.add_edge(src_col, dst_col, rel);
+                        }
+                    }
+                    graphs.push(g);
+                }
+            }
+            if !sct_ok {
+                return Err(Error::plain(format!(
+                    "mutually recursive definitions `{}` are not proved terminating; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`",
+                    names[first].1
+                )));
+            }
+            if let Err(failure) = crate::sct::verify_sct(&arities, &graphs) {
+                let scc_names: Vec<&str> = members.iter().map(|&m| names[m].1.as_str()).collect();
+                let detail = failure.describe(&scc_names);
+                return Err(Error::plain(format!(
+                    "mutually recursive definitions `{}` are not proved terminating: {detail}; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`",
+                    names[first].1
+                )));
+            }
+        }
+        self.runtime_refs_dirty = false;
+        Ok(())
+    }
+
+    /// M1.2c: Propagate uncancellable divergence transitively across the
+    /// checked call graph (`runtime_refs` + `logical_refs`) to a fixed point,
+    /// stripping promotion/erasure bodies, persisting `"diverges=uncancellable"`
+    /// into `safety_facts`, enforcing JPL Rule 2 & logical-item soundness, and
+    /// verifying all `spawn`/`with-background`/`timeout`/`race` cancellable
+    /// scope callees do not reach uncancellable divergence.
+    fn propagate_uncancellable_diverges(&mut self) -> Result<()> {
+        loop {
+            let mut newly_added: Vec<String> = Vec::new();
+            for ((caller_mod, caller_name), callees) in &self.runtime_refs {
+                let caller_id = fn_id(caller_mod, caller_name);
+                if self.reaches_uncancellable_diverges.contains(caller_id.0.as_str()) {
+                    continue;
+                }
+                let reaches = callees.iter().any(|(cm, cn)| {
+                    let cid = fn_id(cm, cn);
+                    self.reaches_uncancellable_diverges.contains(cid.0.as_str())
+                        && !self.diverges_has_cancel.contains(cid.0.as_str())
+                });
+                if reaches {
+                    newly_added.push(caller_id.0.to_string());
+                }
+            }
+            if newly_added.is_empty() {
+                break;
+            }
+            for cid in newly_added {
+                self.reaches_uncancellable_diverges.insert(cid.clone());
+                self.diverges_has_cancel.remove(cid.as_str());
+                self.uni.unregister_promoted_fn(cid.as_str());
+                let gid = GlobalId(cid.clone().into());
+                self.erasure_bodies.remove(&gid);
+                self.erasure_type_params.remove(&gid);
+                let facts = self.safety_facts.entry(cid.clone()).or_default();
+                facts.retain(|f| f != "diverges=cancellable");
+                if !facts.iter().any(|f| f == "diverges=uncancellable") {
+                    facts.push("diverges=uncancellable".to_string());
+                    facts.sort();
+                }
+            }
+        }
+        // Reject logical/proof/spec definitions reaching uncancellable divergence.
+        let mut logical_keys: Vec<(String, String)> = self.logical.iter().cloned().collect();
+        logical_keys.sort();
+        for (m, n) in &logical_keys {
+            let id = fn_id(m, n);
+            if self.reaches_uncancellable_diverges.contains(id.0.as_str()) {
+                return Err(Error::plain(format!(
+                    "`{n}` in `{m}` is logical (`proof`/`spec`) and cannot reach uncancellable `#[diverges]`"
+                )));
+            }
+            if let Some(callees) = self.logical_refs.get(&(m.clone(), n.clone())) {
+                for (cm, cn) in callees {
+                    let cid = fn_id(cm, cn);
+                    if self.reaches_uncancellable_diverges.contains(cid.0.as_str()) {
+                        return Err(Error::plain(format!(
+                            "`{n}` in `{m}` cannot reference `{cn}` which reaches uncancellable `#[diverges]`"
+                        )));
+                    }
+                }
+            }
+        }
+        // Reject any JPL function that transitively reaches uncancellable divergence.
+        let mut jpl_keys: Vec<String> = self.reaches_uncancellable_diverges.iter().cloned().collect();
+        jpl_keys.sort();
+        for cid in &jpl_keys {
+            if let Some((owner, name)) = cid.rsplit_once('.') {
+                if !self.logical.contains(&(owner.to_owned(), name.to_owned())) && self.jpl_for(owner) {
+                    return Err(Error::plain(format!(
+                        "`#[profile \"jpl\"]` forbids `{name}` in `{owner}` from reaching uncancellable `#[diverges]`"
+                    )));
+                }
+            }
+        }
+        // Re-check all callees passed to `spawn` / `with-background` / `timeout` / `race`.
+        for &(span, ref callee_id, scope_kind) in &self.cancellable_scope_callees {
+            if self.reaches_uncancellable_diverges.contains(callee_id.as_str())
+                && !self.diverges_has_cancel.contains(callee_id.as_str())
+            {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "cannot run `{callee_id}` inside `{scope_kind}`: `{callee_id}` reaches uncancellable `#[diverges]`"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Import divergence opacity and cancellation assertions from an external
+    /// module interface (M1.2c cross-module `"diverges=uncancellable"` opacity).
+    pub(crate) fn import_iface_assertions(&mut self, iface: &crate::interface::Iface) {
+        for fact in &iface.assertions {
+            let id = fn_id(&iface.module, &fact.name);
+            let has_diverges = fact.facts.iter().any(|f| f == "diverges" || f.starts_with("diverges="));
+            if has_diverges {
+                self.diverges_defs.insert(id.0.to_string());
+            }
+            if fact.facts.iter().any(|f| f == "diverges=cancellable") {
+                self.diverges_has_cancel.insert(id.0.to_string());
+            }
+            if fact.facts.iter().any(|f| f == "diverges=uncancellable") {
+                self.reaches_uncancellable_diverges.insert(id.0.to_string());
+                self.uni.unregister_promoted_fn(id.0.as_str());
+                self.erasure_bodies.remove(&id);
+                self.erasure_type_params.remove(&id);
+            }
+        }
+    }
+
+    fn type_is_uninhabited(&self, ty: &Ty, visited: &mut HashSet<String>) -> bool {
+        let tz = self.uni.zonk(ty);
+        match &tz {
+            Ty::Prp(p) => matches!(p.as_ref(), PTerm::Lit(false)),
+            Ty::Thunk { inner, .. } => self.type_is_uninhabited(inner, visited),
+            Ty::Adt(name, args) => {
+                let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                if matches!(short, "False" | "Empty" | "Void" | "Absurd") {
+                    return true;
+                }
+                if name.as_str() == "refined" && args.len() == 2 {
+                    return self.type_is_uninhabited(&args[1], visited);
+                }
+                if !visited.insert(name.to_string()) {
+                    return false;
+                }
+                if let Ok(info) = self.lookup_known_type(name) {
+                    if info.data_family && !info.opaque && info.ctors.is_empty() {
+                        return true;
+                    }
+                    if info.data_family && !info.opaque && !info.ctors.is_empty() {
+                        let all_ctors_uninhabited = info.ctors.iter().all(|(cname, _)| {
+                            self.qualified
+                                .get(&(info.module.clone(), cname.clone()))
+                                .is_some_and(|v| {
+                                    if let ValueKind::Ctor { field_tys, .. } = &v.kind {
+                                        field_tys.iter().any(|ft| self.type_is_uninhabited(ft, visited))
+                                    } else {
+                                        false
+                                    }
+                                })
+                        });
+                        if all_ctors_uninhabited {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            Ty::Tuple(items) => items.iter().any(|it| self.type_is_uninhabited(it, visited)),
+            _ => false,
+        }
+    }
+
+    /// `#[diverges]` requires an inhabited (`Nonempty`) return type so
+    /// `#[diverges] loop: False` or `#[diverges] loop: Void` is rejected (§7.7).
+    fn check_diverges_nonempty(
+        &self,
+        ret_ty: &Ty,
+        scheme: &Scheme,
+        span: ast::Span,
+        name: &str,
+    ) -> Result<()> {
+        let mut cur = self.uni.zonk(ret_ty);
+        while let Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } = cur {
+            cur = self.uni.zonk(&cod);
+        }
+        if let Ty::Thunk { inner, .. } = cur {
+            cur = self.uni.zonk(&inner);
+        }
+        if let Ty::Param(p) = &cur {
+            let has_nonempty = scheme.ctx.iter().any(|(_, c)| {
+                let short = c.class.rsplit('.').next().unwrap_or(c.class.as_str());
+                short == "Nonempty" && c.args.first().is_some_and(|a| *a == Ty::Param(*p))
+            });
+            if !has_nonempty {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "`#[diverges]` on `{name}` requires a provably inhabited (`Nonempty`) return type; `{p}` is uninstantiated without a `Nonempty {p} =>` constraint"
+                    ),
+                ));
+            }
+            return Ok(());
+        }
+        if self.type_is_uninhabited(&cur, &mut HashSet::new()) {
+            return Err(Error::at(
+                span,
+                crate::diagnostic!(
+                    "`#[diverges]` on `{}` requires an inhabited (`Nonempty`) return type, got uninhabited `{}`",
+                    name, cur
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Genuine verification of `#[decreases(e1, ..., ek)]`:
+    /// parses path hypotheses (from `if`, `case`, `guard`, `let`, `Nat >= 0`),
+    /// checks measure well-foundedness (`>= 0` or structural ADT), and proves
+    /// strict lexicographic decrease at every recursive call via `omega_entails`
+    /// and structural subterm tracking.
+    fn verify_decreases_attribute(
+        &self,
+        module: &str,
+        name: &str,
+        eqs: &[&ast::Equation],
+        doms: &[Ty],
+        measures: &[ast::Term],
+        dec_span: ast::Span,
+    ) -> Result<()> {
+        use crate::omega::omega_entails;
+        use crate::types::IdxCmp;
+
+        fn term_to_iterm(t: &ast::Term) -> Option<ITerm> {
+            match t {
+                ast::Term::Var(p) if p.quals.is_empty() => Some(ITerm::Var(p.name.text.clone().into())),
+                ast::Term::Int(d, _) => Some(ITerm::Num(d.clone().into())),
+                ast::Term::Neg(inner, _) => match inner.as_ref() {
+                    ast::Term::Int(d, _) => Some(ITerm::Num(format!("-{d}").into())),
+                    other => Some(ITerm::Bin(
+                        crate::types::IdxOp::Sub,
+                        Box::new(ITerm::Num("0".into())),
+                        Box::new(term_to_iterm(other)?),
+                    )),
+                },
+                ast::Term::Infix(terms, ops, _) if terms.len() == ops.len() + 1 => {
+                    let mut acc = term_to_iterm(&terms[0])?;
+                    for (op, rhs) in ops.iter().zip(&terms[1..]) {
+                        let bin = match op.text.as_str() {
+                            "+" => crate::types::IdxOp::Add,
+                            "-" => crate::types::IdxOp::Sub,
+                            "*" => crate::types::IdxOp::Mul,
+                            _ => return None,
+                        };
+                        acc = ITerm::Bin(bin, Box::new(acc), Box::new(term_to_iterm(rhs)?));
+                    }
+                    Some(acc)
+                }
+                ast::Term::App(f, args, _) => {
+                    if let ast::Term::Var(p) = f.as_ref() {
+                        if p.quals.is_empty() && args.len() == 2 {
+                            let bin = match p.name.text.as_str() {
+                                "+" | "nat-add" | "add" => Some(crate::types::IdxOp::Add),
+                                "-" | "nat-sub" | "sub" => Some(crate::types::IdxOp::Sub),
+                                "*" | "nat-mul" | "mul" => Some(crate::types::IdxOp::Mul),
+                                _ => None,
+                            };
+                            if let Some(op) = bin {
+                                return Some(ITerm::Bin(
+                                    op,
+                                    Box::new(term_to_iterm(&args[0])?),
+                                    Box::new(term_to_iterm(&args[1])?),
+                                ));
+                            }
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+
+        fn term_to_pterm(t: &ast::Term) -> Option<PTerm> {
+            match t {
+                ast::Term::Infix(terms, ops, _) if terms.len() == 2 && ops.len() == 1 => {
+                    let op = ops[0].text.as_str();
+                    if op == "&&" {
+                        return Some(PTerm::And(
+                            Box::new(term_to_pterm(&terms[0])?),
+                            Box::new(term_to_pterm(&terms[1])?),
+                        ));
+                    }
+                    if op == "||" {
+                        return Some(PTerm::Or(
+                            Box::new(term_to_pterm(&terms[0])?),
+                            Box::new(term_to_pterm(&terms[1])?),
+                        ));
+                    }
+                    let l = term_to_iterm(&terms[0])?;
+                    let r = term_to_iterm(&terms[1])?;
+                    match op {
+                        "==" => Some(PTerm::Eq(Box::new(l), Box::new(r))),
+                        "/=" | "!=" => Some(PTerm::Not(Box::new(PTerm::Eq(Box::new(l), Box::new(r))))),
+                        "<" => Some(PTerm::Cmp(IdxCmp::Lt, Box::new(l), Box::new(r))),
+                        "<=" => Some(PTerm::Cmp(IdxCmp::Le, Box::new(l), Box::new(r))),
+                        ">" => Some(PTerm::Cmp(IdxCmp::Gt, Box::new(l), Box::new(r))),
+                        ">=" => Some(PTerm::Cmp(IdxCmp::Ge, Box::new(l), Box::new(r))),
+                        _ => None,
+                    }
+                }
+                ast::Term::App(f, args, _) => {
+                    if let ast::Term::Var(p) = f.as_ref() {
+                        if p.name.text == "not" && args.len() == 1 {
+                            return Some(PTerm::Not(Box::new(term_to_pterm(&args[0])?)));
+                        }
+                        if args.len() == 2 {
+                            let l = term_to_iterm(&args[0])?;
+                            let r = term_to_iterm(&args[1])?;
+                            return match p.name.text.as_str() {
+                                "==" | "eq" => Some(PTerm::Eq(Box::new(l), Box::new(r))),
+                                "/=" | "!=" => Some(PTerm::Not(Box::new(PTerm::Eq(Box::new(l), Box::new(r))))),
+                                "<" => Some(PTerm::Cmp(IdxCmp::Lt, Box::new(l), Box::new(r))),
+                                "<=" => Some(PTerm::Cmp(IdxCmp::Le, Box::new(l), Box::new(r))),
+                                ">" => Some(PTerm::Cmp(IdxCmp::Gt, Box::new(l), Box::new(r))),
+                                ">=" => Some(PTerm::Cmp(IdxCmp::Ge, Box::new(l), Box::new(r))),
+                                _ => None,
+                            };
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+
+        fn push_pterm_hyps(p: &PTerm, hyps: &mut Vec<PTerm>) {
+            match p {
+                PTerm::And(a, b) => {
+                    push_pterm_hyps(a, hyps);
+                    push_pterm_hyps(b, hyps);
+                }
+                // `not (x == 0)` over Nat or Int splits into `x >= 1 || x <= -1`; if Nat, Omega knows x >= 0 => x >= 1!
+                PTerm::Not(inner) => match inner.as_ref() {
+                    PTerm::Eq(a, b) => {
+                        hyps.push(PTerm::Not(Box::new(PTerm::Eq(a.clone(), b.clone()))));
+                    }
+                    PTerm::Cmp(IdxCmp::Lt, a, b) => hyps.push(PTerm::Cmp(IdxCmp::Ge, a.clone(), b.clone())),
+                    PTerm::Cmp(IdxCmp::Le, a, b) => hyps.push(PTerm::Cmp(IdxCmp::Gt, a.clone(), b.clone())),
+                    PTerm::Cmp(IdxCmp::Gt, a, b) => hyps.push(PTerm::Cmp(IdxCmp::Le, a.clone(), b.clone())),
+                    PTerm::Cmp(IdxCmp::Ge, a, b) => hyps.push(PTerm::Cmp(IdxCmp::Lt, a.clone(), b.clone())),
+                    other => hyps.push(PTerm::Not(Box::new(other.clone()))),
+                },
+                other => hyps.push(other.clone()),
+            }
+        }
+
+        fn subst_iterm_map(it: &ITerm, map: &HashMap<String, ITerm>) -> ITerm {
+            let mut cur = it.clone();
+            let mut pairs: Vec<(String, ITerm)> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            for (i, (k, _)) in pairs.iter().enumerate() {
+                cur = cur.subst(k, &ITerm::Var(format!("$__dec_tmp_{i}").into()));
+            }
+            for (i, (_, v)) in pairs.iter().enumerate() {
+                cur = cur.subst(&format!("$__dec_tmp_{i}"), v);
+            }
+            cur
+        }
+
+        fn is_strict_subterm(child: &ast::Term, ancestor: &str, subterms: &HashMap<String, String>) -> bool {
+            let ast::Term::Var(p) = child else { return false };
+            if !p.quals.is_empty() {
+                return false;
+            }
+            let mut cur = p.name.text.as_str();
+            let mut seen = HashSet::new();
+            while let Some(parent) = subterms.get(cur) {
+                if parent == ancestor {
+                    return true;
+                }
+                if !seen.insert(cur.to_string()) {
+                    break;
+                }
+                cur = parent.as_str();
+            }
+            false
+        }
+
+        fn is_same_or_subterm(term: &ast::Term, ancestor: &str, subterms: &HashMap<String, String>) -> bool {
+            matches!(term, ast::Term::Var(p) if p.quals.is_empty() && p.name.text == ancestor)
+                || is_strict_subterm(term, ancestor, subterms)
+        }
+
+        fn flatten_term_app<'a>(t: &'a ast::Term) -> Option<(&'a ast::VarPath, Vec<&'a ast::Term>)> {
+            let mut args = Vec::new();
+            let mut cur = t;
+            while let ast::Term::App(f, a, _) = cur {
+                for item in a.iter().rev() {
+                    args.push(item);
+                }
+                cur = f.as_ref();
+            }
+            args.reverse();
+            let (base, _) = peel_head_insts_ast(cur);
+            if let ast::Term::Var(p) = base {
+                Some((p, args))
+            } else {
+                None
+            }
+        }
+
+        fn peel_head_insts_ast(mut t: &ast::Term) -> (&ast::Term, ()) {
+            loop {
+                match t {
+                    ast::Term::TypeApp(h, _, _) | ast::Term::CapApply { head: h, .. } => t = h,
+                    _ => return (t, ()),
+                }
+            }
+        }
+
+        fn iterm_mentions(t: &ITerm, name: &str) -> bool {
+            let mut fvs = Vec::new();
+            t.free_vars(&mut fvs);
+            fvs.iter().any(|v| v == name)
+        }
+
+        fn pterm_mentions(p: &PTerm, name: &str) -> bool {
+            let mut fvs = Vec::new();
+            p.free_vars(&mut fvs);
+            fvs.iter().any(|v| v == name)
+        }
+
+        fn collect_pat_bound_vars(pat: &ast::Pat, out: &mut Vec<String>) {
+            match pat {
+                ast::Pat::Var(n, _) => out.push(n.text.clone()),
+                ast::Pat::Wild(_)
+                | ast::Pat::Unit(_)
+                | ast::Pat::Int(_, _)
+                | ast::Pat::Str(_, _)
+                | ast::Pat::Sym(_, _) => {}
+                ast::Pat::Con(_, subs, _)
+                | ast::Pat::Tuple(subs, _)
+                | ast::Pat::List(subs, _) => {
+                    for s in subs {
+                        collect_pat_bound_vars(s, out);
+                    }
+                }
+                ast::Pat::Cons(a, b, _) => {
+                    collect_pat_bound_vars(a, out);
+                    collect_pat_bound_vars(b, out);
+                }
+                ast::Pat::Record { fields, .. } => {
+                    for f in fields {
+                        if let ast::PatRecordField::Field(n, p) = f {
+                            if let Some(sub) = p {
+                                collect_pat_bound_vars(sub, out);
+                            } else {
+                                out.push(n.text.clone());
+                            }
+                        }
+                    }
+                }
+                ast::Pat::As(n, inner, _) => {
+                    out.push(n.text.clone());
+                    collect_pat_bound_vars(inner, out);
+                }
+            }
+        }
+
+        #[derive(Clone)]
+        struct DecEnv {
+            measure_struct_vars: Vec<Option<String>>,
+            measure_iterms: Vec<Option<ITerm>>,
+            hyps: Vec<PTerm>,
+            subterms: HashMap<String, String>,
+            sorts: crate::types::Sorts,
+        }
+
+        impl DecEnv {
+            fn mentions(&self, name: &str) -> bool {
+                self.measure_struct_vars
+                    .iter()
+                    .any(|v| v.as_deref() == Some(name))
+                    || self
+                        .measure_iterms
+                        .iter()
+                        .any(|it| it.as_ref().is_some_and(|i| iterm_mentions(i, name)))
+                    || self.hyps.iter().any(|p| pterm_mentions(p, name))
+                    || self.subterms.iter().any(|(k, v)| k == name || v == name)
+                    || self.sorts.vars.iter().any(|(v, _)| v == name)
+            }
+
+            fn shadow_var(&mut self, name: &str, shadow_seq: &mut usize) -> String {
+                let seq = *shadow_seq;
+                *shadow_seq += 1;
+                let fresh = format!("$dec_outer#{name}#{seq}");
+                if !self.mentions(name) {
+                    return fresh;
+                }
+                let fresh_it = ITerm::Var(fresh.clone().into());
+                for mv in &mut self.measure_struct_vars {
+                    if mv.as_deref() == Some(name) {
+                        *mv = Some(fresh.clone());
+                    }
+                }
+                for mit in &mut self.measure_iterms {
+                    if let Some(it) = mit {
+                        *it = it.subst(name, &fresh_it);
+                    }
+                }
+                for h in &mut self.hyps {
+                    *h = h.subst(name, &fresh_it);
+                }
+                let old_subterms = std::mem::take(&mut self.subterms);
+                for (k, v) in old_subterms {
+                    let nk = if k == name { fresh.clone() } else { k };
+                    let nv = if v == name { fresh.clone() } else { v };
+                    self.subterms.insert(nk, nv);
+                }
+                for (v, _) in &mut self.sorts.vars {
+                    if v == name {
+                        *v = fresh.clone();
+                    }
+                }
+                fresh
+            }
+        }
+
+        fn record_pat_constraints(
+            pat: &ast::Pat,
+            root_var: Option<&str>,
+            env: &mut DecEnv,
+            shadow_seq: &mut usize,
+            allow_shadow: bool,
+        ) {
+            let mut bound = Vec::new();
+            collect_pat_bound_vars(pat, &mut bound);
+            let mut shadowed_map: HashMap<String, String> = HashMap::new();
+            if allow_shadow {
+                for b in &bound {
+                    let fresh = env.shadow_var(b, shadow_seq);
+                    shadowed_map.insert(b.clone(), fresh);
+                }
+            }
+            let outer_rv_owned = if allow_shadow {
+                root_var.map(|rv| {
+                    shadowed_map
+                        .get(rv)
+                        .cloned()
+                        .unwrap_or_else(|| rv.to_string())
+                })
+            } else {
+                root_var
+                    .filter(|rv| !bound.iter().any(|b| b == rv))
+                    .map(str::to_string)
+            };
+            let outer_rv = outer_rv_owned.as_deref();
+            match pat {
+                ast::Pat::Int(d, _) => {
+                    if let Some(rv) = outer_rv {
+                        env.hyps.push(PTerm::Eq(
+                            Box::new(ITerm::Var(rv.to_string().into())),
+                            Box::new(ITerm::Num(d.clone().into())),
+                        ));
+                    }
+                }
+                ast::Pat::Var(v, _) => {
+                    if let Some(rv) = outer_rv {
+                        env.hyps.push(PTerm::Eq(
+                            Box::new(ITerm::Var(v.text.clone().into())),
+                            Box::new(ITerm::Var(rv.to_string().into())),
+                        ));
+                        if let Some(anc) = env.subterms.get(rv).cloned() {
+                            env.subterms.insert(v.text.clone(), anc);
+                        }
+                    }
+                }
+                ast::Pat::Con(ctor, subpats, _) => {
+                    let cname = ctor.segments.last().map(|s| s.text.as_str()).unwrap_or("");
+                    if matches!(cname, "Z" | "Zero") && subpats.is_empty() {
+                        if let Some(rv) = outer_rv {
+                            env.hyps.push(PTerm::Eq(
+                                Box::new(ITerm::Var(rv.to_string().into())),
+                                Box::new(ITerm::Num("0".into())),
+                            ));
+                        }
+                    } else if matches!(cname, "S" | "Succ") && subpats.len() == 1 {
+                        if let (Some(rv), ast::Pat::Var(n, _)) = (outer_rv, &subpats[0]) {
+                            env.subterms.insert(n.text.clone(), rv.to_string());
+                            env.hyps.push(PTerm::Eq(
+                                Box::new(ITerm::Var(rv.to_string().into())),
+                                Box::new(ITerm::Bin(
+                                    crate::types::IdxOp::Add,
+                                    Box::new(ITerm::Var(n.text.clone().into())),
+                                    Box::new(ITerm::Num("1".into())),
+                                )),
+                            ));
+                        }
+                    } else if let Some(rv) = outer_rv {
+                        for sp in subpats {
+                            if let ast::Pat::Var(n, _) = sp {
+                                env.subterms.insert(n.text.clone(), rv.to_string());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn callee_reaches_caller(
+            checker: &Checker,
+            module: &str,
+            start: &str,
+            target: &str,
+        ) -> bool {
+            let mut visited: HashSet<(String, String)> = HashSet::new();
+            let mut queue: std::collections::VecDeque<(String, String)> =
+                std::collections::VecDeque::new();
+            let init = (module.to_string(), start.to_string());
+            visited.insert(init.clone());
+            queue.push_back(init);
+            while let Some(cur) = queue.pop_front() {
+                if cur.0 == module && cur.1 == target {
+                    return true;
+                }
+                if let Some(nexts) = checker.runtime_refs.get(&cur) {
+                    for nxt in nexts {
+                        if visited.insert(nxt.clone()) {
+                            queue.push_back(nxt.clone());
+                        }
+                    }
+                }
+            }
+            false
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn walk_local_decls_decreases(
+            checker: &Checker,
+            module: &str,
+            self_name: &str,
+            group: &HashSet<String>,
+            param_names: &[Option<String>],
+            measures: &[ast::Term],
+            decls: &[ast::LocalDecl],
+            env: &mut DecEnv,
+            shadow_seq: &mut usize,
+            dec_span: ast::Span,
+        ) -> Result<()> {
+            for l in decls {
+                match l {
+                    ast::LocalDecl::Bind { pat, body: rhs, .. } => {
+                        walk_decreases(
+                            checker,
+                            module,
+                            self_name,
+                            group,
+                            param_names,
+                            measures,
+                            rhs,
+                            env,
+                            shadow_seq,
+                            dec_span,
+                        )?;
+                        let mut bound = Vec::new();
+                        collect_pat_bound_vars(pat, &mut bound);
+                        if let ast::Pat::Var(vn, _) = pat {
+                            let mut rhs_it = term_to_iterm(rhs);
+                            let mut rhs_vp = if let ast::Term::Var(vp) = rhs {
+                                if vp.quals.is_empty() {
+                                    Some(vp.name.text.clone())
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            let fresh = env.shadow_var(&vn.text, shadow_seq);
+                            let fresh_it = ITerm::Var(fresh.clone().into());
+                            if let Some(ref mut it) = rhs_it {
+                                *it = it.subst(&vn.text, &fresh_it);
+                            }
+                            if rhs_vp.as_deref() == Some(vn.text.as_str()) {
+                                rhs_vp = Some(fresh);
+                            }
+                            if let Some(it) = rhs_it {
+                                env.hyps.push(PTerm::Eq(
+                                    Box::new(ITerm::Var(vn.text.clone().into())),
+                                    Box::new(it),
+                                ));
+                            }
+                            if let Some(parent) = rhs_vp {
+                                let anc = env.subterms.get(&parent).cloned().unwrap_or(parent);
+                                env.subterms.insert(vn.text.clone(), anc);
+                            }
+                        } else {
+                            for b in &bound {
+                                env.shadow_var(b, shadow_seq);
+                            }
+                        }
+                    }
+                    ast::LocalDecl::Eq { name, pats, body: rhs, .. } => {
+                        let mut rhs_env = env.clone();
+                        let mut pvars = Vec::new();
+                        for p in pats {
+                            collect_pat_bound_vars(p, &mut pvars);
+                        }
+                        for pv in &pvars {
+                            rhs_env.shadow_var(pv, shadow_seq);
+                        }
+                        walk_decreases(
+                            checker,
+                            module,
+                            self_name,
+                            group,
+                            param_names,
+                            measures,
+                            rhs,
+                            &rhs_env,
+                            shadow_seq,
+                            dec_span,
+                        )?;
+                        env.shadow_var(&name.text, shadow_seq);
+                    }
+                    ast::LocalDecl::Lazy { pat, body: rhs, .. } => {
+                        walk_decreases(
+                            checker,
+                            module,
+                            self_name,
+                            group,
+                            param_names,
+                            measures,
+                            rhs,
+                            env,
+                            shadow_seq,
+                            dec_span,
+                        )?;
+                        let mut bound = Vec::new();
+                        collect_pat_bound_vars(pat, &mut bound);
+                        for b in &bound {
+                            env.shadow_var(b, shadow_seq);
+                        }
+                    }
+                    ast::LocalDecl::Sig { .. } => {}
+                }
+            }
+            Ok(())
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn walk_decreases(
+            checker: &Checker,
+            module: &str,
+            self_name: &str,
+            group: &HashSet<String>,
+            param_names: &[Option<String>],
+            measures: &[ast::Term],
+            term: &ast::Term,
+            env: &DecEnv,
+            shadow_seq: &mut usize,
+            dec_span: ast::Span,
+        ) -> Result<()> {
+            // Check if this term is a call to `self_name`, a syntactic group peer, or a mutual SCC peer.
+            if let Some((head_path, call_args)) = flatten_term_app(term) {
+                let same_mod_head = head_path.quals.is_empty()
+                    || head_path
+                        .quals
+                        .iter()
+                        .map(|q| q.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                        == module;
+                let callee_name = head_path.name.text.as_str();
+                let in_syntactic_group =
+                    same_mod_head && (callee_name == self_name || group.contains(callee_name));
+                let in_runtime_scc = !in_syntactic_group
+                    && same_mod_head
+                    && callee_name != self_name
+                    && callee_reaches_caller(checker, module, callee_name, self_name);
+
+                if in_syntactic_group || in_runtime_scc {
+                    // Determine the callee's formal parameter names & measures.
+                    let (callee_param_names, callee_measures, callee_measure_iterms): (
+                        Vec<Option<String>>,
+                        Vec<ast::Term>,
+                        Vec<Option<ITerm>>,
+                    ) = if callee_name == self_name {
+                        (
+                            param_names.to_vec(),
+                            measures.to_vec(),
+                            measures.iter().map(term_to_iterm).collect(),
+                        )
+                    } else {
+                        let callee_id = fn_id(module, callee_name);
+                        let Some((c_measures, _)) = checker.decreases_attrs.get(callee_id.0.as_str())
+                        else {
+                            return Err(Error::at(
+                                term.span(),
+                                format!(
+                                    "mutually recursive call from `{self_name}` to `{callee_name}` requires `#[decreases(...)]` on `{callee_name}` as well"
+                                ),
+                            ));
+                        };
+                        if c_measures.len() != measures.len() {
+                            return Err(Error::at(
+                                term.span(),
+                                format!(
+                                    "mutually recursive `#[decreases]` calls between `{self_name}` and `{callee_name}` must have the same measure tuple length ({} vs {})",
+                                    measures.len(),
+                                    c_measures.len()
+                                ),
+                            ));
+                        }
+                        let c_eqs: Vec<Arc<ast::Equation>> = checker
+                            .top_eqs_by_module
+                            .get(module)
+                            .and_then(|me| {
+                                me.groups
+                                    .iter()
+                                    .find(|g| g.first().map(|&p| checker.top_eqs[p].1.as_str()) == Some(callee_name))
+                                    .map(|g| g.iter().map(|&p| Arc::clone(&checker.top_eqs[p].2)).collect())
+                            })
+                            .unwrap_or_default();
+                        let arity = c_eqs.first().map(|e| e.pats.len()).unwrap_or(0);
+                        let mut c_pnames = vec![None; arity];
+                        for eq in &c_eqs {
+                            for (idx, p) in eq.pats.iter().enumerate() {
+                                if idx < arity && c_pnames[idx].is_none() {
+                                    if let ast::Pat::Var(n, _) = p {
+                                        c_pnames[idx] = Some(n.text.clone());
+                                    }
+                                }
+                            }
+                        }
+                        let c_iterms = c_measures.iter().map(term_to_iterm).collect();
+                        (c_pnames, c_measures.clone(), c_iterms)
+                    };
+
+                    if call_args.len() < callee_param_names.len() {
+                        return Err(Error::at(
+                            term.span(),
+                            format!(
+                                "`#[decreases]` on `{self_name}` requires saturated recursive calls (expected at least {} arguments to `{callee_name}`, got {})",
+                                callee_param_names.len(),
+                                call_args.len()
+                            ),
+                        ));
+                    }
+                    // Recursively validate nested recursive arguments first (e.g. `ack m (n - 1)` inside `ack (m - 1) (ack m (n - 1))`).
+                    for a in &call_args {
+                        walk_decreases(
+                            checker, module, self_name, group, param_names,
+                            measures, a, env, shadow_seq, dec_span,
+                        )?;
+                    }
+                    // Build callee formal -> actual ITerm substitution map (for simultaneous substitution).
+                    let mut subst_map: HashMap<String, ITerm> = HashMap::new();
+                    let mut arg_by_param: HashMap<String, &ast::Term> = HashMap::new();
+                    for (idx, pname_opt) in callee_param_names.iter().enumerate() {
+                        if let Some(pname) = pname_opt {
+                            arg_by_param.insert(pname.clone(), call_args[idx]);
+                            if let Some(arg_it) = term_to_iterm(call_args[idx]) {
+                                subst_map.insert(pname.clone(), arg_it);
+                            }
+                        }
+                    }
+                    let mut decreased = false;
+                    let mut last_reason = String::new();
+                    for j in 0..measures.len() {
+                        // Case 1: structural measure variable (ADT)
+                        if let (Some(mv_name), ast::Term::Var(cmv)) =
+                            (&env.measure_struct_vars[j], &callee_measures[j])
+                        {
+                            if cmv.quals.is_empty()
+                                && !env.sorts.vars.iter().any(|(v, _)| v == mv_name)
+                            {
+                                if let Some(arg_t) = arg_by_param.get(&cmv.name.text) {
+                                    if is_strict_subterm(arg_t, mv_name, &env.subterms) {
+                                        decreased = true;
+                                        break;
+                                    }
+                                    if is_same_or_subterm(arg_t, mv_name, &env.subterms) {
+                                        continue;
+                                    }
+                                    last_reason = format!("structural measure `{mv_name}` did not decrease at `{callee_name}` call");
+                                    break;
+                                }
+                            }
+                        }
+                        // Case 2: arithmetic measure verified via Omega
+                        let (Some(m_cur), Some(m_callee)) =
+                            (&env.measure_iterms[j], &callee_measure_iterms[j])
+                        else {
+                            last_reason = format!("cannot interpret `#[decreases]` measure component #{} as an index or structural term", j + 1);
+                            break;
+                        };
+                        let mut next_vars = Vec::new();
+                        m_callee.free_vars(&mut next_vars);
+                        if !next_vars.iter().all(|v| subst_map.contains_key(v)) {
+                            last_reason = format!("recursive argument for measure `{m_callee}` at `{callee_name}` call is not a decidable arithmetic expression");
+                            break;
+                        }
+                        let m_next = subst_iterm_map(m_callee, &subst_map);
+                        // Check non-negativity of BOTH current and next measure (well-founded >= 0).
+                        let nonneg_cur = PTerm::Cmp(IdxCmp::Ge, Box::new(m_cur.clone()), Box::new(ITerm::Num("0".into())));
+                        let nonneg_next = PTerm::Cmp(IdxCmp::Ge, Box::new(m_next.clone()), Box::new(ITerm::Num("0".into())));
+                        if omega_entails(&env.hyps, &nonneg_cur, &env.sorts).is_none()
+                            || omega_entails(&env.hyps, &nonneg_next, &env.sorts).is_none()
+                        {
+                            last_reason = format!("measure `{m_cur}` is not provably non-negative (`>= 0`) at recursive call to `{callee_name}` (`{m_next} >= 0` could not be proved)");
+                            break;
+                        }
+                        let strict_lt = PTerm::Cmp(IdxCmp::Lt, Box::new(m_next.clone()), Box::new(m_cur.clone()));
+                        if omega_entails(&env.hyps, &strict_lt, &env.sorts).is_some() {
+                            decreased = true;
+                            break;
+                        }
+                        let non_inc = PTerm::Cmp(IdxCmp::Le, Box::new(m_next.clone()), Box::new(m_cur.clone()));
+                        if omega_entails(&env.hyps, &non_inc, &env.sorts).is_some() {
+                            // Weakly decreasing: check next component in lexicographic tuple.
+                            last_reason = format!("measure `{m_cur}` did not strictly decrease (`{m_next} < {m_cur}` could not be proved)");
+                            continue;
+                        }
+                        last_reason = format!("measure `{m_cur}` did not decrease (`{m_next} <= {m_cur}` could not be proved)");
+                        break;
+                    }
+                    if !decreased {
+                        return Err(Error::at(
+                            term.span(),
+                            format!(
+                                "`#[decreases]` termination proof failed for `{self_name}`: {}",
+                                if last_reason.is_empty() {
+                                    "no component of the lexicographic measure decreased strictly".to_string()
+                                } else {
+                                    last_reason
+                                }
+                            ),
+                        ));
+                    }
+                    return Ok(());
+                }
+            }
+            // Traverse subexpressions with path-sensitive hypotheses.
+            match term {
+                ast::Term::If { cond, then, els, .. } => {
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, cond, env, shadow_seq, dec_span,
+                    )?;
+                    let cond_p = term_to_pterm(cond);
+                    let mut then_env = env.clone();
+                    if let Some(ref cp) = cond_p {
+                        push_pterm_hyps(cp, &mut then_env.hyps);
+                    }
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, then, &then_env, shadow_seq, dec_span,
+                    )?;
+                    let mut else_env = env.clone();
+                    if let Some(cp) = cond_p {
+                        push_pterm_hyps(&PTerm::Not(Box::new(cp)), &mut else_env.hyps);
+                    }
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, els, &else_env, shadow_seq, dec_span,
+                    )?;
+                }
+                ast::Term::Case(scrut, alts, _) => {
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, scrut, env, shadow_seq, dec_span,
+                    )?;
+                    let scrut_name = match scrut.as_ref() {
+                        ast::Term::Var(p) if p.quals.is_empty() => Some(p.name.text.as_str()),
+                        _ => None,
+                    };
+                    for a in alts {
+                        if let ast::Alt::Arm(arm) = a {
+                            let mut alt_env = env.clone();
+                            record_pat_constraints(&arm.pat, scrut_name, &mut alt_env, shadow_seq, true);
+                            if let Some(g) = &arm.guard {
+                                walk_decreases(
+                                    checker, module, self_name, group, param_names,
+                                    measures, g, &alt_env, shadow_seq, dec_span,
+                                )?;
+                                if let Some(gp) = term_to_pterm(g) {
+                                    push_pterm_hyps(&gp, &mut alt_env.hyps);
+                                }
+                            }
+                            walk_decreases(
+                                checker, module, self_name, group, param_names,
+                                measures, &arm.body, &alt_env, shadow_seq, dec_span,
+                            )?;
+                        }
+                    }
+                }
+                ast::Term::Let(decls, body, _) => {
+                    let mut let_env = env.clone();
+                    walk_local_decls_decreases(
+                        checker,
+                        module,
+                        self_name,
+                        group,
+                        param_names,
+                        measures,
+                        decls,
+                        &mut let_env,
+                        shadow_seq,
+                        dec_span,
+                    )?;
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, body, &let_env, shadow_seq, dec_span,
+                    )?;
+                }
+                ast::Term::Letrec(decls, body, _) => {
+                    let mut let_env = env.clone();
+                    for l in decls {
+                        match l {
+                            ast::LocalDecl::Bind { pat, .. } | ast::LocalDecl::Lazy { pat, .. } => {
+                                let mut bound = Vec::new();
+                                collect_pat_bound_vars(pat, &mut bound);
+                                for b in &bound {
+                                    let_env.shadow_var(b, shadow_seq);
+                                }
+                            }
+                            ast::LocalDecl::Eq { name, .. } => {
+                                let_env.shadow_var(&name.text, shadow_seq);
+                            }
+                            ast::LocalDecl::Sig { .. } => {}
+                        }
+                    }
+                    for l in decls {
+                        match l {
+                            ast::LocalDecl::Bind { body: rhs, .. }
+                            | ast::LocalDecl::Lazy { body: rhs, .. } => {
+                                walk_decreases(
+                                    checker, module, self_name, group, param_names,
+                                    measures, rhs, &let_env, shadow_seq, dec_span,
+                                )?;
+                            }
+                            ast::LocalDecl::Eq { pats, body: rhs, .. } => {
+                                let mut rhs_env = let_env.clone();
+                                let mut pvars = Vec::new();
+                                for p in pats {
+                                    collect_pat_bound_vars(p, &mut pvars);
+                                }
+                                for pv in &pvars {
+                                    rhs_env.shadow_var(pv, shadow_seq);
+                                }
+                                walk_decreases(
+                                    checker, module, self_name, group, param_names,
+                                    measures, rhs, &rhs_env, shadow_seq, dec_span,
+                                )?;
+                            }
+                            ast::LocalDecl::Sig { .. } => {}
+                        }
+                    }
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, body, &let_env, shadow_seq, dec_span,
+                    )?;
+                }
+                ast::Term::Do { provider, stmts, .. } => {
+                    let is_flat_provider = provider.as_ref().is_some_and(|p| {
+                        matches!(
+                            p.parts().as_slice(),
+                            ["Result"]
+                                | ["data", "result", "Result"]
+                                | ["Data", "Result", "Result"]
+                                | ["data", "core", "Result"]
+                                | ["Data", "Core", "Result"]
+                                | ["ResultSequencing"]
+                                | ["effect", "sequencing", "ResultSequencing"]
+                                | ["Effect", "Sequencing", "ResultSequencing"]
+                                | ["Option"]
+                                | ["data", "option", "Option"]
+                                | ["Data", "Option", "Option"]
+                                | ["data", "core", "Option"]
+                                | ["Data", "Core", "Option"]
+                                | ["OptionSequencing"]
+                                | ["effect", "sequencing", "OptionSequencing"]
+                                | ["Effect", "Sequencing", "OptionSequencing"]
+                        )
+                    });
+                    let mut do_env = env.clone();
+                    for st in stmts {
+                        match st {
+                            ast::DoStmt::Expr { term: rhs, .. } => {
+                                walk_decreases(
+                                    checker, module, self_name, group, param_names,
+                                    measures, rhs, &do_env, shadow_seq, dec_span,
+                                )?;
+                            }
+                            ast::DoStmt::Bind { pat, fallible, term: rhs, .. } => {
+                                walk_decreases(
+                                    checker, module, self_name, group, param_names,
+                                    measures, rhs, &do_env, shadow_seq, dec_span,
+                                )?;
+                                let mut bound = Vec::new();
+                                collect_pat_bound_vars(pat, &mut bound);
+                                if *fallible || is_flat_provider {
+                                    let unwrapped_rhs = match rhs {
+                                        ast::Term::App(f, args, _) if args.len() == 1 => {
+                                            let is_ok_or_some = matches!(
+                                                f.as_ref(),
+                                                ast::Term::Con(p) if matches!(p.parts().last().copied(), Some("Ok" | "Some"))
+                                            );
+                                            if is_ok_or_some { Some(&args[0]) } else { None }
+                                        }
+                                        _ => None,
+                                    };
+                                    if let (ast::Pat::Var(vn, _), Some(inner_rhs)) = (pat, unwrapped_rhs) {
+                                        let mut rhs_it = term_to_iterm(inner_rhs);
+                                        let fresh = do_env.shadow_var(&vn.text, shadow_seq);
+                                        if let Some(ref mut it) = rhs_it {
+                                            *it = it.subst(&vn.text, &ITerm::Var(fresh.into()));
+                                        }
+                                        if let Some(it) = rhs_it {
+                                            do_env.hyps.push(PTerm::Eq(
+                                                Box::new(ITerm::Var(vn.text.clone().into())),
+                                                Box::new(it),
+                                            ));
+                                        }
+                                    } else {
+                                        for b in &bound {
+                                            do_env.shadow_var(b, shadow_seq);
+                                        }
+                                    }
+                                } else if let ast::Pat::Var(vn, _) = pat {
+                                    let mut rhs_it = term_to_iterm(rhs);
+                                    let fresh = do_env.shadow_var(&vn.text, shadow_seq);
+                                    if let Some(ref mut it) = rhs_it {
+                                        *it = it.subst(&vn.text, &ITerm::Var(fresh.into()));
+                                    }
+                                    if let Some(it) = rhs_it {
+                                        do_env.hyps.push(PTerm::Eq(
+                                            Box::new(ITerm::Var(vn.text.clone().into())),
+                                            Box::new(it),
+                                        ));
+                                    }
+                                } else {
+                                    for b in &bound {
+                                        do_env.shadow_var(b, shadow_seq);
+                                    }
+                                }
+                            }
+                            ast::DoStmt::Let { decls, .. } => {
+                                walk_local_decls_decreases(
+                                    checker,
+                                    module,
+                                    self_name,
+                                    group,
+                                    param_names,
+                                    measures,
+                                    decls,
+                                    &mut do_env,
+                                    shadow_seq,
+                                    dec_span,
+                                )?;
+                            }
+                            ast::DoStmt::Splice { body, .. } => {
+                                walk_decreases(
+                                    checker, module, self_name, group, param_names,
+                                    measures, body, &do_env, shadow_seq, dec_span,
+                                )?;
+                            }
+                        }
+                    }
+                }
+                ast::Term::App(f, args, _) => {
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, f, env, shadow_seq, dec_span,
+                    )?;
+                    for a in args {
+                        walk_decreases(
+                            checker, module, self_name, group, param_names,
+                            measures, a, env, shadow_seq, dec_span,
+                        )?;
+                    }
+                }
+                ast::Term::Infix(terms, _, _) => {
+                    for sub in terms {
+                        walk_decreases(
+                            checker, module, self_name, group, param_names,
+                            measures, sub, env, shadow_seq, dec_span,
+                        )?;
+                    }
+                }
+                ast::Term::Tuple(items, _) | ast::Term::List(items, _) => {
+                    for sub in items {
+                        walk_decreases(
+                            checker, module, self_name, group, param_names,
+                            measures, sub, env, shadow_seq, dec_span,
+                        )?;
+                    }
+                }
+                ast::Term::Lam(pats, body, _) => {
+                    let mut lam_env = env.clone();
+                    let mut bound = Vec::new();
+                    for p in pats {
+                        collect_pat_bound_vars(p, &mut bound);
+                    }
+                    for b in &bound {
+                        lam_env.shadow_var(b, shadow_seq);
+                    }
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, body, &lam_env, shadow_seq, dec_span,
+                    )?;
+                }
+                ast::Term::Ann(body, _, _)
+                | ast::Term::TypeApp(body, _, _)
+                | ast::Term::Proj(body, _, _)
+                | ast::Term::Neg(body, _)
+                | ast::Term::Forget { value: body, .. }
+                | ast::Term::Narrow { value: body, .. }
+                | ast::Term::CpsWrap(body, _)
+                | ast::Term::Quote { body, .. }
+                | ast::Term::Splice { body, .. }
+                | ast::Term::WithRepr { body, .. } => {
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, body, env, shadow_seq, dec_span,
+                    )?;
+                }
+                ast::Term::QuoteBlock { body, .. } => {
+                    if let ast::QuoteBody::Value(inner) = body {
+                        walk_decreases(
+                            checker, module, self_name, group, param_names,
+                            measures, inner, env, shadow_seq, dec_span,
+                        )?;
+                    }
+                }
+                ast::Term::ProjSplice { base, field_expr, .. } => {
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, base, env, shadow_seq, dec_span,
+                    )?;
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, field_expr, env, shadow_seq, dec_span,
+                    )?;
+                }
+                ast::Term::Record { spread, fields, .. } => {
+                    if let Some(s) = spread {
+                        walk_decreases(
+                            checker, module, self_name, group, param_names,
+                            measures, s, env, shadow_seq, dec_span,
+                        )?;
+                    }
+                    for f in fields {
+                        match f {
+                            ast::RecordFieldInit::Field { path, value, .. } => {
+                                for seg in path {
+                                    if let ast::OpticSeg::Ix(idx, _) = seg {
+                                        walk_decreases(
+                                            checker, module, self_name, group, param_names,
+                                            measures, idx, env, shadow_seq, dec_span,
+                                        )?;
+                                    }
+                                }
+                                if let Some(v) = value {
+                                    walk_decreases(
+                                        checker, module, self_name, group, param_names,
+                                        measures, v, env, shadow_seq, dec_span,
+                                    )?;
+                                }
+                            }
+                            ast::RecordFieldInit::Splice(tm, _) => {
+                                walk_decreases(
+                                    checker, module, self_name, group, param_names,
+                                    measures, tm, env, shadow_seq, dec_span,
+                                )?;
+                            }
+                        }
+                    }
+                }
+                ast::Term::Optic(segs, _) => {
+                    for seg in segs {
+                        if let ast::OpticSeg::Ix(idx, _) = seg {
+                            walk_decreases(
+                                checker, module, self_name, group, param_names,
+                                measures, idx, env, shadow_seq, dec_span,
+                            )?;
+                        }
+                    }
+                }
+                ast::Term::Map(entries, _) => {
+                    for (k, v) in entries {
+                        walk_decreases(
+                            checker, module, self_name, group, param_names,
+                            measures, k, env, shadow_seq, dec_span,
+                        )?;
+                        walk_decreases(
+                            checker, module, self_name, group, param_names,
+                            measures, v, env, shadow_seq, dec_span,
+                        )?;
+                    }
+                }
+                ast::Term::Range(start, step, end, _) => {
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, start, env, shadow_seq, dec_span,
+                    )?;
+                    if let Some(s) = step {
+                        walk_decreases(
+                            checker, module, self_name, group, param_names,
+                            measures, s, env, shadow_seq, dec_span,
+                        )?;
+                    }
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, end, env, shadow_seq, dec_span,
+                    )?;
+                }
+                ast::Term::Handler(h) => {
+                    if let Some((pat, ret_body)) = &h.ret_clause {
+                        let mut r_env = env.clone();
+                        let mut bound = Vec::new();
+                        collect_pat_bound_vars(pat, &mut bound);
+                        for b in &bound {
+                            r_env.shadow_var(b, shadow_seq);
+                        }
+                        walk_decreases(
+                            checker, module, self_name, group, param_names,
+                            measures, ret_body, &r_env, shadow_seq, dec_span,
+                        )?;
+                    }
+                    for cl in &h.clauses {
+                        let mut c_env = env.clone();
+                        let mut bound = Vec::new();
+                        for p in &cl.pats {
+                            collect_pat_bound_vars(p, &mut bound);
+                        }
+                        if let Some(rname) = &cl.resume {
+                            bound.push(rname.text.clone());
+                        }
+                        for b in &bound {
+                            c_env.shadow_var(b, shadow_seq);
+                        }
+                        walk_decreases(
+                            checker, module, self_name, group, param_names,
+                            measures, &cl.body, &c_env, shadow_seq, dec_span,
+                        )?;
+                    }
+                }
+                ast::Term::CapApply { head, supplies, .. } => {
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, head, env, shadow_seq, dec_span,
+                    )?;
+                    for (_, sv) in supplies {
+                        if let Some(st) = sv.as_term() {
+                            walk_decreases(
+                                checker, module, self_name, group, param_names,
+                                measures, st, env, shadow_seq, dec_span,
+                            )?;
+                        }
+                    }
+                }
+                ast::Term::Handle(body, handler, _) => {
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, body, env, shadow_seq, dec_span,
+                    )?;
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, handler, env, shadow_seq, dec_span,
+                    )?;
+                }
+                ast::Term::With { value, body, .. } => {
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, value, env, shadow_seq, dec_span,
+                    )?;
+                    walk_decreases(
+                        checker, module, self_name, group, param_names,
+                        measures, body, env, shadow_seq, dec_span,
+                    )?;
+                }
+                ast::Term::TableQuery { kind, .. } => match kind {
+                    ast::TableQueryKind::Keyed(fields) => {
+                        for f in fields {
+                            match f {
+                                ast::RecordFieldInit::Field { path, value, .. } => {
+                                    for seg in path {
+                                        if let ast::OpticSeg::Ix(idx, _) = seg {
+                                            walk_decreases(
+                                                checker, module, self_name, group, param_names,
+                                                measures, idx, env, shadow_seq, dec_span,
+                                            )?;
+                                        }
+                                    }
+                                    if let Some(v) = value {
+                                        walk_decreases(
+                                            checker, module, self_name, group, param_names,
+                                            measures, v, env, shadow_seq, dec_span,
+                                        )?;
+                                    }
+                                }
+                                ast::RecordFieldInit::Splice(tm, _) => {
+                                    walk_decreases(
+                                        checker, module, self_name, group, param_names,
+                                        measures, tm, env, shadow_seq, dec_span,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                    ast::TableQueryKind::LatticeIndex(keys) => {
+                        for k in keys {
+                            walk_decreases(
+                                checker, module, self_name, group, param_names,
+                                measures, k, env, shadow_seq, dec_span,
+                            )?;
+                        }
+                    }
+                }
+                ast::Term::Var(head_path) => {
+                    // Unapplied bare recursive reference (`let f = self` / higher-order pass)
+                    let same_mod_head = head_path.quals.is_empty()
+                        || head_path
+                            .quals
+                            .iter()
+                            .map(|q| q.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("/")
+                            == module;
+                    let callee_name = head_path.name.text.as_str();
+                    let is_rec_ref = same_mod_head
+                        && (callee_name == self_name
+                            || group.contains(callee_name)
+                            || callee_reaches_caller(checker, module, callee_name, self_name));
+                    if is_rec_ref {
+                        return Err(Error::at(
+                            term.span(),
+                            format!(
+                                "`#[decreases]` on `{self_name}` requires saturated direct recursive calls (unapplied recursive reference `{callee_name}` cannot be proved terminating)"
+                            ),
+                        ));
+                    }
+                }
+                ast::Term::Con(_)
+                | ast::Term::Int(_, _)
+                | ast::Term::Float(_, _)
+                | ast::Term::Str(_, _)
+                | ast::Term::Char(_, _)
+                | ast::Term::Sym(_, _)
+                | ast::Term::Unit(_)
+                | ast::Term::Hole(_)
+                | ast::Term::SeqOp(_, _)
+                | ast::Term::MacroCall { .. }
+                | ast::Term::SpliceHole { .. } => {}
+            }
+            Ok(())
+        }
+
+        let group = self.rec_group(name);
+        let init_measure_iterms: Vec<Option<ITerm>> = measures.iter().map(term_to_iterm).collect();
+        let init_measure_struct_vars: Vec<Option<String>> = measures
+            .iter()
+            .map(|m| {
+                if let ast::Term::Var(p) = m {
+                    if p.quals.is_empty() {
+                        Some(p.name.text.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (j, m_it) in init_measure_iterms.iter().enumerate() {
+            if m_it.is_none() && init_measure_struct_vars[j].is_none() {
+                return Err(Error::at(
+                    dec_span,
+                    format!(
+                        "`#[decreases]` measure component #{} on `{name}` must be an integer arithmetic expression or structural parameter",
+                        j + 1
+                    ),
+                ));
+            }
+        }
+        let mut shadow_seq: usize = 0;
+        for eq in eqs {
+            let mut env = DecEnv {
+                measure_struct_vars: init_measure_struct_vars.clone(),
+                measure_iterms: init_measure_iterms.clone(),
+                hyps: Vec::new(),
+                subterms: HashMap::new(),
+                sorts: crate::types::Sorts::default(),
+            };
+            let mut param_names: Vec<Option<String>> = Vec::with_capacity(eq.pats.len());
+            for (i, pat) in eq.pats.iter().enumerate() {
+                let pname = match pat {
+                    ast::Pat::Var(n, _) => Some(n.text.clone()),
+                    _ => None,
+                };
+                if let Some(ref pn) = pname {
+                    if let Some(dty) = doms.get(i) {
+                        let dz = self.uni.zonk(dty);
+                        if matches!(
+                            dz,
+                            Ty::Nat
+                                | Ty::Prim(Scalar::U8 | Scalar::U16 | Scalar::U32 | Scalar::U64 | Scalar::U128)
+                        ) {
+                            env.sorts.vars.push((pn.clone(), crate::types::IntSort::Nat));
+                        } else if matches!(
+                            dz,
+                            Ty::Int
+                                | Ty::Prim(Scalar::I8 | Scalar::I16 | Scalar::I32 | Scalar::I64 | Scalar::I128)
+                        ) {
+                            env.sorts.vars.push((pn.clone(), crate::types::IntSort::Int));
+                        }
+                    }
+                }
+                record_pat_constraints(pat, pname.as_deref(), &mut env, &mut shadow_seq, false);
+                param_names.push(pname);
+            }
+            // Walk equation-local `where` bindings (`eq.locals`) before `eq.guard` and `eq.body`
+            // (matching elaboration order in `check_decls.rs:12877`).
+            walk_local_decls_decreases(
+                self,
+                module,
+                name,
+                &group,
+                &param_names,
+                measures,
+                &eq.locals,
+                &mut env,
+                &mut shadow_seq,
+                dec_span,
+            )?;
+            // Check well-foundedness of every numeric measure at clause entry if no recursive calls,
+            // and check all recursive calls in guard and body.
+            if let Some(g) = &eq.guard {
+                walk_decreases(
+                    self,
+                    module,
+                    name,
+                    &group,
+                    &param_names,
+                    measures,
+                    g,
+                    &env,
+                    &mut shadow_seq,
+                    dec_span,
+                )?;
+                if let Some(gp) = term_to_pterm(g) {
+                    push_pterm_hyps(&gp, &mut env.hyps);
+                }
+            }
+            walk_decreases(
+                self,
+                module,
+                name,
+                &group,
+                &param_names,
+                measures,
+                &eq.body,
+                &env,
+                &mut shadow_seq,
+                dec_span,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Record one top-level binding for the eager-reference-cycle check
     /// (D302): its body's reference edges, walked with the guarded-letrec
     /// discipline (a function's body sits under its parameter lambda, so
@@ -8600,7 +12914,14 @@ impl Checker {
         let mut adjacent = vec![Vec::new(); names.len()];
         for (node, group) in equations.groups.iter().enumerate() {
             for &position in group {
-                for term in self.top_eqs[position].2.terms() {
+                let eq = &self.top_eqs[position].2;
+                let local_bodies = eq.locals.iter().filter_map(|l| match l {
+                    ast::LocalDecl::Eq { body, .. }
+                    | ast::LocalDecl::Bind { body, .. }
+                    | ast::LocalDecl::Lazy { body, .. } => Some(body),
+                    ast::LocalDecl::Sig { .. } => None,
+                });
+                for term in eq.terms().chain(local_bodies) {
                     for_each_subterm(term, &mut |term| match term {
                         ast::Term::Var(path) if path.quals.is_empty() => {
                             adjacent[node].extend(index.get(path.name.text.as_str()).copied());
@@ -8754,19 +13075,8 @@ impl Checker {
         if eqs.is_empty() || !self.produces_codata(scheme, eqs) {
             return Ok(());
         }
-        // The body runs at the last application: the loss of productivity,
-        // if any, surfaces there (decision D3's effect placement).
-        let mut diverge = false;
-        let mut t = &scheme.ty;
-        loop {
-            match t {
-                Ty::Fun(_, _, e, b) | Ty::Pi { eff: e, cod: b, .. } => {
-                    diverge = e.labels.iter().any(|l| l.head == "Diverge");
-                    t = b;
-                }
-                _ => break,
-            }
-        }
+        let mut diverge = self.diverges_defs.contains(fn_id(&self.current_module, name).0.as_str());
+        let _ = scheme;
         let group = self.rec_group(name);
         for e in eqs {
             let mut bound = Vec::new();
@@ -8846,7 +13156,7 @@ impl Checker {
                         return Err(Error::at(
                             p.span,
                             format!(
-                                "unguarded recursive call to `{}` in a codata observation: an observation must produce its value in finite time, so an unproductive search cannot run here; compute it before construction or defer it in a `Thunk {{Diverge}}` observation (core language specification section 9)",
+                                "unguarded recursive call to `{}` in a codata observation: an observation must produce its value in finite time, so an unproductive search cannot run here; compute it before construction or defer it in a `#[diverges]` helper (core language specification section 9)",
                                 p.text
                             ),
                         ));
@@ -8855,7 +13165,7 @@ impl Checker {
                         return Err(Error::at(
                             p.span,
                             format!(
-                                "unguarded recursive call to `{}`: this definition is not productive, so its type must reflect the loss of productivity: declare `Diverge` on its arrows (as in `... ->{{Diverge}} ...`), or guard the call under `delay` in a `Later` observation (core language specification section 9)",
+                                "unguarded recursive call to `{}`: this definition is not productive, so mark it `#[diverges]` or guard the call under `delay` in a `Later` observation (core language specification section 9)",
                                 p.text
                             ),
                         ));
@@ -9096,7 +13406,9 @@ impl Checker {
             ast::Term::CapApply { head, supplies, .. } => {
                 self.walk_guard(head, pos, group, mode, bound)?;
                 for (_, x) in supplies {
-                    self.walk_guard(x, pos, group, mode, bound)?;
+                    if let Some(t) = x.as_term() {
+                        self.walk_guard(t, pos, group, mode, bound)?;
+                    }
                 }
             }
             ast::Term::CpsWrap(body, _) => self.walk_guard(body, pos, group, mode, bound)?,
@@ -9545,7 +13857,9 @@ impl Checker {
             ast::Term::CapApply { head, supplies, .. } => {
                 self.walk_bisim_guard(head, false, None, group, bound)?;
                 for (_, x) in supplies {
-                    self.walk_bisim_guard(x, false, None, group, bound)?;
+                    if let Some(t) = x.as_term() {
+                        self.walk_bisim_guard(t, false, None, group, bound)?;
+                    }
                 }
             }
         }
@@ -9582,11 +13896,18 @@ impl Checker {
         let saved_gen_locals = std::mem::take(&mut self.gen_locals);
         let saved_gen_defs = std::mem::take(&mut self.gen_defs);
         let saved_quantified_value_locals = std::mem::take(&mut self.quantified_value_locals);
+        let saved_defer_families = self.uni.defer_stuck_families();
+        let saved_pending_family_eqs = self.uni.take_pending_family_eqs();
+        let saved_family_eq_span = self.uni.set_family_eq_span(eqs.first().map(|e| e.span));
+        self.uni.set_defer_stuck_families(true);
         self.checking_definitions.push(id.clone());
         trace_checker_phase(self.declaration_trace, "declaration", "body.begin", Some(&id.0));
         let result = self.check_equations_inner(name, id, scheme, eqs, extra_dicts, annotation_aliases);
         trace_checker_phase(self.declaration_trace, "declaration", "body.end", Some(&id.0));
         self.checking_definitions.pop();
+        self.uni.set_defer_stuck_families(saved_defer_families);
+        self.uni.set_pending_family_eqs(saved_pending_family_eqs);
+        self.uni.set_family_eq_span(saved_family_eq_span);
         self.proof_value_scopes = saved_proof_value_scopes;
         self.value_aliases = saved_value_aliases;
         self.comparison_facts = saved_comparison_facts;
@@ -9719,6 +14040,36 @@ impl Checker {
             dict_meta.push((l, c.class.clone()));
             param_ids.push(l);
         }
+        // Host entrypoints (`main: [IO r] Int` in an entry module, `#[test]`)
+        // receive an implicit rigid root region `r` and host `Runtime r` capability.
+        let is_test_attr = eqs.iter().any(|e| e.attrs.iter().any(|a| a.name() == "test"))
+            || self.safety_attrs.get(id.0.as_str()).is_some_and(|s| s.test);
+        if is_test_attr && map.regions.len() > 1 {
+            return Err(Error::at(
+                eqs[0].span,
+                format!(
+                    "`#[test]` `{name}` may quantify at most one host root region `r` (found {})",
+                    map.regions.len()
+                ),
+            ));
+        }
+        let is_entry_main = name == "main" && self.entry_modules.contains(&self.current_module);
+        let main_root_rt_local = if (is_entry_main || is_test_attr)
+            && map.regions.len() == 1
+            && !ctx.iter().any(|(_, c, _)| c.class == "Runtime")
+        {
+            let root_rt_local = self.fresh_local();
+            let root_region = map.regions.values().next().unwrap().clone();
+            let rt_app = ClassApp {
+                class: "Runtime".into(),
+                args: vec![Ty::Region(root_region.into())],
+            };
+            env.dicts.push((root_rt_local, rt_app));
+            self.note_local_class(root_rt_local, Class::Raw);
+            Some(root_rt_local)
+        } else {
+            None
+        };
         for (n, c, l) in &ctx {
             let l = *l;
             env.dicts.push((l, c.clone()));
@@ -9998,21 +14349,79 @@ impl Checker {
             .collect();
         let outer_facts = std::mem::replace(&mut self.param_facts, own_facts);
         let outer_result_params = std::mem::replace(&mut self.result_params, value_params.clone());
+        let outer_def_name = std::mem::replace(&mut self.cur_def_name, id.0.to_string());
+        let outer_diverges_span = std::mem::replace(
+            &mut self.cur_def_diverges_span,
+            self.safety_attrs.get(id.0.as_str()).and_then(|s| s.diverges),
+        );
+        let outer_cancel_branch = std::mem::replace(&mut self.branch_has_cancel_checkpoint, false);
+        let outer_unguarded = std::mem::take(&mut self.cur_unguarded_cancel_calls);
+        let outer_reaches = std::mem::replace(&mut self.cur_reaches_uncancellable_diverges, false);
+        let outer_raw_blocking = std::mem::take(&mut self.cur_raw_blocking_sites);
+        let outer_run_blocking = std::mem::take(&mut self.cur_run_blocking_sites);
+        let outer_run_abandon = std::mem::take(&mut self.cur_run_blocking_abandon_sites);
+        let scc_peers: HashSet<String> = self
+            .rec_group(name)
+            .iter()
+            .map(|n| fn_id(&self.current_module, n).0.to_string())
+            .collect();
+        let outer_scc_peers = std::mem::replace(&mut self.cur_scc_peers, scc_peers);
+        let main_root_region = if main_root_rt_local.is_some() {
+            map.regions.values().next().cloned()
+        } else {
+            None
+        };
+        let widen_host_row = |row: &EffRow, root_r: &str| -> EffRow {
+            let has_root_io = matches!(row.tail, RowTail::Closed)
+                && row.labels.iter().any(|l| {
+                    l.head.as_str() == "IO" && l.arg.as_deref() == Some(root_r)
+                });
+            if !has_root_io {
+                return row.clone();
+            }
+            let mut out = row.clone();
+            for head in ["IO", "Fs", "Net", "Clock", "Async", "Cancel"] {
+                let lbl = EffLabel::with_arg(head, root_r);
+                if !out.labels.contains(&lbl) {
+                    out.labels.push(lbl);
+                }
+            }
+            out
+        };
+        let body_rest = match (&main_root_region, &rest) {
+            (Some(rr), Ty::Thunk { eff, inner }) => Ty::Thunk {
+                eff: widen_host_row(eff, rr),
+                inner: inner.clone(),
+            },
+            _ => rest.clone(),
+        };
         let body = if n_pats == 0 && rows.iter().all(|row| row.guard.is_none()) {
-            self.check_pattern_row(&rows[0], &mut env.clone(), &rest, eqs[0].span, &CoveragePath::Root("an argument combination"))
+            self.check_pattern_row(&rows[0], &mut env.clone(), &body_rest, eqs[0].span, &CoveragePath::Root("an argument combination"))
         } else {
             self.compile_rows(
                 rows,
                 value_params.iter().map(|l| ECore::Var(*l)).collect(),
                 doms,
-                &rest,
+                &body_rest,
                 eqs[0].span,
                 &CoveragePath::Root("an argument combination"),
             )
         };
+        let my_unguarded = std::mem::replace(&mut self.cur_unguarded_cancel_calls, outer_unguarded);
+        let my_reaches = std::mem::replace(&mut self.cur_reaches_uncancellable_diverges, outer_reaches);
+        let my_raw_blocking = std::mem::replace(&mut self.cur_raw_blocking_sites, outer_raw_blocking);
+        let my_run_blocking = std::mem::replace(&mut self.cur_run_blocking_sites, outer_run_blocking);
+        let my_run_abandon = std::mem::replace(&mut self.cur_run_blocking_abandon_sites, outer_run_abandon);
+        self.branch_has_cancel_checkpoint = outer_cancel_branch;
+        self.cur_def_name = outer_def_name;
+        self.cur_def_diverges_span = outer_diverges_span;
+        self.cur_scc_peers = outer_scc_peers;
         self.param_facts = outer_facts;
         self.result_params = outer_result_params;
-        let body = body?;
+        let mut body = body?;
+        if let Some(rt_local) = main_root_rt_local {
+            body = ECore::Let(rt_local, Box::new(ECore::Unit), Box::new(body));
+        }
         let performed = self.exit_perf(saved);
         if name.starts_with('$') {
             // A `generate do` block performs compile-time effects under its
@@ -10027,8 +14436,12 @@ impl Checker {
                         .unify_rows(e, &EffRow::pure())
                         .map_err(|m| Error::at(eqs[0].span, m))?;
                 }
+                let target_last = match &main_root_region {
+                    Some(rr) => widen_host_row(last, rr),
+                    None => last.clone(),
+                };
                 self.uni
-                    .unify_rows(last, &performed)
+                    .unify_rows(&target_last, &performed)
                     .map_err(|m| Error::at(eqs[0].span, m))?;
             }
             None => {
@@ -10044,6 +14457,85 @@ impl Checker {
                     })?;
             }
         }
+        }
+        if is_test_attr && !logical {
+            let mut cur_ty = self.uni.zonk(&rest);
+            let mut trailing_effs: Vec<EffRow> = Vec::new();
+            loop {
+                cur_ty = self.uni.zonk(&cur_ty);
+                match cur_ty {
+                    Ty::Fun(_, _, eff, cod) | Ty::Pi { eff, cod, .. } => {
+                        trailing_effs.push(eff);
+                        cur_ty = *cod;
+                    }
+                    Ty::Thunk { eff, .. } => {
+                        trailing_effs.push(eff);
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            let resolved_eff = if let Some((last_eff, earlier_effs)) = trailing_effs.split_last() {
+                if n_pats > 0 {
+                    let perf_r = self.uni.resolve_row(&performed);
+                    if !perf_r.is_pure() {
+                        return Err(Error::at(
+                            eqs[0].span,
+                            format!(
+                                "`#[test]` `{name}` earlier arrow effect row must be pure (got `{perf_r}`)"
+                            ),
+                        ));
+                    }
+                }
+                for e in earlier_effs {
+                    let er = self.uni.resolve_row(e);
+                    if !er.is_pure() {
+                        return Err(Error::at(
+                            eqs[0].span,
+                            format!(
+                                "`#[test]` `{name}` earlier arrow effect row must be pure (got `{er}`)"
+                            ),
+                        ));
+                    }
+                }
+                self.uni.resolve_row(last_eff)
+            } else {
+                self.uni.resolve_row(&performed)
+            };
+            if !matches!(resolved_eff.tail, crate::types::RowTail::Closed) {
+                return Err(Error::at(
+                    eqs[0].span,
+                    format!(
+                        "`#[test]` `{name}` must have a closed host effect row (got `{resolved_eff}`)"
+                    ),
+                ));
+            }
+            for lbl in &resolved_eff.labels {
+                let allowed_head = matches!(
+                    lbl.head.as_str(),
+                    "IO" | "Fs" | "Net" | "Clock" | "Async" | "Cancel" | "Blocking"
+                );
+                if !allowed_head || lbl.ty_arg.is_some() {
+                    return Err(Error::at(
+                        eqs[0].span,
+                        format!(
+                            "`#[test]` `{name}` cannot carry non-host effect `{}` in effect row `{resolved_eff}`",
+                            lbl.head
+                        ),
+                    ));
+                }
+                if lbl.head.as_str() != "Blocking"
+                    && (main_root_region.is_none() || lbl.arg.as_deref() != main_root_region.as_deref())
+                {
+                    return Err(Error::at(
+                        eqs[0].span,
+                        format!(
+                            "`#[test]` `{name}` host capability `{}` must use the test's single root region (got `{resolved_eff}`)",
+                            lbl.head
+                        ),
+                    ));
+                }
+            }
         }
         self.check_usage()?;
         meta.pure = erased_suffix.is_some() || self.uni.resolve_row(&performed).is_pure();
@@ -10070,6 +14562,27 @@ impl Checker {
                 }
             }
             meta.contract.params = pcs;
+            let jpl_here = !logical && self.jpl_for(&module);
+            if jpl_here {
+                if let Some(&bspan) = my_raw_blocking.first() {
+                    return Err(Error::at(
+                        bspan,
+                        "`#[profile \"jpl\"]` forbids raw `[Blocking]` operations; use `run-blocking-with-cancel` with a bounded cancel hook",
+                    ));
+                }
+                if let Some(&bspan) = my_run_blocking.first() {
+                    return Err(Error::at(
+                        bspan,
+                        "`#[profile \"jpl\"]` forbids uncancellable `run-blocking`; use `run-blocking-with-cancel`",
+                    ));
+                }
+                if let Some(&bspan) = my_run_abandon.first() {
+                    return Err(Error::at(
+                        bspan,
+                        "`#[profile \"jpl\"]` forbids `run-blocking-or-abandon`",
+                    ));
+                }
+            }
             self.verify_definition_safety(
                 &id.0,
                 &module,
@@ -10079,6 +14592,92 @@ impl Checker {
                 logical,
                 eqs[0].span,
             )?;
+            let is_diverges = self.diverges_defs.contains(id.0.as_str());
+            if is_diverges {
+                self.check_diverges_nonempty(&rest, &scheme, eqs[0].span, name)?;
+                let attrs_here = self.safety_attrs.get(id.0.as_str()).cloned().unwrap_or_default();
+                let is_cancellable = my_unguarded.is_empty() && !my_reaches;
+                if is_cancellable {
+                    self.diverges_has_cancel.insert(id.0.to_string());
+                    if let Some(entry) = self.safety_attrs.get_mut(id.0.as_str()) {
+                        entry.diverges_cancellable = true;
+                    }
+                    if let Some(facts) = self.safety_facts.get_mut(id.0.as_str()) {
+                        if !facts.iter().any(|s| s == "diverges=cancellable") {
+                            facts.push("diverges=cancellable".to_string());
+                            facts.sort();
+                        }
+                    }
+                } else {
+                    self.reaches_uncancellable_diverges.insert(id.0.to_string());
+                    let facts = self.safety_facts.entry(id.0.to_string()).or_default();
+                    if !facts.iter().any(|s| s == "diverges=uncancellable") {
+                        facts.push("diverges=uncancellable".to_string());
+                        facts.sort();
+                    }
+                }
+                if jpl_here {
+                    let has_tail = matches!(attrs_here.recursion, Some((RecursionSpec::Tail, _)));
+                    let has_const_stack = matches!(attrs_here.stack, Some((StackSpec::Constant, _)));
+                    if !(has_tail && has_const_stack && !my_reaches) {
+                        return Err(Error::at(
+                            attrs_here.diverges.unwrap_or(eqs[0].span),
+                            format!(
+                                "`#[profile \"jpl\"]` forbids plain `#[diverges]` on `{name}`: JPL Rule 2 permits `#[diverges]` only with `#[recursion \"tail\"]` and `#[stack \"constant\"]` where all tick callees terminate (or are cancellation-guarded)"
+                            ),
+                        ));
+                    }
+                }
+            } else {
+                if my_reaches {
+                    self.reaches_uncancellable_diverges.insert(id.0.to_string());
+                    self.uni.unregister_promoted_fn(id.0.as_str());
+                    let facts = self.safety_facts.entry(id.0.to_string()).or_default();
+                    if !facts.iter().any(|s| s == "diverges=uncancellable") {
+                        facts.push("diverges=uncancellable".to_string());
+                        facts.sort();
+                    }
+                    if jpl_here {
+                        return Err(Error::at(
+                            eqs[0].span,
+                            format!(
+                                "`#[profile \"jpl\"]` forbids `{name}` from reaching uncancellable `#[diverges]`"
+                            ),
+                        ));
+                    }
+                }
+                let is_corec = self.corec.contains(&(module.clone(), name.to_string()))
+                    || self.corec_proofs.contains(&(module.clone(), name.to_string()));
+                if !logical && !is_corec && !name.starts_with('$') {
+                    if let Some((measures, dec_span)) = self.decreases_attrs.get(id.0.as_str()).cloned() {
+                        self.verify_decreases_attribute(&module, name, eqs, &doms_safety, &measures, dec_span)?;
+                    } else {
+                        match self.check_termination_collecting(id, &param_ids, &body, eqs[0].span, name) {
+                            Ok(calls) => {
+                                if let Some((owner, member)) = id.0.rsplit_once('.') {
+                                    self.runtime_call_sites
+                                        .insert((owner.to_owned(), member.to_owned()), (param_ids.len(), calls));
+                                }
+                            }
+                            Err(err) => {
+                                let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[]);
+                                let display = format!("{module}.{name}");
+                                let fallback_ok = structural_proof_for(eqs, &doms_safety, &facts, eqs[0].span).is_some()
+                                    || sct_termination_proof_for(eqs, &doms_safety, &facts, &display).is_ok();
+                                if !fallback_ok {
+                                    return Err(Error::at(
+                                        eqs[0].span,
+                                        format!(
+                                            "`{name}` is not proved terminating: supply structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]` ({})",
+                                            err.message
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         if logical {
             // The logical fragment is total, pure and erased (core
@@ -10116,6 +14715,9 @@ impl Checker {
         let (owner, member) = id.0.rsplit_once('.').ok_or_else(|| {
             Error::plain("checked proof dependency caller has no defining global identity")
         })?;
+        let refs_copy = self.pending_refs.clone();
+        self.runtime_refs.insert((owner.to_owned(), member.to_owned()), refs_copy);
+        self.runtime_refs_dirty = true;
         self.logical_refs.insert(
             (owner.to_owned(), member.to_owned()),
             std::mem::take(&mut self.pending_refs),
@@ -10387,9 +14989,9 @@ impl Checker {
                 ECore::Prim(PrimOp::Nat(NatOp::Div)) => Some(("/", lhs, rhs)),
                 ECore::Prim(PrimOp::Nat(NatOp::Rem)) => Some(("%", lhs, rhs)),
                 ECore::Global(gid, _) => match gid.0.as_str() {
-                    "Data.Nat.nat-sub" => Some(("-", lhs, rhs)),
-                    "Data.Nat.nat-div" => Some(("/", lhs, rhs)),
-                    "Data.Nat.nat-rem" => Some(("%", lhs, rhs)),
+                    "data/nat.nat-sub" => Some(("-", lhs, rhs)),
+                    "data/nat.nat-div" => Some(("/", lhs, rhs)),
+                    "data/nat.nat-rem" => Some(("%", lhs, rhs)),
                     _ => None,
                 },
                 ECore::DictProj(dict, slot, _, ty) => {
@@ -10620,8 +15222,8 @@ impl Checker {
                         ECore::Ctor(gid, _) => {
                             ctor_reconstruction_origins(checker, gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
                         }
-                        ECore::Global(gid, _) if gid.0 == "Data.List.:" => {
-                            let cons_gid = GlobalId("Data.Core.Cons".into());
+                        ECore::Global(gid, _) if gid.0 == "data/list.:" => {
+                            let cons_gid = GlobalId("data/core.Cons".into());
                             ctor_reconstruction_origins(checker, &cons_gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
                         }
                         _ => Vec::new(),
@@ -10653,8 +15255,8 @@ impl Checker {
                         ECore::Ctor(gid, _) => {
                             ctor_reconstruction_origins(checker, gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
                         }
-                        ECore::Global(gid, _) if gid.0 == "Data.List.:" => {
-                            let cons_gid = GlobalId("Data.Core.Cons".into());
+                        ECore::Global(gid, _) if gid.0 == "data/list.:" => {
+                            let cons_gid = GlobalId("data/core.Cons".into());
                             ctor_reconstruction_origins(checker, &cons_gid, &flat, origins, aliases, ctors, positive_vars, depth + 1)
                         }
                         _ => return false,
@@ -10707,9 +15309,9 @@ impl Checker {
         fn ho_combinator_kind(checker: &Checker, head: &ECore) -> Option<&'static str> {
             match head {
                 ECore::Global(gid, _) => match gid.0.as_str() {
-                    "Data.List.map" | "List.map" | "map" => Some("map"),
-                    "Data.List.foldr" | "List.foldr" | "foldr" => Some("foldr"),
-                    "Data.List.foldl" | "List.foldl" | "foldl" => Some("foldl"),
+                    "data/list.map" | "list.map" | "map" => Some("map"),
+                    "data/list.foldr" | "list.foldr" | "foldr" => Some("foldr"),
+                    "data/list.foldl" | "list.foldl" | "foldl" => Some("foldl"),
                     _ => None,
                 },
                 ECore::DictProj(dict, slot, _, _) => {
@@ -10909,7 +15511,7 @@ impl Checker {
                         } else {
                             if let Some((m, n)) = g.0.rsplit_once('.') {
                                 let key = (m.to_string(), n.to_string());
-                                if checker.logical.contains(&key) {
+                                if checker.logical.contains(&key) || checker.top_schemes.contains_key(&key) {
                                     let recorded = arguments
                                         .iter()
                                         .map(|arg| {
@@ -11099,7 +15701,50 @@ impl Checker {
         let source_recursive_closures = self.source_recursive_closures.take();
         let retain_erased_proof = erased && self.native_source_proofs.requests.iter()
             .any(|proof| proof.request.owner == id);
-        let sol = self.solve_wants()?;
+        let mut recs_pre = std::mem::take(&mut self.pending_rec);
+        let fallback_span = self.uni.family_eq_span().unwrap_or_else(|| ast::Span::new(0, 0));
+        let mut sol_opt = None;
+        for _iter in 0..8 {
+            if !self.pending_optics.is_empty() {
+                let defer_on_wants = !self.wants.is_empty() || !self.uni.pending_family_eqs_empty();
+                self.resolve_pending_optic_literals(&mut body, &mut recs_pre, defer_on_wants)?;
+            }
+            self.try_drain_pending_family_eqs()?;
+            let can_defer = !self.pending_optics.is_empty() || !self.uni.pending_family_eqs_empty();
+            if can_defer {
+                if let Some(s) = self.solve_wants_or_defer()? {
+                    sol_opt = Some(s);
+                    break;
+                }
+            } else {
+                sol_opt = Some(self.solve_wants()?);
+                break;
+            }
+        }
+        let mut sol = match sol_opt {
+            Some(s) => s,
+            None => {
+                if !self.pending_optics.is_empty() {
+                    self.resolve_pending_optic_literals(&mut body, &mut recs_pre, false)?;
+                }
+                self.solve_wants()?
+            }
+        };
+        self.uni.set_defer_stuck_families(false);
+        self.drain_pending_family_eqs(fallback_span)?;
+        if !self.pending_optics.is_empty() {
+            self.resolve_pending_optic_literals(&mut body, &mut recs_pre, false)?;
+            self.drain_pending_family_eqs(fallback_span)?;
+            if !self.wants.is_empty() {
+                sol.extend(self.solve_wants()?);
+            }
+        }
+        if !self.pending_optic_combinators.is_empty() {
+            self.resolve_pending_optic_combinators(&mut body, &mut recs_pre)?;
+        }
+        for r in recs_pre {
+            self.pending_rec.push(r);
+        }
         // Evidence invalidation over mutable state: regions unify during
         // constraint solving, so the deferred staleness check runs here.
         self.check_ev_uses()?;
@@ -11162,7 +15807,8 @@ impl Checker {
             self.maybe_save_poly_repr_template(&id, &tparams_snap, &param_ids, &body, &meta);
             self.lower_represent_in_fn(&id, &mut body, &mut recs)?;
         }
-        if !erased && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body {
+        let is_diverges = self.is_opaque_diverging_id(id.0.as_str());
+        if !erased && !is_diverges && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body {
             if let Some(result) = total_result { self.remember_total_body(&id, &param_ids, result, &body); }
         }
         let mut hoisted = Vec::new();
@@ -11212,7 +15858,7 @@ impl Checker {
             || self.self_instance.is_some()
             || self.current_logical.is_some()
             || self.interface_total_bodies.contains_key(id.0.as_str());
-        if prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body && retain_erasure {
+        if !is_diverges && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body && retain_erasure {
             self.erasure_bodies.insert(id.clone(), (param_ids.clone(), body.clone()));
             self.erasure_type_params.insert(id.clone(), definition_tparams.clone());
             for unit in &hoisted {
@@ -12087,11 +16733,7 @@ impl Checker {
         match spec_term {
             ast::Term::Var(vp) => {
                 let v = self.resolve_var(vp, vp.span())?;
-                let target_mod = if vp.quals.is_empty() {
-                    v.module.clone()
-                } else {
-                    vp.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join(".")
-                };
+                let target_mod = v.module.clone();
                 let key = (target_mod.clone(), vp.name.text.clone());
                 let eq_hash = self
                     .spec_equations
@@ -14413,53 +19055,98 @@ impl Checker {
         let main_info = mains.into_iter().next();
         let mut main_exit = None;
         if let Some(main_info) = main_info {
-            if !main_info.scheme.params.is_empty() || !main_info.scheme.ctx.is_empty() {
-                return Err(Error::plain("main must have type Int or Unit ->{e} Int in the bootstrap slice"));
+            let allow_non_region_quant = main_info.scheme.quantifiers.iter().any(|q| !matches!(q.slot, QuantSlot::Region(_)));
+            if !main_info.scheme.params.is_empty()
+                || !main_info.scheme.ctx.is_empty()
+                || !main_info.scheme.val_params.is_empty()
+                || !main_info.scheme.prop_params.is_empty()
+                || !main_info.scheme.row_params.is_empty()
+                || allow_non_region_quant
+                || main_info.scheme.region_params.len() > 1
+            {
+                return Err(Error::plain(
+                    "main must have type Int, [IO r] Int, or Unit -> [e] Int (with at most one root host region `r` and no constraints)",
+                ));
             }
-            // The entry rule (decision D65): `main :: Int` is the pure
-            // entry; `main :: Unit ->{e} Int` is the effectful entry,
-            // whose declared row is the program's runtime effect
-            // envelope (foreign function interface specification
-            // section 4's accounting reaches the artifact boundary).
             let main_ty = self.uni.zonk(&main_info.scheme.ty);
-            let effectful = match &main_ty {
-                Ty::Int => false,
-                Ty::Fun(dom, _, _, cod) => {
-                    if **dom != Ty::Unit || **cod != Ty::Int {
+            let check_main_row = |row: &EffRow| -> Result<()> {
+                if !matches!(row.tail, RowTail::Closed) {
+                    return Err(Error::plain(
+                        "main's effect row must be closed (no polymorphic effect tail at the host boundary)",
+                    ));
+                }
+                for l in &row.labels {
+                    let allowed = matches!(
+                        l.head.as_str(),
+                        "IO" | "Fs" | "Net" | "Clock" | "Async" | "Cancel" | "Blocking"
+                            | "MVar" | "Channel" | "STM" | "Eval" | "Mut" | "Foreign"
+                            | "Global" | "ThreadAffine" | "Reentrant"
+                    );
+                    if !allowed {
+                        return Err(Error::plain(format!(
+                            "unhandled effect `{l}` cannot escape `main`; only root host runtime effects are provided at the entrypoint"
+                        )));
+                    }
+                }
+                Ok(())
+            };
+            enum MainEntryKind {
+                Pure,
+                FunUnit { erased: bool },
+                Thunk,
+            }
+            let entry_kind = match &main_ty {
+                Ty::Int => {
+                    if !main_info.scheme.region_params.is_empty() {
+                        return Err(Error::plain("pure `main: Int` cannot quantify a root region"));
+                    }
+                    MainEntryKind::Pure
+                }
+                Ty::Thunk { eff, inner } => {
+                    if **inner != Ty::Int {
                         return Err(Error::plain(crate::diagnostic!(
-                            "main must have type Int or Unit ->{{e}} Int in the bootstrap slice, got {}",
+                            "main must have type Int, [IO r] Int, or Unit -> [e] Int, got {}",
                             main_ty
                         )));
                     }
-                    true
+                    check_main_row(eff)?;
+                    MainEntryKind::Thunk
+                }
+                Ty::Fun(dom, mult, eff, cod) => {
+                    if **dom != Ty::Unit || **cod != Ty::Int {
+                        return Err(Error::plain(crate::diagnostic!(
+                            "main must have type Int, [IO r] Int, or Unit -> [e] Int, got {}",
+                            main_ty
+                        )));
+                    }
+                    check_main_row(eff)?;
+                    MainEntryKind::FunUnit { erased: *mult == Mult::Zero }
                 }
                 other => {
                     return Err(Error::plain(crate::diagnostic!(
-                        "main must have type Int or Unit ->{{e}} Int in the bootstrap slice, got {}",
+                        "main must have type Int, [IO r] Int, or Unit -> [e] Int, got {}",
                         other
                     )))
                 }
             };
-            // The exit adapter (mathematical `Int` slice): `main`'s
-            // result is an opaque `Int` word while the C `main` truncates its
-            // unit's word to `i32`, so the checker synthesizes
-            // `"<module>.main.exit"`, whose body converts the `main`
-            // unit's result to a machine `i64` through `cinch_int_to_i64`,
-            // and `Program.main` points at it. An effectful `main` is
-            // applied to its `Unit` argument first.
             let user_module = main_info.module.clone();
             let main_id = fn_id(&user_module, "main");
             let exit_id = GlobalId(format!("{user_module}.main.exit").into());
             let entry = crate::core::Core::Global(main_id, Vec::new());
-            let main_word = if matches!(&main_ty, Ty::Fun(_, Mult::Zero, _, _)) {
-                crate::core::Core::App(
+            let main_word = match entry_kind {
+                MainEntryKind::Pure => entry,
+                MainEntryKind::Thunk => crate::core::Core::App(
+                    Box::new(crate::core::Core::Prim(PrimOp::Force)),
+                    vec![entry],
+                ),
+                MainEntryKind::FunUnit { erased: true } => crate::core::Core::App(
                     Box::new(crate::core::Core::Prim(PrimOp::ApplyErased)),
                     vec![entry],
-                )
-            } else if effectful {
-                crate::core::Core::App(Box::new(entry), vec![crate::core::Core::Unit])
-            } else {
-                entry
+                ),
+                MainEntryKind::FunUnit { erased: false } => crate::core::Core::App(
+                    Box::new(entry),
+                    vec![crate::core::Core::Unit],
+                ),
             };
             self.fns.push(FnDef {
                 id: exit_id.clone(),
@@ -14795,7 +19482,7 @@ impl Checker {
         let mut use_contracts: Vec<crate::core::PrimUseContract> = Vec::new();
         for u in &b.uses {
             let us = self.conv_scheme(&u.ty)?;
-            if !us.params.is_empty() || !us.ctx.is_empty() {
+            if !us.params.is_empty() || !us.ctx.is_empty() || !us.quantifiers.is_empty() {
                 return Err(Error::at(
                     u.span,
                     "a `uses` entry is a foreign binding contract: monomorphic and unconstrained (foreign function interface specification section 2)",
@@ -15329,15 +20016,17 @@ impl Checker {
     /// divergence or failure. Returns the parameter count.
     fn check_foreign_envelope(&self, f: &ast::ForeignDecl, ty: &Ty) -> Result<usize> {
         let mut n = 0;
+        let mut arg_tys: Vec<&Ty> = Vec::new();
         let mut rows: Vec<&EffRow> = Vec::new();
         let mut cur = ty;
         loop {
             match cur {
-                Ty::Fun(_, m, e, b) | Ty::Pi { mult: m, eff: e, cod: b, .. } => {
+                Ty::Fun(a, m, e, b) | Ty::Pi { dom: a, mult: m, eff: e, cod: b, .. } => {
                     if *m == Mult::Zero {
                         return Err(Error::at(f.span, "a foreign argument must occupy an ABI slot"));
                     }
                     n += 1;
+                    arg_tys.push(a);
                     rows.push(e);
                     cur = b;
                 }
@@ -15347,7 +20036,7 @@ impl Checker {
         if n == 0 {
             return Err(Error::at(
                 f.span,
-                "a foreign binding has a function type (`arg -> ... ->{e} res`)",
+                "a foreign binding has a function type (`arg -> ... -> [e] res`)",
             ));
         }
         for r in &rows {
@@ -15355,6 +20044,33 @@ impl Checker {
                 return Err(Error::at(
                     f.span,
                     "a foreign binding's effect rows are closed and explicit (foreign function interface specification section 4)",
+                ));
+            }
+            if !f.is_import {
+                if let Err(reason) = self.direct_row_structural::<LocalId>(&Ty::Row((*r).clone()), &[]) {
+                    return Err(Error::at(
+                        f.span,
+                        format!(
+                            "foreign export `{}` effect row must be `Direct`: {reason}",
+                            f.name.text
+                        ),
+                    ));
+                }
+            }
+        }
+        if !f.is_import {
+            let mut leaked = Vec::new();
+            for a in &arg_tys {
+                all_regions(a, &mut leaked);
+            }
+            all_regions(cur, &mut leaked);
+            if !leaked.is_empty() {
+                return Err(Error::at(
+                    f.span,
+                    format!(
+                        "foreign export `{}` cannot mention region `{}` across the C ABI boundary",
+                        f.name.text, leaked[0]
+                    ),
                 ));
             }
         }
@@ -15456,7 +20172,7 @@ impl Checker {
         if !f.is_import && !s.obligs.is_empty() {
             return Err(Error::at(
                 f.span,
-                "a foreign export cannot have a `using` precondition: C callers cannot be statically checked to satisfy Cinch preconditions; validate the arguments in Cinch instead",
+                "a foreign export cannot have a constraint precondition: C callers cannot be statically checked to satisfy Cinch preconditions; validate the arguments in Cinch instead",
             ));
         }
         // Peel the arrow spine: parameters, per-arrow effect rows, result.
@@ -15481,7 +20197,7 @@ impl Checker {
         if arg_tys.is_empty() {
             return Err(Error::at(
                 f.span,
-                "a foreign binding has a function type (`arg -> ... ->{e} res`)",
+                "a foreign binding has a function type (`arg -> ... -> [e] res`)",
             ));
         }
         // Effect honesty (section 4): every declared row is closed and
@@ -15492,6 +20208,33 @@ impl Checker {
                 return Err(Error::at(
                     f.span,
                     "a foreign binding's effect rows are closed and explicit (foreign function interface specification section 4)",
+                ));
+            }
+            if !f.is_import {
+                if let Err(reason) = self.direct_row_structural::<LocalId>(&Ty::Row((*r).clone()), &[]) {
+                    return Err(Error::at(
+                        f.span,
+                        format!(
+                            "foreign export `{}` effect row must be `Direct`: {reason}",
+                            f.name.text
+                        ),
+                    ));
+                }
+            }
+        }
+        if !f.is_import {
+            let mut leaked = Vec::new();
+            for a in &arg_tys {
+                all_regions(a, &mut leaked);
+            }
+            all_regions(cur, &mut leaked);
+            if !leaked.is_empty() {
+                return Err(Error::at(
+                    f.span,
+                    format!(
+                        "foreign export `{}` cannot mention region `{}` across the C ABI boundary",
+                        f.name.text, leaked[0]
+                    ),
                 ));
             }
         }
@@ -15639,6 +20382,7 @@ impl Checker {
             abi: "ccall".to_string(),
             external: f.symbol.clone(),
             ty: render_scheme(&Scheme {
+                quantifiers: Vec::new(),
                 evidence_params: Vec::new(),
                 con_params: Vec::new(),
                 obligs: s.obligs.clone(),
@@ -16087,6 +20831,8 @@ use crate::core::{InlineHint, UnrollHint};
 pub(crate) enum AttrSite {
     /// A `data`, `record` or `codata` declaration.
     TypeDecl,
+    /// An `effect` declaration.
+    EffectDecl,
     /// A function declaration: a value signature or a top-level equation.
     FnDecl,
     /// A `foreign` import or export declaration.
@@ -16143,6 +20889,8 @@ impl AttrSite {
                 }
                 _ => "`#[repr(...)]` attaches to a `data` or `record` declaration or to a field of a `repr(C)` record (attribute annotations specification section 4.1)".to_string(),
             },
+            "derive" => "`#[derive(...)]` attaches to a `data` or `record` declaration".to_string(),
+            "direct" => "`#[direct]` attaches only to an `effect` declaration whose handlers are tail-resumptive".to_string(),
             other => format!("`#[{other}]` is not admitted at this position (attribute annotations specification section 1.1)"),
         }
     }
@@ -16322,12 +21070,17 @@ pub(crate) struct AttrSet {
     /// The P20 safety assertions (attribute annotations specification
     /// section 10), verified at the definition.
     pub safety: SafetySet,
+    /// M1.2c: `#[decreases(e1, ...)]` termination measure expressions.
+    pub decreases: Option<(Vec<ast::Term>, ast::Span)>,
     /// The by-value aggregate ABI spelling at a foreign declaration.
     pub foreign_abi: ForeignAbi,
     /// Declaration-level `#[global-allocator("alloc"|"free"|"realloc")]` hook.
     pub global_alloc: Option<(GlobalAllocHook, ast::Span)>,
     /// Storage class and optional alignment for a `static` declaration.
     pub static_decl: StaticAttr,
+    /// `#[direct]` on an `effect` declaration: guarantees all handlers of this
+    /// effect are tail-resumptive (`resume` in tail position at most once).
+    pub direct: bool,
 }
 
 /// The raw argument text of one attribute: the parenthesized list, or
@@ -16335,6 +21088,59 @@ pub(crate) struct AttrSet {
 fn arg_text(args: &str) -> &str {
     let t = args.trim();
     t.strip_prefix('=').unwrap_or(t).trim()
+}
+
+/// Parse `#[decreases(e1, e2, ...)]` comma-separated measure expressions.
+fn parse_decreases_args(a: &crate::ast::Attribute) -> Result<Vec<ast::Term>> {
+    let raw = arg_text(a.args.as_deref().unwrap_or(""));
+    if raw.is_empty() {
+        return Err(Error::at(
+            a.span,
+            "`#[decreases(...)]` requires at least one measure expression (e.g. `#[decreases(n - k)]` or `#[decreases(m, n)]`)",
+        ));
+    }
+    let toks = crate::lexer::lex(raw)?;
+    let mut parts: Vec<Vec<crate::lexer::Token>> = Vec::new();
+    let mut cur = Vec::new();
+    let mut depth = 0usize;
+    for t in toks {
+        match &t.tok {
+            crate::lexer::Tok::Eof => break,
+            crate::lexer::Tok::LParen
+            | crate::lexer::Tok::LBracket
+            | crate::lexer::Tok::LBrace => {
+                depth += 1;
+                cur.push(t);
+            }
+            crate::lexer::Tok::RParen
+            | crate::lexer::Tok::RBracket
+            | crate::lexer::Tok::RBrace => {
+                depth = depth.saturating_sub(1);
+                cur.push(t);
+            }
+            crate::lexer::Tok::Comma if depth == 0 => {
+                parts.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(t),
+        }
+    }
+    if !cur.is_empty() || parts.is_empty() {
+        parts.push(cur);
+    }
+    let fix = crate::parser::FixityTable::default();
+    let mut terms = Vec::with_capacity(parts.len());
+    for slice in parts {
+        if slice.is_empty() {
+            return Err(Error::at(
+                a.span,
+                "`#[decreases(...)]` has an empty measure expression component",
+            ));
+        }
+        let term = crate::parser::parse_term_tokens(&slice, &fix)
+            .map_err(|e| Error::at(a.span, format!("invalid `#[decreases]` measure: {}", e.message)))?;
+        terms.push(term);
+    }
+    Ok(terms)
 }
 
 fn parse_static_align(raw: &str, span: ast::Span) -> Result<u32> {
@@ -16682,6 +21488,9 @@ pub(crate) struct SafetySet {
     pub no_macros: Option<ast::Span>,
     pub no_raw_ptr: Option<ast::Span>,
     pub deny_warnings: Option<ast::Span>,
+    pub diverges: Option<ast::Span>,
+    pub diverges_cancellable: bool,
+    pub test: bool,
 }
 
 impl SafetySet {
@@ -16736,6 +21545,10 @@ impl SafetySet {
                 no_arg(a)?;
                 self.deny_warnings = Some(span);
             }
+            "diverges" => {
+                no_arg(a)?;
+                self.diverges = Some(span);
+            }
             other => {
                 return Err(Error::at(
                     span,
@@ -16758,6 +21571,8 @@ impl SafetySet {
             && self.no_macros.is_none()
             && self.no_raw_ptr.is_none()
             && self.deny_warnings.is_none()
+            && self.diverges.is_none()
+            && !self.test
     }
 
     /// Merge a second attachment position's assertions onto the
@@ -16808,6 +21623,9 @@ impl SafetySet {
         take0!(no_macros, "#[no-macros]");
         take0!(no_raw_ptr, "#[no-raw-ptr]");
         take0!(deny_warnings, "#[deny-warnings]");
+        take0!(diverges, "#[diverges]");
+        self.diverges_cancellable |= other.diverges_cancellable;
+        self.test |= other.test;
         Ok(())
     }
 
@@ -16858,6 +21676,12 @@ impl SafetySet {
         }
         if self.deny_warnings.is_some() {
             out.push("deny-warnings".to_string());
+        }
+        if self.diverges.is_some() {
+            out.push("diverges".to_string());
+            if self.diverges_cancellable {
+                out.push("diverges=cancellable".to_string());
+            }
         }
         out
     }
@@ -18217,7 +23041,9 @@ impl<'a> FactWalk<'a> {
             }
             ast::Term::CapApply { head, supplies, .. } => {
                 for (_, v) in supplies {
-                    self.walk_child(v);
+                    if let Some(t) = v.as_term() {
+                        self.walk_child(t);
+                    }
                 }
                 let saved = self.tail;
                 self.walk_term(head);
@@ -19062,7 +23888,7 @@ impl<'a> AllocWalk<'a> {
             }
             ast::Term::WithRepr { body, .. } => self.walk_term(body),
             ast::Term::CapApply { head, supplies, .. } => {
-                let mut seq: Vec<AllocExpr> = supplies.iter().map(|(_, v)| self.walk_term(v)).collect();
+                let mut seq: Vec<AllocExpr> = supplies.iter().filter_map(|(_, v)| v.as_term().map(|t| self.walk_term(t))).collect();
                 seq.push(self.walk_term(head));
                 AllocExpr::Seq(seq)
             }
@@ -19335,7 +24161,7 @@ fn term_uses_var(t: &ast::Term, name: &str) -> bool {
         }
         ast::Term::WithRepr { body, .. } => term_uses_var(body, name),
         ast::Term::CapApply { head, supplies, .. } => {
-            term_uses_var(head, name) || supplies.iter().any(|(_, v)| term_uses_var(v, name))
+            term_uses_var(head, name) || supplies.iter().any(|(_, v)| v.as_term().is_some_and(|t| term_uses_var(t, name)))
         }
     }
 }
@@ -19527,7 +24353,9 @@ fn collect_var_uses(t: &ast::Term, out: &mut HashSet<String>) {
         ast::Term::CapApply { head, supplies, .. } => {
             collect_var_uses(head, out);
             for (_, v) in supplies {
-                collect_var_uses(v, out);
+                if let Some(t) = v.as_term() {
+                    collect_var_uses(t, out);
+                }
             }
         }
         _ => {}
@@ -20026,7 +24854,7 @@ impl<'a> FipWalk<'a> {
             }
             ast::Term::WithRepr { body, .. } => self.walk_term(body),
             ast::Term::CapApply { head, supplies, .. } => {
-                let mut seq: Vec<FipNode> = supplies.iter().map(|(_, v)| self.walk_term(v)).collect();
+                let mut seq: Vec<FipNode> = supplies.iter().filter_map(|(_, v)| v.as_term().map(|t| self.walk_term(t))).collect();
                 seq.push(self.walk_term(head));
                 FipNode::Seq(seq)
             }
@@ -21087,6 +25915,22 @@ impl Checker {
         if jpl {
             fact_strings.push("profile=jpl".to_string());
         }
+        if self.diverges_has_cancel.contains(key) {
+            fact_strings.push("diverges=cancellable".to_string());
+        } else if self.reaches_uncancellable_diverges.contains(key)
+            || self.diverges_defs.contains(key)
+        {
+            fact_strings.push("diverges=uncancellable".to_string());
+        }
+        if let Some(existing) = self.safety_facts.get(key) {
+            for s in existing {
+                if (s == "diverges=cancellable" || s == "diverges=uncancellable")
+                    && !fact_strings.iter().any(|x| x == s)
+                {
+                    fact_strings.push(s.clone());
+                }
+            }
+        }
         fact_strings.sort();
         fact_strings.dedup();
         self.safety_records.push(SafetyRecord {
@@ -21317,7 +26161,9 @@ impl Checker {
             ast::Term::CapApply { head, supplies, .. } => {
                 self.for_each_span(head, f);
                 for (_, e) in supplies {
-                    self.for_each_span(e, f);
+                    if let Some(t) = e.as_term() {
+                        self.for_each_span(t, f);
+                    }
                 }
             }
             ast::Term::QuoteBlock { body, span, .. } => {
@@ -21405,7 +26251,7 @@ fn lookup_callee_facts<'a>(
     known_facts: &'a HashMap<String, Vec<String>>,
 ) -> Option<&'a [String]> {
     if !quals.is_empty() {
-        let q = format!("{}.{callee}", quals.join("."));
+        let q = format!("{}.{callee}", quals.join("/"));
         if let Some(f) = known_facts.get(&q) {
             return Some(f.as_slice());
         }
@@ -22318,20 +27164,47 @@ fn pats_cover(a: &ast::Pat, b: &ast::Pat) -> bool {
                 && aa.iter().zip(ab.iter()).all(|(x, y)| pats_cover(x, y))
         }
         (Pat::Record { con: pa, fields: fa, rest: ra, .. }, Pat::Record { con: pb, fields: fb, rest: rb, .. }) => {
-            pa.parts() == pb.parts()
-                && ra == rb
-                && fa.len() == fb.len()
-                && fa.iter().zip(fb.iter()).all(|(a, b)| match (a, b) {
-                    (ast::PatRecordField::Field(na, xa), ast::PatRecordField::Field(nb, xb)) => {
-                        na.text == nb.text
-                            && match (xa, xb) {
-                                (Some(px), Some(py)) => pats_cover(px, py),
-                                (None, None) => true,
-                                _ => false,
-                            }
+            if pa.parts() != pb.parts() {
+                return false;
+            }
+            let mut map_a: HashMap<&str, Pat> = HashMap::new();
+            for f in fa {
+                let ast::PatRecordField::Field(n, opt) = f else { return false };
+                map_a.insert(
+                    n.text.as_str(),
+                    opt.clone().unwrap_or_else(|| Pat::Var(n.clone(), n.span)),
+                );
+            }
+            let mut map_b: HashMap<&str, Pat> = HashMap::new();
+            for f in fb {
+                let ast::PatRecordField::Field(n, opt) = f else { return false };
+                map_b.insert(
+                    n.text.as_str(),
+                    opt.clone().unwrap_or_else(|| Pat::Var(n.clone(), n.span)),
+                );
+            }
+            for (k, pat_a) in &map_a {
+                match map_b.get(k) {
+                    Some(pat_b) => {
+                        if !pats_cover(pat_a, pat_b) {
+                            return false;
+                        }
                     }
-                    _ => false,
-                })
+                    None => {
+                        if !*rb || !matches!(pat_a, Pat::Var(..) | Pat::Wild(_)) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            if !*ra && !*rb {
+                for k in map_b.keys() {
+                    if !map_a.contains_key(k) {
+                        return false;
+                    }
+                }
+            }
+            true
         }
         (Pat::Tuple(aa, _), Pat::Tuple(ab, _)) | (Pat::List(aa, _), Pat::List(ab, _)) => {
             aa.len() == ab.len() && aa.iter().zip(ab.iter()).all(|(x, y)| pats_cover(x, y))
@@ -24300,45 +29173,82 @@ fn higher_kinded_parameters(names: &[String], kinds: &[ParamKind]) -> Vec<(Strin
 
 fn render_scheme(s: &Scheme) -> String {
     let mut out = String::new();
-    let all: Vec<String> = s
-        .params
+    let synced;
+    let qs = if s.quantifiers.is_empty() {
+        synced = s.clone().sync_legacy_quantifiers();
+        &synced.quantifiers
+    } else {
+        &s.quantifiers
+    };
+    let all: Vec<String> = qs
         .iter()
-        .map(|name| match s.con_params.iter().find(|(n, _)| n == name) {
-            Some((_, arity)) => format!("({name} :: {})", vec!["Type"; arity + 1].join(" -> ")),
-            None => name.clone().to_string(),
+        .filter_map(|q| {
+            let wrap = |inner: String| {
+                if q.specificity == Specificity::Inferred {
+                    format!("{{{inner}}}")
+                } else {
+                    format!("({inner})")
+                }
+            };
+            match q.slot {
+                QuantSlot::Type(_) | QuantSlot::Row(_) | QuantSlot::Region(_) => {
+                    if q.specificity == Specificity::Inferred {
+                        Some(format!("{{{}}}", q.name))
+                    } else {
+                        Some(q.name.clone())
+                    }
+                }
+                QuantSlot::Con(i) => {
+                    let arity = s.con_params.get(i).map(|(_, a)| *a).unwrap_or(0);
+                    Some(wrap(format!("{}: {}", q.name, vec!["Type"; arity + 1].join(" -> "))))
+                }
+                QuantSlot::Idx(i) => s.idx_params.get(i).map(|p| match p {
+                    IxParam::Val(n, t) => wrap(format!("{n}: {t}")),
+                    IxParam::Prop(n) => wrap(format!("{n}: Prop")),
+                }),
+                QuantSlot::Val(i) => s.val_params.get(i).map(|(n, t)| wrap(format!("{n}: {t}"))),
+                QuantSlot::Prop(i) => s.prop_params.get(i).map(|n| wrap(format!("{n}: Prop"))),
+            }
         })
-        .chain(s.idx_params.iter().map(|p| match p {
-            IxParam::Val(n, t) => format!("({n} :: {t})"),
-            IxParam::Prop(n) => format!("({n} :: Prop)"),
-        }))
-        .chain(s.val_params.iter().map(|(n, t)| format!("({n} :: {t})")))
-        .chain(s.prop_params.iter().map(|n| format!("({n} :: Prop)")))
-        .chain(s.row_params.iter().cloned())
-        .chain(s.region_params.iter().cloned())
         .collect();
     if !all.is_empty() {
         out.push_str("forall ");
-        for p in all {
-            out.push_str(&p);
-            out.push(' ');
-        }
+        out.push_str(&all.join(" "));
         out.push_str(". ");
     }
     let (ty, obligs) = interface_arg_binders(s);
     if !s.ctx.is_empty() || !obligs.is_empty() {
-        out.push_str("using (");
-        let mut items: Vec<String> = s.ctx.iter().map(|(n, c)| format!("{n} :: {c}")).collect();
+        let mut items: Vec<String> = s
+            .ctx
+            .iter()
+            .map(|(n, c)| {
+                if n.is_empty() || n == "_" {
+                    c.to_string()
+                } else {
+                    format!("{n}: {c}")
+                }
+            })
+            .collect();
         items.extend(obligs.iter().map(|o| match o {
             PropOblig::Pred(p) => p.to_string(),
             PropOblig::Preserves { method, pred } => format!("Preserves ({method}) {pred}"),
         }));
-        for (i, item) in items.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
+        if items.len() == 1
+            && obligs.is_empty()
+            && s.ctx.first().is_some_and(|(n, _)| n.is_empty() || n == "_")
+        {
+            out.push_str(&items[0]);
+            out.push_str(" => ");
+        } else {
+            out.push('(');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(item);
             }
-            out.push_str(item);
+            out.push_str(") => ");
         }
-        out.push_str(") => ");
     }
     out.push_str(&ty.to_string());
     out
@@ -24397,9 +29307,10 @@ mod interface_scheme_tests {
     use super::*;
 
     fn read_scheme(source: &str) -> Scheme {
-        let source = format!("module Contract where\n  f :: {source}\n");
+        let source = format!("module Contract\n  f: {source}\n");
         let tokens = crate::layout::layout(crate::lexer::lex(&source).unwrap()).unwrap();
-        let parsed = crate::parser::parse_module(&tokens, &crate::parser::FixityTable::new()).unwrap();
+        let parsed = crate::parser::parse_module(&tokens, &crate::parser::FixityTable::new())
+            .unwrap_or_else(|e| panic!("parse failed on `{source}`: {e:?}"));
         let ty = parsed.module.decls.iter().find_map(|d| match d {
             ast::Decl::ValueSig { ty, .. } => Some(ty),
             _ => None,
@@ -24409,9 +29320,10 @@ mod interface_scheme_tests {
 
     #[test]
     fn exported_preconditions_round_trip_with_their_argument_positions() {
-        let original = read_scheme("using (0 <= x, x < y) => (x :: I64) -> (y :: I64) -> I64");
+        let original = read_scheme("(0 <= x, x < y) => (x: I64) -> (y: I64) -> I64");
         let rendered = render_scheme(&original);
-        assert!(rendered.contains("using ("), "{rendered}");
+        assert!(rendered.contains("=>"), "{rendered}");
+        assert!(!rendered.contains("using ("), "{rendered}");
         assert!(!rendered.contains('$'), "internal argument names escaped: {rendered}");
         let back = read_scheme(&rendered);
         assert_eq!(original.obligs, back.obligs, "{rendered}");
@@ -24420,9 +29332,9 @@ mod interface_scheme_tests {
 
     #[test]
     fn precondition_argument_names_do_not_capture_type_parameters() {
-        let original = read_scheme("forall arg0 . using (0 <= x) => (x :: I64) -> arg0 -> arg0");
+        let original = read_scheme("forall arg0. 0 <= x => (x: I64) -> arg0 -> arg0");
         let rendered = render_scheme(&original);
-        assert!(rendered.contains("arg0x :: I64"), "{rendered}");
+        assert!(rendered.contains("arg0x: I64"), "{rendered}");
         let back = read_scheme(&rendered);
         assert_eq!(original.params, back.params);
         assert_eq!(original.obligs, back.obligs);
@@ -24442,15 +29354,43 @@ mod interface_scheme_tests {
 
     #[test]
     fn repeated_member_binders_retain_their_own_inferred_kinds() {
-        let source = "module Main where
-  signature Carry t where
-    carry-first :: forall f a. t -> f a -> f a
-    carry-second :: forall f a. t -> f a -> f a
-    carry-scalar :: forall f. t -> f -> f
-  main :: Int
+        let source = "module Category/Traversable
+  signature Applicative f
+    pure: a -> f a
+  signature Traversable t
+    sequence: Applicative f => t (f a) -> f (t a)
+
+module Main
+  import Category/Traversable
+  signature Carry t
+    carry-first: forall f a. t -> f a -> f a
+    carry-second: forall f a. t -> f a -> f a
+    carry-scalar: forall f. t -> f -> f
+  main: Int
   main = 0
 ";
-        let (_, interfaces) = crate::driver::check_sources_ifaces(source, "member-kinds.cinch").unwrap();
+        let fix = crate::parser::FixityTable::new();
+        let prelude_src = "export id-prelude\nid-prelude: Int -> Int\nid-prelude x = x\n";
+        let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src).unwrap()).unwrap();
+        let prelude_parsed = crate::parser::parse_modules_with_root(
+            &prelude_toks,
+            "prelude",
+            &fix,
+            &HashMap::new(),
+        ).unwrap();
+        let tokens = crate::layout::layout(crate::lexer::lex(source).unwrap()).unwrap();
+        let parsed = crate::parser::parse_modules(&tokens, &fix, &prelude_parsed.exported_fixities).unwrap();
+        let profile = crate::core::TargetProfile::native();
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["Main".to_string()];
+        let (_, interfaces, _, _) = check_program_multi_full(
+            &prelude_parsed.modules,
+            &parsed.modules,
+            &HashMap::new(),
+            &scx,
+            &[],
+            &profile,
+        ).unwrap();
         let member = |module: &str, class: &str, method: &str| {
             interfaces.iter().find(|iface| iface.module == module).unwrap()
                 .exports.signatures.iter().find(|signature| signature.name == class).unwrap()
@@ -24458,22 +29398,110 @@ mod interface_scheme_tests {
         };
         for name in ["carry-first", "carry-second"] {
             let scheme = &member("Main", "Carry", name).scheme;
-            assert!(scheme.contains("(f :: Type -> Type)"), "{scheme}");
+            assert!(scheme.contains("(f: Type -> Type)"), "{scheme}");
         }
         let scalar = &member("Main", "Carry", "carry-scalar").scheme;
-        assert!(scalar.contains("(f :: Type)"), "{scalar}");
-        let sequence = &member("Category.Traversable", "Traversable", "sequence").scheme;
-        assert!(sequence.contains("(f :: Type -> Type)"), "{sequence}");
+        assert!(scalar.contains("(f: Type)"), "{scalar}");
+        let sequence = &member("Category/Traversable", "Traversable", "sequence").scheme;
+        assert!(sequence.contains("(f: Type -> Type)"), "{sequence}");
     }
 
     #[test]
     fn higher_kinded_parameter_annotations_survive_interface_rendering() {
-        let original = read_scheme("forall (f :: Type -> Type) a . f a -> f a");
+        let original = read_scheme("forall (f: Type -> Type) a. f a -> f a");
         let rendered = render_scheme(&original);
-        assert!(rendered.contains("f :: Type -> Type"), "{rendered}");
+        assert!(rendered.contains("f: Type -> Type"), "{rendered}");
         let back = read_scheme(&rendered);
         assert_eq!(original.con_params, back.con_params, "{rendered}");
         assert_eq!(original.ty, back.ty, "{rendered}");
+    }
+
+    #[test]
+    fn unnamed_constraints_and_inferred_binders_round_trip_without_colon_prefix() {
+        let mut unnamed_scheme = Scheme::mono(Ty::funs(
+            &[Ty::Param("a".into()), Ty::Param("a".into())],
+            Ty::Bool,
+        ));
+        unnamed_scheme.params.push("a".into());
+        unnamed_scheme.ctx.push((
+            String::new(),
+            ClassApp {
+                class: "Eq".into(),
+                args: vec![Ty::Param("a".into())],
+            },
+        ));
+        unnamed_scheme = unnamed_scheme.sync_legacy_quantifiers();
+        let rendered_unnamed = render_scheme(&unnamed_scheme);
+        assert!(
+            rendered_unnamed.contains("Eq a =>"),
+            "expected bare unnamed constraint `Eq a =>`, got: {rendered_unnamed}"
+        );
+        assert!(
+            !rendered_unnamed.contains("(: ") && !rendered_unnamed.contains("::"),
+            "invalid constraint syntax in rendered scheme: {rendered_unnamed}"
+        );
+
+        let src = "\
+module Main
+  signature Eq a
+    eq: a -> a -> Bool
+  cmp: Eq a => a -> a -> Bool
+  cmp x y = eq x y
+  pick: forall {a} (b: Type). Eq b => a -> b -> a
+  pick x y = x
+  main: Int
+  main = 0
+";
+        let fix = crate::parser::FixityTable::new();
+        let prelude_src = "export id-p\nid-p: Int -> Int\nid-p x = x\n";
+        let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src).unwrap()).unwrap();
+        let prelude_parsed = crate::parser::parse_modules_with_root(
+            &prelude_toks,
+            "prelude",
+            &fix,
+            &HashMap::new(),
+        )
+        .unwrap();
+        let toks = crate::layout::layout(crate::lexer::lex(src).unwrap()).unwrap();
+        let parsed = crate::parser::parse_modules(&toks, &fix, &prelude_parsed.exported_fixities).unwrap();
+        let profile = crate::core::TargetProfile::native();
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["Main".to_string()];
+        let (_, ifaces, _, _) = check_program_multi_full(
+            &prelude_parsed.modules,
+            &parsed.modules,
+            &HashMap::new(),
+            &scx,
+            &[],
+            &profile,
+        )
+        .unwrap();
+        let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
+        let cmp_scheme = &iface
+            .exports
+            .values
+            .iter()
+            .find(|v| v.name == "cmp")
+            .unwrap()
+            .resolved
+            .as_ref()
+            .unwrap()
+            .scheme;
+        assert!(!cmp_scheme.contains("(: ") && !cmp_scheme.contains("::"), "{cmp_scheme}");
+        assert!(cmp_scheme.contains("Main.Eq a =>"), "{cmp_scheme}");
+        let pick_scheme = &iface
+            .exports
+            .values
+            .iter()
+            .find(|v| v.name == "pick")
+            .unwrap()
+            .resolved
+            .as_ref()
+            .unwrap()
+            .scheme;
+        assert!(pick_scheme.contains("{a: Type}"), "{pick_scheme}");
+        assert!(pick_scheme.contains("(b: Type)"), "{pick_scheme}");
+        assert!(!pick_scheme.contains("(: ") && !pick_scheme.contains("::"), "{pick_scheme}");
     }
 }
 
@@ -24482,7 +29510,7 @@ fn imports_of(m: &ast::Module) -> Vec<String> {
     m.decls
         .iter()
         .filter_map(|d| match d {
-            ast::Decl::Import(i) => Some(i.path.parts().join(".")),
+            ast::Decl::Import(i) => Some(i.path.parts().join("/")),
             _ => None,
         })
         .collect()
@@ -24503,10 +29531,10 @@ fn target_view(m: &ast::Module, _profile: &crate::core::TargetProfile) -> Result
 
 fn _unused_export_retained(export: &ast::ExportDecl, dropped: &[String]) -> bool {
     export.items.iter().any(|item| match item {
-        ast::ExportItem::Module(q) => !dropped.iter().any(|m| m == &q.parts().join(".")),
+        ast::ExportItem::Module(q) => !dropped.iter().any(|m| m == &q.parts().join("/")),
         ast::ExportItem::Member(path) => {
             let parts = path.parts();
-            let qual = parts[..parts.len().saturating_sub(1)].join(".");
+            let qual = parts[..parts.len().saturating_sub(1)].join("/");
             !dropped.iter().any(|m| m == &qual)
         }
         ast::ExportItem::Name(_) => true,
@@ -24514,10 +29542,10 @@ fn _unused_export_retained(export: &ast::ExportDecl, dropped: &[String]) -> bool
 }
 
 /// The name a declaration defines, and whether it defines one at all. A
-/// signature is not a definition: `f :: T` declares the name its equation
+/// signature is not a definition: `f : T` declares the name its equation
 /// defines, so the pair is one definition, not two.
 fn ti_or_di_name(path: &ast::ConPath) -> String {
-    path.parts().join(".")
+    path.parts().join("/")
 }
 
 fn desugar_family_pat_vars(ty: &mut ast::Type, pat_vars: &mut Vec<String>, wild_counter: &mut usize) {
@@ -24863,23 +29891,8 @@ impl Checker {
         let pending = std::mem::take(&mut self.pending_instance_heads);
         for (module, inst) in pending {
             self.build_scope(&module, false);
-            let notes_start = self.kind_constraints.borrow().len();
-            let params: Vec<String> = inst.params.iter().map(|p| p.text.clone()).collect();
-            let mut ctx: Vec<InstCtx> = Vec::new();
-            for c in &inst.ctx {
-                match self.conv_oblig(c, &params) {
-                    Ok(ConvOblig::Class(n, app)) => ctx.push(InstCtx::Dict(n, app)),
-                    Ok(ConvOblig::Prop(o)) => ctx.push(InstCtx::Oblig(o)),
-                    Err(e) => {
-                        if self.drop_embedded_head(&module, &inst) {
-                            continue;
-                        }
-                        return Err(e);
-                    }
-                }
-            }
-            let (class, args) = match self.class_app_of(&inst.target, &params) {
-                Ok(x) => x,
+            let resolved = match self.resolve_instance_header(&inst) {
+                Ok(r) => r,
                 Err(e) => {
                     if self.drop_embedded_head(&module, &inst) {
                         continue;
@@ -24887,7 +29900,10 @@ impl Checker {
                     return Err(e);
                 }
             };
-            let head_notes = self.kind_constraints.borrow()[notes_start..].to_vec();
+            let params = resolved.params.clone();
+            let ctx = resolved.ctx.clone();
+            let class = resolved.class.clone();
+            let args = resolved.args.clone();
             if class == "Copy" {
                 return Err(Error::at(
                     inst.span,
@@ -24982,6 +29998,10 @@ impl Checker {
                 module: module.clone(),
                 name: inst_name,
                 params,
+                val_params: resolved.val_params.clone(),
+                prop_params: resolved.prop_params.clone(),
+                row_params: resolved.row_params.clone(),
+                region_params: resolved.region_params.clone(),
                 ctx,
                 target: ClassApp { class: class.clone(), args },
                 base_id,
@@ -24993,7 +30013,7 @@ impl Checker {
                 method_obligs,
                 method_contracts,
             };
-            self.remember_interface_instance(&inst, &info, &head_notes);
+            self.remember_interface_instance(&inst, &info, &resolved);
             self.register_instance(info);
         }
         let via_checks = std::mem::take(&mut *self.pending_via_checks.borrow_mut());
@@ -25070,8 +30090,7 @@ impl Checker {
                 }
             }
         }
-        let rows = HashMap::new();
-        let regs = HashMap::new();
+        let mut reg_counter = 0usize;
         for (a, first) in self.instance_list.iter().enumerate() {
             if first.base || !first.implicit {
                 continue;
@@ -25105,12 +30124,46 @@ impl Checker {
                 for param in &first.params {
                     map_a.insert(param.clone(), self.uni.fresh());
                 }
+                for (param, _) in &first.val_params {
+                    map_a.insert(param.clone(), self.uni.fresh_idx());
+                }
+                for param in &first.prop_params {
+                    map_a.insert(param.clone(), self.uni.fresh_prop());
+                }
+                let mut rows_a: HashMap<String, RowTail> = HashMap::new();
+                for param in &first.row_params {
+                    rows_a.insert(param.clone(), self.uni.fresh_row().tail);
+                }
+                let mut regs_a: HashMap<String, String> = HashMap::new();
+                for param in &first.region_params {
+                    reg_counter += 1;
+                    let fr = format!("{param}#coh_a_{reg_counter}");
+                    self.uni.note_flex_region(fr.as_str());
+                    regs_a.insert(param.clone(), fr);
+                }
                 let mut map_b: HashMap<String, Ty> = HashMap::new();
                 for param in &second.params {
                     map_b.insert(param.clone(), self.uni.fresh());
                 }
-                let ca = Checker::subst_full_class(&first.target, &map_a, &rows, &regs);
-                let cb = Checker::subst_full_class(&second.target, &map_b, &rows, &regs);
+                for (param, _) in &second.val_params {
+                    map_b.insert(param.clone(), self.uni.fresh_idx());
+                }
+                for param in &second.prop_params {
+                    map_b.insert(param.clone(), self.uni.fresh_prop());
+                }
+                let mut rows_b: HashMap<String, RowTail> = HashMap::new();
+                for param in &second.row_params {
+                    rows_b.insert(param.clone(), self.uni.fresh_row().tail);
+                }
+                let mut regs_b: HashMap<String, String> = HashMap::new();
+                for param in &second.region_params {
+                    reg_counter += 1;
+                    let fr = format!("{param}#coh_b_{reg_counter}");
+                    self.uni.note_flex_region(fr.as_str());
+                    regs_b.insert(param.clone(), fr);
+                }
+                let ca = Checker::subst_full_class(&first.target, &map_a, &rows_a, &regs_a);
+                let cb = Checker::subst_full_class(&second.target, &map_b, &rows_b, &regs_b);
                 let conflict = self.uni.unify(
                     &Ty::Adt(ca.class.into(), ca.args),
                     &Ty::Adt(cb.class.into(), cb.args),
@@ -25141,6 +30194,7 @@ impl Checker {
                 kind: match kind {
                     ParamKind::Type => "Type".to_string(),
                     ParamKind::Region => "Region".to_string(),
+                    ParamKind::Row => "Row".to_string(),
                     ParamKind::Val(ty) | ParamKind::Data(ty) => ty.to_string(),
                     ParamKind::Prop => "Prop".to_string(),
                     ParamKind::Con(n) => vec!["Type"; n + 1].join(" -> "),
@@ -25310,6 +30364,17 @@ impl Checker {
         for (name, target) in &surface {
             aliases.entry((target.module.as_str(), target.name.as_str())).or_default().push(name);
         }
+        let mut exported_type_aliases: Vec<JsonValue> = Vec::new();
+        let render_param_kind = |k: &ParamKind| -> String {
+            match k {
+                ParamKind::Type => "Type".to_string(),
+                ParamKind::Region => "Region".to_string(),
+                ParamKind::Row => "Row".to_string(),
+                ParamKind::Val(t) | ParamKind::Data(t) => t.to_string(),
+                ParamKind::Prop => "Prop".to_string(),
+                ParamKind::Con(n) => vec!["Type"; *n + 1].join(" -> "),
+            }
+        };
         for (local, d) in &surface {
             // Until the interface carries checked transfer obligations, a
             // direct forwarding helper is callable only from source.
@@ -25325,14 +30390,14 @@ impl Checker {
                             .unwrap_or_else(|| render_scheme(&v.scheme));
                         let is_array_or_kernel_export = !matches!(
                             module,
-                            "Prelude" | "Data.Core" | "Data.Array" | "Data.Array.Packed" | "Data.Tensor" | "Data.Columnar"
+                            "prelude" | "data/core" | "data/array" | "data/array/packed" | "data/tensor" | "data/columnar"
                         ) && (scheme.contains("Kernel ")
                             || scheme.contains("View1 ")
                             || scheme.contains("View2 ")
                             || scheme.contains("View3 ")
                             || scheme.contains("NDView ")
                             || scheme.contains("Device")
-                            || (scheme.contains("Array ") && !module.starts_with("Data.")));
+                            || (scheme.contains("Array ") && !module.starts_with("data/")));
                         let kernel = if is_array_or_kernel_export {
                             let info = crate::array_ir::analyze_scheme_kernel_eligibility(&scheme, None, None);
                             Some(crate::interface::KernelEligibilityExport {
@@ -25574,7 +30639,51 @@ impl Checker {
                     capability: false,
                     share: false,
                 });
+            } else if let Some(ta) = self
+                .qualified_type_aliases
+                .get(&(d.module.clone(), d.name.clone()))
+            {
+                let expanded = self
+                    .expanded_type_aliases
+                    .borrow()
+                    .get(&(ta.module.clone(), ta.name.clone()))
+                    .cloned();
+                let kind_str = ta
+                    .return_kind
+                    .as_ref()
+                    .map(&render_param_kind)
+                    .unwrap_or_else(|| "Type".to_string());
+                let (param_kinds, rhs_str) = match expanded {
+                    Some((rhs_ty, pks)) => (
+                        pks.iter().map(|k| JsonValue::Str(render_param_kind(k))).collect(),
+                        rhs_ty.to_string(),
+                    ),
+                    None => (
+                        ta.param_kinds
+                            .iter()
+                            .map(|k| JsonValue::Str(render_param_kind(k)))
+                            .collect(),
+                        format!("{:?}", ta.rhs_ast),
+                    ),
+                };
+                exported_type_aliases.push(JsonValue::obj([
+                    ("name", JsonValue::Str(local.clone())),
+                    ("identity", JsonValue::Str(ta.identity.clone())),
+                    (
+                        "params",
+                        JsonValue::arr(&ta.params, |p| JsonValue::Str(p.clone())),
+                    ),
+                    ("param_kinds", JsonValue::Arr(param_kinds)),
+                    ("kind", JsonValue::Str(kind_str)),
+                    ("rhs", JsonValue::Str(rhs_str)),
+                ]));
             }
+        }
+        if !exported_type_aliases.is_empty() {
+            iface
+                .exports
+                .extra
+                .insert("type_aliases".into(), JsonValue::Arr(exported_type_aliases));
         }
         // A public method carries its class contract even when the class
         // name itself is private. Only explicit export spellings become
@@ -25597,14 +30706,22 @@ impl Checker {
             let contract_name = format!("@instance:{}", i.name);
             let resolved = self.resolved_interface_scheme(&i.module, &contract_name)
                 .filter(|scheme| scheme.nominals.iter().all(|n| n.identity.rsplit_once('.')
-                    .is_some_and(|(owner, _)| owner == module || built.contains_key(owner))));
+                    .is_some_and(|(owner, _)| {
+                        owner == module || built.contains_key(owner) || self.same_nested_family(module, owner)
+                    })));
             let header = resolved.as_ref().and_then(|_| self.interface_source_schemes
                 .get(&(i.module.clone(), contract_name)).and_then(|scheme| scheme.instance_header.clone()));
             let DefinitionInstanceHeader { class, target, context } = header.unwrap_or_else(|| DefinitionInstanceHeader {
                 class: i.target.class.clone(),
                 target: i.target.to_string(),
                 context: i.ctx.iter().map(|item| match item {
-                    InstCtx::Dict(name, class) => format!("{name} :: {class}"),
+                    InstCtx::Dict(name, class) => {
+                        if name.is_empty() || name == "_" {
+                            class.to_string()
+                        } else {
+                            format!("{name}: {class}")
+                        }
+                    }
                     InstCtx::Oblig(PropOblig::Pred(predicate)) => predicate.to_string(),
                     InstCtx::Oblig(PropOblig::Preserves { method, pred }) => format!("Preserves ({method}) {pred}"),
                 }).collect(),
@@ -25863,6 +30980,44 @@ fn interface_nominal_dependencies(
     Ok(dependencies)
 }
 
+fn interface_total_body_dependencies(
+    iface: &crate::interface::Iface,
+    known_modules: &HashSet<&str>,
+) -> std::collections::BTreeSet<String> {
+    let mut dependencies = std::collections::BTreeSet::new();
+    let graphs = iface
+        .exports
+        .values
+        .iter()
+        .filter_map(|v| v.total_body.as_ref())
+        .chain(
+            iface
+                .exports
+                .instances
+                .iter()
+                .flat_map(|i| &i.method_bodies)
+                .map(|b| &b.total_body),
+        );
+    for graph in graphs {
+        for def in graph.definitions() {
+            let owner = def
+                .identity
+                .rmatch_indices('.')
+                .find_map(|(end, _)| {
+                    let cand = &def.identity[..end];
+                    known_modules.contains(cand).then_some(cand)
+                })
+                .or_else(|| def.identity.rsplit_once('.').map(|(o, _)| o));
+            if let Some(owner) = owner {
+                if owner != iface.module {
+                    dependencies.insert(owner.to_string());
+                }
+            }
+        }
+    }
+    dependencies
+}
+
 /// Build the dependency projection from actual checked defining declarations.
 /// In particular, a class method's final dot separates its class, not its module.
 fn native_interface_dependencies(
@@ -25889,6 +31044,9 @@ fn native_interface_dependencies(
             .filter(|ty| ty.module != "<builtin>")
         {
             insert(interface_global(&ty.identity), &ty.module)?;
+        }
+        for ta in checker.qualified_type_aliases.values().filter(|ta| ta.module != "<builtin>") {
+            insert(interface_global(&ta.identity), &ta.module)?;
         }
         for signature in checker.qualified_sigs.values().filter(|signature| signature.module != "<builtin>") {
             insert(interface_global(&checker.signature_key(&signature.module, &signature.name)), &signature.module)?;
@@ -25940,10 +31098,16 @@ fn interface_module_order<'a>(
             .iter()
             .filter(|m| !family_names.contains(m.name.text.as_str())),
     );
-    let plans: Vec<InterfacePlan<'_>> = preferred
+    let known_modules: HashSet<&str> = preferred.iter().map(|m| m.name.text.as_str()).collect();
+    let plans: Vec<InterfacePlan<'a>> = preferred
         .into_iter()
-        .map(|module| -> Result<_> {
+        .map(|module| -> Result<InterfacePlan<'a>> {
             let mut imports = imports_of(module);
+            if let Some(parent) = &module.parent_module {
+                if !imports.iter().any(|name| name == parent) {
+                    imports.push(parent.clone());
+                }
+            }
             // The injected prelude is a dependency
             // (design/base-as-a-package.md section 3): the interface has
             // to record it, or a consumer's closure check rejects a value
@@ -25966,8 +31130,11 @@ fn interface_module_order<'a>(
             // contracts still determine their complete defining dependencies.
             let contract = checker.module_iface(&module.name.text, members, &HashMap::new());
             let nominal_dependencies = interface_nominal_dependencies(&contract)?;
+            let total_body_dependencies =
+                interface_total_body_dependencies(&contract, &known_modules);
             let immediate: HashSet<&str> = imports.iter().map(String::as_str).collect();
             let implicit = nominal_dependencies.iter()
+                .chain(total_body_dependencies.iter())
                 .chain(native_dependencies.get(&module.name.text).into_iter().flatten())
                 .filter(|dependency| !immediate.contains(dependency.as_str()))
                 .cloned().collect::<std::collections::BTreeSet<_>>();
@@ -25987,40 +31154,51 @@ fn interface_module_order<'a>(
         .enumerate()
         .map(|(index, plan)| (plan.module.name.text.clone(), index))
         .collect();
-    fn visit(
-        index: usize,
-        plans: &[InterfacePlan<'_>],
-        positions: &HashMap<String, usize>,
-        state: &mut [u8],
-        ordered: &mut Vec<usize>,
-    ) -> Result<()> {
-        match state[index] {
-            2 => return Ok(()),
-            1 => {
-                return Err(Error::plain(format!(
-                    "interface import cycle through {}",
-                    plans[index].module.name.text
-                )))
-            }
-            _ => {}
+    let mut parent_of: HashMap<&str, &str> = HashMap::new();
+    for plan in &plans {
+        if let Some(parent) = plan.module.parent_module.as_deref() {
+            parent_of.insert(plan.module.name.text.as_str(), parent);
         }
-        state[index] = 1;
-        for dependency in &plans[index].imports {
-            if dependency == &plans[index].module.name.text {
+    }
+    fn family_root_of<'b>(parent_of: &HashMap<&'b str, &'b str>, mut m: &'b str) -> &'b str {
+        let mut steps = 0usize;
+        while let Some(&p) = parent_of.get(m) {
+            m = p;
+            steps += 1;
+            if steps > parent_of.len() {
+                break;
+            }
+        }
+        m
+    }
+    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); plans.len()];
+    for (index, plan) in plans.iter().enumerate() {
+        for dependency in &plan.imports {
+            if dependency == &plan.module.name.text {
                 continue;
             }
             if let Some(&next) = positions.get(dependency) {
-                visit(next, plans, positions, state, ordered)?;
+                if !edges[index].contains(&next) {
+                    edges[index].push(next);
+                }
             }
         }
-        state[index] = 2;
-        ordered.push(index);
-        Ok(())
     }
-    let mut state = vec![0; plans.len()];
-    let mut ordered = Vec::new();
-    for index in 0..plans.len() {
-        visit(index, &plans, &positions, &mut state, &mut ordered)?;
+    let mut ordered = Vec::with_capacity(plans.len());
+    for component in crate::core::strongly_connected(&edges) {
+        if component.len() > 1 {
+            let root0 = family_root_of(&parent_of, plans[component[0]].module.name.text.as_str());
+            if component
+                .iter()
+                .any(|&idx| family_root_of(&parent_of, plans[idx].module.name.text.as_str()) != root0)
+            {
+                return Err(Error::plain(format!(
+                    "interface import cycle through {}",
+                    plans[component[0]].module.name.text
+                )));
+            }
+        }
+        ordered.extend(component);
     }
     let mut plans: Vec<_> = plans.into_iter().map(Some).collect();
     Ok(ordered.into_iter().map(|index| plans[index].take().unwrap()).collect())
@@ -26699,7 +31877,7 @@ fn check_program_multi_full_prepared_core(
     };
     let prelude = prelude_buf.as_slice();
     let modules = modules_buf.as_slice();
-    let Some(facade) = prelude.iter().find(|m| m.name.text == "Prelude") else {
+    let Some(facade) = prelude.iter().find(|m| m.name.text == "prelude") else {
         return Err(Error::plain("internal error: the prelude family has no facade"));
     };
     let prelude_name = facade.name.text.clone();
@@ -26729,6 +31907,7 @@ fn check_program_multi_full_prepared_core(
     let editor_enabled = reference_sink.is_some();
     let make_checker = || -> Result<Checker> {
         let mut c = Checker::new();
+        c.entry_modules = scx.entry_modules.iter().cloned().collect();
         c.record_instance_searches = RECORD_INSTANCE_SEARCHES.with(|f| f.get());
         c.retain_source_context = retain_source_context;
         c.retain_all_user_erasure_bodies = retain_source_context || user_needs_erasure_bodies;
@@ -26795,6 +31974,23 @@ fn check_program_multi_full_prepared_core(
         .collect();
     let collect_headers = |c: &mut Checker| -> Result<Vec<&ast::Module>> {
         c.collecting_declarations = true;
+        for m in prelude.iter().chain(modules) {
+            c.module_names.insert(m.name.text.clone());
+            if let Some(parent) = &m.parent_module {
+                c.parent_module.insert(m.name.text.clone(), parent.clone());
+                let short = m
+                    .name
+                    .text
+                    .strip_prefix(parent)
+                    .and_then(|s| s.strip_prefix('/'))
+                    .unwrap_or(m.name.text.as_str())
+                    .to_string();
+                c.nested_children
+                    .entry(parent.clone())
+                    .or_default()
+                    .insert(short);
+            }
+        }
         let mut family: Vec<&ast::Module> = Vec::new();
         for p in prelude {
             let module = if shadow_set.contains(p.name.text.as_str()) {
@@ -26816,17 +32012,210 @@ fn check_program_multi_full_prepared_core(
             }
         }
         c.install_presentation_aliases();
-        for m in modules {
-            if shadow_set.contains(m.name.text.as_str()) {
-                continue;
+        // Ensure nested child modules collect after their enclosing parents
+        // so downward inheritance sees parent views and declarations.
+        let mut ordered_modules: Vec<&ast::Module> = Vec::with_capacity(modules.len());
+        let mod_by_name: HashMap<&str, &ast::Module> =
+            modules.iter().map(|m| (m.name.text.as_str(), m)).collect();
+        let mut visited: HashSet<&str> = HashSet::new();
+        fn visit_parent_first<'a>(
+            m: &'a ast::Module,
+            mod_by_name: &HashMap<&str, &'a ast::Module>,
+            visited: &mut HashSet<&'a str>,
+            out: &mut Vec<&'a ast::Module>,
+        ) {
+            if !visited.insert(m.name.text.as_str()) {
+                return;
             }
+            if let Some(parent_name) = &m.parent_module {
+                if let Some(&parent) = mod_by_name.get(parent_name.as_str()) {
+                    visit_parent_first(parent, mod_by_name, visited, out);
+                }
+            }
+            out.push(m);
+        }
+        for m in modules {
+            if !shadow_set.contains(m.name.text.as_str()) {
+                visit_parent_first(m, &mod_by_name, &mut visited, &mut ordered_modules);
+            }
+        }
+        // Step 1: Collect structural module data, views, exports, effect
+        // bindings, and syntactic `declared_surface_names` (parent-first).
+        let mut states = Vec::with_capacity(ordered_modules.len());
+        for m in &ordered_modules {
             let imports = imports_of(m);
-            c.collect_module(m, &prelude_name, &imports)
+            let st = c
+                .collect_module_pass1(m, &prelude_name, &imports)
                 .map_err(|e| in_named_module(&c.module_files, &m.name.text, e))?;
+            states.push(st);
+        }
+        // Step 2: Finish export surfaces in dependency-first +
+        // child-before-parent DFS order immediately after Step 1 so
+        // `self.module_surface` is populated before any kind, type, signature,
+        // effect, or value scheme converts. Record `post_surface_order` so
+        // Steps 3b, 4, and 5 visit `parent/word` and dependencies before
+        // downstream consumers regardless of alphabetical order.
+        let ordered_names: HashSet<String> =
+            ordered_modules.iter().map(|m| m.name.text.clone()).collect();
+        let state_index_by_name: HashMap<String, usize> = states
+            .iter()
+            .enumerate()
+            .map(|(idx, st)| (st.module.name.text.clone(), idx))
+            .collect();
+        let mut post_surface_order: Vec<usize> = Vec::with_capacity(states.len());
+        let mut surface_visited: HashSet<String> = HashSet::new();
+        let mut surface_visiting: HashSet<String> = HashSet::new();
+        fn finish_surface_dfs(
+            c: &mut Checker,
+            mname: &str,
+            ordered_names: &HashSet<String>,
+            state_index_by_name: Option<&HashMap<String, usize>>,
+            post_surface_order: &mut Option<&mut Vec<usize>>,
+            visited: &mut HashSet<String>,
+            visiting: &mut HashSet<String>,
+        ) -> Result<()> {
+            if visited.contains(mname) || visiting.contains(mname) {
+                return Ok(());
+            }
+            visiting.insert(mname.to_string());
+            let mut children: Vec<String> = c
+                .nested_children
+                .get(mname)
+                .into_iter()
+                .flatten()
+                .map(|short| format!("{mname}/{short}"))
+                .collect();
+            children.sort();
+            for child in children {
+                if ordered_names.contains(&child) {
+                    finish_surface_dfs(
+                        c,
+                        &child,
+                        ordered_names,
+                        state_index_by_name,
+                        post_surface_order,
+                        visited,
+                        visiting,
+                    )?;
+                }
+            }
+            let mut deps: Vec<String> = c
+                .module_views
+                .get(mname)
+                .into_iter()
+                .flatten()
+                .filter(|v| !v.applied)
+                .map(|v| v.target.clone())
+                .collect();
+            for anc in c.parent_chain(mname) {
+                if let Some(views) = c.module_views.get(&anc) {
+                    for v in views {
+                        if !v.applied && !c.is_ancestor_module(mname, &v.target) {
+                            deps.push(v.target.clone());
+                        }
+                    }
+                }
+            }
+            for dep in deps {
+                if dep != mname
+                    && ordered_names.contains(&dep)
+                    && !c.is_ancestor_module(&dep, mname)
+                {
+                    finish_surface_dfs(
+                        c,
+                        &dep,
+                        ordered_names,
+                        state_index_by_name,
+                        post_surface_order,
+                        visited,
+                        visiting,
+                    )?;
+                }
+            }
+            visiting.remove(mname);
+            visited.insert(mname.to_string());
+            if let (Some(idx_map), Some(order)) =
+                (state_index_by_name, post_surface_order.as_deref_mut())
+            {
+                if let Some(&idx) = idx_map.get(mname) {
+                    order.push(idx);
+                }
+            }
+            c.build_scope(mname, false);
+            c.finish_module_surface(mname)
+                .map_err(|e| in_named_module(&c.module_files, mname, e))
+        }
+        let mut order_opt = Some(&mut post_surface_order);
+        for m in &ordered_modules {
+            finish_surface_dfs(
+                c,
+                &m.name.text,
+                &ordered_names,
+                Some(&state_index_by_name),
+                &mut order_opt,
+                &mut surface_visited,
+                &mut surface_visiting,
+            )?;
+        }
+        // Step 3a: Register syntactic Data/TypeFamily/OpaqueType/Codata/Signature
+        // heads with placeholder parameter kinds.
+        for &idx in &post_surface_order {
+            let mname = states[idx].module.name.text.clone();
+            c.collect_module_pass2_heads(&states[idx])
+                .map_err(|e| in_named_module(&c.module_files, &mname, e))?;
+        }
+        // Step 3b: Resolve explicit nominal and signature parameter kinds in
+        // `post_surface_order`.
+        for &idx in &post_surface_order {
+            let mname = states[idx].module.name.text.clone();
+            c.collect_module_pass2_param_kinds(&states[idx])
+                .map_err(|e| in_named_module(&c.module_files, &mname, e))?;
+        }
+        c.check_type_alias_cycles()?;
+        c.expand_pending_type_aliases(true)?;
+        // Step 4: Convert type declaration bodies (ctors, fields, obs,
+        // type families/instances, props, signature methods/laws, effect ops)
+        // in `post_surface_order`.
+        for &idx in &post_surface_order {
+            let mname = states[idx].module.name.text.clone();
+            c.collect_module_pass2(&mut states[idx])
+                .map_err(|e| in_named_module(&c.module_files, &mname, e))?;
+        }
+        c.expand_pending_type_aliases(false)?;
+        // Step 5: Collect values, equations, foreigns, statics, prims,
+        // pending instances, and machines in `post_surface_order`.
+        let mut opt_states: Vec<Option<CollectedModuleState<'_>>> =
+            states.into_iter().map(Some).collect();
+        for &idx in &post_surface_order {
+            let state = opt_states[idx].take().expect("each state visited once");
+            let mname = state.module.name.text.clone();
+            c.collect_module_pass3(state, false)
+                .map_err(|e| in_named_module(&c.module_files, &mname, e))?;
+        }
+        // Post-Pass 3 validation & surface consistency refresh: clear
+        // temporary syntactic names for finalized user modules and rebuild
+        // `module_surface` against finalized Pass 2/3 tables.
+        for m in &ordered_modules {
+            c.declared_surface_names.remove(&m.name.text);
+        }
+        c.module_surface.retain(|m, _| !ordered_names.contains(m));
+        surface_visited.clear();
+        surface_visiting.clear();
+        for m in &ordered_modules {
+            finish_surface_dfs(
+                c,
+                &m.name.text,
+                &ordered_names,
+                None,
+                &mut None,
+                &mut surface_visited,
+                &mut surface_visiting,
+            )?;
         }
         // Instance heads convert once every module is collected: a head
         // may name a class or type from a module collected later.
         c.convert_instance_heads()?;
+        c.validate_scheme_and_type_opacity()?;
         c.collecting_declarations = false;
         Ok(family)
     };
@@ -27037,6 +32426,8 @@ fn check_program_multi_full_prepared_core(
         .filter(|module| !shadow_names.contains(module.name.text.as_str()))
         .map(|module| module.name.text.as_str())), phase_trace, &mut completed_body_headers, probe.is_none())?;
     trace_checker_phase(phase_trace, "prepare", "source_bodies.end", None);
+    c.propagate_uncancellable_diverges()?;
+    c.validate_scheme_and_type_opacity()?;
     let log_phase_mem = |tag: &str| {
         if std::env::var_os("CINCH_MEM_PROFILE").is_some() {
             if let Some((rss, hwm)) = crate::driver::read_proc_mem_mib() {
@@ -27207,6 +32598,9 @@ fn check_program_multi_full_prepared_core(
                             return Some(if ty.module == "<builtin>" { ty.identity } else { interface_global(&ty.identity) });
                         }
                         let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
+                        if let Some(alias) = c.lookup_type_alias_path(&path) {
+                            return Some(if alias.module == "<builtin>" { alias.identity } else { interface_global(&alias.identity) });
+                        }
                         let signature = c.lookup_sig(&path).ok()?;
                         let identity = c.signature_key(&signature.module, &signature.name);
                         Some(if signature.module == "<builtin>" { identity } else { interface_global(&identity) })
@@ -27297,10 +32691,24 @@ fn check_program_multi_full_prepared_core(
         let native_table = native_tables.remove(module).ok_or_else(||
             Error::plain(format!("checked module {module} has no canonical native source table")))?;
         iface.exports.extra.insert("native_module".into(), native_table);
+        if let Some(parent) = plan.module.parent_module.as_deref() {
+            iface.exports.extra.insert(
+                "parent_module".into(),
+                crate::interface::JsonValue::Str(parent.to_string()),
+            );
+        }
         let mut published = HashSet::new();
         for i in &plan.imports {
-            if let Some(h) = built.get(i).filter(|_| published.insert(i.as_str())) {
+            if i == module || !published.insert(i.as_str()) {
+                continue;
+            }
+            if let Some(h) = built.get(i) {
                 iface.imports.push(crate::interface::IfaceRef { module: i.clone(), iface_hash: h.clone() });
+            } else if c.same_nested_family(module, i) {
+                iface.imports.push(crate::interface::IfaceRef {
+                    module: i.clone(),
+                    iface_hash: "intra-family".into(),
+                });
             }
         }
         // The embedded family can see earlier kernel declarations even
@@ -27308,8 +32716,15 @@ fn check_program_multi_full_prepared_core(
         // dependencies too: publish the exact checked-against identities.
         for owner in &nominal_dependencies {
             if !published.insert(owner.as_str()) { continue }
-            let hash = built.get(owner).cloned()
-                .ok_or_else(|| Error::plain(format!("{module}: defining nominal interface {owner} must be built before its consumer")))?;
+            let hash = match built.get(owner) {
+                Some(h) => h.clone(),
+                None if c.same_nested_family(module, owner) => "intra-family".into(),
+                None => {
+                    return Err(Error::plain(format!(
+                        "{module}: defining nominal interface {owner} must be built before its consumer"
+                    )));
+                }
+            };
             iface.imports.push(crate::interface::IfaceRef { module: owner.clone(), iface_hash: hash });
         }
         let hash = iface.iface_hash();
@@ -28062,21 +33477,27 @@ impl Checker {
     fn resolve_top(&self, module: &str, r: &ast::RefSite) -> Option<(String, String)> {
         let defined = |owner: &str, name: &str| match r.kind {
             ast::RefKind::Value => self.syntax_value_declared(owner, name),
-            ast::RefKind::Type => (owner == "<builtin>" && (builtin_type_name(name) || matches!(name, "Copy" | "Share" | "Kernel" | "Boxed" | "Represent")))
-                || self.types.get(name).is_some_and(|ts| ts.iter().any(|t| t.module == owner && t.name == name)),
+            ast::RefKind::Type => (owner == "<builtin>" && (builtin_type_name(name)
+                || matches!(name, "Copy" | "Share" | "Kernel" | "Boxed" | "Represent")
+                || self.qualified_type_aliases.contains_key(&("<builtin>".to_string(), name.to_string()))))
+                || self.types.get(name).is_some_and(|ts| ts.iter().any(|t| t.module == owner && t.name == name))
+                || self.qualified_type_aliases.contains_key(&(owner.to_string(), name.to_string())),
             ast::RefKind::Effect => self.effect_bindings.contains_key(&(owner.to_string(), name.to_string())),
         };
-        let own = r.quals.is_empty() || r.quals.as_slice() == [module];
+        let r_qual = r.quals.join("/");
+        let own = r.quals.is_empty() || r_qual == module;
         if own && defined(module, &r.name) {
             return Some((module.into(), r.name.clone()));
         }
         let mut views = self.module_views.get(module).cloned().unwrap_or_default();
-        if module != self.prelude_module {
+        if module != self.prelude_module && !self.prelude_module.is_empty() {
             views.push(ImportView::whole(self.prelude_module.clone(), self.prelude_module.clone()));
         }
-        for view in views {
-            if view.applied || (r.quals.is_empty() && view.alias_only)
-                || (!r.quals.is_empty() && r.quals.as_slice() != [view.alias.as_str()]) {
+        for view in &views {
+            if view.applied
+                || (r.quals.is_empty() && view.alias_only)
+                || (!r.quals.is_empty() && !Self::view_matches_qual(view, &r_qual))
+            {
                 continue;
             }
             let Some(source) = view.source_name(&r.name) else { continue };
@@ -28085,23 +33506,55 @@ impl Checker {
                 return Some((binding.module, binding.name));
             }
         }
+        if !r.quals.is_empty() {
+            if let Some(nested) = self.resolve_nested_module(module, &r_qual) {
+                if let Some(binding) = self.surface_def(&nested, &r.name) {
+                    if defined(&binding.module, &binding.name) {
+                        return Some((binding.module, binding.name));
+                    }
+                }
+            }
+        }
+        for anc in self.parent_chain(module) {
+            if (r.quals.is_empty() || r_qual == anc) && defined(&anc, &r.name) {
+                return Some((anc, r.name.clone()));
+            }
+            if let Some(anc_views) = self.module_views.get(&anc) {
+                for view in anc_views {
+                    if view.applied
+                        || (r.quals.is_empty() && view.alias_only)
+                        || (!r.quals.is_empty() && !Self::view_matches_qual(view, &r_qual))
+                    {
+                        continue;
+                    }
+                    let Some(source) = view.source_name(&r.name) else { continue };
+                    let Some(binding) = self.surface_def(&view.target, source) else { continue };
+                    if defined(&binding.module, &binding.name) {
+                        return Some((binding.module, binding.name));
+                    }
+                }
+            }
+        }
         if r.quals.is_empty() && defined("<builtin>", &r.name) {
             return Some(("<builtin>".into(), r.name.clone()));
         }
         // Registered pseudo-qualifiers (`Stage.*`, scalar operations, ...)
         // follow ordinary resolution. Real modules require an import view.
-        if let [qual] = r.quals.as_slice() {
-            if !self.module_names.contains(qual) {
-                return match r.kind {
-                    ast::RefKind::Value => self.qualified.get(&(qual.clone(), r.name.clone()))
-                        .map(|v| (v.module.clone(), v.name.clone())),
-                    ast::RefKind::Type => self.qualified_types.get(&(qual.clone(), r.name.clone()))
-                        .map(|t| (t.module.clone(), t.name.clone())),
-                    // Effect definition sites are real lexical owners, never
-                    // pseudo-qualifiers that a printed prefix can manufacture.
-                    ast::RefKind::Effect => None,
-                };
-            }
+        if !r.quals.is_empty() && !self.module_names.contains(&r_qual) {
+            return match r.kind {
+                ast::RefKind::Value => self.qualified.get(&(r_qual, r.name.clone()))
+                    .map(|v| (v.module.clone(), v.name.clone())),
+                ast::RefKind::Type => self.qualified_types.get(&(r_qual.clone(), r.name.clone()))
+                    .map(|t| (t.module.clone(), t.name.clone()))
+                    .or_else(|| {
+                        self.qualified_type_aliases
+                            .get(&(r_qual, r.name.clone()))
+                            .map(|t| (t.module.clone(), t.name.clone()))
+                    }),
+                // Effect definition sites are real lexical owners, never
+                // pseudo-qualifiers that a printed prefix can manufacture.
+                ast::RefKind::Effect => None,
+            };
         }
         if r.kind == ast::RefKind::Effect && r.quals.is_empty() {
             if let Some(effect) = self.effects.get(&r.name) {
@@ -28117,17 +33570,28 @@ impl Checker {
 
     fn syntax_global_scope(&self, module: &str) -> std::sync::Arc<ast::GlobalScope> {
         let mut scope = ast::GlobalScope::new(module);
-        for name in ["Copy", "Share", "Kernel", "Boxed", "Io", "Represent", "True", "False"] {
+        for name in [
+            "Copy", "Share", "Kernel", "Boxed", "Runtime", "Direct", "Concurrent", "ParSafe",
+            "Represent", "True", "False",
+        ] {
             scope.insert(ast::RefKind::Type, vec![name.into()], "<builtin>", name);
         }
         let defined = |kind, owner: &str, name: &str| match kind {
             ast::RefKind::Value => self.syntax_value_declared(owner, name),
-            ast::RefKind::Type => self.types.get(name).is_some_and(|ts| ts.iter().any(|t| t.module == owner && t.name == name)),
+            ast::RefKind::Type => self.types.get(name).is_some_and(|ts| ts.iter().any(|t| t.module == owner && t.name == name))
+                || self.qualified_type_aliases.contains_key(&(owner.to_string(), name.to_string())),
             ast::RefKind::Effect => self.effect_bindings.contains_key(&(owner.to_string(), name.to_string())),
         };
+        let split_mod = |m: &str, local: &str| -> Vec<String> {
+            let mut path: Vec<String> = m.split('/').map(str::to_string).collect();
+            path.push(local.to_string());
+            path
+        };
+        let mut type_names: Vec<String> = self.types.keys().cloned().collect();
+        type_names.extend(self.type_aliases.keys().cloned());
         for (kind, mut names) in [
             (ast::RefKind::Value, self.values.keys().cloned().collect::<Vec<_>>()),
-            (ast::RefKind::Type, self.types.keys().cloned().collect::<Vec<_>>()),
+            (ast::RefKind::Type, type_names),
             (ast::RefKind::Effect, self.effect_bindings.keys().map(|(_, name)| name.clone()).collect::<Vec<_>>()),
         ] {
             if kind == ast::RefKind::Value {
@@ -28139,12 +33603,27 @@ impl Checker {
             for name in names {
                 if defined(kind, module, &name) {
                     scope.insert(kind, vec![name.clone()], module, &name);
-                    scope.insert(kind, vec![module.into(), name.clone()], module, &name);
+                    scope.insert(kind, split_mod(module, &name), module, &name);
+                }
+                for anc in self.parent_chain(module) {
+                    if defined(kind, &anc, &name) {
+                        scope.insert(kind, vec![name.clone()], &anc, &name);
+                        scope.insert(kind, split_mod(&anc, &name), &anc, &name);
+                    }
                 }
             }
         }
         let mut views = self.module_views.get(module).cloned().unwrap_or_default();
-        if module != self.prelude_module {
+        for anc in self.parent_chain(module) {
+            if let Some(anc_views) = self.module_views.get(&anc) {
+                for v in anc_views {
+                    if !v.applied {
+                        views.push(v.clone());
+                    }
+                }
+            }
+        }
+        if module != self.prelude_module && !self.prelude_module.is_empty() {
             views.push(ImportView::whole(self.prelude_module.clone(), self.prelude_module.clone()));
         }
         for view in views {
@@ -28160,8 +33639,11 @@ impl Checker {
                 let Some(binding) = self.surface_def(&view.target, &source) else { continue };
                 for kind in [ast::RefKind::Value, ast::RefKind::Type, ast::RefKind::Effect] {
                     if !defined(kind, &binding.module, &binding.name) { continue; }
-                    if !view.alias_only { scope.insert(kind, vec![local.clone()], &binding.module, &binding.name); }
-                    scope.insert(kind, vec![view.alias.clone(), local.clone()], &binding.module, &binding.name);
+                    if !view.alias_only {
+                        scope.insert(kind, vec![local.clone()], &binding.module, &binding.name);
+                        scope.insert(kind, split_mod(&view.target, &local), &binding.module, &binding.name);
+                    }
+                    scope.insert(kind, split_mod(&view.alias, &local), &binding.module, &binding.name);
                 }
             }
         }
@@ -28255,12 +33737,24 @@ impl Checker {
             views.push(ImportView::whole(self.prelude_module.clone(), self.prelude_module.clone()));
         }
         let mut seen = HashSet::with_capacity(views.len() + 1);
-        seen.insert(module);
+        seen.insert(module.to_owned());
         let mut visible = Vec::with_capacity(views.len() + 1);
         visible.push(module.to_owned());
         for v in &views {
-            if seen.insert(v.target.as_str()) {
+            if seen.insert(v.target.clone()) {
                 visible.push(v.target.clone());
+            }
+        }
+        for anc in self.parent_chain(module) {
+            if seen.insert(anc.clone()) {
+                visible.push(anc.clone());
+            }
+            if let Some(anc_views) = self.module_views.get(&anc) {
+                for v in anc_views {
+                    if !v.applied && (include_stage || !v.stage) && seen.insert(v.target.clone()) {
+                        visible.push(v.target.clone());
+                    }
+                }
             }
         }
         self.scope_views = views;
@@ -28401,85 +33895,137 @@ impl Checker {
                 ast::ExportItem::Member(path) => {
                     let parts = path.parts();
                     let (qual, name) = (
-                        parts[..parts.len() - 1].join("."),
+                        parts[..parts.len() - 1].join("/"),
                         parts[parts.len() - 1],
                     );
-                    match self.export_target(module, Some(&qual), name) {
+                    let direct = self.export_target(module, Some(&qual), name).or_else(|| {
+                        let nested = self.resolve_nested_module(module, &qual)?;
+                        self.export_target(module, Some(&nested), name)
+                            .or_else(|| self.surface_def(&nested, name))
+                    });
+                    match direct {
                         Some(d) => vec![(name.to_string(), d)],
                         None if self.defer_generated_headers => Vec::new(),
                         None => {
                             return Err(Error::at(
                                 path.span(),
-                                format!("`{qual}.{name}` is not an imported member to export"),
+                                format!("`{qual}/{name}` is not an imported member to export"),
                             ))
                         }
                     }
                 }
                 ast::ExportItem::Module(q) => {
                     // A whole import re-exports by the imported
-                    // module's full dotted name (`export module
-                    // Data.List`) or by its qualifier (`export module
-                    // N` for `import M as N`).
-                    let q_name = q.segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(".");
-                    let view = self
-                        .module_views
-                        .get(module)
-                        .into_iter()
-                        .flatten()
-                        .find(|v| !v.applied && v.target == q_name)
-                        .cloned()
-                        .or_else(|| {
-                            self.module_views
-                                .get(module)
-                                .into_iter()
-                                .flatten()
-                                .find(|v| !v.applied && v.alias == q_name)
-                                .cloned()
-                        });
-                    match view {
-                        Some(v) => {
-                            let mut out = Vec::new();
-                            match &v.members {
-                                Some(ms) => {
-                                    for (l, s) in ms {
-                                        if let Some(d) = self.surface_def(&v.target, s) {
-                                            out.push((l.clone(), d));
-                                        }
+                    // module's full slash name (`export module
+                    // data/list`), by its qualifier (`export module
+                    // N` for `import M as N`), or by a nested child name
+                    // (`export module word`).
+                    let q_name = q.segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("/");
+                    let resolved_nested = self.resolve_nested_module(module, &q_name);
+                    if let Some(nested) = resolved_nested
+                        .as_deref()
+                        .filter(|n| self.is_ancestor_module(module, n))
+                    {
+                        let mut out = Vec::new();
+                        match self.module_surface.get(nested) {
+                            Some(sm) => {
+                                for (l, d) in sm {
+                                    out.push((l.clone(), d.clone()));
+                                }
+                            }
+                            None => {
+                                for n in self.declared_names(nested) {
+                                    if let Some(d) = self.surface_def(nested, &n) {
+                                        out.push((n, d));
                                     }
                                 }
-                                // `export module X` re-exports what the
-                                // import brought in, so what it hid stays
-                                // out of the surface too.
-                                None => {
-                                    let hidden: HashSet<_> = v.hidden.iter().map(String::as_str).collect();
-                                    match self.module_surface.get(&v.target) {
-                                        Some(sm) => {
-                                            for (l, d) in sm {
-                                                if !hidden.contains(l.as_str()) {
-                                                    out.push((l.clone(), d.clone()));
+                            }
+                        }
+                        out
+                    } else {
+                        let view = self
+                            .module_views
+                            .get(module)
+                            .into_iter()
+                            .flatten()
+                            .find(|v| {
+                                !v.applied
+                                    && (v.target == q_name
+                                        || resolved_nested.as_deref() == Some(v.target.as_str()))
+                            })
+                            .cloned()
+                            .or_else(|| {
+                                self.module_views
+                                    .get(module)
+                                    .into_iter()
+                                    .flatten()
+                                    .find(|v| !v.applied && v.alias == q_name)
+                                    .cloned()
+                            });
+                        match view {
+                            Some(v) => {
+                                let mut out = Vec::new();
+                                match &v.members {
+                                    Some(ms) => {
+                                        for (l, s) in ms {
+                                            if let Some(d) = self.surface_def(&v.target, s) {
+                                                out.push((l.clone(), d));
+                                            }
+                                        }
+                                    }
+                                    // `export module X` re-exports what the
+                                    // import brought in, so what it hid stays
+                                    // out of the surface too.
+                                    None => {
+                                        let hidden: HashSet<_> = v.hidden.iter().map(String::as_str).collect();
+                                        match self.module_surface.get(&v.target) {
+                                            Some(sm) => {
+                                                for (l, d) in sm {
+                                                    if !hidden.contains(l.as_str()) {
+                                                        out.push((l.clone(), d.clone()));
+                                                    }
+                                                }
+                                            }
+                                            None => {
+                                                for n in self.declared_names(&v.target) {
+                                                    if hidden.contains(n.as_str()) {
+                                                        continue;
+                                                    }
+                                                    if let Some(d) = self.surface_def(&v.target, &n) {
+                                                        out.push((n, d));
+                                                    }
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                                out
+                            }
+                            None => {
+                                if let Some(nested) = resolved_nested {
+                                    let mut out = Vec::new();
+                                    match self.module_surface.get(&nested) {
+                                        Some(sm) => {
+                                            for (l, d) in sm {
+                                                out.push((l.clone(), d.clone()));
+                                            }
+                                        }
                                         None => {
-                                            for n in self.declared_names(&v.target) {
-                                                if hidden.contains(n.as_str()) {
-                                                    continue;
-                                                }
-                                                if let Some(d) = self.surface_def(&v.target, &n) {
+                                            for n in self.declared_names(&nested) {
+                                                if let Some(d) = self.surface_def(&nested, &n) {
                                                     out.push((n, d));
                                                 }
                                             }
                                         }
                                     }
+                                    out
+                                } else {
+                                    return Err(Error::at(
+                                        q.span(),
+                                        format!("`{q_name}` is not an imported module to export"),
+                                    ))
                                 }
                             }
-                            out
-                        }
-                        None => {
-                            return Err(Error::at(
-                                q.span(),
-                                format!("`{q_name}` is not an imported module to export"),
-                            ))
                         }
                     }
                 }
@@ -28516,6 +34062,9 @@ impl Checker {
         let types = self.types.iter().flat_map(|(name, rows)| {
             rows.iter().map(move |row| (row.module.as_str(), name.as_str()))
         });
+        let type_aliases = self.type_aliases.iter().flat_map(|(name, rows)| {
+            rows.iter().map(move |row| (row.module.as_str(), name.as_str()))
+        });
         let signatures = self.sigs.iter().flat_map(|(name, rows)| {
             rows.iter().map(move |row| (row.module.as_str(), name.as_str()))
         });
@@ -28527,7 +34076,13 @@ impl Checker {
             });
         let instances = self.instance_list.iter()
             .map(|row| (row.module.as_str(), row.name.as_str()));
-        values.chain(types).chain(signatures).chain(deferred).chain(pending).chain(instances)
+        let props = self.prop_defs.iter().flat_map(|(name, rows)| {
+            rows.iter().map(move |row| (row.module.as_str(), name.as_str()))
+        });
+        let declared = self.declared_surface_names.iter().flat_map(|(home, names)| {
+            names.iter().map(move |name| (home.as_str(), name.as_str()))
+        });
+        values.chain(types).chain(type_aliases).chain(signatures).chain(deferred).chain(pending).chain(instances).chain(props).chain(declared)
     }
 
     /// The definition an `export` item names: a name in the exporting
@@ -28926,6 +34481,7 @@ impl Checker {
             inner_attrs: Vec::new(),
             name: ast::Name::new(module, span),
             explicit_name: false,
+            parent_module: None,
             params: Vec::new(),
             imports: Vec::new(),
             decls: decls_out,
@@ -29176,7 +34732,9 @@ impl Checker {
             ast::Term::CapApply { head, supplies, .. } => {
                 self.expand_macros_in_term(cx, module, head)?;
                 for (_, e) in supplies {
-                    self.expand_macros_in_term(cx, module, e)?;
+                    if let Some(t) = e.as_term_mut() {
+                        self.expand_macros_in_term(cx, module, t)?;
+                    }
                 }
                 Ok(())
             }
@@ -29594,9 +35152,17 @@ fn term_has_macro_call(t: &ast::Term) -> bool {
                 }
                 for f in fields {
                     match f {
-                        ast::RecordFieldInit::Field { value: Some(e), .. } => walk(e, found),
+                        ast::RecordFieldInit::Field { path, value, .. } => {
+                            for seg in path {
+                                if let ast::OpticSeg::Ix(ix, _) = seg {
+                                    walk(ix, found);
+                                }
+                            }
+                            if let Some(e) = value {
+                                walk(e, found);
+                            }
+                        }
                         ast::RecordFieldInit::Splice(e, _) => walk(e, found),
-                        ast::RecordFieldInit::Field { value: None, .. } => {}
                     }
                 }
             }
@@ -29642,7 +35208,9 @@ fn term_has_macro_call(t: &ast::Term) -> bool {
             ast::Term::CapApply { head, supplies, .. } => {
                 walk(head, found);
                 for (_, e) in supplies {
-                    walk(e, found);
+                    if let Some(t) = e.as_term() {
+                        walk(t, found);
+                    }
                 }
             }
             ast::Term::QuoteBlock { body, .. } => match body {
@@ -29962,7 +35530,9 @@ fn stamp_term_spans(t: &mut ast::Term, site: &crate::lexer::ExpSite) {
             stamp(span);
             stamp_term_spans(head, site);
             for (_, e) in supplies {
-                stamp_term_spans(e, site);
+                if let Some(t) = e.as_term_mut() {
+                    stamp_term_spans(t, site);
+                }
             }
         }
         ast::Term::Quote { body, span, .. } | ast::Term::Splice { body, span, .. } => {
@@ -30351,7 +35921,7 @@ impl Checker {
             return Ok(());
         }
         let pending = self.instance_defs_pending.get_mut(module).and_then(|instances| {
-            instances.iter().position(|instance| instance.name.as_ref().is_some_and(|n| n.text == name))
+            instances.iter().position(|instance| inst_decl_name(instance) == name)
                 .map(|position| instances.remove(position))
         });
         let Some(mut inst) = pending else {
@@ -32404,9 +37974,9 @@ impl Checker {
                 }
                 let make_list = |items: Vec<Value>| -> Value {
                     items.into_iter().rev().fold(
-                        Value::Adt { ctor: "Data.Core.Nil".into(), tag: 0, fields: Vec::new() },
+                        Value::Adt { ctor: "data/core.Nil".into(), tag: 0, fields: Vec::new() },
                         |acc, item| Value::Adt {
-                            ctor: "Data.Core.Cons".into(),
+                            ctor: "data/core.Cons".into(),
                             tag: 1,
                             fields: vec![item, acc],
                         },
@@ -32430,12 +38000,12 @@ impl Checker {
                     for (fidx, fty) in field_tys.iter().enumerate() {
                         let opt_name = match tk.fields.as_ref().and_then(|fs| fs.get(fidx)) {
                             Some(fname) => Value::Adt {
-                                ctor: "Data.Core.Some".into(),
+                                ctor: "data/core.Some".into(),
                                 tag: 1,
                                 fields: vec![Value::Str(fname.clone())],
                             },
                             None => Value::Adt {
-                                ctor: "Data.Core.None".into(),
+                                ctor: "data/core.None".into(),
                                 tag: 0,
                                 fields: Vec::new(),
                             },
@@ -32481,22 +38051,14 @@ impl Checker {
                     return Err(Error::plain("Syntax.parseDeclarations takes a Cinch source String"));
                 };
                 let span = self.syntax_construction_span(cx);
-                let mut wrapped = String::from("module StageParsed where\n");
-                for line in source.lines() {
-                    if !line.trim().is_empty() {
-                        wrapped.push_str("  ");
-                        wrapped.push_str(line);
-                    }
-                    wrapped.push('\n');
-                }
-                let raw_tokens = crate::lexer::lex(&wrapped).map_err(|e| {
+                let raw_tokens = crate::lexer::lex(source).map_err(|e| {
                     Error::at(span, format!("Syntax.parseDeclarations lex error: {e}"))
                 })?;
                 let tokens = crate::layout::layout(raw_tokens).map_err(|e| {
                     Error::at(span, format!("Syntax.parseDeclarations layout error: {e}"))
                 })?;
                 let fixities = cx.fixities.get(&cx.def_module).cloned().unwrap_or_default();
-                let parsed = crate::parser::parse_module(&tokens, &fixities).map_err(|e| {
+                let parsed = crate::parser::parse_module_raw(&tokens, &fixities).map_err(|e| {
                     Error::at(span, format!("Syntax.parseDeclarations parse error: {e}"))
                 })?;
                 let decls = crate::derive::expand_deriving(&cx.def_module, parsed.module.decls)
@@ -34530,12 +40092,12 @@ impl Checker {
         let scheme = if is_syntactic_value(p.term) {
             let env_metas = env_free_metas(&self.uni.borrow(), &env);
             let lit_metas = self.literal_metas();
-            let mine = self.uni.free_metas(&zonked);
+            let mine = self.uni.free_metas_ordered(&zonked);
             let quantify: Vec<EitherMeta> = mine
                 .into_iter()
                 .filter(|m| !env_metas.contains(m) && !lit_metas.contains(m))
                 .collect();
-            let (ty2, tps, rps) = self.uni.generalize(&zonked, &quantify);
+            let (ty2, tps, rps, quantifiers) = self.uni.generalize_quantified(&zonked, &quantify);
             let mut ctx = Vec::new();
             for (i, w) in residual.iter().enumerate() {
                 let class = self.uni.zonk_class(&w.class);
@@ -34547,9 +40109,10 @@ impl Checker {
                 ctx.push((format!("c{i}"), ClassApp { class: class.class, args }));
             }
             crate::types::Scheme {
-            evidence_params: Vec::new(),
-            con_params: Vec::new(),
-            obligs: Vec::new(),
+                quantifiers,
+                evidence_params: Vec::new(),
+                con_params: Vec::new(),
+                obligs: Vec::new(),
                 params: tps,
                 idx_params: Vec::new(),
                 val_params: Vec::new(),
@@ -34829,7 +40392,7 @@ module Main where
     #[test]
     fn unknown_payloads_and_recursive_arguments_remain_refused() {
         let checker = checker();
-        for name in ["Data.Core.List", "Other.Array", "Tensor", "Columnar", "TVar"] {
+        for name in ["data/core.List", "other/array.Array", "Tensor", "Columnar", "TVar"] {
             assert!(!accepted(&checker, container("Array", container(name, recursive()))));
         }
         let unknown = Ty::App(Box::new(Ty::Param("Array".into())), vec![recursive()]);
@@ -35057,5 +40620,4334 @@ mod canonical_runtime_result_promise_tests {
             &allocation, &length_equals(ITerm::Var("$a0".into()))).is_ok());
         assert!(checker.check_intrinsic_promise(PrimOp::Bytes(BytesOp::New),
             &allocation, &length_equals(ITerm::num(0))).is_err());
+    }
+}
+
+#[cfg(test)]
+mod m1_2a_scoping_tests {
+    use super::*;
+
+    fn check_draft_03_units(files: &[(&str, &str)], entry: &str) -> Result<Program> {
+        let base_fix = crate::parser::FixityTable::new();
+        let prelude_src = "\
+export (+)
+infixl 6 +
+(+): Int -> Int -> Int
+(+) x _ = x
+";
+        let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src)?)?;
+        let prelude_parsed = crate::parser::parse_modules_with_root(
+            &prelude_toks,
+            "prelude",
+            &base_fix,
+            &HashMap::new(),
+        )?;
+        let mut external_fix = prelude_parsed.exported_fixities;
+        let mut modules: Vec<ast::Module> = Vec::new();
+        let mut source_hashes: HashMap<String, String> = HashMap::new();
+        for (root, src) in files {
+            let toks = crate::layout::layout(crate::lexer::lex(src)?)?;
+            let parsed = crate::parser::parse_modules_with_root(&toks, root, &base_fix, &external_fix)?;
+            for (k, v) in parsed.exported_fixities {
+                external_fix.insert(k, v);
+            }
+            let h = crate::interface::content_hash(src);
+            for m in &parsed.modules {
+                source_hashes.insert(m.name.text.clone(), h.clone());
+            }
+            modules.extend(parsed.modules);
+        }
+        let profile = crate::core::TargetProfile::native();
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec![entry.to_string()];
+        let (program, ifaces, _, _) = check_program_multi_full(
+            &prelude_parsed.modules,
+            &modules,
+            &source_hashes,
+            &scx,
+            &[],
+            &profile,
+        )?;
+        crate::interface::verify_chain(&ifaces).map_err(|e| Error::plain(e.to_string()))?;
+        Ok(program)
+    }
+
+    #[test]
+    fn lowercase_slash_multi_segment_calls_types_constructors_and_exports() {
+        let box_src = "\
+export Box, MkBox, unbox
+data Box a
+  | MkBox a
+unbox: forall a. Box a -> a
+unbox b = case b of
+  MkBox x -> x
+";
+        let helper_src = "\
+import data/core/box
+export wrap, module data/core/box
+wrap: forall a. a -> Box a
+wrap x = data/core/box/MkBox x
+";
+        let main_src = "\
+import data/core/box
+import data/use/helper as helper
+main: Int
+main =
+  let b = (helper/wrap 42: data/core/box/Box Int)
+  in helper/unbox b
+";
+        let prog = check_draft_03_units(
+            &[
+                ("data/core/box", box_src),
+                ("data/use/helper", helper_src),
+                ("app/main", main_src),
+            ],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "app/main.main"));
+    }
+
+    #[test]
+    fn nested_parent_child_downward_inheritance_param_forwarding_and_shadowing() {
+        let helper_src = "\
+export hval
+hval: Int
+hval = 7
+";
+        let parent_src = "\
+module (n: Int)
+import data/helper
+export parent-plus, module child
+
+-- Private (unexported) parent binding, visible inside `child` and `leaf`.
+secret: Int
+secret = 3
+
+shadow: Int
+shadow = 10
+
+parent-plus: Int -> Int
+parent-plus x = x + n
+
+module child
+  export child-val, shadow, module leaf
+
+  -- Child inherits parent parameter `n`, private `secret`, parent's import `hval`,
+  -- and calls parameterized parent function `parent-plus`.
+  child-val: Int
+  child-val = parent-plus (secret + hval)
+
+  -- Shadows parent's `shadow` without mutating parent's scope.
+  shadow: Int
+  shadow = 20
+
+  module leaf
+    export leaf-val
+    leaf-val: Int
+    leaf-val = child-val + shadow + secret
+
+-- Parent keeps its own `shadow = 10`.
+parent-shadow: Int
+parent-shadow = shadow
+";
+        let main_src = "\
+import parent (5) as p5
+main: Int
+main = p5/child-val + p5/leaf-val
+";
+        let prog = check_draft_03_units(
+            &[
+                ("data/helper", helper_src),
+                ("parent", parent_src),
+                ("app/main", main_src),
+            ],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "parent/child.child-val"));
+        assert!(prog.fns.iter().any(|f| f.id.0 == "parent/child/leaf.leaf-val"));
+    }
+
+    #[test]
+    fn nested_parent_child_upward_encapsulation_relative_import_functor_and_export() {
+        // Parent cannot reference child's binding unqualified.
+        let leak_src = "\
+export bad
+module word
+  export hidden-fn
+  hidden-fn: Int
+  hidden-fn = 9
+bad: Int
+bad = hidden-fn
+";
+        let err = check_draft_03_units(&[("parent", leak_src)], "parent").unwrap_err();
+        assert!(
+            err.to_string().contains("unbound") || err.to_string().contains("hidden-fn"),
+            "unexpected error for unqualified child reference in parent: {err}"
+        );
+
+        // Parent CAN use `word/fn`, `word/le/deep`, `import word`,
+        // `import ordered (int-ord) as int-ordered`, `export module word`, and `export word/fn`.
+        let ok_src = "\
+export read-direct, use-imported, use-functor, word/word-fn, module word/le
+
+module word
+  export word-fn, module le
+  word-fn: Int -> Int
+  word-fn x = x + 1
+
+  module le
+    export deep-fn
+    deep-fn: Int
+    deep-fn = 11
+
+module ordered (base: Int)
+  export ord-val
+  ord-val: Int -> Int
+  ord-val x = x + base
+
+import word (word-fn as imported-word-fn)
+import ordered (5) as int-ordered
+
+read-direct: Int
+read-direct = word/word-fn word/le/deep-fn
+
+use-imported: Int
+use-imported = imported-word-fn 4
+
+use-functor: Int
+use-functor = int-ordered/ord-val 6
+";
+        let consumer_src = "\
+import parent
+main: Int
+main = parent/word-fn 1 + parent/deep-fn + parent/read-direct + parent/use-imported + parent/use-functor
+";
+        let prog = check_draft_03_units(
+            &[("parent", ok_src), ("app/main", consumer_src)],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "app/main.main"));
+    }
+
+    #[test]
+    fn m1_2a_depth3_parameterized_parent_calls_grandchild_without_duplicating_params() {
+        let parent_src = "\
+module (p: Int)
+export use-deep, module word
+
+module word
+  export word-fn, module le
+  word-fn: Int -> Int
+  word-fn x = x + p
+
+  module le
+    export le-fn
+    le-fn: Int
+    le-fn = p + 1
+
+use-deep: Int
+use-deep = word/word-fn word/le/le-fn
+";
+        let main_src = "\
+import parent (10) as p10
+main: Int
+main = p10/use-deep
+";
+        let prog = check_draft_03_units(
+            &[("parent", parent_src), ("app/main", main_src)],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "parent/word/le.le-fn"));
+    }
+
+    #[test]
+    fn m1_2a_mutual_parent_child_3level_closure_parent_sig_child_type_and_selective_import_export_module() {
+        // 1. Mutual parent<->child + `export module word` using `ParentBox`,
+        //    plus parent value signature referencing `word/ChildBox`.
+        let mutual_src = "\
+export ParentBox, MkParent, top, use-child, module word
+
+data ParentBox a
+  | MkParent a
+
+s: Int
+s = 55
+
+module word
+  export ChildBox, MkChild, sv, wrap-both
+  data ChildBox a
+    | MkChild a
+  sv: Int
+  sv = s + 1
+  wrap-both: forall a. a -> ParentBox (ChildBox a)
+  wrap-both x = MkParent (MkChild x)
+
+use-child: word/ChildBox Int -> Int
+use-child c = case c of
+  word/MkChild x -> x
+
+top: Int
+top = word/sv + use-child (word/MkChild 2)
+";
+        let consumer1 = "\
+import parent
+main: Int
+main = parent/top + parent/use-child (parent/MkChild 3)
+";
+        let prog1 = check_draft_03_units(
+            &[("parent", mutual_src), ("app/main", consumer1)],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog1.fns.iter().any(|f| f.id.0 == "app/main.main"));
+
+        // 2. 3-level downward inheritance closure (`parent2` -> `pub-sub` -> `pub-sub/deep`).
+        let three_level_src = "\
+export top2
+module pub-sub
+  export module deep
+  sub-val: Int
+  sub-val = 10
+  module deep
+    export deep-val
+    deep-val: Int
+    deep-val = sub-val + 1
+top2: Int
+top2 = pub-sub/deep/deep-val
+";
+        let consumer2 = "\
+import parent2
+main: Int
+main = parent2/top2
+";
+        check_draft_03_units(
+            &[("parent2", three_level_src), ("app/main", consumer2)],
+            "app/main",
+        )
+        .unwrap();
+
+        // 3. Selective `import word (word-fn as wfn)` inside `parent` must NOT shadow `export module word`.
+        let export_src = "\
+module (p: Int)
+export use-wfn, module word
+
+module word
+  export word-fn, other-fn
+  word-fn: Int -> Int
+  word-fn x = x + p
+  other-fn: Int
+  other-fn = p + 9
+
+import word (word-fn as wfn)
+
+use-wfn: Int -> Int
+use-wfn x = wfn x
+";
+        let consumer3 = "\
+import parent (10) as p10
+main: Int
+main = p10/word-fn 1 + p10/other-fn + p10/use-wfn 2
+";
+        check_draft_03_units(
+            &[("parent", export_src), ("app/main", consumer3)],
+            "app/main",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn reexport_cross_file_facade_in_value_sigs_data_and_signatures() {
+        let mybox_src = "\
+export MyBox, MkMyBox, Tag, MkTag, unbox
+data Tag
+  | MkTag
+data MyBox a
+  | MkMyBox a
+unbox: forall a. MyBox a -> a
+unbox b = case b of
+  MkMyBox x -> x
+";
+        let helper_src = "\
+import data/mybox
+export module data/mybox
+";
+        let selective_src = "\
+import data/mybox
+export data/mybox/MyBox, data/mybox/MkMyBox
+";
+        let main_src = "\
+import app/helper as helper
+import app/selective (MyBox as SelBox, MkMyBox as MkSel)
+
+data Wrapper
+  | MkW (helper/MyBox Int)
+
+data Proxy (t: helper/Tag)
+  | MkProxy
+
+signature Unboxable a
+  unbox-m: helper/MyBox a -> a
+
+unbox-q: helper/MyBox Int -> Int
+unbox-q b = helper/unbox b
+
+unbox-s: SelBox Int -> Int
+unbox-s b = case b of
+  MkSel x -> x
+
+main: Int
+main =
+  let w = MkW (helper/MkMyBox 10)
+  in case w of
+    MkW b -> unbox-q b + unbox-s (MkSel 5)
+";
+        let unqual_main_src = "\
+import app/helper
+data Wrapper
+  | MkW (MyBox Int)
+signature Unboxable a
+  unbox-m: MyBox a -> a
+unbox-u: MyBox Int -> Int
+unbox-u b = unbox b
+main: Int
+main = unbox-u (MkMyBox 7)
+";
+        let prog1 = check_draft_03_units(
+            &[
+                ("data/mybox", mybox_src),
+                ("app/helper", helper_src),
+                ("app/selective", selective_src),
+                ("app/main", main_src),
+            ],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog1.fns.iter().any(|f| f.id.0 == "app/main.main"));
+
+        let prog2 = check_draft_03_units(
+            &[
+                ("data/mybox", mybox_src),
+                ("app/helper", helper_src),
+                ("app/main", unqual_main_src),
+            ],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog2.fns.iter().any(|f| f.id.0 == "app/main.unbox-u"));
+    }
+
+    #[test]
+    fn reexport_nested_parent_word_in_downstream_value_sig_data_and_signature() {
+        // Deliberately name consumer `"app/main"` (< `"parent/word"` alphabetically)
+        // so `post_surface_order` must order `parent/word` and `parent` before `app/main`.
+        let parent_src = "\
+export ParentBox, MkParent, module word
+
+data ParentBox a
+  | MkParent a
+
+module word
+  export ChildBox, MkChild, ChildOpaque, ChildCo, ChildSig, c-method, wrap-both
+  data ChildBox a
+    | MkChild a
+  opaque type ChildOpaque: Type
+  codata ChildCo a =
+    { co-head: a }
+  signature ChildSig a
+    c-method: a -> a
+  wrap-both: forall a. a -> ParentBox (ChildBox a)
+  wrap-both x = MkParent (MkChild x)
+";
+        let main_src = "\
+import parent
+
+data Wrap
+  | MkW (ChildBox Int)
+  | MkWOpaque parent/ChildOpaque
+  | MkWCo (ChildCo Int)
+
+signature UnboxC a
+  unbox-c: ChildSig a => ChildBox a -> a
+
+unbox-q: ParentBox (parent/ChildBox Int) -> Int
+unbox-q p = case p of
+  MkParent (MkChild x) -> x
+
+unbox-u: ParentBox (ChildBox Int) -> Int
+unbox-u p = unbox-q p
+
+use-opaque: parent/ChildOpaque -> ChildOpaque
+use-opaque o = o
+
+use-co: ChildCo Int -> Int
+use-co c = c.co-head
+
+main: Int
+main = unbox-u (parent/wrap-both 42)
+";
+        let prog = check_draft_03_units(
+            &[("parent", parent_src), ("app/main", main_src)],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "app/main.unbox-q"));
+        assert!(prog.fns.iter().any(|f| f.id.0 == "app/main.use-co"));
+    }
+
+    #[test]
+    fn reexport_grandchild_in_parent_value_sig_data_signature_and_consumer() {
+        let parent_src = "\
+export use-grand, MkP, PBox, UseG, use-g, module word
+
+module word
+  export ChildBox, MkChild, module grand
+  data ChildBox a
+    | MkChild a
+  module grand
+    export GBox, MkG
+    data GBox a
+      | MkG a
+
+data PBox
+  | MkP (word/ChildBox Int) (word/GBox Int)
+
+signature UseG a
+  use-g: word/GBox a -> a
+
+use-grand: word/GBox Int -> Int
+use-grand g = case g of
+  word/MkG x -> x
+";
+        let main_src = "\
+import parent
+
+data MainBox
+  | MkMain parent/PBox (GBox Int)
+
+use-parent-g: parent/GBox Int -> Int
+use-parent-g g = parent/use-grand g
+
+use-unqual-g: GBox Int -> Int
+use-unqual-g g = case g of
+  MkG x -> x
+
+main: Int
+main =
+  let b = MkMain (MkP (MkChild 1) (MkG 2)) (MkG 3)
+  in case b of
+    MkMain _ g -> use-parent-g g + use-unqual-g g
+";
+        let prog = check_draft_03_units(
+            &[("parent", parent_src), ("app/main", main_src)],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "parent.use-grand"));
+        assert!(prog.fns.iter().any(|f| f.id.0 == "app/main.use-parent-g"));
+    }
+
+    #[test]
+    fn reexport_signature_used_in_downstream_constraint_and_instance() {
+        let eq_src = "\
+export MyEq, eq-m
+signature MyEq a
+  eq-m: a -> a -> Bool
+";
+        let helper_src = "\
+import base/eq
+export module base/eq
+";
+        let main_src = "\
+import app/helper as helper
+
+signature SubEq a
+  sub-eq: helper/MyEq a => a -> Bool
+
+use-q: forall a. helper/MyEq a => a -> Bool
+use-q x = helper/eq-m x x
+
+instance helper/MyEq Int
+  eq-m x _ = True
+
+main: Int
+main = case use-q 1 of
+  True -> 1
+  False -> 0
+";
+        let unqual_main_src = "\
+import app/helper
+
+signature SubEq a
+  sub-eq: MyEq a => a -> Bool
+
+use-u: forall a. MyEq a => a -> Bool
+use-u x = eq-m x x
+
+instance MyEq Int
+  eq-m x _ = True
+
+main: Int
+main = case use-u 2 of
+  True -> 1
+  False -> 0
+";
+        let prog1 = check_draft_03_units(
+            &[
+                ("base/eq", eq_src),
+                ("app/helper", helper_src),
+                ("app/main", main_src),
+            ],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog1.fns.iter().any(|f| f.id.0 == "app/main.use-q"));
+
+        let prog2 = check_draft_03_units(
+            &[
+                ("base/eq", eq_src),
+                ("app/helper", helper_src),
+                ("app/main", unqual_main_src),
+            ],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog2.fns.iter().any(|f| f.id.0 == "app/main.use-u"));
+    }
+
+    #[test]
+    fn reexport_effect_used_in_downstream_effect_row_and_handler() {
+        // Declaring `Fail` (an accounted effect name) gives it a module-owned
+        // head `"base/eff.Fail"`, proving `effect_head` resolves re-exported
+        // `[helper/Fail]` and `[Fail]` via `module_surface` rather than
+        // fabricating a bare `"Fail"` symbolic label.
+        let eff_src = "\
+export Fail, fail-op, MyEff, ping
+effect Fail
+  fail-op: Int -> [Fail] Int
+effect MyEff
+  ping: Int -> [MyEff] Int
+";
+        let helper_src = "\
+import base/eff
+export module base/eff
+";
+        let main_src = "\
+import app/helper as helper
+
+run-q: Int -> [helper/Fail, helper/MyEff] Int
+run-q x =
+  let a = helper/fail-op x
+  in helper/ping a
+
+main: Int
+main =
+  handle
+    (handle (run-q 7) with (handler helper/MyEff { ping x resume k -> k (x + 1); return x -> x }))
+    with (handler helper/Fail { fail-op x resume k -> k (x + 2); return x -> x })
+";
+        let unqual_main_src = "\
+import app/helper
+
+run-u: Int -> [Fail, MyEff] Int
+run-u x =
+  let a = fail-op x
+  in ping a
+
+main: Int
+main =
+  handle
+    (handle (run-u 7) with (handler MyEff { ping x resume k -> k (x + 1); return x -> x }))
+    with (handler Fail { fail-op x resume k -> k (x + 2); return x -> x })
+";
+        let prog1 = check_draft_03_units(
+            &[
+                ("base/eff", eff_src),
+                ("app/helper", helper_src),
+                ("app/main", main_src),
+            ],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog1.fns.iter().any(|f| f.id.0 == "app/main.run-q"));
+
+        let prog2 = check_draft_03_units(
+            &[
+                ("base/eff", eff_src),
+                ("app/helper", helper_src),
+                ("app/main", unqual_main_src),
+            ],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog2.fns.iter().any(|f| f.id.0 == "app/main.run-u"));
+    }
+
+    #[test]
+    fn reexport_mixed_pass2_pass3_values_opaque_codata_and_named_instance() {
+        // `base/items` has NO explicit `export` list, exercising default surface
+        // visibility for Pass 2 (`OpaqueType`, `Codata`, `Signature`) and Pass 3
+        // (`ValueSig`, named `Instance`) through `export module base/items`.
+        let items_src = "\
+opaque type MyOpaque: Type
+codata MyStream a =
+  { head: a }
+signature EqLike a
+  eq-like: a -> Int
+named instance my-inst: EqLike Int
+  eq-like x = x
+base-fn: Int -> Int
+base-fn x = x + 1
+";
+        let helper_src = "\
+import base/items
+export module base/items
+";
+        let main_src = "\
+import app/helper (MyOpaque, MyStream, EqLike, eq-like, my-inst, base-fn)
+
+use-all: MyOpaque -> MyStream Int -> Int
+use-all _ s = base-fn (s.head)
+
+main: Int
+main = base-fn 10
+";
+        let prog = check_draft_03_units(
+            &[
+                ("base/items", items_src),
+                ("app/helper", helper_src),
+                ("app/main", main_src),
+            ],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "app/main.use-all"));
+    }
+
+    #[test]
+    fn parameterized_parent_reexport_submodule_type_and_value_in_body() {
+        let parent_src = "\
+module (p: Int)
+export module word
+
+module word
+  export ChildBox, MkChild, word-fn
+  data ChildBox a
+    | MkChild a
+  word-fn: Int -> Int
+  word-fn x = x + p
+";
+        let main_src = "\
+import parent (10) as p10
+
+main: Int
+main =
+  let b = (p10/MkChild (p10/word-fn 5): p10/ChildBox Int)
+  in case b of
+    p10/MkChild x -> x
+";
+        let prog = check_draft_03_units(
+            &[("parent", parent_src), ("app/main", main_src)],
+            "app/main",
+        )
+        .unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "app/main.main"));
+    }
+}
+
+#[cfg(test)]
+mod m1_2b_tests {
+    use super::*;
+
+    fn check_d03(src: &str) -> Result<(Program, Vec<crate::interface::Iface>)> {
+        let base_fix = crate::parser::FixityTable::new();
+        let prelude_src = "\
+export (+), (==), (>), (>=), (<), (<=)
+infixl 6 +
+infix 4 ==, >, >=, <, <=
+(+): Int -> Int -> Int
+(+) x _ = x
+(==): Int -> Int -> Bool
+(==) _ _ = True
+(>): Int -> Int -> Bool
+(>) _ _ = True
+(>=): Int -> Int -> Bool
+(>=) _ _ = True
+(<): Int -> Int -> Bool
+(<) _ _ = True
+(<=): Int -> Int -> Bool
+(<=) _ _ = True
+";
+        let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src)?)?;
+        let prelude_parsed = crate::parser::parse_modules_with_root(
+            &prelude_toks,
+            "prelude",
+            &base_fix,
+            &HashMap::new(),
+        )?;
+        let toks = crate::layout::layout(crate::lexer::lex(src)?)?;
+        let parsed = crate::parser::parse_modules_with_root(
+            &toks,
+            "Main",
+            &base_fix,
+            &prelude_parsed.exported_fixities,
+        )?;
+        let mut source_hashes = HashMap::new();
+        let h = crate::interface::content_hash(src);
+        for m in &parsed.modules {
+            source_hashes.insert(m.name.text.clone(), h.clone());
+        }
+        let profile = crate::core::TargetProfile::native();
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["Main".to_string()];
+        let (program, ifaces, _, _) = check_program_multi_full(
+            &prelude_parsed.modules,
+            &parsed.modules,
+            &source_hashes,
+            &scx,
+            &[],
+            &profile,
+        )?;
+        crate::interface::verify_chain(&ifaces).map_err(|e| Error::plain(e.to_string()))?;
+        Ok((program, ifaces))
+    }
+
+    fn parse_scheme(sig_src: &str) -> Result<Scheme> {
+        let src = format!("module TestSig\n  f: {sig_src}\n");
+        let fix = crate::parser::FixityTable::new();
+        let toks = crate::layout::layout(crate::lexer::lex(&src)?)?;
+        let parsed = crate::parser::parse_module(&toks, &fix)?;
+        let ty = parsed.module.decls.iter().find_map(|d| match d {
+            ast::Decl::ValueSig { ty, .. } => Some(ty),
+            _ => None,
+        }).unwrap();
+        Checker::new().conv_scheme(ty)
+    }
+
+    #[test]
+    fn canonical_optional_forall_order_and_inferred_specificity() {
+        let s = parse_scheme("a -> (Unit -> [IO r, ..e] b) -> (a, b)").unwrap();
+        let names: Vec<(&str, Specificity)> = s
+            .quantifiers
+            .iter()
+            .map(|q| (q.name.as_str(), q.specificity))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("a", Specificity::Specified),
+                ("r", Specificity::Specified),
+                ("e", Specificity::Specified),
+                ("b", Specificity::Specified),
+            ]
+        );
+        assert!(matches!(s.quantifiers[1].slot, QuantSlot::Region(_)));
+        assert!(matches!(s.quantifiers[2].slot, QuantSlot::Row(_)));
+
+        let s_explicit = parse_scheme("forall {a} (r: Region) {e} b. a -> (Unit -> [IO r, ..e] b) -> (a, b)").unwrap();
+        let specs: Vec<(&str, Specificity)> = s_explicit
+            .quantifiers
+            .iter()
+            .map(|q| (q.name.as_str(), q.specificity))
+            .collect();
+        assert_eq!(
+            specs,
+            vec![
+                ("a", Specificity::Inferred),
+                ("r", Specificity::Specified),
+                ("e", Specificity::Inferred),
+                ("b", Specificity::Specified),
+            ]
+        );
+        // Ty::Display preserves canonical quantifier order & specificity
+        let rendered_ty = Ty::Forall(Box::new(s_explicit.clone())).to_string();
+        assert!(rendered_ty.starts_with("(forall {a} r {e} b."), "{rendered_ty}");
+    }
+
+    #[test]
+    fn dep_fun_and_refined_auto_binders_avoid_false_capture() {
+        let src = "\
+export Pair, MkPair, with-pos
+data Pair a b
+  | MkPair a b
+prop Pos (n: Int) = n > 0
+with-pos: Pos n => (n: Int) -> b -> Pair Int b
+with-pos n x = MkPair n x
+main: Int
+main = 0
+";
+        let (_, ifaces) = check_d03(src).unwrap();
+        let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
+        let val = iface.exports.values.iter().find(|v| v.name == "with-pos").unwrap();
+        assert!(!val.scheme.contains("forall {n"), "must not capture DepFun n: {}", val.scheme);
+        assert!(!val.scheme.contains("forall n "), "must not capture DepFun n: {}", val.scheme);
+        assert!(val.scheme.contains("b"), "expected b quantified: {}", val.scheme);
+    }
+
+    #[test]
+    fn explicit_forall_completeness_rejects_omitted_free_vars_and_rows() {
+        let err1 = parse_scheme("forall a. a -> b -> a").unwrap_err();
+        assert!(
+            err1.message.contains("unknown type") || err1.message.contains("b"),
+            "{}",
+            err1.message
+        );
+        let err2 = parse_scheme("forall a. a -> [..e] a").unwrap_err();
+        assert!(
+            err2.message.contains("e") || err2.message.contains("row") || err2.message.contains("unknown"),
+            "{}",
+            err2.message
+        );
+    }
+
+    #[test]
+    fn quantifier_order_and_specificity_inequality() {
+        let s1 = parse_scheme("forall a b. a -> b -> a").unwrap();
+        let s2 = parse_scheme("forall b a. a -> b -> a").unwrap();
+        let s3 = parse_scheme("forall {a} b. a -> b -> a").unwrap();
+        assert_ne!(Ty::Forall(Box::new(s1.clone())), Ty::Forall(Box::new(s2.clone())));
+        assert_ne!(Ty::Forall(Box::new(s1.clone())), Ty::Forall(Box::new(s3.clone())));
+
+        let mut uni = crate::types::Unifier::new();
+        assert!(uni.unify(&Ty::Forall(Box::new(s1.clone())), &Ty::Forall(Box::new(s1.clone()))).is_ok());
+        assert!(uni.unify(&Ty::Forall(Box::new(s1.clone())), &Ty::Forall(Box::new(s2))).is_err());
+        assert!(uni.unify(&Ty::Forall(Box::new(s1)), &Ty::Forall(Box::new(s3))).is_err());
+    }
+
+    #[test]
+    fn ctors_methods_effects_and_let_locals_support_explicit_apps() {
+        let src = "\
+data Box a
+  | Empty
+  | MkBox a
+
+signature Mapper f
+  map: (a -> b) -> f a -> f b
+
+instance Mapper Box
+  map f b = case b of
+    Empty -> Empty
+    MkBox x -> MkBox (f x)
+
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+id: a -> a
+id x = x
+
+pick: forall {a} b. a -> b -> (a, b)
+pick x y = (x, y)
+
+higher: Bool -> (forall a. a -> a -> a)
+higher _ = \\x y -> x
+
+unbox: Box Int -> Int
+unbox b = case b of
+  Empty -> 0
+  MkBox n -> n
+
+is-just: Box Bool -> Bool
+is-just b = case b of
+  Empty -> False
+  MkBox fl -> fl
+
+use-all: Int
+use-all =
+  let loc = \\x -> x
+  in let a = id @Int 1
+  in let b = id @{ a = Int -> Bool } (\\x -> x == 0)
+  in let c = id @_ 2
+  in let d = loc @Int 3
+  in let e = unbox (MkBox @Int 4)
+  in let f = is-just (map @Box @Int @Bool (\\x -> x > 0) (MkBox 5))
+  in let (g1, g2) = pick @Bool 10 True
+  in let (h1, h2) = pick @{ a = Int, b = Bool } 10 True
+  in let k = (higher True) @Int 6 7
+  in if b 0 then (if f then (if g2 then (if h2 then a + c + d + e + g1 + h1 + k else 0) else 0) else 0) else 0
+
+main: Int
+main = use-all
+";
+        let (prog, _) = check_d03(src).unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "Main.use-all"));
+    }
+
+    #[test]
+    fn effect_row_explicit_apps_and_named_supplies() {
+        let src = "\
+run-poly: (Unit -> [..e] a) -> [..e] a
+run-poly f = f ()
+
+wrap-pure: (Unit -> Int) -> Int
+wrap-pure f = run-poly @[] f
+
+wrap-open: (Unit -> [IO r, ..e] Int) -> [IO r, ..e] Int
+wrap-open f = run-poly @[IO r, ..e] f
+
+wrap-named: (Unit -> [IO r] Int) -> [IO r] Int
+wrap-named f = run-poly @{ e = [IO r] } f
+
+main: Int
+main = wrap-pure (\\_ -> 42)
+";
+        let (prog, _) = check_d03(src).unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "Main.wrap-named"));
+    }
+
+    #[test]
+    fn explicit_type_app_diagnostics() {
+        let check_err = |body: &str| -> String {
+            let src = format!(
+                "\
+id: a -> a
+id x = x
+mono: Int -> Int
+mono x = x
+main: Int
+main = {body}
+"
+            );
+            check_d03(&src).unwrap_err().message
+        };
+
+        let arity = check_err("id @Int @Bool 1");
+        assert!(arity.contains("too many explicit") || arity.contains("non-polymorphic"), "{arity}");
+
+        let unknown = check_err("id @{ nope = Int } 1");
+        assert!(unknown.contains("nope") || unknown.contains("has no"), "{unknown}");
+
+        let dup1 = check_err("id @{ a = Int, a = Bool } 1");
+        assert!(dup1.contains("duplicate"), "{dup1}");
+
+        let dup2 = check_err("(id @Int) @{ a = Bool } 1");
+        assert!(dup2.contains("duplicate") || dup2.contains("no type"), "{dup2}");
+
+        let kind = check_err("id @[IO] 1");
+        assert!(kind.contains("effect row") || kind.contains("kind"), "{kind}");
+
+        let mono = check_err("mono @Int 1");
+        assert!(mono.contains("non-polymorphic"), "{mono}");
+    }
+
+    #[test]
+    fn conv_oblig_unnamed_predicate_fallback_diagnostics() {
+        let ok_src = "\
+prop Pos (n: Int) = n > 0
+use-pos: Pos x => (x: Int) -> Int
+use-pos x = x + 1
+use-ord: NonZero x => (x: Int) -> Int
+use-ord x = x + 1
+main: Int
+main = 0
+";
+        check_d03(ok_src).unwrap();
+
+        let typo_src = "\
+bad: TypoPred x => (x: Int) -> Int
+bad x = x
+main: Int
+main = 0
+";
+        let err_typo = check_d03(typo_src).unwrap_err().message;
+        assert!(err_typo.contains("unknown signature") && err_typo.contains("TypoPred"), "{err_typo}");
+
+        let named_pred_src = "\
+prop Pos (n: Int) = n > 0
+bad: (c: Pos x) => (x: Int) -> Int
+bad x = x
+main: Int
+main = 0
+";
+        let err_named = check_d03(named_pred_src).unwrap_err().message;
+        assert!(err_named.contains("unknown signature") && err_named.contains("Pos"), "{err_named}");
+    }
+
+    #[test]
+    fn iface_hash_reflects_quantifier_order_and_specificity_at_v10() {
+        assert_eq!(crate::interface::SCHEMA_VERSION, 10);
+        let src_a = "id-fn: forall a b. a -> b -> a\nid-fn x _ = x\nmain: Int\nmain = 0\n";
+        let src_b = "id-fn: forall b a. a -> b -> a\nid-fn x _ = x\nmain: Int\nmain = 0\n";
+        let src_c = "id-fn: forall {a} b. a -> b -> a\nid-fn x _ = x\nmain: Int\nmain = 0\n";
+
+        let (_, if_a) = check_d03(src_a).unwrap();
+        let (_, if_b) = check_d03(src_b).unwrap();
+        let (_, if_c) = check_d03(src_c).unwrap();
+        let ia = if_a.iter().find(|i| i.module == "Main").unwrap();
+        let ib = if_b.iter().find(|i| i.module == "Main").unwrap();
+        let ic = if_c.iter().find(|i| i.module == "Main").unwrap();
+        assert_ne!(ia.iface_hash(), ib.iface_hash());
+        assert_ne!(ia.iface_hash(), ic.iface_hash());
+        assert_ne!(ib.iface_hash(), ic.iface_hash());
+    }
+
+    #[test]
+    fn effect_op_indexed_ctor_total_parity_and_capability_supplies() {
+        let src = "\
+#[capability]
+data Cap (r: Region)
+  | MkCap
+
+data Vec (n: Nat) a
+  | VNil: Vec 0 a
+  | VCons: forall (k: Nat). a -> Vec k a -> Vec (k + 1) a
+
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+id-total: a -> a
+id-total x = x
+
+use-cap: (cap: Cap r) => a -> a
+use-cap x = x
+
+use-effects: (cap: Cap r) => Int -> [Ask Int] Int
+use-effects n =
+  let x = ask @Int ()
+  in let v = (VCons @Int @0 x (VNil @Int): Vec 1 Int)
+  in case v of
+    VCons h _ -> id-total @Int (use-cap @{ cap = cap, a = Int } (h + n))
+
+main: Int
+main = 0
+";
+        let (prog, ifaces) = check_d03(src).unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "Main.use-effects"));
+        let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
+        let val = iface.exports.values.iter().find(|v| v.name == "use-effects").unwrap();
+        assert!(!val.scheme.contains("::"));
+        assert!(val.scheme.contains("=>"));
+        assert!(val.scheme.contains("[Ask"));
+    }
+
+    fn check_d03_units(
+        units: &[(&str, &str)],
+        entry: &str,
+    ) -> Result<(Program, Vec<crate::interface::Iface>)> {
+        let base_fix = crate::parser::FixityTable::new();
+        let prelude_src = "\
+export (+), (==), (>), (>=), (<), (<=)
+infixl 6 +
+infix 4 ==, >, >=, <, <=
+(+): Int -> Int -> Int
+(+) x _ = x
+(==): Int -> Int -> Bool
+(==) _ _ = True
+(>): Int -> Int -> Bool
+(>) _ _ = True
+(>=): Int -> Int -> Bool
+(>=) _ _ = True
+(<): Int -> Int -> Bool
+(<) _ _ = True
+(<=): Int -> Int -> Bool
+(<=) _ _ = True
+";
+        let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src)?)?;
+        let prelude_parsed = crate::parser::parse_modules_with_root(
+            &prelude_toks,
+            "prelude",
+            &base_fix,
+            &HashMap::new(),
+        )?;
+        let mut modules = Vec::new();
+        let mut fixities = prelude_parsed.exported_fixities.clone();
+        let mut source_hashes = HashMap::new();
+        for (root_name, src) in units {
+            let toks = crate::layout::layout(crate::lexer::lex(src)?)?;
+            let parsed =
+                crate::parser::parse_modules_with_root(&toks, root_name, &base_fix, &fixities)?;
+            for (k, v) in parsed.exported_fixities {
+                fixities.insert(k, v);
+            }
+            let h = crate::interface::content_hash(src);
+            for m in parsed.modules {
+                source_hashes.insert(m.name.text.clone(), h.clone());
+                modules.push(m);
+            }
+        }
+        let profile = crate::core::TargetProfile::native();
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec![entry.to_string()];
+        let (program, ifaces, _, _) = check_program_multi_full(
+            &prelude_parsed.modules,
+            &modules,
+            &source_hashes,
+            &scx,
+            &[],
+            &profile,
+        )?;
+        crate::interface::verify_chain(&ifaces).map_err(|e| Error::plain(e.to_string()))?;
+        Ok((program, ifaces))
+    }
+
+    #[test]
+    fn polymorphic_unnamed_and_named_instances_and_coherence() {
+        // 1. Unnamed polymorphic (plain, constrained, explicit forall, Region, Row, Val, Prop)
+        //    plus `named instance:` (constrained & forall) + module arg supply + cross-module iface.
+        let lib_src = "\
+export Box, MkBox, Vec, VNil, VCons, Tagged, MkTagged, MyThunk, MkMyThunk, PosTag, MkPos, Pos, Eq, eq, Show, show, box-eq, box-eq-forall
+data Box a
+  | MkBox a
+
+data Vec (n: Nat) a
+  | VNil: Vec 0 a
+  | VCons: a -> Vec k a -> Vec (k + 1) a
+
+data Tagged (r: Region) a
+  | MkTagged a
+
+data MyThunk f
+  | MkMyThunk f
+
+prop Pos (n: Int) = n > 0
+data PosTag (n: Int)
+  | MkPos
+
+signature Eq a
+  eq: a -> a -> Bool
+
+signature Show a
+  show: a -> Int
+
+instance Eq Int
+  eq x y = x == y
+
+instance Eq a => Eq (Box a)
+  eq x y = case (x, y) of
+    (MkBox a, MkBox b) -> eq a b
+
+instance forall {r: Region} a. Eq a => Eq (Tagged r a)
+  eq x y = case (x, y) of
+    (MkTagged a, MkTagged b) -> eq a b
+
+instance Show (MyThunk (Unit -> [..e] a))
+  show _ = 1
+
+instance Eq a => Eq (Vec n a)
+  eq _ _ = True
+
+instance Pos n => Eq (PosTag n)
+  eq _ _ = True
+
+named instance box-eq: Eq a => Eq (Box a)
+  eq x y = case (x, y) of
+    (MkBox a, MkBox b) -> eq a b
+
+named instance box-eq-forall: forall a. Eq a => Eq (Box a)
+  eq x y = case (x, y) of
+    (MkBox a, MkBox b) -> eq a b
+";
+        let mod_src = "\
+module (b-eq: lib/Eq (lib/Box Int))
+import lib (Box, MkBox, eq)
+check-box: Box Int -> Box Int -> Bool
+check-box x y = eq x y
+";
+        let main_src = "\
+import lib
+import mod (lib/box-eq) as m-box
+
+use-tagged: forall {r: Region}. Unit -> Bool
+use-tagged _ = eq (MkTagged @r 3) (MkTagged @r 3)
+
+main: Int
+main =
+  let ok1 = eq (MkBox 1) (MkBox 1)
+  in let ok2 = m-box/check-box (MkBox 2) (MkBox 2)
+  in let ok3 = use-tagged ()
+  in let s = show (MkMyThunk (\\_ -> 1))
+  in let ok4 = eq (VNil @Int) (VNil @Int)
+  in if ok1 then (if ok2 then (if ok3 then (if ok4 then s else 0) else 0) else 0) else 0
+";
+        let (prog, ifaces) = check_d03_units(
+            &[("lib", lib_src), ("mod", mod_src), ("main", main_src)],
+            "main",
+        )
+        .unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "main.main"));
+        let lib_iface = ifaces.iter().find(|i| i.module == "lib").unwrap();
+        assert!(
+            lib_iface.exports.instances.len() >= 7,
+            "expected all polymorphic instances exported: {:?}",
+            lib_iface.exports.instances.iter().map(|i| &i.id).collect::<Vec<_>>()
+        );
+        for inst in &lib_iface.exports.instances {
+            for ctx in &inst.ctx {
+                assert!(!ctx.contains("::"), "unexpected `::` in instance ctx: {ctx}");
+            }
+        }
+
+        // 2. Coherence overlap across polymorphic unnamed Type, Region, and Row instances
+        let overlap_type = "\
+signature Eq a
+  eq: a -> a -> Bool
+data Box a
+  | MkBox a
+instance Eq (Box a)
+  eq _ _ = True
+instance Eq (Box Int)
+  eq _ _ = True
+main: Int
+main = 0
+";
+        assert!(check_d03(overlap_type).unwrap_err().message.contains("ambiguous instance"));
+
+        let overlap_region = "\
+signature Eq a
+  eq: a -> a -> Bool
+data Tagged (r: Region) a
+  | MkTagged a
+instance forall {r: Region} a. Eq (Tagged r a)
+  eq _ _ = True
+instance forall {r: Region}. Eq (Tagged r Int)
+  eq _ _ = True
+main: Int
+main = 0
+";
+        assert!(check_d03(overlap_region).unwrap_err().message.contains("ambiguous instance"));
+
+        let overlap_row = "\
+signature Show a
+  show: a -> Int
+data MyThunk f
+  | MkMyThunk f
+instance Show (MyThunk (Unit -> [..e] a))
+  show _ = 1
+instance Show (MyThunk (Unit -> [] a))
+  show _ = 2
+main: Int
+main = 0
+";
+        assert!(check_d03(overlap_row).unwrap_err().message.contains("ambiguous instance"));
+
+        // 3. Explicit forall completeness on polymorphic instance rejects omitted var
+        let bad_forall_inst = "\
+signature Eq a
+  eq: a -> a -> Bool
+data Pair a b
+  | MkPair a b
+instance forall a. Eq (Pair a b)
+  eq _ _ = True
+main: Int
+main = 0
+";
+        let err_bf = check_d03(bad_forall_inst).unwrap_err().message;
+        assert!(err_bf.contains("unknown type") || err_bf.contains("b"), "{err_bf}");
+    }
+
+    #[test]
+    fn multiple_unnamed_represent_instances_in_one_module() {
+        let src = "\
+data Color
+  | MkColor Int
+
+data ColorTag
+  | MkColorTag Int
+
+data Flag
+  | MkFlag Bool
+
+data FlagTag
+  | MkFlagTag Bool
+
+repack-color: ColorTag -> ColorTag
+repack-color t = case t of
+  MkColorTag n -> MkColorTag n
+
+repack-flag: FlagTag -> FlagTag
+repack-flag t = case t of
+  MkFlagTag b -> MkFlagTag b
+
+signature ReprLaws p
+  law color-ret: (t: ColorTag) -> Eq (repack-color t) t
+  law flag-ret: (t: FlagTag) -> Eq (repack-flag t) t
+
+instance Represent Color ColorTag
+  MkColor n = MkColorTag n
+  view t = case t of
+    MkColorTag n -> MkColor n
+  justify MkColor n = refl
+  justify view t = ReprLaws/color-ret t
+
+instance Represent Flag FlagTag
+  MkFlag b = MkFlagTag b
+  view t = case t of
+    MkFlagTag b -> MkFlag b
+  justify MkFlag b = refl
+  justify view t = ReprLaws/flag-ret t
+
+main: Int
+main = 0
+";
+        check_d03(src).unwrap();
+    }
+
+    #[test]
+    fn data_ctor_omitted_forall_kind_validation_and_ordering() {
+        // 1. Negative: constructor-local type variable must fail even when `forall` is omitted
+        let bad_ctor = "\
+data Box a
+  | MkBox: b -> Box a
+main: Int
+main = 0
+";
+        let err = check_d03(bad_ctor).unwrap_err().message;
+        assert!(
+            err.contains("constructor-local type parameters are not supported"),
+            "expected constructor-local type error, got: {err}"
+        );
+
+        // 2. Positive: Prop, Val(Bytes), and callback [..e] Row classification without duplication
+        let ok_kinds = "\
+data Dec (p: Prop)
+  | Yes
+  | No
+
+data EvWrap
+  | MkEvWrap: Dec p -> EvWrap
+
+data BVec (b: Bytes)
+  | MkBV
+
+data BWrap
+  | MkBWrap: BVec b -> BWrap
+
+data Cb a
+  | MkCb: (a -> [..e] a) -> Cb a
+
+use-cb: Cb Int -> Int
+use-cb c = case c of
+  MkCb _ -> 1
+
+main: Int
+main =
+  let c = MkCb @Int @[] (\\x -> x)
+  in use-cb c
+";
+        let (prog, _) = check_d03(ok_kinds).unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "Main.use-cb"));
+
+        // 3. Complete explicit ctor `forall` overrides quantifier order (`[k, a]` -> `VCons @2 @Int`),
+        //    while partial ctor `forall` keeps header-first (`[a, k]` -> `VCons @Int @2`).
+        let complete_order = "\
+data Vec (n: Nat) (a: Type)
+  | VNil: Vec 0 a
+  | VCons: forall (k: Nat) a. a -> Vec k a -> Vec (k + 1) a
+
+main: Int
+main =
+  let v0 = VNil @Int
+  in let v1 = VCons @0 @Int 42 v0
+  in case v1 of
+    VCons x _ -> x
+";
+        check_d03(complete_order).unwrap();
+
+        let swapped_complete = "\
+data Vec (n: Nat) (a: Type)
+  | VNil: Vec 0 a
+  | VCons: forall (k: Nat) a. a -> Vec k a -> Vec (k + 1) a
+
+main: Int
+main =
+  let v0 = VNil @Int
+  in let _ = VCons @Int @0 42 v0
+  in 0
+";
+        assert!(check_d03(swapped_complete).is_err());
+
+        let partial_order = "\
+data Vec (n: Nat) (a: Type)
+  | VNil: Vec 0 a
+  | VCons: forall (k: Nat). a -> Vec k a -> Vec (k + 1) a
+
+main: Int
+main =
+  let v0 = VNil @Int
+  in let v1 = VCons @Int @0 42 v0
+  in case v1 of
+    VCons x _ -> x
+";
+        check_d03(partial_order).unwrap();
+    }
+
+    #[test]
+    fn handle_cps_typeapp_capapply_and_curried_named_supplies() {
+        let src = "\
+#[capability]
+data Cap (r: Region)
+  | MkCap
+
+data Box a
+  | MkBox a
+
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+effect AskInt
+  ask-int: Unit -> [AskInt] Int
+
+effect Echo
+  echo-poly: Unit -> [Echo] (forall a. a -> a -> a)
+
+signature Eq a
+  eq: a -> a -> Bool
+
+instance Eq Int
+  eq x y = x == y
+
+use-cap: (cap: Cap r) => Int -> Int
+use-cap x = x
+
+use-cap-nullary: (cap: Cap r) => Int
+use-cap-nullary = 7
+
+higher: Int -> (forall a. a -> a -> a)
+higher _ = \\x _ -> x
+
+curried: forall {a}. Eq a => (forall b. a -> b -> a)
+curried x _ = x
+
+test-cps: (cap: Cap r) => Int
+test-cps =
+  handle
+    handle
+      let a = use-cap @{ cap = ask () } 1
+      in let b = use-cap-nullary @{ cap = ask () }
+      in let c = (higher (ask-int ())) @Int 10 20
+      in let d = (higher (ask-int ())) @Int 30 40
+      in let e = case (MkBox @Int (ask-int ())) of
+                   MkBox n -> n
+      in let f = curried @{ b = Bool } 5 True
+      in a + b + c + d + e + f
+    with Ask (Cap r)
+      return x -> x
+      ask _ resume k -> k cap
+  with AskInt
+    return x -> x
+    ask-int _ resume k -> k 100
+
+test-echo: Int
+test-echo =
+  handle
+    handle
+      (echo-poly ()) @Int (ask-int ()) 20
+    with AskInt
+      return x -> x
+      ask-int _ resume k -> k 42
+  with Echo
+    return x -> x
+    echo-poly _ resume k -> k (\\x _ -> x)
+
+main: Int
+main = test-echo
+";
+        let (prog, _) = check_d03(src).unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "Main.test-cps"));
+        assert!(prog.fns.iter().any(|f| f.id.0 == "Main.test-echo"));
+
+        // Linear `%1` captured across `(higher (ask ())) @Int` inside an aborting handler must be rejected
+        let linear_abort = "\
+data Lin
+  | MkLin Int
+
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+higher: Int -> (forall a. a -> a)
+higher _ = \\x -> x
+
+consume: Lin %1 -> Int
+consume l = case l of
+  MkLin n -> n
+
+bad: Int
+bad =
+  let l: Lin %1 = MkLin 1
+  in handle
+    let f = (higher (ask ())) @Int
+    in consume l + f 2
+  with Ask Int
+    return x -> x
+    ask _ -> 0
+
+main: Int
+main = bad
+";
+        assert!(
+            check_d03(linear_abort).is_err(),
+            "aborting handler capturing %1 linear binding across CPS TypeApp must error"
+        );
+
+        // Curried `@{ bogus = Int }` must still fail with unknown parameter diagnostic
+        let bad_curried = "\
+signature Eq a
+  eq: a -> a -> Bool
+instance Eq Int
+  eq x y = x == y
+curried: forall {a}. Eq a => (forall b. a -> b -> a)
+curried x _ = x
+main: Int
+main = curried @{ bogus = Int } 1 2
+";
+        let err = check_d03(bad_curried).unwrap_err().message;
+        assert!(err.contains("bogus") && err.contains("no type"), "{err}");
+    }
+
+    #[test]
+    fn cross_module_explicit_type_and_cap_apps_and_modparam_colons() {
+        let lib_src = "\
+export Cap, MkCap, poly, cap-fn
+#[capability]
+data Cap (r: Region)
+  | MkCap
+
+poly: forall {a} (b: Type). a -> b -> a
+poly x _ = x
+
+cap-fn: (r: Cap reg) => Int -> Int
+cap-fn n = n + 1
+";
+        let mod_src = "\
+module (n: Int)
+export f
+f: Int
+f = n
+";
+        let main_src = "\
+import lib (Cap, MkCap, poly, cap-fn)
+import mod (5) as m5
+
+run: (c: Cap r) => Int
+run = poly @Bool 42 True + cap-fn @{ r = c } m5/f
+
+main: Int
+main = with (c = MkCap) in run @{ c = c }
+";
+        let (prog, ifaces) = check_d03_units(
+            &[("lib", lib_src), ("mod", mod_src), ("main", main_src)],
+            "main",
+        )
+        .unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "main.run"));
+        let mod_iface = ifaces.iter().find(|i| i.module == "mod").unwrap();
+        for p in &mod_iface.params {
+            assert!(!p.contains("::"), "ModParam.sig used `::`: {p}");
+            assert!(p.contains(':'), "ModParam.sig missing `:`: {p}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod draft_03_m1_2c_tests {
+    use super::*;
+
+    fn check_d03_m12c(src: &str) -> Result<(Program, Vec<crate::interface::Iface>)> {
+        check_d03_m12c_units(&[("Main", src)], "Main")
+    }
+
+    fn check_d03_m12c_units(
+        units: &[(&str, &str)],
+        entry: &str,
+    ) -> Result<(Program, Vec<crate::interface::Iface>)> {
+        let base_fix = crate::parser::FixityTable::new();
+        let core_src = "\
+export Option, None, Some, Result, Ok, Err
+data Option a
+  | None
+  | Some a
+data Result e a
+  | Err e
+  | Ok a
+";
+        let prelude_src = "\
+import data/core (Option, None, Some, Result, Ok, Err)
+export (+), (-), (*), nat-sub, nat-zero, (==), (/=), (>), (>=), (<), (<=), (&&), (||), not, Option, None, Some, Result, Ok, Err
+infixl 6 +, -
+infixl 7 *
+infix 4 ==, /=, >, >=, <, <=
+infixr 3 &&
+infixr 2 ||
+(+): Int -> Int -> Int
+(+) x _ = x
+(-): Int -> Int -> Int
+(-) x _ = x
+nat-sub: Nat -> Nat -> Nat
+nat-sub x _ = x
+nat-zero: Nat -> Bool
+nat-zero _ = True
+(*): Int -> Int -> Int
+(*) x _ = x
+(==): Int -> Int -> Bool
+(==) _ _ = True
+(/=): Int -> Int -> Bool
+(/=) _ _ = False
+(>): Int -> Int -> Bool
+(>) _ _ = True
+(>=): Int -> Int -> Bool
+(>=) _ _ = True
+(<): Int -> Int -> Bool
+(<) _ _ = True
+(<=): Int -> Int -> Bool
+(<=) _ _ = True
+(&&): Bool -> Bool -> Bool
+(&&) _ _ = True
+(||): Bool -> Bool -> Bool
+(||) _ _ = True
+not: Bool -> Bool
+not b = if b then False else True
+";
+        let core_toks = crate::layout::layout(crate::lexer::lex(core_src)?)?;
+        let core_parsed = crate::parser::parse_modules_with_root(
+            &core_toks,
+            "data/core",
+            &base_fix,
+            &HashMap::new(),
+        )?;
+        let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src)?)?;
+        let prelude_parsed = crate::parser::parse_modules_with_root(
+            &prelude_toks,
+            "prelude",
+            &base_fix,
+            &HashMap::new(),
+        )?;
+        let mut prelude_mods = core_parsed.modules;
+        prelude_mods.extend(prelude_parsed.modules);
+        let mut modules = Vec::new();
+        let mut source_hashes = HashMap::new();
+        for (root, src) in units {
+            let toks = crate::layout::layout(crate::lexer::lex(src)?)?;
+            let parsed = crate::parser::parse_modules_with_root(
+                &toks,
+                root,
+                &base_fix,
+                &prelude_parsed.exported_fixities,
+            )?;
+            let h = crate::interface::content_hash(src);
+            for m in parsed.modules {
+                source_hashes.insert(m.name.text.clone(), h.clone());
+                modules.push(m);
+            }
+        }
+        let profile = crate::core::TargetProfile::native();
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec![entry.to_string()];
+        let (program, ifaces, _, _) = check_program_multi_full(
+            &prelude_mods,
+            &modules,
+            &source_hashes,
+            &scx,
+            &[],
+            &profile,
+        )?;
+        crate::interface::verify_chain(&ifaces).map_err(|e| Error::plain(e.to_string()))?;
+        Ok((program, ifaces))
+    }
+
+    #[test]
+    fn effect_thunk_auto_thunking_forcing_and_nullary_ops() {
+        // First-class [E] T, bidirectional auto-thunking/forcing (no double-thunking),
+        // [] a <-> a equivalence, explicit force, nullary [Eff] T defs & ops,
+        // Draft 0.3 Ty::Display & analysis row-tail `..e` formatting.
+        let src = "\
+effect Get
+  get: [Get] Int
+
+read-nullary: [Get] Int
+read-nullary = get + 1
+
+pure-thunk: [] Int
+pure-thunk = 42
+
+unwrap-pure: Int
+unwrap-pure = pure-thunk
+
+wrap-thunk: Int -> [] ([] Int)
+wrap-thunk x = x
+
+forced-val: [Get] Int
+forced-val = force read-nullary
+
+compute-thunk: Unit -> [Get] Int
+compute-thunk _ =
+  let t1 = (get: [Get] Int)
+      t2 = (get: [Get] Int)
+  in t1 + force t2
+
+run-it: Int
+run-it =
+  let a = unwrap-pure + force (wrap-thunk 1)
+  in handle a + compute-thunk ()
+  with Get
+    return x -> x
+    get resume k -> k 10
+
+main: Int
+main = run-it
+";
+        let (prog, ifaces) = check_d03_m12c(src).unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "Main.read-nullary"));
+        let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
+        let read_val = iface.exports.values.iter().find(|v| v.name == "read-nullary").unwrap();
+        assert!(!read_val.scheme.contains("Thunk"), "{}", read_val.scheme);
+        assert!(!read_val.scheme.contains("->{"), "{}", read_val.scheme);
+
+        // Verify Draft 0.3 Ty::Display and render_effect_row formatting (`..e` and `-> [E]`).
+        let row_open = EffRow {
+            labels: vec![EffLabel::with_arg("IO", "r")],
+            tail: RowTail::Rigid("e".into()),
+        };
+        let fn_ty = Ty::fun_mult(Ty::Int, Mult::Many, row_open.clone(), Ty::Int);
+        let rendered_fn = fn_ty.to_string();
+        assert!(rendered_fn.contains("-> [IO r, ..e]"), "{rendered_fn}");
+        assert!(!rendered_fn.contains("->{"), "{rendered_fn}");
+
+        let thunk_ty = Ty::Thunk { eff: row_open.clone(), inner: Box::new(Ty::Int) };
+        let rendered_thunk = thunk_ty.to_string();
+        assert!(rendered_thunk.contains("[IO r, ..e] Int"), "{rendered_thunk}");
+        assert!(!rendered_thunk.contains("Thunk"), "{rendered_thunk}");
+
+        let ast_row = ast::EffectRow {
+            labels: vec![(
+                ast::ConPath { segments: vec![ast::Name::new("IO", ast::Span::new(1, 1))] },
+                vec![ast::Name::new("r", ast::Span::new(1, 1))],
+            )],
+            label_tys: vec![None],
+            tail: Some(ast::Name::new("e", ast::Span::new(1, 1))),
+            span: ast::Span::new(1, 1),
+        };
+        let rendered_analysis = crate::analysis::render_effect_row(&ast_row);
+        assert_eq!(rendered_analysis, "IO r, ..e");
+    }
+
+    #[test]
+    fn evidence_carrying_io_and_retired_io_newio() {
+        let ok_src = "\
+write-it: Runtime r => Int -> [IO r] Int
+write-it x = x + 1
+
+fs-net-clock: Runtime r => Int -> [Fs r, Net r, Clock r] Int
+fs-net-clock x = x
+
+main: [IO r] Int
+main = write-it 41
+";
+        let (prog, _) = check_d03_m12c(ok_src).unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "Main.main"));
+
+        // Retired `Io r` class must be rejected outright.
+        let bad_io_class = "\
+bad: forall r. Io r => Int -> [IO r] Int
+bad x = x
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(bad_io_class).is_err(), "retired `Io r` must error");
+
+        // Retired `newIO` builtin must be rejected outright.
+        let bad_new_io = "\
+bad: Int
+bad = let _ = newIO () in 0
+main: Int
+main = bad
+";
+        assert!(check_d03_m12c(bad_new_io).is_err(), "retired `newIO` must error");
+    }
+
+    #[test]
+    fn compiler_checked_row_properties_direct_concurrent_parsafe() {
+        let ok_src = "\
+#[direct]
+effect Log
+  log: Int -> [Log] Unit
+
+#[direct]
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+use-direct: forall e. Direct e => (Unit -> [..e] Int) -> [..e] Int
+use-direct f = f ()
+
+use-conc: forall e. Concurrent e => (Unit -> [..e] Int) -> [..e] Int
+use-conc f = f ()
+
+use-parsafe: forall e. ParSafe e => (Unit -> [..e] Int) -> [..e] Int
+use-parsafe f = f ()
+
+lift-direct: forall e. Direct e => (Unit -> [Log, ..e] Int) -> [Log, ..e] Int
+lift-direct f = use-direct @[Log, ..e] f
+
+conc-implies-direct: forall e. Concurrent e => (Unit -> [..e] Int) -> [..e] Int
+conc-implies-direct f = use-direct @e f
+
+parsafe-implies-conc: forall e. ParSafe e => (Unit -> [..e] Int) -> [..e] Int
+parsafe-implies-conc f = use-conc @e f
+
+run-parsafe-ask: Unit -> [Ask Int] Int
+run-parsafe-ask _ = use-parsafe @[Ask Int] (\\_ -> ask @Int ())
+
+run-conc-io: Unit -> [IO r] Int
+run-conc-io _ = use-conc @[IO r] (\\_ -> 1)
+
+main: [IO r] Int
+main =
+  let a = run-conc-io ()
+      b = handle run-parsafe-ask () with Ask Int
+        return x -> x
+        ask _ resume k -> k 5
+  in a + b
+";
+        check_d03_m12c(ok_src).unwrap();
+
+        // Aborting effect `Throw` fails `Direct`.
+        let bad_direct_throw = "\
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+
+need-direct: forall {e}. Direct e => (Unit -> [..e] Int) -> [..e] Int
+need-direct f = f ()
+
+bad: [Throw Int] Int
+bad = need-direct @[Throw Int] (\\_ -> throw 1)
+
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(bad_direct_throw).is_err(), "`Throw` must fail `Direct`");
+
+        // `State` fails `Concurrent`.
+        let bad_conc_state = "\
+effect State s
+  get: Unit -> [State s] s
+
+need-conc: forall {e}. Concurrent e => (Unit -> [..e] Int) -> [..e] Int
+need-conc f = f ()
+
+bad: [State Int] Int
+bad = need-conc @[State Int] (\\_ -> get ())
+
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(bad_conc_state).is_err(), "`State` must fail `Concurrent`");
+
+        // `IO` fails `ParSafe` (directly and through `par-both`).
+        let bad_parsafe_io = "\
+need-ps: forall {e}. ParSafe e => (Unit -> [..e] Int) -> [..e] Int
+need-ps f = f ()
+
+bad: [IO r] Int
+bad = need-ps @[IO r] (\\_ -> 1)
+
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(bad_parsafe_io).is_err(), "`IO` must fail `ParSafe`");
+
+        // `spawn` rejects `Throw` via `Concurrent`, and `par-both` rejects `IO` via `ParSafe`.
+        let bad_spawn = "\
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+
+bad: Runtime r => Unit -> [Async r, Cancel r, Throw Int] Result Int (Int, Int)
+bad _ = with-scope $ \\scope ->
+  let t = spawn scope (\\() -> throw 1)
+  in joinAllOrCancel scope t
+
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(bad_spawn).is_err(), "`spawn` must reject non-`Concurrent` task");
+    }
+
+    #[test]
+    fn host_boundaries_foreign_export_and_diagnostics() {
+        // `main: Int`
+        check_d03_m12c("main: Int\nmain = 42\n").unwrap();
+
+        // `main: [IO r] Int` with region-bound work
+        let main_io = "\
+helper: Runtime r => Int -> [IO r] Int
+helper n = n + 1
+
+main: [IO r] Int
+main = helper 41
+";
+        check_d03_m12c(main_io).unwrap();
+
+        // Unhandled user effect escaping `main` must error.
+        let bad_main_eff = "\
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+main: [Ask Int] Int
+main = ask @Int ()
+";
+        assert!(check_d03_m12c(bad_main_eff).is_err(), "unhandled `Ask` must not escape `main`");
+
+        // `foreign export ccall` allows `Direct` `[IO r]` and rejects non-`Direct` `Throw`.
+        let ok_export = "\
+exp-io: I64 -> [IO r] I64
+exp-io x = x
+foreign export ccall \"exp_io\" exp-io: I64 -> [IO r] I64
+main: Int
+main = 0
+";
+        check_d03_m12c(ok_export).unwrap();
+
+        let bad_export = "\
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+exp-throw: I64 -> [Throw Int] I64
+exp-throw x = throw 1
+foreign export ccall \"exp_throw\" exp-throw: I64 -> [Throw Int] I64
+main: Int
+main = 0
+";
+        let err = check_d03_m12c(bad_export).unwrap_err().message;
+        assert!(err.contains("Direct") || err.contains("foreign export"), "{err}");
+    }
+
+    #[test]
+    fn retired_diverge_and_result_sequencing() {
+        let bad_div = "\
+bad: [Diverge] Int
+bad = 1
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(bad_div).is_err(), "retired `Diverge` effect label must error");
+
+        let bad_rs = "\
+bad: ResultSequencing => Int -> Int
+bad x = x
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(bad_rs).is_err(), "retired `ResultSequencing` class must error");
+
+        // Ensure Result sequencing functions never leak `ResultSequencing` into inferred/checked schemes.
+        let src_q = "\
+export step
+step: Int -> Result Int Int
+step n = case Ok n of
+  Err e -> Err e
+  Ok a -> Ok (a + 1)
+main: Int
+main = 0
+";
+        let (_, ifaces) = check_d03_m12c(src_q).unwrap();
+        let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
+        let step = iface.exports.values.iter().find(|v| v.name == "step").unwrap();
+        assert!(!step.scheme.contains("ResultSequencing"), "{}", step.scheme);
+    }
+
+    #[test]
+    fn default_total_and_decreases_verification() {
+        // Valid structural/SCT recursion, valid single `#[decreases]`, and valid lexicographic `#[decreases(m, n)]`.
+        let ok_src = "\
+data List a
+  | Nil
+  | Cons a (List a)
+
+len: List a -> Int
+len xs = case xs of
+  Nil -> 0
+  Cons _ rest -> 1 + len rest
+
+data N
+  | Z
+  | S N
+
+#[decreases(n)]
+countdown-n: N -> N
+countdown-n n = case n of
+  Z -> Z
+  S k -> countdown-n k
+
+#[decreases(m, n)]
+ack: Int -> Int -> Int
+ack m n =
+  if m <= 0 then n + 1
+  else if n <= 0 then ack (m - 1) 1
+  else ack m (n - 1)
+
+#[decreases(x)]
+int-countdown: Int -> Int
+int-countdown x = if x <= 0 then 0 else int-countdown (x - 1)
+
+main: Int
+main = len Nil
+";
+        check_d03_m12c(ok_src).unwrap();
+
+        // Unannotated self-recursive loop must fail under default-total!
+        let bad_self = "\
+loop-fn: Int -> Int
+loop-fn x = loop-fn x
+main: Int
+main = 0
+";
+        let err_self = check_d03_m12c(bad_self).unwrap_err().message;
+        assert!(
+            err_self.contains("terminating") || err_self.contains("decreases") || err_self.contains("diverges"),
+            "{err_self}"
+        );
+
+        // Unannotated mutual recursion must fail under default-total!
+        let bad_mutual = "\
+even-f: Int -> Bool
+even-f n = odd-f n
+odd-f: Int -> Bool
+odd-f n = even-f n
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(bad_mutual).is_err(), "unannotated mutual recursion must fail");
+
+        // Non-decreasing `#[decreases(n)]` must fail!
+        let bad_nondec = "\
+#[decreases(n)]
+stuck: Nat -> Nat
+stuck n = if n == 0 then 0 else stuck n
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(bad_nondec).is_err(), "non-decreasing measure must fail");
+
+        // Unbounded negative `#[decreases(x)]` on `Int` without `x >= 0` must fail!
+        let bad_neg = "\
+#[decreases(x)]
+neg-down: Int -> Int
+neg-down x = neg-down (x - 1)
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(bad_neg).is_err(), "unbounded Int measure without >= 0 must fail");
+    }
+
+    #[test]
+    fn non_viral_diverges_and_opacity() {
+        // `#[diverges]` on Nonempty return type; caller does NOT need `#[diverges]`!
+        // Interface records `"diverges"` in `assertions` at SCHEMA_VERSION == 10.
+        let ok_src = "\
+export spin, caller
+#[diverges]
+spin: Nat -> Int
+spin n = spin n
+
+caller: Nat -> Int
+caller n = spin n + 1
+
+main: Int
+main = 0
+";
+        let (_, ifaces) = check_d03_m12c(ok_src).unwrap();
+        assert_eq!(crate::interface::SCHEMA_VERSION, 10);
+        let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
+        assert!(
+            iface.assertions.iter().any(|a| a.name == "spin" && a.facts.iter().any(|f| f == "diverges")),
+            "{:?}",
+            iface.assertions
+        );
+
+        // `#[diverges]` on uninhabited `Empty` return type must be rejected!
+        let bad_empty = "\
+data Empty
+#[diverges]
+spin-empty: Nat -> Empty
+spin-empty n = spin-empty n
+main: Int
+main = 0
+";
+        let err_empty = check_d03_m12c(bad_empty).unwrap_err().message;
+        assert!(err_empty.contains("Nonempty") || err_empty.contains("uninhabited"), "{err_empty}");
+
+        // `#[diverges]` cannot be referenced inside `proof` / `spec` or type index.
+        let bad_in_spec = "\
+#[diverges]
+spin: Nat -> Nat
+spin n = spin n
+
+spec bad-spec: Nat
+bad-spec = spin 0
+
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(bad_in_spec).is_err(), "`#[diverges]` must be opaque to `spec`/`proof`");
+    }
+
+    #[test]
+    fn cancel_checkpoints_blocking_and_jpl_profile() {
+        // Cancellable scope requires `Cancel r` checkpoint on `#[diverges]` calls.
+        let ok_cancel = "\
+export spin-cancel
+#[diverges]
+spin-cancel: Runtime r => Nat -> [Cancel r] Int
+spin-cancel n = if poll-cancel () then 0 else spin-cancel n
+
+main: [IO r] Int
+main = with-background (let _ = spin-cancel 10 in ()) 42
+";
+        let (_, ifaces) = check_d03_m12c(ok_cancel).unwrap();
+        let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
+        assert!(
+            iface.assertions.iter().any(|a| a.name == "spin-cancel" && a.facts.iter().any(|f| f == "diverges=cancellable")),
+            "{:?}",
+            iface.assertions
+        );
+
+        let bad_uncancelled_timeout = "\
+#[diverges]
+spin: Nat -> Int
+spin n = spin n
+
+main: [IO r] Int
+main = case timeout 100 (spin 1) of
+  None -> 0
+  Some x -> x
+";
+        let err_cancel = check_d03_m12c(bad_uncancelled_timeout).unwrap_err().message;
+        assert!(err_cancel.contains("Cancel"), "{err_cancel}");
+
+        // Dischargeable `[Blocking]`: `run-blocking`, `run-blocking-with-cancel`, `run-blocking-or-abandon`.
+        let ok_blocking = "\
+raw-block: Int -> [Blocking] Int
+raw-block x = x + 1
+
+ok-outside: Runtime r => [Async r] Int
+ok-outside = run-blocking (raw-block 1)
+
+ok-with-cancel: Runtime r => [IO r, Async r, Cancel r] Int
+ok-with-cancel = case timeout 50 (run-blocking-with-cancel () (raw-block 3)) of
+  None -> 0
+  Some x -> x
+
+ok-abandon: Runtime r => [IO r, Async r, Cancel r] Int
+ok-abandon = case timeout 50 (run-blocking-or-abandon (raw-block 4)) of
+  None -> 0
+  Some (Some x) -> x
+  Some None -> 0
+
+main: [IO r] Int
+main = force ok-outside + force ok-with-cancel + force ok-abandon
+";
+        check_d03_m12c(ok_blocking).unwrap();
+
+        // Raw `[Blocking]` inside `timeout` must be rejected.
+        let bad_raw_blocking = "\
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+main: [IO r] Int
+main = case timeout 50 (raw-block 1) of
+  None -> 0
+  Some x -> x
+";
+        assert!(check_d03_m12c(bad_raw_blocking).is_err(), "raw `[Blocking]` inside `timeout` must error");
+
+        // `run-blocking` (non-cancellable) inside `timeout` must be rejected.
+        let bad_run_blocking_in_timeout = "\
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+main: [IO r] Int
+main = case timeout 50 (run-blocking (raw-block 1)) of
+  None -> 0
+  Some x -> x
+";
+        assert!(
+            check_d03_m12c(bad_run_blocking_in_timeout).is_err(),
+            "`run-blocking` inside `timeout` must error"
+        );
+
+        // `#![profile "jpl"]` checks: forbids plain `#[diverges]`, allows JPL Rule 2 exemption,
+        // forbids raw `[Blocking]` and `run-blocking-or-abandon`, allows `run-blocking-with-cancel`.
+        let jpl_bad_div = "\
+#![profile \"jpl\"]
+export spin
+#[diverges]
+spin: Nat -> Int
+spin n =
+  let _ = decide (n > 0)
+  in let _ = decide (n < 100)
+  in spin n
+";
+        let err_jpl_div = check_d03_m12c(jpl_bad_div).unwrap_err().message;
+        assert!(err_jpl_div.contains("jpl") && err_jpl_div.contains("diverges"), "{err_jpl_div}");
+
+        let jpl_bad_abandon = "\
+#![profile \"jpl\"]
+export main
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+main: [IO r] Int
+main = case run-blocking-or-abandon (raw-block 1) of
+  None -> 0
+  Some x ->
+    let _ = decide (x > 0)
+    in let _ = decide (x < 100)
+    in x
+";
+        let err_jpl_abandon = check_d03_m12c(jpl_bad_abandon).unwrap_err().message;
+        assert!(err_jpl_abandon.contains("jpl") && err_jpl_abandon.contains("run-blocking-or-abandon"), "{err_jpl_abandon}");
+
+        let jpl_ok = "\
+#![profile \"jpl\"]
+export main
+#[diverges]
+#[recursion \"tail\"]
+#[stack \"constant\"]
+tick-loop: Runtime r => Nat -> [Cancel r] Int
+tick-loop n = if poll-cancel () then 0 else tick-loop n
+
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+main: [IO r] Int
+main =
+  let a = with-background (let _ = tick-loop 10 in ()) 1
+  in let b = run-blocking-with-cancel () (raw-block 2)
+  in let _ = decide (b > 0)
+  in let _ = decide (b < 100)
+  in a + b
+";
+        check_d03_m12c(jpl_ok).unwrap();
+    }
+
+    #[test]
+    fn direct_requires_attr_and_tail_resumptive_handlers() {
+        // Custom effect without `#[direct]` is NOT admitted by `Direct` / `Concurrent` / `ParSafe`.
+        let unmarked = "\
+effect Bail
+  bail: Unit -> [Bail] Int
+
+need-direct: forall e. Direct e => (Unit -> [..e] Int) -> [..e] Int
+need-direct f = f ()
+
+bad: [Bail] Int
+bad = need-direct @[Bail] (\\_ -> bail ())
+";
+        let err = check_d03_m12c(unmarked).unwrap_err().message;
+        assert!(err.contains("Direct") || err.contains("direct"), "{err}");
+
+        // `#[direct]` effect with a non-tail-resumptive handler (dropping `resume` or wrapping `resume` call) is rejected.
+        let aborting_handler = "\
+#[direct]
+effect Bail
+  bail: Unit -> [Bail] Int
+
+do-bail: Unit -> [Bail] Int
+do-bail _ = bail ()
+
+bad: Int
+bad = handle do-bail () with Bail
+  return x -> x
+  bail _ -> 0
+";
+        let err_abort = check_d03_m12c(aborting_handler).unwrap_err().message;
+        assert!(err_abort.contains("direct") || err_abort.contains("tail-resumptive"), "{err_abort}");
+
+        let non_tail_handler = "\
+#[direct]
+effect Bail
+  bail: Unit -> [Bail] Int
+
+do-bail: Unit -> [Bail] Int
+do-bail _ = bail ()
+
+bad: Int
+bad = handle do-bail () with Bail
+  return x -> x
+  bail _ resume k -> (k 1) + 1
+";
+        let err_nontail = check_d03_m12c(non_tail_handler).unwrap_err().message;
+        assert!(err_nontail.contains("direct") || err_nontail.contains("tail-resumptive"), "{err_nontail}");
+    }
+
+    #[test]
+    fn auto_thunking_app_ann_and_linear_rollback() {
+        let src = "\
+data Box a
+  | MkBox a
+
+consume-box: Box Int %1 -> Int
+consume-box b = case b of
+  MkBox n -> n
+
+compute: Int -> [Cancel r] Int
+compute x = if poll-cancel () then 0 else x + 1
+
+id-int: Int -> Int
+id-int x = x
+
+linear-and-app: Runtime r => Box Int %1 -> Int -> [IO r, Async r, Cancel r] Int
+linear-and-app b x =
+  let a = case timeout 50 (compute x) of
+        None -> 0
+        Some v -> v
+      c = case timeout 50 ((compute x): [Cancel r] Int) of
+        None -> 0
+        Some v -> v
+      d = id-int (consume-box b)
+  in a + c + d
+
+main: [IO r] Int
+main = linear-and-app (MkBox 5) 10
+";
+        check_d03_m12c(src).unwrap();
+
+        // Linear `%1` must not be dropped or double-used after failed speculative `App`/thunk fallback.
+        let bad_double_use = "\
+data Box a
+  | MkBox a
+
+consume-box: Box Int %1 -> Int
+consume-box b = case b of
+  MkBox n -> n
+
+take-int: Int -> Int
+take-int x = x
+
+bad: Box Int %1 -> Int
+bad b = take-int (consume-box b) + consume-box b
+";
+        assert!(check_d03_m12c(bad_double_use).is_err(), "linear `%1` double use after fallback must fail");
+    }
+
+    #[test]
+    fn diverges_transitive_opacity_forward_decl_and_iface_assertions() {
+        // Wrapper around uncancellable `#[diverges]` is opaque to `spec`, `refined`, `Vec` index, `timeout`, and JPL.
+        let base_defs = "\
+export spin, wrap, Vec, VNil
+data Vec (n: Nat) a
+  | VNil: Vec 0 a
+
+#[diverges]
+spin: Nat -> Nat
+spin n = spin n
+
+wrap: Nat -> Nat
+wrap n = spin n
+";
+        let in_spec = format!("{base_defs}\nspec bad-s: Nat\nbad-s = wrap 0\nmain: Int\nmain = 0\n");
+        assert!(check_d03_m12c(&in_spec).is_err(), "unmarked wrapper over `#[diverges]` must be opaque to `spec`");
+
+        let in_type_idx = format!("{base_defs}\nbad-idx: Vec (wrap 0) Int\nbad-idx = VNil\nmain: Int\nmain = 0\n");
+        assert!(check_d03_m12c(&in_type_idx).is_err(), "wrapper over `#[diverges]` must be opaque in type index");
+
+        let in_timeout = format!("{base_defs}\nmain: [IO r] Int\nmain = case timeout 10 (wrap 0) of\n  None -> 0\n  Some _ -> 1\n");
+        assert!(check_d03_m12c(&in_timeout).is_err(), "wrapper over uncancellable `#[diverges]` must fail `timeout`");
+
+        // Forward-declared `spec` before `#[diverges]` equation must fail post-body opacity sweep.
+        let fwd_spec = "\
+spin: Nat -> Nat
+
+spec bad-fwd: Nat
+bad-fwd = spin 0
+
+#[diverges]
+spin n = spin n
+
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(fwd_spec).is_err(), "forward `#[diverges]` must fail opacity in earlier `spec`");
+
+        // `diverges=uncancellable` assertion persisted on both `spin` and `wrap` and imported via `import_iface_assertions`.
+        let exported = format!("{base_defs}\nmain: Int\nmain = 0\n");
+        let (_, ifaces) = check_d03_m12c(&exported).unwrap();
+        let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
+        assert!(
+            iface.assertions.iter().any(|a| a.name == "spin" && a.facts.iter().any(|f| f == "diverges=uncancellable")),
+            "{:?}",
+            iface.assertions
+        );
+        assert!(
+            iface.assertions.iter().any(|a| a.name == "wrap" && a.facts.iter().any(|f| f == "diverges=uncancellable")),
+            "{:?}",
+            iface.assertions
+        );
+
+        let mut fresh_checker = Checker::new();
+        fresh_checker.import_iface_assertions(iface);
+        assert!(fresh_checker.is_opaque_diverging_id("Main.spin"));
+        assert!(fresh_checker.is_opaque_diverging_id("Main.wrap"));
+
+        // `Share a` rejects non-shareable owned values (`Int -> Int` / `Bytes`) in `run-blocking-or-abandon`.
+        let bad_share = "\
+data NotShare
+  | MkNS (Int -> Int)
+
+raw-ns: NotShare -> [Blocking] NotShare
+raw-ns x = x
+
+bad: Runtime r => NotShare -> [Async r, Cancel r] Option NotShare
+bad x = run-blocking-or-abandon (raw-ns x)
+";
+        let err_share = check_d03_m12c(bad_share).unwrap_err().message;
+        assert!(err_share.contains("Share"), "{err_share}");
+    }
+
+    #[test]
+    fn decreases_mutual_scc_shadowing_and_ast_coverage() {
+        // Symmetric mutual `#[decreases]` passes.
+        let sym_ok = "\
+#[decreases(n)]
+even-n: Int -> Bool
+
+#[decreases(n)]
+odd-n: Int -> Bool
+
+even-n n = if n > 0 then odd-n (n - 1) else True
+odd-n n = if n > 0 then even-n (n - 1) else False
+
+main: Int
+main = 0
+";
+        check_d03_m12c(sym_ok).unwrap();
+
+        // Mixed mutual SCC (`even-n` has `#[decreases]`, `odd-n` does not) is rejected.
+        let mixed_bad = "\
+#[decreases(n)]
+even-n: Int -> Bool
+even-n n = if n > 0 then odd-n (n - 1) else True
+
+odd-n: Int -> Bool
+odd-n n = even-n n
+
+main: Int
+main = 0
+";
+        assert!(check_d03_m12c(mixed_bad).is_err(), "mixed `#[decreases]` mutual SCC must fail");
+
+        // Shadowing `let n = 0` must not reuse outer `n` hypotheses.
+        let shadow_bad = "\
+#[decreases(n)]
+loop-shadow: Nat -> Int
+loop-shadow n =
+  let n = 100
+  in loop-shadow n
+";
+        assert!(check_d03_m12c(shadow_bad).is_err(), "shadowed `n` must not pass `#[decreases(n)]`");
+
+        // Unchecked recursion hidden inside a record literal field must be caught.
+        let hidden_rec = "\
+data Wrap a
+  | MkWrap { val: a }
+
+#[decreases(n)]
+bad-rec: Nat -> Wrap Int
+bad-rec n = MkWrap { val = case bad-rec n of MkWrap { val = x } -> x }
+";
+        assert!(check_d03_m12c(hidden_rec).is_err(), "recursive call hidden inside record field must fail");
+    }
+
+    #[test]
+    fn wit_adapter_emits_valid_draft_03_syntax() {
+        let wit_src = "\
+package acme:sample@0.1.0;
+
+interface types {
+  record point {
+    x: s32,
+    y: s32,
+  }
+  variant shape {
+    dot(point),
+    blank,
+  }
+  enum color {
+    red,
+    green,
+  }
+  flags perms {
+    read,
+    write,
+  }
+  echo: func(p: point) -> shape;
+}
+
+world app {
+  export types;
+}
+";
+        let pkg = crate::parser::parse_wit(wit_src).unwrap();
+        let adapter = crate::interface::build_wit_adapter(&pkg, crate::interface::CanonicalAbi::Wasi03).unwrap();
+        assert!(!adapter.vocab.contains(" where\n"), "Draft 0.2 `where` leaked:\n{}", adapter.vocab);
+        assert!(!adapter.vocab.contains("record "), "Draft 0.2 `record` leaked:\n{}", adapter.vocab);
+        assert!(!adapter.vocab.contains("::"), "Draft 0.2 `::` leaked:\n{}", adapter.vocab);
+        let mod_src = adapter.vocab.clone();
+        let toks = crate::layout::layout(crate::lexer::lex(&mod_src).unwrap()).unwrap();
+        let parsed = crate::parser::parse_modules_with_root(
+            &toks,
+            "Prelude",
+            &crate::parser::FixityTable::new(),
+            &HashMap::new(),
+        )
+        .expect("WIT adapter vocab must parse as valid Draft 0.3");
+        assert!(!parsed.modules[0].decls.is_empty());
+    }
+
+    #[test]
+    fn host_boundaries_foreign_region_test_row_and_entry_main() {
+        // `foreign export ccall` mentioning region `r` is rejected.
+        let bad_export_region = "\
+exp: (Unit -> [IO r] Int) -> Int
+exp _ = 0
+
+foreign export ccall \"bad_exp\" exp: (Unit -> [IO r] Int) -> Int
+
+main: Int
+main = 0
+";
+        let err_reg = check_d03_m12c(bad_export_region).unwrap_err().message;
+        assert!(err_reg.contains("region"), "{err_reg}");
+
+        // `#[test]` with non-host effect `[Throw Int]` or open row tail is rejected.
+        let bad_test_row = "\
+effect Throw a
+  throw: a -> [Throw a] Int
+
+#[test]
+my-bad-test: [Throw Int] Int
+my-bad-test = throw 1
+
+main: Int
+main = 0
+";
+        let err_test = check_d03_m12c(bad_test_row).unwrap_err().message;
+        assert!(err_test.contains("test") || err_test.contains("non-host"), "{err_test}");
+
+        // Non-entry module `Helper.main: [IO r] Int` does NOT receive host `Runtime r`.
+        let non_entry_main = check_d03_m12c_units(
+            &[
+                ("Helper", "export main\nuse-rt: Runtime r => [IO r] Int\nuse-rt = 1\nmain: [IO r] Int\nmain = force use-rt\n"),
+                ("Main", "import Helper\nmain: Int\nmain = 0\n"),
+            ],
+            "Main",
+        );
+        assert!(non_entry_main.is_err(), "non-entry `Helper.main` must not receive implicit host `Runtime r`");
+
+        // `Main.main: [IO r] Int` does NOT silently receive `[Blocking]` without `run-blocking`.
+        let bad_main_blocking = "\
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+main: [IO r] Int
+main = raw-block 1
+";
+        assert!(
+            check_d03_m12c(bad_main_blocking).is_err(),
+            "`main: [IO r] Int` must not silently widen `[Blocking]`"
+        );
+    }
+
+    #[test]
+    fn speculate_check_thunk_var_and_app_no_double_thunk() {
+        // 1. `let t2 = (42: [] Int) in take-one t2` must pass through without `%aff` error
+        //    and with only ONE `PrimOp::Delay` (for `(42: [] Int)` itself), zero wrapper `Delay(\() -> Force(...))`.
+        let pure_var_src = "\
+take-one: [] Int -> Int
+take-one a = force a
+
+main: Int
+main =
+  let t2 = (42: [] Int)
+  in take-one t2
+";
+        let (prog1, _) = check_d03_m12c(pure_var_src).unwrap();
+        fn count_delays(c: &crate::core::Core) -> usize {
+            match c {
+                crate::core::Core::Prim(crate::core::PrimOp::Delay) => 1,
+                crate::core::Core::App(f, args) => count_delays(f) + args.iter().map(count_delays).sum::<usize>(),
+                crate::core::Core::Let(_, _, v, b) => count_delays(v) + count_delays(b),
+                crate::core::Core::If(c, t, e) => count_delays(c) + count_delays(&t.body) + count_delays(&e.body),
+                crate::core::Core::Case { scrut, alts } => {
+                    count_delays(scrut) + alts.iter().map(|a| count_delays(&a.body)).sum::<usize>()
+                }
+                crate::core::Core::Lam { env, .. } => env.iter().map(count_delays).sum(),
+                _ => 0,
+            }
+        }
+        let delays1: usize = prog1
+            .fns
+            .iter()
+            .filter(|f| f.id.0.as_str().starts_with("Main."))
+            .map(|f| count_delays(&f.body))
+            .sum();
+        assert_eq!(delays1, 1, "expected exactly 1 Delay for `(42: [] Int)`, got {delays1}");
+
+        // 2. `take-one (wrap-thunk 42)` (`App` returning `[] ([] Int)` -> `[] Int`) must NOT double-thunk.
+        let app_thunk_src = "\
+wrap-thunk: Int -> [] ([] Int)
+wrap-thunk x = x
+
+take-one: [] Int -> Int
+take-one a = force a
+
+main: Int
+main = take-one (wrap-thunk 42)
+";
+        let (prog2, _) = check_d03_m12c(app_thunk_src).unwrap();
+        let delays2: usize = prog2
+            .fns
+            .iter()
+            .filter(|f| f.id.0.as_str().starts_with("Main."))
+            .map(|f| count_delays(&f.body))
+            .sum();
+        assert_eq!(delays2, 1, "expected exactly 1 Delay inside `wrap-thunk`, got {delays2}");
+
+        // 3. `[Get] Int` thunk var pass-through with `%aff` default multiplicity.
+        let eff_var_src = "\
+#[direct]
+effect Get
+  get: Unit -> [Get] Int
+
+take-get: [Get] Int -> [Get] Int
+take-get a = force a
+
+id-get: [Get] Int -> [] ([Get] Int)
+id-get t2 = t2
+
+run-get: [Get] Int -> [Get] Int
+run-get t2 = take-get (id-get t2)
+
+main: Int
+main = handle (run-get (get ())) with Get
+  return x -> x
+  get _ resume k -> k 42
+";
+        let (prog3, _) = check_d03_m12c(eff_var_src).unwrap();
+        let id_get_fn = prog3
+            .fns
+            .iter()
+            .find(|f| f.id.0.as_str() == "Main.id-get")
+            .expect("Main.id-get");
+        assert_eq!(
+            count_delays(&id_get_fn.body),
+            0,
+            "`id-get` must pass `t2` through without double-thunking"
+        );
+    }
+
+    #[test]
+    fn diverges_proof_eq_operator_opacity_without_forall() {
+        let spin_eq_proof = "\
+#[diverges]
+spin: Int -> Int
+spin n = spin n
+
+proof bad-pf: (spin 0 == spin 0)
+bad-pf = refl
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12c(spin_eq_proof).is_err(),
+            "`proof bad-pf: (spin 0 == spin 0)` without `forall` must be rejected"
+        );
+
+        let wrap_eq_proof = "\
+#[diverges]
+spin: Int -> Int
+spin n = spin n
+
+wrap: Int -> Int
+wrap n = spin n
+
+proof bad-pf2: (wrap 0 == wrap 0)
+bad-pf2 = refl
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12c(wrap_eq_proof).is_err(),
+            "`proof bad-pf2: (wrap 0 == wrap 0)` without `forall` must be rejected"
+        );
+
+        let spin_and_proof = "\
+#[diverges]
+spin: Int -> Int
+spin n = spin n
+
+proof bad-pf3: ((spin 0 == spin 0) && True)
+bad-pf3 = ?_
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12c(spin_and_proof).is_err(),
+            "`proof` combining `==` and `&&` on `#[diverges]` must be rejected"
+        );
+    }
+
+    #[test]
+    fn decreases_where_clauses_shadowing_and_map() {
+        // Non-decreasing `where` helper calling `f n` must fail.
+        let bad_where = "\
+#[decreases(n)]
+f: Nat -> Int
+f n = if nat-zero n then 0 else g 1
+  where
+    g: Int -> Int
+    g k = f n
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12c(bad_where).is_err(),
+            "`#[decreases(n)]` must inspect `eq.locals` (`where`) and reject `g k = f n`"
+        );
+
+        // Shadowing `let n = 100` + `f (n - 1)` must fail (inner `n` cannot prove `n - 1 < outer n`).
+        let bad_shadow_dec = "\
+#[decreases(n)]
+loop-shadow2: Nat -> Int
+loop-shadow2 n =
+  let n = 100
+  in loop-shadow2 (n - 1)
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12c(bad_shadow_dec).is_err(),
+            "shadowed `let n = 100` must not prove `n - 1 < outer n`"
+        );
+
+        // `where` helper shadowing `n` (`g n = if n > 0 then f (n - 1) else 0`) must fail.
+        let bad_where_shadow = "\
+#[decreases(n)]
+loop-where-shadow: Nat -> Int
+loop-where-shadow n = g 100
+  where
+    g: Nat -> Int
+    g n = if n > 0 then loop-where-shadow (n - 1) else 0
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12c(bad_where_shadow).is_err(),
+            "`where` helper shadowing `n` must not prove decrease of outer `n`"
+        );
+
+        // Valid decreasing `where` helper (`g k = if n > 0 then f (n - 1) else 0`) passes.
+        let ok_where = "\
+#[decreases(n)]
+f: Int -> Int
+f n = if n <= 0 then 0 else g 1
+  where
+    g: Int -> Int
+    g k = if n > 0 then f (n - 1) else 0
+
+main: Int
+main = f 5
+";
+        check_d03_m12c(ok_where).unwrap();
+
+        // `Term::Map` under `#[decreases(n)]`: non-decreasing recursive call inside map entry must fail.
+        let base_fix = crate::parser::FixityTable::new();
+        let core_src = "\
+export List, Nil, Cons
+data List a
+  | Nil
+  | Cons a (List a)
+";
+        let prelude_src = "\
+import data/core (List, Nil, Cons)
+export List, Nil, Cons, from-map
+from-map: forall k v. List (k, v) -> List (k, v)
+from-map xs = xs
+";
+        let map_main_src = "\
+#[decreases(n)]
+bad-map: Nat -> List (Int, Int)
+bad-map n = { 1 => match-val n }
+  where
+    match-val: Nat -> Int
+    match-val m = case bad-map m of
+      Nil -> 0
+      Cons _ _ -> 1
+
+main: Int
+main = 0
+";
+        let core_toks = crate::layout::layout(crate::lexer::lex(core_src).unwrap()).unwrap();
+        let core_parsed = crate::parser::parse_modules_with_root(&core_toks, "data/core", &base_fix, &HashMap::new()).unwrap();
+        let pre_toks = crate::layout::layout(crate::lexer::lex(prelude_src).unwrap()).unwrap();
+        let pre_parsed = crate::parser::parse_modules_with_root(&pre_toks, "prelude", &base_fix, &HashMap::new()).unwrap();
+        let main_toks = crate::layout::layout(crate::lexer::lex(map_main_src).unwrap()).unwrap();
+        let main_parsed = crate::parser::parse_modules_with_root(&main_toks, "Main", &base_fix, &HashMap::new()).unwrap();
+        let mut pmods = core_parsed.modules;
+        pmods.extend(pre_parsed.modules);
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["Main".to_string()];
+        assert!(
+            check_program_multi_full(&pmods, &main_parsed.modules, &HashMap::new(), &scx, &[], &crate::core::TargetProfile::native()).is_err(),
+            "`Term::Map` with non-decreasing call under `#[decreases(n)]` must fail"
+        );
+    }
+
+    #[test]
+    fn test_attr_pointfree_arrow_effect_validation() {
+        let bad_pf_throw = "\
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+
+#[test]
+test-pf: Unit -> [Throw Int] Unit
+test-pf = \\_ -> throw 1
+
+main: Int
+main = 0
+";
+        let err = check_d03_m12c(bad_pf_throw).unwrap_err().message;
+        assert!(
+            err.contains("test") || err.contains("non-host") || err.contains("Throw"),
+            "{err}"
+        );
+
+        let bad_pf_open = "\
+#[test]
+test-pf-open: Unit -> [IO r, ..e] Unit
+test-pf-open = \\_ -> ()
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12c(bad_pf_open).is_err(),
+            "pointfree `#[test]` with open effect row must be rejected"
+        );
+
+        let ok_pf_io = "\
+#[test]
+test-pf-ok: Unit -> [IO r] Unit
+test-pf-ok = \\_ -> ()
+
+main: Int
+main = 0
+";
+        check_d03_m12c(ok_pf_io).unwrap();
+    }
+
+    #[test]
+    fn direct_handler_aborting_k_arg_rejected() {
+        let src = "\
+#[direct]
+effect Ask
+  ask: Unit -> [Ask] Int
+
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+
+bad: [Throw Int] Int
+bad = handle ask () with Ask
+  return x -> x
+  ask _ resume k -> k (throw 1)
+
+main: Int
+main = 0
+";
+        let err = check_d03_m12c(src).unwrap_err().message;
+        assert!(
+            err.contains("direct") || err.contains("tail-resumptive"),
+            "{err}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod draft_03_m1_2d_tests {
+    use super::*;
+
+    fn check_d03_m12d(src: &str) -> Result<(Program, Vec<crate::interface::Iface>)> {
+        check_d03_m12d_units(&[("Main", src)], "Main")
+    }
+
+    fn check_d03_m12d_units(
+        units: &[(&str, &str)],
+        entry: &str,
+    ) -> Result<(Program, Vec<crate::interface::Iface>)> {
+        let base_fix = crate::parser::FixityTable::new();
+        let core_src = "\
+export Option, None, Some, Result, Ok, Err, List, Nil, Cons, Ordering, LT, EQ, GT
+data Option a
+  | None
+  | Some a
+data Result e a
+  | Err e
+  | Ok a
+data List a
+  | Nil
+  | Cons a (List a)
+data Ordering
+  | LT
+  | EQ
+  | GT
+";
+        let prelude_src = "\
+import data/core (Option, None, Some, Result, Ok, Err, List, Nil, Cons, Ordering, LT, EQ, GT)
+export (+), (-), (*), nat-sub, nat-zero, (==), (/=), (>), (>=), (<), (<=), (&&), (||), not, map, Option, None, Some, Result, Ok, Err, List, Nil, Cons, Ordering, LT, EQ, GT
+infixl 6 +, -
+infixl 7 *
+infix 4 ==, /=, >, >=, <, <=
+infixr 3 &&
+infixr 2 ||
+(+): Int -> Int -> Int
+(+) x _ = x
+(-): Int -> Int -> Int
+(-) x _ = x
+nat-sub: Nat -> Nat -> Nat
+nat-sub x _ = x
+nat-zero: Nat -> Bool
+nat-zero _ = True
+(*): Int -> Int -> Int
+(*) x _ = x
+(==): Int -> Int -> Bool
+(==) _ _ = True
+(/=): Int -> Int -> Bool
+(/=) _ _ = False
+(>): Int -> Int -> Bool
+(>) _ _ = True
+(>=): Int -> Int -> Bool
+(>=) _ _ = True
+(<): Int -> Int -> Bool
+(<) _ _ = True
+(<=): Int -> Int -> Bool
+(<=) _ _ = True
+(&&): Bool -> Bool -> Bool
+(&&) _ _ = True
+(||): Bool -> Bool -> Bool
+(||) _ _ = True
+not: Bool -> Bool
+not b = if b then False else True
+map: (a -> b) -> List a -> List b
+map f xs = case xs of
+  Nil -> Nil
+  Cons h t -> Cons (f h) (map f t)
+";
+        let core_toks = crate::layout::layout(crate::lexer::lex(core_src)?)?;
+        let core_parsed = crate::parser::parse_modules_with_root(
+            &core_toks,
+            "data/core",
+            &base_fix,
+            &HashMap::new(),
+        )?;
+        let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src)?)?;
+        let prelude_parsed = crate::parser::parse_modules_with_root(
+            &prelude_toks,
+            "prelude",
+            &base_fix,
+            &HashMap::new(),
+        )?;
+        let mut prelude_mods = core_parsed.modules;
+        prelude_mods.extend(prelude_parsed.modules);
+        let mut modules = Vec::new();
+        let mut source_hashes = HashMap::new();
+        for (root, src) in units {
+            let toks = crate::layout::layout(crate::lexer::lex(src)?)?;
+            let parsed = crate::parser::parse_modules_with_root(
+                &toks,
+                root,
+                &base_fix,
+                &prelude_parsed.exported_fixities,
+            )?;
+            let h = crate::interface::content_hash(src);
+            for m in parsed.modules {
+                source_hashes.insert(m.name.text.clone(), h.clone());
+                modules.push(m);
+            }
+        }
+        let profile = crate::core::TargetProfile::native();
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec![entry.to_string()];
+        let (program, ifaces, _, _) = check_program_multi_full(
+            &prelude_mods,
+            &modules,
+            &source_hashes,
+            &scx,
+            &[],
+            &profile,
+        )?;
+        crate::interface::verify_chain(&ifaces).map_err(|e| Error::plain(e.to_string()))?;
+        Ok((program, ifaces))
+    }
+
+    fn count_lams(c: &crate::core::Core) -> usize {
+        use crate::core::Core;
+        match c {
+            Core::Lam { env, .. } => 1 + env.iter().map(count_lams).sum::<usize>(),
+            Core::App(f, args) => count_lams(f) + args.iter().map(count_lams).sum::<usize>(),
+            Core::Let(_, _, v, b) => count_lams(v) + count_lams(b),
+            Core::If(c, t, e) => count_lams(c) + count_lams(&t.body) + count_lams(&e.body),
+            Core::Case { scrut, alts } => {
+                count_lams(scrut) + alts.iter().map(|a| count_lams(&a.body)).sum::<usize>()
+            }
+            _ => 0,
+        }
+    }
+
+    fn count_cases(c: &crate::core::Core) -> usize {
+        use crate::core::Core;
+        match c {
+            Core::Case { scrut, alts } => {
+                1 + count_cases(scrut) + alts.iter().map(|a| count_cases(&a.body)).sum::<usize>()
+            }
+            Core::App(f, args) => count_cases(f) + args.iter().map(count_cases).sum::<usize>(),
+            Core::Let(_, _, v, b) => count_cases(v) + count_cases(b),
+            Core::If(c, t, e) => count_cases(c) + count_cases(&t.body) + count_cases(&e.body),
+            Core::Lam { env, .. } => env.iter().map(count_cases).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn unified_data_codata_explicit_record_ctors_and_interface_roundtrip() {
+        let src = "\
+export Span, MkSpan, Marker, Empty, Counter, NonZero, MkNonZero, make-span, span-len, step-counter
+data Span = MkSpan { start: Int, end: Int }
+data Marker = {}
+data Empty
+codata Counter = { count: Int, next: Int -> Counter }
+data NonZero = MkNonZero { val: Int, nz: (val > 0) }
+
+make-span: Int -> Int -> Span
+make-span a b = MkSpan { start = a, end = b }
+
+span-len: Span -> Int
+span-len s =
+  let MkSpan { start, end } = s
+  in end - start + s.start - s.start
+
+mk-marker: Unit -> Marker
+mk-marker _ = Marker {}
+
+step-counter: Counter -> Int -> Int
+step-counter c k = (c.next k).count
+
+main: Int
+main = span-len (MkSpan { start = 2, end = 10 })
+";
+        let (prog, ifaces) = check_d03_m12d(src).unwrap();
+        assert!(prog.fns.iter().any(|f| f.id.0 == "Main.make-span"));
+        let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
+        assert_eq!(iface.schema, crate::interface::SCHEMA_VERSION);
+        assert_eq!(iface.schema, 10);
+        let doc = iface.artifact_document();
+        crate::interface::Iface::from_document(&doc).unwrap();
+
+        // Using type name instead of explicit constructor `MkSpan` must fail cleanly.
+        let bad_ctor = "\
+data Span = MkSpan { start: Int, end: Int }
+main: Int
+main =
+  let s = Span { start = 2, end = 10 }
+  in s.start
+";
+        let err = check_d03_m12d(bad_ctor).unwrap_err().message;
+        assert!(err.contains("MkSpan"), "{err}");
+    }
+
+    #[test]
+    fn pat_record_punning_rest_let_coverage_and_errors() {
+        let ok_src = "\
+data Addr = Addr { city: Int, zip: Int }
+data User = MkUser { name: Int, addr: Addr }
+
+get-city: User -> Int
+get-city u =
+  let MkUser { addr = Addr { city, .. }, .. } = u
+  in city
+
+match-user: User -> Int
+match-user u = case u of
+  MkUser { name = 0, .. } -> 0
+  MkUser { name, .. } -> name
+
+main: Int
+main = get-city (MkUser { name = 1, addr = Addr { city = 7, zip = 99 } })
+";
+        check_d03_m12d(ok_src).unwrap();
+
+        // Duplicate binder in punned record pattern must fail.
+        let dup_src = "\
+data Span = MkSpan { start: Int, end: Int }
+bad: Span -> Int
+bad (MkSpan { start, start }) = start
+main: Int
+main = 0
+";
+        let err = check_d03_m12d(dup_src).unwrap_err().message;
+        assert!(err.contains("duplicate") || err.contains("Duplicate"), "{err}");
+
+        // Non-exhaustive mixed constructor/record pattern match must fail.
+        let non_exh = "\
+data Shape
+  | Pt { x: Int, y: Int }
+  | NilShape
+bad: Shape -> Int
+bad s = case s of
+  Pt { x, .. } -> x
+main: Int
+main = 0
+";
+        assert!(check_d03_m12d(non_exh).is_err(), "missing constructor NilShape must fail coverage");
+    }
+
+    #[test]
+    fn refinement_braced_syntax_flattening_and_admissibility() {
+        let ok_src = "\
+type Pos = { x: Int | x > 0 }
+type SmallPos = { y: Pos | y < 100 }
+
+take-pos: { n: Int | n > 0 } -> SmallPos -> Int
+take-pos a b = a + b
+
+main: Int
+main = take-pos 3 4
+";
+        check_d03_m12d(ok_src).unwrap();
+
+        // Non-bool refinement predicate must be rejected.
+        let bad_nonbool = "\
+bad: { x: Int | x + 1 } -> Int
+bad x = x
+main: Int
+main = 0
+";
+        assert!(check_d03_m12d(bad_nonbool).is_err(), "Int predicate in refinement must fail");
+
+        // Effectful/throw predicate must fail admissibility.
+        let bad_impure = "\
+effect Fail
+  fail-op: Unit -> [Fail] Bool
+bad: { x: Int | fail-op () } -> Int
+bad x = x
+main: Int
+main = 0
+";
+        assert!(check_d03_m12d(bad_impure).is_err(), "effectful predicate must fail refinement admissibility");
+    }
+
+    #[test]
+    fn type_aliases_kind_cycles_topological_and_interface_roundtrip() {
+        let units = [
+            (
+                "Defs",
+                "\
+export UserId, Pair, MaybeOpt, Wrap, mk-wrap
+type UserId = Int
+type Pair a b = (a, b)
+type MaybeOpt (a: Type): Type = Option a
+type Wrap (f: Type -> Type) a = f a
+
+mk-wrap: a -> Wrap Option a
+mk-wrap x = Some x
+",
+            ),
+            (
+                "Main",
+                "\
+import Defs (UserId, Pair, MaybeOpt, Wrap, mk-wrap)
+export get-id
+type LocalPair a = Pair UserId a
+
+get-id: LocalPair Bool -> UserId
+get-id (id, _) = id
+
+use-opt: MaybeOpt Int -> Int
+use-opt o = case o of
+  None -> 0
+  Some x -> x
+
+main: Int
+main = get-id (42, True) + use-opt (mk-wrap 1)
+",
+            ),
+        ];
+        let (_prog, ifaces) = check_d03_m12d_units(&units, "Main").unwrap();
+        let defs_iface = ifaces.iter().find(|i| i.module == "Defs").unwrap();
+        assert_eq!(defs_iface.schema, 10);
+        assert!(
+            defs_iface.exports.extra.contains_key("type_aliases"),
+            "missing type_aliases in exports.extra: {:?}",
+            defs_iface.exports.extra
+        );
+        let doc = defs_iface.artifact_document();
+        let round = crate::interface::Iface::from_document(&doc).unwrap();
+        assert!(round.exports.extra.contains_key("type_aliases"));
+
+        // Direct cycle must fail.
+        let direct_cycle = "\
+type Loop = Loop
+main: Int
+main = 0
+";
+        let err_dir = check_d03_m12d(direct_cycle).unwrap_err().message;
+        assert!(err_dir.contains("cycle") || err_dir.contains("Cycle") || err_dir.contains("cyclic") || err_dir.contains("recursive"), "{err_dir}");
+
+        // Mutual cycle must fail.
+        let mutual_cycle = "\
+type A a = B a
+type B a = A a
+main: Int
+main = 0
+";
+        let err_mut = check_d03_m12d(mutual_cycle).unwrap_err().message;
+        assert!(err_mut.contains("cycle") || err_mut.contains("Cycle") || err_mut.contains("cyclic") || err_mut.contains("recursive"), "{err_mut}");
+
+        // Kind mismatch on alias RHS must fail.
+        let bad_kind = "\
+type Bad: Int = Bool
+main: Int
+main = 0
+";
+        assert!(check_d03_m12d(bad_kind).is_err(), "alias with mismatched `: Kind` must fail");
+
+        // Wrong arity in alias application must fail.
+        let bad_arity = "\
+type Pair a b = (a, b)
+f: Pair Int -> Int
+f x = 0
+main: Int
+main = 0
+";
+        assert!(check_d03_m12d(bad_arity).is_err(), "unsaturated type alias application must fail");
+    }
+
+    #[test]
+    fn deep_record_updates_prefix_grouping_poly_and_guards() {
+        let ok_src = "\
+data Addr = Addr { city: Int, zip: Int }
+data User = User { name: Int, addr: Addr }
+data Order = Order { id: Int, user: User }
+data Team = Team { tid: Int, members: List User }
+data Box a = MkBox { tag: Int, val: a }
+
+update-order: Order -> Order
+update-order o = Order { ..o, user.addr.city = 99, user.addr.zip = 123 }
+
+zero-members: Team -> Team
+zero-members t = Team { ..t, members.[].name = 0 }
+
+retype-box: Box Int -> Box Bool
+retype-box b = MkBox { ..b, val = True }
+
+main: Int
+main =
+  let o = Order { id = 1, user = User { name = 2, addr = Addr { city = 3, zip = 4 } } }
+      o2 = update-order o
+      b2 = retype-box (MkBox { tag = 1, val = 10 })
+  in o2.user.addr.city
+";
+        let (prog, _) = check_d03_m12d(ok_src).unwrap();
+        let upd_fn = prog.fns.iter().find(|f| f.id.0 == "Main.update-order").unwrap();
+        // Multi-segment shared prefix grouping: `o` unpacked once + `user` unpacked once + `addr` unpacked once = 3 Cases (NOT 6!).
+        let cases = count_cases(&upd_fn.body);
+        assert_eq!(cases, 3, "expected 3 grouped Case unpacks for 2 shared deep paths, got {cases}");
+
+        // Type-changing on shared parameter must fail.
+        let bad_shared_poly = "\
+data SamePair a = SamePair { fst: a, snd: a }
+bad: SamePair Int -> SamePair Bool
+bad p = SamePair { ..p, fst = True }
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12d(bad_shared_poly).is_err(),
+            "type-changing update on shared type param `a` must fail"
+        );
+
+        // Dependent/proof field update must fail.
+        let bad_dep = "\
+data Guarded = MkGuarded { n: Int, pf: (n > 0) }
+bad: Guarded -> Guarded
+bad g = MkGuarded { ..g, n = 0 }
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12d(bad_dep).is_err(),
+            "record update on field referenced by dependent/proof field must fail"
+        );
+    }
+
+    #[test]
+    fn optic_lattice_forms_combinators_rc_and_diagnostics() {
+        let ok_src = "\
+data Addr = Addr { city: Int, zip: Int }
+data User = User { name: Int, addr: Addr }
+data Box a = MkBox { tag: Int, val: a }
+codata Stream = { head: Int, tail: Int -> Stream }
+data CustomBag a
+  | Bag a a
+
+instance Each (CustomBag a) (CustomBag b) Int a b
+  each-fold f acc b = case b of
+    Bag x y -> f 0 x (f 1 y acc)
+  each-over f b = case b of
+    Bag x y -> Bag (f 0 x) (f 1 y)
+
+instance Ix (CustomBag a) Int a
+  ix-preview i b = case b of
+    Bag x y -> if i == 0 then Some x else Some y
+  ix-over i f b = case b of
+    Bag x y -> if i == 0 then Bag (f x) y else Bag x (f y)
+
+read-city: User -> Int
+read-city u = get (.addr >>> .city) u
+
+first-class-optic: User -> Int
+first-class-optic u =
+  let l = .addr >>> .city
+  in get l u
+
+read-names: List User -> List Int
+read-names us = map .name us
+
+poly-set-box: Box Int -> Box Bool
+poly-set-box b = set .val True b
+
+poly-over-some: Option Int -> Option Bool
+poly-over-some o = over .Some (\\_ -> True) o
+
+use-custom-bag: CustomBag Int -> List (Int, Int)
+use-custom-bag b = ito-list (.[] ) b
+
+use-ix-list: List Int -> List Int
+use-ix-list xs = set (.[0]) 99 xs
+
+use-codata-get: Stream -> Int
+use-codata-get s = get .head s
+
+use-ops: List User -> List Int
+use-ops us = to-list (.[] >>> filtered (\\u -> u.name > 0) >>> .addr >>> .city) us
+
+main: Int
+main = read-city (User { name = 1, addr = Addr { city = 7, zip = 8 } })
+";
+        let (prog, _) = check_d03_m12d(ok_src).unwrap();
+        // Verify zero-closure direct fusion on `read-city` (`get (.addr >>> .city) u` produces 0 `Core::Lam` allocations!).
+        let read_city = prog.fns.iter().find(|f| f.id.0 == "Main.read-city").unwrap();
+        assert_eq!(count_lams(&read_city.body), 0, "saturated `get (.addr >>> .city)` should fuse with 0 closures");
+
+        // `get` on Prism must fail with helpful lattice diagnostic mentioning Prism/preview.
+        let bad_get_prism = "\
+bad: Option Int -> Int
+bad o = get .Some o
+main: Int
+main = 0
+";
+        let err_gp = check_d03_m12d(bad_get_prism).unwrap_err().message;
+        assert!(err_gp.contains("Prism") || err_gp.contains("preview"), "{err_gp}");
+
+        // `set` on codata Getter must fail (read-only).
+        let bad_codata_set = "\
+codata Stream = { head: Int, tail: Int -> Stream }
+bad: Stream -> Stream
+bad s = set .head 1 s
+main: Int
+main = 0
+";
+        let err_cs = check_d03_m12d(bad_codata_set).unwrap_err().message;
+        assert!(err_cs.contains("Getter") || err_cs.contains("read-only") || err_cs.contains("codata"), "{err_cs}");
+
+        // `set` on field referenced by dependent/proof field must fail as Getter.
+        let bad_dep_set = "\
+data Guarded = MkGuarded { n: Int, pf: (n > 0) }
+bad: Guarded -> Guarded
+bad g = set .n 1 g
+main: Int
+main = 0
+";
+        assert!(check_d03_m12d(bad_dep_set).is_err(), "setting dependent-referenced field via optic must fail");
+
+        // Strictly type-preserving `.[k]` must reject type-changing `over`.
+        let bad_ix_typechange = "\
+bad: List Int -> List Bool
+bad xs = over (.[0]) (\\_ -> True) xs
+main: Int
+main = 0
+";
+        assert!(check_d03_m12d(bad_ix_typechange).is_err(), "`over (.[0])` must be strictly type-preserving");
+
+        // Misspelled field suggests `did you mean`.
+        let typo = "\
+data User = User { name: Int }
+bad: User -> Int
+bad u = get .naem u
+main: Int
+main = 0
+";
+        let err_typo = check_d03_m12d(typo).unwrap_err().message;
+        assert!(err_typo.contains("name") || err_typo.contains("did you mean"), "{err_typo}");
+
+        // `%1` resource capture inside `.[]` traversal must be rejected; inside `.val` Lens must pass.
+        let good_lin_lens = "\
+data Box a = MkBox { val: a }
+use-lin: Box Int %1 -> Int
+use-lin b =
+  let k = 10
+      b2 = over .val (\\x -> x + k) b
+  in get .val b2
+main: Int
+main = 0
+";
+        check_d03_m12d(good_lin_lens).unwrap();
+
+        let bad_lin_trav = "\
+data Box a = MkBox { val: a }
+consume: Box Int %1 -> Int
+consume (MkBox { val = x }) = x
+bad: Box Int %1 -> List Int -> List Int
+bad tok xs = over (.[] ) (\\x -> x + consume tok) xs
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12d(bad_lin_trav).is_err(),
+            "capturing `%1` linear binder inside multi-shot `.[]` traversal must fail"
+        );
+    }
+
+    #[test]
+    fn analysis_incomplete_optic_dot_completions() {
+        let base = crate::parser::FixityTable::new();
+        let psrc = "export (+)\ninfixl 6 +\n(+): Int -> Int -> Int\n(+) x _ = x\n";
+        let ptoks = crate::layout::layout(crate::lexer::lex(psrc).unwrap()).unwrap();
+        let pparsed = crate::parser::parse_modules_with_root(&ptoks, "prelude", &base, &HashMap::new()).unwrap();
+        let mut a = crate::analysis::Analysis::new(".");
+        a.set_test_prelude(crate::driver::PreludeSources {
+            modules: pparsed.modules,
+            fixities: pparsed.fixities,
+            exported_fixities: pparsed.exported_fixities,
+            base,
+        });
+        a.set_document(
+            "Main.cinch",
+            "data User = User { name: Int, age: Int }\n\nmain: Int\nmain = 0\n",
+        );
+        a.update();
+        let items = a.completions_matching("Main.cinch", ".");
+        assert!(
+            items.iter().any(|c| c.label == "name") && items.iter().any(|c| c.label == "age"),
+            "expected field completions for trailing `.`, got: {:?}",
+            items.iter().map(|c| &c.label).collect::<Vec<_>>()
+        );
+        let na = a.completions_matching("Main.cinch", ".na");
+        assert!(
+            na.iter().any(|c| c.label == "name") && !na.iter().any(|c| c.label == "age"),
+            "expected prefix `.na` to keep `name` and filter `age`, got: {:?}",
+            na.iter().map(|c| &c.label).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn flat_try_plain_do_local_do_handle_and_decreases() {
+        let src = "\
+export plain-pure, plain-step, try-res, try-opt, local-res, custom-do, use-handle, dec-try
+effect Ask
+  ask: Unit -> [Ask] Int
+
+signature CustomSeq f
+  pure: forall a. a -> f a
+  bind: forall a b. f a -> (a -> f b) -> f b
+
+data Wrap a
+  | MkWrap a
+
+instance CustomSeq Wrap
+  pure x = MkWrap x
+  bind w k = case w of
+    MkWrap x -> k x
+
+plain-pure: Int -> Int
+plain-pure x = do
+  a <- x + 1
+  let b = a + x
+  pure (b + 1)
+
+plain-step: Int -> [Ask] Int
+plain-step x = do
+  a <- ask ()
+  let b = a + x
+  pure (b + 1)
+
+try-res: Result Int Int -> Result Int Int
+try-res r = do
+  x <-? r
+  y <-? Ok (x + 1)
+  Ok (y + 2)
+
+try-opt: Option Int -> Option Int
+try-opt o = do
+  x <-? o
+  Some (x + 10)
+
+local-res: Result Int Int -> Result Int Int
+local-res r = do (ResultSequencing)
+  x <- r
+  y <- Ok (x + 1)
+  pure (x + y)
+
+custom-do: Wrap Int -> Wrap Int
+custom-do w = do (CustomSeq)
+  x <- w
+  pure (x + 5)
+
+use-handle: Int -> Int
+use-handle n = handle (plain-step n) with Ask
+  ask _ resume k -> k 40
+
+#[decreases(n)]
+dec-try: Int -> Option Int
+dec-try n =
+  if n <= 0 then Some 0
+  else do
+    prev <-? dec-try (n - 1)
+    Some (prev + n)
+
+main: Int
+main = use-handle 1
+";
+        let (prog, ifaces) = check_d03_m12d(src).unwrap();
+        let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
+
+        // Zero signature leakage across plain-pure, plain-step, try-res, try-opt, local-res, custom-do!
+        for name in ["plain-pure", "plain-step", "try-res", "try-opt", "local-res", "custom-do"] {
+            let v = iface.exports.values.iter().find(|v| v.name == name).unwrap();
+            assert!(!v.scheme.contains("Sequencing"), "{name} leaked Sequencing: {}", v.scheme);
+            assert!(!v.scheme.contains("CustomSeq"), "{name} leaked CustomSeq: {}", v.scheme);
+        }
+
+        // Pure plain `do` inside `plain-pure` should have 0 closure lambdas!
+        let plain_pure_fn = prog.fns.iter().find(|f| f.id.0 == "Main.plain-pure").unwrap();
+        assert_eq!(count_lams(&plain_pure_fn.body), 0, "pure plain `do` must lower to flat Let with 0 closures");
+        // Effectful plain `do` has at most the single CPS continuation for `ask ()`, zero bind closures!
+        let plain_fn = prog.fns.iter().find(|f| f.id.0 == "Main.plain-step").unwrap();
+        assert!(count_lams(&plain_fn.body) <= 1, "effectful plain `do` should have <= 1 CPS lambda, got {}", count_lams(&plain_fn.body));
+
+        // Flat `<-?` in `try-res` & `try-opt` should have 0 closure lambdas!
+        let try_res_fn = prog.fns.iter().find(|f| f.id.0 == "Main.try-res").unwrap();
+        assert_eq!(count_lams(&try_res_fn.body), 0, "flat `<-?` on Result must emit 0 closures");
+        let try_opt_fn = prog.fns.iter().find(|f| f.id.0 == "Main.try-opt").unwrap();
+        assert_eq!(count_lams(&try_opt_fn.body), 0, "flat `<-?` on Option must emit 0 closures");
+    }
+
+    #[test]
+    fn r2_regression_optic_aliases_deep_ix_update_compose_and_poly_is() {
+        let src = "\
+data Addr = Addr { city: Int, zip: Int }
+data User = User { name: Int, addr: Addr }
+data Order = Order { id: Int, user: User }
+data Team = Team { tid: Int, members: List User }
+data Box a = MkBox { tag: Int, val: a }
+
+foreign import ccall \"cinch.runtime.intFromNat\" nat-to-int: Nat -> Int
+
+instance Ix (List a) Nat a
+  ix-preview _ xs = case xs of
+    Nil -> None
+    Cons h _ -> Some h
+  ix-over _ f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f h) t
+
+-- 1. 2-arg monomorphic optic aliases & 4-arg type-changing aliases
+city-lens: Lens Order Int
+city-lens = .user >>> .addr >>> .city
+
+apply-lens: Lens User Int -> User -> Int
+apply-lens l u = get l u
+
+id-iso: Iso Int Int
+id-iso = .[] >>> .[] -- wait: use simple User -> User? No, use .addr
+use-aliases: Lens User Addr -> Prism (Option Int) Int -> Affine (List Int) Int -> Traversal (List Int) Int -> Setter (Box Int) Int -> PLens (Box Int) (Box Bool) Int Bool -> PPrism (Option Int) (Option Bool) Int Bool -> PTraversal (List Int) (List Bool) Int Bool -> PSetter (Box Int) (Box Bool) Int Bool -> Int
+use-aliases _ _ _ _ _ _ _ _ _ = 0
+
+-- 2. Deep record update with `.[k]`
+upd-member-ix: Team -> Team
+upd-member-ix t = Team { ..t, members.[0].name = 42 }
+
+-- 3. Contextual / let-bound `>>>`, `optic >>> (\\x -> ...)`, `map (.a >>> .b)`
+ctx-compose: User -> Int
+ctx-compose u =
+  let l = .addr >>> .city
+  in apply-lens l u + apply-lens (.addr >>> .city) u
+
+map-compose: List User -> List Int
+map-compose us = map (.addr >>> .city) us
+
+loud-cities: List User -> List Int
+loud-cities us = to-list (.[] >>> .addr >>> .city >>> (\\x -> x + 2)) us
+
+-- 4. Polymorphic `Is k Target => Optic' k s a` (exact and subkind transitivity)
+apply-optic: forall k s a. Is k K_Getter => Optic' k s a -> s -> a
+apply-optic o s = get o s
+
+apply-lens-as-getter: forall k s a. Is k K_Lens => Optic' k s a -> s -> a
+apply-lens-as-getter o s = get o s
+
+over-poly: forall k s a. Is k K_Setter => Optic' k s a -> (a -> a) -> s -> s
+over-poly o f s = over o f s
+
+set-poly: forall k s a. Is k K_Setter => Optic' k s a -> a -> s -> s
+set-poly o x s = set o x s
+
+preview-poly: forall k s a. Is k K_Affine => Optic' k s a -> s -> Option a
+preview-poly o s = preview o s
+
+to-list-poly: forall k s a. Is k K_Fold => Optic' k s a -> s -> List a
+to-list-poly o s = to-list o s
+
+iget-poly: forall k i s a. Is k K_Getter => IxOptic k (Cons i Nil) s s a a -> s -> (i, a)
+iget-poly o s = iget o s
+
+ipreview-poly: forall k i s a. Is k K_Affine => IxOptic k (Cons i Nil) s s a a -> s -> Option (i, a)
+ipreview-poly o s = ipreview o s
+
+ito-list-poly: forall k i s a. Is k K_Fold => IxOptic k (Cons i Nil) s s a a -> s -> List (i, a)
+ito-list-poly o s = ito-list o s
+
+iset-poly: forall k i s a. Is k K_Setter => IxOptic k (Cons i Nil) s s a a -> a -> s -> s
+iset-poly o x s = iset o x s
+
+iover-poly: forall k i s a. Is k K_Setter => IxOptic k (Cons i Nil) s s a a -> (i -> a -> a) -> s -> s
+iover-poly o f s = iover o f s
+
+use-ix-aliases: IxGetter Int User Int -> IxAffine Int User Int -> IxTraversal Int (List Int) Int -> IxFold Int (List Int) Int -> IxSetter Int (Box Int) (Box Bool) Int Bool -> Int
+use-ix-aliases _ _ _ _ _ = 0
+
+-- 5. `reindexed` with literal optic
+reix-scores: Team -> List (Int, Int)
+reix-scores t = ito-list (reindexed nat-to-int .members.[].name) t
+
+-- 6. Nullary constructors in `review`/`over` & 2-arg `pure` in plain `do`
+nullary-optics: Option Int -> Option Unit
+nullary-optics o =
+  let _ = review .None ()
+      _ = over .None (\\_ -> ()) o
+  in Some ()
+
+plain-do-pure2: Int -> Int
+plain-do-pure2 x = do
+  let y = x + 1
+  pure (\\z -> z + y) 20
+
+-- 7. Explicit `@` type args on optic combinators
+explicit-get-lens: User -> Int
+explicit-get-lens u = get @K_Lens .name u
+
+main: Int
+main =
+  let u = User { name = 1, addr = Addr { city = 10, zip = 2 } }
+      o = Order { id = 0, user = u }
+  in get city-lens o + ctx-compose u + apply-optic .name u + apply-lens-as-getter .name u + explicit-get-lens u + plain-do-pure2 1
+";
+        let fixed = src.replace("id-iso: Iso Int Int\nid-iso = .[] >>> .[] -- wait: use simple User -> User? No, use .addr\n", "");
+        check_d03_m12d(&fixed).unwrap();
+
+        // Check `Iso` 2-arg alias directly
+        let iso_ok = "\
+data Wrap = Wrap { inner: Int }
+check-iso: Iso Wrap Int -> Wrap -> Int
+check-iso i w = get i w
+main: Int
+main = 0
+";
+        check_d03_m12d(iso_ok).unwrap();
+
+        // Explicit `@K_Setter` on `get` must be rejected!
+        let bad_at_get = "\
+data User = User { name: Int }
+bad: User -> Int
+bad u = get @K_Setter .name u
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12d(bad_at_get).is_err(),
+            "`get @K_Setter .name u` must be rejected"
+        );
+
+        // `iover (no-ix .[])` must be rejected cleanly!
+        let bad_noix_iover = "\
+bad: List Int -> List Int
+bad xs = iover (no-ix (.[] )) (\\_ x -> x + 1) xs
+main: Int
+main = 0
+";
+        let err_noix = check_d03_m12d(bad_noix_iover).unwrap_err().message;
+        assert!(err_noix.contains("no index"), "{err_noix}");
+
+        // `for_each_subterm` / `walk` visits `OpticSeg::Ix` inside `Term::Record` (local eager cycle / ref check)
+        let rec_ix_upd = "\
+data Box = Box { items: List Int }
+upd: List Int -> Nat -> Box -> Box
+upd _ i b = Box { ..b, items.[i] = 7 }
+main: Int
+main = 0
+";
+        check_d03_m12d(rec_ix_upd).unwrap();
+    }
+
+    #[test]
+    fn r2_regression_resume_underscore_parse_handle_and_abort_k() {
+        // 1. `resume _` in indented `handle ... with Eff`, braced `handle ... with Eff`, without `return`, and `handler ...`
+        let ok_src = "\
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+
+effect Emit
+  emit: Int -> [Emit] Unit
+
+effect Abort
+  abort: forall a. Int -> [Abort] a
+
+h-indented: Int -> Result Int Int
+h-indented x = handle (if x == 0 then throw 7 else x) with Throw Int
+  return v -> Ok v
+  throw err resume _ -> Err err
+
+h-braced: Int -> Result Int Int
+h-braced x = handle (if x == 0 then throw 7 else x) with Throw Int { return v -> Ok v ; throw err resume _ -> Err err }
+
+h-no-ret: Int -> Int
+h-no-ret x = handle (if x == 0 then throw 7 else x) with Throw Int
+  throw err resume _ -> err
+
+h-old-handler: Int -> Int
+h-old-handler x = handle (throw x) with handler Throw Int
+  return v -> v
+  throw err resume _ -> err
+
+work: Int -> [Emit, Abort] Int
+work x =
+  let _ = emit 12
+  in abort x
+
+with-emit: Int -> [Abort] Int
+with-emit x = handle (work x) with Emit
+  return v -> v
+  emit n resume k -> n + k ()
+
+with-emit-noret: Int -> [Abort] Int
+with-emit-noret x = handle (work x) with Emit
+  emit n resume k -> n + k ()
+
+main: Int
+main =
+  let r = handle (with-emit 30 + with-emit-noret 30) with Abort
+            return v -> v
+            abort e resume _ -> e
+  in r + h-no-ret 0 + h-old-handler 1
+";
+        check_d03_m12d(ok_src).unwrap();
+
+        // 2. Committed `handle ... with Eff` clause syntax error must NOT backtrack to misleading LBrace/Return error
+        let bad_clause = "\
+effect Throw a
+  throw: forall b. a -> [Throw a] b
+
+bad: Int -> Int
+bad x = handle (throw x) with Throw Int
+  return v -> v
+  throw err resume -> err
+
+main: Int
+main = 0
+";
+        let err = check_d03_m12d(bad_clause).unwrap_err().message;
+        assert!(
+            !err.contains("expected `;` or `}` in the file top-level block") && !err.contains("found LBrace"),
+            "parse_handle should report the handler clause syntax error directly, got: {err}"
+        );
+    }
+
+    #[test]
+    fn r3_regression_compose_effects_mults_meta_targets_and_spans() {
+        // 1. Negative: `(\x -> x + ask) >>> (\y -> y + 1)` inside pure `Int -> Int` MUST fail
+        let bad_fn_fn_eff = "\
+effect Ask
+  ask: Unit -> [Ask] Int
+
+bad: Int -> Int
+bad n =
+  let f = (\\x -> x + ask ()) >>> (\\y -> y + 1)
+  in f n
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12d(bad_fn_fn_eff).is_err(),
+            "effectful `(Fun, Fun)` >>> inside pure `Int -> Int` must fail"
+        );
+
+        // 2. Negative: `let comp = (>>>)` with `(Fun, Fun)` effectful lambda inside pure `Int -> Int` MUST fail
+        let bad_comp_fn_fn_eff = "\
+effect Ask
+  ask: Unit -> [Ask] Int
+
+bad: Int -> Int
+bad n =
+  let comp = (>>>)
+      f = comp (\\x -> x + ask ()) (\\y -> y + 1)
+  in f n
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12d(bad_comp_fn_fn_eff).is_err(),
+            "effectful `comp = (>>>)` `(Fun, Fun)` inside pure `Int -> Int` must fail"
+        );
+
+        // 3. Negative: `let comp = (>>>) in get (comp .name (\x -> x + ask ())) u` inside pure `User -> Int` MUST fail
+        let bad_comp_optic_eff = "\
+effect Ask
+  ask: Unit -> [Ask] Int
+
+data User = User { name: Int }
+
+bad: User -> Int
+bad u =
+  let comp = (>>>)
+  in get (comp .name (\\x -> x + ask ())) u
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12d(bad_comp_optic_eff).is_err(),
+            "effectful `comp .name (\\x -> x + ask ())` must fail"
+        );
+
+        // 4. Negative: `%1` linear function / capture through `comp = (>>>)` and `(>>>)` MUST fail
+        let bad_comp_lin_optic = "\
+data User = User { name: Int }
+
+use-lin: Int %1 -> Int
+use-lin x = x + 1
+
+bad: User -> Int
+bad u =
+  let comp = (>>>)
+  in get (comp .name use-lin) u
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12d(bad_comp_lin_optic).is_err(),
+            "`comp .name use-lin` with `%1` parameter must fail"
+        );
+
+        let bad_fn_lin_direct = "\
+use-lin: Int %1 -> Int
+use-lin x = x + 1
+
+bad: Int -> Int
+bad n =
+  let f = (\\x -> x + 1) >>> use-lin
+  in f n
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12d(bad_fn_lin_direct).is_err(),
+            "`(\\x -> x + 1) >>> use-lin` with `%1` parameter must fail"
+        );
+
+        let bad_comp_lin_capture = "\
+data Box = MkBox { val: Int }
+data User = User { name: Int }
+
+consume: Box %1 -> Int
+consume b = case b of
+  MkBox v -> v
+
+bad: Box %1 -> User -> Int
+bad b u =
+  let comp = (>>>)
+  in get (comp .name (\\x -> x + consume b)) u
+
+main: Int
+main = 0
+";
+        assert!(
+            check_d03_m12d(bad_comp_lin_capture).is_err(),
+            "capturing `%1` binder inside `comp .name (\\x -> ...)` must fail"
+        );
+
+        // 5. Positive: `(a -> [e] b) >>> (b -> [e] c) = a -> [e] c` works when `[Ask]` is in signature,
+        //    and `let comp = (>>>) in get (comp .name (\x -> x + 1)) u` works in pure `User -> Int`.
+        let ok_eff_compose = "\
+effect Ask
+  ask: Unit -> [Ask] Int
+
+data User = User { name: Int }
+
+good-direct: Int -> [Ask] Int
+good-direct n =
+  let f = (\\x -> x + ask ()) >>> (\\y -> y + 1)
+  in f n
+
+good-comp: Int -> [Ask] Int
+good-comp n =
+  let comp = (>>>)
+      f = comp (\\x -> x + ask ()) (\\y -> y + 1)
+  in f n
+
+good-optic-comp: User -> Int
+good-optic-comp u =
+  let comp = (>>>)
+  in get (comp .name (\\x -> x + 1)) u
+
+main: Int
+main = 0
+";
+        check_d03_m12d(ok_eff_compose).unwrap();
+
+        // 6. Span hygiene: deferred `reindexed (\x -> x + 1) .members.[].score` must NOT report line 0, col 0
+        let bad_reix_span = "\
+data Member = Member { score: Int }
+data Team = Team { members: List Member }
+
+bad: Team -> List (Int, Int)
+bad t = ito-list (reindexed (\\x -> x + 1) .members.[].score) t
+
+main: Int
+main = 0
+";
+        let reix_err = check_d03_m12d(bad_reix_span).unwrap_err();
+        let err_span = reix_err.span.expect("expected non-empty error span");
+        assert!(
+            err_span.line() > 0 && err_span.col() > 0,
+            "expected non-zero source span for deferred family mismatch, got {:?}: {}",
+            err_span,
+            reix_err.message
+        );
+
+        // 7. Positive: saturated literal optic combinators on `Ty::Meta` targets from non-literal optic updates
+        let ok_meta_targets = "\
+data Addr = Addr { city: Int }
+data User = User { name: Int, addr: Addr }
+data Member = Member { score: Int }
+data Group = Group { members: List Member }
+data Box a = Box { score: a }
+
+foreign import ccall \"cinch.runtime.intFromNat\" nat-to-int: Nat -> Int
+
+instance Ix (List a) Nat a
+  ix-preview _ xs = case xs of
+    Nil -> None
+    Cons h _ -> Some h
+  ix-over _ f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f h) t
+
+p3-reindexed: Group -> Int
+p3-reindexed g =
+  let g2 = iover (reindexed nat-to-int .members.[].score) (\\i s -> i + s + 2) g
+  in case preview .members.[0].score g2 of
+    None -> 0
+    Some x -> x
+
+f3-mapped: List (Box Int) -> List Int
+f3-mapped bs =
+  let bs2 = set (mapped >>> .score) 42 bs
+  in to-list .[].score bs2
+
+a2-let-compose: User -> Int
+a2-let-compose u =
+  let l = .addr >>> .city
+      u2 = set l 42 u
+  in get .addr.city u2
+
+a1-let-noix: User -> Int
+a1-let-noix u =
+  let u2 = set (no-ix .name) 42 u
+  in get .name u2
+
+a4-direct-noix: User -> Int
+a4-direct-noix u = get .name (set (no-ix .name) 42 u)
+
+f1-over-noix: User -> Int
+f1-over-noix u =
+  let u2 = over (no-ix .name) (\\x -> x + 1) u
+      u3 = set .name 10 u2
+  in get .name u3
+
+main: Int
+main = 0
+";
+        check_d03_m12d(ok_meta_targets).unwrap();
+    }
+
+    #[test]
+    fn r4_regression_out_row_meta_ix_pending_and_trailing_args() {
+        // 1. Negative (`p11b_getter`): direct `optic/Out` must NOT match open `RowTail::Meta`
+        // against `EffRow::pure()`, even if `g` later unifies with `Int -> [Ask] Int`.
+        let bad_p11b_getter = "\
+effect Ask
+  ask: Unit -> [Ask] Int
+
+data User = User { name: Int }
+data Proxy a | Proxy
+
+add-ask: Int -> [Ask] Int
+add-ask x = x + ask ()
+
+pair-same: forall a. a -> a -> Int
+pair-same _ _ = 0
+
+mk-out: forall f. f -> Proxy (optic/Out (Lens User Int) f)
+mk-out _ = Proxy
+
+expect-getter: Proxy (Getter User Int) -> Int
+expect-getter _ = 0
+
+bad: Int
+bad =
+  let g = \\x -> x + 1
+      _ = expect-getter (mk-out g)
+      _ = pair-same g add-ask
+  in 0
+
+main: Int
+main = 0
+";
+        let err_p11b_getter = check_d03_m12d(bad_p11b_getter).unwrap_err();
+        assert!(
+            err_p11b_getter.message.contains("type mismatch")
+                && err_p11b_getter.message.contains("Out"),
+            "p11b_getter must fail in optic/Out typechecking when `g` unifies with `[Ask]`, got: {}",
+            err_p11b_getter.message
+        );
+
+        let bad_p11b_open_meta = "\
+data User = User { name: Int }
+data Proxy a | Proxy
+
+mk-out: forall f. f -> Proxy (optic/Out (Lens User Int) f)
+mk-out _ = Proxy
+
+expect-getter: Proxy (Getter User Int) -> Int
+expect-getter _ = 0
+
+bad: Int
+bad =
+  let g = \\x -> x + 1
+      _ = expect-getter (mk-out g)
+  in 0
+
+main: Int
+main = 0
+";
+        let err_p11b_open = check_d03_m12d(bad_p11b_open_meta).unwrap_err();
+        assert!(
+            err_p11b_open.message.contains("type mismatch")
+                && err_p11b_open.message.contains("Out"),
+            "optic/Out must reject open `RowTail::Meta` without closing constraint, got: {}",
+            err_p11b_open.message
+        );
+
+        // 2. Negative (`p11c_out_rule3_join_meta`): `optic/Out` Rule 3 must NOT join
+        // `[Ask]` and open `[..?r]` without unifying `?r`, letting `g` unify with `[Throw Int]`.
+        let bad_p11c_join_meta = "\
+effect Ask
+  ask: Unit -> [Ask] Int
+
+effect Throw e
+  throw: e -> [Throw e] a
+
+data Proxy a | Proxy
+
+add-ask: Int -> [Ask] Int
+add-ask x = x + ask ()
+
+add-throw: Int -> [Throw Int] Int
+add-throw x = throw x
+
+pair-same: forall a. a -> a -> Int
+pair-same _ _ = 0
+
+mk-out2: forall f g. f -> g -> Proxy (optic/Out f g)
+mk-out2 _ _ = Proxy
+
+expect-ask-fn: Proxy (Int -> [Ask] Int) -> Int
+expect-ask-fn _ = 0
+
+bad: Int
+bad =
+  let g = \\y -> y + 1
+      _ = expect-ask-fn (mk-out2 add-ask g)
+      _ = pair-same g add-throw
+  in 0
+
+main: Int
+main = 0
+";
+        let err_p11c_join = check_d03_m12d(bad_p11c_join_meta).unwrap_err();
+        assert!(
+            err_p11c_join.message.contains("type mismatch")
+                && err_p11c_join.message.contains("Out"),
+            "p11c_out_rule3_join_meta must fail in optic/Out typechecking when `g` unifies with `[Throw Int]`, got: {}",
+            err_p11c_join.message
+        );
+
+        // 3. Positive: `comp user-name (\x -> x + 2)`, `to-list (.members.[] >>> .addr.city >>> (\x -> x + 2))`,
+        //    first-class `.[0]`, `.[expr]`, `p13_meta_dyn_ix`, and trailing args on `Ty::Meta` target.
+        let ok_r4 = "\
+data Addr = Addr { city: Int }
+data User = User { name: Int, addr: Addr }
+data Member = Member { score: Int, addr: Addr }
+data Group = Group { members: List Member }
+data Box a = Box { score: a }
+data FnBox = FnBox { f: Int -> Int }
+
+foreign import ccall \"cinch.runtime.intFromNat\" nat-to-int: Nat -> Int
+
+instance Ix (List a) Nat a
+  ix-preview _ xs = case xs of
+    Nil -> None
+    Cons h _ -> Some h
+  ix-over _ f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f h) t
+
+user-name: Lens User Int
+user-name = .name
+
+zero-nat: Unit -> Nat
+zero-nat _ = 0
+
+ok-comp-user-name: User -> Int
+ok-comp-user-name u =
+  let comp = (>>>)
+  in get (comp user-name (\\x -> x + 2)) u
+
+ok-tolist-chain: Group -> List Int
+ok-tolist-chain g = to-list (.members.[] >>> .addr.city >>> (\\x -> x + 2)) g
+
+ok-firstclass-ix: Group -> Int
+ok-firstclass-ix g =
+  let l = .members.[0].score
+      g2 = set l 10 g
+  in case preview .members.[0].score g2 of
+    None -> 0
+    Some x -> x
+
+ok-meta-ix-all: Group -> List (Box Int) -> Nat -> Int
+ok-meta-ix-all g bs k =
+  let g2 = iover (reindexed nat-to-int .members.[].score) (\\i s -> i + s + 2) g
+      g3 = set .members.[k].score 42 g2
+      g4 = set (no-ix .members.[0].score) 42 g
+      bs2 = set (mapped >>> .score) 42 bs
+      a = case preview .members.[0].score g3 of
+        None -> 0
+        Some x -> x
+      b = case preview .[0].score bs2 of
+        None -> 0
+        Some x -> x
+      c = case preview .members.[zero-nat ()].score g4 of
+        None -> 0
+        Some x -> x
+  in a + b + c
+
+ok-tail-args: FnBox -> Int
+ok-tail-args b =
+  let b2 = set (no-ix .f) (\\x -> x + 1) b
+  in get .f b2 41
+
+main: Int
+main = 0
+";
+        check_d03_m12d(ok_r4).unwrap();
+    }
+
+    #[test]
+    fn r5_regression_pure_builtin_method_native_wire_and_interfaces() {
+        let cases = [
+            (
+                "direct_pure_fn_compose",
+                "\
+main: Int
+main = ((\\x -> x + 1) >>> (\\y -> y + 2)) 39
+",
+            ),
+            (
+                "let_bound_compose_pure",
+                "\
+main: Int
+main =
+  let comp = (>>>)
+      f = comp (\\x -> x + 1) (\\y -> y + 2)
+  in f 39
+",
+            ),
+            (
+                "pure_ix_preview",
+                "\
+instance Ix (List a) Nat a
+  ix-preview _ xs = case xs of
+    Nil -> None
+    Cons h _ -> Some h
+  ix-over _ f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f h) t
+
+main: Int
+main =
+  let f = ix-preview (0: Nat)
+  in case f (Cons 42 Nil) of
+    None -> 0
+    Some x -> x
+",
+            ),
+            (
+                "pure_each_fold",
+                "\
+instance Each (List a) (List b) Nat a b
+  each-fold f acc xs = case xs of
+    Nil -> acc
+    Cons h _ -> f 0 h acc
+  each-over f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f 0 h) (each-over f t)
+
+main: Int
+main = each-fold (\\_ x acc -> x + acc) 0 (Cons 42 Nil)
+",
+            ),
+        ];
+        for (name, src) in cases {
+            let (_prog, ifaces) = check_d03_m12d(src)
+                .unwrap_or_else(|e| panic!("{name} check_d03_m12d failed: {}", e.message));
+            assert!(
+                ifaces.iter().any(|i| i.module == "Main" && i.exports.extra.contains_key("native_module")),
+                "{name} must emit native_module interface table cleanly"
+            );
+            let (_prog_compact, ifaces_compact) = with_compact_native_tables(|| check_d03_m12d(src))
+                .unwrap_or_else(|e| panic!("{name} compact check_d03_m12d failed: {}", e.message));
+            assert!(
+                ifaces_compact.iter().any(|i| i.module == "Main" && i.exports.extra.contains_key("native_module")),
+                "{name} compact mode must emit native_module interface table cleanly"
+            );
+        }
     }
 }

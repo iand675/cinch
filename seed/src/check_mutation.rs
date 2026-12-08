@@ -25,18 +25,18 @@ struct MutationArena {
 }
 
 fn mutation_ctor(name: &str, fields: Vec<ECore>) -> ECore {
-    app_spine(ECore::Ctor(GlobalId(format!("Effect.Test.Mutate.{name}").into()), Vec::new()), fields)
+    app_spine(ECore::Ctor(GlobalId(format!("effect/test/mutate.{name}").into()), Vec::new()), fields)
 }
 fn mutation_nat(n: usize) -> ECore {
     ECore::ConstBig { nat: true, digits: n.to_string() }
 }
 fn mutation_list(items: Vec<ECore>) -> ECore {
-    items.into_iter().rev().fold(ECore::Ctor(GlobalId("Data.Core.Nil".into()), Vec::new()), |tail, head|
-        app_spine(ECore::Ctor(GlobalId("Data.Core.Cons".into()), Vec::new()), vec![head, tail]))
+    items.into_iter().rev().fold(ECore::Ctor(GlobalId("data/core.Nil".into()), Vec::new()), |tail, head|
+        app_spine(ECore::Ctor(GlobalId("data/core.Cons".into()), Vec::new()), vec![head, tail]))
 }
 fn mutation_fields<'a>(value: &'a Value, name: &str, count: usize) -> Result<&'a [Value]> {
     match value {
-        Value::Adt { ctor, fields, .. } if ctor == &format!("Effect.Test.Mutate.{name}") && fields.len() == count => Ok(fields),
+        Value::Adt { ctor, fields, .. } if ctor == &format!("effect/test/mutate.{name}") && fields.len() == count => Ok(fields),
         _ => Err(Error::plain(format!("mutation plugin returned malformed `{name}`"))),
     }
 }
@@ -61,8 +61,8 @@ fn mutation_values(value: &Value) -> Result<Vec<&Value>> {
     let mut tail = value;
     loop {
         match tail {
-            Value::Adt { ctor, fields, .. } if ctor == "Data.Core.Nil" && fields.is_empty() => return Ok(out),
-            Value::Adt { ctor, fields, .. } if ctor == "Data.Core.Cons" && fields.len() == 2 => {
+            Value::Adt { ctor, fields, .. } if ctor == "data/core.Nil" && fields.is_empty() => return Ok(out),
+            Value::Adt { ctor, fields, .. } if ctor == "data/core.Cons" && fields.len() == 2 => {
                 out.push(&fields[0]); tail = &fields[1];
             }
             _ => return Err(Error::plain("mutation plugin returned an improper native list")),
@@ -126,7 +126,7 @@ impl Checker {
         let site = MutationSite { core, ty: self.uni.zonk(&ty), env: env.clone(), source: arguments[0].clone(), global };
         let mut arena = MutationArena { quoted: true, ..MutationArena::default() };
         let reflected = self.mutation_lift(&site, std::slice::from_ref(&site), &mut arena, 0)?;
-        Ok((reflected, Ty::Adt("Effect.Test.Mutate.CoreExpr".into(), Vec::new())))
+        Ok((reflected, Ty::Adt("effect/test/mutate.CoreExpr".into(), Vec::new())))
     }
 
     fn mutation_type(&self, ty: &Ty, arena: &mut MutationArena) -> ECore {
@@ -370,8 +370,8 @@ impl Checker {
             let mut arguments = &fields[2];
             loop {
                 match arguments {
-                    Value::Adt { ctor, fields, .. } if ctor == "Data.Core.Nil" && fields.is_empty() => return true,
-                    Value::Adt { ctor, fields, .. } if ctor == "Data.Core.Cons" && fields.len() == 2 => {
+                    Value::Adt { ctor, fields, .. } if ctor == "data/core.Nil" && fields.is_empty() => return true,
+                    Value::Adt { ctor, fields, .. } if ctor == "data/core.Cons" && fields.len() == 2 => {
                         if !self.mutation_condition_pure(&fields[0], sites, depth + 1) { return false; }
                         arguments = &fields[1];
                     }
@@ -451,14 +451,14 @@ impl Checker {
                     let Some(slot) = definition.methods.iter().position(|method| method == &operator) else { continue };
                     let Some(instance) = self.instance_list.iter().find(|instance| instance.base_id == definition.id) else { continue };
                     if instance.target.class != crate::known::EQ { continue; }
-                    let Some(signature) = self.qualified_sigs.get(&("Relation.Eq".into(), "Eq".into())) else { continue };
+                    let Some(signature) = self.qualified_sigs.get(&("relation/eq".into(), "Eq".into())) else { continue };
                     let Some((name, _)) = signature.methods.get(slot) else { continue };
                     let wanted = match name.as_str() { "==" => "/=", "/=" => "==", _ => continue };
                     let Some((other_slot, (_, scheme))) = signature.methods.iter().enumerate().find(|(_, (name, _))| name == wanted) else { continue };
                     let substitutions: HashMap<_, _> = signature.params.iter().cloned().zip(instance.target.args.iter().cloned()).collect();
                     if self.uni.zonk(&Self::subst_ty(&scheme.ty, &substitutions)) != ty { continue; }
                     let Some(other) = definition.methods.get(other_slot).cloned() else { continue };
-                    replacement = Some((other, self.mutation_global_source(&fn_id("Relation.Eq", wanted), ast::Span::new(0, 0))?));
+                    replacement = Some((other, self.mutation_global_source(&fn_id("relation/eq", wanted), ast::Span::new(0, 0))?));
                     break;
                 }
             }
@@ -601,7 +601,7 @@ impl Checker {
             for local in &mut equation.locals { mutation_project_local(local, &site.source, &site.source, &mut found); }
             found
         }));
-        let defaults = vec!["Effect.Test.Mutate.default-mutators".to_string()];
+        let defaults = vec!["effect/test/mutate.default-mutators".to_string()];
         let canonical_default = selectors.is_empty();
         let selectors = if selectors.is_empty() { &defaults } else { selectors };
         let mut cx = StageCx::new(scx);
@@ -610,18 +610,30 @@ impl Checker {
         for selector in selectors {
             self.set_scope(module);
             let span = ast::Span::new(1, 1);
-            let (qualifier, name) = selector.rsplit_once('.').map_or((None, selector.as_str()), |(q, n)| (Some(q), n));
+            let (qualifier, name) = selector
+                .rsplit_once('/')
+                .or_else(|| selector.rsplit_once('.'))
+                .map_or((None, selector.as_str()), |(q, n)| (Some(q), n));
             let resolved = if canonical_default {
-                self.qualified.get(&("Effect.Test.Mutate".into(), "default-mutators".into())).cloned()
+                self.qualified.get(&("effect/test/mutate".into(), "default-mutators".into())).cloned()
                     .ok_or_else(|| Error::at(span, "native default-mutators definition is not loaded"))?
             } else {
-                self.resolve_var(&ast::VarPath { quals: qualifier.into_iter().map(|q| ast::Name::new(q, span)).collect(), name: ast::Name::new(name, span) }, span)?
+                self.resolve_var(
+                    &ast::VarPath {
+                        quals: qualifier
+                            .into_iter()
+                            .flat_map(|q| q.split('/').map(|seg| ast::Name::new(seg, span)))
+                            .collect(),
+                        name: ast::Name::new(name, span),
+                    },
+                    span,
+                )?
             };
             let plugin = fn_id(&resolved.module, &resolved.name);
             if !self.mutation_plugin_ids.contains(&plugin) { return Err(Error::at(span, format!("`{selector}` is not a declared #[mutator] plugin"))); }
-            let expected_ctx = Ty::Adt("Effect.Test.Mutate.MutateCtx".into(), Vec::new());
-            let expected_expr = Ty::Adt("Effect.Test.Mutate.CoreExpr".into(), Vec::new());
-            let expected_result = Ty::Adt(crate::known::LIST.into(), vec![Ty::Adt("Effect.Test.Mutate.Mutant".into(), Vec::new())]);
+            let expected_ctx = Ty::Adt("effect/test/mutate.MutateCtx".into(), Vec::new());
+            let expected_expr = Ty::Adt("effect/test/mutate.CoreExpr".into(), Vec::new());
+            let expected_result = Ty::Adt(crate::known::LIST.into(), vec![Ty::Adt("effect/test/mutate.Mutant".into(), Vec::new())]);
             let expected = Ty::Fun(Box::new(expected_ctx), Mult::Many, EffRow::pure(), Box::new(Ty::Fun(Box::new(expected_expr), Mult::Many, EffRow::pure(), Box::new(expected_result))));
             let trial = self.uni.snapshot();
             let valid = resolved.scheme.ctx.is_empty() && resolved.scheme.params.is_empty() && self.uni.unify(&resolved.scheme.ty, &expected).is_ok();
@@ -744,7 +756,7 @@ fn mutation_project(term: &mut ast::Term, original: &ast::Term, replacement: &as
             }
             for clause in &mut handler.clauses { visit(&mut clause.body); }
         }
-        ast::Term::CapApply { head, supplies, .. } => { visit(head); for (_, value) in supplies { visit(value); } }
+        ast::Term::CapApply { head, supplies, .. } => { visit(head); for (_, value) in supplies { if let Some(t) = value.as_term_mut() { visit(t); } } }
         ast::Term::Forget { value, .. } => visit(value),
         ast::Term::Narrow { value, witness, .. } => { visit(value); visit(witness); }
         _ => {}

@@ -256,9 +256,10 @@ impl Checker {
     }
 
     /// The structured-concurrency builtin behind an application head
-    /// (`withScope`, `spawn`, `joinAllOrCancel`), when it is unshadowed:
-    /// their application elaboration is [`Checker::infer_conc_app`]. The
-    /// `Io r` operations are ordinary builtin values.
+    /// (`withScope`, `spawn`, `joinAllOrCancel`, `with-background`, `timeout`,
+    /// `race`, `run-blocking`, `run-blocking-with-cancel`,
+    /// `run-blocking-or-abandon`), when it is unshadowed:
+    /// their application elaboration is [`Checker::infer_conc_app`].
     fn conc_builtin(&self, env: &Env, f: &ast::Term) -> Option<ValueInfo> {
         let ast::Term::Var(p) = f else { return None };
         if !p.quals.is_empty() || env.lookup_name(&p.name).is_some() {
@@ -267,7 +268,15 @@ impl Checker {
         let v = self.resolve_var(p, p.span()).ok()?;
         match v.kind {
             ValueKind::Prim(PrimOp::Conc(
-                ConcOp::WithScope | ConcOp::Spawn | ConcOp::JoinN(_),
+                ConcOp::WithScope
+                | ConcOp::Spawn
+                | ConcOp::JoinN(_)
+                | ConcOp::WithBackground
+                | ConcOp::Timeout
+                | ConcOp::Race
+                | ConcOp::RunBlocking
+                | ConcOp::RunBlockingWithCancel
+                | ConcOp::RunBlockingOrAbandon,
             )) => Some(v),
             _ => None,
         }
@@ -310,13 +319,6 @@ impl Checker {
                     e.clone(),
                     a.clone(),
                 );
-                let want = ClassApp {
-                    class: "Io".to_string(),
-                    args: vec![Ty::Region(r.clone().into())],
-                };
-                let source_capability = self.captures_current_source().then(||
-                    Ty::Adt(want.class.clone().into(), want.args.clone()));
-                let hole = self.new_want(want, span, env);
                 let outer = self.active_regions.clone();
                 self.scope_frames.push(ScopeFrame {
                     region: s.clone(),
@@ -361,20 +363,18 @@ impl Checker {
                         "a #[multishot] effect cannot escape a `withScope` structured concurrency boundary",
                     ));
                 }
-                // Scope exit joins or cancels the children before the
-                // result returns and may not complete: `{Diverge | e}`,
-                // and the body's effects are the caller's (section 2).
+                // Evidence-carrying `[IO r]` replaces `Io r` & `Diverge`.
                 self.perform(&EffRow {
-                    labels: vec![EffLabel::plain("Diverge")],
+                    labels: vec![EffLabel::with_arg("IO", r.clone())],
                     tail: RowTail::Closed,
                 })?;
                 self.perform(&e)?;
                 let operation = PrimOp::Conc(ConcOp::WithScope);
-                let call = app_spine(ECore::Prim(operation), vec![ECore::Hole(hole), kcore]);
-                let call = match source_capability {
-                    Some(capability) => self.capture_checked_primitive_call(v, operation, call, &a,
-                        vec![capability, body_ty])?,
-                    None => call,
+                let call = app_spine(ECore::Prim(operation), vec![kcore]);
+                let call = if self.captures_current_source() {
+                    self.capture_checked_primitive_call(v, operation, call, &a, vec![body_ty])?
+                } else {
+                    call
                 };
                 Ok((call, a))
             }
@@ -395,14 +395,21 @@ impl Checker {
                 let x = self.uni.fresh();
                 let a = self.uni.fresh();
                 let eb = self.uni.fresh_row();
-                let body_ty = Ty::fun_mult(
-                    Ty::Unit,
-                    Mult::Many,
-                    eb.clone(),
-                    conc_result_ty(&x, &a),
-                );
-                // A literal task body runs exactly once on its thread.
-                // A previously built closure retains its original captures.
+                let is_lam_or_fun = matches!(&args[1], ast::Term::Lam(_, _, _)) || {
+                    let snap = self.uni.snapshot();
+                    let is_fun = matches!(
+                        self.infer_raw(env, &args[1]).map(|(_, t)| self.uni.zonk(&t)),
+                        Ok(Ty::Fun(..))
+                    );
+                    self.uni.rollback_to(snap);
+                    is_fun
+                };
+                let res_ty = conc_result_ty(&x, &a);
+                let body_ty = if is_lam_or_fun {
+                    Ty::fun_mult(Ty::Unit, Mult::Many, eb.clone(), res_ty)
+                } else {
+                    Ty::Thunk { eff: eb.clone(), inner: Box::new(res_ty) }
+                };
                 let lam = matches!(&args[1], ast::Term::Lam(_, _, _));
                 let outer = self
                     .scope_frames
@@ -420,17 +427,43 @@ impl Checker {
                         outer: outer.clone(),
                     });
                 }
+                self.cancellable_scope_depth += 1;
+                let saved_bd = self.in_blocking_discharge;
+                let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_unguarded = std::mem::take(&mut self.cur_unguarded_cancel_calls);
+                let saved_reaches = self.cur_reaches_uncancellable_diverges;
+                self.in_blocking_discharge = false;
+                self.branch_has_cancel_checkpoint = false;
+                self.cur_reaches_uncancellable_diverges = false;
                 let bcore = self.check(env, &args[1], &body_ty);
+                let child_reaches = self.cur_reaches_uncancellable_diverges;
+                let child_unguarded = std::mem::replace(&mut self.cur_unguarded_cancel_calls, saved_unguarded);
+                self.in_blocking_discharge = saved_bd;
+                self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_reaches_uncancellable_diverges = saved_reaches;
+                self.cancellable_scope_depth -= 1;
                 if lam {
                     self.oneshot_frames.pop();
                 }
                 let bcore = bcore?;
+                if child_reaches || !child_unguarded.is_empty() {
+                    return Err(Error::at(
+                        args[1].span(),
+                        "spawned task may diverge without passing through a `Cancel r` checkpoint (`poll-cancel`, `sleep-or-cancel`, `recv-or-cancel`, or `run-blocking-with-cancel`)",
+                    ));
+                }
                 if !lam {
                     self.note_spawned_closure(&bcore, &s, &outer, args[1].span(), &env.dicts,
                                               self.checking_task_forwarder)?;
                 }
+                self.close_child_row_tail(&eb);
+                self.new_want(
+                    ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(eb.clone())] },
+                    args[1].span(),
+                    env,
+                );
                 // Spawning makes the body's effects the spawning scope's
-                // responsibility (section 3).
+                // responsibility (`[Async r, ..eb]`).
                 self.perform(&EffRow {
                     labels: vec![EffLabel::with_arg("Async", r.clone())],
                     tail: RowTail::Closed,
@@ -477,7 +510,6 @@ impl Checker {
                     labels: vec![
                         EffLabel::with_arg("Async", r.clone()),
                         EffLabel::with_arg("Cancel", r),
-                        EffLabel::plain("Diverge"),
                     ],
                     tail: RowTail::Closed,
                 })?;
@@ -490,8 +522,334 @@ impl Checker {
                 };
                 Ok((call, ty))
             }
-            ConcOp::IoWrite | ConcOp::IoRead | ConcOp::IoSleep | ConcOp::PollCancel => {
-                unreachable!("the Io r operations take the ordinary application path")
+            ConcOp::WithBackground => {
+                if args.len() != 2 {
+                    return Err(Error::at(span, "with-background takes a background computation and a foreground body"));
+                }
+                let r = self.fresh_region();
+                self.uni.note_flex_region(&r);
+                let eb = self.uni.fresh_row();
+                let ef = self.uni.fresh_row();
+                let a = self.uni.fresh();
+                let bg_ty = Ty::Thunk { eff: eb.clone(), inner: Box::new(Ty::Unit) };
+                let fg_ty = Ty::Thunk { eff: ef.clone(), inner: Box::new(a.clone()) };
+                self.cancellable_scope_depth += 1;
+                let saved_bd = self.in_blocking_discharge;
+                let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_unguarded = std::mem::take(&mut self.cur_unguarded_cancel_calls);
+                let saved_reaches = self.cur_reaches_uncancellable_diverges;
+                self.in_blocking_discharge = false;
+                self.branch_has_cancel_checkpoint = false;
+                self.cur_reaches_uncancellable_diverges = false;
+                let bg_core = self.check(env, &args[0], &bg_ty);
+                let bg_reaches = self.cur_reaches_uncancellable_diverges;
+                let bg_unguarded = std::mem::replace(&mut self.cur_unguarded_cancel_calls, saved_unguarded);
+                self.in_blocking_discharge = saved_bd;
+                self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_reaches_uncancellable_diverges = saved_reaches;
+                let bg_core = bg_core?;
+                if bg_reaches || !bg_unguarded.is_empty() {
+                    self.cancellable_scope_depth -= 1;
+                    return Err(Error::at(
+                        args[0].span(),
+                        "background task in `with-background` may diverge without passing through a `Cancel r` checkpoint",
+                    ));
+                }
+                let fg_core = self.check(env, &args[1], &fg_ty);
+                self.cancellable_scope_depth -= 1;
+                let fg_core = fg_core?;
+                self.close_child_row_tail(&eb);
+                self.new_want(
+                    ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(eb.clone())] },
+                    args[0].span(),
+                    env,
+                );
+                self.new_want(
+                    ClassApp { class: "Runtime".into(), args: vec![Ty::Region(r.clone().into())] },
+                    span,
+                    env,
+                );
+                self.perform(&EffRow {
+                    labels: vec![
+                        EffLabel::with_arg("Async", r.clone()),
+                        EffLabel::with_arg("Cancel", r),
+                    ],
+                    tail: RowTail::Closed,
+                })?;
+                self.perform(&eb)?;
+                self.perform(&ef)?;
+                Ok((app_spine(ECore::Prim(PrimOp::Conc(ConcOp::WithBackground)), vec![bg_core, fg_core]), a))
+            }
+            ConcOp::Timeout => {
+                if args.len() != 2 {
+                    return Err(Error::at(span, "timeout takes a duration and a computation"));
+                }
+                let r = self.fresh_region();
+                self.uni.note_flex_region(&r);
+                let eb = self.uni.fresh_row();
+                let a = self.uni.fresh();
+                let ms_core = self.check(env, &args[0], &Ty::Nat)?;
+                let body_ty = Ty::Thunk { eff: eb.clone(), inner: Box::new(a.clone()) };
+                self.cancellable_scope_depth += 1;
+                let saved_bd = self.in_blocking_discharge;
+                let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_unguarded = std::mem::take(&mut self.cur_unguarded_cancel_calls);
+                let saved_reaches = self.cur_reaches_uncancellable_diverges;
+                self.in_blocking_discharge = false;
+                self.branch_has_cancel_checkpoint = false;
+                self.cur_reaches_uncancellable_diverges = false;
+                let body_core = self.check(env, &args[1], &body_ty);
+                let child_reaches = self.cur_reaches_uncancellable_diverges;
+                let child_unguarded = std::mem::replace(&mut self.cur_unguarded_cancel_calls, saved_unguarded);
+                self.in_blocking_discharge = saved_bd;
+                self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_reaches_uncancellable_diverges = saved_reaches;
+                self.cancellable_scope_depth -= 1;
+                let body_core = body_core?;
+                if child_reaches || !child_unguarded.is_empty() {
+                    return Err(Error::at(
+                        args[1].span(),
+                        "computation in `timeout` may diverge without passing through a `Cancel r` checkpoint",
+                    ));
+                }
+                self.close_child_row_tail(&eb);
+                self.new_want(
+                    ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(eb.clone())] },
+                    args[1].span(),
+                    env,
+                );
+                self.new_want(
+                    ClassApp { class: "Runtime".into(), args: vec![Ty::Region(r.clone().into())] },
+                    span,
+                    env,
+                );
+                self.perform(&EffRow {
+                    labels: vec![
+                        EffLabel::with_arg("Async", r.clone()),
+                        EffLabel::with_arg("Cancel", r),
+                    ],
+                    tail: RowTail::Closed,
+                })?;
+                self.perform(&eb)?;
+                let opt_a = Ty::Adt(crate::known::OPTION.into(), vec![a]);
+                Ok((app_spine(ECore::Prim(PrimOp::Conc(ConcOp::Timeout)), vec![ms_core, body_core]), opt_a))
+            }
+            ConcOp::Race => {
+                if args.len() != 2 {
+                    return Err(Error::at(span, "race takes two computations"));
+                }
+                let r = self.fresh_region();
+                self.uni.note_flex_region(&r);
+                let eb = self.uni.fresh_row();
+                let a = self.uni.fresh();
+                let branch_ty = Ty::Thunk { eff: eb.clone(), inner: Box::new(a.clone()) };
+                let mut branch_cores = Vec::with_capacity(2);
+                for arg in args {
+                    self.cancellable_scope_depth += 1;
+                    let saved_bd = self.in_blocking_discharge;
+                    let saved_cancel = self.branch_has_cancel_checkpoint;
+                    let saved_unguarded = std::mem::take(&mut self.cur_unguarded_cancel_calls);
+                    let saved_reaches = self.cur_reaches_uncancellable_diverges;
+                    self.in_blocking_discharge = false;
+                    self.branch_has_cancel_checkpoint = false;
+                    self.cur_reaches_uncancellable_diverges = false;
+                    let c = self.check(env, arg, &branch_ty);
+                    let child_reaches = self.cur_reaches_uncancellable_diverges;
+                    let child_unguarded = std::mem::replace(&mut self.cur_unguarded_cancel_calls, saved_unguarded);
+                    self.in_blocking_discharge = saved_bd;
+                    self.branch_has_cancel_checkpoint = saved_cancel;
+                    self.cur_reaches_uncancellable_diverges = saved_reaches;
+                    self.cancellable_scope_depth -= 1;
+                    let c = c?;
+                    if child_reaches || !child_unguarded.is_empty() {
+                        return Err(Error::at(
+                            arg.span(),
+                            "branch in `race` may diverge without passing through a `Cancel r` checkpoint",
+                        ));
+                    }
+                    branch_cores.push(c);
+                }
+                self.close_child_row_tail(&eb);
+                self.new_want(
+                    ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(eb.clone())] },
+                    span,
+                    env,
+                );
+                self.new_want(
+                    ClassApp { class: "Runtime".into(), args: vec![Ty::Region(r.clone().into())] },
+                    span,
+                    env,
+                );
+                self.perform(&EffRow {
+                    labels: vec![
+                        EffLabel::with_arg("Async", r.clone()),
+                        EffLabel::with_arg("Cancel", r),
+                    ],
+                    tail: RowTail::Closed,
+                })?;
+                self.perform(&eb)?;
+                Ok((app_spine(ECore::Prim(PrimOp::Conc(ConcOp::Race)), branch_cores), a))
+            }
+            ConcOp::RunBlocking => {
+                if args.len() != 1 {
+                    return Err(Error::at(span, "run-blocking takes exactly one computation"));
+                }
+                if self.cancellable_scope_depth > 0 {
+                    return Err(Error::at(
+                        span,
+                        "`run-blocking` cannot be used inside a cancellable scope (`spawn`/`with-background`/`timeout`/`race`); use `run-blocking-with-cancel` or `run-blocking-or-abandon`",
+                    ));
+                }
+                let r = self.fresh_region();
+                self.uni.note_flex_region(&r);
+                let e = self.uni.fresh_row();
+                let a = self.uni.fresh();
+                let work_row = EffRow {
+                    labels: vec![EffLabel::plain("Blocking")],
+                    tail: e.tail.clone(),
+                };
+                let work_ty = Ty::Thunk { eff: work_row, inner: Box::new(a.clone()) };
+                let prev = self.in_blocking_discharge;
+                self.in_blocking_discharge = true;
+                let work_core = self.check(env, &args[0], &work_ty);
+                self.in_blocking_discharge = prev;
+                let work_core = work_core?;
+                self.close_child_row_tail(&e);
+                self.new_want(
+                    ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(e.clone())] },
+                    args[0].span(),
+                    env,
+                );
+                self.new_want(
+                    ClassApp { class: "Runtime".into(), args: vec![Ty::Region(r.clone().into())] },
+                    span,
+                    env,
+                );
+                self.cur_run_blocking_sites.push(span);
+                self.perform(&EffRow {
+                    labels: vec![EffLabel::with_arg("Async", r)],
+                    tail: RowTail::Closed,
+                })?;
+                self.perform(&e)?;
+                Ok((app_spine(ECore::Prim(PrimOp::Conc(ConcOp::RunBlocking)), vec![work_core]), a))
+            }
+            ConcOp::RunBlockingWithCancel => {
+                if args.len() != 2 {
+                    return Err(Error::at(span, "run-blocking-with-cancel takes a cancel hook and a computation"));
+                }
+                let r = self.fresh_region();
+                self.uni.note_flex_region(&r);
+                let e = self.uni.fresh_row();
+                let a = self.uni.fresh();
+                let cancel_ty = Ty::Thunk {
+                    eff: EffRow::closed(vec![EffLabel::with_arg("IO", r.clone())]),
+                    inner: Box::new(Ty::Unit),
+                };
+                let cancel_core = self.check(env, &args[0], &cancel_ty)?;
+                let work_row = EffRow {
+                    labels: vec![EffLabel::plain("Blocking")],
+                    tail: e.tail.clone(),
+                };
+                let work_ty = Ty::Thunk { eff: work_row, inner: Box::new(a.clone()) };
+                let prev = self.in_blocking_discharge;
+                self.in_blocking_discharge = true;
+                let work_core = self.check(env, &args[1], &work_ty);
+                self.in_blocking_discharge = prev;
+                let work_core = work_core?;
+                self.close_child_row_tail(&e);
+                self.new_want(
+                    ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(e.clone())] },
+                    args[1].span(),
+                    env,
+                );
+                self.new_want(
+                    ClassApp { class: "Runtime".into(), args: vec![Ty::Region(r.clone().into())] },
+                    span,
+                    env,
+                );
+                self.branch_has_cancel_checkpoint = true;
+                self.perform(&EffRow {
+                    labels: vec![
+                        EffLabel::with_arg("Async", r.clone()),
+                        EffLabel::with_arg("Cancel", r),
+                    ],
+                    tail: RowTail::Closed,
+                })?;
+                self.perform(&e)?;
+                Ok((app_spine(ECore::Prim(PrimOp::Conc(ConcOp::RunBlockingWithCancel)), vec![cancel_core, work_core]), a))
+            }
+            ConcOp::RunBlockingOrAbandon => {
+                if args.len() != 1 {
+                    return Err(Error::at(span, "run-blocking-or-abandon takes exactly one computation"));
+                }
+                let r = self.fresh_region();
+                self.uni.note_flex_region(&r);
+                let a = self.uni.fresh();
+                let work_row = EffRow::closed(vec![EffLabel::plain("Blocking")]);
+                let work_ty = Ty::Thunk { eff: work_row, inner: Box::new(a.clone()) };
+                let prev = self.in_blocking_discharge;
+                self.in_blocking_discharge = true;
+                let work_core = self.check(env, &args[0], &work_ty);
+                self.in_blocking_discharge = prev;
+                let work_core = work_core?;
+                // All captures of `work` must satisfy `Share` and must NOT capture `Ref`/`Mut` borrows
+                // (an abandoned background worker may outlive any borrowed scope).
+                let mut free = Vec::new();
+                free_locals(&work_core, &mut Vec::new(), &mut free);
+                for l in free {
+                    if let Some(lty) = self.local_tys.get(&l).cloned() {
+                        let lz = self.uni.zonk(&lty);
+                        let mut borrows = Vec::new();
+                        borrow_regions(&lz, &mut borrows);
+                        if !borrows.is_empty() {
+                            return Err(Error::at(
+                                args[0].span(),
+                                crate::diagnostic!(
+                                    "`run-blocking-or-abandon` cannot capture borrowed value `{}` (`Ref`/`Mut` cannot outlive cancellation)",
+                                    lz
+                                ),
+                            ));
+                        }
+                        if !self.share_safe(&lz, &env.dicts) {
+                            return Err(Error::at(
+                                args[0].span(),
+                                crate::diagnostic!(
+                                    "`run-blocking-or-abandon` requires every captured value to satisfy `Share`, got `{}`",
+                                    lz
+                                ),
+                            ));
+                        }
+                    }
+                }
+                self.new_want(
+                    ClassApp { class: "Share".into(), args: vec![a.clone()] },
+                    args[0].span(),
+                    env,
+                );
+                self.new_want(
+                    ClassApp { class: "Runtime".into(), args: vec![Ty::Region(r.clone().into())] },
+                    span,
+                    env,
+                );
+                self.cur_run_blocking_abandon_sites.push(span);
+                self.branch_has_cancel_checkpoint = true;
+                self.perform(&EffRow {
+                    labels: vec![
+                        EffLabel::with_arg("Async", r.clone()),
+                        EffLabel::with_arg("Cancel", r),
+                    ],
+                    tail: RowTail::Closed,
+                })?;
+                let opt_a = Ty::Adt(crate::known::OPTION.into(), vec![a]);
+                Ok((app_spine(ECore::Prim(PrimOp::Conc(ConcOp::RunBlockingOrAbandon)), vec![work_core]), opt_a))
+            }
+            ConcOp::IoWrite
+            | ConcOp::IoRead
+            | ConcOp::IoSleep
+            | ConcOp::PollCancel
+            | ConcOp::SleepOrCancel
+            | ConcOp::RecvOrCancel => {
+                unreachable!("direct concurrency/cancel primitives take the ordinary application path")
             }
         }
     }
@@ -722,7 +1080,7 @@ impl Checker {
                 // `map f xs` = `array-to-list (parMapArray f (array-from-list xs))`,
                 // so the runtime never builds list cells (section 4.2).
                 let array_in = Ty::Adt("Array".to_string().into(), vec![elem.clone()]);
-                let from_value = self.prelude_value("Data.Array", "array-from-list")?;
+                let from_value = self.prelude_value("data/array", "array-from-list")?;
                 let from = self.value_use(&from_value, span, env)?;
                 let (arr, _) = self.apply_known(from, xs, &xs_ty, &array_in, args[1].span())?;
                 let classes = [self.class_of_ty(&out), crate::repr::Class::Raw];
@@ -731,7 +1089,7 @@ impl Checker {
                     vec![f, arr],
                 );
                 let array_out = Ty::Adt("Array".to_string().into(), vec![out.clone()]);
-                let to_value = self.prelude_value("Data.Array", "array-to-list")?;
+                let to_value = self.prelude_value("data/array", "array-to-list")?;
                 let to = self.value_use(&to_value, span, env)?;
                 let list_out = Ty::Adt(crate::known::LIST.into(), vec![out.clone()]);
                 self.apply_known(to, mapped, &array_out, &list_out, span)
@@ -774,56 +1132,23 @@ impl Checker {
             self.oneshot_frames.pop();
         }
         let core = core?;
-        self.parallel_safe_row(&row, arg.span(), op)?;
+        self.close_child_row_tail(&row);
+        self.new_want(
+            ClassApp { class: "ParSafe".into(), args: vec![Ty::Row(row.clone())] },
+            arg.span(),
+            env,
+        );
         self.note_parallel_closure(&core, arg.span(), &env.dicts, op)?;
         let resolved = self.uni.resolve_row(&row);
         self.perform(&resolved)?;
         Ok(core)
     }
 
-    /// A parallel callback may perform only the parallel-safe row: the
-    /// closed empty row or `{Diverge}` (section 2.2). `Diverge` is admitted
-    /// because the sequential reading already permits it and the caller's
-    /// row carries the label; every other label would make the schedule
-    /// observable, pin a participant, or let a branch hold a resource whose
-    /// operations are single-threaded. An effect handled inside the branch
-    /// never appears in its row, so a branch may install its own handler.
-    fn parallel_safe_row(&mut self, row: &EffRow, span: ast::Span, op: &'static str) -> Result<()> {
-        let resolved = self.uni.resolve_row(row);
-        if let Some(label) = resolved
-            .labels
-            .iter()
-            .find(|l| l.head.as_str() != "Diverge")
-        {
-            return Err(Error::at(
-                span,
-                format!(
-                    "a {op} callback may perform only the parallel-safe row ({{}} or {{Diverge}}), but it performs {label}: order, foreign state and thread affinity are not promised across a parallel call (design/parallel-evaluation.md section 2.2)"
-                ),
-            ));
-        }
-        match &resolved.tail {
-            RowTail::Closed => Ok(()),
-            RowTail::Rigid(_) => Err(Error::at(
-                span,
-                format!(
-                    "a {op} callback's effects must be the empty row or {{Diverge}}, but its row is {resolved}, whose tail is a rigid row variable: a row-polymorphic caller cannot supply a parallel callback in this slice (design/parallel-evaluation.md section 2.2)"
-                ),
-            )),
-            // An unsolved tail carries no further label the body observed,
-            // so it closes here, exactly as an unsolved row defaults at the
-            // end of a definition. Closing the tail rather than comparing
-            // the whole row with the empty one keeps the labels the branch
-            // performed, which the call carries to its caller.
-            RowTail::Meta(_) => {
-                let closed = EffRow {
-                    labels: resolved.labels.clone(),
-                    tail: RowTail::Closed,
-                };
-                self.uni
-                    .unify_rows(&resolved, &closed)
-                    .map_err(|m| Error::at(span, m))
-            }
+    fn close_child_row_tail(&mut self, row: &EffRow) {
+        let rz = self.uni.zonk_row(row);
+        if matches!(rz.tail, RowTail::Meta(_)) {
+            let closed = EffRow { labels: rz.labels, tail: RowTail::Closed };
+            let _ = self.uni.unify_rows(row, &closed);
         }
     }
 
@@ -1175,6 +1500,29 @@ impl Checker {
     /// produced their callee, including type, index, row and evidence bindings.
     fn infer_variable(&mut self, env: &mut Env, p: &ast::VarPath, call_arity: usize)
         -> Result<(ECore, Ty, Vec<PropOblig>, Option<SourceBuiltinIdentity>)> {
+        self.infer_variable_with_insts(env, p, &[], call_arity, p.span())
+    }
+
+    fn infer_variable_with_insts(
+        &mut self,
+        env: &mut Env,
+        p: &ast::VarPath,
+        insts: &[HeadInst<'_>],
+        call_arity: usize,
+        full_span: ast::Span,
+    ) -> Result<(ECore, Ty, Vec<PropOblig>, Option<SourceBuiltinIdentity>)> {
+        self.infer_variable_with_insts_caps(env, p, insts, call_arity, full_span, &HashMap::new())
+    }
+
+    fn infer_variable_with_insts_caps(
+        &mut self,
+        env: &mut Env,
+        p: &ast::VarPath,
+        insts: &[HeadInst<'_>],
+        call_arity: usize,
+        full_span: ast::Span,
+        pre_caps: &HashMap<(usize, String), (LocalId, Ty, ast::Span)>,
+    ) -> Result<(ECore, Ty, Vec<PropOblig>, Option<SourceBuiltinIdentity>)> {
         if p.quals.is_empty()
             && self.is_builtin_form(env, &p.name)
         {
@@ -1185,7 +1533,9 @@ impl Checker {
         }
         if p.quals.is_empty() {
             if let Some((l, s)) = env.lookup_name(&p.name) {
-                let (t, copy, obligations) = self.instantiate_local(l, &s);
+                let (explicit_slots, _cap_supplies, consumed) =
+                    self.resolve_scheme_insts(env, &s, insts, &p.name.text, full_span)?;
+                let (t, copy, obligations) = self.instantiate_local_with(l, &s, &explicit_slots);
                 let t = self.uni.zonk(&t);
                 // A bare use of a memo cell demands it and copies
                 // the cached value out; the binding name elaborates
@@ -1205,12 +1555,16 @@ impl Checker {
                         tail: RowTail::Closed,
                     })?;
                     self.perform(&eff)?;
-                    return Ok((ECore::Demand(Box::new(ECore::Var(l)), (*inner).clone()), *inner, obligations, None));
+                    let core = ECore::Demand(Box::new(ECore::Var(l)), (*inner).clone());
+                    let (core, ty) = self.apply_remaining_insts_caps(env, core, *inner, &insts[consumed..], consumed, consumed > 0, full_span, pre_caps)?;
+                    return Ok((core, ty, obligations, None));
                 }
                 let mut path = std::mem::take(&mut self.place_path);
                 path.reverse();
                 self.note_use(l, p.span(), &path, &env.dicts)?;
-                return Ok((copy.unwrap_or(ECore::Var(l)), t, obligations, None));
+                let core = copy.unwrap_or(ECore::Var(l));
+                let (core, ty) = self.apply_remaining_insts_caps(env, core, t, &insts[consumed..], consumed, consumed > 0, full_span, pre_caps)?;
+                return Ok((core, ty, obligations, None));
             }
         }
         self.place_path.clear();
@@ -1224,12 +1578,12 @@ impl Checker {
             && env.lookup_name(&p.name).is_none()
         {
             if let Some(v) = self.constraint_pure(env) {
-                return self.value_use_with_obligations(&v, p.span(), env)
+                return self.value_use_with_insts_caps(&v, insts, full_span, env, pre_caps)
                     .map(|(core, ty, obligations)| (core, ty, obligations, None));
             }
         }
         let v = self.resolve_var(p, p.span())?;
-        if v.module == "Effect.Test.Mutate" && v.name == "core-value" {
+        if v.module == "effect/test/mutate" && v.name == "core-value" {
             return Err(Error::at(p.span(), "core-value must be applied directly to one closed checked operand"));
         }
         if matches!(v.kind, ValueKind::Prim(PrimOp::Conc(ConcOp::Spawn))) {
@@ -1258,14 +1612,85 @@ impl Checker {
             return Err(Error::at(p.span(), "a task forwarding helper must be fully applied in its source compilation"));
         }
         if matches!(v.kind, ValueKind::EffectOp { .. }) {
+            let (explicit_slots, _, consumed) =
+                self.resolve_scheme_insts(env, &v.scheme, insts, &v.name, full_span)?;
+            if consumed < insts.len() {
+                return Err(Error::at(
+                    full_span,
+                    format!("too many explicit type arguments for effect operation {}", v.name),
+                ));
+            }
+            let (op_ty, ctx, _, _) = self.instantiate_at_with(&v.scheme, &explicit_slots);
+            if matches!(self.uni.zonk(&op_ty), Ty::Thunk { .. }) && call_arity == 0 {
+                if !ctx.is_empty() {
+                    return Err(Error::at(
+                        full_span,
+                        format!(
+                            "effect operation {} takes no class constraints in the bootstrap slice",
+                            v.name
+                        ),
+                    ));
+                }
+                return self
+                    .infer_operation_args(env, &v, op_ty, &[], full_span)
+                    .map(|(core, ty)| (core, ty, Vec::new(), None));
+            }
+            if !insts.is_empty() {
+                return Err(Error::at(full_span, format!("effect operation {} must be applied", v.name)));
+            }
             return self.operation_function_value(env, p, &v, p.span()).map(|(core, ty)| (core, ty, Vec::new(), None));
         }
-        let result = self.value_use_with_obligations(&v, p.span(), env)?;
+        let callee_id = fn_id(&v.module, &v.name).0;
+        let is_self_or_scc = callee_id.as_str() == self.cur_def_name
+            || self.cur_scc_peers.contains(callee_id.as_str());
+        if self.is_opaque_diverging_id(callee_id.as_str()) {
+            if self.ev_erased_depth > 0 || self.current_logical.is_some() {
+                return Err(Error::at(
+                    full_span,
+                    format!(
+                        "`{}` is `#[diverges]` (or reaches uncancellable divergence) and cannot be referenced inside `proof`, `spec`, or type-level propositions",
+                        v.name
+                    ),
+                ));
+            }
+            if !is_self_or_scc && !self.diverges_has_cancel.contains(callee_id.as_str()) {
+                self.cur_reaches_uncancellable_diverges = true;
+            }
+        }
+        if self.cancellable_scope_depth > 0
+            && !is_self_or_scc
+            && !self.diverges_has_cancel.contains(callee_id.as_str())
+            && !matches!(v.kind, ValueKind::Prim(_) | ValueKind::Ctor { .. } | ValueKind::EffectOp { .. })
+        {
+            self.cancellable_scope_callees.push((full_span, callee_id.as_str().to_string(), "cancellable scope"));
+        }
+        if is_self_or_scc {
+            if !self.branch_has_cancel_checkpoint {
+                self.cur_unguarded_cancel_calls.push(full_span);
+            }
+        }
+        if matches!(
+            v.kind,
+            ValueKind::Prim(PrimOp::Conc(
+                ConcOp::PollCancel
+                    | ConcOp::SleepOrCancel
+                    | ConcOp::RecvOrCancel
+                    | ConcOp::RunBlockingWithCancel
+            ))
+        ) {
+            self.branch_has_cancel_checkpoint = true;
+        }
+        let result = self.value_use_with_insts_caps(&v, insts, full_span, env, pre_caps)?;
         self.capture_mutation_global(env, &ast::Term::Var(p.clone()), &result.0, &result.1, fn_id(&v.module, &v.name));
         let builtin = if self.captures_current_source_call() {
             match v.kind {
                 ValueKind::Prim(operation @ PrimOp::Conc(
-                    ConcOp::IoWrite | ConcOp::IoRead | ConcOp::IoSleep | ConcOp::PollCancel)) =>
+                    ConcOp::IoWrite
+                    | ConcOp::IoRead
+                    | ConcOp::IoSleep
+                    | ConcOp::PollCancel
+                    | ConcOp::SleepOrCancel
+                    | ConcOp::RecvOrCancel)) =>
                     Some(((v.module.clone(), v.name.clone()), operation)),
                 _ => None,
             }
@@ -1273,21 +1698,64 @@ impl Checker {
         Ok((result.0, result.1, result.2, builtin))
     }
 
+    fn check_performed_blocking(&mut self, eff: &EffRow, span: ast::Span) -> Result<()> {
+        let resolved = self.uni.resolve_row(eff);
+        if resolved.labels.iter().any(|l| l.head.as_str() == "Blocking") && !self.in_blocking_discharge {
+            if self.cancellable_scope_depth > 0 {
+                return Err(Error::at(
+                    span,
+                    "raw `[Blocking]` operation is forbidden inside a cancellable concurrency scope; discharge it with `run-blocking`, `run-blocking-with-cancel`, or `run-blocking-or-abandon`",
+                ));
+            }
+            self.cur_raw_blocking_sites.push(span);
+        }
+        Ok(())
+    }
+
     fn infer(&mut self, env: &mut Env, term: &ast::Term) -> Result<(ECore, Ty)> {
+        let (core, ty) = self.infer_raw(env, term)?;
+        let preserve_thunk = matches!(term, ast::Term::Ann(..))
+            || matches!(term, ast::Term::App(f, args, _) if {
+                let (base, insts) = peel_head_insts(f);
+                insts.is_empty()
+                    && args.len() == 1
+                    && matches!(base, ast::Term::Var(p)
+                        if p.quals.is_empty()
+                        && p.name.source_spelling() == "delay"
+                        && self.is_builtin_form(env, &p.name))
+            });
+        if preserve_thunk {
+            return Ok((core, ty));
+        }
+        let ty_z = self.uni.zonk(&ty);
+        if let Ty::Thunk { eff, inner } = ty_z {
+            self.check_performed_blocking(&eff, term.span())?;
+            self.perform(&eff)?;
+            return Ok((app_spine(ECore::Prim(PrimOp::Force), vec![core]), *inner));
+        }
+        Ok((core, ty))
+    }
+
+    fn infer_raw(&mut self, env: &mut Env, term: &ast::Term) -> Result<(ECore, Ty)> {
+        let prev_span = self.uni.set_family_eq_span(Some(term.span()));
         let scope = self.compile_time.then(|| self.code_quantifiers.clone());
-        let (core, ty) = self.infer_inner(env, term)?;
-        // A synthesized polytype is used at a type: instantiate it
-        // (design/rank-n-polymorphism.md section 3). No metavariable is
-        // ever bound to a polytype, so the unzonked type answers exactly
-        // and this hot path pays no traversal.
-        let (core, ty) = if matches!(ty, Ty::Forall(_) | Ty::Qual(_, _)) {
-            self.poly_elim_all(env, core, ty, term.span())
-        } else {
-            (core, ty)
-        };
-        self.remember_runtime_index_reading(term, env, &core, &ty);
-        self.capture_mutation_site(env, term, &core, &ty);
-        Ok((self.code_expectation(core, &ty, term.span(), scope), ty))
+        let res = (|| -> Result<(ECore, Ty)> {
+            let (core, ty) = self.infer_inner(env, term)?;
+            // A synthesized polytype is used at a type: instantiate it
+            // (design/rank-n-polymorphism.md section 3). No metavariable is
+            // ever bound to a polytype, so the unzonked type answers exactly
+            // and this hot path pays no traversal.
+            let (core, ty) = if matches!(ty, Ty::Forall(_) | Ty::Qual(_, _)) {
+                self.poly_elim_all(env, core, ty, term.span())
+            } else {
+                (core, ty)
+            };
+            self.remember_runtime_index_reading(term, env, &core, &ty);
+            self.capture_mutation_site(env, term, &core, &ty);
+            Ok((self.code_expectation(core, &ty, term.span(), scope), ty))
+        })();
+        self.uni.set_family_eq_span(prev_span);
+        res
     }
 
     fn remember_runtime_index_reading(&mut self, term: &ast::Term, env: &Env, core: &ECore, carrier: &Ty) {
@@ -1390,12 +1858,12 @@ impl Checker {
                     "`quote-type`/`quote-instance`/`quote-value` blocks are not yet lowered in M1.1 (deferred to M1.4)",
                 )),
             },
-            ast::Term::Optic(_, span)
-            | ast::Term::TypeApp(_, _, span)
-            | ast::Term::ProjSplice { span, .. }
+            ast::Term::TypeApp(..) => self.infer_instantiated(env, term, 0),
+            ast::Term::Optic(segs, span) => self.infer_optic_term(env, segs, *span),
+            ast::Term::ProjSplice { span, .. }
             | ast::Term::TableQuery { span, .. } => Err(Error::at(
                 *span,
-                "Draft 0.3 term form (optic / projection splice / `@TypeApp` / table query) is not yet lowered in M1.1",
+                "Draft 0.3 term form (projection splice / table query) is not yet lowered in M1.1",
             )),
             ast::Term::Splice { span, .. } => Err(Error::at(
                 *span,
@@ -1417,7 +1885,7 @@ impl Checker {
             )),
             ast::Term::Var(p) => self.infer_variable(env, p, 0).map(|(core, ty, _, _)| (core, ty)),
             ast::Term::Con(p) => {
-                // A capitalized module parameter (`Seq :: ResultSequencing
+                // A capitalized module parameter (`Seq :: OptionSequencing
                 // ConfigError`) is an ordinary binding of the module scope:
                 // it resolves to its binder before any constructor (module
                 // parameters as module arguments).
@@ -1443,11 +1911,20 @@ impl Checker {
                 // `demand`, `copyOut`, `borrow`, `mutBorrow`. They are
                 // special forms; a user definition of the same name shadows
                 // them.
-                if let ast::Term::Var(p) = &**f {
-                    if p.quals.is_empty() && self.is_builtin_form(env, &p.name) {
+                let (base_op, op_insts) = peel_head_insts(f);
+                if let ast::Term::Var(p) = base_op {
+                    if op_insts.is_empty() && p.quals.is_empty() && self.is_builtin_form(env, &p.name) {
                         return self.infer_builtin_app(env, p.name.source_spelling(), args, *span);
                     }
-                    if p.quals.is_empty() && self.is_provider_pure(env, &p.name) {
+                    if op_insts.is_empty() && p.quals.is_empty() && self.is_provider_pure(env, &p.name) {
+                        if args.len() == 1
+                            && self
+                                .local_seq_mode
+                                .as_ref()
+                                .is_some_and(|(m, d)| *d == self.lam_depth && matches!(m, DoMode::Plain))
+                        {
+                            return self.infer(env, &args[0]);
+                        }
                         // `pure e` is the selected provider's return.
                         let seq = ast::Term::App(
                             Box::new(ast::Term::SeqOp(ast::SeqKind::Pure, *span)),
@@ -1458,16 +1935,37 @@ impl Checker {
                     }
                     if !p.quals.is_empty() || env.lookup_name(&p.name).is_none() {
                         if let Ok(v) = self.resolve_var(p, p.span()) {
-                            if v.module == "Effect.Test.Mutate" && v.name == "core-value" {
+                            if op_insts.is_empty() && v.module == "effect/test/mutate" && v.name == "core-value" {
                                 self.note_pattern_scope_read();
                                 return self.infer_mutation_quote(env, args, span);
                             }
                             if matches!(v.kind, ValueKind::EffectOp { .. }) {
-                                // An operation call outside a handler's
-                                // dispatch reach: its label surfaces and
-                                // the call is the unhandled fault path
-                                // (decision D23).
-                                return self.infer_unhandled_op(env, &v, args, *span);
+                                if op_insts.is_empty() {
+                                    // An operation call outside a handler's
+                                    // dispatch reach: its label surfaces and
+                                    // the call is the unhandled fault path
+                                    // (decision D23).
+                                    return self.infer_unhandled_op(env, &v, args, *span);
+                                }
+                                let (explicit_slots, _, consumed) =
+                                    self.resolve_scheme_insts(env, &v.scheme, &op_insts, &v.name, *span)?;
+                                if consumed < op_insts.len() {
+                                    return Err(Error::at(
+                                        *span,
+                                        format!("too many explicit type arguments for effect operation {}", v.name),
+                                    ));
+                                }
+                                let (op_ty, ctx, _, _) = self.instantiate_at_with(&v.scheme, &explicit_slots);
+                                if !ctx.is_empty() {
+                                    return Err(Error::at(
+                                        *span,
+                                        format!(
+                                            "effect operation {} takes no class constraints in the bootstrap slice",
+                                            v.name
+                                        ),
+                                    ));
+                                }
+                                return self.infer_operation_args(env, &v, op_ty, args, *span);
                             }
                         }
                     }
@@ -1491,12 +1989,19 @@ impl Checker {
                 if let Some(v) = self.par_builtin(env, f) {
                     return self.infer_par_app(env, &v, args, *span);
                 }
+                if let Some((segs, ospan)) = Self::extract_literal_optic_chain(env, term) {
+                    return self.infer_optic_term(env, &segs, ospan);
+                }
+                if let Some(v) = self.optic_builtin(env, f) {
+                    return self.elab_optic_builtin_app(env, &v, args, *span);
+                }
                 // A constructor application is type-directed even in
                 // inference position (erased evidence arguments never
                 // reach runtime).
-                if let ast::Term::Con(p) = &**f {
+                let (base_f, f_insts) = peel_head_insts(f);
+                if let ast::Term::Con(p) = base_f {
                     let fresh = self.uni.fresh();
-                    return self.ctor_app(env, p, args, &fresh, *span);
+                    return self.ctor_app_with_insts(env, p, &f_insts, args, &fresh, *span);
                 }
                 // Private argument witnesses belong only to this call.
                 let mut call_env = env.clone();
@@ -1517,17 +2022,17 @@ impl Checker {
                 // never in callee position.
                 let saved_depth = std::mem::replace(
                     &mut self.app_callee_depth,
-                    usize::from(matches!(&**f, ast::Term::Var(_))),
+                    usize::from(matches!(base_f, ast::Term::Var(_))),
                 );
-                let inferred = match &**f {
+                let inferred = match base_f {
                     ast::Term::Var(path) => {
                         let scope = self.compile_time.then(|| self.code_quantifiers.clone());
-                        self.infer_variable(env, path, args.len()).map(|(core, ty, obligations, builtin)| {
+                        self.infer_variable_with_insts(env, path, &f_insts, args.len(), f.span()).map(|(core, ty, obligations, builtin)| {
                             let forwarder = matches!(&core, ECore::Global(id, _) if self.task_forwarders.contains(id));
                             (self.code_expectation(core, &ty, path.span(), scope), ty, obligations, forwarder, builtin)
                         })
                     }
-                    _ => self.infer(env, f).map(|(core, ty)| (core, ty, Vec::new(), false, None)),
+                    _ => self.infer_instantiated(env, f, 0).map(|(core, ty)| (core, ty, Vec::new(), false, None)),
                 };
                 self.app_callee_depth = saved_depth;
                 let app_exp = self.app_expected.take();
@@ -1599,6 +2104,7 @@ impl Checker {
                     let mut apply_erased = false;
                     let (arg_core, arg_dom, cod, effects) = match ty {
                         Ty::Fun(dom, m, eff, cod) => {
+                            self.check_performed_blocking(&eff, *span)?;
                             self.perform(&eff)?;
                             let logical = matches!(self.uni.zonk(&dom), Ty::Prp(_) | Ty::Sort(_));
                             apply_erased = m == Mult::Zero && !logical;
@@ -1634,6 +2140,7 @@ impl Checker {
                             (c, *dom, *cod, eff)
                         }
                         Ty::Pi { var, dom, mult, eff, cod } => {
+                            self.check_performed_blocking(&eff, *span)?;
                             self.perform(&eff)?;
                             let logical = matches!(self.uni.zonk(&dom), Ty::Prp(_) | Ty::Sort(_));
                             apply_erased = mult == Mult::Zero && !logical;
@@ -1665,13 +2172,24 @@ impl Checker {
                             call_args.push((Some(subst.clone()), self.uni.zonk(&dom), a.span()));
                             (c, *dom, cod.subst_idx(&var, &subst), eff)
                         }
-                        Ty::Meta(_) => {
+                        other
+                            if matches!(other, Ty::Meta(_))
+                                || (self.uni.defer_stuck_families()
+                                    && self.uni.is_stuck_family_ty(&other)) =>
+                        {
                             let dom = self.uni.fresh();
                             let cod = self.uni.fresh();
                             let eff = self.uni.fresh_row();
-                            self.uni
-                                .unify(&ty, &Ty::fun_mult(dom.clone(), Mult::Flex, eff.clone(), cod.clone()))
-                                .map_err(|m| Error::at(f.span(), m))?;
+                            let prev_span = self.uni.set_family_eq_span(Some(f.span()));
+                            let ures = self
+                                .uni
+                                .unify(
+                                    &other,
+                                    &Ty::fun_mult(dom.clone(), Mult::Flex, eff.clone(), cod.clone()),
+                                )
+                                .map_err(|m| Error::at(f.span(), m));
+                            self.uni.set_family_eq_span(prev_span);
+                            ures?;
                             self.perform(&eff)?;
                             (Some(self.check(env, a, &dom)?), dom, cod, eff)
                         }
@@ -2414,7 +2932,8 @@ impl Checker {
                             })?;
                             let erased = info.field_erased.get(idx).copied().unwrap_or(false);
                             let runtime_idx = info.field_erased[..idx].iter().filter(|e| !**e).count();
-                            let v = self.qualified.get(&(info.module.clone(), info.name.clone())).cloned()
+                            let ctor_name = info.ctors.first().map(|(n, _)| n.as_str()).unwrap_or(&info.name);
+                            let v = self.qualified.get(&(info.module.clone(), ctor_name.to_string())).cloned()
                                 .ok_or_else(|| Error::at(*span, crate::diagnostic!("unknown constructor for {}", crate::spelling::Nominal(rec_name))))?;
                             let field_ty = match &v.kind {
                                 ValueKind::Ctor { field_tys, .. } => field_tys[idx].clone(),
@@ -2488,7 +3007,8 @@ impl Checker {
                 let erased = info.field_erased.get(idx).copied().unwrap_or(false);
                 let runtime_idx =
                     info.field_erased[..idx].iter().filter(|e| !**e).count();
-                let v = self.qualified.get(&(info.module.clone(), info.name.clone())).cloned()
+                let ctor_name = info.ctors.first().map(|(n, _)| n.as_str()).unwrap_or(&info.name);
+                let v = self.qualified.get(&(info.module.clone(), ctor_name.to_string())).cloned()
                     .ok_or_else(|| Error::at(*span, crate::diagnostic!("unknown constructor for {}", crate::spelling::Nominal(&rec_name))))?;
                 // The field's type, and the types of the runtime fields
                 // before it: a wide one takes two payload words, so the
@@ -2621,31 +3141,46 @@ impl Checker {
                 ))
             }
             ast::Term::Record { con, spread, fields, span } => {
+                if let Some(spread_expr) = spread {
+                    return self.elab_record_update(env, con.as_ref(), spread_expr, fields, None, *span);
+                }
                 let Some(path) = con else {
                     return Err(Error::at(
                         *span,
                         "anonymous record literals are not yet lowered in M1.1 (deferred to M1.3)",
                     ));
                 };
-                if spread.is_some() {
-                    return Err(Error::at(
-                        *span,
-                        "record update spread `..` is not yet lowered in M1.1 (deferred to M1.3)",
-                    ));
-                }
                 let simple_fields = simple_record_fields(fields)?;
-                let v = self.resolve_con(path, *span)?;
                 let parts = path.parts();
-                let info = self
-                    .lookup_type(&parts)
-                    .map_err(|_| Error::at(*span, format!("unknown type {}", parts.join("."))))?;
-                let names = info.fields.ok_or_else(|| {
+                let v = match self.resolve_con(path, *span) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if let Ok(tk) = self.lookup_type(&parts) {
+                            if tk.fields.is_some() {
+                                if let Some((cname, _)) = tk.ctors.first() {
+                                    if cname != &tk.name {
+                                        return Err(Error::at(
+                                            *span,
+                                            format!(
+                                                "record `{}` has explicit constructor `{}`; write `{} {{ ... }}`",
+                                                tk.name, cname, cname
+                                            ),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        return Err(e);
+                    }
+                };
+                let info = self.owning_record_type_for_ctor(&v, path, *span)?;
+                let names = info.fields.clone().ok_or_else(|| {
                     Error::at(
                         *span,
                         format!(
                             "{} is not a record; `{} {{ ... }}` construction needs a record type",
-                            parts.join("."),
-                            parts.join(".")
+                            parts.join("/"),
+                            parts.join("/")
                         ),
                     )
                 })?;
@@ -2777,14 +3312,13 @@ impl Checker {
                 Ok((core, rest))
             }
             ast::Term::Do { provider, stmts, span } => {
-                if provider.is_some() {
-                    return Err(Error::at(
-                        *span,
-                        "explicit `do (Provider)` sequencing is not yet lowered in M1.1 (deferred to M1.3)",
-                    ));
-                }
-                let shape = self.result_shape(env, *span)?;
-                let core = self.elab_do(env, stmts, &shape, None, *span)?;
+                let mode = self.resolve_do_mode(env, provider.as_ref(), *span)?;
+                let shape = match &mode {
+                    DoMode::Plain | DoMode::FlatResult | DoMode::FlatOption => self.uni.fresh(),
+                    DoMode::Class(app) => self.result_shape_for(env, Some(app), *span)?,
+                    DoMode::Ambient => self.result_shape(env, *span)?,
+                };
+                let core = self.elab_do_with_mode(env, &mode, stmts, &shape, None, *span)?;
                 Ok((core, shape))
             }
             ast::Term::Handle(e, h, _) => self.handle_expr(env, e, h, None),
@@ -2838,9 +3372,7 @@ impl Checker {
                     out_ty,
                 ))
             }
-            ast::Term::CapApply { head, supplies, span } => {
-                self.cap_apply(env, head, supplies, *span)
-            }
+            ast::Term::CapApply { .. } => self.infer_instantiated(env, term, 0),
             ast::Term::SeqOp(kind, span) => self.seq_method(env, *kind, *span),
             ast::Term::CpsWrap(_, span) => Err(Error::at(
                 *span,
@@ -2853,7 +3385,16 @@ impl Checker {
     /// projection of its family's one method at the use's own class vector
     /// (design/rank-n-polymorphism.md sections 3 and 4).
     fn poly_elim(&mut self, value: ECore, scheme: &Scheme) -> (ECore, Ty) {
-        let ((ty, _, _, _), bindings) = self.instantiate_scoped(scheme);
+        self.poly_elim_with(value, scheme, &[])
+    }
+
+    fn poly_elim_with(
+        &mut self,
+        value: ECore,
+        scheme: &Scheme,
+        explicit_slots: &[Option<ExplicitQuantArg>],
+    ) -> (ECore, Ty) {
+        let ((ty, _, _, _), bindings) = self.instantiate_scoped_with(scheme, explicit_slots);
         let own: Vec<Ty> = scheme.params.iter()
             .map(|p| bindings.types.get(p).cloned().unwrap_or_else(|| self.uni.fresh()))
             .collect();
@@ -2865,14 +3406,25 @@ impl Checker {
     /// polytype once its arguments are applied. It reads declared types
     /// only, so it has no effect on inference or usage.
     fn synthesizes_polytype(&self, env: &Env, term: &ast::Term) -> bool {
-        let (head, arguments) = match term {
-            ast::Term::Var(p) => (p, 0),
-            ast::Term::App(f, args, _) => match &**f {
-                ast::Term::Var(p) => (p, args.len()),
-                _ => return false,
-            },
-            _ => return false,
+        let mut cur = term;
+        let mut trailing_type_apps = 0usize;
+        while let ast::Term::TypeApp(h, _, _) | ast::Term::CapApply { head: h, .. } = cur {
+            if matches!(cur, ast::Term::TypeApp(..)) {
+                trailing_type_apps += 1;
+            }
+            cur = h;
+        }
+        let (head_term, arguments) = match cur {
+            ast::Term::App(f, args, _) => (&**f, args.len()),
+            other => {
+                // If there were no value applications, only Var has outer quantifiers
+                // instantiated at Var; if there were inner TypeApps over App, handled below.
+                trailing_type_apps = 0;
+                (other, 0)
+            }
         };
+        let (base, _) = peel_head_insts(head_term);
+        let ast::Term::Var(head) = base else { return false };
         let declared = if head.quals.is_empty() {
             match env.lookup_name(&head.name) {
                 Some((_, local)) => local.ty,
@@ -2888,6 +3440,12 @@ impl Checker {
                 _ => return false,
             };
         }
+        for _ in 0..trailing_type_apps {
+            ty = match ty {
+                Ty::Forall(s) => s.ty,
+                _ => return false,
+            };
+        }
         matches!(ty, Ty::Forall(_))
     }
 
@@ -2898,10 +3456,11 @@ impl Checker {
             arguments += args.len();
             head = callee;
         }
-        let ast::Term::Var(path) = head else { return false };
+        let (base, _) = peel_head_insts(head);
+        let ast::Term::Var(path) = base else { return false };
         let declared = if path.quals.is_empty() {
             match env.lookup(&path.name.text) {
-                Some((_, scheme)) if scheme.params.is_empty() && scheme.ctx.is_empty() => scheme.ty.clone(),
+                Some((_, scheme)) if scheme.params.is_empty() && scheme.ctx.is_empty() && scheme.quantifiers.is_empty() => scheme.ty.clone(),
                 _ => return false,
             }
         } else {
@@ -3050,8 +3609,11 @@ impl Checker {
     }
 
     fn check(&mut self, env: &mut Env, term: &ast::Term, expected: &Ty) -> Result<ECore> {
+        let prev_span = self.uni.set_family_eq_span(Some(term.span()));
         let scope = self.compile_time.then(|| self.code_quantifiers.clone());
-        let core = self.check_inner(env, term, expected)?;
+        let res = self.check_inner(env, term, expected);
+        self.uni.set_family_eq_span(prev_span);
+        let core = res?;
         self.remember_runtime_index_reading(term, env, &core, expected);
         self.capture_mutation_site(env, term, &core, expected);
         Ok(self.code_expectation(core, expected, term.span(), scope))
@@ -3102,6 +3664,106 @@ impl Checker {
         if let Ty::Qual(ctx, inner) = expected {
             return self.check_qual_intro(env, term, ctx, inner);
         }
+        // Draft 0.3 bidirectional auto-thunking for first-class `[E] T` without double-thunking.
+        if let Ty::Thunk { eff, inner } = self.uni.zonk(expected) {
+            if let ast::Term::Ann(body, annotation, _) = term {
+                if !matches!(annotation.as_ref(), ast::Type::Forall(..)) {
+                    let trial = self.uni.snapshot();
+                    let ann_ty = self.annotation_type(env, annotation)?;
+                    let ann_z = self.uni.zonk(&ann_ty);
+                    if matches!(ann_z, Ty::Thunk { .. }) {
+                        self.uni.commit(trial);
+                        let core = self.check(env, body, &ann_z)?;
+                        self.check_subsume(env, term, &ann_z, &Ty::Thunk { eff, inner })?;
+                        return Ok(core);
+                    }
+                    self.uni.rollback_to(trial);
+                }
+            }
+            let is_explicit_delay = match term {
+                ast::Term::App(f, args, _) => {
+                    let (base_op, op_insts) = peel_head_insts(f);
+                    matches!(base_op, ast::Term::Var(p)
+                        if op_insts.is_empty()
+                        && p.quals.is_empty()
+                        && p.name.source_spelling() == "delay"
+                        && args.len() == 1
+                        && self.is_builtin_form(env, &p.name))
+                }
+                _ => false,
+            };
+            if is_explicit_delay {
+                let (core, ty) = self.infer_raw(env, term)?;
+                self.check_subsume(env, term, &ty, &Ty::Thunk { eff, inner })?;
+                return Ok(core);
+            }
+            if matches!(
+                term,
+                ast::Term::Var(_)
+                    | ast::Term::TypeApp(..)
+                    | ast::Term::CapApply { .. }
+                    | ast::Term::App(..)
+                    | ast::Term::Proj(..)
+            ) {
+                let is_effect_op = if let ast::Term::Var(p) = peel_head_insts(term).0 {
+                    (!p.quals.is_empty() || env.lookup_name(&p.name).is_none())
+                        && self
+                            .resolve_var(p, p.span())
+                            .ok()
+                            .is_some_and(|v| matches!(v.kind, ValueKind::EffectOp { .. }))
+                } else {
+                    false
+                };
+                if !is_effect_op {
+                    let expected_thunk = Ty::Thunk {
+                        eff: eff.clone(),
+                        inner: inner.clone(),
+                    };
+                    if let Ok(Some(core)) = self.speculate_check(|this| {
+                        let saved_sub_perf = this.enter_perf();
+                        let inferred = this.infer_raw(env, term);
+                        let sub_perf = this.exit_perf(saved_sub_perf);
+                        let Ok((core, ty)) = inferred else {
+                            return Ok(None);
+                        };
+                        if this.uni.unify_rows(&sub_perf, &EffRow::pure()).is_err() {
+                            return Ok(None);
+                        }
+                        let ty_z = this.uni.zonk(&ty);
+                        if matches!(ty_z, Ty::Thunk { .. })
+                            && this
+                                .check_subsume(env, term, &ty_z, &expected_thunk)
+                                .is_ok()
+                        {
+                            Ok(Some(core))
+                        } else {
+                            Ok(None)
+                        }
+                    }) {
+                        return Ok(core);
+                    }
+                }
+            }
+            let saved_perf = self.enter_perf();
+            let saved_cancel = self.branch_has_cancel_checkpoint;
+            self.branch_has_cancel_checkpoint = false;
+            self.lam_depth += 1;
+            let unit_param = self.fresh_local();
+            self.note_local_ty(unit_param, &Ty::Unit);
+            let body_res = self.check(env, term, &inner);
+            self.lam_depth -= 1;
+            self.branch_has_cancel_checkpoint = saved_cancel;
+            let body_eff = self.exit_perf(saved_perf);
+            let body_core = body_res?;
+            self.uni
+                .unify_rows(&body_eff, &eff)
+                .map_err(|m| Error::at(term.span(), m))?;
+            let lam = ECore::Lam {
+                params: vec![unit_param],
+                body: Box::new(body_core),
+            };
+            return Ok(app_spine(ECore::Prim(PrimOp::Delay), vec![lam]));
+        }
         // Bidirectional checking against zero-cost `Sing carrier val` (`sing`,
         // literals, constructors, lists, tuples).
         if let Ty::Adt(ref name, ref sargs) = self.uni.zonk(expected) {
@@ -3117,18 +3779,23 @@ impl Checker {
         // solves the constructor's index parameters before its arguments
         // are checked, and erased evidence arguments never reach runtime.
         match term {
-            ast::Term::Con(p) => {
-                if let Some((core, ty)) = self.named_instance_value(env, p)? {
-                    self.uni.unify(&ty, expected).map_err(|m| Error::at(p.span(), m))?;
-                    self.record_constructor_allocation(p, None);
+            ast::Term::Con(_) | ast::Term::TypeApp(..) | ast::Term::CapApply { .. } => {
+                let (base_term, term_insts) = peel_head_insts(term);
+                if let ast::Term::Con(p) = base_term {
+                    if term_insts.is_empty() {
+                        if let Some((core, ty)) = self.named_instance_value(env, p)? {
+                            self.uni.unify(&ty, expected).map_err(|m| Error::at(p.span(), m))?;
+                            self.record_constructor_allocation(p, None);
+                            return Ok(core);
+                        }
+                    }
+                    let want = self.uni.zonk(expected);
+                    let (core, ty) = self.ctor_app_with_insts(env, p, &term_insts, &[], &want, term.span())?;
+                    self.uni
+                        .unify(&ty, &want)
+                        .map_err(|m| Error::at(term.span(), m))?;
                     return Ok(core);
                 }
-                let want = self.uni.zonk(expected);
-                let (core, ty) = self.ctor_app(env, p, &[], &want, p.span())?;
-                self.uni
-                    .unify(&ty, &want)
-                    .map_err(|m| Error::at(term.span(), m))?;
-                return Ok(core);
             }
             ast::Term::App(f, args, span) => {
                 if let Some(res) = self.try_sing_builtin_app(env, f, args, Some(expected), *span) {
@@ -3137,10 +3804,11 @@ impl Checker {
                         .map_err(|m| Error::at(term.span(), m))?;
                     return Ok(core);
                 }
-                if let ast::Term::Con(p) = &**f {
+                let (base_f, f_insts) = peel_head_insts(f);
+                if let ast::Term::Con(p) = base_f {
                     let want = self.uni.zonk(expected);
                     if !matches!(&want, Ty::Adt(n, _) if n == "Sing") {
-                        let (core, ty) = self.ctor_app(env, p, args, &want, *span)?;
+                        let (core, ty) = self.ctor_app_with_insts(env, p, &f_insts, args, &want, *span)?;
                         self.uni
                             .unify(&ty, &want)
                             .map_err(|m| Error::at(term.span(), m))?;
@@ -3159,6 +3827,40 @@ impl Checker {
                     Error::at(*span, "internal error: continuation wrapper outside a continuation")
                 })?;
                 self.cps(env, body, &cont)
+            }
+            ast::Term::Do { provider, stmts, span } => {
+                let mode = self.resolve_do_mode(env, provider.as_ref(), *span)?;
+                let shape = match &mode {
+                    DoMode::Plain | DoMode::FlatResult | DoMode::FlatOption => expected.clone(),
+                    DoMode::Class(app) => {
+                        let s = self.result_shape_for(env, Some(app), *span)?;
+                        self.unify_arg(&s, expected).map_err(|m| Error::at(*span, m))?;
+                        s
+                    }
+                    DoMode::Ambient => {
+                        let s = self.result_shape(env, *span)?;
+                        self.unify_arg(&s, expected).map_err(|m| Error::at(*span, m))?;
+                        s
+                    }
+                };
+                self.elab_do_with_mode(env, &mode, stmts, &shape, None, *span)
+            }
+            ast::Term::Optic(segs, span) => {
+                self.check_optic_term(env, segs, expected, *span)
+            }
+            _ if matches!(term, ast::Term::App(..))
+                && Self::extract_literal_optic_chain(env, term).is_some() =>
+            {
+                let (segs, ospan) = Self::extract_literal_optic_chain(env, term).unwrap();
+                self.check_optic_term(env, &segs, expected, ospan)
+            }
+            ast::Term::Record { con, spread: Some(spread_expr), fields, span } => {
+                let (core, ty) =
+                    self.elab_record_update(env, con.as_ref(), spread_expr, fields, Some(expected), *span)?;
+                self.uni
+                    .unify(&ty, expected)
+                    .map_err(|m| Error::at(*span, m))?;
+                Ok(core)
             }
             ast::Term::Lam(_, _, _) => self.check_lam(env, term, expected),
             ast::Term::If { cond, then, els, cond_attrs, then_attrs, else_attrs, span } => {
@@ -3364,7 +4066,16 @@ impl Checker {
                 Ok(core)
             }
             _ => {
-                let (core, ty) = self.infer(env, term)?;
+                let (mut core, mut ty) = self.infer(env, term)?;
+                let exp_z = self.uni.zonk(expected);
+                if !matches!(exp_z, Ty::Thunk { .. } | Ty::Meta(_)) {
+                    if let Ty::Thunk { eff, inner } = self.uni.zonk(&ty) {
+                        self.check_performed_blocking(&eff, term.span())?;
+                        self.perform(&eff)?;
+                        core = app_spine(ECore::Prim(PrimOp::Force), vec![core]);
+                        ty = *inner;
+                    }
+                }
                 self.check_subsume(env, term, &ty, expected)?;
                 Ok(core)
             }
@@ -3487,13 +4198,17 @@ impl Checker {
         retained_method: &mut Option<(usize, Option<usize>)>,
         index_required: bool,
     ) -> Result<(ECore, Option<ITerm>)> {
-        let ordinary_app = match argument {
-            ast::Term::App(f, _, _) => match &**f {
-                ast::Term::Con(_) => false,
-                ast::Term::Var(p) if p.quals.is_empty() && self.is_builtin_form(env, &p.name) => false,
-                _ => true,
-            },
-            _ => false,
+        let ordinary_app = if Self::extract_literal_optic_chain(env, argument).is_some() {
+            false
+        } else {
+            match argument {
+                ast::Term::App(f, _, _) => match &**f {
+                    ast::Term::Con(_) => false,
+                    ast::Term::Var(p) if p.quals.is_empty() && self.is_builtin_form(env, &p.name) => false,
+                    _ => true,
+                },
+                _ => false,
+            }
         };
         // A polytype domain is checked by generalisation, never by
         // subsumption of an inferred (and so instantiated) argument.
@@ -3501,7 +4216,9 @@ impl Checker {
         if matches!(expected_z, Ty::Forall(_) | Ty::Qual(_, _)) {
             return Ok((self.check(env, argument, expected)?, None));
         }
-        let (checked, refinement) = if !ordinary_app || matches!(expected_z, Ty::Prp(_) | Ty::Sort(_)) {
+        let (checked, refinement) = if !ordinary_app
+            || matches!(expected_z, Ty::Prp(_) | Ty::Sort(_) | Ty::Thunk { .. })
+        {
             let checked = self.check(env, argument, expected)?;
             let literal = if index_required {
                 self.checked_float_literal_refinement(&checked, &self.uni.zonk(expected))
@@ -4236,7 +4953,7 @@ impl Checker {
                 ))
             }
             "force" => {
-                let (arg, ty) = self.infer(env, &args[0])?;
+                let (arg, ty) = self.infer_raw(env, &args[0])?;
                 if let Ty::Later { inner, .. } = self.uni.zonk(&ty) {
                     // Forcing a `Later` is the next tick of the guarded
                     // observation: it runs the guard body and performs no
@@ -4249,8 +4966,9 @@ impl Checker {
                 self.uni
                     .unify(&ty, &Ty::Thunk { eff: eff.clone(), inner: Box::new(inner.clone()) })
                     .map_err(|m| {
-                        Error::at(args[0].span(), format!("{m} (force expects a Thunk or a Later)"))
+                        Error::at(args[0].span(), format!("{m} (force expects a [E] T computation or Later)"))
                     })?;
+                self.check_performed_blocking(&eff, span)?;
                 self.perform(&eff)?;
                 Ok((app_spine(ECore::Prim(PrimOp::Force), vec![arg]), inner))
             }
@@ -4419,7 +5137,7 @@ impl Checker {
                 let pred_shape = match &args[0] {
                     ast::Term::App(f, pargs, _) if pargs.len() == 1 => {
                         let head = match &**f {
-                            ast::Term::Con(p) => Some(p.parts().join(".")),
+                            ast::Term::Con(p) => Some(p.parts().join("/")),
                             ast::Term::Var(p) if p.quals.is_empty() => {
                                 Some(p.name.text.clone())
                             }
@@ -5601,7 +6319,7 @@ impl Checker {
             && (!p.quals.is_empty() || env.lookup_name(&p.name).is_none())
             && self
                 .resolve_var(p, p.span())
-                .is_ok_and(|v| v.name == "not" && v.module == "Data.Bool" && matches!(v.kind, ValueKind::TopFn))
+                .is_ok_and(|v| v.name == "not" && v.module == "data/bool" && matches!(v.kind, ValueKind::TopFn))
     }
 
     /// Whether a `case` scrutinee reads as a predicate (so it elaborates
@@ -5615,7 +6333,7 @@ impl Checker {
                     || matches!(&**then, ast::Term::Con(p) if p.parts() == ["True"])
             }
             ast::Term::App(f, args, _) => match &**f {
-                ast::Term::Con(p) => args.len() == 1 && PredFn::lookup(&p.parts().join(".")).is_some(),
+                ast::Term::Con(p) => args.len() == 1 && PredFn::lookup(&p.parts().join("/")).is_some(),
                 ast::Term::Var(_) if self.is_prelude_not(env, t) => true,
                 ast::Term::Var(op) => {
                     (args.len() == 2 && self.comparison_op(env, op).is_some())
@@ -5755,15 +6473,15 @@ impl Checker {
             return None;
         }
         match (value.module.as_str(), value.name.as_str(), arity) {
-            ("Data.Machine", "is-finite-f64" | "is-finite-f32", 1) => Some("is-finite"),
-            ("Data.Machine", "is-na-nf64" | "is-na-nf32", 1)
-            | ("Data.Float", "is-nan-f64", 1) => Some("is-nan"),
-            ("Data.Machine", "feq-f64" | "feq-f32", 2) => Some("feq"),
-            ("Data.Machine", "fne-f64" | "fne-f32", 2) => Some("fne"),
-            ("Data.Machine", "flt-f64" | "flt-f32", 2) => Some("flt"),
-            ("Data.Machine", "fle-f64" | "fle-f32", 2) => Some("fle"),
-            ("Data.Machine", "fgt-f64" | "fgt-f32", 2) => Some("fgt"),
-            ("Data.Machine", "fge-f64" | "fge-f32", 2) => Some("fge"),
+            ("data/machine", "is-finite-f64" | "is-finite-f32", 1) => Some("is-finite"),
+            ("data/machine", "is-na-nf64" | "is-na-nf32", 1)
+            | ("data/float", "is-nan-f64", 1) => Some("is-nan"),
+            ("data/machine", "feq-f64" | "feq-f32", 2) => Some("feq"),
+            ("data/machine", "fne-f64" | "fne-f32", 2) => Some("fne"),
+            ("data/machine", "flt-f64" | "flt-f32", 2) => Some("flt"),
+            ("data/machine", "fle-f64" | "fle-f32", 2) => Some("fle"),
+            ("data/machine", "fgt-f64" | "fgt-f32", 2) => Some("fgt"),
+            ("data/machine", "fge-f64" | "fge-f32", 2) => Some("fge"),
             _ => None,
         }
     }
@@ -5918,17 +6636,17 @@ impl Checker {
             return;
         };
         let (target, need_nonzero) = match gid.0.as_str() {
-            "Data.Machine.add-f64" => ("add-finite-f64", false),
-            "Data.Machine.sub-f64" => ("sub-finite-f64", false),
-            "Data.Machine.mul-f64" => ("mul-finite-f64", false),
-            "Data.Machine.div-f64" => ("div-finite-f64", true),
-            "Data.Machine.add-f32" => ("add-finite-f32", false),
-            "Data.Machine.sub-f32" => ("sub-finite-f32", false),
-            "Data.Machine.mul-f32" => ("mul-finite-f32", false),
-            "Data.Machine.div-f32" => ("div-finite-f32", true),
+            "data/machine.add-f64" => ("add-finite-f64", false),
+            "data/machine.sub-f64" => ("sub-finite-f64", false),
+            "data/machine.mul-f64" => ("mul-finite-f64", false),
+            "data/machine.div-f64" => ("div-finite-f64", true),
+            "data/machine.add-f32" => ("add-finite-f32", false),
+            "data/machine.sub-f32" => ("sub-finite-f32", false),
+            "data/machine.mul-f32" => ("mul-finite-f32", false),
+            "data/machine.div-f32" => ("div-finite-f32", true),
             _ => return,
         };
-        if !self.qualified.contains_key(&("Data.Machine".to_string(), target.to_string())) {
+        if !self.qualified.contains_key(&("data/machine".to_string(), target.to_string())) {
             return;
         }
         let ev = self.evidence_in(env);
@@ -5937,7 +6655,7 @@ impl Checker {
             && self.term_proves_float_pred(env, &ev, &args[1], PredFn::Finite, is_f32, span)
             && (!need_nonzero || self.term_proves_float_pred(env, &ev, &args[1], PredFn::NonZero, is_f32, span))
         {
-            gid.0 = format!("Data.Machine.{target}").into();
+            gid.0 = format!("data/machine.{target}").into();
         }
     }
 
@@ -5968,15 +6686,15 @@ impl Checker {
         let is_f32 = gid.0.ends_with("-f32");
         let z = ITerm::Var(name.to_string().into());
         let prop = match gid.0.as_str() {
-            "Data.Machine.add-finite-f64"
-            | "Data.Machine.sub-finite-f64"
-            | "Data.Machine.mul-finite-f64"
-            | "Data.Machine.div-finite-f64"
-            | "Data.Machine.add-finite-f32"
-            | "Data.Machine.sub-finite-f32"
-            | "Data.Machine.mul-finite-f32"
-            | "Data.Machine.div-finite-f32" => PTerm::Pred(PredFn::NotNaN, Box::new(z)),
-            "Data.Machine.neg-f64" | "Data.Machine.neg-f32" => {
+            "data/machine.add-finite-f64"
+            | "data/machine.sub-finite-f64"
+            | "data/machine.mul-finite-f64"
+            | "data/machine.div-finite-f64"
+            | "data/machine.add-finite-f32"
+            | "data/machine.sub-finite-f32"
+            | "data/machine.mul-finite-f32"
+            | "data/machine.div-finite-f32" => PTerm::Pred(PredFn::NotNaN, Box::new(z)),
+            "data/machine.neg-f64" | "data/machine.neg-f32" => {
                 let ast::Term::App(_, args, _) = body else { return None };
                 if args.len() != 1 { return None; }
                 let ev = self.evidence_in(env);
@@ -5988,7 +6706,7 @@ impl Checker {
                     return None;
                 }
             }
-            "Data.Machine.abs-f64" | "Data.Machine.abs-f32" => {
+            "data/machine.abs-f64" | "data/machine.abs-f32" => {
                 let ast::Term::App(_, args, _) = body else { return None };
                 if args.len() != 1 { return None; }
                 let ev = self.evidence_in(env);
@@ -6003,7 +6721,7 @@ impl Checker {
                     return None;
                 }
             }
-            "Data.Machine.sqrt-f64" | "Data.Machine.sqrt-f32" => {
+            "data/machine.sqrt-f64" | "data/machine.sqrt-f32" => {
                 let ast::Term::App(_, args, _) = body else { return None };
                 if args.len() != 1 { return None; }
                 let ev = self.evidence_in(env);
@@ -6043,7 +6761,7 @@ impl Checker {
             return Ok(None);
         };
         let head = match &**f {
-            ast::Term::Con(p) => p.parts().join("."),
+            ast::Term::Con(p) => p.parts().join("/"),
             _ => return Ok(None),
         };
         if args.len() != 1 || PredFn::lookup(&head).is_none() || !self.fact_term_ok(env, &args[0]) {
@@ -6718,10 +7436,22 @@ impl Checker {
         expected: &Ty,
         span: ast::Span,
     ) -> Result<(ECore, Ty)> {
+        self.ctor_app_with_insts(env, path, &[], args, expected, span)
+    }
+
+    fn ctor_app_with_insts(
+        &mut self,
+        env: &mut Env,
+        path: &ast::ConPath,
+        insts: &[HeadInst<'_>],
+        args: &[ast::Term],
+        expected: &Ty,
+        span: ast::Span,
+    ) -> Result<(ECore, Ty)> {
         // A capitalized module parameter used bare (`Seq`) is the module
         // scope's binding, not a constructor (module parameters as module
         // arguments).
-        if args.is_empty() {
+        if args.is_empty() && insts.is_empty() {
             if let Some((l, ty)) = self.module_param_use(path) {
                 self.uni
                     .unify(&ty, expected)
@@ -6748,7 +7478,7 @@ impl Checker {
             ));
         }
         let (tag, arity, field_erased, runtime_arity, ctor_refine) = match &v.kind {
-            ValueKind::Prim(PrimOp::Eval) if args.len() == 1 => {
+            ValueKind::Prim(PrimOp::Eval) if args.len() == 1 && insts.is_empty() => {
                 return self.infer_eval_app(env, args, span);
             }
             ValueKind::Ctor { tag, arity, field_erased, runtime_arity, refine, .. } => {
@@ -6756,7 +7486,7 @@ impl Checker {
             }
             _ => {
                 // Not a constructor: ordinary application.
-                let (mut core, mut ty) = self.value_use(&v, span, env)?;
+                let (mut core, mut ty, _) = self.value_use_with_insts(&v, insts, span, env)?;
                 for a in args {
                     ty = self.uni.zonk(&ty);
                     let (dom, cod, eff) = match ty {
@@ -6785,7 +7515,7 @@ impl Checker {
             if args.len() < arity && !field_erased.iter().any(|e| *e) {
                 // A constructor without erased fields works under
                 // application through the apply stub.
-                let (mut core, mut ty) = self.value_use(&v, span, env)?;
+                let (mut core, mut ty, _) = self.value_use_with_insts(&v, insts, span, env)?;
                 for a in args {
                     ty = self.uni.zonk(&ty);
                     let (dom, cod, eff) = match ty {
@@ -6824,7 +7554,15 @@ impl Checker {
                 ),
             ));
         }
-        let (ty, _ctx, _, ptys) = self.instantiate_at(&v.scheme);
+        let (explicit_slots, _cap_supplies, consumed) =
+            self.resolve_scheme_insts(env, &v.scheme, insts, &v.name, span)?;
+        if consumed < insts.len() {
+            return Err(Error::at(
+                span,
+                format!("too many explicit type arguments for constructor {}", v.name),
+            ));
+        }
+        let (ty, _ctx, _, ptys) = self.instantiate_at_with(&v.scheme, &explicit_slots);
         // Peel the argument chain, standing each dependent binder for an
         // index metavariable so the result type can be solved first.
         let mut fields: Vec<(Option<usize>, Ty, Mult, EffRow)> = Vec::new();
@@ -6998,6 +7736,16 @@ impl Checker {
     /// so dependent types cannot mention them (module parameters as
     /// module arguments).
     fn idx_ref(&self, v: &ValueInfo, span: ast::Span) -> Result<ITerm> {
+        let id = fn_id(&v.module, &v.name);
+        if self.is_opaque_diverging_id(id.0.as_str()) {
+            return Err(Error::at(
+                span,
+                format!(
+                    "`{}` is `#[diverges]` (or reaches uncancellable divergence) and is opaque to dependent types and index proofs",
+                    v.name
+                ),
+            ));
+        }
         if self.param_modules.contains(&v.module) {
             return Err(Error::at(
                 span,
@@ -8558,6 +9306,28 @@ impl Checker {
             RowBody::Fallthrough { frame, facts, effects_dirty } => {
                 return self.compile_matrix_fallback(frame, facts, *effects_dirty, expected, span, uncovered);
             }
+            RowBody::DoRest { mode, stmts, ret_ty, kv, span: dspan } => {
+                return self.elab_do_with_mode(env, mode, stmts, ret_ty, kv.as_ref(), *dspan);
+            }
+            RowBody::EarlyReturn { ctor_gid, type_args, payload_var, ret_ty, kv, span: rspan } => {
+                let ctor = ECore::Ctor(ctor_gid.clone(), type_args.clone());
+                let core = if let Some(vname) = payload_var {
+                    let (l, _) = env.lookup(&vname.text).ok_or_else(|| {
+                        Error::at(*rspan, format!("internal error: missing early-return binder {}", vname.text))
+                    })?;
+                    self.note_use(l, *rspan, &[], &env.dicts)?;
+                    app_spine(ctor, vec![ECore::Var(l)])
+                } else {
+                    ctor
+                };
+                return if let Some(kv) = kv {
+                    self.flow_cont(kv, ret_ty, *rspan)?;
+                    Ok(app_spine(ECore::Var(kv.kv), vec![core]))
+                } else {
+                    self.unify_arg(ret_ty, expected).map_err(|m| Error::at(*rspan, m))?;
+                    Ok(core)
+                };
+            }
         };
         let Some(scope) = &row.proof else {
             let expected = self.row_result(env, expected);
@@ -8959,7 +9729,7 @@ impl Checker {
         };
 
         // 1. Check lexical local bindings first when unqualified.
-        if !raw_name.contains('.') {
+        if !raw_name.contains('/') {
             if let Some((local_id, scheme)) = env.lookup(raw_name) {
                 if let Some(idx) = evidence
                     .items
@@ -8988,7 +9758,7 @@ impl Checker {
         }
 
         // 2. Otherwise resolve a checked module or imported `proof` declaration.
-        let parts: Vec<&str> = raw_name.split('.').collect();
+        let parts: Vec<&str> = raw_name.split('/').collect();
         let path = ast::VarPath {
             quals: parts[..parts.len() - 1]
                 .iter()
@@ -11971,7 +12741,7 @@ impl Checker {
         field: &str,
         fuel: u32,
     ) -> Option<ITerm> {
-        if fuel == 0 {
+        if fuel == 0 || self.is_opaque_diverging_id(gid) {
             return None;
         }
         let by_symbol = self.top_eqs_by_symbol.get_or_init(|| {
@@ -12024,7 +12794,7 @@ impl Checker {
         args: &[ITerm],
         fuel: u32,
     ) -> Option<ITerm> {
-        if fuel == 0 || self.is_corec_gid(gid) {
+        if fuel == 0 || self.is_corec_gid(gid) || self.is_opaque_diverging_id(gid) {
             return None;
         }
         if orig_head.is_none() {
@@ -13868,6 +14638,8 @@ impl Checker {
         // position for the enclosing binders (ownership and usage design,
         // section 2).
         let saved = self.enter_perf();
+        let saved_cancel = self.branch_has_cancel_checkpoint;
+        self.branch_has_cancel_checkpoint = false;
         self.lam_depth += 1;
         let bcore = if match_pats.is_empty() {
             self.check(&mut env2, body, &rest)
@@ -13879,6 +14651,7 @@ impl Checker {
             )
         };
         self.lam_depth -= 1;
+        self.branch_has_cancel_checkpoint = saved_cancel;
         let bcore = bcore?;
         let performed = self.exit_perf(saved);
         match effs.split_last() {
@@ -14137,7 +14910,25 @@ impl Checker {
             arguments.push(ast::Term::Var(ast::VarPath { quals: Vec::new(), name }));
         }
         if patterns.is_empty() {
-            return Err(Error::at(span, "effect operations must have an argument"));
+            if matches!(self.uni.zonk(&ty), Ty::Thunk { .. }) {
+                let unit_local = self.fresh_local();
+                self.note_local_ty(unit_local, &Ty::Unit);
+                let saved_perf = self.enter_perf();
+                self.lam_depth += 1;
+                let res = self.infer_operation_args(env, value, ty.clone(), &[], span);
+                self.lam_depth -= 1;
+                let performed = self.exit_perf(saved_perf);
+                let (perform, _) = res?;
+                if let Ty::Thunk { eff, .. } = &ty {
+                    self.uni.unify_rows(&performed, eff).map_err(|m| Error::at(span, m))?;
+                }
+                let lam = ECore::Lam {
+                    params: vec![unit_local],
+                    body: Box::new(perform),
+                };
+                return Ok((app_spine(ECore::Prim(PrimOp::Delay), vec![lam]), ty));
+            }
+            return Err(Error::at(span, "effect operations must have an argument or computation type"));
         }
         let body = ast::Term::App(Box::new(ast::Term::Var(path.clone())), arguments, span);
         let lambda = ast::Term::Lam(patterns, Box::new(body), span);
@@ -14150,11 +14941,36 @@ impl Checker {
     }
 
     fn value_use_with_obligations(&mut self, v: &ValueInfo, span: ast::Span, env: &mut Env) -> Result<(ECore, Ty, Vec<PropOblig>)> {
+        self.value_use_with_insts(v, &[], span, env)
+    }
+
+    fn value_use_with_insts(
+        &mut self,
+        v: &ValueInfo,
+        insts: &[HeadInst<'_>],
+        span: ast::Span,
+        env: &mut Env,
+    ) -> Result<(ECore, Ty, Vec<PropOblig>)> {
+        self.value_use_with_insts_caps(v, insts, span, env, &HashMap::new())
+    }
+
+    fn value_use_with_insts_caps(
+        &mut self,
+        v: &ValueInfo,
+        insts: &[HeadInst<'_>],
+        span: ast::Span,
+        env: &mut Env,
+        pre_caps: &HashMap<(usize, String), (LocalId, Ty, ast::Span)>,
+    ) -> Result<(ECore, Ty, Vec<PropOblig>)> {
         self.record_editor_reference(span, ast::RefKind::Value, &v.module, &v.name);
         // `eval` uses are profile-gated and recorded wherever they
         // appear (supercompilation and JIT specification section 7).
         if matches!(v.kind, ValueKind::Prim(PrimOp::Eval)) {
             self.eval_use(span)?;
+        }
+        if Self::is_optic_value_info(v) {
+            let (core, ty) = self.elab_optic_builtin_value(env, v, insts, span)?;
+            return Ok((core, ty, Vec::new()));
         }
         match &v.kind {
             ValueKind::StageBuiltin(op) => {
@@ -14170,8 +14986,18 @@ impl Checker {
                         ),
                     ));
                 }
-                let (ty, _ctx, _val_args, ptys) = self.instantiate_at(&v.scheme);
-                return Ok((ECore::Global(op.global_id(), ptys), ty, Vec::new()));
+                let (explicit_slots, _cap_supplies, consumed) =
+                    self.resolve_scheme_insts(env, &v.scheme, insts, &v.name, span)?;
+                let (ty, _ctx, _val_args, ptys) = self.instantiate_at_with(&v.scheme, &explicit_slots);
+                let (core, ty) = self.apply_remaining_insts(
+                    env,
+                    ECore::Global(op.global_id(), ptys),
+                    ty,
+                    &insts[consumed..],
+                    consumed > 0,
+                    span,
+                )?;
+                return Ok((core, ty, Vec::new()));
             }
             ValueKind::StageFn | ValueKind::MacroFn => {
                 if !self.compile_time {
@@ -14184,7 +15010,12 @@ impl Checker {
                     ));
                 }
             }
-            ValueKind::BoolLit(b) => return Ok((ECore::Bool(*b), Ty::Bool, Vec::new())),
+            ValueKind::BoolLit(b) => {
+                if !insts.is_empty() {
+                    return Err(Error::at(span, "a boolean literal takes no type or capability arguments"));
+                }
+                return Ok((ECore::Bool(*b), Ty::Bool, Vec::new()));
+            }
             ValueKind::EffectOp { head, .. } => {
                 return Err(Error::at(
                     span,
@@ -14209,8 +15040,11 @@ impl Checker {
                 // Evidence constructors are erased: they are checked as
                 // proof terms and vanish at runtime (core specification
                 // section 3).
-                let (ty, _, _) = self.instantiate(&v.scheme);
-                return Ok((ECore::Unit, ty, Vec::new()));
+                let (explicit_slots, _cap_supplies, consumed) =
+                    self.resolve_scheme_insts(env, &v.scheme, insts, &v.name, span)?;
+                let (ty, _, _, _) = self.instantiate_at_with(&v.scheme, &explicit_slots);
+                let (core, ty) = self.apply_remaining_insts(env, ECore::Unit, ty, &insts[consumed..], consumed > 0, span)?;
+                return Ok((core, ty, Vec::new()));
             }
             ValueKind::Ctor { field_erased, .. } => {
                 if self
@@ -14237,7 +15071,10 @@ impl Checker {
             }
             _ => {}
         }
-        let ((ty, ctx, val_args, ptys), stage_types) = self.instantiate_scoped(&v.scheme);
+        let (explicit_slots, cap_supplies, consumed) =
+            self.resolve_scheme_insts_at(env, &v.scheme, insts, 0, &v.name, span)?;
+        let ((ty, ctx, val_args, ptys), stage_types) =
+            self.instantiate_scoped_with(&v.scheme, &explicit_slots);
         let obligations = Self::instantiated_obligations(&v.scheme, &stage_types);
         // Used as a value, a function keeps its result refinements,
         // including those naming its own arguments by position (they
@@ -14281,10 +15118,13 @@ impl Checker {
         // checks see those references), but computational code may not
         // (core specification section 3).
         let target = (v.module.clone(), v.name.clone());
-        if v.module == "Effect.Arena" && v.name == "with-arena" && ptys.len() == 2 {
+        if v.module == "effect/arena" && v.name == "with-arena" && ptys.len() == 2 {
             self.arena_checks.push((span, ptys[0].clone(), ptys[1].clone()));
-        } else if v.module == "Effect.Arena" && v.name == "with-arena-budget" && ptys.len() == 1 {
+        } else if v.module == "effect/arena" && v.name == "with-arena-budget" && ptys.len() == 1 {
             self.arena_checks.push((span, Ty::Unit, ptys[0].clone()));
+        }
+        if matches!(v.kind, ValueKind::TopFn) {
+            self.pending_refs.push(target.clone());
         }
         if self.logical.contains(&target) {
             if self.current_logical.is_none() {
@@ -14296,10 +15136,38 @@ impl Checker {
                     ),
                 ));
             }
-            self.pending_refs.push(target);
         }
         let mut holes = Vec::new();
+        let mut supplied_bindings = Vec::new();
         for constraint in &ctx {
+            if self.is_capability(&constraint.class.class) {
+                if let Some((inst_idx, _, term, cap_span)) =
+                    cap_supplies.iter().find(|(_, sn, _, _)| sn == &constraint.name)
+                {
+                    let want = Ty::Adt(constraint.class.class.clone().into(), constraint.class.args.clone());
+                    let local = if let Some((v_loc, v_ty, v_span)) = pre_caps.get(&(*inst_idx, constraint.name.clone())) {
+                        self.uni
+                            .unify(v_ty, &want)
+                            .map_err(|m| Error::at(*v_span, m))?;
+                        *v_loc
+                    } else {
+                        let checked = self.check(env, term, &want)?;
+                        match checked {
+                            ECore::Var(local) => local,
+                            expression => {
+                                let local = self.fresh_local();
+                                self.note_local_ty(local, &want);
+                                supplied_bindings.push((local, expression));
+                                local
+                            }
+                        }
+                    };
+                    self.uni.unify_idx(&constraint.witness, &IndexDictionaryBinding::from(local).0)
+                        .map_err(|error| Error::at(*cap_span, error))?;
+                    holes.push(ECore::Var(local));
+                    continue;
+                }
+            }
             let id = self.new_context_want(constraint, span, env);
             holes.push(ECore::Hole(id));
         }
@@ -14379,6 +15247,8 @@ impl Checker {
         };
         holes.extend(idx_holes);
         let core = if holes.is_empty() { core } else { app_spine(core, holes) };
+        let core = wrap_lets(supplied_bindings, core);
+        let (core, ty) = self.apply_remaining_insts_caps(env, core, ty, &insts[consumed..], consumed, consumed > 0, span, pre_caps)?;
         Ok((core, ty, obligations))
     }
 
@@ -14513,6 +15383,7 @@ impl Checker {
                     || !s.ctx.is_empty()
                     || !s.row_params.is_empty()
                     || !s.region_params.is_empty()
+                    || !s.quantifiers.is_empty()
                 {
                     return Err(Error::at(
                         *span,
@@ -14715,14 +15586,18 @@ impl Checker {
                         }
                         ast::Pat::Unit(_)
                         | ast::Pat::Tuple(_, _)
-                        | ast::Pat::As(_, _, _) => {
+                        | ast::Pat::As(_, _, _)
+                        | ast::Pat::Record { .. }
+                        | ast::Pat::Con(..) => {
+                            check_row_binders(std::slice::from_ref(pat))?;
+                            let expanded = self.expand_pat(pat)?;
                             // Irrefutable structural patterns destructured
                             // through field projections. The components
                             // generalize under the value restriction, as a
                             // variable binding does.
                             let def = is_syntactic_value(body).then(|| bc.clone());
                             out.push((l, bc));
-                            self.destructure_bind(env, pat, l, &bt, def, &mut out)?;
+                            self.destructure_bind(env, &expanded, l, &bt, def, &mut out)?;
                             continue;
                         }
                         _ => {
@@ -14885,6 +15760,7 @@ impl Checker {
                     || !s.ctx.is_empty()
                     || !s.row_params.is_empty()
                     || !s.region_params.is_empty()
+                    || !s.quantifiers.is_empty()
                 {
                     return Err(Error::at(
                         *span,
@@ -15410,6 +16286,95 @@ impl Checker {
                     self.destructure_bind(env, item, fl, &comps[i], fdef, out)?;
                 }
             }
+            ast::Pat::Con(path, args, span) => {
+                let v = self.resolve_con(path, *span)?;
+                let info = self.owning_type_for_ctor(&v, *span)?;
+                if self.codata_types.contains(&(info.module.clone(), info.name.clone())) {
+                    return Err(Error::at(
+                        *span,
+                        "a codata value is observed, not destructured: use `.field` projection (codata has no constructor patterns)",
+                    ));
+                }
+                if info.ctors.len() != 1 {
+                    return Err(Error::at(
+                        *span,
+                        "refutable patterns in let bindings are not supported in the bootstrap slice; use case",
+                    ));
+                }
+                let (mut rest, _ctx, _val, _ptys) = self.instantiate_at(&v.scheme);
+                let mut field_tys = Vec::new();
+                loop {
+                    rest = self.uni.zonk(&rest);
+                    match rest {
+                        Ty::Fun(a, _, _, b) => {
+                            field_tys.push(*a);
+                            rest = *b;
+                        }
+                        Ty::Pi { var, dom, cod, .. } => {
+                            let subst = match args.get(field_tys.len()) {
+                                Some(ast::Pat::Var(n, _)) => ITerm::Var(n.text.clone().into()),
+                                _ => ITerm::Var(var.clone()),
+                            };
+                            field_tys.push(*dom);
+                            rest = cod.subst_idx(&var, &subst);
+                        }
+                        _ => break,
+                    }
+                }
+                self.uni.unify(&rest, ty).map_err(|m| Error::at(*span, m))?;
+                if args.len() != field_tys.len() {
+                    return Err(Error::at(
+                        *span,
+                        format!(
+                            "constructor {} expects {} field patterns, got {}",
+                            v.name,
+                            field_tys.len(),
+                            args.len()
+                        ),
+                    ));
+                }
+                let zonked_ty = self.uni.zonk(ty);
+                let mut runtime_idx = 0usize;
+                let mut before_tys: Vec<Ty> = Vec::new();
+                for (i, (arg_pat, fty)) in args.iter().zip(field_tys.iter()).enumerate() {
+                    let fty = self.uni.zonk(fty);
+                    let erased = info.field_erased.get(i).copied().unwrap_or(false) || erased_ty(&fty);
+                    if erased {
+                        match arg_pat {
+                            ast::Pat::Var(n, _) => {
+                                let fl = self.fresh_local();
+                                self.note_local_ty(fl, &fty);
+                                self.bind_syntax_local(env, n, fl, Scheme::mono(fty), Some(Mult::Zero), n.span)?;
+                                out.push((fl, ECore::Unit));
+                            }
+                            ast::Pat::Wild(_) => {}
+                            other => {
+                                return Err(Error::at(
+                                    other.span(),
+                                    "an erased field binds evidence: only variable and wildcard patterns are supported",
+                                ));
+                            }
+                        }
+                        continue;
+                    }
+                    let proj = self.project_single_ctor_field(
+                        &info,
+                        l,
+                        &zonked_ty,
+                        runtime_idx,
+                        &fty,
+                        &before_tys,
+                        *span,
+                    )?;
+                    let fl = self.fresh_local();
+                    self.note_local_ty(fl, &fty);
+                    let fdef = def.as_ref().map(|d| ECore::Let(l, Box::new(d.clone()), Box::new(proj.clone())));
+                    out.push((fl, proj));
+                    self.destructure_bind(env, arg_pat, fl, &fty, fdef, out)?;
+                    before_tys.push(fty);
+                    runtime_idx += 1;
+                }
+            }
             other => {
                 return Err(Error::at(
                     other.span(),
@@ -15433,12 +16398,13 @@ impl Checker {
             return Scheme::mono(ty.clone());
         };
         let env_metas = env_free_metas(&self.uni.borrow(), env);
-        // A deferred literal's type stays monomorphic: one literal has one
-        // type (primitive types specification, section 7).
-        let lit_metas = self.literal_metas();
+        // A deferred literal's or pending optic's type stays monomorphic:
+        // one literal has one type (primitive types specification, section 7),
+        // and pending optics carry unresolved placeholders/wants.
+        let lit_metas = self.non_generalizable_metas();
         let mut code_metas = Vec::new();
         stored_code_metas(&self.uni.zonk(ty), &mut code_metas);
-        let mut mine = self.uni.free_metas(ty);
+        let mut mine = self.uni.free_metas_ordered(ty);
         // A value's deferred dictionaries are copied with its definition.
         // Quantify their private type variables too: an empty collection's
         // element is not yet visible in its unconstrained container type.
@@ -15448,7 +16414,7 @@ impl Checker {
         for want in self.wants.iter().filter(|want| parts.wants.contains(&want.id)) {
             for argument in &want.class.args {
                 stored_code_metas(&self.uni.zonk(argument), &mut code_metas);
-                for meta in self.uni.free_metas(argument) {
+                for meta in self.uni.free_metas_ordered(argument) {
                     if !mine.contains(&meta) { mine.push(meta); }
                 }
             }
@@ -15460,7 +16426,7 @@ impl Checker {
         if quantify.is_empty() {
             return Scheme::mono(ty.clone());
         }
-        let (ty2, tps, rps) = self.uni.generalize(ty, &quantify);
+        let (ty2, tps, rps, quantifiers) = self.uni.generalize_quantified(ty, &quantify);
         let metas: Vec<crate::types::MetaId> = quantify
             .iter()
             .filter_map(|m| match m {
@@ -15473,6 +16439,7 @@ impl Checker {
         }
         self.gen_locals.insert(l, metas);
         Scheme {
+            quantifiers,
             evidence_params: Vec::new(),
             con_params: Vec::new(),
             obligs: Vec::new(),
@@ -16374,7 +17341,7 @@ impl Checker {
                                     *span,
                                     format!(
                                         "constructor {} expects {} field patterns, got {}",
-                                        p.parts().join("."),
+                                        p.parts().join("/"),
                                         arity,
                                         args.len()
                                     ),
@@ -17459,6 +18426,10 @@ impl Checker {
                 ctx_span,
                 crate::diagnostic!("cannot pattern match on the proposition {} (evidence is erased)", p),
             )),
+            Ty::Row(r) => Err(Error::at(
+                ctx_span,
+                format!("cannot pattern match on the effect row {r} (evidence is erased)"),
+            )),
         }
     }
 
@@ -17545,11 +18516,30 @@ impl Checker {
                 vec![self.expand_pat(head)?, self.expand_pat(tail)?],
                 *span,
             ),
-            ast::Pat::Record { con: path, fields, rest: _, span } => {
+            ast::Pat::Record { con: path, fields, rest, span } => {
                 let parts = path.parts();
-                let info = self.lookup_type(&parts).map_err(|_| {
-                    Error::at(*span, format!("unknown type {}", parts.join(".")))
-                })?;
+                let v = match self.resolve_con(path, *span) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if let Ok(tk) = self.lookup_type(&parts) {
+                            if tk.fields.is_some() {
+                                if let Some((cname, _)) = tk.ctors.first() {
+                                    if cname != &tk.name {
+                                        return Err(Error::at(
+                                            *span,
+                                            format!(
+                                                "record `{}` has explicit constructor `{}`; write `{} {{ ... }}`",
+                                                tk.name, cname, cname
+                                            ),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        return Err(e);
+                    }
+                };
+                let info = self.owning_record_type_for_ctor(&v, path, *span)?;
                 if self
                     .codata_types
                     .contains(&(info.module.clone(), info.name.clone()))
@@ -17564,8 +18554,8 @@ impl Checker {
                         *span,
                         format!(
                             "{} is not a record; `{} {{ ... }}` patterns need a record type",
-                            parts.join("."),
-                            parts.join(".")
+                            parts.join("/"),
+                            parts.join("/")
                         ),
                     )
                 })?;
@@ -17598,12 +18588,17 @@ impl Checker {
                         }
                     }
                 }
-                if let Some(f) = names.iter().find(|f| !assigned.contains_key(f.as_str())) {
-                    return Err(Error::at(*span, format!("record pattern is missing field {f}")));
+                if !*rest {
+                    if let Some(f) = names.iter().find(|f| !assigned.contains_key(f.as_str())) {
+                        return Err(Error::at(*span, format!("record pattern is missing field {f}")));
+                    }
                 }
                 let mut args = Vec::new();
                 for f in &names {
-                    args.push(self.expand_pat(&assigned[f.as_str()])?);
+                    match assigned.get(f.as_str()) {
+                        Some(p) => args.push(self.expand_pat(p)?),
+                        None => args.push(ast::Pat::Wild(*span)),
+                    }
                 }
                 ast::Pat::Con(path.clone(), args, *span)
             }
@@ -17626,6 +18621,106 @@ impl Checker {
             ),
             other => other.clone(),
         })
+    }
+
+    /// Find the `TypeKind` that owns `ctor`, verifying it is a record type.
+    fn owning_record_type_for_ctor(
+        &self,
+        ctor: &ValueInfo,
+        path: &ast::ConPath,
+        span: ast::Span,
+    ) -> Result<TypeKind> {
+        let info = self.owning_type_for_ctor(ctor, span)?;
+        if info.fields.is_none() {
+            let parts = path.parts();
+            return Err(Error::at(
+                span,
+                format!(
+                    "{} is not a record; `{} {{ ... }}` needs a record type",
+                    parts.join("/"),
+                    parts.join("/")
+                ),
+            ));
+        }
+        Ok(info)
+    }
+
+    fn owning_type_for_ctor(&self, ctor: &ValueInfo, span: ast::Span) -> Result<TypeKind> {
+        if let Some(candidates) = self.types.get(&ctor.name) {
+            if let Some(tk) = candidates
+                .iter()
+                .find(|t| t.module == ctor.module && t.ctors.iter().any(|(cn, _)| cn == &ctor.name))
+            {
+                return Ok(tk.clone());
+            }
+        }
+        for candidates in self.types.values() {
+            if let Some(tk) = candidates
+                .iter()
+                .find(|t| t.module == ctor.module && t.ctors.iter().any(|(cn, _)| cn == &ctor.name))
+            {
+                return Ok(tk.clone());
+            }
+        }
+        Err(Error::at(
+            span,
+            format!("unknown owning type for constructor {}", ctor.name),
+        ))
+    }
+
+    fn project_single_ctor_field(
+        &mut self,
+        info: &TypeKind,
+        scrut: LocalId,
+        scrut_ty: &Ty,
+        runtime_idx: usize,
+        field_ty: &Ty,
+        before_tys: &[Ty],
+        _span: ast::Span,
+    ) -> Result<ECore> {
+        if let Some(plan) = self.unpacked_record(info).cloned() {
+            return Ok(plan.project(runtime_idx, scrut));
+        }
+        if self.unboxed_payload(info).is_some() {
+            return Ok(ECore::Var(scrut));
+        }
+        if let Some(&lid) = self.value_records.get(&(info.module.clone(), info.name.clone())) {
+            let vlayout = self.value_layouts[lid as usize].clone();
+            if let crate::core::ValueLayoutKind::Struct { fields: vfields } = &vlayout.kind {
+                let vf = &vfields[runtime_idx];
+                let flid = self.intern_value_layout(vf.layout.clone());
+                return Ok(app_spine(
+                    ECore::Prim(PrimOp::Value(crate::core::ValOp::Proj {
+                        layout: lid,
+                        field_layout: flid,
+                        offset: vf.offset,
+                    })),
+                    vec![ECore::Var(scrut)],
+                ));
+            }
+        }
+        if let Some(plan) = self.niche_plan(info).cloned() {
+            if let Some((_, _, NicheCtorPlan::Packed { fields, .. })) = plan.by_tag.first() {
+                if let Some(pf) = fields.get(runtime_idx) {
+                    return Ok(decode_packed_field_ecore(pf, scrut));
+                }
+            }
+        }
+        let _ = scrut_ty;
+        Ok(ECore::Proj(
+            Box::new(ECore::Var(scrut)),
+            ProjField {
+                slot: runtime_idx,
+                access: self
+                    .field_access_plan(&info.module, &info.name, runtime_idx, field_ty)
+                    .map(Box::new),
+                class: Class::Raw,
+                mutable: false,
+                before: crate::core::CompactVec::new(),
+            },
+            field_ty.clone(),
+            before_tys.to_vec(),
+        ))
     }
 
     /// The constructor of `info`'s own type, resolved in the type's module
@@ -17655,7 +18750,7 @@ impl Checker {
                 span,
                 format!(
                     "{} is a refinement's transparent constructor: it has no constructor patterns (project with `unrefine` and match the container's constructors)",
-                    p.parts().join(".")
+                    p.parts().join("/")
                 ),
             ));
         }
@@ -18332,12 +19427,393 @@ impl Checker {
         let body = make_body(self, env, v, ty.clone());
         self.cont_depth -= 1;
         let body = body?;
-        let then = make_then(self, env, &Cont { kv, ty, frame })?;
+        let then = make_then(self, env, &Cont { kv, ty, frame, synth: None })?;
         Ok(ECore::Let(
             kv,
             Box::new(ECore::Lam { params: vec![v], body: Box::new(body) }),
             Box::new(then),
         ))
+    }
+
+    fn cps_bind_poly(
+        &mut self,
+        env: &mut Env,
+        kind: ContKind,
+        risky: bool,
+        make_then: impl FnOnce(&mut Self, &mut Env, &Cont) -> Result<ECore>,
+        make_body: impl FnOnce(&mut Self, &mut Env, LocalId, Ty) -> Result<ECore>,
+    ) -> Result<ECore> {
+        let kv = self.fresh_local();
+        let v = self.fresh_local();
+        self.note_local_class(kv, Class::Obj);
+        let frame = self.conts.len();
+        self.conts.push(ContFrame { kind, risky, consumes_linear: false });
+        let synth = Arc::new(Mutex::new(None));
+        let then = make_then(
+            self,
+            env,
+            &Cont {
+                kv,
+                ty: Ty::Unit,
+                frame,
+                synth: Some(synth.clone()),
+            },
+        )?;
+        let ty = synth.lock().unwrap().clone().unwrap_or_else(|| self.uni.fresh());
+        self.note_local_ty(v, &ty);
+        self.cont_depth += 1;
+        let body = make_body(self, env, v, ty);
+        self.cont_depth -= 1;
+        let body = body?;
+        Ok(ECore::Let(
+            kv,
+            Box::new(ECore::Lam { params: vec![v], body: Box::new(body) }),
+            Box::new(then),
+        ))
+    }
+
+    fn flow_cont(&mut self, kv: &Cont, ty: &Ty, span: ast::Span) -> Result<()> {
+        if let Some(slot) = &kv.synth {
+            let actual = self.uni.zonk(ty);
+            let mut guard = slot.lock().unwrap();
+            if let Some(prev) = guard.as_ref() {
+                self.unify_arg(&actual, prev).map_err(|m| Error::at(span, m))?;
+            } else {
+                *guard = Some(actual);
+            }
+            Ok(())
+        } else {
+            self.unify_arg(ty, &kv.ty).map_err(|m| Error::at(span, m))
+        }
+    }
+
+    fn flow_cont_exact(&mut self, kv: &Cont, ty: &Ty, span: ast::Span) -> Result<()> {
+        if let Some(slot) = &kv.synth {
+            let actual = self.uni.zonk(ty);
+            let mut guard = slot.lock().unwrap();
+            if let Some(prev) = guard.as_ref() {
+                self.uni.unify(&actual, prev).map_err(|m| Error::at(span, m))?;
+            } else {
+                *guard = Some(actual);
+            }
+            Ok(())
+        } else {
+            self.uni.unify(ty, &kv.ty).map_err(|m| Error::at(span, m))
+        }
+    }
+
+    fn cont_resolved_ty(&self, kv: &Cont) -> Ty {
+        if let Some(slot) = &kv.synth {
+            slot.lock().unwrap().clone().unwrap_or_else(|| self.uni.zonk(&kv.ty))
+        } else {
+            self.uni.zonk(&kv.ty)
+        }
+    }
+
+    fn collect_dispatching_cap_supplies(
+        &self,
+        insts: &[HeadInst<'_>],
+    ) -> Vec<(usize, String, ast::Term, ast::Span)> {
+        let mut pending = Vec::new();
+        for (idx, inst) in insts.iter().enumerate() {
+            if let HeadInst::Named(supplies, _) = inst {
+                for (sn, val) in *supplies {
+                    if let Some(tm) = val.as_term() {
+                        if self.term_may_dispatch(tm) {
+                            pending.push((idx, sn.text.clone(), tm.clone(), sn.span));
+                        }
+                    }
+                }
+            }
+        }
+        pending
+    }
+
+    fn cps_sequence_cap_supplies<'a>(
+        &mut self,
+        env: &mut Env,
+        pending: Vec<(usize, String, ast::Term, ast::Span)>,
+        idx: usize,
+        pre_caps: HashMap<(usize, String), (LocalId, Ty, ast::Span)>,
+        cont: Box<
+            dyn FnOnce(
+                    &mut Self,
+                    &mut Env,
+                    HashMap<(usize, String), (LocalId, Ty, ast::Span)>,
+                ) -> Result<ECore>
+                + 'a,
+        >,
+    ) -> Result<ECore> {
+        if idx >= pending.len() {
+            return cont(self, env, pre_caps);
+        }
+        let (inst_idx, sname, tm, sspan) = pending[idx].clone();
+        let tm_cps = tm.clone();
+        self.bind_cont(
+            env,
+            ContKind::Once,
+            self.term_may_dispatch(&tm),
+            move |this, env, v, vty| {
+                let mut pre_caps = pre_caps;
+                pre_caps.insert((inst_idx, sname), (v, vty, sspan));
+                this.cps_sequence_cap_supplies(env, pending, idx + 1, pre_caps, cont)
+            },
+            move |this, env, k| this.cps(env, &tm_cps, k),
+        )
+    }
+
+    fn cps_instantiated(&mut self, env: &mut Env, term: &ast::Term, kv: &Cont) -> Result<ECore> {
+        let (base, insts) = peel_head_insts(term);
+        let span = term.span();
+        let pending_caps = self.collect_dispatching_cap_supplies(&insts);
+        let term_owned = term.clone();
+        let kv2 = kv.clone();
+        match base {
+            ast::Term::Var(p) => {
+                let p_owned = p.clone();
+                self.cps_sequence_cap_supplies(
+                    env,
+                    pending_caps,
+                    0,
+                    HashMap::new(),
+                    Box::new(move |this, env, pre_caps| {
+                        let (_, insts_inner) = peel_head_insts(&term_owned);
+                        let (mut core, mut ty, _, _) = this.infer_variable_with_insts_caps(
+                            env,
+                            &p_owned,
+                            &insts_inner,
+                            0,
+                            span,
+                            &pre_caps,
+                        )?;
+                        if kv2.synth.is_none() && matches!(ty, Ty::Forall(_) | Ty::Qual(_, _)) {
+                            (core, ty) = this.poly_elim_all(env, core, ty, span);
+                        }
+                        this.flow_cont(&kv2, &ty, span)?;
+                        Ok(app_spine(ECore::Var(kv2.kv), vec![core]))
+                    }),
+                )
+            }
+            ast::Term::Con(p) => {
+                let p_owned = p.clone();
+                self.cps_sequence_cap_supplies(
+                    env,
+                    pending_caps,
+                    0,
+                    HashMap::new(),
+                    Box::new(move |this, env, pre_caps| {
+                        let (_, insts_inner) = peel_head_insts(&term_owned);
+                        let v = this.resolve_con(&p_owned, p_owned.span())?;
+                        this.record_quote_constructor(&p_owned, &v);
+                        let (mut core, mut ty, _) =
+                            this.value_use_with_insts_caps(&v, &insts_inner, span, env, &pre_caps)?;
+                        this.record_constructor_allocation(&p_owned, Some(&v));
+                        if kv2.synth.is_none() && matches!(ty, Ty::Forall(_) | Ty::Qual(_, _)) {
+                            (core, ty) = this.poly_elim_all(env, core, ty, span);
+                        }
+                        this.flow_cont(&kv2, &ty, span)?;
+                        Ok(app_spine(ECore::Var(kv2.kv), vec![core]))
+                    }),
+                )
+            }
+            _ => {
+                let base_owned = base.clone();
+                let finish = move |this: &mut Self,
+                                   env: &mut Env,
+                                   base_core: ECore,
+                                   base_ty: Ty,
+                                   pre_caps: HashMap<(usize, String), (LocalId, Ty, ast::Span)>|
+                      -> Result<ECore> {
+                    let (_, insts_inner) = peel_head_insts(&term_owned);
+                    let (mut core, mut ty) = this.apply_remaining_insts_caps(
+                        env,
+                        base_core,
+                        base_ty,
+                        &insts_inner,
+                        0,
+                        false,
+                        span,
+                        &pre_caps,
+                    )?;
+                    if kv2.synth.is_none() && matches!(ty, Ty::Forall(_) | Ty::Qual(_, _)) {
+                        (core, ty) = this.poly_elim_all(env, core, ty, span);
+                    }
+                    this.flow_cont(&kv2, &ty, span)?;
+                    Ok(app_spine(ECore::Var(kv2.kv), vec![core]))
+                };
+                if self.term_may_dispatch(base) {
+                    let base_then = base_owned.clone();
+                    self.cps_bind_poly(
+                        env,
+                        ContKind::Once,
+                        true,
+                        move |this, env, k| this.cps(env, &base_then, k),
+                        move |this, env, v_base, base_ty| {
+                            this.cps_sequence_cap_supplies(
+                                env,
+                                pending_caps,
+                                0,
+                                HashMap::new(),
+                                Box::new(move |this, env, pre_caps| {
+                                    finish(this, env, ECore::Var(v_base), base_ty, pre_caps)
+                                }),
+                            )
+                        },
+                    )
+                } else {
+                    self.cps_sequence_cap_supplies(
+                        env,
+                        pending_caps,
+                        0,
+                        HashMap::new(),
+                        Box::new(move |this, env, pre_caps| {
+                            let (base_core, base_ty) = this.infer_inner(env, &base_owned)?;
+                            finish(this, env, base_core, base_ty, pre_caps)
+                        }),
+                    )
+                }
+            }
+        }
+    }
+
+    fn cps_instantiated_app(
+        &mut self,
+        env: &mut Env,
+        f: &ast::Term,
+        args: &[ast::Term],
+        kv: &Cont,
+        span: ast::Span,
+    ) -> Result<ECore> {
+        let (base, insts) = peel_head_insts(f);
+        let pending_caps = self.collect_dispatching_cap_supplies(&insts);
+        let f_owned = f.clone();
+        let args_owned = args.to_vec();
+        let kv2 = kv.clone();
+        let f_span = f.span();
+        match base {
+            ast::Term::Con(_) if pending_caps.is_empty() => {
+                // Bind any dispatching value arguments in evaluation order, then
+                // reconstruct `App(f, s#...)` so `ctor_app_with_insts` handles
+                // erased fields and niche constructors uniformly.
+                let rebuilt = ast::Term::App(Box::new(f_owned), args_owned, span);
+                self.cps_rebuild(env, &rebuilt, kv)
+            }
+            ast::Term::Var(p) => {
+                let p_owned = p.clone();
+                let call_arity = args.len();
+                self.cps_sequence_cap_supplies(
+                    env,
+                    pending_caps,
+                    0,
+                    HashMap::new(),
+                    Box::new(move |this, env, pre_caps| {
+                        let (_, insts_inner) = peel_head_insts(&f_owned);
+                        let (f_core, f_ty, _, _) = this.infer_variable_with_insts_caps(
+                            env,
+                            &p_owned,
+                            &insts_inner,
+                            call_arity,
+                            f_span,
+                            &pre_caps,
+                        )?;
+                        let (v_f, wrap_let) = match f_core {
+                            ECore::Var(l) => (l, None),
+                            other => {
+                                let l = this.fresh_local();
+                                this.note_local_ty(l, &f_ty);
+                                (l, Some(other))
+                            }
+                        };
+                        let body = this.cps_apply_args(
+                            env,
+                            v_f,
+                            f_ty,
+                            &args_owned,
+                            &kv2,
+                            span,
+                            Vec::new(),
+                        )?;
+                        Ok(match wrap_let {
+                            Some(rhs) => ECore::Let(v_f, Box::new(rhs), Box::new(body)),
+                            None => body,
+                        })
+                    }),
+                )
+            }
+            _ => {
+                let base_owned = base.clone();
+                let apply_rest = move |this: &mut Self,
+                                       env: &mut Env,
+                                       base_core: ECore,
+                                       base_ty: Ty,
+                                       pre_caps: HashMap<(usize, String), (LocalId, Ty, ast::Span)>|
+                      -> Result<ECore> {
+                    let (_, insts_inner) = peel_head_insts(&f_owned);
+                    let (f_core, f_ty) = this.apply_remaining_insts_caps(
+                        env,
+                        base_core,
+                        base_ty,
+                        &insts_inner,
+                        0,
+                        false,
+                        f_span,
+                        &pre_caps,
+                    )?;
+                    let (v_f, wrap_let) = match f_core {
+                        ECore::Var(l) => (l, None),
+                        other => {
+                            let l = this.fresh_local();
+                            this.note_local_ty(l, &f_ty);
+                            (l, Some(other))
+                        }
+                    };
+                    let body = this.cps_apply_args(
+                        env,
+                        v_f,
+                        f_ty,
+                        &args_owned,
+                        &kv2,
+                        span,
+                        Vec::new(),
+                    )?;
+                    Ok(match wrap_let {
+                        Some(rhs) => ECore::Let(v_f, Box::new(rhs), Box::new(body)),
+                        None => body,
+                    })
+                };
+                if self.term_may_dispatch(base) {
+                    let base_then = base_owned.clone();
+                    self.cps_bind_poly(
+                        env,
+                        ContKind::Once,
+                        true,
+                        move |this, env, k| this.cps(env, &base_then, k),
+                        move |this, env, v_base, base_ty| {
+                            this.cps_sequence_cap_supplies(
+                                env,
+                                pending_caps,
+                                0,
+                                HashMap::new(),
+                                Box::new(move |this, env, pre_caps| {
+                                    apply_rest(this, env, ECore::Var(v_base), base_ty, pre_caps)
+                                }),
+                            )
+                        },
+                    )
+                } else {
+                    self.cps_sequence_cap_supplies(
+                        env,
+                        pending_caps,
+                        0,
+                        HashMap::new(),
+                        Box::new(move |this, env, pre_caps| {
+                            let (base_core, base_ty) = this.infer_inner(env, &base_owned)?;
+                            apply_rest(this, env, base_core, base_ty, pre_caps)
+                        }),
+                    )
+                }
+            }
+        }
     }
 
     /// Does this subterm contain a call to an effect operation? Operation
@@ -18350,9 +19826,10 @@ impl Checker {
             }
             match t {
                 ast::Term::Var(p) => {
+                    let mod_qual = p.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("/");
                     if chk.effect_ops.keys().any(|(m, n)| {
                         n == &p.name.text
-                            && (p.quals.is_empty() || p.quals[0].text == *m)
+                            && (p.quals.is_empty() || mod_qual == *m)
                     }) {
                         *found = true;
                     }
@@ -18472,11 +19949,17 @@ impl Checker {
                     }
                     for f in fields {
                         match f {
-                            ast::RecordFieldInit::Field { value: Some(x), .. } => {
-                                walk(chk, x, found);
+                            ast::RecordFieldInit::Field { path, value, .. } => {
+                                for sg in path {
+                                    if let ast::OpticSeg::Ix(k, _) = sg {
+                                        walk(chk, k, found);
+                                    }
+                                }
+                                if let Some(x) = value {
+                                    walk(chk, x, found);
+                                }
                             }
                             ast::RecordFieldInit::Splice(x, _) => walk(chk, x, found),
-                            ast::RecordFieldInit::Field { value: None, .. } => {}
                         }
                     }
                 }
@@ -18524,7 +20007,9 @@ impl Checker {
                 ast::Term::CapApply { head, supplies, .. } => {
                     walk(chk, head, found);
                     for (_, x) in supplies {
-                        walk(chk, x, found);
+                        if let Some(tm) = x.as_term() {
+                            walk(chk, tm, found);
+                        }
                     }
                 }
                 ast::Term::CpsWrap(b, _) => walk(chk, b, found),
@@ -18544,9 +20029,12 @@ impl Checker {
             // No operation can fire here: ordinary evaluation, then flow.
             // The value weakens into the continuation's type as any
             // argument does (a refined result, a function's result).
-            let (core, ty) = self.infer(env, term)?;
-            self.unify_arg(&ty, &kv.ty)
-                .map_err(|m| Error::at(term.span(), m))?;
+            let (core, ty) = if kv.synth.is_some() {
+                self.infer_inner(env, term)?
+            } else {
+                self.infer(env, term)?
+            };
+            self.flow_cont(kv, &ty, term.span())?;
             return Ok(app_spine(ECore::Var(kv.kv), vec![core]));
         }
         match term {
@@ -18622,14 +20110,21 @@ impl Checker {
                 self.in_let(*span, |s| s.cps_letrec(env, decls, body, kv, *span))
             }
             ast::Term::Do { provider, stmts, span } => {
-                if provider.is_some() {
-                    return Err(Error::at(
-                        *span,
-                        "explicit `do (Provider)` sequencing is not yet lowered in M1.1 (deferred to M1.3)",
-                    ));
-                }
-                let shape = self.result_shape(env, *span)?;
-                self.elab_do(env, stmts, &shape, Some(kv), *span)
+                let mode = self.resolve_do_mode(env, provider.as_ref(), *span)?;
+                let shape = match &mode {
+                    DoMode::Plain | DoMode::FlatResult | DoMode::FlatOption => self.cont_resolved_ty(kv),
+                    DoMode::Class(app) => {
+                        let s = self.result_shape_for(env, Some(app), *span)?;
+                        self.flow_cont(kv, &s, *span)?;
+                        s
+                    }
+                    DoMode::Ambient => {
+                        let s = self.result_shape(env, *span)?;
+                        self.flow_cont(kv, &s, *span)?;
+                        s
+                    }
+                };
+                self.elab_do_with_mode(env, &mode, stmts, &shape, Some(kv), *span)
             }
             ast::Term::Handle(e, h, _) => {
                 let (core, _) = self.handle_expr(env, e, h, Some(kv))?;
@@ -18649,7 +20144,8 @@ impl Checker {
                         let (l, bind, region) =
                             this.bind_capability(env, &name2, ECore::Var(v), vty, sp)?;
                         let code = this.cps(env, &body2, &kv2)?;
-                        this.check_cap_escape(&region, &kv2.ty, sp)?;
+                        let kv_ty = this.cont_resolved_ty(&kv2);
+                        this.check_cap_escape(&region, &kv_ty, sp)?;
                         Ok(wrap_lets(vec![(l, bind)], code))
                     },
                     move |this, env, k| this.cps(env, &val, k),
@@ -18681,19 +20177,20 @@ impl Checker {
                     target_key,
                     inst: inst_id,
                     body: Box::new(bcore),
-                    result_ty: self.uni.zonk(&kv.ty),
+                    result_ty: self.cont_resolved_ty(kv),
                 })
             }
             ast::Term::Handler(h) => {
                 // Handler construction evaluates no computation (the
                 // clauses are closures), so it is a plain value here.
                 let (core, ty) = self.handler_value(env, h)?;
-                self.uni
-                    .unify(&ty, &kv.ty)
-                    .map_err(|m| Error::at(h.span, m))?;
+                self.flow_cont_exact(kv, &ty, h.span)?;
                 Ok(app_spine(ECore::Var(kv.kv), vec![core]))
             }
             ast::Term::CpsWrap(b, _) => self.cps(env, b, kv),
+            ast::Term::TypeApp(_, _, _) | ast::Term::CapApply { .. } => {
+                self.cps_instantiated(env, term, kv)
+            }
             // Container forms with operations inside: bind each subterm to
             // a fresh local in evaluation order, then rebuild the term over
             // the locals and run its ordinary elaboration.
@@ -18703,13 +20200,28 @@ impl Checker {
             | ast::Term::Map(_, _)
             | ast::Term::Range(_, _, _, _)
             | ast::Term::Record { .. }
+            | ast::Term::Optic(_, _)
             | ast::Term::Proj(_, _, _)
-            | ast::Term::CapApply { .. }
             | ast::Term::Forget { .. }
             | ast::Term::Narrow { .. }
             | ast::Term::Infix(_, _, _) => self.cps_rebuild(env, term, kv),
-            ast::Term::Var(_)
-            | ast::Term::Con(_)
+            ast::Term::Var(p) => {
+                if !p.quals.is_empty() || env.lookup_name(&p.name).is_none() {
+                    if let Ok(v) = self.resolve_var(p, p.span()) {
+                        if matches!(v.kind, ValueKind::EffectOp { .. }) {
+                            return self.cps_op(env, &v, &[], kv, p.span());
+                        }
+                    }
+                }
+                let (core, ty) = if kv.synth.is_some() {
+                    self.infer_inner(env, term)?
+                } else {
+                    self.infer(env, term)?
+                };
+                self.flow_cont(kv, &ty, term.span())?;
+                Ok(app_spine(ECore::Var(kv.kv), vec![core]))
+            }
+            ast::Term::Con(_)
             | ast::Term::Int(_, _)
             | ast::Term::Float(_, _)
             | ast::Term::Str(_, _)
@@ -18721,9 +20233,7 @@ impl Checker {
             | ast::Term::QuoteBlock { .. }
             | ast::Term::Quote { .. }
             | ast::Term::Splice { .. }
-            | ast::Term::Optic(_, _)
             | ast::Term::ProjSplice { .. }
-            | ast::Term::TypeApp(_, _, _)
             | ast::Term::TableQuery { .. }
             | ast::Term::Lam(_, _, _)
             | ast::Term::SeqOp(_, _) => {
@@ -18734,9 +20244,12 @@ impl Checker {
                 // covariantly in its result (`unify_arg`): the arrow was
                 // opened with the call site's result before this head
                 // elaborated.
-                let (core, ty) = self.infer(env, term)?;
-                self.unify_arg(&ty, &kv.ty)
-                    .map_err(|m| Error::at(term.span(), m))?;
+                let (core, ty) = if kv.synth.is_some() {
+                    self.infer_inner(env, term)?
+                } else {
+                    self.infer(env, term)?
+                };
+                self.flow_cont(kv, &ty, term.span())?;
                 Ok(app_spine(ECore::Var(kv.kv), vec![core]))
             }
         }
@@ -18759,9 +20272,18 @@ impl Checker {
         if let Some((operation, ty)) = self.annotated_operation(env, f)? {
             return self.cps_op_args(env, &operation, ty, args, kv, span, Vec::new());
         }
-        if let ast::Term::Var(p) = f {
+        let (base_op, op_insts) = peel_head_insts(f);
+        if let ast::Term::Var(p) = base_op {
             if !p.quals.is_empty() || env.lookup_name(&p.name).is_none() {
-                if p.quals.is_empty() && self.is_provider_pure(env, &p.name) {
+                if op_insts.is_empty() && p.quals.is_empty() && self.is_provider_pure(env, &p.name) {
+                    if args.len() == 1
+                        && self
+                            .local_seq_mode
+                            .as_ref()
+                            .is_some_and(|(m, d)| *d == self.lam_depth && matches!(m, DoMode::Plain))
+                    {
+                        return self.cps(env, &args[0], kv);
+                    }
                     let seq = ast::Term::App(
                         Box::new(ast::Term::SeqOp(ast::SeqKind::Pure, span)),
                         args.to_vec(),
@@ -18773,8 +20295,30 @@ impl Checker {
                     matches!(v.kind, ValueKind::EffectOp { .. })
                 });
                 if let Some(v) = op {
-                    return self.cps_op(env, &v, args, kv, span);
+                    if op_insts.is_empty() {
+                        return self.cps_op(env, &v, args, kv, span);
+                    }
+                    let (explicit_slots, _, consumed) =
+                        self.resolve_scheme_insts(env, &v.scheme, &op_insts, &v.name, span)?;
+                    if consumed < op_insts.len() {
+                        return Err(Error::at(
+                            span,
+                            format!("too many explicit type arguments for effect operation {}", v.name),
+                        ));
+                    }
+                    let (op_ty, _, _, _) = self.instantiate_at_with(&v.scheme, &explicit_slots);
+                    return self.cps_op_args(env, &v, op_ty, args, kv, span, Vec::new());
                 }
+            }
+        }
+        if matches!(f, ast::Term::TypeApp(..) | ast::Term::CapApply { .. }) {
+            return self.cps_instantiated_app(env, f, args, kv, span);
+        }
+        if let Some(v) = self.optic_builtin(env, f) {
+            if !args.iter().any(|a| self.term_may_dispatch(a)) {
+                let (core, ty) = self.elab_optic_builtin_app(env, &v, args, span)?;
+                self.flow_cont(kv, &ty, span)?;
+                return Ok(app_spine(ECore::Var(kv.kv), vec![core]));
             }
         }
         let fc = f.clone();
@@ -18927,8 +20471,7 @@ impl Checker {
                 // and the result weakens into the continuation's type as
                 // any value does (`nat-to-int (char-code (poke ()))`).
                 let ty = Checker::strip_positional_results(&self.uni.zonk(&ty));
-                self.unify_arg(&ty, &kv.ty)
-                    .map_err(|m| Error::at(span, m))?;
+                self.flow_cont(kv, &ty, span)?;
                 let mut core = ECore::Var(v_f);
                 for (l, _) in &done {
                     core = app_spine(core, vec![ECore::Var(*l)]);
@@ -19019,10 +20562,26 @@ impl Checker {
         kv: &Cont,
         span: ast::Span,
     ) -> Result<ECore> {
-        // Walk the operation's arrows: the arguments' domains and the
-        // result type, and the performed label on the label arrow.
+        // Walk the operation's arrows (or nullary `[Eff] T` thunk):
+        // the arguments' domains, the result type, and the performed label.
         let mut ty = op_ty;
         let n = done.len();
+        if n == 0 {
+            let ty_z = self.uni.zonk(&ty);
+            if let Ty::Thunk { eff, inner } = ty_z {
+                let resolved = self.uni.resolve_row(&eff);
+                let label = match resolved.labels.as_slice() {
+                    [label] if resolved.tail == RowTail::Closed => label.clone(),
+                    _ => {
+                        return Err(Error::at(
+                            span,
+                            format!("effect operation {} must perform exactly its effect's label", v.name),
+                        ))
+                    }
+                };
+                return self.dispatch_op(env, v, label, &done, *inner, kv, span);
+            }
+        }
         for (i, (_, aty)) in done.iter().enumerate() {
             ty = self.uni.zonk(&ty);
             let (dom, eff, cod) = match ty {
@@ -19113,6 +20672,49 @@ impl Checker {
             _ => unreachable!("infer_operation_args is called for effect operations"),
         };
         let mut ty = op_ty;
+        if args.is_empty() {
+            let ty_z = self.uni.zonk(&ty);
+            if let Ty::Thunk { eff, inner } = ty_z {
+                let resolved = self.uni.resolve_row(&eff);
+                match resolved.labels.as_slice() {
+                    [label] if resolved.tail == RowTail::Closed => {
+                        if op_is_multishot {
+                            self.check_multishot_safety(env, span)?;
+                        } else if Self::is_uninhabited_op_scheme(&v.scheme) || self.label_may_abort(label) {
+                            self.check_no_live_linear_across_abort(env, span)?;
+                        }
+                        if label.head.as_str() == "Cancel" {
+                            self.branch_has_cancel_checkpoint = true;
+                        }
+                        let row = EffRow {
+                            labels: vec![label.clone()],
+                            tail: RowTail::Closed,
+                        };
+                        self.check_performed_blocking(&row, span)?;
+                        self.perform(&row)?;
+                        let ret_ty = self.uni.zonk(&inner);
+                        let perform = ECore::Perform {
+                            label: label.clone(),
+                            slot,
+                            args: Vec::new(),
+                            arg_tys: Vec::new(),
+                            tuple_ctor: None,
+                            ret_ty: ret_ty.clone(),
+                        };
+                        return Ok((perform, *inner));
+                    }
+                    _ => {
+                        return Err(Error::at(
+                            span,
+                            format!(
+                                "effect operation {} must perform exactly its effect's label",
+                                v.name
+                            ),
+                        ))
+                    }
+                }
+            }
+        }
         let mut binds: Vec<(LocalId, ECore)> = Vec::new();
         let mut arg_tys: Vec<Ty> = Vec::new();
         for (i, a) in args.iter().enumerate() {
@@ -19217,9 +20819,7 @@ impl Checker {
             ValueKind::EffectOp { slot, multishot, .. } => (*slot, *multishot),
             _ => unreachable!("dispatch_op is called for effect operations"),
         };
-        self.uni
-            .unify(&result, &kv.ty)
-            .map_err(|m| Error::at(span, m))?;
+        self.flow_cont_exact(kv, &result, span)?;
         // The innermost handler extent for this label, at this lexical
         // level (lambda and memo bodies do not dispatch).
         let candidates: Vec<(usize, EffLabel)> = self
@@ -19391,7 +20991,8 @@ impl Checker {
         let mut env2 = env.clone();
         let recursive = self.elab_letrec(&mut env2, decls)?;
         let bcore = self.cps(&mut env2, body, kv)?;
-        self.finish_recursive_bindings(recursive, bcore, &kv.ty, span)
+        let result_ty = self.cont_resolved_ty(kv);
+        self.finish_recursive_bindings(recursive, bcore, &result_ty, span)
     }
 
     /// `let` in continuation-passing style. Only simple value bindings
@@ -19489,10 +21090,12 @@ impl Checker {
     ) -> Result<ECore> {
         if idx >= subs.len() {
             let rebuilt = replace_subterms(template, &bound);
-            let (core, ty) = self.infer(env, &rebuilt)?;
-            self.uni
-                .unify(&ty, &kv.ty)
-                .map_err(|m| Error::at(template.span(), m))?;
+            let (core, ty) = if kv.synth.is_some() {
+                self.infer_inner(env, &rebuilt)?
+            } else {
+                self.infer(env, &rebuilt)?
+            };
+            self.flow_cont_exact(kv, &ty, template.span())?;
             return Ok(app_spine(ECore::Var(kv.kv), vec![core]));
         }
         let sub = subs[idx].clone();
@@ -19517,7 +21120,16 @@ impl Checker {
     /// The result shape `M b` of a `do` block, from the provider's
     /// `pure` (`pure :: a -> M a`).
     fn result_shape(&mut self, env: &mut Env, span: ast::Span) -> Result<Ty> {
-        let (_, ty) = self.seq_method(env, ast::SeqKind::Pure, span)?;
+        self.result_shape_for(env, None, span)
+    }
+
+    fn result_shape_for(
+        &mut self,
+        env: &mut Env,
+        explicit: Option<&ClassApp>,
+        span: ast::Span,
+    ) -> Result<Ty> {
+        let (_, ty) = self.seq_method_for(env, explicit, ast::SeqKind::Pure, span)?;
         match self.uni.zonk(&ty) {
             Ty::Fun(_, _, _, res) => Ok(*res),
             other => Err(Error::at(
@@ -19527,13 +21139,180 @@ impl Checker {
         }
     }
 
+    fn resolve_do_mode(
+        &self,
+        env: &Env,
+        provider: Option<&ast::ConPath>,
+        span: ast::Span,
+    ) -> Result<DoMode> {
+        if let Some(path) = provider {
+            let parts = path.parts();
+            let flat_name = match parts.as_slice() {
+                ["Result"]
+                | ["data", "result", "Result"]
+                | ["Data", "Result", "Result"]
+                | ["data", "core", "Result"]
+                | ["Data", "Core", "Result"]
+                | ["ResultSequencing"]
+                | ["effect", "sequencing", "ResultSequencing"]
+                | ["Effect", "Sequencing", "ResultSequencing"] => Some(true),
+                ["Option"]
+                | ["data", "option", "Option"]
+                | ["Data", "Option", "Option"]
+                | ["data", "core", "Option"]
+                | ["Data", "Core", "Option"]
+                | ["OptionSequencing"]
+                | ["effect", "sequencing", "OptionSequencing"]
+                | ["Effect", "Sequencing", "OptionSequencing"] => Some(false),
+                _ => None,
+            };
+            if let Some(is_result) = flat_name {
+                return Ok(if is_result { DoMode::FlatResult } else { DoMode::FlatOption });
+            }
+            if matches!(
+                parts.as_slice(),
+                ["Stm"]
+                    | ["STM"]
+                    | ["StmSequencing"]
+                    | ["effect", "stm", "StmSequencing"]
+                    | ["Effect", "Stm", "StmSequencing"]
+            ) {
+                return Ok(DoMode::Class(ClassApp {
+                    class: crate::known::STM_SEQUENCING.into(),
+                    args: Vec::new(),
+                }));
+            }
+            let sig = self.lookup_sig(path).map_err(|e| Error::at(span, e.message))?;
+            if !sig.methods.iter().any(|(n, _)| n == "pure")
+                || !sig.methods.iter().any(|(n, _)| n == "bind")
+            {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "`do ({})` requires a sequencing signature with `pure` and `bind`",
+                        parts.join("/")
+                    ),
+                ));
+            }
+            let args = (0..sig.params.len()).map(|_| self.uni.fresh()).collect();
+            return Ok(DoMode::Class(ClassApp {
+                class: self.signature_key(&sig.module, &sig.name),
+                args,
+            }));
+        }
+        if !self.seq_binders.is_empty()
+            || env.dicts.iter().any(|(_, c)| SEQ_CLASSES.contains(&c.class.as_str()))
+        {
+            Ok(DoMode::Ambient)
+        } else {
+            Ok(DoMode::Plain)
+        }
+    }
+
+    fn classify_fallible_ty(&self, ty: &Ty) -> Option<bool> {
+        let z = self.uni.zonk(ty);
+        let Ty::Adt(id, _) = &z else {
+            return None;
+        };
+        if id == crate::known::RESULT {
+            return Some(true);
+        }
+        if id == crate::known::OPTION {
+            return Some(false);
+        }
+        if let Ok(info) = self.lookup_known_type(id) {
+            if info.name == "Result"
+                && info.ctors.iter().any(|(c, _)| c == "Ok")
+                && info.ctors.iter().any(|(c, _)| c == "Err")
+            {
+                return Some(true);
+            }
+            if info.name == "Option"
+                && info.ctors.iter().any(|(c, _)| c == "Some")
+                && info.ctors.iter().any(|(c, _)| c == "None")
+            {
+                return Some(false);
+            }
+        }
+        None
+    }
+
+    fn resolve_flat_fallible_type(
+        &self,
+        is_result: bool,
+        hint: Option<&Ty>,
+        span: ast::Span,
+    ) -> Result<(TypeKind, ValueInfo, ValueInfo)> {
+        let mut candidates = Vec::new();
+        if let Some(Ty::Adt(id, _)) = hint {
+            if let Ok(info) = self.lookup_known_type(id) {
+                candidates.push(info);
+            }
+        }
+        let known_id = if is_result { crate::known::RESULT } else { crate::known::OPTION };
+        if let Ok(info) = self.lookup_known_type(known_id) {
+            candidates.push(info);
+        }
+        let bare = if is_result { "Result" } else { "Option" };
+        if let Ok(info) = self.lookup_type(&[bare]) {
+            candidates.push(info);
+        }
+        let (ok_name, err_name) = if is_result { ("Ok", "Err") } else { ("Some", "None") };
+        for info in candidates {
+            if let (Ok(ok_v), Ok(err_v)) = (
+                self.ctor_of_type(&info, ok_name),
+                self.ctor_of_type(&info, err_name),
+            ) {
+                return Ok((info, ok_v, err_v));
+            }
+        }
+        Err(Error::at(
+            span,
+            format!("cannot resolve `{bare}` type and its `{ok_name}`/`{err_name}` constructors in scope"),
+        ))
+    }
+
+    fn ctor_con_path(ctor: &ValueInfo, span: ast::Span) -> ast::ConPath {
+        let name = ast::Name::new(ctor.name.clone(), span);
+        name.record_binding(ast::RefKind::Value, &ctor.module, &ctor.name);
+        ast::ConPath { segments: vec![name] }
+    }
+
     /// `do { stmts }` through the selected provider's `bind`/`pure`
-    /// methods (design section 5). With `kv` the block's result flows into
-    /// the continuation (continuation-passing mode); without it the block
-    /// is a value.
+    /// methods (design section 5) or flat `Let` / `Case` (`<-?`, `do (Result)`,
+    /// `do (Option)`). With `kv` the block's result flows into the
+    /// continuation (continuation-passing mode); without it the block is a value.
     fn elab_do(
         &mut self,
         env: &mut Env,
+        stmts: &[ast::DoStmt],
+        shape: &Ty,
+        kv: Option<&Cont>,
+        span: ast::Span,
+    ) -> Result<ECore> {
+        let mode = self.resolve_do_mode(env, None, span)?;
+        self.elab_do_with_mode(env, &mode, stmts, shape, kv, span)
+    }
+
+    fn elab_do_with_mode(
+        &mut self,
+        env: &mut Env,
+        mode: &DoMode,
+        stmts: &[ast::DoStmt],
+        shape: &Ty,
+        kv: Option<&Cont>,
+        span: ast::Span,
+    ) -> Result<ECore> {
+        let saved_local = self.local_seq_mode.replace((mode.clone(), self.lam_depth));
+        let res = self.elab_do_inner(env, mode, stmts, shape, kv, span);
+        self.local_seq_mode = saved_local;
+        res
+    }
+
+    fn elab_do_inner(
+        &mut self,
+        env: &mut Env,
+        mode: &DoMode,
         stmts: &[ast::DoStmt],
         shape: &Ty,
         kv: Option<&Cont>,
@@ -19560,21 +21339,15 @@ impl Checker {
             };
         }
         let rest = &stmts[1..];
-        let (pat, stmt, sspan) = match &init[0] {
-            ast::DoStmt::Bind { pat, term, fallible: false, span } => (Some(pat), term, *span),
-            ast::DoStmt::Bind { fallible: true, span, .. } => {
-                return Err(Error::at(
-                    *span,
-                    "fallible `<-?` bind is not yet lowered in M1.1 (deferred to M1.3)",
-                ));
-            }
+        let (pat, fallible, stmt, sspan) = match &init[0] {
+            ast::DoStmt::Bind { pat, term, fallible, span } => (Some(pat), *fallible, term, *span),
             ast::DoStmt::Splice { span, .. } => {
                 return Err(Error::at(
                     *span,
                     "`$(#stmts ...)` splice is only valid inside a quotation",
                 ));
             }
-            ast::DoStmt::Expr { term, span } => (None, term, *span),
+            ast::DoStmt::Expr { term, span } => (None, false, term, *span),
             ast::DoStmt::Let { decls, span: lspan } => {
                 // `let` plus its local block binds one pure group
                 // strictly, in either interpretation (the sequencing
@@ -19588,13 +21361,17 @@ impl Checker {
                         handled: kv.is_some(),
                     },
                 )?;
-                let rest_code = self.elab_do(&mut env2, rest, shape, kv, span)?;
+                let rest_code = self.elab_do_with_mode(&mut env2, mode, rest, shape, kv, span)?;
                 if let Some(g) = &group {
                     self.discharge_group(g, shape, *lspan)?;
                 }
                 return Ok(wrap_lets(binds, rest_code));
             }
         };
+        if fallible || (pat.is_some() && matches!(mode, DoMode::FlatResult | DoMode::FlatOption)) {
+            let pat = pat.expect("fallible bind always has a pattern");
+            return self.elab_flat_fallible_bind(env, mode, pat, stmt, rest, shape, kv, sspan, span);
+        }
         // Refutable patterns need a typed failure operation; the direct,
         // Result and Option bootstrap providers do not supply one
         // (decision D25).
@@ -19608,42 +21385,101 @@ impl Checker {
                 ))
             }
         };
-        // Default direct sequencing (no explicit sequencing provider binder or
-        // `with` override): elaborate directly to strict `Let`, matching the
-        // self-hosted compiler (`Cinch.Infer.check-do-statements`) and avoiding
-        // `SeqDirect.bind` closure splits and polymorphic yield checks.
-        let direct_default = kv.is_none()
-            && self.seq_binders.is_empty()
-            && !env.dicts.iter().any(|(_, c)| c.class == crate::known::DIRECT_SEQUENCING);
-        if direct_default {
-            let risky = self.term_may_dispatch(stmt);
+        // Plain `do` (no sequencing constraint and no local Result/Option/Stm provider):
+        // lower directly to strict `ECore::Let` with zero closures. Even inside
+        // `handle`, non-dispatching statements lower to `ECore::Let` without
+        // wrapping `rest` in a closure.
+        if matches!(mode, DoMode::Plain | DoMode::FlatResult | DoMode::FlatOption) {
             let stmt_ignored = is_ignore_discard(stmt);
-            let (stmt_core, payload) = self.infer(env, stmt)?;
-            let l = self.fresh_local();
-            let mut env2 = env.clone();
-            match &bind_name {
-                Some(n) => {
-                    self.bind_syntax_local(&mut env2, n, l, Scheme::mono(payload), None, sspan)?
-                }
+            match kv {
                 None => {
-                    if !stmt_ignored {
-                        self.check_must_use_discard(&payload, sspan)?;
+                    let risky = self.term_may_dispatch(stmt);
+                    let (stmt_core, payload) = self.infer(env, stmt)?;
+                    let l = self.fresh_local();
+                    let mut env2 = env.clone();
+                    match &bind_name {
+                        Some(n) => {
+                            self.bind_syntax_local(&mut env2, n, l, Scheme::mono(payload), None, sspan)?
+                        }
+                        None => {
+                            if !stmt_ignored {
+                                self.check_must_use_discard(&payload, sspan)?;
+                            }
+                            self.register_obligation(l, "_", None, payload, sspan)
+                        }
                     }
-                    self.register_obligation(l, "_", None, payload, sspan)
+                    self.conts.push(ContFrame {
+                        kind: ContKind::Once,
+                        risky,
+                        consumes_linear: false,
+                    });
+                    self.cont_depth += 1;
+                    let rest_code = self.elab_do_with_mode(&mut env2, mode, rest, shape, None, span);
+                    self.cont_depth -= 1;
+                    let rest_code = rest_code?;
+                    return Ok(ECore::Let(l, Box::new(stmt_core), Box::new(rest_code)));
+                }
+                Some(kv) if !self.term_may_dispatch(stmt) => {
+                    let (stmt_core, payload) = self.infer(env, stmt)?;
+                    let l = self.fresh_local();
+                    let mut env2 = env.clone();
+                    match &bind_name {
+                        Some(n) => {
+                            self.bind_syntax_local(&mut env2, n, l, Scheme::mono(payload), None, sspan)?
+                        }
+                        None => {
+                            if !stmt_ignored {
+                                self.check_must_use_discard(&payload, sspan)?;
+                            }
+                            self.register_obligation(l, "_", None, payload, sspan)
+                        }
+                    }
+                    let rest_code = self.elab_do_with_mode(&mut env2, mode, rest, shape, Some(kv), span)?;
+                    return Ok(ECore::Let(l, Box::new(stmt_core), Box::new(rest_code)));
+                }
+                Some(kv) => {
+                    let rest2 = rest.to_vec();
+                    let shape2 = shape.clone();
+                    let kv2 = kv.clone();
+                    let stmt2 = stmt.clone();
+                    let bname = bind_name.clone();
+                    let mode2 = mode.clone();
+                    return self.bind_cont(
+                        env,
+                        ContKind::Once,
+                        true,
+                        move |this, env, v, payload| {
+                            let mut env2 = env.clone();
+                            match &bname {
+                                Some(n) => {
+                                    this.bind_syntax_local(
+                                        &mut env2,
+                                        n,
+                                        v,
+                                        Scheme::mono(payload),
+                                        None,
+                                        sspan,
+                                    )?;
+                                }
+                                None => {
+                                    if !stmt_ignored {
+                                        this.check_must_use_discard(&payload, sspan)?;
+                                    }
+                                    this.register_obligation(v, "_", None, payload, sspan);
+                                }
+                            }
+                            this.elab_do_with_mode(&mut env2, &mode2, &rest2, &shape2, Some(&kv2), span)
+                        },
+                        move |this, env, k| this.cps(env, &stmt2, k),
+                    );
                 }
             }
-            self.conts.push(ContFrame {
-                kind: ContKind::Once,
-                risky,
-                consumes_linear: false,
-            });
-            self.cont_depth += 1;
-            let rest_code = self.elab_do(&mut env2, rest, shape, None, span);
-            self.cont_depth -= 1;
-            let rest_code = rest_code?;
-            return Ok(ECore::Let(l, Box::new(stmt_core), Box::new(rest_code)));
         }
-        let (bind_core, bind_ty) = self.seq_method(env, ast::SeqKind::Bind, sspan)?;
+        let explicit_class = match mode {
+            DoMode::Class(app) => Some(app),
+            _ => None,
+        };
+        let (bind_core, bind_ty) = self.seq_method_for(env, explicit_class, ast::SeqKind::Bind, sspan)?;
         let bind_ty = self.uni.zonk(&bind_ty);
         // `bind :: M a -> (a ->{ef} M b) ->{ef} M b`: the statement's type,
         // the continuation, and the block's result shape.
@@ -19674,11 +21510,15 @@ impl Checker {
                 ))
             }
         };
-        let kind = match select_provider(&self.seq_binders, sspan)?.class.as_str() {
+        let class_key = match explicit_class {
+            Some(app) => app.class.clone(),
+            None => select_provider(&self.seq_binders, sspan)?.class,
+        };
+        let kind = match class_key.as_str() {
             crate::known::DIRECT_SEQUENCING => ContKind::Once,
             // A transaction runs again whenever an attempt is abandoned,
             // and its continuations with it.
-            STM_SEQUENCING => ContKind::Many,
+            crate::known::STM_SEQUENCING => ContKind::Many,
             // A short-circuiting provider may skip the continuation.
             _ => ContKind::AtMost,
         };
@@ -19706,7 +21546,7 @@ impl Checker {
                 }
                 self.conts.push(ContFrame { kind, risky, consumes_linear: false });
                 self.cont_depth += 1;
-                let rest_code = self.elab_do(&mut env2, rest, shape, None, sp);
+                let rest_code = self.elab_do_with_mode(&mut env2, mode, rest, shape, None, sp);
                 self.cont_depth -= 1;
                 let rest_code = rest_code?;
                 let lam = ECore::Lam { params: vec![l], body: Box::new(rest_code) };
@@ -19725,6 +21565,7 @@ impl Checker {
                 let kv2 = kv.clone();
                 let stmt2 = stmt.clone();
                 let bname = bind_name.clone();
+                let mode2 = mode.clone();
                 self.bind_cont(
                     env,
                     kind,
@@ -19754,7 +21595,7 @@ impl Checker {
                             }
                         }
                         let rest_code =
-                            this.elab_do(&mut env2, &rest2, &shape2, Some(&kv2), sp)?;
+                            this.elab_do_with_mode(&mut env2, &mode2, &rest2, &shape2, Some(&kv2), sp)?;
                         let lam = ECore::Lam { params: vec![l], body: Box::new(rest_code) };
                         let call = if this.captures_current_source_call() {
                             let Ty::Fun(continuation_ty, _, _, result_ty) = &cont_ty else { unreachable!() };
@@ -19769,6 +21610,208 @@ impl Checker {
                 )
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn elab_flat_fallible_bind(
+        &mut self,
+        env: &mut Env,
+        mode: &DoMode,
+        pat: &ast::Pat,
+        stmt: &ast::Term,
+        rest: &[ast::DoStmt],
+        shape: &Ty,
+        kv: Option<&Cont>,
+        sspan: ast::Span,
+        span: ast::Span,
+    ) -> Result<ECore> {
+        check_row_binders(&[pat.clone()])?;
+        let expanded_pat = self.expand_pat(pat)?;
+        if let Some(kv) = kv.filter(|_| self.term_may_dispatch(stmt)) {
+            let rest2 = rest.to_vec();
+            let shape2 = shape.clone();
+            let kv2 = kv.clone();
+            let stmt2 = stmt.clone();
+            let mode2 = mode.clone();
+            return self.bind_cont(
+                env,
+                ContKind::Once,
+                true,
+                move |this, env, v, vty| {
+                    this.elab_flat_fallible_case(
+                        env,
+                        &mode2,
+                        &expanded_pat,
+                        ECore::Var(v),
+                        vty,
+                        &rest2,
+                        &shape2,
+                        Some(&kv2),
+                        sspan,
+                        span,
+                    )
+                },
+                move |this, env, k| this.cps(env, &stmt2, k),
+            );
+        }
+        let (stmt_core, stmt_ty) = self.infer(env, stmt)?;
+        self.elab_flat_fallible_case(
+            env,
+            mode,
+            &expanded_pat,
+            stmt_core,
+            stmt_ty,
+            rest,
+            shape,
+            kv,
+            sspan,
+            span,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn elab_flat_fallible_case(
+        &mut self,
+        env: &mut Env,
+        mode: &DoMode,
+        expanded_pat: &ast::Pat,
+        stmt_core: ECore,
+        stmt_ty: Ty,
+        rest: &[ast::DoStmt],
+        shape: &Ty,
+        kv: Option<&Cont>,
+        sspan: ast::Span,
+        span: ast::Span,
+    ) -> Result<ECore> {
+        let stmt_ty_z = self.uni.zonk(&stmt_ty);
+        let shape_z = self.uni.zonk(shape);
+        let is_result = match mode {
+            DoMode::FlatResult => true,
+            DoMode::FlatOption => false,
+            _ => match self.classify_fallible_ty(&stmt_ty_z) {
+                Some(r) => r,
+                None if matches!(stmt_ty_z, Ty::Meta(_)) => match self.classify_fallible_ty(&shape_z) {
+                    Some(r) => r,
+                    None => {
+                        return Err(Error::at(
+                            sspan,
+                            "cannot infer whether `<-?` binds `Result` or `Option`; add a type annotation",
+                        ));
+                    }
+                },
+                None => {
+                    return Err(Error::at(
+                        sspan,
+                        crate::diagnostic!("`<-?` requires `Result` or `Option`, found {}", stmt_ty_z),
+                    ));
+                }
+            },
+        };
+        let hint = match (&stmt_ty_z, &shape_z) {
+            (Ty::Adt(..), _) => Some(&stmt_ty_z),
+            (_, Ty::Adt(..)) => Some(&shape_z),
+            _ => None,
+        };
+        let (info, ok_ctor, err_ctor) = self.resolve_flat_fallible_type(is_result, hint, sspan)?;
+        let (ret_type_args, err_var_name) = if is_result {
+            let err_ty = self.uni.fresh();
+            let in_ok_ty = self.uni.fresh();
+            let out_ok_ty = self.uni.fresh();
+            let expected_stmt = Ty::Adt(
+                info.identity.clone().into(),
+                vec![err_ty.clone(), in_ok_ty],
+            );
+            self.uni
+                .unify(&stmt_ty_z, &expected_stmt)
+                .map_err(|m| Error::at(sspan, m))?;
+            let expected_ret = Ty::Adt(
+                info.identity.clone().into(),
+                vec![err_ty.clone(), out_ok_ty.clone()],
+            );
+            self.unify_arg(&expected_ret, shape)
+                .map_err(|m| Error::at(sspan, m))?;
+            let ename = ast::Name::new(format!("$do_err_{}", self.param_counter), sspan);
+            self.param_counter += 1;
+            (vec![err_ty, out_ok_ty], Some(ename))
+        } else {
+            let in_some_ty = self.uni.fresh();
+            let out_some_ty = self.uni.fresh();
+            let expected_stmt = Ty::Adt(info.identity.clone().into(), vec![in_some_ty]);
+            self.uni
+                .unify(&stmt_ty_z, &expected_stmt)
+                .map_err(|m| Error::at(sspan, m))?;
+            let expected_ret = Ty::Adt(info.identity.clone().into(), vec![out_some_ty.clone()]);
+            self.unify_arg(&expected_ret, shape)
+                .map_err(|m| Error::at(sspan, m))?;
+            (vec![out_some_ty], None)
+        };
+        let stmt_ty_final = self.uni.zonk(&stmt_ty_z);
+        let ok_pat = ast::Pat::Con(
+            Self::ctor_con_path(&ok_ctor, sspan),
+            vec![expanded_pat.clone()],
+            sspan,
+        );
+        let err_pat_args = match &err_var_name {
+            Some(n) => vec![ast::Pat::Var(n.clone(), sspan)],
+            None => Vec::new(),
+        };
+        let err_pat = ast::Pat::Con(Self::ctor_con_path(&err_ctor, sspan), err_pat_args, sspan);
+        let sloc = self.fresh_local();
+        self.note_local_ty(sloc, &stmt_ty_final);
+        self.note_value_alias(sloc, &stmt_core);
+        let rows = vec![
+            Row {
+                proof: None,
+                pats: vec![ok_pat],
+                guard: None,
+                guard_locals: &[],
+                body: RowBody::DoRest {
+                    mode: mode.clone(),
+                    stmts: rest.to_vec(),
+                    ret_ty: shape.clone(),
+                    kv: kv.cloned(),
+                    span,
+                },
+                env: env.clone(),
+                idx: 0,
+                consumed: Vec::new(),
+                weight: None,
+                guard_weight: None,
+            },
+            Row {
+                proof: None,
+                pats: vec![err_pat],
+                guard: None,
+                guard_locals: &[],
+                body: RowBody::EarlyReturn {
+                    ctor_gid: fn_id(&err_ctor.module, &err_ctor.name),
+                    type_args: ret_type_args,
+                    payload_var: err_var_name,
+                    ret_ty: shape.clone(),
+                    kv: kv.cloned(),
+                    span: sspan,
+                },
+                env: env.clone(),
+                idx: 1,
+                consumed: Vec::new(),
+                weight: None,
+                guard_weight: None,
+            },
+        ];
+        let case_expected = if kv.is_some() {
+            self.uni.fresh()
+        } else {
+            shape.clone()
+        };
+        let case_core = self.compile_rows(
+            rows,
+            vec![ECore::Var(sloc)],
+            vec![stmt_ty_final],
+            &case_expected,
+            sspan,
+            &CoveragePath::Root("a `<-?` bind"),
+        )?;
+        Ok(ECore::Let(sloc, Box::new(stmt_core), Box::new(case_core)))
     }
 }
 
@@ -19798,6 +21841,7 @@ impl Checker {
         Vec<Option<LocalId>>,
         bool,
         Option<EvHandlerInfo>,
+        EffRow,
     )> {
         let span = h.span;
         let head = self.effect_head(&h.effect, true)?;
@@ -19824,7 +21868,7 @@ impl Checker {
             }
             clause_names.push(clause.op.text.clone());
         }
-        let (region_param, type_param, ops, op_multishot) = {
+        let (region_param, type_param, ops, op_multishot, is_direct) = {
             let e = self.effects.get(&head).ok_or_else(|| {
                 Error::at(h.effect.span(), format!("unknown effect {head}"))
             })?;
@@ -19833,6 +21877,7 @@ impl Checker {
                 e.type_param.clone(),
                 e.ops.clone(),
                 e.op_multishot.clone(),
+                e.is_direct,
             )
         };
         let label = if region_param.is_some() {
@@ -19873,11 +21918,10 @@ impl Checker {
         let input = self.uni.fresh();
         let output = self.uni.fresh();
         if let Some(kv) = out_cont {
-            self.uni
-                .unify(&output, &kv.ty)
-                .map_err(|m| Error::at(span, m))?;
+            self.flow_cont_exact(kv, &output, span)?;
         }
         let mut clause_eff = EffRow::pure();
+        let k_eff = self.uni.fresh_row();
         let mut closures: Vec<ECore> = Vec::new();
         let mut ev_closures: Vec<ECore> = Vec::new();
         // Each clause closure's type, the clause tuple's instantiation: its
@@ -19919,6 +21963,7 @@ impl Checker {
                 .map_err(|m| Error::plain(m))?;
             ECore::Lam { params: vec![x], body: Box::new(body) }
         } else {
+            self.note_local_ty(x, &input);
             self.uni
                 .unify(&input, &output)
                 .map_err(|m| Error::at(span, m))?;
@@ -20018,6 +22063,12 @@ impl Checker {
                 ty = cod;
             }
             if !saw_label {
+                if let Ty::Thunk { inner, .. } = self.uni.zonk(&ty) {
+                    saw_label = true;
+                    ty = *inner;
+                }
+            }
+            if !saw_label {
                 return Err(Error::at(
                     slot_clause.span,
                     format!("clause for {op_name} has too few patterns"),
@@ -20026,11 +22077,11 @@ impl Checker {
             let op_arg_tys = param_tys.clone();
             // Everything past the label arrow is the operation's result.
             let result = ty;
-            let k_ty = Ty::fun(result, output.clone());
+            let k_ty = Ty::fun_mult(result, Mult::Many, k_eff.clone(), output.clone());
             param_tys.push(k_ty.clone());
             let k_mult = if is_multishot { Mult::Many } else { Mult::Aff };
             let k = match &slot_clause.resume {
-                Some(kn) => {
+                Some(kn) if kn.text != "_" => {
                     let kl = self.fresh_local();
                     self.bind_syntax_local(
                         &mut env3,
@@ -20043,9 +22094,9 @@ impl Checker {
                     params.push(kl);
                     Some(kl)
                 }
-                None => {
+                _ => {
                     // The resumption slot exists even when the clause
-                    // cannot continue the computation.
+                    // cannot continue the computation (or discards via `resume _`).
                     let kl = self.fresh_local();
                     self.register_obligation(
                         kl,
@@ -20158,6 +22209,14 @@ impl Checker {
             }
         }
         let n = closures.len();
+        if is_direct && (abort_mask != 0 || capture_mask != 0 || any_multishot || k_escapes || !all_exact_once) {
+            return Err(Error::at(
+                span,
+                format!(
+                    "handler for `#[direct]` effect `{head}` must be tail-resumptive (every operation clause must resume `k` once in tail position without aborting or capturing)"
+                ),
+            ));
+        }
         let gid = self.tuple_ctor(n, span)?;
         let core = app_spine(ECore::Ctor(gid.clone(), clause_tys.clone()), closures);
         let ev_handler = if all_evidence {
@@ -20181,7 +22240,7 @@ impl Checker {
             eff: Box::new(clause_eff),
             resumption: Mult::Flex,
         };
-        Ok((core, ty, k_binders, true, ev_handler))
+        Ok((core, ty, k_binders, true, ev_handler, k_eff))
     }
 
     fn handler_value(
@@ -20189,8 +22248,25 @@ impl Checker {
         env: &mut Env,
         h: &ast::HandlerExpr,
     ) -> Result<(ECore, Ty)> {
-        let (core, ty, _, _, _) = self.handler_value_full(env, h, None)?;
+        let (core, ty, _, _, _, _) = self.handler_value_full(env, h, None)?;
         Ok((core, ty))
+    }
+
+    fn constrain_handler_resumption_row(
+        &mut self,
+        k_eff: &EffRow,
+        remaining: &EffRow,
+        span: ast::Span,
+    ) -> Result<()> {
+        let rem_r = self.uni.resolve_row(remaining);
+        let k_r = self.uni.resolve_row(k_eff);
+        let (_, rem_only) = self.uni.split_rows(&k_r, &rem_r);
+        self.uni
+            .unify_rows(
+                &EffRow { labels: Vec::new(), tail: k_r.tail },
+                &EffRow { labels: rem_only, tail: rem_r.tail },
+            )
+            .map_err(|m| Error::at(span, m))
     }
 
     /// `handle e with h`: tail-resumptive and/or abortive inline handlers lower
@@ -20204,11 +22280,12 @@ impl Checker {
         kv: Option<&Cont>,
     ) -> Result<(ECore, Ty)> {
         let span = h_term.span();
-        let (hcore, hty, k_binders, flexible, ev_handler) = if let ast::Term::Handler(h) = h_term {
-            self.handler_value_full(env, h, kv)?
+        let (hcore, hty, k_binders, flexible, ev_handler, k_eff) = if let ast::Term::Handler(h) = h_term {
+            let (c, t, kb, fl, ev, ke) = self.handler_value_full(env, h, kv)?;
+            (c, t, kb, fl, ev, Some(ke))
         } else {
             let (core, ty) = self.infer(env, h_term)?;
-            (core, ty, Vec::new(), false, None)
+            (core, ty, Vec::new(), false, None, None)
         };
         let (label, input, output, clause_eff) = match self.uni.zonk(&hty) {
             Ty::Handler { label, input, output, eff, .. } => {
@@ -20222,9 +22299,7 @@ impl Checker {
             }
         };
         if let Some(kv) = kv {
-            self.uni
-                .unify(&output, &kv.ty)
-                .map_err(|m| Error::at(span, m))?;
+            self.flow_cont_exact(kv, &output, span)?;
         }
         // Evidence-passing path: all inline handlers (< 64 ops), including
         // tail-resumptive, abortive, non-tail-resumptive, and multi-shot,
@@ -20295,6 +22370,9 @@ impl Checker {
                     }
                 }
                 let remaining = EffRow { labels: remaining_labels, tail: resolved.tail };
+                if let Some(ke) = &k_eff {
+                    self.constrain_handler_resumption_row(ke, &remaining, span)?;
+                }
                 self.perform(&remaining)?;
                 self.perform(&clause_eff)?;
                 let zonked_label = self.zonk_label(&label);
@@ -20356,7 +22434,7 @@ impl Checker {
         self.cont_depth += 1;
         let kv0_local = self.fresh_local();
         self.note_local_class(kv0_local, Class::Obj);
-        let kv0 = Cont { kv: kv0_local, ty: input.clone(), frame: prompt_frame };
+        let kv0 = Cont { kv: kv0_local, ty: input.clone(), frame: prompt_frame, synth: None };
         self.extents.push(HandlerExtent {
             label: (*label).clone(),
             vtable: hv,
@@ -20410,6 +22488,9 @@ impl Checker {
                 ));
             }
         }
+        if let Some(ke) = &k_eff {
+            self.constrain_handler_resumption_row(ke, &pe, span)?;
+        }
         self.perform(&pe)?;
         self.perform(&clause_eff)?;
         let prompt = ECore::Lam { params: vec![pv], body: Box::new(prompt_body) };
@@ -20456,7 +22537,7 @@ impl Checker {
     }
 
     fn label_may_abort(&self, label: &EffLabel) -> bool {
-        if label.head.as_str() == "Effect.Throw.Throw" {
+        if label.head.as_str() == "effect/throw.Throw" {
             return true;
         }
         if self.active_abort_labels.iter().any(|l| l.head == label.head) {
@@ -20466,11 +22547,18 @@ impl Checker {
             return false;
         }
         // Any user algebraic effect not handled by an enclosing statically
-        // exact-once inline handler may abort or capture its continuation.
-        if self.effects.contains_key(label.head.as_str()) {
+        // exact-once inline handler may abort or capture its continuation
+        // unless declared `#[direct]` without aborting/multishot operations.
+        let short = Checker::effect_short_head(&label.head);
+        if self
+            .effects
+            .get(label.head.as_str())
+            .or_else(|| self.effects.get(short))
+            .is_some_and(|info| !info.is_direct)
+        {
             return true;
         }
-        false
+        self.label_is_aborting_or_multishot(&label.head)
     }
 
     fn is_local_consumed_so_far(&self, l: LocalId) -> bool {
@@ -20652,7 +22740,51 @@ impl Checker {
         kind: ast::SeqKind,
         span: ast::Span,
     ) -> Result<(ECore, Ty)> {
-        let class = select_provider(&self.seq_binders, span)?;
+        let local_mode = self
+            .local_seq_mode
+            .as_ref()
+            .filter(|(_, d)| *d == self.lam_depth)
+            .map(|(m, _)| m.clone());
+        match local_mode {
+            Some(DoMode::Plain) if kind == ast::SeqKind::Pure => {
+                let a = self.uni.fresh();
+                let x = self.fresh_local();
+                self.note_local_ty(x, &a);
+                let lam = ECore::Lam {
+                    params: vec![x],
+                    body: Box::new(ECore::Var(x)),
+                };
+                return Ok((lam, Ty::fun(a.clone(), a)));
+            }
+            Some(DoMode::FlatResult) if kind == ast::SeqKind::Pure => {
+                let (_, ok_v, _) = self.resolve_flat_fallible_type(true, None, span)?;
+                let (ty, _ctx, _val, ptys) = self.instantiate_at(&ok_v.scheme);
+                return Ok((ECore::Ctor(fn_id(&ok_v.module, &ok_v.name), ptys), ty));
+            }
+            Some(DoMode::FlatOption) if kind == ast::SeqKind::Pure => {
+                let (_, some_v, _) = self.resolve_flat_fallible_type(false, None, span)?;
+                let (ty, _ctx, _val, ptys) = self.instantiate_at(&some_v.scheme);
+                return Ok((ECore::Ctor(fn_id(&some_v.module, &some_v.name), ptys), ty));
+            }
+            Some(DoMode::Class(app)) => {
+                return self.seq_method_for(env, Some(&app), kind, span);
+            }
+            _ => {}
+        }
+        self.seq_method_for(env, None, kind, span)
+    }
+
+    fn seq_method_for(
+        &mut self,
+        env: &mut Env,
+        explicit: Option<&ClassApp>,
+        kind: ast::SeqKind,
+        span: ast::Span,
+    ) -> Result<(ECore, Ty)> {
+        let class = match explicit {
+            Some(app) => app.clone(),
+            None => select_provider(&self.seq_binders, span)?,
+        };
         // The selection is a class key, the declaring identity: it is
         // looked up as one, never re-resolved as a spelling in this scope.
         let sig = self
@@ -20678,6 +22810,13 @@ impl Checker {
                 )
             })?;
         let (ty, ctx, _, ptys) = self.instantiate_at(&mscheme);
+        if let Some(first_c) = ctx.first() {
+            if first_c.class.class == class.class && first_c.class.args.len() == class.args.len() {
+                for (a, b) in first_c.class.args.iter().zip(class.args.iter()) {
+                    self.uni.unify(a, b).map_err(|m| Error::at(span, m))?;
+                }
+            }
+        }
         let mut holes = Vec::new();
         for constraint in &ctx {
             let id = self.new_context_want(constraint, span, env);
@@ -20706,6 +22845,16 @@ impl Checker {
     fn is_provider_pure(&self, env: &Env, name: &ast::Name) -> bool {
         if name.source_spelling() != "pure" || name.local_binding().is_some() || name.resolved_binding().is_some() {
             return false;
+        }
+        if name.scoped_reference().is_none()
+            && env.lookup(&name.text).is_none()
+            && self.constraint_pure(env).is_none()
+            && self
+                .local_seq_mode
+                .as_ref()
+                .is_some_and(|(_, d)| *d == self.lam_depth)
+        {
+            return true;
         }
         let value = if let Some(scope) = name.scoped_reference() {
             self.scoped_values(scope).into_iter().next()
@@ -20784,10 +22933,20 @@ impl Checker {
         let target = Self::subst_class(&inst.target, &substitution);
         let mut args = Vec::new();
         if inst.base {
-            if inst.module != self.current_module {
+            if !self.is_ancestor_module(&inst.module, &self.current_module) {
                 return Err(Error::at(path.span(), "a parameterized module's dictionary needs its instantiated module"));
             }
-            args.extend(self.cur_mod_params.iter().map(|(_, local, _)| ECore::Var(*local)));
+            let take_n = self
+                .module_params
+                .get(&inst.module)
+                .map(|p| p.len())
+                .unwrap_or(self.cur_mod_params.len());
+            args.extend(
+                self.cur_mod_params
+                    .iter()
+                    .take(take_n)
+                    .map(|(_, local, _)| ECore::Var(*local)),
+            );
         }
         for item in &inst.ctx {
             match item {
@@ -20802,7 +22961,7 @@ impl Checker {
         Ok(Some((ECore::InstDict(inst.base_id, args, actuals, true), ty)))
     }
 
-    /// Bind a capability name to a value of type `Io r` (decision D21):
+    /// Bind a capability name to a value of type `Runtime r` or user capability:
     /// the binder is both a term-level value and a solver-visible provider.
     fn bind_capability(
         &mut self,
@@ -20814,7 +22973,7 @@ impl Checker {
     ) -> Result<(LocalId, ECore, Option<String>)> {
         let z = self.uni.zonk(&ty);
         if let Ty::Adt(class, args) = &z {
-            if class != "Io" && self.class_sigs.get(class.as_str()).is_some_and(|sigs| sigs.iter().any(|sig| sig.params.len() == args.len())) {
+            if class != "Runtime" && self.class_sigs.get(class.as_str()).is_some_and(|sigs| sigs.iter().any(|sig| sig.params.len() == args.len())) {
                 let local = self.fresh_local();
                 self.note_local_ty(local, &z);
                 self.bind_syntax_local(env, &name, local, Scheme::mono(z.clone()), Some(Mult::Many), span)?;
@@ -20830,7 +22989,7 @@ impl Checker {
             }
         }
         let region = match &z {
-            Ty::Adt(n, args) if n == "Io" && args.len() == 1 => match &args[0] {
+            Ty::Adt(n, args) if n == "Runtime" && args.len() == 1 => match &args[0] {
                 Ty::Region(r) => r.clone(),
                 other => {
                     return Err(Error::at(
@@ -20847,7 +23006,7 @@ impl Checker {
                     return Err(Error::at(
                         span,
                         format!(
-                            "supply {} must have type `Io r` or another checked signature, got an integer literal",
+                            "supply {} must have type `Runtime r` or another checked signature, got an integer literal",
                             name.text
                         ),
                     ));
@@ -20855,7 +23014,7 @@ impl Checker {
                 let r = self.fresh_region();
                 self.uni.note_flex_region(&r);
                 self.uni
-                    .unify(&ty, &Ty::Adt("Io".into(), vec![Ty::Region(r.clone().into())]))
+                    .unify(&ty, &Ty::Adt("Runtime".into(), vec![Ty::Region(r.clone().into())]))
                     .map_err(|m| Error::at(span, m))?;
                 r.into()
             }
@@ -20863,7 +23022,7 @@ impl Checker {
                 return Err(Error::at(
                     span,
                     crate::diagnostic!(
-                        "supply {} must have type `Io r` or another checked signature, got {}",
+                        "supply {} must have type `Runtime r` or another checked signature, got {}",
                         name.text, other
                     ),
                 ))
@@ -20874,12 +23033,12 @@ impl Checker {
             env,
             &name,
             l,
-            Scheme::mono(Ty::Adt("Io".into(), vec![Ty::Region(region.clone())])),
+            Scheme::mono(Ty::Adt("Runtime".into(), vec![Ty::Region(region.clone())])),
             Some(Mult::Many),
             span,
         )?;
         env.dicts
-            .push((l, ClassApp { class: "Io".into(), args: vec![Ty::Region(region.clone())] }));
+            .push((l, ClassApp { class: "Runtime".into(), args: vec![Ty::Region(region.clone())] }));
         if let Some(binding) = name.local_binding() {
             env.syntax_dictionaries.insert(binding.clone(), l);
         }
@@ -20907,147 +23066,530 @@ impl Checker {
         }
         Ok(())
     }
+}
 
-    /// `f @{io = e}`: explicit capability supplies at a call (decision
-    /// D21). Named capability parameters take the supplies; the rest are
-    /// solved as usual.
-    fn cap_apply(
+enum HeadInst<'a> {
+    TypeArg(&'a ast::TypeArg, ast::Span),
+    Named(&'a [(ast::Name, ast::CapSupplyVal)], ast::Span),
+}
+
+fn peel_head_insts(mut term: &ast::Term) -> (&ast::Term, Vec<HeadInst<'_>>) {
+    let mut insts = Vec::new();
+    loop {
+        match term {
+            ast::Term::TypeApp(head, arg, span) => {
+                insts.push(HeadInst::TypeArg(arg, *span));
+                term = head;
+            }
+            ast::Term::CapApply { head, supplies, span } => {
+                insts.push(HeadInst::Named(supplies, *span));
+                term = head;
+            }
+            _ => break,
+        }
+    }
+    insts.reverse();
+    (term, insts)
+}
+
+impl Checker {
+    fn explicit_scope_vars(&self) -> (Vec<String>, StageTypeBindings, Vec<String>) {
+        let scope = self.body_annotation_scope.clone();
+        let mut vars: Vec<String> = Vec::new();
+        for k in scope.types.keys().chain(scope.rows.keys()).chain(scope.regions.keys()) {
+            if !vars.contains(k) {
+                vars.push(k.clone());
+            }
+        }
+        for k in self.cur_tparams.iter().chain(self.active_regions.iter()).chain(self.caller_regions.iter()) {
+            if !vars.contains(k) {
+                vars.push(k.clone());
+            }
+        }
+        let regions_list: Vec<String> = scope.regions.keys().cloned()
+            .chain(self.active_regions.iter().cloned())
+            .chain(self.caller_regions.iter().cloned())
+            .collect();
+        (vars, scope, regions_list)
+    }
+
+    fn conv_explicit_type_expr(&self, ast_ty: &ast::Type, expect: &ParamKind, _span: ast::Span) -> Result<Ty> {
+        let (vars, scope, regions_list) = self.explicit_scope_vars();
+        if matches!(expect, ParamKind::Type) {
+            if let ast::Type::Var(n, _) = ast_ty {
+                if (scope.regions.contains_key(&n.text)
+                    || self.active_regions.contains(&n.text)
+                    || self.caller_regions.contains(&n.text))
+                    && !scope.types.contains_key(&n.text)
+                {
+                    return Err(Error::at(n.span, format!("expected a type, got region `{}`", n.text)));
+                }
+                if scope.rows.contains_key(&n.text) && !scope.types.contains_key(&n.text) {
+                    return Err(Error::at(n.span, format!("expected a type, got effect row `{}`", n.text)));
+                }
+            }
+        }
+        let raw = match expect {
+            ParamKind::Val(carrier) => Ty::Idx(Box::new(self.conv_idx(ast_ty, &vars, carrier)?)),
+            ParamKind::Prop => Ty::Prp(Box::new(self.conv_pred_former(ast_ty, &vars)?)),
+            _ => self.conv_kind(ast_ty, &vars, Some(expect))?,
+        };
+        let regionized = crate::types::regionize(&raw, &regions_list);
+        Ok(Self::subst_namespaces_rows(
+            &regionized,
+            &scope.types,
+            &scope.rows,
+            &HashMap::new(),
+            &scope.regions,
+            &scope.evidence,
+        ))
+    }
+
+    fn conv_explicit_row_expr(&self, ast_row: &ast::EffectRow, _span: ast::Span) -> Result<EffRow> {
+        let (vars, scope, _regions_list) = self.explicit_scope_vars();
+        let row = self.conv_row(ast_row, &vars)?;
+        Ok(subst_row_exprs(
+            &row,
+            &scope.types,
+            &scope.rows,
+            &HashMap::new(),
+            &scope.regions,
+            &scope.evidence,
+        ))
+    }
+
+    fn conv_explicit_quant_arg(
+        &self,
+        slot: QuantSlot,
+        q_name: &str,
+        scheme: &Scheme,
+        arg: &ast::TypeArg,
+        span: ast::Span,
+    ) -> Result<Option<ExplicitQuantArg>> {
+        let ast_ty = match arg {
+            ast::TypeArg::Wild(_) => return Ok(None),
+            ast::TypeArg::Ty(t) => t,
+        };
+        match slot {
+            QuantSlot::Row(_) => {
+                match ast_ty {
+                    ast::Type::Comp(r, inner, _) if matches!(inner.as_ref(), ast::Type::Unit(_)) => {
+                        Ok(Some(ExplicitQuantArg::Row(self.conv_explicit_row_expr(r, span)?)))
+                    }
+                    ast::Type::Var(n, vs) => {
+                        let r = ast::EffectRow {
+                            labels: Vec::new(),
+                            label_tys: Vec::new(),
+                            tail: Some(n.clone()),
+                            span: *vs,
+                        };
+                        Ok(Some(ExplicitQuantArg::Row(self.conv_explicit_row_expr(&r, span)?)))
+                    }
+                    other => Err(Error::at(
+                        other.span(),
+                        format!("expected an effect row for row parameter `{q_name}`"),
+                    )),
+                }
+            }
+            QuantSlot::Region(_) => {
+                if let ast::Type::Comp(r, inner, _) = ast_ty {
+                    if matches!(inner.as_ref(), ast::Type::Unit(_)) {
+                        return Err(Error::at(
+                            r.span,
+                            format!("expected a region for `{q_name}`, got an effect row"),
+                        ));
+                    }
+                }
+                let ty = self.conv_explicit_type_expr(ast_ty, &ParamKind::Region, span)?;
+                match ty {
+                    Ty::Region(r) => Ok(Some(ExplicitQuantArg::Region(r.to_string()))),
+                    _ => Err(Error::at(ast_ty.span(), format!("expected a region for `{q_name}`"))),
+                }
+            }
+            QuantSlot::Type(_) => {
+                if let ast::Type::Comp(r, inner, _) = ast_ty {
+                    if matches!(inner.as_ref(), ast::Type::Unit(_)) {
+                        return Err(Error::at(
+                            r.span,
+                            format!("expected a type of kind `Type` for `{q_name}`, got an effect row"),
+                        ));
+                    }
+                }
+                let ty = self.conv_explicit_type_expr(ast_ty, &ParamKind::Type, span)?;
+                Ok(Some(ExplicitQuantArg::Type(ty)))
+            }
+            QuantSlot::Con(ci) => {
+                let want_arity = scheme.con_params.get(ci).map(|(_, a)| *a).unwrap_or(0);
+                if let ast::Type::Comp(r, inner, _) = ast_ty {
+                    if matches!(inner.as_ref(), ast::Type::Unit(_)) {
+                        return Err(Error::at(
+                            r.span,
+                            format!("expected a type constructor for `{q_name}`, got an effect row"),
+                        ));
+                    }
+                }
+                let ty = self.conv_explicit_type_expr(ast_ty, &ParamKind::Con(want_arity), span)?;
+                Ok(Some(ExplicitQuantArg::Type(ty)))
+            }
+            QuantSlot::Idx(ii) => {
+                if let ast::Type::Comp(r, inner, _) = ast_ty {
+                    if matches!(inner.as_ref(), ast::Type::Unit(_)) {
+                        return Err(Error::at(
+                            r.span,
+                            format!("expected an index argument for `{q_name}`, got an effect row"),
+                        ));
+                    }
+                }
+                let expect = match scheme.idx_params.get(ii) {
+                    Some(IxParam::Val(_, carrier)) => ParamKind::Val(carrier.clone()),
+                    Some(IxParam::Prop(_)) => ParamKind::Prop,
+                    None => ParamKind::Type,
+                };
+                let ty = self.conv_explicit_type_expr(ast_ty, &expect, span)?;
+                Ok(Some(ExplicitQuantArg::Type(ty)))
+            }
+            QuantSlot::Val(vi) => {
+                if let ast::Type::Comp(r, inner, _) = ast_ty {
+                    if matches!(inner.as_ref(), ast::Type::Unit(_)) {
+                        return Err(Error::at(
+                            r.span,
+                            format!("expected an index value for `{q_name}`, got an effect row"),
+                        ));
+                    }
+                }
+                let carrier = scheme.val_params.get(vi).map(|(_, c)| c.clone()).unwrap_or(Ty::Nat);
+                let ty = self.conv_explicit_type_expr(ast_ty, &ParamKind::Val(carrier), span)?;
+                Ok(Some(ExplicitQuantArg::Type(ty)))
+            }
+            QuantSlot::Prop(_) => {
+                if let ast::Type::Comp(r, inner, _) = ast_ty {
+                    if matches!(inner.as_ref(), ast::Type::Unit(_)) {
+                        return Err(Error::at(
+                            r.span,
+                            format!("expected a proposition for `{q_name}`, got an effect row"),
+                        ));
+                    }
+                }
+                let ty = self.conv_explicit_type_expr(ast_ty, &ParamKind::Prop, span)?;
+                Ok(Some(ExplicitQuantArg::Type(ty)))
+            }
+        }
+    }
+
+    fn resolve_scheme_insts<'a>(
+        &self,
+        env: &Env,
+        scheme: &Scheme,
+        insts: &'a [HeadInst<'a>],
+        target_name: &str,
+        span: ast::Span,
+    ) -> Result<(Vec<Option<ExplicitQuantArg>>, Vec<(String, &'a ast::Term, ast::Span)>, usize)> {
+        let (slots, caps, consumed) =
+            self.resolve_scheme_insts_at(env, scheme, insts, 0, target_name, span)?;
+        Ok((
+            slots,
+            caps.into_iter().map(|(_, n, tm, sp)| (n, tm, sp)).collect(),
+            consumed,
+        ))
+    }
+
+    fn resolve_scheme_insts_at<'a>(
+        &self,
+        _env: &Env,
+        scheme: &Scheme,
+        insts: &'a [HeadInst<'a>],
+        base_offset: usize,
+        target_name: &str,
+        _span: ast::Span,
+    ) -> Result<(
+        Vec<Option<ExplicitQuantArg>>,
+        Vec<(usize, String, &'a ast::Term, ast::Span)>,
+        usize,
+    )> {
+        if insts.is_empty() {
+            return Ok((Vec::new(), Vec::new(), 0));
+        }
+        let synced;
+        let qs = if scheme.quantifiers.is_empty() {
+            synced = scheme.clone().sync_legacy_quantifiers();
+            &synced.quantifiers
+        } else {
+            &scheme.quantifiers
+        };
+        let has_caps = scheme.ctx.iter().any(|(_, c)| self.is_capability(&c.class));
+        if qs.is_empty() && !has_caps {
+            return Ok((Vec::new(), Vec::new(), 0));
+        }
+        let mut explicit_slots: Vec<Option<ExplicitQuantArg>> = vec![None; qs.len()];
+        let mut bound = vec![false; qs.len()];
+        let mut cap_supplies: Vec<(usize, String, &'a ast::Term, ast::Span)> = Vec::new();
+        let mut pos = 0usize;
+        let mut consumed = 0usize;
+        let inner_is_poly = matches!(scheme.ty, Ty::Forall(_) | Ty::Qual(..));
+        for (idx, inst) in insts.iter().enumerate() {
+            match inst {
+                HeadInst::TypeArg(arg, sp) => {
+                    while pos < qs.len() && (qs[pos].specificity == ast::Specificity::Inferred || bound[pos]) {
+                        pos += 1;
+                    }
+                    if pos >= qs.len() {
+                        break;
+                    }
+                    let val = self.conv_explicit_quant_arg(qs[pos].slot, &qs[pos].name, scheme, arg, *sp)?;
+                    explicit_slots[pos] = val;
+                    bound[pos] = true;
+                    pos += 1;
+                    consumed = idx + 1;
+                }
+                HeadInst::Named(supplies, _sp) => {
+                    let all_unknown = supplies.iter().all(|(sn, _)| {
+                        !qs.iter().any(|q| q.name == sn.text || crate::types::skolem_spelling(&q.name) == sn.text)
+                            && !scheme.ctx.iter().any(|(n, c)| *n == sn.text && self.is_capability(&c.class))
+                    });
+                    if all_unknown && inner_is_poly {
+                        break;
+                    }
+                    for (sn, val) in *supplies {
+                        if let Some(q_idx) = qs.iter().position(|q| {
+                            q.name == sn.text || crate::types::skolem_spelling(&q.name) == sn.text
+                        }) {
+                            if bound[q_idx] {
+                                return Err(Error::at(
+                                    sn.span,
+                                    format!("duplicate explicit type argument for `{}` on `{target_name}`", sn.text),
+                                ));
+                            }
+                            let ty_ast = val.as_type().ok_or_else(|| {
+                                Error::at(
+                                    sn.span,
+                                    format!("type parameter `{}` expects a type/row/region argument, got a term", sn.text),
+                                )
+                            })?;
+                            let conv = self.conv_explicit_quant_arg(
+                                qs[q_idx].slot,
+                                &qs[q_idx].name,
+                                scheme,
+                                &ast::TypeArg::Ty(ty_ast.clone()),
+                                sn.span,
+                            )?;
+                            explicit_slots[q_idx] = conv;
+                            bound[q_idx] = true;
+                        } else if scheme.ctx.iter().any(|(n, c)| *n == sn.text && self.is_capability(&c.class)) {
+                            if cap_supplies.iter().any(|(_, n, _, _)| n == &sn.text) {
+                                return Err(Error::at(
+                                    sn.span,
+                                    format!("duplicate capability supply for `{}` on `{target_name}`", sn.text),
+                                ));
+                            }
+                            let tm = val.as_term().ok_or_else(|| {
+                                Error::at(
+                                    sn.span,
+                                    format!("capability parameter `{}` expects a value term", sn.text),
+                                )
+                            })?;
+                            cap_supplies.push((base_offset + idx, sn.text.clone(), tm, sn.span));
+                        } else {
+                            return Err(Error::at(
+                                sn.span,
+                                format!("{target_name} has no type or capability parameter `{}`", sn.text),
+                            ));
+                        }
+                    }
+                    consumed = idx + 1;
+                }
+            }
+        }
+        Ok((explicit_slots, cap_supplies, consumed))
+    }
+
+    fn apply_remaining_insts(
         &mut self,
         env: &mut Env,
-        head: &ast::Term,
-        supplies: &[(ast::Name, ast::Term)],
+        core: ECore,
+        ty: Ty,
+        insts: &[HeadInst<'_>],
+        had_outer_poly: bool,
         span: ast::Span,
     ) -> Result<(ECore, Ty)> {
-        if let ast::Term::Var(p) = head {
-            if p.quals.is_empty() {
-                if let Some((local, scheme)) = env.lookup(&p.name.text) {
-                    if scheme.params.is_empty() && scheme.ctx.is_empty() {
-                        if let Ty::Qual(ctx, inner) = self.uni.zonk(&scheme.ty) {
-                            self.note_use(local, p.span(), &[], &env.dicts)?;
+        self.apply_remaining_insts_caps(env, core, ty, insts, 0, had_outer_poly, span, &HashMap::new())
+    }
+
+    fn apply_remaining_insts_caps(
+        &mut self,
+        env: &mut Env,
+        mut core: ECore,
+        mut ty: Ty,
+        mut insts: &[HeadInst<'_>],
+        mut base_offset: usize,
+        mut had_outer_poly: bool,
+        span: ast::Span,
+        pre_caps: &HashMap<(usize, String), (LocalId, Ty, ast::Span)>,
+    ) -> Result<(ECore, Ty)> {
+        while !insts.is_empty() {
+            ty = self.uni.zonk(&ty);
+            match ty {
+                Ty::Forall(scheme) => {
+                    let (explicit_slots, _cap_supplies, consumed) =
+                        self.resolve_scheme_insts_at(env, &scheme, insts, base_offset, "<polytype>", span)?;
+                    if consumed == 0 && !matches!(scheme.ty, Ty::Forall(_) | Ty::Qual(..)) {
+                        match insts[0] {
+                            HeadInst::TypeArg(_, sp) => {
+                                return Err(Error::at(
+                                    sp,
+                                    format!("too many explicit type arguments for polytype {}", Ty::Forall(scheme)),
+                                ));
+                            }
+                            HeadInst::Named(supplies, _) => {
+                                return Err(Error::at(
+                                    supplies[0].0.span,
+                                    format!("polytype has no type parameter `{}`", supplies[0].0.text),
+                                ));
+                            }
+                        }
+                    }
+                    let (c, t) = self.poly_elim_with(core, &scheme, &explicit_slots);
+                    core = c;
+                    ty = t;
+                    insts = &insts[consumed..];
+                    base_offset += consumed;
+                    had_outer_poly = true;
+                }
+                Ty::Qual(ctx, inner) => {
+                    if let HeadInst::Named(supplies, sp) = insts[0] {
+                        let any_cap = supplies.iter().any(|(sn, _)| {
+                            ctx.iter().any(|(n, c)| *n == sn.text && self.is_capability(&c.class))
+                        });
+                        if any_cap {
                             let mut holes = Vec::new();
                             let mut supplied_bindings = Vec::new();
                             for (n, c) in &ctx {
                                 if self.is_capability(&c.class) {
-                                    if let Some((_, term)) = supplies.iter().find(|(sn, _)| &sn.text == n) {
+                                    if let Some((sn, val)) = supplies.iter().find(|(sn, _)| &sn.text == n) {
+                                        let tm = val.as_term().ok_or_else(|| {
+                                            Error::at(sp, format!("capability parameter `{n}` expects a value term"))
+                                        })?;
                                         let want = Ty::Adt(c.class.clone().into(), c.args.clone());
-                                        let checked = self.check(env, term, &want)?;
-                                        let loc = match checked {
-                                            ECore::Var(loc) => loc,
-                                            expression => {
-                                                let loc = self.fresh_local();
-                                                self.note_local_ty(loc, &want);
-                                                supplied_bindings.push((loc, expression));
-                                                loc
+                                        let loc = if let Some((v_loc, v_ty, v_span)) = pre_caps.get(&(base_offset, n.clone())) {
+                                            self.uni
+                                                .unify(v_ty, &want)
+                                                .map_err(|m| Error::at(*v_span, m))?;
+                                            *v_loc
+                                        } else {
+                                            let checked = self.check(env, tm, &want)?;
+                                            match checked {
+                                                ECore::Var(loc) => loc,
+                                                expression => {
+                                                    let loc = self.fresh_local();
+                                                    self.note_local_ty(loc, &want);
+                                                    supplied_bindings.push((loc, expression));
+                                                    loc
+                                                }
                                             }
                                         };
+                                        let _ = sn;
                                         holes.push(ECore::Var(loc));
                                         continue;
                                     }
                                 }
-                                let id = self.new_want(c.clone(), span, env);
+                                let id = self.new_want(c.clone(), sp, env);
                                 holes.push(ECore::Hole(id));
                             }
                             for (sn, _) in supplies {
                                 if !ctx.iter().any(|(n, c)| sn.text == *n && self.is_capability(&c.class)) {
                                     return Err(Error::at(
                                         sn.span,
-                                        format!("{} has no capability parameter {}", p.name.text, sn.text),
+                                        format!("value has no type or capability parameter `{}`", sn.text),
                                     ));
                                 }
                             }
-                            let core = app_spine(ECore::Var(local), holes);
-                            return Ok((wrap_lets(supplied_bindings, core), *inner));
+                            core = wrap_lets(supplied_bindings, app_spine(core, holes));
+                            ty = *inner;
+                            insts = &insts[1..];
+                            base_offset += 1;
+                            had_outer_poly = true;
+                            continue;
                         }
                     }
+                    let mut holes = Vec::new();
+                    for (_, class) in &ctx {
+                        let id = self.new_want(class.clone(), span, env);
+                        holes.push(ECore::Hole(id));
+                    }
+                    core = app_spine(core, holes);
+                    ty = *inner;
                 }
-            }
-        }
-        let v = match head {
-            ast::Term::Var(p) => self.resolve_var(p, p.span())?,
-            other => {
-                return Err(Error::at(
-                    other.span(),
-                    "explicit capability supplies apply to a named function",
-                ))
-            }
-        };
-        if matches!(v.kind, ValueKind::EffectOp { .. }) {
-            return Err(Error::at(
-                span,
-                format!("effect operation {} must be applied", v.name),
-            ));
-        }
-        if matches!(v.kind, ValueKind::BoolLit(_)) {
-            return Err(Error::at(span, "a boolean literal takes no capability supplies"));
-        }
-        let ((ty, ctx, _, ptys), stage_types) = self.instantiate_scoped(&v.scheme);
-        let mut holes = Vec::new();
-        let mut supplied_bindings = Vec::new();
-        for constraint in &ctx {
-            let (n, c) = (&constraint.name, &constraint.class);
-            if self.is_capability(&c.class) {
-                if let Some((_, term)) = supplies.iter().find(|(sn, _)| &sn.text == n) {
-                    let want = Ty::Adt(c.class.clone().into(), c.args.clone());
-                    let checked = self.check(env, term, &want)?;
-                    let local = match checked {
-                        ECore::Var(local) => local,
-                        expression => {
-                            let local = self.fresh_local(); self.note_local_ty(local, &want);
-                            supplied_bindings.push((local, expression)); local
-                        }
+                other => {
+                    return match insts[0] {
+                        HeadInst::TypeArg(_, sp) => Err(Error::at(
+                            sp,
+                            crate::diagnostic!(
+                                "{} to non-polymorphic value of type {}",
+                                if had_outer_poly {
+                                    "too many explicit type arguments applied"
+                                } else {
+                                    "cannot apply explicit type argument"
+                                },
+                                other
+                            ),
+                        )),
+                        HeadInst::Named(supplies, _) => Err(Error::at(
+                            supplies[0].0.span,
+                            crate::diagnostic!(
+                                "value of type {} has no type or capability parameter `{}`",
+                                other,
+                                supplies[0].0.text
+                            ),
+                        )),
                     };
-                    self.uni.unify_idx(&constraint.witness, &IndexDictionaryBinding::from(local).0)
-                        .map_err(|error| Error::at(span, error))?;
-                    holes.push(ECore::Var(local));
-                    continue;
                 }
             }
-            let id = self.new_context_want(constraint, span, env);
-            holes.push(ECore::Hole(id));
         }
-        for (sn, _) in supplies {
-            if !ctx
-                .iter()
-                .any(|constraint| sn.text == constraint.name && self.is_capability(&constraint.class.class))
-            {
-                return Err(Error::at(
-                    sn.span,
-                    format!("{} has no capability parameter {}", v.name, sn.text),
-                ));
+        Ok((core, ty))
+    }
+
+    fn infer_instantiated(
+        &mut self,
+        env: &mut Env,
+        term: &ast::Term,
+        call_arity: usize,
+    ) -> Result<(ECore, Ty)> {
+        let (base, insts) = peel_head_insts(term);
+        let span = term.span();
+        match base {
+            ast::Term::Var(p) => self
+                .infer_variable_with_insts(env, p, &insts, call_arity, span)
+                .map(|(core, ty, _, _)| (core, ty)),
+            ast::Term::Con(p) => {
+                if insts.is_empty() {
+                    if let Some((l, ty)) = self.module_param_use(p) {
+                        self.record_constructor_allocation(p, None);
+                        return Ok((ECore::Var(l), ty));
+                    }
+                    if let Some(value) = self.named_instance_value(env, p)? {
+                        self.record_constructor_allocation(p, None);
+                        return Ok(value);
+                    }
+                }
+                let v = self.resolve_con(p, p.span())?;
+                self.record_quote_constructor(p, &v);
+                let (core, ty, _) = self.value_use_with_insts(&v, &insts, span, env)?;
+                self.record_constructor_allocation(p, Some(&v));
+                Ok((core, ty))
+            }
+            _ => {
+                let (core, ty) = self.infer_inner(env, base)?;
+                self.apply_remaining_insts(env, core, ty, &insts, false, span)
             }
         }
-        let core = match &v.kind {
-            ValueKind::TopFn if self.compile_time => self.stage_reference(&v, ptys, stage_types, span)?,
-            ValueKind::TopFn | ValueKind::PrimDecl { .. } => self.fn_ref(&v, ptys, span)?,
-            ValueKind::StageFn | ValueKind::MacroFn => {
-                self.stage_reference(&v, ptys, stage_types, span)?
-            }
-            ValueKind::Prim(op) => ECore::Prim(*op),
-            ValueKind::Foreign { unit, .. } => ECore::Foreign(unit.clone()),
-            ValueKind::Ctor { .. } => ECore::Ctor(fn_id(&v.module, &v.name), ptys),
-            ValueKind::Method { idx, .. } => {
-                let dict = holes.remove(0);
-                let slot_ty = if holes.is_empty() { ty.clone() } else { Ty::fun(Ty::Unit, ty.clone()) };
-                ECore::DictProj(Box::new(dict), *idx, self.runtime_method_site(&v.module, &v.scheme, &ptys)?, slot_ty)
-            }
-            ValueKind::StageBuiltin(_)
-            | ValueKind::BoolLit(_)
-            | ValueKind::EffectOp { .. }
-            | ValueKind::Law
-            | ValueKind::ProofCtor
-            | ValueKind::ProofSearch => {
-                return Err(Error::at(span, "this value takes no capability supplies"))
-            }
-        };
-        let core = if holes.is_empty() { core } else { app_spine(core, holes) };
-        Ok((wrap_lets(supplied_bindings, core), ty))
     }
 }
 
 /// The immediate subterms of a container form, in evaluation order.
 fn immediate_subterms(t: &ast::Term) -> Vec<ast::Term> {
     match t {
-        ast::Term::Ann(e, _, _) | ast::Term::Proj(e, _, _) => vec![(**e).clone()],
+        ast::Term::Ann(e, _, _) | ast::Term::Proj(e, _, _) | ast::Term::TypeApp(e, _, _) => {
+            vec![(**e).clone()]
+        }
         ast::Term::Forget { value, .. } => vec![(**value).clone()],
         ast::Term::Narrow { value, witness, .. } => {
             vec![(**value).clone(), (**witness).clone()]
@@ -21062,18 +23604,38 @@ fn immediate_subterms(t: &ast::Term) -> Vec<ast::Term> {
             v.push((**end).clone());
             v
         }
-        ast::Term::Record { fields, .. } => {
-            fields
-                .iter()
-                .filter_map(|f| match f {
-                    ast::RecordFieldInit::Field { value, .. } => value.clone(),
-                    ast::RecordFieldInit::Splice(tm, _) => Some((**tm).clone()),
-                })
-                .collect()
+        ast::Term::Optic(segs, _) => segs
+            .iter()
+            .filter_map(|sg| match sg {
+                ast::OpticSeg::Ix(k, _) => Some((**k).clone()),
+                _ => None,
+            })
+            .collect(),
+        ast::Term::Record { fields, spread, .. } => {
+            let mut v = Vec::new();
+            if let Some(sp) = spread {
+                v.push((**sp).clone());
+            }
+            for f in fields {
+                match f {
+                    ast::RecordFieldInit::Field { path, value, .. } => {
+                        for sg in path {
+                            if let ast::OpticSeg::Ix(k, _) = sg {
+                                v.push((**k).clone());
+                            }
+                        }
+                        if let Some(val) = value {
+                            v.push(val.clone());
+                        }
+                    }
+                    ast::RecordFieldInit::Splice(tm, _) => v.push((**tm).clone()),
+                }
+            }
+            v
         }
         ast::Term::CapApply { head, supplies, .. } => {
             let mut v = vec![(**head).clone()];
-            v.extend(supplies.iter().map(|(_, x)| x.clone()));
+            v.extend(supplies.iter().filter_map(|(_, x)| x.as_term().cloned()));
             v
         }
         _ => Vec::new(),
@@ -21094,6 +23656,9 @@ fn replace_subterms(t: &ast::Term, names: &[String]) -> ast::Term {
         ast::Term::Ann(_, ty, s) => {
             ast::Term::Ann(Box::new(mk(&names[0])), ty.clone(), *s)
         }
+        ast::Term::TypeApp(_, arg, s) => {
+            ast::Term::TypeApp(Box::new(mk(&names[0])), arg.clone(), *s)
+        }
         ast::Term::Forget { atoms, span: s, .. } => ast::Term::Forget {
             atoms: atoms.clone(),
             value: Box::new(mk(&names[0])),
@@ -21107,6 +23672,21 @@ fn replace_subterms(t: &ast::Term, names: &[String]) -> ast::Term {
         },
         ast::Term::Proj(_, f, s) => {
             ast::Term::Proj(Box::new(mk(&names[0])), f.clone(), *s)
+        }
+        ast::Term::Optic(segs, s) => {
+            let mut idx = 0usize;
+            let new_segs = segs
+                .iter()
+                .map(|sg| match sg {
+                    ast::OpticSeg::Ix(_, ks) => {
+                        let t = mk(&names[idx]);
+                        idx += 1;
+                        ast::OpticSeg::Ix(Box::new(t), *ks)
+                    }
+                    other => other.clone(),
+                })
+                .collect();
+            ast::Term::Optic(new_segs, *s)
         }
         ast::Term::Tuple(_, s) => ast::Term::Tuple(names.iter().map(mk).collect(), *s),
         ast::Term::List(_, s) => ast::Term::List(names.iter().map(mk).collect(), *s),
@@ -21134,13 +23714,24 @@ fn replace_subterms(t: &ast::Term, names: &[String]) -> ast::Term {
                 .iter()
                 .map(|f| match f {
                     ast::RecordFieldInit::Field { path, value, span } => {
+                        let new_path = path
+                            .iter()
+                            .map(|sg| match sg {
+                                ast::OpticSeg::Ix(_, ks) => {
+                                    let kt = mk(&names[idx]);
+                                    idx += 1;
+                                    ast::OpticSeg::Ix(Box::new(kt), *ks)
+                                }
+                                other => other.clone(),
+                            })
+                            .collect();
                         let new_val = value.as_ref().map(|_| {
                             let t = mk(&names[idx]);
                             idx += 1;
                             t
                         });
                         ast::RecordFieldInit::Field {
-                            path: path.clone(),
+                            path: new_path,
                             value: new_val,
                             span: *span,
                         }
@@ -21159,15 +23750,31 @@ fn replace_subterms(t: &ast::Term, names: &[String]) -> ast::Term {
                 span: *s,
             }
         }
-        ast::Term::CapApply { supplies, .. } => ast::Term::CapApply {
-            head: Box::new(mk(&names[0])),
-            supplies: supplies
-                .iter()
-                .zip(names.iter().skip(1))
-                .map(|((n, _), nn)| (n.clone(), mk(nn)))
-                .collect(),
-            span,
-        },
+        ast::Term::CapApply { supplies, .. } => {
+            let mut idx = 1usize;
+            let mut rebuilt = Vec::with_capacity(supplies.len());
+            for (n, val) in supplies {
+                let new_val = match val {
+                    ast::CapSupplyVal::Term(_) => {
+                        let tm = mk(&names[idx]);
+                        idx += 1;
+                        ast::CapSupplyVal::Term(tm)
+                    }
+                    ast::CapSupplyVal::Both(_, ty) => {
+                        let tm = mk(&names[idx]);
+                        idx += 1;
+                        ast::CapSupplyVal::Both(tm, ty.clone())
+                    }
+                    ast::CapSupplyVal::Type(ty) => ast::CapSupplyVal::Type(ty.clone()),
+                };
+                rebuilt.push((n.clone(), new_val));
+            }
+            ast::Term::CapApply {
+                head: Box::new(mk(&names[0])),
+                supplies: rebuilt,
+                span,
+            }
+        }
         _ => t.clone(),
     }
 }
@@ -21265,8 +23872,17 @@ fn check_row_binders(pats: &[ast::Pat]) -> Result<()> {
             }
             ast::Pat::Record { fields, .. } => {
                 for f in fields {
-                    if let ast::PatRecordField::Field(_, Some(a)) = f {
-                        walk(a, seen)?;
+                    match f {
+                        ast::PatRecordField::Field(_, Some(a)) => walk(a, seen)?,
+                        ast::PatRecordField::Field(n, None) => {
+                            if !seen.insert(n.text.as_str()) {
+                                return Err(Error::at(
+                                    n.span,
+                                    format!("variable {} is bound twice in the same pattern", n.text),
+                                ));
+                            }
+                        }
+                        ast::PatRecordField::Splice(..) => {}
                     }
                 }
             }
@@ -23081,6 +25697,11 @@ fn strip_tail_resumption(e: &ECore, k: LocalId) -> ECore {
             result_ty: result_ty.clone(),
         },
         ECore::EffCheck(body, ty) => {
+            if let ECore::App(f, args) = body.as_ref() {
+                if matches!(&**f, ECore::Var(l) if *l == k) && args.len() == 1 {
+                    return args[0].clone();
+                }
+            }
             ECore::EffCheck(Box::new(strip_tail_resumption(body, k)), ty.clone())
         }
         other => other.clone(),

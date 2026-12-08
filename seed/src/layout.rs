@@ -205,7 +205,7 @@ fn is_inline_handle_with(tokens: &[Token], start: usize, handle_col: u32) -> boo
         if next.tok == Tok::Return {
             return true;
         }
-        if matches!(next.tok, Tok::VarId(_)) {
+        if matches!(next.tok, Tok::VarId(_) | Tok::LParen) {
             let line = next.span.line();
             for t in &tokens[k + 1..] {
                 if t.span.line() != line {
@@ -224,6 +224,22 @@ fn is_inline_handle_with(tokens: &[Token], start: usize, handle_col: u32) -> boo
 
 /// Insert virtual `{`, `;`, `}` tokens.
 pub fn layout(tokens: Vec<Token>) -> Result<Vec<Token>> {
+    layout_inner(tokens, true).map(|(out, _)| out)
+}
+
+/// Insert virtual `{`, `;`, `}` tokens and report whether an implicit
+/// layout block or `where`-less header remains open at EOF (used by the REPL).
+pub(crate) fn layout_with_open_state(tokens: Vec<Token>) -> Result<(Vec<Token>, bool)> {
+    layout_inner(tokens, true)
+}
+
+/// Insert virtual `{`, `;`, `}` tokens for inner expression blocks (`let`,
+/// `case`, `do`, `handle`) without wrapping the root token stream in `{ ... }`.
+pub fn layout_expr(tokens: Vec<Token>) -> Result<Vec<Token>> {
+    layout_inner(tokens, false).map(|(out, _)| out)
+}
+
+fn layout_inner(tokens: Vec<Token>, root_block: bool) -> Result<(Vec<Token>, bool)> {
     let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
     let mut stack: Vec<Frame> = Vec::new();
     let mut pending: Option<(Span, bool)> = None;
@@ -235,7 +251,8 @@ pub fn layout(tokens: Vec<Token>) -> Result<Vec<Token>> {
     let mut with_paren_pending = false;
     let mut explicit_in_pending = false;
     let mut handle_stack: Vec<(usize, u32)> = Vec::new();
-    let mut at_root = true;
+    let mut at_root = root_block;
+    let mut open_at_eof = false;
 
     for (idx, tok) in tokens.iter().cloned().enumerate() {
         let span = tok.span;
@@ -251,7 +268,7 @@ pub fn layout(tokens: Vec<Token>) -> Result<Vec<Token>> {
                 out.push(virtual_tok(Tok::LBrace, span));
                 out.push(virtual_tok(Tok::RBrace, span));
                 out.push(tok);
-                return Ok(out);
+                return Ok((out, false));
             } else if tok.tok == Tok::LBrace {
                 out.push(tok);
                 stack.push(Frame::Delim(Delim::Brace, 0));
@@ -263,6 +280,15 @@ pub fn layout(tokens: Vec<Token>) -> Result<Vec<Token>> {
                 out.push(virtual_tok(Tok::LBrace, span));
                 check = false;
             }
+        }
+
+        if tok.tok == Tok::Eof {
+            let root_len = usize::from(root_block);
+            open_at_eof = stack.len() > root_len
+                || pending.is_some()
+                || header_pending.is_some()
+                || do_provider_end.is_some()
+                || !handle_stack.is_empty();
         }
 
         // Check `HeaderPending` before `with_paren_pending` / delimiter handling.
@@ -371,7 +397,7 @@ pub fn layout(tokens: Vec<Token>) -> Result<Vec<Token>> {
                     out.push(virtual_tok(Tok::RBrace, span));
                 }
                 out.push(tok);
-                return Ok(out);
+                return Ok((out, open_at_eof));
             }
             Tok::RParen | Tok::RBracket | Tok::RBrace => {
                 while matches!(stack.last(), Some(Frame::Implicit { .. })) {
@@ -450,6 +476,16 @@ pub fn layout(tokens: Vec<Token>) -> Result<Vec<Token>> {
                 continue;
             }
             Tok::Handle => {
+                if check && prev.is_some_and(|p| span.line() != p.line()) {
+                    while let Some(Frame::Implicit { col, .. }) = stack.last() {
+                        if span.col() < *col {
+                            stack.pop();
+                            out.push(virtual_tok(Tok::RBrace, span));
+                        } else {
+                            break;
+                        }
+                    }
+                }
                 let enclosing_col = stack
                     .iter()
                     .rev()
@@ -461,6 +497,16 @@ pub fn layout(tokens: Vec<Token>) -> Result<Vec<Token>> {
                 handle_stack.push((stack.len(), enclosing_col));
             }
             Tok::With => {
+                if check && prev.is_some_and(|p| span.line() != p.line()) {
+                    while let Some(Frame::Implicit { col, .. }) = stack.last() {
+                        if span.col() < *col {
+                            stack.pop();
+                            out.push(virtual_tok(Tok::RBrace, span));
+                        } else {
+                            break;
+                        }
+                    }
+                }
                 if handle_stack.last().is_some_and(|(d, _)| *d == stack.len()) {
                     let (_, enclosing_col) = handle_stack.pop().unwrap();
                     if is_inline_handle_with(&tokens, idx + 1, enclosing_col) {
@@ -537,7 +583,8 @@ pub fn layout(tokens: Vec<Token>) -> Result<Vec<Token>> {
         let enters_header = if header_pending.is_none() && !opens_layout && !is_do {
             match &tok.tok {
                 Tok::Module
-                    if !matches!(prev_tok, Some(Tok::Export))
+                    if at_decl_boundary
+                        && !matches!(prev_tok, Some(Tok::Export))
                         && !matches!(tokens.get(idx + 1).map(|t| &t.tok), Some(Tok::LParen)) =>
                 {
                     Some((span.col(), true))
@@ -630,7 +677,13 @@ pub fn layout(tokens: Vec<Token>) -> Result<Vec<Token>> {
         prev = Some(span);
         prev_tok = Some(tok_kind);
     }
-    Ok(out)
+    let root_len = usize::from(root_block);
+    let open_layout = stack.len() > root_len
+        || pending.is_some()
+        || header_pending.is_some()
+        || do_provider_end.is_some()
+        || !handle_stack.is_empty();
+    Ok((out, open_layout))
 }
 
 #[cfg(test)]

@@ -902,6 +902,7 @@ fn emit_module_cow(
         "declare i64 @cinch_channel_is_closed(i64)",
         "declare i64 @cinch_channel_send(i64, i64, ptr)",
         "declare i64 @cinch_channel_recv(i64, ptr)",
+        "declare i64 @cinch_channel_recv_or_cancel(i64, ptr)",
         "declare i64 @cinch_select_new()",
         "declare i64 @cinch_select_add_recv(i64, i64)",
         "declare i64 @cinch_select_add_send(i64, i64, i64)",
@@ -1121,6 +1122,11 @@ fn emit_module_cow(
         "declare i64 @cinch_io_write(i64)",
         "declare i64 @cinch_io_read(i64)",
         "declare i64 @cinch_io_sleep(i64)",
+        "declare i64 @cinch_with_background(i64, i64)",
+        "declare i64 @cinch_timeout(i64, i64, ptr)",
+        "declare i64 @cinch_race(i64, i64)",
+        "declare i64 @cinch_run_blocking_with_cancel(i64, i64)",
+        "declare i64 @cinch_run_blocking_or_abandon(i64, ptr)",
         // The cooperative single-threaded task backend (WebAssembly and
         // WASI specification section 7): the Wasm profile's task ABI.
         "declare i64 @cinch_coop_scope_open()",
@@ -1129,6 +1135,11 @@ fn emit_module_cow(
         "declare i64 @cinch_coop_task_join_all_or_cancel(i64, i64, i64, i64)",
         "declare i64 @cinch_coop_task_poll_cancel()",
         "declare i64 @cinch_coop_io_sleep(i64)",
+        "declare i64 @cinch_coop_with_background(i64, i64)",
+        "declare i64 @cinch_coop_timeout(i64, i64, ptr)",
+        "declare i64 @cinch_coop_race(i64, i64)",
+        "declare i64 @cinch_coop_run_blocking_with_cancel(i64, i64)",
+        "declare i64 @cinch_coop_run_blocking_or_abandon(i64, ptr)",
         // Runtime evaluation of a reified quotation (supercompilation
         // and JIT specification section 7).
         "declare i64 @cinch_eval(i64)",
@@ -1272,6 +1283,7 @@ fn emit_module_cow(
             ));
         }
     }
+    let mut declared_sched_blocking = false;
     if !program.foreigns.is_empty() {
         out.push_str(&format!(
             "@__cinch_ffi_nn = internal constant [{} x i8] c\"{}\"\n",
@@ -1299,6 +1311,25 @@ fn emit_module_cow(
                     out.push_str(&format!("declare i64 @{entry}()\n"));
                 }
             }
+            declared_sched_blocking = true;
+        }
+        out.push('\n');
+    }
+    if !cx.coop_tasks
+        && !declared_sched_blocking
+        && reg.prims.iter().any(|op| {
+            matches!(
+                op,
+                PrimOp::Conc(
+                    ConcOp::RunBlocking
+                        | ConcOp::RunBlockingWithCancel
+                        | ConcOp::RunBlockingOrAbandon
+                )
+            )
+        })
+    {
+        for entry in ["cinch_sched_blocking_enter", "cinch_sched_blocking_exit"] {
+            out.push_str(&format!("declare i64 @{entry}()\n"));
         }
         out.push('\n');
     }
@@ -3463,6 +3494,12 @@ fn prim_payload_classes(op: PrimOp) -> Vec<Class> {
     if op == PrimOp::Conc(ConcOp::IoRead) {
         return vec![Class::Obj];
     }
+    if matches!(
+        op,
+        PrimOp::Conc(ConcOp::Timeout | ConcOp::RecvOrCancel | ConcOp::RunBlockingOrAbandon)
+    ) {
+        return vec![Class::TObj];
+    }
     match prim_sig(op).map(|(_, t)| t) {
         Some(crate::types::Ty::Adt(name, args)) if name == crate::known::OPTION || name == crate::known::RESULT => {
             args.iter().map(sig_class).collect()
@@ -3565,11 +3602,11 @@ fn unit_param_classes(p: &Program, reg: &Registry) -> HashMap<String, Vec<Class>
 const BUILT_TYPES: [(&str, &[(&str, usize)]); 3] = [
     (
         crate::known::OPTION,
-        &[("Data.Core.None", 0), ("Data.Core.Some", 1)],
+        &[("data/core.None", 0), ("data/core.Some", 1)],
     ),
     (
         crate::known::RESULT,
-        &[("Data.Core.Err", 1), ("Data.Core.Ok", 1)],
+        &[("data/core.Err", 1), ("data/core.Ok", 1)],
     ),
     (
         crate::known::ORDERING,
@@ -11241,7 +11278,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     b.store_at(&argv, 0, &scope);
                     let val = b.reg();
                     b.line(&format!(
-                        "{val} = call i64 @__apply(i64 %p1, i64 1, ptr {argv})"
+                        "{val} = call i64 @__apply(i64 %p0, i64 1, ptr {argv})"
                     ));
                     let _ = rt_call(b, &emission.task_symbol("scope_close"), &[format!("i64 {scope}")]);
                     ret(b, &val);
@@ -11342,11 +11379,11 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     ret(b, &okw);
                 }
                 IoWrite => {
-                    let _ = rt_call(b, "cinch_io_write", &["i64 %p1".to_string()]);
+                    let _ = rt_call(b, "cinch_io_write", &["i64 %p0".to_string()]);
                     ret(b, "0");
                 }
                 IoRead => {
-                    let n = rt_call(b, "cinch_nat_to_len", &["i64 %p1".to_string()]);
+                    let n = rt_call(b, "cinch_nat_to_len", &["i64 %p0".to_string()]);
                     let r = rt_call(b, "cinch_io_read", &[format!("i64 {n}")]);
                     let none = b.reg();
                     b.line(&format!("{none} = icmp eq i64 {r}, 0"));
@@ -11355,13 +11392,105 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                 IoSleep => {
                     // A clamped duration past `i64` milliseconds sleeps until
                     // cancellation, as the exact one would.
-                    let n = rt_call(b, "cinch_nat_to_len", &["i64 %p1".to_string()]);
+                    let n = rt_call(b, "cinch_nat_to_len", &["i64 %p0".to_string()]);
                     let _ = rt_call(b, &emission.task_symbol("io_sleep"), &[format!("i64 {n}")]);
                     ret(b, "0");
                 }
                 PollCancel => {
                     let c = rt_call(b, &emission.task_symbol("task_poll_cancel"), &[]);
                     ret(b, &c);
+                }
+                SleepOrCancel => {
+                    let n = rt_call(b, "cinch_nat_to_len", &["i64 %p0".to_string()]);
+                    let _ = rt_call(b, &emission.task_symbol("io_sleep"), &[format!("i64 {n}")]);
+                    let c = rt_call(b, &emission.task_symbol("task_poll_cancel"), &[]);
+                    ret(b, &c);
+                }
+                RecvOrCancel => {
+                    let slot = b.reg();
+                    b.line(&format!("{slot} = alloca i64, align 8"));
+                    let status = rt_call(
+                        b,
+                        "cinch_channel_recv_or_cancel",
+                        &["i64 %p0".to_string(), format!("ptr {slot}")],
+                    );
+                    let none = b.reg();
+                    b.line(&format!("{none} = icmp eq i64 {status}, 0"));
+                    ret_option(b, reg, op, name, &none, |b| {
+                        let out = b.reg();
+                        b.line(&format!("{out} = load i64, ptr {slot}, align 8"));
+                        out
+                    });
+                }
+                WithBackground => {
+                    let val = rt_call(
+                        b,
+                        &emission.task_symbol("with_background"),
+                        &["i64 %p0".to_string(), "i64 %p1".to_string()],
+                    );
+                    ret(b, &val);
+                }
+                Timeout => {
+                    let n = rt_call(b, "cinch_nat_to_len", &["i64 %p0".to_string()]);
+                    let slot = b.reg();
+                    b.line(&format!("{slot} = alloca i64, align 8"));
+                    let status = rt_call(
+                        b,
+                        &emission.task_symbol("timeout"),
+                        &[format!("i64 {n}"), "i64 %p1".to_string(), format!("ptr {slot}")],
+                    );
+                    let none = b.reg();
+                    b.line(&format!("{none} = icmp eq i64 {status}, 0"));
+                    ret_option(b, reg, op, name, &none, |b| {
+                        let out = b.reg();
+                        b.line(&format!("{out} = load i64, ptr {slot}, align 8"));
+                        out
+                    });
+                }
+                Race => {
+                    let val = rt_call(
+                        b,
+                        &emission.task_symbol("race"),
+                        &["i64 %p0".to_string(), "i64 %p1".to_string()],
+                    );
+                    ret(b, &val);
+                }
+                RunBlocking => {
+                    if !cx.coop_tasks {
+                        b.line("call i64 @cinch_sched_blocking_enter()");
+                    }
+                    let argv = b.alloca_words(1);
+                    b.store_at(&argv, 0, "0");
+                    let val = b.reg();
+                    b.line(&format!("{val} = call i64 @__apply(i64 %p0, i64 1, ptr {argv})"));
+                    if !cx.coop_tasks {
+                        b.line("call i64 @cinch_sched_blocking_exit()");
+                    }
+                    ret(b, &val);
+                }
+                RunBlockingWithCancel => {
+                    let val = rt_call(
+                        b,
+                        &emission.task_symbol("run_blocking_with_cancel"),
+                        &["i64 %p0".to_string(), "i64 %p1".to_string()],
+                    );
+                    ret(b, &val);
+                }
+                RunBlockingOrAbandon => {
+                    let slot = b.reg();
+                    b.line(&format!("{slot} = alloca i64, align 8"));
+                    let status = rt_call(
+                        b,
+                        &emission.task_symbol("run_blocking_or_abandon"),
+                        &["i64 %p0".to_string(), format!("ptr {slot}")],
+                    );
+                    let none = b.reg();
+                    b.line(&format!("{none} = icmp eq i64 {status}, 0"));
+                    ret_option(b, reg, op, name, &none, |b| {
+                        let out = b.reg();
+                        b.line(&format!("{out} = load i64, ptr {slot}, align 8"));
+                        out
+                    });
                 }
             }
         }
@@ -18433,8 +18562,8 @@ mod tests {
     /// Construct the complete real Option inventory before any pruning.
     fn option_inventory() -> Program {
         Program::from_functions(vec![
-            builtin_ctor("Data.Core.None", crate::known::OPTION, 0, 0),
-            builtin_ctor("Data.Core.Some", crate::known::OPTION, 1, 1),
+            builtin_ctor("data/core.None", crate::known::OPTION, 0, 0),
+            builtin_ctor("data/core.Some", crate::known::OPTION, 1, 1),
         ])
     }
 
@@ -18444,7 +18573,7 @@ mod tests {
     fn builtin_inventory_distinguishes_pruning_from_incomplete_untrusted_core() {
         let mut checked = option_inventory();
         checked.certify_builtin_constructors().unwrap();
-        checked.fns.retain(|unit| unit.id.0 == "Data.Core.None");
+        checked.fns.retain(|unit| unit.id.0 == "data/core.None");
         Registry::build(&checked, 8, true, &OnceCell::new()).unwrap();
         let dump = crate::coretext::print(
             &checked,
@@ -18452,7 +18581,7 @@ mod tests {
             &crate::core::TargetProfile::native(),
             &"0".repeat(64),
         );
-        assert!(dump.contains("@ctor(0, 0, Data.Core.Option)"));
+        assert!(dump.contains("@ctor(0, 0, 'data/core.Option')"));
         assert!(!dump.contains("checked_builtin_constructors"));
         crate::coretext::verify(&dump).expect("a valid pruned lowered dump still verifies");
         assert!(crate::coretext::diff(&dump, &dump).is_none());
@@ -18467,7 +18596,7 @@ mod tests {
         let mut missing_zero_tag = option_inventory();
         missing_zero_tag
             .fns
-            .retain(|unit| unit.id.0 == "Data.Core.Some");
+            .retain(|unit| unit.id.0 == "data/core.Some");
         assert!(check_builtin_constructors(&missing_zero_tag).is_err());
     }
 
@@ -18475,7 +18604,7 @@ mod tests {
     #[test]
     fn builtin_inventory_rejects_malformed_some_before_pruning() {
         let mut program = option_inventory();
-        program.fns[1] = builtin_ctor("Data.Core.Some", crate::known::OPTION, 1, 2);
+        program.fns[1] = builtin_ctor("data/core.Some", crate::known::OPTION, 1, 2);
         program.fns.push(thunk("Main.main", n(0)));
         program.main = Some(gid("Main.main"));
         let error = crate::core::optimize(&program, &crate::core::TargetProfile::native())
@@ -18488,7 +18617,7 @@ mod tests {
                 .contains("complete constructor inventory required"),
             "{error}"
         );
-        assert!(program.fns.iter().any(|unit| unit.id.0 == "Data.Core.Some"));
+        assert!(program.fns.iter().any(|unit| unit.id.0 == "data/core.Some"));
     }
 
     /// Valid declaration provenance never excuses a later counterfeit name,
@@ -18501,10 +18630,10 @@ mod tests {
             let mut changed = checked.clone();
             let some = &mut changed.fns[1];
             match variant {
-                0 => some.id.0 = "Data.Core.Impostor".into(),
+                0 => some.id.0 = "data/core.Impostor".into(),
                 1 => some.repr.data = Some("Main.Impostor".into()),
                 2 => some.ctor = Some((0, 1)),
-                3 => *some = builtin_ctor("Data.Core.Some", crate::known::OPTION, 1, 2),
+                3 => *some = builtin_ctor("data/core.Some", crate::known::OPTION, 1, 2),
                 4 => some.params.clear(),
                 _ => unreachable!(),
             }
@@ -18738,14 +18867,14 @@ int main(void) {{
             let library = ifaces.iter().find(|i| i.module == "Library").unwrap();
             assert_eq!(library.exports.values.len(), 1);
             assert_eq!(library.exports.values[0].name, "library-string");
-            assert!(ifaces.iter().any(|i| i.module == "Data.String"));
+            assert!(ifaces.iter().any(|i| i.module == "data/string"));
             assert!(ifaces.iter().all(|i| !i.module.starts_with("Bootstrap.")));
             assert_eq!(m["object_content_hash"].as_str().unwrap(), crate::interface::content_hash_bytes(&std::fs::read(&out).unwrap()));
             let ir = std::fs::read_to_string(out.with_extension("ll")).unwrap();
             assert_eq!(m["ir_content_hash"].as_str().unwrap(), crate::interface::content_hash(&ir));
             assert!(!ir.contains("@llvm.global_ctors"));
             assert!(m["constructors"].as_object().unwrap().keys().any(|k| k.contains("StrBuf")));
-            let string_iface = ifaces.iter().find(|i| i.module == "Data.String").unwrap();
+            let string_iface = ifaces.iter().find(|i| i.module == "data/string").unwrap();
             assert!(string_iface.exports.types.iter().all(|t| t.ctors.iter().filter(|c| !c.private).all(|c| c.name != "StrBuf")));
             assert!(string_iface.exports.types.iter().any(|t| t.name == "String" && t.ctors.iter().any(|c| c.name == "StrBuf" && c.private)));
             // Blocks describe themselves: the consumer registers no table.
@@ -18873,11 +19002,11 @@ int main(void) {{
         // A `foreign import` style primitive unit applied to two literals.
         let prog = main_prog(
             vec![prim_fn(
-                "Prelude.wrappingAddI64",
+                "prelude.wrappingAddI64",
                 &["a", "b"],
                 arith(ArithOp::Add),
             )],
-            app(g("Prelude.wrappingAddI64"), vec![n(3), n(4)]),
+            app(g("prelude.wrappingAddI64"), vec![n(3), n(4)]),
         );
         assert_eq!(run("prim_fn_direct_call", &prog), 7);
     }
@@ -22496,7 +22625,9 @@ mod counted_primitive_occurrence_tests {
                         assert_eq!(occurrence.parameter_class(slot), Some(operation.parameter_class(slot)));
                     }
                     assert!(occurrence.parameter_class(occurrence.args().len()).is_none());
-                    if matches!(operation, ConcOp::WithScope | ConcOp::Spawn) {
+                    if *operation == ConcOp::WithScope {
+                        assert!(occurrence.consumes_parameter(0));
+                    } else if *operation == ConcOp::Spawn {
                         assert!(occurrence.consumes_parameter(1));
                         assert!(!occurrence.consumes_parameter(0));
                     }

@@ -532,7 +532,9 @@ pub fn walk_term(term: &Term, visit: &mut impl FnMut(&Term) -> Result<()>) -> Re
         Term::CapApply { head, supplies, .. } => {
             walk_term(head, visit)?;
             for (_, value) in supplies {
-                walk_term(value, visit)?;
+                if let Some(t) = value.as_term() {
+                    walk_term(t, visit)?;
+                }
             }
         }
         Term::QuoteBlock { body, .. } => match body {

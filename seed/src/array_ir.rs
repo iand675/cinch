@@ -1761,22 +1761,15 @@ pub fn analyze_scheme_kernel_eligibility(
     body: Option<&Core>,
     idx_program: Option<&Program>,
 ) -> KernelEligibility {
-    // Check for effect rows like `->{IO` or `->{MVar` or `->{Diverge`
-    if let Some(eff_start) = scheme.find("->{") {
-        if let Some(eff_end) = scheme[eff_start + 3..].find('}') {
-            let row = scheme[eff_start + 3..eff_start + 3 + eff_end].trim();
-            if !row.is_empty() && row != "Diverge" {
+    // Check for effect rows like `-> [IO` or `-> [MVar`
+    if let Some(eff_start) = scheme.find("-> [") {
+        if let Some(eff_end) = scheme[eff_start + 4..].find(']') {
+            let row = scheme[eff_start + 4..eff_start + 4 + eff_end].trim();
+            if !row.is_empty() {
                 return KernelEligibility {
                     cpu_parallel: false,
                     gpu_metal: false,
-                    blocker: Some(format!("effect row `{{{row}}}` prevents parallel/device kernel execution")),
-                };
-            }
-            if row == "Diverge" {
-                return KernelEligibility {
-                    cpu_parallel: true,
-                    gpu_metal: false,
-                    blocker: Some("effect `Diverge` prevents Metal GPU kernel execution".to_string()),
+                    blocker: Some(format!("effect row `[{row}]` prevents parallel/device kernel execution")),
                 };
             }
         }

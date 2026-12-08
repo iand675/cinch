@@ -109,6 +109,7 @@ fn sample_package() -> Package {
         link: cinch::driver::LinkSpec::default(),
         raw_link: Vec::new(),
         local_link: cinch::driver::LinkSpec::default(),
+        meta_plugins: Vec::new(),
     }
 }
 

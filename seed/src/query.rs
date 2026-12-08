@@ -686,7 +686,7 @@ pub fn head_symbol(target: &str) -> Option<String> {
     let head: String = target
         .trim_start()
         .chars()
-        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '\'' | '.'))
+        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '\'' | '.' | '/'))
         .collect();
     if head.is_empty() || head.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(true) {
         return None;
@@ -695,12 +695,12 @@ pub fn head_symbol(target: &str) -> Option<String> {
 }
 
 /// The comparison form of a head symbol. A checked type identity is
-/// spelled `Module.Count` and an interface target `Count`; comparing the
+/// spelled `module.Count` (or `mod/sub.Count`) and an interface target `Count`; comparing the
 /// last segment makes the two agree. Two modules' same-named types then
 /// share a bucket, which only makes the dependency coarser: a change
 /// re-executes more, never less.
 pub fn normalize_head(head: &str) -> String {
-    head.rsplit('.').next().unwrap_or(head).to_string()
+    head.rsplit(&['.', '/'][..]).next().unwrap_or(head).to_string()
 }
 
 impl<'a> Subject<Value> for QueryState<'a> {
@@ -1248,10 +1248,10 @@ mod tests {
     #[test]
     fn head_symbols_normalize_to_their_last_segment() {
         assert_eq!(head_symbol("Count"), Some("Count".into()));
-        assert_eq!(head_symbol("Data.Count"), Some("Count".into()));
+        assert_eq!(head_symbol("data/count.Count"), Some("Count".into()));
         assert_eq!(head_symbol("List Int"), Some("List".into()));
         assert_eq!(head_symbol("?m1"), None);
         assert_eq!(head_symbol("(Int, Int)"), None);
-        assert_eq!(normalize_head("Base.Count"), "Count");
+        assert_eq!(normalize_head("base.Count"), "Count");
     }
 }

@@ -141,7 +141,7 @@ flags:
 
 `run` forwards every word after the entry file to the program's own
 command line, which the program reads with `process-args`
-(Effect.Process).
+(effect/process).
 ";
 
 fn main() {

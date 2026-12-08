@@ -20,7 +20,7 @@ impl Checker {
         for definition in &self.instance_defs {
             if definition.subdict_count != 0 { continue; }
             let Some(instance) = self.instance_list.iter().find(|instance| instance.base_id == definition.id) else { continue };
-            if !matches!(instance.target.class.as_str(), "Algebra.Semigroup.Semigroup" | "Algebra.Commutative.Commutative" | "Algebra.Commutative.Idempotent") { continue; }
+            if !matches!(instance.target.class.as_str(), "algebra/semigroup.Semigroup" | "algebra/commutative.Commutative" | "algebra/commutative.Idempotent") { continue; }
             let Some((module, class)) = instance.target.class.rsplit_once('.') else { continue };
             let Some(signature) = self.qualified_sigs.get(&(module.into(), class.into())) else { continue };
             for (law, scheme) in &signature.laws {
@@ -223,9 +223,9 @@ impl Checker {
     fn check_mutation_law(&mut self, ob: &LawObligation, assumed: &HashSet<String>) -> Result<()> {
         let identity = format!("{}.{}", ob.class, ob.law);
         let arity = match identity.as_str() {
-            "Algebra.Commutative.Commutative.comm" => 2,
-            "Algebra.Semigroup.Semigroup.assoc" => 3,
-            "Algebra.Commutative.Idempotent.idempotent" => 1,
+            "algebra/commutative.Commutative.comm" => 2,
+            "algebra/semigroup.Semigroup.assoc" => 3,
+            "algebra/commutative.Idempotent.idempotent" => 1,
             _ => return Ok(()),
         };
         if self.module_params.get(&ob.module).is_some_and(|parameters| !parameters.is_empty()) { return Ok(()); }
@@ -245,7 +245,7 @@ impl Checker {
         let Some((initial, methods)) = self.mutation_law_context(&mut cx, ob, &map)? else { return Ok(()) };
         let dictionary = ob.scheme.ctx.iter().find_map(|(name, class)| {
             let selected = Self::subst_class(class, &map);
-            (selected.class == "Algebra.Semigroup.Semigroup" && selected.args == vec![carrier.clone()])
+            (selected.class == "algebra/semigroup.Semigroup" && selected.args == vec![carrier.clone()])
                 .then(|| initial.dictionaries.get(&dictionary_parameter(name))).flatten()
         });
         let Some(Value::Dict { methods: operations }) = dictionary else { return Ok(()) };
@@ -291,7 +291,7 @@ impl Checker {
         let mut cx = StageCx::new(&scx);
         let mut generators = Vec::new();
         for (_, carrier) in binders {
-            let wanted = ClassApp { class: "Effect.Test.Property.Sample".into(), args: vec![carrier.clone()] };
+            let wanted = ClassApp { class: "effect/test/property.Sample".into(), args: vec![carrier.clone()] };
             let selected = match self.solve(&wanted, &[], 0, ob.span) { Ok(Solved(selected)) => selected, _ => return Ok(None) };
             let dictionary = dict_expr_ecore(&selected);
             let own = HashSet::new();
@@ -349,10 +349,10 @@ impl Checker {
             self.eval_fn(&mut cx, &GlobalId(name.into()), args).map_err(|error| error.to_string()))
             .map_err(|error| Error::at(ob.span, format!("native generated law check failed: {error}")))?;
         match result {
-            Value::Adt { ctor, fields, .. } if ctor == "Data.Core.Ok" && fields.len() == 1 => Ok(Some(format!("checked (native Sample generator, {} trials; sampled, not universal)", law_value_render(&fields[0])))),
-            Value::Adt { ctor, fields, .. } if ctor == "Data.Core.Err" && fields.len() == 1 => {
+            Value::Adt { ctor, fields, .. } if ctor == "data/core.Ok" && fields.len() == 1 => Ok(Some(format!("checked (native Sample generator, {} trials; sampled, not universal)", law_value_render(&fields[0])))),
+            Value::Adt { ctor, fields, .. } if ctor == "data/core.Err" && fields.len() == 1 => {
                 let Value::Adt { ctor, fields, .. } = &fields[0] else { return Err(Error::at(ob.span, "native property check returned malformed failure")) };
-                if ctor != "Effect.Test.Property.PropFailure" || fields.len() != 5 { return Err(Error::at(ob.span, "native property check returned malformed PropFailure")); }
+                if ctor != "effect/test/property.PropFailure" || fields.len() != 5 { return Err(Error::at(ob.span, "native property check returned malformed PropFailure")); }
                 Err(Error::at(ob.span, format!("instance `{}.{}` breaks class law `{}.{}`: native generated counterexample: trial={}, witness={}, shrunk witness {}, shrink count {}, replay choices {}", ob.module, ob.instance, ob.class, ob.law, law_value_render(&fields[0]), law_value_render(&fields[1]), law_value_render(&fields[2]), law_value_render(&fields[3]), law_value_render(&fields[4]))))
             }
             _ => Err(Error::at(ob.span, "native property check returned a malformed Result")),

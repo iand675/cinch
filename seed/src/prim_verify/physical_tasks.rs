@@ -524,8 +524,10 @@ fn physical_site_callback_type(registry: &UfRegistry, closure: &CoreVal,
 }
 
 fn physical_callback_arrow(ty: &Ty) -> Result<(&Ty, &Ty), String> {
+    static UNIT_TY: Ty = Ty::Unit;
     match ty {
         Ty::Fun(domain, _, _, result) => Ok((domain, result)),
+        Ty::Thunk { inner, .. } => Ok((&UNIT_TY, inner)),
         // A dependent or qualified callback needs its actual instantiated
         // application projection. Peeling away those binders is not a proof.
         _ => Err(format!("actual callback needs its instantiated arrow projection: {ty:?}")),
@@ -801,13 +803,13 @@ fn lower_physical_task_operation(g: &mut SemGraph, operation: crate::core::ConcO
     use crate::core::ConcOp;
     match operation {
         ConcOp::WithScope => {
-            let callback_ty = physical_site_callback_type(registry, &arguments[1], &site, production)?;
+            let callback_ty = physical_site_callback_type(registry, &arguments[0], &site, production)?;
             let (_, output_type) = physical_callback_arrow(&callback_ty)?;
             let word = physical_fresh(g, registry, "actual_scope_open", SemTy::Bv(64));
             let scope = registry.physical.task_scopes.len();
             registry.physical.task_scopes.push(PhysicalTaskScope { word, live: reach,
-                children: Vec::new(), site: site.clone(), callback: arguments[1].clone() });
-            let returned = physical_apply_callback(g, &arguments[1], CoreVal::PhysicalScope(scope), output_type, &site,
+                children: Vec::new(), site: site.clone(), callback: arguments[0].clone() });
+            let returned = physical_apply_callback(g, &arguments[0], CoreVal::PhysicalScope(scope), output_type, &site,
                 reach, dma, primitives, definitions, signatures, inlinable, pod, visiting, word_bits, registry)?;
             let mut child = 0;
             while child < registry.physical.task_scopes[scope].children.len() {
@@ -849,7 +851,7 @@ fn lower_physical_task_operation(g: &mut SemGraph, operation: crate::core::ConcO
             physical_fault(g, registry, reach, live);
             let callback_ty = physical_site_callback_type(registry, &arguments[1], &site, production)?;
             let (domain, returned) = physical_callback_arrow(&callback_ty)?;
-            if *domain != Ty::Unit || !matches!(returned, Ty::Adt(_, arguments) if arguments.len() == 2) {
+            if domain != &Ty::Unit || !matches!(returned, Ty::Adt(_, arguments) if arguments.len() == 2) {
                 return Err(format!("actual spawn callback lacks its checked Unit -> Result arrow: {callback_ty:?}"));
             }
             mark_physical_task_closure(g, registry, &arguments[1], reach, production, dma)?;

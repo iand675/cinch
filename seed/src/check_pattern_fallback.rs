@@ -9,6 +9,21 @@ enum RowBody<'a> {
         facts: Vec<MatrixFallbackFact>,
         effects_dirty: bool,
     },
+    DoRest {
+        mode: DoMode,
+        stmts: Vec<ast::DoStmt>,
+        ret_ty: Ty,
+        kv: Option<Cont>,
+        span: ast::Span,
+    },
+    EarlyReturn {
+        ctor_gid: crate::core::GlobalId,
+        type_args: Vec<Ty>,
+        payload_var: Option<ast::Name>,
+        ret_ty: Ty,
+        kv: Option<Cont>,
+        span: ast::Span,
+    },
 }
 
 #[derive(Clone)]

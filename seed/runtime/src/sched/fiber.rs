@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst};
 use std::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::Stats;
@@ -446,6 +446,21 @@ static SLEEPERS: AtomicUsize = AtomicUsize::new(0);
 /// Initialized `true` so the first spawn always enters `lock()` to check budget.
 static CAN_SPAWN_WORKER: AtomicBool = AtomicBool::new(true);
 
+/// Lock-free timer hints for [`yield_now`]: `TIMER_COUNT == 0` avoids touching
+/// `Instant::now()` or `SHARED` on normal yields; `NEXT_TIMER_NS` avoids
+/// parking/locking until the earliest pending timer deadline arrives.
+static TIMER_EPOCH: OnceLock<Instant> = OnceLock::new();
+static TIMER_COUNT: AtomicUsize = AtomicUsize::new(0);
+static NEXT_TIMER_NS: AtomicU64 = AtomicU64::new(u64::MAX);
+static TIMERS_FIRED: AtomicBool = AtomicBool::new(false);
+
+fn instant_to_ns(t: Instant) -> u64 {
+    let epoch = *TIMER_EPOCH.get_or_init(Instant::now);
+    t.saturating_duration_since(epoch)
+        .as_nanos()
+        .min(u64::MAX as u128 - 1) as u64
+}
+
 static SPAWNED: AtomicU64 = AtomicU64::new(0);
 static SWITCHES: AtomicU64 = AtomicU64::new(0);
 static THREADS: AtomicU64 = AtomicU64::new(0);
@@ -563,7 +578,9 @@ fn next_lockfree(my_idx: usize, slot: &WorkerSlot) -> Option<Arc<Fiber>> {
         t
     });
 
-    if tick % GLOBAL_CHECK_INTERVAL == 0 && GLOBAL_QUEUED.load(Relaxed) > 0 {
+    if GLOBAL_QUEUED.load(Relaxed) > 0
+        && (tick % GLOBAL_CHECK_INTERVAL == 0 || TIMERS_FIRED.swap(false, Acquire))
+    {
         if let Some(f) = pop_global_batch(slot) {
             return Some(f);
         }
@@ -691,17 +708,34 @@ impl Shared {
         QUEUED.load(Relaxed) > self.roused
     }
 
+    fn refresh_timer_hint(&self) {
+        let next = self
+            .timers
+            .first_key_value()
+            .map(|(k, _)| instant_to_ns(k.0))
+            .unwrap_or(u64::MAX);
+        NEXT_TIMER_NS.store(next, Release);
+        TIMER_COUNT.store(self.timers.len(), Release);
+    }
+
     /// Resume every fiber whose timed park ended at or before `now`.
-    fn fire(&mut self, now: Instant) {
+    fn fire(&mut self, now: Instant) -> bool {
+        let mut fired = false;
         while self.timers.first_key_value().is_some_and(|(key, _)| key.0 <= now) {
             let Some((_, fiber)) = self.timers.pop_first() else {
-                return;
+                break;
             };
+            fired = true;
             fiber.token.store(true, SeqCst);
             if fiber.state.compare_exchange(PARKED, RUNNABLE, SeqCst, SeqCst).is_ok() {
                 self.push_global(fiber);
             }
         }
+        if fired {
+            self.refresh_timer_hint();
+            TIMERS_FIRED.store(true, Release);
+        }
+        fired
     }
 
     /// Fire the due timers and answer the next global fiber to run, or how
@@ -1018,7 +1052,10 @@ pub(crate) fn park_timeout(timeout: Duration) {
         let timer = deadline.map(|at| add_timer(at, unsafe { share(fiber) }));
         park_fiber(this);
         if let Some(key) = timer {
-            lock().timers.remove(&key);
+            let mut shared = lock();
+            if shared.timers.remove(&key).is_some() {
+                shared.refresh_timer_hint();
+            }
         }
     } else if !helper.is_null() {
         help(helper, deadline);
@@ -1033,6 +1070,7 @@ fn add_timer(at: Instant, fiber: Arc<Fiber>) -> (Instant, u64) {
     shared.timer_seq += 1;
     let key = (at, shared.timer_seq);
     shared.timers.insert(key, fiber);
+    shared.refresh_timer_hint();
     // A sleeper waits no longer than the earliest timer it saw. This one
     // is earlier: one sleeper reads the queue again.
     if shared.timers.first_key_value().is_some_and(|(first, _)| *first == key) {
@@ -1132,6 +1170,13 @@ fn help(helper: *const Helper, deadline: Option<Instant>) {
 /// is not in a fiber runs one queued fiber instead.
 #[inline(never)]
 pub(crate) fn yield_now() {
+    if TIMER_COUNT.load(Acquire) > 0
+        && instant_to_ns(Instant::now()) >= NEXT_TIMER_NS.load(Acquire)
+    {
+        let now = Instant::now();
+        let mut shared = lock();
+        shared.fire(now);
+    }
     let (fiber, helper, deadline, my_idx, my_slot) = RUN.with(|run| {
         (
             run.fiber.get(),

@@ -117,7 +117,7 @@ impl Checker {
         let selected = match self.solve(&wanted, &[], 0, span) { Ok(Solved(dictionary)) => dictionary, _ => return Ok(None) };
         let source = ast::Term::Var(ast::VarPath { quals: Vec::new(), name: {
             let name = ast::Name::new("==", span);
-            name.record_binding(ast::RefKind::Value, "Relation.Eq", "=="); name
+            name.record_binding(ast::RefKind::Value, "relation/eq", "=="); name
         } });
         let ty = Ty::fun(carrier.clone(), Ty::fun(carrier, Ty::Bool));
         Ok(Some(NativeLawEquality { source, core: ECore::DictProj(Box::new(dict_expr_ecore(&selected)), 0, None, ty) }))

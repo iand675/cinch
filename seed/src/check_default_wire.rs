@@ -130,7 +130,7 @@ impl Checker {
     fn default_value(&self, value: &ValueInfo) -> Option<String> {
         match value.kind {
             ValueKind::BoolLit(truth) => Some(if truth { "True" } else { "False" }.into()),
-            ValueKind::Method { idx } => {
+            ValueKind::Method { idx } if value.module != "<builtin>" => {
                 let (_, class) = value.scheme.ctx.first()?;
                 let signature = self.qualified_sigs.values().find(|signature| {
                     signature.module == value.module
@@ -181,7 +181,7 @@ impl Checker {
                     "PArg",
                     [h, default_node("PArg", [t, default_node("PArgsEnd", [])])],
                 );
-                Some(default_node("PCon", ["Data.Core.Cons".into(), spine]))
+                Some(default_node("PCon", ["data/core.Cons".into(), spine]))
             }
             ast::Pat::As(name, inner, _)
                 if name.local_binding().is_none() && !name.text.contains('.') =>

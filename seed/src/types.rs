@@ -14,6 +14,7 @@
 //!   that are not free in the environment.
 
 use crate::intern::Interned;
+use crate::lexer::Span;
 use crate::spelling::{Spell, Spelling};
 use std::collections::HashMap;
 use std::fmt;
@@ -526,7 +527,7 @@ impl EffRow {
 
 impl fmt::Display for EffRow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{{")?;
+        write!(f, "[")?;
         for (i, l) in self.labels.iter().enumerate() {
             if i > 0 {
                 write!(f, ", ")?;
@@ -537,18 +538,18 @@ impl fmt::Display for EffRow {
             RowTail::Closed => {}
             RowTail::Rigid(t) => {
                 if !self.labels.is_empty() {
-                    write!(f, " | ")?;
+                    write!(f, ", ")?;
                 }
-                write!(f, "{t}")?;
+                write!(f, "..{t}")?;
             }
             RowTail::Meta(RowMetaId(m)) => {
                 if !self.labels.is_empty() {
-                    write!(f, " | ")?;
+                    write!(f, ", ")?;
                 }
-                write!(f, "?r{m}")?;
+                write!(f, "..?r{m}")?;
             }
         }
-        write!(f, "}}")
+        write!(f, "]")
     }
 }
 
@@ -1183,7 +1184,7 @@ impl Spell for ITerm {
             ITerm::Fn(n) => {
                 // The baked measure vocabulary reads as its spelling
                 // (`length xs > 100`, never `<builtin>.length xs > 100`).
-                let n = if n == BYTE_LENGTH_INDEX { "Data.Bytes.bytes-len" }
+                let n = if n == BYTE_LENGTH_INDEX { "data/bytes.bytes-len" }
                     else { n.strip_prefix("<builtin>.").unwrap_or(n) };
                 write!(f, "{n}")
             }
@@ -3800,8 +3801,8 @@ impl Spell for PTerm {
             PTerm::Or(a, b) => write!(f, "({} || {})", s.of(a), s.of(b)),
             PTerm::Implies(a, b) => write!(f, "({} ==> {})", s.of(a), s.of(b)),
             PTerm::Iff(a, b) => write!(f, "({} <-> {})", s.of(a), s.of(b)),
-            PTerm::Forall(x, ty, body) => write!(f, "(forall ({x} :: {}). {})", s.of(ty), s.of(body)),
-            PTerm::Exists(x, ty, body) => write!(f, "(exists ({x} :: {}). {})", s.of(ty), s.of(body)),
+            PTerm::Forall(x, ty, body) => write!(f, "(forall ({x}: {}). {})", s.of(ty), s.of(body)),
+            PTerm::Exists(x, ty, body) => write!(f, "(exists ({x}: {}). {})", s.of(ty), s.of(body)),
             PTerm::App(name, args) => {
                 if args.is_empty() {
                     write!(f, "{name}")
@@ -3935,8 +3936,10 @@ pub enum Ty {
     Tuple(Vec<Ty>),
     /// `a %m ->{|e} b`: the multiplicity is the parameter's usage class.
     Fun(Box<Ty>, Mult, EffRow, Box<Ty>),
-    /// `Thunk {e} a`.
+    /// `[e] a`.
     Thunk { eff: EffRow, inner: Box<Ty> },
+    /// Effect row value in row-kinded constraint position (`Direct [IO r, ..e]`).
+    Row(EffRow),
     /// `Later a` or clocked `Later k a`: the guarded observation modality
     /// (core language specification section 9). When `clock` is `Some(k)`,
     /// `k` is a rigid/quantified clock variable preventing guarded values
@@ -4359,6 +4362,7 @@ impl Ty {
                 eff: eff.clone(),
                 inner: Box::new(inner.substitute_index(substitution)),
             },
+            Ty::Row(eff) => Ty::Row(eff.clone()),
             Ty::Later { clock, inner } => Ty::Later {
                 clock: *clock,
                 inner: Box::new(inner.substitute_index(substitution)),
@@ -4467,6 +4471,7 @@ impl Ty {
                 eff.free_metas(out);
                 inner.free_metas(out);
             }
+            Ty::Row(eff) => eff.free_metas(out),
             Ty::Later { inner, .. } => {
                 inner.free_metas(out);
             }
@@ -4586,8 +4591,8 @@ impl EffRow {
 
 /// Canonical promoted type identities for `Data.Core.Nil` and `Data.Core.Cons`
 /// used when desugaring type-level list literals (`[]`, `[a, b, c]`).
-pub const PROMOTED_NIL: &str = "ctor:Data.Core.Nil";
-pub const PROMOTED_CONS: &str = "ctor:Data.Core.Cons";
+pub const PROMOTED_NIL: &str = "ctor:data/core.Nil";
+pub const PROMOTED_CONS: &str = "ctor:data/core.Cons";
 
 /// If `ty` is a proper promoted type-level list (`Nil` or right-nested `Cons`
 /// ending in `Nil`), return its element slice in order.
@@ -4680,12 +4685,8 @@ impl Spell for Ty {
                     p.free_vars(&mut free);
                     let mut binder = "r".to_string();
                     while free.contains(&binder) { binder.push_str("-r"); }
-                    let p = p.subst("$it", &ITerm::Var(binder.into()));
-                    return if needs_parens_as_argument(base) {
-                        write!(f, "refined ({}) ({})", s.of(&p), s.of(base))
-                    } else {
-                        write!(f, "refined ({}) {}", s.of(&p), s.of(base))
-                    };
+                    let p = p.subst("$it", &ITerm::Var(binder.clone().into()));
+                    return write!(f, "{{ {binder}: {} | {} }}", s.of(base), s.of(&p));
                 }
                 // Zero-cost runtime singleton prints as `Sing <val>` (hiding the internal carrier).
                 if let (true, [_, val]) = (t == "Sing", args.as_slice()) {
@@ -4758,12 +4759,13 @@ impl Spell for Ty {
                 }
                 match (m, e.is_pure()) {
                     (Mult::Many, true) => write!(f, "({} -> {})", s.of(a), s.of(b)),
-                    (Mult::Many, false) => write!(f, "({} ->{e} {})", s.of(a), s.of(b)),
+                    (Mult::Many, false) => write!(f, "({} -> {e} {})", s.of(a), s.of(b)),
                     (_, true) => write!(f, "({} {m} -> {})", s.of(a), s.of(b)),
-                    (_, false) => write!(f, "({} {m} ->{e} {})", s.of(a), s.of(b)),
+                    (_, false) => write!(f, "({} {m} -> {e} {})", s.of(a), s.of(b)),
                 }
             }
-            Ty::Thunk { eff, inner } => write!(f, "Thunk {eff} {}", s.of(inner)),
+            Ty::Thunk { eff, inner } => write!(f, "{eff} {}", s.of(inner)),
+            Ty::Row(eff) => write!(f, "{eff}"),
             Ty::Later { clock: None, inner } => write!(f, "Later {}", s.of(inner)),
             Ty::Later { clock: Some(k), inner } => write!(f, "Later {k} {}", s.of(inner)),
             Ty::Lazy { eff, region, inner } => write!(f, "Lazy {eff} {region} {}", s.of(inner)),
@@ -4783,13 +4785,17 @@ impl Spell for Ty {
             Ty::Prp(p) => write!(f, "{}", s.of(p)),
             Ty::Pi { var, dom, mult, eff, cod } => {
                 if *mult == Mult::Many && eff.is_pure() {
-                    write!(f, "(({var} :: {}) -> {})", s.of(dom), s.of(cod))
+                    write!(f, "(({var}: {}) -> {})", s.of(dom), s.of(cod))
+                } else if eff.is_pure() {
+                    write!(f, "(({var}: {}) {mult} -> {})", s.of(dom), s.of(cod))
+                } else if *mult == Mult::Many {
+                    write!(f, "(({var}: {}) -> {eff} {})", s.of(dom), s.of(cod))
                 } else {
-                    write!(f, "(({var} :: {}) {mult} ->{eff} {})", s.of(dom), s.of(cod))
+                    write!(f, "(({var}: {}) {mult} -> {eff} {})", s.of(dom), s.of(cod))
                 }
             }
             Ty::Sigma { var, dom, cod } => {
-                write!(f, "(Sigma ({var} :: {}). {})", s.of(dom), s.of(cod))
+                write!(f, "(Sigma ({var}: {}). {})", s.of(dom), s.of(cod))
             }
             Ty::Forall(scheme) => {
                 // Binders print by their source spelling, renamed apart from
@@ -4797,37 +4803,79 @@ impl Spell for Ty {
                 // interface's scheme text) parses back to the same polytype.
                 let mut renaming = VarRenaming::default();
                 let mut spelled: Vec<String> = Vec::new();
-                let mut write_binder = |f: &mut fmt::Formatter<'_>, name: &String, kind: u8| -> fmt::Result {
+                let mut write_binder = |f: &mut fmt::Formatter<'_>, name: &str, slot: QuantSlot, spec: Specificity| -> fmt::Result {
                     let base = skolem_spelling(name).to_string();
                     let mut candidate = base.clone();
                     let mut n = 0;
-                    while spelled.contains(&candidate) || (candidate != *name && scheme.ty.mentions_param(&candidate)) {
+                    while spelled.contains(&candidate) || (candidate != name && scheme.ty.mentions_param(&candidate)) {
                         n += 1;
                         candidate = format!("{base}{n}");
                     }
                     let target: Interned = candidate.clone().into();
-                    match kind {
-                        0 => { renaming.types.insert(name.clone(), target); }
-                        1 => { renaming.rows.insert(name.clone(), target); }
-                        _ => { renaming.regions.insert(name.clone(), target); }
+                    let kind_ann = match slot {
+                        QuantSlot::Row(_) => {
+                            renaming.rows.insert(name.to_string(), target);
+                            None
+                        }
+                        QuantSlot::Region(_) => {
+                            renaming.regions.insert(name.to_string(), target);
+                            None
+                        }
+                        QuantSlot::Con(ci) => {
+                            renaming.types.insert(name.to_string(), target);
+                            let arity = scheme.con_params.get(ci).map(|(_, k)| *k).unwrap_or(0);
+                            (arity > 0).then(|| vec!["Type"; arity + 1].join(" -> "))
+                        }
+                        _ => {
+                            renaming.types.insert(name.to_string(), target);
+                            None
+                        }
+                    };
+                    match (spec, kind_ann) {
+                        (Specificity::Inferred, Some(k)) => write!(f, " {{{candidate}: {k}}}")?,
+                        (Specificity::Inferred, None) => write!(f, " {{{candidate}}}")?,
+                        (Specificity::Specified, Some(k)) => write!(f, " ({candidate}: {k})")?,
+                        (Specificity::Specified, None) => write!(f, " {candidate}")?,
                     }
-                    write!(f, " {candidate}")?;
                     spelled.push(candidate);
                     Ok(())
                 };
                 write!(f, "(forall")?;
-                for name in &scheme.params { write_binder(f, name, 0)?; }
-                for name in &scheme.row_params { write_binder(f, name, 1)?; }
-                for name in &scheme.region_params { write_binder(f, name, 2)?; }
+                if !scheme.quantifiers.is_empty() {
+                    for q in &scheme.quantifiers {
+                        write_binder(f, &q.name, q.slot, q.specificity)?;
+                    }
+                } else {
+                    for (i, name) in scheme.params.iter().enumerate() {
+                        let slot = scheme.con_params.iter().position(|(n, _)| n == name)
+                            .map(QuantSlot::Con).unwrap_or(QuantSlot::Type(i));
+                        write_binder(f, name, slot, Specificity::Specified)?;
+                    }
+                    for (i, name) in scheme.row_params.iter().enumerate() {
+                        write_binder(f, name, QuantSlot::Row(i), Specificity::Specified)?;
+                    }
+                    for (i, name) in scheme.region_params.iter().enumerate() {
+                        write_binder(f, name, QuantSlot::Region(i), Specificity::Specified)?;
+                    }
+                }
                 write!(f, ". {})", s.of(&scheme.ty.rename_vars(&renaming)))
             }
             Ty::Qual(ctx, body) => {
-                write!(f, "(using (")?;
-                for (i, (name, class)) in ctx.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
-                    write!(f, "{name} :: {}", s.of(class))?;
+                let has_named = ctx.iter().any(|(n, _)| !n.is_empty() && n != "_");
+                if ctx.len() == 1 && !has_named {
+                    write!(f, "({} => {})", s.of(&ctx[0].1), s.of(body))
+                } else {
+                    write!(f, "((")?;
+                    for (i, (name, class)) in ctx.iter().enumerate() {
+                        if i > 0 { write!(f, ", ")?; }
+                        if name.is_empty() || name == "_" {
+                            write!(f, "{}", s.of(class))?;
+                        } else {
+                            write!(f, "{name}: {}", s.of(class))?;
+                        }
+                    }
+                    write!(f, ") => {})", s.of(body))
                 }
-                write!(f, ") => {})", s.of(body))
             }
             Ty::Via(inner, inst) => write!(f, "({} via {inst})", s.of(inner)),
         }
@@ -4940,6 +4988,7 @@ impl Ty {
             Ty::Fun(a, _, eff, b) | Ty::Pi { dom: a, eff, cod: b, .. } => { f(a); visit_row(eff, f); f(b); }
             Ty::Sigma { dom: a, cod: b, .. } => { f(a); f(b); }
             Ty::Thunk { eff, inner } | Ty::Lazy { eff, inner, .. } => { visit_row(eff, f); f(inner); }
+            Ty::Row(eff) => visit_row(eff, f),
             Ty::Later { inner, .. } | Ty::Ref(_, inner) | Ty::Mut(_, inner) | Ty::Via(inner, _) => f(inner),
             Ty::Ptr { pointee, .. } => f(pointee),
             Ty::Handler { label, input, output, eff, .. } => {
@@ -4972,6 +5021,7 @@ impl Ty {
             Ty::Pi { var, dom, mult, eff, cod } => Ty::Pi { var: var.clone(), dom: Box::new(go(dom)), mult: *mult, eff: r.row(eff), cod: Box::new(go(cod)) },
             Ty::Sigma { var, dom, cod } => Ty::Sigma { var: var.clone(), dom: Box::new(go(dom)), cod: Box::new(go(cod)) },
             Ty::Thunk { eff, inner } => Ty::Thunk { eff: r.row(eff), inner: Box::new(go(inner)) },
+            Ty::Row(eff) => Ty::Row(r.row(eff)),
             Ty::Later { clock, inner } => Ty::Later {
                 clock: clock.map(|k| r.region(&k)),
                 inner: Box::new(go(inner)),
@@ -5119,12 +5169,37 @@ pub enum PropOblig {
     Preserves { method: String, pred: PTerm },
 }
 
+pub use crate::ast::Specificity;
+
+/// Which per-kind parameter vector in [`Scheme`] a [`QuantParam`] indexes into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum QuantSlot {
+    Type(usize),
+    Con(usize),
+    Idx(usize),
+    Val(usize),
+    Prop(usize),
+    Row(usize),
+    Region(usize),
+}
+
+/// A single quantified parameter of a [`Scheme`] in canonical declaration /
+/// first-occurrence order, carrying its source name, per-kind slot, and
+/// positional `@` specificity (`Specified` vs `{Inferred}`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct QuantParam {
+    pub name: String,
+    pub slot: QuantSlot,
+    pub specificity: Specificity,
+}
+
 /// A polymorphic scheme. `params`, `row_params` and `region_params` are the
-/// quantified type, row and region variables; `ctx` holds `using`
+/// quantified type, row and region variables; `ctx` holds `=>`
 /// constraints. `val_params` are implicit value arguments (a
-/// `forall (n :: Nat)`): inserted at every call and passed at runtime
+/// `forall (n: Nat)`): inserted at every call and passed at runtime
 /// (core specification section 3: witnesses execution needs are retained);
-/// `prop_params` are erased proposition binders.
+/// `prop_params` are erased proposition binders. `quantifiers` preserves
+/// exact left-to-right binder order and specificity across all kinds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scheme {
     pub params: Vec<String>,
@@ -5138,12 +5213,14 @@ pub struct Scheme {
     pub idx_params: Vec<IxParam>,
     /// Implicit runtime value arguments, name and type.
     pub val_params: Vec<(String, Ty)>,
-    /// Implicit proposition binders (`forall (p :: Prop)`): erased.
+    /// Implicit proposition binders (`forall (p: Prop)`): erased.
     pub prop_params: Vec<String>,
     pub row_params: Vec<String>,
     pub region_params: Vec<String>,
+    /// Canonical ordered quantifier table (for `@T`, `@{...}`, equality, and interfaces).
+    pub quantifiers: Vec<QuantParam>,
     pub ctx: Vec<(String, ClassApp)>,
-    /// Refinement obligations of the signature's `using` context (the
+    /// Refinement obligations of the signature's `=>` context (the
     /// caller discharges them through the `Dec` evidence path).
     pub obligs: Vec<PropOblig>,
     pub ty: Ty,
@@ -5162,6 +5239,65 @@ impl Scheme {
             && self.prop_params.is_empty() && self.ctx.is_empty() && self.obligs.is_empty()
     }
 
+    /// Populate `quantifiers` from the legacy per-kind vectors when empty,
+    /// deduplicating `con_params` from `params` so each HKT binder receives one
+    /// `QuantSlot::Con(i)` entry.
+    pub fn sync_legacy_quantifiers(mut self) -> Self {
+        if self.quantifiers.is_empty() {
+            for (i, p) in self.params.iter().enumerate() {
+                let slot = if let Some(ci) = self.con_params.iter().position(|(n, _)| n == p) {
+                    QuantSlot::Con(ci)
+                } else {
+                    QuantSlot::Type(i)
+                };
+                self.quantifiers.push(QuantParam {
+                    name: p.clone(),
+                    slot,
+                    specificity: Specificity::Specified,
+                });
+            }
+            for (i, p) in self.idx_params.iter().enumerate() {
+                let name = match p {
+                    IxParam::Val(n, _) | IxParam::Prop(n) => n.to_string(),
+                };
+                self.quantifiers.push(QuantParam {
+                    name,
+                    slot: QuantSlot::Idx(i),
+                    specificity: Specificity::Specified,
+                });
+            }
+            for (i, (n, _)) in self.val_params.iter().enumerate() {
+                self.quantifiers.push(QuantParam {
+                    name: n.clone(),
+                    slot: QuantSlot::Val(i),
+                    specificity: Specificity::Specified,
+                });
+            }
+            for (i, n) in self.prop_params.iter().enumerate() {
+                self.quantifiers.push(QuantParam {
+                    name: n.clone(),
+                    slot: QuantSlot::Prop(i),
+                    specificity: Specificity::Specified,
+                });
+            }
+            for (i, n) in self.row_params.iter().enumerate() {
+                self.quantifiers.push(QuantParam {
+                    name: n.clone(),
+                    slot: QuantSlot::Row(i),
+                    specificity: Specificity::Specified,
+                });
+            }
+            for (i, n) in self.region_params.iter().enumerate() {
+                self.quantifiers.push(QuantParam {
+                    name: n.clone(),
+                    slot: QuantSlot::Region(i),
+                    specificity: Specificity::Specified,
+                });
+            }
+        }
+        self
+    }
+
     pub fn mono(ty: Ty) -> Scheme {
         Scheme {
             evidence_params: Vec::new(),
@@ -5172,6 +5308,7 @@ impl Scheme {
             prop_params: Vec::new(),
             row_params: Vec::new(),
             region_params: Vec::new(),
+            quantifiers: Vec::new(),
             ctx: Vec::new(),
             obligs: Vec::new(),
             ty,
@@ -5282,6 +5419,7 @@ pub fn collect_row_names(t: &Ty, rows: &mut Vec<String>, regions: &mut Vec<Strin
             note_row(eff, rows, regions);
             collect_row_names(inner, rows, regions);
         }
+        Ty::Row(eff) => note_row(eff, rows, regions),
         Ty::Later { clock, inner } => {
             if let Some(k) = clock {
                 if !regions.iter().any(|present| present.as_str() == k.as_str()) {
@@ -5360,7 +5498,7 @@ pub fn collect_row_names(t: &Ty, rows: &mut Vec<String>, regions: &mut Vec<Strin
 
 /// Multiplicity unification: the internal `Flex` takes the other side's
 /// class; otherwise two arrows must agree on their parameter's usage.
-fn unify_mults(a: Mult, b: Mult) -> std::result::Result<(), String> {
+pub(crate) fn unify_mults(a: Mult, b: Mult) -> std::result::Result<(), String> {
     if a == b || a == Mult::Flex || b == Mult::Flex {
         Ok(())
     } else {
@@ -5431,6 +5569,11 @@ pub struct Unifier {
     pub active_reprs: HashMap<String, String>,
     /// Native compile-time evaluator for promoted pure functions.
     promoted: crate::promote::PromotedEnv,
+    /// When enabled, `unify` defers stuck type-family equations (e.g.
+    /// `Join ?k1 ?k2 ~ K_Lens`, `IxTuple ?is ~ Nat`) until pending optics resolve.
+    defer_stuck_families: bool,
+    pending_family_eqs: Vec<(Ty, Ty, Option<Span>)>,
+    family_eq_span: Option<Span>,
 }
 
 /// The right-hand side of a compiled type family equation.
@@ -5530,12 +5673,50 @@ fn idxs_disjoint_patterns(a: &ITerm, pv1: &[String], b: &ITerm, pv2: &[String]) 
     }
 }
 
+fn join_compatible_rows(a: &EffRow, b: &EffRow) -> Option<EffRow> {
+    let a_only = a.labels.iter().any(|l| !b.labels.contains(l));
+    let b_only = b.labels.iter().any(|l| !a.labels.contains(l));
+    if a_only || b_only || a.tail != b.tail {
+        return None;
+    }
+    Some(a.clone())
+}
+
+fn match_row_pat(
+    pat: &EffRow,
+    arg: &EffRow,
+    pat_vars: &[String],
+    row_env: &mut HashMap<String, EffRow>,
+) -> bool {
+    if pat.labels.is_empty() {
+        if let RowTail::Rigid(v) = &pat.tail {
+            if pat_vars.iter().any(|p| p == v.as_str()) {
+                if let Some(prev) = row_env.get(v.as_str()).cloned() {
+                    let Some(joined) = join_compatible_rows(&prev, arg) else {
+                        return false;
+                    };
+                    row_env.insert(v.to_string(), joined);
+                    return true;
+                } else {
+                    row_env.insert(v.to_string(), arg.clone());
+                    return true;
+                }
+            }
+        }
+    }
+    if pat.is_pure() {
+        return arg.is_pure();
+    }
+    pat == arg
+}
+
 fn match_ty_pat(
     pat: &Ty,
     arg: &Ty,
     pat_vars: &[String],
     ty_env: &mut HashMap<String, Ty>,
     idx_env: &mut HashMap<String, ITerm>,
+    row_env: &mut HashMap<String, EffRow>,
 ) -> bool {
     match (pat, arg) {
         (Ty::Param(v), _) if pat_vars.iter().any(|p| p == v.as_str()) => {
@@ -5549,18 +5730,21 @@ fn match_ty_pat(
                 true
             }
         }
-        (Ty::Idx(p), Ty::Idx(a)) => match_idx_pat(p, a, pat_vars, ty_env, idx_env),
+        (Ty::Idx(p), Ty::Idx(a)) => match_idx_pat(p, a, pat_vars, ty_env, idx_env, row_env),
         (Ty::Adt(n1, a1), Ty::Adt(n2, a2)) if n1 == n2 && a1.len() == a2.len() => a1
             .iter()
             .zip(a2.iter())
-            .all(|(x, y)| match_ty_pat(x, y, pat_vars, ty_env, idx_env)),
+            .all(|(x, y)| match_ty_pat(x, y, pat_vars, ty_env, idx_env, row_env)),
         (Ty::Tuple(a1), Ty::Tuple(a2)) if a1.len() == a2.len() => a1
             .iter()
             .zip(a2.iter())
-            .all(|(x, y)| match_ty_pat(x, y, pat_vars, ty_env, idx_env)),
-        (Ty::Fun(a1, m1, _, r1), Ty::Fun(a2, m2, _, r2)) if m1 == m2 => {
-            match_ty_pat(a1, a2, pat_vars, ty_env, idx_env)
-                && match_ty_pat(r1, r2, pat_vars, ty_env, idx_env)
+            .all(|(x, y)| match_ty_pat(x, y, pat_vars, ty_env, idx_env, row_env)),
+        (Ty::Fun(a1, m1, e1, r1), Ty::Fun(a2, m2, e2, r2))
+            if m1 == m2 || *m1 == Mult::Flex || *m2 == Mult::Flex =>
+        {
+            match_row_pat(e1, e2, pat_vars, row_env)
+                && match_ty_pat(a1, a2, pat_vars, ty_env, idx_env, row_env)
+                && match_ty_pat(r1, r2, pat_vars, ty_env, idx_env, row_env)
         }
         (Ty::Prim(s1), Ty::Prim(s2)) => s1 == s2,
         (Ty::Int, Ty::Int) | (Ty::Nat, Ty::Nat) | (Ty::Bool, Ty::Bool)
@@ -5576,6 +5760,7 @@ fn match_idx_pat(
     pat_vars: &[String],
     ty_env: &mut HashMap<String, Ty>,
     idx_env: &mut HashMap<String, ITerm>,
+    row_env: &mut HashMap<String, EffRow>,
 ) -> bool {
     let p = pat.normalize();
     let a = arg.normalize();
@@ -5590,13 +5775,13 @@ fn match_idx_pat(
         }
         (ITerm::Num(n1), ITerm::Num(n2)) => n1 == n2,
         (ITerm::Bin(op1, l1, r1), ITerm::Bin(op2, l2, r2)) if op1 == op2 => {
-            match_idx_pat(l1, l2, pat_vars, ty_env, idx_env)
-                && match_idx_pat(r1, r2, pat_vars, ty_env, idx_env)
+            match_idx_pat(l1, l2, pat_vars, ty_env, idx_env, row_env)
+                && match_idx_pat(r1, r2, pat_vars, ty_env, idx_env, row_env)
         }
         (ITerm::TyFamily(f1, a1), ITerm::TyFamily(f2, a2)) if f1 == f2 && a1.len() == a2.len() => a1
             .iter()
             .zip(a2.iter())
-            .all(|(x, y)| match_ty_pat(x, y, pat_vars, ty_env, idx_env)),
+            .all(|(x, y)| match_ty_pat(x, y, pat_vars, ty_env, idx_env, row_env)),
         _ => p.eq(&a),
     }
 }
@@ -5648,35 +5833,51 @@ fn idx_apart(pat: &ITerm, actual: &ITerm, pat_vars: &[String]) -> bool {
     }
 }
 
-fn subst_family_ty(ty: &Ty, ty_env: &HashMap<String, Ty>, idx_env: &HashMap<String, ITerm>) -> Ty {
+fn subst_family_row(row: &EffRow, row_env: &HashMap<String, EffRow>) -> EffRow {
+    if row.labels.is_empty() {
+        if let RowTail::Rigid(v) = &row.tail {
+            if let Some(bound) = row_env.get(v.as_str()) {
+                return bound.clone();
+            }
+        }
+    }
+    row.clone()
+}
+
+fn subst_family_ty(
+    ty: &Ty,
+    ty_env: &HashMap<String, Ty>,
+    idx_env: &HashMap<String, ITerm>,
+    row_env: &HashMap<String, EffRow>,
+) -> Ty {
     match ty {
         Ty::Param(v) => ty_env.get(v.as_str()).cloned().unwrap_or_else(|| ty.clone()),
         Ty::Adt(n, args) => Ty::Adt(
             n.clone(),
-            args.iter().map(|a| subst_family_ty(a, ty_env, idx_env)).collect(),
+            args.iter().map(|a| subst_family_ty(a, ty_env, idx_env, row_env)).collect(),
         ),
         Ty::App(h, args) => Ty::apply_spine(
-            subst_family_ty(h, ty_env, idx_env),
-            args.iter().map(|a| subst_family_ty(a, ty_env, idx_env)).collect::<Vec<_>>(),
+            subst_family_ty(h, ty_env, idx_env, row_env),
+            args.iter().map(|a| subst_family_ty(a, ty_env, idx_env, row_env)).collect::<Vec<_>>(),
         ),
         Ty::Tuple(args) => Ty::Tuple(
-            args.iter().map(|a| subst_family_ty(a, ty_env, idx_env)).collect(),
+            args.iter().map(|a| subst_family_ty(a, ty_env, idx_env, row_env)).collect(),
         ),
         Ty::Fun(a, m, e, b) => Ty::fun_mult(
-            subst_family_ty(a, ty_env, idx_env),
+            subst_family_ty(a, ty_env, idx_env, row_env),
             *m,
-            e.clone(),
-            subst_family_ty(b, ty_env, idx_env),
+            subst_family_row(e, row_env),
+            subst_family_ty(b, ty_env, idx_env, row_env),
         ),
         Ty::Pi { var, dom, mult, eff, cod } => {
             let mut next_idx = idx_env.clone();
             next_idx.remove(var.as_str());
             Ty::Pi {
                 var: var.clone(),
-                dom: Box::new(subst_family_ty(dom, ty_env, idx_env)),
+                dom: Box::new(subst_family_ty(dom, ty_env, idx_env, row_env)),
                 mult: *mult,
-                eff: eff.clone(),
-                cod: Box::new(subst_family_ty(cod, ty_env, &next_idx)),
+                eff: subst_family_row(eff, row_env),
+                cod: Box::new(subst_family_ty(cod, ty_env, &next_idx, row_env)),
             }
         }
         Ty::Sigma { var, dom, cod } => {
@@ -5684,115 +5885,126 @@ fn subst_family_ty(ty: &Ty, ty_env: &HashMap<String, Ty>, idx_env: &HashMap<Stri
             next_idx.remove(var.as_str());
             Ty::Sigma {
                 var: var.clone(),
-                dom: Box::new(subst_family_ty(dom, ty_env, idx_env)),
-                cod: Box::new(subst_family_ty(cod, ty_env, &next_idx)),
+                dom: Box::new(subst_family_ty(dom, ty_env, idx_env, row_env)),
+                cod: Box::new(subst_family_ty(cod, ty_env, &next_idx, row_env)),
             }
         }
-        Ty::Idx(t) => Ty::Idx(Box::new(subst_family_idx(t, ty_env, idx_env))),
-        Ty::Prp(p) => Ty::Prp(Box::new(subst_family_prop(p, ty_env, idx_env))),
+        Ty::Idx(t) => Ty::Idx(Box::new(subst_family_idx(t, ty_env, idx_env, row_env))),
+        Ty::Prp(p) => Ty::Prp(Box::new(subst_family_prop(p, ty_env, idx_env, row_env))),
         Ty::Thunk { eff, inner } => Ty::Thunk {
-            eff: eff.clone(),
-            inner: Box::new(subst_family_ty(inner, ty_env, idx_env)),
+            eff: subst_family_row(eff, row_env),
+            inner: Box::new(subst_family_ty(inner, ty_env, idx_env, row_env)),
         },
         Ty::Later { clock, inner } => Ty::Later {
             clock: *clock,
-            inner: Box::new(subst_family_ty(inner, ty_env, idx_env)),
+            inner: Box::new(subst_family_ty(inner, ty_env, idx_env, row_env)),
         },
         Ty::Lazy { eff, region, inner } => Ty::Lazy {
-            eff: eff.clone(),
+            eff: subst_family_row(eff, row_env),
             region: *region,
-            inner: Box::new(subst_family_ty(inner, ty_env, idx_env)),
+            inner: Box::new(subst_family_ty(inner, ty_env, idx_env, row_env)),
         },
-        Ty::Ref(r, inner) => Ty::Ref(*r, Box::new(subst_family_ty(inner, ty_env, idx_env))),
-        Ty::Mut(r, inner) => Ty::Mut(*r, Box::new(subst_family_ty(inner, ty_env, idx_env))),
+        Ty::Row(eff) => Ty::Row(subst_family_row(eff, row_env)),
+        Ty::Ref(r, inner) => Ty::Ref(*r, Box::new(subst_family_ty(inner, ty_env, idx_env, row_env))),
+        Ty::Mut(r, inner) => Ty::Mut(*r, Box::new(subst_family_ty(inner, ty_env, idx_env, row_env))),
         Ty::Ptr { role, pointee } => Ty::Ptr {
             role: role.clone(),
-            pointee: Box::new(subst_family_ty(pointee, ty_env, idx_env)),
+            pointee: Box::new(subst_family_ty(pointee, ty_env, idx_env, row_env)),
         },
         _ => ty.clone(),
     }
 }
 
-fn subst_family_idx(term: &ITerm, ty_env: &HashMap<String, Ty>, idx_env: &HashMap<String, ITerm>) -> ITerm {
+fn subst_family_idx(
+    term: &ITerm,
+    ty_env: &HashMap<String, Ty>,
+    idx_env: &HashMap<String, ITerm>,
+    row_env: &HashMap<String, EffRow>,
+) -> ITerm {
     match term {
         ITerm::Var(v) => idx_env.get(v.as_str()).cloned().unwrap_or_else(|| term.clone()),
         ITerm::Bin(op, a, b) => ITerm::Bin(
             *op,
-            Box::new(subst_family_idx(a, ty_env, idx_env)),
-            Box::new(subst_family_idx(b, ty_env, idx_env)),
+            Box::new(subst_family_idx(a, ty_env, idx_env, row_env)),
+            Box::new(subst_family_idx(b, ty_env, idx_env, row_env)),
         ),
         ITerm::App(f, args) => ITerm::App(
-            Box::new(subst_family_idx(f, ty_env, idx_env)),
-            args.iter().map(|a| subst_family_idx(a, ty_env, idx_env)).collect(),
+            Box::new(subst_family_idx(f, ty_env, idx_env, row_env)),
+            args.iter().map(|a| subst_family_idx(a, ty_env, idx_env, row_env)).collect(),
         ),
         ITerm::Lam(x, body) => {
             let mut next_idx = idx_env.clone();
             next_idx.remove(x.as_str());
-            ITerm::Lam(x.clone(), Box::new(subst_family_idx(body, ty_env, &next_idx)))
+            ITerm::Lam(x.clone(), Box::new(subst_family_idx(body, ty_env, &next_idx, row_env)))
         }
         ITerm::TyFamily(name, args) => ITerm::TyFamily(
             name.clone(),
-            args.iter().map(|a| subst_family_ty(a, ty_env, idx_env)).collect(),
+            args.iter().map(|a| subst_family_ty(a, ty_env, idx_env, row_env)).collect(),
         ),
-        ITerm::Proj(base, field) => ITerm::Proj(Box::new(subst_family_idx(base, ty_env, idx_env)), field.clone()),
-        ITerm::Force(inner) => ITerm::Force(Box::new(subst_family_idx(inner, ty_env, idx_env))),
-        ITerm::Delay(body) => ITerm::Delay(Box::new(subst_family_idx(body, ty_env, idx_env))),
+        ITerm::Proj(base, field) => ITerm::Proj(Box::new(subst_family_idx(base, ty_env, idx_env, row_env)), field.clone()),
+        ITerm::Force(inner) => ITerm::Force(Box::new(subst_family_idx(inner, ty_env, idx_env, row_env))),
+        ITerm::Delay(body) => ITerm::Delay(Box::new(subst_family_idx(body, ty_env, idx_env, row_env))),
         ITerm::Codata(name, fields) => ITerm::Codata(
             name.clone(),
-            fields.iter().map(|(k, v)| (k.clone(), subst_family_idx(v, ty_env, idx_env))).collect(),
+            fields.iter().map(|(k, v)| (k.clone(), subst_family_idx(v, ty_env, idx_env, row_env))).collect(),
         ),
         _ => term.clone(),
     }
 }
 
-fn subst_family_prop(prop: &PTerm, ty_env: &HashMap<String, Ty>, idx_env: &HashMap<String, ITerm>) -> PTerm {
+fn subst_family_prop(
+    prop: &PTerm,
+    ty_env: &HashMap<String, Ty>,
+    idx_env: &HashMap<String, ITerm>,
+    row_env: &HashMap<String, EffRow>,
+) -> PTerm {
     match prop {
         PTerm::Cmp(op, a, b) => PTerm::Cmp(
             *op,
-            Box::new(subst_family_idx(a, ty_env, idx_env)),
-            Box::new(subst_family_idx(b, ty_env, idx_env)),
+            Box::new(subst_family_idx(a, ty_env, idx_env, row_env)),
+            Box::new(subst_family_idx(b, ty_env, idx_env, row_env)),
         ),
         PTerm::Eq(a, b) => PTerm::Eq(
-            Box::new(subst_family_idx(a, ty_env, idx_env)),
-            Box::new(subst_family_idx(b, ty_env, idx_env)),
+            Box::new(subst_family_idx(a, ty_env, idx_env, row_env)),
+            Box::new(subst_family_idx(b, ty_env, idx_env, row_env)),
         ),
         PTerm::Bisim(ty, a, b) => PTerm::Bisim(
-            Box::new(subst_family_ty(ty, ty_env, idx_env)),
-            Box::new(subst_family_idx(a, ty_env, idx_env)),
-            Box::new(subst_family_idx(b, ty_env, idx_env)),
+            Box::new(subst_family_ty(ty, ty_env, idx_env, row_env)),
+            Box::new(subst_family_idx(a, ty_env, idx_env, row_env)),
+            Box::new(subst_family_idx(b, ty_env, idx_env, row_env)),
         ),
-        PTerm::Not(q) => PTerm::Not(Box::new(subst_family_prop(q, ty_env, idx_env))),
+        PTerm::Not(q) => PTerm::Not(Box::new(subst_family_prop(q, ty_env, idx_env, row_env))),
         PTerm::And(a, b) => PTerm::And(
-            Box::new(subst_family_prop(a, ty_env, idx_env)),
-            Box::new(subst_family_prop(b, ty_env, idx_env)),
+            Box::new(subst_family_prop(a, ty_env, idx_env, row_env)),
+            Box::new(subst_family_prop(b, ty_env, idx_env, row_env)),
         ),
         PTerm::Or(a, b) => PTerm::Or(
-            Box::new(subst_family_prop(a, ty_env, idx_env)),
-            Box::new(subst_family_prop(b, ty_env, idx_env)),
+            Box::new(subst_family_prop(a, ty_env, idx_env, row_env)),
+            Box::new(subst_family_prop(b, ty_env, idx_env, row_env)),
         ),
         PTerm::Implies(a, b) => PTerm::Implies(
-            Box::new(subst_family_prop(a, ty_env, idx_env)),
-            Box::new(subst_family_prop(b, ty_env, idx_env)),
+            Box::new(subst_family_prop(a, ty_env, idx_env, row_env)),
+            Box::new(subst_family_prop(b, ty_env, idx_env, row_env)),
         ),
         PTerm::Iff(a, b) => PTerm::Iff(
-            Box::new(subst_family_prop(a, ty_env, idx_env)),
-            Box::new(subst_family_prop(b, ty_env, idx_env)),
+            Box::new(subst_family_prop(a, ty_env, idx_env, row_env)),
+            Box::new(subst_family_prop(b, ty_env, idx_env, row_env)),
         ),
         PTerm::Forall(x, ty, body) => PTerm::Forall(
             x.clone(),
-            Box::new(subst_family_ty(ty, ty_env, idx_env)),
-            Box::new(subst_family_prop(body, ty_env, idx_env)),
+            Box::new(subst_family_ty(ty, ty_env, idx_env, row_env)),
+            Box::new(subst_family_prop(body, ty_env, idx_env, row_env)),
         ),
         PTerm::Exists(x, ty, body) => PTerm::Exists(
             x.clone(),
-            Box::new(subst_family_ty(ty, ty_env, idx_env)),
-            Box::new(subst_family_prop(body, ty_env, idx_env)),
+            Box::new(subst_family_ty(ty, ty_env, idx_env, row_env)),
+            Box::new(subst_family_prop(body, ty_env, idx_env, row_env)),
         ),
         PTerm::App(name, args) => PTerm::App(
             name.clone(),
-            args.iter().map(|a| subst_family_idx(a, ty_env, idx_env)).collect(),
+            args.iter().map(|a| subst_family_idx(a, ty_env, idx_env, row_env)).collect(),
         ),
-        PTerm::Pred(pf, a) => PTerm::Pred(*pf, Box::new(subst_family_idx(a, ty_env, idx_env))),
+        PTerm::Pred(pf, a) => PTerm::Pred(*pf, Box::new(subst_family_idx(a, ty_env, idx_env, row_env))),
         _ => prop.clone(),
     }
 }
@@ -5897,6 +6109,7 @@ enum Undo {
     ReplaceLacks(Vec<(RowMetaId, EffLabel)>),
     BindRegion(Interned, Option<Interned>),
     NewFlexRegion,
+    PushFamilyEq,
 }
 
 /// An open speculation scope on a `Unifier`. It must be closed exactly
@@ -5941,6 +6154,7 @@ impl Unifier {
                     None => { self.region_subst.remove(&name); }
                 },
                 Undo::NewFlexRegion => { self.flex_regions.pop(); }
+                Undo::PushFamilyEq => { self.pending_family_eqs.pop(); }
             }
         }
         self.open_snapshots -= 1;
@@ -5985,7 +6199,7 @@ impl Unifier {
             Undo::BindIndex(id, old) => old.is_none() && evidence_index == Some(*id),
             Undo::Promote(..) | Undo::Provisional(_) | Undo::NewRow | Undo::BindRow(..)
             | Undo::NewIndex | Undo::NewProp | Undo::BindProp(..) | Undo::PushLacks
-            | Undo::ReplaceLacks(_) | Undo::BindRegion(..) | Undo::NewFlexRegion => false,
+            | Undo::ReplaceLacks(_) | Undo::BindRegion(..) | Undo::NewFlexRegion | Undo::PushFamilyEq => false,
         })
     }
 
@@ -6195,6 +6409,44 @@ impl Unifier {
         self.type_families.contains_key(identity)
     }
 
+    pub fn defer_stuck_families(&self) -> bool {
+        self.defer_stuck_families
+    }
+
+    pub fn set_defer_stuck_families(&mut self, enabled: bool) {
+        self.defer_stuck_families = enabled;
+    }
+
+    pub fn family_eq_span(&self) -> Option<Span> {
+        self.family_eq_span
+    }
+
+    pub fn set_family_eq_span(&mut self, span: Option<Span>) -> Option<Span> {
+        std::mem::replace(&mut self.family_eq_span, span)
+    }
+
+    pub fn take_pending_family_eqs(&mut self) -> Vec<(Ty, Ty, Option<Span>)> {
+        std::mem::take(&mut self.pending_family_eqs)
+    }
+
+    pub fn pending_family_eqs_empty(&self) -> bool {
+        self.pending_family_eqs.is_empty()
+    }
+
+    pub fn set_pending_family_eqs(&mut self, eqs: Vec<(Ty, Ty, Option<Span>)>) {
+        self.pending_family_eqs = eqs;
+    }
+
+    pub fn is_stuck_family_ty(&self, ty: &Ty) -> bool {
+        let z = self.shallow_ref(ty);
+        match z {
+            Ty::Adt(head, args) if self.type_families.contains_key(head.as_str()) => {
+                args.iter().any(|a| !self.free_metas(a).is_empty())
+            }
+            _ => false,
+        }
+    }
+
     pub fn type_family_rules(&self, identity: &str) -> Option<&TypeFamilyRuleSet> {
         self.type_families.get(identity)
     }
@@ -6202,6 +6454,11 @@ impl Unifier {
     /// Register a promoted pure function for native compile-time evaluation.
     pub fn register_promoted_fn(&mut self, func: crate::promote::PromotedFn) {
         self.promoted.register(func);
+    }
+
+    /// Remove a promoted pure function (e.g., if body checking finds uncancellable divergence).
+    pub fn unregister_promoted_fn(&mut self, identity: &str) {
+        self.promoted.unregister(identity);
     }
 
     pub fn promoted_fn(&self, identity: &str) -> Option<&crate::promote::PromotedFn> {
@@ -6220,15 +6477,16 @@ impl Unifier {
         for rule in &set.rules {
             let mut ty_env = HashMap::new();
             let mut idx_env = HashMap::new();
+            let mut row_env = HashMap::new();
             let matched = rule
                 .lhs_args
                 .iter()
                 .zip(args.iter())
-                .all(|(p, a)| match_ty_pat(p, a, &rule.pat_vars, &mut ty_env, &mut idx_env));
+                .all(|(p, a)| match_ty_pat(p, a, &rule.pat_vars, &mut ty_env, &mut idx_env, &mut row_env));
             if matched {
                 return Some(match &rule.rhs {
-                    TypeFamilyRhs::Type(t) => TypeFamilyRhs::Type(subst_family_ty(t, &ty_env, &idx_env)),
-                    TypeFamilyRhs::Idx(i) => TypeFamilyRhs::Idx(subst_family_idx(i, &ty_env, &idx_env)),
+                    TypeFamilyRhs::Type(t) => TypeFamilyRhs::Type(subst_family_ty(t, &ty_env, &idx_env, &row_env)),
+                    TypeFamilyRhs::Idx(i) => TypeFamilyRhs::Idx(subst_family_idx(i, &ty_env, &idx_env, &row_env)),
                 });
             }
             if set.closed {
@@ -6996,6 +7254,7 @@ impl Unifier {
                 eff: self.resolve_row(&eff),
                 inner: Box::new(z(&inner)),
             },
+            Ty::Row(eff) => Ty::Row(self.resolve_row(&eff)),
             Ty::Later { clock, inner } => Ty::Later {
                 clock: clock.map(|k| self.resolve_region(k)),
                 inner: Box::new(z(&inner)),
@@ -7032,6 +7291,10 @@ impl Unifier {
         }
     }
 
+    pub fn zonk_row(&self, r: &EffRow) -> EffRow {
+        self.resolve_row(r)
+    }
+
     /// The metavariables free in a type after resolution.
     pub fn free_metas(&self, ty: &Ty) -> Vec<EitherMeta> {
         let mut out = Vec::new();
@@ -7041,27 +7304,62 @@ impl Unifier {
         out
     }
 
+    /// The metavariables free in a type after resolution, in left-to-right
+    /// syntactic first-occurrence order.
+    pub fn free_metas_ordered(&self, ty: &Ty) -> Vec<EitherMeta> {
+        let mut raw = Vec::new();
+        self.zonk(ty).free_metas(&mut raw);
+        let mut out = Vec::new();
+        for m in raw {
+            if !out.contains(&m) {
+                out.push(m);
+            }
+        }
+        out
+    }
+
     /// Replace free metavariables with bound variables, producing the body
-    /// of a generalized scheme. Returns the quantified type and row names.
-    pub fn generalize(&self, ty: &Ty, metas: &[EitherMeta]) -> (Ty, Vec<String>, Vec<String>) {
+    /// of a generalized scheme. Returns the quantified type, row names, and
+    /// canonical `QuantParam` list in `metas` order.
+    pub fn generalize_quantified(&self, ty: &Ty, metas: &[EitherMeta]) -> (Ty, Vec<String>, Vec<String>, Vec<QuantParam>) {
         let mut names: HashMap<EitherMeta, String> = HashMap::new();
         let mut ty_params = Vec::new();
         let mut row_params = Vec::new();
+        let mut quantifiers = Vec::new();
         for (i, m) in metas.iter().enumerate() {
             match m {
                 EitherMeta::Type(_) => {
                     let n = format!("a${i}");
+                    let idx = ty_params.len();
                     names.insert(*m, n.clone());
-                    ty_params.push(n);
+                    ty_params.push(n.clone());
+                    quantifiers.push(QuantParam {
+                        name: n,
+                        slot: QuantSlot::Type(idx),
+                        specificity: Specificity::Specified,
+                    });
                 }
                 EitherMeta::Row(_) => {
                     let n = format!("e${i}");
+                    let idx = row_params.len();
                     names.insert(*m, n.clone());
-                    row_params.push(n);
+                    row_params.push(n.clone());
+                    quantifiers.push(QuantParam {
+                        name: n,
+                        slot: QuantSlot::Row(idx),
+                        specificity: Specificity::Specified,
+                    });
                 }
             }
         }
-        (self.gen_ty(ty, &names), ty_params, row_params)
+        (self.gen_ty(ty, &names), ty_params, row_params, quantifiers)
+    }
+
+    /// Replace free metavariables with bound variables, producing the body
+    /// of a generalized scheme. Returns the quantified type and row names.
+    pub fn generalize(&self, ty: &Ty, metas: &[EitherMeta]) -> (Ty, Vec<String>, Vec<String>) {
+        let (body, ty_params, row_params, _) = self.generalize_quantified(ty, metas);
+        (body, ty_params, row_params)
     }
 
     /// Interpreter-local inference identities. The same metavariable in two
@@ -7133,6 +7431,7 @@ impl Unifier {
                 eff: self.gen_row(&eff, names),
                 inner: Box::new(self.gen_ty(&inner, names)),
             },
+            Ty::Row(eff) => Ty::Row(self.gen_row(&eff, names)),
             Ty::Later { clock, inner } => Ty::Later {
                 clock: *clock,
                 inner: Box::new(self.gen_ty(&inner, names)),
@@ -7314,7 +7613,7 @@ impl Unifier {
     /// Match definite identities first, then solve remaining flexible regions.
     /// Rows are sets: two labels may collapse after a region binding, so a
     /// previously matched label can still constrain a remaining duplicate.
-    fn split_rows(&mut self, ra: &EffRow, rb: &EffRow) -> (Vec<EffLabel>, Vec<EffLabel>) {
+    pub fn split_rows(&mut self, ra: &EffRow, rb: &EffRow) -> (Vec<EffLabel>, Vec<EffLabel>) {
         let mut matched_a = vec![false; ra.labels.len()];
         let mut matched_b = vec![false; rb.labels.len()];
         for (i, la) in ra.labels.iter().enumerate() {
@@ -7587,15 +7886,41 @@ impl Unifier {
         Ok(())
     }
 
-    /// Two polytypes are equal when their binders agree in number and kind
-    /// and their bodies unify under one shared set of fresh skolems.
-    /// Polytypes are invariant: there is no subsumption between them.
+    /// Two polytypes are equal when their binders agree in number, order,
+    /// specificity, and kind, and their bodies unify under one shared set of
+    /// fresh skolems. Polytypes are invariant: there is no subsumption between them.
     fn unify_foralls(&mut self, s1: &Scheme, s2: &Scheme, a: &Ty, b: &Ty) -> std::result::Result<(), String> {
         let arity = |s: &Scheme, p: &String| s.con_params.iter().find(|(n, _)| n == p).map_or(0, |(_, k)| *k);
-        let same_shape = s1.params.len() == s2.params.len()
-            && s1.row_params.len() == s2.row_params.len()
-            && s1.region_params.len() == s2.region_params.len()
-            && s1.params.iter().zip(&s2.params).all(|(x, y)| arity(s1, x) == arity(s2, y));
+        let use_quantifiers = !s1.quantifiers.is_empty() || !s2.quantifiers.is_empty();
+        let same_shape = if use_quantifiers {
+            s1.quantifiers.len() == s2.quantifiers.len()
+                && s1.quantifiers.iter().zip(&s2.quantifiers).all(|(q1, q2)| {
+                    if q1.specificity != q2.specificity {
+                        return false;
+                    }
+                    match (q1.slot, q2.slot) {
+                        (QuantSlot::Type(_), QuantSlot::Type(_))
+                        | (QuantSlot::Row(_), QuantSlot::Row(_))
+                        | (QuantSlot::Region(_), QuantSlot::Region(_))
+                        | (QuantSlot::Val(_), QuantSlot::Val(_))
+                        | (QuantSlot::Prop(_), QuantSlot::Prop(_)) => true,
+                        (QuantSlot::Con(i1), QuantSlot::Con(i2)) => {
+                            s1.con_params.get(i1).map(|(_, k)| *k) == s2.con_params.get(i2).map(|(_, k)| *k)
+                        }
+                        (QuantSlot::Idx(i1), QuantSlot::Idx(i2)) => matches!(
+                            (s1.idx_params.get(i1), s2.idx_params.get(i2)),
+                            (Some(IxParam::Val(..)), Some(IxParam::Val(..)))
+                                | (Some(IxParam::Prop(_)), Some(IxParam::Prop(_)))
+                        ),
+                        _ => false,
+                    }
+                })
+        } else {
+            s1.params.len() == s2.params.len()
+                && s1.row_params.len() == s2.row_params.len()
+                && s1.region_params.len() == s2.region_params.len()
+                && s1.params.iter().zip(&s2.params).all(|(x, y)| arity(s1, x) == arity(s2, y))
+        };
         if !same_shape {
             return Err(crate::diagnostic!(
                 "polymorphic types differ in their quantifiers: expected {}, got {}",
@@ -7607,22 +7932,47 @@ impl Unifier {
         self.forall_counter += 1;
         let (mut r1, mut r2) = (VarRenaming::default(), VarRenaming::default());
         let mut skolems = Vec::new();
-        for (i, (x, y)) in s1.params.iter().zip(&s2.params).enumerate() {
-            let k = format!("$q{base}.{}", x.split('#').next().unwrap_or(x));
-            let k = if i == 0 { k } else { format!("{k}{i}") };
-            r1.types.insert(x.clone(), k.clone().into());
-            r2.types.insert(y.clone(), k.clone().into());
-            skolems.push(k);
-        }
-        for (i, (x, y)) in s1.row_params.iter().zip(&s2.row_params).enumerate() {
-            let k: Interned = format!("$q{base}.row{i}").into();
-            r1.rows.insert(x.clone(), k.clone());
-            r2.rows.insert(y.clone(), k);
-        }
-        for (i, (x, y)) in s1.region_params.iter().zip(&s2.region_params).enumerate() {
-            let k: Interned = format!("$q{base}.region{i}").into();
-            r1.regions.insert(x.clone(), k.clone());
-            r2.regions.insert(y.clone(), k);
+        if use_quantifiers {
+            for (i, (q1, q2)) in s1.quantifiers.iter().zip(&s2.quantifiers).enumerate() {
+                match q1.slot {
+                    QuantSlot::Type(_) | QuantSlot::Con(_) => {
+                        let k = format!("$q{base}.{}", q1.name.split('#').next().unwrap_or(&q1.name));
+                        let k = if i == 0 { k } else { format!("{k}{i}") };
+                        r1.types.insert(q1.name.clone(), k.clone().into());
+                        r2.types.insert(q2.name.clone(), k.clone().into());
+                        skolems.push(k);
+                    }
+                    QuantSlot::Row(_) => {
+                        let k: Interned = format!("$q{base}.row{i}").into();
+                        r1.rows.insert(q1.name.clone(), k.clone());
+                        r2.rows.insert(q2.name.clone(), k);
+                    }
+                    QuantSlot::Region(_) => {
+                        let k: Interned = format!("$q{base}.region{i}").into();
+                        r1.regions.insert(q1.name.clone(), k.clone());
+                        r2.regions.insert(q2.name.clone(), k);
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            for (i, (x, y)) in s1.params.iter().zip(&s2.params).enumerate() {
+                let k = format!("$q{base}.{}", x.split('#').next().unwrap_or(x));
+                let k = if i == 0 { k } else { format!("{k}{i}") };
+                r1.types.insert(x.clone(), k.clone().into());
+                r2.types.insert(y.clone(), k.clone().into());
+                skolems.push(k);
+            }
+            for (i, (x, y)) in s1.row_params.iter().zip(&s2.row_params).enumerate() {
+                let k: Interned = format!("$q{base}.row{i}").into();
+                r1.rows.insert(x.clone(), k.clone());
+                r2.rows.insert(y.clone(), k);
+            }
+            for (i, (x, y)) in s1.region_params.iter().zip(&s2.region_params).enumerate() {
+                let k: Interned = format!("$q{base}.region{i}").into();
+                r1.regions.insert(x.clone(), k.clone());
+                r2.regions.insert(y.clone(), k);
+            }
         }
         let mark = self.enter_skolems(skolems);
         let result = self.unify(&s1.ty.rename_vars(&r1), &s2.ty.rename_vars(&r2));
@@ -7670,7 +8020,16 @@ impl Unifier {
                 self.bind_type(m.0, t.clone());
                 Ok(())
             }
-            (Ty::Adt(t1, a1), Ty::Adt(t2, a2)) if t1 == t2 && a1.len() == a2.len() => {
+            _ if self.defer_stuck_families && (self.is_stuck_family_ty(&a) || self.is_stuck_family_ty(&b)) => {
+                if !self.conv_eq(&a, &b) {
+                    self.pending_family_eqs.push((a, b, self.family_eq_span));
+                    self.log(|| Undo::PushFamilyEq);
+                }
+                Ok(())
+            }
+            (Ty::Adt(t1, a1), Ty::Adt(t2, a2))
+                if t1 == t2 && a1.len() == a2.len() && !self.type_families.contains_key(t1.as_str()) =>
+            {
                 for (x, y) in a1.iter().zip(a2) {
                     self.unify(x, y)?;
                 }
@@ -7708,6 +8067,7 @@ impl Unifier {
                 self.unify_rows(e1, e2)?;
                 self.unify(i1, i2)
             }
+            (Ty::Row(e1), Ty::Row(e2)) => self.unify_rows(e1, e2),
             (Ty::Later { clock: c1, inner: i1 }, Ty::Later { clock: c2, inner: i2 }) => {
                 match (c1, c2) {
                     (Some(k1), Some(k2)) => self.unify_regions(k1, k2)?,
@@ -8057,7 +8417,33 @@ pub fn ty_eq(a: &Ty, b: &Ty) -> bool {
             ty_eq(&c1.subst_idx(&v1, &ITerm::Var(fresh.clone().into())), &c2.subst_idx(&v2, &ITerm::Var(fresh.into())))
         }
         (Ty::Forall(s1), Ty::Forall(s2)) => {
-            if s1.params.len() != s2.params.len() || s1.row_params.len() != s2.row_params.len()
+            let use_quantifiers = !s1.quantifiers.is_empty() || !s2.quantifiers.is_empty();
+            if use_quantifiers {
+                let shape_ok = s1.quantifiers.len() == s2.quantifiers.len()
+                    && s1.quantifiers.iter().zip(&s2.quantifiers).all(|(q1, q2)| {
+                        q1.specificity == q2.specificity
+                            && match (q1.slot, q2.slot) {
+                                (QuantSlot::Type(_), QuantSlot::Type(_))
+                                | (QuantSlot::Row(_), QuantSlot::Row(_))
+                                | (QuantSlot::Region(_), QuantSlot::Region(_))
+                                | (QuantSlot::Val(_), QuantSlot::Val(_))
+                                | (QuantSlot::Prop(_), QuantSlot::Prop(_)) => true,
+                                (QuantSlot::Con(i1), QuantSlot::Con(i2)) => {
+                                    s1.con_params.get(i1).map(|(_, k)| *k)
+                                        == s2.con_params.get(i2).map(|(_, k)| *k)
+                                }
+                                (QuantSlot::Idx(i1), QuantSlot::Idx(i2)) => matches!(
+                                    (s1.idx_params.get(i1), s2.idx_params.get(i2)),
+                                    (Some(IxParam::Val(..)), Some(IxParam::Val(..)))
+                                        | (Some(IxParam::Prop(_)), Some(IxParam::Prop(_)))
+                                ),
+                                _ => false,
+                            }
+                    });
+                if !shape_ok {
+                    return false;
+                }
+            } else if s1.params.len() != s2.params.len() || s1.row_params.len() != s2.row_params.len()
                 || s1.region_params.len() != s2.region_params.len() || s1.con_params.len() != s2.con_params.len() {
                 return false;
             }
@@ -8066,17 +8452,37 @@ pub fn ty_eq(a: &Ty, b: &Ty) -> bool {
             static COMPARISONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let n = COMPARISONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let (mut r1, mut r2) = (VarRenaming::default(), VarRenaming::default());
-            for (i, (x, y)) in s1.params.iter().zip(&s2.params).enumerate() {
-                r1.types.insert(x.clone(), format!("$conv{n}.{i}").into());
-                r2.types.insert(y.clone(), format!("$conv{n}.{i}").into());
-            }
-            for (i, (x, y)) in s1.row_params.iter().zip(&s2.row_params).enumerate() {
-                r1.rows.insert(x.clone(), format!("$conv{n}.row{i}").into());
-                r2.rows.insert(y.clone(), format!("$conv{n}.row{i}").into());
-            }
-            for (i, (x, y)) in s1.region_params.iter().zip(&s2.region_params).enumerate() {
-                r1.regions.insert(x.clone(), format!("$conv{n}.region{i}").into());
-                r2.regions.insert(y.clone(), format!("$conv{n}.region{i}").into());
+            if use_quantifiers {
+                for (i, (q1, q2)) in s1.quantifiers.iter().zip(&s2.quantifiers).enumerate() {
+                    match q1.slot {
+                        QuantSlot::Type(_) | QuantSlot::Con(_) => {
+                            r1.types.insert(q1.name.clone(), format!("$conv{n}.{i}").into());
+                            r2.types.insert(q2.name.clone(), format!("$conv{n}.{i}").into());
+                        }
+                        QuantSlot::Row(_) => {
+                            r1.rows.insert(q1.name.clone(), format!("$conv{n}.row{i}").into());
+                            r2.rows.insert(q2.name.clone(), format!("$conv{n}.row{i}").into());
+                        }
+                        QuantSlot::Region(_) => {
+                            r1.regions.insert(q1.name.clone(), format!("$conv{n}.region{i}").into());
+                            r2.regions.insert(q2.name.clone(), format!("$conv{n}.region{i}").into());
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                for (i, (x, y)) in s1.params.iter().zip(&s2.params).enumerate() {
+                    r1.types.insert(x.clone(), format!("$conv{n}.{i}").into());
+                    r2.types.insert(y.clone(), format!("$conv{n}.{i}").into());
+                }
+                for (i, (x, y)) in s1.row_params.iter().zip(&s2.row_params).enumerate() {
+                    r1.rows.insert(x.clone(), format!("$conv{n}.row{i}").into());
+                    r2.rows.insert(y.clone(), format!("$conv{n}.row{i}").into());
+                }
+                for (i, (x, y)) in s1.region_params.iter().zip(&s2.region_params).enumerate() {
+                    r1.regions.insert(x.clone(), format!("$conv{n}.region{i}").into());
+                    r2.regions.insert(y.clone(), format!("$conv{n}.region{i}").into());
+                }
             }
             ty_eq(&s1.ty.rename_vars(&r1), &s2.ty.rename_vars(&r2))
         }
@@ -8101,6 +8507,7 @@ pub fn ty_eq(a: &Ty, b: &Ty) -> bool {
             Ty::Thunk { eff: e1, inner: i1 },
             Ty::Thunk { eff: e2, inner: i2 },
         ) => e1 == e2 && ty_eq(i1, i2),
+        (Ty::Row(e1), Ty::Row(e2)) => e1 == e2,
         (Ty::Later { clock: c1, inner: i1 }, Ty::Later { clock: c2, inner: i2 }) => {
             c1 == c2 && ty_eq(i1, i2)
         }
@@ -9050,6 +9457,6 @@ mod fourier_motzkin_tests {
         let two_arrows = Ty::fun(Ty::Nat, refined);
         let two_arrows = Ty::fun(Ty::Nat, two_arrows);
         let formatted_two = format!("{two_arrows}");
-        assert!(formatted_two.contains("a1 :: Nat"));
+        assert!(formatted_two.contains("a1: Nat"));
     }
 }

@@ -582,7 +582,7 @@ impl UfRegistry {
 
 fn dma_load_width(callee: &str) -> Option<u16> {
     let clean = callee.strip_suffix(".llvm").unwrap_or(callee);
-    let suf = clean.strip_prefix("Prim.Atomic.raw-load-")?;
+    let suf = clean.strip_prefix("prim/atomic.raw-load-")?;
     match suf {
         "u8" | "i8" => Some(8),
         "u16" | "i16" => Some(16),
@@ -595,7 +595,7 @@ fn dma_load_width(callee: &str) -> Option<u16> {
 
 fn dma_store_width(callee: &str) -> Option<u16> {
     let clean = callee.strip_suffix(".llvm").unwrap_or(callee);
-    let suf = clean.strip_prefix("Prim.Atomic.raw-store-")?;
+    let suf = clean.strip_prefix("prim/atomic.raw-store-")?;
     match suf {
         "u8" | "i8" => Some(8),
         "u16" | "i16" => Some(16),
@@ -1209,33 +1209,12 @@ fn resolved_source_type<'a>(source: &CheckedCoreAssertionContext<'_>, ty: &'a Ty
 fn native_evidence_word_domain(g: &mut SemGraph, pod: PodContext<'_>,
     source_ty: &Ty, registry: &mut UfRegistry) -> Result<Option<NodeId>, String> {
     let Ty::Adt(candidate, arguments) = source_ty else { return Ok(None) };
-    if !matches!(arguments.as_slice(), [Ty::Region(_)]) { return Ok(None); }
-    let Some(view) = pod.production else { return Ok(None) };
-    let initializer = view.source_header().declarations().find(|declaration|
-        declaration.module() == "<builtin>" && declaration.name() == "newIO")
-        .ok_or("actual checked evidence initializer declaration is absent")?;
-    if initializer.is_constructor() || initializer.primitive().is_some() {
-        return Err("checked evidence initializer is not its ordinary builtin declaration".into());
-    }
-    let declaration = initializer.scheme();
-    let Ty::Fun(input, _, _, returned) = &declaration.ty else {
-        return Err("checked evidence initializer has no ordinary Source arrow".into());
-    };
-    let Ty::Adt(constructor, parameters) = returned.as_ref() else {
-        return Err("checked evidence initializer has no nominal evidence result".into());
-    };
-    if candidate != constructor { return Ok(None); }
-    let [Ty::Region(region)] = parameters.as_slice() else {
-        return Err("checked evidence initializer has no region-indexed result".into());
-    };
-    if input.as_ref() != &Ty::Unit || declaration.region_params.len() != 1
-        || declaration.region_params[0].as_str() != region.as_str() {
-        return Err("checked evidence initializer differs from its quantified region contract".into());
-    }
+    if candidate != "Runtime" || !matches!(arguments.as_slice(), [Ty::Region(_)]) { return Ok(None); }
+    let Some(_view) = pod.production else { return Ok(None) };
     use std::fmt::Write as _;
     let mut identity = AuthorityHash(Sha256::new());
-    write!(identity, "checked-source-evidence-word-transport@1\0{:?}\0{:?}\0{:?}\0{:?}\0",
-        initializer.module(), initializer.name(), declaration, source_ty)
+    write!(identity, "checked-source-evidence-word-transport@1\0<builtin>\0Runtime\0{:?}\0",
+        source_ty)
         .expect("infallible evidence-domain hash writer");
     registry.ordinary_call_bindings.insert(identity.0.finalize().into());
     Ok(Some(g.bool_const(true)))
@@ -3209,11 +3188,11 @@ fn lower_core_global_call_impl(
 
     if allow_uf && arg_vals.iter().all(|v| matches!(v, CoreVal::Scalar(_))) {
         let arg_nodes: Vec<NodeId> = arg_vals.iter().map(|v| v.as_scalar().unwrap()).collect();
-        if gid_name.starts_with("Prim.Atomic.")
-            || gid_name.starts_with("Prim.Memory.")
-            || gid_name.starts_with("Prim.Os.")
-            || gid_name.starts_with("Prim.Io.")
-            || gid_name.starts_with("Prim.Time.")
+        if gid_name.starts_with("prim/atomic.")
+            || gid_name.starts_with("prim/memory.")
+            || gid_name.starts_with("prim/os.")
+            || gid_name.starts_with("prim/io.")
+            || gid_name.starts_with("prim/time.")
         {
             Err(format!("impure primitive `{gid_name}` is outside pure scalar Core TV"))
         } else {
@@ -4614,7 +4593,7 @@ fn rewrite_indirect_pod_accesses(
                     if offset.checked_add(bytes).is_none_or(|end| end > *size) {
                         return Err("indirect POD load outside argument".to_string());
                     }
-                    out.push(format!("{dst} = call {ty} @\"Prim.Atomic.raw-load-u{}\"(i64 {address})", bytes * 8));
+                    out.push(format!("{dst} = call {ty} @\"prim/atomic.raw-load-u{}\"(i64 {address})", bytes * 8));
                     continue;
                 }
             }

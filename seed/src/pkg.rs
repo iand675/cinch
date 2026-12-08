@@ -58,6 +58,261 @@ pub struct Verified {
     pub provenance_levels: Vec<String>,
 }
 
+/// Capability grants permitted on `.cinchpkg` `"meta_plugins"` entries
+/// (PR #38 `relational-metaprogramming-proposal.md` §7.2 and
+/// `relational-aop-and-instrumentation-proposal.md` §7.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MetaCapability {
+    Diagnostics,
+    Types,
+    Instances,
+    Values,
+    Decls,
+    Scope,
+    Derive,
+    OpenVariants,
+    Tests,
+    Artifacts,
+    OptHints,
+    Rewrites,
+    Wrap,
+    WrapObserve,
+    WrapObservePure,
+    WrapAround,
+    WrapMock,
+    Proofs,
+    World,
+}
+
+impl MetaCapability {
+    pub const VALID_NAMES: &'static [&'static str] = &[
+        "diagnostics",
+        "types",
+        "instances",
+        "values",
+        "decls",
+        "scope",
+        "derive",
+        "open_variants",
+        "tests",
+        "artifacts",
+        "opt_hints",
+        "rewrites",
+        "wrap",
+        "wrap-observe",
+        "wrap-observe-pure",
+        "wrap-around",
+        "wrap-mock",
+        "proofs",
+        "world",
+    ];
+
+    pub fn parse(token: &str) -> Result<Self> {
+        match token {
+            "diagnostics" => Ok(Self::Diagnostics),
+            "types" => Ok(Self::Types),
+            "instances" => Ok(Self::Instances),
+            "values" => Ok(Self::Values),
+            "decls" => Ok(Self::Decls),
+            "scope" => Ok(Self::Scope),
+            "derive" => Ok(Self::Derive),
+            "open_variants" => Ok(Self::OpenVariants),
+            "tests" => Ok(Self::Tests),
+            "artifacts" => Ok(Self::Artifacts),
+            "opt_hints" => Ok(Self::OptHints),
+            "rewrites" => Ok(Self::Rewrites),
+            "wrap" => Ok(Self::Wrap),
+            "wrap-observe" => Ok(Self::WrapObserve),
+            "wrap-observe-pure" => Ok(Self::WrapObservePure),
+            "wrap-around" => Ok(Self::WrapAround),
+            "wrap-mock" => Ok(Self::WrapMock),
+            "proofs" => Ok(Self::Proofs),
+            "world" => Ok(Self::World),
+            _ => Err(Error::plain(format!(
+                "unknown meta_plugins capability `{token}` (allowed: {})",
+                Self::VALID_NAMES.join(", ")
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Diagnostics => "diagnostics",
+            Self::Types => "types",
+            Self::Instances => "instances",
+            Self::Values => "values",
+            Self::Decls => "decls",
+            Self::Scope => "scope",
+            Self::Derive => "derive",
+            Self::OpenVariants => "open_variants",
+            Self::Tests => "tests",
+            Self::Artifacts => "artifacts",
+            Self::OptHints => "opt_hints",
+            Self::Rewrites => "rewrites",
+            Self::Wrap => "wrap",
+            Self::WrapObserve => "wrap-observe",
+            Self::WrapObservePure => "wrap-observe-pure",
+            Self::WrapAround => "wrap-around",
+            Self::WrapMock => "wrap-mock",
+            Self::Proofs => "proofs",
+            Self::World => "world",
+        }
+    }
+}
+
+/// One `"meta_plugins"` capability grant in a `.cinchpkg` manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetaPluginGrant {
+    pub module: String,
+    pub allow: Vec<MetaCapability>,
+}
+
+/// Validate a Draft 0.3 lowercase kebab-case slash-separated module name.
+pub(crate) fn validate_module_path_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        return Err(Error::plain("module name must not be empty"));
+    }
+    for seg in name.split('/') {
+        if seg.is_empty() {
+            return Err(Error::plain(format!(
+                "invalid module name `{name}`: empty path segment"
+            )));
+        }
+        if seg == "." || seg == ".." || seg.contains('.') {
+            return Err(Error::plain(format!(
+                "invalid module name `{name}`: segments must not contain `.` or `..`"
+            )));
+        }
+        if !seg
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        {
+            return Err(Error::plain(format!(
+                "invalid module name `{name}`: segment `{seg}` must use lowercase ASCII letters, digits, `-`, or `_`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Derive a Draft 0.3 module name from a `.cinchpkg` relative source `"path"`
+/// (e.g. `"data/list.cinch"` -> `"data/list"`).
+pub(crate) fn derive_module_name_from_path(path: &str) -> Result<String> {
+    if path.contains('\\') || path.split('/').any(|s| s.is_empty() || s == "." || s == "..") {
+        return Err(Error::plain(format!(
+            "invalid module path `{path}`: empty, `.`, `..`, or non-POSIX separator"
+        )));
+    }
+    let rel = safe_relative(path)?;
+    let normalized = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    let stem = normalized.strip_suffix(".cinch").ok_or_else(|| {
+        Error::plain(format!(
+            "module path `{path}` must end in `.cinch` when `name` is omitted"
+        ))
+    })?;
+    validate_module_path_name(stem)?;
+    Ok(stem.to_string())
+}
+
+/// Resolve a `.cinchpkg` module entry's effective module name: preserves an
+/// explicit `"name"` override when provided, or derives it from `"path"`.
+pub(crate) fn resolve_module_entry_name(explicit_name: Option<&str>, path: &str) -> Result<String> {
+    match explicit_name {
+        Some(name) => {
+            if name.is_empty() {
+                return Err(Error::plain("module entry `name` must not be empty"));
+            }
+            Ok(name.to_string())
+        }
+        None => derive_module_name_from_path(path),
+    }
+}
+
+pub(crate) fn validate_meta_plugin_keys<'a>(
+    index: usize,
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    for key in keys {
+        if !matches!(key, "module" | "allow") {
+            return Err(Error::plain(format!(
+                "manifest `meta_plugins[{index}]` has unknown key `{key}` (allowed: module, allow)"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn build_meta_plugin_grant(
+    index: usize,
+    module: &str,
+    allow_tokens: &[&str],
+) -> Result<MetaPluginGrant> {
+    validate_module_path_name(module).map_err(|e| {
+        Error::plain(format!("manifest `meta_plugins[{index}].module`: {e}"))
+    })?;
+    if allow_tokens.is_empty() {
+        return Err(Error::plain(format!(
+            "manifest `meta_plugins[{index}].allow` must not be empty"
+        )));
+    }
+    let mut allow = Vec::with_capacity(allow_tokens.len());
+    for token in allow_tokens {
+        allow.push(MetaCapability::parse(token)?);
+    }
+    Ok(MetaPluginGrant {
+        module: module.to_string(),
+        allow,
+    })
+}
+
+/// Validate an optional `"meta_plugins"` array in a `serde_json::Value` `.cinchpkg`.
+pub(crate) fn validate_manifest_meta_plugins(manifest: &Value) -> Result<Vec<MetaPluginGrant>> {
+    let Some(raw) = manifest.get("meta_plugins") else {
+        return Ok(Vec::new());
+    };
+    let entries = raw
+        .as_array()
+        .ok_or_else(|| Error::plain("manifest `meta_plugins` must be an array"))?;
+    let mut grants = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.iter().enumerate() {
+        let obj = entry.as_object().ok_or_else(|| {
+            Error::plain(format!("manifest `meta_plugins[{i}]` must be an object"))
+        })?;
+        validate_meta_plugin_keys(i, obj.keys().map(String::as_str))?;
+        let module = obj
+            .get("module")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                Error::plain(format!(
+                    "manifest `meta_plugins[{i}]` is missing string `module`"
+                ))
+            })?;
+        let allow_arr = obj
+            .get("allow")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                Error::plain(format!(
+                    "manifest `meta_plugins[{i}]` is missing array `allow`"
+                ))
+            })?;
+        let mut allow_tokens = Vec::with_capacity(allow_arr.len());
+        for item in allow_arr {
+            let token = item.as_str().ok_or_else(|| {
+                Error::plain(format!(
+                    "manifest `meta_plugins[{i}].allow` entries must be strings"
+                ))
+            })?;
+            allow_tokens.push(token);
+        }
+        grants.push(build_meta_plugin_grant(i, module, &allow_tokens)?);
+    }
+    Ok(grants)
+}
+
 enum Output {
     Installed(Installed),
     InstalledList(Vec<Installed>),
@@ -988,6 +1243,8 @@ fn existing_materialization(project: &Path, name: &str, identity: &str) -> Optio
 }
 
 fn manifest_modules(manifest: &Value, owner: &str) -> Result<Vec<String>> {
+    validate_manifest_meta_plugins(manifest)
+        .map_err(|e| Error::plain(format!("{owner}: {e}")))?;
     let modules = manifest
         .get("modules")
         .and_then(Value::as_array)
@@ -997,11 +1254,19 @@ fn manifest_modules(manifest: &Value, owner: &str) -> Result<Vec<String>> {
     }
     let mut names = Vec::new();
     for module in modules {
-        let name = module
-            .get("name")
+        let explicit_name = match module.get("name") {
+            None => None,
+            Some(v) => Some(v.as_str().ok_or_else(|| {
+                Error::plain(format!("{owner}: a module entry `name` must be a string"))
+            })?),
+        };
+        let path = module
+            .get("path")
             .and_then(Value::as_str)
-            .ok_or_else(|| Error::plain(format!("{owner}: a module entry has no name")))?;
-        names.push(name.to_string());
+            .ok_or_else(|| Error::plain(format!("{owner}: a module entry has no path")))?;
+        let name = resolve_module_entry_name(explicit_name, path)
+            .map_err(|e| Error::plain(format!("{owner}: {e}")))?;
+        names.push(name);
     }
     Ok(names)
 }
@@ -1927,12 +2192,13 @@ fn materialize(
             .and_then(Value::as_str)
             .ok_or_else(|| Error::plain("module entry has no path"))?;
         if !files.contains_key(path) {
+            let display_name = resolve_module_entry_name(
+                module.get("name").and_then(Value::as_str),
+                path,
+            )
+            .unwrap_or_else(|_| path.to_string());
             return Err(Error::plain(format!(
-                "module {} path {path} is not in the package sources",
-                module
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("<unnamed>")
+                "module {display_name} path {path} is not in the package sources"
             )));
         }
     }
@@ -1973,9 +2239,9 @@ fn materialize(
     // through the same recursive source index the project uses. `emit-object`
     // checks the package and writes its native object and execution interface.
     let entry = project.join(".cinch-package-root.cinch");
-    let mut source_text = String::from("module CinchPackageRoot where\n");
+    let mut source_text = String::new();
     for module in &module_names {
-        source_text.push_str(&format!("  import {module}\n"));
+        source_text.push_str(&format!("import {module}\n"));
     }
     std::fs::write(&entry, source_text)
         .map_err(|e| Error::plain(format!("{}: {e}", entry.display())))?;
@@ -2339,6 +2605,7 @@ fn read_manifest(project: &Path) -> Result<Value> {
 }
 
 fn manifest_files(project: &Path, manifest: &Value) -> Result<BTreeMap<String, Vec<u8>>> {
+    validate_manifest_meta_plugins(manifest)?;
     let modules = manifest
         .get("modules")
         .and_then(Value::as_array)
@@ -2348,14 +2615,21 @@ fn manifest_files(project: &Path, manifest: &Value) -> Result<BTreeMap<String, V
     }
     let mut files = BTreeMap::new();
     for module in modules {
-        let name = module
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::plain("module entry has no name"))?;
+        let explicit_name = match module.get("name") {
+            None => None,
+            Some(v) => Some(
+                v.as_str()
+                    .ok_or_else(|| Error::plain("module entry `name` must be a string"))?,
+            ),
+        };
         let relative = module
             .get("path")
             .and_then(Value::as_str)
-            .ok_or_else(|| Error::plain(format!("module {name} has no path")))?;
+            .ok_or_else(|| {
+                let label = explicit_name.unwrap_or("<unnamed>");
+                Error::plain(format!("module {label} has no path"))
+            })?;
+        let name = resolve_module_entry_name(explicit_name, relative)?;
         let relative = safe_relative(relative)?;
         let path = project.join(&relative);
         let bytes = std::fs::read(&path)
@@ -3808,5 +4082,117 @@ mod tests {
             assert!(err.contains("leaked=0"), "debug {debug}: {err}");
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn optional_module_name_derived_from_path_and_explicit_override_preserved() {
+        assert_eq!(
+            derive_module_name_from_path("data/list.cinch").unwrap(),
+            "data/list"
+        );
+        assert_eq!(derive_module_name_from_path("prelude.cinch").unwrap(), "prelude");
+        assert_eq!(
+            resolve_module_entry_name(Some("prelude/generated"), "virtual/gen.cinch").unwrap(),
+            "prelude/generated"
+        );
+        assert_eq!(
+            resolve_module_entry_name(None, "effect/process.cinch").unwrap(),
+            "effect/process"
+        );
+        for bad in [
+            "",
+            "data/list.txt",
+            "Data/List.cinch",
+            "data//list.cinch",
+            "../data/list.cinch",
+            "data/./list.cinch",
+            ".cinch",
+        ] {
+            assert!(
+                derive_module_name_from_path(bad).is_err(),
+                "path `{bad}` must be rejected"
+            );
+        }
+
+        let manifest = json!({
+            "schema": 2,
+            "name": "acme/sample",
+            "version": "0.1.0",
+            "prelude": "none",
+            "modules": [
+                {"path": "data/list.cinch"},
+                {"name": "prelude/generated", "path": "generated/prelude.cinch"}
+            ]
+        });
+        assert_eq!(
+            manifest_modules(&manifest, "acme/sample").unwrap(),
+            vec!["data/list".to_string(), "prelude/generated".to_string()]
+        );
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join("data")).unwrap();
+        std::fs::create_dir_all(temp.path().join("generated")).unwrap();
+        std::fs::write(temp.path().join("data/list.cinch"), b"id x = x\n").unwrap();
+        std::fs::write(temp.path().join("generated/prelude.cinch"), b"p = 1\n").unwrap();
+        let files = manifest_files(temp.path(), &manifest).unwrap();
+        assert!(files.contains_key("data/list.cinch"));
+        assert!(files.contains_key("generated/prelude.cinch"));
+        let parsed = crate::driver::Package::parse(&manifest.to_string()).unwrap();
+        assert_eq!(
+            parsed.modules.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+            vec!["data/list", "prelude/generated"]
+        );
+        assert!(parsed.order.is_empty());
+    }
+
+    #[test]
+    fn manifest_meta_plugins_validates_all_nineteen_pr38_capabilities_and_rejects_unknown() {
+        let all_caps = [
+            "diagnostics",
+            "types",
+            "instances",
+            "values",
+            "decls",
+            "scope",
+            "derive",
+            "open_variants",
+            "tests",
+            "artifacts",
+            "opt_hints",
+            "rewrites",
+            "wrap",
+            "wrap-observe",
+            "wrap-observe-pure",
+            "wrap-around",
+            "wrap-mock",
+            "proofs",
+            "world",
+        ];
+        let manifest = json!({
+            "schema": 2,
+            "name": "acme/meta",
+            "version": "0.1.0",
+            "prelude": "none",
+            "modules": [{"path": "meta/plugin.cinch"}],
+            "meta_plugins": [{"module": "meta/plugin", "allow": all_caps}]
+        });
+        let grants = validate_manifest_meta_plugins(&manifest).unwrap();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].module, "meta/plugin");
+        assert_eq!(grants[0].allow.len(), 19);
+        let parsed = crate::driver::Package::parse(&manifest.to_string()).unwrap();
+        assert_eq!(parsed.meta_plugins, grants);
+
+        for invalid in [
+            json!({"meta_plugins": "bad"}),
+            json!({"meta_plugins": [{"allow": ["diagnostics"]}]}),
+            json!({"meta_plugins": [{"module": "meta/plugin", "allow": []}]}),
+            json!({"meta_plugins": [{"module": "meta/plugin", "allow": ["unknown-cap"]}]}),
+            json!({"meta_plugins": [{"module": "Meta.Plugin", "allow": ["diagnostics"]}]}),
+        ] {
+            assert!(
+                validate_manifest_meta_plugins(&invalid).is_err(),
+                "invalid meta_plugins should fail: {invalid}"
+            );
+        }
     }
 }

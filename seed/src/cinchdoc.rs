@@ -25,10 +25,12 @@ use std::time::{Duration, Instant};
 pub const SCHEMA: i32 = 1;
 
 const RESERVED: &[&str] = &[
-    "module", "import", "export", "data", "record", "codata", "signature", "instance", "foreign",
+    "module", "import", "export", "data", "codata", "signature", "instance", "named", "foreign",
     "where", "let", "letrec", "in", "case", "of", "if", "then", "else", "do", "type", "opaque",
-    "forall", "sigma", "using", "as", "infix", "infixl", "infixr", "stage", "macro", "generate",
-    "rewrite", "upgrade", "law", "contract", "prim", "proof", "implicit",
+    "forall", "Sigma", "sigma", "as", "infix", "infixl", "infixr", "effect", "handle", "handler",
+    "with", "resume", "return", "spec", "corec", "erased", "own", "meta", "fact", "axiom",
+    "machine", "static", "unsafe", "prop", "via", "narrow", "forget", "later", "law", "prim",
+    "proof",
 ];
 
 fn known_tag(name: &str) -> bool {
@@ -82,29 +84,31 @@ static RE_TEST_SECTION: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_INT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?\d+$").unwrap());
 static RE_BINDER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\(([A-Za-z_][\w'-]*)\s*::\s*").unwrap());
+    LazyLock::new(|| Regex::new(r"\(([A-Za-z_][\w'-]*)\s*:\s*").unwrap());
 static RE_INLINE_CODE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"`+[^`\n]*`+").unwrap());
 static RE_MODULE_NAME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*module\s+([A-Za-z][\w.']*)").unwrap());
+    LazyLock::new(|| Regex::new(r"^\s*module\s+([A-Za-z_][\w./'-]*)").unwrap());
 static RE_FOREIGN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^\s*foreign\s+import\s+\w+\s+"[^"]*"\s+([A-Za-z_][\w'-]*)\s*::"#).unwrap()
+    Regex::new(r#"^\s*foreign\s+import\s+\w+\s+"[^"]*"\s+([A-Za-z_][\w'-]*)\s*:"#).unwrap()
 });
-static RE_INSTANCE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*(?:implicit\s+)?instance\s+([A-Za-z_][\w'-]*)").unwrap());
+static RE_IDENT_PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([A-Za-z_][\w'-]*)").unwrap());
+static RE_PIPE_CTOR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*\|\s*([A-Z][\w'-]*)").unwrap());
 static RE_FIXITY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(infixl|infixr|infix)\s+\d+\s+(.+)$").unwrap());
 static RE_FIXITY_SPLIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*,\s*").unwrap());
 static RE_CONTAINER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(opaque\s+)?(data|record|codata|signature|type)\s+([A-Za-z_][\w'-]*)")
+    Regex::new(r"^\s*(opaque\s+|open\s+)?(data|codata|signature|type|effect)\s+([A-Za-z_][\w'-]*)")
         .unwrap()
 });
 static RE_OTHER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(stage|macro|generate|rewrite|upgrade|law|contract|prim|proof|spec)\s+([A-Za-z_][\w'-]*)")
+    Regex::new(r"^\s*(law|prim|proof|spec|corec|fact|axiom|static|prop|machine)\s+([A-Za-z_][\w'-]*)")
         .unwrap()
 });
 static RE_SIGNATURE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*([A-Za-z_][\w'-]*|\([^)]+\))\s*::").unwrap());
+    LazyLock::new(|| Regex::new(r"^\s*([A-Za-z_][\w'-]*|\([^)]+\))\s*:").unwrap());
 static RE_EQUATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*([A-Za-z_][\w'-]*)\s*(?:[^=]*)=.*$").unwrap());
 static RE_WHERE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bwhere\b").unwrap());
@@ -904,7 +908,7 @@ fn interface_index(iface: Option<&Value>) -> HashMap<Vec<String>, InterfaceEntry
                 InterfaceEntry {
                     id: if full.is_empty() { format!("{module}.{name}") } else { full },
                     signature: format!(
-                        "{name} :: {} {}",
+                        "{name}: {} {}",
                         json_str(instance, "class"),
                         json_str(instance, "target")
                     )
@@ -983,6 +987,168 @@ fn add_decl(
     node_index
 }
 
+fn strip_inline_spj_body(s: &str) -> &str {
+    // Strip trailing inline `--` comment if present outside string literals.
+    let mut in_str = false;
+    let mut escaped = false;
+    let bytes = s.as_bytes();
+    let mut end = s.len();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            end = i;
+            break;
+        }
+        i += 1;
+    }
+    let mut head = s[..end].trim();
+    // Strip trailing SPJ `{ ... }` body if it appears at the end of the line.
+    if head.ends_with('}') {
+        let mut depth = 0isize;
+        let mut open_idx = None;
+        for (idx, ch) in head.char_indices().rev() {
+            match ch {
+                '}' => depth += 1,
+                '{' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        open_idx = Some(idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(idx) = open_idx {
+            let inner = head[idx + 1..head.len() - 1].trim();
+            if inner.is_empty() || inner.contains('=') || inner.contains(';') {
+                head = head[..idx].trim();
+            }
+        }
+    }
+    head
+}
+
+fn has_top_level_colon_before_arrow(s: &str) -> bool {
+    let mut depth = 0usize;
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b':' if depth == 0 => return true,
+            b'=' if depth == 0 && i + 1 < bytes.len() && bytes[i + 1] == b'>' => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+fn strip_forall_prefixes(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim_start();
+        let Some(after_kw) = trimmed.strip_prefix("forall") else {
+            return trimmed;
+        };
+        if !after_kw.starts_with(|c: char| c.is_whitespace() || c == '(' || c == '{') {
+            return trimmed;
+        }
+        let mut depth = 0usize;
+        let mut dot_at = None;
+        for (idx, ch) in after_kw.char_indices() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                '.' if depth == 0 => {
+                    dot_at = Some(idx);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(dot_idx) = dot_at else {
+            return trimmed;
+        };
+        s = after_kw[dot_idx + 1..].trim_start();
+    }
+}
+
+fn strip_constraint_prefixes(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim_start();
+        let mut depth = 0usize;
+        let bytes = trimmed.as_bytes();
+        let mut arrow_at = None;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b'=' if depth == 0 && i + 1 < bytes.len() && bytes[i + 1] == b'>' => {
+                    arrow_at = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let Some(idx) = arrow_at else {
+            return trimmed;
+        };
+        s = trimmed[idx + 2..].trim_start();
+    }
+}
+
+fn parse_instance_decl_name(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    let (is_named, after_named) = if let Some(rest) = trimmed.strip_prefix("named") {
+        if rest.starts_with(char::is_whitespace) {
+            (true, rest.trim_start())
+        } else {
+            (false, trimmed)
+        }
+    } else {
+        (false, trimmed)
+    };
+    let after_inst = after_named.strip_prefix("instance")?;
+    if !after_inst.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = strip_inline_spj_body(after_inst.trim_start());
+    if rest.is_empty() {
+        return None;
+    }
+    if is_named || has_top_level_colon_before_arrow(rest) {
+        return RE_IDENT_PREFIX
+            .captures(rest)
+            .map(|c| c.get(1).unwrap().as_str().to_string());
+    }
+    let head = strip_constraint_prefixes(strip_forall_prefixes(rest)).trim();
+    if head.is_empty() {
+        RE_IDENT_PREFIX
+            .captures(rest)
+            .map(|c| c.get(1).unwrap().as_str().to_string())
+    } else {
+        Some(head.to_string())
+    }
+}
+
 fn scan_declarations(
     lines: &[&str],
     comments: &HashSet<usize>,
@@ -1019,14 +1185,12 @@ fn scan_declarations(
             );
             continue;
         }
-        if let Some(capture) = RE_INSTANCE.captures(line) {
+        if let Some(inst_name) = parse_instance_decl_name(line) {
             let decl = add_decl(
                 &mut nodes, &mut by_line, &containers, module, interface,
-                "instance", capture.get(1).unwrap().as_str(), index, indent, line.trim(), &[],
+                "instance", &inst_name, index, indent, line.trim(), &[],
             );
-            if RE_WHERE.is_match(line) {
-                containers.push(decl);
-            }
+            containers.push(decl);
             continue;
         }
         if let Some(capture) = RE_FIXITY.captures(line) {
@@ -1048,9 +1212,7 @@ fn scan_declarations(
                 &mut nodes, &mut by_line, &containers, module, interface,
                 kind, name, index, indent, line.trim(), &[],
             );
-            if matches!(keyword, "data" | "record" | "codata" | "signature") && RE_WHERE.is_match(line) {
-                containers.push(decl);
-            } else if keyword == "record" {
+            if matches!(keyword, "data" | "codata" | "signature" | "effect") {
                 containers.push(decl);
             }
             continue;
@@ -1071,6 +1233,23 @@ fn scan_declarations(
                 index, indent, line.trim(), &[],
             );
             continue;
+        }
+        if let Some(capture) = RE_PIPE_CTOR.captures(line) {
+            let parent = containers
+                .last()
+                .copied()
+                .filter(|index| indent > nodes[*index].decl.indent);
+            if let Some(parent) = parent {
+                if nodes[parent].decl.kind == "data" {
+                    let ctor_name = capture.get(1).unwrap().as_str();
+                    let parent_name = nodes[parent].decl.name.clone();
+                    add_decl(
+                        &mut nodes, &mut by_line, &containers, module, interface,
+                        "constructor", ctor_name, index, indent, line.trim(), &[&parent_name, ctor_name],
+                    );
+                    continue;
+                }
+            }
         }
         if let Some(capture) = RE_SIGNATURE.captures(line) {
             let raw_name = capture.get(1).unwrap().as_str();
@@ -1535,12 +1714,34 @@ pub fn iter_sources(root: &Path) -> Vec<PathBuf> {
     paths
 }
 
+pub(crate) fn root_relative_module_name(root: &Path, path: &Path) -> Option<String> {
+    if !root.is_dir() {
+        return None;
+    }
+    let rel = path.strip_prefix(root).ok()?;
+    let mut parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(os) => Some(os.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if let Some(last) = parts.last_mut() {
+        if let Some(stripped) = last.strip_suffix(".cinch") {
+            *last = stripped.to_string();
+        }
+    }
+    let joined = parts.join("/");
+    if joined.is_empty() { None } else { Some(joined) }
+}
+
 /// Build the symbol lookup and Hoogle search index for a source tree.
 pub fn build_index(root: &Path, legacy: bool) -> Result<Value, String> {
     let mut symbols = Vec::new();
     for path in iter_sources(root) {
         let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let parsed = parse_source(&text, None, &path.to_string_lossy(), None, legacy)?;
+        let mod_name_opt = root_relative_module_name(root, &path);
+        let parsed = parse_source(&text, mod_name_opt.as_deref(), &path.to_string_lossy(), None, legacy)?;
         let mut decls = Vec::new();
         flatten(&parsed.declarations, &mut decls);
         for decl in decls {
@@ -1573,7 +1774,7 @@ fn read_json(path: &Path) -> Result<Value, String> {
 }
 
 fn wrap_program(source: &str) -> String {
-    if Regex::new(r"(?m)^\s*module\s+[A-Za-z_][\w.]*").unwrap().is_match(source) {
+    if Regex::new(r"(?m)^\s*module\s+[A-Za-z_][\w/.-]*").unwrap().is_match(source) {
         return source.trim_end_matches('\n').to_string() + "\n";
     }
     let body = source
@@ -1581,7 +1782,7 @@ fn wrap_program(source: &str) -> String {
         .map(|line| if line.trim().is_empty() { String::new() } else { format!("  {line}") })
         .collect::<Vec<_>>()
         .join("\n");
-    format!("module Main where\n{body}\n")
+    format!("module main\n{body}\n")
 }
 
 fn iter_docs<'a>(module: &'a ModuleDoc) -> Vec<(String, &'a Doc)> {
@@ -2172,13 +2373,13 @@ mod tests {
     const CANONICAL: &str = r#"-- | The demo module.
 --
 -- See [the option](symbol:Demo.Option).
-module Demo where
+module Demo
 
   -- | The option type.
-  data Option a where
+  data Option a
     -- | No value.
-    None :: Option a
-    Some :: a -> Option a
+    None: Option a
+    Some: a -> Option a
     -- ^ A present value.
 
   -- | Map a function.
@@ -2204,16 +2405,16 @@ module Demo where
   -- @param o the option
   -- @typeparam a the input element
   -- @returns the mapped option
-  map :: forall a b. (f :: a -> b) -> (o :: Option a) -> Option b
+  map: forall a b. (f: a -> b) -> (o: Option a) -> Option b
 
   -- | Add two numbers.
   --
   -- @param x the first number
   -- @arg y the second number
-  add :: Int -> Int -> Int
+  add: Int -> Int -> Int
 
   -- | A nested binder.
-  nested :: forall a b c. (g :: a -> (b -> c)) -> a -> b -> c
+  nested: forall a b c. (g: a -> (b -> c)) -> a -> b -> c
 "#;
 
     #[test]
@@ -2256,7 +2457,7 @@ module Demo where
 -- --- exit
 -- 0
 -- ```
-module Demo where
+module Demo
 "#;
         let module = parse_source(source, Some("Demo"), "Demo.cinch", None, false).unwrap();
         let doc = module.doc.as_ref().unwrap();
@@ -2324,7 +2525,7 @@ module Demo where
         assert_eq!(orphan.orphans[0]["kind"], "leading");
 
         let duplicate = parse_source(
-            "-- | first\n-- | second\nvalue :: Int\nmodule Demo where\n",
+            "-- | first\n-- | second\nvalue: Int\nmodule Demo\n",
             Some("Demo"),
             "Demo.cinch",
             None,
@@ -2343,7 +2544,7 @@ module Demo where
             }
         });
         let module = parse_source(
-            "-- | value doc\nvalue :: Int\nmodule Demo where\n",
+            "-- | value doc\nvalue: Int\nmodule Demo\n",
             Some("Demo"),
             "Demo.cinch",
             Some(&iface),
@@ -2360,7 +2561,7 @@ module Demo where
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("Demo.cinch");
         let out = temp.path().join("Demo.cinchdoc");
-        fs::write(&source, "-- | Demo.\nvalue :: Int\nmodule Demo where\n").unwrap();
+        fs::write(&source, "-- | Demo.\nvalue: Int\nmodule Demo\n").unwrap();
         let status = cli(&[
             "extract".into(),
             source.to_string_lossy().into_owned(),
@@ -2405,7 +2606,7 @@ module Demo where
 -- --- exit
 -- 0
 -- ```
-module Demo where
+module Demo
 "#,
         )
         .unwrap();
@@ -2434,7 +2635,7 @@ module Demo where
         let idx = build_index(temp.path(), false).unwrap();
         let symbols = idx["symbols"].as_array().unwrap();
         let add_entry = symbols.iter().find(|s| s["name"] == "add").unwrap();
-        assert_eq!(add_entry["prettySignature"], "add :: Int -> Int -> Int");
+        assert_eq!(add_entry["prettySignature"], "add: Int -> Int -> Int");
 
         let status = cli(&[
             "search".into(),
@@ -2473,5 +2674,144 @@ module Demo where
         assert!(demo_html.contains("class=\"synopsis\""), "{demo_html}");
         assert!(demo_html.contains("doc-type-link"), "{demo_html}");
         assert!(demo_html.contains("source/Demo.html#L"), "{demo_html}");
+    }
+
+    #[test]
+    fn m1_2a_nested_slash_paths_preserve_module_name_and_root_rel_source_href() {
+        let temp = tempfile::tempdir().unwrap();
+        let src_dir = temp.path().join("src");
+        let out_dir = temp.path().join("html");
+        fs::create_dir_all(src_dir.join("data")).unwrap();
+        let nested_src = "export id-fn\nid-fn: Int -> Int\nid-fn x = x\n";
+        fs::write(src_dir.join("data/list.cinch"), nested_src).unwrap();
+
+        let idx = build_index(&src_dir, false).unwrap();
+        let symbols = idx["symbols"].as_array().unwrap();
+        assert!(
+            symbols.iter().any(|s| s["module"] == "data/list" && s["name"] == "id-fn"),
+            "expected module data/list in search index: {symbols:?}"
+        );
+
+        let status = cli(&[
+            "html".into(),
+            src_dir.to_string_lossy().into_owned(),
+            "--out-dir".into(),
+            out_dir.to_string_lossy().into_owned(),
+            "--title".into(),
+            "Nested Docs".into(),
+        ]);
+        assert_eq!(status, 0);
+        let page_path = out_dir.join("data/list.html");
+        assert!(page_path.exists(), "expected {}", page_path.display());
+        let page_html = fs::read_to_string(&page_path).unwrap();
+        assert!(
+            page_html.contains("href=\"../source/data/list.html#L"),
+            "expected root_rel source href in nested module page: {page_html}"
+        );
+        let search_index: Value = serde_json::from_str(
+            &fs::read_to_string(out_dir.join("search-index.json")).unwrap(),
+        )
+        .unwrap();
+        let entries = search_index["entries"].as_array().unwrap();
+        assert!(
+            entries.iter().any(|e| e["module"] == "data/list" && e["name"] == "id-fn"),
+            "expected module data/list in HTML search-index.json: {entries:?}"
+        );
+    }
+
+    #[test]
+    fn named_instance_and_unnamed_instance_attach_documentation() {
+        let source = r#"-- | Mapper signature.
+signature Mapper f
+  smap: (a -> b) -> f a -> f b
+
+-- | Box type.
+data Box a
+  | MkBox a
+
+-- | Named instance.
+named instance box-mapper: Mapper Box
+  smap fn b = case b of
+    MkBox x -> MkBox (fn x)
+"#;
+        let module = parse_source(source, Some("Demo"), "Demo.cinch", None, false).unwrap();
+        assert!(
+            module.diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            module.diagnostics
+        );
+        let inst = module
+            .declarations
+            .iter()
+            .find(|d| d.kind == "instance" && d.name == "box-mapper")
+            .expect("expected named instance box-mapper declaration");
+        assert!(inst.doc.is_some());
+    }
+
+    #[test]
+    fn unnamed_constrained_and_forall_instances_and_pipe_ctors_attach_docs() {
+        let source = r#"-- | Demo module.
+module Demo
+
+  -- | Shape type.
+  data Shape
+    -- | Circle.
+    | Circle Nat
+    -- | Rect.
+    | Rect Nat Nat
+
+  -- | FromMap instance.
+  instance (Hash k, Eq k) => FromMap (HashMap k v) k v
+    from-map _ = 0
+
+  -- | Forall Eq instance.
+  instance forall a. Eq a => Eq (Box a)
+    eq _ _ = True
+"#;
+        let module = parse_source(source, Some("Demo"), "Demo.cinch", None, false).unwrap();
+        assert!(
+            module.diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            module.diagnostics
+        );
+        assert!(
+            module.orphans.is_empty(),
+            "unexpected unattached docs (orphans): {:?}",
+            module.orphans
+        );
+
+        let shape = module
+            .declarations
+            .iter()
+            .find(|d| d.kind == "data" && d.name == "Shape")
+            .expect("expected Shape declaration");
+        let circle = shape
+            .children
+            .iter()
+            .find(|c| c.kind == "constructor" && c.name == "Circle")
+            .expect("expected Circle constructor child");
+        assert_eq!(circle.doc.as_ref().unwrap().summary, "Circle.");
+        let rect = shape
+            .children
+            .iter()
+            .find(|c| c.kind == "constructor" && c.name == "Rect")
+            .expect("expected Rect constructor child");
+        assert_eq!(rect.doc.as_ref().unwrap().summary, "Rect.");
+
+        let from_map = module
+            .declarations
+            .iter()
+            .find(|d| d.kind == "instance" && d.name == "FromMap (HashMap k v) k v")
+            .expect("expected FromMap instance");
+        assert_eq!(from_map.doc.as_ref().unwrap().summary, "FromMap instance.");
+
+        let eq_box = module
+            .declarations
+            .iter()
+            .find(|d| d.kind == "instance" && d.name == "Eq (Box a)")
+            .expect("expected Eq (Box a) instance");
+        assert_ne!(eq_box.name, "forall");
+        assert!(!eq_box.id.ends_with(".forall"), "id={}", eq_box.id);
+        assert_eq!(eq_box.doc.as_ref().unwrap().summary, "Forall Eq instance.");
     }
 }

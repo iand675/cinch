@@ -176,10 +176,10 @@ fn direct_declaration(import: &DirectImport) -> Result<String> {
     // identity literal, including decorated C++ names, quotes and backslashes.
     let symbol = serde_json::to_string(&import.symbol).map_err(|e| fail(e.to_string()))?;
     let decl = format!(
-        "  foreign import ccall {symbol} {} :: {}\n",
+        "  foreign import ccall {symbol} {} : {}\n",
         import.name, import.signature
     );
-    let snippet = format!("module Direct where\n{decl}");
+    let snippet = format!("module direct\n{decl}");
     let tokens = crate::layout::layout(crate::lexer::lex(&snippet)?)?;
     let parsed = crate::parser::parse_module(&tokens, &crate::parser::FixityTable::default())?;
     // Parse the full native signature, but never allow it to introduce more
@@ -200,7 +200,11 @@ fn direct_declaration(import: &DirectImport) -> Result<String> {
 /// preserve exact linker identities and native signatures. Only shim calls
 /// catch exceptions; direct imports require a no-unwind contract.
 pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
-    if !bindings.module.split('.').all(|s| identifier(s, true)) {
+    if !bindings
+        .module
+        .split('/')
+        .all(|s| identifier(s, false) || identifier(s, true))
+    {
         return Err(fail("module must be a qualified Cinch module name"));
     }
     let needs_cpp = !bindings.functions.is_empty() || !bindings.classes.is_empty();
@@ -220,7 +224,7 @@ pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
         return Err(fail("at least one import, function or class is required"));
     }
     let exported = exports::generate(bindings)?;
-    let prefix = format!("cinch_cxx_{}", bindings.module.replace('.', "_"));
+    let prefix = format!("cinch_cxx_{}", bindings.module.replace('/', "_"));
     let mut names = BTreeSet::new();
     let mut register = |name: &str, upper: bool| -> Result<()> {
         if !identifier(name, upper) || !names.insert(name.to_string()) {
@@ -250,9 +254,9 @@ pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
     for (name, upper) in &exported.names {
         register(name, *upper)?;
     }
-    let mut cinch = format!("-- Generated native bindings; direct imports use the declared ABI contract.\nmodule {} where\n", bindings.module);
+    let mut cinch = format!("-- Generated native bindings; direct imports use the declared ABI contract.\nmodule {}\n", bindings.module);
     if bindings.godot.is_some() {
-        cinch.push_str("  import Data.String as GodotString\n");
+        cinch.push_str("  import data/string as GodotString\n");
     }
     if !names.is_empty() {
         cinch.push_str(&format!(
@@ -266,7 +270,7 @@ pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
         cpp.clear();
     }
     for name in &bindings.opaque_types {
-        cinch.push_str(&format!("  opaque type {name} :: Type\n"));
+        cinch.push_str(&format!("  opaque type {name} : Type\n"));
     }
     for import in &bindings.imports {
         cinch.push_str(&direct_declaration(import)?);
@@ -277,7 +281,7 @@ pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
         } else {
             params.join(" -> ")
         };
-        out.push_str(&format!("  foreign import ccall \"{prefix}_{name}\" {name} :: {args} ->{{Foreign Cxx, IO, Diverge}} {result}\n"));
+        out.push_str(&format!("  foreign import ccall \"{prefix}_{name}\" {name} : {args} -> [Foreign Cxx, IO] {result}\n"));
     };
     let wrapper = |out: &mut String, name: &str, result: &str, params: &[String], expr: &str| {
         out.push_str(&format!("extern \"C\" {result} {prefix}_{name}({}) noexcept {{\n  try {{ {expr}; }} catch (...) {{ std::terminate(); }}\n}}\n", params.join(", ")));
@@ -300,10 +304,10 @@ pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
         if !cpp_name(&c.cpp) {
             return Err(fail("invalid qualified C++ class name"));
         }
-        cinch.push_str(&format!("  opaque type {} :: Type\n", c.name));
+        cinch.push_str(&format!("  opaque type {} : Type\n", c.name));
         let owned = format!(
             "Owned {}{}Heap {}",
-            bindings.module.replace('.', ""),
+            bindings.module.replace('/', ""),
             c.name,
             c.name
         );
@@ -371,7 +375,7 @@ pub fn cli(args: &[String]) -> i32 {
         let dir = Path::new(&args[2]);
         // Qualified module names map to the same module tree as authored Cinch.
         let module_path = dir
-            .join(spec.module.replace('.', "/"))
+            .join(&spec.module)
             .with_extension("cinch");
         std::fs::create_dir_all(module_path.parent().unwrap()).map_err(|e| fail(e.to_string()))?;
         std::fs::write(module_path, cinch).map_err(|e| fail(e.to_string()))?;
@@ -382,7 +386,7 @@ pub fn cli(args: &[String]) -> i32 {
         }
         if !cpp.is_empty() {
             std::fs::write(
-                dir.join(format!("{}.cpp", spec.module.replace('.', "_"))),
+                dir.join(format!("{}.cpp", spec.module.replace('/', "_"))),
                 cpp,
             )
             .map_err(|e| fail(e.to_string()))?;

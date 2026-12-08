@@ -309,7 +309,7 @@ fn cli_trace(args: &[String]) -> i32 {
         }
     };
     if let Some(pred_text) = pred_src {
-        let wrapped = format!("module TraceProbe where\n  tracePred = {pred_text}\n");
+        let wrapped = format!("module trace-probe\n  tracePred = {pred_text}\n");
         let parsed = match lexer::lex(&wrapped)
             .and_then(crate::layout::layout)
             .and_then(|toks| parser::parse_modules(&toks, &loaded.fixities, &HashMap::new()))

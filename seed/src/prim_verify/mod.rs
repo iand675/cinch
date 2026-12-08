@@ -1152,13 +1152,11 @@ pub fn cli_verify_codegen(args: &[String]) -> i32 {
             let tmp_dir = std::env::temp_dir().join(format!(
                 "cinch-verify-codegen-{}-{}",
                 std::process::id(),
-                mod_name.replace('.', "_")
+                mod_name.replace(['.', '/'], "_")
             ));
             let _ = std::fs::create_dir_all(&tmp_dir);
-            let main_file = tmp_dir.join("Main.cinch");
-            let driver_src = format!(
-                "module Main where\n  import {mod_name}\n"
-            );
+            let main_file = tmp_dir.join("main.cinch");
+            let driver_src = format!("import {mod_name}\n");
             let res = std::fs::write(&main_file, driver_src)
                 .map_err(|e| crate::Error::plain(e.to_string()))
                 .and_then(|_| crate::driver::check_project_for_codegen_verify(&main_file, &profile));

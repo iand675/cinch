@@ -133,64 +133,64 @@ impl FloatPrec {
 
     fn add_id(self) -> GlobalId {
         GlobalId(match self {
-            FloatPrec::F32 => "Data.Machine.add-f32".into(),
-            FloatPrec::F64 => "Data.Machine.add-f64".into(),
+            FloatPrec::F32 => "data/machine.add-f32".into(),
+            FloatPrec::F64 => "data/machine.add-f64".into(),
         })
     }
 
     fn sub_id(self) -> GlobalId {
         GlobalId(match self {
-            FloatPrec::F32 => "Data.Machine.sub-f32".into(),
-            FloatPrec::F64 => "Data.Machine.sub-f64".into(),
+            FloatPrec::F32 => "data/machine.sub-f32".into(),
+            FloatPrec::F64 => "data/machine.sub-f64".into(),
         })
     }
 
     fn mul_id(self) -> GlobalId {
         GlobalId(match self {
-            FloatPrec::F32 => "Data.Machine.mul-f32".into(),
-            FloatPrec::F64 => "Data.Machine.mul-f64".into(),
+            FloatPrec::F32 => "data/machine.mul-f32".into(),
+            FloatPrec::F64 => "data/machine.mul-f64".into(),
         })
     }
 
     fn div_id(self) -> GlobalId {
         GlobalId(match self {
-            FloatPrec::F32 => "Data.Machine.div-f32".into(),
-            FloatPrec::F64 => "Data.Machine.div-f64".into(),
+            FloatPrec::F32 => "data/machine.div-f32".into(),
+            FloatPrec::F64 => "data/machine.div-f64".into(),
         })
     }
 
     fn neg_id(self) -> GlobalId {
         GlobalId(match self {
-            FloatPrec::F32 => "Data.Machine.neg-f32".into(),
-            FloatPrec::F64 => "Data.Machine.neg-f64".into(),
+            FloatPrec::F32 => "data/machine.neg-f32".into(),
+            FloatPrec::F64 => "data/machine.neg-f64".into(),
         })
     }
 
     fn fge_id(self) -> GlobalId {
         GlobalId(match self {
-            FloatPrec::F32 => "Data.Machine.fge-f32".into(),
-            FloatPrec::F64 => "Data.Machine.fge-f64".into(),
+            FloatPrec::F32 => "data/machine.fge-f32".into(),
+            FloatPrec::F64 => "data/machine.fge-f64".into(),
         })
     }
 
     fn sin_id(self) -> GlobalId {
         GlobalId(match self {
-            FloatPrec::F32 => "Data.AD.sin-f32".into(),
-            FloatPrec::F64 => "Data.AD.sin-f64".into(),
+            FloatPrec::F32 => "data/ad.sin-f32".into(),
+            FloatPrec::F64 => "data/ad.sin-f64".into(),
         })
     }
 
     fn cos_id(self) -> GlobalId {
         GlobalId(match self {
-            FloatPrec::F32 => "Data.AD.cos-f32".into(),
-            FloatPrec::F64 => "Data.AD.cos-f64".into(),
+            FloatPrec::F32 => "data/ad.cos-f32".into(),
+            FloatPrec::F64 => "data/ad.cos-f64".into(),
         })
     }
 
     fn exp_id(self) -> GlobalId {
         GlobalId(match self {
-            FloatPrec::F32 => "Data.AD.exp-f32".into(),
-            FloatPrec::F64 => "Data.AD.exp-f64".into(),
+            FloatPrec::F32 => "data/ad.exp-f32".into(),
+            FloatPrec::F64 => "data/ad.exp-f64".into(),
         })
     }
 }
@@ -753,7 +753,7 @@ impl AdContext {
     }
 
     fn ensure_option_ctors(&mut self, payload_cls: Class) -> (GlobalId, GlobalId) {
-        let none_id = GlobalId((spec_name("Data.Core.None", &[payload_cls])).into());
+        let none_id = GlobalId((spec_name("data/core.None", &[payload_cls])).into());
         if !self.fns.contains_key(&none_id) {
             self.add_fn(FnDef {
                 id: none_id.clone(),
@@ -767,14 +767,14 @@ impl AdContext {
                     tparams: 0,
                     params: Vec::new(),
                     fields: Vec::new(),
-                    data: Some("Data.Core.Option".into()),
+                    data: Some("data/core.Option".into()),
                     result: Some(Class::Obj),
                     dictionary_values: Vec::new(),
                     ..Default::default()
                 },
             });
         }
-        let some_id = GlobalId((spec_name("Data.Core.Some", &[payload_cls])).into());
+        let some_id = GlobalId((spec_name("data/core.Some", &[payload_cls])).into());
         if !self.fns.contains_key(&some_id) {
             self.add_fn(FnDef {
                 id: some_id.clone(),
@@ -788,7 +788,7 @@ impl AdContext {
                     tparams: 0,
                     params: vec![payload_cls],
                     fields: vec![payload_cls],
-                    data: Some("Data.Core.Option".into()),
+                    data: Some("data/core.Option".into()),
                     result: Some(Class::Obj),
                     dictionary_values: Vec::new(),
                     ..Default::default()
@@ -1466,7 +1466,7 @@ impl AdContext {
                         .collect();
                     if base.starts_with("Tuple.") {
                         AdType::Tuple(fields)
-                    } else if base == "Data.Core.Some" && fields.len() == 1 {
+                    } else if base == "data/core.Some" && fields.len() == 1 {
                         AdType::Option(Box::new(fields[0].clone()))
                     } else if fields.iter().any(AdType::is_active) {
                         AdType::Product { ctor: c.clone(), fields, field_classes: fclasses }
@@ -1757,7 +1757,7 @@ impl AdContext {
                     let exp_fields: Vec<AdType> = match expected {
                         AdType::Tuple(fs) if fs.len() == args.len() => fs.clone(),
                         AdType::Product { fields, .. } if fields.len() == args.len() => fields.clone(),
-                        AdType::Option(inner) if base == "Data.Core.Some" && args.len() == 1 => {
+                        AdType::Option(inner) if base == "data/core.Some" && args.len() == 1 => {
                             vec![(**inner).clone()]
                         }
                         _ => vec![AdType::NonDiff; args.len()],
@@ -1769,9 +1769,9 @@ impl AdContext {
                         .collect();
                     if base.starts_with("Tuple.") {
                         AdType::Tuple(fields)
-                    } else if base == "Data.Core.Some" && fields.len() == 1 {
+                    } else if base == "data/core.Some" && fields.len() == 1 {
                         AdType::Option(Box::new(fields[0].clone()))
-                    } else if base == "Data.Core.None" {
+                    } else if base == "data/core.None" {
                         expected.clone()
                     } else if fields.iter().any(AdType::is_active) {
                         AdType::Product { ctor: c.clone(), fields, field_classes: fclasses }
@@ -1824,10 +1824,10 @@ impl AdContext {
     ) -> Option<GlobalId> {
         // Check well-known view constructors first (NDView, View1, View2, View3).
         for prefix in [
-            "Data.Array.ND.MkNDView",
-            "Data.Array.Compute.MkView1",
-            "Data.Array.Compute.MkView2",
-            "Data.Array.Compute.MkView3",
+            "data/array/nd.MkNDView",
+            "data/array/compute.MkView1",
+            "data/array/compute.MkView2",
+            "data/array/compute.MkView3",
         ] {
             for (id, (tag, fc)) in &self.ctor_info {
                 if *tag == 0
@@ -2567,8 +2567,8 @@ impl AdContext {
                 let x = Self::emit_atom(x, Class::Raw, binds, next_local);
                 let dx = Self::emit_atom(dx, Class::Raw, binds, next_local);
                 let abs_id = GlobalId(match p {
-                    FloatPrec::F32 => "Data.Machine.abs-f32".into(),
-                    FloatPrec::F64 => "Data.Machine.abs-f64".into(),
+                    FloatPrec::F32 => "data/machine.abs-f32".into(),
+                    FloatPrec::F64 => "data/machine.abs-f64".into(),
                 });
                 let primal = Self::call_global(abs_id, vec![x.clone()]);
                 let cond = Self::call_global(p.fge_id(), vec![x, p.lit(0.0)]);
@@ -2585,8 +2585,8 @@ impl AdContext {
             ScalarFloatOp::Sqrt(p) => {
                 let (x, dx) = self.jvp_expr(&args[0], env, binds, next_local, &p.ad_ty())?;
                 let sqrt_id = GlobalId(match p {
-                    FloatPrec::F32 => "Data.Machine.sqrt-f32".into(),
-                    FloatPrec::F64 => "Data.Machine.sqrt-f64".into(),
+                    FloatPrec::F32 => "data/machine.sqrt-f32".into(),
+                    FloatPrec::F64 => "data/machine.sqrt-f64".into(),
                 });
                 let s = Self::emit_atom(
                     Self::call_global(sqrt_id, vec![x]),
@@ -2629,8 +2629,8 @@ impl AdContext {
                 let (x, dx) = self.jvp_expr(&args[0], env, binds, next_local, &p.ad_ty())?;
                 let x = Self::emit_atom(x, Class::Raw, binds, next_local);
                 let log_id = GlobalId(match p {
-                    FloatPrec::F32 => "Data.AD.log-f32".into(),
-                    FloatPrec::F64 => "Data.AD.log-f64".into(),
+                    FloatPrec::F32 => "data/ad.log-f32".into(),
+                    FloatPrec::F64 => "data/ad.log-f64".into(),
                 });
                 let primal = Self::call_global(log_id, vec![x.clone()]);
                 let tangent = Self::call_global(p.div_id(), vec![dx, x]);
@@ -3098,7 +3098,7 @@ impl AdContext {
                         .collect();
                     if base.starts_with("Tuple.") {
                         AdType::Tuple(fields)
-                    } else if base == "Data.Core.Some" && fields.len() == 1 {
+                    } else if base == "data/core.Some" && fields.len() == 1 {
                         AdType::Option(Box::new(fields[0].clone()))
                     } else if fields.iter().any(AdType::is_active) {
                         let fclasses = self
@@ -3734,7 +3734,7 @@ impl AdContext {
                         .collect();
                     if base.starts_with("Tuple.") {
                         AdType::Tuple(fields)
-                    } else if base == "Data.Core.Some" && fields.len() == 1 {
+                    } else if base == "data/core.Some" && fields.len() == 1 {
                         AdType::Option(Box::new(fields[0].clone()))
                     } else if fields.iter().any(AdType::is_active) {
                         let fclasses = self
@@ -6868,7 +6868,7 @@ fn reachable_from_roots(program: &Program, ad_stubs: &HashSet<GlobalId>) -> Hash
     let mut work: Vec<GlobalId> = Vec::new();
     for f in &program.fns {
         let is_entry = f.id.0 == "Main.main"
-            || (!f.id.0.starts_with("Data.AD.") && !expr_contains_ad(&f.body, ad_stubs));
+            || (!f.id.0.starts_with("data/ad.") && !expr_contains_ad(&f.body, ad_stubs));
         if is_entry {
             work.push(f.id.clone());
         }

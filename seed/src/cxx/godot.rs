@@ -336,7 +336,7 @@ impl Bridge {
         self.api.push_str(&direct_declaration(&DirectImport {
             name: name.into(),
             symbol: format!("{prefix}_{name}"),
-            signature: format!("{sig} ->{{Foreign Cxx, IO}} {result}"),
+            signature: format!("{sig} -> [Foreign Cxx, IO] {result}"),
         })?);
         self.cpp.push_str(&format!(
             "extern \"C\" {cret} {prefix}_{name}({cparams}) noexcept {{ {body} }}\n"
@@ -351,7 +351,7 @@ impl Bridge {
             params.join(" -> ")
         };
         self.api.push_str(&format!(
-            "  {name} :: {sig} ->{{Foreign Cxx, IO, Diverge}} {result}\n  {body}\n"
+            "  {name} : {sig} -> [Foreign Cxx, IO] {result}\n  {body}\n"
         ));
     }
 }
@@ -360,14 +360,14 @@ pub fn bridge(b: &Bindings) -> Result<Bridge> {
     if b.godot.is_none() {
         return Ok(g);
     }
-    let prefix = format!("cinch_gd_{}", b.module.replace('.', "_"));
+    let prefix = format!("cinch_gd_{}", b.module.replace('/', "_"));
     g.cpp=String::from("\n#include <godot_cpp/variant/variant.hpp>\n#include <godot_cpp/variant/string.hpp>\n#include <godot_cpp/variant/string_name.hpp>\n#include <godot_cpp/variant/array.hpp>\n#include <godot_cpp/variant/dictionary.hpp>\n#include <godot_cpp/variant/utility_functions.hpp>\n#include <godot_cpp/core/object.hpp>\n#include <godot_cpp/classes/object.hpp>\n#include <godot_cpp/variant/callable.hpp>\n#include <cstdint>\n#include <vector>\n#include <limits>\nextern \"C\" [[noreturn]] void cinch_panic(const unsigned char*, int64_t);\nnamespace cinch_gd_bridge {\n[[noreturn]] inline void fault() { static const unsigned char msg[]=\"Godot bridge: invalid type, index, or object\"; cinch_panic(msg,sizeof(msg)-1); }\ntemplate<class T> T& ref(void* p) { if(!p) fault(); return *static_cast<T*>(p); }\ninline void index(int64_t i,int64_t n) { if(i<0||i>=n) fault(); }\ninline godot::Variant& variant(void* p, godot::Variant::Type t) { auto& v=ref<godot::Variant>(p); if(v.get_type()!=t) fault(); return v; }\n}\n");
     g.names.push(("GDObject".into(), true));
-    g.api.push_str("  opaque type GDObject :: Type\n");
+    g.api.push_str("  opaque type GDObject : Type\n");
     for t in TYPES {
         g.names.push((t.handle.into(), true));
         g.api
-            .push_str(&format!("  opaque type {} :: Type\n", t.handle));
+            .push_str(&format!("  opaque type {} : Type\n", t.handle));
         let owned = format!("Owned GDHeap {}", t.handle);
         let borrowed = format!("Borrowed {}", t.handle);
         let stem = format!("gd{}", t.name);
@@ -399,9 +399,9 @@ pub fn bridge(b: &Bindings) -> Result<Bridge> {
             };
             let record = format!("GD{}", t.name);
             g.names.push((record.clone(), true));
-            g.api.push_str(&format!("  record {record} where\n"));
+            g.api.push_str(&format!("  record {record}\n"));
             for c in &comps {
-                g.api.push_str(&format!("    {c} :: {scalar}\n"));
+                g.api.push_str(&format!("    {c} : {scalar}\n"));
             }
             let params = vec![scalar; comps.len()];
             let cparams = comps
@@ -503,7 +503,7 @@ pub fn bridge(b: &Bindings) -> Result<Bridge> {
     g.function("gdWriteStringName",&["String"],"Owned GDHeap GDStringName","gdWriteStringName s = let text = gdWriteString s in let p = gdStringNameFromString text in let u = gdStringDelete text in p");
     g.names
         .extend([("gdBoolWord".into(), false), ("gdWordBool".into(), false)]);
-    g.api.push_str("  gdBoolWord :: Bool -> I32\n  gdBoolWord b = if b then 1 else 0\n  gdWordBool :: I32 -> Bool\n  gdWordBool n = if n == 0 then False else True\n");
+    g.api.push_str("  gdBoolWord : Bool -> I32\n  gdBoolWord b = if b then 1 else 0\n  gdWordBool : I32 -> Bool\n  gdWordBool n = if n == 0 then False else True\n");
     g.foreign(
         &prefix,
         "gdVariantType",

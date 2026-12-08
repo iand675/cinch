@@ -630,6 +630,7 @@ pub mod mvar;
 pub mod atomic;
 pub mod rwlock;
 pub mod channel;
+pub mod conc;
 pub mod sym;
 pub mod sys;
 pub mod task;

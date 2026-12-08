@@ -21,6 +21,14 @@ impl Checker {
         if self.uni.has_promoted_fn(&identity) {
             return;
         }
+        // `#[diverges]` and uncancellably-diverging functions are opaque to the type/proof kernel (M1.2c §7.7).
+        if self.is_opaque_diverging_id(&identity) {
+            self.promoted_rejections.insert(
+                identity,
+                "function is marked `#[diverges]` (or reaches uncancellable divergence) and is opaque to the type/proof kernel".to_string(),
+            );
+            return;
+        }
         if eqs.is_empty() {
             return;
         }
@@ -373,7 +381,7 @@ impl Checker {
                 }
                 let ci = self
                     .lookup_promoted_ctor_path(cp)
-                    .ok_or_else(|| format!("unknown constructor `{}` in promoted pattern", parts.join(".")))?;
+                    .ok_or_else(|| format!("unknown constructor `{}` in promoted pattern", parts.join("/")))?;
                 let mut ps = Vec::with_capacity(args.len());
                 for a in args {
                     ps.push(self.compile_promoted_pat(module, a, locals)?);
@@ -478,7 +486,7 @@ impl Checker {
                 }
                 let ci = self
                     .lookup_promoted_ctor_path(cp)
-                    .ok_or_else(|| format!("unknown constructor `{}`", parts.join(".")))?;
+                    .ok_or_else(|| format!("unknown constructor `{}`", parts.join("/")))?;
                 if ci.field_tys.is_empty() {
                     Ok(PExpr::Ctor {
                         identity: ci.identity,
@@ -520,7 +528,7 @@ impl Checker {
                             .iter()
                             .map(|q| q.text.as_str())
                             .collect::<Vec<_>>()
-                            .join("."),
+                            .join("/"),
                     )
                 };
                 if let Ok(v) = self.lookup_value(qual_str.as_deref(), name) {
@@ -582,7 +590,7 @@ impl Checker {
                 if let ast::Term::Con(cp) = cur_head {
                     let ci = self
                         .lookup_promoted_ctor_path(cp)
-                        .ok_or_else(|| format!("unknown constructor `{}`", cp.parts().join(".")))?;
+                        .ok_or_else(|| format!("unknown constructor `{}`", cp.parts().join("/")))?;
                     if all_args.len() == ci.field_tys.len() {
                         let mut cargs = Vec::with_capacity(all_args.len());
                         for a in all_args {
@@ -669,6 +677,14 @@ impl Checker {
             ));
         }
         let id = format!("{}.{}", v.module, v.name);
+        if self.is_opaque_diverging_id(&id) {
+            return Err(Error::at(
+                span,
+                format!(
+                    "`{name}` is `#[diverges]` (or reaches uncancellable divergence) and is opaque to the type/proof kernel"
+                ),
+            ));
+        }
         if let Some(pfn) = self.uni.promoted_fn_cloned(&id) {
             return Ok(Some(pfn));
         }
@@ -769,7 +785,7 @@ impl Checker {
                 }
                 Err(Error::at(
                     *span,
-                    format!("unsupported constructor `{}` in type-level lambda", parts.join(".")),
+                    format!("unsupported constructor `{}` in type-level lambda", parts.join("/")),
                 ))
             }
             ast::Type::Tuple(items, _) => {

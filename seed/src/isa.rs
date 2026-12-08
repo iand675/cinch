@@ -247,9 +247,9 @@ pub fn canonical_arch(arch: &str) -> &str {
 }
 
 /// Look up a runtime-detectable ISA capability by surface name for `arch`.
-/// Accepts qualified names such as `Prim.Wide.ArmAes` by stripping module prefixes.
+/// Accepts qualified names such as `prim/wide/ArmAes` or `prim/wide.ArmAes` by stripping module prefixes.
 pub fn lookup_for_arch(arch: &str, name: &str) -> Option<IsaCapability> {
-    let short = name.rsplit('.').next().unwrap_or(name);
+    let short = name.rsplit(&['/', '.'][..]).next().unwrap_or(name);
     capabilities_for_arch(arch)
         .iter()
         .copied()
@@ -258,7 +258,7 @@ pub fn lookup_for_arch(arch: &str, name: &str) -> Option<IsaCapability> {
 
 /// Look up any ISA capability by surface name regardless of architecture.
 pub fn lookup_by_name(name: &str) -> Option<IsaCapability> {
-    let short = name.rsplit('.').next().unwrap_or(name);
+    let short = name.rsplit(&['/', '.'][..]).next().unwrap_or(name);
     AARCH64_CAPABILITIES
         .iter()
         .chain(X86_64_CAPABILITIES.iter())
@@ -623,7 +623,8 @@ mod tests {
     #[test]
     fn lookup_and_llvm_features_deterministic() {
         assert_eq!(lookup_for_arch("aarch64", "ArmAes").unwrap().bit, ISA_ARM_AES);
-        assert_eq!(lookup_for_arch("arm64", "Prim.Wide.ArmAes").unwrap().bit, ISA_ARM_AES);
+        assert_eq!(lookup_for_arch("arm64", "prim/wide.ArmAes").unwrap().bit, ISA_ARM_AES);
+        assert_eq!(lookup_for_arch("arm64", "prim/wide/ArmAes").unwrap().bit, ISA_ARM_AES);
         assert!(lookup_for_arch("x86_64", "ArmAes").is_none());
         assert_eq!(
             llvm_target_features("aarch64", ISA_ARM_AES | ISA_ARM_PMULL | ISA_ARM_CRC32).as_deref(),

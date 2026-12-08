@@ -153,7 +153,7 @@ fn qualified_function(name: &str) -> Result<String> {
                 _ => false,
             })
     };
-    if !module.split('.').all(|n| word(n, true)) || !word(function, false) {
+    if !module.split('/').all(|n| word(n, false) || word(n, true)) || !word(function, false) {
         return Err(fail(format!("invalid Cinch implementation `{name}`")));
     }
     Ok(module.into())
@@ -167,7 +167,7 @@ fn signature(params: &[String], result: &str, effects: &[String]) -> String {
     if effects.is_empty() {
         format!("{params} -> {result}")
     } else {
-        format!("{params} ->{{{}}} {result}", effects.join(", "))
+        format!("{params} -> [{}] {result}", effects.join(", "))
     }
 }
 
@@ -220,7 +220,7 @@ impl Context {
         };
         let mut native_effects = effects.to_vec();
         if mapped {
-            for effect in ["Foreign Cxx", "IO", "Diverge"] {
+            for effect in ["Foreign Cxx", "IO"] {
                 if !native_effects.iter().any(|e| e == effect) {
                     native_effects.push(effect.into());
                 }
@@ -259,7 +259,7 @@ impl Context {
         } else {
             "result".into()
         });
-        self.proxies.push_str(&format!("  {proxy} :: {ty}\n  {proxy} {} = {body}\n  foreign export ccall \"{symbol}\" {proxy} :: {ty}\n",args.join(" ")));
+        self.proxies.push_str(&format!("  {proxy} : {ty}\n  {proxy} {} = {body}\n  foreign export ccall \"{symbol}\" {proxy} : {ty}\n",args.join(" ")));
         let params = native_params
             .iter()
             .filter(|t| t.as_str() != "Unit")
@@ -313,7 +313,7 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
             ));
         }
     }
-    let prefix = format!("cinch_export_{}", b.module.replace('.', "_"));
+    let prefix = format!("cinch_export_{}", b.module.replace(['.', '/'], "_"));
     let mut cx = Context {
         imports: BTreeMap::new(),
         proxies: String::new(),
@@ -383,12 +383,12 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
         }
         g.names.push((c.name.clone(), true));
         g.api
-            .push_str(&format!("  opaque type {} :: Type\n", c.name));
+            .push_str(&format!("  opaque type {} : Type\n", c.name));
         let borrowed = format!("Borrowed {}", c.name);
         if b.godot.is_none() {
             let owner = format!(
                 "Owned {}{}Heap {}",
-                b.module.replace('.', ""),
+                b.module.replace('/', ""),
                 c.name,
                 c.name
             );
@@ -410,7 +410,7 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
                     signature: signature(
                         &params,
                         result,
-                        &["Foreign Cxx".into(), "IO".into(), "Diverge".into()],
+                        &["Foreign Cxx".into(), "IO".into()],
                     ),
                 })?);
                 if delete {
@@ -580,7 +580,7 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
             // A Borrowed receiver promises not to capture its address, including
             // in the return value. Resolve its engine identity in a separate call
             // rather than returning a base pointer that aliases a native receiver.
-            g.api.push_str(&format!("  {owner_name} :: {borrowed} ->{{Foreign Cxx, IO}} MaybeNull (RawPtr GDObject)\n  {owner_name} self = gdObjectFromId ({identity_name} self)\n"));
+            g.api.push_str(&format!("  {owner_name} : {borrowed} -> [Foreign Cxx, IO] MaybeNull (RawPtr GDObject)\n  {owner_name} self = gdObjectFromId ({identity_name} self)\n"));
             let owner = if c.script.is_some() {
                 format!("static_cast<{}*>(a0)->_cinch_owner", c.cpp)
             } else {
@@ -694,7 +694,7 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
             bodies.push_str("}\n");
         }
     }
-    let stem = b.module.replace('.', "_");
+    let stem = b.module.replace(['.', '/'], "_");
     let mut includes = String::from("#pragma once\n#include <cstdint>\n");
     for header in &b.export_headers {
         if header.is_empty()
@@ -767,7 +767,7 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
         g.cpp.push_str(&format!("}}\nextern \"C\" GDExtensionBool GDE_EXPORT {}(GDExtensionInterfaceGetProcAddress get_proc, GDExtensionClassLibraryPtr library, GDExtensionInitialization* initialization) {{\n  godot::GDExtensionBinding::InitObject init(get_proc, library, initialization);\n  init.register_initializer(cinch_godot_initialize);\n  init.register_terminator(cinch_godot_terminate);\n  init.set_minimum_library_initialization_level(godot::MODULE_INITIALIZATION_LEVEL_SCENE);\n  return init.init();\n}}\n", godot.entry_symbol));
     }
     g.exports = format!(
-        "-- Generated native export entries.\nmodule {}Exports where\n  import {}\n",
+        "-- Generated native export entries.\nmodule {}/exports\n  import {}\n",
         b.module, b.module
     );
     for (import, alias) in cx.imports {
@@ -848,10 +848,10 @@ pub fn extra_files(b: &Bindings) -> Result<BTreeMap<String, String>> {
     let g = generate(b)?;
     let mut files = BTreeMap::new();
     if !g.header.is_empty() {
-        files.insert(format!("{}.h", b.module.replace('.', "_")), g.c_header);
-        files.insert(format!("{}.hpp", b.module.replace('.', "_")), g.header);
+        files.insert(format!("{}.h", b.module.replace('/', "_")), g.c_header);
+        files.insert(format!("{}.hpp", b.module.replace('/', "_")), g.header);
         files.insert(
-            format!("{}Exports.cinch", b.module.replace('.', "/")),
+            format!("{}/exports.cinch", b.module),
             g.exports,
         );
     }
@@ -935,11 +935,11 @@ fn api_import(
     }
     body.push_str("result");
     g.api.push_str(&format!(
-        "  {name} :: {}\n  {name} {} = {body}\n",
+        "  {name} : {}\n  {name} {} = {body}\n",
         signature(
             &logical,
             &lr,
-            &["Foreign Cxx".into(), "IO".into(), "Diverge".into()]
+            &["Foreign Cxx".into(), "IO".into()]
         ),
         args.join(" ")
     ));

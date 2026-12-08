@@ -121,14 +121,14 @@ pub fn build(args: &[String]) -> Result<PathBuf> {
             return Err(fail("output directory contains an authored package manifest; choose a generated build directory"));
         }
     }
-    let stem = spec.module.replace('.', "_");
+    let stem = spec.module.replace(['.', '/'], "_");
     for (path, text) in &extra {
         let path = out.join(path);
         io(std::fs::create_dir_all(path.parent().unwrap()))?;
         io(std::fs::write(path, text))?;
     }
     let export_source = extra
-        .get(&format!("{}Exports.cinch", spec.module.replace('.', "/")))
+        .get(&format!("{}/exports.cinch", spec.module))
         .ok_or_else(|| fail("missing generated export module"))?;
     // The explicit source set forms one checked compilation; the source files
     // stay authored and error locations in this generated unit are inspectable.

@@ -1059,7 +1059,14 @@ fn primitive_requires_heap_argument(op: PrimOp, position: usize) -> bool {
         PrimOp::Slots { op: crate::slots::SlotOp::EnsureUnique | crate::slots::SlotOp::RunMut, .. } => position == 0,
         PrimOp::Platform(crate::core::PlatformOp::BytesEnsureUnique) => position == 0,
         PrimOp::Delay | PrimOp::Bytes(crate::core::BytesOp::Data) => position == 0,
-        PrimOp::Conc(crate::core::ConcOp::Spawn) => true,
+        PrimOp::Conc(
+            crate::core::ConcOp::Spawn
+            | crate::core::ConcOp::WithBackground
+            | crate::core::ConcOp::Timeout
+            | crate::core::ConcOp::Race
+            | crate::core::ConcOp::RunBlockingWithCancel
+            | crate::core::ConcOp::RunBlockingOrAbandon,
+        ) => true,
         PrimOp::Ev { op, .. } => matches!(
             op,
             crate::core::EvOp::Push
@@ -1784,7 +1791,17 @@ impl<'a> Scan<'a> {
                     )
                 };
                 self.go(h, if tail { Role::TailHead } else { Role::Head }, None, false);
-                let spawn = matches!(&**h, Core::Prim(crate::core::PrimOp::Conc(crate::core::ConcOp::Spawn)));
+                let spawn = matches!(
+                    &**h,
+                    Core::Prim(crate::core::PrimOp::Conc(
+                        crate::core::ConcOp::Spawn
+                            | crate::core::ConcOp::WithBackground
+                            | crate::core::ConcOp::Timeout
+                            | crate::core::ConcOp::Race
+                            | crate::core::ConcOp::RunBlockingWithCancel
+                            | crate::core::ConcOp::RunBlockingOrAbandon
+                    ))
+                );
                 let self_call = match (&**h, self.summary) {
                     (Core::Global(g, _), Some((unit, arity))) => g.0 == unit && args.len() == arity,
                     _ => false,

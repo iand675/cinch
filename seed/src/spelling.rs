@@ -235,7 +235,7 @@ mod tests {
         let local = adt("Main.Step", Vec::new());
         assert_eq!(
             diagnostic!("type mismatch: expected {}, got {}", base, local),
-            "type mismatch: expected Data.Producer.Step Nat Nat, got Main.Step"
+            "type mismatch: expected data/producer.Step Nat Nat, got Main.Step"
         );
         // The same identity twice is one name, and stays bare.
         assert_eq!(
@@ -257,7 +257,7 @@ mod tests {
         let other = ClassApp { class: "Main.Eq".into(), args: vec![Ty::Int] };
         assert_eq!(
             diagnostic!("{} is not {}", class, other),
-            "Relation.Eq.Eq Tree is not Main.Eq Int"
+            "relation/eq.Eq Tree is not Main.Eq Int"
         );
     }
 
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn display_keeps_the_identity() {
         let list = adt(crate::known::LIST, vec![adt("Main.Tree", Vec::new())]);
-        assert_eq!(list.to_string(), "Data.Core.List Main.Tree");
+        assert_eq!(list.to_string(), "data/core.List Main.Tree");
     }
 
     #[test]

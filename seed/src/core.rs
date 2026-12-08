@@ -1669,7 +1669,7 @@ impl PtyOp {
 pub enum ConcOp {
     /// `withScope body`: run `body` with a fresh structured scope, then
     /// cancel and join every remaining child before returning (section
-    /// 2). Arguments: the `Io r` capability, the scope body closure.
+    /// 2). Arguments: the scope body closure.
     WithScope,
     /// `spawn scope body`: start the body on a task thread of `scope`.
     /// Arguments: the scope, the body closure.
@@ -1685,8 +1685,24 @@ pub enum ConcOp {
     /// `ioSleep millis`: a suspension point that observes cancellation
     /// (section 4) and returns early once it is requested.
     IoSleep,
-    /// `pollCancel`: the cancellation observation point of section 4.
+    /// `pollCancel` / `poll-cancel`: the cancellation observation point of section 4.
     PollCancel,
+    /// `with-background bg fg`: run `bg` concurrently with `fg` and cancel `bg` on exit.
+    WithBackground,
+    /// `timeout millis body`: run `body` with cancellation on timeout, returning `Option a`.
+    Timeout,
+    /// `race left right`: race two computations, cancelling the loser.
+    Race,
+    /// `sleep-or-cancel millis`: sleep up to `millis`, returning `True` if cancelled.
+    SleepOrCancel,
+    /// `recv-or-cancel ()`: receive or observe cancellation, returning `Option a`.
+    RecvOrCancel,
+    /// `run-blocking body`: offload `[Blocking, ..e] a` to blocking pool, discharging `Blocking`.
+    RunBlocking,
+    /// `run-blocking-with-cancel cancel-hook body`: cancellable blocking pool offload.
+    RunBlockingWithCancel,
+    /// `run-blocking-or-abandon body`: abandon-on-cancel blocking pool offload returning `Option a`.
+    RunBlockingOrAbandon,
 }
 
 impl ConcOp {
@@ -1702,6 +1718,14 @@ impl ConcOp {
             IoRead => "cinch.runtime.ioRead".to_string(),
             IoSleep => "cinch.runtime.ioSleep".to_string(),
             PollCancel => "cinch.runtime.pollCancel".to_string(),
+            WithBackground => "cinch.runtime.withBackground".to_string(),
+            Timeout => "cinch.runtime.timeout".to_string(),
+            Race => "cinch.runtime.race".to_string(),
+            SleepOrCancel => "cinch.runtime.sleepOrCancel".to_string(),
+            RecvOrCancel => "cinch.runtime.recvOrCancel".to_string(),
+            RunBlocking => "cinch.runtime.runBlocking".to_string(),
+            RunBlockingWithCancel => "cinch.runtime.runBlockingWithCancel".to_string(),
+            RunBlockingOrAbandon => "cinch.runtime.runBlockingOrAbandon".to_string(),
         }
     }
 
@@ -1710,24 +1734,36 @@ impl ConcOp {
     pub(crate) fn parameter_class(self, index: usize) -> Class {
         debug_assert!(index < self.arity());
         match self {
-            Self::WithScope | Self::Spawn | Self::IoWrite if index == 1 => Class::Obj,
-            Self::IoRead | Self::IoSleep if index == 1 => Class::TObj,
+            Self::WithScope | Self::IoWrite | Self::RecvOrCancel if index == 0 => Class::Obj,
+            Self::IoRead | Self::IoSleep | Self::SleepOrCancel if index == 0 => Class::TObj,
+            Self::Spawn if index == 1 => Class::Obj,
+            Self::WithBackground | Self::Race | Self::RunBlockingWithCancel => Class::Obj,
+            Self::Timeout => if index == 0 { Class::TObj } else { Class::Obj },
+            Self::RunBlocking | Self::RunBlockingOrAbandon => Class::Obj,
             _ => Class::Raw,
         }
     }
 
-    /// Existing primitive-unit ownership: these two runtimes consume the
+    /// Existing primitive-unit ownership: these runtimes consume the
     /// closure parameter through the actual apply stub, not a borrowed call.
     pub(crate) fn consumes(self, index: usize) -> bool {
-        matches!(self, Self::WithScope | Self::Spawn) && index == 1
+        match self {
+            Self::WithScope | Self::RunBlocking | Self::RunBlockingOrAbandon => index == 0,
+            Self::Spawn | Self::Timeout => index == 1,
+            Self::WithBackground | Self::Race | Self::RunBlockingWithCancel => {
+                index == 0 || index == 1
+            }
+            _ => false,
+        }
     }
 
-    /// The unit's argument count: the capability argument of the `Io r`
-    /// operations first, then the operation's own arguments.
+    /// The unit's argument count.
     pub fn arity(self) -> usize {
         use ConcOp::*;
         match self {
-            WithScope | Spawn | IoWrite | IoRead | IoSleep | PollCancel => 2,
+            WithScope | IoWrite | IoRead | IoSleep | PollCancel | SleepOrCancel
+            | RecvOrCancel | RunBlocking | RunBlockingOrAbandon => 1,
+            Spawn | WithBackground | Timeout | Race | RunBlockingWithCancel => 2,
             JoinN(n) => n + 1,
         }
     }
@@ -2693,7 +2729,10 @@ impl PrimOp {
             Neg { mode: ArithMode::Checked, .. } => true,
             Shift { checked: true, .. } => true,
             Conv { mode: ConvMode::Checked, .. } => true,
-            Conc(ConcOp::IoRead) => true,
+            Conc(ConcOp::IoRead)
+            | Conc(ConcOp::Timeout)
+            | Conc(ConcOp::RecvOrCancel)
+            | Conc(ConcOp::RunBlockingOrAbandon) => true,
             Utf8(Utf8Op::DecodeAt) => true,
             _ => false,
         }
@@ -6548,7 +6587,7 @@ impl WhenAtom {
         let name = || -> Result<String> {
             match arg {
                 crate::ast::Term::Var(p) if p.quals.is_empty() => Ok(p.name.text.clone()),
-                crate::ast::Term::Con(p) => Ok(p.parts().join(".")),
+                crate::ast::Term::Con(p) => Ok(p.parts().join("/")),
                 other => Err(bad(other.span())),
             }
         };
@@ -11461,15 +11500,15 @@ mod tests {
 
     #[test]
     fn symbol_ownership_matches_at_module_boundaries() {
-        let modules = HashSet::from(["Data", "Other.Nested", "Unicode.λ"]);
-        for name in ["Data.f", "Data.Sub.f", "Other.Nested.f", "Unicode.λ.f"] {
+        let modules = HashSet::from(["data", "other/nested", "unicode/λ"]);
+        for name in ["data.f", "data.sub.f", "other/nested.f", "unicode/λ.f"] {
             assert!(symbol_has_module_prefix(name, &modules));
         }
-        for name in ["Database.f", "Other.Nestedness.f", "Unicode.λλ.f", "Other"] {
+        for name in ["database.f", "other/nestedness.f", "unicode/λλ.f", "other"] {
             assert!(!symbol_in_modules(name, &modules));
         }
-        assert!(symbol_in_modules("Other.Nested", &modules));
-        assert!(!symbol_has_module_prefix("Other.Nested", &modules));
+        assert!(symbol_in_modules("other/nested", &modules));
+        assert!(!symbol_has_module_prefix("other/nested", &modules));
     }
 
     #[test]

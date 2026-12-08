@@ -31,7 +31,7 @@ usage:
       slot preservation, migration/rollback authorization, dependent staleness)
   cinch hotpatch bundle <file.cinch> --out-dir <dir> [options]
       compile a versioned shared library (.so/.dylib) and atomically publish
-      <dir>/<Module>.hotpatch.json for live reload via Effect.Evolution
+      <dir>/<Module>.hotpatch.json for live reload via effect/evolution
   cinch hotpatch watch <file.cinch> --out-dir <dir> [options] [--interval-ms <N>]
       watch <file.cinch> and re-bundle + atomically swap the manifest on save
   cinch hotpatch rollback <manifest.hotpatch.json> [--json]

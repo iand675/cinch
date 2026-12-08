@@ -1910,7 +1910,9 @@ impl Pass<'_> {
                 // A renaming binds nothing: `x`'s uses are `y`'s.
                 let Core::Var(y) = &**v else { unreachable!("a let alias binds a variable") };
                 let y = self.resolve(y.0);
-                self.alias.insert(x.0, y);
+                if y != x.0 {
+                    self.alias.insert(x.0, y);
+                }
                 self.go(b, owned, live)
             }
             Core::Let(x, c, v, b) => {

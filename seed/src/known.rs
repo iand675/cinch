@@ -32,45 +32,46 @@ known! {
     TYPES:
     /// The type of a list literal and of every builtin that takes or
     /// returns a list.
-    LIST = "Data.Core.List";
-    OPTION = "Data.Core.Option";
-    RESULT = "Data.Core.Result";
+    LIST = "data/core.List";
+    OPTION = "data/core.Option";
+    RESULT = "data/core.Result";
     /// The type of a string literal.
-    STRING = "Data.String.String";
-    ORDERING = "Data.Ordering.Ordering";
+    STRING = "data/string.String";
+    ORDERING = "data/ordering.Ordering";
     /// The type of a `json` data import.
-    JSON = "Data.Json.Json";
+    JSON = "data/json.Json";
     /// The step form the `vecStreamStep` builtin produces.
-    STEP = "Data.Producer.Step";
+    STEP = "data/producer.Step";
     /// The type a map literal defaults to.
-    MAP = "Data.Map.Map";
+    MAP = "data/map.Map";
 }
 
 known! {
     /// Every known class, for the declaration test.
     CLASSES:
-    EQ = "Relation.Eq.Eq";
-    ORD = "Relation.Ord.Ord";
+    EQ = "relation/eq.Eq";
+    ORD = "relation/ord.Ord";
     /// The class a list literal resolves through.
-    FROM_LIST = "Data.FromList.FromList";
+    FROM_LIST = "data/from-list.FromList";
     /// The class a map literal resolves through.
-    FROM_MAP = "Data.FromMap.FromMap";
+    FROM_MAP = "data/from-map.FromMap";
     /// The sequencing providers a `do` block selects between.
-    DIRECT_SEQUENCING = "Effect.Sequencing.DirectSequencing";
-    RESULT_SEQUENCING = "Effect.Sequencing.ResultSequencing";
-    OPTION_SEQUENCING = "Effect.Sequencing.OptionSequencing";
+    DIRECT_SEQUENCING = "effect/sequencing.DirectSequencing";
+    RESULT_SEQUENCING = "effect/sequencing.ResultSequencing";
+    OPTION_SEQUENCING = "effect/sequencing.OptionSequencing";
+    STM_SEQUENCING = "effect/stm.StmSequencing";
 }
 
 known! {
     /// Every known constructor, for the declaration test.
     CONSTRUCTORS:
     /// The representation constructor of a string constant.
-    STRING_BUFFER = "Data.String.StrBuf";
-    STEP_DONE = "Data.Producer.Done";
-    STEP_YIELD = "Data.Producer.Yield";
-    ORDERING_LT = "Data.Ordering.LT";
-    ORDERING_EQ = "Data.Ordering.EQ";
-    ORDERING_GT = "Data.Ordering.GT";
+    STRING_BUFFER = "data/string.StrBuf";
+    STEP_DONE = "data/producer.Done";
+    STEP_YIELD = "data/producer.Yield";
+    ORDERING_LT = "data/ordering.LT";
+    ORDERING_EQ = "data/ordering.EQ";
+    ORDERING_GT = "data/ordering.GT";
 }
 
 known! {
@@ -78,7 +79,7 @@ known! {
     VALUES:
     /// The keyed three-way comparison whose checked body licenses a
     /// keyed ordering contract.
-    COMPARING = "Relation.Ord.comparing";
+    COMPARING = "relation/ord.comparing";
 }
 
 /// The declaring module and the name of a qualified identity.
@@ -166,7 +167,7 @@ mod tests {
 
     #[test]
     fn a_known_identity_splits_at_its_declaring_module() {
-        assert_eq!(split(LIST), ("Data.Core", "List"));
-        assert_eq!(split(DIRECT_SEQUENCING), ("Effect.Sequencing", "DirectSequencing"));
+        assert_eq!(split(LIST), ("data/core", "List"));
+        assert_eq!(split(DIRECT_SEQUENCING), ("effect/sequencing", "DirectSequencing"));
     }
 }

@@ -45,6 +45,9 @@ pub struct Repl {
     pending_sigs: Vec<(String, String)>,
     /// The lines of the block being continued.
     pending: Vec<String>,
+    /// Outputs from implicitly flushed prior blocks when `eval` transitions
+    /// directly into a new multi-line block.
+    pending_outputs: Vec<String>,
     history: Vec<String>,
     root: PathBuf,
     compiler: PathBuf,
@@ -188,6 +191,7 @@ impl Repl {
             entry_skips: Vec::new(),
             pending_sigs: Vec::new(),
             pending: Vec::new(),
+            pending_outputs: Vec::new(),
             history: Vec::new(),
             root,
             compiler: compiler.into(),
@@ -221,28 +225,107 @@ impl Repl {
     /// untouched; the next input starts at a fresh prompt.
     pub fn abort_pending(&mut self) {
         self.pending.clear();
+        self.pending_outputs.clear();
+    }
+
+    /// Whether a multi-line block is currently buffered waiting for more lines.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Whether `input` terminates the currently buffered block before `input`
+    /// itself is processed.
+    pub fn should_flush_before(&self, input: &str) -> bool {
+        if self.pending.is_empty() {
+            return false;
+        }
+        let block = self.pending.join("\n");
+        if input.trim().is_empty() {
+            return !has_unclosed_delims(&block);
+        }
+        if input.starts_with([' ', '\t']) {
+            return false;
+        }
+        if input.trim_start().starts_with(':') {
+            return true;
+        }
+        if has_unclosed_delims(&block) || ends_with_forced_continuation(&block) {
+            return false;
+        }
+        !starts_with_line_continuation(input)
+    }
+
+    /// Evaluate and clear any buffered multi-line block.
+    pub fn flush_pending(&mut self) -> Option<ReplOutcome> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let block = self.pending.join("\n");
+        self.pending.clear();
+        let out = self.eval_block(&block);
+        Some(self.with_pending_outputs(out))
+    }
+
+    fn with_pending_outputs(&mut self, outcome: ReplOutcome) -> ReplOutcome {
+        if self.pending_outputs.is_empty() {
+            return outcome;
+        }
+        match outcome {
+            ReplOutcome::Output(text) => {
+                let mut parts = std::mem::take(&mut self.pending_outputs);
+                if !text.is_empty() {
+                    parts.push(text);
+                }
+                ReplOutcome::Output(parts.join("\n"))
+            }
+            other => other,
+        }
     }
 
     /// Feed one input line. Lines of a multi-line block are fed one at a
     /// time; [`ReplOutcome::Incomplete`] says the block is not closed.
     pub fn eval(&mut self, input: &str) -> ReplOutcome {
         self.history.push(input.to_string());
+        if !self.pending.is_empty() {
+            if input.trim().is_empty() && !has_unclosed_delims(&self.pending.join("\n")) {
+                let block = self.pending.join("\n");
+                self.pending.clear();
+                let out = self.eval_block(&block);
+                return self.with_pending_outputs(out);
+            }
+            if self.should_flush_before(input) {
+                let block = self.pending.join("\n");
+                self.pending.clear();
+                let prev = self.eval_block(&block);
+                if matches!(input.trim(), ":quit" | ":q") {
+                    return ReplOutcome::Quit;
+                }
+                if let ReplOutcome::Output(text) = prev {
+                    if !text.is_empty() {
+                        self.pending_outputs.push(text);
+                    }
+                }
+            }
+        }
         if self.pending.is_empty() {
             let trimmed = input.trim();
             if trimmed.is_empty() {
-                return ReplOutcome::Output(String::new());
+                return self.with_pending_outputs(ReplOutcome::Output(String::new()));
             }
             if trimmed.starts_with(':') {
-                return self.command(trimmed);
+                let out = self.command(trimmed);
+                return self.with_pending_outputs(out);
             }
         }
+        let single_shot_multiline = self.pending.is_empty() && input.contains('\n');
         self.pending.push(input.to_string());
         let block = self.pending.join("\n");
-        if is_incomplete(&block) {
+        if is_incomplete(&block, single_shot_multiline) {
             return ReplOutcome::Incomplete;
         }
         self.pending.clear();
-        self.eval_block(&block)
+        let out = self.eval_block(&block);
+        self.with_pending_outputs(out)
     }
 
     /// Completion over the session's and the prelude's names (and the
@@ -370,18 +453,12 @@ impl Repl {
             match self.synthesize(name, eq) {
                 Ok(sig) => synth.push(sig),
                 Err(e) => {
-                    // The parse wrapped the block one line down and four
-                    // columns in (the module header and body indent).
-                    let at = (
-                        eq.span.line().saturating_sub(1),
-                        eq.span.col().saturating_sub(4),
-                    );
+                    let at = (eq.span.line(), eq.span.col());
                     return ReplOutcome::Output(render_error(&e, block, at));
                 }
             }
         }
-        // Every declaration's source text, by its start line (the parse
-        // wrapped the block one line down: the module header).
+        // Every declaration's source text, by its start line.
         let mut starts: Vec<usize> = decls.iter().map(|d| decl_span(d).line() as usize).collect();
         starts.sort_unstable();
         let mut texts: Vec<(&ast::Decl, String)> = Vec::new();
@@ -395,7 +472,7 @@ impl Repl {
                 .unwrap_or(usize::MAX);
             let lines: Vec<&str> = block
                 .lines()
-                .skip(start.saturating_sub(2))
+                .skip(start.saturating_sub(1))
                 .take(end.saturating_sub(start))
                 .collect();
             texts.push((d, lines.join("\n")));
@@ -475,7 +552,7 @@ impl Repl {
             if scheme.is_empty() {
                 out.push(format!("defined {name}"));
             } else {
-                out.push(format!("defined {name} :: {scheme}"));
+                out.push(format!("defined {name}: {scheme}"));
             }
         }
         if out.is_empty() {
@@ -536,16 +613,16 @@ impl Repl {
             }
             _ => {
                 return Err(format!(
-                    "cannot infer the type of `{name}`; state its signature (`{name} :: ...`)"
+                    "cannot infer the type of `{name}`; state its signature (`{name}: ...`)"
                 ))
             }
         };
         if scheme.contains('$') || scheme.contains('?') {
             return Err(format!(
-                "cannot infer the type of `{name}`; state its signature (`{name} :: ...`)"
+                "cannot infer the type of `{name}`; state its signature (`{name}: ...`)"
             ));
         }
-        Ok(format!("{name} :: {scheme}"))
+        Ok(format!("{name}: {scheme}"))
     }
 
     /// An expression block: evaluate it through the D92 evaluator.
@@ -579,14 +656,14 @@ impl Repl {
                 value: Some(v),
                 scheme: Some(s),
                 ..
-            } => ReplOutcome::Output(format!("{v} :: {s}")),
+            } => ReplOutcome::Output(format!("{v}: {s}")),
             ProbeOutcome {
                 value: None,
                 scheme: Some(s),
                 eval_error,
                 ..
             } => {
-                let mut out = format!("it :: {s}");
+                let mut out = format!("it: {s}");
                 if let Some(err) = eval_error {
                     out.push('\n');
                     out.push_str(&format!("error: {err}"));
@@ -644,15 +721,15 @@ impl Repl {
                 }
             }
         }
-        if seen.insert("Text.Show".to_string()) {
-            imports.push("  import Text.Show".to_string());
+        if seen.insert("text/show".to_string()) {
+            imports.push("  import text/show".to_string());
         }
-        if seen.insert("ReplSession".to_string()) {
-            imports.push("  import ReplSession".to_string());
+        if seen.insert(SESSION_MODULE.to_string()) {
+            imports.push(format!("  import {SESSION_MODULE}"));
         }
         let main = format!(
-            "module ReplProbe where\n{}\n\n  \
-             main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in\n{body}\n",
+            "module repl-probe\n{}\n\n  \
+             main: [IO r] Int\n  main =\n{body}\n",
             imports.join("\n")
         );
         fs::write(workspace.path().join("ReplProbe.cinch"), main).ok()?;
@@ -685,7 +762,7 @@ impl Repl {
             };
         }
         let text = stdout.trim_end_matches(['\n', '\r']);
-        Some(format!("{text} :: {scheme}"))
+        Some(format!("{text}: {scheme}"))
     }
 
     /// Load a project as one transaction. A missing import, a parse failure,
@@ -871,7 +948,7 @@ impl Repl {
                     return ReplOutcome::Output("usage: :kind <type>".to_string());
                 }
                 match self.analysis.kind_of(arg) {
-                    Some(k) => ReplOutcome::Output(format!("{arg} :: {k}")),
+                    Some(k) => ReplOutcome::Output(format!("{arg}: {k}")),
                     None => ReplOutcome::Output(format!("error: no type or class named {arg}")),
                 }
             }
@@ -890,7 +967,7 @@ impl Repl {
                 let mut out: Vec<String> = Vec::new();
                 for m in modules {
                     for (n, t) in self.analysis.browse(&m) {
-                        out.push(format!("{n} :: {t}"));
+                        out.push(format!("{n}: {t}"));
                     }
                 }
                 ReplOutcome::Output(out.join("\n"))
@@ -1036,7 +1113,7 @@ impl Repl {
 
 /// The session source: one module whose body is every entry.
 fn session_source(entries: &[String]) -> String {
-    let mut out = format!("module {SESSION_MODULE} where\n");
+    let mut out = format!("module {SESSION_MODULE}\n");
     for e in entries {
         for line in e.lines() {
             out.push_str("  ");
@@ -1077,7 +1154,7 @@ fn render_session_diag(
         let lines = e.lines().count().max(1) as u32;
         if diag.line < base + lines || i + 1 == entries.len() {
             which = i;
-            within = diag.line - base + 1;
+            within = diag.line.saturating_sub(base) + 1;
             break;
         }
         base += lines;
@@ -1125,10 +1202,152 @@ fn decl_span(d: &ast::Decl) -> Span {
     }
 }
 
-/// Is the block unfinished: an open delimiter, a trailing operator or
-/// keyword, or a literal cut off at the end?
-fn is_incomplete(block: &str) -> bool {
+fn has_unclosed_delims(block: &str) -> bool {
     let tokens = match lexer::lex(block) {
+        Ok(t) => t,
+        Err(e) => {
+            let last = block.lines().count() as u32;
+            return e.span.map(|s| s.line() >= last.max(1)).unwrap_or(false);
+        }
+    };
+    let mut depth = 0i64;
+    for t in &tokens {
+        match t.tok {
+            Tok::LParen | Tok::LBracket | Tok::LBrace | Tok::LQuote => depth += 1,
+            Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::RQuote => depth -= 1,
+            _ => {}
+        }
+    }
+    depth > 0
+}
+
+fn is_forced_continuation_tok(tok: &Tok) -> bool {
+    matches!(
+        tok,
+        Tok::Where
+            | Tok::Of
+            | Tok::Do
+            | Tok::Then
+            | Tok::Else
+            | Tok::In
+            | Tok::Equals
+            | Tok::Arrow
+            | Tok::Darrow
+            | Tok::Colon
+            | Tok::LArrow
+            | Tok::LArrowOpt
+            | Tok::Comma
+            | Tok::Pipe
+            | Tok::Op(_)
+            | Tok::LParen
+            | Tok::LBracket
+            | Tok::LBrace
+            | Tok::LQuote
+            | Tok::Forall
+            | Tok::Let
+            | Tok::Letrec
+            | Tok::If
+            | Tok::Case
+            | Tok::Handle
+            | Tok::With
+            | Tok::Signature
+            | Tok::Data
+            | Tok::Codata
+            | Tok::Effect
+            | Tok::Instance
+            | Tok::Import
+            | Tok::Export
+            | Tok::Opaque
+    ) || matches!(
+        tok,
+        Tok::VarId(s) if matches!(s.as_str(), "named" | "open" | "extend" | "handler" | "machine" | "deriving")
+    )
+}
+
+fn ends_with_forced_continuation(block: &str) -> bool {
+    let Ok(tokens) = lexer::lex(block) else {
+        return false;
+    };
+    tokens
+        .iter()
+        .rev()
+        .find(|t| t.tok != Tok::Eof)
+        .is_some_and(|t| is_forced_continuation_tok(&t.tok))
+}
+
+fn starts_with_line_continuation(input: &str) -> bool {
+    let trimmed = input.trim_start();
+    if trimmed.starts_with(['|', ')', ']', '}'])
+        || trimmed.starts_with("->")
+        || trimmed.starts_with("=>")
+    {
+        return true;
+    }
+    let word = trimmed
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '\'')
+        .next()
+        .unwrap_or("");
+    matches!(word, "in" | "then" | "else" | "where" | "with" | "deriving")
+}
+
+fn has_open_data_or_codata(tokens: &[lexer::Token], is_multiline: bool) -> bool {
+    let mut i = 0usize;
+    while matches!(tokens.get(i).map(|t| &t.tok), Some(Tok::Attr { .. })) {
+        i += 1;
+    }
+    let Some(first) = tokens.get(i).map(|t| &t.tok) else {
+        return false;
+    };
+    let is_data_like = matches!(first, Tok::Data)
+        || (matches!(first, Tok::VarId(s) if s == "open")
+            && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(Tok::Data)))
+        || matches!(first, Tok::VarId(s) if s == "extend");
+    if is_data_like {
+        let mut depth = 0i64;
+        let mut has_body = false;
+        let mut has_pipe = false;
+        for t in &tokens[i..] {
+            match t.tok {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
+                Tok::Equals if depth == 0 => {
+                    has_body = true;
+                    break;
+                }
+                Tok::Pipe if depth == 0 => {
+                    has_pipe = true;
+                }
+                _ => {}
+            }
+        }
+        if !has_body && !has_pipe {
+            return true;
+        }
+        if has_pipe && is_multiline {
+            return true;
+        }
+        return false;
+    }
+    if matches!(first, Tok::Codata) {
+        let mut depth = 0i64;
+        for t in &tokens[i..] {
+            match t.tok {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
+                Tok::Equals if depth == 0 => return false,
+                _ => {}
+            }
+        }
+        return true;
+    }
+    false
+}
+
+/// Is the block unfinished: an open delimiter, an open Draft 0.3 layout block
+/// or `where`-less header, a trailing operator or keyword, or a literal cut off
+/// at the end?
+fn is_incomplete(block: &str, single_shot_multiline: bool) -> bool {
+    let raw_tokens = match lexer::lex(block) {
         Ok(t) => t,
         Err(e) => {
             // A lexical error at the block's last line is an unfinished
@@ -1137,15 +1356,8 @@ fn is_incomplete(block: &str) -> bool {
             return e.span.map(|s| s.line() >= last.max(1)).unwrap_or(false);
         }
     };
-    let tokens = match crate::layout::layout(tokens) {
-        Ok(t) => t,
-        Err(_) => return false,
-    };
     let mut depth = 0i64;
-    for t in &tokens {
-        if t.virtual_ {
-            continue;
-        }
+    for t in &raw_tokens {
         match t.tok {
             Tok::LParen | Tok::LBracket | Tok::LBrace | Tok::LQuote => depth += 1,
             Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::RQuote => depth -= 1,
@@ -1155,51 +1367,31 @@ fn is_incomplete(block: &str) -> bool {
     if depth > 0 {
         return true;
     }
-    let last = tokens
+    let last_raw = raw_tokens
+        .iter()
+        .rev()
+        .find(|t| t.tok != Tok::Eof)
+        .map(|t| &t.tok);
+    if last_raw.is_some_and(is_forced_continuation_tok) {
+        return true;
+    }
+    let is_multiline = block.contains('\n');
+    let (layout_tokens, open_layout) = match crate::layout::layout_with_open_state(raw_tokens.clone()) {
+        Ok(res) => res,
+        Err(_) => return false,
+    };
+    if !single_shot_multiline && (open_layout || has_open_data_or_codata(&raw_tokens, is_multiline)) {
+        return true;
+    }
+    if single_shot_multiline && has_open_data_or_codata(&raw_tokens, false) {
+        return true;
+    }
+    let last = layout_tokens
         .iter()
         .rev()
         .find(|t| t.tok != Tok::Eof && !t.virtual_)
         .map(|t| &t.tok);
-    match last {
-        None => false,
-        Some(t) => matches!(
-            t,
-            Tok::Where
-                | Tok::Of
-                | Tok::Do
-                | Tok::Then
-                | Tok::Else
-                | Tok::In
-                | Tok::Equals
-                | Tok::Arrow
-                | Tok::Darrow
-                | Tok::Colon
-                | Tok::LArrow
-                | Tok::LArrowOpt
-                | Tok::Comma
-                | Tok::Pipe
-                | Tok::Op(_)
-                | Tok::LParen
-                | Tok::LBracket
-                | Tok::LBrace
-                | Tok::LQuote
-                | Tok::Forall
-                | Tok::Let
-                | Tok::Letrec
-                | Tok::If
-                | Tok::Case
-                | Tok::Handle
-                | Tok::With
-                | Tok::Signature
-                | Tok::Data
-                | Tok::Codata
-                | Tok::Effect
-                | Tok::Instance
-                | Tok::Import
-                | Tok::Export
-                | Tok::Opaque
-        ),
-    }
+    last.is_some_and(is_forced_continuation_tok)
 }
 
 /// An error with its source span, in block coordinates: the offending
@@ -1247,6 +1439,15 @@ pub fn run_with_root(
     interactive: bool,
 ) -> io::Result<()> {
     let mut repl = Repl::with_root(root);
+    run_with_repl(&mut repl, reader, writer, interactive)
+}
+
+fn run_with_repl(
+    repl: &mut Repl,
+    reader: &mut impl BufRead,
+    writer: &mut impl Write,
+    interactive: bool,
+) -> io::Result<()> {
     if interactive {
         writeln!(writer, "Cinch REPL. :help for commands, :quit to exit.")?;
     }
@@ -1258,14 +1459,29 @@ pub fn run_with_root(
         }
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
+            if let Some(ReplOutcome::Output(text)) = repl.flush_pending() {
+                if !text.is_empty() {
+                    writeln!(writer, "{text}")?;
+                }
+            }
+            writer.flush()?;
             break;
         }
-        match repl.eval(line.trim_end_matches(['\n', '\r'])) {
+        let line_input = line.trim_end_matches(['\n', '\r']);
+        if repl.should_flush_before(line_input) {
+            if let Some(ReplOutcome::Output(prev)) = repl.flush_pending() {
+                if !prev.is_empty() {
+                    writeln!(writer, "{prev}")?;
+                }
+            }
+            continuation = false;
+        }
+        match repl.eval(line_input) {
             ReplOutcome::Output(text) => {
                 if !text.is_empty() {
                     writeln!(writer, "{text}")?;
                 }
-                continuation = false;
+                continuation = repl.has_pending();
             }
             ReplOutcome::Incomplete => continuation = true,
             ReplOutcome::Quit => break,
@@ -1273,4 +1489,151 @@ pub fn run_with_root(
         writer.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn test_repl() -> Repl {
+        let base = crate::parser::FixityTable::new();
+        let src = "module prelude\n  export (+), (==)\n  infixl 6 +\n  infix 4 ==\n  (+): Int -> Int -> Int\n  (+) x _ = x\n  (==): Int -> Int -> Bool\n  (==) _ _ = True\nmodule effect/sequencing\n  export DirectSequencing, pure, bind\n  signature DirectSequencing\n    pure: forall a. a -> a\n    bind: forall a b ef. a -> (a -> [..ef] b) -> [..ef] b\n  instance DirectSequencing\n    pure x = x\n    bind v k = k v\n";
+        let toks = crate::layout::layout(lexer::lex(src).unwrap()).unwrap();
+        let parsed = crate::parser::parse_modules_with_root(
+            &toks,
+            "prelude",
+            &base,
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        let mut analysis = Analysis::new(".");
+        analysis.set_test_prelude(crate::driver::PreludeSources {
+            modules: parsed.modules,
+            fixities: parsed.fixities,
+            exported_fixities: parsed.exported_fixities,
+            base,
+        });
+        let runtime_store = std::env::temp_dir().join(format!(
+            "cinch-repl-unit-test-{}",
+            std::process::id()
+        ));
+        let mut repl = Repl {
+            analysis,
+            entries: Vec::new(),
+            entry_skips: Vec::new(),
+            pending_sigs: Vec::new(),
+            pending: Vec::new(),
+            pending_outputs: Vec::new(),
+            history: Vec::new(),
+            root: PathBuf::from("."),
+            compiler: PathBuf::from("cinch"),
+            runtime_store,
+        };
+        repl.sync_session();
+        repl
+    }
+
+    #[test]
+    fn repl_type_and_browse_use_draft_03_syntax_without_lbrace_error() {
+        let mut repl = test_repl();
+        assert!(matches!(repl.eval("id: forall {r: Region} a. a -> a"), ReplOutcome::Output(_)));
+        assert!(matches!(repl.eval("id x = x"), ReplOutcome::Output(_)));
+        assert!(matches!(repl.eval("data Box a\n  | MkBox a"), ReplOutcome::Output(_)));
+
+        let ty_id = match repl.eval(":type id") {
+            ReplOutcome::Output(s) => s,
+            other => panic!("unexpected :type id outcome: {other:?}"),
+        };
+        assert!(!ty_id.contains("LBrace") && !ty_id.contains("error:"), "{ty_id}");
+
+        let ty_app = match repl.eval(":type id @Int") {
+            ReplOutcome::Output(s) => s,
+            other => panic!("unexpected :type id @Int outcome: {other:?}"),
+        };
+        assert!(ty_app.contains("Int -> Int"), "{ty_app}");
+
+        let browsed = match repl.eval(":browse") {
+            ReplOutcome::Output(s) => s,
+            other => panic!("unexpected :browse outcome: {other:?}"),
+        };
+        assert!(!browsed.contains("::"), "unexpected Draft 0.2 `::` in :browse: {browsed}");
+        assert!(browsed.contains("type Box a: Type"), "{browsed}");
+    }
+
+    #[test]
+    fn repl_instance_diag_does_not_underflow_and_spj_signature_succeeds() {
+        let mut repl = test_repl();
+        // Previously panicked at `diag.line - base + 1` when `analysis.update()`
+        // emitted a diagnostic with `diag.line < 2` (missing `Eq`).
+        let outcome = repl.eval("instance Eq Int { eq x y = x == y }");
+        assert!(matches!(outcome, ReplOutcome::Output(_)), "{outcome:?}");
+
+        // SPJ single-line signature + instance should evaluate cleanly.
+        let sig_out = match repl.eval("signature Eq a { eq: a -> a -> Bool }") {
+            ReplOutcome::Output(s) => s,
+            other => panic!("unexpected signature outcome: {other:?}"),
+        };
+        assert!(sig_out.contains("defined Eq"), "{sig_out}");
+        assert!(sig_out.contains("defined eq"), "{sig_out}");
+
+        let inst_out = match repl.eval("instance Eq Int { eq x y = x == y }") {
+            ReplOutcome::Output(s) => s,
+            other => panic!("unexpected instance outcome: {other:?}"),
+        };
+        assert!(!inst_out.contains("error:"), "{inst_out}");
+    }
+
+    #[test]
+    fn repl_line_by_line_draft_03_multiline_blocks_and_immediate_single_lines() {
+        let mut repl = test_repl();
+        // Single-line inputs must evaluate immediately without waiting for a blank line.
+        assert_eq!(repl.eval("42"), ReplOutcome::Output("42: Int".to_string()));
+        let ty_out = match repl.eval(":type 42") {
+            ReplOutcome::Output(s) => s,
+            other => panic!("unexpected :type 42: {other:?}"),
+        };
+        assert_eq!(ty_out, "Int");
+
+        // Line-by-line Draft 0.3 `data`, `signature`, `instance`, `case`, `do` via `run_with_repl`.
+        let script = "\
+data Box a
+  | MkBox a
+signature Eq a
+  eq: a -> a -> Bool
+instance Eq Int
+  eq x y = x == y
+case True of
+  True -> 1
+  False -> 2
+do
+  let a = 1
+  a + 2
+:browse
+:quit
+";
+        let mut input = Cursor::new(script);
+        let mut output = Vec::new();
+        run_with_repl(&mut repl, &mut input, &mut output, false).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(!text.contains("error:"), "unexpected error in transcript:\n{text}");
+        assert!(text.contains("defined Box: Type -> Type"), "{text}");
+        assert!(text.contains("defined MkBox: a -> Box a"), "{text}");
+        assert!(text.contains("defined Eq:"), "{text}");
+        assert!(text.contains("Eq: signature Eq a"), "{text}");
+        assert!(text.contains("defined eq:"), "{text}");
+        assert_eq!(text.matches("1: Int").count(), 2, "{text}");
+
+        // Blank-line termination also flushes a buffered block cleanly.
+        let mut repl2 = test_repl();
+        let script2 = "data Color\n  | Red\n  | Blue\n\n42\n:quit\n";
+        let mut input2 = Cursor::new(script2);
+        let mut output2 = Vec::new();
+        run_with_repl(&mut repl2, &mut input2, &mut output2, false).unwrap();
+        let text2 = String::from_utf8(output2).unwrap();
+        assert!(!text2.contains("error:"), "unexpected error in blank-line transcript:\n{text2}");
+        assert!(text2.contains("defined Color:"), "{text2}");
+        assert!(text2.contains("defined Red: Color"), "{text2}");
+        assert!(text2.contains("42: Int"), "{text2}");
+    }
 }

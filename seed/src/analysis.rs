@@ -268,6 +268,17 @@ impl Analysis {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_prelude(&mut self, prelude: driver::PreludeSources) {
+        let mut index = BTreeMap::new();
+        for m in &prelude.modules {
+            let file = prelude_file_of(&m.name.text);
+            index.insert(m.name.text.clone(), index_module(&file, 1, m));
+        }
+        self.prelude = Some(prelude);
+        self.prelude_index = Some(index);
+    }
+
     /// All explored state-machine reports in the current workspace/session.
     pub fn machines(&self) -> Vec<&check::MachineReport> {
         self.machines.values().collect()
@@ -351,10 +362,15 @@ impl Analysis {
     /// becomes the entry's directory, so every path stays relative.
     pub fn load_project(&mut self, entry: &str) -> Result<Vec<String>, String> {
         let entry_path = self.root.join(entry);
-        let dir = entry_path
+        let entry_dir = entry_path
             .parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| self.root.clone());
+        let dir = entry_dir
+            .ancestors()
+            .find(|anc| anc.join(".cinchpkg").is_file())
+            .map(|p| p.to_path_buf())
+            .unwrap_or(entry_dir);
         self.root = dir.clone();
         let tree_index = self.index_tree(&dir);
         let mut queue = vec![entry_path.clone()];
@@ -378,7 +394,11 @@ impl Analysis {
                     loaded.push(m.clone());
                 }
                 for imp in imps {
-                    if self.module_file(imp).is_some() {
+                    let nested = format!("{m}/{imp}");
+                    if self.module_file(imp).is_some()
+                        || self.module_file(&nested).is_some()
+                        || scanned.iter().any(|(sm, _)| sm == imp || sm == &nested)
+                    {
                         continue;
                     }
                     let direct = dir.join(format!("{imp}.cinch"));
@@ -512,7 +532,13 @@ impl Analysis {
     /// A file's module headers and imports (`(module, imports)`).
     fn scan(&mut self, file: &str, text: &str) -> Result<Vec<(String, Vec<String>)>, Error> {
         let banded = self.banded_text(file, text);
-        let scanned = driver::scan_file(&banded, file)?;
+        let default_root = file.strip_suffix(".cinch").unwrap_or(file);
+        let scanned = driver::scan_file_with_root(
+            &banded,
+            file,
+            default_root,
+            &crate::core::TargetProfile::native(),
+        )?;
         Ok(scanned
             .modules
             .into_iter()
@@ -1124,18 +1150,23 @@ impl Analysis {
     ) -> Option<(String, SymKind, String)> {
         let mut candidates: Vec<String> = Vec::new();
         if !quals.is_empty() {
-            let q = quals.join(".");
+            let q = quals.join("/");
             if self.modules.contains_key(&q) {
                 candidates.push(q);
             } else {
-                // `import Data.List` is also seen as `List.foo`.
-                for (m, st) in &self.modules {
-                    if m == &q
-                        || m.ends_with(&format!(".{q}"))
-                        || st.imports.iter().any(|i| i == &q || i.ends_with(&format!(".{q}")))
-                    {
-                        if m != module && !candidates.contains(m) {
-                            candidates.push(m.clone());
+                let nested = format!("{module}/{q}");
+                if self.modules.contains_key(&nested) {
+                    candidates.push(nested);
+                } else {
+                    // `import data/list` is also seen as `list/foo`.
+                    for (m, st) in &self.modules {
+                        if m == &q
+                            || m.ends_with(&format!("/{q}"))
+                            || st.imports.iter().any(|i| i == &q || i.ends_with(&format!("/{q}")))
+                        {
+                            if m != module && !candidates.contains(m) {
+                                candidates.push(m.clone());
+                            }
                         }
                     }
                 }
@@ -1149,8 +1180,8 @@ impl Analysis {
             }
             // The facade is the implicit base layer: its surface is the
             // family it re-exports.
-            candidates.push("Prelude".to_string());
-            if let Some(facade) = self.prelude_module_state("Prelude") {
+            candidates.push("prelude".to_string());
+            if let Some(facade) = self.prelude_module_state("prelude") {
                 for i in &facade.imports {
                     candidates.push(i.clone());
                 }
@@ -1234,10 +1265,10 @@ impl Analysis {
                 }),
                 SymKind::Type => iface.exports.types.iter().find(|t| t.name == name).map(|t| {
                     if t.params.is_empty() {
-                        format!("type {} :: {}", t.name, t.kind)
+                        format!("type {}: {}", t.name, t.kind)
                     } else {
                         format!(
-                            "type {} {} :: {}",
+                            "type {} {}: {}",
                             t.name,
                             t.params.join(" "),
                             (0..t.params.len())
@@ -1252,14 +1283,14 @@ impl Analysis {
                     .signatures
                     .iter()
                     .find(|s| s.name == name)
-                    .map(|s| format!("class {} {}", s.name, s.params.join(" "))),
+                    .map(|s| format!("signature {} {}", s.name, s.params.join(" "))),
                 SymKind::Field => None,
                 SymKind::Instance => iface
                     .exports
                     .instances
                     .iter()
                     .find(|i| i.id == name)
-                    .map(|i| format!("instance {} :: {}", i.id, i.class)),
+                    .map(|i| format!("instance {}: {}", i.id, i.class)),
                 SymKind::Effect => None,
                 SymKind::Machine => self
                     .machines
@@ -1302,7 +1333,7 @@ impl Analysis {
                     }
                 }
                 let text = self.scheme_of(&module, name, *kind)?;
-                return Some(format!("```cinch\n{name} :: {text}\n```"));
+                return Some(format!("```cinch\n{name}: {text}\n```"));
             }
             Site::Ref(kind, quals, name) => (*kind, quals.clone(), name.clone()),
             Site::BoundRef(kind, owner, name) => {
@@ -1313,7 +1344,7 @@ impl Analysis {
                     }
                 }
                 let text = self.scheme_of(owner, &target, symbol_kind)?;
-                return Some(format!("```cinch\n{name} :: {text}\n```"));
+                return Some(format!("```cinch\n{name}: {text}\n```"));
             }
         };
         let (owner, kind, _) = self.resolve(&module, rkind, &quals, &name)?;
@@ -1328,7 +1359,7 @@ impl Analysis {
             }
         }
         let text = self.scheme_of(&owner, &name, kind)?;
-        Some(format!("```cinch\n{name} :: {text}\n```"))
+        Some(format!("```cinch\n{name}: {text}\n```"))
     }
 
     fn contract_hover_markdown(&self, module: &str, name: &str) -> Option<String> {
@@ -1380,7 +1411,9 @@ impl Analysis {
                 while i > 0
                     && (chars[i - 1].is_ascii_alphanumeric()
                         || chars[i - 1] == '_'
+                        || chars[i - 1] == '-'
                         || chars[i - 1] == '\''
+                        || chars[i - 1] == '/'
                         || chars[i - 1] == '.')
                 {
                     i -= 1;
@@ -1397,7 +1430,13 @@ impl Analysis {
     /// starts with `prefix` (the REPL's completion over session and
     /// prelude names).
     pub fn completions_matching(&self, file: &str, prefix: &str) -> Vec<Completion> {
-        let bare = prefix.rsplit('.').next().unwrap_or("");
+        let optic_mode = prefix.starts_with('.');
+        let optic_partial = prefix.rsplit('.').next().unwrap_or("");
+        let bare = if optic_mode {
+            optic_partial
+        } else {
+            prefix.rsplit(&['/', '.'][..]).next().unwrap_or("")
+        };
         let mut seen: BTreeSet<(String, SymKind)> = BTreeSet::new();
         let mut out: Vec<Completion> = Vec::new();
         let push = |module: &str,
@@ -1405,6 +1444,9 @@ impl Analysis {
                     seen: &mut BTreeSet<(String, SymKind)>,
                     out: &mut Vec<Completion>| {
             for d in &st.defs {
+                if optic_mode && !matches!(d.kind, SymKind::Field | SymKind::Ctor) {
+                    continue;
+                }
                 if !bare.is_empty() && !d.name.starts_with(bare) {
                     continue;
                 }
@@ -1430,8 +1472,8 @@ impl Analysis {
                 order.push(i.clone());
             }
         }
-        order.push("Prelude".to_string());
-        if let Some(facade) = self.prelude_module_state("Prelude") {
+        order.push("prelude".to_string());
+        if let Some(facade) = self.prelude_module_state("prelude") {
             for i in &facade.imports {
                 order.push(i.clone());
             }
@@ -1459,15 +1501,9 @@ impl Analysis {
     /// (the caller renders them).
     pub fn parse_decls(&mut self, module: &str, text: &str) -> crate::Result<Vec<ast::Decl>> {
         let fix = self.module_fixity(module);
-        let mut src = format!("module {module} where\n");
-        for line in text.lines() {
-            src.push_str("    ");
-            src.push_str(line);
-            src.push('\n');
-        }
-        let tokens = lexer::lex(&src)?;
+        let tokens = lexer::lex(text)?;
         let tokens = crate::layout::layout(tokens)?;
-        let parsed = parser::parse_modules(&tokens, &fix, &HashMap::new())?;
+        let parsed = parser::parse_modules_with_root(&tokens, module, &fix, &HashMap::new())?;
         let mut decls = Vec::new();
         for m in parsed.modules {
             decls.extend(m.decls);
@@ -1643,7 +1679,7 @@ impl Analysis {
                 return Some(k.clone());
             }
         }
-        if let Some(st) = self.prelude_index.as_ref().and_then(|idx| idx.get("Prelude")) {
+        if let Some(st) = self.prelude_index.as_ref().and_then(|idx| idx.get("prelude")) {
             if let Some(k) = st.sig_text.get(&format!("kind:{name}")) {
                 return Some(k.clone());
             }
@@ -1698,20 +1734,21 @@ fn topo_slice(analysis: &Analysis, slice: &BTreeSet<String>) -> Vec<String> {
 /// Parse one banded file.
 fn parse_file(
     banded: &str,
-    _file: &str,
+    file: &str,
     base: &FixityTable,
     tables: &HashMap<String, FixityTable>,
 ) -> Result<ParsedModules, Error> {
     let tokens = lexer::lex(banded)?;
     let tokens = crate::layout::layout(tokens)?;
-    let parsed = parser::parse_modules(&tokens, base, tables)?;
+    let default_root = file.strip_suffix(".cinch").unwrap_or(file);
+    let parsed = parser::parse_modules_with_root(&tokens, default_root, base, tables)?;
     Ok(parsed)
 }
 
 /// Parse one expression (the REPL probe source) in `fix`'s context.
 pub fn parse_term(src: &str, fix: &FixityTable) -> crate::Result<ast::Term> {
     let tokens = lexer::lex(src)?;
-    let tokens = crate::layout::layout(tokens)?;
+    let tokens = crate::layout::layout_expr(tokens)?;
     parser::parse_term_tokens(&tokens, fix)
 }
 
@@ -1728,7 +1765,7 @@ fn index_module(file: &str, base: u64, modu: &ast::Module) -> ModuleState {
         fixities: FixityTable::default(),
     };
     for imp in &modu.imports {
-        st.imports.push(imp.path.parts().join("."));
+        st.imports.push(imp.path.parts().join("/"));
     }
     for d in &modu.decls {
         index_defs(d, &mut st.defs, &mut st.sig_text, &conv);
@@ -1763,15 +1800,15 @@ fn expansion_call_site(mut span: Span) -> Span {
 /// The shipped source name of an embedded prelude module (go-to-
 /// definition lands in the family's real files, still relative).
 fn prelude_file_of(module: &str) -> String {
-    if module == "Prelude" {
-        return "prelude/Prelude.cinch".to_string();
+    if module == "prelude" {
+        return "prelude/prelude.cinch".to_string();
     }
     for (path, _) in driver::prelude_sources() {
-        if path.trim_end_matches(".cinch").replace('/', ".") == module {
+        if path.trim_end_matches(".cinch") == module {
             return format!("prelude/{path}");
         }
     }
-    format!("prelude/{}.cinch", module.replace('.', "/"))
+    format!("prelude/{module}.cinch")
 }
 
 /// Record the definition sites of one declaration.
@@ -2065,13 +2102,13 @@ pub fn render_ast_type(t: &ast::Type) -> String {
             )
         }
         Type::Sigma(n, dom, cod, _) => format!(
-            "Sigma ({} :: {}). {}",
+            "Sigma ({}: {}). {}",
             n.text,
             render_ast_type(dom),
             render_ast_type(cod)
         ),
         Type::Exists(n, dom, cod, _) => format!(
-            "exists ({} :: {}). {}",
+            "exists ({}: {}). {}",
             n.text,
             render_ast_type(dom),
             render_ast_type(cod)
@@ -2102,24 +2139,24 @@ pub fn render_ast_type(t: &ast::Type) -> String {
     }
 }
 
-fn render_effect_row(row: &ast::EffectRow) -> String {
+pub(crate) fn render_effect_row(row: &ast::EffectRow) -> String {
     let mut parts: Vec<String> = row
         .labels
         .iter()
         .map(|(p, args)| {
             if args.is_empty() {
-                p.parts().join(".")
+                p.parts().join("/")
             } else {
                 format!(
                     "{} {}",
-                    p.parts().join("."),
+                    p.parts().join("/"),
                     args.iter().map(|a| a.text.clone()).collect::<Vec<_>>().join(" ")
                 )
             }
         })
         .collect();
     if let Some(tail) = &row.tail {
-        parts.push(tail.text.clone());
+        parts.push(format!("..{}", tail.text));
     }
     parts.join(", ")
 }
@@ -2307,4 +2344,58 @@ fn keyword_len(tok: &Tok) -> u32 {
         _ => "?",
     };
     s.chars().count() as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_prelude() -> driver::PreludeSources {
+        let base = FixityTable::new();
+        let src = "export (+)\ninfixl 6 +\n(+): Int -> Int -> Int\n(+) x _ = x\n";
+        let toks = crate::layout::layout(lexer::lex(src).unwrap()).unwrap();
+        let parsed = parser::parse_modules_with_root(&toks, "prelude", &base, &HashMap::new()).unwrap();
+        driver::PreludeSources {
+            modules: parsed.modules,
+            fixities: parsed.fixities,
+            exported_fixities: parsed.exported_fixities,
+            base,
+        }
+    }
+
+    #[test]
+    fn parse_term_supports_single_line_type_apps_maps_and_multiline_blocks() {
+        let fix = FixityTable::new();
+        for src in [
+            "42",
+            "id",
+            "id @Int",
+            "f @{ a = Int } 1",
+            "{ \"k\" => 1 }",
+            "let x = 1\nin x",
+            "case True of\n  True -> 1\n  False -> 2",
+            "do\n  x <- ask ()\n  pure x",
+            "handle ask () with Ask Int\n  return x -> x",
+        ] {
+            parse_term(src, &fix).unwrap_or_else(|e| panic!("failed to parse `{src}`: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn scheme_of_renders_draft_03_colons_and_signature_keyword() {
+        let mut a = Analysis::new(".");
+        a.set_test_prelude(test_prelude());
+        a.set_document(
+            "Main.cinch",
+            "data Box a\n  | MkBox a\n\nsignature Eq a\n  eq: a -> a -> Bool\n\nnamed instance box-eq: Eq a => Eq (Box a)\n  eq _ _ = True\n\nmain: Int\nmain = 0\n",
+        );
+        a.update();
+        assert!(a.diagnostics().is_empty(), "{:?}", a.diagnostics());
+        let ty_s = a.scheme_of("Main", "Box", SymKind::Type).unwrap();
+        assert!(ty_s.contains("type Box a: Type") && !ty_s.contains("::"), "{ty_s}");
+        let sig_s = a.scheme_of("Main", "Eq", SymKind::Class).unwrap();
+        assert!(sig_s.starts_with("signature Eq") && !sig_s.contains("class "), "{sig_s}");
+        let inst_s = a.scheme_of("Main", "Main.box-eq", SymKind::Instance).unwrap();
+        assert!(inst_s.starts_with("instance Main.box-eq:") && !inst_s.contains("::"), "{inst_s}");
+    }
 }

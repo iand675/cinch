@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 pub struct Binder {
     pub name: String,
     pub kind: Option<Box<TypeExpr>>,
+    pub inferred: bool,
 }
 
 /// A constraint inside `using (...) =>` or Haskell-style `C a =>`.
@@ -82,17 +83,17 @@ pub struct SearchHit<'a> {
 enum Tok {
     LParen,
     RParen,
+    LBrace,
+    RBrace,
     Comma,
     Dot,
-    ColonColon,
+    Pipe,
+    Colon,
     FatArrow,
-    Arrow(Option<String>), // optional effect row contents inside `{...}`
+    Arrow(Option<String>), // optional effect row contents inside `[...]`
     Mult(String),          // %0, %1, %aff, %many
     KwForall,
-    KwUsing,
     KwSigma,
-    KwRefine,
-    KwWith,
     Ident(String),
     Other(String),
 }
@@ -118,6 +119,18 @@ fn tokenize(input: &str) -> Vec<Tok> {
                 out.push(Tok::RParen);
                 i += 1;
             }
+            b'{' => {
+                out.push(Tok::LBrace);
+                i += 1;
+            }
+            b'}' => {
+                out.push(Tok::RBrace);
+                i += 1;
+            }
+            b'|' => {
+                out.push(Tok::Pipe);
+                i += 1;
+            }
             b',' => {
                 out.push(Tok::Comma);
                 i += 1;
@@ -126,9 +139,9 @@ fn tokenize(input: &str) -> Vec<Tok> {
                 out.push(Tok::Dot);
                 i += 1;
             }
-            b':' if i + 1 < len && bytes[i + 1] == b':' => {
-                out.push(Tok::ColonColon);
-                i += 2;
+            b':' => {
+                out.push(Tok::Colon);
+                i += 1;
             }
             b'=' if i + 1 < len && bytes[i + 1] == b'>' => {
                 out.push(Tok::FatArrow);
@@ -136,19 +149,24 @@ fn tokenize(input: &str) -> Vec<Tok> {
             }
             b'-' if i + 1 < len && bytes[i + 1] == b'>' => {
                 i += 2;
-                if i < len && bytes[i] == b'{' {
-                    let start = i + 1;
+                let mut j = i;
+                while j < len && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < len && bytes[j] == b'[' {
+                    let start = j + 1;
                     let mut depth = 1usize;
-                    i += 1;
-                    while i < len && depth > 0 {
-                        if bytes[i] == b'{' {
+                    j += 1;
+                    while j < len && depth > 0 {
+                        if bytes[j] == b'[' {
                             depth += 1;
-                        } else if bytes[i] == b'}' {
+                        } else if bytes[j] == b']' {
                             depth -= 1;
                         }
-                        i += 1;
+                        j += 1;
                     }
-                    let end = if depth == 0 { i - 1 } else { i };
+                    let end = if depth == 0 { j - 1 } else { j };
+                    i = j;
                     out.push(Tok::Arrow(Some(input[start..end].trim().to_string())));
                 } else {
                     out.push(Tok::Arrow(None));
@@ -161,20 +179,6 @@ fn tokenize(input: &str) -> Vec<Tok> {
                     i += 1;
                 }
                 out.push(Tok::Mult(input[start..i].to_string()));
-            }
-            b'{' => {
-                let start = i;
-                let mut depth = 1usize;
-                i += 1;
-                while i < len && depth > 0 {
-                    if bytes[i] == b'{' {
-                        depth += 1;
-                    } else if bytes[i] == b'}' {
-                        depth -= 1;
-                    }
-                    i += 1;
-                }
-                out.push(Tok::Other(input[start..i].to_string()));
             }
             b'[' => {
                 let start = i;
@@ -203,12 +207,11 @@ fn tokenize(input: &str) -> Vec<Tok> {
                     {
                         // Kebab-case identifier (not `->`)
                         i += 1;
-                    } else if ch == b'.'
-                        && bytes[start].is_ascii_uppercase()
+                    } else if (ch == b'/' || ch == b'.')
                         && i + 1 < len
                         && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
                     {
-                        // Qualified path like Data.Core.Result
+                        // Qualified path like data/core.Result or data/core/Result
                         i += 1;
                     } else {
                         break;
@@ -217,10 +220,7 @@ fn tokenize(input: &str) -> Vec<Tok> {
                 let word = &input[start..i];
                 match word {
                     "forall" => out.push(Tok::KwForall),
-                    "using" => out.push(Tok::KwUsing),
                     "Sigma" => out.push(Tok::KwSigma),
-                    "refine" => out.push(Tok::KwRefine),
-                    "with" => out.push(Tok::KwWith),
                     _ => out.push(Tok::Ident(word.to_string())),
                 }
             }
@@ -239,7 +239,7 @@ fn tokenize(input: &str) -> Vec<Tok> {
                     && !bytes[i].is_ascii_whitespace()
                     && !matches!(
                         bytes[i],
-                        b'(' | b')' | b',' | b'.' | b'{' | b'}' | b'[' | b']'
+                        b'(' | b')' | b',' | b'.' | b'{' | b'}' | b'[' | b']' | b'|' | b':'
                     )
                     && !bytes[i].is_ascii_alphanumeric()
                     && bytes[i] != b'_'
@@ -248,9 +248,6 @@ fn tokenize(input: &str) -> Vec<Tok> {
                         break;
                     }
                     if bytes[i] == b'=' && i + 1 < len && bytes[i + 1] == b'>' {
-                        break;
-                    }
-                    if bytes[i] == b':' && i + 1 < len && bytes[i + 1] == b':' {
                         break;
                     }
                     i += 1;
@@ -293,9 +290,7 @@ impl Parser {
     fn parse_type(&mut self) -> Option<TypeExpr> {
         match self.peek() {
             Some(Tok::KwForall) => self.parse_forall(),
-            Some(Tok::KwUsing) => self.parse_using(),
             Some(Tok::KwSigma) => self.parse_sigma(),
-            Some(Tok::KwRefine) => self.parse_refine(),
             _ => self.parse_qual_or_arrow(),
         }
     }
@@ -313,7 +308,7 @@ impl Parser {
                     let save = self.pos;
                     self.next();
                     if let Some(Tok::Ident(name)) = self.next() {
-                        if matches!(self.peek(), Some(Tok::ColonColon)) {
+                        if matches!(self.peek(), Some(Tok::Colon)) {
                             self.next();
                             let kind = self.parse_type()?;
                             if matches!(self.peek(), Some(Tok::RParen)) {
@@ -321,6 +316,37 @@ impl Parser {
                                 binders.push(Binder {
                                     name,
                                     kind: Some(Box::new(kind)),
+                                    inferred: false,
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                    self.pos = save;
+                    break;
+                }
+                Tok::LBrace => {
+                    let save = self.pos;
+                    self.next();
+                    if let Some(Tok::Ident(name)) = self.next() {
+                        if matches!(self.peek(), Some(Tok::RBrace)) {
+                            self.next();
+                            binders.push(Binder {
+                                name,
+                                kind: None,
+                                inferred: true,
+                            });
+                            continue;
+                        }
+                        if matches!(self.peek(), Some(Tok::Colon)) {
+                            self.next();
+                            let kind = self.parse_type()?;
+                            if matches!(self.peek(), Some(Tok::RBrace)) {
+                                self.next();
+                                binders.push(Binder {
+                                    name,
+                                    kind: Some(Box::new(kind)),
+                                    inferred: true,
                                 });
                                 continue;
                             }
@@ -332,7 +358,7 @@ impl Parser {
                 Tok::Ident(name) => {
                     let name = name.clone();
                     self.next();
-                    binders.push(Binder { name, kind: None });
+                    binders.push(Binder { name, kind: None, inferred: false });
                 }
                 _ => break,
             }
@@ -348,55 +374,49 @@ impl Parser {
         }
     }
 
-    fn parse_using(&mut self) -> Option<TypeExpr> {
-        self.next(); // consume using
+    fn try_parse_constraint_group(&mut self) -> Option<Vec<Constraint>> {
+        if !matches!(self.peek(), Some(Tok::LParen)) {
+            return None;
+        }
+        let save = self.pos;
+        self.next();
         let mut constraints = Vec::new();
-        if matches!(self.peek(), Some(Tok::LParen)) {
-            self.next();
-            loop {
-                if matches!(self.peek(), Some(Tok::RParen)) {
-                    self.next();
-                    break;
-                }
-                let save = self.pos;
-                let binder = if let (Some(Tok::Ident(name)), Some(Tok::ColonColon)) =
-                    (self.peek(), self.peek_n(1))
-                {
-                    let name = name.clone();
-                    self.next();
-                    self.next();
-                    Some(name)
-                } else {
-                    None
-                };
-                if let Some(ty) = self.parse_type() {
-                    constraints.push(Constraint { binder, ty });
-                } else {
-                    self.pos = save;
-                    break;
-                }
-                if matches!(self.peek(), Some(Tok::Comma)) {
-                    self.next();
-                } else if matches!(self.peek(), Some(Tok::RParen)) {
-                    self.next();
-                    break;
-                } else {
-                    break;
-                }
+        loop {
+            if matches!(self.peek(), Some(Tok::RParen)) {
+                self.next();
+                break;
+            }
+            let binder = if let (Some(Tok::Ident(name)), Some(Tok::Colon)) =
+                (self.peek(), self.peek_n(1))
+            {
+                let name = name.clone();
+                self.next();
+                self.next();
+                Some(name)
+            } else {
+                None
+            };
+            let Some(ty) = self.parse_type() else {
+                self.pos = save;
+                return None;
+            };
+            constraints.push(Constraint { binder, ty });
+            if matches!(self.peek(), Some(Tok::Comma)) {
+                self.next();
+            } else if matches!(self.peek(), Some(Tok::RParen)) {
+                self.next();
+                break;
+            } else {
+                self.pos = save;
+                return None;
             }
         }
-        if matches!(self.peek(), Some(Tok::FatArrow)) {
-            self.next();
+        if !matches!(self.peek(), Some(Tok::FatArrow)) {
+            self.pos = save;
+            return None;
         }
-        let body = self.parse_type()?;
-        if constraints.is_empty() {
-            Some(body)
-        } else {
-            Some(TypeExpr::Qual {
-                constraints,
-                body: Box::new(body),
-            })
-        }
+        self.next();
+        Some(constraints)
     }
 
     fn parse_sigma(&mut self) -> Option<TypeExpr> {
@@ -408,7 +428,7 @@ impl Parser {
             if let Some(Tok::Ident(n)) = self.next() {
                 name = n;
             }
-            if matches!(self.peek(), Some(Tok::ColonColon)) {
+            if matches!(self.peek(), Some(Tok::Colon)) {
                 self.next();
                 ty = self.parse_type()?;
             }
@@ -427,65 +447,104 @@ impl Parser {
         })
     }
 
-    fn parse_refine(&mut self) -> Option<TypeExpr> {
-        self.next(); // consume refine
-        let mut binder = "x".to_string();
-        let mut carrier = TypeExpr::Var("a".to_string());
-        if matches!(self.peek(), Some(Tok::LParen)) {
+    fn parse_brace_refine(&mut self) -> Option<TypeExpr> {
+        let save = self.pos;
+        self.next(); // consume LBrace
+        if let (Some(Tok::Ident(binder)), Some(Tok::Colon)) = (self.peek().cloned(), self.peek_n(1)) {
             self.next();
-            if let Some(Tok::Ident(n)) = self.next() {
-                binder = n;
-            }
-            if matches!(self.peek(), Some(Tok::ColonColon)) {
-                self.next();
-                carrier = self.parse_type()?;
-            }
-            if matches!(self.peek(), Some(Tok::RParen)) {
-                self.next();
+            self.next();
+            if let Some(carrier) = self.parse_type() {
+                if matches!(self.peek(), Some(Tok::Pipe)) {
+                    self.next();
+                    let mut pred_parts = Vec::new();
+                    let mut depth = 0usize;
+                    while let Some(tok) = self.peek() {
+                        if depth == 0 && matches!(tok, Tok::RBrace) {
+                            self.next();
+                            let predicate = join_raw_tokens(&pred_parts);
+                            return Some(TypeExpr::Refine {
+                                binder,
+                                carrier: Box::new(carrier),
+                                predicate,
+                            });
+                        }
+                        match self.next()? {
+                            Tok::LParen => {
+                                depth += 1;
+                                pred_parts.push("(".into());
+                            }
+                            Tok::RParen => {
+                                depth = depth.saturating_sub(1);
+                                pred_parts.push(")".into());
+                            }
+                            Tok::LBrace => {
+                                depth += 1;
+                                pred_parts.push("{".into());
+                            }
+                            Tok::RBrace => {
+                                depth = depth.saturating_sub(1);
+                                pred_parts.push("}".into());
+                            }
+                            Tok::Ident(s) | Tok::Other(s) | Tok::Mult(s) => pred_parts.push(s),
+                            Tok::Comma => pred_parts.push(",".into()),
+                            Tok::Dot => pred_parts.push(".".into()),
+                            Tok::Pipe => pred_parts.push("|".into()),
+                            Tok::Colon => pred_parts.push(":".into()),
+                            Tok::FatArrow => pred_parts.push("=>".into()),
+                            Tok::Arrow(None) => pred_parts.push("->".into()),
+                            Tok::Arrow(Some(eff)) => pred_parts.push(format!("-> [{eff}]")),
+                            Tok::KwForall => pred_parts.push("forall".into()),
+                            Tok::KwSigma => pred_parts.push("Sigma".into()),
+                        }
+                    }
+                }
             }
         }
-        if matches!(self.peek(), Some(Tok::KwWith)) {
-            self.next();
-        }
-        let mut pred_parts = Vec::new();
-        let mut depth = 0usize;
-        while let Some(tok) = self.peek() {
-            if depth == 0 && matches!(tok, Tok::RParen | Tok::Comma) {
-                break;
-            }
-            match self.next()? {
-                Tok::LParen => {
+        self.pos = save;
+        self.next(); // consume LBrace
+        let mut raw_parts = vec!["{".to_string()];
+        let mut depth = 1usize;
+        while let Some(tok) = self.next() {
+            match tok {
+                Tok::LBrace => {
                     depth += 1;
-                    pred_parts.push("(".into());
+                    raw_parts.push("{".into());
                 }
-                Tok::RParen => {
-                    depth = depth.saturating_sub(1);
-                    pred_parts.push(")".into());
+                Tok::RBrace => {
+                    depth -= 1;
+                    raw_parts.push("}".into());
+                    if depth == 0 {
+                        break;
+                    }
                 }
-                Tok::Ident(s) | Tok::Other(s) | Tok::Mult(s) => pred_parts.push(s),
-                Tok::Comma => pred_parts.push(",".into()),
-                Tok::Dot => pred_parts.push(".".into()),
-                Tok::ColonColon => pred_parts.push("::".into()),
-                Tok::FatArrow => pred_parts.push("=>".into()),
-                Tok::Arrow(None) => pred_parts.push("->".into()),
-                Tok::Arrow(Some(eff)) => pred_parts.push(format!("->{{{eff}}}")),
-                Tok::KwForall => pred_parts.push("forall".into()),
-                Tok::KwUsing => pred_parts.push("using".into()),
-                Tok::KwSigma => pred_parts.push("Sigma".into()),
-                Tok::KwRefine => pred_parts.push("refine".into()),
-                Tok::KwWith => pred_parts.push("with".into()),
+                Tok::LParen => raw_parts.push("(".into()),
+                Tok::RParen => raw_parts.push(")".into()),
+                Tok::Comma => raw_parts.push(",".into()),
+                Tok::Dot => raw_parts.push(".".into()),
+                Tok::Pipe => raw_parts.push("|".into()),
+                Tok::Colon => raw_parts.push(":".into()),
+                Tok::FatArrow => raw_parts.push("=>".into()),
+                Tok::Arrow(None) => raw_parts.push("->".into()),
+                Tok::Arrow(Some(e)) => raw_parts.push(format!("-> [{e}]")),
+                Tok::KwForall => raw_parts.push("forall".into()),
+                Tok::KwSigma => raw_parts.push("Sigma".into()),
+                Tok::Ident(s) | Tok::Other(s) | Tok::Mult(s) => raw_parts.push(s),
             }
         }
-        let predicate = join_raw_tokens(&pred_parts);
-        Some(TypeExpr::Refine {
-            binder,
-            carrier: Box::new(carrier),
-            predicate,
-        })
+        Some(TypeExpr::Raw(join_raw_tokens(&raw_parts)))
     }
 
     fn parse_qual_or_arrow(&mut self) -> Option<TypeExpr> {
-        // Check for dependent arrow `(x :: T) [%m] ->[{eff}] Body`
+        // Check for constraint list `(C a, d: D b) => Body`
+        if let Some(constraints) = self.try_parse_constraint_group() {
+            let body = self.parse_type()?;
+            return Some(TypeExpr::Qual {
+                constraints,
+                body: Box::new(body),
+            });
+        }
+
+        // Check for dependent arrow `(x: T) [%m] -> [[eff]] Body`
         if matches!(self.peek(), Some(Tok::LParen)) {
             let save = self.pos;
             if let Some((param_name, from)) = self.try_parse_named_param() {
@@ -514,7 +573,7 @@ impl Parser {
 
         let lhs = self.parse_app()?;
 
-        // Haskell/Hoogle-style `Eq a => ...` or `(Eq a, Ord a) => ...`
+        // `Eq a => ...` or `(Eq a, Ord a) => ...`
         if matches!(self.peek(), Some(Tok::FatArrow)) {
             self.next();
             let body = self.parse_type()?;
@@ -565,7 +624,7 @@ impl Parser {
             Some(Tok::Ident(n)) if !n.chars().next().is_some_and(|c| c.is_ascii_uppercase()) => n,
             _ => return None,
         };
-        if !matches!(self.next(), Some(Tok::ColonColon)) {
+        if !matches!(self.next(), Some(Tok::Colon)) {
             return None;
         }
         let ty = self.parse_type()?;
@@ -613,10 +672,15 @@ impl Parser {
                     Some(first)
                 }
             }
+            Tok::LBrace => self.parse_brace_refine(),
             Tok::Ident(name) => {
                 let name = name.clone();
                 self.next();
-                if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                if short_name(&name)
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_uppercase())
+                {
                     Some(TypeExpr::Con(name))
                 } else {
                     Some(TypeExpr::Var(name))
@@ -661,9 +725,9 @@ pub fn parse_type_expr(input: &str) -> Option<TypeExpr> {
     Some(expr)
 }
 
-/// Strip module qualifiers from a nominal type/class name (`Data.Core.List` -> `List`).
+/// Strip module qualifiers from a nominal type/class name (`data/core.List` -> `List`).
 pub fn short_name(name: &str) -> &str {
-    name.rsplit('.').next().unwrap_or(name)
+    name.rsplit(&['.', '/'][..]).next().unwrap_or(name)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -714,13 +778,20 @@ fn format_type_prec(expr: &TypeExpr, ctx: Prec, shorten: bool) -> String {
             for b in binders {
                 match &b.kind {
                     Some(kind) if !is_plain_type_kind(kind) => {
-                        parts.push(format!(
-                            "({} :: {})",
-                            b.name,
-                            format_type_prec(kind, Prec::Top, shorten)
-                        ));
+                        let k = format_type_prec(kind, Prec::Top, shorten);
+                        if b.inferred {
+                            parts.push(format!("{{{}: {k}}}", b.name));
+                        } else {
+                            parts.push(format!("({}: {k})", b.name));
+                        }
                     }
-                    _ => parts.push(b.name.clone()),
+                    _ => {
+                        if b.inferred {
+                            parts.push(format!("{{{}}}", b.name));
+                        } else {
+                            parts.push(b.name.clone());
+                        }
+                    }
                 }
             }
             format!(
@@ -735,19 +806,13 @@ fn format_type_prec(expr: &TypeExpr, ctx: Prec, shorten: bool) -> String {
                 .map(|c| {
                     let t = format_type_prec(&c.ty, Prec::Top, shorten);
                     match &c.binder {
-                        Some(b) => format!("{b} :: {t}"),
+                        Some(b) => format!("{b}: {t}"),
                         None => t,
                     }
                 })
                 .collect();
             let has_named = constraints.iter().any(|c| c.binder.is_some());
-            if has_named {
-                format!(
-                    "using ({}) => {}",
-                    rendered.join(", "),
-                    format_type_prec(body, Prec::Top, shorten)
-                )
-            } else if rendered.len() == 1 {
+            if rendered.len() == 1 && !has_named {
                 format!(
                     "{} => {}",
                     rendered[0],
@@ -769,19 +834,19 @@ fn format_type_prec(expr: &TypeExpr, ctx: Prec, shorten: bool) -> String {
             to,
         } => {
             let lhs = match param_name {
-                Some(name) => format!("({name} :: {})", format_type_prec(from, Prec::Top, shorten)),
+                Some(name) => format!("({name}: {})", format_type_prec(from, Prec::Top, shorten)),
                 None => format_type_prec(from, Prec::ArrowLhs, shorten),
             };
             let arrow = match (mult, effects) {
-                (Some(m), Some(e)) => format!(" {m} ->{{{e}}} "),
+                (Some(m), Some(e)) => format!(" {m} -> [{e}] "),
                 (Some(m), None) => format!(" {m} -> "),
-                (None, Some(e)) => format!(" ->{{{e}}} "),
+                (None, Some(e)) => format!(" -> [{e}] "),
                 (None, None) => " -> ".to_string(),
             };
             format!("{lhs}{arrow}{}", format_type_prec(to, Prec::Top, shorten))
         }
         TypeExpr::Sigma { name, ty, body } => format!(
-            "Sigma ({name} :: {}). {}",
+            "Sigma ({name}: {}). {}",
             format_type_prec(ty, Prec::Top, shorten),
             format_type_prec(body, Prec::Top, shorten)
         ),
@@ -790,7 +855,7 @@ fn format_type_prec(expr: &TypeExpr, ctx: Prec, shorten: bool) -> String {
             carrier,
             predicate,
         } => format!(
-            "refine ({binder} :: {}) with {predicate}",
+            "{{ {binder}: {} | {predicate} }}",
             format_type_prec(carrier, Prec::Top, shorten)
         ),
         TypeExpr::Tuple(elems) => {
@@ -854,24 +919,19 @@ pub fn pretty_signature(raw: &str, shorten_qualifiers: bool) -> String {
         }
     }
 
-    // Container header: `data Name (a :: Type) ...`
+    // Container header: `data Name (a: Type) ...`
     for kw in ["data ", "record ", "codata ", "signature ", "opaque data "] {
         if let Some(rest) = trimmed.strip_prefix(kw) {
-            let has_where = rest.ends_with(" where");
-            let header = rest.strip_suffix(" where").unwrap_or(rest).trim();
+            let header = rest.trim();
             let simplified = simplify_header_params(header);
-            return if has_where {
-                format!("{kw}{simplified} where")
-            } else {
-                format!("{kw}{simplified}")
-            };
+            return format!("{kw}{simplified}");
         }
     }
 
-    // `name :: scheme`
+    // `name: scheme`
     if let Some((lhs, rhs)) = split_decl_colon(trimmed) {
         if let Some(ty) = parse_type_expr(rhs) {
-            return format!("{} :: {}", lhs.trim(), format_type(&ty, shorten_qualifiers));
+            return format!("{}: {}", lhs.trim(), format_type(&ty, shorten_qualifiers));
         }
         return trimmed.to_string();
     }
@@ -885,20 +945,20 @@ pub fn pretty_signature(raw: &str, shorten_qualifiers: bool) -> String {
 }
 
 fn split_decl_colon(s: &str) -> Option<(&str, &str)> {
-    // Only split on `::` at paren depth 0 when lhs looks like a declaration name
-    // (not starting with `forall`, `using`, `Sigma`, `refine`, or containing `->`).
+    // Only split on `:` at delimiter depth 0 when lhs looks like a declaration name
+    // (not starting with `forall`, `Sigma`, or containing `->` / `=>`).
     let bytes = s.as_bytes();
     let mut depth = 0usize;
     let mut i = 0;
-    while i + 1 < bytes.len() {
+    while i < bytes.len() {
         match bytes[i] {
-            b'(' => depth += 1,
-            b')' => depth = depth.saturating_sub(1),
-            b':' if depth == 0 && bytes[i + 1] == b':' => {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b':' if depth == 0 => {
                 let lhs = s[..i].trim();
                 if lhs.is_empty()
                     || lhs.starts_with("forall ")
-                    || lhs.starts_with("using ")
+                    || lhs.starts_with("Sigma ")
                     || lhs.contains("->")
                     || lhs.contains("=>")
                 {
@@ -906,7 +966,7 @@ fn split_decl_colon(s: &str) -> Option<(&str, &str)> {
                 }
                 // Check lhs is a single token (identifier or `(op)`)
                 if lhs.split_whitespace().count() == 1 {
-                    return Some((lhs, &s[i + 2..]));
+                    return Some((lhs, &s[i + 1..]));
                 }
                 return None;
             }
@@ -918,34 +978,42 @@ fn split_decl_colon(s: &str) -> Option<(&str, &str)> {
 }
 
 fn simplify_header_params(header: &str) -> String {
-    // Turn `Result (e :: Type) (a :: Type)` into `Result e a`, preserving non-Type kinds.
+    // Turn `Result (e: Type) (a: Type)` into `Result e a`, preserving non-Type kinds.
     let tokens = tokenize(header);
     let mut out = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
-        if matches!(tokens[i], Tok::LParen) {
+        if matches!(tokens[i], Tok::LParen | Tok::LBrace) {
+            let is_brace = matches!(tokens[i], Tok::LBrace);
+            let close_matches = |tok: &Tok| {
+                if is_brace {
+                    matches!(tok, Tok::RBrace)
+                } else {
+                    matches!(tok, Tok::RParen)
+                }
+            };
             if let (
                 Some(Tok::Ident(name)),
-                Some(Tok::ColonColon),
+                Some(Tok::Colon),
                 Some(Tok::Ident(kind)),
-                Some(Tok::RParen),
+                Some(close_tok),
             ) = (
                 tokens.get(i + 1),
                 tokens.get(i + 2),
                 tokens.get(i + 3),
                 tokens.get(i + 4),
             ) {
-                if kind == "Type" {
-                    out.push(name.clone());
+                if close_matches(close_tok) && kind == "Type" {
+                    out.push(if is_brace { format!("{{{name}}}") } else { name.clone() });
                     i += 5;
                     continue;
                 }
             }
-            // Otherwise reconstruct parenthesized group
+            // Otherwise reconstruct parenthesized / braced group
             let start = i;
             let mut depth = 1usize;
             i += 1;
-            let mut group = vec!["(".to_string()];
+            let mut group = vec![if is_brace { "{".to_string() } else { "(".to_string() }];
             while i < tokens.len() && depth > 0 {
                 match &tokens[i] {
                     Tok::LParen => {
@@ -956,18 +1024,24 @@ fn simplify_header_params(header: &str) -> String {
                         depth -= 1;
                         group.push(")".into());
                     }
-                    Tok::ColonColon => group.push("::".into()),
+                    Tok::LBrace => {
+                        depth += 1;
+                        group.push("{".into());
+                    }
+                    Tok::RBrace => {
+                        depth -= 1;
+                        group.push("}".into());
+                    }
+                    Tok::Colon => group.push(":".into()),
                     Tok::Arrow(None) => group.push("->".into()),
-                    Tok::Arrow(Some(e)) => group.push(format!("->{{{e}}}")),
+                    Tok::Arrow(Some(e)) => group.push(format!("-> [{e}]")),
                     Tok::Ident(s) | Tok::Other(s) | Tok::Mult(s) => group.push(s.clone()),
                     Tok::Comma => group.push(",".into()),
                     Tok::Dot => group.push(".".into()),
+                    Tok::Pipe => group.push("|".into()),
                     Tok::FatArrow => group.push("=>".into()),
                     Tok::KwForall => group.push("forall".into()),
-                    Tok::KwUsing => group.push("using".into()),
                     Tok::KwSigma => group.push("Sigma".into()),
-                    Tok::KwRefine => group.push("refine".into()),
-                    Tok::KwWith => group.push("with".into()),
                 }
                 i += 1;
             }
@@ -1056,9 +1130,8 @@ fn looks_like_type_query(s: &str) -> bool {
     if trimmed.contains("->")
         || trimmed.contains("=>")
         || trimmed.starts_with("forall ")
-        || trimmed.starts_with("using ")
         || trimmed.starts_with("Sigma ")
-        || trimmed.starts_with("refine ")
+        || (trimmed.starts_with('{') && trimmed.contains('|'))
         || (trimmed.starts_with('(') && trimmed.contains(','))
     {
         return true;
@@ -1119,7 +1192,7 @@ pub fn parse_query(raw: &str) -> ParsedQuery {
     let mut name_query = None;
     let mut type_query = None;
 
-    if let Some((lhs, rhs)) = remainder.split_once("::") {
+    if let Some((lhs, rhs)) = split_decl_colon(&remainder) {
         let lhs = lhs.trim();
         let rhs = rhs.trim();
         if !lhs.is_empty() {
@@ -1555,10 +1628,10 @@ fn score_name_match(query: &str, entry: &SearchEntry) -> Option<i32> {
         }
     };
 
-    // Gentle tiebreakers: prefer top-level Prelude/Data/Text/Effect over internal modules
-    if entry.module == "Prelude" {
+    // Gentle tiebreakers: prefer top-level prelude/data/text/effect over internal modules
+    if entry.module == "prelude" {
         score += 12;
-    } else if !entry.module.contains(".Internal") && entry.module != "Data.Core" {
+    } else if !entry.module.contains("/internal") && entry.module != "data/core" {
         score += 6;
     }
     Some(score)
@@ -1670,77 +1743,77 @@ mod tests {
 
     #[test]
     fn pretty_prints_canonical_compiler_schemes() {
-        let raw = "either :: forall (e :: Type) (a :: Type) (b :: Type). ((e -> b) -> ((a -> b) -> ((Data.Core.Result e a) -> b)))";
+        let raw = "either: forall (e: Type) (a: Type) (b: Type). ((e -> b) -> ((a -> b) -> ((data/core.Result e a) -> b)))";
         assert_eq!(
             pretty_signature(raw, true),
-            "either :: forall e a b. (e -> b) -> (a -> b) -> Result e a -> b"
+            "either: forall e a b. (e -> b) -> (a -> b) -> Result e a -> b"
         );
     }
 
     #[test]
     fn preserves_non_type_kinds_effects_and_multiplicities() {
-        let raw = "timeout :: forall (r :: Region) (a :: Type). using (io :: Io r) => (Effect.Clock.Duration -> ((Unit ->{Cancel r, IO r} a) %1 ->{Async r, Cancel r, Diverge, IO r} (Effect.Clock.Timeout a)))";
+        let raw = "timeout: forall (r: Region) (a: Type). (io: Io r) => (effect/clock.Duration -> ((Unit -> [Cancel r, IO r] a) %1 -> [Async r, Cancel r, Diverge, IO r] (effect/clock.Timeout a)))";
         assert_eq!(
             pretty_signature(raw, true),
-            "timeout :: forall (r :: Region) a. using (io :: Io r) => Duration -> (Unit ->{Cancel r, IO r} a) %1 ->{Async r, Cancel r, Diverge, IO r} Timeout a"
+            "timeout: forall (r: Region) a. (io: Io r) => Duration -> (Unit -> [Cancel r, IO r] a) %1 -> [Async r, Cancel r, Diverge, IO r] Timeout a"
         );
     }
 
     #[test]
     fn pretty_prints_higher_kinded_and_refinements() {
-        let trav = "traverse :: forall (t :: Type -> Type) (f :: Type -> Type) (a :: Type) (b :: Type). using (dict :: Category.Traversable.Traversable t, app :: Category.Applicative.Applicative f) => ((a -> (f b)) -> ((t a) -> (f (t b))))";
+        let trav = "traverse: forall (t: Type -> Type) (f: Type -> Type) (a: Type) (b: Type). (dict: category/traversable.Traversable t, app: category/applicative.Applicative f) => ((a -> (f b)) -> ((t a) -> (f (t b))))";
         assert_eq!(
             pretty_signature(trav, true),
-            "traverse :: forall (t :: Type -> Type) (f :: Type -> Type) a b. using (dict :: Traversable t, app :: Applicative f) => (a -> f b) -> t a -> f (t b)"
+            "traverse: forall (t: Type -> Type) (f: Type -> Type) a b. (dict: Traversable t, app: Applicative f) => (a -> f b) -> t a -> f (t b)"
         );
 
-        let refine = "type NonEmpty (a :: Type) = refine (xs :: Data.Core.List a) with NotNull xs";
+        let refine = "type NonEmpty (a: Type) = { xs: data/core.List a | NotNull xs }";
         assert_eq!(
             pretty_signature(refine, true),
-            "type NonEmpty a = refine (xs :: List a) with NotNull xs"
+            "type NonEmpty a = { xs: List a | NotNull xs }"
         );
     }
 
     fn sample_entries() -> Vec<SearchEntry> {
         let specs = [
             (
-                "Data.List.map",
-                "Data.List",
+                "data/list.map",
+                "data/list",
                 "value",
                 "map",
-                "forall (a :: Type) (b :: Type). ((a -> b) -> ((Data.Core.List a) -> (Data.Core.List b)))",
+                "forall (a: Type) (b: Type). ((a -> b) -> ((data/core.List a) -> (data/core.List b)))",
                 "Apply a function to every element of a list.",
             ),
             (
-                "Data.Result.result-to-option",
-                "Data.Result",
+                "data/result.result-to-option",
+                "data/result",
                 "value",
                 "result-to-option",
-                "forall (e :: Type) (a :: Type). ((Data.Core.Result e a) -> (Data.Core.Option a))",
+                "forall (e: Type) (a: Type). ((data/core.Result e a) -> (data/core.Option a))",
                 "Convert a Result into an Option, dropping the error.",
             ),
             (
-                "Data.Result.option-to-result",
-                "Data.Result",
+                "data/result.option-to-result",
+                "data/result",
                 "value",
                 "option-to-result",
-                "forall (e :: Type) (a :: Type). (e -> ((Data.Core.Option a) -> (Data.Core.Result e a)))",
+                "forall (e: Type) (a: Type). (e -> ((data/core.Option a) -> (data/core.Result e a)))",
                 "Convert an Option into a Result using a fallback error.",
             ),
             (
-                "Function.Combinators.id",
-                "Function.Combinators",
+                "function/combinators.id",
+                "function/combinators",
                 "value",
                 "id",
-                "forall (a :: Type). (a -> a)",
+                "forall (a: Type). (a -> a)",
                 "Identity function.",
             ),
             (
-                "Data.List.sort",
-                "Data.List",
+                "data/list.sort",
+                "data/list",
                 "value",
                 "sort",
-                "forall (a :: Type). using (ord :: Relation.Ord.Ord a) => ((Data.Core.List a) -> (Data.Core.List a))",
+                "forall (a: Type). (ord: relation/ord.Ord a) => ((data/core.List a) -> (data/core.List a))",
                 "Sort a list using its Ord instance.",
             ),
         ];
@@ -1788,11 +1861,20 @@ mod tests {
         let constrained = search_entries(&entries, "Ord a => List a -> List a");
         assert_eq!(constrained[0].entry.name, "sort");
 
-        let scoped = search_entries(&entries, "+Data.Result option");
+        let scoped = search_entries(&entries, "+data/result option");
         assert_eq!(scoped.len(), 2);
-        assert!(scoped.iter().all(|h| h.entry.module == "Data.Result"));
+        assert!(scoped.iter().all(|h| h.entry.module == "data/result"));
 
-        let excluded = search_entries(&entries, "-Data.Result option");
+        let excluded = search_entries(&entries, "-data/result option");
         assert!(excluded.is_empty());
+    }
+
+    #[test]
+    fn looks_like_type_query_recognizes_draft_03_forms_only() {
+        assert!(looks_like_type_query("{ n: Int | n > 0 }"));
+        assert!(looks_like_type_query("Eq a => a -> a"));
+        assert!(looks_like_type_query("forall a. a -> a"));
+        assert!(!looks_like_type_query("using (Eq a)"));
+        assert!(!looks_like_type_query("refine (n: Nat)"));
     }
 }

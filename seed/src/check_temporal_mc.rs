@@ -1587,13 +1587,13 @@ impl Checker {
                         .get("None")
                         .and_then(|vs| vs.first())
                         .map(|v| format!("{}.{}", v.module, v.name))
-                        .unwrap_or_else(|| "Data.Core.None".into());
+                        .unwrap_or_else(|| "data/core.None".into());
                     let some_ctor = self
                         .values
                         .get("Some")
                         .and_then(|vs| vs.first())
                         .map(|v| format!("{}.{}", v.module, v.name))
-                        .unwrap_or_else(|| "Data.Core.Some".into());
+                        .unwrap_or_else(|| "data/core.Some".into());
                     let mut out = vec![(
                         "None".into(),
                         Value::Adt {
@@ -1718,7 +1718,7 @@ impl Checker {
                 Err(Error::at(
                     span,
                     crate::diagnostic!(
-                        "temporal machine action parameter type `{}` has no finite enumerable domain (use `Bool`, `Unit`, a finite enum `data`, `Fin n`, `Option T`, finite tuples, `InRange 0 2 Nat`, or implement `Data.Finite.Finite`)",
+                        "temporal machine action parameter type `{}` has no finite enumerable domain (use `Bool`, `Unit`, a finite enum `data`, `Fin n`, `Option T`, finite tuples, `InRange 0 2 Nat`, or implement `data/finite/Finite`)",
                         ty
                     ),
                 ))
@@ -1936,7 +1936,7 @@ impl Checker {
                     sym_path.span(),
                     format!(
                         "unsound symmetry reduction on `{}`: `{}` has an `Ord` instance, which breaks permutation symmetry (remove `Ord` or drop `{}` from `symmetry`)",
-                        tk.identity, tk.identity, sym_path.parts().join(".")
+                        tk.identity, tk.identity, sym_path.parts().join("/")
                     ),
                 ));
             }
@@ -1945,12 +1945,12 @@ impl Checker {
                     sym_path.span(),
                     format!(
                         "unsound symmetry reduction on `{}`: `{}` has a `Finite` instance, which exposes a fixed enumeration order and breaks permutation symmetry (remove `Finite` or drop `{}` from `symmetry`)",
-                        tk.identity, tk.identity, sym_path.parts().join(".")
+                        tk.identity, tk.identity, sym_path.parts().join("/")
                     ),
                 ));
             }
             let ctors = self.type_ctor_units(&tk.identity);
-            sym_types.push(sym_path.parts().join("."));
+            sym_types.push(sym_path.parts().join("/"));
             sym_ctors.insert(tk.identity.clone(), ctors);
         }
 

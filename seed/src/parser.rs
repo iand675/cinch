@@ -26,7 +26,9 @@ pub struct FixityTable {
 
 impl FixityTable {
     pub fn new() -> Self {
-        FixityTable { map: BTreeMap::new() }
+        let mut map = BTreeMap::new();
+        map.insert(">>>".to_string(), Some((Assoc::Right, 9)));
+        FixityTable { map }
     }
 
     /// Fixity of `op` if it is declared.
@@ -108,8 +110,10 @@ pub struct ParsedModules {
     pub exported_fixities: std::collections::HashMap<String, FixityTable>,
 }
 
-/// Parse one module from a layout-processed token stream.
-pub fn parse_module(tokens: &[Token], imported: &FixityTable) -> Result<ParsedModule> {
+/// Parse one module from a layout-processed token stream without expanding
+/// `deriving` clauses yet (allowing callers like `SyntaxParseDeclarations` to
+/// supply the enclosing module path).
+pub(crate) fn parse_module_raw(tokens: &[Token], imported: &FixityTable) -> Result<ParsedModule> {
     let mut p = Parser::new(tokens);
     let mut module = p.parse_file_module()?;
     p.expect_eof()?;
@@ -131,13 +135,77 @@ pub fn parse_module(tokens: &[Token], imported: &FixityTable) -> Result<ParsedMo
     Ok(ParsedModule { module, fixities })
 }
 
+/// Parse one module from a layout-processed token stream.
+pub fn parse_module(tokens: &[Token], imported: &FixityTable) -> Result<ParsedModule> {
+    let mut parsed = parse_module_raw(tokens, imported)?;
+    parsed.module.decls = crate::derive::expand_deriving(&parsed.module.name.text, parsed.module.decls)?;
+    parsed.module.imports = parsed
+        .module
+        .decls
+        .iter()
+        .filter_map(|d| match d {
+            Decl::Import(i) => Some(i.clone()),
+            _ => None,
+        })
+        .collect();
+    Ok(parsed)
+}
+
 /// Parse a whole source file.
 pub fn parse_modules(
     tokens: &[Token],
     base: &FixityTable,
     tables: &std::collections::HashMap<String, FixityTable>,
 ) -> Result<ParsedModules> {
-    resolve_fixity_headers(fixity_headers(tokens)?, base, tables)
+    parse_modules_with_root(tokens, "", base, tables)
+}
+
+/// Parse a whole source file, assigning `default_root` to an implicit/parameterized
+/// root module (when the file is not a single-file multi-module wrapper).
+pub fn parse_modules_with_root(
+    tokens: &[Token],
+    default_root: &str,
+    base: &FixityTable,
+    tables: &std::collections::HashMap<String, FixityTable>,
+) -> Result<ParsedModules> {
+    parse_modules_with_root_opts(tokens, default_root, true, base, tables)
+}
+
+/// [`parse_modules_with_root`] with explicit control over whether a file
+/// consisting solely of `module ...` declarations collapses into top-level
+/// modules (`allow_multi_wrapper = true`) or nests under `default_root`
+/// (`allow_multi_wrapper = false`).
+pub fn parse_modules_with_root_opts(
+    tokens: &[Token],
+    default_root: &str,
+    allow_multi_wrapper: bool,
+    base: &FixityTable,
+    tables: &std::collections::HashMap<String, FixityTable>,
+) -> Result<ParsedModules> {
+    resolve_fixity_headers(
+        fixity_headers_with_root_opts(tokens, default_root, allow_multi_wrapper)?,
+        base,
+        tables,
+    )
+}
+
+fn resolve_nested_fixity_target(
+    current: &str,
+    raw: &str,
+    parent_map: &std::collections::HashMap<String, String>,
+    has_module: impl Fn(&str) -> bool,
+) -> String {
+    let mut cur = Some(current);
+    while let Some(anc) = cur {
+        if !anc.is_empty() {
+            let candidate = format!("{anc}/{raw}");
+            if has_module(&candidate) {
+                return candidate;
+            }
+        }
+        cur = parent_map.get(anc).map(String::as_str);
+    }
+    raw.to_string()
 }
 
 pub(crate) fn resolve_fixity_headers(
@@ -148,14 +216,33 @@ pub(crate) fn resolve_fixity_headers(
     let exported_fixities = export_fixity_headers(&modules, tables)?;
     let implicit = exported_fixities
         .get("prelude")
-        .or_else(|| exported_fixities.get("Prelude"))
+        .or_else(|| tables.get("prelude"))
         .unwrap_or(base);
+    let mut parent_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut local_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (m, _) in &modules {
+        local_names.insert(m.name.text.clone());
+        if let Some(p) = &m.parent_module {
+            parent_map.insert(m.name.text.clone(), p.clone());
+        }
+    }
     let mut out = Vec::new();
     let mut fixities = std::collections::HashMap::new();
     for (mut module, own) in modules {
-        let mut table = implicit.clone();
+        let mut table = module
+            .parent_module
+            .as_deref()
+            .and_then(|p| fixities.get(p))
+            .cloned()
+            .unwrap_or_else(|| implicit.clone());
         for imp in &module.imports {
-            let name = imp.path.parts().join("/");
+            let raw = imp.path.parts().join("/");
+            let name = resolve_nested_fixity_target(
+                &module.name.text,
+                &raw,
+                &parent_map,
+                |cand| local_names.contains(cand) || exported_fixities.contains_key(cand) || tables.contains_key(cand),
+            );
             if let Some(t) = exported_fixities.get(&name).or_else(|| tables.get(&name)) {
                 table = table.merge(&import_fixities(imp, t, false));
             }
@@ -168,48 +255,140 @@ pub(crate) fn resolve_fixity_headers(
     Ok(ParsedModules { modules: out, fixities, exported_fixities })
 }
 
-fn collect_module_fixities(module: &Module, own_table: &FixityTable) -> Result<FixityTable> {
-    let mut local = FixityTable::new();
-    for decl in &module.decls {
-        declared_operators(decl, &mut local);
-    }
-    for (op, fix) in &own_table.map {
-        if let Some(f) = fix {
-            if local.map.contains_key(op) {
-                local.insert(op, f.0, f.1)?;
+fn collect_fixity_decls(decls: &[Decl], out: &mut FixityTable) -> Result<()> {
+    for decl in decls {
+        let mut cur = decl;
+        while let Decl::Attributed { inner, .. } = cur {
+            cur = inner;
+        }
+        if let Decl::Fixity(f) = cur {
+            for op in &f.ops {
+                out.insert(&op.text, f.assoc, f.prec)
+                    .map_err(|e| Error::at(op.span, e.message))?;
             }
         }
     }
-    Ok(local)
+    Ok(())
+}
+
+fn flatten_nested_modules(
+    mut module: Module,
+    parent_name: Option<&str>,
+    out: &mut Vec<(Module, FixityTable)>,
+) -> Result<()> {
+    if let Some(parent) = parent_name {
+        module.parent_module = Some(parent.to_string());
+        module.name.text = format!("{parent}/{}", module.name.text);
+    }
+    let full_name = module.name.text.clone();
+    let mut kept_decls = Vec::with_capacity(module.decls.len());
+    let mut children: Vec<Module> = Vec::new();
+    for decl in std::mem::take(&mut module.decls) {
+        match decl {
+            Decl::Module(sub) => children.push(*sub),
+            Decl::Attributed { attrs, inner } => match *inner {
+                Decl::Module(mut sub) => {
+                    let mut merged_attrs = attrs;
+                    merged_attrs.extend(sub.attrs);
+                    sub.attrs = merged_attrs;
+                    children.push(*sub);
+                }
+                other => kept_decls.push(Decl::Attributed {
+                    attrs,
+                    inner: Box::new(other),
+                }),
+            },
+            other => kept_decls.push(other),
+        }
+    }
+    module.decls = crate::derive::expand_deriving(&full_name, kept_decls)?;
+    module.imports = module
+        .decls
+        .iter()
+        .filter_map(|d| match d {
+            Decl::Import(i) => Some(i.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut own = FixityTable::new();
+    collect_fixity_decls(&module.decls, &mut own)?;
+    let own = owned_fixities(&module, &own)?;
+    out.push((module, own));
+    for child in children {
+        flatten_nested_modules(child, Some(&full_name), out)?;
+    }
+    Ok(())
+}
+
+fn unwrap_module_decl(d: Decl) -> std::result::Result<Module, Decl> {
+    match d {
+        Decl::Module(sub) => Ok(*sub),
+        Decl::Attributed { attrs, inner } => match *inner {
+            Decl::Module(mut sub) => {
+                let mut merged = attrs;
+                merged.extend(sub.attrs);
+                sub.attrs = merged;
+                Ok(*sub)
+            }
+            other => Err(Decl::Attributed {
+                attrs,
+                inner: Box::new(other),
+            }),
+        },
+        other => Err(other),
+    }
+}
+
+fn is_module_decl_ref(d: &Decl) -> bool {
+    match d {
+        Decl::Module(_) => true,
+        Decl::Attributed { inner, .. } => is_module_decl_ref(inner),
+        _ => false,
+    }
 }
 
 pub fn fixity_headers(tokens: &[Token]) -> Result<Vec<(Module, FixityTable)>> {
+    fixity_headers_with_root(tokens, "")
+}
+
+pub fn fixity_headers_with_root(tokens: &[Token], default_root: &str) -> Result<Vec<(Module, FixityTable)>> {
+    fixity_headers_with_root_opts(tokens, default_root, true)
+}
+
+pub fn fixity_headers_with_root_opts(
+    tokens: &[Token],
+    default_root: &str,
+    allow_multi_wrapper: bool,
+) -> Result<Vec<(Module, FixityTable)>> {
     let mut p = Parser::new(tokens);
-    let root = p.parse_file_module()?;
+    let mut root = p.parse_file_module()?;
     p.expect_eof()?;
-    let all_own = std::mem::take(&mut p.own_fixities);
-    if !root.explicit_name
+    if allow_multi_wrapper
+        && !root.explicit_name
         && root.params.is_empty()
         && root.imports.is_empty()
         && !root.decls.is_empty()
-        && root.decls.iter().all(|d| matches!(d, Decl::Module(_)))
+        && root.decls.iter().all(is_module_decl_ref)
     {
         let mut modules = Vec::new();
         for (idx, d) in root.decls.into_iter().enumerate() {
-            if let Decl::Module(mut sub) = d {
+            if let Ok(mut sub) = unwrap_module_decl(d) {
                 if idx == 0 && !root.inner_attrs.is_empty() {
                     let mut attrs = root.inner_attrs.clone();
                     attrs.extend(sub.inner_attrs);
                     sub.inner_attrs = attrs;
                 }
-                let own = collect_module_fixities(&sub, &all_own)?;
-                modules.push((*sub, own));
+                flatten_nested_modules(sub, None, &mut modules)?;
             }
         }
         return Ok(modules);
     }
-    let own = owned_fixities(&root, &all_own)?;
-    Ok(vec![(root, own)])
+    if root.name.text.is_empty() && !default_root.is_empty() {
+        root.name.text = default_root.to_string();
+    }
+    let mut modules = Vec::new();
+    flatten_nested_modules(root, None, &mut modules)?;
+    Ok(modules)
 }
 
 fn is_operator_spelling(name: &str) -> bool {
@@ -288,10 +467,13 @@ pub fn export_fixity_headers<'a>(
     modules: impl IntoIterator<Item = &'a (Module, FixityTable)>,
     external: &std::collections::HashMap<String, FixityTable>,
 ) -> Result<std::collections::HashMap<String, FixityTable>> {
-    fn publish(
-        name: &str, modules: &std::collections::HashMap<&str, &(Module, FixityTable)>,
+    pub fn publish(
+        name: &str,
+        modules: &std::collections::HashMap<&str, &(Module, FixityTable)>,
+        parent_map: &std::collections::HashMap<String, String>,
         external: &std::collections::HashMap<String, FixityTable>,
-        done: &mut std::collections::HashMap<String, FixityTable>, active: &mut Vec<String>,
+        done: &mut std::collections::HashMap<String, FixityTable>,
+        active: &mut Vec<String>,
     ) -> Result<FixityTable> {
         if let Some(table) = done.get(name) { return Ok(table.clone()); }
         let Some((module, own)) = modules.get(name).copied() else {
@@ -304,24 +486,27 @@ pub fn export_fixity_headers<'a>(
         let mut views = Vec::new();
         let mut visible = FixityTable::new();
         for imp in &module.imports {
-            let source = publish(&imp.path.parts().join("/"), modules, external, done, active)?;
+            let raw = imp.path.parts().join("/");
+            let target = resolve_nested_fixity_target(
+                name,
+                &raw,
+                parent_map,
+                |cand| modules.contains_key(cand) || external.contains_key(cand),
+            );
+            let source = publish(&target, modules, parent_map, external, done, active)?;
             visible = visible.merge(&import_fixities(imp, &source, false));
-            views.push((imp, source));
+            views.push((imp, target, source));
         }
         visible = visible.merge(own);
         let exports: Vec<&ExportItem> = module.decls.iter().filter_map(|d| match d {
             Decl::Export(e) => Some(e.items.iter()), _ => None,
         }).flatten().collect();
-        let prelude_key = if modules.contains_key("prelude") || external.contains_key("prelude") {
-            "prelude"
-        } else {
-            "Prelude"
-        };
+        let prelude_key = "prelude";
         if name != prelude_key && exports.iter().any(|item| match item {
             ExportItem::Name(n) => is_operator_spelling(&n.text) && !visible.map.contains_key(&n.text),
             _ => false,
         }) {
-            let implicit = publish(prelude_key, modules, external, done, active)?;
+            let implicit = publish(prelude_key, modules, parent_map, external, done, active)?;
             visible = implicit.merge(&visible);
         }
         let mut surface = if exports.is_empty() { own.clone() } else { FixityTable::new() };
@@ -334,20 +519,50 @@ pub fn export_fixity_headers<'a>(
                     let parts = path.parts();
                     let qualifier = parts[..parts.len() - 1].join("/");
                     let local = parts[parts.len() - 1];
-                    for (imp, source) in &views {
-                        if import_qualifier(imp) == qualifier || imp.path.parts().join("/") == qualifier {
+                    let resolved_qual = resolve_nested_fixity_target(
+                        name,
+                        &qualifier,
+                        parent_map,
+                        |cand| modules.contains_key(cand) || external.contains_key(cand),
+                    );
+                    for (imp, target, source) in &views {
+                        if import_qualifier(imp) == qualifier
+                            || imp.path.parts().join("/") == qualifier
+                            || target == &resolved_qual
+                        {
                             if let Some(f) = import_fixities(imp, source, true).map.get(local) {
                                 surface.map.insert(local.to_string(), *f);
                             }
                         }
                     }
+                    if resolved_qual != qualifier && modules.contains_key(resolved_qual.as_str()) {
+                        let source = publish(&resolved_qual, modules, parent_map, external, done, active)?;
+                        if let Some(f) = source.map.get(local) {
+                            surface.map.insert(local.to_string(), *f);
+                        }
+                    }
                 }
                 ExportItem::Module(mod_path) => {
                     let target = mod_path.parts().join("/");
-                    for (imp, source) in &views {
-                        if imp.path.parts().join("/") == target || import_qualifier(imp) == target {
+                    let resolved_target = resolve_nested_fixity_target(
+                        name,
+                        &target,
+                        parent_map,
+                        |cand| modules.contains_key(cand) || external.contains_key(cand),
+                    );
+                    let mut matched = false;
+                    for (imp, imp_target, source) in &views {
+                        if imp.path.parts().join("/") == target
+                            || import_qualifier(imp) == target
+                            || imp_target == &resolved_target
+                        {
                             surface = surface.merge(&import_fixities(imp, source, true));
+                            matched = true;
                         }
+                    }
+                    if !matched && resolved_target != target && modules.contains_key(resolved_target.as_str()) {
+                        let source = publish(&resolved_target, modules, parent_map, external, done, active)?;
+                        surface = surface.merge(&source);
                     }
                 }
             }
@@ -357,9 +572,13 @@ pub fn export_fixity_headers<'a>(
         Ok(surface)
     }
     let mut by_name = std::collections::HashMap::new();
+    let mut parent_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut order = Vec::new();
     for pair in modules {
         let name = pair.0.name.text.as_str();
+        if let Some(p) = pair.0.parent_module.as_deref() {
+            parent_map.insert(name.to_string(), p.to_string());
+        }
         if let std::collections::hash_map::Entry::Vacant(entry) = by_name.entry(name) {
             entry.insert(pair);
             order.push(name);
@@ -367,7 +586,7 @@ pub fn export_fixity_headers<'a>(
     }
     let mut done = std::collections::HashMap::new();
     for name in order {
-        publish(name, &by_name, external, &mut done, &mut Vec::new())?;
+        publish(name, &by_name, &parent_map, external, &mut done, &mut Vec::new())?;
     }
     Ok(done)
 }
@@ -416,7 +635,7 @@ fn modifier_name(tok: &Tok) -> Option<&'static str> {
     }
 }
 
-fn token_as_ident_segment(tok: &Tok) -> Option<String> {
+pub(crate) fn token_as_ident_segment(tok: &Tok) -> Option<String> {
     match tok {
         Tok::VarId(s) | Tok::ConId(s) => Some(s.clone()),
         Tok::Module => Some("module".into()),
@@ -616,9 +835,8 @@ impl<'a> Parser<'a> {
         Ok(params)
     }
 
-    fn finish_module_decls(&mut self, mod_name: &str, decls: Vec<Decl>) -> Result<(Vec<Import>, Vec<Decl>)> {
+    fn finish_module_decls(&mut self, decls: Vec<Decl>) -> Result<(Vec<Import>, Vec<Decl>)> {
         let decls = crate::ast::splice_sig_members(decls);
-        let decls = crate::derive::expand_deriving(mod_name, decls)?;
         let decls = Self::expand_axiom_decls(decls);
         let mut imports = Vec::new();
         for d in &decls {
@@ -638,6 +856,7 @@ impl<'a> Parser<'a> {
                 attrs: Vec::new(),
                 name: Name::new("", start),
                 explicit_name: false,
+                parent_module: None,
                 params: Vec::new(),
                 imports: Vec::new(),
                 decls: Vec::new(),
@@ -690,12 +909,13 @@ impl<'a> Parser<'a> {
         } else {
             self.bump();
         }
-        let (imports, decls) = self.finish_module_decls("", raw_decls)?;
+        let (imports, decls) = self.finish_module_decls(raw_decls)?;
         Ok(Module {
             inner_attrs,
             attrs: Vec::new(),
             name: Name::new("", start),
             explicit_name: false,
+            parent_module: None,
             params,
             imports,
             decls,
@@ -721,15 +941,23 @@ impl<'a> Parser<'a> {
         }
         self.expect(&Tok::LBrace, "`{`")?;
         let inner_attrs = self.parse_inner_attr_list_impl(true)?;
+        let saved_fixities = std::mem::take(&mut self.own_fixities);
         let mut raw_decls = Vec::new();
         if !self.at(&Tok::RBrace) {
             loop {
                 if matches!(self.peek_tok(), Tok::InnerAttr { .. }) {
+                    self.own_fixities = saved_fixities;
                     return Err(self.err(
                         "module inner attribute `#![...]` must appear at the start of the module body"
                     ));
                 }
-                raw_decls.push(self.parse_declaration()?);
+                match self.parse_declaration() {
+                    Ok(d) => raw_decls.push(d),
+                    Err(e) => {
+                        self.own_fixities = saved_fixities;
+                        return Err(e);
+                    }
+                }
                 if self.at(&Tok::Semicolon) {
                     self.bump();
                     if self.at(&Tok::RBrace) {
@@ -740,6 +968,7 @@ impl<'a> Parser<'a> {
                     self.bump();
                     break;
                 } else {
+                    self.own_fixities = saved_fixities;
                     return Err(self.err(format!(
                         "expected `;` or `}}` in the module body, found {}",
                         describe(self.peek_tok())
@@ -749,13 +978,15 @@ impl<'a> Parser<'a> {
         } else {
             self.bump();
         }
+        self.own_fixities = saved_fixities;
         let mod_name = path.parts().join("/");
-        let (imports, decls) = self.finish_module_decls(&mod_name, raw_decls)?;
+        let (imports, decls) = self.finish_module_decls(raw_decls)?;
         Ok(Module {
             inner_attrs,
             attrs,
             name: Name::new(mod_name, start),
             explicit_name: true,
+            parent_module: None,
             params,
             imports,
             decls,
@@ -1795,7 +2026,7 @@ impl<'a> Parser<'a> {
     fn parse_signature(&mut self) -> Result<SigDecl> {
         let span = self.expect(&Tok::Signature, "`signature`")?.span;
         let name = self.parse_ctor_name("a signature name")?;
-        let params = self.parse_params()?;
+        let params = self.parse_params_before_block()?;
         if self.at(&Tok::Where) {
             return Err(self.err(
                 "Draft 0.3 removed `where` on `signature` declarations; indent the body block or wrap it in `{ ... }`",
@@ -1838,6 +2069,7 @@ impl<'a> Parser<'a> {
                 return Ok(SigItem::Member(Decl::TypeAlias(TypeAliasDecl {
                     name,
                     params,
+                    kind: None,
                     rhs,
                     span: tspan,
                 })));
@@ -2105,6 +2337,7 @@ impl<'a> Parser<'a> {
         let mut k = 0usize;
         while let Some(tok) = self.peek_tok_at(k) {
             match tok {
+                Tok::LBrace if self.toks[self.pos + k].virtual_ => break,
                 Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
                 Tok::RParen | Tok::RBracket | Tok::RBrace => {
                     if depth == 0 {
@@ -2119,12 +2352,16 @@ impl<'a> Parser<'a> {
                 Tok::Op(op) if op == ":" && depth == 0 && spaced_colon_span.is_none() => {
                     spaced_colon_span = Some(self.toks[self.pos + k].span);
                 }
-                Tok::Semicolon | Tok::Where | Tok::Eof if depth == 0 => break,
+                Tok::Darrow | Tok::Arrow | Tok::Dot | Tok::Semicolon | Tok::Where | Tok::Eof
+                    if depth == 0 =>
+                {
+                    break;
+                }
                 _ => {}
             }
             k += 1;
         }
-        let (name, params) = if has_explicit_name {
+        let (name, params, mut forall_binders) = if has_explicit_name {
             let nspan = self.peek().span;
             let n = match self.peek_tok().clone() {
                 Tok::VarId(s) | Tok::ConId(s) if s != "_" => {
@@ -2138,13 +2375,13 @@ impl<'a> Parser<'a> {
                     )))
                 }
             };
-            let ps = self
-                .parse_params()?
-                .into_iter()
-                .map(|b| b.name)
-                .collect::<Vec<_>>();
+            let ps = self.parse_params()?;
             self.expect_tight_colon("`:` after instance name")?;
-            (Some(n), ps)
+            if ps.iter().any(|b| b.ann.is_some() || b.is_inferred()) {
+                (Some(n), Vec::new(), ps)
+            } else {
+                (Some(n), ps.into_iter().map(|b| b.name).collect::<Vec<_>>(), Vec::new())
+            }
         } else if named {
             if let Some(cspan) = spaced_colon_span {
                 return Err(Error::at(
@@ -2157,14 +2394,31 @@ impl<'a> Parser<'a> {
                 "`named instance` requires an explicit instance name followed by `:` (e.g. `named instance my-inst: Class Type`)",
             ));
         } else {
-            (None, Vec::new())
+            (None, Vec::new(), Vec::new())
         };
-        let spec = self.parse_type()?;
-        let (ctx, target) = match spec {
-            Type::Constraint(ctx, target, _) => (ctx, *target),
-            Type::SpliceConstraint(cs_tm, target, s) => (vec![Oblig::Splice(cs_tm, s)], *target),
-            other => (Vec::new(), other),
-        };
+        let mut cur = self.parse_type()?;
+        let mut ctx = Vec::new();
+        loop {
+            match cur {
+                Type::Forall(bs, body, _) => {
+                    forall_binders.extend(bs);
+                    cur = *body;
+                }
+                Type::Constraint(cs, body, _) => {
+                    ctx.extend(cs);
+                    cur = *body;
+                }
+                Type::SpliceConstraint(cs_tm, body, s) => {
+                    ctx.push(Oblig::Splice(cs_tm, s));
+                    cur = *body;
+                }
+                other => {
+                    cur = other;
+                    break;
+                }
+            }
+        }
+        let target = cur;
         if self.at(&Tok::Where) {
             return Err(self.err(
                 "Draft 0.3 removed `where` on `instance` declarations; indent the body block or wrap it in `{ ... }`",
@@ -2273,6 +2527,7 @@ impl<'a> Parser<'a> {
             named,
             name,
             params,
+            forall_binders,
             ctx,
             target,
             methods,
@@ -2595,19 +2850,24 @@ impl<'a> Parser<'a> {
         Ok(DataDecl { name, params, kind, body, deriving, span })
     }
 
-    /// `type Alias params = Type`
+    /// `type Alias params [: Kind] = Type`
     fn parse_type_alias(&mut self) -> Result<TypeAliasDecl> {
         let span = self.expect(&Tok::TypeKw, "`type`")?.span;
         let name = self.parse_ctor_name("a type alias name")?;
         let params = self.parse_params()?;
-        if self.at(&Tok::Colon) || matches!(self.peek_tok(), Tok::Op(s) if s == ":") {
+        let kind = if self.at(&Tok::Colon) {
+            self.bump();
+            Some(self.parse_type()?)
+        } else if matches!(self.peek_tok(), Tok::Op(s) if s == ":") {
             return Err(self.err(
-                "kind signatures on `type` aliases are not supported in the bootstrap slice",
+                "kind signature colon `:` must immediately follow the `type` alias header without a space",
             ));
-        }
+        } else {
+            None
+        };
         self.expect(&Tok::Equals, "`=` in `type` alias declaration")?;
         let rhs = self.parse_type()?;
-        Ok(TypeAliasDecl { name, params, rhs, span })
+        Ok(TypeAliasDecl { name, params, kind, rhs, span })
     }
 
     /// `open data Con [(scope = package | world)] params [: Kind] [deriving ...] [| ctors ...]`
@@ -3213,8 +3473,75 @@ impl<'a> Parser<'a> {
         Ok(FixityDecl { assoc, prec, ops, span })
     }
 
+    /// Distinguish `{x [: T]}` implicit header parameter binders from an
+    /// explicit SPJ `{ item ; ... }` block body.
+    fn looks_like_implicit_param_brace(&self, before_block: bool) -> bool {
+        if !self.at(&Tok::LBrace) || self.peek().virtual_ {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut close_k = None;
+        let mut has_stmt_punct = false;
+        let mut k = 0usize;
+        while let Some(tok) = self.peek_tok_at(k) {
+            match tok {
+                Tok::LBrace => depth += 1,
+                Tok::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_k = Some(k);
+                        break;
+                    }
+                }
+                Tok::Semicolon | Tok::Equals | Tok::Pipe if depth == 1 => {
+                    has_stmt_punct = true;
+                }
+                Tok::Eof => return false,
+                _ => {}
+            }
+            k += 1;
+        }
+        let Some(close_k) = close_k else {
+            return false;
+        };
+        if has_stmt_punct {
+            return false;
+        }
+        let starts_like_binder = match self.peek_tok_at(1) {
+            Some(Tok::Erased | Tok::Own) => true,
+            Some(Tok::VarId(s)) if s != "_" => {
+                matches!(self.peek_tok_at(2), Some(Tok::RBrace | Tok::Colon))
+            }
+            _ => false,
+        };
+        if !starts_like_binder {
+            return false;
+        }
+        if before_block {
+            // A declaration that requires a body block (e.g. `signature`)
+            // cannot end immediately after an implicit binder; if `;`, `}`,
+            // `where`, or `EOF` follows `}`, `{ ... }` is the body block itself.
+            if matches!(
+                self.peek_tok_at(close_k + 1),
+                None | Some(Tok::Eof | Tok::Semicolon | Tok::RBrace | Tok::Where)
+            ) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Parameters of `data`, `codata`, `type`, `signature`, and `instance`.
     fn parse_params(&mut self) -> Result<Vec<TypeBinder>> {
+        self.parse_params_impl(false)
+    }
+
+    /// Parameters of declarations that must be followed by a `{ ... }` block.
+    fn parse_params_before_block(&mut self) -> Result<Vec<TypeBinder>> {
+        self.parse_params_impl(true)
+    }
+
+    fn parse_params_impl(&mut self, before_block: bool) -> Result<Vec<TypeBinder>> {
         let mut binders = Vec::new();
         loop {
             match self.peek_tok() {
@@ -3241,7 +3568,7 @@ impl<'a> Parser<'a> {
                 Tok::LParen => {
                     binders.push(self.parse_type_binder()?);
                 }
-                Tok::LBrace if !self.peek().virtual_ => {
+                Tok::LBrace if self.looks_like_implicit_param_brace(before_block) => {
                     binders.push(self.parse_type_binder()?);
                 }
                 _ => break,
@@ -4057,23 +4384,15 @@ impl<'a> Parser<'a> {
             }
             let mut name_parts: Vec<String> = Vec::new();
             match &inner[idx].tok {
-                Tok::VarId(s) => {
-                    name_parts.push(s.clone());
-                    idx += 1;
-                }
-                Tok::ConId(s) => {
+                Tok::VarId(s) | Tok::ConId(s) => {
+                    let started_upper = matches!(inner[idx].tok, Tok::ConId(_));
                     name_parts.push(s.clone());
                     idx += 1;
                     while idx + 1 < inner.len() && matches!(inner[idx].tok, Tok::QualSlash) {
                         match &inner[idx + 1].tok {
-                            Tok::ConId(seg) => {
+                            Tok::ConId(seg) | Tok::VarId(seg) => {
                                 name_parts.push(seg.clone());
                                 idx += 2;
-                            }
-                            Tok::VarId(v) => {
-                                name_parts.push(v.clone());
-                                idx += 2;
-                                break;
                             }
                             _ => {
                                 return Err(Error::at(
@@ -4083,7 +4402,7 @@ impl<'a> Parser<'a> {
                             }
                         }
                     }
-                    if name_parts.len() < 2 {
+                    if started_upper && name_parts.len() < 2 {
                         return Err(Error::at(
                             inner[idx - 1].span,
                             format!("expected a lemma or hypothesis name inside `by {tactic} [...]`"),
@@ -4097,7 +4416,7 @@ impl<'a> Parser<'a> {
                     ));
                 }
             }
-            let full = name_parts.join(".");
+            let full = name_parts.join("/");
             items.push(if rev { format!("<-{full}") } else { full });
             if idx < inner.len() {
                 if matches!(inner[idx].tok, Tok::Comma) {
@@ -4706,16 +5025,16 @@ impl<'a> Parser<'a> {
         }
         if self.at(&Tok::LBracket) {
             let save = self.pos;
-            if let Ok(ty) = self.parse_type_atom() {
-                return Ok(TypeArg::Ty(ty));
-            }
-            self.pos = save;
             if let Ok(row) = self.parse_effect_row() {
                 return Ok(TypeArg::Ty(Type::Comp(
                     row,
                     Box::new(Type::Unit(span)),
                     span,
                 )));
+            }
+            self.pos = save;
+            if let Ok(ty) = self.parse_type_atom() {
+                return Ok(TypeArg::Ty(ty));
             }
             self.pos = save;
         }
@@ -4740,7 +5059,67 @@ impl<'a> Parser<'a> {
                         loop {
                             let name = self.parse_value_name()?;
                             self.expect(&Tok::Equals, "`=` in named supply")?;
-                            let value = self.parse_term()?;
+                            let rhs_span = self.peek().span;
+                            let save = self.pos;
+                            let row_opt = if self.at(&Tok::LBracket) {
+                                let r = self.parse_effect_row().ok().filter(|_| self.at(&Tok::Comma) || self.at(&Tok::RBrace));
+                                let row_end = self.pos;
+                                self.pos = save;
+                                r.map(|row| (Type::Comp(row, Box::new(Type::Unit(rhs_span)), rhs_span), row_end))
+                            } else {
+                                None
+                            };
+                            let term_res = self.parse_term();
+                            let term_end = self.pos;
+                            let term_ok = term_res
+                                .as_ref()
+                                .ok()
+                                .filter(|_| self.at(&Tok::Comma) || self.at(&Tok::RBrace))
+                                .map(|t| (t.clone(), term_end));
+                            self.pos = save;
+                            let type_res = self.parse_type();
+                            let type_end = self.pos;
+                            let type_ok = type_res
+                                .as_ref()
+                                .ok()
+                                .filter(|_| self.at(&Tok::Comma) || self.at(&Tok::RBrace))
+                                .map(|ty| (ty.clone(), type_end));
+                            let value = if let Some((row_ty, row_end)) = row_opt {
+                                self.pos = row_end;
+                                if let Some((tm, _)) = term_ok {
+                                    CapSupplyVal::Both(tm, row_ty)
+                                } else {
+                                    CapSupplyVal::Type(row_ty)
+                                }
+                            } else {
+                                match (term_ok, type_ok) {
+                                    (Some((tm, end)), Some((ty, _))) => {
+                                        self.pos = end;
+                                        CapSupplyVal::Both(tm, ty)
+                                    }
+                                    (Some((tm, end)), None) => {
+                                        self.pos = end;
+                                        CapSupplyVal::Term(tm)
+                                    }
+                                    (None, Some((ty, end))) => {
+                                        self.pos = end;
+                                        CapSupplyVal::Type(ty)
+                                    }
+                                    (None, None) => {
+                                        match (term_res, type_res) {
+                                            (Err(e), Err(_)) => return Err(e),
+                                            (Ok(tm), _) => {
+                                                self.pos = term_end;
+                                                CapSupplyVal::Term(tm)
+                                            }
+                                            (Err(_), Ok(ty)) => {
+                                                self.pos = type_end;
+                                                CapSupplyVal::Type(ty)
+                                            }
+                                        }
+                                    }
+                                }
+                            };
                             supplies.push((name, value));
                             if self.at(&Tok::Comma) {
                                 self.bump();
@@ -5447,7 +5826,7 @@ impl<'a> Parser<'a> {
         self.expect(&Tok::With, "`with` after the handled computation")?;
         if self.starts_slash_con_path() || matches!(self.peek_tok(), Tok::ConId(_)) {
             let save = self.pos;
-            if let Ok(handler) = self.parse_inline_handler(span) {
+            if let Some(handler) = self.parse_inline_handler(span)? {
                 return Ok(Term::Handle(Box::new(handled), Box::new(handler), span));
             }
             self.pos = save;
@@ -5500,23 +5879,27 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    fn parse_inline_handler(&mut self, span: Span) -> Result<Term> {
-        let effect = self.parse_con_path()?;
+    fn parse_inline_handler(&mut self, span: Span) -> Result<Option<Term>> {
+        let Ok(effect) = self.parse_con_path() else {
+            return Ok(None);
+        };
         let (region, type_arg) = match self.peek_tok().clone() {
-            Tok::VarId(s) if s != "_" => {
+            Tok::VarId(s) if s != "_" && !matches!(self.peek_tok_at(1), Some(Tok::QualSlash)) => {
                 let sp = self.peek().span;
                 self.bump();
                 let n = Name::new(s, sp);
                 (Some(n.clone()), Some(Type::Var(n, sp)))
             }
-            Tok::ConId(_) | Tok::LParen => {
-                let ty = self.parse_type_atom()?;
+            Tok::VarId(_) | Tok::ConId(_) | Tok::LParen => {
+                let Ok(ty) = self.parse_type_atom() else {
+                    return Ok(None);
+                };
                 (None, Some(ty))
             }
             _ => (None, None),
         };
         if !self.at(&Tok::LBrace) {
-            return Err(self.err("expected handler clause block after effect label"));
+            return Ok(None);
         }
         // Distinguish explicit `{ a = 1 }` record literal from `{ op ... -> ... }` handler block.
         if !self.peek().virtual_ {
@@ -5537,7 +5920,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                     Tok::Equals if depth == 1 => {
-                        return Err(self.err("record constructor argument, not inline handler"));
+                        return Ok(None);
                     }
                     Tok::Eof => break,
                     _ => {}
@@ -5545,10 +5928,10 @@ impl<'a> Parser<'a> {
                 k += 1;
             }
             if !saw_handler_kw_or_arrow {
-                return Err(self.err("not an inline handler block"));
+                return Ok(None);
             }
         }
-        self.parse_handler_clauses(span, effect, region, type_arg)
+        self.parse_handler_clauses(span, effect, region, type_arg).map(Some)
     }
 
     /// `handler L [r | T] { [return p -> e;] op pats [resume k] -> e }`.
@@ -5606,7 +5989,17 @@ impl<'a> Parser<'a> {
                     }
                     p.bump();
                     let kspan = p.peek().span;
-                    let k = p.parse_value_name()?;
+                    let k = match p.peek_tok() {
+                        Tok::Underscore => {
+                            p.bump();
+                            Name::new("_", kspan)
+                        }
+                        Tok::VarId(s) if s == "_" => {
+                            p.bump();
+                            Name::new("_", kspan)
+                        }
+                        _ => p.parse_value_name()?,
+                    };
                     resume = Some(Name::new(k.text, kspan));
                 } else {
                     pats.push(p.parse_atomic_pattern()?);
@@ -5988,6 +6381,30 @@ impl<'a> Parser<'a> {
         false
     }
 
+    fn at_effect_row_in_brackets(&self) -> bool {
+        if !self.at(&Tok::LBracket) {
+            return false;
+        }
+        let mut depth = 1usize;
+        let mut k = 1usize;
+        while let Some(tok) = self.peek_tok_at(k) {
+            match tok {
+                Tok::LBracket | Tok::LParen | Tok::LBrace => depth += 1,
+                Tok::RBracket | Tok::RParen | Tok::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return false;
+                    }
+                }
+                Tok::DotDot if depth == 1 => return true,
+                Tok::Eof => return false,
+                _ => {}
+            }
+            k += 1;
+        }
+        false
+    }
+
     fn parse_type_without_on_stop(&mut self) -> Result<Type> {
         let prev = self.stop_at_on;
         self.stop_at_on = false;
@@ -6112,6 +6529,10 @@ impl<'a> Parser<'a> {
                 })
             }
             Tok::LBracket => {
+                if self.at_effect_row_in_brackets() {
+                    let row = self.parse_effect_row()?;
+                    return Ok(Type::Comp(row, Box::new(Type::Unit(span)), span));
+                }
                 self.bump();
                 let mut items = Vec::new();
                 if !self.at(&Tok::RBracket) {
@@ -6530,6 +6951,11 @@ fn resolve_module(m: &mut Module, fix: &FixityTable) -> Result<()> {
 }
 
 fn resolve_inst_decl(inst: &mut InstDecl, fix: &FixityTable) -> Result<()> {
+    for b in &mut inst.forall_binders {
+        if let Some(ann) = &mut b.ann {
+            resolve_type(ann, fix)?;
+        }
+    }
     for c in &mut inst.ctx {
         match c {
             Oblig::Class(c) => {
@@ -7080,7 +7506,12 @@ fn resolve_term(t: &mut Term, fix: &FixityTable) -> Result<()> {
         Term::CapApply { head, supplies, .. } => {
             resolve_term(head, fix)?;
             for (_, x) in supplies {
-                resolve_term(x, fix)?;
+                if let Some(tm) = x.as_term_mut() {
+                    resolve_term(tm, fix)?;
+                }
+                if let Some(ty) = x.as_type_mut() {
+                    resolve_type(ty, fix)?;
+                }
             }
         }
         Term::SeqOp(_, _) => {}
@@ -8318,7 +8749,7 @@ mod tests {
     #[ignore = "M2: seed/prelude is Draft 0.2 until M2"]
     fn parses_the_prelude() {
         let family = crate::driver::parse_prelude(&[]).expect("parse family");
-        let m = family.modules.iter().find(|m| m.name.text == "Prelude").unwrap();
+        let m = family.modules.iter().find(|m| m.name.text == "prelude").unwrap();
         let exports = m.decls.iter().filter(|d| matches!(d, Decl::Export(_))).count();
         assert!(exports >= 20, "expected the curated export surface, got {exports}");
     }
@@ -8703,6 +9134,190 @@ module core/io
                 parse(src).is_err(),
                 "case {i} should be rejected in Draft 0.3: {src}"
             );
+        }
+    }
+
+    #[test]
+    fn path_derived_implicit_root_and_parameterized_unnamed_module() {
+        let bare_toks = crate::layout::layout(
+            crate::lexer::lex("id: a -> a\nid x = x\n").unwrap(),
+        )
+        .unwrap();
+        let bare = parse_modules_with_root(
+            &bare_toks,
+            "data/list",
+            &FixityTable::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(bare.modules.len(), 1);
+        assert_eq!(bare.modules[0].name.text, "data/list");
+        assert_eq!(bare.modules[0].parent_module, None);
+
+        let param_toks = crate::layout::layout(
+            crate::lexer::lex("module (a: Type)\nid: a -> a\nid x = x\n").unwrap(),
+        )
+        .unwrap();
+        let param = parse_modules_with_root(
+            &param_toks,
+            "algebra/group",
+            &FixityTable::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(param.modules.len(), 1);
+        assert_eq!(param.modules[0].name.text, "algebra/group");
+        assert_eq!(param.modules[0].params.len(), 1);
+        assert_eq!(param.modules[0].parent_module, None);
+    }
+
+    #[test]
+    fn nested_submodules_flatten_recursively_and_inherit_fixities_top_down() {
+        let src = "\
+module data/bytes
+  infixl 6 <+>
+  (<+>) a b = a
+  module word
+    infixr 7 <*>
+    (<*>) a b = b
+    child-val = (1 <+> 2) <*> 3
+    module le
+      grand-val = (1 <+> 2) <*> 3
+";
+        let toks = crate::layout::layout(crate::lexer::lex(src).unwrap()).unwrap();
+        let parsed = parse_modules_with_root(
+            &toks,
+            "data/bytes",
+            &FixityTable::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(parsed.modules.len(), 3);
+        assert_eq!(parsed.modules[0].name.text, "data/bytes");
+        assert_eq!(parsed.modules[0].parent_module, None);
+        assert_eq!(parsed.modules[1].name.text, "data/bytes/word");
+        assert_eq!(parsed.modules[1].parent_module.as_deref(), Some("data/bytes"));
+        assert_eq!(parsed.modules[2].name.text, "data/bytes/word/le");
+        assert_eq!(parsed.modules[2].parent_module.as_deref(), Some("data/bytes/word"));
+
+        // Parent's fixity does not include child's `<*>`.
+        assert_eq!(parsed.fixities["data/bytes"].get("<+>"), Some((Assoc::Left, 6)));
+        assert_eq!(parsed.fixities["data/bytes"].get("<*>"), None);
+        assert_eq!(parsed.fixities["data/bytes/word"].get("<+>"), Some((Assoc::Left, 6)));
+        assert_eq!(parsed.fixities["data/bytes/word"].get("<*>"), Some((Assoc::Right, 7)));
+        assert_eq!(parsed.fixities["data/bytes/word/le"].get("<*>"), Some((Assoc::Right, 7)));
+
+        // Child fixity must NOT leak into parent body.
+        let leak = "\
+module data/bytes
+  module word
+    infixr 7 <*>
+    (<*>) a b = b
+  bad = 1 <*> 2
+";
+        let leak_toks = crate::layout::layout(crate::lexer::lex(leak).unwrap()).unwrap();
+        assert!(parse_modules_with_root(
+            &leak_toks,
+            "data/bytes",
+            &FixityTable::new(),
+            &std::collections::HashMap::new(),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn m1_2a_derive_generic_inside_implicit_root_and_nested_child_uses_full_slash_path() {
+        let src = "\
+#[derive(Generic, Show)]
+data TopModel
+  | MkTop Int
+
+module child
+  #[derive(Generic, Show)]
+  data ChildModel
+    | MkChild Int
+";
+        let toks = crate::layout::layout(crate::lexer::lex(src).unwrap()).unwrap();
+        let parsed = parse_modules_with_root(
+            &toks,
+            "parent",
+            &FixityTable::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(parsed.modules.len(), 2);
+        let top = &parsed.modules[0];
+        let child = &parsed.modules[1];
+        assert_eq!(top.name.text, "parent");
+        assert_eq!(child.name.text, "parent/child");
+
+        // Verify injected imports use Draft 0.3 lowercase slash module paths.
+        let top_imps: Vec<String> = top.imports.iter().map(|i| i.path.parts().join("/")).collect();
+        assert!(top_imps.contains(&"data/generic".to_string()), "{top_imps:?}");
+        assert!(top_imps.contains(&"text/show".to_string()), "{top_imps:?}");
+        assert!(top_imps.contains(&"data/string".to_string()), "{top_imps:?}");
+
+        let child_imps: Vec<String> = child.imports.iter().map(|i| i.path.parts().join("/")).collect();
+        assert!(child_imps.contains(&"data/generic".to_string()), "{child_imps:?}");
+        assert!(child_imps.contains(&"text/show".to_string()), "{child_imps:?}");
+        assert!(child_imps.contains(&"data/string".to_string()), "{child_imps:?}");
+
+        // Verify `derive_generic` recorded `"parent"` and `"parent/child"` (not `""` or `"child"`).
+        let child_rendered = format!("{:?}", child.decls);
+        assert!(
+            child_rendered.contains("\"parent/child\""),
+            "expected DatatypeInfo to embed \"parent/child\", got: {child_rendered}"
+        );
+        let top_rendered = format!("{:?}", top.decls);
+        assert!(
+            top_rendered.contains("\"parent\""),
+            "expected DatatypeInfo to embed \"parent\", got: {top_rendered}"
+        );
+    }
+
+    #[test]
+    fn spj_brace_signature_parses_single_and_multi_methods_and_implicit_binder() {
+        let src = "\
+signature Eq a { eq: a -> a -> Bool }
+signature Ord a { cmp: a -> a -> Int ; lt: a -> a -> Bool }
+signature Scoped {r: Region} a { touch: a -> Int }
+";
+        let toks = crate::layout::layout(crate::lexer::lex(src).unwrap()).unwrap();
+        let parsed = parse_modules_with_root(
+            &toks,
+            "Demo",
+            &FixityTable::new(),
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(parsed.modules.len(), 1);
+        let decls = &parsed.modules[0].decls;
+        assert_eq!(decls.len(), 3);
+        match &decls[0] {
+            Decl::Signature(s) => {
+                assert_eq!(s.name.text, "Eq");
+                assert_eq!(s.params.len(), 1);
+                assert_eq!(s.methods.len(), 1);
+                assert_eq!(s.methods[0].0.text, "eq");
+            }
+            other => panic!("expected Signature Eq, got {other:?}"),
+        }
+        match &decls[1] {
+            Decl::Signature(s) => {
+                assert_eq!(s.name.text, "Ord");
+                assert_eq!(s.methods.len(), 2);
+            }
+            other => panic!("expected Signature Ord, got {other:?}"),
+        }
+        match &decls[2] {
+            Decl::Signature(s) => {
+                assert_eq!(s.name.text, "Scoped");
+                assert_eq!(s.params.len(), 2);
+                assert_eq!(s.params[0].name.text, "r");
+                assert_eq!(s.methods.len(), 1);
+                assert_eq!(s.methods[0].0.text, "touch");
+            }
+            other => panic!("expected Signature Scoped, got {other:?}"),
         }
     }
 }

@@ -883,8 +883,8 @@ impl Checker {
                 if let Err(m) = self.uni.unify(&list_val, &zval) {
                     return Some(Err(Error::at(*lspan, m)));
                 }
-                let nil_gid = GlobalId(format!("{}.Nil", "Data.Core").into());
-                let cons_gid = GlobalId(format!("{}.Cons", "Data.Core").into());
+                let nil_gid = GlobalId(format!("{}.Nil", "data/core").into());
+                let cons_gid = GlobalId(format!("{}.Cons", "data/core").into());
                 let mut acc = ECore::Ctor(nil_gid, vec![elem_carrier.clone()]);
                 for ic in item_cores.into_iter().rev() {
                     acc = app_spine(
@@ -1235,11 +1235,11 @@ impl Checker {
                     let opt_ty = Ty::Adt(crate::known::OPTION.into(), vec![same_ty.clone()]);
                     let refl_core = ECore::Ctor(GlobalId("<builtin>.Refl".into()), vec![self.uni.zonk(&v1)]);
                     let some_core = app_spine(
-                        ECore::Ctor(GlobalId(format!("{}.Some", "Data.Core").into()), vec![same_ty.clone()]),
+                        ECore::Ctor(GlobalId(format!("{}.Some", "data/core").into()), vec![same_ty.clone()]),
                         vec![refl_core],
                     );
                     let none_core = ECore::Ctor(
-                        GlobalId(format!("{}.None", "Data.Core").into()),
+                        GlobalId(format!("{}.None", "data/core").into()),
                         vec![same_ty],
                     );
                     let branch = ECore::If(
@@ -1296,7 +1296,7 @@ impl Checker {
                                 .iter()
                                 .map(|q| q.text.as_str())
                                 .collect::<Vec<_>>()
-                                .join("."),
+                                .join("/"),
                         )
                     };
                     if let Ok(v) = self.lookup_value(qual_str.as_deref(), &vp.name.text) {
@@ -1441,7 +1441,7 @@ impl Checker {
                                 CBranch::new(ECore::Bool(true)),
                             );
                             let res_val = self.uni.zonk(&Ty::Adt(
-                                format!("{}Data.Bool.not", crate::promote::PROMOTED_FN_PREFIX).into(),
+                                format!("{}data/bool.not", crate::promote::PROMOTED_FN_PREFIX).into(),
                                 vec![av],
                             ));
                             Ok((core, Ty::Adt("Sing".into(), vec![Ty::Bool, res_val])))
@@ -1528,7 +1528,7 @@ impl Checker {
                             .iter()
                             .map(|q| q.text.as_str())
                             .collect::<Vec<_>>()
-                            .join("."),
+                            .join("/"),
                     )
                 };
                 let pfn = self.lookup_promoted_fn(qual_str.as_deref(), &vp.name.text, span).ok().flatten()?;
@@ -1921,7 +1921,7 @@ impl Checker {
                                     *span,
                                     format!(
                                         "constructor {} expects {} field patterns, got {}",
-                                        p.parts().join("."),
+                                        p.parts().join("/"),
                                         arity,
                                         args.len()
                                     ),

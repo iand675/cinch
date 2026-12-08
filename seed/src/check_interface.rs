@@ -35,12 +35,17 @@ struct InterfaceIndexScope {
 
 /// Preserve written usage in portable arrow syntax after the signature has been checked.
 fn interface_arrow(mult: Option<&ast::Name>, checked: Option<Mult>, effects: &str) -> Option<String> {
+    let eff = if effects.is_empty() {
+        String::new()
+    } else {
+        format!(" {effects}")
+    };
     match mult {
-        None => Some(format!("->{effects}")),
+        None => Some(format!("->{eff}")),
         Some(name) => {
             let usage = Mult::parse(&name.text)?;
             if checked.is_some_and(|actual| actual != usage) { return None }
-            Some(format!("{} ->{effects}", usage.spelling()?))
+            Some(format!("{} ->{eff}", usage.spelling()?))
         }
     }
 }
@@ -167,6 +172,7 @@ impl Checker {
     fn source_contract_kind(&self, kind: &ast::Type) -> Option<ParamKind> {
         match kind {
             ast::Type::Con(path, _) if path.parts().as_slice() == ["Type"] => Some(ParamKind::Type),
+            ast::Type::Con(path, _) if path.parts().as_slice() == ["Row"] => Some(ParamKind::Row),
             ast::Type::Fun { arg, res, mult: None, .. }
                 if !matches!(res.as_ref(), ast::Type::Comp(..))
                     && matches!(self.source_contract_kind(arg), Some(ParamKind::Type)) => {
@@ -197,10 +203,18 @@ impl Checker {
         self.remember_source_scheme(module, name, source, scheme, inherited, None, false);
     }
 
-    fn remember_interface_instance(&mut self, source: &ast::InstDecl, info: &InstanceInfo, notes: &[(String, ParamKind)]) {
+    fn remember_interface_instance(&mut self, source: &ast::InstDecl, info: &InstanceInfo, resolved: &ResolvedInstanceHeader) {
         // Conditional method preconditions and module arguments must not
         // disappear when an instance is imported as a dictionary factory.
-        if !info.base && info.params.is_empty() && info.ctx.is_empty() && !info.method_contracts.is_empty() {
+        if !info.base
+            && info.params.is_empty()
+            && info.val_params.is_empty()
+            && info.prop_params.is_empty()
+            && info.row_params.is_empty()
+            && info.region_params.is_empty()
+            && info.ctx.is_empty()
+            && !info.method_contracts.is_empty()
+        {
             let head = Scheme::mono(Ty::Adt(info.target.class.clone().into(), info.target.args.clone()));
             self.remember_source_scheme(&info.module, &format!("@conditional-head:{}", info.name),
                 &source.target, &head, &[], None, true);
@@ -209,20 +223,20 @@ impl Checker {
             || info.ctx.iter().any(|c| matches!(c, InstCtx::Oblig(_))) { return }
         let mut scheme = Scheme::mono(Ty::Adt(info.target.class.clone().into(), info.target.args.clone()));
         scheme.params = info.params.clone();
+        scheme.con_params = resolved.con_params.clone();
+        scheme.val_params = info.val_params.clone();
+        scheme.prop_params = info.prop_params.clone();
+        scheme.row_params = info.row_params.clone();
+        scheme.region_params = info.region_params.clone();
+        scheme.quantifiers = resolved.quantifiers.clone();
         scheme.ctx = InstCtx::dicts(&info.ctx);
-        for parameter in &source.params {
-            match self.resolve_binder_kind(&parameter.text, None, notes, parameter.span) {
-                Ok(ParamKind::Type) => {},
-                Ok(ParamKind::Con(arity)) => scheme.con_params.push((parameter.text.clone().into(), arity)),
-                _ => return,
-            }
-        }
-        let binders = source.params.iter().map(|name| ast::TypeBinder {
-            name: name.clone(), ann: None, specificity: ast::Specificity::Specified,
-        }).collect::<Vec<_>>();
-        let ty = ast::Type::Constraint(source.ctx.clone(), Box::new(source.target.clone()), source.span);
+        let ty = if source.ctx.is_empty() {
+            source.target.clone()
+        } else {
+            ast::Type::Constraint(source.ctx.clone(), Box::new(source.target.clone()), source.span)
+        };
         self.remember_source_scheme(&info.module, &format!("@instance:{}", info.name),
-            &ty, &scheme, &binders, None, true);
+            &ty, &scheme, &resolved.binders, None, true);
     }
 
     fn checked_conditional_method(
@@ -249,24 +263,61 @@ impl Checker {
         let mut references = std::collections::BTreeSet::new();
         let mut vars = Vec::new();
         let Some(mut prefix) = self.resolved_binders(inherited, scheme, &mut vars) else { return };
-        // Regions inferred from a latent row need binders too, even when
-        // the surface signature omitted an explicit forall (notably main).
-        let mut explicit: Vec<String> = inherited.iter().map(|b| b.name.text.clone()).collect();
-        let mut outer = source;
-        loop {
-            match outer {
-                ast::Type::Forall(binders, body, _) => {
-                    explicit.extend(binders.iter().map(|b| b.name.text.clone()));
-                    outer = body;
+        if Self::has_explicit_top_forall(source) {
+            // Regions inferred from a latent row need binders too, even when
+            // the surface signature omitted an explicit forall (notably main).
+            let mut explicit: Vec<String> = inherited.iter().map(|b| b.name.text.clone()).collect();
+            let mut outer = source;
+            loop {
+                match outer {
+                    ast::Type::Forall(binders, body, _) => {
+                        explicit.extend(binders.iter().map(|b| b.name.text.clone()));
+                        outer = body;
+                    }
+                    ast::Type::Constraint(_, body, _) => outer = body,
+                    _ => break,
                 }
-                ast::Type::Constraint(_, body, _) => outer = body,
-                _ => break,
             }
-        }
-        for region in &scheme.region_params {
-            if !explicit.contains(region) {
-                prefix.push(format!("{{{region} :: Region}}"));
-                vars.push(region.clone().to_string());
+            for region in &scheme.region_params {
+                if !explicit.contains(region) {
+                    prefix.push(format!("{{{region}: Region}}"));
+                    vars.push(region.clone().to_string());
+                }
+            }
+        } else {
+            let synced;
+            let qs = if scheme.quantifiers.is_empty() {
+                synced = scheme.clone().sync_legacy_quantifiers();
+                &synced.quantifiers
+            } else {
+                &scheme.quantifiers
+            };
+            for q in qs {
+                let qname = &q.name;
+                if vars.contains(qname) {
+                    continue;
+                }
+                let kind = match q.slot {
+                    crate::types::QuantSlot::Region(_) => "Region".to_string(),
+                    crate::types::QuantSlot::Row(_) => "Row".to_string(),
+                    crate::types::QuantSlot::Prop(_) => "Prop".to_string(),
+                    crate::types::QuantSlot::Val(i) => match scheme.val_params.get(i).map(|(_, c)| c) {
+                        Some(ty @ (Ty::Nat | Ty::Int | Ty::Bytes)) => ty.to_string(),
+                        _ => return,
+                    },
+                    crate::types::QuantSlot::Con(i) => {
+                        let arity = scheme.con_params.get(i).map(|(_, n)| *n).unwrap_or(0);
+                        vec!["Type"; arity + 1].join(" -> ")
+                    }
+                    crate::types::QuantSlot::Type(_) => "Type".to_string(),
+                    crate::types::QuantSlot::Idx(_) => return,
+                };
+                prefix.push(if q.specificity == crate::types::Specificity::Inferred {
+                    format!("{{{qname}: {kind}}}")
+                } else {
+                    format!("({qname}: {kind})")
+                });
+                vars.push(qname.clone());
             }
         }
         let mut context = Vec::new();
@@ -277,7 +328,7 @@ impl Checker {
             let args = class.params.iter().map(|p| format!(" {p}")).collect::<String>();
             let mut binder = "dict".to_string();
             while scheme.ctx.iter().skip(1).any(|(name, _)| name == &binder) { binder.push('_'); }
-            context.push(format!("{binder} :: {}.{}{args}", class.module, class.name));
+            context.push(format!("{binder}: {}.{}{args}", class.module, class.name));
         }
         // Hoist the scheme's outer binders and contexts into one forall.
         // A method's inherited parameters must not create a nested forall.
@@ -292,6 +343,11 @@ impl Checker {
                 ast::Type::Constraint(bounds, next, _) => {
                     for bound in bounds {
                         match bound {
+                            ast::Oblig::Class(bound)
+                                if bound.name.is_none() && self.lookup_sig(&bound.class).is_err() =>
+                            {
+                                predicate_count += 1;
+                            }
                             ast::Oblig::Class(bound) => {
                                 let Some(class) = self.resolved_source_constraint(bound, scheme, &vars, &mut references) else { return };
                                 context.push(class);
@@ -325,7 +381,13 @@ impl Checker {
             DefinitionInstanceHeader { class: class.to_owned(), target: text.clone(), context: context.clone() }
         });
         let render = |mut body| {
-            if !context.is_empty() { body = format!("using ({}) => {body}", context.join(", ")); }
+            if !context.is_empty() {
+                if context.len() == 1 && !context[0].contains(": ") {
+                    body = format!("{} => {body}", context[0]);
+                } else {
+                    body = format!("({}) => {body}", context.join(", "));
+                }
+            }
             if !prefix.is_empty() { body = format!("forall {}. {body}", prefix.join(" ")); }
             body
         };
@@ -341,8 +403,10 @@ impl Checker {
         references: &mut std::collections::BTreeSet<(String, String)>,
     ) -> Option<String> {
         let app = self.resolved_source_class_application(&bound.class, &bound.args, scheme, vars, references)?;
-        let cname = bound.name.as_ref().map(|n| n.text.as_str()).unwrap_or("_");
-        Some(format!("{cname} :: {app}"))
+        match bound.name.as_ref() {
+            Some(n) => Some(format!("{}: {app}", n.text)),
+            None => Some(app),
+        }
     }
 
     fn resolved_source_class_type(
@@ -363,12 +427,20 @@ impl Checker {
     ) -> Option<String> {
         let class = self.lookup_sig(path).ok()?;
         if class.module == "<builtin>" {
-            // Io is a kernel capability, not a nominal declaration in an
-            // imaginary module. Region arguments must retain their kind.
-            if class.name != "Io" || arguments.len() != 1 { return None }
-            let ast::Type::Var(region, _) = &arguments[0] else { return None };
-            return (vars.contains(&region.text) && scheme.region_params.contains(&region.text))
-                .then(|| format!("Io {}", region.text));
+            // Runtime capability and compiler-checked row properties are builtin.
+            if arguments.len() != 1 { return None }
+            if class.name == "Runtime" {
+                let ast::Type::Var(region, _) = &arguments[0] else { return None };
+                return (vars.contains(&region.text) && scheme.region_params.contains(&region.text))
+                    .then(|| format!("Runtime {}", region.text));
+            }
+            if matches!(class.name.as_str(), "Direct" | "Concurrent" | "ParSafe") {
+                if let ast::Type::Var(row_var, _) = &arguments[0] {
+                    return (vars.contains(&row_var.text) && scheme.row_params.contains(&row_var.text))
+                        .then(|| format!("{} {}", class.name, row_var.text));
+                }
+            }
+            return None;
         }
         if class.param_kinds.iter()
             .any(|k| !matches!(k, ParamKind::Type | ParamKind::Con(_))) { return None }
@@ -395,7 +467,7 @@ impl Checker {
                     let arity = scheme.con_params.iter().find(|(n, _)| n == name).map(|(_, n)| *n).unwrap_or(0);
                     vec!["Type"; arity + 1].join(" -> ")
                 } else { return None };
-            out.push(if binder.is_inferred() { format!("{{{name} :: {kind}}}") } else { format!("({name} :: {kind})") });
+            out.push(if binder.is_inferred() { format!("{{{name}: {kind}}}") } else { format!("({name}: {kind})") });
             vars.push(name.clone());
         }
         Some(out)
@@ -408,10 +480,10 @@ impl Checker {
         Some(match source {
             ast::Type::Con(path, _) => {
                 let parts = path.parts();
-                let name = parts.join(".");
+                let name = parts.join("/");
                 if parts.len() == 1 && vars.contains(&name) { name }
                 else if parts.as_slice() == ["->"] { "(->)".to_string() }
-                else if parts.as_slice() == ["Io"] { "Io".to_string() }
+                else if parts.as_slice() == ["Runtime"] { "Runtime".to_string() }
                 else if parts.len() == 1 && (Scalar::parse(&name).is_some()
                     || matches!(name.as_str(), "Int" | "Nat" | "Bool" | "Unit" | "Bytes" | "Sym" | "Array" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell" | "Later")) { name }
                 else {
@@ -466,8 +538,13 @@ impl Checker {
                     ast::Type::Comp(row, inner, _) => (self.resolved_kernel_effect_row(row, scheme, &bound)?, inner.as_ref()),
                     other => (String::new(), other),
                 };
-                format!("(({} :: {}) {} {})", name.text, domain, interface_arrow(mult.as_deref(), None, &effects)?,
+                format!("(({}: {}) {} {})", name.text, domain, interface_arrow(mult.as_deref(), None, &effects)?,
                     self.resolved_source_type(result, scheme, &bound, references, display)?)
+            }
+            ast::Type::Comp(row, inner, _) => {
+                let effects = self.resolved_kernel_effect_row(row, scheme, vars)?;
+                let inner_text = self.resolved_source_type(inner, scheme, vars, references, display)?;
+                format!("({effects} {inner_text})")
             }
             ast::Type::Unit(_) => "()".to_string(),
             ast::Type::Tuple(items, _) => format!("({})", items.iter()
@@ -488,7 +565,11 @@ impl Checker {
                     ctx.push(self.resolved_source_constraint(c, scheme, vars, references)?);
                 }
                 let inner = self.resolved_source_type(body, scheme, vars, references, display)?;
-                format!("(using ({}) => {inner})", ctx.join(", "))
+                if ctx.len() == 1 && !ctx[0].contains(": ") {
+                    format!("({} => {inner})", ctx[0])
+                } else {
+                    format!("(({}) => {inner})", ctx.join(", "))
+                }
             }
             // Preserve the display contract, with an explicit refusal in
             // the consumer, rather than erasing an unsupported obligation.
@@ -541,7 +622,7 @@ impl Checker {
                 crate::types::RowTail::Rigid(actual)
                     if source.labels.is_empty() && checked.labels.is_empty()
                         && actual.as_str() == tail.text && vars.contains(&tail.text)
-                        && scheme.row_params.contains(&tail.text) => Some(format!("{{|{actual}}}")),
+                        && scheme.row_params.contains(&tail.text) => Some(format!("[..{actual}]")),
                 _ => None,
             };
         }
@@ -587,7 +668,7 @@ impl Checker {
             None => head,
         }).collect();
         labels.sort();
-        Some(format!("{{{}}}", labels.join(", ")))
+        Some(format!("[{}]", labels.join(", ")))
     }
 
     fn resolved_checked_effect_row(
@@ -652,12 +733,12 @@ impl Checker {
                 let [name] = parts.as_slice() else { return None };
                 if head != *name { return None }
                 match (*name, arguments.as_slice()) {
-                    ("IO" | "Mut" | "Async" | "Cancel" | "Eval", [region])
+                    ("IO" | "Fs" | "Net" | "Clock" | "Mut" | "Async" | "Cancel" | "Eval", [region])
                         if vars.contains(&region.text) && scheme.region_params.contains(&region.text) => {
                         declared_heads.push(head);
                         labels.push(format!("{name} {}", region.text));
                     }
-                    ("Diverge" | "Blocking" | "MVar" | "Channel" | "STM", []) => {
+                    ("Blocking" | "MVar" | "Channel" | "STM", []) => {
                         declared_heads.push(head);
                         labels.push((*name).to_string());
                     }
@@ -679,9 +760,9 @@ impl Checker {
         labels.sort();
         labels.dedup();
         match tail_str {
-            None => Some(format!("{{{}}}", labels.join(", "))),
-            Some(tail) if labels.is_empty() => Some(format!("{{|{tail}}}")),
-            Some(tail) => Some(format!("{{{} | {tail}}}", labels.join(", "))),
+            None => Some(format!("[{}]", labels.join(", "))),
+            Some(tail) if labels.is_empty() => Some(format!("[..{tail}]")),
+            Some(tail) => Some(format!("[{}, ..{tail}]", labels.join(", "))),
         }
     }
 
@@ -695,7 +776,8 @@ impl Checker {
     ) -> Option<String> {
         fn needs_checked_walk(ty: &Ty) -> bool {
             match ty {
-                Ty::Prp(_) | Ty::Forall(_) | Ty::Qual(..) => true,
+                Ty::Prp(_) | Ty::Forall(_) | Ty::Qual(..) | Ty::Row(_) => true,
+                Ty::Thunk { eff, inner } => !eff.is_pure() || needs_checked_walk(inner),
                 Ty::Fun(domain, _, eff, result) | Ty::Pi { dom: domain, eff, cod: result, .. } =>
                     !eff.is_pure() || needs_checked_walk(domain) || needs_checked_walk(result),
                 Ty::Adt(_, arguments) | Ty::App(_, arguments) | Ty::Tuple(arguments) =>
@@ -732,12 +814,19 @@ impl Checker {
         let mut source_args = Vec::new();
         while let ast::Type::App(f, x, _) = head { source_args.push(&**x); head = f; }
         source_args.reverse();
-        if matches!(head, ast::Type::Con(path, _) if path.parts().as_slice() == ["refined"])
-            || matches!(head, ast::Type::Var(name, _) if name.text == "refined") {
+        if matches!(source, ast::Type::Refine { .. })
+            || matches!(head, ast::Type::Con(path, _) if path.parts().as_slice() == ["refined"])
+            || matches!(head, ast::Type::Var(name, _) if name.text == "refined")
+        {
             let Ty::Adt(name, args) = checked else { return None };
             let [Ty::Prp(original), carrier] = args.as_slice() else { return None };
-            if name != "refined" || source_args.len() != 2 { return None }
-            let carrier_text = self.resolved_checked_source_type(source_args[1], carrier, scheme, vars, references, arguments, display)?;
+            let carrier_src = match source {
+                ast::Type::Refine { base, .. } => base.as_ref(),
+                _ if name == "refined" && source_args.len() == 2 => source_args[1],
+                _ => return None,
+            };
+            if name != "refined" { return None }
+            let carrier_text = self.resolved_checked_source_type(carrier_src, carrier, scheme, vars, references, arguments, display)?;
             let binder = crate::types::pred_binder(original);
             let mut free = Vec::new();
             original.free_vars(&mut free);
@@ -760,7 +849,7 @@ impl Checker {
                 }
             }
             let predicate = self.portable_predicate(&predicate, &scope, false)?;
-            return Some(format!("(refined ({predicate}) {carrier_text})"));
+            return Some(format!("{{ {result}: {carrier_text} | {predicate} }}"));
         }
         match (source, checked) {
             (ast::Type::Fun { arg, res, mult, .. }, Ty::Fun(domain, usage, actual_row, codomain)) => {
@@ -795,7 +884,7 @@ impl Checker {
                     _ => return None,
                 };
                 let result = self.resolved_checked_source_type(result, cod, scheme, &bound, references, &next, display)?;
-                Some(format!("(({} :: {domain_text}) {} {result})", name.text, interface_arrow(mult.as_deref(), Some(*usage), &effects)?))
+                Some(format!("(({}: {domain_text}) {} {result})", name.text, interface_arrow(mult.as_deref(), Some(*usage), &effects)?))
             }
             (ast::Type::Forall(binders, body, _), Ty::Forall(inner_scheme)) => {
                 let mut inner_vars = vars.to_vec();
@@ -822,7 +911,7 @@ impl Checker {
                     } else {
                         return None;
                     };
-                    prefix.push(if binder.is_inferred() { format!("{{{name} :: {kind}}}") } else { format!("({name} :: {kind})") });
+                    prefix.push(if binder.is_inferred() { format!("{{{name}: {kind}}}") } else { format!("({name}: {kind})") });
                     inner_vars.push(name.clone());
                 }
                 let inner_text = self.resolved_checked_source_type(body, &inner_scheme.ty, &merged, &inner_vars, references, arguments, display)?;
@@ -835,11 +924,20 @@ impl Checker {
                     ctx.push(self.resolved_source_constraint(c, scheme, vars, references)?);
                 }
                 let inner_text = self.resolved_checked_source_type(body, inner, scheme, vars, references, arguments, display)?;
-                Some(format!("(using ({}) => {inner_text})", ctx.join(", ")))
+                if ctx.len() == 1 && !ctx[0].contains(": ") {
+                    Some(format!("({} => {inner_text})", ctx[0]))
+                } else {
+                    Some(format!("(({}) => {inner_text})", ctx.join(", ")))
+                }
             }
             (ast::Type::Tuple(items, _), Ty::Tuple(types)) if items.len() == types.len() => {
                 let items = items.iter().zip(types).map(|(s, t)| self.resolved_checked_source_type(s, t, scheme, vars, references, arguments, display)).collect::<Option<Vec<_>>>()?;
                 Some(format!("({})", items.join(", ")))
+            }
+            (ast::Type::Comp(row, inner, _), Ty::Thunk { eff, inner: inner_ty }) => {
+                let effects = self.resolved_checked_effect_row(row, eff, scheme, vars, references, display)?;
+                let inner_text = self.resolved_checked_source_type(inner, inner_ty, scheme, vars, references, arguments, display)?;
+                Some(format!("({effects} {inner_text})"))
             }
             (ast::Type::App(..), Ty::Adt(_, types) | Ty::App(_, types)) if source_args.len() == types.len() => {
                 let head = self.resolved_source_type(head, scheme, vars, references, display)?;
@@ -902,17 +1000,17 @@ impl Checker {
             // the actual checked kernel identity has this portable encoding.
             if self.effect_head(path, false).ok()?.as_str() != *name { return None }
             match (*name, arguments.as_slice()) {
-                ("IO" | "Mut" | "Async" | "Cancel" | "Eval", [region])
+                ("IO" | "Fs" | "Net" | "Clock" | "Mut" | "Async" | "Cancel" | "Eval", [region])
                     if vars.contains(&region.text) && scheme.region_params.contains(&region.text) => {
                     labels.push(format!("{name} {}", region.text));
                 }
-                ("Diverge" | "Blocking", []) => labels.push((*name).to_string()),
+                ("Blocking", []) => labels.push((*name).to_string()),
                 _ => return None,
             }
         }
         labels.sort();
         labels.dedup();
-        Some(format!("{{{}}}", labels.join(", ")))
+        Some(format!("[{}]", labels.join(", ")))
     }
 
     // A closed numeric template has only its actual declared parameters
@@ -1200,7 +1298,7 @@ mod mvar_effect_contract_tests {
         let span = ast::Span::new(1, 1);
         ast::EffectRow {
             labels: labels.iter().map(|(head, args)| (
-                ast::ConPath { segments: head.split('.').map(|part| ast::Name::new(part, span)).collect() },
+                ast::ConPath { segments: head.split('/').map(|part| ast::Name::new(part, span)).collect() },
                 args.iter().map(|arg| ast::Name::new(*arg, span)).collect(),
             )).collect(),
             label_tys: Vec::new(),
@@ -1218,7 +1316,7 @@ mod mvar_effect_contract_tests {
         scheme.row_params.push("e".into());
         let vars = vec![String::from("e")];
         let actual = EffRow { labels: vec![], tail: crate::types::RowTail::Rigid("e".into()) };
-        assert_eq!(checker.resolved_checked_kernel_effect_row(&source, &actual, &scheme, &vars).as_deref(), Some("{|e}"));
+        assert_eq!(checker.resolved_checked_kernel_effect_row(&source, &actual, &scheme, &vars).as_deref(), Some("[..e]"));
         assert!(checker.resolved_checked_kernel_effect_row(&source, &actual, &scheme, &[]).is_none());
         for wrong in [
             EffRow::pure(),
@@ -1244,34 +1342,34 @@ mod mvar_effect_contract_tests {
     fn stm_contracts_preserve_the_checked_kernel_effect() {
         let checker = Checker::new();
         let scheme = Scheme::mono(Ty::Unit);
-        let source = row(&[("STM", &[]), ("Diverge", &[])]);
-        let checked = EffRow::closed(vec![EffLabel::plain("Diverge"), EffLabel::plain("STM")]);
+        let source = row(&[("STM", &[])]);
+        let checked = EffRow::closed(vec![EffLabel::plain("STM")]);
         assert_eq!(
             checker.resolved_checked_kernel_effect_row(&source, &checked, &scheme, &[]).as_deref(),
-            Some("{Diverge, STM}")
+            Some("[STM]")
         );
         for other in ["Other.STM", "MVar"] {
-            let mismatch = EffRow::closed(vec![EffLabel::plain("Diverge"), EffLabel::plain(other)]);
+            let mismatch = EffRow::closed(vec![EffLabel::plain(other)]);
             assert!(checker.resolved_checked_kernel_effect_row(&source, &mismatch, &scheme, &[]).is_none());
         }
     }
 
     /// Keep the complete checked blocking/cancellation row and its Region identity.
     #[test]
-    fn checked_mvar_rows_preserve_divergence_and_region_identity() {
+    fn checked_mvar_rows_preserve_blocking_and_region_identity() {
         let checker = Checker::new();
-        let source = row(&[("MVar", &[]), ("Diverge", &[]), ("Cancel", &["r"])]);
+        let source = row(&[("MVar", &[]), ("Blocking", &[]), ("Cancel", &["r"])]);
         let mut scheme = Scheme::mono(Ty::Unit);
         scheme.region_params = vec!["r".into(), "s".into()];
         let vars = vec!["r".to_string(), "s".to_string()];
-        let actual = EffRow::closed(vec![EffLabel::plain("Diverge"),
+        let actual = EffRow::closed(vec![EffLabel::plain("Blocking"),
             EffLabel::with_arg("Cancel", "r"), EffLabel::plain("MVar")]);
         assert_eq!(checker.resolved_checked_kernel_effect_row(&source, &actual, &scheme, &vars),
-            Some("{Cancel r, Diverge, MVar}".to_string()));
+            Some("[Blocking, Cancel r, MVar]".to_string()));
         for changed in [
             EffRow::closed(vec![EffLabel::plain("MVar"), EffLabel::with_arg("Cancel", "r")]),
-            EffRow::closed(vec![EffLabel::plain("MVar"), EffLabel::plain("Diverge"), EffLabel::with_arg("Cancel", "s")]),
-            EffRow::closed(vec![EffLabel::plain("Owner.MVar"), EffLabel::plain("Diverge"), EffLabel::with_arg("Cancel", "r")]),
+            EffRow::closed(vec![EffLabel::plain("MVar"), EffLabel::plain("Blocking"), EffLabel::with_arg("Cancel", "s")]),
+            EffRow::closed(vec![EffLabel::plain("Owner.MVar"), EffLabel::plain("Blocking"), EffLabel::with_arg("Cancel", "r")]),
         ] {
             assert!(checker.resolved_checked_kernel_effect_row(&source, &changed, &scheme, &vars).is_none());
         }
@@ -1314,7 +1412,7 @@ mod mvar_effect_contract_tests {
         let source = ast::Type::Fun {
             arg: Box::new(ast::Type::Unit(span)), mult: None,
             res: Box::new(ast::Type::Comp(
-                row(&[("MVar", &[]), ("Diverge", &[])]),
+                row(&[("MVar", &[]), ("Blocking", &[])]),
                 Box::new(refined_source.clone()),
                 span,
             )),
@@ -1330,14 +1428,14 @@ mod mvar_effect_contract_tests {
             checker.resolved_checked_source_type(source, &checked, &Scheme::mono(checked.clone()),
                 &[], &mut std::collections::BTreeSet::new(), &[], false)
         };
-        let actual = EffRow::closed(vec![EffLabel::plain("MVar"), EffLabel::plain("Diverge")]);
+        let actual = EffRow::closed(vec![EffLabel::plain("MVar"), EffLabel::plain("Blocking")]);
         let printed = render(&source, actual.clone()).expect("refined result with its actual closed row");
-        assert!(printed.contains("refined") && printed.contains("cinch-result"));
-        assert!(printed.contains("Diverge") && printed.contains("MVar"));
+        assert!(printed.contains("{ cinch-result:") && printed.contains("|"));
+        assert!(printed.contains("Blocking") && printed.contains("MVar"));
         for changed in [
             EffRow::closed(vec![EffLabel::plain("MVar")]),
-            EffRow::closed(vec![EffLabel::plain("Owner.MVar"), EffLabel::plain("Diverge")]),
-            EffRow::closed(vec![EffLabel::plain("MVar"), EffLabel::plain("Diverge"), EffLabel::plain("Blocking")]),
+            EffRow::closed(vec![EffLabel::plain("Owner.MVar"), EffLabel::plain("Blocking")]),
+            EffRow::closed(vec![EffLabel::plain("MVar"), EffLabel::plain("Blocking"), EffLabel::plain("STM")]),
         ] {
             assert!(render(&source, changed).is_none());
         }

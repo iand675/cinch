@@ -12,9 +12,9 @@ pub(crate) fn check_generated_law(
     predicate: Value,
     mut evaluate: impl FnMut(&str, Vec<Value>) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    let mut product = evaluate("Effect.Test.Property.gen-pure", vec![Value::Unit])?;
+    let mut product = evaluate("effect/test/property.gen-pure", vec![Value::Unit])?;
     for generator in generators.iter().rev() {
-        product = evaluate("Effect.Test.Property.gen-pair", vec![generator.clone(), product])?;
+        product = evaluate("effect/test/property.gen-pair", vec![generator.clone(), product])?;
     }
-    evaluate("Effect.Test.Property.prop-check", vec![product, predicate])
+    evaluate("effect/test/property.prop-check", vec![product, predicate])
 }

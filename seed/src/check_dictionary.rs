@@ -38,15 +38,22 @@ impl ResolverUni<'_> {
 
     fn zonk(&self, ty: &Ty) -> Ty { self.with_ref(|u| u.zonk(ty)) }
     fn zonk_class(&self, class: &ClassApp) -> ClassApp { self.with_ref(|u| u.zonk_class(class)) }
+    fn zonk_row(&self, r: &EffRow) -> EffRow { self.with_ref(|u| u.zonk_row(r)) }
     fn free_metas(&self, ty: &Ty) -> Vec<EitherMeta> { self.with_ref(|u| u.free_metas(ty)) }
     fn resolve_prop(&self, p: &PTerm) -> PTerm { self.with_ref(|u| u.resolve_prop(p)) }
     fn snapshot(&mut self) -> crate::types::Snapshot { self.with_mut(|u| u.snapshot()) }
     fn commit(&mut self, s: crate::types::Snapshot) { self.with_mut(|u| u.commit(s)) }
     fn rollback_to(&mut self, s: crate::types::Snapshot) { self.with_mut(|u| u.rollback_to(s)) }
     fn unify(&mut self, a: &Ty, b: &Ty) -> std::result::Result<(), String> { self.with_mut(|u| u.unify(a, b)) }
+    fn unify_rows(&mut self, a: &EffRow, b: &EffRow) -> std::result::Result<(), String> { self.with_mut(|u| u.unify_rows(a, b)) }
     fn unify_idx(&mut self, a: &ITerm, b: &ITerm) -> std::result::Result<(), String> { self.with_mut(|u| u.unify_idx(a, b)) }
     fn fresh(&mut self) -> Ty { self.with_mut(|u| u.fresh()) }
+    fn fresh_idx(&mut self) -> Ty { self.with_mut(|u| u.fresh_idx()) }
     fn fresh_prop(&mut self) -> Ty { self.with_mut(|u| u.fresh_prop()) }
+    fn fresh_row(&mut self) -> EffRow { self.with_mut(|u| u.fresh_row()) }
+    fn note_flex_region(&mut self, name: impl Into<crate::intern::Interned>) { self.with_mut(|u| u.note_flex_region(name)); }
+    fn defer_stuck_families(&self) -> bool { self.with_ref(|u| u.defer_stuck_families()) }
+    fn set_defer_stuck_families(&mut self, enabled: bool) { self.with_mut(|u| u.set_defer_stuck_families(enabled)); }
 }
 
 struct DictionaryResolver<'a> {
@@ -62,6 +69,15 @@ impl DictionaryResolver<'_> {
             for meta in self.uni.free_metas(&pending.ty) {
                 if !result.contains(&meta) {
                     result.push(meta);
+                }
+            }
+        }
+        for po in &self.checker.pending_optics {
+            for ty in [&po.s_ty, &po.t_ty, &po.a_ty, &po.b_ty, &po.kind_ty, &po.is_ty] {
+                for meta in self.uni.free_metas(ty) {
+                    if !result.contains(&meta) {
+                        result.push(meta);
+                    }
                 }
             }
         }
@@ -95,6 +111,20 @@ impl DictionaryResolver<'_> {
         depth: usize,
         span: ast::Span,
     ) -> Result<SolveOutcome<B>> {
+        let saved_defer = self.uni.defer_stuck_families();
+        self.uni.set_defer_stuck_families(false);
+        let res = self.solve_inner(wanted, scope, depth, span);
+        self.uni.set_defer_stuck_families(saved_defer);
+        res
+    }
+
+    fn solve_inner<B: Clone + From<LocalId>>(
+        &mut self,
+        wanted: &ClassApp,
+        scope: &[(B, ClassApp)],
+        depth: usize,
+        span: ast::Span,
+    ) -> Result<SolveOutcome<B>> {
         if depth > 64 {
             return Err(Error::at(
                 span,
@@ -107,10 +137,10 @@ impl DictionaryResolver<'_> {
         // Runtime and user lexical capabilities are lexical evidence only:
         // there are no global instances (decision D21).
         if self.checker.is_capability(&wanted_z.class) {
-            let hint = if wanted_z.class == "Io" {
-                "supply one lexically with `with (io = ...) in` or `f @{io = ...}`, or take it in a `using` clause"
+            let hint = if wanted_z.class == "Runtime" {
+                "supply one lexically with `with (rt = ...) in` or `f @{rt = ...}`, or take a `Runtime r =>` constraint"
             } else {
-                "supply one lexically with `with (cap = ...) in` or `f @{cap = ...}`, or take it in a `using` clause"
+                "supply one lexically with `with (cap = ...) in` or `f @{cap = ...}`, or take it in a constraint"
             };
             return Err(Error::at(
                 span,
@@ -133,7 +163,7 @@ impl DictionaryResolver<'_> {
                     Err(Error::at(
                         span,
                         crate::diagnostic!(
-                            "no Copy evidence for {} (copying needs a Copy type or a `using (copy :: Copy a)` constraint)",
+                            "no Copy evidence for {} (copying needs a Copy type or a `Copy a =>` constraint)",
                             t
                         ),
                     ))
@@ -142,6 +172,28 @@ impl DictionaryResolver<'_> {
             return Err(Error::at(
                 span,
                 crate::diagnostic!("Copy expects exactly one type argument, got {}", wanted_z),
+            ));
+        }
+        if class == "Share" {
+            if let [t] = wanted_z.args.as_slice() {
+                if !self.uni.free_metas(t).is_empty() {
+                    return Ok(Ambiguous);
+                }
+                return if self.checker.share_structural(t, scope, &mut Vec::new()) {
+                    Ok(Solved(DictExpr::Marker))
+                } else {
+                    Err(Error::at(
+                        span,
+                        crate::diagnostic!(
+                            "no Share evidence for {} (sharing across concurrent/abandoned workers requires a Share type or a `Share a =>` constraint)",
+                            t
+                        ),
+                    ))
+                };
+            }
+            return Err(Error::at(
+                span,
+                crate::diagnostic!("Share expects exactly one type argument, got {}", wanted_z),
             ));
         }
         if class == "Kernel" {
@@ -180,6 +232,104 @@ impl DictionaryResolver<'_> {
                 crate::diagnostic!("Boxed expects exactly one type argument, got {}", wanted_z),
             ));
         }
+        if matches!(class.as_str(), "Direct" | "Concurrent" | "ParSafe") {
+            if let [r] = wanted_z.args.as_slice() {
+                if let Ty::Row(row) = r {
+                    let rz = self.uni.zonk_row(row);
+                    // Wait on unresolved meta tails unless already satisfied lexically in scope.
+                    if matches!(rz.tail, RowTail::Meta(_)) {
+                        return Ok(Ambiguous);
+                    }
+                    // Also wait on type metas inside label type arguments (`State ?a`).
+                    if rz.labels.iter().any(|l| {
+                        l.ty_arg
+                            .as_ref()
+                            .is_some_and(|t| !self.uni.free_metas(t).is_empty())
+                    }) {
+                        return Ok(Ambiguous);
+                    }
+                }
+                let res = match class.as_str() {
+                    "Direct" => self.checker.direct_row_structural(r, scope),
+                    "Concurrent" => self.checker.concurrent_row_structural(r, scope),
+                    _ => self.checker.par_safe_row_structural(r, scope),
+                };
+                return match res {
+                    Ok(()) => Ok(Solved(DictExpr::Marker)),
+                    Err(reason) => Err(Error::at(
+                        span,
+                        crate::diagnostic!("no {} evidence for {}: {}", class, r, reason),
+                    )),
+                };
+            }
+            return Err(Error::at(
+                span,
+                crate::diagnostic!("{} expects exactly one row argument, got {}", class, wanted_z),
+            ));
+        }
+        if class == "Is" {
+            if let [have, need] = wanted_z.args.as_slice() {
+                let have_z = self.uni.zonk(have);
+                let need_z = self.uni.zonk(need);
+                if have_z == need_z {
+                    return Ok(Solved(DictExpr::Marker));
+                }
+                if let Some(nn) = Checker::optic_kind_name(&need_z) {
+                    for (_, binder) in scope.iter().rev() {
+                        let bz = self.uni.zonk_class(binder);
+                        if bz.class == "Is" {
+                            if let [b_have, b_need] = bz.args.as_slice() {
+                                if self.uni.zonk(b_have) == have_z {
+                                    if let Some(bn) = Checker::optic_kind_name(&self.uni.zonk(b_need)) {
+                                        if Checker::optic_is_subkind(bn, nn) {
+                                            return Ok(Solved(DictExpr::Marker));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !self.uni.free_metas(&have_z).is_empty() || !self.uni.free_metas(&need_z).is_empty() {
+                    return Ok(Ambiguous);
+                }
+                if let (Some(h), Some(n)) = (
+                    Checker::optic_kind_name(&have_z),
+                    Checker::optic_kind_name(&need_z),
+                ) {
+                    if Checker::optic_is_subkind(h, n) {
+                        return Ok(Solved(DictExpr::Marker));
+                    }
+                    let have_disp = Checker::optic_display_kind(h);
+                    let need_disp = Checker::optic_display_kind(n);
+                    if let Some((facts, _)) = self
+                        .checker
+                        .optic_span_provenances
+                        .get(&(span.line(), span.col()))
+                    {
+                        if let Some(weak) = facts.iter().rfind(|f| !Checker::optic_is_subkind(f.new_kind, n)) {
+                            return Err(Error::at(
+                                weak.span,
+                                format!(
+                                    "optic has kind `{have_disp}`, not `{need_disp}`: `{}` ({})",
+                                    weak.seg_text, weak.reason
+                                ),
+                            ));
+                        }
+                    }
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "optic has kind `{have_disp}`, which cannot be used as `{need_disp}`"
+                        ),
+                    ));
+                }
+                return Err(Error::at(
+                    span,
+                    crate::diagnostic!("optic kind `{}` does not satisfy `{}`", have_z, need_z),
+                ));
+            }
+        }
         // Collection literals default their container when nothing else
         // determines it (surface grammar local amendments section 10):
         // `[..]` unconstrained is a `List`, `{..}` a `Map`.
@@ -209,7 +359,8 @@ impl DictionaryResolver<'_> {
         // gains the candidates' fresh instance parameters. The counters
         // let the winner be replayed on exactly the store its trial saw.
         let outer = self.uni.snapshot();
-        let (mut fresh_types, mut fresh_props) = (0usize, 0usize);
+        let (mut fresh_types, mut fresh_props, mut fresh_idxs, mut fresh_rows) = (0usize, 0usize, 0usize, 0usize);
+        let mut fresh_reg_counter = 0usize;
         // The searched bucket is a dependency (design/compilation-speed.md
         // section 3, "negative lookups are dependencies"): record it before
         // the trials so a search that finds nothing is recorded exactly
@@ -252,7 +403,9 @@ impl DictionaryResolver<'_> {
                 // unification in the lattice match.
                 let prop_params = Checker::prop_param_names(&inst.params, &inst.target);
                 let mut fresh: HashMap<String, Ty> = HashMap::new();
-                let fresh_before = (fresh_types, fresh_props);
+                let mut fresh_r: HashMap<String, RowTail> = HashMap::new();
+                let mut fresh_regs: HashMap<String, String> = HashMap::new();
+                let fresh_before = (fresh_types, fresh_props, fresh_idxs, fresh_rows);
                 for p in &inst.params {
                     fresh.insert(
                         p.clone(),
@@ -265,7 +418,25 @@ impl DictionaryResolver<'_> {
                         },
                     );
                 }
-                let target = Checker::subst_class(&inst.target, &fresh);
+                for (p, _) in &inst.val_params {
+                    fresh_idxs += 1;
+                    fresh.insert(p.clone(), self.uni.fresh_idx());
+                }
+                for p in &inst.prop_params {
+                    fresh_props += 1;
+                    fresh.insert(p.clone(), self.uni.fresh_prop());
+                }
+                for r in &inst.row_params {
+                    fresh_rows += 1;
+                    fresh_r.insert(r.clone(), self.uni.fresh_row().tail);
+                }
+                for r in &inst.region_params {
+                    fresh_reg_counter += 1;
+                    let fr = format!("{r}#d{depth}_{fresh_reg_counter}");
+                    self.uni.note_flex_region(fr.as_str());
+                    fresh_regs.insert(r.clone(), fr);
+                }
+                let target = Checker::subst_full_class(&inst.target, &fresh, &fresh_r, &fresh_regs);
                 let trial = self.uni.snapshot();
                 let target_app = Ty::Adt(class.clone().into(), target.args.clone());
                 // Structural matching first (the ordinary case), then the
@@ -296,7 +467,12 @@ impl DictionaryResolver<'_> {
                 // nullary instance that used to answer it.
                 let mut sub = HashMap::new();
                 let mut determined = true;
-                for p in &inst.params {
+                for p in inst
+                    .params
+                    .iter()
+                    .chain(inst.val_params.iter().map(|(n, _)| n))
+                    .chain(inst.prop_params.iter())
+                {
                     let t = self.uni.zonk(&fresh[p]);
                     if t == fresh[p] {
                         determined = false;
@@ -314,7 +490,7 @@ impl DictionaryResolver<'_> {
                         // A constraint-form instance's applicability
                         // condition is its obligation set (ordered by the
                         // same implication lattice).
-                        let p = Checker::subst_pt(p, &sub);
+                        let p = Checker::subst_prop_full(p, &sub, &fresh_r, &fresh_regs);
                         let p = self.uni.resolve_prop(&p);
                         cond = Some(match cond {
                             None => p,
@@ -327,13 +503,142 @@ impl DictionaryResolver<'_> {
                     idx: i,
                     sub,
                     fresh,
+                    fresh_rows: fresh_r,
+                    fresh_regs,
                     fresh_before,
                     cond,
-                    generic_head: !prop_params.is_empty(),
+                    generic_head: !prop_params.is_empty() || !inst.prop_params.is_empty(),
                 });
             }
         }
         if matches.is_empty() {
+            if class == "Compose" {
+                if let [f_arg, g_arg] = wanted_z.args.as_slice() {
+                    let f_z = self.uni.zonk(f_arg);
+                    let g_z = self.uni.zonk(g_arg);
+                    if matches!(f_z, Ty::Meta(_)) || matches!(g_z, Ty::Meta(_)) {
+                        self.uni.commit(outer);
+                        return Ok(Ambiguous);
+                    }
+                    match (&f_z, &g_z) {
+                        (Ty::Adt(id1, a1), Ty::Adt(id2, a2))
+                            if id1.as_str() == "IxOptic" && id2.as_str() == "IxOptic" =>
+                        {
+                            if let (Some(k1), Some(k2)) = (a1.first(), a2.first()) {
+                                let k1z = self.uni.zonk(k1);
+                                let k2z = self.uni.zonk(k2);
+                                if !self.uni.free_metas(&k1z).is_empty()
+                                    || !self.uni.free_metas(&k2z).is_empty()
+                                {
+                                    self.uni.commit(outer);
+                                    return Ok(Ambiguous);
+                                }
+                                if let (Some(n1), Some(n2)) = (
+                                    Checker::optic_kind_name(&k1z),
+                                    Checker::optic_kind_name(&k2z),
+                                ) {
+                                    if Checker::optic_join_kind(n1, n2).is_some() {
+                                        if let (Some(a1_in), Some(b1_out), Some(s2_in), Some(t2_out)) =
+                                            (a1.get(4), a1.get(5), a2.get(2), a2.get(3))
+                                        {
+                                            if self.uni.unify(a1_in, s2_in).is_err()
+                                                || self.uni.unify(b1_out, t2_out).is_err()
+                                            {
+                                                self.uni.commit(outer);
+                                                return Err(Error::at(
+                                                    span,
+                                                    format!(
+                                                        "cannot compose incompatible optics `{}` and `{}`",
+                                                        self.uni.zonk(f_arg),
+                                                        self.uni.zonk(g_arg),
+                                                    ),
+                                                ));
+                                            }
+                                        }
+                                        self.uni.commit(outer);
+                                        return Ok(Solved(DictExpr::Marker));
+                                    }
+                                    self.uni.commit(outer);
+                                    return Err(Error::at(
+                                        span,
+                                        format!(
+                                            "cannot compose {} optic with {} optic",
+                                            Checker::optic_display_kind(n1),
+                                            Checker::optic_display_kind(n2),
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                        (Ty::Adt(id1, a1), Ty::Fun(ga, fm, fe, _)) if id1.as_str() == "IxOptic" => {
+                            if let (Some(k1), Some(s), Some(t), Some(a), Some(b)) =
+                                (a1.first(), a1.get(2), a1.get(3), a1.get(4), a1.get(5))
+                            {
+                                if let Err(msg) = self.uni.unify_rows(fe, &EffRow::pure()) {
+                                    self.uni.rollback_to(outer);
+                                    return Err(Error::at(span, msg));
+                                }
+                                if let Err(msg) = crate::types::unify_mults(*fm, Mult::Many) {
+                                    self.uni.rollback_to(outer);
+                                    return Err(Error::at(span, msg));
+                                }
+                                if self.uni.unify(s, t).is_err()
+                                    || self.uni.unify(a, b).is_err()
+                                    || self.uni.unify(a, ga).is_err()
+                                {
+                                    self.uni.rollback_to(outer);
+                                    return Err(Error::at(
+                                        span,
+                                        crate::diagnostic!(
+                                            "cannot compose incompatible optics `{}` and `{}`",
+                                            self.uni.zonk(f_arg),
+                                            self.uni.zonk(g_arg),
+                                        ),
+                                    ));
+                                }
+                                let k1z = self.uni.zonk(k1);
+                                if !self.uni.free_metas(&k1z).is_empty() {
+                                    self.uni.commit(outer);
+                                    return Ok(Ambiguous);
+                                }
+                                if let Some(n1) = Checker::optic_kind_name(&k1z) {
+                                    if Checker::optic_join_kind(n1, "K_Getter").is_none() {
+                                        self.uni.commit(outer);
+                                        return Err(Error::at(
+                                            span,
+                                            format!(
+                                                "cannot compose {} optic with plain function (Getter)",
+                                                Checker::optic_display_kind(n1),
+                                            ),
+                                        ));
+                                    }
+                                }
+                                self.uni.commit(outer);
+                                return Ok(Solved(DictExpr::Marker));
+                            }
+                        }
+                        (Ty::Fun(_, m1, e1, res1), Ty::Fun(arg2, m2, e2, _)) => {
+                            if let Err(msg) = self.uni.unify_rows(e1, e2) {
+                                self.uni.rollback_to(outer);
+                                return Err(Error::at(span, msg));
+                            }
+                            if let Err(msg) = crate::types::unify_mults(*m1, Mult::Many) {
+                                self.uni.rollback_to(outer);
+                                return Err(Error::at(span, msg));
+                            }
+                            if let Err(msg) = crate::types::unify_mults(*m2, Mult::Many) {
+                                self.uni.rollback_to(outer);
+                                return Err(Error::at(span, msg));
+                            }
+                            if self.uni.unify(res1, arg2).is_ok() {
+                                self.uni.commit(outer);
+                                return Ok(Solved(DictExpr::Marker));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             self.uni.commit(outer);
             return Err(Error::at(
                 span,
@@ -445,12 +750,18 @@ impl DictionaryResolver<'_> {
         // the winner's trial ran (its own last, in the same order, so they
         // get the same ids), and redo its deterministic match.
         self.uni.rollback_to(outer);
-        let (types_before, props_before) = cand.fresh_before;
+        let (types_before, props_before, idxs_before, rows_before) = cand.fresh_before;
         for _ in 0..types_before {
             self.uni.fresh();
         }
         for _ in 0..props_before {
             self.uni.fresh_prop();
+        }
+        for _ in 0..idxs_before {
+            self.uni.fresh_idx();
+        }
+        for _ in 0..rows_before {
+            self.uni.fresh_row();
         }
         {
             let inst = &self.checker.resolution_instances()[idx];
@@ -459,11 +770,41 @@ impl DictionaryResolver<'_> {
                 let meta = if prop_params.contains(p) { self.uni.fresh_prop() } else { self.uni.fresh() };
                 debug_assert!(meta == cand.fresh[p], "replayed instance parameter ids match the trial's");
             }
-            let target = Checker::subst_class(&inst.target, &cand.fresh);
+            for (p, _) in &inst.val_params {
+                let meta = self.uni.fresh_idx();
+                debug_assert!(meta == cand.fresh[p], "replayed instance val parameter ids match the trial's");
+            }
+            for p in &inst.prop_params {
+                let meta = self.uni.fresh_prop();
+                debug_assert!(meta == cand.fresh[p], "replayed instance prop parameter ids match the trial's");
+            }
+            for r in &inst.row_params {
+                let meta = self.uni.fresh_row().tail;
+                debug_assert!(meta == cand.fresh_rows[r], "replayed instance row parameter ids match the trial's");
+            }
+            for r in &inst.region_params {
+                self.uni.note_flex_region(cand.fresh_regs[r].as_str());
+            }
+            let target = Checker::subst_full_class(&inst.target, &cand.fresh, &cand.fresh_rows, &cand.fresh_regs);
             let target_app = Ty::Adt(class.clone().into(), target.args.clone());
             let matched = self.uni.unify(&target_app, &wanted_app).is_ok()
                 || self.uni.with_mut(|u| self.checker.lattice_match(&target.args, &wanted_z.args, u));
             debug_assert!(matched, "replaying the winning candidate's match succeeds");
+        }
+        let mut sub_row_exprs: HashMap<String, EffRow> = HashMap::new();
+        for (r, tail) in &cand.fresh_rows {
+            let resolved = self.uni.with_ref(|u| {
+                u.resolve_row(&EffRow {
+                    labels: Vec::new(),
+                    tail: tail.clone(),
+                })
+            });
+            sub_row_exprs.insert(r.clone(), resolved);
+        }
+        let mut sub_regs: HashMap<String, String> = HashMap::new();
+        for (r, fr) in &cand.fresh_regs {
+            let resolved = self.uni.with_ref(|u| u.resolve_region(fr.as_str()).to_string());
+            sub_regs.insert(r.clone(), resolved);
         }
         let mut subs = Vec::new();
         // The module's own instance dictionary closes over the
@@ -478,9 +819,24 @@ impl DictionaryResolver<'_> {
         let mut subdicts: Vec<(String, Vec<Ty>)> = Vec::new();
         for item in &ctx {
             let c = match item {
-                InstCtx::Dict(_, c) => Checker::subst_class(c, &sub),
+                InstCtx::Dict(_, c) => Checker::subst_class_namespaces_rows(
+                    c,
+                    &sub,
+                    &cand.fresh_rows,
+                    &sub_row_exprs,
+                    &sub_regs,
+                    &HashMap::new(),
+                ),
                 InstCtx::Oblig(o) => {
-                    obligs.push(Checker::subst_oblig(o, &sub));
+                    obligs.push(match o {
+                        PropOblig::Pred(p) => {
+                            PropOblig::Pred(Checker::subst_prop_full(p, &sub, &cand.fresh_rows, &sub_regs))
+                        }
+                        PropOblig::Preserves { method, pred } => PropOblig::Preserves {
+                            method: method.clone(),
+                            pred: Checker::subst_prop_full(pred, &sub, &cand.fresh_rows, &sub_regs),
+                        },
+                    });
                     continue;
                 }
             };

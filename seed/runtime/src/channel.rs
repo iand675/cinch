@@ -602,6 +602,57 @@ pub unsafe extern "C" fn cinch_channel_recv(word: i64, out: *mut i64) -> i64 {
     }
 }
 
+/// Cancellable channel receive (`recv-or-cancel`).
+/// Returns `1` and writes the owned received word to `out` on success.
+/// Returns `0` (`None`, `out` untouched) when closed and drained, or when
+/// cooperative cancellation is requested before a message is committed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_channel_recv_or_cancel(word: i64, out: *mut i64) -> i64 {
+    let ch = unsafe { channel_cell(word) };
+    let slot: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let token = {
+        let mut state = ch.state.lock();
+        match state.try_recv() {
+            Ok(Some(val)) => {
+                unsafe { out.write(val.into_word()) };
+                return 1;
+            }
+            Ok(None) => return 0,
+            Err(()) => {
+                if cancelled() {
+                    return 0;
+                }
+                let token = SelectToken::new();
+                state.receivers.push_back(WaiterEntry {
+                    token: Arc::clone(&token),
+                    arm: 0,
+                    slot: Arc::clone(&slot),
+                });
+                token
+            }
+        }
+    };
+    let outcome = wait_for_token(&token, MODE_CANCEL, None);
+    match outcome {
+        TokenOutcome::Arm { closed: false, .. } => {
+            let val = lock(&slot)
+                .take()
+                .expect("compiler bug: completed recv_or_cancel missing value");
+            unsafe { out.write(val.into_word()) };
+            1
+        }
+        TokenOutcome::Arm { closed: true, .. } => 0,
+        TokenOutcome::Cancelled => {
+            let mut state = ch.state.lock();
+            state.withdraw(&token);
+            0
+        }
+        TokenOutcome::TimedOut => {
+            abi::panic_exit(b"compiler bug: unexpected timeout on recv_or_cancel")
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Multi-channel Select externs
 // ---------------------------------------------------------------------------

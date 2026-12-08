@@ -459,7 +459,7 @@ fn parse_derive_attr_classes(attr: &Attribute) -> Result<Vec<ConPath>> {
             continue;
         }
         let segs: Vec<Name> = trimmed
-            .split('.')
+            .split('/')
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .map(|s| Name::new(s, attr.span))
@@ -576,7 +576,7 @@ fn is_option_type(ty: &Type) -> bool {
 
 pub(crate) fn format_type_text(ty: &Type) -> String {
     match ty {
-        Type::Con(path, _) => path.parts().join("."),
+        Type::Con(path, _) => path.parts().join("/"),
         Type::Var(n, _) => n.text.clone(),
         Type::Unit(_) => "()".to_string(),
         Type::App(f, a, _) => {
@@ -885,6 +885,7 @@ fn mk_inst(
         named: false,
         name: Some(Name::new(name, span)),
         params,
+        forall_binders: Vec::new(),
         ctx,
         target: ty_app(Type::Con(class, span), vec![arg], span),
         methods,
@@ -2151,7 +2152,7 @@ pub fn expand_deriving(module_name: &str, decls: Vec<Decl>) -> Result<Vec<Decl>>
         for path in derive_list {
             match classify_derive_class(&path) {
                 DeriveKind::Generic => {
-                    if module_name != "Data.Generic" {
+                    if module_name != "data/generic" {
                         need_generic_import = true;
                     }
                     out.push(derive_generic(module_name, &shape));
@@ -2183,17 +2184,17 @@ pub fn expand_deriving(module_name: &str, decls: Vec<Decl>) -> Result<Vec<Decl>>
     if let Some(sp) = first_span {
         let mut injected = Vec::new();
         if need_generic_import {
-            injected.push(mk_import(&["Data", "Generic"], GENERIC_ALIAS, sp));
+            injected.push(mk_import(&["data", "generic"], GENERIC_ALIAS, sp));
         }
         if need_json_import {
-            injected.push(mk_import(&["Text", "Json", "Types"], JSON_TYPES_ALIAS, sp));
-            injected.push(mk_import(&["Text", "Json", "Generic"], JSON_GENERIC_ALIAS, sp));
+            injected.push(mk_import(&["text", "json", "types"], JSON_TYPES_ALIAS, sp));
+            injected.push(mk_import(&["text", "json", "generic"], JSON_GENERIC_ALIAS, sp));
         }
         if need_show_import {
-            injected.push(mk_import(&["Text", "Show"], SHOW_ALIAS, sp));
+            injected.push(mk_import(&["text", "show"], SHOW_ALIAS, sp));
         }
         if need_string_import {
-            injected.push(mk_import(&["Data", "String"], STRING_ALIAS, sp));
+            injected.push(mk_import(&["data", "string"], STRING_ALIAS, sp));
         }
         if !injected.is_empty() {
             injected.extend(out);

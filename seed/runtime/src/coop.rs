@@ -530,6 +530,93 @@ pub extern "C" fn cinch_coop_io_sleep(millis: i64) -> i64 {
     io_sleep(millis)
 }
 
+/// Cooperative `with-background bg fg`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_coop_with_background(bg: i64, fg: i64) -> i64 {
+    let bg_task = Arc::new(CoopTaskState::new(bg));
+    READY.with(|q| q.borrow_mut().push_back(Arc::clone(&bg_task)));
+    let fg_val = unsafe { apply_closure(fg, UNIT_WORD) };
+    bg_task.cancel.set(true);
+    await_all(&[bg_task]);
+    fg_val
+}
+
+/// Cooperative `timeout millis body`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_coop_timeout(_millis: i64, body: i64, out: *mut i64) -> i64 {
+    if current_task_canceled() {
+        unsafe { discard_result(body) };
+        return 0;
+    }
+    let child = Arc::new(CoopTaskState::new(body));
+    READY.with(|q| q.borrow_mut().push_back(Arc::clone(&child)));
+    await_all(&[Arc::clone(&child)]);
+    let res = child.result.replace(0);
+    if current_task_canceled() {
+        unsafe { discard_result(res) };
+        0
+    } else {
+        unsafe { *out = res };
+        1
+    }
+}
+
+/// Cooperative `race left right`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_coop_race(left: i64, right: i64) -> i64 {
+    let t_left = Arc::new(CoopTaskState::new(left));
+    let t_right = Arc::new(CoopTaskState::new(right));
+    if current_task_canceled() {
+        t_left.cancel.set(true);
+        t_right.cancel.set(true);
+    }
+    READY.with(|q| {
+        let mut q = q.borrow_mut();
+        q.push_back(Arc::clone(&t_left));
+        q.push_back(Arc::clone(&t_right));
+    });
+    while !(t_left.is_done() && t_right.is_done()) || !queue_empty() {
+        if t_left.is_done() && !t_right.is_done() {
+            t_right.cancel.set(true);
+        } else if t_right.is_done() && !t_left.is_done() {
+            t_left.cancel.set(true);
+        }
+        if !pump_one() {
+            no_progress_fault();
+        }
+    }
+    let (winner, loser) = if t_left.seq() <= t_right.seq() {
+        (t_left.result.replace(0), t_right.result.replace(0))
+    } else {
+        (t_right.result.replace(0), t_left.result.replace(0))
+    };
+    unsafe { discard_result(loser) };
+    winner
+}
+
+/// Cooperative `run-blocking-with-cancel cancel_hook work`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_coop_run_blocking_with_cancel(cancel_hook: i64, work: i64) -> i64 {
+    if current_task_canceled() {
+        let _ = unsafe { apply_closure(cancel_hook, UNIT_WORD) };
+    } else {
+        unsafe { discard_result(cancel_hook) };
+    }
+    unsafe { apply_closure(work, UNIT_WORD) }
+}
+
+/// Cooperative `run-blocking-or-abandon work`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_coop_run_blocking_or_abandon(work: i64, out: *mut i64) -> i64 {
+    if current_task_canceled() {
+        unsafe { discard_result(work) };
+        return 0;
+    }
+    let res = unsafe { apply_closure(work, UNIT_WORD) };
+    unsafe { *out = res };
+    1
+}
+
 // -------------------------------------------- deterministic parallelism, sequentially
 //
 // The cooperative backend evaluates the parallel entries of `crate::par`

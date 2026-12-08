@@ -156,13 +156,13 @@ impl Checker {
     ) -> Result<String> {
         let parts = path.parts();
         if parts.len() >= 2 {
-            let full = parts.join(".");
+            let full = format!("{}.{}", parts[..parts.len() - 1].join("/"), parts[parts.len() - 1]);
             if self.represent_instances.contains_key(&full) {
                 return Ok(full);
             }
             return Err(Error::at(
                 span,
-                format!("unknown `Represent` instance `{full}`"),
+                format!("unknown `Represent` instance `{}`", parts.join("/")),
             ));
         }
         let bare = parts[0];
@@ -270,7 +270,7 @@ impl Checker {
                 }
             }
         }
-        let inst_name = inst.name.as_ref().map(|n| n.text.as_str()).unwrap_or("<anonymous>");
+        let inst_name = inst_decl_name(inst);
         let inst_id = format!("{module}.{inst_name}");
         if !inst.named {
             if let Some(existing) = self.implicit_reprs.get(&target_key) {
@@ -442,7 +442,7 @@ impl Checker {
         inst: &ast::InstDecl,
         declaration: &GlobalId,
     ) -> Result<()> {
-        let inst_name = inst.name.as_ref().map(|n| n.text.as_str()).unwrap_or("<anonymous>");
+        let inst_name = inst_decl_name(inst);
         let inst_id = format!("{module}.{inst_name}");
         let info = self
             .represent_instances
@@ -513,7 +513,7 @@ impl Checker {
         }
 
         // 2. Validate and check constructor builders (one per constructor of T).
-        let inst_name = inst.name.as_ref().map(|n| n.text.as_str()).unwrap_or("<anonymous>");
+        let inst_name = inst_decl_name(inst);
         let mut builders_by_ctor: HashMap<String, &ast::ReprBuilder> = HashMap::new();
         for b in &inst.repr_builders {
             if !info.ctors.iter().any(|c| c.ctor_name == b.ctor.text) {

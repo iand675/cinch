@@ -4908,7 +4908,7 @@ mod tests {
     #[test]
     fn shadowed_binders_print_as_distinct_dense_names() {
         let (text, _) = checked_dump(
-            "module Main where\n  shadow :: Int -> Int\n  shadow x = let x = x + 1 in case x of\n    n -> let n = n + 1 in n\n  main :: Int\n  main = shadow 1\n",
+            "module main\n  shadow : Int -> Int\n  shadow x = let x = x + 1 in case x of\n    n -> let n = n + 1 in n\n  main : Int\n  main = shadow 1\n",
         );
         // The parameter is `t0`, and the two shadowing binders are `t1` and
         // `t2`: one name per binder, numbered by first appearance.
@@ -4972,7 +4972,7 @@ mod tests {
             .spawn(move || {
                 let (program, ifaces) =
                     crate::driver::check_sources_ifaces(&src, "test.cinch").expect("check");
-                let modules: BTreeSet<String> = ["Main".to_string()].into_iter().collect();
+                let modules: BTreeSet<String> = ["main".to_string()].into_iter().collect();
                 let profile = TargetProfile::native();
                 let text = dump(
                     &program,
@@ -4993,14 +4993,14 @@ mod tests {
     #[test]
     fn a_checked_dump_prints_the_header_units_and_sorted_records() {
         let (text, _ifaces) = checked_dump(
-            "module Main where\n  zed :: Int\n  zed = 1\n  alpha :: Int\n  alpha = zed\n  main :: Int\n  main = alpha\n",
+            "module main\n  zed : Int\n  zed = 1\n  alpha : Int\n  alpha = zed\n  main : Int\n  main = alpha\n",
         );
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "core 1");
-        assert_eq!(lines[1], "module Main");
+        assert_eq!(lines[1], "module main");
         assert!(lines[2].starts_with("source sha256:"), "{}", lines[2]);
         assert_eq!(lines[2].len(), "source sha256:".len() + 64);
-        // Sorted by canonical name: Main.alpha before Main.main before Main.zed.
+        // Sorted by canonical name: main.alpha before main.main before main.zed.
         let units: Vec<&str> = lines
             .iter()
             .filter_map(|line| line.strip_prefix("unit "))
@@ -5009,10 +5009,10 @@ mod tests {
         let mut sorted = units.clone();
         sorted.sort();
         assert_eq!(units, sorted);
-        assert!(units.contains(&"Main.alpha"));
+        assert!(units.contains(&"main.alpha"));
         // Determinism: printing the same program twice is the same text.
         let (again, _) = checked_dump(
-            "module Main where\n  zed :: Int\n  zed = 1\n  alpha :: Int\n  alpha = zed\n  main :: Int\n  main = alpha\n",
+            "module main\n  zed : Int\n  zed = 1\n  alpha : Int\n  alpha = zed\n  main : Int\n  main = alpha\n",
         );
         assert_eq!(text, again);
         // And the reader accepts it.
@@ -5024,7 +5024,7 @@ mod tests {
     #[test]
     fn print_without_signatures_leaves_the_type_slot_empty() {
         let (program, ifaces) = {
-            let src = "module Main where\n  main :: Int\n  main = 0\n";
+            let src = "module main\n  main : Int\n  main = 0\n";
             std::thread::Builder::new()
                 .stack_size(64 * 1024 * 1024)
                 .spawn(move || crate::driver::check_sources_ifaces(src, "test.cinch").expect("check"))
@@ -5033,11 +5033,11 @@ mod tests {
                 .expect("thread")
         };
         let profile = TargetProfile::native();
-        let modules: BTreeSet<String> = ["Main".to_string()].into_iter().collect();
+        let modules: BTreeSet<String> = ["main".to_string()].into_iter().collect();
         let mut ctx = Context::new(Stage::Checked, &profile, "digest");
         ctx.modules = Some(&modules);
         let text = print_with(&program, &ctx);
-        assert!(text.contains("unit Main.main :: -\n"), "{text}");
+        assert!(text.contains("unit main.main :: -\n"), "{text}");
         let digest = source_digest(&ifaces, &modules);
         assert_eq!(digest.len(), 64);
         assert_ne!(digest, source_digest(&ifaces, &BTreeSet::new()));

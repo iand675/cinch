@@ -1440,13 +1440,13 @@ impl<'a> EGraph<'a> {
     fn ctor_name(s: &str) -> Option<&'static str> {
         if matches!(
             s,
-            "True" | "ctor:True" | "ctor:Bool.True" | "Data.Core.True" | "b.True"
+            "True" | "ctor:True" | "ctor:Bool.True" | "data/core.True" | "b.True"
         ) || s.ends_with(".True")
         {
             Some("Bool.True")
         } else if matches!(
             s,
-            "False" | "ctor:False" | "ctor:Bool.False" | "Data.Core.False" | "b.False"
+            "False" | "ctor:False" | "ctor:Bool.False" | "data/core.False" | "b.False"
         ) || s.ends_with(".False")
         {
             Some("Bool.False")
@@ -1471,16 +1471,16 @@ impl<'a> EGraph<'a> {
         // Built-in promoted constructor owners for unit tests / standalone calls
         // that pass `&|_| None`.
         match (clean, arity) {
-            ("Data.Core.Nil", 0) => Some(("Data.Core.List".to_string(), clean.to_string())),
-            ("Data.Core.Cons", 2) => Some(("Data.Core.List".to_string(), clean.to_string())),
-            ("Data.Core.None" | "Data.Option.None", 0) => {
-                Some(("Data.Core.Option".to_string(), "Data.Core.None".to_string()))
+            ("data/core.Nil", 0) => Some(("data/core.List".to_string(), clean.to_string())),
+            ("data/core.Cons", 2) => Some(("data/core.List".to_string(), clean.to_string())),
+            ("data/core.None" | "data/option.None", 0) => {
+                Some(("data/core.Option".to_string(), "data/core.None".to_string()))
             }
-            ("Data.Core.Some" | "Data.Option.Some", 1) => {
-                Some(("Data.Core.Option".to_string(), "Data.Core.Some".to_string()))
+            ("data/core.Some" | "data/option.Some", 1) => {
+                Some(("data/core.Option".to_string(), "data/core.Some".to_string()))
             }
-            ("Data.Core.Ok", 1) | ("Data.Core.Err", 1) => {
-                Some(("Data.Core.Result".to_string(), clean.to_string()))
+            ("data/core.Ok", 1) | ("data/core.Err", 1) => {
+                Some(("data/core.Result".to_string(), clean.to_string()))
             }
             _ => None,
         }
@@ -7612,8 +7612,8 @@ mod tests {
         let hyps = vec![
             eq(var("z"), var("z")),
             eq(
-                app("Data.Core.Some", vec![app("Pair", vec![var("a"), var("c")])]),
-                app("Data.Core.Some", vec![app("Pair", vec![var("b"), var("d")])]),
+                app("data/core.Some", vec![app("Pair", vec![var("a"), var("c")])]),
+                app("data/core.Some", vec![app("Pair", vec![var("b"), var("d")])]),
             ),
         ];
         let goal = PTerm::And(
@@ -7633,7 +7633,7 @@ mod tests {
 
         // Negative: Some a == Some b must NOT equate arbitrary c, and opt != Some a when unconstrained.
         assert!(grind_solve_with_eval_and_ctors(
-            &[eq(app("Data.Core.Some", vec![var("a")]), app("Data.Core.Some", vec![var("b")]))],
+            &[eq(app("data/core.Some", vec![var("a")]), app("data/core.Some", vec![var("b")]))],
             1,
             &eq(var("a"), var("c")),
             &sorts,
@@ -7650,8 +7650,8 @@ mod tests {
         let hyps = vec![
             eq(var("z"), num(0)),
             eq(
-                app("Data.Core.Some", vec![add(var("x"), num(1))]),
-                app("Data.Core.Some", vec![add(var("y"), num(2))]),
+                app("data/core.Some", vec![add(var("x"), num(1))]),
+                app("data/core.Some", vec![add(var("y"), num(2))]),
             ),
             eq(var("y"), num(10)),
         ];
@@ -7675,8 +7675,8 @@ mod tests {
         // h0: z == z (unrelated), h1: opt == Some x, h2: opt == None |- 1 == 2
         let hyps = vec![
             eq(var("z"), var("z")),
-            eq(var("opt"), app("Data.Core.Some", vec![var("x")])),
-            eq(var("opt"), app("Data.Core.None", vec![])),
+            eq(var("opt"), app("data/core.Some", vec![var("x")])),
+            eq(var("opt"), app("data/core.None", vec![])),
         ];
         let used = grind_solve_with_eval_and_ctors(
             &hyps,
