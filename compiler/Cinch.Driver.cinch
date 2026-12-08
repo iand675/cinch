@@ -26,7 +26,6 @@ module Cinch.Driver where
   import Effect.Sequencing (ResultSequencing)
   import Text.Args (ArgSpec, ValueSpec, Required, OptVal, Args, opt-name, opt-value, args-options, args-values, parse-args, render-args-error)
   import Text.Lex (Span)
-  import Text.Show (nat-to-string)
 
   -- The three paths the driver is handed: the IR module to link, the
   -- executable to produce, and the report file to write.
@@ -124,7 +123,7 @@ module Cinch.Driver where
   -- for the link and report the exit code. `clang -x ir - -o OUT` reads
   -- the module from stdin (the `-` input), which is why the module is read
   -- by this program first rather than left for clang to open.
-  spawn-clang :: forall r. using (io :: Io r, seq :: ResultSequencing ProcessError) => Bytes -> Path ->{IO r} Result ProcessError Nat
+  spawn-clang :: forall r. using (io :: Io r, seq :: ResultSequencing ProcessError) => Bytes -> Path ->{IO r} Result ProcessError U64
   spawn-clang ir output = do
     let args = ["-x", "ir", "-", "-o", path-to-string output]
     let cmd = command (path-from-string "clang") args
@@ -139,7 +138,7 @@ module Cinch.Driver where
 
   -- Run the executable clang produced and report its exit code (the
   -- artifact's behaviour, from the artifact's own mouth).
-  run-artifact :: forall r. using (io :: Io r, seq :: ResultSequencing ProcessError) => Path ->{IO r} Result ProcessError Nat
+  run-artifact :: forall r. using (io :: Io r, seq :: ResultSequencing ProcessError) => Path ->{IO r} Result ProcessError U64
   run-artifact exe = do
     c <- process-spawn None (command exe [])
     _ <- child-close-stdin c
@@ -151,14 +150,14 @@ module Cinch.Driver where
 
   -- The report file's text: the child's exit code and the artifact's, one
   -- per line.
-  render-report :: Nat -> Nat -> String
+  render-report :: U64 -> U64 -> String
   render-report clang-code artifact-code =
     string-concat-all
-      [ "clang-exit: ", nat-to-string clang-code, "\n"
-      , "artifact-exit: ", nat-to-string artifact-code, "\n"
+      [ "clang-exit: ", string-from-u64 clang-code, "\n"
+      , "artifact-exit: ", string-from-u64 artifact-code, "\n"
       ]
 
-  write-report :: forall r. using (io :: Io r) => Path -> Nat -> Nat ->{IO r} Result FsError Unit
+  write-report :: forall r. using (io :: Io r) => Path -> U64 -> U64 ->{IO r} Result FsError Unit
   write-report report clang-code artifact-code =
     fs-write report (string-to-bytes (render-report clang-code artifact-code))
 
@@ -168,7 +167,7 @@ module Cinch.Driver where
     Err _ -> exit-read-failed
     Ok ir -> case spawn-clang ir output of
       Err _ -> exit-spawn-failed
-      Ok code -> case fs-write report (string-to-bytes ("clang-exit: " <> nat-to-string code <> "\n")) of
+      Ok code -> case fs-write report (string-to-bytes ("clang-exit: " <> string-from-u64 code <> "\n")) of
         Err _ -> exit-report-failed
         Ok _ -> if code == 0 then exit-ok else exit-clang-failed
 

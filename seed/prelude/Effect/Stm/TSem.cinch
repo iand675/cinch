@@ -12,24 +12,25 @@
 -- `Effect.Stm`, shipped beside it.
 module Effect.Stm.TSem where
 
+  import Data.Machine (saturating-add-u64, wrapping-sub-u64)
   import Effect.Stm
 
   export TSem, tsem-new, tsem-new-io, tsem-wait, tsem-try-wait, tsem-signal, tsem-signal-n, tsem-available
 
   data TSem where
-    MkTSem :: TVar Nat -> TSem
+    MkTSem :: TVar U64 -> TSem
 
   -- A semaphore with `permits` permits.
-  tsem-new :: Nat -> STM TSem
+  tsem-new :: U64 -> STM TSem
   tsem-new permits = stm-map (\t -> MkTSem t) (tvar-new permits)
 
-  tsem-new-io :: Nat ->{STM} TSem
+  tsem-new-io :: U64 ->{STM} TSem
   tsem-new-io permits = MkTSem (tvar-new-io permits)
 
   -- Take a permit, or answer False when there is none.
   tsem-try-wait :: TSem -> STM Bool
   tsem-try-wait (MkTSem t) = stm-bind (tvar-read t) (\n ->
-    if 0 < n then stm-map (\_ -> True) (tvar-write t (n - 1)) else stm-pure False)
+    if 0 < n then stm-map (\_ -> True) (tvar-write t (wrapping-sub-u64 n 1)) else stm-pure False)
 
   -- Take a permit. Waits while there is none.
   tsem-wait :: TSem -> STM Unit
@@ -37,12 +38,12 @@ module Effect.Stm.TSem where
 
   -- Return a permit.
   tsem-signal :: TSem -> STM Unit
-  tsem-signal (MkTSem t) = tvar-modify t (\n -> n + 1)
+  tsem-signal (MkTSem t) = tvar-modify t (\n -> saturating-add-u64 n 1)
 
   -- Return `k` permits at once.
-  tsem-signal-n :: TSem -> Nat -> STM Unit
-  tsem-signal-n (MkTSem t) k = tvar-modify t (\n -> n + k)
+  tsem-signal-n :: TSem -> U64 -> STM Unit
+  tsem-signal-n (MkTSem t) k = tvar-modify t (\n -> saturating-add-u64 n k)
 
   -- The permits available at the transaction's instant.
-  tsem-available :: TSem -> STM Nat
+  tsem-available :: TSem -> STM U64
   tsem-available (MkTSem t) = tvar-read t

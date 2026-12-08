@@ -452,7 +452,7 @@ module Main where
   import Effect.Process
 
   data Case where
-    Case :: String -> Command -> String -> Nat -> String -> Case
+    Case :: String -> Command -> String -> U64 -> String -> Case
 
   report :: forall r. using (io :: Io r) => String -> String ->{IO r} Unit
   report name verdict = ioWrite (string-to-bytes (string-concat (string-concat "case " name) verdict))

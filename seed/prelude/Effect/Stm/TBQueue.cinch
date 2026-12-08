@@ -22,6 +22,7 @@
 module Effect.Stm.TBQueue where
 
   import Data.List
+  import Data.Machine (wrapping-add-u64, wrapping-sub-u64)
   import Effect.Stm
 
   export TBQueue, tbqueue-new, tbqueue-new-io, tbqueue-capacity
@@ -31,27 +32,27 @@ module Effect.Stm.TBQueue where
   -- The capacity, the number of elements held, the front (next out
   -- first) and the back (last in first).
   data TBQueue a where
-    MkTBQueue :: Nat -> TVar Nat -> TVar (List a) -> TVar (List a) -> TBQueue a
+    MkTBQueue :: U64 -> TVar U64 -> TVar (List a) -> TVar (List a) -> TBQueue a
 
   -- A queue that holds at most `capacity` elements. A capacity of zero
   -- makes a queue no write can ever enter.
-  tbqueue-new :: forall a. Nat -> STM (TBQueue a)
+  tbqueue-new :: forall a. U64 -> STM (TBQueue a)
   tbqueue-new capacity =
     stm-bind (tvar-new 0) (\count ->
       stm-bind (tvar-new Nil) (\front ->
         stm-map (\back -> MkTBQueue capacity count front back) (tvar-new Nil)))
 
-  tbqueue-new-io :: forall a. Nat ->{STM} TBQueue a
+  tbqueue-new-io :: forall a. U64 ->{STM} TBQueue a
   tbqueue-new-io capacity = MkTBQueue capacity (tvar-new-io 0) (tvar-new-io Nil) (tvar-new-io Nil)
 
-  tbqueue-capacity :: forall a. TBQueue a -> Nat
+  tbqueue-capacity :: forall a. TBQueue a -> U64
   tbqueue-capacity (MkTBQueue capacity _ _ _) = capacity
 
   -- Append `x`, or answer False when the queue is full.
   tbqueue-try-write :: forall a. TBQueue a -> a -> STM Bool
   tbqueue-try-write (MkTBQueue capacity count _ back) x = stm-bind (tvar-read count) (\n ->
     if n < capacity then
-      stm-then (tvar-write count (n + 1)) (stm-map (\_ -> True) (tvar-modify back (\xs -> Cons x xs)))
+      stm-then (tvar-write count (wrapping-add-u64 n 1)) (stm-map (\_ -> True) (tvar-modify back (\xs -> Cons x xs)))
     else stm-pure False)
 
   -- Append `x`. Waits while the queue is full.
@@ -62,7 +63,7 @@ module Effect.Stm.TBQueue where
   tbqueue-try-read :: forall a. TBQueue a -> STM (Option a)
   tbqueue-try-read (MkTBQueue _ count front back) = stm-bind (tvar-read count) (\n ->
     if 0 < n then
-      stm-then (tvar-write count (n - 1)) (stm-bind (tvar-read front) (\xs -> case xs of
+      stm-then (tvar-write count (wrapping-sub-u64 n 1)) (stm-bind (tvar-read front) (\xs -> case xs of
         Cons x rest -> stm-map (\_ -> Some x) (tvar-write front rest)
         Nil -> stm-bind (tvar-read back) (\ys -> case reverse ys of
           -- The count says an element exists, so one of the lists has it.
@@ -76,7 +77,7 @@ module Effect.Stm.TBQueue where
     None -> retry
     Some x -> stm-pure x)
 
-  tbqueue-length :: forall a. TBQueue a -> STM Nat
+  tbqueue-length :: forall a. TBQueue a -> STM U64
   tbqueue-length (MkTBQueue _ count _ _) = tvar-read count
 
   tbqueue-is-empty :: forall a. TBQueue a -> STM Bool

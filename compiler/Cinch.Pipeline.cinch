@@ -231,7 +231,7 @@ module Cinch.Pipeline where
         Some words -> let program = path-from-string executable in
           let program-path = if path-is-absolute program then program else path-from-string ("./" <> executable) in
           (case process-run (command program-path words) "" of
-            Ok (status, output) -> case ioWrite output of _ -> nat-to-int status
+            Ok (status, output) -> case ioWrite output of _ -> int-from-i64 (wrapping-u64-to-i64 status)
             Err error -> write-failure ir "bootstrap.driver: cannot execute linked program" pipeline-emit-refused))
       other -> write-failure ir "bootstrap.driver: could not link executable and runtime objects" pipeline-emit-refused
 

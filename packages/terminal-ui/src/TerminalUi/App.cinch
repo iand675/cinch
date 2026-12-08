@@ -650,7 +650,7 @@ module TerminalUi.App where
         let txt = case string-from-bytes bs of
               Some s -> s
               None -> ""
-        in Ok (nat-to-int code, txt)
+        in Ok (int-from-i64 (wrapping-u64-to-i64 code), txt)
 
   run-read-file-io :: forall r. using (io :: Io r) => String ->{IO r} Result String String
   run-read-file-io path =

@@ -909,7 +909,9 @@ module Cinch.TestRunner where
                   let elapsed-ms = case checked-nat-from-i64 (wrapping-u64-to-i64 (div-u64 (saturating-sub-u64 t1 t0) 1000000)) of Some n -> n; None -> 0 in
                   case wait-res of
                     Err _ -> MkTestResult t (OutcomeFail "failed to reap test process") elapsed-ms att max-att False 127 out-s err-s
-                    Ok code -> classify-attempt cfg t code elapsed-ms to-ms att max-att out-s err-s
+                    Ok code ->
+                      let code-nat = case checked-nat-from-i64 (wrapping-u64-to-i64 code) of Some n -> n; None -> 1 in
+                      classify-attempt cfg t code-nat elapsed-ms to-ms att max-att out-s err-s
 
   retry-loop :: forall r. using (io :: Io r) => Path -> TestCliConfig -> TestResult ->{IO r, Diverge} TestResult
   retry-loop exe-path cfg res =

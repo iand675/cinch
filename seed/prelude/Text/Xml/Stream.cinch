@@ -2,6 +2,7 @@
 module Text.Xml.Stream where
 
   import Data.Bytes
+  import Data.Machine (bit-or-u64, gt-i64, lt-i64, max-bound-u64, wrapping-i64-to-u64, wrapping-shl-u64)
   import Data.Nat
   import Data.Result
   import Data.String
@@ -44,10 +45,27 @@ module Text.Xml.Stream where
   data XmlSaxChannel where
     SaxChannel :: TBQueue QueueEntry -> TVar Bool -> XmlSaxChannel
 
+  -- | Convert an unbounded `Nat` queue capacity to `U64` (saturating above `U64` max)
+  -- until `Text.Xml.Stream` migrates in M4.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if lt-i64 i 0 then 0 else wrapping-i64-to-u64 i
+    None ->
+      let hi = nat-div n 4294967296 in
+      let lo = nat-rem n 4294967296 in
+      case (checked-nat-to-i64 hi, checked-nat-to-i64 lo) of
+        (Some h, Some l) ->
+          if gt-i64 h 4294967295 then max-bound-u64
+          else if lt-i64 h 0 then 0
+          else if lt-i64 l 0 then 0
+          else bit-or-u64 (wrapping-shl-u64 (wrapping-i64-to-u64 h) 32) (wrapping-i64-to-u64 l)
+        _ -> max-bound-u64
+
   -- | Allocate an event channel with space for at least one event.
   xml-stream-channel :: Nat ->{STM} XmlSaxChannel
   xml-stream-channel capacity =
-    SaxChannel (tbqueue-new-io (if capacity == 0 then 1 else capacity)) (tvar-new-io False)
+    let cap = nat-to-u64-clamped (if capacity == 0 then 1 else capacity) in
+    SaxChannel (tbqueue-new-io cap) (tvar-new-io False)
 
   -- | Send the events of an immutable XML input, ending with EOF or a parse error.
   xml-stream-send :: forall r. using (io :: Io r) => XmlSaxChannel -> String ->{STM, Cancel r, Diverge} Result XmlError Unit

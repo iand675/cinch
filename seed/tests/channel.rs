@@ -130,7 +130,7 @@ module Main where
 
   main :: Unit ->{Channel, Diverge} Int
   main u = do
-    ch <- channel-new (2 :: Nat)
+    ch <- channel-new (2 :: U64)
     cap <- pure (channel-capacity ch)
     e0 <- channel-is-empty ch
     f0 <- channel-is-full ch
@@ -240,11 +240,11 @@ module Main where
 
   main :: Unit ->{Async r, IO r, Cancel r, Channel, Diverge} Int
   main u = with (io = newIO ()) in do
-    ch0 <- channel-new (0 :: Nat)
+    ch0 <- channel-new (0 :: U64)
     -- Non-blocking send on capacity-0 channel without a receiver returns SendFull with payload.
     try0 <- channel-try-send ch0 [1, 2]
     r1 <- rendezvous ch0
-    ch1 <- channel-new (0 :: Nat)
+    ch1 <- channel-new (0 :: U64)
     r2 <- wake-on-close ch1
     pure (case (try0, r1, r2) of
       (Err (SendFull xs), Ok (1, 60), Ok (24, 1)) -> if sum-list 0 xs == 3 then 0 else 3
@@ -373,7 +373,7 @@ module Main where
     c <- spawn s (\() -> Err (LoadError 1))
     joinAllOrCancel s a b c
 
-  check-round :: forall r. using (io :: Io r) => Nat ->{Async r, Cancel r, Channel, Diverge} Bool
+  check-round :: forall r. using (io :: Io r) => U64 ->{Async r, Cancel r, Channel, Diverge} Bool
   check-round cap = do
     ch <- channel-new cap
     sent-report <- channel-new 1
@@ -393,7 +393,7 @@ module Main where
         else s-val == 42 && r-val == 0 && left-sum == 0
       _ -> False)
 
-  repeat-rounds :: forall r. using (io :: Io r) => Nat -> I64 ->{Async r, Cancel r, Channel, Diverge} Bool
+  repeat-rounds :: forall r. using (io :: Io r) => U64 -> I64 ->{Async r, Cancel r, Channel, Diverge} Bool
   repeat-rounds cap n = if n == 0 then True else do
     ok <- check-round cap
     if ok then repeat-rounds cap (wrapping-sub-i64 n 1) else pure False
@@ -425,8 +425,8 @@ module Main where
   -- 1. Heterogeneous select-recv2 across Channel Nat and Channel String.
   test-recv2 :: forall r. using (io :: Io r) => Unit ->{Async r, IO r, Cancel r, Channel, Diverge} Bool
   test-recv2 u = do
-    ch-num <- (channel-new (1 :: Nat) :: Channel Nat)
-    ch-str <- channel-new (1 :: Nat)
+    ch-num <- (channel-new (1 :: U64) :: Channel Nat)
+    ch-str <- channel-new (1 :: U64)
     res <- withScope $ \s -> do
       a <- spawn s (\() -> case ioSleep 15 of
         _ -> case channel-send ch-str "hello" of
@@ -442,9 +442,9 @@ module Main where
   -- 2. select-recv3 picks third ready channel.
   test-recv3 :: Unit ->{Channel, Diverge} Bool
   test-recv3 u = do
-    c1 <- (channel-new (1 :: Nat) :: Channel Nat)
-    c2 <- (channel-new (1 :: Nat) :: Channel Nat)
-    c3 <- channel-new (1 :: Nat)
+    c1 <- (channel-new (1 :: U64) :: Channel Nat)
+    c2 <- (channel-new (1 :: U64) :: Channel Nat)
+    c3 <- channel-new (1 :: U64)
     s3 <- channel-send c3 (777 :: Nat)
     out <- select-recv3 c1 c2 c3
     pure (case (s3, out) of
@@ -455,8 +455,8 @@ module Main where
   --    and transfers it when send wins.
   test-send-recv :: Unit ->{Channel, Diverge} Bool
   test-send-recv u = do
-    tx <- channel-new (1 :: Nat)
-    rx <- channel-new (1 :: Nat)
+    tx <- channel-new (1 :: U64)
+    rx <- channel-new (1 :: U64)
     -- Fill tx so send cannot proceed; put value in rx so recv wins and returns unsent msg!
     st1 <- channel-send tx [1, 2]
     sr1 <- channel-send rx (55 :: Nat)
@@ -473,8 +473,8 @@ module Main where
   -- 4. select-send2 preserves the losing send message and commits the winning one.
   test-send2 :: Unit ->{Channel, Diverge} Bool
   test-send2 u = do
-    tx1 <- channel-new (1 :: Nat)
-    tx2 <- channel-new (1 :: Nat)
+    tx1 <- channel-new (1 :: U64)
+    tx2 <- channel-new (1 :: U64)
     -- Fill tx1 so tx2 must win; msg1 ([10, 20]) is returned intact in Send2SecondOk!
     st1 <- channel-send tx1 [1]
     o1 <- select-send2 tx1 [10, 20] tx2 [30, 40]
@@ -487,10 +487,10 @@ module Main where
   -- 5. select-recv-any over a dynamic List (Channel Nat).
   test-recv-any :: Unit ->{Channel, Diverge} Bool
   test-recv-any u = do
-    c0 <- (channel-new (1 :: Nat) :: Channel Nat)
-    c1 <- (channel-new (1 :: Nat) :: Channel Nat)
-    c2 <- (channel-new (1 :: Nat) :: Channel Nat)
-    c3 <- (channel-new (1 :: Nat) :: Channel Nat)
+    c0 <- (channel-new (1 :: U64) :: Channel Nat)
+    c1 <- (channel-new (1 :: U64) :: Channel Nat)
+    c2 <- (channel-new (1 :: U64) :: Channel Nat)
+    c3 <- (channel-new (1 :: U64) :: Channel Nat)
     s2 <- channel-send c2 (888 :: Nat)
     let chs = Cons c0 (Cons c1 (Cons c2 (Cons c3 Nil)))
     got <- select-recv-any chs
@@ -525,7 +525,7 @@ module Main where
   -- must time out cleanly, return the unsent message, and leave zero stale waiters.
   test-self-select :: forall r. using (io :: Io r) => Unit ->{Channel, Cancel r, Diverge} Bool
   test-self-select u = do
-    ch <- channel-new (0 :: Nat)
+    ch <- channel-new (0 :: U64)
     o <- select-send-recv-timeout 15 ch [5, 6, 7] ch
     pure (case o of
       SendRecvTimedOut back -> sum-list 0 back == 18
@@ -535,8 +535,8 @@ module Main where
   -- subsequent sends/recvs on those channels are never stolen by stale waiters.
   test-cancel-cleanup :: forall r. using (io :: Io r) => Unit ->{Async r, IO r, Cancel r, Channel, Diverge} Bool
   test-cancel-cleanup u = do
-    c1 <- channel-new (1 :: Nat)
-    c2 <- channel-new (1 :: Nat)
+    c1 <- channel-new (1 :: U64)
+    c2 <- channel-new (1 :: U64)
     res <- withScope $ \s -> do
       a <- spawn s (\() -> Ok (select-recv2-or-cancel c1 c2))
       b <- spawn s (\() -> case ioSleep 15 of
@@ -554,8 +554,8 @@ module Main where
   -- Timeout on select-recv-any-timeout returns SelectTimedOut cleanly.
   test-any-timeout :: forall r. using (io :: Io r) => Unit ->{Channel, Cancel r, Diverge} Bool
   test-any-timeout u = do
-    c1 <- (channel-new (1 :: Nat) :: Channel Nat)
-    c2 <- (channel-new (1 :: Nat) :: Channel Nat)
+    c1 <- (channel-new (1 :: U64) :: Channel Nat)
+    c2 <- (channel-new (1 :: U64) :: Channel Nat)
     w <- select-recv-any-timeout 15 [c1, c2]
     pure (case w of
       SelectTimedOut -> True
@@ -596,7 +596,7 @@ module Main where
 
   main :: Unit ->{Async r, IO r, Cancel r, Channel, Diverge} Int
   main u = with (io = newIO ()) in do
-    cleanup-ch <- channel-new (1 :: Nat)
+    cleanup-ch <- channel-new (1 :: U64)
     winner <- race (\() -> (42 :: Nat)) (\() -> slow-with-cleanup cleanup-ch)
     -- Non-blocking check immediately after `race` returns: cleanup MUST already be done!
     cleaned <- channel-try-recv cleanup-ch
@@ -644,7 +644,7 @@ module Main where
 
   test-race-ok-cancels-loser :: forall r. using (io :: Io r) => Unit ->{Async r, IO r, Cancel r, Channel, Diverge} Bool
   test-race-ok-cancels-loser u = do
-    ch <- channel-new (1 :: Nat)
+    ch <- channel-new (1 :: U64)
     res <- pure (race-ok (\() -> (Ok (88 :: Nat) :: Result Nat Nat)) (\() -> spin-ok ch))
     cleaned <- channel-try-recv ch
     pure (case (res, cleaned) of
@@ -668,7 +668,7 @@ module Main where
   test-race-timeout :: forall r. using (io :: Io r) => Unit ->{Async r, IO r, Cancel r, Channel, Diverge} Bool
   test-race-timeout u = do
     fast <- pure (race-timeout 500 (\() -> (123 :: Nat)))
-    ch <- channel-new (1 :: Nat)
+    ch <- channel-new (1 :: U64)
     slow <- pure (race-timeout 15 (\() -> case spin-ok ch of _ -> (0 :: Nat)))
     cleaned <- channel-try-recv ch
     pure (case (fast, slow, cleaned) of

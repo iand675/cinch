@@ -10,11 +10,21 @@
 module Effect.Concurrent where
 
   import Data.List (List, Nil, Cons)
-  import Data.Nat (nat-div)
+  import Data.Machine (checked-u64-to-i64, u32-to-nat, wrapping-shr-u64, wrapping-u64-to-u32)
+  import Data.Nat (nat-div, nat-from-i64, nat-add, nat-mul)
+  import Data.Option (Option, Some, None)
   import Data.Result
+  import Relation.Ord
   export Request, LoadError, fetch
   export par-both-scope, par-map-scope, par-for-each
 
+  u64-to-nat :: U64 -> Nat
+  u64-to-nat w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
 
   -- Structured concurrency (concurrency specification, section 2): the
   -- worked vocabulary of the spec's `loadPair` sketch. A `Request` names
@@ -25,13 +35,13 @@ module Effect.Concurrent where
   -- values with compiler-known schemes (like `newIO`), never foreign
   -- imports.
   data Request where
-    Request :: Nat -> Request
+    Request :: U64 -> Request
 
   data LoadError where
-    LoadError :: Nat -> LoadError
+    LoadError :: U64 -> LoadError
 
   fetch :: forall r. using (io :: Io r) => Request ->{IO r, Diverge} Result LoadError Bytes
-  fetch (Request n) = case ioRead n of
+  fetch (Request n) = case ioRead (u64-to-nat n) of
     None -> Err (LoadError 1)
     Some b -> Ok b
 

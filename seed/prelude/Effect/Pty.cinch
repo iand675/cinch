@@ -231,25 +231,47 @@ module Effect.Pty where
     Pty h -> case raw-pty-close h of
       _ -> Err (pty-error-code c)
 
+  u64-to-nat :: U64 -> Nat
+  u64-to-nat w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
+  nat-to-u64 :: Nat -> U64
+  nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if lt-i64 i 0 then 0 else wrapping-i64-to-u64 i
+    None ->
+      let hi = nat-div n 4294967296 in
+      let lo = nat-rem n 4294967296 in
+      case (checked-nat-to-i64 hi, checked-nat-to-i64 lo) of
+        (Some h, Some l) ->
+          if gt-i64 h 4294967295 then max-bound-u64
+          else if lt-i64 h 0 then 0
+          else if lt-i64 l 0 then 0
+          else bit-or-u64 (wrapping-shl-u64 (wrapping-i64-to-u64 h) 32) (wrapping-i64-to-u64 l)
+        _ -> max-bound-u64
+
   -- Write `bs` to the terminal's master (the child reads it on its
   -- stdin): the handle and the byte count (the whole buffer goes), or
   -- the handle and the named error. The handle comes back because a
   -- failed write is a failed write, not a dead terminal: the caller
   -- keeps the session.
-  pty-write :: forall r. using (io :: Io r) => Pty %1 -> Bytes ->{IO r} (Pty, Result PtyError Nat)
+  pty-write :: forall r. using (io :: Io r) => Pty %1 -> Bytes ->{IO r} (Pty, Result PtyError U64)
   pty-write p bs = case p of
     Pty h -> (Pty h, case raw-pty-write h bs of
       Err c -> Err (pty-error-code c)
-      Ok n -> Ok n)
+      Ok n -> Ok (nat-to-u64 n))
 
   -- Read up to `max` bytes of the terminal's master (what the child
   -- wrote to its stdout or stderr, plus the terminal's echo of the
   -- input): the handle and `Ok` of what one platform call produced, or
   -- the handle and the named error. A failed read leaves the session
   -- live, so the handle is handed back rather than dropped.
-  pty-read :: forall r. using (io :: Io r) => Pty %1 -> Nat ->{IO r} (Pty, Result PtyError Bytes)
+  pty-read :: forall r. using (io :: Io r) => Pty %1 -> U64 ->{IO r} (Pty, Result PtyError Bytes)
   pty-read p max = case p of
-    Pty h -> (Pty h, case raw-pty-read h max of
+    Pty h -> (Pty h, case raw-pty-read h (u64-to-nat max) of
       Err c -> Err (pty-error-code c)
       Ok b -> Ok b)
 
@@ -257,11 +279,11 @@ module Effect.Pty where
   -- number for a signal death, the shell convention), or the handle and
   -- the named error. A second wait answers the same code, so waiting is
   -- not what ends the handle's life; `pty-close` is.
-  pty-wait :: forall r. using (io :: Io r) => Pty %1 ->{IO r} (Pty, Result PtyError Nat)
+  pty-wait :: forall r. using (io :: Io r) => Pty %1 ->{IO r} (Pty, Result PtyError U64)
   pty-wait p = case p of
     Pty h -> (Pty h, case raw-pty-wait h of
       Err c -> Err (pty-error-code c)
-      Ok code -> Ok code)
+      Ok code -> Ok (nat-to-u64 code))
 
   -- Close the terminal: a child no wait reaped is killed and reaped
   -- first, and the handle is consumed. This is the one operation that
@@ -278,9 +300,9 @@ module Effect.Pty where
   -- Set the terminal's window size to `cols` columns by `rows` rows:
   -- the handle and the unit, or the handle and the named error (the
   -- handle comes back for the same reason as `pty-write`'s).
-  pty-resize :: forall r. using (io :: Io r) => Pty %1 -> Nat -> Nat ->{IO r} (Pty, Result PtyError Unit)
+  pty-resize :: forall r. using (io :: Io r) => Pty %1 -> U64 -> U64 ->{IO r} (Pty, Result PtyError Unit)
   pty-resize p cols rows = case p of
-    Pty h -> (Pty h, case raw-pty-resize h cols rows of
+    Pty h -> (Pty h, case raw-pty-resize h (u64-to-nat cols) (u64-to-nat rows) of
       Err c -> Err (pty-error-code c)
       Ok u -> Ok u)
 

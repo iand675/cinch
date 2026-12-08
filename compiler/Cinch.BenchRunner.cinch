@@ -38,7 +38,7 @@ module Cinch.BenchRunner where
   import Data.Machine (div-u64, saturating-sub-u64, wrapping-u64-to-i64, flt-f64, fle-f64, fgt-f64, div-f64, mul-f64, i64-to-f64, round-f64, saturating-f64-to-i64, abs-f64)
   import Data.Nat (nat-to-int, checked-nat-from-i64, saturating-sub)
   import Data.Path (Path, path-from-string, path-to-string, path-is-absolute)
-  import Data.String (unpack, pack, string-compare, string-concat, string-concat-all, string-length, string-to-bytes, string-from-bytes)
+  import Data.String (unpack, pack, string-compare, string-concat, string-concat-all, string-length, string-to-bytes, string-from-bytes, string-from-u64)
   import Effect.Benchmark
     ( Throughput, ThroughputNone, ThroughputBytes, ThroughputElements
     , BenchConfig, MkBenchConfig
@@ -705,7 +705,7 @@ module Cinch.BenchRunner where
                     Ok code ->
                       if code /= 0 then
                         let extra = if string-length err-s > 0 then ": " <> string-strip err-s else "" in
-                        Err ("benchmark `" <> bench-display-name b <> "` exited with code " <> nat-to-string code <> extra)
+                        Err ("benchmark `" <> bench-display-name b <> "` exited with code " <> string-from-u64 code <> extra)
                       else
                         let outcomes = parse-protocol-lines b bcfg (string-lines out-s) NoActiveRecord Nil in
                         case outcomes of

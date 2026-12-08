@@ -175,9 +175,31 @@ module Effect.Process where
     -6 -> ProcessInvalidArgument
     _ -> ProcessIoError
 
+  u64-to-nat :: U64 -> Nat
+  u64-to-nat w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
+  nat-to-u64 :: Nat -> U64
+  nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if lt-i64 i 0 then 0 else wrapping-i64-to-u64 i
+    None ->
+      let hi = nat-div n 4294967296 in
+      let lo = nat-rem n 4294967296 in
+      case (checked-nat-to-i64 hi, checked-nat-to-i64 lo) of
+        (Some h, Some l) ->
+          if gt-i64 h 4294967295 then max-bound-u64
+          else if lt-i64 h 0 then 0
+          else if lt-i64 l 0 then 0
+          else bit-or-u64 (wrapping-shl-u64 (wrapping-i64-to-u64 h) 32) (wrapping-i64-to-u64 l)
+        _ -> max-bound-u64
+
   -- Run `cmd` with `input` on its stdin: the child's exit code and
   -- its captured stdout (raw bytes), or the named error.
-  process-run :: forall r. using (io :: Io r) => Command -> String ->{IO r, Diverge} Result ProcessError (Nat, Bytes)
+  process-run :: forall r. using (io :: Io r) => Command -> String ->{IO r, Diverge} Result ProcessError (U64, Bytes)
   process-run cmd input = case cmd of
     Command prog args env ->
       let ph = path-buf prog in
@@ -187,7 +209,7 @@ module Effect.Process where
             True -> process-started h args env input
             False -> Err (proc-error-code h)
 
-  process-started :: forall r. using (io :: Io r) => I64 -> List String -> List (String, String) -> String ->{IO r, Diverge} Result ProcessError (Nat, Bytes)
+  process-started :: forall r. using (io :: Io r) => I64 -> List String -> List (String, String) -> String ->{IO r, Diverge} Result ProcessError (U64, Bytes)
   process-started h args env input = case add-args h args of
     0 -> case add-env h env of
       0 -> let ib = buf-from-bytes (string-to-bytes input) in
@@ -202,13 +224,13 @@ module Effect.Process where
     c -> process-fail h c
 
   -- Free the handle and report the negated code.
-  process-fail :: forall r. using (io :: Io r) => I64 -> I64 ->{IO r} Result ProcessError (Nat, Bytes)
+  process-fail :: forall r. using (io :: Io r) => I64 -> I64 ->{IO r} Result ProcessError (U64, Bytes)
   process-fail h c = case raw-proc-free h of
     _ -> Err (proc-error-code c)
 
   -- Drain the stdout pipe to its end, reap the child and release the
   -- handle (the one-shot shape).
-  process-collect :: forall r. using (io :: Io r) => I64 ->{IO r, Diverge} Result ProcessError (Nat, Bytes)
+  process-collect :: forall r. using (io :: Io r) => I64 ->{IO r, Diverge} Result ProcessError (U64, Bytes)
   process-collect h =
     let out = buf-new () in
     case raw-proc-read-out h out of
@@ -221,7 +243,7 @@ module Effect.Process where
               r -> case raw-proc-free h of
                 _ -> case buf-free out of
                   _ -> case r of
-                    Some bs -> Ok (nat-from-i64 e, bs)
+                    Some bs -> Ok (wrapping-i64-to-u64 e, bs)
                     None -> Err ProcessIoError
             False -> case buf-free out of
               _ -> process-fail h e
@@ -397,11 +419,11 @@ module Effect.Process where
 
   -- Write `bs` to the child's stdin: the byte count, or the named
   -- error.
-  child-write-stdin :: forall r. using (io :: Io r) => Child -> Bytes ->{IO r} Result ProcessError Nat
+  child-write-stdin :: forall r. using (io :: Io r) => Child -> Bytes ->{IO r} Result ProcessError U64
   child-write-stdin c bs = case c of
     Child h -> case raw-process-write-stdin h bs of
       Err e -> Err (pipe-error-code e)
-      Ok n -> Ok n
+      Ok n -> Ok (nat-to-u64 n)
 
   -- Close the child's stdin, which is how it sees the end of its
   -- input: the unit, or the named error.
@@ -414,9 +436,9 @@ module Effect.Process where
   -- Read up to `max` bytes of one of the child's output pipes: `Ok` of
   -- what one platform call produced (empty at that pipe's end), or the
   -- named error.
-  child-read :: forall r. using (io :: Io r) => Child -> Stream -> Nat ->{IO r} Result ProcessError Bytes
+  child-read :: forall r. using (io :: Io r) => Child -> Stream -> U64 ->{IO r} Result ProcessError Bytes
   child-read c s max = case c of
-    Child h -> case raw-process-read h (stream-word s) max of
+    Child h -> case raw-process-read h (stream-word s) (u64-to-nat max) of
       Err e -> Err (pipe-error-code e)
       Ok b -> Ok b
 
@@ -428,11 +450,11 @@ module Effect.Process where
 
   -- Wait for the child: its exit code (128 + the signal number for a
   -- signal death, the shell convention), or the named error.
-  child-wait :: forall r. using (io :: Io r) => Child ->{IO r} Result ProcessError Nat
+  child-wait :: forall r. using (io :: Io r) => Child ->{IO r} Result ProcessError U64
   child-wait c = case c of
     Child h -> case raw-process-wait h of
       Err e -> Err (pipe-error-code e)
-      Ok code -> Ok code
+      Ok code -> Ok (nat-to-u64 code)
 
   -- Close the child: a child no wait reaped is killed and reaped
   -- first, and the handle is gone afterwards (a second close is the
@@ -444,16 +466,18 @@ module Effect.Process where
       Ok u -> Ok u
 
   -- | Return the OS process ID of a live child process.
-  child-pid :: forall r. using (io :: Io r) => Child ->{IO r} Result ProcessError Nat
+  child-pid :: forall r. using (io :: Io r) => Child ->{IO r} Result ProcessError U64
   child-pid c = case c of
     Child h -> case raw-process-pid h of
       Err e -> Err (pipe-error-code e)
-      Ok pid -> if pid >= 0 then Ok (nat-from-i64 pid) else Err ProcessIoError
+      Ok pid -> case checked-i64-to-u64 pid of
+        Some p -> Ok p
+        None -> Err ProcessIoError
 
   -- | Send a POSIX signal number (e.g. `9` for SIGKILL, `15` for SIGTERM) to a live child process.
-  child-kill :: forall r. using (io :: Io r) => Child -> Nat ->{IO r} Result ProcessError Unit
+  child-kill :: forall r. using (io :: Io r) => Child -> U64 ->{IO r} Result ProcessError Unit
   child-kill c sig = case c of
-    Child h -> case checked-nat-to-i64 sig of
+    Child h -> case checked-u64-to-i64 sig of
       None -> Err ProcessInvalidArgument
       Some s -> case raw-process-kill h s of
         Err e -> Err (pipe-error-code e)

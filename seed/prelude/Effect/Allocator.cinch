@@ -17,7 +17,11 @@
 -- `evacuate-global`.
 module Effect.Allocator where
   import Data.Core (Result, Ok, Err)
+  import Data.Machine (checked-u64-to-i64, u32-to-nat, wrapping-shr-u64, wrapping-u64-to-u32)
+  import Data.Nat (nat-from-i64, nat-add, nat-mul)
+  import Data.Option (Option, Some, None)
   import Effect.Arena (BudgetError, Exhausted)
+  import Relation.Ord
   export Allocator, BudgetError, Exhausted
   export with-global-allocator, with-bump-allocator, with-fixed-buffer-allocator
   export with-pool-allocator, with-budget-allocator, with-custom-allocator
@@ -112,10 +116,18 @@ module Effect.Allocator where
   with-custom-allocator alloc-fn free-fn body =
     prim-alloc-with-custom alloc-fn free-fn (\h -> MkAllocator h) (\a -> body a)
 
+  u64-to-nat :: U64 -> Nat
+  u64-to-nat w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Allocate a zeroed `Bytes` buffer of `n` bytes using `alloc`.
-  alloc-bytes :: forall (r :: Region). Allocator r -> Nat -> Bytes
+  alloc-bytes :: forall (r :: Region). Allocator r -> U64 -> Bytes
   alloc-bytes alloc n = case alloc of
-    MkAllocator h -> prim-alloc-cap-bytes h n
+    MkAllocator h -> prim-alloc-cap-bytes h (u64-to-nat n)
 
   -- | Allocate `size` zeroed raw bytes with alignment `align` using `alloc`.
   -- Returns `0` on exhaustion or invalid layout.

@@ -1199,3 +1199,45 @@ module Main where
     );
     common::cleanup(&dir);
 }
+
+#[test]
+fn property_gen_nat_saturates_above_u64_max() {
+    let main_src = r#"
+module Main where
+  import Data.Machine (max-bound-u64)
+  import Data.Nat
+  import Data.Option
+  import Effect.Test.Property
+
+  replay-eq :: Nat -> Nat -> Bool
+  replay-eq bound expected = case gen-run-replay [max-bound-u64] (gen-nat bound) of
+    Some (v, _) -> v == expected
+    None -> False
+
+  live-nonzero :: PropSeed -> Nat -> Bool
+  live-nonzero s bound = case gen-run-live s 16 (gen-nat bound) of
+    Some (v, _, _) -> v > 0
+    None -> False
+
+  main :: Int
+  main =
+    let s1 = prop-seed 99 in
+    let s2 = prop-seed 12345 in
+    let ok-exact = replay-eq 0 0 && replay-eq 1 1 && replay-eq 9223372036854775807 9223372036854775807 && replay-eq 9223372036854775808 9223372036854775808 && replay-eq 18446744073709551615 18446744073709551615 in
+    let ok-sat = replay-eq 18446744073709551616 18446744073709551615 && replay-eq 18446744073709551621 18446744073709551615 && replay-eq 184467440737095516160 18446744073709551615 && replay-eq 79228162514264337593543950336 18446744073709551615 in
+    let ok-live = live-nonzero s1 18446744073709551616 && live-nonzero s1 184467440737095516160 && live-nonzero s2 184467440737095516160 in
+    if not ok-exact then 1
+    else if not ok-sat then 2
+    else if not ok-live then 3
+    else 0
+"#;
+    let dir = common::project("prop-nat-u64-sat", &[
+        ("Main.cinch", main_src),
+    ]);
+    assert_eq!(
+        common::run(&dir, "Main.cinch"),
+        0,
+        "exit 1=exact 0..2^64-1 failed, 2=sat >=2^64 failed, 3=live draw failed"
+    );
+    common::cleanup(&dir);
+}
