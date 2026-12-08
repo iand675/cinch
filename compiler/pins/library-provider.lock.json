@@ -1,9 +1,9 @@
 {
-  "commit": "bc75f7f7bd152adc218524f3360569dc9f4d5c02",
-  "description": "ABI 10 packed provider with TypeExport.share round-trip and CINCH_FAST_SOLE_HEAP_V2 credit accounting + thread-spawn retirement.",
-  "revision": "bc75f7f7bd152adc218524f3360569dc9f4d5c02",
+  "commit": "03633d775b49202a2e1a9986cc3907cada0c8bba",
+  "description": "ABI 10 packed provider with M1 (bytes/collections/core/text) and M2 (time/clock/storage/effects) machine-word migration.",
+  "revision": "03633d775b49202a2e1a9986cc3907cada0c8bba",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "1d05d24f763ca4b944795d5b3b45886f72438206e1b46961ee900f0ba3b1c996",
-  "source_sha256": "1d05d24f763ca4b944795d5b3b45886f72438206e1b46961ee900f0ba3b1c996"
+  "source_hash": "dffa8657018a12dda6160ef75efcfb86042f75031850bcdb04587c96395299ed",
+  "source_sha256": "dffa8657018a12dda6160ef75efcfb86042f75031850bcdb04587c96395299ed"
 }
