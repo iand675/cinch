@@ -15,7 +15,7 @@ module Cinch.Infer.Singleton where
   import Text.Show (int-to-string, nat-to-string)
   import Text.Scan (string-starts-with, string-join, string-drop)
   import Data.Bytes (bytes-len, bytes-get)
-  import Data.String (string-slice)
+  import Data.String (string-slice, string-from-u64)
   import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CChar, CDischarge, CErasedApply, CForget, CGuard, CIf, CInt, CLambda, CLet, CLocal, CPConstructor, CPDone, CPField, CPProof, CPTuple, CPVar, CPWild, CPrimitive, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRefine, CString, CSymbol, CTuple, CUnit, CUse, CoreEffect, CoreGiven, CorePattern, CoreTerm, core-effects, core-type)
   import Cinch.Core.Ops (ProofScope, abstract-term, call-operand-writes, core-mutable-writes, map-term-types, memo-demand-type, normalize-pattern-types, normalize-term-types, normalized-fallthrough-writes, scope-region-closed, stable-index-source, term-aborts-uninhabited)
   import Cinch.Core.Total (erasable-value-argument, volatile-borrow-index)
@@ -290,7 +290,7 @@ module Cinch.Infer.Singleton where
   stale-evidence-message origin write = string-concat-all
     ["stale evidence: evidence derived at ", proof-position origin, " is invalidated by the write at ", proof-position write]
   proof-position :: Span -> String
-  proof-position sp = string-concat-all [int-to-string (nat-to-int (span-line sp)), ":", int-to-string (nat-to-int (span-col sp))]
+  proof-position sp = string-concat-all [string-from-u64 (span-line sp), ":", string-from-u64 (span-col sp)]
   stale-proof-notes :: ProofScope -> List CheckedBinding -> Store -> List (Span, Span, Proposition)
   stale-proof-notes gamma env st = case env of
     (MkBodyContext context names index cache) : rest -> []

@@ -10,7 +10,8 @@ module Cinch.Infer.Context where
   import Cinch.Total
   import Cinch.BodyContract
   import Cinch.Guarded
-  import Data.Nat (nat-from-int, nat-to-int, saturating-sub)
+  import Data.Nat (nat-from-int, nat-to-int, saturating-sub, checked-nat-to-i64)
+  import Data.Machine (wrapping-i64-to-u64, max-bound-u64)
   import Text.Scan (string-starts-with, string-ends-with, string-strip, string-drop, string-take)
   import Data.Bytes (bytes-len, bytes-get)
   import Data.String (string-compare)
@@ -505,13 +506,18 @@ module Cinch.Infer.Context where
   layout-min-nat :: Nat -> Nat -> Nat
   layout-min-nat a b = if a < b then a else b
 
+  infer-ctx-nat-to-u64 :: Nat -> U64
+  infer-ctx-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   layout-parse-paren-nat :: String -> String -> Option Nat
   layout-parse-paren-nat prefix raw =
     let s = string-strip raw in
     let plen = string-length prefix in
     let slen = string-length s in
     if string-starts-with prefix s && string-ends-with ")" s && slen > plen + 1 then
-      (case index-number (string-take (slen - plen - 1) (string-drop plen s)) of
+      (case index-number (string-take (infer-ctx-nat-to-u64 (slen - plen - 1)) (string-drop (infer-ctx-nat-to-u64 plen) s)) of
         Some n | n >= 0 -> Some (nat-from-int n)
         other -> None)
     else None

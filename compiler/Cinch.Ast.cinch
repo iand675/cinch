@@ -46,7 +46,7 @@ module Cinch.Ast where
     MInt :: String -> MacroTok
     MFloat :: String -> MacroTok
     MStr :: String -> MacroTok
-    MChar :: Nat -> MacroTok
+    MChar :: U32 -> MacroTok
     MWord :: String -> MacroTok
     MPunct :: String -> MacroTok
     MAttr :: String -> MacroTok

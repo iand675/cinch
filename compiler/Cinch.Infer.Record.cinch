@@ -11,7 +11,8 @@ module Cinch.Infer.Record where
   import Cinch.BodyContract
   import Cinch.Guarded
   import Cinch.Proof (Arithmetic, AInteger, AVariable, APlus, AMinus, ATimes, ACall, AArgument, AArgumentsEnd, Comparison, Less, AtMost, Equal, Unequal, AtLeast, Greater, Proposition, PTruth, PFalsehood, PCompare, PBoth, PEither, PNegate)
-  import Data.Nat (nat-to-int)
+  import Data.Nat (nat-to-int, checked-nat-to-i64)
+  import Data.Machine (wrapping-i64-to-u64, max-bound-u64)
   import Text.Show (int-to-string, nat-to-string)
   import Text.Scan (string-words, string-starts-with, string-ends-with, string-split-on, string-join, string-strip, string-drop, string-take)
   import Data.Bytes (bytes-len, bytes-get)
@@ -1000,24 +1001,29 @@ module Cinch.Infer.Record where
       || (string-starts-with "exact(" s && string-ends-with ")" s)
       || (string-starts-with "apply(" s && string-ends-with ")" s)
 
+  infer-rec-nat-to-u64 :: Nat -> U64
+  infer-rec-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   elaborate-plan-step :: List CheckedBinding -> String -> Result String String
   elaborate-plan-step env raw =
     let s = string-strip raw in
     let n = string-length s in
     if string-starts-with "simp_only[" s && string-ends-with "]" s && n >= 11 then
-      let inner = string-strip (string-take (n - 11) (string-drop 10 s)) in
+      let inner = string-strip (string-take (infer-rec-nat-to-u64 (n - 11)) (string-drop 10 s)) in
       if string-length inner == 0 then Ok "simp_only[]"
       else case elaborate-lemma-refs env "simp" (string-split-on "," inner) of
         Err msg -> Err msg
         Ok items -> Ok (string-concat-all ["simp_only[", string-join "," items, "]"])
     else if string-starts-with "simp[" s && string-ends-with "]" s && n >= 6 then
-      let inner = string-strip (string-take (n - 6) (string-drop 5 s)) in
+      let inner = string-strip (string-take (infer-rec-nat-to-u64 (n - 6)) (string-drop 5 s)) in
       if string-length inner == 0 then Ok "simp"
       else case elaborate-lemma-refs env "simp" (string-split-on "," inner) of
         Err msg -> Err msg
         Ok items -> Ok (string-concat-all ["simp[", string-join "," items, "]"])
     else if string-starts-with "rw[" s && string-ends-with "]" s && n >= 4 then
-      let inner = string-strip (string-take (n - 4) (string-drop 3 s)) in
+      let inner = string-strip (string-take (infer-rec-nat-to-u64 (n - 4)) (string-drop 3 s)) in
       if string-length inner == 0 then
         Err "tactic plan needs 1–32 valid steps"
       else case elaborate-lemma-refs env "rw" (string-split-on "," inner) of
@@ -1066,7 +1072,7 @@ module Cinch.Infer.Record where
     step : rest -> let s = string-strip step in
       let prefix = if string-starts-with "simp_only[" s then 10 else if string-starts-with "simp[" s then 5 else if not simp-only && string-starts-with "rw[" s then 3 else 0 in
       (prefix > 0 && string-length s > prefix && has reference
-        (string-split-on "," (string-take (string-length s - prefix - 1) (string-drop prefix s))))
+        (string-split-on "," (string-take (infer-rec-nat-to-u64 (string-length s - prefix - 1)) (string-drop (infer-rec-nat-to-u64 prefix) s))))
         || plan-steps-have-reference simp-only rest reference
   plan-automatic-simp :: String -> Bool
   plan-automatic-simp plan = plan-groups-have-simp (string-split-on ";" plan)

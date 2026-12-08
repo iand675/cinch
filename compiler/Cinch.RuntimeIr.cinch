@@ -25,7 +25,9 @@ module Cinch.RuntimeIr where
   import Algebra.Semigroup
   import Text.Show (nat-to-string)
   import Text.Scan (string-contains)
-  import Data.String (string-to-bytes, string-slice, unpack, sb-new)
+  import Data.Nat (nat-div, nat-rem, checked-nat-to-i64)
+  import Data.Machine (lt-i64, gt-i64, wrapping-i64-to-u64, wrapping-shl-u64, bit-or-u64, max-bound-u64)
+  import Data.String (string-to-bytes, string-slice, string-from-u64, unpack, sb-new)
   import Data.Bytes (bytes-len, bytes-get)
   import Text.Lex (Span)
   import Data.Array
@@ -1378,23 +1380,32 @@ module Cinch.RuntimeIr where
     [] -> ""
     b : rest -> cat ["    i64 ", nat-to-string (bench-index b), ", label %b", nat-to-string (bench-index b), "\n", bench-switch-arms rest]
 
-  tag-nat-ir :: String -> String -> String
-  tag-nat-ir dst src = cat ["  ", dst, "_s = shl i64 ", src, ", 1\n  ", dst, " = or i64 ", dst, "_s, 1\n"]
+  bench-nat-to-u64 :: Nat -> U64
+  bench-nat-to-u64 n =
+    case checked-nat-to-i64 n of
+      Some i -> if lt-i64 i 0 then 0 else wrapping-i64-to-u64 i
+      None ->
+        let hi = nat-div n 4294967296 in
+        let lo = nat-rem n 4294967296 in
+        case (checked-nat-to-i64 hi, checked-nat-to-i64 lo) of
+          (Some h, Some l) ->
+            if lt-i64 h 0 || gt-i64 h 4294967295 || lt-i64 l 0 then max-bound-u64
+            else bit-or-u64 (wrapping-shl-u64 (wrapping-i64-to-u64 h) 32) (wrapping-i64-to-u64 l)
+          _ -> max-bound-u64
 
-  bench-tp-args :: BenchSpec -> (Nat, Nat)
+  bench-tp-args :: BenchSpec -> (U64, U64)
   bench-tp-args sp = case bench-spec-throughput-bytes sp of
-    Some n -> (1, n)
+    Some n -> (1, bench-nat-to-u64 n)
     None -> case bench-spec-throughput-elements sp of
-      Some n -> (2, n)
+      Some n -> (2, bench-nat-to-u64 n)
       None -> (0, 0)
 
   bench-call-block :: DiscoveredBench -> List CoreDefinition -> Bool -> String
-  bench-call-block b defs reclaim =
+  bench-call-block b defs _reclaim =
     let idx = nat-to-string (bench-index b) in
     let sym = symbol (bench-core-name b) in
     let mode = bench-call-mode b in
     let io = bench-needs-io b in
-    let drop-res = \v -> if reclaim then cat ["  call void @cinch.typed.rc.drop(i64 ", v, ")\n"] else "" in
     case bench-entry-kind b of
       BKDirect _ _ -> cat [
         "b", idx, ":\n",
@@ -1419,18 +1430,9 @@ module Cinch.RuntimeIr where
           "  %s_", idx, " = load i64, ptr @cinch.bench.sample_size, align 8\n",
           "  %r_", idx, " = load i64, ptr @cinch.bench.nresamples, align 8\n",
           "  %q_", idx, " = load i64, ptr @cinch.bench.quick, align 8\n",
-          tag-nat-ir (cat ["%wn_", idx]) (cat ["%w_", idx]),
-          tag-nat-ir (cat ["%mn_", idx]) (cat ["%m_", idx]),
-          tag-nat-ir (cat ["%sn_", idx]) (cat ["%s_", idx]),
-          tag-nat-ir (cat ["%rn_", idx]) (cat ["%r_", idx]),
-          tag-nat-ir (cat ["%qn_", idx]) (cat ["%q_", idx]),
-          "  %tpk_", idx, " = call i64 @cinch_nat_from_i64(i64 ", nat-to-string tpk, ")\n",
-          "  %tpv_", idx, " = call i64 @cinch_nat_from_i64(i64 ", nat-to-string tpv, ")\n",
-          "  %arg_", idx, " = call i64 ", mk-sym, "(i64 %tpk_", idx, ", i64 %tpv_", idx, ", i64 %wn_", idx, ", i64 %mn_", idx, ", i64 %sn_", idx, ", i64 %rn_", idx, ", i64 %qn_", idx, ")\n",
+          "  %arg_", idx, " = call i64 ", mk-sym, "(i64 ", string-from-u64 tpk, ", i64 ", string-from-u64 tpv, ", i64 %w_", idx, ", i64 %m_", idx, ", i64 %s_", idx, ", i64 %r_", idx, ", i64 %q_", idx, ")\n",
           call-user,
-          "  %res_", idx, " = call i64 ", emit-sym, "(i64 0, i64 %out_", idx, ")\n",
-          "  %exit_", idx, " = call i64 @cinch_int_to_i64(i64 %res_", idx, ")\n",
-          drop-res (cat ["%res_", idx]),
+          "  %exit_", idx, " = call i64 ", emit-sym, "(i64 0, i64 %out_", idx, ")\n",
           "  ret i64 %exit_", idx, "\n"
         ]
       BKCriterionOne ->
@@ -1450,16 +1452,9 @@ module Cinch.RuntimeIr where
           "  %s_", idx, " = load i64, ptr @cinch.bench.sample_size, align 8\n",
           "  %r_", idx, " = load i64, ptr @cinch.bench.nresamples, align 8\n",
           "  %q_", idx, " = load i64, ptr @cinch.bench.quick, align 8\n",
-          tag-nat-ir (cat ["%wn_", idx]) (cat ["%w_", idx]),
-          tag-nat-ir (cat ["%mn_", idx]) (cat ["%m_", idx]),
-          tag-nat-ir (cat ["%sn_", idx]) (cat ["%s_", idx]),
-          tag-nat-ir (cat ["%rn_", idx]) (cat ["%r_", idx]),
-          tag-nat-ir (cat ["%qn_", idx]) (cat ["%q_", idx]),
-          "  %arg_", idx, " = call i64 ", mk-sym, "(i64 %wn_", idx, ", i64 %mn_", idx, ", i64 %sn_", idx, ", i64 %rn_", idx, ", i64 %qn_", idx, ")\n",
+          "  %arg_", idx, " = call i64 ", mk-sym, "(i64 %w_", idx, ", i64 %m_", idx, ", i64 %s_", idx, ", i64 %r_", idx, ", i64 %q_", idx, ")\n",
           call-user,
-          "  %res_", idx, " = call i64 ", emit-sym, "(i64 0, i64 %out_", idx, ")\n",
-          "  %exit_", idx, " = call i64 @cinch_int_to_i64(i64 %res_", idx, ")\n",
-          drop-res (cat ["%res_", idx]),
+          "  %exit_", idx, " = call i64 ", emit-sym, "(i64 0, i64 %out_", idx, ")\n",
           "  ret i64 %exit_", idx, "\n"
         ]
       BKCriterionList ->
@@ -1479,16 +1474,9 @@ module Cinch.RuntimeIr where
           "  %s_", idx, " = load i64, ptr @cinch.bench.sample_size, align 8\n",
           "  %r_", idx, " = load i64, ptr @cinch.bench.nresamples, align 8\n",
           "  %q_", idx, " = load i64, ptr @cinch.bench.quick, align 8\n",
-          tag-nat-ir (cat ["%wn_", idx]) (cat ["%w_", idx]),
-          tag-nat-ir (cat ["%mn_", idx]) (cat ["%m_", idx]),
-          tag-nat-ir (cat ["%sn_", idx]) (cat ["%s_", idx]),
-          tag-nat-ir (cat ["%rn_", idx]) (cat ["%r_", idx]),
-          tag-nat-ir (cat ["%qn_", idx]) (cat ["%q_", idx]),
-          "  %arg_", idx, " = call i64 ", mk-sym, "(i64 %wn_", idx, ", i64 %mn_", idx, ", i64 %sn_", idx, ", i64 %rn_", idx, ", i64 %qn_", idx, ")\n",
+          "  %arg_", idx, " = call i64 ", mk-sym, "(i64 %w_", idx, ", i64 %m_", idx, ", i64 %s_", idx, ", i64 %r_", idx, ", i64 %q_", idx, ")\n",
           call-user,
-          "  %res_", idx, " = call i64 ", emit-sym, "(i64 0, i64 %out_", idx, ")\n",
-          "  %exit_", idx, " = call i64 @cinch_int_to_i64(i64 %res_", idx, ")\n",
-          drop-res (cat ["%res_", idx]),
+          "  %exit_", idx, " = call i64 ", emit-sym, "(i64 0, i64 %out_", idx, ")\n",
           "  ret i64 %exit_", idx, "\n"
         ]
 

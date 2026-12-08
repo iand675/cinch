@@ -14,6 +14,8 @@ module Cinch.Resolve where
   import Text.Scan (string-drop)
   import Cinch.Document
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Data.Machine (checked-u64-to-i64)
+  import Data.Nat (nat-from-i64)
   import Algebra.Semigroup
   import Cinch.Resolve.Scope (Binding, BindingRows, CallerScope, LexicalScope, NoCaller, PreparedDeclarations, Scoped, Visible)
   import Cinch.Resolve.Scope (annotation-type-locals, binding-index, bound-names, branch-literal, branch-predicate-former)
@@ -1144,6 +1146,11 @@ module Cinch.Resolve where
 
   -- The fragment backend uses one aggregate, but checked interface output
   -- must still know each source module's public aliases and declarations.
+  resolve-u64-to-nat :: U64 -> Nat
+  resolve-u64-to-nat u = case checked-u64-to-i64 u of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> 0
+
   source-contexts :: HashMap String Module -> HashMap String Scoped -> List Scoped -> Bool -> (List String, HashMap String Bool) -> List Binding -> List Decl
   source-contexts available all-scopes scopes prelude records base = case scopes of
     [] -> []
@@ -1151,8 +1158,8 @@ module Cinch.Resolve where
       let source = hash-map-lookup name available in
       let at = (case source of Some m -> m.span; None -> Span 0 0 1 1) in
       let declarations = (case source of Some m -> module-decls m; None -> []) in
-      let begin = span-start at in
-      let finish = span-end at in
+      let begin = resolve-u64-to-nat (span-start at) in
+      let finish = resolve-u64-to-nat (span-end at) in
       (DSource at name
         (record-source-context source all-scopes records base
         (JObj "module" (JStr name)

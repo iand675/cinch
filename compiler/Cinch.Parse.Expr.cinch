@@ -8,6 +8,7 @@ module Cinch.Parse.Expr where
   import Data.Bytes
   import Data.Char
   import Data.List
+  import Data.Machine (eq-u64, gt-u64, checked-u64-to-i64)
   import Data.Nat
   import Data.Option (Option, None, Some)
   import Data.String
@@ -329,11 +330,16 @@ module Cinch.Parse.Expr where
         POk (ByTerm (apply-by-args sp head lemmas)) after
     PBad -> PBad
 
+  parse-expr-u64-to-nat :: U64 -> Nat
+  parse-expr-u64-to-nat u = case checked-u64-to-i64 u of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> 0
+
   parse-by-step :: List LToken -> Bytes -> List (String, Fix) -> Ps ByTacticStep
   parse-by-step toks src fix = case toks of
     t : rest -> let sp = sp-of t in case lt-token t of
       TWord "rewrite" -> parse-by-rewrite-step "rewrite" sp rest src fix
-      TVar name -> case parse-tactic-arg-groups (span-line sp) rest [] of
+      TVar name -> case parse-tactic-arg-groups (parse-expr-u64-to-nat (span-line sp)) rest [] of
         POk groups after ->
           if name == "todo" || name == "fuzz" || name == "bounded" then
             let prefix = if name == "fuzz" then "__fuzz__:" else if name == "bounded" then "__bounded__:" else "" in
@@ -397,7 +403,7 @@ module Cinch.Parse.Expr where
           else POk (ByMacro name groups sp) after
         PBad -> PBad
       TCon seg -> case parse-tactic-head-path [seg] rest of
-        POk path after-head -> case parse-tactic-arg-groups (span-line sp) after-head [] of
+        POk path after-head -> case parse-tactic-arg-groups (parse-expr-u64-to-nat (span-line sp)) after-head [] of
           POk groups after -> POk (ByMacro path groups sp) after
           PBad -> PBad
         PBad -> PBad
@@ -409,7 +415,7 @@ module Cinch.Parse.Expr where
     t : rest | in-braces && is-punct-t (lt-token t) "}" && not (lt-virtual t) ->
       POk (reverse acc) rest
     other ->
-      let step-line = case toks of t : _ -> span-line (sp-of t); [] -> 0 in
+      let step-line = case toks of t : _ -> parse-expr-u64-to-nat (span-line (sp-of t)); [] -> 0 in
       case parse-by-step toks src fix of
         PBad -> PBad
         POk step after -> case after of
@@ -419,11 +425,11 @@ module Cinch.Parse.Expr where
             let is-brace-close = in-braces && is-punct-t (lt-token sep) "}" && not (lt-virtual sep) in
             let is-brace-nl = in-braces && not is-alt && not is-semi && not is-brace-close
                   && not (case lt-token sep of TEOF -> True; _ -> False)
-                  && span-line (sp-of sep) > step-line in
+                  && parse-expr-u64-to-nat (span-line (sp-of sep)) > step-line in
             let is-layout-next = not in-braces && not is-alt && (case layout-col of
                   Some col -> starts-layout-tactic-tok sep
-                    && span-line (sp-of sep) > step-line
-                    && span-col (sp-of sep) == col
+                    && parse-expr-u64-to-nat (span-line (sp-of sep)) > step-line
+                    && parse-expr-u64-to-nat (span-col (sp-of sep)) == col
                   None -> False) in
             if is-alt then parse-by-steps in-braces allow-alt layout-col more src fix ((mark-step-alt step) : acc)
             else if is-semi then parse-by-steps in-braces allow-alt layout-col more src fix (step : acc)
@@ -439,8 +445,8 @@ module Cinch.Parse.Expr where
       let in-braces = is-punct-t (lt-token next) "{" && not (lt-virtual next) in
       let body-toks = if in-braces then rest else next : rest in
       let layout-col =
-            if not in-braces && not (lt-virtual next) && span-line (sp-of next) > span-line by-sp then
-              Some (span-col (sp-of next))
+            if not in-braces && not (lt-virtual next) && gt-u64 (span-line (sp-of next)) (span-line by-sp) then
+              Some (parse-expr-u64-to-nat (span-col (sp-of next)))
             else None in
       case parse-by-steps in-braces allow-alt layout-col body-toks src fix [] of
         POk steps after -> case fold-by-terms by-sp (lower-by-steps by-sp steps [] by-sp []) of
@@ -510,7 +516,7 @@ module Cinch.Parse.Expr where
       let stop-layout = not in-braces && (case layout-col of
             Some col -> lt-virtual t || is-punct-t (lt-token t) "}"
               || (case lt-token t of TEOF -> True; _ -> False)
-              || span-col (sp-of t) /= col
+              || parse-expr-u64-to-nat (span-col (sp-of t)) /= col
             None -> True) in
       if stop-layout then POk (reverse acc) toks
       else case split-before-by toks 0 [] of
@@ -543,7 +549,7 @@ module Cinch.Parse.Expr where
         let sp = sp-of kw in
         let is-braced = is-punct-t (lt-token next) "{" && not (lt-virtual next) in
         let is-layout = not is-braced && not (lt-virtual next)
-              && span-line (sp-of next) > span-line sp
+              && gt-u64 (span-line (sp-of next)) (span-line sp)
               && not (is-punct-t (lt-token next) "}" || (case lt-token next of TEOF -> True; _ -> False)) in
         if is-braced then
           case parse-calc-steps sp True None rest src fix None 0 [] of
@@ -552,7 +558,7 @@ module Cinch.Parse.Expr where
               POk (ELetScope sp (ELocalGroup sp (local-spine sp bindings) close)) tail
             other -> PBad
         else if is-layout then
-          case parse-calc-steps sp False (Some (span-col (sp-of next))) (next : rest) src fix None 0 [] of
+          case parse-calc-steps sp False (Some (parse-expr-u64-to-nat (span-col (sp-of next)))) (next : rest) src fix None 0 [] of
             POk bindings tail | list-length bindings > 0 ->
               let close = EApp sp (EVar sp "Proof.search") (ELitStr sp "omega linarith grind simp ring positivity") in
               POk (ELetScope sp (ELocalGroup sp (local-spine sp bindings) close)) tail
@@ -703,7 +709,7 @@ module Cinch.Parse.Expr where
       TTickType name -> POk (EUnmodeled (sp-of t) "a type name quote belongs in a staging or macro name position") rest
       TTickName name -> POk (ELitSym (sp-of t) name) rest
       TStr b -> POk (ELitStr (sp-of t) (bytes-to-string b)) rest
-      TChar n -> case char-from-code n of
+      TChar n -> case u32-to-char n of
         Some c -> POk (ELitChar (sp-of t) (char-string c)) rest
         None -> POk (ELitChar (sp-of t) empty-string) rest
       TVar s ->
@@ -765,7 +771,7 @@ module Cinch.Parse.Expr where
   parse-splice :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
   parse-splice start toks src fix = case toks of
     open : rest -> let next = sp-of open in
-      if is-punct-t (lt-token open) "(" && span-start start == span-start next && span-end start == span-end next then
+      if is-punct-t (lt-token open) "(" && eq-u64 (span-start start) (span-start next) && eq-u64 (span-end start) (span-end next) then
         (case parse-expr rest src fix of
           POk body after-body -> case expect-punct-t after-body ")" of
             POk close tail -> POk (ESplice (span-join start close) body) tail

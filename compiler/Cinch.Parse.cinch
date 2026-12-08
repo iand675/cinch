@@ -10,6 +10,7 @@ module Cinch.Parse where
   import Data.Bytes
   import Data.Char
   import Data.List
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64, wrapping-add-u64)
   import Data.Nat
   import Data.Option (Option, None, Some)
   import Data.String
@@ -43,10 +44,15 @@ module Cinch.Parse where
   parse-program-with-index :: String -> Bytes -> HashMap String Module -> ParseOutcome Program
   parse-program-with-index name src interfaces = parse-program-with-index-tuned default-tuning name src interfaces
 
+  parse-nat-to-u64 :: Nat -> U64
+  parse-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   parse-range-chunk :: Bytes -> HashMap String Module -> List (Nat, Nat, Nat) -> List Module -> Option (List Module)
   parse-range-chunk src headers ranges acc = case ranges of
     [] -> Some (reverse acc)
-    (start, finish, line) : rest -> case lex-source-slice src start finish line of
+    (start, finish, line) : rest -> case lex-source-slice src (parse-nat-to-u64 start) (parse-nat-to-u64 finish) (parse-nat-to-u64 line) of
       LexedFail sp k -> None
       LexedTokens toks -> case parse-module toks src headers [] of
         POk m tail -> parse-range-chunk src headers rest (m : acc)
@@ -220,7 +226,7 @@ module Cinch.Parse where
       w : rest3 ->
         if is-word-t (lt-token w) "where" then
           case parse-module-block name rest3 src headers fix of
-            POk ds rest4 -> let finish = case rest4 of next : more -> span-start (sp-of next); [] -> bytes-len src in
+            POk ds rest4 -> let finish = case rest4 of next : more -> span-start (sp-of next); [] -> parse-nat-to-u64 (bytes-len src) in
               POk (Module (Span (span-start start) finish (span-line start) (span-col start)) name (decl-spine start ((attach-module-hotpatch-name name profiles) <> ds))) rest4
             PBad -> PBad
         else PBad
@@ -327,7 +333,7 @@ module Cinch.Parse where
   apply-json-attr-item :: String -> JsonDeriveOptions -> Result String JsonDeriveOptions
   apply-json-attr-item item o =
     let kv = (case string-index-of "=" item of
-          Some idx -> (string-strip (string-take idx item), Some (string-strip (string-drop (idx + 1) item)))
+          Some idx -> (string-strip (string-take idx item), Some (string-strip (string-drop (wrapping-add-u64 idx 1) item)))
           None -> (string-strip item, None)) in
     case kv of
       (key, val-opt) ->
@@ -481,7 +487,7 @@ module Cinch.Parse where
   derive-transform-field :: JsonDeriveOptions -> String -> String
   derive-transform-field opts raw =
     let p = opts.jd-drop-prefix in
-    let stripped = if p /= "" && string-starts-with p raw then string-drop (string-length p) raw else raw in
+    let stripped = if p /= "" && string-starts-with p raw then string-drop (parse-nat-to-u64 (string-length p)) raw else raw in
     derive-apply-casing (opts.jd-field-label) stripped
 
   derive-transform-ctor :: JsonDeriveOptions -> String -> String

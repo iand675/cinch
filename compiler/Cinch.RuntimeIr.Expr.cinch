@@ -1393,8 +1393,15 @@ module Cinch.RuntimeIr.Expr where
           case expressions definitions locals w [alloc-arg, len-arg] of
             (w1, [alloc-w, len-w]) ->
               let (w2, h-w) = alloc-unbox-handle w1 alloc-w in
-              case call w2 "@cinch_alloc_cap_bytes" [h-w, len-w] of
-                (w3, res-w) -> Some (count-line False len-w w3, res-w)
+              let (w3, is-neg) = fresh w2 "%v" in
+              let (w4, sh) = fresh w3 "%v" in
+              let (w5, tag) = fresh w4 "%v" in
+              let (w6, nat-len) = fresh w5 "%v" in
+              let w7 = insn-parts w6 ["  ", is-neg, " = icmp slt i64 ", len-w, ", 0"] in
+              let w8 = insn-parts w7 ["  ", sh, " = shl i64 ", len-w, ", 1"] in
+              let w9 = insn-parts w8 ["  ", tag, " = or i64 ", sh, ", 1"] in
+              let w10 = insn-parts w9 ["  ", nat-len, " = select i1 ", is-neg, ", i64 -1, i64 ", tag] in
+              Some (call w10 "@cinch_alloc_cap_bytes" [h-w, nat-len])
             (w1, _) -> None
         other -> None)
     else if dname == "Effect.Allocator.alloc-raw" then

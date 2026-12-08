@@ -9,6 +9,7 @@ module Cinch.Parse.Decl where
   import Data.Bytes
   import Data.Char
   import Data.List
+  import Data.Machine (max-bound-u64, checked-u64-to-i64, wrapping-i64-to-u64)
   import Data.Nat
   import Data.Option (Option, None, Some)
   import Data.String
@@ -119,13 +120,23 @@ module Cinch.Parse.Decl where
           PBad -> PBad
     [] -> PBad
 
+  parse-decl-nat-to-u64 :: Nat -> U64
+  parse-decl-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
+  parse-decl-u64-to-nat :: U64 -> Nat
+  parse-decl-u64-to-nat u = case checked-u64-to-i64 u of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> 0
+
   repr-arguments :: String -> Option String
   repr-arguments text = let trimmed = string-strip text in
     case string-index-of "(" trimmed of
-      Some open -> let end = string-length trimmed in
-        if string-strip (string-take open trimmed) == "repr" && open + 2 <= end
-          && string-drop (end - 1) trimmed == ")"
-        then Some (string-strip (string-take (end - open - 2) (string-drop (open + 1) trimmed))) else None
+      Some open-u -> let open = parse-decl-u64-to-nat open-u in let end = string-length trimmed in
+        if string-strip (string-take open-u trimmed) == "repr" && open + 2 <= end
+          && string-drop (parse-decl-nat-to-u64 (end - 1)) trimmed == ")"
+        then Some (string-strip (string-take (parse-decl-nat-to-u64 (end - open - 2)) (string-drop (parse-decl-nat-to-u64 (open + 1)) trimmed))) else None
       None -> None
   has-repr-item :: String -> List String -> Bool
   has-repr-item item args = case args of
@@ -219,14 +230,14 @@ module Cinch.Parse.Decl where
   static-attribute text =
     let trimmed = string-strip text in
     let end = string-length trimmed in
-    let open = (case string-index-of "(" trimmed of Some pos -> pos; None -> end) in
-    let family = string-strip (string-take open trimmed) in
-    let arg = (if open + 2 <= end && string-drop (end - 1) trimmed == ")" then string-strip (string-take (end - (open + 2)) (string-drop (open + 1) trimmed)) else "") in
+    let open = (case string-index-of "(" trimmed of Some pos -> parse-decl-u64-to-nat pos; None -> end) in
+    let family = string-strip (string-take (parse-decl-nat-to-u64 open) trimmed) in
+    let arg = (if open + 2 <= end && string-drop (parse-decl-nat-to-u64 (end - 1)) trimmed == ")" then string-strip (string-take (parse-decl-nat-to-u64 (end - (open + 2))) (string-drop (parse-decl-nat-to-u64 (open + 1)) trimmed)) else "") in
     if family == "static_mut" || family == "static-mut" || family == "thread_local" || family == "thread-local" then
       let is-tls = family == "thread_local" || family == "thread-local" in
       if open == end then Some (Ok (Some is-tls, None))
       else if string-starts-with "align(" arg && string-ends-with ")" arg && 7 <= string-length arg then
-        let inner = string-take (string-length arg - 7) (string-drop 6 arg) in
+        let inner = string-take (parse-decl-nat-to-u64 (string-length arg - 7)) (string-drop 6 arg) in
         Some (case parse-static-align inner of Ok al -> Ok (Some is-tls, Some al); Err msg -> Err msg)
       else Some (Err (string-concat-all ["`#[", family, "]` takes no arguments or `align(N)`"]))
     else if family == "align" then
@@ -603,7 +614,7 @@ module Cinch.Parse.Decl where
         POk patterns (equals : quote : tail) | is-punct-t (lt-token equals) "=" && stage-word-t (lt-token quote) "quoteDecls" ->
           (case expect-word-t tail "where" of
             POk site block -> (case parse-block block src fix of
-              POk declarations rest -> let end = case rest of next : more -> span-start (sp-of next); [] -> bytes-len src in
+              POk declarations rest -> let end = case rest of next : more -> span-start (sp-of next); [] -> parse-decl-nat-to-u64 (bytes-len src) in
                 let range = Span (span-start site) end (span-line site) (span-col site) in
                 let body = DDeclarationMacro (sp-of keyword) name patterns (decl-spine range declarations) in
                 POk (if staged then DStage (sp-of keyword) body else body) rest
@@ -997,10 +1008,11 @@ module Cinch.Parse.Decl where
     if trimmed == "derive" then
       Some (Err "`#[derive(...)]` expects a parenthesized list of class names")
     else case string-index-of "(" trimmed of
-      Some open ->
+      Some open-u ->
+        let open = parse-decl-u64-to-nat open-u in
         let end = string-length trimmed in
-        if string-strip (string-take open trimmed) == "derive" && open + 2 <= end && string-drop (end - 1) trimmed == ")" then
-          let inner = string-strip (string-take (end - open - 2) (string-drop (open + 1) trimmed)) in
+        if string-strip (string-take open-u trimmed) == "derive" && open + 2 <= end && string-drop (parse-decl-nat-to-u64 (end - 1)) trimmed == ")" then
+          let inner = string-strip (string-take (parse-decl-nat-to-u64 (end - open - 2)) (string-drop (parse-decl-nat-to-u64 (open + 1)) trimmed)) in
           let items = parse-csv-nonempty inner in
           case items of
             [] -> Some (Err "`#[derive(...)]` requires at least one class name")
@@ -1014,10 +1026,11 @@ module Cinch.Parse.Decl where
     if trimmed == "json" then
       Some (Err "`#[json(...)]` expects a parenthesized list of options")
     else case string-index-of "(" trimmed of
-      Some open ->
+      Some open-u ->
+        let open = parse-decl-u64-to-nat open-u in
         let end = string-length trimmed in
-        if string-strip (string-take open trimmed) == "json" && open + 2 <= end && string-drop (end - 1) trimmed == ")" then
-          let inner = string-strip (string-take (end - open - 2) (string-drop (open + 1) trimmed)) in
+        if string-strip (string-take open-u trimmed) == "json" && open + 2 <= end && string-drop (parse-decl-nat-to-u64 (end - 1)) trimmed == ")" then
+          let inner = string-strip (string-take (parse-decl-nat-to-u64 (end - open - 2)) (string-drop (parse-decl-nat-to-u64 (open + 1)) trimmed)) in
           if inner == "" then Some (Err "`#[json(...)]` requires at least one option")
           else Some (Ok inner)
         else None
@@ -1131,10 +1144,10 @@ module Cinch.Parse.Decl where
   unquote-json-attr-str raw key =
     let s = string-strip raw in
     let n = string-length s in
-    if n < 2 || string-take 1 s /= "\"" || string-drop (n - 1) s /= "\"" then
+    if n < 2 || string-take 1 s /= "\"" || string-drop (parse-decl-nat-to-u64 (n - 1)) s /= "\"" then
       Err ("`#[json(" <> key <> " = ...)]` expects a quoted string literal")
     else
-      let inner = string-take (n - 2) (string-drop 1 s) in
+      let inner = string-take (parse-decl-nat-to-u64 (n - 2)) (string-drop 1 s) in
       case unescape-json-attr-chars (unpack inner) of
         Err e -> Err e
         Ok cs -> Ok (pack cs)

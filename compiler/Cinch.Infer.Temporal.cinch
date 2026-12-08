@@ -14,6 +14,7 @@ module Cinch.Infer.Temporal where
   import Cinch.SourceDeclarationPlan (SourceDeclarationPlan, source-declaration-plan, source-plan-base, source-plan-waves, source-plan-unit)
   import Cinch.Guarded
   import Data.Nat (nat-from-int)
+  import Data.Machine (eq-u64)
   import Text.Show (nat-to-string)
   import Cinch.Core.Syntax (CArgument, CArgumentsEnd, CInt, CPWild, CPrimitive, CString, CoreData, MkCoreData, core-data-name)
   import Cinch.Core.Ops (CoreClause, CoreDefinition, TotalCoreSources)
@@ -1108,8 +1109,8 @@ module Cinch.Infer.Temporal where
     [] -> []
     (DData sp name params [(constructor, constructor-type)]) : metadata : rest ->
       let lowered = case metadata of
-            DRecord at actual _ _ -> name == actual && constructor == name && same-quotation-span sp at && span-line sp == span-line at && span-col sp == span-col at
-            DCodata at actual _ _ -> name == actual && constructor == record-storage-name True name && same-quotation-span sp at && span-line sp == span-line at && span-col sp == span-col at
+            DRecord at actual _ _ -> name == actual && constructor == name && same-quotation-span sp at && eq-u64 (span-line sp) (span-line at) && eq-u64 (span-col sp) (span-col at)
+            DCodata at actual _ _ -> name == actual && constructor == record-storage-name True name && same-quotation-span sp at && eq-u64 (span-line sp) (span-line at) && eq-u64 (span-col sp) (span-col at)
             other -> False in
       if lowered then (DData sp name params [(constructor, constructor-type)]) : metadata : (record-declarations all rest)
       else (DData sp name params [(constructor, constructor-type)]) : (record-declarations all (metadata : rest))

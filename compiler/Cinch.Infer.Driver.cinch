@@ -16,6 +16,8 @@ module Cinch.Infer.Driver where
   import Cinch.Guarded
   import Text.Show (nat-to-string)
   import Text.Scan (string-starts-with, string-drop)
+  import Data.Nat (checked-nat-to-i64)
+  import Data.Machine (wrapping-i64-to-u64, max-bound-u64)
   import Data.String (string-slice)
   import Cinch.Core.Syntax (CApply, CApplyEff, CArgument, CErasedApply, CMethod, CPVar, CPWild, CPolyElim, CPrimitive, CQualElim, CQualifiedUse, CUse, CoreConstructor, CoreData, CoreGiven, CorePattern, CoreTerm, OrdinarySlot, ProductSlot, RecordSlot, UniformData, UnpackedRecord, core-data-closed, core-data-constructors, core-data-layout, core-data-name, core-effects, core-type)
   import Cinch.Core.Ops (normalize-term-types, rewrite-term-equal)
@@ -977,11 +979,16 @@ module Cinch.Infer.Driver where
     let prepared = PreparedModule unkinded ds specs (clause-index ds) classes flagged-kinds method-store refinements repr-specs in
     if allow-native-proof then prepare-native-proof-module collect-goals imports label prepared else prepared
 
+  infer-driver-nat-to-u64 :: Nat -> U64
+  infer-driver-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   ends-with-text :: String -> String -> Bool
   ends-with-text s suf =
     let n = string-length s in
     let m = string-length suf in
-    n >= m && string-drop (n - m) s == suf
+    n >= m && string-drop (infer-driver-nat-to-u64 (n - m)) s == suf
 
   parse-decimal-nat-chars :: List Char -> Nat -> Option Nat
   parse-decimal-nat-chars chars acc = case chars of

@@ -17,7 +17,8 @@ module Cinch.Core.Reduce where
   import Cinch.ExportType (export-global)
   import Cinch.Document
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
-  import Data.Nat (nat-to-int)
+  import Data.Nat (nat-to-int, checked-nat-to-i64)
+  import Data.Machine (wrapping-i64-to-u64, max-bound-u64)
   import Data.String (string-compare, string-byte-length, string-slice, string-utf8-first, string-to-bytes)
   import Prim.Machine (ge-i64, lt-i64)
   import Text.Lex (Span)
@@ -1577,6 +1578,9 @@ module Cinch.Core.Reduce where
         if is-last then apply-close-to-goals proms auto-lemmas sorts gamma facts step True rest else rest
       else first : rest
 
+  core-nat-to-u64 :: Nat -> U64
+  core-nat-to-u64 n = case checked-nat-to-i64 n of Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0; None -> max-bound-u64
+
   exec-seq-steps :: List PromotedFn -> List (String, Bool, Scheme) -> List SLemma -> SSorts -> ProofScope -> List Proposition -> List String -> List (SProp, List SProp, Option UType) -> Result String Bool
   exec-seq-steps proms all-lemmas auto-lemmas sorts gamma facts steps goals = case goals of
     [] -> Ok True
@@ -1593,7 +1597,7 @@ module Cinch.Core.Reduce where
               exec-seq-steps proms all-lemmas auto-lemmas sorts gamma facts more-steps ((a, hyps, oa) : (b, hyps, ob) : rest-goals)
             other -> Err "tactic `split` requires a conjunction goal `p && q`")
         else if string-starts-with "rw[" step && string-ends-with "]" step && n >= 4 then
-          let inner = string-strip (string-take (n - 4) (string-drop 3 step)) in
+          let inner = string-strip (string-take (core-nat-to-u64 (n - 4)) (string-drop 3 step)) in
           (case parse-lemma-item-specs (string-split-on "," inner) of
             None -> Err "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide"
             Some [] -> Err "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide"
@@ -1609,7 +1613,7 @@ module Cinch.Core.Reduce where
           let next-goals = apply-simp-all-to-goals (simp-unfold proms gamma) auto-lemmas sorts is-last goals in
           exec-seq-steps proms all-lemmas auto-lemmas sorts gamma facts more-steps next-goals
         else if string-starts-with "simp_only[" step && string-ends-with "]" step && n >= 11 then
-          let inner = string-strip (string-take (n - 11) (string-drop 10 step)) in
+          let inner = string-strip (string-take (core-nat-to-u64 (n - 11)) (string-drop 10 step)) in
           let parsed = if string-length inner == 0 then Some [] else parse-lemma-item-specs (string-split-on "," inner) in
           (case parsed of
             None -> Err "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide"
@@ -1620,7 +1624,7 @@ module Cinch.Core.Reduce where
                 let next-goals = apply-simp-to-goals (simp-unfold proms gamma) only-l sorts is-last goals in
                 exec-seq-steps proms all-lemmas auto-lemmas sorts gamma facts more-steps next-goals)
         else if string-starts-with "simp[" step && string-ends-with "]" step && n >= 6 then
-          let inner = string-strip (string-take (n - 6) (string-drop 5 step)) in
+          let inner = string-strip (string-take (core-nat-to-u64 (n - 6)) (string-drop 5 step)) in
           let parsed = if string-length inner == 0 then Some [] else parse-lemma-item-specs (string-split-on "," inner) in
           (case parsed of
             None -> Err "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide"
@@ -1758,7 +1762,7 @@ module Cinch.Core.Reduce where
         other -> Err "tactic `right` requires a disjunction `p || q`"
       else if string-starts-with "use(" step || string-starts-with "witness(" step then
         let prefix-len = if string-starts-with "use(" step then (4 :: Nat) else (8 :: Nat) in
-        let expr-str = if prefix-len + 1 <= string-length step then string-take (string-length step - prefix-len - 1) (string-drop prefix-len step) else "" in
+        let expr-str = if prefix-len + 1 <= string-length step then string-take (core-nat-to-u64 (string-length step - prefix-len - 1)) (string-drop (core-nat-to-u64 prefix-len) step) else "" in
         case g of
           UPropExists x d body ->
             let w = parse-witness-utype hs expr-str in

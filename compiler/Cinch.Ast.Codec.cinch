@@ -5,7 +5,8 @@ module Cinch.Ast.Codec where
   import Cinch.Document (Json, JArr, JArrEnd, JStr, JBool, JNull)
   import Data.Bytes (bytes-get, bytes-len)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
-  import Data.String (string-from-bytes, string-to-bytes, empty-string)
+  import Data.Machine (u32-to-u64)
+  import Data.String (string-from-bytes, string-from-u64, string-to-bytes, empty-string)
   import Text.Show (nat-to-string)
   import Algebra.Semigroup
   import Cinch.Ast
@@ -499,7 +500,7 @@ module Cinch.Ast.Codec where
     ESyntaxCaptureUnder sp key name body -> JArr (JStr "ESyntaxCaptureUnder") (JArr (JStr key) (JArr (binding-name-identity name) (JArr (source-identity-expr body) JArrEnd)))
     -- Internal cache identity is complete, but the portable decoder has no
     -- corresponding tag and cannot reconstruct this compiler authority.
-    EClosedMutationQuote sp owner original operand -> JArr (JStr "compiler-closed-mutation-quote") (JArr (JStr owner) (JArr (JStr (nat-to-string (span-start original))) (JArr (JStr (nat-to-string (span-end original))) (JArr (source-identity-expr operand) JArrEnd))))
+    EClosedMutationQuote sp owner original operand -> JArr (JStr "compiler-closed-mutation-quote") (JArr (JStr owner) (JArr (JStr (string-from-u64 (span-start original))) (JArr (JStr (string-from-u64 (span-end original))) (JArr (source-identity-expr operand) JArrEnd))))
     EArgumentScope sp body -> JArr (JStr "EArgumentScope") (JArr (source-identity-expr body) JArrEnd)
     EMacroCall part0 part1 part2 -> JArr (JStr "EMacroCall") (JArr (JStr part1) (JArr (source-identity-tokens part2) JArrEnd))
     ESplice part0 part1 -> JArr (JStr "ESplice") (JArr (source-identity-expr part1) JArrEnd)
@@ -524,7 +525,7 @@ module Cinch.Ast.Codec where
     MInt s -> s
     MFloat s -> s
     MStr s -> s
-    MChar n -> nat-to-string n
+    MChar n -> string-from-u64 (u32-to-u64 n)
     MWord s -> s
     MPunct s -> s
     MAttr s -> s

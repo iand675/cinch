@@ -1377,7 +1377,7 @@ module Cinch.Core.Total where
   core-observation-writes-same :: List (Span, Option UType) -> List (Span, Option UType) -> Bool
   core-observation-writes-same first second = case (first, second) of
     ([], []) -> True
-    ((Span a b c d, r) : rest, (Span e f g h, s) : more) -> a == e && b == f && c == g && d == h && (case (r, s) of (None, None) -> True; (Some x, Some y) -> body-types-equal x y; other -> False) && core-observation-writes-same rest more
+    ((Span a b c d, r) : rest, (Span e f g h, s) : more) -> eq-u64 a e && eq-u64 b f && eq-u64 c g && eq-u64 d h && (case (r, s) of (None, None) -> True; (Some x, Some y) -> body-types-equal x y; other -> False) && core-observation-writes-same rest more
     other -> False
   core-bytes-prove :: List Proposition -> Proposition -> Bool
   core-bytes-prove facts goal = case prove facts goal of Some certificate -> check-proof facts goal certificate; None -> False

@@ -7,7 +7,8 @@ module Cinch.PartialEval.Domain where
   import Cinch.Nominal (raw-interface-global)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-lookup)
   import Data.List (list-length, reverse)
-  import Data.Nat (nat-to-int, nat-from-int, checked-div, checked-rem)
+  import Data.Nat (nat-to-int, nat-from-int, checked-div, checked-rem, checked-nat-to-i64)
+  import Data.Machine (max-bound-u64)
   import Data.Int (int-neg, int-from-i64, checked-int-to-i64)
   import Data.String (string-to-bytes, string-length)
   import Data.Bytes (bytes-len, bytes-get)
@@ -562,6 +563,11 @@ module Cinch.PartialEval.Domain where
       other -> Some (pe-join-dashes (reverse acc), last)
     first : rest -> pe-split-last-dash (first : acc) rest
 
+  pe-nat-to-u64 :: Nat -> U64
+  pe-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   pe-parse-cinch-prim-scalar :: String -> Option (String, String, String)
   pe-parse-cinch-prim-scalar name =
     if not (string-starts-with "cinch.prim." name) then None
@@ -569,7 +575,7 @@ module Cinch.PartialEval.Domain where
       let rest = string-drop 11 name in
       let try-pair = (\prefix canonical ->
             if string-starts-with prefix rest then
-              let suf = string-drop (string-length prefix) rest in
+              let suf = string-drop (pe-nat-to-u64 (string-length prefix)) rest in
               case pe-scalar-bits-by-name suf of
                 Some _ -> Some (canonical, pe-scalar-canon-name suf, if canonical == "eq" || canonical == "ne" || canonical == "lt" || canonical == "le" || canonical == "gt" || canonical == "ge" then "Bool" else pe-scalar-canon-name suf)
                 None -> None

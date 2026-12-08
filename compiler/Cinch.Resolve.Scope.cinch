@@ -13,6 +13,8 @@ module Cinch.Resolve.Scope where
   import Cinch.Document
   import Data.Array (array-from-list, array-get)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64)
+  import Data.Nat (checked-nat-to-i64)
   import Algebra.Semigroup
 
   export Binding, BindingRows, CallerScope, CallerScopes, LexicalScope, NoCaller, PreparedDeclarations, Scoped, View, Visible
@@ -81,20 +83,25 @@ module Cinch.Resolve.Scope where
     [] -> []
     first : rest -> (resolve-tactic-lemma-item sp visible locals first) : (resolve-tactic-lemma-items sp visible locals rest)
 
+  resolve-nat-to-u64 :: Nat -> U64
+  resolve-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   resolve-tactic-step :: Span -> Visible -> List String -> String -> String
   resolve-tactic-step sp visible locals raw =
     let s = string-strip raw in
     let n = string-length s in
     if string-starts-with "simp_only[" s && string-ends-with "]" s && n >= 11 then
-      let inner = string-strip (string-take (n - 11) (string-drop 10 s)) in
+      let inner = string-strip (string-take (resolve-nat-to-u64 (n - 11)) (string-drop 10 s)) in
       if string-length inner == 0 then "simp_only[]"
       else cat ["simp_only[", string-join "," (resolve-tactic-lemma-items sp visible locals (string-split-on "," inner)), "]"]
     else if string-starts-with "simp[" s && string-ends-with "]" s && n >= 6 then
-      let inner = string-strip (string-take (n - 6) (string-drop 5 s)) in
+      let inner = string-strip (string-take (resolve-nat-to-u64 (n - 6)) (string-drop 5 s)) in
       if string-length inner == 0 then "simp"
       else cat ["simp[", string-join "," (resolve-tactic-lemma-items sp visible locals (string-split-on "," inner)), "]"]
     else if string-starts-with "rw[" s && string-ends-with "]" s && n >= 4 then
-      let inner = string-strip (string-take (n - 4) (string-drop 3 s)) in
+      let inner = string-strip (string-take (resolve-nat-to-u64 (n - 4)) (string-drop 3 s)) in
       if string-length inner == 0 then s
       else cat ["rw[", string-join "," (resolve-tactic-lemma-items sp visible locals (string-split-on "," inner)), "]"]
     else s

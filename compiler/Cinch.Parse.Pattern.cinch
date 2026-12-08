@@ -9,6 +9,7 @@ module Cinch.Parse.Pattern where
   import Data.Bytes
   import Data.Char
   import Data.List
+  import Data.Machine (max-bound-u64, gt-u64, checked-u64-to-i64, wrapping-i64-to-u64)
   import Data.Nat
   import Data.Option (Option, None, Some)
   import Data.String
@@ -32,12 +33,22 @@ module Cinch.Parse.Pattern where
   export simple-do-group, split-before-by, split-calc-rel, stage-word-t, starts-atom, starts-by-tactic
   export starts-layout-tactic-tok, strict-locals, tactic-groups-to-str
 
+  parse-pat-nat-to-u64 :: Nat -> U64
+  parse-pat-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
+  parse-pat-u64-to-nat :: U64 -> Nat
+  parse-pat-u64-to-nat u = case checked-u64-to-i64 u of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> 0
+
   inline-attribute :: String -> Option (String, Result String String)
   inline-attribute text =
     let end = string-length text in
-    let open = (case string-index-of "(" text of Some pos -> pos; None -> end) in
-    let family = string-take open text in
-    let arg = if open + 2 <= end then string-strip (string-take (end - open - 2) (string-drop (open + 1) text)) else "" in
+    let open = (case string-index-of "(" text of Some pos -> parse-pat-u64-to-nat pos; None -> end) in
+    let family = string-take (parse-pat-nat-to-u64 open) text in
+    let arg = if open + 2 <= end then string-strip (string-take (parse-pat-nat-to-u64 (end - open - 2)) (string-drop (parse-pat-nat-to-u64 (open + 1)) text)) else "" in
     if family == "noinline" then
       Some (family, if open == end then Ok "noinline" else Err "`#[noinline]` takes no arguments")
     else if family == "inline" then
@@ -132,7 +143,7 @@ module Cinch.Parse.Pattern where
       else if inner == "in-place" then Ok "alloc=in-place"
       else if string-starts-with "bounded(" inner && string-ends-with ")" inner then
         let nlen = string-length inner in
-        let body = if nlen >= 9 then string-strip (string-take (nlen - 9) (string-drop 8 inner)) else "" in
+        let body = if nlen >= 9 then string-strip (string-take (parse-pat-nat-to-u64 (nlen - 9)) (string-drop 8 inner)) else "" in
         if string-length body == 0 then
           Err ("`" <> inner <> "` is not an allocation bound: `#[alloc \"bounded(n)\"]` takes a non-negative integer literal `n`")
         else case alloc-bound-digits (unpack body) 0 of
@@ -154,7 +165,7 @@ module Cinch.Parse.Pattern where
     let s = string-strip raw in
     let n = string-length s in
     if 2 <= n && string-starts-with "\"" s && string-ends-with "\"" s then
-      let inner = string-take (n - 2) (string-drop 1 s) in
+      let inner = string-take (parse-pat-nat-to-u64 (n - 2)) (string-drop 1 s) in
       if string-length (string-strip inner) > 0 then Ok ("trust-contract:" <> inner)
       else Err "`#[trust-contract]` takes no arguments or one non-empty quoted audit reason (e.g. `#[trust-contract(\"POSIX read returns -1..=count\")]`)"
     else Err "`#[trust-contract]` takes no arguments or one non-empty quoted audit reason (e.g. `#[trust-contract(\"POSIX read returns -1..=count\")]`)"
@@ -447,7 +458,7 @@ module Cinch.Parse.Pattern where
       TTickType name -> POk (PUnmodeled (sp-of t) "a type name quote belongs in a staging or macro name position") rest
       TTickName name -> POk (PLitSym (sp-of t) name) rest
       TStr b -> POk (PLitStr (sp-of t) (bytes-to-string b)) rest
-      TChar n -> case char-from-code n of
+      TChar n -> case u32-to-char n of
         Some c -> POk (PLitChar (sp-of t) (char-string c)) rest
         None -> POk (PLitChar (sp-of t) empty-string) rest
       TPunct p ->
@@ -755,7 +766,7 @@ module Cinch.Parse.Pattern where
 
   parse-tactic-arg-groups :: Nat -> List LToken -> List (List LToken) -> Ps (List (List LToken))
   parse-tactic-arg-groups step-line toks acc = case toks of
-    t : rest | span-line (sp-of t) == step-line && starts-tactic-arg-tok t -> case parse-tactic-arg-group toks of
+    t : rest | parse-pat-u64-to-nat (span-line (sp-of t)) == step-line && starts-tactic-arg-tok t -> case parse-tactic-arg-group toks of
       POk group after -> parse-tactic-arg-groups step-line after (group : acc)
       PBad -> POk (reverse acc) toks
     other -> POk (reverse acc) toks
@@ -875,7 +886,7 @@ module Cinch.Parse.Pattern where
     sep : more ->
       if is-punct-t (lt-token sep) ";" || is-word-t (lt-token sep) "then" || is-word-t (lt-token sep) "in" then
         Some more
-      else if span-line (sp-of sep) > span-line kw-sp
+      else if gt-u64 (span-line (sp-of sep)) (span-line kw-sp)
         && not (is-punct-t (lt-token sep) "}" || is-punct-t (lt-token sep) ")" || is-punct-t (lt-token sep) "]")
         && not (case lt-token sep of TEOF -> True; _ -> False) then
         Some toks

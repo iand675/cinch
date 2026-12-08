@@ -21,6 +21,7 @@ module Cinch.Infer.Bisim where
   import Cinch.Nominal (global-data-string-string)
   import Cinch.Document
   import Text.Lex (Span)
+  import Data.Machine (le-u64, lt-u64)
   import Algebra.Semigroup
   import Data.Array
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
@@ -482,7 +483,7 @@ module Cinch.Infer.Bisim where
     name : rest -> (if name == label then PVar sp (record-local-name label) else PWild sp) : (record-projection-pattern sp label rest)
   record-scope-contains :: Span -> Span -> Bool
   record-scope-contains outer inner = case outer of
-    Span start finish line column -> case inner of Span position end row col -> start <= position && position < finish
+    Span start finish line column -> case inner of Span position end row col -> le-u64 start position && lt-u64 position finish
   -- Only visible records can inform an unknown receiver. Build the
   -- label table once per source scope, keeping the first matching span
   -- and counting repeated candidate records just as the scope list did.

@@ -36,7 +36,8 @@ module Cinch.Pipeline.Cli where
   import Data.Bytes (bytes-compare, bytes-len)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.List (map, reverse)
-  import Data.Nat (nat-to-int)
+  import Data.Nat (nat-to-int, checked-nat-to-i64)
+  import Data.Machine (eq-u64, wrapping-i64-to-u64, max-bound-u64)
   import Data.Path (Path, path-from-string, path-to-string, path-normalize, path-stem, path-dirname, path-join)
   import Data.String (string-concat, string-concat-all, string-from-bytes, string-to-bytes)
   import Effect.Fs (FsError, FileIsFile, file-meta-kind, file-meta-size, fs-metadata, fs-read, fs-rename, fs-write)
@@ -1253,7 +1254,7 @@ module Cinch.Pipeline.Cli where
     if bytes-compare previous content /= 0 then fs-write path content else
       case fs-metadata path of
         Ok meta -> (case file-meta-kind meta of
-          FileIsFile | file-meta-size meta == bytes-len content ->
+          FileIsFile | eq-u64 (file-meta-size meta) (case checked-nat-to-i64 (bytes-len content) of Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0; None -> max-bound-u64) ->
             if bytes-len content == 0 then Ok () else
               (case fs-read path of
                 Ok actual | bytes-compare actual content == 0 -> Ok ()

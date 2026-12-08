@@ -10,6 +10,7 @@ module Cinch.Parse.Token where
   import Data.Bytes
   import Data.Char
   import Data.List
+  import Data.Machine (max-bound-u64, eq-u64, lt-u64, checked-u64-to-i64, wrapping-i64-to-u64, wrapping-add-u64)
   import Data.Nat
   import Data.Option (Option, None, Some)
   import Data.String
@@ -104,15 +105,24 @@ module Cinch.Parse.Token where
       [] -> []
       t : rest -> drop-toks rest (n - 1)
 
+  parse-tok-nat-to-u64 :: Nat -> U64
+  parse-tok-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
+  parse-tok-u64-to-nat :: U64 -> Nat
+  parse-tok-u64-to-nat u = case checked-u64-to-i64 u of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> 0
+
   -- The source text a span covers. Every span here came from lexing `src`,
   -- so it lies inside it; the guard restates that, and a span past the end
   -- reads as no text, the same as bytes that do not decode.
   slice-src :: Bytes -> Span -> String
   slice-src src s =
-    let finish = span-end s in
+    let finish = parse-tok-u64-to-nat (span-end s) in
     if finish <= bytes-len src then
-      let begin = span-start s in
-      case string-from-bytes (bytes-slice src begin finish) of
+      case string-from-bytes (bytes-slice src (span-start s) (span-end s)) of
         Some t -> t
         None -> empty-string
     else empty-string
@@ -592,7 +602,7 @@ module Cinch.Parse.Token where
         if p == "{" then split-module-body-end rest src-len (depth + 1)
         else if p == "}" then
           if depth <= 1 then
-            let finish = case rest of next : more -> span-start (sp-of next); [] -> src-len in
+            let finish = case rest of next : more -> parse-tok-u64-to-nat (span-start (sp-of next)); [] -> src-len in
             Some (finish, rest)
           else split-module-body-end rest src-len (depth - 1)
         else split-module-body-end rest src-len depth
@@ -614,9 +624,9 @@ module Cinch.Parse.Token where
       TPunct p | (p == ";") -> split-top-level-module-ranges rest src-len acc
       other ->
         let sp = sp-of t in
-        if is-word-t (lt-token t) "module" && span-col sp == 1 then
+        if is-word-t (lt-token t) "module" && eq-u64 (span-col sp) 1 then
           case split-module-header-end rest src-len of
-            Some (finish, more) -> split-top-level-module-ranges more src-len ((span-start sp, finish, span-line sp) : acc)
+            Some (finish, more) -> split-top-level-module-ranges more src-len ((parse-tok-u64-to-nat (span-start sp), finish, parse-tok-u64-to-nat (span-line sp)) : acc)
             None -> None
         else None
 
@@ -661,7 +671,7 @@ module Cinch.Parse.Token where
         else if inner == "pool" then "global-allocator=pool"
         else if string-starts-with "pool(" inner && string-ends-with ")" inner then
           let nlen = string-length inner in
-          let body = if nlen >= 6 then string-strip (string-take (nlen - 6) (string-drop 5 inner)) else "" in
+          let body = if nlen >= 6 then string-strip (string-take (parse-tok-nat-to-u64 (nlen - 6)) (string-drop 5 inner)) else "" in
           case parse-pool-size-bytes body of
             Ok bytes -> "global-allocator=pool(" <> nat-to-string bytes <> ")"
             Err msg -> "global-allocator-err:" <> msg
@@ -729,7 +739,7 @@ module Cinch.Parse.Token where
         None -> Err ("malformed `#[hotpatch]` argument `" <> item <> "`")
         Some eq-pos ->
           let key = string-strip (string-take eq-pos item) in
-          let val = string-strip (string-drop (eq-pos + 1) item) in
+          let val = string-strip (string-drop (wrapping-add-u64 eq-pos 1) item) in
           case hspec of
             MkHotpatchSpec kind name slot strat st-repr ver ->
               if key == "slot" then case strip-quotes-opt val of
@@ -778,7 +788,7 @@ module Cinch.Parse.Token where
     let s = string-strip raw in
     let n = string-length s in
     if 2 <= n && string-starts-with "\"" s && string-ends-with "\"" s then
-      Some (string-strip (string-take (n - 2) (string-drop 1 s)))
+      Some (string-strip (string-take (parse-tok-nat-to-u64 (n - 2)) (string-drop 1 s)))
     else None
 
   data ParsedTestOpt where
@@ -867,9 +877,10 @@ module Cinch.Parse.Token where
     let n = string-length t in
     case string-index-of "(" t of
       None -> Some (t, None)
-      Some open ->
-        if open + 2 <= n && string-drop (n - 1) t == ")" then
-          Some (string-strip (string-take open t), Some (string-strip (string-take (n - open - 2) (string-drop (open + 1) t))))
+      Some open-u ->
+        let open = parse-tok-u64-to-nat open-u in
+        if open + 2 <= n && string-drop (parse-tok-nat-to-u64 (n - 1)) t == ")" then
+          Some (string-strip (string-take open-u t), Some (string-strip (string-take (parse-tok-nat-to-u64 (n - open - 2)) (string-drop (parse-tok-nat-to-u64 (open + 1)) t))))
         else None
 
   parse-test-option-item :: String -> Result String ParsedTestOpt
@@ -878,7 +889,7 @@ module Cinch.Parse.Token where
     case string-index-of "=" t of
       Some eq ->
         let key = string-strip (string-take eq t) in
-        let val = string-strip (string-drop (eq + 1) t) in
+        let val = string-strip (string-drop (wrapping-add-u64 eq 1) t) in
         if key == "ignore" then
           (case parse-attr-string val of
             Some reason -> Ok (PTOIgnore (Some reason))
@@ -919,7 +930,7 @@ module Cinch.Parse.Token where
     case string-index-of "=" t of
       Some eq ->
         let key = string-strip (string-take eq t) in
-        let val = string-strip (string-drop (eq + 1) t) in
+        let val = string-strip (string-drop (wrapping-add-u64 eq 1) t) in
         if key == "ignore" then
           (case parse-attr-string val of
             Some reason -> Ok (PTOIgnore (Some reason))
@@ -964,11 +975,11 @@ module Cinch.Parse.Token where
       Err msg -> Err msg
       Ok opt -> parse-bench-options rest (opt : acc)
 
-  top-level-attr-eq :: String -> Option Nat
+  top-level-attr-eq :: String -> Option U64
   top-level-attr-eq s = case string-index-of "=" s of
     None -> None
     Some eq -> case string-index-of "(" s of
-      Some open | open < eq -> None
+      Some open | lt-u64 open eq -> None
       other -> Some eq
 
   test-attribute :: String -> Option ParsedTestItem
@@ -977,7 +988,7 @@ module Cinch.Parse.Token where
     case top-level-attr-eq trimmed of
       Some eq ->
         let head = string-strip (string-take eq trimmed) in
-        let rhs = string-strip (string-drop (eq + 1) trimmed) in
+        let rhs = string-strip (string-drop (wrapping-add-u64 eq 1) trimmed) in
         if head == "ignore" then
           Some (case parse-attr-string rhs of Some r -> PTOpt (PTOIgnore (Some r)); None -> PTErr "`#[ignore = \"...\"]` expects a quoted string")
         else if head == "should_fail" then
@@ -1125,7 +1136,7 @@ module Cinch.Parse.Token where
     case top-level-attr-eq trimmed of
       Some eq ->
         let head = string-strip (string-take eq trimmed) in
-        let rhs = string-strip (string-drop (eq + 1) trimmed) in
+        let rhs = string-strip (string-drop (wrapping-add-u64 eq 1) trimmed) in
         if head == "compile_fail" then
           Some (case parse-attr-string rhs of
             Some msg -> Ok (MkCompileFailSpec None (Some msg))
@@ -1198,7 +1209,7 @@ module Cinch.Parse.Token where
         if n < 2 || not (string-starts-with "[" rhs) || not (string-ends-with "]" rhs) then
           Err "`mutators = [...]` expects a bracketed list of mutator identifiers"
         else
-          let list-body = string-strip (string-take (n - 2) (string-drop 1 rhs)) in
+          let list-body = string-strip (string-take (parse-tok-nat-to-u64 (n - 2)) (string-drop 1 rhs)) in
           if string-length list-body == 0 then Ok (MkMutateAttrSpec MutateCheckKind [])
           else case parse-mutator-ident-list (split-attr-items list-body) [] of
             Err msg -> Err msg

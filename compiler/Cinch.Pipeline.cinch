@@ -40,9 +40,11 @@ module Cinch.Pipeline where
   import Data.Bytes (bytes-compare, bytes-len)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.List (map, reverse)
-  import Data.Nat (nat-to-int)
+  import Data.Int (int-from-i64)
+  import Data.Machine (div-u64, eq-u64, saturating-sub-u64, wrapping-u64-to-i64)
+  import Data.Nat (nat-to-int, checked-nat-from-i64)
   import Data.Path (Path, path-from-string, path-to-string, path-is-absolute, path-normalize, path-dirname, path-join)
-  import Data.String (string-from-bytes, string-to-bytes)
+  import Data.String (string-from-bytes, string-from-u64, string-to-bytes)
   import Effect.Fs (file-meta-size, fs-metadata, fs-read, fs-write)
   import Text.Scan (string-contains, string-starts-with, string-drop)
   import Text.Lex (bytes-slice)
@@ -193,7 +195,7 @@ module Cinch.Pipeline where
 
   cached-native-ir :: forall r. using (io :: Io r) => Path -> String -> Path ->{IO r} Bool
   cached-native-ir receipt key ir = case fs-metadata receipt of
-    Ok meta | file-meta-size meta == 130 -> (case fs-read receipt of
+    Ok meta | eq-u64 (file-meta-size meta) 130 -> (case fs-read receipt of
       Ok recorded | bytes-len recorded == 130 && bytes-compare (bytes-slice recorded 0 65) (string-to-bytes (key <> "\n")) == 0 ->
         (case fs-read ir of
           Ok code -> bytes-len code > 0 && bytes-compare recorded (native-ir-receipt key code) == 0
@@ -632,7 +634,7 @@ module Cinch.Pipeline where
                         Err msg -> report-test-failure ir msg pipeline-emit-refused
                         Ok _ -> case clock-monotonic-ns () of
                           t1 ->
-                            let compile-ms = if t1 >= t0 then (t1 - t0) / 1000000 else 0 in
+                            let compile-ms = case checked-nat-from-i64 (wrapping-u64-to-i64 (div-u64 (saturating-sub-u64 t1 t0) 1000000)) of Some n -> n; None -> 0 in
                             if config-no-run cfg then
                               case ioWrite (string-to-bytes ("Compiled test binary: " <> executable <> "\n")) of _ -> pipeline-ok
                             else run-test-suite cfg executable compile-ms discovered
@@ -808,7 +810,7 @@ module Cinch.Pipeline where
                         Err msg -> report-bench-failure ir msg pipeline-emit-refused
                         Ok _ -> case clock-monotonic-ns () of
                           t1 ->
-                            let compile-ms = if t1 >= t0 then (t1 - t0) / 1000000 else 0 in
+                            let compile-ms = case checked-nat-from-i64 (wrapping-u64-to-i64 (div-u64 (saturating-sub-u64 t1 t0) 1000000)) of Some n -> n; None -> 0 in
                             if bench-cfg-no-run cfg then
                               case ioWrite (string-to-bytes ("Compiled benchmark binary: " <> executable <> "\n")) of _ -> pipeline-ok
                             else run-benchmark-suite cfg executable compile-ms discovered
@@ -1188,7 +1190,7 @@ module Cinch.Pipeline where
                                   1
                                 Some rt-path ->
                                   let clang = case clang-opt of Some c -> c; None -> "clang" in
-                                  let unique = nat-to-string (clock-monotonic-ns ()) in
+                                  let unique = string-from-u64 (clock-monotonic-ns ()) in
                                   let ll-path = "/tmp/cinch_mutate_" <> unique <> ".ll" in
                                   let bin-path = "/tmp/cinch_mutate_" <> unique <> "_bin" in
                                   case fs-write (path-from-string ll-path) (string-to-bytes ir-text) of

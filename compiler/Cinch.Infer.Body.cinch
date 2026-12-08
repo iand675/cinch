@@ -12,6 +12,7 @@ module Cinch.Infer.Body where
   import Cinch.BodyContract
   import Cinch.Guarded
   import Data.Nat (nat-from-int, nat-to-int)
+  import Data.Machine (eq-u64)
   import Text.Show (nat-to-string)
   import Text.Scan (string-starts-with, string-drop)
   import Cinch.Core.Total (declaration-scheme-closed)
@@ -1043,7 +1044,7 @@ module Cinch.Infer.Body where
   stage-same-site :: Span -> Span -> Bool
   stage-same-site before after = case (before, after) of
     (Span first-start first-end first-line first-column, Span second-start second-end second-line second-column) ->
-      first-start == second-start && first-end == second-end && first-line == second-line && first-column == second-column
+      eq-u64 first-start second-start && eq-u64 first-end second-end && eq-u64 first-line second-line && eq-u64 first-column second-column
   stage-local-data :: Span -> String -> List Decl -> Option (List (String, TypeExpr))
   stage-local-data site owner declarations = case declarations of
     [] -> None

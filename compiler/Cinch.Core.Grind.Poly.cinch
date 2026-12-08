@@ -13,7 +13,8 @@ module Cinch.Core.Grind.Poly where
   import Cinch.BodyContract
   import Cinch.Guarded
   import Cinch.Document
-  import Data.Nat (nat-to-int, nat-from-int, nat-div)
+  import Data.Nat (nat-to-int, nat-from-int, nat-div, checked-nat-to-i64)
+  import Data.Machine (wrapping-i64-to-u64, max-bound-u64)
   import Data.Int (int-div, int-rem)
   import Data.String (string-byte-length, string-utf8-first)
   import Text.Lex (Span)
@@ -1366,10 +1367,15 @@ module Cinch.Core.Grind.Poly where
   core-bv-little-endian gamma = case gamma.core-sources of Some sources -> (case sources.profile of Some profile -> profile.endian == "little"; None -> False); None -> False
   core-bv-vector-lines :: List (List String) -> List (List String)
   core-bv-vector-lines lines = case lines of [] -> []; first : rest -> core-bv-vector-tokens first : core-bv-vector-lines rest
+  core-nat-to-u64 :: Nat -> U64
+  core-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   core-bv-vector-tokens :: List String -> List String
   core-bv-vector-tokens tokens = case tokens of
     count : "x" : element : rest -> if string-starts-with "<" count && string-ends-with ">" element && string-length element > 0 then
-      ("v" <> string-drop 1 count <> string-take (string-length element - 1) element) : core-bv-vector-tokens rest
+      ("v" <> string-drop 1 count <> string-take (core-nat-to-u64 (string-length element - 1)) element) : core-bv-vector-tokens rest
       else count : core-bv-vector-tokens ("x" : element : rest)
     first : rest -> first : core-bv-vector-tokens rest
     [] -> []
