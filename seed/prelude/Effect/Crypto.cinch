@@ -19,9 +19,34 @@ module Effect.Crypto where
   import Crypto.Hpke
   import Data.Bytes
   import Data.Bytes.Build
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
   import Data.Result
 
   export ed25519-generate, x25519-generate, p256-generate, p384-generate, ecdsa-sign-random, ecdsa-p384-sign-random, hpke-generate, hpke-setup-sender-random, hpke-seal-random, mlkem-generate, mlkem-encapsulate, mldsa-generate, mldsa-sign, aes-generate-key, gcm-seal-random, gcm-open-random
+
+  -- | Exact private conversion from `U64` to `Nat` for unmigrated M4 `Crypto.*` error constructors.
+  u64-to-nat :: U64 -> Nat
+  u64-to-nat w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
+  -- | Guarded private conversion from `Nat` to `U64` for unmigrated M4 `Crypto.Cipher` sizes.
+  nat-to-u64 :: Nat -> U64
+  nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if lt-i64 i 0 then 0 else wrapping-i64-to-u64 i
+    None ->
+      let hi = nat-div n 4294967296 in
+      let lo = nat-rem n 4294967296 in
+      case (checked-nat-to-i64 hi, checked-nat-to-i64 lo) of
+        (Some h, Some l) ->
+          if lt-i64 h 0 || gt-i64 h 4294967295 || lt-i64 l 0 then max-bound-u64
+          else bit-or-u64 (wrapping-shl-u64 (wrapping-i64-to-u64 h) 32) (wrapping-i64-to-u64 l)
+        _ -> max-bound-u64
 
   -- | A new Ed25519 private key from a fresh 32-byte random seed.
   ed25519-generate :: forall r. using (io :: Io r) => Unit ->{IO r} Ed25519PrivateKey
@@ -56,7 +81,7 @@ module Effect.Crypto where
   ecdsa-p384-sign-random key digest = ecdsa-p384-sign-der-hedged key digest (random-bytes 48)
 
   -- | Seed length in bytes for `hpke-generate` per KEM.
-  hpke-seed-len :: HpkeKem -> Nat
+  hpke-seed-len :: HpkeKem -> U64
   hpke-seed-len kem = case kem of
     HpkeDhkemP384 -> 48
     HpkeMlKem768 -> 64
@@ -100,13 +125,15 @@ module Effect.Crypto where
   mldsa-sign key message context = mldsa-sign-with key message context (random-bytes 32)
 
   -- | A new AES key of 16, 24 or 32 random bytes; other sizes are rejected.
-  aes-generate-key :: forall r. using (io :: Io r) => Nat ->{IO r} Result AesKeyError AesKey
-  aes-generate-key size = if size == 16 || size == 24 || size == 32 then aes-key (random-bytes size) else Err (InvalidAesKeySize size)
+  aes-generate-key :: forall r. using (io :: Io r) => U64 ->{IO r} Result AesKeyError AesKey
+  aes-generate-key size =
+    if eq-u64 size 16 || eq-u64 size 24 || eq-u64 size 32 then aes-key (random-bytes size)
+    else Err (InvalidAesKeySize (u64-to-nat size))
 
   -- | Seal with a fresh random nonce of the instance's nonce size, returning nonce, ciphertext and tag.
   gcm-seal-random :: forall r. using (io :: Io r) => Gcm -> Bytes -> Bytes ->{IO r} Result CipherError Bytes
   gcm-seal-random g plaintext aad =
-    let nonce = random-bytes (gcm-nonce-size g) in
+    let nonce = random-bytes (nat-to-u64 (gcm-nonce-size g)) in
     case gcm-seal g nonce plaintext aad of
       Ok sealed -> Ok (bytes-concat [nonce, sealed])
       Err error -> Err error
@@ -114,13 +141,24 @@ module Effect.Crypto where
   -- | Open a message produced by gcm-seal-random: split off the leading nonce, then verify and decrypt.
   gcm-open-random :: Gcm -> Bytes -> Bytes -> Result CipherError Bytes
   gcm-open-random g message aad =
-    let n = gcm-nonce-size g in
-    if bytes-len message < n + gcm-tag-size g then Err AuthenticationFailed
-    else gcm-open g (part message 0 n) (part message n (bytes-len message - n)) aad
+    let n = nat-to-u64 (gcm-nonce-size g) in
+    let tag = nat-to-u64 (gcm-tag-size g) in
+    let msg-len = wrapping-i64-to-u64 (bytes-len-i64 message) in
+    if lt-u64 msg-len (saturating-add-u64 n tag) then Err AuthenticationFailed
+    else gcm-open g (part message 0 n) (part message n (wrapping-sub-u64 msg-len n)) aad
 
-  -- | Copy an interval.
-  part :: Bytes -> Nat -> Nat -> Bytes
+  -- | Copy an interval `[start, start + count)` into a fresh byte buffer.
+  part :: Bytes -> U64 -> U64 -> Bytes
   part input start count =
-    if start + count <= bytes-len input then
-      let out = bytes-new count in let copied = bytes-copy-range out input 0 start count in out
-    else bytes-new 0
+    case (checked-u64-to-i64 start, checked-u64-to-i64 count) of
+      (Some s, Some c) ->
+        if 0 <= s && 0 <= c then
+          let ns = nat-from-i64 s in
+          let nc = nat-from-i64 c in
+          if ns + nc <= bytes-len input then
+            let out = bytes-new nc in
+            let copied = bytes-copy-range out input 0 ns nc in
+            out
+          else bytes-new 0
+        else bytes-new 0
+      _ -> bytes-new 0

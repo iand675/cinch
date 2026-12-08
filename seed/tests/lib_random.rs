@@ -1,7 +1,7 @@
 //! Effect.Random consumer semantics: the OS entropy surface
 //! (`random-bytes`, its lengths and its freshness), the bias-free
-//! bounded draws built on it (`random-nat-below` over its rejection
-//! region, `random-nat-in-range`'s half-open shift, `random-nat`'s full
+//! bounded draws built on it (`random-u64-below` over its rejection
+//! region, `random-u64-in-range`'s half-open shift, `random-u64`'s full
 //! word), the named bound refusals (`EmptyBound`, `EmptyRange`), and the
 //! hex renderers (`hex-of-bytes`, `random-hex`).
 //!
@@ -123,71 +123,63 @@ fn bounded_draws_stay_in_range_and_reach_distinct_values() {
         r#"
 module Main where
 
-  import Data.Nat
+  import Data.Bytes
+  import Data.Machine
   import Data.Result
   import Effect.Random
-  import Relation.Eq
-  import Relation.Ord
 
   -- The weight of one check: 0 when it passed, `w` when it failed.
-  weight :: Nat -> Int -> Int
-  weight r w = case r == 0 of
-    True -> 0
-    False -> w
+  weight :: U64 -> Int -> Int
+  weight r w = if eq-u64 r 0 then 0 else w
 
-  -- `random-nat-below 1`: bound one has a zero-byte draw and the
+  -- `random-u64-below 1`: bound one has a zero-byte draw and the
   -- acceptance region `1`, so every draw must be 0 and no entropy is
   -- consumed (the error arm is a failure signal: bound one is legal).
-  below-one :: forall r. using (io :: Io r) => Nat ->{IO r} Nat
-  below-one n = case n == 0 of
-    True -> 0
-    False -> case random-nat-below 1 of
+  below-one :: forall r. using (io :: Io r) => U64 ->{IO r} U64
+  below-one n = if eq-u64 n 0 then 0
+    else case random-u64-below 1 of
       Err e -> 1
-      Ok v -> if v == 0 then below-one (n - 1) else 1
+      Ok v -> if eq-u64 v 0 then below-one (wrapping-sub-u64 n 1) else 1
 
-  -- `random-nat-below 4` over 64 draws: every draw in `0 .. 3`, and at
+  -- `random-u64-below 4` over 64 draws: every draw in `0 .. 3`, and at
   -- least two distinct values. 64 draws of a uniform 4-value draw all
   -- equalling the first has probability 4^-63 (about 2^-126), so the
   -- distinctness expectation is safe.
-  below-four :: forall r. using (io :: Io r) => Unit ->{IO r} Nat
-  below-four u = case random-nat-below 4 of
+  below-four :: forall r. using (io :: Io r) => Unit ->{IO r} U64
+  below-four u = case random-u64-below 4 of
     Err e -> 1
     Ok first -> four-rest 63 first False
 
-  four-rest :: forall r. using (io :: Io r) => Nat -> Nat -> Bool ->{IO r} Nat
-  four-rest n first differs = case n == 0 of
-    True -> if differs then 0 else 1
-    False -> case random-nat-below 4 of
+  four-rest :: forall r. using (io :: Io r) => U64 -> U64 -> Bool ->{IO r} U64
+  four-rest n first differs = if eq-u64 n 0 then (if differs then 0 else 1)
+    else case random-u64-below 4 of
       Err e -> 1
-      Ok v -> case v < 4 of
-        True -> four-rest (n - 1) first (if v == first then differs else True)
-        False -> 1
+      Ok v -> if lt-u64 v 4 then four-rest (wrapping-sub-u64 n 1) first (if eq-u64 v first then differs else True)
+        else 1
 
-  -- `random-nat-in-range 5 10` over 64 draws: the upper bound is
+  -- `random-u64-in-range 5 10` over 64 draws: the upper bound is
   -- EXCLUSIVE, so every draw is in `5 .. 9`, and at least two distinct
   -- values appear (the same 4^-63 argument over the five-value range).
-  in-range :: forall r. using (io :: Io r) => Unit ->{IO r} Nat
-  in-range u = case random-nat-in-range 5 10 of
+  in-range :: forall r. using (io :: Io r) => Unit ->{IO r} U64
+  in-range u = case random-u64-in-range 5 10 of
     Err e -> 1
     Ok first -> range-rest 63 first False
 
-  range-rest :: forall r. using (io :: Io r) => Nat -> Nat -> Bool ->{IO r} Nat
-  range-rest n first differs = case n == 0 of
-    True -> if differs then 0 else 1
-    False -> case random-nat-in-range 5 10 of
+  range-rest :: forall r. using (io :: Io r) => U64 -> U64 -> Bool ->{IO r} U64
+  range-rest n first differs = if eq-u64 n 0 then (if differs then 0 else 1)
+    else case random-u64-in-range 5 10 of
       Err e -> 1
-      Ok v -> case 5 <= v && v < 10 of
-        True -> range-rest (n - 1) first (if v == first then differs else True)
-        False -> 1
+      Ok v -> if ge-u64 v 5 && lt-u64 v 10 then range-rest (wrapping-sub-u64 n 1) first (if eq-u64 v first then differs else True)
+        else 1
 
   -- Two full-word draws: equal ones have probability 2^-64, so pinning
-  -- the inequality is safe and it observes that `random-nat` is a real
+  -- the inequality is safe and it observes that `random-u64` is a real
   -- 64-bit draw rather than a narrow one.
-  full-word :: forall r. using (io :: Io r) => Unit ->{IO r} Nat
+  full-word :: forall r. using (io :: Io r) => Unit ->{IO r} U64
   full-word u =
-    let a = random-nat () in
-    let b = random-nat () in
-    if a == b then 1 else 0
+    let a = random-u64 () in
+    let b = random-u64 () in
+    if eq-u64 a b then 1 else 0
 
   main :: Unit ->{IO r} Int
   main u = with (io = newIO ()) in
@@ -207,29 +199,25 @@ fn bound_and_range_errors_are_named_constructors() {
         r#"
 module Main where
 
-  import Data.Nat
+  import Data.Machine
   import Data.Result
   import Effect.Random
-  import Relation.Eq
-  import Relation.Ord
 
   -- The weight of one check: 0 when it passed, `w` when it failed.
-  weight :: Nat -> Int -> Int
-  weight r w = case r == 0 of
-    True -> 0
-    False -> w
+  weight :: U64 -> Int -> Int
+  weight r w = if eq-u64 r 0 then 0 else w
 
   -- A zero bound is the named `EmptyBound` (never a fault: the process
   -- reaching the sum at all is part of the evidence here).
-  zero-bound :: forall r. using (io :: Io r) => Unit ->{IO r} Nat
-  zero-bound u = case random-nat-below 0 of
+  zero-bound :: forall r. using (io :: Io r) => Unit ->{IO r} U64
+  zero-bound u = case random-u64-below 0 of
     Err EmptyBound -> 0
     Err EmptyRange -> 1
     Ok v -> 1
 
   -- An empty range is the named `EmptyRange`.
-  empty-range :: forall r. using (io :: Io r) => Unit ->{IO r} Nat
-  empty-range u = case random-nat-in-range 3 3 of
+  empty-range :: forall r. using (io :: Io r) => Unit ->{IO r} U64
+  empty-range u = case random-u64-in-range 3 3 of
     Err EmptyRange -> 0
     Err EmptyBound -> 1
     Ok v -> 1
@@ -237,8 +225,8 @@ module Main where
   -- An inverted range is the same named `EmptyRange` (there is one empty
   -- range, however it was spelled, and `hi - lo` is never formed below
   -- the guard).
-  inverted-range :: forall r. using (io :: Io r) => Unit ->{IO r} Nat
-  inverted-range u = case random-nat-in-range 9 2 of
+  inverted-range :: forall r. using (io :: Io r) => Unit ->{IO r} U64
+  inverted-range u = case random-u64-in-range 9 2 of
     Err EmptyRange -> 0
     Err EmptyBound -> 1
     Ok v -> 1
@@ -262,17 +250,14 @@ module Main where
 
   import Data.Bytes
   import Data.List
-  import Data.Nat
+  import Data.Machine
   import Data.String
   import Effect.Random
   import Relation.Eq
-  import Relation.Ord
 
   -- The weight of one check: 0 when it passed, `w` when it failed.
-  weight :: Nat -> Int -> Int
-  weight r w = case r == 0 of
-    True -> 0
-    False -> w
+  weight :: U64 -> Int -> Int
+  weight r w = if eq-u64 r 0 then 0 else w
 
   -- The rendering of a known buffer: 0xAB 0xCD 0xEF 0x01 is
   -- "abcdef01", which pins the two-characters-per-byte length and the
@@ -281,28 +266,29 @@ module Main where
   known-bytes :: Bytes
   known-bytes = bytes-from-list (Cons 171 (Cons 205 (Cons 239 (Cons 1 Nil))))
 
-  hex-known :: Nat
+  hex-known :: U64
   hex-known = case hex-of-bytes known-bytes of
     s -> if s == "abcdef01" then 0 else 1
 
   -- `random-hex 8` is 16 characters, every one a lower-case hex digit
   -- (and ASCII, so the character count equals the byte count).
-  hex-drawn :: forall r. using (io :: Io r) => Unit ->{IO r} Nat
+  hex-drawn :: forall r. using (io :: Io r) => Unit ->{IO r} U64
   hex-drawn u = case random-hex 8 of
     s -> all-hex (string-to-bytes s) 0 16
 
   -- 0 when `b` is exactly `n` bytes, every one a lower-case hex digit.
-  all-hex :: Bytes -> Nat -> Nat -> Nat
+  all-hex :: Bytes -> I64 -> I64 -> U64
   all-hex b i n =
-    if i >= bytes-len b then (if bytes-len b == n then 0 else 1)
-    else case hex-byte (bytes-get b i) of
-      True -> all-hex b (i + 1) n
-      False -> 1
+    if 0 <= i && i < bytes-len-i64 b then
+      case hex-byte (bytes-get-u8-at b i) of
+        True -> all-hex b (wrapping-add-i64 i 1) n
+        False -> 1
+    else if eq-i64 (bytes-len-i64 b) n then 0 else 1
 
-  hex-byte :: Nat -> Bool
+  hex-byte :: U8 -> Bool
   hex-byte c =
-    if c >= 48 && c <= 57 then True
-    else if c >= 97 && c <= 102 then True
+    if ge-u8 c 48 && le-u8 c 57 then True
+    else if ge-u8 c 97 && le-u8 c 102 then True
     else False
 
   main :: Unit ->{IO r} Int

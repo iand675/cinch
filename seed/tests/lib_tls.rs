@@ -785,6 +785,7 @@ module Main where
   import Data.Bytes
   import Data.Int
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.Result
@@ -802,7 +803,7 @@ module Main where
   text b = case string-from-bytes b of Some s -> s; None -> ""
 
   -- | Run one live Cinch TLS 1.3 Client -> Go 1.24 TLS 1.3 Server loopback exchange.
-  run-cinch-client-with :: forall (r :: Region). using (io :: Io r) => TlsConfig -> Nat -> String -> List TlsCipherSuite -> List TlsCurve -> List String -> String -> String ->{{IO r}} Bool
+  run-cinch-client-with :: forall (r :: Region). using (io :: Io r) => TlsConfig -> U64 -> String -> List TlsCipherSuite -> List TlsCurve -> List String -> String -> String ->{{IO r}} Bool
   run-cinch-client-with base-cfg port ca-pem suites curves alpn want-alpn want-suite =
     let cfg = (tls-config-with-alpn alpn
       (tls-config-with-curves curves
@@ -817,7 +818,7 @@ module Main where
         else case tls-write conn0 (string-to-bytes "HELLO-FROM-CINCH") of
           Err _ -> False
           Ok (nw, conn1) ->
-            if nw /= 16 then False
+            if ne-u64 nw 16 then False
             else case tls-read conn1 4096 of
               Err _ -> False
               Ok (reply, conn2) ->
@@ -828,12 +829,12 @@ module Main where
                   Err _ -> False
 
   -- | Run one live Cinch TLS 1.3 Client -> Go 1.24 Server exchange using `tls-config-default`.
-  run-cinch-client :: forall (r :: Region). using (io :: Io r) => Nat -> String -> List TlsCipherSuite -> List TlsCurve -> List String -> String -> String ->{{IO r}} Bool
+  run-cinch-client :: forall (r :: Region). using (io :: Io r) => U64 -> String -> List TlsCipherSuite -> List TlsCurve -> List String -> String -> String ->{{IO r}} Bool
   run-cinch-client port ca-pem suites curves alpn want-alpn want-suite =
     run-cinch-client-with tls-config-default port ca-pem suites curves alpn want-alpn want-suite
 
   -- | Run one live Go 1.24 TLS 1.3 Client -> Cinch TLS 1.3 Server loopback exchange.
-  run-cinch-server :: forall (r :: Region). using (io :: Io r) => Nat -> String -> String -> List TlsCipherSuite -> List TlsCurve -> List String -> String -> String ->{{IO r}} Bool
+  run-cinch-server :: forall (r :: Region). using (io :: Io r) => U64 -> String -> String -> List TlsCipherSuite -> List TlsCurve -> List String -> String -> String ->{{IO r}} Bool
   run-cinch-server port chain-pem key-pem suites curves alpn want-sni want-alpn =
     case tls-load-x509-key-pair (string-to-bytes chain-pem) (string-to-bytes key-pem) of
       Err _ -> False

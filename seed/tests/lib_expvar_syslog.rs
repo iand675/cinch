@@ -320,6 +320,7 @@ fn syslog_pure_formatting_priorities_and_timestamps() {
 module Main where
   import Data.Bool
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Data.Result
   import Data.String
@@ -327,10 +328,10 @@ module Main where
   import Effect.Syslog
 
   -- | Check priority encoding and roundtrip decoding for one facility/severity pair.
-  check-pri-pair :: SyslogFacility -> SyslogSeverity -> Nat -> Bool
+  check-pri-pair :: SyslogFacility -> SyslogSeverity -> U64 -> Bool
   check-pri-pair fac sev want =
-    syslog-priority fac sev == want
-    && syslog-priority-code (SyslogPriority fac sev) == want
+    eq-u64 (syslog-priority fac sev) want
+    && eq-u64 (syslog-priority-code (SyslogPriority fac sev)) want
     && (case syslog-parse-priority want of
       Ok (f2, s2) -> f2 == fac && s2 == sev
       Err _ -> False)

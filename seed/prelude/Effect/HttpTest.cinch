@@ -11,6 +11,7 @@ module Effect.HttpTest where
   import Data.Bytes
   import Data.Bytes.Build
   import Data.List
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64)
   import Data.Nat
   import Data.Option
   import Data.Result
@@ -204,9 +205,15 @@ module Effect.HttpTest where
   httptest-serve-loopback host port hdl =
     httptest-serve-loopback-with http-server-config-default host port hdl
 
+  -- | Clamp a `Nat` port to `U64` (saturating at `max-bound-u64`).
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   -- | Connect to a loopback TCP test peer at host:port, serve HTTP/1.1 with explicit config, and close the socket.
   httptest-serve-loopback-with :: forall r. using (io :: Io r) => HttpServerConfig -> String -> Nat -> HttpHandler r ->{IO r} Result HttpServerError Nat
-  httptest-serve-loopback-with cfg host port hdl = case net-connect host port of
+  httptest-serve-loopback-with cfg host port hdl = case net-connect host (nat-to-u64-clamped port) of
     Err ne -> Err (ServerNetError ne)
     Ok sock ->
       let res = http-serve-socket-with cfg sock hdl in
@@ -215,7 +222,7 @@ module Effect.HttpTest where
 
   -- | Send raw HTTP/1.1 wire bytes to host:port over Effect.Net and read all response bytes until EOF.
   httptest-exchange-loopback :: forall r. using (io :: Io r) => String -> Nat -> Bytes ->{IO r} Result HttpServerError Bytes
-  httptest-exchange-loopback host port payload = case net-connect host port of
+  httptest-exchange-loopback host port payload = case net-connect host (nat-to-u64-clamped port) of
     Err ne -> Err (ServerNetError ne)
     Ok sock -> case net-write sock payload of
       Err ne ->

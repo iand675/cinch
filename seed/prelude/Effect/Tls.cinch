@@ -79,20 +79,27 @@ module Effect.Tls where
   -- ---------------------------------------------------------------------
 
   -- | Copy slice `[start, stop)` into a fresh byte buffer.
-  slice :: Bytes -> Nat -> Nat -> Bytes
+  slice :: Bytes -> U64 -> U64 -> Bytes
   slice buf start stop =
-    if start <= stop && stop <= bytes-len buf then
-      let len = stop - start in
-      let out = bytes-new len in
-      let u = bytes-copy-range out buf 0 start len in
-      out
-    else bytes-new 0
+    case (checked-u64-to-i64 start, checked-u64-to-i64 stop) of
+      (Some s, Some e) ->
+        if 0 <= s && s <= e then
+          let ns = nat-from-i64 s in
+          let ne = nat-from-i64 e in
+          if ne <= bytes-len buf then
+            let len = ne - ns in
+            let out = bytes-new len in
+            let u = bytes-copy-range out buf 0 ns len in
+            out
+          else bytes-new 0
+        else bytes-new 0
+      _ -> bytes-new 0
 
   -- | Concatenate two byte buffers, avoiding copies when either is empty.
   join2 :: Bytes -> Bytes -> Bytes
   join2 a b =
-    if bytes-len a == 0 then b
-    else if bytes-len b == 0 then a
+    if eq-i64 (bytes-len-i64 a) 0 then b
+    else if eq-i64 (bytes-len-i64 b) 0 then a
     else bytes-concat [a, b]
 
   -- | Fill `now-unix` from `Effect.Clock` when the caller left it at `0`.
@@ -110,17 +117,17 @@ module Effect.Tls where
   write-all-socket sock buf = write-all-from sock buf 0
 
   -- | Tail-recursive write loop starting at byte offset `pos`.
-  write-all-from :: forall (r :: Region). using (io :: Io r) => Socket -> Bytes -> Nat ->{IO r} Result TlsIoError Unit
+  write-all-from :: forall (r :: Region). using (io :: Io r) => Socket -> Bytes -> U64 ->{IO r} Result TlsIoError Unit
   write-all-from sock buf pos =
-    let total = bytes-len buf in
-    if pos >= total then Ok ()
+    let total = wrapping-i64-to-u64 (bytes-len-i64 buf) in
+    if ge-u64 pos total then Ok ()
     else
-      let chunk = if pos == 0 then buf else slice buf pos total in
+      let chunk = if eq-u64 pos 0 then buf else slice buf pos total in
       case net-write sock chunk of
         Err ne -> Err (TlsIoNet ne)
         Ok n ->
-          if n == 0 then Err (TlsIoNet NetIoError)
-          else write-all-from sock buf (pos + n)
+          if eq-u64 n 0 then Err (TlsIoNet NetIoError)
+          else write-all-from sock buf (wrapping-add-u64 pos n)
 
   -- | Drive a `TlsClient` handshake to completion over `sock`.
   drive-client-handshake :: forall (r :: Region). using (io :: Io r) => Socket -> TlsClient -> Bytes -> Bool ->{IO r} Result TlsIoError (TlsConn r)
@@ -131,7 +138,7 @@ module Effect.Tls where
     else case net-read sock 16384 of
       Err ne -> Err (TlsIoNet ne)
       Ok chunk ->
-        if bytes-len chunk == 0 then Err TlsIoUnexpectedEof
+        if eq-i64 (bytes-len-i64 chunk) 0 then Err TlsIoUnexpectedEof
         else case tls-client-feed cli chunk of
           Err te -> Err (TlsIoProtocol te)
           Ok out ->
@@ -152,7 +159,7 @@ module Effect.Tls where
     else case net-read sock 16384 of
       Err ne -> Err (TlsIoNet ne)
       Ok chunk ->
-        if bytes-len chunk == 0 then Err TlsIoUnexpectedEof
+        if eq-i64 (bytes-len-i64 chunk) 0 then Err TlsIoUnexpectedEof
         else case tls-server-feed srv chunk of
           Err te -> Err (TlsIoProtocol te)
           Ok out ->
@@ -209,36 +216,36 @@ module Effect.Tls where
   empty-bytes = bytes-new 0
 
   -- | Slice at most `limit` bytes from the front of `buf`, returning `(taken, remainder)`.
-  take-prefix :: Bytes -> Nat -> (Bytes, Bytes)
+  take-prefix :: Bytes -> U64 -> (Bytes, Bytes)
   take-prefix buf limit =
-    let n = bytes-len buf in
-    if n <= limit then (buf, empty-bytes)
+    let n = wrapping-i64-to-u64 (bytes-len-i64 buf) in
+    if le-u64 n limit then (buf, empty-bytes)
     else (slice buf 0 limit, slice buf limit n)
 
   -- | Select cancellation-aware I/O or finite, cancellation-ignoring cleanup.
-  read-socket-until :: forall (r :: Region). using (io :: Io r) => Socket -> Nat -> I64 -> Bool ->{IO r, Cancel r} Result NetError Bytes
+  read-socket-until :: forall (r :: Region). using (io :: Io r) => Socket -> U64 -> I64 -> Bool ->{IO r, Cancel r} Result NetError Bytes
   read-socket-until sock limit deadline honor-cancel =
     if honor-cancel then net-read-until sock limit deadline
     else net-read-deadline sock limit deadline
 
   -- | Write with cancellation only when the owning operation permits it.
-  write-socket-until :: forall (r :: Region). using (io :: Io r) => Socket -> Bytes -> I64 -> Bool ->{IO r, Cancel r} Result NetError Nat
+  write-socket-until :: forall (r :: Region). using (io :: Io r) => Socket -> Bytes -> I64 -> Bool ->{IO r, Cancel r} Result NetError U64
   write-socket-until sock buf deadline honor-cancel =
     if honor-cancel then net-write-until sock buf deadline
     else net-write-deadline sock buf deadline
 
   -- | Retain the same absolute budget even if the TCP implementation writes short.
-  write-all-socket-until :: forall (r :: Region). using (io :: Io r) => Socket -> Bytes -> Nat -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError Unit
+  write-all-socket-until :: forall (r :: Region). using (io :: Io r) => Socket -> Bytes -> U64 -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError Unit
   write-all-socket-until sock buf pos deadline honor-cancel =
-    let total = bytes-len buf in
-    if pos >= total then Ok ()
+    let total = wrapping-i64-to-u64 (bytes-len-i64 buf) in
+    if ge-u64 pos total then Ok ()
     else
-      let chunk = if pos == 0 then buf else slice buf pos total in
+      let chunk = if eq-u64 pos 0 then buf else slice buf pos total in
       case write-socket-until sock chunk deadline honor-cancel of
         Err ne -> Err (TlsIoNet ne)
         Ok n ->
-          if n == 0 then Err (TlsIoNet NetIoError)
-          else write-all-socket-until sock buf (pos + n) deadline honor-cancel
+          if eq-u64 n 0 then Err (TlsIoNet NetIoError)
+          else write-all-socket-until sock buf (wrapping-add-u64 pos n) deadline honor-cancel
 
   -- | Feed the real client state machine, retaining one deadline for all flights.
   drive-client-handshake-until :: forall (r :: Region). using (io :: Io r) => Socket -> TlsClient -> Bytes -> Bool -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (TlsConn r)
@@ -249,7 +256,7 @@ module Effect.Tls where
     else case read-socket-until sock 16384 deadline honor-cancel of
       Err ne -> Err (TlsIoNet ne)
       Ok chunk ->
-        if bytes-len chunk == 0 then Err TlsIoUnexpectedEof
+        if eq-i64 (bytes-len-i64 chunk) 0 then Err TlsIoUnexpectedEof
         else case tls-client-feed cli chunk of
           Err te -> Err (TlsIoProtocol te)
           Ok out ->
@@ -259,12 +266,12 @@ module Effect.Tls where
               Ok _ -> drive-client-handshake-until sock (tls-out-state out) app (eof || tls-out-eof out) deadline honor-cancel
 
   -- | Feed either real TLS role and bound all automatically generated replies.
-  tls-read-loop-until :: forall (r :: Region). using (io :: Io r) => Socket -> TlsRole -> Nat -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (Bytes, TlsConn r)
+  tls-read-loop-until :: forall (r :: Region). using (io :: Io r) => Socket -> TlsRole -> U64 -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (Bytes, TlsConn r)
   tls-read-loop-until sock role max-bytes deadline honor-cancel =
     case read-socket-until sock 16384 deadline honor-cancel of
       Err ne -> Err (TlsIoNet ne)
       Ok raw ->
-        if bytes-len raw == 0 then
+        if eq-i64 (bytes-len-i64 raw) 0 then
           Ok (empty-bytes, MkTlsConn sock role empty-bytes True)
         else case feed-role role raw of
           Err te -> Err (TlsIoProtocol te)
@@ -273,7 +280,7 @@ module Effect.Tls where
             case write-all-socket-until sock wire-out 0 deadline honor-cancel of
               Err we -> Err we
               Ok _ ->
-                if bytes-len app-data > 0 then
+                if gt-i64 (bytes-len-i64 app-data) 0 then
                   case take-prefix app-data max-bytes of
                     (chunk, rest) -> Ok (chunk, MkTlsConn sock role2 rest eof2)
                 else if eof2 then Ok (empty-bytes, MkTlsConn sock role2 empty-bytes True)
@@ -286,9 +293,9 @@ module Effect.Tls where
   -- | Connect over TCP to `host:port` and perform a TLS 1.3 client handshake.
   -- Defaults `server-name` to `host` when left empty in `cfg`, and populates `now-unix`
   -- from the system wall clock when left `0`.
-  tls-dial :: forall (r :: Region). using (io :: Io r) => String -> Nat -> TlsConfig ->{IO r} Result TlsIoError (TlsConn r)
+  tls-dial :: forall (r :: Region). using (io :: Io r) => String -> U64 -> TlsConfig ->{IO r} Result TlsIoError (TlsConn r)
   tls-dial host port cfg =
-    let cfg-sni = if bytes-len (string-to-bytes (tls-config-server-name cfg)) == 0 then tls-config-with-server-name host cfg else cfg in
+    let cfg-sni = if eq-i64 (string-byte-length-i64 (tls-config-server-name cfg)) 0 then tls-config-with-server-name host cfg else cfg in
     case net-connect host port of
       Err ne -> Err (TlsIoNet ne)
       Ok sock -> case tls-client sock cfg-sni of
@@ -331,22 +338,22 @@ module Effect.Tls where
 
   -- | Read up to `max-bytes` of decrypted application data from `conn`.
   -- Returns an empty buffer at clean end-of-stream (`close_notify` or peer socket close).
-  tls-read :: forall (r :: Region). using (io :: Io r) => TlsConn r -> Nat ->{IO r} Result TlsIoError (Bytes, TlsConn r)
+  tls-read :: forall (r :: Region). using (io :: Io r) => TlsConn r -> U64 ->{IO r} Result TlsIoError (Bytes, TlsConn r)
   tls-read conn max-bytes = case conn of
     MkTlsConn sock role pending eof ->
-      if max-bytes == 0 then Ok (bytes-new 0, conn)
-      else if bytes-len pending > 0 then
+      if eq-u64 max-bytes 0 then Ok (bytes-new 0, conn)
+      else if gt-i64 (bytes-len-i64 pending) 0 then
         case take-prefix pending max-bytes of
           (chunk, rest) -> Ok (chunk, MkTlsConn sock role rest eof)
       else if eof then Ok (bytes-new 0, conn)
       else tls-read-loop sock role max-bytes
 
   -- | Tail-recursive socket read loop decrypting TLS records until application bytes or EOF arrive.
-  tls-read-loop :: forall (r :: Region). using (io :: Io r) => Socket -> TlsRole -> Nat ->{IO r} Result TlsIoError (Bytes, TlsConn r)
+  tls-read-loop :: forall (r :: Region). using (io :: Io r) => Socket -> TlsRole -> U64 ->{IO r} Result TlsIoError (Bytes, TlsConn r)
   tls-read-loop sock role max-bytes = case net-read sock 16384 of
     Err ne -> Err (TlsIoNet ne)
     Ok raw ->
-      if bytes-len raw == 0 then
+      if eq-i64 (bytes-len-i64 raw) 0 then
         Ok (bytes-new 0, MkTlsConn sock role (bytes-new 0) True)
       else case feed-role role raw of
         Err te -> Err (TlsIoProtocol te)
@@ -354,7 +361,7 @@ module Effect.Tls where
           case write-all-socket sock wire-out of
             Err we -> Err we
             Ok _ ->
-              if bytes-len app-data > 0 then
+              if gt-i64 (bytes-len-i64 app-data) 0 then
                 case take-prefix app-data max-bytes of
                   (chunk, rest) -> Ok (chunk, MkTlsConn sock role2 rest eof2)
               else if eof2 then
@@ -362,14 +369,14 @@ module Effect.Tls where
               else tls-read-loop sock role2 max-bytes
 
   -- | Encrypt and transmit all bytes of `payload` over `conn`, returning the plaintext byte count written.
-  tls-write :: forall (r :: Region). using (io :: Io r) => TlsConn r -> Bytes ->{IO r} Result TlsIoError (Nat, TlsConn r)
+  tls-write :: forall (r :: Region). using (io :: Io r) => TlsConn r -> Bytes ->{IO r} Result TlsIoError (U64, TlsConn r)
   tls-write conn payload = case conn of
     MkTlsConn sock role pending eof ->
       case send-role role payload of
         Err te -> Err (TlsIoProtocol te)
         Ok (role2, wire) -> case write-all-socket sock wire of
           Err we -> Err we
-          Ok _ -> Ok (bytes-len payload, MkTlsConn sock role2 pending eof)
+          Ok _ -> Ok (wrapping-i64-to-u64 (bytes-len-i64 payload), MkTlsConn sock role2 pending eof)
 
   -- | Initiate a TLS 1.3 `KeyUpdate` on `conn`, advancing outbound traffic keys and optionally requesting the peer to update.
   tls-key-update :: forall (r :: Region). using (io :: Io r) => TlsConn r -> Bool ->{IO r} Result TlsIoError (TlsConn r)
@@ -410,11 +417,11 @@ module Effect.Tls where
 
   -- | Read application data, retaining the deadline through partial records,
   -- tickets, and automatic KeyUpdate replies. Buffered plaintext never waits.
-  tls-read-until :: forall (r :: Region). using (io :: Io r) => TlsConn r -> Nat -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (Bytes, TlsConn r)
+  tls-read-until :: forall (r :: Region). using (io :: Io r) => TlsConn r -> U64 -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (Bytes, TlsConn r)
   tls-read-until conn max-bytes deadline honor-cancel = case conn of
     MkTlsConn sock role pending eof ->
-      if max-bytes == 0 then Ok (empty-bytes, conn)
-      else if bytes-len pending > 0 then
+      if eq-u64 max-bytes 0 then Ok (empty-bytes, conn)
+      else if gt-i64 (bytes-len-i64 pending) 0 then
         case take-prefix pending max-bytes of
           (chunk, rest) -> Ok (chunk, MkTlsConn sock role rest eof)
       else if eof then Ok (empty-bytes, conn)
@@ -422,7 +429,7 @@ module Effect.Tls where
 
   -- | Encrypt with the real role state machine and bound every wire write.
   -- After an error the stream may contain a partial record and must be aborted.
-  tls-write-until :: forall (r :: Region). using (io :: Io r) => TlsConn r -> Bytes -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (Nat, TlsConn r)
+  tls-write-until :: forall (r :: Region). using (io :: Io r) => TlsConn r -> Bytes -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (U64, TlsConn r)
   tls-write-until conn payload deadline honor-cancel = case conn of
     MkTlsConn sock role pending eof ->
       case send-role role payload of
@@ -430,7 +437,7 @@ module Effect.Tls where
         Ok (role2, wire) ->
           case write-all-socket-until sock wire 0 deadline honor-cancel of
             Err we -> Err we
-            Ok _ -> Ok (bytes-len payload, MkTlsConn sock role2 pending eof)
+            Ok _ -> Ok (wrapping-i64-to-u64 (bytes-len-i64 payload), MkTlsConn sock role2 pending eof)
 
   -- | Bound an explicitly initiated KeyUpdate with the same socket machinery.
   tls-key-update-until :: forall (r :: Region). using (io :: Io r) => TlsConn r -> Bool -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (TlsConn r)

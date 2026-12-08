@@ -340,6 +340,12 @@ module Effect.Http where
   nat-to-i64-clamped n =
     if n <= 9223372036854775807 then nat-to-i64 n else 9223372036854775807
 
+  -- | Total clamping conversion `Nat -> U64` (saturating at `max-bound-u64`).
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   -- | Checked conversion `U64 -> Option Nat` (values fitting in non-negative `I64`).
   u64-to-nat-opt :: U64 -> Option Nat
   u64-to-nat-opt x =
@@ -1127,8 +1133,10 @@ module Effect.Http where
       case net-write s chunk of
         Err ne -> Err (HttpNetworkError ne)
         Ok n ->
-          if n == 0 then Err (HttpNetworkError NetIoError)
-          else tcp-write-all s buf (wrapping-add-i64 pos (nat-to-i64-clamped n))
+          if eq-u64 n 0 then Err (HttpNetworkError NetIoError)
+          else case checked-u64-to-i64 n of
+            Some ni -> tcp-write-all s buf (wrapping-add-i64 pos ni)
+            None -> Err (HttpNetworkError NetIoError)
 
   -- | Read one chunk (up to 16 KiB) from TCP or TLS transport.
   transport-read :: forall r. using (io :: Io r) => HttpTransport r ->{IO r} Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
@@ -1333,7 +1341,7 @@ module Effect.Http where
         MkHttpRequest method host port _ _ _ ->
           let is-head = method == "HEAD" in
           let wire = render-request-with-default-port q 80 in
-          case net-connect host port of
+          case net-connect host (nat-to-u64-clamped port) of
             Err ne -> HopErr (HttpNetworkError ne) False
             Ok sock -> case tcp-write-all sock wire 0 of
               Err e -> case net-close sock of
@@ -1355,7 +1363,7 @@ module Effect.Http where
         MkHttpRequest method host port _ _ _ ->
           let is-head = method == "HEAD" in
           let wire = render-request-with-default-port q 443 in
-          case tls-dial host port cfg of
+          case tls-dial host (nat-to-u64-clamped port) cfg of
             Err te -> HopErr (HttpTlsError te) False
             Ok conn -> case tls-write conn wire of
               Err te -> case tls-close conn of

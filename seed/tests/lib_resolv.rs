@@ -159,7 +159,7 @@ module Main where
   import Data.Bool
   import Data.IpAddr
   import Data.List
-  import Data.Nat
+  import Data.Machine
   import Data.Option
   import Data.Path
   import Data.Result
@@ -167,34 +167,34 @@ module Main where
   import Effect.Fs
   import Effect.Resolv
 
-  answer-count :: List (IpAddr, Nat) -> Nat
+  answer-count :: List (IpAddr, U64) -> U64
   answer-count answers = case answers of
     Nil -> 0
-    Cons e rest -> 1 + answer-count rest
+    Cons e rest -> wrapping-add-u64 1 (answer-count rest)
 
-  addr-count :: List IpAddr -> Nat
+  addr-count :: List IpAddr -> U64
   addr-count xs = case xs of
     Nil -> 0
-    Cons y ys -> 1 + addr-count ys
+    Cons y ys -> wrapping-add-u64 1 (addr-count ys)
 
   -- Every answer is an address: it renders nonempty and its rendering
   -- parses back to the same address (the Data.IpAddr round trip).
-  all-round-trip :: List (IpAddr, Nat) -> Bool
+  all-round-trip :: List (IpAddr, U64) -> Bool
   all-round-trip answers = case answers of
     Nil -> True
     Cons e rest -> case e of
       (a, _) -> case ip-parse (ip-to-string a) of
         None -> False
-        Some b -> (string-byte-length (ip-to-string a) > 0) && (a == b) && all-round-trip rest
+        Some b -> gt-i64 (string-byte-length-i64 (ip-to-string a)) 0 && (a == b) && all-round-trip rest
 
   -- The requested port rides every line.
-  all-port-is :: Nat -> List (IpAddr, Nat) -> Bool
+  all-port-is :: U64 -> List (IpAddr, U64) -> Bool
   all-port-is want answers = case answers of
     Nil -> True
     Cons e rest -> case e of
-      (_, p) -> (p == want) && all-port-is want rest
+      (_, p) -> eq-u64 p want && all-port-is want rest
 
-  member-v4 :: IpAddr -> List (IpAddr, Nat) -> Bool
+  member-v4 :: IpAddr -> List (IpAddr, U64) -> Bool
   member-v4 want answers = case answers of
     Nil -> False
     Cons e rest -> case e of
@@ -204,30 +204,30 @@ module Main where
 
   -- The 127.0.0.1 cross-check, asserted only when an IPv4 answer is
   -- present (localhost is not required to have an A record).
-  ipv4-is-loopback :: List (IpAddr, Nat) -> Bool
+  ipv4-is-loopback :: List (IpAddr, U64) -> Bool
   ipv4-is-loopback answers = case answer-has-family Ipv4Family answers of
     False -> True
     True -> case ip-parse "127.0.0.1" of
       None -> False
       Some loop -> member-v4 loop answers
 
-  render-answers :: List (IpAddr, Nat) -> String
+  render-answers :: List (IpAddr, U64) -> String
   render-answers answers = case answers of
     Nil -> ""
     Cons e rest -> case e of
       (a, p) -> string-concat (ip-to-string a)
         (string-concat " "
-          (string-concat (nat-to-string p)
+          (string-concat (string-from-u64 p)
             (string-concat "\n" (render-answers rest))))
 
-  checks :: Nat -> List (IpAddr, Nat) -> Int
+  checks :: U64 -> List (IpAddr, U64) -> Int
   checks port answers =
-    let c1 = if answer-count answers > 0 then 0 else 1 in
+    let c1 = if gt-u64 (answer-count answers) 0 then 0 else 1 in
     let c2 = if all-round-trip answers then 0 else 2 in
     let c3 = if all-port-is port answers then 0 else 4 in
-    let c4 = if answer-family-count Ipv4Family answers + answer-family-count Ipv6Family answers == answer-count answers then 0 else 8 in
+    let c4 = if eq-u64 (wrapping-add-u64 (answer-family-count Ipv4Family answers) (answer-family-count Ipv6Family answers)) (answer-count answers) then 0 else 8 in
     let c5 = if ipv4-is-loopback answers then 0 else 16 in
-    let c6 = if addr-count (answer-addresses answers) == answer-count answers then 0 else 32 in
+    let c6 = if eq-u64 (addr-count (answer-addresses answers)) (answer-count answers) then 0 else 32 in
     c1 + c2 + c3 + c4 + c5 + c6
 
   main :: Unit ->{IO r} Int
@@ -365,18 +365,18 @@ module Main where
 
   import Data.IpAddr
   import Data.List
-  import Data.Nat
+  import Data.Machine
   import Data.Option
   import Data.Result
   import Data.String
   import Effect.Resolv
 
-  pair :: String -> Nat -> Option (IpAddr, Nat)
+  pair :: String -> U64 -> Option (IpAddr, U64)
   pair s p = case ip-parse s of
     None -> None
     Some a -> Some (a, p)
 
-  sample :: Option (List (IpAddr, Nat))
+  sample :: Option (List (IpAddr, U64))
   sample = case pair "127.0.0.1" 80 of
     None -> None
     Some x1 -> case pair "::1" 80 of
@@ -385,20 +385,20 @@ module Main where
         None -> None
         Some x3 -> Some (Cons x1 (Cons x2 (Cons x3 Nil)))
 
-  addr-count :: List IpAddr -> Nat
+  addr-count :: List IpAddr -> U64
   addr-count xs = case xs of
     Nil -> 0
-    Cons y ys -> 1 + addr-count ys
+    Cons y ys -> wrapping-add-u64 1 (addr-count ys)
 
-  -- The expectations as `Nat` values (an annotated binding keeps the
+  -- The expectations as `U64` values (an annotated binding keeps the
   -- comparison's numeric type unambiguous).
-  expected-v4 :: Nat
+  expected-v4 :: U64
   expected-v4 = 2
 
-  expected-v6 :: Nat
+  expected-v6 :: U64
   expected-v6 = 1
 
-  expected-total :: Nat
+  expected-total :: U64
   expected-total = 3
 
   main :: Unit ->{IO r} Int
@@ -406,11 +406,11 @@ module Main where
     case sample of
       None -> 255
       Some answers ->
-        let c1 = if answer-family-count Ipv4Family answers == expected-v4 then 0 else 1 in
-        let c2 = if answer-family-count Ipv6Family answers == expected-v6 then 0 else 2 in
+        let c1 = if eq-u64 (answer-family-count Ipv4Family answers) expected-v4 then 0 else 1 in
+        let c2 = if eq-u64 (answer-family-count Ipv6Family answers) expected-v6 then 0 else 2 in
         let c3 = if answer-has-family Ipv4Family answers then 0 else 4 in
         let c4 = if answer-has-family Ipv6Family answers then 0 else 8 in
-        let c5 = if addr-count (answer-addresses answers) == expected-total then 0 else 16 in
+        let c5 = if eq-u64 (addr-count (answer-addresses answers)) expected-total then 0 else 16 in
         c1 + c2 + c3 + c4 + c5
 "#;
     expect_ok("classification", src);

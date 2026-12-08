@@ -370,10 +370,16 @@ module Effect.Http.Server where
   http-listen-and-serve :: forall r. using (io :: Io r) => String -> Nat -> HttpHandler r ->{IO r} Result HttpServerError Nat
   http-listen-and-serve host port hdl = http-listen-and-serve-with http-server-config-default host port 0 hdl
 
+  -- | Clamp a `Nat` port to `U64` (saturating at `max-bound-u64`).
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   -- | Bind a TCP listener on `host:port`, serve up to `max-conns` connections (`0` = unlimited)
   -- with explicit configuration, and close the listener before returning.
   http-listen-and-serve-with :: forall r. using (io :: Io r) => HttpServerConfig -> String -> Nat -> Nat -> HttpHandler r ->{IO r} Result HttpServerError Nat
-  http-listen-and-serve-with cfg host port max-conns hdl = case net-listen host port of
+  http-listen-and-serve-with cfg host port max-conns hdl = case net-listen host (nat-to-u64-clamped port) of
     Err ne -> Err (ServerNetError ne)
     Ok listener ->
       let res = http-serve-listener-n cfg listener max-conns hdl in
@@ -488,7 +494,7 @@ module Effect.Http.Server where
   -- | Bind a TCP listener on `host:port`, serve up to `max-conns` HTTPS connections (`0` = unlimited)
   -- over TLS 1.3 with explicit server configuration, and close the listener before returning.
   http-listen-and-serve-tls-with :: forall r. using (io :: Io r) => HttpServerConfig -> TlsConfig -> String -> Nat -> Nat -> HttpHandler r ->{IO r} Result HttpServerError Nat
-  http-listen-and-serve-tls-with cfg tls-cfg host port max-conns hdl = case net-listen host port of
+  http-listen-and-serve-tls-with cfg tls-cfg host port max-conns hdl = case net-listen host (nat-to-u64-clamped port) of
     Err ne -> Err (ServerNetError ne)
     Ok listener ->
       let res = http-serve-tls-listener-n cfg tls-cfg listener max-conns hdl in

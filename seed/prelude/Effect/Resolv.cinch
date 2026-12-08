@@ -19,7 +19,7 @@
 --
 -- THE LAW SHAPE (what the slice's tests pin):
 --   1. typed answers: `resolve host port` answers a `List` of
---      `(IpAddr, Nat)` pairs for the lines the resolver returned, so
+--      `(IpAddr, U64)` pairs for the lines the resolver returned, so
 --      an address is a value with a family, a rendering and a byte
 --      view, not a slice of the resolver's text;
 --   2. renderer round trip: for every answer `(a, _)`,
@@ -57,16 +57,14 @@ module Effect.Resolv where
 
   import Data.Bool
   import Data.Bytes
-  import Data.Char
   import Data.IpAddr
   import Data.List
   import Data.Machine
-  import Data.Nat
   import Data.Option
   import Data.Result
   import Data.String
   import Effect.Net
-  import Text.Scan (string-index-of, string-starts-with, string-split-on, string-lines)
+  import Text.Scan (string-index-of, string-starts-with, string-split-on, string-lines, string-split-at, string-drop)
 
   export ResolvError, ResolvNotFound, ResolvPermissionDenied, ResolvInvalidArgument, ResolvIoError, ResolvMalformedAnswer
   export resolve, resolve-addresses
@@ -100,11 +98,11 @@ module Effect.Resolv where
 
   -- Resolve `host` (UTF-8 host text) at `port` (0..=65535) into the
   -- typed answer list, or the named error. Each `<ip>:<port>` line the
-  -- resolver returned is parsed into an `(IpAddr, Nat)` pair; a line
+  -- resolver returned is parsed into an `(IpAddr, U64)` pair; a line
   -- the parser cannot read is `ResolvMalformedAnswer` rather than a
   -- dropped answer, so the well-formedness of the result is a checked
   -- property and never a silent filter.
-  resolve :: forall r. using (io :: Io r) => String -> Nat ->{IO r} Result ResolvError (List (IpAddr, Nat))
+  resolve :: forall r. using (io :: Io r) => String -> U64 ->{IO r} Result ResolvError (List (IpAddr, U64))
   resolve host port = case net-resolve host port of
     Err e -> Err (resolv-error-of e)
     Ok b -> parse-answer b
@@ -127,77 +125,75 @@ module Effect.Resolv where
   -- -----------------------------------------------------------------
 
   -- The addresses alone, in the resolver's order.
-  answer-addresses :: List (IpAddr, Nat) -> List IpAddr
+  answer-addresses :: List (IpAddr, U64) -> List IpAddr
   answer-addresses answers = map entry-address answers
 
   -- How many answers belong to `fam`.
-  answer-family-count :: IpFamily -> List (IpAddr, Nat) -> Nat
+  answer-family-count :: IpFamily -> List (IpAddr, U64) -> U64
   answer-family-count fam answers = case answers of
     Nil -> 0
     Cons e rest -> case e of
       (a, _) -> case same-family (ip-family a) fam of
-        True -> 1 + answer-family-count fam rest
+        True -> wrapping-add-u64 1 (answer-family-count fam rest)
         False -> answer-family-count fam rest
 
   -- Whether any answer belongs to `fam`.
-  answer-has-family :: IpFamily -> List (IpAddr, Nat) -> Bool
-  answer-has-family fam answers = not (answer-family-count fam answers == 0)
+  answer-has-family :: IpFamily -> List (IpAddr, U64) -> Bool
+  answer-has-family fam answers = ne-u64 (answer-family-count fam answers) 0
 
 
   -- -----------------------------------------------------------------
-  -- Parsing the boundary's lines (built on the shared `char-code` of
-  -- `Data.Char` and the text helpers of `Text.Scan`/`Data.String`, and
-  -- the digit/character rules are the ones `Data.IpAddr`'s header
-  -- fixes for addresses).
+  -- Parsing the boundary's lines (built on the byte helpers of
+  -- `Text.Scan` and `Data.String`, and the digit/character rules are
+  -- the ones `Data.IpAddr`'s header fixes for addresses).
   -- -----------------------------------------------------------------
 
   -- Read the resolver's text into the typed answer list. `string-lines`
   -- splits at LF and drops one trailing empty segment (the terminator
   -- after the last line), so the result's length is the line count.
-  parse-answer :: Bytes -> Result ResolvError (List (IpAddr, Nat))
+  parse-answer :: Bytes -> Result ResolvError (List (IpAddr, U64))
   parse-answer b = case string-from-bytes b of
     None -> Err ResolvMalformedAnswer
     Some text -> collect-lines (string-lines text) Nil
 
-  collect-lines :: List String -> List (IpAddr, Nat) -> Result ResolvError (List (IpAddr, Nat))
+  collect-lines :: List String -> List (IpAddr, U64) -> Result ResolvError (List (IpAddr, U64))
   collect-lines lines acc = case lines of
     Nil -> Ok (reverse acc)
     Cons line rest ->
-      if string-byte-length line == 0 then collect-lines rest acc
+      if eq-i64 (string-byte-length-i64 line) 0 then collect-lines rest acc
       else case parse-line line of
         None -> Err ResolvMalformedAnswer
         Some entry -> collect-lines rest (Cons entry acc)
 
   -- One `<ip>:<port>` line. An IPv6 address is bracketed by the
   -- boundary (`[::1]:80`), an IPv4 address is not (`127.0.0.1:80`).
-  parse-line :: String -> Option (IpAddr, Nat)
+  parse-line :: String -> Option (IpAddr, U64)
   parse-line line =
     if string-starts-with "[" line then parse-bracketed line
     else parse-plain line
 
-  u64-to-nat-clamped :: U64 -> Nat
-  u64-to-nat-clamped n = case checked-u64-to-i64 n of
-    Some i -> if 0 <= i then nat-from-i64 i else 0
-    None -> 0
-
-  parse-bracketed :: String -> Option (IpAddr, Nat)
+  -- | Parse a bracketed `[<ipv6>]:<port>` line into an address and port pair.
+  parse-bracketed :: String -> Option (IpAddr, U64)
   parse-bracketed line = case string-index-of "]" line of
     None -> None
     Some close ->
-      let close-nat = u64-to-nat-clamped close in
-      let rest = string-slice line (close-nat + 1) (string-length line) in
-      case string-starts-with ":" rest of
-        True -> pair-of (string-slice line 1 close-nat) (string-slice rest 1 (string-length rest))
-        False -> None
+      if eq-u64 close 0 then None
+      else
+        let (bracket-addr, bracket-rest) = string-split-at close line in
+        let addr = string-drop 1 bracket-addr in
+        let rest = string-drop 1 bracket-rest in
+        case string-starts-with ":" rest of
+          True -> pair-of addr (string-drop 1 rest)
+          False -> None
 
-  parse-plain :: String -> Option (IpAddr, Nat)
+  parse-plain :: String -> Option (IpAddr, U64)
   parse-plain line = case string-split-on ":" line of
     Cons addr (Cons port-text Nil) -> pair-of addr port-text
     _ -> None
 
   -- The address and port halves together; either being unreadable is
   -- `None` (the caller's `ResolvMalformedAnswer`).
-  pair-of :: String -> String -> Option (IpAddr, Nat)
+  pair-of :: String -> String -> Option (IpAddr, U64)
   pair-of addr-text port-text = case ip-parse addr-text of
     None -> None
     Some a -> case parse-port port-text of
@@ -208,27 +204,31 @@ module Effect.Resolv where
   -- range the boundary itself takes), no sign and no leading junk. Five
   -- digits is the widest 16-bit decimal, so anything longer is refused
   -- before the value can overflow.
-  parse-port :: String -> Option Nat
+  parse-port :: String -> Option U64
   parse-port s =
-    if string-byte-length s == 0 then None
-    else if string-length s > 5 then None
-    else case decimal-value (unpack s) 0 of
+    let n = string-byte-length-i64 s in
+    if eq-i64 n 0 || gt-i64 n 5 then None
+    else case decimal-value s 0 n 0 of
       None -> None
-      Some v -> if v <= 65535 then Some v else None
+      Some v -> if le-u64 v 65535 then Some v else None
 
-  decimal-value :: List Char -> Nat -> Option Nat
-  decimal-value cs acc = case cs of
-    Nil -> Some acc
-    Cons c rest -> case digit-value c of
-      Some n -> decimal-value rest (acc * 10 + n)
-      None -> None
+  -- | Parse ASCII decimal digits in `s[i..n)` into an unsigned 64-bit integer.
+  decimal-value :: String -> I64 -> I64 -> U64 -> Option U64
+  decimal-value s i n acc =
+    if ge-i64 i n then Some acc
+    else
+      let b = string-get-u8-at s i in
+      if ge-u8 b 48 && le-u8 b 57 then
+        let d = u8-to-u64 (wrapping-sub-u8 b 48) in
+        decimal-value s (wrapping-add-i64 i 1) n (wrapping-add-u64 (wrapping-mul-u64 acc 10) d)
+      else None
 
 
   -- -----------------------------------------------------------------
   -- Private plumbing.
   -- -----------------------------------------------------------------
 
-  entry-address :: (IpAddr, Nat) -> IpAddr
+  entry-address :: (IpAddr, U64) -> IpAddr
   entry-address e = case e of
     (a, _) -> a
 

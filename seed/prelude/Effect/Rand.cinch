@@ -9,20 +9,24 @@ module Effect.Rand where
   import Data.Bytes
   import Data.Bytes.Word
   import Data.ChaCha8
-  import Data.Nat
+  import Data.Machine
   import Data.Rand
   import Data.Result
   import Effect.Random
 
   export random-pcg, random-chacha8
 
-  -- | A little-endian word of a buffer (zero past its end).
-  word :: Bytes -> Nat -> U64
-  word b i = if i + 8 <= bytes-len b then bytes-read-le64 b (nat-to-i64 i) else 0
+  -- | Read the first little-endian 64-bit word (bytes 0..7) from a buffer, or zero if shorter.
+  word0 :: Bytes -> U64
+  word0 b = if 8 <= bytes-len-i64 b then bytes-read-le64 b 0 else 0
+
+  -- | Read the second little-endian 64-bit word (bytes 8..15) from a buffer, or zero if shorter.
+  word1 :: Bytes -> U64
+  word1 b = if 16 <= bytes-len-i64 b then bytes-read-le64 b 8 else 0
 
   -- | A PCG generator seeded with 128 bits of operating-system entropy.
   random-pcg :: forall r. using (io :: Io r) => Unit ->{IO r} Pcg
-  random-pcg u = let b = random-bytes 16 in pcg-new (word b 0) (word b 8)
+  random-pcg u = let b = random-bytes 16 in pcg-new (word0 b) (word1 b)
 
   -- | A ChaCha8 generator seeded with 256 bits of operating-system entropy (the seed always has the required
   -- 32 bytes, so the result is Ok whenever the entropy source answers).

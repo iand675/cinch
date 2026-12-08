@@ -16,6 +16,7 @@ module Effect.Smtp where
   import Data.Bytes
   import Data.Bytes.Build
   import Data.List
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64)
   import Data.Nat
   import Data.Result
   import Data.String
@@ -53,9 +54,15 @@ module Effect.Smtp where
   with-greeting :: SmtpClient -> Greeting -> SmtpClient
   with-greeting c g = case c of SmtpClient s b sv l old o -> SmtpClient s b sv l g o
 
+  -- | Clamp a `Nat` port to `U64` (saturating at `max-bound-u64`).
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   -- | Connect to a server and read its 220 greeting. The host is also the name authentication checks against.
   smtp-dial :: forall r. using (io :: Io r) => String -> Nat ->{IO r} Result SmtpError SmtpClient
-  smtp-dial host port = case net-connect host port of
+  smtp-dial host port = case net-connect host (nat-to-u64-clamped port) of
     Err e -> Err (SmtpNetError (net-text e))
     Ok sock ->
       let c = SmtpClient sock (bytes-new 0) host "localhost" NotGreeted True in
@@ -360,7 +367,7 @@ module Effect.Smtp where
 
   -- | Connect to an SMTP server using implicit TLS 1.3 (SMTPS) and read its 220 greeting.
   smtp-dial-tls :: forall r. using (io :: Io r) => String -> Nat -> TlsConfig ->{IO r} Result SmtpError (SmtpTlsClient r)
-  smtp-dial-tls host port cfg = case tls-dial host port cfg of
+  smtp-dial-tls host port cfg = case tls-dial host (nat-to-u64-clamped port) cfg of
     Err te -> Err (SmtpNetError (tls-io-error-message te))
     Ok conn ->
       let c = SmtpTlsClient conn (bytes-new 0) host "localhost" NotGreeted True in

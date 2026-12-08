@@ -46,19 +46,27 @@ module Main where
   bytes-eq-str b s = eq-i64 (bytes-compare b (string-to-bytes s)) 0
 
   -- | Parse the port number after the last ':' in `<ip>:<port>`.
-  parse-port :: String -> Nat
+  parse-port :: String -> U64
   parse-port addr = parse-digits-rev (reverse (unpack addr)) 0 1
 
   -- | Accumulate trailing decimal digits until ':'.
-  parse-digits-rev :: List Char -> Nat -> Nat -> Nat
+  parse-digits-rev :: List Char -> U64 -> U64 -> U64
   parse-digits-rev cs acc mult = case cs of
     Nil -> acc
     Cons c rest ->
       if eq-char c ':' then acc
       else
         let code = char-code c in
-        if code >= 48 && code <= 57 then parse-digits-rev rest (acc + (code - 48) * mult) (mult * 10)
+        if code >= 48 && code <= 57 then
+          let d = wrapping-i64-to-u64 (nat-to-i64 (code - 48)) in
+          parse-digits-rev rest (wrapping-add-u64 acc (wrapping-mul-u64 d mult)) (wrapping-mul-u64 mult 10)
         else acc
+
+  -- | Convert U64 to Nat for unmigrated Effect.TextProto.tp-dial.
+  port-to-nat :: U64 -> Nat
+  port-to-nat w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> 0
 
   -- | Test bound UDP send-to/recv-from and NetTimedOut on idle UDP socket.
   check-udp-and-timeout :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
@@ -148,7 +156,7 @@ module Main where
           Err _ -> False
           Ok addr ->
             let port = parse-port addr in
-            case tp-dial "127.0.0.1" port of
+            case tp-dial "127.0.0.1" (port-to-nat port) of
               Err _ -> False
               Ok conn0 ->
                 case net-accept l of

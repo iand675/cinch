@@ -258,6 +258,21 @@ module Effect.Rpc where
   -- Internal socket framing helpers.
   -- ---------------------------------------------------------------------
 
+  -- | Exact private conversion from `U64` to `Nat` for unmigrated M4 framing.
+  u64-to-nat :: U64 -> Nat
+  u64-to-nat w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
+  -- | Clamp a `Nat` port to `U64` (saturating at `max-bound-u64`).
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   -- | Copy bytes in the half-open interval [start, stop) into a fresh buffer.
   slice-bytes :: Bytes -> Nat -> Nat -> Bytes
   slice-bytes buf start stop =
@@ -274,9 +289,10 @@ module Effect.Rpc where
     else case net-write sock bs of
       Err ne -> Err (RpcNetError ne)
       Ok n ->
-        if n == 0 then Err RpcClosed
-        else if n >= bytes-len bs then Ok ()
-        else write-all-bytes sock (slice-bytes bs n (bytes-len bs))
+        let written = u64-to-nat n in
+        if written == 0 then Err RpcClosed
+        else if written >= bytes-len bs then Ok ()
+        else write-all-bytes sock (slice-bytes bs written (bytes-len bs))
 
   -- | Find the first index of byte value 10 (LF) in a buffer starting at pos.
   find-lf :: Bytes -> Nat -> Option Nat
@@ -475,7 +491,7 @@ module Effect.Rpc where
 
   -- | Dial a TCP endpoint and wrap the connected socket with the given RPC codec.
   dial-with-codec :: forall r. using (io :: Io r) => RpcCodecKind -> String -> Nat ->{IO r} Result RpcCallError RpcClient
-  dial-with-codec codec host port = case net-connect host port of
+  dial-with-codec codec host port = case net-connect host (nat-to-u64-clamped port) of
     Err ne -> Err (RpcNetError ne)
     Ok sock -> Ok (rpc-client-from-socket sock codec)
 

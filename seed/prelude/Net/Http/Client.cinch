@@ -3165,7 +3165,7 @@ module Net.Http.Client where
         Some v6 -> check-parsed-v6 pol v6
         None ->
           let eff-port = if eq-u16 port 0 then (443 :: U16) else port in
-          case net-resolve host (u16-to-nat eff-port) of
+          case net-resolve host (u16-to-u64 eff-port) of
             Err _ -> wrap-err-ip client-err-dns-failed
             Ok raw -> http-client-parse-resolved-addrs pol raw
 
