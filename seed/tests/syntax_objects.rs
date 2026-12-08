@@ -1643,6 +1643,7 @@ fn syntax_objects_keep_definition_site_helpers_separate_from_captures() {
 #[test]
 fn syntax_objects_refuse_out_of_range_slots_and_wrong_capture_counts() {
     let datum = ast::Term::SpliceHole {
+        kind: ast::SpliceKind::Term,
         idx: 1,
         span: ast::Span::new(4, 9),
     };

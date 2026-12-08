@@ -703,22 +703,45 @@ fn mutation_project(term: &mut ast::Term, original: &ast::Term, replacement: &as
         ast::Term::Let(locals, body, _) | ast::Term::Letrec(locals, body, _) => {
             for local in locals { match local { ast::LocalDecl::Eq { body, .. } | ast::LocalDecl::Bind { body, .. } | ast::LocalDecl::Lazy { body, .. } => visit(body), _ => {} } } visit(body);
         }
-        ast::Term::Case(scrut, alts, _) => { visit(scrut); for alt in alts { if let Some(guard) = &mut alt.guard { visit(guard); } visit(&mut alt.body); } }
+        ast::Term::Case(scrut, alts, _) => {
+            visit(scrut);
+            for alt in alts {
+                match alt {
+                    ast::Alt::Arm(arm) => {
+                        if let Some(guard) = &mut arm.guard { visit(guard); }
+                        visit(&mut arm.body);
+                    }
+                    ast::Alt::Splice(body, _) => visit(body),
+                }
+            }
+        }
         ast::Term::Infix(terms, _, _) | ast::Term::Tuple(terms, _) | ast::Term::List(terms, _) => for term in terms { visit(term); },
         ast::Term::Map(entries, _) => for (key, value) in entries { visit(key); visit(value); },
         ast::Term::Range(first, step, last, _) => { visit(first); if let Some(step) = step { visit(step); } visit(last); }
-        ast::Term::Record(_, fields, _) => for (_, value) in fields { visit(value); },
+        ast::Term::Record { spread, fields, .. } => {
+            if let Some(s) = spread { visit(s); }
+            for field in fields {
+                match field {
+                    ast::RecordFieldInit::Field { value: Some(value), .. } => visit(value),
+                    ast::RecordFieldInit::Splice(value, _) => visit(value),
+                    ast::RecordFieldInit::Field { value: None, .. } => {}
+                }
+            }
+        }
         ast::Term::Handle(body, handler, _) | ast::Term::With { value: body, body: handler, .. } => { visit(body); visit(handler); }
-        ast::Term::Do(statements, _) => for statement in statements {
+        ast::Term::Do { stmts, .. } => for statement in stmts {
             match statement {
                 ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => visit(term),
+                ast::DoStmt::Splice { body, .. } => visit(body),
                 ast::DoStmt::Let { decls, .. } => for local in decls {
                     match local { ast::LocalDecl::Eq { body, .. } | ast::LocalDecl::Bind { body, .. } | ast::LocalDecl::Lazy { body, .. } => visit(body), _ => {} }
                 },
             }
         },
         ast::Term::Handler(handler) => {
-            visit(&mut handler.ret_body);
+            if let Some((_, ret_body)) = &mut handler.ret_clause {
+                visit(ret_body);
+            }
             for clause in &mut handler.clauses { visit(&mut clause.body); }
         }
         ast::Term::CapApply { head, supplies, .. } => { visit(head); for (_, value) in supplies { visit(value); } }

@@ -270,14 +270,15 @@ impl Checker {
                 }
             }
         }
-        let inst_id = format!("{module}.{}", inst.name.text);
-        if inst.implicit {
+        let inst_name = inst.name.as_ref().map(|n| n.text.as_str()).unwrap_or("<anonymous>");
+        let inst_id = format!("{module}.{inst_name}");
+        if !inst.named {
             if let Some(existing) = self.implicit_reprs.get(&target_key) {
                 if existing != &inst_id {
                     return Err(Error::at(
                         inst.span,
                         crate::diagnostic!(
-                            "overlapping implicit `Represent` instance for {}: `{}` conflicts with `{}` (make one a named `instance` selected via `via`)",
+                            "overlapping implicit `Represent` instance for {}: `{}` conflicts with `{}` (make one a `named instance` selected via `via`)",
                             target_ty,
                             inst_id,
                             existing
@@ -290,7 +291,7 @@ impl Checker {
         // Synthesize the internal 1-step view ADT (`Module.Inst$View`) with the
         // exact constructor names and tag order of the target ADT, replacing
         // recursive `target_ty` field occurrences with `carrier_ty`.
-        let view_adt_short = format!("{}$View", inst.name.text);
+        let view_adt_short = format!("{inst_name}$View");
         let view_adt_name = format!("{module}.{view_adt_short}");
         let view_adt_ty = Ty::Adt(view_adt_name.clone().into(), Vec::new());
 
@@ -343,7 +344,7 @@ impl Checker {
                 carrier_fields.push(c_fty);
                 is_rec.push(rec);
             }
-            let view_ctor_short = format!("{}$View${cname}", inst.name.text);
+            let view_ctor_short = format!("{inst_name}$View${cname}");
             let view_ctor_id = fn_id(module, &view_ctor_short);
             let builder_id = GlobalId(format!("{inst_id}$ctor_{cname}").into());
 
@@ -407,8 +408,8 @@ impl Checker {
         let info = RepresentInfo {
             id: inst_id.clone(),
             module: module.to_string(),
-            name: inst.name.text.clone(),
-            implicit: inst.implicit,
+            name: inst_name.to_string(),
+            implicit: !inst.named,
             target_ty,
             target_key: target_key.clone(),
             target_adt_name,
@@ -424,7 +425,7 @@ impl Checker {
             span: inst.span,
         };
         self.represent_instances.insert(inst_id.clone(), info);
-        if inst.implicit {
+        if !inst.named {
             self.implicit_reprs.insert(target_key, inst_id);
             self.sync_uni_active_reprs();
         }
@@ -441,7 +442,8 @@ impl Checker {
         inst: &ast::InstDecl,
         declaration: &GlobalId,
     ) -> Result<()> {
-        let inst_id = format!("{module}.{}", inst.name.text);
+        let inst_name = inst.name.as_ref().map(|n| n.text.as_str()).unwrap_or("<anonymous>");
+        let inst_id = format!("{module}.{inst_name}");
         let info = self
             .represent_instances
             .get(&inst_id)
@@ -511,6 +513,7 @@ impl Checker {
         }
 
         // 2. Validate and check constructor builders (one per constructor of T).
+        let inst_name = inst.name.as_ref().map(|n| n.text.as_str()).unwrap_or("<anonymous>");
         let mut builders_by_ctor: HashMap<String, &ast::ReprBuilder> = HashMap::new();
         for b in &inst.repr_builders {
             if !info.ctors.iter().any(|c| c.ctor_name == b.ctor.text) {
@@ -518,7 +521,7 @@ impl Checker {
                     b.span,
                     format!(
                         "`Represent` instance `{}` defines builder for unknown constructor `{}` of `{}`",
-                        inst.name.text, b.ctor.text, info.target_adt_name
+                        inst_name, b.ctor.text, info.target_adt_name
                     ),
                 ));
             }
@@ -527,7 +530,7 @@ impl Checker {
                     b.span,
                     format!(
                         "`Represent` instance `{}` defines constructor `{}` more than once",
-                        inst.name.text, b.ctor.text
+                        inst_name, b.ctor.text
                     ),
                 ));
             }
@@ -538,7 +541,7 @@ impl Checker {
                     inst.span,
                     format!(
                         "`Represent` instance `{}` is missing builder for constructor `{}`",
-                        inst.name.text, c.ctor_name
+                        inst_name, c.ctor_name
                     ),
                 ));
             };
@@ -548,7 +551,7 @@ impl Checker {
                     format!(
                         "builder `{}` in `Represent` instance `{}` expects {} argument(s), got {}",
                         c.ctor_name,
-                        inst.name.text,
+                        inst_name,
                         c.carrier_field_tys.len(),
                         b.pats.len()
                     ),
@@ -584,7 +587,7 @@ impl Checker {
                     m.span,
                     format!(
                         "unexpected method `{}` in `Represent` instance `{}` (expected constructor builders, `view`, `justify`, or `specialize`)",
-                        m.name.text, inst.name.text
+                        m.name.text, inst_name
                     ),
                 ));
             }
@@ -594,7 +597,7 @@ impl Checker {
                 inst.span,
                 format!(
                     "`Represent` instance `{}` must define a shallow 1-step `view` function",
-                    inst.name.text
+                    inst_name
                 ),
             ));
         }
@@ -623,7 +626,7 @@ impl Checker {
                             j.span,
                             format!(
                                 "`justify {}` in `Represent` instance `{}` names unknown constructor",
-                                cname.text, inst.name.text
+                                cname.text, inst_name
                             ),
                         ));
                     }
@@ -632,7 +635,7 @@ impl Checker {
                             j.span,
                             format!(
                                 "duplicate `justify {}` clause in `Represent` instance `{}`",
-                                cname.text, inst.name.text
+                                cname.text, inst_name
                             ),
                         ));
                     }
@@ -643,7 +646,7 @@ impl Checker {
                             j.span,
                             format!(
                                 "duplicate `justify view` clause in `Represent` instance `{}`",
-                                inst.name.text
+                                inst_name
                             ),
                         ));
                     }
@@ -662,7 +665,7 @@ impl Checker {
                     inst.span,
                     format!(
                         "`Represent` instance `{}` is missing mandatory `justify {}` isomorphism clause",
-                        inst.name.text, c.ctor_name
+                        inst_name, c.ctor_name
                     ),
                 ));
             };
@@ -672,7 +675,7 @@ impl Checker {
                     format!(
                         "`justify {}` in `Represent` instance `{}` expects {} binder(s), got {}",
                         c.ctor_name,
-                        inst.name.text,
+                        inst_name,
                         c.carrier_field_tys.len(),
                         j.pats.len()
                     ),
@@ -730,7 +733,7 @@ impl Checker {
                 &j.proof,
                 &view_adt_ty,
                 j.span,
-                &format!("`{}` section (`justify {}`)", inst.name.text, c.ctor_name),
+                &format!("`{}` section (`justify {}`)", inst_name, c.ctor_name),
             );
             self.restore_view_ctors(saved);
             jres?;
@@ -743,7 +746,7 @@ impl Checker {
                 inst.span,
                 format!(
                     "`Represent` instance `{}` is missing mandatory `justify view` round-trip clause",
-                    inst.name.text
+                    inst_name
                 ),
             ));
         };
@@ -752,7 +755,7 @@ impl Checker {
                 vj.span,
                 format!(
                     "`justify view` in `Represent` instance `{}` expects 1 binder, got {}",
-                    inst.name.text,
+                    inst_name,
                     vj.pats.len()
                 ),
             ));
@@ -775,7 +778,7 @@ impl Checker {
             &vj.proof,
             &info.carrier_ty,
             vj.span,
-            &format!("`{}` round-trip (`justify view`)", inst.name.text),
+            &format!("`{}` round-trip (`justify view`)", inst_name),
         )?;
 
         // 5. Synthesize `Inst$proxy_step`, `Inst$inject`, `Inst$from_carrier`,
@@ -802,7 +805,7 @@ impl Checker {
                     spec.span,
                     format!(
                         "`specialize {}` in `Represent` instance `{}` requires a `justify` clause",
-                        spec.target.name.text, inst.name.text
+                        spec.target.name.text, inst_name
                     ),
                 ));
             };
@@ -837,7 +840,7 @@ impl Checker {
                     crate::diagnostic!(
                         "`specialize {}` in `Represent` instance `{}`: function type {} does not mention {}",
                         spec.target.name.text,
-                        inst.name.text,
+                        inst_name,
                         self.uni.zonk(&inst_ty),
                         info.target_ty
                     ),
@@ -1031,16 +1034,21 @@ impl Checker {
                 let s = Box::new(Self::subst_ast_term(scrut, env));
                 let new_alts = alts
                     .iter()
-                    .map(|a| {
-                        let mut sub = env.clone();
-                        Self::remove_pat_vars(&a.pat, &mut sub);
-                        ast::Alt {
-                            attrs: a.attrs.clone(),
-                            pat: a.pat.clone(),
-                            guard: a.guard.as_ref().map(|g| Self::subst_ast_term(g, &sub)),
-                            guard_attrs: a.guard_attrs.clone(),
-                            body: Self::subst_ast_term(&a.body, &sub),
-                            span: a.span,
+                    .map(|a| match a {
+                        ast::Alt::Arm(a) => {
+                            let mut sub = env.clone();
+                            Self::remove_pat_vars(&a.pat, &mut sub);
+                            ast::Alt::Arm(ast::AltArm {
+                                attrs: a.attrs.clone(),
+                                pat: a.pat.clone(),
+                                guard: a.guard.as_ref().map(|g| Self::subst_ast_term(g, &sub)),
+                                guard_attrs: a.guard_attrs.clone(),
+                                body: Self::subst_ast_term(&a.body, &sub),
+                                span: a.span,
+                            })
+                        }
+                        ast::Alt::Splice(tm, sp) => {
+                            ast::Alt::Splice(Box::new(Self::subst_ast_term(tm, env)), *sp)
                         }
                     })
                     .collect();
@@ -1110,9 +1118,15 @@ impl Checker {
                 env.remove(&n.text);
                 Self::remove_pat_vars(sub, env);
             }
-            ast::Pat::Record(_, fs, _) => {
-                for (_, sub) in fs {
-                    Self::remove_pat_vars(sub, env);
+            ast::Pat::Record { fields, .. } => {
+                for f in fields {
+                    match f {
+                        ast::PatRecordField::Field(_, Some(p)) => Self::remove_pat_vars(p, env),
+                        ast::PatRecordField::Field(fname, None) => {
+                            env.remove(&fname.text);
+                        }
+                        ast::PatRecordField::Splice(..) => {}
+                    }
                 }
             }
             _ => {}
@@ -1159,13 +1173,19 @@ impl Checker {
             ast::Term::Case(scrut, alts, sp) => ast::Term::Case(
                 scrut.clone(),
                 alts.iter()
-                    .map(|a| ast::Alt {
-                        attrs: a.attrs.clone(),
-                        pat: a.pat.clone(),
-                        guard: a.guard.clone(),
-                        guard_attrs: a.guard_attrs.clone(),
-                        body: Self::reconstruct_view_ast(&a.body, info, builders, span),
-                        span: a.span,
+                    .map(|a| match a {
+                        ast::Alt::Arm(a) => ast::Alt::Arm(ast::AltArm {
+                            attrs: a.attrs.clone(),
+                            pat: a.pat.clone(),
+                            guard: a.guard.clone(),
+                            guard_attrs: a.guard_attrs.clone(),
+                            body: Self::reconstruct_view_ast(&a.body, info, builders, span),
+                            span: a.span,
+                        }),
+                        ast::Alt::Splice(tm, sp) => ast::Alt::Splice(
+                            Box::new(Self::reconstruct_view_ast(tm, info, builders, span)),
+                            *sp,
+                        ),
                     })
                     .collect(),
                 *sp,
@@ -1245,7 +1265,11 @@ impl Checker {
             (ast::Term::Case(s1, alts1, _), ast::Term::Case(s2, alts2, _)) => {
                 Self::ast_term_eq(s1, s2)
                     && alts1.len() == alts2.len()
-                    && alts1.iter().zip(alts2).all(|(x, y)| Self::ast_term_eq(&x.body, &y.body))
+                    && alts1.iter().zip(alts2).all(|(x, y)| match (x, y) {
+                        (ast::Alt::Arm(ax), ast::Alt::Arm(ay)) => Self::ast_term_eq(&ax.body, &ay.body),
+                        (ast::Alt::Splice(tx, _), ast::Alt::Splice(ty, _)) => Self::ast_term_eq(tx, ty),
+                        _ => false,
+                    })
             }
             (ast::Term::If { cond: c1, then: t1, els: e1, .. }, ast::Term::If { cond: c2, then: t2, els: e2, .. }) => {
                 Self::ast_term_eq(c1, c2) && Self::ast_term_eq(t1, t2) && Self::ast_term_eq(e1, e2)
@@ -1268,13 +1292,18 @@ impl Checker {
             ast::Term::Case(s, alts, sp) => ast::Term::Case(
                 Box::new(Self::ast_rewrite(s, from, to)),
                 alts.iter()
-                    .map(|a| ast::Alt {
-                        attrs: a.attrs.clone(),
-                        pat: a.pat.clone(),
-                        guard: a.guard.as_ref().map(|g| Self::ast_rewrite(g, from, to)),
-                        guard_attrs: a.guard_attrs.clone(),
-                        body: Self::ast_rewrite(&a.body, from, to),
-                        span: a.span,
+                    .map(|a| match a {
+                        ast::Alt::Arm(a) => ast::Alt::Arm(ast::AltArm {
+                            attrs: a.attrs.clone(),
+                            pat: a.pat.clone(),
+                            guard: a.guard.as_ref().map(|g| Self::ast_rewrite(g, from, to)),
+                            guard_attrs: a.guard_attrs.clone(),
+                            body: Self::ast_rewrite(&a.body, from, to),
+                            span: a.span,
+                        }),
+                        ast::Alt::Splice(tm, sp) => {
+                            ast::Alt::Splice(Box::new(Self::ast_rewrite(tm, from, to)), *sp)
+                        }
                     })
                     .collect(),
                 *sp,
@@ -1349,9 +1378,11 @@ impl Checker {
             ast::Term::Case(scrut, alts, sp) => {
                 let s = self.ast_reduce(scrut, fuel - 1);
                 for alt in alts {
-                    if let Some(bindings) = Self::match_ast_pat(&alt.pat, &s) {
-                        let body = Self::subst_ast_term(&alt.body, &bindings);
-                        return self.ast_reduce(&body, fuel - 1);
+                    if let ast::Alt::Arm(arm) = alt {
+                        if let Some(bindings) = Self::match_ast_pat(&arm.pat, &s) {
+                            let body = Self::subst_ast_term(&arm.body, &bindings);
+                            return self.ast_reduce(&body, fuel - 1);
+                        }
                     }
                 }
                 ast::Term::Case(Box::new(s), alts.clone(), *sp)

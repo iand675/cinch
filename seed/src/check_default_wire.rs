@@ -39,12 +39,12 @@ impl Checker {
                         None => DefaultJson::Null,
                     };
                     Some(DefaultJson::Arr(vec![
-                        parameter.name.text.as_str().into(), DefaultJson::Bool(parameter.implicit), kind,
+                        parameter.name.text.as_str().into(), DefaultJson::Bool(parameter.is_inferred()), kind,
                     ]))
                 }).collect::<Option<Vec<_>>>()?;
                 Some(default_node("LawForall", [DefaultJson::Arr(parameters), self.portable_law_syntax(body, checked, &scope)?]))
             }
-            (ast::Type::Using(requirements, body, _), _) => {
+            (ast::Type::Constraint(requirements, body, _), _) => {
                 let mut scope = binders.to_vec();
                 let bounds = requirements.iter().map(|requirement| {
                     let ast::Oblig::Class(constraint) = requirement else { return None };
@@ -58,21 +58,22 @@ impl Checker {
                             default_node("TArg", [self.default_type(argument)?, default_node("TArgsEnd", [])]),
                         ]);
                     }
-                    if !constraint.name.text.is_empty() { scope.push(constraint.name.text.as_str()); }
-                    Some(DefaultJson::Arr(vec![constraint.name.text.as_str().into(), target]))
+                    let cname = constraint.name.as_ref().map(|n| n.text.as_str()).unwrap_or("");
+                    if !cname.is_empty() { scope.push(cname); }
+                    Some(DefaultJson::Arr(vec![cname.into(), target]))
                 }).collect::<Option<Vec<_>>>()?;
                 Some(default_node("LawUsing", [
                     DefaultJson::Arr(bounds), self.portable_law_syntax(body, checked, &scope)?,
                 ]))
             }
-            (ast::Type::DepFun(name, carrier, None, None, body, _), Ty::Pi { var, cod, .. }) if var == &name.text => {
+            (ast::Type::DepFun(name, carrier, None, body, _), Ty::Pi { var, cod, .. }) if var == &name.text && !matches!(body.as_ref(), ast::Type::Comp(..)) => {
                 let mut scope = binders.to_vec();
                 scope.push(var);
                 Some(default_node("LawArrow", [
                     var.as_str().into(), self.default_type(carrier)?, self.portable_law_syntax(body, cod, &scope)?,
                 ]))
             }
-            (ast::Type::Fun { arg, mult: None, eff: None, res, .. }, Ty::Fun(_, _, _, cod)) => {
+            (ast::Type::Fun { arg, mult: None, res, .. }, Ty::Fun(_, _, _, cod)) if !matches!(res.as_ref(), ast::Type::Comp(..)) => {
                 Some(default_node("LawArrow", [
                     DefaultJson::Null, self.default_type(arg)?, self.portable_law_syntax(res, cod, binders)?,
                 ]))
@@ -261,6 +262,9 @@ impl Checker {
             ast::Term::Case(subject, alternatives, _) => {
                 let mut rows = Vec::with_capacity(alternatives.len());
                 for alternative in alternatives {
+                    let ast::Alt::Arm(alternative) = alternative else {
+                        return None;
+                    };
                     if !alternative.attrs.is_empty() || alternative.guard.is_some() {
                         return None;
                     }
@@ -323,9 +327,8 @@ impl Checker {
                 arg,
                 res,
                 mult: None,
-                eff: None,
                 ..
-            } => Some(default_node(
+            } if !matches!(res.as_ref(), ast::Type::Comp(..)) => Some(default_node(
                 "TFun",
                 [self.default_type(arg)?, self.default_type(res)?],
             )),

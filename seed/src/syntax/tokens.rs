@@ -4,7 +4,7 @@ use crate::lexer::{Tok, Token};
 use crate::{Error, Result};
 
 fn opening(token: &Tok) -> Option<u8> {
-    match token { Tok::LParen | Tok::DollarParen => Some(0), Tok::LBracket => Some(1),
+    match token { Tok::LParen => Some(0), Tok::LBracket => Some(1),
         Tok::LBrace => Some(2), Tok::LQuote => Some(3), _ => None }
 }
 fn closing(token: &Tok) -> Option<u8> {

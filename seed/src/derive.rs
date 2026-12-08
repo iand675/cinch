@@ -10,8 +10,8 @@
 use std::collections::HashSet;
 
 use crate::ast::{
-    Alt, Attribute, ConPath, Constraint, CtorDecl, DataDecl, Decl, Equation, Import, InstDecl,
-    Name, Oblig, Pat, RecordDecl, Term, Type, VarPath,
+    Alt, AltArm, Attribute, ConPath, Constraint, CtorDecl, DataBody, DataDecl, Decl,
+    DerivingItem, Equation, Import, InstDecl, ModPath, Name, Oblig, Pat, Term, Type, VarPath,
 };
 use crate::lexer::Span;
 use crate::{Error, Result};
@@ -124,13 +124,13 @@ fn sanitize_ident(raw: &str) -> String {
 
 fn mk_import(module_parts: &[&str], alias: &str, span: Span) -> Decl {
     Decl::Import(Import {
-        path: con_path(module_parts, span),
+        path: ModPath {
+            segments: module_parts.iter().map(|p| Name::new(*p, span)).collect(),
+        },
         alias: Some(Name::new(alias, span)),
-        stage: false,
         args: Vec::new(),
         members: Vec::new(),
         hidden: Vec::new(),
-        when: Vec::new(),
         span,
     })
 }
@@ -502,12 +502,14 @@ fn collect_free_type_vars(ty: &Type, bound: &HashSet<String>, out: &mut HashSet<
             collect_free_type_vars(a, bound, out);
             collect_free_type_vars(b, bound, out);
         }
-        Type::AppRow(a, _, _) => collect_free_type_vars(a, bound, out),
         Type::Fun { arg, res, .. } => {
             collect_free_type_vars(arg, bound, out);
             collect_free_type_vars(res, bound, out);
         }
-        Type::DepFun(n, dom, _, _, cod, _) => {
+        Type::Comp(_, res, _) => {
+            collect_free_type_vars(res, bound, out);
+        }
+        Type::DepFun(n, dom, _, cod, _) => {
             collect_free_type_vars(dom, bound, out);
             let mut inner = bound.clone();
             inner.insert(n.text.clone());
@@ -526,7 +528,7 @@ fn collect_free_type_vars(ty: &Type, bound: &HashSet<String>, out: &mut HashSet<
             }
             collect_free_type_vars(body, &inner, out);
         }
-        Type::Using(obligs, body, _) => {
+        Type::Constraint(obligs, body, _) => {
             for o in obligs {
                 match o {
                     Oblig::Class(c) => {
@@ -536,9 +538,16 @@ fn collect_free_type_vars(ty: &Type, bound: &HashSet<String>, out: &mut HashSet<
                     }
                     Oblig::Pred(t) => collect_free_type_vars(t, bound, out),
                     Oblig::Preserves { pred, .. } => collect_free_type_vars(pred, bound, out),
+                    Oblig::Splice(..) => {}
                 }
             }
             collect_free_type_vars(body, bound, out);
+        }
+        Type::Refine { binder, base, pred, .. } => {
+            collect_free_type_vars(base, bound, out);
+            let mut inner = bound.clone();
+            inner.insert(binder.text.clone());
+            collect_free_type_vars(pred, &inner, out);
         }
         Type::Tuple(ts, _) | Type::List(ts, _) | Type::Infix(ts, _, _) => {
             for t in ts {
@@ -691,7 +700,7 @@ fn peel_ctor_fields(
                 });
                 cur = res;
             }
-            Type::DepFun(_, dom, mult, _, cod, span) => {
+            Type::DepFun(_, dom, mult, cod, span) => {
                 if let Some(m) = mult {
                     if m.text == "0" {
                         return Err(Error::at(
@@ -759,60 +768,69 @@ fn peel_ctor_fields(
 
 fn shape_from_data(d: &DataDecl, is_newtype: bool) -> Result<TypeShape> {
     let params: Vec<String> = d.params.iter().map(|p| p.name.text.clone()).collect();
-    let mut ctors = Vec::with_capacity(d.ctors.len());
-    for c in &d.ctors {
-        let fields = peel_ctor_fields(c, &d.name.text, &params)?;
-        ctors.push(CtorShape {
-            name: c.name.text.clone(),
-            is_record: false,
-            fields,
-            span: c.span,
-        });
-    }
-    Ok(TypeShape {
-        name: d.name.text.clone(),
-        params,
-        is_record: false,
-        is_newtype: is_newtype && ctors.len() == 1 && ctors[0].fields.len() == 1,
-        ctors,
-        span: d.span,
-    })
-}
-
-fn shape_from_record(r: &RecordDecl, is_newtype: bool) -> Result<TypeShape> {
-    let params: Vec<String> = r.params.iter().map(|p| p.name.text.clone()).collect();
-    let mut fields = Vec::with_capacity(r.fields.len());
-    for f in &r.fields {
-        if f.erased {
-            return Err(Error::at(
-                f.span,
-                format!(
-                    "cannot derive for record `{}` with erased field `{}`",
-                    r.name.text, f.name.text
-                ),
-            ));
+    match &d.body {
+        DataBody::Ctors(ctors_decl) => {
+            let mut ctors = Vec::with_capacity(ctors_decl.len());
+            for c in ctors_decl {
+                let fields = peel_ctor_fields(c, &d.name.text, &params)?;
+                ctors.push(CtorShape {
+                    name: c.name.text.clone(),
+                    is_record: false,
+                    fields,
+                    span: c.span,
+                });
+            }
+            Ok(TypeShape {
+                name: d.name.text.clone(),
+                params,
+                is_record: false,
+                is_newtype: is_newtype && ctors.len() == 1 && ctors[0].fields.len() == 1,
+                ctors,
+                span: d.span,
+            })
         }
-        fields.push(FieldShape {
-            name: Some(f.name.text.clone()),
-            ty: f.ty.clone(),
-            ty_text: format_type_text(&f.ty),
-            is_option: is_option_type(&f.ty),
-        });
+        DataBody::Record { ctor, fields: field_decls } => {
+            let mut fields = Vec::with_capacity(field_decls.len());
+            for fd in field_decls {
+                let Some(f) = fd.as_field() else {
+                    return Err(Error::at(
+                        fd.span(),
+                        "cannot derive over an unspliced record field splice",
+                    ));
+                };
+                if f.erased {
+                    return Err(Error::at(
+                        f.span,
+                        format!(
+                            "cannot derive for record `{}` with erased field `{}`",
+                            d.name.text, f.name.text
+                        ),
+                    ));
+                }
+                fields.push(FieldShape {
+                    name: Some(f.name.text.clone()),
+                    ty: f.ty.clone(),
+                    ty_text: format_type_text(&f.ty),
+                    is_option: is_option_type(&f.ty),
+                });
+            }
+            let ctor_name = ctor.as_ref().map(|c| c.text.clone()).unwrap_or_else(|| d.name.text.clone());
+            let ctor = CtorShape {
+                name: ctor_name,
+                is_record: true,
+                fields,
+                span: d.span,
+            };
+            Ok(TypeShape {
+                name: d.name.text.clone(),
+                params,
+                is_record: true,
+                is_newtype: is_newtype && ctor.fields.len() == 1,
+                ctors: vec![ctor],
+                span: d.span,
+            })
+        }
     }
-    let ctor = CtorShape {
-        name: r.name.text.clone(),
-        is_record: true,
-        fields,
-        span: r.span,
-    };
-    Ok(TypeShape {
-        name: r.name.text.clone(),
-        params,
-        is_record: true,
-        is_newtype: is_newtype && ctor.fields.len() == 1,
-        ctors: vec![ctor],
-        span: r.span,
-    })
 }
 
 fn mk_param_constraints(shape: &TypeShape, class_path: &[&str], span: Span) -> Vec<Oblig> {
@@ -822,7 +840,7 @@ fn mk_param_constraints(shape: &TypeShape, class_path: &[&str], span: Span) -> V
         .enumerate()
         .map(|(i, p)| {
             Oblig::Class(Constraint {
-                name: Name::new(format!("__d{i}"), span),
+                name: Some(Name::new(format!("__d{i}"), span)),
                 class: con_path(class_path, span),
                 args: vec![ty_var(&p, span)],
                 span,
@@ -832,14 +850,14 @@ fn mk_param_constraints(shape: &TypeShape, class_path: &[&str], span: Span) -> V
 }
 
 fn mk_alt(pat: Pat, body: Term, span: Span) -> Alt {
-    Alt {
+    Alt::Arm(AltArm {
         attrs: Vec::new(),
         pat,
         guard: None,
         guard_attrs: Vec::new(),
         body,
         span,
-    }
+    })
 }
 
 fn mk_equation(name: &str, pats: Vec<Pat>, body: Term, span: Span) -> Equation {
@@ -864,8 +882,8 @@ fn mk_inst(
     span: Span,
 ) -> Decl {
     Decl::Instance(InstDecl {
-        implicit: true,
-        name: Name::new(name, span),
+        named: false,
+        name: Some(Name::new(name, span)),
         params,
         ctx,
         target: ty_app(Type::Con(class, span), vec![arg], span),
@@ -2088,7 +2106,7 @@ pub fn expand_deriving(module_name: &str, decls: Vec<Decl>) -> Result<Vec<Decl>>
 
         let (rebuilt_inner, shape_opt) = match inner {
             Decl::Data(mut d) => {
-                derive_list.extend(std::mem::take(&mut d.deriving));
+                derive_list.extend(std::mem::take(&mut d.deriving).into_iter().map(|di| di.class));
                 let shape = if !derive_list.is_empty() {
                     Some(shape_from_data(&d, is_newtype)?)
                 } else {
@@ -2096,26 +2114,17 @@ pub fn expand_deriving(module_name: &str, decls: Vec<Decl>) -> Result<Vec<Decl>>
                 };
                 (Decl::Data(d), shape)
             }
-            Decl::Record(mut r) => {
-                derive_list.extend(std::mem::take(&mut r.deriving));
-                let shape = if !derive_list.is_empty() {
-                    Some(shape_from_record(&r, is_newtype)?)
-                } else {
-                    None
-                };
-                (Decl::Record(r), shape)
-            }
             other => {
                 if !derive_list.is_empty() {
                     return Err(Error::at(
                         derive_list[0].span(),
-                        "`#[derive(...)]` is only supported on `data` and `record` declarations",
+                        "`#[derive(...)]` is only supported on `data` declarations",
                     ));
                 }
                 if let Some(sp) = json_attr_span {
                     return Err(Error::at(
                         sp,
-                        "`#[json(...)]` is only supported on `data` and `record` declarations",
+                        "`#[json(...)]` is only supported on `data` declarations",
                     ));
                 }
                 (other, None)

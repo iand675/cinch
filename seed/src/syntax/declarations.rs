@@ -9,22 +9,38 @@ fn binding_sites(decls: &mut [Decl], visit: &mut impl FnMut(&mut Name, &[RefKind
     for decl in decls {
         match decl {
             Decl::Attributed { inner, .. } => binding_sites(std::slice::from_mut(inner), visit),
+            Decl::Module(m) => {
+                visit(&mut m.name, &[Type]);
+                binding_sites(&mut m.decls, visit);
+            }
             Decl::ValueSig { name, .. } => visit(name, &[Value]),
             Decl::Equation { eq, .. } => visit(&mut std::sync::Arc::make_mut(eq).name, &[Value]),
-            Decl::Data(data) => {
-                visit(&mut data.name, &[Type]);
-                for ctor in &mut data.ctors { visit(&mut ctor.name, &[Value]); }
+            Decl::Data(data) => match &mut data.body {
+                DataBody::Ctors(ctors) => {
+                    visit(&mut data.name, &[Type]);
+                    for ctor in ctors { visit(&mut ctor.name, &[Value]); }
+                }
+                DataBody::Record { ctor, .. } => {
+                    if let Some(ctor_name) = ctor {
+                        visit(&mut data.name, &[Type]);
+                        visit(ctor_name, &[Value]);
+                    } else {
+                        visit(&mut data.name, &[Type, Value]);
+                    }
+                }
+            },
+            Decl::Codata(codata) => visit(&mut codata.name, &[Type]),
+            Decl::TypeAlias(alias) => visit(&mut alias.name, &[Type]),
+            Decl::OpenData(open) => {
+                visit(&mut open.name, &[Type]);
+                for ctor in &mut open.ctors { visit(&mut ctor.name, &[Value]); }
             }
-            Decl::Record(record) => visit(&mut record.name, &[Type, Value]),
-            Decl::Codata(record) => visit(&mut record.name, &[Type]),
+            Decl::Extend(ext) => {
+                for ctor in &mut ext.ctors { visit(&mut ctor.name, &[Value]); }
+            }
             Decl::OpaqueType(opaque) => visit(&mut opaque.name, &[Type]),
-            Decl::Refine(refine) => visit(&mut refine.name, &[Type, Value]),
             Decl::Prop(prop) => visit(&mut prop.name, &[Type, Value]),
             Decl::TypeFamily(tf) => visit(&mut tf.name, &[Type]),
-            Decl::DataFamily(df) => visit(&mut df.name, &[Type]),
-            Decl::DataInstance(di) => {
-                for ctor in &mut di.ctors { visit(&mut ctor.name, &[Value]); }
-            }
             Decl::Foreign(foreign) => visit(&mut foreign.name, &[Value]),
             Decl::Static(st) => visit(&mut st.name, &[Value]),
             Decl::Prim(primitive) => visit(&mut primitive.name, &[Value]),
@@ -32,8 +48,6 @@ fn binding_sites(decls: &mut [Decl], visit: &mut impl FnMut(&mut Name, &[RefKind
                 visit(&mut effect.name, &[RefKind::Effect]);
                 for (name, _) in &mut effect.ops { visit(name, &[Value]); }
             }
-            // Other declaration namespaces retain their existing quotation
-            // contract until their member and binder scopes are implemented.
             _ => {}
         }
     }
@@ -272,8 +286,10 @@ pub(crate) fn add_constructor(data: &str, constructor: Name, ty: &Type, group: &
             match decl {
                 Decl::Attributed { inner, .. } => if add(std::slice::from_mut(inner), selected, constructor, ty) { return true; },
                 Decl::Data(data) if data.name.declaration_binding() == Some(selected) => {
-                    data.ctors.push(CtorDecl { attrs: Vec::new(), name: constructor.with_declaration_binding(LocalBinding::fresh()), ty: ty.clone(), span: constructor.span });
-                    return true;
+                    if let DataBody::Ctors(ctors) = &mut data.body {
+                        ctors.push(CtorDecl { attrs: Vec::new(), name: constructor.with_declaration_binding(LocalBinding::fresh()), ty: ty.clone(), span: constructor.span });
+                        return true;
+                    }
                 }
                 _ => {}
             }
@@ -281,7 +297,7 @@ pub(crate) fn add_constructor(data: &str, constructor: Name, ty: &Type, group: &
         false
     }
     if !add(&mut result, selected, &constructor, &ty) {
-        return Err(Error::plain("Syntax.addConstructor requires an owned data declaration"));
+        return Err(Error::plain("Syntax.addConstructor requires an owned ADT data declaration"));
     }
     Ok(result)
 }
@@ -309,8 +325,12 @@ pub(crate) fn add_equations(source: &str, target: &str, context: &[Decl], additi
                 Decl::Attributed { inner, .. } => inspect(std::slice::from_ref(inner), selected, equations, signature, other),
                 Decl::ValueSig { name, .. } if same(name) => *signature = true,
                 Decl::Equation { eq, .. } if same(&eq.name) => *equations += 1,
-                Decl::Data(data) if data.ctors.iter().any(|ctor| same(&ctor.name)) => *other = true,
-                Decl::Record(record) if same(&record.name) => *other = true,
+                Decl::Data(data) => match &data.body {
+                    DataBody::Ctors(ctors) if ctors.iter().any(|ctor| same(&ctor.name)) => *other = true,
+                    DataBody::Record { ctor: Some(c), .. } if same(c) => *other = true,
+                    DataBody::Record { ctor: None, .. } if same(&data.name) => *other = true,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -345,9 +365,9 @@ pub(crate) fn function_code(spelling: &str, group: &[Decl]) -> Result<Term> {
         for decl in decls {
             match decl {
                 Decl::Attributed { inner, .. } => collect(std::slice::from_ref(inner), selected, true, result)?,
-                Decl::ValueSig { name, modifier, owned_attrs, .. } if name.declaration_binding() == selected.declaration_binding() => {
+                Decl::ValueSig { name, modifier, .. } if name.declaration_binding() == selected.declaration_binding() => {
                     if attributed { return Err(Error::at(name.span, "Syntax.functionCode cannot discard declaration attributes")); }
-                    if modifier.is_some() || !owned_attrs.is_empty() { return Err(Error::at(name.span, "Syntax.functionCode requires ordinary function clauses")); }
+                    if modifier.is_some() { return Err(Error::at(name.span, "Syntax.functionCode requires ordinary function clauses")); }
                     result.push(decl.clone());
                 }
                 Decl::Equation { modifier, eq } if eq.name.declaration_binding() == selected.declaration_binding() => {
@@ -412,7 +432,7 @@ pub(crate) fn function_code(spelling: &str, group: &[Decl]) -> Result<Term> {
         let pat = match width {
             0 => Pat::Unit(equation.span), 1 => equation.pats.into_iter().next().unwrap(), _ => Pat::Tuple(equation.pats, equation.span),
         };
-        alternatives.push(Alt { attrs: Vec::new(), pat, guard: equation.guard, guard_attrs: Vec::new(), body, span: equation.span });
+        alternatives.push(Alt::Arm(AltArm { attrs: Vec::new(), pat, guard: equation.guard, guard_attrs: Vec::new(), body, span: equation.span }));
     }
     let body = Term::Case(Box::new(scrutinee), alternatives, span);
     let patterns = arguments.into_iter().map(|name| Pat::Var(name.clone(), name.span)).collect::<Vec<_>>();
@@ -444,14 +464,30 @@ fn remove_members(decls: &mut Vec<Decl>, selected: &[LocalBinding]) {
                 remove_members(&mut nested, selected);
                 if let Some(declaration) = nested.pop() { **inner = declaration; true } else { false }
             }
-            Decl::Data(data) => {
-                if chosen(&data.name) { return false; }
-                data.ctors.retain(|ctor| !chosen(&ctor.name));
+            Decl::Module(m) => {
+                if chosen(&m.name) { return false; }
+                remove_members(&mut m.decls, selected);
                 true
             }
-            Decl::Record(record) | Decl::Codata(record) => !chosen(&record.name),
+            Decl::Data(data) => {
+                if chosen(&data.name) { return false; }
+                if let DataBody::Ctors(ctors) = &mut data.body {
+                    ctors.retain(|ctor| !chosen(&ctor.name));
+                }
+                true
+            }
+            Decl::Codata(codata) => !chosen(&codata.name),
+            Decl::TypeAlias(alias) => !chosen(&alias.name),
+            Decl::OpenData(open) => {
+                if chosen(&open.name) { return false; }
+                open.ctors.retain(|ctor| !chosen(&ctor.name));
+                true
+            }
+            Decl::Extend(ext) => {
+                ext.ctors.retain(|ctor| !chosen(&ctor.name));
+                true
+            }
             Decl::OpaqueType(opaque) => !chosen(&opaque.name),
-            Decl::Refine(refine) => !chosen(&refine.name),
             Decl::Prop(prop) => !chosen(&prop.name),
             Decl::Foreign(foreign) => !chosen(&foreign.name),
             Decl::Static(st) => !chosen(&st.name),
@@ -475,19 +511,21 @@ fn path(path: &mut ConPath, kind: RefKind, visit: &mut impl FnMut(&mut Name, Ref
 
 fn type_node(ty: &mut Type, visit: &mut impl FnMut(&mut Name, RefKind)) {
     match ty {
-        Type::AppRow(_, row, _) | Type::Fun { eff: Some(row), .. } | Type::DepFun(_, _, _, Some(row), _, _) => {
+        Type::Comp(row, _, _) => {
             for (label, _) in &mut row.labels { path(label, RefKind::Effect, visit); }
         }
         Type::Con(con, _) => path(con, RefKind::Type, visit),
         Type::Var(name, _) => visit(name, RefKind::Value),
         Type::Infix(_, ops, _) => for name in ops { visit(name, RefKind::Value); },
-        Type::Using(obligations, _, _) => for obligation in obligations {
+        Type::Constraint(obligations, _, _) => for obligation in obligations {
             match obligation {
                 Oblig::Class(class) => path(&mut class.class, RefKind::Type, visit),
                 Oblig::Preserves { method, .. } => visit(method, RefKind::Value),
+                Oblig::Splice(tm, _) => term(tm, visit),
                 Oblig::Pred(_) => {}
             }
         },
+        Type::SpliceConstraint(tm, _, _) | Type::Splice(tm, _) => term(tm, visit),
         _ => {}
     }
 }
@@ -505,9 +543,17 @@ fn pattern(pat: &mut Pat, visit: &mut impl FnMut(&mut Name, RefKind)) {
             path(con, RefKind::Value, visit);
             for pat in pats { pattern(pat, visit); }
         }
-        Pat::Record(con, fields, _) => {
+        Pat::Record { con, fields, .. } => {
             path(con, RefKind::Value, visit);
-            for (_, pat) in fields { pattern(pat, visit); }
+            for f in fields {
+                match f {
+                    PatRecordField::Field(field, opt_pat) => match opt_pat {
+                        Some(pat) => pattern(pat, visit),
+                        None => visit(field, RefKind::Value),
+                    },
+                    PatRecordField::Splice(tm, _) => term(tm, visit),
+                }
+            }
         }
         Pat::As(_, pat, _) => pattern(pat, visit),
         Pat::Tuple(pats, _) | Pat::List(pats, _) => for pat in pats { pattern(pat, visit); },
@@ -533,7 +579,7 @@ fn local(decl: &mut LocalDecl, visit: &mut impl FnMut(&mut Name, RefKind)) {
 fn statement(stmt: &mut DoStmt, visit: &mut impl FnMut(&mut Name, RefKind)) {
     match stmt {
         DoStmt::Bind { pat, term: body, .. } => { pattern(pat, visit); term(body, visit); }
-        DoStmt::Expr { term: body, .. } => term(body, visit),
+        DoStmt::Expr { term: body, .. } | DoStmt::Splice { body, .. } => term(body, visit),
         DoStmt::Let { decls, .. } => for decl in decls { local(decl, visit); },
     }
 }
@@ -545,6 +591,35 @@ fn equation(eq: &mut Equation, visit: &mut impl FnMut(&mut Name, RefKind)) {
     for expression in eq.terms_mut() { term(expression, visit); }
 }
 
+fn optic_segs(segs: &mut [OpticSeg], visit: &mut impl FnMut(&mut Name, RefKind)) {
+    for seg in segs {
+        if let OpticSeg::Ix(idx, _) = seg {
+            term(idx, visit);
+        }
+    }
+}
+
+fn field_inits(fields: &mut [RecordFieldInit], visit: &mut impl FnMut(&mut Name, RefKind)) {
+    for f in fields {
+        match f {
+            RecordFieldInit::Field { path, value, .. } => {
+                optic_segs(path, visit);
+                if let Some(v) = value {
+                    term(v, visit);
+                }
+            }
+            RecordFieldInit::Splice(tm, _) => term(tm, visit),
+        }
+    }
+}
+
+fn instance_decl(instance: &mut InstDecl, visit: &mut impl FnMut(&mut Name, RefKind)) {
+    if let Some(name) = &mut instance.name {
+        visit(name, RefKind::Value);
+    }
+    for eq in &mut instance.methods { equation(eq, visit); }
+}
+
 fn term(body: &mut Term, visit: &mut impl FnMut(&mut Name, RefKind)) {
     match body {
         Term::Var(var) => visit(&mut var.name, RefKind::Value),
@@ -553,7 +628,12 @@ fn term(body: &mut Term, visit: &mut impl FnMut(&mut Name, RefKind)) {
         Term::Lam(pats, body, _) => { for pat in pats { pattern(pat, visit); } term(body, visit); }
         Term::Ann(body, _, _) | Term::Neg(body, _) | Term::Proj(body, _, _)
         | Term::CpsWrap(body, _) | Term::Quote { body, .. } | Term::Splice { body, .. }
-        | Term::Forget { value: body, .. } => term(body, visit),
+        | Term::TypeApp(body, _, _) | Term::Forget { value: body, .. } => term(body, visit),
+        Term::ProjSplice { base, field_expr, .. } => {
+            term(base, visit);
+            term(field_expr, visit);
+        }
+        Term::Optic(segs, _) => optic_segs(segs, visit),
         Term::Let(decls, body, _) | Term::Letrec(decls, body, _) => {
             for decl in decls { local(decl, visit); } term(body, visit);
         }
@@ -561,9 +641,14 @@ fn term(body: &mut Term, visit: &mut impl FnMut(&mut Name, RefKind)) {
         Term::Case(scrutinee, alts, _) => {
             term(scrutinee, visit);
             for alt in alts {
-                pattern(&mut alt.pat, visit);
-                if let Some(guard) = &mut alt.guard { term(guard, visit); }
-                term(&mut alt.body, visit);
+                match alt {
+                    Alt::Arm(arm) => {
+                        pattern(&mut arm.pat, visit);
+                        if let Some(guard) = &mut arm.guard { term(guard, visit); }
+                        term(&mut arm.body, visit);
+                    }
+                    Alt::Splice(tm, _) => term(tm, visit),
+                }
             }
         }
         Term::Narrow { value, witness, .. } => { term(value, visit); term(witness, visit); }
@@ -576,14 +661,22 @@ fn term(body: &mut Term, visit: &mut impl FnMut(&mut Name, RefKind)) {
         Term::Range(start, step, end, _) => {
             term(start, visit); if let Some(step) = step { term(step, visit); } term(end, visit);
         }
-        Term::Record(con, fields, _) => {
-            path(con, RefKind::Value, visit); for (_, value) in fields { term(value, visit); }
+        Term::Record { con, spread, fields, .. } => {
+            if let Some(con) = con { path(con, RefKind::Value, visit); }
+            if let Some(sp) = spread { term(sp, visit); }
+            field_inits(fields, visit);
         }
-        Term::Do(stmts, _) => for stmt in stmts { statement(stmt, visit); },
+        Term::Do { provider, stmts, .. } => {
+            if let Some(p) = provider { path(p, RefKind::Type, visit); }
+            for stmt in stmts { statement(stmt, visit); }
+        }
         Term::Handle(body, handler, _) => { term(body, visit); term(handler, visit); }
         Term::Handler(handler) => {
             path(&mut handler.effect, RefKind::Effect, visit);
-            pattern(&mut handler.ret_pat, visit); term(&mut handler.ret_body, visit);
+            if let Some((ret_pat, ret_body)) = &mut handler.ret_clause {
+                pattern(ret_pat, visit);
+                term(ret_body, visit);
+            }
             for clause in &mut handler.clauses {
                 visit(&mut clause.op, RefKind::Value);
                 for pat in &mut clause.pats { pattern(pat, visit); }
@@ -595,7 +688,19 @@ fn term(body: &mut Term, visit: &mut impl FnMut(&mut Name, RefKind)) {
         Term::CapApply { head, supplies, .. } => {
             term(head, visit); for (_, value) in supplies { term(value, visit); }
         }
-        Term::QuoteDecls { decls, .. } => for decl in decls { declaration(decl, visit); },
+        Term::QuoteBlock { body, .. } => match body {
+            QuoteBody::Decls(decls) => for decl in decls { declaration(decl, visit); },
+            QuoteBody::Type(ty) => type_node(ty, visit),
+            QuoteBody::Instance(inst) => instance_decl(inst, visit),
+            QuoteBody::Value(tm) => term(tm, visit),
+        },
+        Term::TableQuery { table, kind, .. } => {
+            path(&mut table.path, RefKind::Type, visit);
+            match kind {
+                TableQueryKind::Keyed(fields) => field_inits(fields, visit),
+                TableQueryKind::LatticeIndex(keys) => for k in keys { term(k, visit); },
+            }
+        }
         Term::MacroCall { path, args, .. } => {
             visit(&mut path.name, RefKind::Value);
             if let Some(names) = &mut args.lexical {
@@ -613,36 +718,78 @@ fn term(body: &mut Term, visit: &mut impl FnMut(&mut Name, RefKind)) {
 fn declaration(decl: &mut Decl, visit: &mut impl FnMut(&mut Name, RefKind)) {
     match decl {
         Decl::Attributed { inner, .. } => declaration(inner, visit),
-        Decl::Conditional { inner, .. } => declaration(inner, visit),
-        Decl::NameSpliced { name_tm, inner } => { term(name_tm, visit); declaration(inner, visit); }
+        Decl::Module(m) => {
+            visit(&mut m.name, RefKind::Type);
+            for d in &mut m.decls { declaration(d, visit); }
+        }
         Decl::ValueSig { name, .. } => visit(name, RefKind::Value),
         Decl::Equation { eq, .. } => equation(std::sync::Arc::make_mut(eq), visit),
-        Decl::Data(data) => {
-            visit(&mut data.name, RefKind::Type);
-            for ctor in &mut data.ctors { visit(&mut ctor.name, RefKind::Value); }
+        Decl::Data(data) => match &mut data.body {
+            DataBody::Ctors(ctors) => {
+                visit(&mut data.name, RefKind::Type);
+                for ctor in ctors { visit(&mut ctor.name, RefKind::Value); }
+            }
+            DataBody::Record { ctor, fields } => {
+                visit(&mut data.name, RefKind::Type);
+                if let Some(c) = ctor { visit(c, RefKind::Value); }
+                for f in fields {
+                    if let FieldDecl::Splice(tm, _) = f { term(tm, visit); }
+                }
+            }
+        },
+        Decl::Codata(codata) => {
+            visit(&mut codata.name, RefKind::Type);
+            for f in &mut codata.fields {
+                if let FieldDecl::Splice(tm, _) = f { term(tm, visit); }
+            }
         }
-        Decl::Record(record) | Decl::Codata(record) => visit(&mut record.name, RefKind::Type),
+        Decl::TypeAlias(alias) => visit(&mut alias.name, RefKind::Type),
+        Decl::OpenData(open) => {
+            visit(&mut open.name, RefKind::Type);
+            for ctor in &mut open.ctors { visit(&mut ctor.name, RefKind::Value); }
+        }
+        Decl::Extend(ext) => {
+            path(&mut ext.target, RefKind::Type, visit);
+            for ctor in &mut ext.ctors { visit(&mut ctor.name, RefKind::Value); }
+        }
+        Decl::Meta(meta) => match meta {
+            MetaDecl::Table { fields, .. } => {
+                for f in fields {
+                    if let FieldDecl::Splice(tm, _) = f { term(tm, visit); }
+                }
+            }
+            MetaDecl::Rule { body, .. } | MetaDecl::Lint { body, .. } | MetaDecl::Test { body, .. } => term(body, visit),
+            MetaDecl::FnEq { eq } => equation(std::sync::Arc::make_mut(eq), visit),
+            MetaDecl::Fact { table, payload, .. } => {
+                path(&mut table.path, RefKind::Type, visit);
+                match payload {
+                    FactPayload::Row(fields) => field_inits(fields, visit),
+                    FactPayload::LatticeCell { keys, value } => {
+                        for k in keys { term(k, visit); }
+                        term(value, visit);
+                    }
+                }
+            }
+            MetaDecl::UseMeta { args, .. } => for a in args { term(a, visit); },
+            MetaDecl::Snapshot { options, source, .. } => {
+                for (_, val) in options { term(val, visit); }
+                if let Some(s) = source { term(s, visit); }
+            }
+            MetaDecl::Lattice { .. } | MetaDecl::Attr { .. } | MetaDecl::FnSig { .. } => {}
+        },
         Decl::Signature(signature) => {
             visit(&mut signature.name, RefKind::Type);
             for (name, _) in signature.methods.iter_mut().chain(&mut signature.laws) { visit(name, RefKind::Value); }
             for eq in &mut signature.defaults { equation(eq, visit); }
             for decl in &mut signature.member_decls { declaration(decl, visit); }
         }
-        Decl::Instance(instance) => {
-            visit(&mut instance.name, RefKind::Value);
-            for eq in &mut instance.methods { equation(eq, visit); }
-        }
+        Decl::Instance(instance) => instance_decl(instance, visit),
         Decl::Foreign(foreign) => visit(&mut foreign.name, RefKind::Value),
         Decl::Static(st) => visit(&mut st.name, RefKind::Value),
         Decl::OpaqueType(opaque) => visit(&mut opaque.name, RefKind::Type),
-        Decl::Refine(refine) => visit(&mut refine.name, RefKind::Type),
         Decl::Prop(prop) => visit(&mut prop.name, RefKind::Type),
         Decl::TypeFamily(tf) => visit(&mut tf.name, RefKind::Type),
         Decl::TypeInstance(..) => {}
-        Decl::DataFamily(df) => visit(&mut df.name, RefKind::Type),
-        Decl::DataInstance(di) => {
-            for ctor in &mut di.ctors { visit(&mut ctor.name, RefKind::Value); }
-        }
         Decl::Effect(effect) => {
             visit(&mut effect.name, RefKind::Effect);
             for (name, _) in &mut effect.ops { visit(name, RefKind::Value); }
@@ -655,43 +802,12 @@ fn declaration(decl: &mut Decl, visit: &mut impl FnMut(&mut Name, RefKind)) {
             }
         },
         Decl::Fixity(fixity) => for name in &mut fixity.ops { visit(name, RefKind::Value); },
-        Decl::Generate { stmts, .. } => for stmt in stmts { statement(stmt, visit); },
-        Decl::Rewrite(rewrite) => {
-            term(&mut rewrite.match_tm, visit); term(&mut rewrite.replace_tm, visit);
-            if let Some(require) = &mut rewrite.require { term(require, visit); }
-            term(&mut rewrite.justify, visit);
-        }
-        Decl::Upgrade(upgrade) => {
-            path(&mut upgrade.old, RefKind::Type, visit); path(&mut upgrade.new, RefKind::Type, visit);
-            if let Some(body) = &mut upgrade.migrate { term(body, visit); }
-            if let Some(body) = &mut upgrade.rollback { term(body, visit); }
-            if let Some(body) = &mut upgrade.related { term(body, visit); }
-        }
         Decl::Machine(machine) => {
             visit(&mut machine.name, RefKind::Type);
             term(&mut machine.init, visit);
             for a in &mut machine.actions { visit(a, RefKind::Value); }
             for s in &mut machine.symmetry { path(s, RefKind::Type, visit); }
             if let Some(obs) = &mut machine.observe { term(obs, visit); }
-        }
-        Decl::Refines(refines) => {
-            term(&mut refines.view, visit);
-            if let Some(m) = &mut refines.measure { term(m, visit); }
-        }
-        Decl::Contract(contract) => {
-            visit(&mut contract.target, RefKind::Value);
-            for clause in &mut contract.clauses {
-                match clause {
-                    ContractClause::Formula { body, .. } | ContractClause::AssumeProp { body } => term(body, visit),
-                    ContractClause::LeadsTo { from, to, .. } => {
-                        term(from, visit);
-                        term(to, visit);
-                    }
-                    ContractClause::DeadlockFree { .. }
-                    | ContractClause::AssumeNamed { .. }
-                    | ContractClause::AssumeFair { .. } => {}
-                }
-            }
         }
         Decl::Prim(prim) => {
             visit(&mut prim.name, RefKind::Value);
@@ -700,7 +816,7 @@ fn declaration(decl: &mut Decl, visit: &mut impl FnMut(&mut Name, RefKind)) {
                 if let Some(body) = &mut body.justify { term(body, visit); }
             }
         },
-        Decl::Import(..) | Decl::ImportData(..) => {}
+        Decl::Import(..) => {}
     }
 }
 
@@ -712,7 +828,7 @@ mod owned_effect_tests {
     fn effect_and_type_names_with_the_same_spelling_have_distinct_handles() {
         let span = Span::new(1, 1);
         let mut declarations = vec![
-            Decl::Data(DataDecl { name: Name::new("Event", span), params: vec![], is_prop: false, ctors: vec![], deriving: vec![], span }),
+            Decl::Data(DataDecl { name: Name::new("Event", span), params: vec![], kind: None, body: DataBody::Ctors(vec![]), deriving: vec![], span }),
             Decl::Effect(EffectDecl { name: Name::new("Event", span), params: vec![], param_kinds: vec![], ops: vec![], op_multishot: vec![], span }),
         ];
         let members = bind_group(&mut declarations);

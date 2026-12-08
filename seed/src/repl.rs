@@ -320,12 +320,18 @@ impl Repl {
                 ast::Decl::Equation { eq, .. } => eq_names.push(eq.name.text.clone()),
                 ast::Decl::Data(t) => {
                     other_names.push(t.name.text.clone());
-                    for c in &t.ctors {
+                    for c in t.ctors() {
                         other_names.push(c.name.text.clone());
                     }
                 }
-                ast::Decl::Record(r) | ast::Decl::Codata(r) => {
+                ast::Decl::Codata(r) => {
                     other_names.push(r.name.text.clone());
+                }
+                ast::Decl::OpenData(r) => {
+                    other_names.push(r.name.text.clone());
+                }
+                ast::Decl::TypeAlias(a) => {
+                    other_names.push(a.name.text.clone());
                 }
                 ast::Decl::Signature(s) => {
                     other_names.push(s.name.text.clone());
@@ -333,7 +339,11 @@ impl Repl {
                         other_names.push(m.text.clone());
                     }
                 }
-                ast::Decl::Instance(i) => other_names.push(i.name.text.clone()),
+                ast::Decl::Instance(i) => {
+                    if let Some(n) = &i.name {
+                        other_names.push(n.text.clone());
+                    }
+                }
                 ast::Decl::Foreign(f) => other_names.push(f.name.text.clone()),
                 ast::Decl::Static(st) => other_names.push(st.name.text.clone()),
                 ast::Decl::Prim(p) => other_names.push(p.name.text.clone()),
@@ -1096,7 +1106,10 @@ fn decl_span(d: &ast::Decl) -> Span {
         ast::Decl::ValueSig { span, .. } => *span,
         ast::Decl::Equation { eq, .. } => eq.span,
         ast::Decl::Data(t) => t.span,
-        ast::Decl::Record(r) | ast::Decl::Codata(r) => r.span,
+        ast::Decl::Codata(r) => r.span,
+        ast::Decl::TypeAlias(a) => a.span,
+        ast::Decl::OpenData(o) => o.span,
+        ast::Decl::Extend(e) => e.span,
         ast::Decl::Signature(s) => s.span,
         ast::Decl::Instance(i) => i.span,
         ast::Decl::Foreign(f) => f.span,
@@ -1105,8 +1118,6 @@ fn decl_span(d: &ast::Decl) -> Span {
         ast::Decl::OpaqueType(o) => o.span,
         ast::Decl::TypeFamily(tf) => tf.span,
         ast::Decl::TypeInstance(ti) => ti.span,
-        ast::Decl::DataFamily(df) => df.span,
-        ast::Decl::DataInstance(di) => di.span,
         ast::Decl::Effect(e) => e.span,
         ast::Decl::Import(i) => i.span,
         ast::Decl::Attributed { inner, .. } => decl_span(inner),
@@ -1136,7 +1147,7 @@ fn is_incomplete(block: &str) -> bool {
             continue;
         }
         match t.tok {
-            Tok::LParen | Tok::LBracket | Tok::LBrace | Tok::LQuote | Tok::DollarParen => depth += 1,
+            Tok::LParen | Tok::LBracket | Tok::LBrace | Tok::LQuote => depth += 1,
             Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::RQuote => depth -= 1,
             _ => {}
         }
@@ -1162,8 +1173,9 @@ fn is_incomplete(block: &str) -> bool {
                 | Tok::Equals
                 | Tok::Arrow
                 | Tok::Darrow
-                | Tok::ColonColon
+                | Tok::Colon
                 | Tok::LArrow
+                | Tok::LArrowOpt
                 | Tok::Comma
                 | Tok::Pipe
                 | Tok::Op(_)
@@ -1171,9 +1183,7 @@ fn is_incomplete(block: &str) -> bool {
                 | Tok::LBracket
                 | Tok::LBrace
                 | Tok::LQuote
-                | Tok::DollarParen
                 | Tok::Forall
-                | Tok::Using
                 | Tok::Let
                 | Tok::Letrec
                 | Tok::If
@@ -1182,13 +1192,11 @@ fn is_incomplete(block: &str) -> bool {
                 | Tok::With
                 | Tok::Signature
                 | Tok::Data
-                | Tok::Record
                 | Tok::Codata
                 | Tok::Effect
                 | Tok::Instance
                 | Tok::Import
                 | Tok::Export
-                | Tok::TypeKw
                 | Tok::Opaque
         ),
     }

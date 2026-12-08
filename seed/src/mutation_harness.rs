@@ -79,11 +79,12 @@ pub fn prepare(
     let span = source[0].span;
     let selector = "mutation-test-index";
     let mut harness = Module {
-        attrs: Vec::new(), name: name(&entry_module, span), params: Vec::new(),
+        attrs: Vec::new(), name: name(&entry_module, span), explicit_name: false, params: Vec::new(),
+        inner_attrs: Vec::new(),
         imports: Vec::new(), decls: vec![Decl::Foreign(ForeignDecl {
             is_import: true, abi: "ccall".into(), symbol: "cinch_active_mutation_test_index".into(),
             name: name(selector, span), ty: Type::Fun {
-                arg: Box::new(Type::Unit(span)), mult: None, eff: None,
+                arg: Box::new(Type::Unit(span)), mult: None,
                 res: Box::new(type_con("I64", span)), span,
             }, span,
         })], span,
@@ -199,7 +200,6 @@ fn collect(decl: &Decl, inherited: &[Attribute], order: &mut Vec<String>, declar
             let mut all = inherited.to_vec(); all.extend_from_slice(attrs);
             collect(inner, &all, order, declarations);
         }
-        Decl::Conditional { inner, .. } => collect(inner, inherited, order, declarations),
         Decl::ValueSig { name, .. } => {
             let info = declarations.entry(name.text.clone()).or_insert_with(|| { order.push(name.text.clone()); Discovery::default() });
             info.span = Some(name.span);
@@ -293,22 +293,22 @@ fn var(text: &str, span: Span) -> Term { qualified_var("", text, span) }
 fn qualified_var(owner: &str, text: &str, span: Span) -> Term { Term::Var(VarPath { quals: if owner.is_empty() { Vec::new() } else { owner.split('.').map(|s| name(s, span)).collect() }, name: name(text, span) }) }
 fn apply(head: Term, args: Vec<Term>, span: Span) -> Term { Term::App(Box::new(head), args, span) }
 fn int(value: i64, span: Span) -> Term { Term::Ann(Box::new(Term::Int(value.to_string(), span)), Box::new(type_con("Int", span)), span) }
-fn alt(pat: Pat, body: Term, span: Span) -> Alt { Alt { attrs: Vec::new(), pat, guard: None, guard_attrs: Vec::new(), body, span } }
+fn alt(pat: Pat, body: Term, span: Span) -> Alt { Alt::Arm(AltArm { attrs: Vec::new(), pat, guard: None, guard_attrs: Vec::new(), body, span }) }
 fn con_pat(alias: &str, constructor: &str, args: Vec<Pat>, span: Span) -> Pat { Pat::Con(path(&format!("{alias}.{constructor}"), span), args, span) }
 fn equation(text: &str, pats: Vec<Pat>, body: Term, span: Span) -> Decl { Decl::Equation { modifier: None, eq: std::sync::Arc::new(Equation { attrs: Vec::new(), name: name(text, span), pats, guard: None, body, locals: Vec::new(), span }) } }
 fn signature(text: &str, scheme: Scheme, span: Span) -> Decl {
     let mut ty = Type::Elaborated(Box::new(Scheme::mono(scheme.ty)), span);
     if !scheme.ctx.is_empty() {
         let obligations = scheme.ctx.into_iter().map(|(binder, class)| Oblig::Class(Constraint {
-            name: name(&binder, span), class: path(&class.class, span),
+            name: Some(name(&binder, span)), class: path(&class.class, span),
             args: class.args.into_iter().map(|arg| Type::Elaborated(Box::new(Scheme::mono(arg)), span)).collect(), span,
         })).collect();
-        ty = Type::Using(obligations, Box::new(ty), span);
+        ty = Type::Constraint(obligations, Box::new(ty), span);
     }
     if !scheme.region_params.is_empty() {
-        ty = Type::Forall(scheme.region_params.iter().map(|region| TypeBinder { name: name(region, span), ann: Some(type_con("Region", span)), implicit: false }).collect(), Box::new(ty), span);
+        ty = Type::Forall(scheme.region_params.iter().map(|region| TypeBinder { name: name(region, span), ann: Some(type_con("Region", span)), specificity: Specificity::Specified }).collect(), Box::new(ty), span);
     }
-    Decl::ValueSig { name: name(text, span), modifier: None, owned_attrs: Vec::new(), ty, span }
+    Decl::ValueSig { name: name(text, span), modifier: None, ty, span }
 }
 fn adapter_effect(scheme: &Scheme, reporting: bool) -> EffRow {
     let row = match &scheme.ty {
@@ -338,7 +338,7 @@ fn check_scheme(list: bool) -> Scheme {
     scheme.ty = Ty::fun_mult(domain, Mult::Many, EffRow::closed(vec![EffLabel::with_arg("IO", "mutation-r")]), Ty::Int);
     scheme
 }
-fn import(owner: &str, alias: &str, span: Span) -> Import { Import { path: path(owner, span), alias: Some(name(alias, span)), stage: false, args: Vec::new(), members: Vec::new(), hidden: Vec::new(), when: Vec::new(), span } }
+fn import(owner: &str, alias: &str, span: Span) -> Import { Import { path: ModPath { segments: path(owner, span).segments }, alias: Some(name(alias, span)), args: Vec::new(), members: Vec::new(), hidden: Vec::new(), span } }
 fn add_import(module: &mut Module, import: Import) {
     module.decls.push(Decl::Import(import.clone()));
     module.imports.push(import);

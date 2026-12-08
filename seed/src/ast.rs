@@ -220,7 +220,24 @@ impl ResolvedName {
     pub fn name(&self) -> &str { &self.name }
 }
 
-/// `con_id { "." con_id }`.
+/// `seg { "/" seg }`: a slash-separated module path (`data/list`, `Crypto/Tls`).
+#[derive(Clone, Debug)]
+pub struct ModPath {
+    pub segments: Vec<Name>,
+}
+
+impl ModPath {
+    pub fn span(&self) -> Span {
+        self.segments[0].span
+    }
+
+    /// `data/list` -> `["data", "list"]`.
+    pub fn parts(&self) -> Vec<&str> {
+        self.segments.iter().map(|s| s.text.as_str()).collect()
+    }
+}
+
+/// `{ mod_seg "/" } con_id`.
 #[derive(Clone, Debug)]
 pub struct ConPath {
     pub segments: Vec<Name>,
@@ -231,13 +248,13 @@ impl ConPath {
         self.segments[0].span
     }
 
-    /// `Foo.Bar` -> ["Foo", "Bar"].
+    /// `data/list/List` -> ["data", "list", "List"].
     pub fn parts(&self) -> Vec<&str> {
         self.segments.iter().map(|s| s.text.as_str()).collect()
     }
 }
 
-/// `{ con_id "." } var_id`.
+/// `{ mod_seg "/" } var_id`.
 #[derive(Clone, Debug)]
 pub struct VarPath {
     pub quals: Vec<Name>,
@@ -264,33 +281,44 @@ pub struct EffectRow {
     pub span: Span,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Specificity {
+    Specified,
+    Inferred,
+}
+
 #[derive(Clone, Debug)]
 pub struct TypeBinder {
     pub name: Name,
-    /// Optional kind or domain annotation, as in `(a :: Type)`.
+    /// Optional kind or domain annotation, as in `(a: Type)` or `{k: Type}`.
     pub ann: Option<Type>,
-    pub implicit: bool,
+    pub specificity: Specificity,
 }
 
-/// `using (x :: Cls t, ...)`.
+impl TypeBinder {
+    pub fn is_inferred(&self) -> bool {
+        self.specificity == Specificity::Inferred
+    }
+}
+
+/// `Cls t` or `(r: Cls t)` in a `=>` constraint prefix.
 #[derive(Clone, Debug)]
 pub struct Constraint {
-    pub name: Name,
+    pub name: Option<Name>,
     pub class: ConPath,
     pub args: Vec<Type>,
     pub span: Span,
 }
 
-/// One item of a `using (...)` clause (refinement types design,
-/// "instance heads at refinements"): a class constraint (`x :: Cls t`),
-/// a refinement obligation (a decidable predicate over the carrier
-/// values: `Ordered xs`, `length xs > 1`, `Sorted xs`), or the generic
-/// transfer's preservation obligation (`Preserves (<>) p`).
+/// One item of a `=>` constraint prefix: a class constraint (`Cls t` or
+/// `r: Cls t`), a refinement obligation (`Ordered xs`, `length xs > 1`),
+/// or a preservation obligation (`Preserves (<>) p`).
 #[derive(Clone, Debug)]
 pub enum Oblig {
     Class(Constraint),
     Pred(Type),
     Preserves { method: Name, pred: Type, span: Span },
+    Splice(Box<Term>, Span),
 }
 
 impl Oblig {
@@ -298,71 +326,68 @@ impl Oblig {
         match self {
             Oblig::Class(c) => c.span,
             Oblig::Pred(t) => t.span(),
-            Oblig::Preserves { span, .. } => *span,
+            Oblig::Preserves { span, .. } | Oblig::Splice(_, span) => *span,
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub enum Type {
-    /// A native macro's instantiated `Code` result expectation. This is not
-    /// source syntax or proof of the body's type: the ordinary annotation
-    /// checker must check the expanded term against it. Checked nominal and
-    /// lexical identities must not be resolved again by printed spelling.
+    /// A native macro's instantiated `Code` result expectation.
     Elaborated(Box<crate::types::Scheme>, Span),
     /// An already checked term operand used by the shared index converter.
-    /// This internal leaf preserves an explicit carrier without printing and
-    /// reparsing the term. It is never accepted by the source parser.
     IndexOperand(Box<crate::types::ITerm>, Box<crate::types::Ty>, Span),
     /// A term annotation deferred until its surrounding index binders exist.
-    /// Internal bridge syntax only; the source parser cannot create it.
     IndexAnnotated(Box<Type>, Box<Type>, Span),
-    /// `Int`, `Bool`, `T`, `M.T`.
+    /// `Int`, `Bool`, `T`, `data/list/List`.
     Con(ConPath, Span),
     /// Type variable `a`.
     Var(Name, Span),
     /// Type application `F a`.
     App(Box<Type>, Box<Type>, Span),
-    /// `Thunk {e}` / `Lazy {e}`: an effect row used as a type argument.
-    AppRow(Box<Type>, Box<EffectRow>, Span),
-    /// `a -> b` with optional multiplicity and effect row.
+    /// `[E] T` or `[] T`: computation type carrying an effect row.
+    Comp(EffectRow, Box<Type>, Span),
+    /// `a -> b` with optional multiplicity.
     Fun {
         arg: Box<Type>,
         mult: Option<Box<Name>>,
-        eff: Option<Box<EffectRow>>,
         res: Box<Type>,
         span: Span,
     },
-    /// `forall a b. t`.
+    /// `forall a {k}. t`.
     Forall(Vec<TypeBinder>, Box<Type>, Span),
-    /// `using (...) => t`.
-    Using(Vec<Oblig>, Box<Type>, Span),
-    /// Dependent function `(x :: A) -> B` with optional multiplicity and
-    /// effect row.
-    DepFun(Name, Box<Type>, Option<Box<Name>>, Option<Box<EffectRow>>, Box<Type>, Span),
-    /// Dependent pair `Sigma (n :: A). B`.
+    /// `C => t` / `(C1, C2) => t` / `(r: Read a) => t`.
+    Constraint(Vec<Oblig>, Box<Type>, Span),
+    /// `$(#constraints cs) => t`: spliced constraint prefix inside a quotation.
+    SpliceConstraint(Box<Term>, Box<Type>, Span),
+    /// `$(term)`: spliced type node inside a quotation.
+    Splice(Box<Term>, Span),
+    /// Dependent function `(x: A) -> B` with optional multiplicity.
+    DepFun(Name, Box<Type>, Option<Box<Name>>, Box<Type>, Span),
+    /// `{ x: T | P }`: inline refinement type.
+    Refine {
+        binder: Name,
+        base: Box<Type>,
+        pred: Box<Type>,
+        span: Span,
+    },
+    /// Dependent pair `Sigma (n: A). B`.
     Sigma(Name, Box<Type>, Box<Type>, Span),
-    /// Existential proposition `exists (n :: A). P` in `Prop`.
+    /// Existential proposition `exists (n: A). P` in `Prop`.
     Exists(Name, Box<Type>, Box<Type>, Span),
-    /// `\x -> t` in an index position: an index-level function value
-    /// (`List.map (\x -> f (g x)) xs`), a lambda over index values.
+    /// `\x -> t` in an index position.
     Lam(Name, Box<Type>, Span),
     /// Unit type `()`.
     Unit(Span),
-    /// Tuple type `(T1, ..., Tn)`, n >= 2. This extends the draft EBNF type
-    /// grammar, which has tuple expressions but no tuple types (decision D1
-    /// in `compiler/CONFORMANCE.md`).
+    /// Tuple type `(T1, ..., Tn)`, n >= 2.
     Tuple(Vec<Type>, Span),
-    /// Type-level list literal `[T1, ..., Tn]` or `[]`, desugared to promoted
-    /// `Cons` / `Nil` data constructors (e.g. `NDArray [(10, I32), (20, I32)]`).
+    /// Type-level list literal `[T1, ..., Tn]` or `[]`.
     List(Vec<Type>, Span),
-    /// Infix chain awaiting fixity resolution (`n + 1` in an index
-    /// position, `length bytes <= limit` in a proposition), resolved by the
-    /// fixity pass into nested `App` spines over the operator names.
+    /// Infix chain awaiting fixity resolution.
     Infix(Vec<Type>, Vec<Name>, Span),
-    /// A numeral in index or promoted-literal position (`Vec 0 a`, `(10, I32)`).
+    /// A numeral in index or promoted-literal position.
     Num(String, Span),
-    /// A type-level string literal (`"batch"`, `"height"`).
+    /// A type-level string literal.
     StrLit(String, Span),
     /// Explicit representation selection (`List Bool via Dense`).
     Via(Box<Type>, ConPath, Span),
@@ -379,11 +404,14 @@ impl Type {
             | Type::Con(_, s)
             | Type::Var(_, s)
             | Type::App(_, _, s)
-            | Type::AppRow(_, _, s)
+            | Type::Comp(_, _, s)
             | Type::Fun { span: s, .. }
             | Type::Forall(_, _, s)
-            | Type::Using(_, _, s)
-            | Type::DepFun(_, _, _, _, _, s)
+            | Type::Constraint(_, _, s)
+            | Type::SpliceConstraint(_, _, s)
+            | Type::Splice(_, s)
+            | Type::DepFun(_, _, _, _, s)
+            | Type::Refine { span: s, .. }
             | Type::Sigma(_, _, _, s)
             | Type::Exists(_, _, _, s)
             | Type::Lam(_, _, s)
@@ -423,8 +451,20 @@ pub enum Pat {
     List(Vec<Pat>, Span),
     /// `p1 : p2`, right-associative list cons pattern.
     Cons(Box<Pat>, Box<Pat>, Span),
-    /// `R { x = p, ... }`, a constructor pattern with named fields.
-    Record(ConPath, Vec<(Name, Pat)>, Span),
+    /// `R { x, y = p, $(#fields fs), .. }`, a constructor pattern with named/punned fields, field splices, and optional `..` rest.
+    Record {
+        con: ConPath,
+        fields: Vec<PatRecordField>,
+        rest: bool,
+        span: Span,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum PatRecordField {
+    Field(Name, Option<Pat>),
+    /// `$(#fields fs)` inside a record pattern quotation.
+    Splice(Box<Term>, Span),
 }
 
 impl Pat {
@@ -439,7 +479,7 @@ impl Pat {
             | Pat::Tuple(_, s)
             | Pat::List(_, s)
             | Pat::Cons(_, _, s)
-            | Pat::Record(_, _, s) => *s,
+            | Pat::Record { span: s, .. } => *s,
         }
     }
 }
@@ -467,22 +507,50 @@ pub fn negate_float_literal(raw: &str) -> String {
 }
 
 #[derive(Clone, Debug)]
-pub struct Alt {
-    /// `#[...]` attributes before the pattern (attribute annotations
-    /// specification section 1.1: `case` alternatives).
+pub struct AltArm {
+    /// `#[...]` attributes before the pattern.
     pub attrs: Vec<Attribute>,
     pub pat: Pat,
     pub guard: Option<crate::ast::Term>,
-    /// `#[...]` attributes after `|`, before the guard expression
-    /// (attribute annotations specification section 1.1: guards).
+    /// `#[...]` attributes after `|`, before the guard expression.
     pub guard_attrs: Vec<Attribute>,
     pub body: crate::ast::Term,
     pub span: Span,
 }
 
 #[derive(Clone, Debug)]
+pub enum Alt {
+    Arm(AltArm),
+    /// `$(#alts e)` inside a `case` quotation.
+    Splice(Box<Term>, Span),
+}
+
+impl Alt {
+    pub fn span(&self) -> Span {
+        match self {
+            Alt::Arm(a) => a.span,
+            Alt::Splice(_, s) => *s,
+        }
+    }
+
+    pub fn as_arm(&self) -> Option<&AltArm> {
+        match self {
+            Alt::Arm(a) => Some(a),
+            Alt::Splice(..) => None,
+        }
+    }
+
+    pub fn as_arm_mut(&mut self) -> Option<&mut AltArm> {
+        match self {
+            Alt::Arm(a) => Some(a),
+            Alt::Splice(..) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum LocalDecl {
-    /// `name :: ty`.
+    /// `name: ty`.
     Sig { name: Name, ty: Type, span: Span },
     /// `name pats = body`.
     Eq { name: Name, pats: Vec<Pat>, body: Term, span: Span },
@@ -542,8 +610,7 @@ impl TokenTree {
                 crate::lexer::Tok::LParen
                 | crate::lexer::Tok::LBracket
                 | crate::lexer::Tok::LBrace
-                | crate::lexer::Tok::LQuote
-                | crate::lexer::Tok::DollarParen => depth += 1,
+                | crate::lexer::Tok::LQuote => depth += 1,
                 crate::lexer::Tok::RParen
                 | crate::lexer::Tok::RBracket
                 | crate::lexer::Tok::RBrace
@@ -571,9 +638,7 @@ impl TokenTree {
     }
 }
 
-/// One `#[name(args)]` attribute (attribute annotations specification,
-/// section 1). `args` holds the raw argument text: the contents of the
-/// parentheses, or the `= literal` tail of the named form.
+/// One `#[name(args)]` or `#![name(args)]` attribute.
 #[derive(Clone, Debug)]
 pub struct Attribute {
     /// The dotted attribute name (`repr`, `meta`, ...).
@@ -593,16 +658,16 @@ impl Attribute {
     }
 }
 
-/// One statement of a `do` block: `pat <- term`, `let` bindings, or a
-/// bare `term`.
+/// One statement of a `do` block: `pat <- term`, `pat <-? term`, `let`
+/// bindings, `$(#stmts e)`, or a bare `term`.
 #[derive(Clone, Debug)]
 pub enum DoStmt {
-    Bind { pat: Pat, term: Term, span: Span },
-    /// `let` with a whole local block: one pure binding group ("`let`
-    /// remains pure and strict in either interpretation"; the surface
-    /// EBNF `do_statement = "let", local_block`).
+    Bind { pat: Pat, term: Term, fallible: bool, span: Span },
+    /// `let` with a whole local block.
     Let { decls: Vec<LocalDecl>, span: Span },
     Expr { term: Term, span: Span },
+    /// `$(#stmts e)` inside a `do` quotation.
+    Splice { body: Term, span: Span },
 }
 
 /// The sequencing-provider method a `do` block desugars through
@@ -625,9 +690,8 @@ pub struct OpClause {
     pub span: Span,
 }
 
-/// `handler Effect [r] where { return p -> e; op ... -> e }`, a handler
-/// value: a return clause plus one clause per operation of the effect
-/// (design section 3).
+/// `handler Effect [r] { [return p -> e;] op ... -> e }` or inline
+/// `handle body with Effect [r] ...`.
 #[derive(Clone, Debug)]
 pub struct HandlerExpr {
     pub effect: ConPath,
@@ -635,27 +699,123 @@ pub struct HandlerExpr {
     pub region: Option<Name>,
     /// The type argument of a type-parameterized label like `Throw ParseErr`.
     pub type_arg: Option<Type>,
-    pub ret_pat: Pat,
-    pub ret_body: Term,
+    pub ret_clause: Option<(Pat, Term)>,
     pub clauses: Vec<OpClause>,
     pub span: Span,
+}
+
+/// One segment of a native optic literal (`.field`, `.Ctor`, `.[]`, `.[k]`,
+/// or incomplete `.` for IDE completion) or a deep record-update path.
+#[derive(Clone, Debug)]
+pub enum OpticSeg {
+    Field(Name),
+    Ctor(Name),
+    Each(Span),
+    Ix(Box<Term>, Span),
+    Incomplete(Span),
+}
+
+impl OpticSeg {
+    pub fn span(&self) -> Span {
+        match self {
+            OpticSeg::Field(n) | OpticSeg::Ctor(n) => n.span,
+            OpticSeg::Each(s) | OpticSeg::Ix(_, s) | OpticSeg::Incomplete(s) => *s,
+        }
+    }
+}
+
+/// One entry in a record construction or deep record update (`x`, `x = e`, `a.b = e`, or `$(#fields fs)`).
+#[derive(Clone, Debug)]
+pub enum RecordFieldInit {
+    Field {
+        path: Vec<OpticSeg>,
+        /// `None` denotes a field pun (`R { x }`), `Some(v)` an explicit assignment (`x = v` or `a.b = v`).
+        value: Option<Term>,
+        span: Span,
+    },
+    /// `$(#fields fs)` inside a record literal or update quotation.
+    Splice(Box<Term>, Span),
+}
+
+impl RecordFieldInit {
+    pub fn span(&self) -> Span {
+        match self {
+            RecordFieldInit::Field { span, .. } | RecordFieldInit::Splice(_, span) => *span,
+        }
+    }
+}
+
+/// An explicit type application argument (`@T`, `@_`).
+#[derive(Clone, Debug)]
+pub enum TypeArg {
+    Ty(Type),
+    Wild(Span),
+}
+
+impl TypeArg {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeArg::Ty(t) => t.span(),
+            TypeArg::Wild(s) => *s,
+        }
+    }
+}
+
+/// The kind of block quotation (`quote-decls`, `quote-type`, `quote-instance`, `quote-value`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuoteKind {
+    Decls,
+    Type,
+    Instance,
+    Value,
+}
+
+#[derive(Clone, Debug)]
+pub enum QuoteBody {
+    Decls(Vec<Decl>),
+    Type(Box<Type>),
+    Instance(Box<InstDecl>),
+    Value(Box<Term>),
+}
+
+/// The slot kind of a structural splice `$(...)` or `$(#kind ...)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpliceKind {
+    Term,
+    Constraints,
+    Alts,
+    Fields,
+    Stmts,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableScope {
+    Local,
+    Package,
+    World,
+}
+
+#[derive(Clone, Debug)]
+pub struct TableRef {
+    pub scope: Option<TableScope>,
+    pub path: ConPath,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum TableQueryKind {
+    Keyed(Vec<RecordFieldInit>),
+    LatticeIndex(Vec<Term>),
 }
 
 #[derive(Clone, Debug)]
 pub enum Term {
     Var(VarPath),
     Con(ConPath),
-    /// Integer literal: the decimal digit string, with a leading `-` for
-    /// a signed literal (`-42`) or a folded pattern negation (same form
-    /// as [`Pat::Int`]).
     Int(String, Span),
-    /// Floating-point literal: decimal/scientific string, with an optional
-    /// leading `-`; elaborated polymorphically to `F32` or `F64` (default `F64`).
     Float(String, Span),
     Str(String, Span),
     Char(String, Span),
-    /// `'name` in expression position: the interned `Sym` constant of
-    /// the spelling (primitive types specification section 9).
     Sym(String, Span),
     Unit(Span),
     Hole(Span),
@@ -663,18 +823,11 @@ pub enum Term {
     App(Box<Term>, Vec<Term>, Span),
     /// `\p1 .. pn -> body`.
     Lam(Vec<Pat>, Box<Term>, Span),
-    /// `let block in body`: a sequential binding group (later bindings
-    /// see earlier ones).
+    /// `let block in body`: a sequential binding group.
     Let(Vec<LocalDecl>, Box<Term>, Span),
-    /// `letrec block in body`: a recursive binding group; recursive
-    /// occurrences need a guard (surface grammar local amendments
-    /// section 9).
+    /// `letrec block in body`: a recursive binding group.
     Letrec(Vec<LocalDecl>, Box<Term>, Span),
-    /// `if [cond attrs] c then [then attrs] t else [else attrs] e`. The
-    /// condition-position attributes annotate the true branch and
-    /// complete the decision point's weight pair for the false branch
-    /// (attribute annotations specification sections 1.1 and 2.1); the
-    /// branch-position attributes annotate their branch directly.
+    /// `if [cond attrs] c then [then attrs] t else [else attrs] e`.
     If {
         cond: Box<Term>,
         then: Box<Term>,
@@ -686,10 +839,9 @@ pub enum Term {
     },
     /// `case scrut of { alts }`.
     Case(Box<Term>, Vec<Alt>, Span),
-    /// `e :: ty`.
+    /// `e: ty`.
     Ann(Box<Term>, Box<Type>, Span),
-    /// Infix chain awaiting fixity resolution: `terms` and `ops` interleave,
-    /// `terms.len() == ops.len() + 1`.
+    /// Infix chain awaiting fixity resolution.
     Infix(Vec<Term>, Vec<Name>, Span),
     /// Prefix negation.
     Neg(Box<Term>, Span),
@@ -697,65 +849,68 @@ pub enum Term {
     Tuple(Vec<Term>, Span),
     /// `[e1, ..., en]`; empty is `Nil`.
     List(Vec<Term>, Span),
-    /// `{k1 => v1, ...}`, the map literal (surface grammar local
-    /// amendments section 10); empty is the empty map.
+    /// `{k1 => v1, ...}`, the map literal.
     Map(Vec<(Term, Term)>, Span),
-    /// `[e1..e3]` and `[e1, e2 .. e3]`, the range literal: an
-    /// enumeration from `e1` (stepping to `e2`, default step one) to
-    /// `e3` inclusive, through the `Enum` class (Data.Enum).
+    /// `[e1..e3]` and `[e1, e2 .. e3]`.
     Range(Box<Term>, Option<Box<Term>>, Box<Term>, Span),
     /// `e.x`, field projection.
     Proj(Box<Term>, Name, Span),
-    /// `R { x = e, ... }`, record construction with named fields.
-    Record(ConPath, Vec<(Name, Term)>, Span),
-    /// `do { stmts }`, sequencing through the selected provider.
-    Do(Vec<DoStmt>, Span),
-    /// `handle e with h`.
+    /// `e.$(expr)`, dynamic field projection splice inside quotations.
+    ProjSplice {
+        base: Box<Term>,
+        field_expr: Box<Term>,
+        span: Span,
+    },
+    /// `.field.Ctor.[].[k]`: first-class native optic literal.
+    Optic(Vec<OpticSeg>, Span),
+    /// `R { ..spread, x, a.b = e }` or `e { a.b = e }`: record construction / deep update.
+    Record {
+        con: Option<ConPath>,
+        spread: Option<Box<Term>>,
+        fields: Vec<RecordFieldInit>,
+        span: Span,
+    },
+    /// `do [(Provider)] { stmts }`.
+    Do {
+        provider: Option<ConPath>,
+        stmts: Vec<DoStmt>,
+        span: Span,
+    },
+    /// `handle e with h` (or inline `handle e with Eff ...`).
     Handle(Box<Term>, Box<Term>, Span),
-    /// `handler L where { ... }`, a handler value.
+    /// `handler L { ... }`, a handler value.
     Handler(Box<HandlerExpr>),
     /// `with (x = e) in body`, a lexical capability supply.
     With { name: Name, value: Box<Term>, body: Box<Term>, span: Span },
     /// `with (T via Inst) in body`, a lexical representation selection.
     WithRepr { ty: Box<Type>, inst: ConPath, body: Box<Term>, span: Span },
+    /// `f @T` or `f @_`: explicit type application.
+    TypeApp(Box<Term>, TypeArg, Span),
     /// `f @{x = e, ...}`, explicit capability supplies at a call.
     CapApply { head: Box<Term>, supplies: Vec<(Name, Term)>, span: Span },
-    /// The selected sequencing provider's `pure`/`bind` method, built by
-    /// `do` desugaring (never produced by the parser).
+    /// The selected sequencing provider's `pure`/`bind` method.
     SeqOp(SeqKind, Span),
-    /// Elaborate the body in the enclosing continuation-passing context
-    /// (built by handler elaboration; never produced by the parser).
+    /// Elaborate the body in the enclosing continuation-passing context.
     CpsWrap(Box<Term>, Span),
-    /// `[| e |]`: a typed quotation, a `Code t` value built at compile
-    /// time from the template `e` (modules specification section 7).
+    /// `[| e |]`: a typed quotation.
     Quote { body: Box<Term>, span: Span },
-    /// `quoteDecls where { decls }`: a quotation of declarations, a
-    /// `Declarations` value whose expansion is checked under ordinary
-    /// rules (modules specification section 8).
-    QuoteDecls { decls: Vec<Decl>, span: Span },
-    /// `$( e )`: a typed hole in a quotation, filled at quote construction
-    /// with the `Code`/`Syntax` value of `e`.
-    Splice { body: Box<Term>, span: Span },
-    /// `m!(tokens)`: a macro invocation with a balanced token tree
-    /// argument (grammar: `macro_call`). In compile-time code it applies
-    /// the macro to `Syntax` values; in runtime code it expands in place.
+    /// `quote-decls`, `quote-type`, `quote-instance`, or `quote-value` block.
+    QuoteBlock { kind: QuoteKind, body: QuoteBody, span: Span },
+    /// `$( e )` or `$(#kind e)`: a typed structural splice inside a quotation.
+    Splice { kind: SpliceKind, body: Box<Term>, span: Span },
+    /// `m!(tokens)`: a macro invocation with a balanced token tree argument.
     MacroCall { path: Box<VarPath>, args: Box<TokenTree>, span: Span },
-    /// A template hole standing for a spliced value (elaboration of
-    /// quotations; never produced by the parser).
-    SpliceHole { idx: usize, span: Span },
-    /// `forget p from e` / `forget [p1, p2] from e` (refinement types
-    /// design, "partial weakening"): the value at its refinement's
-    /// predicate minus the named top-level conjuncts, at zero runtime
-    /// cost (the dropped evidence is simply no longer required).
+    /// A template hole standing for a spliced value.
+    SpliceHole { kind: SpliceKind, idx: usize, span: Span },
+    /// `Table { k = v }` or `Lattice[k]` relational query expression.
+    TableQuery { table: TableRef, kind: TableQueryKind, span: Span },
+    /// `forget p from e` / `forget [p1, p2] from e`.
     Forget {
-        /// The named conjuncts being given up (a predicate or a list).
         atoms: Vec<Type>,
         value: Box<Term>,
         span: Span,
     },
-    /// `narrow e to T with w` (refinement types design, "narrowings"):
-    /// the checked strengthening cast along the refinement lattice,
-    /// carrying a `Dec` of the stronger predicate.
+    /// `narrow e to T with w`.
     Narrow {
         value: Box<Term>,
         target: Box<Type>,
@@ -791,19 +946,23 @@ impl Term {
             | Term::Map(_, s)
             | Term::Range(_, _, _, s)
             | Term::Proj(_, _, s)
-            | Term::Record(_, _, s)
-            | Term::Do(_, s)
+            | Term::ProjSplice { span: s, .. }
+            | Term::Optic(_, s)
+            | Term::Record { span: s, .. }
+            | Term::Do { span: s, .. }
             | Term::Handle(_, _, s)
             | Term::With { span: s, .. }
             | Term::WithRepr { span: s, .. }
+            | Term::TypeApp(_, _, s)
             | Term::CapApply { span: s, .. }
             | Term::SeqOp(_, s)
             | Term::CpsWrap(_, s)
             | Term::Quote { span: s, .. }
-            | Term::QuoteDecls { span: s, .. }
+            | Term::QuoteBlock { span: s, .. }
             | Term::Splice { span: s, .. }
             | Term::MacroCall { span: s, .. }
-            | Term::SpliceHole { span: s, .. } => *s,
+            | Term::SpliceHole { span: s, .. }
+            | Term::TableQuery { span: s, .. } => *s,
             Term::Handler(h) => h.span,
         }
     }
@@ -812,10 +971,80 @@ impl Term {
 // Structural annotation traversal deliberately leaves names and lexical
 // scopes alone. In particular, copying checked metadata must not run the
 // quotation hygiene walk again and allocate new source binding handles.
+fn visit_effect_row_types(row: &mut EffectRow, visit: &mut impl FnMut(&mut Type)) {
+    for ty in row.label_tys.iter_mut().flatten() {
+        ty.visit_mut(visit);
+    }
+}
+
+fn visit_optic_segs_types_mut(segs: &mut [OpticSeg], visit: &mut impl FnMut(&mut Type)) {
+    for seg in segs {
+        if let OpticSeg::Ix(idx, _) = seg {
+            idx.visit_types_mut(visit);
+        }
+    }
+}
+
+fn visit_field_inits_types_mut(fields: &mut [RecordFieldInit], visit: &mut impl FnMut(&mut Type)) {
+    for field in fields {
+        match field {
+            RecordFieldInit::Field { path, value, .. } => {
+                visit_optic_segs_types_mut(path, visit);
+                if let Some(value) = value {
+                    value.visit_types_mut(visit);
+                }
+            }
+            RecordFieldInit::Splice(tm, _) => tm.visit_types_mut(visit),
+        }
+    }
+}
+
+fn visit_pat_types_mut(pat: &mut Pat, visit: &mut impl FnMut(&mut Type)) {
+    match pat {
+        Pat::Con(_, ps, _) | Pat::Tuple(ps, _) | Pat::List(ps, _) => {
+            for p in ps {
+                visit_pat_types_mut(p, visit);
+            }
+        }
+        Pat::As(_, inner, _) => visit_pat_types_mut(inner, visit),
+        Pat::Cons(h, t, _) => {
+            visit_pat_types_mut(h, visit);
+            visit_pat_types_mut(t, visit);
+        }
+        Pat::Record { fields, .. } => {
+            for f in fields {
+                match f {
+                    PatRecordField::Field(_, Some(p)) => visit_pat_types_mut(p, visit),
+                    PatRecordField::Field(_, None) => {}
+                    PatRecordField::Splice(tm, _) => tm.visit_types_mut(visit),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn visit_field_decls_types_mut(fields: &mut [FieldDecl], visit: &mut impl FnMut(&mut Type)) {
+    for field in fields {
+        match field {
+            FieldDecl::Field(f) => f.ty.visit_mut(visit),
+            FieldDecl::Splice(tm, _) => tm.visit_types_mut(visit),
+        }
+    }
+}
+
+fn visit_deriving_types_mut(deriving: &mut [DerivingItem], visit: &mut impl FnMut(&mut Type)) {
+    for item in deriving {
+        if let Some(strategy) = &mut item.strategy {
+            strategy.visit_types_mut(visit);
+        }
+    }
+}
+
 impl Type {
     pub fn visit_mut(&mut self, visit: &mut impl FnMut(&mut Type)) {
         match self {
-            Type::App(a, b, _) | Type::IndexAnnotated(a, b, _) | Type::DepFun(_, a, _, _, b, _) | Type::Sigma(_, a, b, _) | Type::Exists(_, a, b, _) => {
+            Type::App(a, b, _) | Type::IndexAnnotated(a, b, _) | Type::DepFun(_, a, _, b, _) | Type::Sigma(_, a, b, _) | Type::Exists(_, a, b, _) => {
                 a.visit_mut(visit);
                 b.visit_mut(visit);
             }
@@ -823,14 +1052,29 @@ impl Type {
                 arg.visit_mut(visit);
                 res.visit_mut(visit);
             }
-            Type::AppRow(body, _, _) | Type::Lam(_, body, _) | Type::Via(body, _, _) | Type::Proj(body, _, _) => body.visit_mut(visit),
+            Type::Comp(row, body, _) => {
+                visit_effect_row_types(row, visit);
+                body.visit_mut(visit);
+            }
+            Type::Lam(_, body, _) | Type::Via(body, _, _) | Type::Proj(body, _, _) => body.visit_mut(visit),
             Type::Forall(binders, body, _) => {
                 visit_binder_types(binders, visit);
                 body.visit_mut(visit);
             }
-            Type::Using(obligations, body, _) => {
+            Type::Constraint(obligations, body, _) => {
                 visit_obligation_types(obligations, visit);
                 body.visit_mut(visit);
+            }
+            Type::SpliceConstraint(tm, body, _) => {
+                tm.visit_types_mut(visit);
+                body.visit_mut(visit);
+            }
+            Type::Splice(tm, _) => {
+                tm.visit_types_mut(visit);
+            }
+            Type::Refine { base, pred, .. } => {
+                base.visit_mut(visit);
+                pred.visit_mut(visit);
             }
             Type::Tuple(types, _) | Type::List(types, _) | Type::Infix(types, _, _) => {
                 for ty in types { ty.visit_mut(visit); }
@@ -853,6 +1097,7 @@ fn visit_obligation_types(obligations: &mut [Oblig], visit: &mut impl FnMut(&mut
         match obligation {
             Oblig::Class(constraint) => for ty in &mut constraint.args { ty.visit_mut(visit); },
             Oblig::Pred(ty) | Oblig::Preserves { pred: ty, .. } => ty.visit_mut(visit),
+            Oblig::Splice(tm, _) => tm.visit_types_mut(visit),
         }
     }
 }
@@ -861,8 +1106,16 @@ impl LocalDecl {
     fn visit_types_mut(&mut self, visit: &mut impl FnMut(&mut Type)) {
         match self {
             LocalDecl::Sig { ty, .. } => ty.visit_mut(visit),
-            LocalDecl::Eq { body, .. } | LocalDecl::Bind { body, .. }
-            | LocalDecl::Lazy { body, .. } => body.visit_types_mut(visit),
+            LocalDecl::Eq { pats, body, .. } => {
+                for p in pats {
+                    visit_pat_types_mut(p, visit);
+                }
+                body.visit_types_mut(visit);
+            }
+            LocalDecl::Bind { pat, body, .. } | LocalDecl::Lazy { pat, body, .. } => {
+                visit_pat_types_mut(pat, visit);
+                body.visit_types_mut(visit);
+            }
         }
     }
 }
@@ -870,8 +1123,13 @@ impl LocalDecl {
 impl DoStmt {
     fn visit_types_mut(&mut self, visit: &mut impl FnMut(&mut Type)) {
         match self {
-            DoStmt::Bind { term, .. } | DoStmt::Expr { term, .. } => term.visit_types_mut(visit),
+            DoStmt::Bind { pat, term, .. } => {
+                visit_pat_types_mut(pat, visit);
+                term.visit_types_mut(visit);
+            }
+            DoStmt::Expr { term, .. } => term.visit_types_mut(visit),
             DoStmt::Let { decls, .. } => for declaration in decls { declaration.visit_types_mut(visit); },
+            DoStmt::Splice { body, .. } => body.visit_types_mut(visit),
         }
     }
 }
@@ -883,9 +1141,20 @@ impl Term {
                 head.visit_types_mut(visit);
                 for argument in arguments { argument.visit_types_mut(visit); }
             }
-            Term::Lam(_, body, _) | Term::Neg(body, _) | Term::Proj(body, _, _)
+            Term::Lam(pats, body, _) => {
+                for p in pats {
+                    visit_pat_types_mut(p, visit);
+                }
+                body.visit_types_mut(visit);
+            }
+            Term::Neg(body, _) | Term::Proj(body, _, _)
             | Term::CpsWrap(body, _) | Term::Quote { body, .. }
             | Term::Splice { body, .. } => body.visit_types_mut(visit),
+            Term::ProjSplice { base, field_expr, .. } => {
+                base.visit_types_mut(visit);
+                field_expr.visit_types_mut(visit);
+            }
+            Term::Optic(segs, _) => visit_optic_segs_types_mut(segs, visit),
             Term::Let(declarations, body, _) | Term::Letrec(declarations, body, _) => {
                 for declaration in declarations { declaration.visit_types_mut(visit); }
                 body.visit_types_mut(visit);
@@ -898,8 +1167,14 @@ impl Term {
             Term::Case(scrutinee, alternatives, _) => {
                 scrutinee.visit_types_mut(visit);
                 for alternative in alternatives {
-                    if let Some(guard) = &mut alternative.guard { guard.visit_types_mut(visit); }
-                    alternative.body.visit_types_mut(visit);
+                    match alternative {
+                        Alt::Arm(arm) => {
+                            visit_pat_types_mut(&mut arm.pat, visit);
+                            if let Some(guard) = &mut arm.guard { guard.visit_types_mut(visit); }
+                            arm.body.visit_types_mut(visit);
+                        }
+                        Alt::Splice(body, _) => body.visit_types_mut(visit),
+                    }
                 }
             }
             Term::Ann(body, annotation, _) => {
@@ -918,8 +1193,11 @@ impl Term {
                 if let Some(second) = second { second.visit_types_mut(visit); }
                 last.visit_types_mut(visit);
             }
-            Term::Record(_, fields, _) => for (_, value) in fields { value.visit_types_mut(visit); },
-            Term::Do(statements, _) => for statement in statements { statement.visit_types_mut(visit); },
+            Term::Record { spread, fields, .. } => {
+                if let Some(spread) = spread { spread.visit_types_mut(visit); }
+                visit_field_inits_types_mut(fields, visit);
+            }
+            Term::Do { stmts, .. } => for statement in stmts { statement.visit_types_mut(visit); },
             Term::Handle(body, handler, _) | Term::With { value: body, body: handler, .. } => {
                 body.visit_types_mut(visit);
                 handler.visit_types_mut(visit);
@@ -930,14 +1208,35 @@ impl Term {
             }
             Term::Handler(handler) => {
                 if let Some(ty) = &mut handler.type_arg { ty.visit_mut(visit); }
-                handler.ret_body.visit_types_mut(visit);
-                for clause in &mut handler.clauses { clause.body.visit_types_mut(visit); }
+                if let Some((ret_pat, ret_body)) = &mut handler.ret_clause {
+                    visit_pat_types_mut(ret_pat, visit);
+                    ret_body.visit_types_mut(visit);
+                }
+                for clause in &mut handler.clauses {
+                    for p in &mut clause.pats {
+                        visit_pat_types_mut(p, visit);
+                    }
+                    clause.body.visit_types_mut(visit);
+                }
+            }
+            Term::TypeApp(head, arg, _) => {
+                head.visit_types_mut(visit);
+                if let TypeArg::Ty(ty) = arg { ty.visit_mut(visit); }
             }
             Term::CapApply { head, supplies, .. } => {
                 head.visit_types_mut(visit);
                 for (_, value) in supplies { value.visit_types_mut(visit); }
             }
-            Term::QuoteDecls { decls, .. } => for declaration in decls { declaration.visit_types_mut(visit); },
+            Term::QuoteBlock { body, .. } => match body {
+                QuoteBody::Decls(decls) => for d in decls { d.visit_types_mut(visit); },
+                QuoteBody::Type(ty) => ty.visit_mut(visit),
+                QuoteBody::Instance(inst) => visit_inst_types_mut(inst, visit),
+                QuoteBody::Value(tm) => tm.visit_types_mut(visit),
+            },
+            Term::TableQuery { kind, .. } => match kind {
+                TableQueryKind::Keyed(fields) => visit_field_inits_types_mut(fields, visit),
+                TableQueryKind::LatticeIndex(keys) => for k in keys { k.visit_types_mut(visit); },
+            },
             Term::Forget { atoms, value, .. } => {
                 for atom in atoms { atom.visit_mut(visit); }
                 value.visit_types_mut(visit);
@@ -969,41 +1268,96 @@ impl Equation {
     }
 }
 
+fn visit_inst_types_mut(instance: &mut InstDecl, visit: &mut impl FnMut(&mut Type)) {
+    visit_obligation_types(&mut instance.ctx, visit);
+    instance.target.visit_mut(visit);
+    for equation in &mut instance.methods { equation.visit_types_mut(visit); }
+    for (_, ty) in &mut instance.method_sigs { ty.visit_mut(visit); }
+    for b in &mut instance.repr_builders { b.body.visit_types_mut(visit); }
+    for j in &mut instance.repr_justifies { j.proof.visit_types_mut(visit); }
+    for s in &mut instance.repr_specializes {
+        s.rhs.visit_types_mut(visit);
+        if let Some(j) = &mut s.justify { j.visit_types_mut(visit); }
+    }
+}
+
 impl Decl {
     pub fn visit_types_mut(&mut self, visit: &mut impl FnMut(&mut Type)) {
         match self {
+            Decl::Module(m) => {
+                for p in &mut m.params { p.ty.visit_mut(visit); }
+                for d in &mut m.decls { d.visit_types_mut(visit); }
+            }
             Decl::Signature(signature) => {
                 visit_binder_types(&mut signature.params, visit);
                 for declaration in &mut signature.member_decls { declaration.visit_types_mut(visit); }
                 for (_, ty) in signature.methods.iter_mut().chain(&mut signature.laws) { ty.visit_mut(visit); }
                 for equation in &mut signature.defaults { equation.visit_types_mut(visit); }
             }
-            Decl::Instance(instance) => {
-                visit_obligation_types(&mut instance.ctx, visit);
-                instance.target.visit_mut(visit);
-                for equation in &mut instance.methods { equation.visit_types_mut(visit); }
-                for (_, ty) in &mut instance.method_sigs { ty.visit_mut(visit); }
-                for b in &mut instance.repr_builders { b.body.visit_types_mut(visit); }
-                for j in &mut instance.repr_justifies { j.proof.visit_types_mut(visit); }
-                for s in &mut instance.repr_specializes {
-                    s.rhs.visit_types_mut(visit);
-                    if let Some(j) = &mut s.justify { j.visit_types_mut(visit); }
-                }
-            }
+            Decl::Instance(instance) => visit_inst_types_mut(instance, visit),
             Decl::Data(data) => {
                 visit_binder_types(&mut data.params, visit);
-                for constructor in &mut data.ctors { constructor.ty.visit_mut(visit); }
+                if let Some(k) = &mut data.kind { k.visit_mut(visit); }
+                match &mut data.body {
+                    DataBody::Ctors(ctors) => {
+                        for constructor in ctors { constructor.ty.visit_mut(visit); }
+                    }
+                    DataBody::Record { fields, .. } => visit_field_decls_types_mut(fields, visit),
+                }
+                visit_deriving_types_mut(&mut data.deriving, visit);
             }
-            Decl::Record(record) | Decl::Codata(record) => {
-                visit_binder_types(&mut record.params, visit);
-                for field in &mut record.fields { field.ty.visit_mut(visit); }
+            Decl::Codata(codata) => {
+                visit_binder_types(&mut codata.params, visit);
+                visit_field_decls_types_mut(&mut codata.fields, visit);
+                visit_deriving_types_mut(&mut codata.deriving, visit);
             }
+            Decl::TypeAlias(alias) => {
+                visit_binder_types(&mut alias.params, visit);
+                alias.rhs.visit_mut(visit);
+            }
+            Decl::OpenData(open) => {
+                visit_binder_types(&mut open.params, visit);
+                if let Some(k) = &mut open.kind { k.visit_mut(visit); }
+                for constructor in &mut open.ctors { constructor.ty.visit_mut(visit); }
+                visit_deriving_types_mut(&mut open.deriving, visit);
+            }
+            Decl::Extend(ext) => {
+                for constructor in &mut ext.ctors { constructor.ty.visit_mut(visit); }
+            }
+            Decl::Meta(meta) => match meta {
+                MetaDecl::Table { fields, .. } => visit_field_decls_types_mut(fields, visit),
+                MetaDecl::Lattice { params, ty, .. } => {
+                    visit_binder_types(params, visit);
+                    ty.visit_mut(visit);
+                }
+                MetaDecl::Attr { params, payload, .. } => {
+                    visit_binder_types(params, visit);
+                    if let Some(ty) = payload { ty.visit_mut(visit); }
+                }
+                MetaDecl::Rule { ty, body, .. } => {
+                    if let Some(ty) = ty { ty.visit_mut(visit); }
+                    body.visit_types_mut(visit);
+                }
+                MetaDecl::Lint { body, .. } | MetaDecl::Test { body, .. } => body.visit_types_mut(visit),
+                MetaDecl::FnSig { ty, .. } => ty.visit_mut(visit),
+                MetaDecl::FnEq { eq } => std::sync::Arc::make_mut(eq).visit_types_mut(visit),
+                MetaDecl::Fact { payload, .. } => match payload {
+                    FactPayload::Row(fields) => visit_field_inits_types_mut(fields, visit),
+                    FactPayload::LatticeCell { keys, value } => {
+                        for k in keys { k.visit_types_mut(visit); }
+                        value.visit_types_mut(visit);
+                    }
+                },
+                MetaDecl::UseMeta { args, .. } => {
+                    for arg in args { arg.visit_types_mut(visit); }
+                }
+                MetaDecl::Snapshot { options, source, .. } => {
+                    for (_, val) in options { val.visit_types_mut(visit); }
+                    if let Some(src) = source { src.visit_types_mut(visit); }
+                }
+            },
             Decl::ValueSig { ty, .. } => ty.visit_mut(visit),
             Decl::Equation { eq, .. } => std::sync::Arc::make_mut(eq).visit_types_mut(visit),
-            Decl::NameSpliced { name_tm, inner } => {
-                name_tm.visit_types_mut(visit);
-                inner.visit_types_mut(visit);
-            }
             Decl::Foreign(foreign) => foreign.ty.visit_mut(visit),
             Decl::Static(st) => st.ty.visit_mut(visit),
             Decl::Prim(primitive) => {
@@ -1014,11 +1368,6 @@ impl Decl {
                     if let Some(evidence) = &mut body.justify { evidence.visit_types_mut(visit); }
                     for usage in &mut body.uses { usage.ty.visit_mut(visit); }
                 }
-            }
-            Decl::Refine(refinement) => {
-                visit_binder_types(&mut refinement.params, visit);
-                refinement.base.visit_mut(visit);
-                refinement.pred.visit_mut(visit);
             }
             Decl::Prop(prop) => {
                 visit_binder_types(&mut prop.params, visit);
@@ -1042,62 +1391,18 @@ impl Decl {
                 }
                 ti.rhs.visit_mut(visit);
             }
-            Decl::DataFamily(df) => {
-                visit_binder_types(&mut df.params, visit);
-            }
-            Decl::DataInstance(di) => {
-                for arg in &mut di.lhs_args {
-                    arg.visit_mut(visit);
-                }
-                for ctor in &mut di.ctors {
-                    ctor.ty.visit_mut(visit);
-                }
-            }
             Decl::OpaqueType(opaque) => {
                 visit_binder_types(&mut opaque.params, visit);
                 opaque.kind.visit_mut(visit);
             }
             Decl::Effect(effect) => for (_, ty) in &mut effect.ops { ty.visit_mut(visit); },
             Decl::Attributed { inner, .. } => inner.visit_types_mut(visit),
-            Decl::Conditional { when, inner } => {
-                for clause in when { clause.visit_types_mut(visit); }
-                inner.visit_types_mut(visit);
-            }
-            Decl::Generate { stmts, .. } => for statement in stmts { statement.visit_types_mut(visit); },
-            Decl::Rewrite(rewrite) => {
-                visit_binder_types(&mut rewrite.binders, visit);
-                visit_obligation_types(&mut rewrite.ctx, visit);
-                rewrite.match_tm.visit_types_mut(visit);
-                rewrite.replace_tm.visit_types_mut(visit);
-                if let Some(condition) = &mut rewrite.require { condition.visit_types_mut(visit); }
-                rewrite.justify.visit_types_mut(visit);
-            }
-            Decl::Upgrade(upgrade) => {
-                if let Some(migration) = &mut upgrade.migrate { migration.visit_types_mut(visit); }
-                if let Some(relation) = &mut upgrade.related { relation.visit_types_mut(visit); }
-            }
             Decl::Machine(machine) => {
                 visit(&mut machine.state);
                 machine.init.visit_types_mut(visit);
                 if let Some(obs) = &mut machine.observe { obs.visit_types_mut(visit); }
             }
-            Decl::Refines(refines) => {
-                refines.view.visit_types_mut(visit);
-                if let Some(m) = &mut refines.measure { m.visit_types_mut(visit); }
-            }
-            Decl::Contract(contract) => for clause in &mut contract.clauses {
-                match clause {
-                    ContractClause::Formula { body, .. } | ContractClause::AssumeProp { body } => body.visit_types_mut(visit),
-                    ContractClause::LeadsTo { from, to, .. } => {
-                        from.visit_types_mut(visit);
-                        to.visit_types_mut(visit);
-                    }
-                    ContractClause::DeadlockFree { .. }
-                    | ContractClause::AssumeNamed { .. }
-                    | ContractClause::AssumeFair { .. } => {}
-                }
-            },
-            Decl::Import(..) | Decl::ImportData(..) | Decl::Export(..) | Decl::Fixity(..) => {}
+            Decl::Import(..) | Decl::Export(..) | Decl::Fixity(..) => {}
         }
     }
 }
@@ -1143,83 +1448,38 @@ impl ModuleArg {
 
 #[derive(Clone, Debug)]
 pub struct Import {
-    pub path: ConPath,
+    pub path: ModPath,
     pub alias: Option<Name>,
-    /// `import stage M`: the module's executable generators (`stage`
-    /// definitions and macros) become visible to this module's compile-time
-    /// code; ordinary names stay invisible (modules specification section 9).
-    pub stage: bool,
-    /// Instantiation arguments (`import M (args) as N`, module parameters
-    /// as module arguments): non-empty means this import instantiates the
-    /// parameterized module `path` at these static arguments, producing the
-    /// unit named `alias`. Without arguments an import is the ordinary
-    /// visibility form and `alias` is the module qualifier it is seen
-    /// under (`import X as Y`, surface grammar local amendments section 11).
     pub args: Vec<ModuleArg>,
-    /// `import X (a as b, c)`: the selected members under their imported
-    /// names; empty selects the whole surface under its own names
-    /// (surface grammar local amendments section 11).
     pub members: Vec<ImportMember>,
-    /// `import X hiding (a, b)`: the whole surface except these names,
-    /// which are then visible neither bare nor through the qualifier
-    /// (surface grammar local amendments section 11). Never combined with
-    /// a selection.
     pub hidden: Vec<Name>,
-    /// `import X when <clause> ...`: the target conditions under which the
-    /// import contributes (modules specification section 11). Empty for an
-    /// unconditional import. Where a clause does not hold, the import
-    /// contributes nothing at all: no names, no module dependency, nothing
-    /// in the checked interface, and no effect on the check order.
-    pub when: Vec<Term>,
     pub span: Span,
 }
 
-/// One selected member of `import X (a as b, c)` (surface grammar local
-/// amendments section 11): the member's name in `X`, and the name it is
-/// imported under (`None`: its own name).
+/// One selected member of `import x (a as b, c)`.
 #[derive(Clone, Debug)]
 pub struct ImportMember {
     pub name: Name,
     pub as_name: Option<Name>,
 }
 
-/// `import data "config.json" as config` (surface grammar local
-/// amendments section 11): the compile-time converted value of a
-/// non-source file, bound under `name`; the extension selects the
-/// converter.
-#[derive(Clone, Debug)]
-pub struct ImportData {
-    pub file: String,
-    pub name: Name,
-    pub span: Span,
-}
-
-/// One `export` item (surface grammar local amendments section 11):
-/// `name` (a name in this module's scope), `A.name` (the member `name`
-/// imported from `A`), or `module A` (everything imported from `A`).
+/// One `export` item.
 #[derive(Clone, Debug)]
 pub enum ExportItem {
     Name(Name),
-    /// `A.name`: exactly two segments.
+    /// `mod/name`: qualified member export.
     Member(ConPath),
-    Module(Name),
+    /// `module data/list`.
+    Module(ModPath),
 }
 
-/// An `export name, ...` declaration: when present, the module's export
-/// surface is exactly the names its items resolve to; without one a
-/// module exports its declared names as before and imports stay private
-/// (surface grammar local amendments section 11).
 #[derive(Clone, Debug)]
 pub struct ExportDecl {
     pub items: Vec<ExportItem>,
     pub span: Span,
 }
 
-/// One typed module parameter (`module M (x :: T, ...) where`, modules
-/// specification section 1): an ordinary binding in the module's scope,
-/// provided at instantiation. A parameter whose type is a `signature`
-/// application is a dictionary (the instantiator's explicit dictionary
-/// selection); any other type is an ordinary value parameter.
+/// One typed module parameter (`module (x: T, ...)`).
 #[derive(Clone, Debug)]
 pub struct ParamDecl {
     pub name: Name,
@@ -1230,37 +1490,17 @@ pub struct ParamDecl {
 #[derive(Clone, Debug)]
 pub struct SigDecl {
     pub name: Name,
-    /// Class parameters with optional kind binders, as in `signature
-    /// Functor (f :: Type -> Type)` or `signature Functor F` (an
-    /// un-annotated parameter's kind is inferred from the method types).
     pub params: Vec<TypeBinder>,
-    /// Associated type members written inside the signature block:
-    /// `opaque type T [params] :: Type` and `record`/`data` members
-    /// (modules and compilation specification section 1; the foreign
-    /// function interface specification's `opaque` resources). The
-    /// declarations themselves are spliced ahead of the signature so the
-    /// method types resolve them (decision D65).
     pub type_members: Vec<Name>,
-    /// The member declarations to splice (emptied by the splice).
     pub member_decls: Vec<Decl>,
     pub methods: Vec<(Name, Type)>,
-    /// Default equations for declared methods, in source order: an
-    /// instance that does not define a method takes its default, checked
-    /// at the instance's types as if the instance had written it.
     pub defaults: Vec<Equation>,
-    /// `law name :: prop` members (primitive operations and inline
-    /// target IR specification section 5): class laws stating the
-    /// equations instances are checked against, citable as `justify`
-    /// evidence by identity.
     pub laws: Vec<(Name, Type)>,
     pub span: Span,
 }
 
 #[derive(Clone, Debug)]
 pub struct Equation {
-    /// `#[...]` attributes on the function clause: between the function
-    /// name and its first pattern (attribute annotations specification
-    /// section 1.1).
     pub attrs: Vec<Attribute>,
     pub name: Name,
     pub pats: Vec<Pat>,
@@ -1303,26 +1543,15 @@ pub struct ReprSpecialize {
 
 #[derive(Clone, Debug)]
 pub struct InstDecl {
-    pub implicit: bool,
-    pub name: Name,
-    /// Type parameters, as in `instance Add_T a :: ...`.
+    pub named: bool,
+    pub name: Option<Name>,
     pub params: Vec<Name>,
     pub ctx: Vec<Oblig>,
     pub target: Type,
     pub methods: Vec<Equation>,
-    /// Method signatures restating a class method at this instance with
-    /// refinement obligations over the method's own arguments
-    /// (`(-) :: using (y <= x) => (x :: Nat) -> (y :: Nat) -> Nat`):
-    /// a precondition only this instance has, discharged at every
-    /// direct application of the method.
     pub method_sigs: Vec<(Name, Type)>,
-    /// Constructor builders in a `Represent` instance (`Nil = ...`, `Cons b bs = ...`).
     pub repr_builders: Vec<ReprBuilder>,
-    /// Mandatory isomorphism justification clauses in a `Represent` instance
-    /// (`justify Nil = ...`, `justify Cons b bs = ...`, `justify view xs = ...`).
     pub repr_justifies: Vec<ReprJustify>,
-    /// Fast-path function specializations in a `Represent` instance
-    /// (`specialize length = bit-list-length justify ...`).
     pub repr_specializes: Vec<ReprSpecialize>,
     pub span: Span,
 }
@@ -1338,22 +1567,72 @@ pub struct CtorDecl {
 }
 
 #[derive(Clone, Debug)]
-pub struct DataDecl {
-    pub name: Name,
-    /// Parameters with optional kind annotations, as in
-    /// `data Vec (n :: Nat) (a :: Type) where`; an annotated parameter's
-    /// kind decides whether it is a type parameter or an index value.
-    pub params: Vec<TypeBinder>,
-    /// True when declared with `:: Prop` (an inductive proposition family).
-    pub is_prop: bool,
-    pub ctors: Vec<CtorDecl>,
-    /// Optional `deriving (Generic, ToJSON, FromJSON, ...)` class list.
-    pub deriving: Vec<ConPath>,
+pub struct DerivingItem {
+    pub class: ConPath,
+    pub strategy: Option<Term>,
     pub span: Span,
 }
 
-/// `prop Name (x :: T) ... = P`: a named proposition / predicate definition
-/// in `Prop`, unfoldable in proofs via `unfold` / `simp`.
+#[derive(Clone, Debug)]
+pub enum DataBody {
+    /// Algebraic / GADT constructor list (`| Nil ...`), or empty (`data Void`).
+    Ctors(Vec<CtorDecl>),
+    /// Single-constructor record (`= [Ctor] { fields }` or `= {}`).
+    Record {
+        ctor: Option<Name>,
+        fields: Vec<FieldDecl>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct DataDecl {
+    pub name: Name,
+    pub params: Vec<TypeBinder>,
+    /// Optional explicit kind (`data Foo a: Prop`).
+    pub kind: Option<Type>,
+    pub body: DataBody,
+    pub deriving: Vec<DerivingItem>,
+    pub span: Span,
+}
+
+impl DataDecl {
+    pub fn is_prop(&self) -> bool {
+        matches!(
+            &self.kind,
+            Some(Type::Con(p, _)) if p.segments.last().is_some_and(|s| s.text == "Prop")
+        )
+    }
+
+    pub fn ctors(&self) -> &[CtorDecl] {
+        match &self.body {
+            DataBody::Ctors(cs) => cs,
+            DataBody::Record { .. } => &[],
+        }
+    }
+
+    pub fn ctors_mut(&mut self) -> &mut [CtorDecl] {
+        match &mut self.body {
+            DataBody::Ctors(cs) => cs,
+            DataBody::Record { .. } => &mut [],
+        }
+    }
+
+    pub fn fields(&self) -> &[FieldDecl] {
+        match &self.body {
+            DataBody::Record { fields, .. } => fields,
+            DataBody::Ctors(_) => &[],
+        }
+    }
+
+    pub fn fields_mut(&mut self) -> &mut [FieldDecl] {
+        match &mut self.body {
+            DataBody::Record { fields, .. } => fields,
+            DataBody::Ctors(_) => &mut [],
+        }
+    }
+}
+
+/// `prop Name (x: T) ... = P`.
 #[derive(Clone, Debug)]
 pub struct PropDecl {
     pub name: Name,
@@ -1362,31 +1641,182 @@ pub struct PropDecl {
     pub span: Span,
 }
 
-/// One `field :: T` entry of a `record` declaration.
+/// One `field: T` entry of a record `data`, `codata`, or `meta table`.
 #[derive(Clone, Debug)]
-pub struct FieldDecl {
-    /// `#[...]` attributes on the field: both the declaration position
-    /// (before `field`) and the type position (before `T`, where a
-    /// representation attribute applies; attribute annotations
-    /// specification sections 1.1 and 4).
+pub struct FieldItem {
     pub attrs: Vec<Attribute>,
     pub name: Name,
     pub ty: Type,
-    /// `erased` fields are evidence: present in the type, absent from the
-    /// runtime representation (core specification section 3).
     pub erased: bool,
     pub span: Span,
 }
 
-/// `record R params where { field :: T, ... }`, a single-constructor product.
 #[derive(Clone, Debug)]
-pub struct RecordDecl {
+pub enum FieldDecl {
+    Field(FieldItem),
+    /// `$(#fields fs)` inside a record quotation.
+    Splice(Box<Term>, Span),
+}
+
+impl FieldDecl {
+    pub fn span(&self) -> Span {
+        match self {
+            FieldDecl::Field(f) => f.span,
+            FieldDecl::Splice(_, s) => *s,
+        }
+    }
+
+    pub fn as_field(&self) -> Option<&FieldItem> {
+        match self {
+            FieldDecl::Field(f) => Some(f),
+            FieldDecl::Splice(..) => None,
+        }
+    }
+
+    pub fn as_field_mut(&mut self) -> Option<&mut FieldItem> {
+        match self {
+            FieldDecl::Field(f) => Some(f),
+            FieldDecl::Splice(..) => None,
+        }
+    }
+}
+
+/// `codata C params = { obs: T, ... }`.
+#[derive(Clone, Debug)]
+pub struct CodataDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
     pub fields: Vec<FieldDecl>,
-    /// Optional `deriving (Generic, ToJSON, FromJSON, ...)` class list.
-    pub deriving: Vec<ConPath>,
+    pub deriving: Vec<DerivingItem>,
     pub span: Span,
+}
+
+/// `type Alias params = Type`.
+#[derive(Clone, Debug)]
+pub struct TypeAliasDecl {
+    pub name: Name,
+    pub params: Vec<TypeBinder>,
+    pub rhs: Type,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenScope {
+    Local,
+    Package,
+    World,
+}
+
+/// `open data Con [(scope = package | world)] params [: Kind] [deriving ...] [| ctors ...]`.
+#[derive(Clone, Debug)]
+pub struct OpenDataDecl {
+    pub name: Name,
+    pub scope: Option<OpenScope>,
+    pub params: Vec<TypeBinder>,
+    pub kind: Option<Type>,
+    pub ctors: Vec<CtorDecl>,
+    pub deriving: Vec<DerivingItem>,
+    pub span: Span,
+}
+
+/// `extend Target | ctors ...`.
+#[derive(Clone, Debug)]
+pub struct ExtendDecl {
+    pub target: ConPath,
+    pub ctors: Vec<CtorDecl>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub enum FactPayload {
+    Row(Vec<RecordFieldInit>),
+    LatticeCell { keys: Vec<Term>, value: Term },
+}
+
+/// Relational metaprogramming declarations (`meta ...`, `fact ...`, `use meta ...`, `snapshot ...`).
+#[derive(Clone, Debug)]
+pub enum MetaDecl {
+    Table {
+        name: Name,
+        fields: Vec<FieldDecl>,
+        span: Span,
+    },
+    Lattice {
+        name: Name,
+        params: Vec<TypeBinder>,
+        ty: Type,
+        span: Span,
+    },
+    Attr {
+        name: Name,
+        params: Vec<TypeBinder>,
+        payload: Option<Type>,
+        targets: Vec<Name>,
+        span: Span,
+    },
+    Rule {
+        scoped: bool,
+        name: Name,
+        ty: Option<Type>,
+        body: Term,
+        span: Span,
+    },
+    Lint {
+        scoped: bool,
+        name: Name,
+        body: Term,
+        span: Span,
+    },
+    Test {
+        name: String,
+        body: Term,
+        span: Span,
+    },
+    FnSig {
+        name: Name,
+        ty: Type,
+        span: Span,
+    },
+    FnEq {
+        eq: std::sync::Arc<Equation>,
+    },
+    Fact {
+        scoped: bool,
+        table: TableRef,
+        payload: FactPayload,
+        span: Span,
+    },
+    UseMeta {
+        path: ModPath,
+        args: Vec<Term>,
+        alias: Option<Name>,
+        span: Span,
+    },
+    Snapshot {
+        name: Name,
+        options: Vec<(Name, Term)>,
+        table: Option<ConPath>,
+        source: Option<Term>,
+        span: Span,
+    },
+}
+
+impl MetaDecl {
+    pub fn span(&self) -> Span {
+        match self {
+            MetaDecl::Table { span, .. }
+            | MetaDecl::Lattice { span, .. }
+            | MetaDecl::Attr { span, .. }
+            | MetaDecl::Rule { span, .. }
+            | MetaDecl::Lint { span, .. }
+            | MetaDecl::Test { span, .. }
+            | MetaDecl::FnSig { span, .. }
+            | MetaDecl::Fact { span, .. }
+            | MetaDecl::UseMeta { span, .. }
+            | MetaDecl::Snapshot { span, .. } => *span,
+            MetaDecl::FnEq { eq } => eq.span,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1476,27 +1906,7 @@ pub struct OpaqueTypeDecl {
     pub span: Span,
 }
 
-/// `type R params = refine (x :: T) with p` (refinement types design):
-/// the refinement `R` of the container `T` by the decidable predicate
-/// `p` over the refined binder `x`. The runtime representation IS the
-/// container: the witness is `Prop`-erased (D31), construction
-/// discharges `p` explicitly in the `Dec`/`decide` world, and the
-/// container's instances transfer exactly when their methods preserve
-/// `p` (checked by the P18 law layer).
-#[derive(Clone, Debug)]
-pub struct RefineDecl {
-    pub name: Name,
-    /// The refinement's type parameters (`type NonEmpty a = ...`'s `a`).
-    pub params: Vec<TypeBinder>,
-    /// The refined binder (`refine (xs :: List a) with NotNull xs`'s
-    /// `xs`): the value the predicate speaks about.
-    pub binder: Name,
-    /// The container type.
-    pub base: Type,
-    /// The decidable predicate over the binder.
-    pub pred: Type,
-    pub span: Span,
-}
+
 
 /// One equation of a closed type family: `Family pat1 ... patN = rhs`.
 #[derive(Clone, Debug)]
@@ -1531,24 +1941,7 @@ pub struct TypeInstanceDecl {
     pub span: Span,
 }
 
-/// `data family Name params [:: Type]`: an open indexed data family whose
-/// constructors are populated by `data instance` declarations.
-#[derive(Clone, Debug)]
-pub struct DataFamilyDecl {
-    pub name: Name,
-    pub params: Vec<TypeBinder>,
-    pub span: Span,
-}
 
-/// `data instance Family pat1 ... patN where { Ctor :: ... }`: one
-/// constructor block extending an open `data family`.
-#[derive(Clone, Debug)]
-pub struct DataInstanceDecl {
-    pub family: ConPath,
-    pub lhs_args: Vec<Type>,
-    pub ctors: Vec<CtorDecl>,
-    pub span: Span,
-}
 
 /// `effect L params where { op :: ty, ... }`: a user-declared effect whose
 /// operations are ordinary functions performing the label (design section
@@ -1565,122 +1958,7 @@ pub struct EffectDecl {
     pub span: Span,
 }
 
-/// `rewrite name forall binders. [using (ctx)] where { match e; replace e;
-/// [require e]; justify e }`, and its `target rewrite` form (modules and
-/// compilation specification section 5; platform proofs and SIMD
-/// specification section 3). `match`/`replace` are the rule's pattern and
-/// template terms, `require` its applicability condition (the target
-/// rule's operational evidence), and `justify` its checked evidence under
-/// the rule's semantic relation.
-#[derive(Clone, Debug)]
-pub struct RewriteDecl {
-    /// `target rewrite`: parameterized by a target capability (modules
-    /// specification section 13).
-    pub target: bool,
-    pub name: Name,
-    pub binders: Vec<TypeBinder>,
-    /// `using (...)` context: the evidence the rule's template may use.
-    pub ctx: Vec<Oblig>,
-    pub match_tm: Term,
-    pub replace_tm: Term,
-    pub require: Option<Term>,
-    pub justify: Term,
-    pub span: Span,
-}
-
-/// `upgrade Old to New where { migrate = e; [related = e] }`: the state
-/// migration evidence for evolving record `Old` into record `New`
-/// (runtime evolution specification section 3). `migrate` is the checked
-/// migration function `Old %1 -> New` (the field mapping it induces is
-/// verified against the two records' field tables). `related` optionally
-/// records the state relation. A block without `migrate` declares a
-/// record view instead: a compatible (additive) evolution admitted
-/// without a migration, where added fields stay distinguishable from
-/// missing fields under the view (runtime evolution section 2).
-#[derive(Clone, Debug)]
-pub struct UpgradeDecl {
-    pub old: ConPath,
-    pub new: ConPath,
-    /// The migration function `Old %1 -> New`, when this is a migration.
-    pub migrate: Option<Term>,
-    /// Optional reverse migration function `New %1 -> Old` authorizing rollback.
-    pub rollback: Option<Term>,
-    /// The state relation evidence, when supplied.
-    pub related: Option<Term>,
-    /// Optional activation strategy (`"drain"`, `"coexist"`, or `"checkpoint"`).
-    pub strategy: Option<String>,
-    pub span: Span,
-}
-
-/// The temporal kind a contract claims (core specification section 10:
-/// the language distinguishes safety, liveness, recurrence and
-/// stability).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContractKind {
-    /// `safety`: something bad never happens. `always (P)`: the
-    /// invariant P holds at every step of the definition's transitions.
-    Safety,
-    /// `liveness`: something good eventually happens. `eventually (Q)`.
-    Liveness,
-    /// `recurrence`: a state recurs. `recur (P)`: P is re-established at
-    /// every cycle of the definition's recursion.
-    Recurrence,
-    /// `stability`: a fact once true stays true. `stable (P)`: P
-    /// survives the definition's transitions.
-    Stability,
-}
-
-impl ContractKind {
-    /// The kind's keyword, as written.
-    pub fn keyword(self) -> &'static str {
-        match self {
-            ContractKind::Safety => "safety",
-            ContractKind::Liveness => "liveness",
-            ContractKind::Recurrence => "recurrence",
-            ContractKind::Stability => "stability",
-        }
-    }
-
-    /// The formula operator the kind states (the notation of core
-    /// specification section 10: `always (P)`, `eventually (Q)`, and
-    /// the recurrence and stability spellings).
-    pub fn operator(self) -> &'static str {
-        match self {
-            ContractKind::Safety => "always",
-            ContractKind::Liveness => "eventually",
-            ContractKind::Recurrence => "recur",
-            ContractKind::Stability => "stable",
-        }
-    }
-}
-
-/// One clause of a `contract` declaration's block (core specification
-/// section 10): the temporal formula (its operator matching the
-/// contract's kind), and the stated assumptions temporal contracts must
-/// carry when they rely on the environment.
-#[derive(Clone, Debug)]
-pub enum ContractClause {
-    /// The temporal formula: `<operator> = (P)`.
-    Formula { op: Name, body: Term },
-    /// `leads_to = (P) ~> (Q)`: TLA+ leads-to (`[](P => <>Q)`), stuttering-invariant.
-    LeadsTo { op: Name, from: Term, to: Term },
-    /// `deadlock_free = (True)`: every reachable state has at least one enabled transition.
-    DeadlockFree { op: Name },
-    /// `assume = (P)`: a stated assumed fact (a safety contract's
-    /// establishment is one).
-    AssumeProp { body: Term },
-    /// `assume = "text"`: a stated environmental assumption (scheduler,
-    /// dependency, crash, network, fairness).
-    AssumeNamed { text: String, span: Span },
-    /// `fair = [a, b]` / `strong_fair = [a]` / `fair_each = [a]` / `strong_fair_each = [a]`:
-    /// action-level or per-instance weak/strong fairness assumptions.
-    AssumeFair { strong: bool, per_instance: bool, actions: Vec<Name>, span: Span },
-}
-
-/// `machine Name where { state = StateTy; init = initExpr; actions = [a1, ...]; ... }`:
-/// An explicit-state coalgebra (TLA+-like transition system) embedded in Cinch.
-/// Its state is ordinary Cinch data (with refinements and `erased` ghost fields),
-/// its transitions are ordinary Cinch functions, and it unfolds into a guarded `codata` process.
+/// `machine Name { state = StateTy; init = initExpr; actions = [a1, ...]; ... }`.
 #[derive(Clone, Debug)]
 pub struct MachineDecl {
     pub name: Name,
@@ -1697,38 +1975,7 @@ pub struct MachineDecl {
     pub span: Span,
 }
 
-/// `refines Concrete Abstract where { view = f; [measure = rankFn] }`:
-/// Checked stuttering-aware simulation refinement linking a concrete machine
-/// to an abstract specification machine so implementation and model cannot drift.
-#[derive(Clone, Debug)]
-pub struct RefinesDecl {
-    pub concrete: Name,
-    pub abstract_target: Name,
-    pub view: Term,
-    pub measure: Option<Term>,
-    pub span: Span,
-}
-
-/// `contract <kind> <name> for <def> where { ... }`: a temporal contract
-/// over a definition (core specification section 10). The contract
-/// claims one temporal formula about the named definition's state
-/// transitions and states the assumptions it relies upon; it is
-/// verified with the definition's elaboration where decidable and
-/// refused by name where not.
-#[derive(Clone, Debug)]
-pub struct ContractDecl {
-    pub kind: ContractKind,
-    /// The contract's own name (the report and manifest name it).
-    pub name: Name,
-    /// The definition the contract names, in the contract's module.
-    pub target: Name,
-    pub clauses: Vec<ContractClause>,
-    pub span: Span,
-}
-
-/// `#[static_mut]` / `#[thread_local]` `static name :: Type`:
-/// a zero-initialized POD static or thread-local storage binding whose
-/// checked accessor has type `Unit ->{Global|ThreadAffine} RawPtr Type`.
+/// `#[static_mut]` / `#[thread_local]` `static name: Type`.
 #[derive(Clone, Debug)]
 pub struct StaticDecl {
     pub name: Name,
@@ -1739,110 +1986,47 @@ pub struct StaticDecl {
 #[derive(Clone, Debug)]
 pub enum Decl {
     Import(Import),
-    /// `import data "f.ext" as x` (surface grammar local amendments
-    /// section 11): a non-source file's converted value.
-    ImportData(ImportData),
-    /// `export name, ...` (surface grammar local amendments section 11).
     Export(ExportDecl),
+    /// Nested submodule: `module name [(params)] ...`.
+    Module(Box<Module>),
     Signature(SigDecl),
     Instance(InstDecl),
     Data(DataDecl),
-    Record(RecordDecl),
-    /// `codata C params where { obs :: T, ... }`: a coinductive type of
-    /// observations (codata and guardedness design, section 2). The shape
-    /// is a record declaration, but construction is the observed record
-    /// form and elimination is observation only.
-    Codata(RecordDecl),
-    /// `name :: ty` (with optional unsupported modifier in `modifier`).
+    Codata(CodataDecl),
+    TypeAlias(TypeAliasDecl),
+    OpenData(OpenDataDecl),
+    Extend(ExtendDecl),
+    Meta(MetaDecl),
+    /// `name: ty` (with optional modifier such as `unsafe`).
     ValueSig {
         name: Name,
         modifier: Option<Name>,
-        /// Attribute names a `macro` signature declares as its own
-        /// (`macro name attributes (codec, ...) :: ty`; attribute
-        /// annotations specification section 6).
-        owned_attrs: Vec<Name>,
         ty: Type,
         span: Span,
     },
     Equation { modifier: Option<Name>, eq: std::sync::Arc<Equation> },
-    /// A declaration whose name is computed: `$( e ) :: ty` and
-    /// `$( e ) pats = body` inside a `quoteDecls` template (D46 name
-    /// splices). The name-producing term is a template hole; at splice
-    /// time its `Name`/`Sym`/name-quote value names `inner`, whose own
-    /// name slot is a placeholder until then. Outside a template a name
-    /// splice is refused.
-    NameSpliced { name_tm: Box<Term>, inner: Box<Decl> },
     Foreign(ForeignDecl),
-    /// `#[static_mut]` / `#[thread_local]` `static name :: Type`.
     Static(StaticDecl),
-    /// `prim name :: type where { target_body ... }` (primitive
-    /// operations and inline target IR specification section 2): a
-    /// primitive operation with inline target-IR bodies.
     Prim(PrimDecl),
-    /// `type R params = refine (x :: T) with p` (refinement types
-    /// design): a refinement of a container by a decidable predicate.
-    Refine(RefineDecl),
-    /// `prop Name (x :: T) ... = P`: a named user-defined proposition.
     Prop(PropDecl),
-    /// `type family F params [:: Kind] [where { ... } | = rhs]`.
     TypeFamily(TypeFamilyDecl),
-    /// `type instance F pat1 ... = rhs`.
     TypeInstance(TypeInstanceDecl),
-    /// `data family D params`.
-    DataFamily(DataFamilyDecl),
-    /// `data instance D pat1 ... where { Ctor :: ... }`.
-    DataInstance(DataInstanceDecl),
-    /// `opaque type T [params] :: Type` (foreign function interface
-    /// specification section 2).
     OpaqueType(OpaqueTypeDecl),
     Fixity(FixityDecl),
     Effect(EffectDecl),
-    /// `#[...]`-prefixed declaration: the attributes annotate `inner`
-    /// (attribute annotations specification section 1.1).
     Attributed { attrs: Vec<Attribute>, inner: Box<Decl> },
-    /// `when <clause> ... <declaration>`: the declaration exists only on
-    /// the targets its condition selects (modules specification section
-    /// 11). Where a clause does not hold the name is absent from the
-    /// interface, from the module's exports and from code generation;
-    /// where it holds the declaration is exactly the one it wraps. Two
-    /// declarations of one name are accepted only when no target profile
-    /// can satisfy both conditions.
-    Conditional { when: Vec<Term>, inner: Box<Decl> },
-    /// `generate do { stmts }`: a compile-time generator (modules
-    /// specification section 10).
-    Generate { stmts: Vec<DoStmt>, span: Span },
-    /// A verified rewrite rule (modules and compilation specification
-    /// section 5), or its `target rewrite` form (platform proofs and SIMD
-    /// specification section 3).
-    Rewrite(RewriteDecl),
-    /// `upgrade Old to New where { migrate = e; [related = e] }`: the
-    /// state migration for evolving record `Old` into record `New`
-    /// (runtime evolution specification section 3). `migrate` is the
-    /// migration function `Old %1 -> New`. A block that omits `migrate`
-    /// is a record view: a compatible (additive) evolution admitted
-    /// without a migration, whose added fields stay distinguishable from
-    /// missing under the view (runtime evolution section 2; core rule).
-    Upgrade(UpgradeDecl),
-    /// `machine Name where { ... }`: explicit-state temporal coalgebra.
     Machine(MachineDecl),
-    /// `refines Concrete Abstract where { view = ... }`: checked stuttering refinement.
-    Refines(RefinesDecl),
-    /// `contract <kind> <name> for <def> where { ... }`: a temporal
-    /// contract over a definition (core specification section 10), one
-    /// of safety, liveness, recurrence or stability.
-    Contract(ContractDecl),
 }
 
 #[derive(Clone, Debug)]
 pub struct Module {
-    /// `#[...]` attributes before the `module` keyword (attribute
-    /// annotations specification section 10: `#[profile "jpl"]` and
-    /// `#[deny-warnings]` on a module header).
+    /// `#![...]` file/module-level inner attributes.
+    pub inner_attrs: Vec<Attribute>,
+    /// `#[...]` outer attributes (on nested modules).
     pub attrs: Vec<Attribute>,
     pub name: Name,
-    /// The parameter block of `module M (x :: T, ...) where` (module
-    /// parameters as module arguments): ordinary bindings in the module
-    /// scope, provided at instantiation. Empty for a plain module.
+    /// False for an unnamed root module (`module (params)` or implicit file root).
+    pub explicit_name: bool,
     pub params: Vec<ParamDecl>,
     pub imports: Vec<Import>,
     pub decls: Vec<Decl>,
@@ -1887,6 +2071,56 @@ fn ref_of_path(kind: RefKind, segments: &[Name], span: Span) -> RefSite {
     }
 }
 
+fn collect_pat_refs(p: &Pat, out: &mut Vec<RefSite>) {
+    match p {
+        Pat::Con(cp, ps, _) => {
+            out.push(ref_of_path(RefKind::Value, &cp.segments, cp.span()));
+            for sub in ps {
+                collect_pat_refs(sub, out);
+            }
+        }
+        Pat::As(_, inner, _) => collect_pat_refs(inner, out),
+        Pat::Tuple(ps, _) | Pat::List(ps, _) => {
+            for sub in ps {
+                collect_pat_refs(sub, out);
+            }
+        }
+        Pat::Cons(h, t, _) => {
+            collect_pat_refs(h, out);
+            collect_pat_refs(t, out);
+        }
+        Pat::Record { con, fields, .. } => {
+            out.push(ref_of_path(RefKind::Value, &con.segments, con.span()));
+            for f in fields {
+                match f {
+                    PatRecordField::Field(_, Some(sub)) => collect_pat_refs(sub, out),
+                    PatRecordField::Field(_, None) => {}
+                    PatRecordField::Splice(tm, _) => collect_term_refs(tm, out),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_field_inits_refs(fields: &[RecordFieldInit], out: &mut Vec<RefSite>) {
+    for f in fields {
+        match f {
+            RecordFieldInit::Field { path, value, .. } => {
+                for seg in path {
+                    if let OpticSeg::Ix(idx, _) = seg {
+                        collect_term_refs(idx, out);
+                    }
+                }
+                if let Some(v) = value {
+                    collect_term_refs(v, out);
+                }
+            }
+            RecordFieldInit::Splice(tm, _) => collect_term_refs(tm, out),
+        }
+    }
+}
+
 /// Every top-level name `t` references (module call graph and staging
 /// dependency graph). Local binder occurrences are not references.
 pub fn collect_term_refs(t: &Term, out: &mut Vec<RefSite>) {
@@ -1912,8 +2146,18 @@ pub fn collect_term_refs(t: &Term, out: &mut Vec<RefSite>) {
                 collect_term_refs(a, out);
             }
         }
-        Term::Lam(_, body, _) => collect_term_refs(body, out),
-        Term::Let(_, body, _) | Term::Letrec(_, body, _) => collect_term_refs(body, out),
+        Term::Lam(pats, body, _) => {
+            for p in pats {
+                collect_pat_refs(p, out);
+            }
+            collect_term_refs(body, out);
+        }
+        Term::Let(decls, body, _) | Term::Letrec(decls, body, _) => {
+            for d in decls {
+                collect_local_refs(d, out);
+            }
+            collect_term_refs(body, out);
+        }
         Term::If { cond, then, els, .. } => {
             collect_term_refs(cond, out);
             collect_term_refs(then, out);
@@ -1922,10 +2166,16 @@ pub fn collect_term_refs(t: &Term, out: &mut Vec<RefSite>) {
         Term::Case(s, alts, _) => {
             collect_term_refs(s, out);
             for alt in alts {
-                if let Some(g) = &alt.guard {
-                    collect_term_refs(g, out);
+                match alt {
+                    Alt::Arm(arm) => {
+                        collect_pat_refs(&arm.pat, out);
+                        if let Some(g) = &arm.guard {
+                            collect_term_refs(g, out);
+                        }
+                        collect_term_refs(&arm.body, out);
+                    }
+                    Alt::Splice(b, _) => collect_term_refs(b, out),
                 }
-                collect_term_refs(&alt.body, out);
             }
         }
         Term::Ann(e, _, _) => collect_term_refs(e, out),
@@ -1959,23 +2209,43 @@ pub fn collect_term_refs(t: &Term, out: &mut Vec<RefSite>) {
             collect_term_refs(end, out);
         }
         Term::Proj(e, _, _) => collect_term_refs(e, out),
-        Term::Record(p, fields, _) => {
-            out.push(ref_of_path(RefKind::Value, &p.segments, p.span()));
-            for (_, e) in fields {
-                collect_term_refs(e, out);
+        Term::ProjSplice { base, field_expr, .. } => {
+            collect_term_refs(base, out);
+            collect_term_refs(field_expr, out);
+        }
+        Term::Optic(segs, _) => {
+            for seg in segs {
+                if let OpticSeg::Ix(idx, _) = seg {
+                    collect_term_refs(idx, out);
+                }
             }
         }
-        Term::Do(stmts, _) => {
+        Term::Record { con, spread, fields, .. } => {
+            if let Some(p) = con {
+                out.push(ref_of_path(RefKind::Value, &p.segments, p.span()));
+            }
+            if let Some(s) = spread {
+                collect_term_refs(s, out);
+            }
+            collect_field_inits_refs(fields, out);
+        }
+        Term::Do { provider, stmts, .. } => {
+            if let Some(p) = provider {
+                out.push(ref_of_path(RefKind::Type, &p.segments, p.span()));
+            }
             for s in stmts {
                 match s {
-                    DoStmt::Bind { term, .. } | DoStmt::Expr { term, .. } => {
-                        collect_term_refs(term, out)
+                    DoStmt::Bind { pat, term, .. } => {
+                        collect_pat_refs(pat, out);
+                        collect_term_refs(term, out);
                     }
+                    DoStmt::Expr { term, .. } => collect_term_refs(term, out),
                     DoStmt::Let { decls, .. } => {
                         for decl in decls {
                             collect_local_refs(decl, out)
                         }
                     }
+                    DoStmt::Splice { body, .. } => collect_term_refs(body, out),
                 }
             }
         }
@@ -1986,8 +2256,14 @@ pub fn collect_term_refs(t: &Term, out: &mut Vec<RefSite>) {
         Term::Handler(h) => {
             out.push(ref_of_path(RefKind::Effect, &h.effect.segments, h.effect.span()));
             if let Some(ty) = &h.type_arg { collect_type_refs(ty, out); }
-            collect_term_refs(&h.ret_body, out);
+            if let Some((ret_pat, ret_body)) = &h.ret_clause {
+                collect_pat_refs(ret_pat, out);
+                collect_term_refs(ret_body, out);
+            }
             for c in &h.clauses {
+                for p in &c.pats {
+                    collect_pat_refs(p, out);
+                }
                 collect_term_refs(&c.body, out);
             }
         }
@@ -2000,6 +2276,12 @@ pub fn collect_term_refs(t: &Term, out: &mut Vec<RefSite>) {
             out.push(ref_of_path(RefKind::Value, &inst.segments, inst.span()));
             collect_term_refs(body, out);
         }
+        Term::TypeApp(head, arg, _) => {
+            collect_term_refs(head, out);
+            if let TypeArg::Ty(ty) = arg {
+                collect_type_refs(ty, out);
+            }
+        }
         Term::CapApply { head, supplies, .. } => {
             collect_term_refs(head, out);
             for (_, e) in supplies {
@@ -2008,9 +2290,25 @@ pub fn collect_term_refs(t: &Term, out: &mut Vec<RefSite>) {
         }
         Term::CpsWrap(e, _) => collect_term_refs(e, out),
         Term::Quote { body, .. } => collect_term_refs(body, out),
-        Term::QuoteDecls { decls, .. } => {
-            for d in decls {
-                collect_decl_refs(d, out);
+        Term::QuoteBlock { body, .. } => match body {
+            QuoteBody::Decls(decls) => {
+                for d in decls {
+                    collect_decl_refs(d, out);
+                }
+            }
+            QuoteBody::Type(ty) => collect_type_refs(ty, out),
+            QuoteBody::Instance(inst) => collect_inst_refs(inst, out),
+            QuoteBody::Value(tm) => collect_term_refs(tm, out),
+        },
+        Term::TableQuery { table, kind, .. } => {
+            out.push(ref_of_path(RefKind::Type, &table.path.segments, table.span));
+            match kind {
+                TableQueryKind::Keyed(fields) => collect_field_inits_refs(fields, out),
+                TableQueryKind::LatticeIndex(keys) => {
+                    for k in keys {
+                        collect_term_refs(k, out);
+                    }
+                }
             }
         }
         Term::Splice { body, .. } => collect_term_refs(body, out),
@@ -2026,16 +2324,21 @@ pub fn collect_term_refs(t: &Term, out: &mut Vec<RefSite>) {
 fn collect_local_refs(d: &LocalDecl, out: &mut Vec<RefSite>) {
     match d {
         LocalDecl::Sig { ty, .. } => collect_type_refs(ty, out),
-        LocalDecl::Eq { body, .. } | LocalDecl::Bind { body, .. } | LocalDecl::Lazy { body, .. } => {
-            collect_term_refs(body, out)
+        LocalDecl::Eq { pats, body, .. } => {
+            for p in pats {
+                collect_pat_refs(p, out);
+            }
+            collect_term_refs(body, out);
+        }
+        LocalDecl::Bind { pat, body, .. } | LocalDecl::Lazy { pat, body, .. } => {
+            collect_pat_refs(pat, out);
+            collect_term_refs(body, out);
         }
     }
 }
 
 /// Splice signature type members ahead of their signatures so the
-/// method types resolve them (decision D65: associated type members are
-/// declared in the enclosing scope; per-instance refinement belongs to
-/// the module-packaging follow-up).
+/// method types resolve them.
 pub fn splice_sig_members(decls: Vec<Decl>) -> Vec<Decl> {
     let mut out = Vec::new();
     for d in decls {
@@ -2059,47 +2362,58 @@ pub fn splice_sig_members(decls: Vec<Decl>) -> Vec<Decl> {
     out
 }
 
-/// Every top-level name a declaration references. A temporal contract's
-/// formula is specification notation over the named definition's
-/// parameters (core specification section 10): erased, so it adds no
-/// call-graph reference.
+fn collect_inst_refs(i: &InstDecl, out: &mut Vec<RefSite>) {
+    collect_type_refs(&i.target, out);
+    for c in &i.ctx {
+        match c {
+            Oblig::Class(c) => {
+                for a in &c.args {
+                    collect_type_refs(a, out);
+                }
+            }
+            Oblig::Pred(t) => collect_type_refs(t, out),
+            Oblig::Preserves { pred, .. } => collect_type_refs(pred, out),
+            Oblig::Splice(tm, _) => collect_term_refs(tm, out),
+        }
+    }
+    for (_, t) in &i.method_sigs {
+        collect_type_refs(t, out);
+    }
+    for m in &i.methods {
+        for term in m.terms() { collect_term_refs(term, out); }
+        for l in &m.locals {
+            collect_local_refs(l, out);
+        }
+    }
+    for b in &i.repr_builders {
+        collect_term_refs(&b.body, out);
+    }
+    for j in &i.repr_justifies {
+        collect_term_refs(&j.proof, out);
+    }
+    for s in &i.repr_specializes {
+        collect_term_refs(&s.rhs, out);
+        if let Some(j) = &s.justify {
+            collect_term_refs(j, out);
+        }
+    }
+}
+
+/// Every top-level name a declaration references.
 pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
     match d {
         Decl::Import(_)
-        | Decl::ImportData(_)
         | Decl::Export(_)
         | Decl::Fixity(_)
         | Decl::OpaqueType(_)
         | Decl::Foreign(_)
         | Decl::Static(_) => {}
-        Decl::Contract(c) => {
-            out.push(RefSite {
-                kind: RefKind::Value,
-                quals: Vec::new(),
-                name: c.target.text.clone(),
-                span: c.target.span,
-            });
-            for clause in &c.clauses {
-                match clause {
-                    ContractClause::Formula { body, .. } | ContractClause::AssumeProp { body } => {
-                        collect_term_refs(body, out);
-                    }
-                    ContractClause::LeadsTo { from, to, .. } => {
-                        collect_term_refs(from, out);
-                        collect_term_refs(to, out);
-                    }
-                    ContractClause::AssumeFair { actions, .. } => {
-                        for a in actions {
-                            out.push(RefSite {
-                                kind: RefKind::Value,
-                                quals: Vec::new(),
-                                name: a.text.clone(),
-                                span: a.span,
-                            });
-                        }
-                    }
-                    ContractClause::DeadlockFree { .. } | ContractClause::AssumeNamed { .. } => {}
-                }
+        Decl::Module(m) => {
+            for p in &m.params {
+                collect_type_refs(&p.ty, out);
+            }
+            for sub in &m.decls {
+                collect_decl_refs(sub, out);
             }
         }
         Decl::Machine(m) => {
@@ -2152,85 +2466,7 @@ pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
                 collect_term_refs(obs, out);
             }
         }
-        Decl::Refines(r) => {
-            out.push(RefSite {
-                kind: RefKind::Value,
-                quals: Vec::new(),
-                name: r.concrete.text.clone(),
-                span: r.concrete.span,
-            });
-            out.push(RefSite {
-                kind: RefKind::Value,
-                quals: Vec::new(),
-                name: r.abstract_target.text.clone(),
-                span: r.abstract_target.span,
-            });
-            collect_term_refs(&r.view, out);
-            if let Some(m) = &r.measure {
-                collect_term_refs(m, out);
-            }
-        }
         Decl::Attributed { inner, .. } => collect_decl_refs(inner, out),
-        Decl::Conditional { when, inner } => {
-            for clause in when { collect_term_refs(clause, out); }
-            collect_decl_refs(inner, out);
-        }
-        Decl::NameSpliced { name_tm, inner } => {
-            collect_term_refs(name_tm, out);
-            collect_decl_refs(inner, out);
-        }
-        Decl::Generate { stmts, .. } => {
-            for s in stmts {
-                match s {
-                    DoStmt::Bind { term, .. } | DoStmt::Expr { term, .. } => {
-                        collect_term_refs(term, out)
-                    }
-                    DoStmt::Let { decls, .. } => {
-                        for decl in decls {
-                            collect_local_refs(decl, out)
-                        }
-                    }
-                }
-            }
-        }
-        Decl::Rewrite(r) => {
-            for b in &r.binders {
-                if let Some(ann) = &b.ann {
-                    collect_type_refs(ann, out);
-                }
-            }
-            for c in &r.ctx {
-                match c {
-                    Oblig::Class(c) => {
-                        out.push(ref_of_path(RefKind::Type, &c.class.segments, c.span));
-                        for a in &c.args {
-                            collect_type_refs(a, out);
-                        }
-                    }
-                    Oblig::Pred(t) => collect_type_refs(t, out),
-                    Oblig::Preserves { pred, .. } => collect_type_refs(pred, out),
-                }
-            }
-            collect_term_refs(&r.match_tm, out);
-            collect_term_refs(&r.replace_tm, out);
-            if let Some(req) = &r.require {
-                collect_term_refs(req, out);
-            }
-            collect_term_refs(&r.justify, out);
-        }
-        Decl::Upgrade(u) => {
-            out.push(ref_of_path(RefKind::Type, &u.old.segments, u.old.span()));
-            out.push(ref_of_path(RefKind::Type, &u.new.segments, u.new.span()));
-            if let Some(m) = &u.migrate {
-                collect_term_refs(m, out);
-            }
-            if let Some(rb) = &u.rollback {
-                collect_term_refs(rb, out);
-            }
-            if let Some(r) = &u.related {
-                collect_term_refs(r, out);
-            }
-        }
         Decl::Signature(s) => {
             for (_, ty) in &s.methods {
                 collect_type_refs(ty, out);
@@ -2262,55 +2498,126 @@ pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
                 }
             }
         }
-        Decl::Instance(i) => {
-            collect_type_refs(&i.target, out);
-            for c in &i.ctx {
-                match c {
-                    Oblig::Class(c) => {
-                        for a in &c.args {
-                            collect_type_refs(a, out);
+        Decl::Instance(i) => collect_inst_refs(i, out),
+        Decl::Data(data) => {
+            if let Some(k) = &data.kind {
+                collect_type_refs(k, out);
+            }
+            match &data.body {
+                DataBody::Ctors(ctors) => {
+                    for c in ctors {
+                        collect_type_refs(&c.ty, out);
+                    }
+                }
+                DataBody::Record { fields, .. } => {
+                    for f in fields {
+                        match f {
+                            FieldDecl::Field(fi) => collect_type_refs(&fi.ty, out),
+                            FieldDecl::Splice(tm, _) => collect_term_refs(tm, out),
                         }
                     }
-                    Oblig::Pred(t) => collect_type_refs(t, out),
-                    Oblig::Preserves { pred, .. } => collect_type_refs(pred, out),
                 }
             }
-            for (_, t) in &i.method_sigs {
-                collect_type_refs(t, out);
-            }
-            for m in &i.methods {
-                for term in m.terms() { collect_term_refs(term, out); }
-                for l in &m.locals {
-                    collect_local_refs(l, out);
-                }
-            }
-            for b in &i.repr_builders {
-                collect_term_refs(&b.body, out);
-            }
-            for j in &i.repr_justifies {
-                collect_term_refs(&j.proof, out);
-            }
-            for s in &i.repr_specializes {
-                collect_term_refs(&s.rhs, out);
-                if let Some(j) = &s.justify {
-                    collect_term_refs(j, out);
+            for d_item in &data.deriving {
+                out.push(ref_of_path(RefKind::Type, &d_item.class.segments, d_item.span));
+                if let Some(s) = &d_item.strategy {
+                    collect_term_refs(s, out);
                 }
             }
         }
-        Decl::Data(data) => {
-            for c in &data.ctors {
-                collect_type_refs(&c.ty, out);
+        Decl::Codata(r) => {
+            for f in &r.fields {
+                match f {
+                    FieldDecl::Field(fi) => collect_type_refs(&fi.ty, out),
+                    FieldDecl::Splice(tm, _) => collect_term_refs(tm, out),
+                }
+            }
+            for d_item in &r.deriving {
+                out.push(ref_of_path(RefKind::Type, &d_item.class.segments, d_item.span));
+                if let Some(s) = &d_item.strategy {
+                    collect_term_refs(s, out);
+                }
             }
         }
-        Decl::Refine(r) => {
-            for b in &r.params {
+        Decl::TypeAlias(a) => {
+            for b in &a.params {
                 if let Some(ann) = &b.ann {
                     collect_type_refs(ann, out);
                 }
             }
-            collect_type_refs(&r.base, out);
-            collect_type_refs(&r.pred, out);
+            collect_type_refs(&a.rhs, out);
         }
+        Decl::OpenData(o) => {
+            if let Some(k) = &o.kind {
+                collect_type_refs(k, out);
+            }
+            for c in &o.ctors {
+                collect_type_refs(&c.ty, out);
+            }
+            for d_item in &o.deriving {
+                out.push(ref_of_path(RefKind::Type, &d_item.class.segments, d_item.span));
+                if let Some(s) = &d_item.strategy {
+                    collect_term_refs(s, out);
+                }
+            }
+        }
+        Decl::Extend(ext) => {
+            out.push(ref_of_path(RefKind::Type, &ext.target.segments, ext.target.span()));
+            for c in &ext.ctors {
+                collect_type_refs(&c.ty, out);
+            }
+        }
+        Decl::Meta(meta) => match meta {
+            MetaDecl::Table { fields, .. } => {
+                for f in fields {
+                    match f {
+                        FieldDecl::Field(fi) => collect_type_refs(&fi.ty, out),
+                        FieldDecl::Splice(tm, _) => collect_term_refs(tm, out),
+                    }
+                }
+            }
+            MetaDecl::Lattice { params, ty, .. } => {
+                for b in params {
+                    if let Some(ann) = &b.ann { collect_type_refs(ann, out); }
+                }
+                collect_type_refs(ty, out);
+            }
+            MetaDecl::Attr { params, payload, .. } => {
+                for b in params {
+                    if let Some(ann) = &b.ann { collect_type_refs(ann, out); }
+                }
+                if let Some(ty) = payload { collect_type_refs(ty, out); }
+            }
+            MetaDecl::Rule { ty, body, .. } => {
+                if let Some(ty) = ty { collect_type_refs(ty, out); }
+                collect_term_refs(body, out);
+            }
+            MetaDecl::Lint { body, .. } | MetaDecl::Test { body, .. } => {
+                collect_term_refs(body, out);
+            }
+            MetaDecl::FnSig { ty, .. } => collect_type_refs(ty, out),
+            MetaDecl::FnEq { eq } => collect_equation_refs(eq, out),
+            MetaDecl::Fact { table, payload, .. } => {
+                out.push(ref_of_path(RefKind::Type, &table.path.segments, table.span));
+                match payload {
+                    FactPayload::Row(fields) => collect_field_inits_refs(fields, out),
+                    FactPayload::LatticeCell { keys, value } => {
+                        for k in keys { collect_term_refs(k, out); }
+                        collect_term_refs(value, out);
+                    }
+                }
+            }
+            MetaDecl::UseMeta { args, .. } => {
+                for a in args { collect_term_refs(a, out); }
+            }
+            MetaDecl::Snapshot { options, table, source, .. } => {
+                for (_, val) in options { collect_term_refs(val, out); }
+                if let Some(t) = table {
+                    out.push(ref_of_path(RefKind::Type, &t.segments, t.span()));
+                }
+                if let Some(s) = source { collect_term_refs(s, out); }
+            }
+        },
         Decl::Prop(p) => {
             for b in &p.params {
                 if let Some(ann) = &b.ann {
@@ -2342,27 +2649,6 @@ pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
             }
             collect_type_refs(&ti.rhs, out);
         }
-        Decl::DataFamily(df) => {
-            for b in &df.params {
-                if let Some(ann) = &b.ann {
-                    collect_type_refs(ann, out);
-                }
-            }
-        }
-        Decl::DataInstance(di) => {
-            out.push(ref_of_path(RefKind::Type, &di.family.segments, di.family.span()));
-            for arg in &di.lhs_args {
-                collect_type_refs(arg, out);
-            }
-            for c in &di.ctors {
-                collect_type_refs(&c.ty, out);
-            }
-        }
-        Decl::Record(r) | Decl::Codata(r) => {
-            for f in &r.fields {
-                collect_type_refs(&f.ty, out);
-            }
-        }
         Decl::Effect(e) => {
             for (_, ty) in &e.ops {
                 collect_type_refs(ty, out);
@@ -2374,6 +2660,9 @@ pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
 }
 
 pub(crate) fn collect_equation_refs(eq: &Equation, out: &mut Vec<RefSite>) {
+    for p in &eq.pats {
+        collect_pat_refs(p, out);
+    }
     for term in eq.terms() {
         collect_term_refs(term, out);
     }
@@ -2384,13 +2673,13 @@ pub(crate) fn collect_equation_refs(eq: &Equation, out: &mut Vec<RefSite>) {
 
 /// Every top-level name a type references.
 pub fn collect_type_refs(t: &Type, out: &mut Vec<RefSite>) {
-    let row = match t {
-        Type::AppRow(_, row, _) => Some(row.as_ref()),
-        Type::Fun { eff, .. } | Type::DepFun(_, _, _, eff, _, _) => eff.as_deref(),
-        _ => None,
-    };
-    if let Some(row) = row {
-        for (label, _) in &row.labels { out.push(ref_of_path(RefKind::Effect, &label.segments, label.span())); }
+    if let Type::Comp(row, _, _) = t {
+        for (label, _) in &row.labels {
+            out.push(ref_of_path(RefKind::Effect, &label.segments, label.span()));
+        }
+        for ty in row.label_tys.iter().flatten() {
+            collect_type_refs(ty, out);
+        }
     }
     match t {
         Type::Con(p, span) => out.push(ref_of_path(RefKind::Type, &p.segments, *span)),
@@ -2399,7 +2688,7 @@ pub fn collect_type_refs(t: &Type, out: &mut Vec<RefSite>) {
             collect_type_refs(a, out);
             collect_type_refs(b, out);
         }
-        Type::AppRow(a, _, _) => collect_type_refs(a, out),
+        Type::Comp(_, a, _) => collect_type_refs(a, out),
         Type::Via(a, inst, _) => {
             collect_type_refs(a, out);
             out.push(ref_of_path(RefKind::Value, &inst.segments, inst.span()));
@@ -2411,7 +2700,7 @@ pub fn collect_type_refs(t: &Type, out: &mut Vec<RefSite>) {
         }
         Type::Forall(_, b, _) => collect_type_refs(b, out),
         Type::Lam(_, b, _) => collect_type_refs(b, out),
-        Type::Using(cs, b, _) => {
+        Type::Constraint(cs, b, _) => {
             for c in cs {
                 match c {
                     Oblig::Class(c) => {
@@ -2422,17 +2711,23 @@ pub fn collect_type_refs(t: &Type, out: &mut Vec<RefSite>) {
                     }
                     Oblig::Pred(t) => collect_type_refs(t, out),
                     Oblig::Preserves { pred, .. } => collect_type_refs(pred, out),
+                    Oblig::Splice(tm, _) => collect_term_refs(tm, out),
                 }
             }
             collect_type_refs(b, out);
         }
-        Type::DepFun(_, a, _, _, b, _) => {
+        Type::SpliceConstraint(tm, b, _) => {
+            collect_term_refs(tm, out);
+            collect_type_refs(b, out);
+        }
+        Type::Splice(tm, _) => collect_term_refs(tm, out),
+        Type::DepFun(_, a, _, b, _) | Type::Sigma(_, a, b, _) | Type::Exists(_, a, b, _) => {
             collect_type_refs(a, out);
             collect_type_refs(b, out);
         }
-        Type::Sigma(_, a, b, _) | Type::Exists(_, a, b, _) => {
-            collect_type_refs(a, out);
-            collect_type_refs(b, out);
+        Type::Refine { base, pred, .. } => {
+            collect_type_refs(base, out);
+            collect_type_refs(pred, out);
         }
         Type::Tuple(ts, _) | Type::List(ts, _) => {
             for x in ts {
@@ -2718,13 +3013,27 @@ fn hyg_pat_named(p: &Pat, cx: &mut HygCx, sc: &mut HygScope, names: &[(Name, Nam
             let t = hyg_pat_named(tail, cx, sc, names)?;
             Pat::Cons(Box::new(h), Box::new(t), *s)
         }
-        Pat::Record(path, fields, s) => {
-            let path = if sc.capture { capture_con(path, RefKind::Value, sc, cx) } else { qualify_con(cx, path, *s)? };
+        Pat::Record { con, fields, rest, span } => {
+            let con = if sc.capture { capture_con(con, RefKind::Value, sc, cx) } else { qualify_con(cx, con, *span)? };
             let mut out = Vec::new();
-            for (f, x) in fields {
-                out.push((f.clone(), hyg_pat_named(x, cx, sc, names)?));
+            for field in fields {
+                match field {
+                    PatRecordField::Field(f, opt_p) => {
+                        let new_p = match opt_p {
+                            Some(x) => Some(hyg_pat_named(x, cx, sc, names)?),
+                            None => {
+                                let pat = Pat::Var(f.clone(), f.span);
+                                Some(hyg_pat_named(&pat, cx, sc, names)?)
+                            }
+                        };
+                        out.push(PatRecordField::Field(f.clone(), new_p));
+                    }
+                    PatRecordField::Splice(tm, sp) => {
+                        out.push(PatRecordField::Splice(Box::new(hyg_term(tm, cx, sc)?), *sp));
+                    }
+                }
             }
-            Pat::Record(path, out, *s)
+            Pat::Record { con, fields: out, rest: *rest, span: *span }
         }
     })
 }
@@ -2734,17 +3043,16 @@ fn hyg_type(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> {
     sc.scoped(|sc| hyg_type_scoped(t, cx, sc))
 }
 
-/// A leading using context may name the argument telescope that follows
-/// it. Reuse the body's actual alpha-renamed binders for those references;
-/// binders inside an argument type do not enter the surrounding context.
+/// A leading constraint context may name the argument telescope that follows
+/// it. Reuse the body's actual alpha-renamed binders for those references.
 fn using_telescope_scope(original: &Type, renamed: &Type, scope: &mut HygScope) {
     match (original, renamed) {
-        (Type::DepFun(old, _, _, _, body, _), Type::DepFun(new, _, _, _, result, _)) => {
+        (Type::DepFun(old, _, _, body, _), Type::DepFun(new, _, _, result, _)) => {
             scope.types.push((old.text.clone(), new.text.clone()));
             using_telescope_scope(body, result, scope);
         }
         (Type::Fun { res: body, .. }, Type::Fun { res: result, .. })
-        | (Type::Using(_, body, _), Type::Using(_, result, _)) => {
+        | (Type::Constraint(_, body, _), Type::Constraint(_, result, _)) => {
             using_telescope_scope(body, result, scope);
         }
         (Type::Forall(old, body, _), Type::Forall(new, result, _)) => {
@@ -2878,7 +3186,7 @@ fn hyg_type_scoped(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> 
         Type::App(a, b, s) => {
             Type::App(Box::new(hyg_type(a, cx, sc)?), Box::new(hyg_type(b, cx, sc)?), *s)
         }
-        Type::AppRow(a, r, s) => Type::AppRow(Box::new(hyg_type(a, cx, sc)?), Box::new(hyg_effect_row(r, cx, sc)?), *s),
+        Type::Comp(r, a, s) => Type::Comp(hyg_effect_row(r, cx, sc)?, Box::new(hyg_type(a, cx, sc)?), *s),
         Type::Via(a, inst, s) => Type::Via(Box::new(hyg_type(a, cx, sc)?), inst.clone(), *s),
         Type::Proj(a, field, s) => Type::Proj(Box::new(hyg_type(a, cx, sc)?), field.clone(), *s),
         Type::Lam(n, b, s) => {
@@ -2888,10 +3196,9 @@ fn hyg_type_scoped(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> 
             let body = hyg_type(b, cx, sc)?;
             Type::Lam(binder, Box::new(body), *s)
         }
-        Type::Fun { arg, mult, eff, res, span } => Type::Fun {
+        Type::Fun { arg, mult, res, span } => Type::Fun {
             arg: Box::new(hyg_type(arg, cx, sc)?),
             mult: mult.clone(),
-            eff: eff.as_ref().map(|row| hyg_effect_row(row, cx, sc).map(Box::new)).transpose()?,
             res: Box::new(hyg_type(res, cx, sc)?),
             span: *span,
         },
@@ -2911,7 +3218,7 @@ fn hyg_type_scoped(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> 
             }
             Type::Forall(binders, Box::new(body), *s)
         }
-        Type::Using(cs, body, s) => {
+        Type::Constraint(cs, body, s) => {
             let renamed_body = hyg_type(body, cx, sc)?;
             let mut predicates = sc.clone();
             using_telescope_scope(body, &renamed_body, &mut predicates);
@@ -2935,18 +3242,37 @@ fn hyg_type_scoped(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> 
                         pred: hyg_type(&pred, cx, &mut predicates)?,
                         span,
                     },
+                    Oblig::Splice(tm, span) => Oblig::Splice(Box::new(hyg_term(&tm, cx, sc)?), span),
                 });
             }
-            Type::Using(out, Box::new(renamed_body), *s)
+            Type::Constraint(out, Box::new(renamed_body), *s)
         }
-        Type::DepFun(n, a, mult, eff, b, s) => {
+        Type::SpliceConstraint(tm, body, s) => Type::SpliceConstraint(
+            Box::new(hyg_term(tm, cx, sc)?),
+            Box::new(hyg_type(body, cx, sc)?),
+            *s,
+        ),
+        Type::Splice(tm, s) => Type::Splice(Box::new(hyg_term(tm, cx, sc)?), *s),
+        Type::DepFun(n, a, mult, b, s) => {
             let a = hyg_type(a, cx, sc)?;
             let f = fresh_name(cx, &n.text);
             sc.types.push((n.text.clone(), f.clone()));
             let b = hyg_type(b, cx, sc)?;
-            let eff = eff.as_ref().map(|row| hyg_effect_row(row, cx, sc).map(Box::new)).transpose()?;
             sc.types.pop();
-            Type::DepFun(Name::new(f, n.span), Box::new(a), mult.clone(), eff, Box::new(b), *s)
+            Type::DepFun(Name::new(f, n.span), Box::new(a), mult.clone(), Box::new(b), *s)
+        }
+        Type::Refine { binder, base, pred, span } => {
+            let base = hyg_type(base, cx, sc)?;
+            let f = fresh_name(cx, &binder.text);
+            sc.types.push((binder.text.clone(), f.clone()));
+            let pred = hyg_type(pred, cx, sc)?;
+            sc.types.pop();
+            Type::Refine {
+                binder: Name::new(f, binder.span),
+                base: Box::new(base),
+                pred: Box::new(pred),
+                span: *span,
+            }
         }
         Type::Sigma(n, a, b, s) => {
             let a = hyg_type(a, cx, sc)?;
@@ -3002,7 +3328,17 @@ fn pat_names(p: &Pat, names: &mut Vec<Name>) {
             pat_names(head, names);
             pat_names(tail, names);
         }
-        Pat::Record(_, fields, _) => { for (_, p) in fields { pat_names(p, names); } }
+        Pat::Record { fields, .. } => {
+            for field in fields {
+                match field {
+                    PatRecordField::Field(n, opt_p) => match opt_p {
+                        Some(p) => pat_names(p, names),
+                        None => names.push(n.clone()),
+                    },
+                    PatRecordField::Splice(..) => {}
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -3092,34 +3428,40 @@ fn hyg_alt(a: &Alt, cx: &mut HygCx, sc: &mut HygScope) -> Result<Alt> {
 }
 
 fn hyg_alt_scoped(a: &Alt, cx: &mut HygCx, sc: &mut HygScope) -> Result<Alt> {
-    let pat = hyg_pat(&a.pat, cx, sc)?;
-    let guard = match &a.guard {
-        Some(g) => Some(hyg_term(g, cx, sc)?),
-        None => None,
-    };
-    let body = hyg_term(&a.body, cx, sc)?;
-    Ok(Alt {
-        attrs: a.attrs.clone(),
-        pat,
-        guard,
-        guard_attrs: a.guard_attrs.clone(),
-        body,
-        span: a.span,
-    })
+    match a {
+        Alt::Arm(arm) => {
+            let pat = hyg_pat(&arm.pat, cx, sc)?;
+            let guard = match &arm.guard {
+                Some(g) => Some(hyg_term(g, cx, sc)?),
+                None => None,
+            };
+            let body = hyg_term(&arm.body, cx, sc)?;
+            Ok(Alt::Arm(AltArm {
+                attrs: arm.attrs.clone(),
+                pat,
+                guard,
+                guard_attrs: arm.guard_attrs.clone(),
+                body,
+                span: arm.span,
+            }))
+        }
+        Alt::Splice(tm, span) => Ok(Alt::Splice(Box::new(hyg_term(tm, cx, sc)?), *span)),
+    }
 }
 
 fn hyg_do_stmt(s: &DoStmt, cx: &mut HygCx, sc: &mut HygScope) -> Result<DoStmt> {
     Ok(match s {
-        DoStmt::Bind { pat, term, span } => {
+        DoStmt::Bind { pat, term, fallible, span } => {
             let term = hyg_term(term, cx, sc)?;
             let pat = hyg_pat(pat, cx, sc)?;
-            DoStmt::Bind { pat, term, span: *span }
+            DoStmt::Bind { pat, term, fallible: *fallible, span: *span }
         }
         DoStmt::Let { decls, span } => DoStmt::Let {
             decls: hyg_locals(decls, false, cx, sc)?,
             span: *span,
         },
         DoStmt::Expr { term, span } => DoStmt::Expr { term: hyg_term(term, cx, sc)?, span: *span },
+        DoStmt::Splice { body, span } => DoStmt::Splice { body: hyg_term(body, cx, sc)?, span: *span },
     })
 }
 
@@ -3253,6 +3595,50 @@ fn scoped_tokens(args: &TokenTree, sc: &HygScope, cx: &HygCx) -> TokenTree {
     out
 }
 
+fn hyg_optic_seg(seg: &OpticSeg, cx: &mut HygCx, sc: &mut HygScope) -> Result<OpticSeg> {
+    Ok(match seg {
+        OpticSeg::Ix(idx, s) => OpticSeg::Ix(Box::new(hyg_term(idx, cx, sc)?), *s),
+        _ => seg.clone(),
+    })
+}
+
+fn hyg_field_inits(fields: &[RecordFieldInit], cx: &mut HygCx, sc: &mut HygScope) -> Result<Vec<RecordFieldInit>> {
+    let mut out = Vec::with_capacity(fields.len());
+    for f in fields {
+        match f {
+            RecordFieldInit::Field { path: fpath, value: fval, span } => {
+                let mut path = Vec::with_capacity(fpath.len());
+                for seg in fpath {
+                    path.push(hyg_optic_seg(seg, cx, sc)?);
+                }
+                let value = match fval {
+                    Some(v) => Some(hyg_term(v, cx, sc)?),
+                    None => None,
+                };
+                out.push(RecordFieldInit::Field { path, value, span: *span });
+            }
+            RecordFieldInit::Splice(tm, span) => {
+                out.push(RecordFieldInit::Splice(Box::new(hyg_term(tm, cx, sc)?), *span));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn hyg_inst_decl(i: &InstDecl, cx: &mut HygCx, sc: &mut HygScope) -> Result<InstDecl> {
+    let mut i = i.clone();
+    i.target = hyg_type(&i.target, cx, sc)?;
+    let mut methods = Vec::new();
+    for m in &i.methods {
+        methods.push(hyg_equation(m, cx, sc)?);
+    }
+    i.methods = methods;
+    for (_, t) in &mut i.method_sigs {
+        *t = hyg_type(t, cx, sc)?;
+    }
+    Ok(i)
+}
+
 fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> {
     Ok(match t {
         Term::Var(p) => {
@@ -3274,7 +3660,7 @@ fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> 
         Term::Sym(v, s) => Term::Sym(v.clone(), *s),
         Term::Unit(s) => Term::Unit(*s),
         Term::Hole(s) => Term::Hole(*s),
-        Term::SpliceHole { idx, span } => Term::SpliceHole { idx: *idx, span: *span },
+        Term::SpliceHole { kind, idx, span } => Term::SpliceHole { kind: *kind, idx: *idx, span: *span },
         Term::SeqOp(k, s) => Term::SeqOp(*k, *s),
         Term::App(f, args, s) => {
             let f = hyg_term(f, cx, sc)?;
@@ -3373,20 +3759,35 @@ fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> 
             *s,
         ),
         Term::Proj(e, n, s) => Term::Proj(Box::new(hyg_term(e, cx, sc)?), n.clone(), *s),
-        Term::Record(p, fields, s) => {
-            let p = if sc.capture { capture_con(p, RefKind::Value, sc, cx) } else { qualify_con(cx, p, *s)? };
-            let mut out = Vec::new();
-            for (n, e) in fields {
-                out.push((n.clone(), hyg_term(e, cx, sc)?));
+        Term::ProjSplice { base, field_expr, span } => Term::ProjSplice {
+            base: Box::new(hyg_term(base, cx, sc)?),
+            field_expr: Box::new(hyg_term(field_expr, cx, sc)?),
+            span: *span,
+        },
+        Term::Optic(segs, s) => {
+            let mut out = Vec::with_capacity(segs.len());
+            for seg in segs {
+                out.push(hyg_optic_seg(seg, cx, sc)?);
             }
-            Term::Record(p, out, *s)
+            Term::Optic(out, *s)
         }
-        Term::Do(stmts, s) => {
+        Term::Record { con, spread, fields, span } => {
+            let con = con.as_ref().map(|p| {
+                if sc.capture { Ok(capture_con(p, RefKind::Value, sc, cx)) } else { qualify_con(cx, p, *span) }
+            }).transpose()?;
+            let spread = spread.as_ref().map(|s| hyg_term(s, cx, sc).map(Box::new)).transpose()?;
+            let fields = hyg_field_inits(fields, cx, sc)?;
+            Term::Record { con, spread, fields, span: *span }
+        }
+        Term::Do { provider, stmts, span } => {
+            let provider = provider.as_ref().map(|p| {
+                if sc.capture { Ok(capture_con(p, RefKind::Type, sc, cx)) } else { qualify_type_con(cx, p, *span) }
+            }).transpose()?;
             let mut out = Vec::new();
             for x in stmts {
                 out.push(hyg_do_stmt(x, cx, sc)?);
             }
-            Term::Do(out, *s)
+            Term::Do { provider, stmts: out, span: *span }
         }
         Term::Handle(e, h, s) => Term::Handle(
             Box::new(hyg_term(e, cx, sc)?),
@@ -3397,9 +3798,12 @@ fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> 
             let mut h = (**h).clone();
             h.effect = hyg_effect_path(&h.effect, cx, sc)?;
             h.type_arg = h.type_arg.as_ref().map(|t| hyg_type(t, cx, sc)).transpose()?;
-            let mut ret_scope = sc.clone();
-            h.ret_pat = hyg_pat(&h.ret_pat, cx, &mut ret_scope)?;
-            h.ret_body = hyg_term(&h.ret_body, cx, &mut ret_scope)?;
+            if let Some((pat, body)) = &h.ret_clause {
+                let mut ret_scope = sc.clone();
+                let new_pat = hyg_pat(pat, cx, &mut ret_scope)?;
+                let new_body = hyg_term(body, cx, &mut ret_scope)?;
+                h.ret_clause = Some((new_pat, new_body));
+            }
             let mut clauses = Vec::new();
             for c in &h.clauses {
                 let mut clause_scope = sc.clone();
@@ -3454,6 +3858,14 @@ fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> 
             body: Box::new(hyg_term(body, cx, sc)?),
             span: *span,
         },
+        Term::TypeApp(head, arg, span) => Term::TypeApp(
+            Box::new(hyg_term(head, cx, sc)?),
+            match arg {
+                TypeArg::Ty(ty) => TypeArg::Ty(hyg_type(ty, cx, sc)?),
+                TypeArg::Wild(s) => TypeArg::Wild(*s),
+            },
+            *span,
+        ),
         Term::CapApply { head, supplies, span } => {
             let head = hyg_term(head, cx, sc)?;
             let mut out = Vec::new();
@@ -3463,30 +3875,52 @@ fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> 
             Term::CapApply { head: Box::new(head), supplies: out, span: *span }
         }
         Term::CpsWrap(e, s) => Term::CpsWrap(Box::new(hyg_term(e, cx, sc)?), *s),
-        Term::Quote { .. } | Term::QuoteDecls { .. } | Term::Splice { .. } if sc.capture => t.clone(),
+        Term::Quote { .. } | Term::QuoteBlock { .. } | Term::Splice { .. } if sc.capture => t.clone(),
         Term::Quote { body, span } => Term::Quote {
             body: Box::new(hyg_term(body, cx, sc)?),
             span: *span,
         },
-        Term::QuoteDecls { decls, span } => {
-            let mut decls = decls.clone();
-            let owned = crate::syntax::declarations::bind_group(&mut decls);
-            let saved = (cx.own_values.len(), cx.own_types.len(), cx.owned_declarations.len());
-            for (kind, name) in &owned {
-                match kind {
-                    RefKind::Value => cx.own_values.push(name.text.clone()),
-                    RefKind::Type => cx.own_types.push(name.text.clone()),
-                    RefKind::Effect => {},
+        Term::QuoteBlock { kind, body, span } => {
+            let body = match body {
+                QuoteBody::Decls(decls) => {
+                    let mut decls = decls.clone();
+                    let owned = crate::syntax::declarations::bind_group(&mut decls);
+                    let saved = (cx.own_values.len(), cx.own_types.len(), cx.owned_declarations.len());
+                    for (k, name) in &owned {
+                        match k {
+                            RefKind::Value => cx.own_values.push(name.text.clone()),
+                            RefKind::Type => cx.own_types.push(name.text.clone()),
+                            RefKind::Effect => {},
+                        }
+                    }
+                    cx.owned_declarations.extend(owned);
+                    let result = decls.iter().map(|decl| hyg_decl(decl, cx, sc)).collect::<Result<Vec<_>>>();
+                    cx.own_values.truncate(saved.0);
+                    cx.own_types.truncate(saved.1);
+                    cx.owned_declarations.truncate(saved.2);
+                    QuoteBody::Decls(result?)
                 }
-            }
-            cx.owned_declarations.extend(owned);
-            let result = decls.iter().map(|decl| hyg_decl(decl, cx, sc)).collect::<Result<Vec<_>>>();
-            cx.own_values.truncate(saved.0);
-            cx.own_types.truncate(saved.1);
-            cx.owned_declarations.truncate(saved.2);
-            Term::QuoteDecls { decls: result?, span: *span }
+                QuoteBody::Type(ty) => QuoteBody::Type(Box::new(hyg_type(ty, cx, sc)?)),
+                QuoteBody::Instance(inst) => QuoteBody::Instance(Box::new(hyg_inst_decl(inst, cx, sc)?)),
+                QuoteBody::Value(tm) => QuoteBody::Value(Box::new(hyg_term(tm, cx, sc)?)),
+            };
+            Term::QuoteBlock { kind: *kind, body, span: *span }
         }
-        Term::Splice { body, span } => Term::Splice {
+        Term::TableQuery { table, kind, span } => {
+            let mut table = table.clone();
+            table.path = if sc.capture { capture_con(&table.path, RefKind::Type, sc, cx) } else { qualify_type_con(cx, &table.path, table.span)? };
+            let kind = match kind {
+                TableQueryKind::Keyed(fields) => TableQueryKind::Keyed(hyg_field_inits(fields, cx, sc)?),
+                TableQueryKind::LatticeIndex(keys) => {
+                    let mut out = Vec::with_capacity(keys.len());
+                    for k in keys { out.push(hyg_term(k, cx, sc)?); }
+                    TableQueryKind::LatticeIndex(out)
+                }
+            };
+            Term::TableQuery { table, kind, span: *span }
+        }
+        Term::Splice { kind, body, span } => Term::Splice {
+            kind: *kind,
             body: Box::new(hyg_term(body, cx, sc)?),
             span: *span,
         },
@@ -3527,10 +3961,39 @@ pub fn hyg_decl(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> {
     sc.scoped(|sc| hyg_decl_scoped(d, cx, sc))
 }
 
+fn hyg_field_decls(fields: &[FieldDecl], cx: &mut HygCx, sc: &mut HygScope) -> Result<Vec<FieldDecl>> {
+    let mut out = Vec::with_capacity(fields.len());
+    for fd in fields {
+        match fd {
+            FieldDecl::Field(f) => {
+                let mut f = f.clone();
+                f.ty = hyg_type(&f.ty, cx, sc)?;
+                sc.types.push((f.name.text.clone(), f.name.text.clone()));
+                out.push(FieldDecl::Field(f));
+            }
+            FieldDecl::Splice(tm, s) => {
+                out.push(FieldDecl::Splice(Box::new(hyg_term(tm, cx, sc)?), *s));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn hyg_deriving(deriving: &[DerivingItem], cx: &mut HygCx, sc: &mut HygScope) -> Result<Vec<DerivingItem>> {
+    let mut out = Vec::with_capacity(deriving.len());
+    for d in deriving {
+        let mut d = d.clone();
+        if let Some(strat) = &d.strategy {
+            d.strategy = Some(hyg_term(strat, cx, sc)?);
+        }
+        out.push(d);
+    }
+    Ok(out)
+}
+
 fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> {
     Ok(match d {
         Decl::Import(i) => Decl::Import(i.clone()),
-        Decl::ImportData(d) => Decl::ImportData(d.clone()),
         Decl::Export(e) => {
             let mut export = e.clone();
             for item in &mut export.items {
@@ -3546,6 +4009,18 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
             }
             Decl::Export(export)
         }
+        Decl::Module(m) => {
+            let mut m = (**m).clone();
+            for p in &mut m.params {
+                p.ty = hyg_type(&p.ty, cx, sc)?;
+            }
+            let mut decls = Vec::with_capacity(m.decls.len());
+            for sub in &m.decls {
+                decls.push(hyg_decl(sub, cx, sc)?);
+            }
+            m.decls = decls;
+            Decl::Module(Box::new(m))
+        }
         Decl::Fixity(f) => {
             let mut fixity = f.clone();
             for name in &mut fixity.ops {
@@ -3556,7 +4031,7 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
                 }
             }
             Decl::Fixity(fixity)
-        },
+        }
         Decl::OpaqueType(o) => {
             let mut o = o.clone();
             for binder in &mut o.params {
@@ -3584,52 +4059,6 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
             attrs: attrs.clone(),
             inner: Box::new(hyg_decl(inner, cx, sc)?),
         },
-        // A condition names target atoms, never a bound name, so the
-        // clause list needs no renaming; the declaration it guards does.
-        Decl::Conditional { when, inner } => Decl::Conditional {
-            when: when.clone(),
-            inner: Box::new(hyg_decl(inner, cx, sc)?),
-        },
-        Decl::Rewrite(r) => {
-            let mut r = r.clone();
-            for b in &mut r.binders {
-                if let Some(ann) = &mut b.ann {
-                    *ann = hyg_type(ann, cx, sc)?;
-                }
-            }
-            for c in &mut r.ctx {
-                match c {
-                    Oblig::Class(c) => {
-                        for a in &mut c.args {
-                            *a = hyg_type(a, cx, sc)?;
-                        }
-                    }
-                    Oblig::Pred(t) => *t = hyg_type(t, cx, sc)?,
-                    Oblig::Preserves { pred, .. } => *pred = hyg_type(pred, cx, sc)?,
-                }
-            }
-            r.match_tm = hyg_term(&r.match_tm, cx, sc)?;
-            r.replace_tm = hyg_term(&r.replace_tm, cx, sc)?;
-            if let Some(req) = &r.require {
-                let t = hyg_term(req, cx, sc)?;
-                r.require = Some(t);
-            }
-            r.justify = hyg_term(&r.justify, cx, sc)?;
-            Decl::Rewrite(r)
-        }
-        Decl::Upgrade(u) => {
-            let mut u = u.clone();
-            if let Some(m) = &u.migrate {
-                u.migrate = Some(hyg_term(m, cx, sc)?);
-            }
-            if let Some(rb) = &u.rollback {
-                u.rollback = Some(hyg_term(rb, cx, sc)?);
-            }
-            if let Some(r) = &u.related {
-                u.related = Some(hyg_term(r, cx, sc)?);
-            }
-            Decl::Upgrade(u)
-        }
         Decl::Machine(m) => {
             let mut m = m.clone();
             m.init = hyg_term(&m.init, cx, sc)?;
@@ -3637,37 +4066,6 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
                 m.observe = Some(hyg_term(obs, cx, sc)?);
             }
             Decl::Machine(m)
-        }
-        Decl::Refines(r) => {
-            let mut r = r.clone();
-            r.view = hyg_term(&r.view, cx, sc)?;
-            if let Some(m) = &r.measure {
-                r.measure = Some(hyg_term(m, cx, sc)?);
-            }
-            Decl::Refines(r)
-        }
-        Decl::Contract(c) => {
-            let mut c = c.clone();
-            for cl in &mut c.clauses {
-                match cl {
-                    ContractClause::Formula { body, .. }
-                    | ContractClause::AssumeProp { body } => *body = hyg_term(body, cx, sc)?,
-                    ContractClause::LeadsTo { from, to, .. } => {
-                        *from = hyg_term(from, cx, sc)?;
-                        *to = hyg_term(to, cx, sc)?;
-                    }
-                    ContractClause::DeadlockFree { .. }
-                    | ContractClause::AssumeNamed { .. }
-                    | ContractClause::AssumeFair { .. } => {}
-                }
-            }
-            Decl::Contract(c)
-        }
-        Decl::Generate { span, .. } => {
-            return Err(Error::at(
-                *span,
-                "a generator cannot emit further `generate` declarations",
-            ))
         }
         Decl::Signature(s) => {
             let mut s = s.clone();
@@ -3679,8 +4077,6 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
                 methods.push((f, ty));
             }
             s.methods = methods;
-            // A default follows its method's fresh name, so it still
-            // pairs with the method it defaults.
             let mut defaults = Vec::new();
             for eq in &s.defaults {
                 let mut eq = hyg_equation(eq, cx, sc)?;
@@ -3723,21 +4119,10 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
             }
             Decl::Prim(p)
         }
-        Decl::Instance(i) => {
-            let mut i = i.clone();
-            i.target = hyg_type(&i.target, cx, sc)?;
-            let mut methods = Vec::new();
-            for m in &i.methods {
-                methods.push(hyg_equation(m, cx, sc)?);
-            }
-            i.methods = methods;
-            for (_, t) in &mut i.method_sigs {
-                *t = hyg_type(t, cx, sc)?;
-            }
-            Decl::Instance(i)
-        }
+        Decl::Instance(i) => Decl::Instance(hyg_inst_decl(i, cx, sc)?),
         Decl::Data(data) => {
             let mut data = data.clone();
+            let type_start = sc.types.len();
             let mut params = Vec::new();
             for b in &data.params {
                 let mut b = b.clone();
@@ -3749,21 +4134,32 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
                 b.name = Name::new(f, b.name.span);
                 params.push(b);
             }
-            let mut ctors = Vec::new();
-            for c in &data.ctors {
-                let mut c = c.clone();
-                c.ty = hyg_type(&c.ty, cx, sc)?;
-                ctors.push(c);
+            if let Some(k) = &data.kind {
+                data.kind = Some(hyg_type(k, cx, sc)?);
             }
-            data.ctors = ctors;
-            for _ in &params {
-                sc.types.pop();
-            }
+            data.body = match &data.body {
+                DataBody::Ctors(cs) => {
+                    let mut ctors = Vec::new();
+                    for c in cs {
+                        let mut c = c.clone();
+                        c.ty = hyg_type(&c.ty, cx, sc)?;
+                        ctors.push(c);
+                    }
+                    DataBody::Ctors(ctors)
+                }
+                DataBody::Record { ctor, fields } => DataBody::Record {
+                    ctor: ctor.clone(),
+                    fields: hyg_field_decls(fields, cx, sc)?,
+                },
+            };
+            data.deriving = hyg_deriving(&data.deriving, cx, sc)?;
+            sc.types.truncate(type_start);
             data.params = params;
             Decl::Data(data)
         }
-        Decl::Refine(r) => {
+        Decl::Codata(r) => {
             let mut r = r.clone();
+            let type_start = sc.types.len();
             let mut params = Vec::new();
             for b in &r.params {
                 let mut b = b.clone();
@@ -3775,19 +4171,150 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
                 b.name = Name::new(f, b.name.span);
                 params.push(b);
             }
-            // The refined binder is an index-position name of the
-            // predicate: renamed with the type scope.
-            let bf = fresh_name(cx, &r.binder.text);
-            sc.types.push((r.binder.text.clone(), bf.clone()));
-            r.binder = Name::new(bf, r.binder.span);
-            r.base = hyg_type(&r.base, cx, sc)?;
-            r.pred = hyg_type(&r.pred, cx, sc)?;
-            sc.types.pop();
-            for _ in &params {
-                sc.types.pop();
-            }
+            r.fields = hyg_field_decls(&r.fields, cx, sc)?;
+            r.deriving = hyg_deriving(&r.deriving, cx, sc)?;
+            sc.types.truncate(type_start);
             r.params = params;
-            Decl::Refine(r)
+            Decl::Codata(r)
+        }
+        Decl::TypeAlias(a) => {
+            let mut a = a.clone();
+            let type_start = sc.types.len();
+            let mut params = Vec::new();
+            for b in &a.params {
+                let mut b = b.clone();
+                if let Some(ann) = &b.ann {
+                    b.ann = Some(hyg_type(ann, cx, sc)?);
+                }
+                let f = fresh_name(cx, &b.name.text);
+                sc.types.push((b.name.text.clone(), f.clone()));
+                b.name = Name::new(f, b.name.span);
+                params.push(b);
+            }
+            a.rhs = hyg_type(&a.rhs, cx, sc)?;
+            sc.types.truncate(type_start);
+            a.params = params;
+            Decl::TypeAlias(a)
+        }
+        Decl::OpenData(o) => {
+            let mut o = o.clone();
+            let type_start = sc.types.len();
+            let mut params = Vec::new();
+            for b in &o.params {
+                let mut b = b.clone();
+                if let Some(ann) = &b.ann {
+                    b.ann = Some(hyg_type(ann, cx, sc)?);
+                }
+                let f = fresh_name(cx, &b.name.text);
+                sc.types.push((b.name.text.clone(), f.clone()));
+                b.name = Name::new(f, b.name.span);
+                params.push(b);
+            }
+            if let Some(k) = &o.kind {
+                o.kind = Some(hyg_type(k, cx, sc)?);
+            }
+            let mut ctors = Vec::new();
+            for c in &o.ctors {
+                let mut c = c.clone();
+                c.ty = hyg_type(&c.ty, cx, sc)?;
+                ctors.push(c);
+            }
+            o.ctors = ctors;
+            o.deriving = hyg_deriving(&o.deriving, cx, sc)?;
+            sc.types.truncate(type_start);
+            o.params = params;
+            Decl::OpenData(o)
+        }
+        Decl::Extend(ext) => {
+            let mut ext = ext.clone();
+            let mut ctors = Vec::new();
+            for c in &ext.ctors {
+                let mut c = c.clone();
+                c.ty = hyg_type(&c.ty, cx, sc)?;
+                ctors.push(c);
+            }
+            ext.ctors = ctors;
+            Decl::Extend(ext)
+        }
+        Decl::Meta(meta) => {
+            let meta = match meta {
+                MetaDecl::Table { name, fields, span } => MetaDecl::Table {
+                    name: name.clone(),
+                    fields: hyg_field_decls(fields, cx, sc)?,
+                    span: *span,
+                },
+                MetaDecl::Lattice { name, params, ty, span } => {
+                    let mut new_params = params.clone();
+                    for b in &mut new_params {
+                        if let Some(ann) = &b.ann { b.ann = Some(hyg_type(ann, cx, sc)?); }
+                    }
+                    MetaDecl::Lattice { name: name.clone(), params: new_params, ty: hyg_type(ty, cx, sc)?, span: *span }
+                }
+                MetaDecl::Attr { name, params, payload, targets, span } => {
+                    let mut new_params = params.clone();
+                    for b in &mut new_params {
+                        if let Some(ann) = &b.ann { b.ann = Some(hyg_type(ann, cx, sc)?); }
+                    }
+                    let payload = payload.as_ref().map(|t| hyg_type(t, cx, sc)).transpose()?;
+                    MetaDecl::Attr { name: name.clone(), params: new_params, payload, targets: targets.clone(), span: *span }
+                }
+                MetaDecl::Rule { scoped, name, ty, body, span } => MetaDecl::Rule {
+                    scoped: *scoped,
+                    name: name.clone(),
+                    ty: ty.as_ref().map(|t| hyg_type(t, cx, sc)).transpose()?,
+                    body: hyg_term(body, cx, sc)?,
+                    span: *span,
+                },
+                MetaDecl::Lint { scoped, name, body, span } => MetaDecl::Lint {
+                    scoped: *scoped,
+                    name: name.clone(),
+                    body: hyg_term(body, cx, sc)?,
+                    span: *span,
+                },
+                MetaDecl::Test { name, body, span } => MetaDecl::Test {
+                    name: name.clone(),
+                    body: hyg_term(body, cx, sc)?,
+                    span: *span,
+                },
+                MetaDecl::FnSig { name, ty, span } => MetaDecl::FnSig {
+                    name: name.clone(),
+                    ty: hyg_type(ty, cx, sc)?,
+                    span: *span,
+                },
+                MetaDecl::FnEq { eq } => MetaDecl::FnEq {
+                    eq: std::sync::Arc::new(hyg_equation(eq, cx, sc)?),
+                },
+                MetaDecl::Fact { scoped, table, payload, span } => {
+                    let payload = match payload {
+                        FactPayload::Row(fields) => FactPayload::Row(hyg_field_inits(fields, cx, sc)?),
+                        FactPayload::LatticeCell { keys, value } => {
+                            let mut new_keys = Vec::with_capacity(keys.len());
+                            for k in keys { new_keys.push(hyg_term(k, cx, sc)?); }
+                            FactPayload::LatticeCell { keys: new_keys, value: hyg_term(value, cx, sc)? }
+                        }
+                    };
+                    MetaDecl::Fact { scoped: *scoped, table: table.clone(), payload, span: *span }
+                }
+                MetaDecl::UseMeta { path, args, alias, span } => {
+                    let mut new_args = Vec::with_capacity(args.len());
+                    for a in args { new_args.push(hyg_term(a, cx, sc)?); }
+                    MetaDecl::UseMeta { path: path.clone(), args: new_args, alias: alias.clone(), span: *span }
+                }
+                MetaDecl::Snapshot { name, options, table, source, span } => {
+                    let mut new_options = Vec::with_capacity(options.len());
+                    for (k, v) in options {
+                        new_options.push((k.clone(), hyg_term(v, cx, sc)?));
+                    }
+                    MetaDecl::Snapshot {
+                        name: name.clone(),
+                        options: new_options,
+                        table: table.clone(),
+                        source: source.as_ref().map(|s| hyg_term(s, cx, sc)).transpose()?,
+                        span: *span,
+                    }
+                }
+            };
+            Decl::Meta(meta)
         }
         Decl::Prop(p) => {
             let mut p = p.clone();
@@ -3826,57 +4353,6 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
             Decl::TypeFamily(tf)
         }
         Decl::TypeInstance(ti) => Decl::TypeInstance(ti.clone()),
-        Decl::DataFamily(df) => {
-            let mut df = df.clone();
-            let mut params = Vec::new();
-            for b in &df.params {
-                let mut b = b.clone();
-                if let Some(ann) = &b.ann {
-                    b.ann = Some(hyg_type(ann, cx, sc)?);
-                }
-                let f = fresh_name(cx, &b.name.text);
-                sc.types.push((b.name.text.clone(), f.clone()));
-                b.name = Name::new(f, b.name.span);
-                params.push(b);
-            }
-            for _ in &params {
-                sc.types.pop();
-            }
-            df.params = params;
-            Decl::DataFamily(df)
-        }
-        Decl::DataInstance(di) => Decl::DataInstance(di.clone()),
-        Decl::Record(r) | Decl::Codata(r) => {
-            let is_codata = matches!(d, Decl::Codata(_));
-            let mut r = r.clone();
-            let type_start = sc.types.len();
-            let mut params = Vec::new();
-            for b in &r.params {
-                let mut b = b.clone();
-                if let Some(ann) = &b.ann {
-                    b.ann = Some(hyg_type(ann, cx, sc)?);
-                }
-                let f = fresh_name(cx, &b.name.text);
-                sc.types.push((b.name.text.clone(), f.clone()));
-                b.name = Name::new(f, b.name.span);
-                params.push(b);
-            }
-            let mut fields = Vec::new();
-            for fd in &r.fields {
-                let mut fd = fd.clone();
-                fd.ty = hyg_type(&fd.ty, cx, sc)?;
-                sc.types.push((fd.name.text.clone(), fd.name.text.clone()));
-                fields.push(fd);
-            }
-            r.fields = fields;
-            sc.types.truncate(type_start);
-            r.params = params;
-            if is_codata {
-                Decl::Codata(r)
-            } else {
-                Decl::Record(r)
-            }
-        }
         Decl::Effect(e) => {
             let mut e = e.clone();
             let type_start = sc.types.len();
@@ -3896,12 +4372,11 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
             sc.types.truncate(type_start);
             Decl::Effect(e)
         }
-        Decl::ValueSig { name, modifier, owned_attrs, ty, span } => {
+        Decl::ValueSig { name, modifier, ty, span } => {
             let ty = hyg_type(ty, cx, sc)?;
             Decl::ValueSig {
                 name: name.clone(),
                 modifier: modifier.clone(),
-                owned_attrs: owned_attrs.clone(),
                 ty,
                 span: *span,
             }
@@ -3910,15 +4385,88 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
             modifier: modifier.clone(),
             eq: std::sync::Arc::new(hyg_equation(eq, cx, sc)?),
         },
-        // The name slot is the generated declaration's chosen name: it
-        // binds at the insertion site as written (the splice is caller
-        // syntax and keeps its identity), and the inner declaration's
-        // binders rename as usual.
-        Decl::NameSpliced { name_tm, inner } => Decl::NameSpliced {
-            name_tm: name_tm.clone(),
-            inner: Box::new(hyg_decl(inner, cx, sc)?),
-        },
     })
+}
+
+fn subst_holes_optic_seg(seg: &OpticSeg, vals: &[Term]) -> OpticSeg {
+    match seg {
+        OpticSeg::Ix(idx, s) => OpticSeg::Ix(Box::new(subst_holes(idx, vals)), *s),
+        _ => seg.clone(),
+    }
+}
+
+fn subst_holes_pat(p: &Pat, vals: &[Term]) -> Pat {
+    match p {
+        Pat::Con(cp, ps, s) => Pat::Con(
+            cp.clone(),
+            ps.iter().map(|x| subst_holes_pat(x, vals)).collect(),
+            *s,
+        ),
+        Pat::As(n, inner, s) => Pat::As(n.clone(), Box::new(subst_holes_pat(inner, vals)), *s),
+        Pat::Tuple(ps, s) => Pat::Tuple(ps.iter().map(|x| subst_holes_pat(x, vals)).collect(), *s),
+        Pat::List(ps, s) => Pat::List(ps.iter().map(|x| subst_holes_pat(x, vals)).collect(), *s),
+        Pat::Cons(h, t, s) => Pat::Cons(
+            Box::new(subst_holes_pat(h, vals)),
+            Box::new(subst_holes_pat(t, vals)),
+            *s,
+        ),
+        Pat::Record { con, fields, rest, span } => Pat::Record {
+            con: con.clone(),
+            fields: fields
+                .iter()
+                .map(|f| match f {
+                    PatRecordField::Field(n, opt) => PatRecordField::Field(
+                        n.clone(),
+                        opt.as_ref().map(|x| subst_holes_pat(x, vals)),
+                    ),
+                    PatRecordField::Splice(tm, sp) => {
+                        PatRecordField::Splice(Box::new(subst_holes(tm, vals)), *sp)
+                    }
+                })
+                .collect(),
+            rest: *rest,
+            span: *span,
+        },
+        _ => p.clone(),
+    }
+}
+
+fn subst_holes_field_inits(fields: &[RecordFieldInit], vals: &[Term]) -> Vec<RecordFieldInit> {
+    fields
+        .iter()
+        .map(|f| match f {
+            RecordFieldInit::Field { path, value, span } => RecordFieldInit::Field {
+                path: path.iter().map(|s| subst_holes_optic_seg(s, vals)).collect(),
+                value: value.as_ref().map(|v| subst_holes(v, vals)),
+                span: *span,
+            },
+            RecordFieldInit::Splice(tm, span) => {
+                RecordFieldInit::Splice(Box::new(subst_holes(tm, vals)), *span)
+            }
+        })
+        .collect()
+}
+
+fn subst_holes_inst(i: &InstDecl, vals: &[Term]) -> InstDecl {
+    let mut i = i.clone();
+    i.methods = i
+        .methods
+        .iter()
+        .map(|m| {
+            let mut m = m.clone();
+            m.pats = m.pats.iter().map(|p| subst_holes_pat(p, vals)).collect();
+            for term in m.terms_mut() { *term = subst_holes(term, vals); }
+            m.locals = m.locals.iter().map(|l| subst_holes_local(l, vals)).collect();
+            m
+        })
+        .collect();
+    for b in &mut i.repr_builders { b.body = subst_holes(&b.body, vals); }
+    for j in &mut i.repr_justifies { j.proof = subst_holes(&j.proof, vals); }
+    for s in &mut i.repr_specializes {
+        s.rhs = subst_holes(&s.rhs, vals);
+        s.justify = s.justify.as_ref().map(|t| subst_holes(t, vals));
+    }
+    i
 }
 
 /// Substitute template holes with their spliced syntax (already
@@ -3933,9 +4481,11 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
             args.iter().map(|a| subst_holes(a, vals)).collect(),
             *s,
         ),
-        Term::Lam(pats, body, s) => {
-            Term::Lam(pats.clone(), Box::new(subst_holes(body, vals)), *s)
-        }
+        Term::Lam(pats, body, s) => Term::Lam(
+            pats.iter().map(|p| subst_holes_pat(p, vals)).collect(),
+            Box::new(subst_holes(body, vals)),
+            *s,
+        ),
         Term::Let(decls, body, s) | Term::Letrec(decls, body, s) => {
             let rec = matches!(t, Term::Letrec(..));
             let new_decls: Vec<LocalDecl> =
@@ -3960,13 +4510,16 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
             Box::new(subst_holes(scrut, vals)),
             alts
                 .iter()
-                .map(|a| Alt {
-                    attrs: a.attrs.clone(),
-                    pat: a.pat.clone(),
-                    guard: a.guard.as_ref().map(|g| subst_holes(g, vals)),
-                    guard_attrs: a.guard_attrs.clone(),
-                    body: subst_holes(&a.body, vals),
-                    span: a.span,
+                .map(|a| match a {
+                    Alt::Arm(arm) => Alt::Arm(AltArm {
+                        attrs: arm.attrs.clone(),
+                        pat: subst_holes_pat(&arm.pat, vals),
+                        guard: arm.guard.as_ref().map(|g| subst_holes(g, vals)),
+                        guard_attrs: arm.guard_attrs.clone(),
+                        body: subst_holes(&arm.body, vals),
+                        span: arm.span,
+                    }),
+                    Alt::Splice(tm, span) => Alt::Splice(Box::new(subst_holes(tm, vals)), *span),
                 })
                 .collect(),
             *s,
@@ -4002,18 +4555,30 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
             *s,
         ),
         Term::Proj(e, n, s) => Term::Proj(Box::new(subst_holes(e, vals)), n.clone(), *s),
-        Term::Record(p, fields, s) => Term::Record(
-            p.clone(),
-            fields.iter().map(|(n, e)| (n.clone(), subst_holes(e, vals))).collect(),
+        Term::ProjSplice { base, field_expr, span } => Term::ProjSplice {
+            base: Box::new(subst_holes(base, vals)),
+            field_expr: Box::new(subst_holes(field_expr, vals)),
+            span: *span,
+        },
+        Term::Optic(segs, s) => Term::Optic(
+            segs.iter().map(|seg| subst_holes_optic_seg(seg, vals)).collect(),
             *s,
         ),
-        Term::Do(stmts, s) => Term::Do(
-            stmts
+        Term::Record { con, spread, fields, span } => Term::Record {
+            con: con.clone(),
+            spread: spread.as_ref().map(|s| Box::new(subst_holes(s, vals))),
+            fields: subst_holes_field_inits(fields, vals),
+            span: *span,
+        },
+        Term::Do { provider, stmts, span } => Term::Do {
+            provider: provider.clone(),
+            stmts: stmts
                 .iter()
                 .map(|x| match x {
-                    DoStmt::Bind { pat, term, span } => DoStmt::Bind {
-                        pat: pat.clone(),
+                    DoStmt::Bind { pat, term, fallible, span } => DoStmt::Bind {
+                        pat: subst_holes_pat(pat, vals),
                         term: subst_holes(term, vals),
+                        fallible: *fallible,
                         span: *span,
                     },
                     DoStmt::Let { decls, span } => DoStmt::Let {
@@ -4024,10 +4589,14 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
                         term: subst_holes(term, vals),
                         span: *span,
                     },
+                    DoStmt::Splice { body, span } => DoStmt::Splice {
+                        body: subst_holes(body, vals),
+                        span: *span,
+                    },
                 })
                 .collect(),
-            *s,
-        ),
+            span: *span,
+        },
         Term::Handle(e, h, s) => Term::Handle(
             Box::new(subst_holes(e, vals)),
             Box::new(subst_holes(h, vals)),
@@ -4035,12 +4604,15 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
         ),
         Term::Handler(h) => {
             let mut h = (**h).clone();
-            h.ret_body = subst_holes(&h.ret_body, vals);
+            h.ret_clause = h
+                .ret_clause
+                .map(|(pat, body)| (subst_holes_pat(&pat, vals), subst_holes(&body, vals)));
             h.clauses = h
                 .clauses
                 .iter()
                 .map(|c| {
                     let mut c = c.clone();
+                    c.pats = c.pats.iter().map(|p| subst_holes_pat(p, vals)).collect();
                     c.body = subst_holes(&c.body, vals);
                     c
                 })
@@ -4059,6 +4631,11 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
             body: Box::new(subst_holes(body, vals)),
             span: *span,
         },
+        Term::TypeApp(head, arg, span) => Term::TypeApp(
+            Box::new(subst_holes(head, vals)),
+            arg.clone(),
+            *span,
+        ),
         Term::CapApply { head, supplies, span } => Term::CapApply {
             head: Box::new(subst_holes(head, vals)),
             supplies: supplies
@@ -4072,11 +4649,28 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
             body: Box::new(subst_holes(body, vals)),
             span: *span,
         },
-        Term::QuoteDecls { decls, span } => Term::QuoteDecls {
-            decls: decls.iter().map(|d| subst_holes_decl(d, vals)).collect(),
+        Term::QuoteBlock { kind, body, span } => Term::QuoteBlock {
+            kind: *kind,
+            body: match body {
+                QuoteBody::Decls(decls) => QuoteBody::Decls(decls.iter().map(|d| subst_holes_decl(d, vals)).collect()),
+                QuoteBody::Type(ty) => QuoteBody::Type(ty.clone()),
+                QuoteBody::Instance(inst) => QuoteBody::Instance(Box::new(subst_holes_inst(inst, vals))),
+                QuoteBody::Value(tm) => QuoteBody::Value(Box::new(subst_holes(tm, vals))),
+            },
             span: *span,
         },
-        Term::Splice { body, span } => Term::Splice {
+        Term::TableQuery { table, kind, span } => Term::TableQuery {
+            table: table.clone(),
+            kind: match kind {
+                TableQueryKind::Keyed(fields) => TableQueryKind::Keyed(subst_holes_field_inits(fields, vals)),
+                TableQueryKind::LatticeIndex(keys) => {
+                    TableQueryKind::LatticeIndex(keys.iter().map(|k| subst_holes(k, vals)).collect())
+                }
+            },
+            span: *span,
+        },
+        Term::Splice { kind, body, span } => Term::Splice {
+            kind: *kind,
             body: Box::new(subst_holes(body, vals)),
             span: *span,
         },
@@ -4089,77 +4683,138 @@ fn subst_holes_local(d: &LocalDecl, vals: &[Term]) -> LocalDecl {
         LocalDecl::Sig { .. } => d.clone(),
         LocalDecl::Eq { name, pats, body, span } => LocalDecl::Eq {
             name: name.clone(),
-            pats: pats.clone(),
+            pats: pats.iter().map(|p| subst_holes_pat(p, vals)).collect(),
             body: subst_holes(body, vals),
             span: *span,
         },
         LocalDecl::Bind { pat, body, span } => LocalDecl::Bind {
-            pat: pat.clone(),
+            pat: subst_holes_pat(pat, vals),
             body: subst_holes(body, vals),
             span: *span,
         },
         LocalDecl::Lazy { pat, body, span } => LocalDecl::Lazy {
-            pat: pat.clone(),
+            pat: subst_holes_pat(pat, vals),
             body: subst_holes(body, vals),
             span: *span,
         },
     }
 }
 
+fn subst_holes_fields(fields: &[FieldDecl], vals: &[Term]) -> Vec<FieldDecl> {
+    fields
+        .iter()
+        .map(|f| match f {
+            FieldDecl::Field(_) => f.clone(),
+            FieldDecl::Splice(tm, s) => FieldDecl::Splice(Box::new(subst_holes(tm, vals)), *s),
+        })
+        .collect()
+}
+
 /// Substitute template holes in a declaration template.
 pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
     match d {
+        Decl::Module(m) => {
+            let mut m = (**m).clone();
+            m.decls = m.decls.iter().map(|d| subst_holes_decl(d, vals)).collect();
+            Decl::Module(Box::new(m))
+        }
         Decl::Signature(s) => {
             let mut s = s.clone();
             for eq in &mut s.defaults {
+                eq.pats = eq.pats.iter().map(|p| subst_holes_pat(p, vals)).collect();
                 for term in eq.terms_mut() { *term = subst_holes(term, vals); }
                 eq.locals = eq.locals.iter().map(|l| subst_holes_local(l, vals)).collect();
             }
             Decl::Signature(s)
         }
-        Decl::Import(_) | Decl::ImportData(_) | Decl::Export(_) | Decl::Fixity(_)
+        Decl::Import(_) | Decl::Export(_) | Decl::Fixity(_)
         | Decl::Foreign(_) | Decl::Static(_) | Decl::OpaqueType(_)
-        | Decl::Data(_) | Decl::Refine(_) | Decl::Prop(_) | Decl::TypeFamily(_) | Decl::TypeInstance(_)
-        | Decl::DataFamily(_) | Decl::DataInstance(_) | Decl::Record(_) | Decl::Codata(_) | Decl::Effect(_)
-        | Decl::ValueSig { .. } | Decl::Generate { .. } => d.clone(),
+        | Decl::TypeAlias(_) | Decl::OpenData(_) | Decl::Extend(_)
+        | Decl::Prop(_) | Decl::TypeFamily(_) | Decl::TypeInstance(_)
+        | Decl::Effect(_) | Decl::ValueSig { .. } => d.clone(),
+        Decl::Data(data) => {
+            let mut data = data.clone();
+            if let DataBody::Record { ctor, fields } = &data.body {
+                data.body = DataBody::Record {
+                    ctor: ctor.clone(),
+                    fields: subst_holes_fields(fields, vals),
+                };
+            }
+            Decl::Data(data)
+        }
+        Decl::Codata(c) => {
+            let mut c = c.clone();
+            c.fields = subst_holes_fields(&c.fields, vals);
+            Decl::Codata(c)
+        }
+        Decl::Meta(meta) => {
+            let meta = match meta {
+                MetaDecl::Table { name, fields, span } => MetaDecl::Table {
+                    name: name.clone(),
+                    fields: subst_holes_fields(fields, vals),
+                    span: *span,
+                },
+                MetaDecl::Rule { scoped, name, ty, body, span } => MetaDecl::Rule {
+                    scoped: *scoped,
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    body: subst_holes(body, vals),
+                    span: *span,
+                },
+                MetaDecl::Lint { scoped, name, body, span } => MetaDecl::Lint {
+                    scoped: *scoped,
+                    name: name.clone(),
+                    body: subst_holes(body, vals),
+                    span: *span,
+                },
+                MetaDecl::Test { name, body, span } => MetaDecl::Test {
+                    name: name.clone(),
+                    body: subst_holes(body, vals),
+                    span: *span,
+                },
+                MetaDecl::FnEq { eq } => {
+                    let mut eq = (**eq).clone();
+                    eq.pats = eq.pats.iter().map(|p| subst_holes_pat(p, vals)).collect();
+                    for term in eq.terms_mut() { *term = subst_holes(term, vals); }
+                    eq.locals = eq.locals.iter().map(|l| subst_holes_local(l, vals)).collect();
+                    MetaDecl::FnEq { eq: std::sync::Arc::new(eq) }
+                }
+                MetaDecl::Fact { scoped, table, payload, span } => {
+                    let payload = match payload {
+                        FactPayload::Row(fields) => FactPayload::Row(subst_holes_field_inits(fields, vals)),
+                        FactPayload::LatticeCell { keys, value } => FactPayload::LatticeCell {
+                            keys: keys.iter().map(|k| subst_holes(k, vals)).collect(),
+                            value: subst_holes(value, vals),
+                        },
+                    };
+                    MetaDecl::Fact { scoped: *scoped, table: table.clone(), payload, span: *span }
+                }
+                MetaDecl::UseMeta { path, args, alias, span } => MetaDecl::UseMeta {
+                    path: path.clone(),
+                    args: args.iter().map(|a| subst_holes(a, vals)).collect(),
+                    alias: alias.clone(),
+                    span: *span,
+                },
+                MetaDecl::Snapshot { name, options, table, source, span } => MetaDecl::Snapshot {
+                    name: name.clone(),
+                    options: options.iter().map(|(k, v)| (k.clone(), subst_holes(v, vals))).collect(),
+                    table: table.clone(),
+                    source: source.as_ref().map(|s| subst_holes(s, vals)),
+                    span: *span,
+                },
+                MetaDecl::Lattice { .. } | MetaDecl::Attr { .. } | MetaDecl::FnSig { .. } => meta.clone(),
+            };
+            Decl::Meta(meta)
+        }
         Decl::Attributed { attrs, inner } => Decl::Attributed {
             attrs: attrs.clone(),
             inner: Box::new(subst_holes_decl(inner, vals)),
         },
-        Decl::Conditional { when, inner } => Decl::Conditional {
-            when: when.iter().map(|clause| subst_holes(clause, vals)).collect(),
-            inner: Box::new(subst_holes_decl(inner, vals)),
-        },
-        Decl::NameSpliced { name_tm, inner } => Decl::NameSpliced {
-            name_tm: Box::new(subst_holes(name_tm, vals)),
-            inner: Box::new(subst_holes_decl(inner, vals)),
-        },
-        Decl::Rewrite(r) => {
-            let mut r = r.clone();
-            r.match_tm = subst_holes(&r.match_tm, vals);
-            r.replace_tm = subst_holes(&r.replace_tm, vals);
-            r.require = r.require.as_ref().map(|t| subst_holes(t, vals));
-            r.justify = subst_holes(&r.justify, vals);
-            Decl::Rewrite(r)
-        }
-        Decl::Upgrade(u) => {
-            let mut u = u.clone();
-            u.migrate = u.migrate.as_ref().map(|t| subst_holes(t, vals));
-            u.rollback = u.rollback.as_ref().map(|t| subst_holes(t, vals));
-            u.related = u.related.as_ref().map(|t| subst_holes(t, vals));
-            Decl::Upgrade(u)
-        }
         Decl::Machine(m) => {
             let mut m = m.clone();
             m.init = subst_holes(&m.init, vals);
             m.observe = m.observe.as_ref().map(|t| subst_holes(t, vals));
             Decl::Machine(m)
-        }
-        Decl::Refines(r) => {
-            let mut r = r.clone();
-            r.view = subst_holes(&r.view, vals);
-            r.measure = r.measure.as_ref().map(|t| subst_holes(t, vals));
-            Decl::Refines(r)
         }
         Decl::Prim(p) => {
             let mut p = p.clone();
@@ -4170,45 +4825,10 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
             }
             Decl::Prim(p)
         }
-        Decl::Contract(c) => {
-            let mut c = c.clone();
-            for cl in &mut c.clauses {
-                match cl {
-                    ContractClause::Formula { body, .. }
-                    | ContractClause::AssumeProp { body } => *body = subst_holes(body, vals),
-                    ContractClause::LeadsTo { from, to, .. } => {
-                        *from = subst_holes(from, vals);
-                        *to = subst_holes(to, vals);
-                    }
-                    ContractClause::DeadlockFree { .. }
-                    | ContractClause::AssumeNamed { .. }
-                    | ContractClause::AssumeFair { .. } => {}
-                }
-            }
-            Decl::Contract(c)
-        }
-        Decl::Instance(i) => {
-            let mut i = i.clone();
-            i.methods = i
-                .methods
-                .iter()
-                .map(|m| {
-                    let mut m = m.clone();
-                    for term in m.terms_mut() { *term = subst_holes(term, vals); }
-                    m.locals = m.locals.iter().map(|l| subst_holes_local(l, vals)).collect();
-                    m
-                })
-                .collect();
-            for b in &mut i.repr_builders { b.body = subst_holes(&b.body, vals); }
-            for j in &mut i.repr_justifies { j.proof = subst_holes(&j.proof, vals); }
-            for s in &mut i.repr_specializes {
-                s.rhs = subst_holes(&s.rhs, vals);
-                s.justify = s.justify.as_ref().map(|t| subst_holes(t, vals));
-            }
-            Decl::Instance(i)
-        }
+        Decl::Instance(i) => Decl::Instance(subst_holes_inst(i, vals)),
         Decl::Equation { modifier, eq } => {
             let mut eq = (**eq).clone();
+            eq.pats = eq.pats.iter().map(|p| subst_holes_pat(p, vals)).collect();
             for term in eq.terms_mut() { *term = subst_holes(term, vals); }
             eq.locals = eq.locals.iter().map(|l| subst_holes_local(l, vals)).collect();
             Decl::Equation { modifier: modifier.clone(), eq: std::sync::Arc::new(eq) }
@@ -4224,17 +4844,166 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
 #[derive(Clone, Debug)]
 pub enum HoleExpr {
     Term(Box<Term>),
-    Name(Box<Term>),
+    Slot { kind: SpliceKind, body: Box<Term> },
     Macro { path: VarPath, args: TokenTree, span: Span },
 }
 
 /// Replace every splice and macro invocation of `t` with `SpliceHole`
-/// markers, collecting their code-producing expressions in order. Splice
-/// bodies are compile-time expressions and are not descended into; a splice
-/// inside a nested quotation belongs to the enclosing template (modules
-/// specification section 8).
+/// markers, collecting their code-producing expressions in order.
 pub fn collect_template_holes(t: &mut Term, holes: &mut Vec<HoleExpr>) {
     collect_template_holes_with_macros(t, holes, true)
+}
+
+fn collect_optic_holes(segs: &mut [OpticSeg], holes: &mut Vec<HoleExpr>, macros: bool) {
+    for seg in segs {
+        if let OpticSeg::Ix(idx, _) = seg {
+            collect_template_holes_with_macros(idx, holes, macros);
+        }
+    }
+}
+
+fn collect_field_init_holes(fields: &mut [RecordFieldInit], holes: &mut Vec<HoleExpr>, macros: bool) {
+    for f in fields {
+        match f {
+            RecordFieldInit::Field { path, value, .. } => {
+                collect_optic_holes(path, holes, macros);
+                if let Some(v) = value {
+                    collect_template_holes_with_macros(v, holes, macros);
+                }
+            }
+            RecordFieldInit::Splice(tm, span) => {
+                let idx = holes.len();
+                holes.push(HoleExpr::Slot { kind: SpliceKind::Fields, body: tm.clone() });
+                **tm = Term::SpliceHole { kind: SpliceKind::Fields, idx, span: *span };
+            }
+        }
+    }
+}
+
+fn collect_pat_holes(pat: &mut Pat, holes: &mut Vec<HoleExpr>) {
+    match pat {
+        Pat::Con(_, ps, _) | Pat::Tuple(ps, _) | Pat::List(ps, _) => {
+            for p in ps {
+                collect_pat_holes(p, holes);
+            }
+        }
+        Pat::As(_, inner, _) => collect_pat_holes(inner, holes),
+        Pat::Cons(h, t, _) => {
+            collect_pat_holes(h, holes);
+            collect_pat_holes(t, holes);
+        }
+        Pat::Record { fields, .. } => {
+            for f in fields {
+                match f {
+                    PatRecordField::Field(_, Some(p)) => collect_pat_holes(p, holes),
+                    PatRecordField::Field(_, None) => {}
+                    PatRecordField::Splice(tm, span) => {
+                        let idx = holes.len();
+                        holes.push(HoleExpr::Slot { kind: SpliceKind::Fields, body: tm.clone() });
+                        **tm = Term::SpliceHole { kind: SpliceKind::Fields, idx, span: *span };
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_type_holes(ty: &mut Type, holes: &mut Vec<HoleExpr>) {
+    match ty {
+        Type::SpliceConstraint(tm, body, _) => {
+            let idx = holes.len();
+            let span = tm.span();
+            holes.push(HoleExpr::Slot { kind: SpliceKind::Constraints, body: tm.clone() });
+            **tm = Term::SpliceHole { kind: SpliceKind::Constraints, idx, span };
+            collect_type_holes(body, holes);
+        }
+        Type::Splice(tm, span) => {
+            let idx = holes.len();
+            holes.push(HoleExpr::Term(tm.clone()));
+            **tm = Term::SpliceHole { kind: SpliceKind::Term, idx, span: *span };
+        }
+        Type::App(a, b, _) | Type::IndexAnnotated(a, b, _) | Type::DepFun(_, a, _, b, _) | Type::Sigma(_, a, b, _) | Type::Exists(_, a, b, _) => {
+            collect_type_holes(a, holes);
+            collect_type_holes(b, holes);
+        }
+        Type::Fun { arg, res, .. } => {
+            collect_type_holes(arg, holes);
+            collect_type_holes(res, holes);
+        }
+        Type::Comp(_, body, _) | Type::Lam(_, body, _) | Type::Via(body, _, _) | Type::Proj(body, _, _) => {
+            collect_type_holes(body, holes);
+        }
+        Type::Forall(binders, body, _) => {
+            for b in binders {
+                if let Some(a) = &mut b.ann {
+                    collect_type_holes(a, holes);
+                }
+            }
+            collect_type_holes(body, holes);
+        }
+        Type::Constraint(cs, body, _) => {
+            for c in cs {
+                match c {
+                    Oblig::Class(cl) => for a in &mut cl.args { collect_type_holes(a, holes); },
+                    Oblig::Pred(t) | Oblig::Preserves { pred: t, .. } => collect_type_holes(t, holes),
+                    Oblig::Splice(tm, sp) => {
+                        let idx = holes.len();
+                        holes.push(HoleExpr::Slot { kind: SpliceKind::Constraints, body: tm.clone() });
+                        **tm = Term::SpliceHole { kind: SpliceKind::Constraints, idx, span: *sp };
+                    }
+                }
+            }
+            collect_type_holes(body, holes);
+        }
+        Type::Refine { base, pred, .. } => {
+            collect_type_holes(base, holes);
+            collect_type_holes(pred, holes);
+        }
+        Type::Tuple(ts, _) | Type::List(ts, _) | Type::Infix(ts, _, _) => {
+            for t in ts { collect_type_holes(t, holes); }
+        }
+        _ => {}
+    }
+}
+
+fn collect_inst_holes(i: &mut InstDecl, holes: &mut Vec<HoleExpr>) {
+    for c in &mut i.ctx {
+        match c {
+            Oblig::Class(cl) => for a in &mut cl.args { collect_type_holes(a, holes); },
+            Oblig::Pred(t) | Oblig::Preserves { pred: t, .. } => collect_type_holes(t, holes),
+            Oblig::Splice(tm, sp) => {
+                let idx = holes.len();
+                holes.push(HoleExpr::Slot { kind: SpliceKind::Constraints, body: tm.clone() });
+                **tm = Term::SpliceHole { kind: SpliceKind::Constraints, idx, span: *sp };
+            }
+        }
+    }
+    collect_type_holes(&mut i.target, holes);
+    for m in &mut i.methods {
+        for p in &mut m.pats { collect_pat_holes(p, holes); }
+        for term in m.terms_mut() { collect_template_holes_with_macros(term, holes, false); }
+        for l in &mut m.locals {
+            match l {
+                LocalDecl::Eq { pats, body, .. } => {
+                    for p in pats { collect_pat_holes(p, holes); }
+                    collect_template_holes_with_macros(body, holes, false);
+                }
+                LocalDecl::Bind { pat, body, .. }
+                | LocalDecl::Lazy { pat, body, .. } => {
+                    collect_pat_holes(pat, holes);
+                    collect_template_holes_with_macros(body, holes, false);
+                }
+                LocalDecl::Sig { .. } => {}
+            }
+        }
+    }
+    for b in &mut i.repr_builders { collect_template_holes_with_macros(&mut b.body, holes, false); }
+    for j in &mut i.repr_justifies { collect_template_holes_with_macros(&mut j.proof, holes, false); }
+    for s in &mut i.repr_specializes {
+        collect_template_holes_with_macros(&mut s.rhs, holes, false);
+        if let Some(j) = &mut s.justify { collect_template_holes_with_macros(j, holes, false); }
+    }
 }
 
 fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, macros: bool) {
@@ -4249,10 +5018,14 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
         | Term::Hole(_)
         | Term::SeqOp(_, _)
         | Term::SpliceHole { .. } => {}
-        Term::Splice { body, span } => {
+        Term::Splice { kind, body, span } => {
             let idx = holes.len();
-            holes.push(HoleExpr::Term(body.clone()));
-            *t = Term::SpliceHole { idx, span: *span };
+            let kind = *kind;
+            match kind {
+                SpliceKind::Term => holes.push(HoleExpr::Term(body.clone())),
+                other => holes.push(HoleExpr::Slot { kind: other, body: body.clone() }),
+            }
+            *t = Term::SpliceHole { kind, idx, span: *span };
         }
         Term::MacroCall { .. } if !macros => {},
         Term::MacroCall { path, args, span } => {
@@ -4262,7 +5035,7 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
                 args: (**args).clone(),
                 span: *span,
             });
-            *t = Term::SpliceHole { idx, span: *span };
+            *t = Term::SpliceHole { kind: SpliceKind::Term, idx, span: *span };
         }
         Term::App(f, args, _) => {
             collect_template_holes_with_macros(f, holes, macros);
@@ -4270,13 +5043,22 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
                 collect_template_holes_with_macros(a, holes, macros);
             }
         }
-        Term::Lam(_, body, _) => collect_template_holes_with_macros(body, holes, macros),
+        Term::Lam(pats, body, _) => {
+            for p in pats { collect_pat_holes(p, holes); }
+            collect_template_holes_with_macros(body, holes, macros);
+        }
         Term::Let(decls, body, _) | Term::Letrec(decls, body, _) => {
             for d in decls {
                 match d {
-                    LocalDecl::Eq { body, .. }
-                    | LocalDecl::Bind { body, .. }
-                    | LocalDecl::Lazy { body, .. } => collect_template_holes_with_macros(body, holes, macros),
+                    LocalDecl::Eq { pats, body, .. } => {
+                        for p in pats { collect_pat_holes(p, holes); }
+                        collect_template_holes_with_macros(body, holes, macros);
+                    }
+                    LocalDecl::Bind { pat, body, .. }
+                    | LocalDecl::Lazy { pat, body, .. } => {
+                        collect_pat_holes(pat, holes);
+                        collect_template_holes_with_macros(body, holes, macros);
+                    }
                     LocalDecl::Sig { .. } => {}
                 }
             }
@@ -4290,13 +5072,26 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
         Term::Case(scrut, alts, _) => {
             collect_template_holes_with_macros(scrut, holes, macros);
             for alt in alts {
-                if let Some(g) = &mut alt.guard {
-                    collect_template_holes_with_macros(g, holes, macros);
+                match alt {
+                    Alt::Arm(arm) => {
+                        collect_pat_holes(&mut arm.pat, holes);
+                        if let Some(g) = &mut arm.guard {
+                            collect_template_holes_with_macros(g, holes, macros);
+                        }
+                        collect_template_holes_with_macros(&mut arm.body, holes, macros);
+                    }
+                    Alt::Splice(tm, s) => {
+                        let idx = holes.len();
+                        holes.push(HoleExpr::Slot { kind: SpliceKind::Alts, body: tm.clone() });
+                        **tm = Term::SpliceHole { kind: SpliceKind::Alts, idx, span: *s };
+                    }
                 }
-                collect_template_holes_with_macros(&mut alt.body, holes, macros);
             }
         }
-        Term::Ann(e, _, _) => collect_template_holes_with_macros(e, holes, macros),
+        Term::Ann(e, ty, _) => {
+            collect_template_holes_with_macros(e, holes, macros);
+            collect_type_holes(ty, holes);
+        }
         Term::Forget { value, .. } => collect_template_holes_with_macros(value, holes, macros),
         Term::Narrow { value, witness, .. } => {
             collect_template_holes_with_macros(value, holes, macros);
@@ -4327,28 +5122,47 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
             collect_template_holes_with_macros(end, holes, macros);
         }
         Term::Proj(e, _, _) => collect_template_holes_with_macros(e, holes, macros),
-        Term::Record(_, fields, _) => {
-            for (_, e) in fields {
-                collect_template_holes_with_macros(e, holes, macros);
-            }
+        Term::ProjSplice { base, field_expr, .. } => {
+            collect_template_holes_with_macros(base, holes, macros);
+            collect_template_holes_with_macros(field_expr, holes, macros);
         }
-        Term::Do(stmts, _) => {
+        Term::Optic(segs, _) => collect_optic_holes(segs, holes, macros),
+        Term::Record { spread, fields, .. } => {
+            if let Some(sp) = spread {
+                collect_template_holes_with_macros(sp, holes, macros);
+            }
+            collect_field_init_holes(fields, holes, macros);
+        }
+        Term::Do { stmts, .. } => {
             for s in stmts {
                 match s {
-                    DoStmt::Bind { term, .. } | DoStmt::Expr { term, .. } => {
-                        collect_template_holes(term, holes)
+                    DoStmt::Bind { pat, term, .. } => {
+                        collect_pat_holes(pat, holes);
+                        collect_template_holes_with_macros(term, holes, macros);
+                    }
+                    DoStmt::Expr { term, .. } => {
+                        collect_template_holes_with_macros(term, holes, macros)
                     }
                     DoStmt::Let { decls, .. } => {
                         for decl in decls {
                             match decl {
-                                LocalDecl::Eq { body, .. }
-                                | LocalDecl::Bind { body, .. }
-                                | LocalDecl::Lazy { body, .. } => {
-                                    collect_template_holes(body, holes)
+                                LocalDecl::Eq { pats, body, .. } => {
+                                    for p in pats { collect_pat_holes(p, holes); }
+                                    collect_template_holes_with_macros(body, holes, macros)
+                                }
+                                LocalDecl::Bind { pat, body, .. }
+                                | LocalDecl::Lazy { pat, body, .. } => {
+                                    collect_pat_holes(pat, holes);
+                                    collect_template_holes_with_macros(body, holes, macros)
                                 }
                                 LocalDecl::Sig { .. } => {}
                             }
                         }
+                    }
+                    DoStmt::Splice { body, span } => {
+                        let idx = holes.len();
+                        holes.push(HoleExpr::Slot { kind: SpliceKind::Stmts, body: Box::new(body.clone()) });
+                        *body = Term::SpliceHole { kind: SpliceKind::Stmts, idx, span: *span };
                     }
                 }
             }
@@ -4358,8 +5172,14 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
             collect_template_holes_with_macros(h, holes, macros);
         }
         Term::Handler(h) => {
-            collect_template_holes_with_macros(&mut h.ret_body, holes, macros);
+            if let Some((ret_pat, ret_body)) = &mut h.ret_clause {
+                collect_pat_holes(ret_pat, holes);
+                collect_template_holes_with_macros(ret_body, holes, macros);
+            }
             for c in &mut h.clauses {
+                for p in &mut c.pats {
+                    collect_pat_holes(p, holes);
+                }
                 collect_template_holes_with_macros(&mut c.body, holes, macros);
             }
         }
@@ -4370,6 +5190,9 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
         Term::WithRepr { body, .. } => {
             collect_template_holes_with_macros(body, holes, macros);
         }
+        Term::TypeApp(head, _, _) => {
+            collect_template_holes_with_macros(head, holes, macros);
+        }
         Term::CapApply { head, supplies, .. } => {
             collect_template_holes_with_macros(head, holes, macros);
             for (_, e) in supplies {
@@ -4378,139 +5201,131 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
         }
         Term::CpsWrap(e, _) => collect_template_holes_with_macros(e, holes, macros),
         Term::Quote { body, .. } => collect_template_holes_with_macros(body, holes, macros),
-        Term::QuoteDecls { decls, .. } => collect_decl_template_holes(decls, holes),
+        Term::QuoteBlock { body, .. } => match body {
+            QuoteBody::Decls(decls) => collect_decl_template_holes(decls, holes),
+            QuoteBody::Type(ty) => collect_type_holes(ty, holes),
+            QuoteBody::Instance(inst) => collect_inst_holes(inst, holes),
+            QuoteBody::Value(tm) => collect_template_holes_with_macros(tm, holes, macros),
+        },
+        Term::TableQuery { kind, .. } => match kind {
+            TableQueryKind::Keyed(fields) => collect_field_init_holes(fields, holes, macros),
+            TableQueryKind::LatticeIndex(keys) => {
+                for k in keys {
+                    collect_template_holes_with_macros(k, holes, macros);
+                }
+            }
+        },
     }
 }
 
-/// The declaration-template form of [`collect_template_holes`]: holes are
-/// collected from every term of the quoted declarations. Macro invocations
-/// remain in the template: construction gives them the quoted declarations'
-/// lexical bindings before expansion. Evaluating them as ambient splice
-/// holes would capture a definition-site global with the same spelling.
+/// The declaration-template form of [`collect_template_holes`].
 pub fn collect_decl_template_holes(decls: &mut Vec<Decl>, holes: &mut Vec<HoleExpr>) {
     for d in decls.iter_mut() {
         collect_decl_holes(d, holes);
     }
 }
 
+fn collect_field_decl_holes(fields: &mut [FieldDecl], holes: &mut Vec<HoleExpr>) {
+    for f in fields {
+        if let FieldDecl::Splice(tm, span) = f {
+            let idx = holes.len();
+            holes.push(HoleExpr::Slot { kind: SpliceKind::Fields, body: tm.clone() });
+            **tm = Term::SpliceHole { kind: SpliceKind::Fields, idx, span: *span };
+        }
+    }
+}
+
 fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
     match d {
         Decl::Import(_)
-        | Decl::ImportData(_)
         | Decl::Export(_)
         | Decl::Fixity(_)
         | Decl::Foreign(_)
         | Decl::Static(_)
         | Decl::OpaqueType(_)
-        | Decl::Refine(_)
+        | Decl::TypeAlias(_)
+        | Decl::OpenData(_)
+        | Decl::Extend(_)
         | Decl::Prop(_)
         | Decl::TypeFamily(_)
         | Decl::TypeInstance(_)
-        | Decl::DataFamily(_)
-        | Decl::DataInstance(_)
+        | Decl::Effect(_)
         | Decl::ValueSig { .. } => {}
+        Decl::Module(m) => collect_decl_template_holes(&mut m.decls, holes),
         Decl::Attributed { inner, .. } => collect_decl_holes(inner, holes),
-        Decl::Conditional { when, inner } => {
-            for clause in when {
-                collect_template_holes_with_macros(clause, holes, false);
-            }
-            collect_decl_holes(inner, holes);
-        }
-        Decl::NameSpliced { name_tm, inner } => {
-            // A name-position splice's body is a compile-time expression
-            // like any splice body: it becomes one `Name` hole and the
-            // slot becomes its `SpliceHole` marker (the inner
-            // declaration's term holes collect after it).
-            match &mut **name_tm {
-                Term::Splice { body, span } => {
-                    let idx = holes.len();
-                    holes.push(HoleExpr::Name(body.clone()));
-                    **name_tm = Term::SpliceHole { idx, span: *span };
-                }
-                _ => {}
-            }
-            collect_decl_holes(inner, holes);
-        }
-        Decl::Rewrite(r) => {
-            collect_template_holes_with_macros(&mut r.match_tm, holes, false);
-            collect_template_holes_with_macros(&mut r.replace_tm, holes, false);
-            if let Some(req) = &mut r.require {
-                collect_template_holes_with_macros(req, holes, false);
-            }
-            collect_template_holes_with_macros(&mut r.justify, holes, false);
-        }
-        Decl::Upgrade(u) => {
-            if let Some(m) = &mut u.migrate {
-                collect_template_holes_with_macros(m, holes, false);
-            }
-            if let Some(rb) = &mut u.rollback {
-                collect_template_holes_with_macros(rb, holes, false);
-            }
-            if let Some(r) = &mut u.related {
-                collect_template_holes_with_macros(r, holes, false);
-            }
-        }
         Decl::Machine(m) => {
             collect_template_holes_with_macros(&mut m.init, holes, false);
             if let Some(obs) = &mut m.observe {
                 collect_template_holes_with_macros(obs, holes, false);
             }
         }
-        Decl::Refines(r) => {
-            collect_template_holes_with_macros(&mut r.view, holes, false);
-            if let Some(m) = &mut r.measure {
-                collect_template_holes_with_macros(m, holes, false);
-            }
-        }
-        Decl::Contract(c) => {
-            for cl in &mut c.clauses {
-                match cl {
-                    ContractClause::Formula { body, .. }
-                    | ContractClause::AssumeProp { body } => collect_template_holes_with_macros(body, holes, false),
-                    ContractClause::LeadsTo { from, to, .. } => {
-                        collect_template_holes_with_macros(from, holes, false);
-                        collect_template_holes_with_macros(to, holes, false);
-                    }
-                    ContractClause::DeadlockFree { .. }
-                    | ContractClause::AssumeNamed { .. }
-                    | ContractClause::AssumeFair { .. } => {}
-                }
-            }
-        }
-        Decl::Generate { .. } => {}
         Decl::Signature(s) => {
             for eq in &mut s.defaults {
+                for p in &mut eq.pats { collect_pat_holes(p, holes); }
                 for term in eq.terms_mut() { collect_template_holes_with_macros(term, holes, false); }
                 for l in &mut eq.locals {
-                    if let LocalDecl::Eq { body, .. }
-                    | LocalDecl::Bind { body, .. }
-                    | LocalDecl::Lazy { body, .. } = l
-                    {
-                        collect_template_holes_with_macros(body, holes, false);
+                    match l {
+                        LocalDecl::Eq { pats, body, .. } => {
+                            for p in pats { collect_pat_holes(p, holes); }
+                            collect_template_holes_with_macros(body, holes, false);
+                        }
+                        LocalDecl::Bind { pat, body, .. }
+                        | LocalDecl::Lazy { pat, body, .. } => {
+                            collect_pat_holes(pat, holes);
+                            collect_template_holes_with_macros(body, holes, false);
+                        }
+                        LocalDecl::Sig { .. } => {}
                     }
                 }
             }
         }
-        Decl::Instance(i) => {
-            for m in &mut i.methods {
-                for term in m.terms_mut() { collect_template_holes_with_macros(term, holes, false); }
-                for l in &mut m.locals {
-                    if let LocalDecl::Eq { body, .. }
-                    | LocalDecl::Bind { body, .. }
-                    | LocalDecl::Lazy { body, .. } = l
-                    {
-                        collect_template_holes_with_macros(body, holes, false);
+        Decl::Instance(i) => collect_inst_holes(i, holes),
+        Decl::Data(data) => {
+            if let DataBody::Record { fields, .. } = &mut data.body {
+                collect_field_decl_holes(fields, holes);
+            }
+        }
+        Decl::Codata(c) => collect_field_decl_holes(&mut c.fields, holes),
+        Decl::Meta(meta) => match meta {
+            MetaDecl::Table { fields, .. } => collect_field_decl_holes(fields, holes),
+            MetaDecl::Rule { body, .. } | MetaDecl::Lint { body, .. } | MetaDecl::Test { body, .. } => {
+                collect_template_holes_with_macros(body, holes, false);
+            }
+            MetaDecl::FnEq { eq } => {
+                let eq = std::sync::Arc::make_mut(eq);
+                for p in &mut eq.pats { collect_pat_holes(p, holes); }
+                for term in eq.terms_mut() { collect_template_holes_with_macros(term, holes, false); }
+                for l in &mut eq.locals {
+                    match l {
+                        LocalDecl::Eq { pats, body, .. } => {
+                            for p in pats { collect_pat_holes(p, holes); }
+                            collect_template_holes_with_macros(body, holes, false);
+                        }
+                        LocalDecl::Bind { pat, body, .. }
+                        | LocalDecl::Lazy { pat, body, .. } => {
+                            collect_pat_holes(pat, holes);
+                            collect_template_holes_with_macros(body, holes, false);
+                        }
+                        LocalDecl::Sig { .. } => {}
                     }
                 }
             }
-            for b in &mut i.repr_builders { collect_template_holes_with_macros(&mut b.body, holes, false); }
-            for j in &mut i.repr_justifies { collect_template_holes_with_macros(&mut j.proof, holes, false); }
-            for s in &mut i.repr_specializes {
-                collect_template_holes_with_macros(&mut s.rhs, holes, false);
-                if let Some(j) = &mut s.justify { collect_template_holes_with_macros(j, holes, false); }
+            MetaDecl::Fact { payload, .. } => match payload {
+                FactPayload::Row(fields) => collect_field_init_holes(fields, holes, false),
+                FactPayload::LatticeCell { keys, value } => {
+                    for k in keys { collect_template_holes_with_macros(k, holes, false); }
+                    collect_template_holes_with_macros(value, holes, false);
+                }
+            },
+            MetaDecl::UseMeta { args, .. } => {
+                for a in args { collect_template_holes_with_macros(a, holes, false); }
             }
-        }
-        Decl::Data(_) | Decl::Record(_) | Decl::Codata(_) | Decl::Effect(_) => {}
+            MetaDecl::Snapshot { options, source, .. } => {
+                for (_, val) in options { collect_template_holes_with_macros(val, holes, false); }
+                if let Some(s) = source { collect_template_holes_with_macros(s, holes, false); }
+            }
+            MetaDecl::Lattice { .. } | MetaDecl::Attr { .. } | MetaDecl::FnSig { .. } => {}
+        },
         Decl::Prim(p) => {
             if let Some(s) = &mut p.spec {
                 collect_template_holes_with_macros(s, holes, false);
@@ -4526,13 +5341,20 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
         }
         Decl::Equation { eq, .. } => {
             let eq = std::sync::Arc::make_mut(eq);
+            for p in &mut eq.pats { collect_pat_holes(p, holes); }
             for term in eq.terms_mut() { collect_template_holes_with_macros(term, holes, false); }
             for l in &mut eq.locals {
-                if let LocalDecl::Eq { body, .. }
-                | LocalDecl::Bind { body, .. }
-                | LocalDecl::Lazy { body, .. } = l
-                {
-                    collect_template_holes_with_macros(body, holes, false);
+                match l {
+                    LocalDecl::Eq { pats, body, .. } => {
+                        for p in pats { collect_pat_holes(p, holes); }
+                        collect_template_holes_with_macros(body, holes, false);
+                    }
+                    LocalDecl::Bind { pat, body, .. }
+                    | LocalDecl::Lazy { pat, body, .. } => {
+                        collect_pat_holes(pat, holes);
+                        collect_template_holes_with_macros(body, holes, false);
+                    }
+                    LocalDecl::Sig { .. } => {}
                 }
             }
         }
@@ -4768,4 +5590,103 @@ pub struct WitWorldItem {
     /// The referenced interface name (`export decoder;`).
     pub iface: String,
     pub span: Span,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::Span;
+
+    #[test]
+    fn collects_and_substitutes_multislot_template_holes() {
+        let s = Span::new(0, 0);
+        let x = Name::new("x", s);
+        let hole_term = Term::Splice {
+            kind: SpliceKind::Term,
+            body: Box::new(Term::Var(VarPath { quals: vec![], name: x.clone() })),
+            span: s,
+        };
+        let mut term = Term::QuoteBlock {
+            kind: QuoteKind::Value,
+            body: QuoteBody::Value(Box::new(Term::Do {
+                provider: None,
+                stmts: vec![
+                    DoStmt::Splice {
+                        body: Term::Var(VarPath { quals: vec![], name: Name::new("ss", s) }),
+                        span: s,
+                    },
+                    DoStmt::Expr {
+                        term: Term::Case(
+                            Box::new(hole_term),
+                            vec![Alt::Splice(
+                                Box::new(Term::Var(VarPath { quals: vec![], name: Name::new("alts", s) })),
+                                s,
+                            )],
+                            s,
+                        ),
+                        span: s,
+                    },
+                ],
+                span: s,
+            })),
+            span: s,
+        };
+        let mut holes = Vec::new();
+        collect_template_holes(&mut term, &mut holes);
+        assert_eq!(holes.len(), 3);
+        assert!(matches!(&holes[0], HoleExpr::Slot { kind: SpliceKind::Stmts, .. }));
+        assert!(matches!(&holes[1], HoleExpr::Term(_)));
+        assert!(matches!(&holes[2], HoleExpr::Slot { kind: SpliceKind::Alts, .. }));
+
+        let vals = vec![Term::Int("1".into(), s), Term::Int("2".into(), s), Term::Int("3".into(), s)];
+        let subst = subst_holes(&term, &vals);
+        match subst {
+            Term::QuoteBlock { body: QuoteBody::Value(inner), .. } => match *inner {
+                Term::Do { stmts, .. } => {
+                    assert!(matches!(&stmts[0], DoStmt::Splice { body: Term::Int(n, _), .. } if n == "1"));
+                    match &stmts[1] {
+                        DoStmt::Expr { term: Term::Case(scrut, alts, _), .. } => {
+                            assert!(matches!(&**scrut, Term::Int(n, _) if n == "2"));
+                            assert!(matches!(&alts[0], Alt::Splice(b, _) if matches!(&**b, Term::Int(n, _) if n == "3")));
+                        }
+                        other => panic!("unexpected inner expr: {other:?}"),
+                    }
+                }
+                other => panic!("unexpected quote body: {other:?}"),
+            },
+            other => panic!("unexpected term: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hyg_term_handles_optic_and_type_app() {
+        let s = Span::new(0, 0);
+        let mut counter = 0usize;
+        let mut fresh = |base: &str| {
+            counter += 1;
+            format!("{base}_{counter}")
+        };
+        let resolve = |site: &RefSite| Some(("core".to_string(), site.name.clone()));
+        let mut cx = HygCx {
+            resolve: &resolve,
+            fresh: &mut fresh,
+            own_values: vec![],
+            own_types: vec![],
+            owned_declarations: vec![],
+        };
+        let mut scope = HygScope::new();
+        let tm = Term::TypeApp(
+            Box::new(Term::Optic(
+                vec![
+                    OpticSeg::Field(Name::new("items", s)),
+                    OpticSeg::Ix(Box::new(Term::Int("0".into(), s)), s),
+                ],
+                s,
+            )),
+            TypeArg::Ty(Type::Con(ConPath { segments: vec![Name::new("Int", s)] }, s)),
+            s,
+        );
+        let rewritten = hyg_term(&tm, &mut cx, &mut scope).expect("hyg_term should succeed");
+        assert!(matches!(rewritten, Term::TypeApp(_, TypeArg::Ty(Type::Con(..)), _)));
+    }
 }

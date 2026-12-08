@@ -1380,15 +1380,28 @@ impl Checker {
                 self.note_pattern_scope_read();
                 self.infer_quote(env, body, *span)
             }
-            ast::Term::QuoteDecls { decls, span } => {
-                self.note_pattern_scope_read();
-                self.infer_quote_decls(env, decls, *span)
-            }
+            ast::Term::QuoteBlock { kind, body, span } => match (kind, body) {
+                (ast::QuoteKind::Decls, ast::QuoteBody::Decls(decls)) => {
+                    self.note_pattern_scope_read();
+                    self.infer_quote_decls(env, decls, *span)
+                }
+                _ => Err(Error::at(
+                    *span,
+                    "`quote-type`/`quote-instance`/`quote-value` blocks are not yet lowered in M1.1 (deferred to M1.4)",
+                )),
+            },
+            ast::Term::Optic(_, span)
+            | ast::Term::TypeApp(_, _, span)
+            | ast::Term::ProjSplice { span, .. }
+            | ast::Term::TableQuery { span, .. } => Err(Error::at(
+                *span,
+                "Draft 0.3 term form (optic / projection splice / `@TypeApp` / table query) is not yet lowered in M1.1",
+            )),
             ast::Term::Splice { span, .. } => Err(Error::at(
                 *span,
                 "a splice `$( ... )` is only valid inside a quotation",
             )),
-            ast::Term::SpliceHole { idx, span } => match self.hole_tys.get(*idx) {
+            ast::Term::SpliceHole { idx, span, .. } => match self.hole_tys.get(*idx) {
                 Some(t) => Ok((ECore::QuoteHole(*idx), t.clone())),
                 None => Err(Error::at(
                     *span,
@@ -2607,7 +2620,20 @@ impl Checker {
                     field_ty,
                 ))
             }
-            ast::Term::Record(path, fields, span) => {
+            ast::Term::Record { con, spread, fields, span } => {
+                let Some(path) = con else {
+                    return Err(Error::at(
+                        *span,
+                        "anonymous record literals are not yet lowered in M1.1 (deferred to M1.3)",
+                    ));
+                };
+                if spread.is_some() {
+                    return Err(Error::at(
+                        *span,
+                        "record update spread `..` is not yet lowered in M1.1 (deferred to M1.3)",
+                    ));
+                }
+                let simple_fields = simple_record_fields(fields)?;
                 let v = self.resolve_con(path, *span)?;
                 let parts = path.parts();
                 let info = self
@@ -2624,7 +2650,7 @@ impl Checker {
                     )
                 })?;
                 let mut assigned: HashMap<&str, &ast::Term> = HashMap::new();
-                for (n, t) in fields {
+                for (n, t) in &simple_fields {
                     if assigned.insert(n.text.as_str(), t).is_some() {
                         return Err(Error::at(
                             n.span,
@@ -2632,7 +2658,7 @@ impl Checker {
                         ));
                     }
                 }
-                for (n, _) in fields {
+                for (n, _) in &simple_fields {
                     if !names.iter().any(|f| f == &n.text) {
                         return Err(Error::at(
                             n.span,
@@ -2690,7 +2716,7 @@ impl Checker {
                     }
                 }
                 let mut evaluated: HashMap<&str, ECore> = HashMap::new();
-                for (n, t) in fields {
+                for (n, t) in &simple_fields {
                     let dom = doms
                         .iter()
                         .find(|(f, _, _)| *f == n.text)
@@ -2750,7 +2776,13 @@ impl Checker {
                 };
                 Ok((core, rest))
             }
-            ast::Term::Do(stmts, span) => {
+            ast::Term::Do { provider, stmts, span } => {
+                if provider.is_some() {
+                    return Err(Error::at(
+                        *span,
+                        "explicit `do (Provider)` sequencing is not yet lowered in M1.1 (deferred to M1.3)",
+                    ));
+                }
                 let shape = self.result_shape(env, *span)?;
                 let core = self.elab_do(env, stmts, &shape, None, *span)?;
                 Ok((core, shape))
@@ -3796,12 +3828,7 @@ impl Checker {
         let mut template = decls.to_vec();
         let mut holes: Vec<ast::HoleExpr> = Vec::new();
         ast::collect_decl_template_holes(&mut template, &mut holes);
-        let name_holes = holes
-            .iter()
-            .enumerate()
-            .filter(|(_, h)| matches!(h, ast::HoleExpr::Name(_)))
-            .map(|(i, _)| i)
-            .collect();
+        let name_holes = Vec::new();
         let (hole_cores, _) = self.elaborate_holes(env, &holes)?;
         Ok((
             ECore::DeclsQuote { template, holes: hole_cores, name_holes },
@@ -3841,30 +3868,12 @@ impl Checker {
                 let (core, ty) = r?;
                 (core, ty, t.span())
             }
-            ast::HoleExpr::Name(t) => {
-                // A name-position splice (D46): its value names the
-                // generated declaration, so a `Name`, `Sym` or name
-                // quote reifies to a name at splice time.
+            ast::HoleExpr::Slot { body, .. } => {
                 let save = self.compile_time;
                 self.compile_time = true;
-                let r = self.infer(env, t);
+                let r = self.infer(env, body);
                 self.compile_time = save;
                 let (core, ty) = r?;
-                let ty = self.uni.zonk(&ty);
-                match &ty {
-                    Ty::Adt(name, args) if (name == "Name" && args.is_empty()) => {}
-                    Ty::Sym => {}
-                    Ty::Adt(name, args) if name == "Syntax" && args.is_empty() => {}
-                    other => {
-                        return Err(Error::at(
-                            t.span(),
-                            crate::diagnostic!(
-                                "a name splice must produce a `Name`, `Sym` or `Syntax`, but this one produces {}",
-                                other
-                            ),
-                        ))
-                    }
-                }
                 return Ok((core, ty));
             }
             ast::HoleExpr::Macro { path, args, span } => {
@@ -7256,11 +7265,12 @@ impl Checker {
             ast::Term::Proj(base, field, _) => {
                 ITerm::Proj(Box::new(self.idx_of_term(base, env)?), field.text.clone().into())
             }
-            ast::Term::Record(path, fields, _) if self.is_codata_path(path) => {
+            ast::Term::Record { con: Some(path), spread: None, fields, .. } if self.is_codata_path(path) => {
                 let info = self.lookup_type(&path.parts())?;
                 let id = format!("{}.{}", info.module, info.name);
-                let mut out = Vec::with_capacity(fields.len());
-                for (fname, fval) in fields {
+                let simple_fields = simple_record_fields(fields)?;
+                let mut out = Vec::with_capacity(simple_fields.len());
+                for (fname, fval) in &simple_fields {
                     out.push((fname.text.clone().into(), self.idx_of_term(fval, env)?));
                 }
                 ITerm::Codata(id.into(), out)
@@ -7641,8 +7651,9 @@ impl Checker {
                     )),
                 }
             }
-            ast::Term::Record(path, fields, span) if path.parts() == ["Bisim"] => {
-                self.check_bisim_intro(env, fields, prop, *span)
+            ast::Term::Record { con: Some(path), spread: None, fields, span } if path.parts() == ["Bisim"] => {
+                let simple_fields = simple_record_fields(fields)?;
+                self.check_bisim_intro(env, &simple_fields, prop, *span)
             }
             ast::Term::Proj(_, _, _) => {
                 self.check_bisim_elim(env, term, prop)
@@ -12330,11 +12341,12 @@ impl Checker {
                 let b = self.reduce_eq_body_ctx(base, bind, self_head, allow_exact_arith, fuel - 1)?;
                 self.reduce_idx_fuel(&ITerm::Proj(Box::new(b), field.text.clone().into()), fuel - 1)
             }
-            ast::Term::Record(path, fields, _) if self.is_codata_path(path) => {
+            ast::Term::Record { con: Some(path), spread: None, fields, .. } if self.is_codata_path(path) => {
                 let info = self.lookup_type(&path.parts()).ok()?;
                 let id = format!("{}.{}", info.module, info.name);
-                let mut out = Vec::with_capacity(fields.len());
-                for (fname, fval) in fields {
+                let simple_fields = simple_record_fields(fields).ok()?;
+                let mut out = Vec::with_capacity(simple_fields.len());
+                for (fname, fval) in &simple_fields {
                     let v = self.reduce_eq_body_ctx(fval, bind, self_head, allow_exact_arith, fuel - 1)?;
                     out.push((fname.text.clone().into(), v));
                 }
@@ -12438,6 +12450,7 @@ impl Checker {
             ast::Term::Case(scrut, alts, _) => {
                 let s = self.reduce_eq_body_ctx(scrut, bind, self_head, allow_exact_arith, fuel - 1)?;
                 for alt in alts {
+                    let ast::Alt::Arm(alt) = alt else { return None };
                     if alt.guard.is_some() {
                         return None;
                     }
@@ -15499,7 +15512,19 @@ impl Checker {
         // sections 2 and 3).
         let mut weights: Vec<Option<u32>> = Vec::new();
         let mut guard_weights: Vec<Option<u32>> = Vec::new();
+        let mut arm_alts: Vec<&ast::AltArm> = Vec::with_capacity(alts.len());
         for a in alts {
+            match a {
+                ast::Alt::Arm(arm) => arm_alts.push(arm),
+                ast::Alt::Splice(_, sp) => {
+                    return Err(Error::at(
+                        *sp,
+                        "spliced case alternative `$(#alts ...)` is only valid inside a quotation",
+                    ));
+                }
+            }
+        }
+        for a in &arm_alts {
             let set = self.validate_attr_site(&a.attrs, AttrSite::Alt)?;
             let gset = self.validate_attr_site(&a.guard_attrs, AttrSite::Guard)?;
             if gset.weight.is_some() && a.guard.is_none() {
@@ -15513,7 +15538,7 @@ impl Checker {
         }
         self.complete_weights(&mut weights, "this `case`", span)?;
         let mut rows: Vec<Row> = Vec::new();
-        for (i, a) in alts.iter().enumerate() {
+        for (i, a) in arm_alts.iter().enumerate() {
             rows.push(Row {
                 pats: vec![self.expand_pat(&a.pat)?],
                 guard: a.guard.as_ref(),
@@ -17520,7 +17545,7 @@ impl Checker {
                 vec![self.expand_pat(head)?, self.expand_pat(tail)?],
                 *span,
             ),
-            ast::Pat::Record(path, fields, span) => {
+            ast::Pat::Record { con: path, fields, rest: _, span } => {
                 let parts = path.parts();
                 let info = self.lookup_type(&parts).map_err(|_| {
                     Error::at(*span, format!("unknown type {}", parts.join(".")))
@@ -17544,8 +17569,18 @@ impl Checker {
                         ),
                     )
                 })?;
-                let mut assigned: HashMap<&str, &ast::Pat> = HashMap::new();
-                for (n, pat) in fields {
+                let mut assigned: HashMap<&str, ast::Pat> = HashMap::new();
+                for field in fields {
+                    let (n, opt_pat) = match field {
+                        ast::PatRecordField::Field(n, opt_pat) => (n, opt_pat),
+                        ast::PatRecordField::Splice(_, sp) => {
+                            return Err(Error::at(
+                                *sp,
+                                "`$(#fields ...)` splice in record patterns is only valid inside quotations",
+                            ));
+                        }
+                    };
+                    let pat = opt_pat.clone().unwrap_or_else(|| ast::Pat::Var(n.clone(), n.span));
                     if assigned.insert(n.text.as_str(), pat).is_some() {
                         return Err(Error::at(
                             n.span,
@@ -17553,12 +17588,14 @@ impl Checker {
                         ));
                     }
                 }
-                for (n, _) in fields {
-                    if !names.contains(&n.text) {
-                        return Err(Error::at(
-                            n.span,
-                            format!("unknown record field {}", n.text),
-                        ));
+                for field in fields {
+                    if let ast::PatRecordField::Field(n, _) = field {
+                        if !names.contains(&n.text) {
+                            return Err(Error::at(
+                                n.span,
+                                format!("unknown record field {}", n.text),
+                            ));
+                        }
                     }
                 }
                 if let Some(f) = names.iter().find(|f| !assigned.contains_key(f.as_str())) {
@@ -17566,7 +17603,7 @@ impl Checker {
                 }
                 let mut args = Vec::new();
                 for f in &names {
-                    args.push(self.expand_pat(assigned[f.as_str()])?);
+                    args.push(self.expand_pat(&assigned[f.as_str()])?);
                 }
                 ast::Pat::Con(path.clone(), args, *span)
             }
@@ -18333,7 +18370,36 @@ impl Checker {
                 ast::Term::Quote { body, .. } | ast::Term::Splice { body, .. } => {
                     walk(chk, body, found)
                 }
-                ast::Term::QuoteDecls { .. } => {}
+                ast::Term::QuoteBlock { body, .. } => match body {
+                    ast::QuoteBody::Value(t) => walk(chk, t, found),
+                    ast::QuoteBody::Decls(_) | ast::QuoteBody::Type(_) | ast::QuoteBody::Instance(_) => {}
+                }
+                ast::Term::Optic(segs, _) => {
+                    for seg in segs {
+                        if let ast::OpticSeg::Ix(ix, _) = seg {
+                            walk(chk, ix, found);
+                        }
+                    }
+                }
+                ast::Term::TypeApp(f, _, _) => walk(chk, f, found),
+                ast::Term::TableQuery { kind, .. } => match kind {
+                    ast::TableQueryKind::Keyed(fields) => {
+                        for f in fields {
+                            match f {
+                                ast::RecordFieldInit::Field { value: Some(x), .. } => {
+                                    walk(chk, x, found);
+                                }
+                                ast::RecordFieldInit::Splice(x, _) => walk(chk, x, found),
+                                ast::RecordFieldInit::Field { value: None, .. } => {}
+                            }
+                        }
+                    }
+                    ast::TableQueryKind::LatticeIndex(keys) => {
+                        for k in keys {
+                            walk(chk, k, found);
+                        }
+                    }
+                }
                 ast::Term::App(f, args, _) => {
                     walk(chk, f, found);
                     for a in args {
@@ -18361,10 +18427,17 @@ impl Checker {
                 ast::Term::Case(s, alts, _) => {
                     walk(chk, s, found);
                     for a in alts {
-                        walk(chk, &a.body, found);
+                        match a {
+                            ast::Alt::Arm(arm) => walk(chk, &arm.body, found),
+                            ast::Alt::Splice(b, _) => walk(chk, b, found),
+                        }
                     }
                 }
                 ast::Term::Ann(e, _, _) | ast::Term::Proj(e, _, _) => walk(chk, e, found),
+                ast::Term::ProjSplice { base, field_expr, .. } => {
+                    walk(chk, base, found);
+                    walk(chk, field_expr, found);
+                }
                 ast::Term::Forget { value, .. } => walk(chk, value, found),
                 ast::Term::Narrow { value, witness, .. } => {
                     walk(chk, value, found);
@@ -18393,17 +18466,27 @@ impl Checker {
                     }
                     walk(chk, end, found);
                 }
-                ast::Term::Record(_, fields, _) => {
-                    for (_, x) in fields {
-                        walk(chk, x, found);
+                ast::Term::Record { spread, fields, .. } => {
+                    if let Some(s) = spread {
+                        walk(chk, s, found);
+                    }
+                    for f in fields {
+                        match f {
+                            ast::RecordFieldInit::Field { value: Some(x), .. } => {
+                                walk(chk, x, found);
+                            }
+                            ast::RecordFieldInit::Splice(x, _) => walk(chk, x, found),
+                            ast::RecordFieldInit::Field { value: None, .. } => {}
+                        }
                     }
                 }
-                ast::Term::Do(stmts, _) => {
+                ast::Term::Do { stmts, .. } => {
                     for s in stmts {
                         match s {
                             ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
                                 walk(chk, term, found)
                             }
+                            ast::DoStmt::Splice { body, .. } => walk(chk, body, found),
                             ast::DoStmt::Let { decls, .. } => {
                                 for decl in decls {
                                     match decl {
@@ -18424,7 +18507,9 @@ impl Checker {
                     walk(chk, h, found);
                 }
                 ast::Term::Handler(h) => {
-                    walk(chk, &h.ret_body, found);
+                    if let Some((_, ret_body)) = &h.ret_clause {
+                        walk(chk, ret_body, found);
+                    }
                     for c in &h.clauses {
                         walk(chk, &c.body, found);
                     }
@@ -18536,7 +18621,13 @@ impl Checker {
             ast::Term::Letrec(decls, body, span) => {
                 self.in_let(*span, |s| s.cps_letrec(env, decls, body, kv, *span))
             }
-            ast::Term::Do(stmts, span) => {
+            ast::Term::Do { provider, stmts, span } => {
+                if provider.is_some() {
+                    return Err(Error::at(
+                        *span,
+                        "explicit `do (Provider)` sequencing is not yet lowered in M1.1 (deferred to M1.3)",
+                    ));
+                }
                 let shape = self.result_shape(env, *span)?;
                 self.elab_do(env, stmts, &shape, Some(kv), *span)
             }
@@ -18611,7 +18702,7 @@ impl Checker {
             | ast::Term::List(_, _)
             | ast::Term::Map(_, _)
             | ast::Term::Range(_, _, _, _)
-            | ast::Term::Record(_, _, _)
+            | ast::Term::Record { .. }
             | ast::Term::Proj(_, _, _)
             | ast::Term::CapApply { .. }
             | ast::Term::Forget { .. }
@@ -18627,9 +18718,13 @@ impl Checker {
             | ast::Term::Hole(_)
             | ast::Term::SpliceHole { .. }
             | ast::Term::MacroCall { .. }
-            | ast::Term::QuoteDecls { .. }
+            | ast::Term::QuoteBlock { .. }
             | ast::Term::Quote { .. }
             | ast::Term::Splice { .. }
+            | ast::Term::Optic(_, _)
+            | ast::Term::ProjSplice { .. }
+            | ast::Term::TypeApp(_, _, _)
+            | ast::Term::TableQuery { .. }
             | ast::Term::Lam(_, _, _)
             | ast::Term::SeqOp(_, _) => {
                 // Leaves and lambdas: an operation inside a lambda body
@@ -19238,10 +19333,13 @@ impl Checker {
         let kv2 = kv.clone();
         let alts2: Vec<ast::Alt> = alts
             .iter()
-            .map(|a| {
-                let mut a = a.clone();
-                a.body = ast::Term::CpsWrap(Box::new(a.body.clone()), a.span);
-                a
+            .map(|a| match a {
+                ast::Alt::Arm(arm) => {
+                    let mut arm = arm.clone();
+                    arm.body = ast::Term::CpsWrap(Box::new(arm.body.clone()), arm.span);
+                    ast::Alt::Arm(arm)
+                }
+                ast::Alt::Splice(tm, sp) => ast::Alt::Splice(tm.clone(), *sp),
             })
             .collect();
         let scrut2 = scrut.clone();
@@ -19446,7 +19544,9 @@ impl Checker {
         })?;
         let last_term = match last {
             ast::DoStmt::Expr { term, .. } => term,
-            ast::DoStmt::Bind { span: s, .. } | ast::DoStmt::Let { span: s, .. } => {
+            ast::DoStmt::Bind { span: s, .. }
+            | ast::DoStmt::Let { span: s, .. }
+            | ast::DoStmt::Splice { span: s, .. } => {
                 return Err(Error::at(
                     *s,
                     "the last statement of a do block must be an expression",
@@ -19461,7 +19561,19 @@ impl Checker {
         }
         let rest = &stmts[1..];
         let (pat, stmt, sspan) = match &init[0] {
-            ast::DoStmt::Bind { pat, term, span } => (Some(pat), term, *span),
+            ast::DoStmt::Bind { pat, term, fallible: false, span } => (Some(pat), term, *span),
+            ast::DoStmt::Bind { fallible: true, span, .. } => {
+                return Err(Error::at(
+                    *span,
+                    "fallible `<-?` bind is not yet lowered in M1.1 (deferred to M1.3)",
+                ));
+            }
+            ast::DoStmt::Splice { span, .. } => {
+                return Err(Error::at(
+                    *span,
+                    "`$(#stmts ...)` splice is only valid inside a quotation",
+                ));
+            }
             ast::DoStmt::Expr { term, span } => (None, term, *span),
             ast::DoStmt::Let { decls, span: lspan } => {
                 // `let` plus its local block binds one pure group
@@ -19772,39 +19884,46 @@ impl Checker {
         // class vector makes the tuple's fields counted references, so
         // dropping the handler releases the clause closures.
         let mut clause_tys: Vec<Ty> = Vec::new();
-        // The return clause: `return p -> e`.
+        // The return clause: `return p -> e` (or identity if omitted).
         let x = self.fresh_local();
-        let mut env2 = env.clone();
-        self.lam_depth += 1;
-        match &h.ret_pat {
-            ast::Pat::Var(n, _) => self.bind_syntax_local(
-                &mut env2,
-                &n,
-                x,
-                Scheme::mono(input.clone()),
-                None,
-                n.span,
-            )?,
-            ast::Pat::Wild(_) => {
-                self.register_obligation(x, "_", None, input.clone(), span)
+        let ret_lam = if let Some((ret_pat, ret_body)) = &h.ret_clause {
+            let mut env2 = env.clone();
+            self.lam_depth += 1;
+            match ret_pat {
+                ast::Pat::Var(n, _) => self.bind_syntax_local(
+                    &mut env2,
+                    &n,
+                    x,
+                    Scheme::mono(input.clone()),
+                    None,
+                    n.span,
+                )?,
+                ast::Pat::Wild(_) => {
+                    self.register_obligation(x, "_", None, input.clone(), span)
+                }
+                other => {
+                    return Err(Error::at(
+                        other.span(),
+                        "handler clauses take variable and wildcard patterns in the bootstrap slice",
+                    ))
+                }
             }
-            other => {
-                return Err(Error::at(
-                    other.span(),
-                    "handler clauses take variable and wildcard patterns in the bootstrap slice",
-                ))
-            }
-        }
-        let saved = self.enter_perf();
-        let body = self.check(&mut env2, &h.ret_body, &output);
-        self.lam_depth -= 1;
-        let body = body?;
-        let performed = self.exit_perf(saved);
-        clause_eff = self
-            .uni
-            .union_rows(&clause_eff, &performed)
-            .map_err(|m| Error::plain(m))?;
-        let ret_lam = ECore::Lam { params: vec![x], body: Box::new(body) };
+            let saved = self.enter_perf();
+            let body = self.check(&mut env2, ret_body, &output);
+            self.lam_depth -= 1;
+            let body = body?;
+            let performed = self.exit_perf(saved);
+            clause_eff = self
+                .uni
+                .union_rows(&clause_eff, &performed)
+                .map_err(|m| Error::plain(m))?;
+            ECore::Lam { params: vec![x], body: Box::new(body) }
+        } else {
+            self.uni
+                .unify(&input, &output)
+                .map_err(|m| Error::at(span, m))?;
+            ECore::Lam { params: vec![x], body: Box::new(ECore::Var(x)) }
+        };
         closures.push(ret_lam.clone());
         ev_closures.push(ret_lam);
         clause_tys.push(Ty::fun(input.clone(), output.clone()));
@@ -20943,8 +21062,14 @@ fn immediate_subterms(t: &ast::Term) -> Vec<ast::Term> {
             v.push((**end).clone());
             v
         }
-        ast::Term::Record(_, fields, _) => {
-            fields.iter().map(|(_, x)| x.clone()).collect()
+        ast::Term::Record { fields, .. } => {
+            fields
+                .iter()
+                .filter_map(|f| match f {
+                    ast::RecordFieldInit::Field { value, .. } => value.clone(),
+                    ast::RecordFieldInit::Splice(tm, _) => Some((**tm).clone()),
+                })
+                .collect()
         }
         ast::Term::CapApply { head, supplies, .. } => {
             let mut v = vec![(**head).clone()];
@@ -20998,15 +21123,42 @@ fn replace_subterms(t: &ast::Term, names: &[String]) -> ast::Term {
             };
             ast::Term::Range(start, step, Box::new(end), *s)
         }
-        ast::Term::Record(p, fields, s) => ast::Term::Record(
-            p.clone(),
-            fields
+        ast::Term::Record { con, spread, fields, span: s } => {
+            let mut idx = 0usize;
+            let new_spread = spread.as_ref().map(|_| {
+                let t = mk(&names[idx]);
+                idx += 1;
+                Box::new(t)
+            });
+            let new_fields = fields
                 .iter()
-                .zip(names.iter())
-                .map(|((n, _), nn)| (n.clone(), mk(nn)))
-                .collect(),
-            *s,
-        ),
+                .map(|f| match f {
+                    ast::RecordFieldInit::Field { path, value, span } => {
+                        let new_val = value.as_ref().map(|_| {
+                            let t = mk(&names[idx]);
+                            idx += 1;
+                            t
+                        });
+                        ast::RecordFieldInit::Field {
+                            path: path.clone(),
+                            value: new_val,
+                            span: *span,
+                        }
+                    }
+                    ast::RecordFieldInit::Splice(_, span) => {
+                        let t = mk(&names[idx]);
+                        idx += 1;
+                        ast::RecordFieldInit::Splice(Box::new(t), *span)
+                    }
+                })
+                .collect();
+            ast::Term::Record {
+                con: con.clone(),
+                spread: new_spread,
+                fields: new_fields,
+                span: *s,
+            }
+        }
         ast::Term::CapApply { supplies, .. } => ast::Term::CapApply {
             head: Box::new(mk(&names[0])),
             supplies: supplies
@@ -21111,9 +21263,11 @@ fn check_row_binders(pats: &[ast::Pat]) -> Result<()> {
                 walk(head, seen)?;
                 walk(tail, seen)?;
             }
-            ast::Pat::Record(_, fields, _) => {
-                for (_, a) in fields {
-                    walk(a, seen)?;
+            ast::Pat::Record { fields, .. } => {
+                for f in fields {
+                    if let ast::PatRecordField::Field(_, Some(a)) = f {
+                        walk(a, seen)?;
+                    }
                 }
             }
             ast::Pat::Wild(_) | ast::Pat::Unit(_) | ast::Pat::Int(_, _) | ast::Pat::Str(_, _) | ast::Pat::Sym(_, _) => {}
@@ -22949,6 +23103,39 @@ impl Checker {
         }
         out.subst_local_values(&replacements)
     }
+}
+
+fn simple_record_fields(fields: &[ast::RecordFieldInit]) -> Result<Vec<(ast::Name, ast::Term)>> {
+    let mut out = Vec::with_capacity(fields.len());
+    for f in fields {
+        let ast::RecordFieldInit::Field { path, value, span } = f else {
+            return Err(Error::at(
+                f.span(),
+                "`$(#fields ...)` splice in record literals is only valid inside quotations",
+            ));
+        };
+        if path.len() != 1 {
+            return Err(Error::at(
+                *span,
+                "nested record path initialization/update is not yet lowered in M1.1 (deferred to M1.3)",
+            ));
+        }
+        let ast::OpticSeg::Field(name) = &path[0] else {
+            return Err(Error::at(
+                *span,
+                "non-field record path segment is not yet lowered in M1.1 (deferred to M1.3)",
+            ));
+        };
+        let term = match value {
+            Some(t) => t.clone(),
+            None => ast::Term::Var(ast::VarPath {
+                quals: Vec::new(),
+                name: name.clone(),
+            }),
+        };
+        out.push((name.clone(), term));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

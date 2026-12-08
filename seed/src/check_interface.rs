@@ -167,8 +167,9 @@ impl Checker {
     fn source_contract_kind(&self, kind: &ast::Type) -> Option<ParamKind> {
         match kind {
             ast::Type::Con(path, _) if path.parts().as_slice() == ["Type"] => Some(ParamKind::Type),
-            ast::Type::Fun { arg, res, mult: None, eff: None, .. }
-                if matches!(self.source_contract_kind(arg), Some(ParamKind::Type)) => {
+            ast::Type::Fun { arg, res, mult: None, .. }
+                if !matches!(res.as_ref(), ast::Type::Comp(..))
+                    && matches!(self.source_contract_kind(arg), Some(ParamKind::Type)) => {
                     match self.source_contract_kind(res)? {
                         ParamKind::Type => Some(ParamKind::Con(1)),
                         ParamKind::Con(n) => Some(ParamKind::Con(n + 1)),
@@ -217,9 +218,9 @@ impl Checker {
             }
         }
         let binders = source.params.iter().map(|name| ast::TypeBinder {
-            name: name.clone(), ann: None, implicit: false,
+            name: name.clone(), ann: None, specificity: ast::Specificity::Specified,
         }).collect::<Vec<_>>();
-        let ty = ast::Type::Using(source.ctx.clone(), Box::new(source.target.clone()), source.span);
+        let ty = ast::Type::Constraint(source.ctx.clone(), Box::new(source.target.clone()), source.span);
         self.remember_source_scheme(&info.module, &format!("@instance:{}", info.name),
             &ty, &scheme, &binders, None, true);
     }
@@ -258,7 +259,7 @@ impl Checker {
                     explicit.extend(binders.iter().map(|b| b.name.text.clone()));
                     outer = body;
                 }
-                ast::Type::Using(_, body, _) => outer = body,
+                ast::Type::Constraint(_, body, _) => outer = body,
                 _ => break,
             }
         }
@@ -288,7 +289,7 @@ impl Checker {
                     prefix.extend(extra);
                     body = next;
                 }
-                ast::Type::Using(bounds, next, _) => {
+                ast::Type::Constraint(bounds, next, _) => {
                     for bound in bounds {
                         match bound {
                             ast::Oblig::Class(bound) => {
@@ -296,7 +297,7 @@ impl Checker {
                                 context.push(class);
                             }
                             ast::Oblig::Pred(_) => predicate_count += 1,
-                            ast::Oblig::Preserves { .. } => return,
+                            ast::Oblig::Preserves { .. } | ast::Oblig::Splice(..) => return,
                         }
                     }
                     body = next;
@@ -340,7 +341,8 @@ impl Checker {
         references: &mut std::collections::BTreeSet<(String, String)>,
     ) -> Option<String> {
         let app = self.resolved_source_class_application(&bound.class, &bound.args, scheme, vars, references)?;
-        Some(format!("{} :: {app}", bound.name.text))
+        let cname = bound.name.as_ref().map(|n| n.text.as_str()).unwrap_or("_");
+        Some(format!("{cname} :: {app}"))
     }
 
     fn resolved_source_class_type(
@@ -393,7 +395,7 @@ impl Checker {
                     let arity = scheme.con_params.iter().find(|(n, _)| n == name).map(|(_, n)| *n).unwrap_or(0);
                     vec!["Type"; arity + 1].join(" -> ")
                 } else { return None };
-            out.push(if binder.implicit { format!("{{{name} :: {kind}}}") } else { format!("({name} :: {kind})") });
+            out.push(if binder.is_inferred() { format!("{{{name} :: {kind}}}") } else { format!("({name} :: {kind})") });
             vars.push(name.clone());
         }
         Some(out)
@@ -447,22 +449,22 @@ impl Checker {
                 args.reverse();
                 format!("({})", args.join(" "))
             }
-            ast::Type::Fun { arg, res, mult, eff, .. } => {
-                let effects = match eff {
-                    None => String::new(),
-                    Some(row) => self.resolved_kernel_effect_row(row, scheme, vars)?,
+            ast::Type::Fun { arg, res, mult, .. } => {
+                let (effects, res) = match res.as_ref() {
+                    ast::Type::Comp(row, inner, _) => (self.resolved_kernel_effect_row(row, scheme, vars)?, inner.as_ref()),
+                    other => (String::new(), other),
                 };
                 format!("({} {} {})", self.resolved_source_type(arg, scheme, vars, references, display)?,
                     interface_arrow(mult.as_deref(), None, &effects)?, self.resolved_source_type(res, scheme, vars, references, display)?)
             },
-            ast::Type::DepFun(name, domain, mult, row, result, _) => {
+            ast::Type::DepFun(name, domain, mult, result, _) => {
                 if vars.contains(&name.text) { return None }
                 let domain = self.resolved_source_type(domain, scheme, vars, references, display)?;
                 let mut bound = vars.to_vec();
                 bound.push(name.text.clone());
-                let effects = match row {
-                    None => String::new(),
-                    Some(row) => self.resolved_kernel_effect_row(row, scheme, &bound)?,
+                let (effects, result) = match result.as_ref() {
+                    ast::Type::Comp(row, inner, _) => (self.resolved_kernel_effect_row(row, scheme, &bound)?, inner.as_ref()),
+                    other => (String::new(), other),
                 };
                 format!("(({} :: {}) {} {})", name.text, domain, interface_arrow(mult.as_deref(), None, &effects)?,
                     self.resolved_source_type(result, scheme, &bound, references, display)?)
@@ -479,7 +481,7 @@ impl Checker {
                 self.resolved_source_type(base, scheme, vars, references, display)?,
                 field.text
             ),
-            ast::Type::Using(bounds, body, _) => {
+            ast::Type::Constraint(bounds, body, _) => {
                 let mut ctx = Vec::new();
                 for bound in bounds {
                     let ast::Oblig::Class(c) = bound else { return None };
@@ -761,19 +763,22 @@ impl Checker {
             return Some(format!("(refined ({predicate}) {carrier_text})"));
         }
         match (source, checked) {
-            (ast::Type::Fun { arg, res, mult, eff, .. }, Ty::Fun(domain, usage, actual_row, codomain)) => {
+            (ast::Type::Fun { arg, res, mult, .. }, Ty::Fun(domain, usage, actual_row, codomain)) => {
                 let domain_text = self.resolved_checked_source_type(arg, domain, scheme, vars, references, arguments, display)?;
-                let effects = match eff {
-                    None if actual_row.is_pure() => String::new(),
-                    None => return None,
-                    Some(row) => self.resolved_checked_effect_row(row, actual_row, scheme, vars, references, display)?,
+                let (effects, res) = match res.as_ref() {
+                    ast::Type::Comp(row, inner, _) => (
+                        self.resolved_checked_effect_row(row, actual_row, scheme, vars, references, display)?,
+                        inner.as_ref(),
+                    ),
+                    other if actual_row.is_pure() => (String::new(), other),
+                    _ => return None,
                 };
                 let mut next = arguments.to_vec();
                 next.push((None, (**domain).clone()));
                 let result = self.resolved_checked_source_type(res, codomain, scheme, vars, references, &next, display)?;
                 Some(format!("({domain_text} {} {result})", interface_arrow(mult.as_deref(), Some(*usage), &effects)?))
             }
-            (ast::Type::DepFun(name, domain, mult, row, result, _),
+            (ast::Type::DepFun(name, domain, mult, result, _),
                 Ty::Fun(dom, usage, actual_row, cod) | Ty::Pi { dom, mult: usage, eff: actual_row, cod, .. }) => {
                 if vars.contains(&name.text) { return None }
                 let domain_text = self.resolved_checked_source_type(domain, dom, scheme, vars, references, arguments, display)?;
@@ -781,10 +786,13 @@ impl Checker {
                 bound.push(name.text.clone());
                 let mut next = arguments.to_vec();
                 next.push((Some(name.text.clone()), (**dom).clone()));
-                let effects = match row {
-                    None if actual_row.is_pure() => String::new(),
-                    None => return None,
-                    Some(row) => self.resolved_checked_effect_row(row, actual_row, scheme, &bound, references, display)?,
+                let (effects, result) = match result.as_ref() {
+                    ast::Type::Comp(row, inner, _) => (
+                        self.resolved_checked_effect_row(row, actual_row, scheme, &bound, references, display)?,
+                        inner.as_ref(),
+                    ),
+                    other if actual_row.is_pure() => (String::new(), other),
+                    _ => return None,
                 };
                 let result = self.resolved_checked_source_type(result, cod, scheme, &bound, references, &next, display)?;
                 Some(format!("(({} :: {domain_text}) {} {result})", name.text, interface_arrow(mult.as_deref(), Some(*usage), &effects)?))
@@ -814,13 +822,13 @@ impl Checker {
                     } else {
                         return None;
                     };
-                    prefix.push(if binder.implicit { format!("{{{name} :: {kind}}}") } else { format!("({name} :: {kind})") });
+                    prefix.push(if binder.is_inferred() { format!("{{{name} :: {kind}}}") } else { format!("({name} :: {kind})") });
                     inner_vars.push(name.clone());
                 }
                 let inner_text = self.resolved_checked_source_type(body, &inner_scheme.ty, &merged, &inner_vars, references, arguments, display)?;
                 Some(format!("(forall {}. {inner_text})", prefix.join(" ")))
             }
-            (ast::Type::Using(bounds, body, _), Ty::Qual(_, inner)) => {
+            (ast::Type::Constraint(bounds, body, _), Ty::Qual(_, inner)) => {
                 let mut ctx = Vec::new();
                 for bound in bounds {
                     let ast::Oblig::Class(c) = bound else { return None };
@@ -853,7 +861,7 @@ impl Checker {
         scope.allow_measures = true;
         loop {
             let (name, result) = match source {
-                ast::Type::DepFun(name, _, _, _, result, _) => (Some(name.text.clone()), &**result),
+                ast::Type::DepFun(name, _, _, result, _) => (Some(name.text.clone()), &**result),
                 ast::Type::Fun { res, .. } => (None, &**res),
                 _ => break,
             };
@@ -1305,8 +1313,12 @@ mod mvar_effect_contract_tests {
         )), Box::new(named("Nat")), span);
         let source = ast::Type::Fun {
             arg: Box::new(ast::Type::Unit(span)), mult: None,
-            eff: Some(Box::new(row(&[("MVar", &[]), ("Diverge", &[])]))),
-            res: Box::new(refined_source), span,
+            res: Box::new(ast::Type::Comp(
+                row(&[("MVar", &[]), ("Diverge", &[])]),
+                Box::new(refined_source.clone()),
+                span,
+            )),
+            span,
         };
         let refined = Ty::Adt("refined".into(), vec![
             Ty::Prp(Box::new(PTerm::Cmp(crate::types::IdxCmp::Ge,
@@ -1329,9 +1341,10 @@ mod mvar_effect_contract_tests {
         ] {
             assert!(render(&source, changed).is_none());
         }
-        let mut pure_source = source;
-        let ast::Type::Fun { eff, .. } = &mut pure_source else { unreachable!() };
-        *eff = None;
+        let pure_source = ast::Type::Fun {
+            arg: Box::new(ast::Type::Unit(span)), mult: None,
+            res: Box::new(refined_source), span,
+        };
         assert!(render(&pure_source, actual).is_none());
     }
 

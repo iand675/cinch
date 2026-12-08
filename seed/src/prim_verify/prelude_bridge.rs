@@ -117,7 +117,7 @@ fn collect_equations(
             Decl::Equation { eq, .. } => {
                 out.insert((module.to_string(), eq.name.text.clone()), (**eq).clone());
             }
-            Decl::Attributed { inner, .. } | Decl::Conditional { inner, .. } => {
+            Decl::Attributed { inner, .. } => {
                 collect_equations(module, std::slice::from_ref(inner.as_ref()), out);
             }
             _ => {}
@@ -136,7 +136,7 @@ fn collect_decls(
     for decl in decls {
         match decl {
             Decl::Prim(p) => extract_prim(module, p, eqs, semantics, default_word_bits, out),
-            Decl::Attributed { inner, .. } | Decl::Conditional { inner, .. } => {
+            Decl::Attributed { inner, .. } => {
                 collect_decls(module, std::slice::from_ref(inner.as_ref()), eqs, semantics, default_word_bits, out);
             }
             _ => {}
@@ -572,7 +572,7 @@ fn parse_prim_sig(
                 idx += 1;
                 cur = res;
             }
-            Type::DepFun(name, arg, _, _, res, _) => {
+            Type::DepFun(name, arg, _, res, _) => {
                 let (base, pred) = unwrap_refined(arg);
                 let info = parse_scalar_type(base, word_bits)?;
                 params.push((name.text.clone(), info, pred));
@@ -1994,18 +1994,31 @@ fn lower_spec_term_ctx(
                 )),
             }
         }
-        Term::Record(cp, named_fields, _) => {
+        Term::Record { con: Some(cp), spread: None, fields: named_fields, .. } => {
             let cname = cp.segments.last().map(|s| s.text.as_str()).unwrap_or("");
             let rdef = ctx
                 .lookup_record(cname)
                 .ok_or_else(|| format!("unknown record `{cname}` in bit-vector lowering"))?;
             let mut out = Vec::with_capacity(rdef.fields.len());
             for (fname, fshape) in &rdef.fields {
-                let (_, fterm) = named_fields
+                let init = named_fields
                     .iter()
-                    .find(|(n, _)| &n.text == fname)
+                    .find_map(|f| match f {
+                        crate::ast::RecordFieldInit::Field { path, value, .. }
+                            if path.len() == 1 && matches!(&path[0], crate::ast::OpticSeg::Field(n) if &n.text == fname) =>
+                        {
+                            Some(value)
+                        }
+                        _ => None,
+                    })
                     .ok_or_else(|| format!("record literal `{cname}` missing field `{fname}`"))?;
-                let fv = lower_spec_term_ctx(g, fterm, env, Some(fshape), ctx, fuel)?;
+                let fv = match init {
+                    Some(fterm) => lower_spec_term_ctx(g, fterm, env, Some(fshape), ctx, fuel)?,
+                    None => env
+                        .get(fname)
+                        .cloned()
+                        .ok_or_else(|| format!("record pun `{fname}` unbound in bit-vector lowering"))?,
+                };
                 out.push((fname.clone(), fv));
             }
             Ok(SpecVal::Record {
@@ -2042,16 +2055,24 @@ fn lower_spec_term_ctx(
         Term::Case(scrut, alts, _) => {
             let sv = lower_spec_term_ctx(g, scrut, env, None, ctx, fuel)?;
             // Single-constructor record destructuring / wildcard / variable pattern
-            if alts.len() == 1 && alts[0].guard.is_none() {
-                let mut alt_env = env.clone();
-                bind_spec_pat(&alts[0].pat, &sv, &mut alt_env)?;
-                return lower_spec_term_ctx(g, &alts[0].body, &alt_env, hint, ctx, fuel);
+            if alts.len() == 1 {
+                let crate::ast::Alt::Arm(arm) = &alts[0] else {
+                    return Err("spliced case alternative unsupported in bit-vector lowering".to_string());
+                };
+                if arm.guard.is_none() {
+                    let mut alt_env = env.clone();
+                    bind_spec_pat(&arm.pat, &sv, &mut alt_env)?;
+                    return lower_spec_term_ctx(g, &arm.body, &alt_env, hint, ctx, fuel);
+                }
             }
             // Bool / scalar integer case ladder
             let (snode, _) = sv.as_scalar()?;
             let mut acc: Option<SpecVal> = None;
             let saved_base_mem = ctx.mem.clone();
             for alt in alts.iter().rev() {
+                let crate::ast::Alt::Arm(alt) = alt else {
+                    return Err("spliced case alternative unsupported in bit-vector lowering".to_string());
+                };
                 if alt.guard.is_some() {
                     return Err("guarded `case` alternative unsupported in bit-vector lowering".to_string());
                 }

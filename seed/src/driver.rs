@@ -1387,19 +1387,17 @@ pub fn scan_file_for(
     Ok(scan_source_tokens(&tokens, profile))
 }
 
-fn scan_source_tokens(tokens: &[lexer::Token], profile: &crate::core::TargetProfile) -> ScannedFile {
+fn scan_source_tokens(tokens: &[lexer::Token], _profile: &crate::core::TargetProfile) -> ScannedFile {
     let mut modules: Vec<(String, Vec<(String, bool)>)> = Vec::new();
     let mut i = 0;
-    // The module name is `con_id { "." con_id }`; an import contributes to
-    // the module declaration it follows.
     let mut path_at = |i: &mut usize| -> Option<String> {
         let mut segments = Vec::new();
         while let Some(t) = tokens.get(*i) {
             match &t.tok {
-                lexer::Tok::ConId(s) => {
+                lexer::Tok::ConId(s) | lexer::Tok::VarId(s) => {
                     segments.push(s.clone());
                     *i += 1;
-                    if matches!(tokens.get(*i).map(|t| &t.tok), Some(lexer::Tok::Dot)) {
+                    if matches!(tokens.get(*i).map(|t| &t.tok), Some(lexer::Tok::QualSlash)) {
                         *i += 1;
                     } else {
                         break;
@@ -1411,19 +1409,22 @@ fn scan_source_tokens(tokens: &[lexer::Token], profile: &crate::core::TargetProf
         if segments.is_empty() {
             None
         } else {
-            Some(segments.join("."))
+            Some(segments.join("/"))
         }
     };
     while i < tokens.len() {
         match &tokens[i].tok {
             lexer::Tok::Module => {
                 i += 1;
-                // `export module X` names a module to re-export; it does
-                // not declare one (surface grammar local amendments
-                // section 11).
                 let exported = i >= 2 && matches!(tokens[i - 2].tok, lexer::Tok::Export);
                 if exported {
                     let _ = path_at(&mut i);
+                    continue;
+                }
+                if matches!(tokens.get(i).map(|t| &t.tok), Some(lexer::Tok::LParen)) {
+                    if modules.is_empty() {
+                        modules.push((String::new(), Vec::new()));
+                    }
                     continue;
                 }
                 let name = path_at(&mut i).unwrap_or_default();
@@ -1431,45 +1432,13 @@ fn scan_source_tokens(tokens: &[lexer::Token], profile: &crate::core::TargetProf
             }
             lexer::Tok::Import => {
                 i += 1;
-                let stage = matches!(tokens.get(i).map(|t| &t.tok), Some(lexer::Tok::Stage));
-                if stage {
-                    i += 1;
-                }
                 let Some(name) = path_at(&mut i) else { continue };
-                // The import's `when` clauses run to the end of the
-                // declaration. A clause the scan cannot read is treated as
-                // live: the parser reports it in full when it reaches the
-                // declaration, and the checker prunes from that syntax.
-                let mut clauses: Vec<crate::ast::Term> = Vec::new();
-                let mut j = i;
-                while j < tokens.len() {
-                    match &tokens[j].tok {
-                        lexer::Tok::Semicolon | lexer::Tok::Eof => break,
-                        lexer::Tok::VarId(w) if w == "when" => {
-                            match crate::parser::parse_when_clause(tokens, j) {
-                                Some((term, end)) => {
-                                    clauses.push(term);
-                                    j = end;
-                                }
-                                None => {
-                                    clauses.clear();
-                                    break;
-                                }
-                            }
-                        }
-                        _ => j += 1,
-                    }
+                if modules.is_empty() {
+                    modules.push((String::new(), Vec::new()));
                 }
-                i = j;
-                let live = match crate::core::WhenCond::lower(&clauses) {
-                    Ok(cond) => cond.holds(profile),
-                    Err(_) => true,
-                };
-                if live {
-                    if let Some((_, imps)) = modules.last_mut() {
-                        if !imps.iter().any(|(n, _)| *n == name) {
-                            imps.push((name, stage));
-                        }
+                if let Some((_, imps)) = modules.last_mut() {
+                    if !imps.iter().any(|(n, _)| *n == name) {
+                        imps.push((name, false));
                     }
                 }
             }
@@ -2309,16 +2278,9 @@ fn compile_time_roots(
     // A `stage` or `macro` definition, wherever conditions wrap it. A
     // conditional definition counts where its condition holds for the
     // target, because that is the program this build compiles.
-    fn staged(d: &crate::ast::Decl, profile: &crate::core::TargetProfile) -> bool {
+    fn staged(d: &crate::ast::Decl, _profile: &crate::core::TargetProfile) -> bool {
         match d {
-            crate::ast::Decl::Conditional { when, inner } => {
-                crate::core::WhenCond::lower(when)
-                    .map(|c| c.holds(profile))
-                    .unwrap_or(false)
-                    && staged(inner, profile)
-            }
-            crate::ast::Decl::Attributed { inner, .. }
-            | crate::ast::Decl::NameSpliced { inner, .. } => staged(inner, profile),
+            crate::ast::Decl::Attributed { inner, .. } => staged(inner, _profile),
             crate::ast::Decl::ValueSig { modifier: Some(m), .. }
             | crate::ast::Decl::Equation { modifier: Some(m), .. } => {
                 matches!(m.text.as_str(), "stage" | "macro")
@@ -2333,16 +2295,8 @@ fn compile_time_roots(
             roots.push(name);
             continue;
         }
-        // `import stage M` puts the importing module in the compile-time
-        // path, because only a staged definition can see such a name.
-        if let Some(imported) = imports.get(&name) {
-            if m.imports.iter().any(|i| {
-                i.stage && imported.iter().any(|n| *n == i.path.parts().join("."))
-            }) {
-                roots.push(name);
-            }
-        }
     }
+    let _ = imports;
     roots
 }
 
@@ -2363,24 +2317,14 @@ fn compile_time_roots(
 /// symbols (Darwin's `__error`), which this target's linker cannot
 /// resolve, and no code this target runs can reach them.
 fn unselected_backends<'a>(modules: impl Iterator<Item = &'a crate::ast::Module>, build: &crate::core::BuildProfiles) -> HashSet<String> {
-    let profile = crate::core::condition_context(build, crate::core::BuildContext::Emitted);
-    fn walk(d: &crate::ast::Decl, holds: bool, profile: &crate::core::TargetProfile,
+    let _profile = crate::core::condition_context(build, crate::core::BuildContext::Emitted);
+    fn walk(d: &crate::ast::Decl, holds: bool,
             selected: &mut HashSet<String>, gated: &mut HashSet<String>) {
         match d {
-            crate::ast::Decl::Conditional { when, inner } => {
-                // An undecidable condition keeps the import: never drop a
-                // module some build of this target might need.
-                let here = crate::core::WhenCond::lower(when).map(|c| c.holds(profile)).unwrap_or(true);
-                walk(inner, holds && here, profile, selected, gated)
-            }
-            crate::ast::Decl::Attributed { inner, .. } => walk(inner, holds, profile, selected, gated),
+            crate::ast::Decl::Attributed { inner, .. } => walk(inner, holds, selected, gated),
             crate::ast::Decl::Import(i) => {
-                // `import X when <clause> ...`: the clauses the checker reads
-                // to drop the import (`check_decls::prune_module`).
-                let here = i.when.is_empty()
-                    || crate::core::WhenCond::lower(&i.when).map(|c| c.holds(profile)).unwrap_or(true);
                 let name = i.path.parts().join(".");
-                if holds && here { selected.insert(name); } else { gated.insert(name); }
+                if holds { selected.insert(name); } else { gated.insert(name); }
             }
             _ => {}
         }
@@ -2388,7 +2332,7 @@ fn unselected_backends<'a>(modules: impl Iterator<Item = &'a crate::ast::Module>
     let (mut selected, mut gated) = (HashSet::new(), HashSet::new());
     for m in modules {
         for d in &m.decls {
-            walk(d, true, profile, &mut selected, &mut gated);
+            walk(d, true, &mut selected, &mut gated);
         }
     }
     gated.retain(|module| !selected.contains(module));

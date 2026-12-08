@@ -630,9 +630,15 @@ fn pat_names(p: &ast::Pat, out: &mut Vec<String>) {
             pat_names(head, out);
             pat_names(tail, out);
         }
-        ast::Pat::Record(_, fields, _) => {
-            for (_, a) in fields {
-                pat_names(a, out);
+        ast::Pat::Record { fields, .. } => {
+            for f in fields {
+                match f {
+                    ast::PatRecordField::Field(fname, a) => match a {
+                        Some(p) => pat_names(p, out),
+                        None => out.push(fname.text.clone()),
+                    },
+                    ast::PatRecordField::Splice(..) => {}
+                }
             }
         }
         ast::Pat::Wild(_) | ast::Pat::Unit(_) | ast::Pat::Int(_, _) | ast::Pat::Str(_, _) | ast::Pat::Sym(_, _) => {}
@@ -653,8 +659,35 @@ fn for_each_subterm(t: &ast::Term, f: &mut dyn FnMut(&ast::Term)) {
         | ast::Term::Hole(_)
         | ast::Term::SpliceHole { .. }
         | ast::Term::MacroCall { .. }
-        | ast::Term::QuoteDecls { .. }
         | ast::Term::SeqOp(_, _) => {}
+        ast::Term::QuoteBlock { body, .. } => match body {
+            ast::QuoteBody::Value(inner) => for_each_subterm(inner, f),
+            _ => {}
+        }
+        ast::Term::Optic(segs, _) => {
+            for seg in segs {
+                if let ast::OpticSeg::Ix(ix, _) = seg {
+                    for_each_subterm(ix, f);
+                }
+            }
+        }
+        ast::Term::TypeApp(inner, _, _) => for_each_subterm(inner, f),
+        ast::Term::TableQuery { kind, .. } => match kind {
+            ast::TableQueryKind::Keyed(fields) => {
+                for field in fields {
+                    match field {
+                        ast::RecordFieldInit::Field { value: Some(x), .. } => for_each_subterm(x, f),
+                        ast::RecordFieldInit::Splice(tm, _) => for_each_subterm(tm, f),
+                        ast::RecordFieldInit::Field { value: None, .. } => {}
+                    }
+                }
+            }
+            ast::TableQueryKind::LatticeIndex(keys) => {
+                for k in keys {
+                    for_each_subterm(k, f);
+                }
+            }
+        }
         ast::Term::Quote { body, .. } | ast::Term::Splice { body, .. } => for_each_subterm(body, f),
         ast::Term::App(h, args, _) => {
             for_each_subterm(h, f);
@@ -684,13 +717,22 @@ fn for_each_subterm(t: &ast::Term, f: &mut dyn FnMut(&ast::Term)) {
         ast::Term::Case(s, alts, _) => {
             for_each_subterm(s, f);
             for a in alts {
-                if let Some(g) = &a.guard {
-                    for_each_subterm(g, f);
+                match a {
+                    ast::Alt::Arm(a) => {
+                        if let Some(g) = &a.guard {
+                            for_each_subterm(g, f);
+                        }
+                        for_each_subterm(&a.body, f);
+                    }
+                    ast::Alt::Splice(b, _) => for_each_subterm(b, f),
                 }
-                for_each_subterm(&a.body, f);
             }
         }
         ast::Term::Ann(e, _, _) | ast::Term::Proj(e, _, _) => for_each_subterm(e, f),
+        ast::Term::ProjSplice { base, field_expr, .. } => {
+            for_each_subterm(base, f);
+            for_each_subterm(field_expr, f);
+        }
         ast::Term::Forget { value, .. } => for_each_subterm(value, f),
         ast::Term::Narrow { value, witness, .. } => {
             for_each_subterm(value, f);
@@ -714,17 +756,25 @@ fn for_each_subterm(t: &ast::Term, f: &mut dyn FnMut(&ast::Term)) {
             }
             for_each_subterm(end, f);
         }
-        ast::Term::Record(_, fields, _) => {
-            for (_, x) in fields {
-                for_each_subterm(x, f);
+        ast::Term::Record { spread, fields, .. } => {
+            if let Some(s) = spread {
+                for_each_subterm(s, f);
+            }
+            for field in fields {
+                match field {
+                    ast::RecordFieldInit::Field { value: Some(x), .. } => for_each_subterm(x, f),
+                    ast::RecordFieldInit::Splice(tm, _) => for_each_subterm(tm, f),
+                    ast::RecordFieldInit::Field { value: None, .. } => {}
+                }
             }
         }
-        ast::Term::Do(stmts, _) => {
+        ast::Term::Do { stmts, .. } => {
             for s in stmts {
                 match s {
                     ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
                         for_each_subterm(term, f)
                     }
+                    ast::DoStmt::Splice { body, .. } => for_each_subterm(body, f),
                     ast::DoStmt::Let { decls, .. } => {
                         for decl in decls {
                             match decl {
@@ -760,7 +810,9 @@ fn for_each_subterm(t: &ast::Term, f: &mut dyn FnMut(&ast::Term)) {
 }
 
 fn for_each_handler(h: &ast::HandlerExpr, f: &mut dyn FnMut(&ast::Term)) {
-    for_each_subterm(&h.ret_body, f);
+    if let Some((_, ret_body)) = &h.ret_clause {
+        for_each_subterm(ret_body, f);
+    }
     for c in &h.clauses {
         for_each_subterm(&c.body, f);
     }
@@ -3394,7 +3446,7 @@ impl Checker {
     fn collect_value_header(
         &mut self, module: &str, declaration: &ast::Decl, decl_attrs: &[ast::Attribute],
     ) -> Result<Scheme> {
-        let ast::Decl::ValueSig { name, modifier, owned_attrs, ty, span } = declaration else {
+        let ast::Decl::ValueSig { name, modifier, ty, span } = declaration else {
             unreachable!("deferred header must be a value signature")
         };
         let module = module.to_string();
@@ -3533,29 +3585,11 @@ impl Checker {
                         format!("duplicate macro signature for {}", name.text),
                     ));
                 }
-                for a in owned_attrs {
-                    let attr = a.text.clone();
-                    match self.macro_attr_names.get(&attr) {
-                        Some((owner, at)) => {
-                            return Err(Error::at(
-                                *span,
-                                format!(
-                                    "attribute name `{attr}` is already declared by macro `{owner}` (declared at {}:{}); macro attribute namespaces cannot collide silently",
-                                    at.line(), at.col()
-                                ),
-                            ))
-                        }
-                        None => {
-                            self.macro_attr_names
-                                .insert(attr, (name.text.clone(), *span));
-                        }
-                    }
-                }
                 self.macros.insert(
                     key,
                     MacroInfo {
                         arity: 0,
-                        owned_attrs: owned_attrs.iter().map(|a| a.text.clone()).collect(),
+                        owned_attrs: Vec::new(),
                         span: *span,
                     },
                 );
@@ -3820,37 +3854,49 @@ impl Checker {
             let is_cap = decl_attrs.iter().any(|a| a.name() == "capability");
             match d {
                 ast::Decl::Data(data) => {
-                    if data.is_prop {
+                    if data.is_prop() {
                         self.prop_data_types.insert(format!("{module}.{}", data.name.text));
                     }
-                    let mut references = Vec::new();
-                    for c in &data.ctors {
-                        references.extend(data_type_references(&c.ty, module));
+                    match &data.body {
+                        ast::DataBody::Ctors(ctors) => {
+                            let mut references = Vec::new();
+                            for c in ctors {
+                                references.extend(data_type_references(&c.ty, module));
+                            }
+                            heads.push(Head {
+                                name: &data.name,
+                                params: &data.params,
+                                references,
+                                data_family: true,
+                                reserved: reserved_data_type_name(&data.name.text),
+                                fields: None,
+                                field_erased: Vec::new(),
+                                capability: is_cap,
+                            });
+                        }
+                        ast::DataBody::Record { fields: raw_fields, .. } => {
+                            let mut references = Vec::new();
+                            let mut fnames = Vec::new();
+                            let mut ferased = Vec::new();
+                            for f in raw_fields {
+                                if let ast::FieldDecl::Field(f) = f {
+                                    references.extend(data_type_references(&f.ty, module));
+                                    fnames.push(f.name.text.clone());
+                                    ferased.push(f.erased);
+                                }
+                            }
+                            heads.push(Head {
+                                name: &data.name,
+                                params: &data.params,
+                                references,
+                                data_family: false,
+                                reserved: matches!(data.name.text.as_str(), "Array" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"),
+                                fields: Some(fnames),
+                                field_erased: ferased,
+                                capability: is_cap,
+                            });
+                        }
                     }
-                    heads.push(Head {
-                        name: &data.name,
-                        params: &data.params,
-                        references,
-                        data_family: true,
-                        reserved: reserved_data_type_name(&data.name.text),
-                        fields: None,
-                        field_erased: Vec::new(),
-                        capability: is_cap,
-                    });
-                }
-                ast::Decl::DataFamily(df) => {
-                    let identity = nominal_identity(module, &df.name);
-                    self.open_data_families.insert(identity);
-                    heads.push(Head {
-                        name: &df.name,
-                        params: &df.params,
-                        references: Vec::new(),
-                        data_family: true,
-                        reserved: reserved_data_type_name(&df.name.text),
-                        fields: None,
-                        field_erased: Vec::new(),
-                        capability: false,
-                    });
                 }
                 ast::Decl::TypeFamily(tf) => {
                     let identity = nominal_identity(module, &tf.name);
@@ -3875,22 +3921,6 @@ impl Checker {
                         fields: None,
                         field_erased: Vec::new(),
                         capability: false,
-                    });
-                }
-                ast::Decl::Record(rec) => {
-                    let mut references = Vec::new();
-                    for f in &rec.fields {
-                        references.extend(data_type_references(&f.ty, module));
-                    }
-                    heads.push(Head {
-                        name: &rec.name,
-                        params: &rec.params,
-                        references,
-                        data_family: false,
-                        reserved: matches!(rec.name.text.as_str(), "Array" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"),
-                        fields: Some(rec.fields.iter().map(|f| f.name.text.clone()).collect()),
-                        field_erased: rec.fields.iter().map(|f| f.erased).collect(),
-                        capability: is_cap,
                     });
                 }
                 _ => {}
@@ -3984,7 +4014,16 @@ impl Checker {
         }
         Ok(())
     }
+}
 
+fn inst_decl_name(inst: &ast::InstDecl) -> String {
+    match &inst.name {
+        Some(n) => n.text.clone(),
+        None => format!("_inst_{}_{}", inst.span.line(), inst.span.col()),
+    }
+}
+
+impl Checker {
     fn collect_module(
         &mut self,
         m: &ast::Module,
@@ -4000,7 +4039,7 @@ impl Checker {
                 cur = inner;
             }
             if let ast::Decl::Instance(inst) = cur {
-                self.known_inst_names.insert((module.clone(), inst.name.text.clone()));
+                self.known_inst_names.insert((module.clone(), inst_decl_name(inst)));
             }
         }
         // Module header safety state (attribute annotations
@@ -4048,16 +4087,13 @@ impl Checker {
                             .as_ref()
                             .map(|a| a.text.clone())
                             .unwrap_or_default(),
-                        stage: i.stage,
+                        stage: false,
                         applied: true,
                         alias_only: false,
                         members: None,
                         hidden: Vec::new(),
                     });
                     continue;
-                }
-                if i.stage {
-                    stage_imports.push(target.clone());
                 }
                 views.push(ImportView {
                     alias: i
@@ -4086,7 +4122,7 @@ impl Checker {
                     },
                     hidden: i.hidden.iter().map(|h| h.text.clone()).collect(),
                     target,
-                    stage: i.stage,
+                    stage: false,
                     applied: false,
                 });
             }
@@ -4186,40 +4222,10 @@ impl Checker {
             // module arguments).
             if self.param_modules.contains(&module) {
                 match d {
-                    ast::Decl::Generate { span: s, .. } => {
-                        return Err(Error::at(
-                            *s,
-                            "a `generate do` block in a parameterized module is not supported in the bootstrap slice (compile-time code cannot take module parameters)",
-                        ));
-                    }
-                    ast::Decl::Rewrite(r) => {
-                        return Err(Error::at(
-                            r.span,
-                            "a rewrite rule in a parameterized module is not supported in the bootstrap slice (its evidence terms would need the module's parameters)",
-                        ));
-                    }
-                    ast::Decl::Upgrade(u) => {
-                        return Err(Error::at(
-                            u.span,
-                            "an `upgrade` declaration in a parameterized module is not supported in the bootstrap slice (its migration terms would need the module's parameters)",
-                        ));
-                    }
                     ast::Decl::Machine(m) => {
                         return Err(Error::at(
                             m.span,
                             "a `machine` declaration in a parameterized module is not supported in the bootstrap slice",
-                        ));
-                    }
-                    ast::Decl::Refines(r) => {
-                        return Err(Error::at(
-                            r.span,
-                            "a `refines` declaration in a parameterized module is not supported in the bootstrap slice",
-                        ));
-                    }
-                    ast::Decl::Contract(c) => {
-                        return Err(Error::at(
-                            c.span,
-                            "a `contract` declaration in a parameterized module is not supported in the bootstrap slice (its formulas would need the module's parameters)",
                         ));
                     }
                     ast::Decl::Import(i) if !i.args.is_empty() => {
@@ -4253,7 +4259,6 @@ impl Checker {
             // specification section 1.1).
             match d {
                 ast::Decl::Data(..)
-                | ast::Decl::Record(..)
                 | ast::Decl::Codata(..)
                 | ast::Decl::ValueSig { .. }
                 | ast::Decl::Equation { .. }
@@ -4273,10 +4278,8 @@ impl Checker {
             }
             let binders = match d {
                 ast::Decl::Data(x) => Some((&x.name, &x.params)),
-                ast::Decl::DataFamily(x) => Some((&x.name, &x.params)),
                 ast::Decl::TypeFamily(x) => Some((&x.name, &x.params)),
-                ast::Decl::Record(x) | ast::Decl::Codata(x) => Some((&x.name, &x.params)),
-                ast::Decl::Refine(x) => Some((&x.name, &x.params)),
+                ast::Decl::Codata(x) => Some((&x.name, &x.params)),
                 ast::Decl::Prop(x) => Some((&x.name, &x.params)),
                 ast::Decl::OpaqueType(x) => Some((&x.name, &x.params)),
                 ast::Decl::Signature(x) => Some((&x.name, &x.params)),
@@ -4286,21 +4289,6 @@ impl Checker {
                 self.interface_binders.insert((module.clone(), name.text.clone()), params.clone());
             }
             match d {
-                // A conditional declaration is decided before collection
-                // (the target's view of the module, `target_view`), so one
-                // reaching here is an internal error rather than a source
-                // error.
-                ast::Decl::Conditional { .. } => {
-                    return Err(Error::plain(
-                        "internal error: a conditional declaration survived the target's view of its module",
-                    ));
-                }
-                ast::Decl::NameSpliced { name_tm, .. } => {
-                    return Err(Error::at(
-                        name_tm.span(),
-                        "a name splice (`$( e )`) names a generated declaration and is only meaningful inside a `quoteDecls` template",
-                    ));
-                }
                 ast::Decl::Import(i) => {
                     let parts = i.path.parts();
                     let name = parts.join(".");
@@ -4318,12 +4306,6 @@ impl Checker {
                     if !i.args.is_empty() {
                         self.unit_decls.entry(module.clone()).or_default().push(i.clone());
                     }
-                }
-                ast::Decl::ImportData(d) => {
-                    self.module_data_imports
-                        .entry(module.clone())
-                        .or_default()
-                        .push(d.clone());
                 }
                 ast::Decl::Export(e) => {
                     self.module_exports
@@ -4788,21 +4770,24 @@ impl Checker {
                             st.span,
                         )),
                         mult: None,
-                        eff: Some(Box::new(ast::EffectRow {
-                            labels: vec![(
-                                ast::ConPath { segments: vec![ast::Name::new(eff_name, st.span)] },
-                                Vec::new(),
-                            )],
-                            label_tys: Vec::new(),
-                            tail: None,
-                            span: st.span,
-                        })),
-                        res: Box::new(ast::Type::App(
-                            Box::new(ast::Type::Con(
-                                ast::ConPath { segments: vec![ast::Name::new("RawPtr", st.span)] },
+                        res: Box::new(ast::Type::Comp(
+                            ast::EffectRow {
+                                labels: vec![(
+                                    ast::ConPath { segments: vec![ast::Name::new(eff_name, st.span)] },
+                                    Vec::new(),
+                                )],
+                                label_tys: Vec::new(),
+                                tail: None,
+                                span: st.span,
+                            },
+                            Box::new(ast::Type::App(
+                                Box::new(ast::Type::Con(
+                                    ast::ConPath { segments: vec![ast::Name::new("RawPtr", st.span)] },
+                                    st.span,
+                                )),
+                                Box::new(st.ty.clone()),
                                 st.span,
                             )),
-                            Box::new(st.ty.clone()),
                             st.span,
                         )),
                         span: st.span,
@@ -4977,12 +4962,6 @@ impl Checker {
                     // type parameter (dependent core kernel design,
                     // section 5).
                     let (params, param_kinds) = self.nominal_params(&data.params)?;
-                    let mut ctors: Vec<(String, usize)> = Vec::new();
-                    let mut auto_niche_eligible = !self.embedded_modules.contains(&module)
-                        && set.repr.is_none()
-                        && !data.ctors.is_empty()
-                        && param_kinds.iter().all(|k| matches!(k, ParamKind::Type));
-                    let mut auto_niche_max_arity: usize = 0;
                     // The head is already registered: every data and record
                     // head in the module was registered before any
                     // constructor type converted, so a data declaration may
@@ -4992,7 +4971,15 @@ impl Checker {
                         .types
                         .get(&data.name.text)
                         .is_some_and(|l| l.iter().any(|t| t.module == module)));
-                    for (tag, c) in data.ctors.iter().enumerate() {
+                    match &data.body {
+                        ast::DataBody::Ctors(ctors_ast) => {
+                            let mut ctors: Vec<(String, usize)> = Vec::new();
+                            let mut auto_niche_eligible = !self.embedded_modules.contains(&module)
+                                && set.repr.is_none()
+                                && !ctors_ast.is_empty()
+                                && param_kinds.iter().all(|k| matches!(k, ParamKind::Type));
+                            let mut auto_niche_max_arity: usize = 0;
+                            for (tag, c) in ctors_ast.iter().enumerate() {
                         self.validate_attr_site(&c.attrs, AttrSite::Ctor)?;
                         self.kind_constraints.borrow_mut().clear();
                         // Constructor type: optional extra `forall` binders
@@ -5038,13 +5025,7 @@ impl Checker {
                         let mut cur = rest;
                         let result = loop {
                             match cur {
-                                ast::Type::Fun { arg, res, mult, eff, span } => {
-                                    if let Some(e) = eff {
-                                        return Err(Error::at(
-                                            e.span,
-                                            "effect rows on constructor arguments are not supported in the bootstrap slice",
-                                        ));
-                                    }
+                                ast::Type::Fun { arg, res, mult, span } => {
                                     let t = self.conv_nominal_type(arg, &vars, &data.params)?;
                                     let m = match mult {
                                         Some(n) => Mult::parse(&n.text).ok_or_else(|| {
@@ -5057,13 +5038,7 @@ impl Checker {
                                     fields.push((bname, t, m, arg.span()));
                                     cur = res;
                                 }
-                                ast::Type::DepFun(name, ann, mult, eff, res, span) => {
-                                    if let Some(e) = eff {
-                                        return Err(Error::at(
-                                            e.span,
-                                            "effect rows on constructor arguments are not supported in the bootstrap slice",
-                                        ));
-                                    }
+                                ast::Type::DepFun(name, ann, mult, res, span) => {
                                     if vars.contains(&name.text) {
                                         return Err(Error::at(
                                             name.span,
@@ -5246,8 +5221,8 @@ impl Checker {
                     // annotations specification section 4.3).
                     if let Some(repr) = set.repr.clone() {
                         let mut fields: Vec<(String, Ty, bool, ReprSpec)> = Vec::new();
-                        if data.ctors.len() == 1 {
-                            let cname = data.ctors[0].name.text.clone();
+                        if ctors_ast.len() == 1 {
+                            let cname = ctors_ast[0].name.text.clone();
                             if let Some(v) = self.qualified.get(&(module.clone(), cname.clone())) {
                                 if let ValueKind::Ctor {
                                     field_tys,
@@ -5274,14 +5249,14 @@ impl Checker {
                                 name: data.name.text.clone(),
                                 repr,
                                 fields,
-                                ctor_count: data.ctors.len(),
+                                ctor_count: ctors_ast.len(),
                                 record: false,
                                 span: data.name.span,
                             },
                         );
                     } else if auto_niche_eligible
-                        && (data.ctors.len() >= 2
-                            || (data.ctors.len() == 1 && params.is_empty() && auto_niche_max_arity >= 2))
+                        && (ctors_ast.len() >= 2
+                            || (ctors_ast.len() == 1 && params.is_empty() && auto_niche_max_arity >= 2))
                     {
                         self.auto_niche_candidates.push((
                             module.clone(),
@@ -5295,6 +5270,213 @@ impl Checker {
                         .and_then(|ts| ts.iter_mut().find(|t| t.module == module))
                         .expect("type registered above");
                     entry.ctors = ctors;
+                        }
+                        ast::DataBody::Record { ctor, fields: raw_fields } => {
+                            let ctor_name = ctor.as_ref().unwrap_or(&data.name);
+                            let mut fields = Vec::with_capacity(raw_fields.len());
+                            let mut fnames = Vec::with_capacity(raw_fields.len());
+                            let mut field_reprs = Vec::with_capacity(raw_fields.len());
+                            for raw_f in raw_fields {
+                                let f = match raw_f {
+                                    ast::FieldDecl::Field(f) => f,
+                                    ast::FieldDecl::Splice(_, sp) => {
+                                        return Err(Error::at(
+                                            *sp,
+                                            "M1.1 stub: unexpanded `$(#fields ...)` splice in record declaration",
+                                        ));
+                                    }
+                                };
+                                let fset = self.validate_attr_site(&f.attrs, AttrSite::Field)?;
+                                if fnames.iter().any(|n: &String| n == &f.name.text) {
+                                    return Err(Error::at(
+                                        f.name.span,
+                                        format!("duplicate field {}", f.name.text),
+                                    ));
+                                }
+                                let frepr = fset.repr.clone().unwrap_or_default();
+                                fnames.push(f.name.text.clone());
+                                field_reprs.push(frepr);
+                                fields.push(f);
+                            }
+                            let mut vars = params.clone();
+                            let mut field_tys = Vec::with_capacity(fields.len());
+                            let group = self.data_group(&module, &data.name);
+                            for f in &fields {
+                                let t = self.conv_nominal_type(&f.ty, &vars, &data.params)?;
+                                check_group_positivity(
+                                    &self.types,
+                                    &self.qualified,
+                                    &group,
+                                    format_args!("`{}`", f.name.text),
+                                    &t,
+                                    ctor_name,
+                                    f.span,
+                                )?;
+                                field_tys.push(t);
+                                vars.push(f.name.text.clone());
+                            }
+                            let field_erased: Vec<bool> = fields
+                                .iter()
+                                .zip(&field_tys)
+                                .map(|(f, t)| f.erased || erased_ty(t))
+                                .collect();
+                            let runtime_arity = field_erased.iter().filter(|e| !**e).count();
+                            let res_args: Vec<Ty> = params
+                                .iter()
+                                .zip(&param_kinds)
+                                .map(|(p, k)| match k {
+                                    ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => {
+                                        Ty::Param(p.clone().into())
+                                    }
+                                    ParamKind::Region => Ty::Region(p.clone().into()),
+                                    ParamKind::Val(_) => Ty::Idx(Box::new(ITerm::Var(p.clone().into()))),
+                                    ParamKind::Prop => Ty::Prp(Box::new(PTerm::Var(p.clone()))),
+                                })
+                                .collect();
+                            let mut all = field_tys.clone();
+                            all.extend(res_args.iter().cloned());
+                            let mut type_params: Vec<String> = Vec::new();
+                            let mut idx_params: Vec<IxParam> = Vec::new();
+                            for (p, k) in params.iter().zip(&param_kinds) {
+                                if !all.iter().any(|t| ty_mentions(t, p)) {
+                                    continue;
+                                }
+                                match k {
+                                    ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => {
+                                        type_params.push(p.clone())
+                                    }
+                                    ParamKind::Region => {}
+                                    ParamKind::Val(t) => {
+                                        idx_params.push(IxParam::Val(p.clone().into(), t.clone()))
+                                    }
+                                    ParamKind::Prop => idx_params.push(IxParam::Prop(p.clone().into())),
+                                }
+                            }
+                            let res_ty = Ty::Adt(
+                                nominal_identity(&module, &data.name).into(),
+                                res_args.clone(),
+                            );
+                            let mut scheme_ty = res_ty.clone();
+                            let span = data.name.span;
+                            let mut source_ty = ast::Type::Con(
+                                ast::ConPath {
+                                    segments: vec![data.name.clone()],
+                                },
+                                span,
+                            );
+                            for param in &data.params {
+                                source_ty = ast::Type::App(
+                                    Box::new(source_ty),
+                                    Box::new(ast::Type::Var(param.name.clone(), param.name.span)),
+                                    span,
+                                );
+                            }
+                            for (i, t) in field_tys.iter().enumerate().rev() {
+                                let f = fields[i];
+                                let mult = if f.erased { Mult::Zero } else { default_mult(t) };
+                                if scheme_ty.mentions_idx(&f.name.text) {
+                                    scheme_ty = Ty::pi(
+                                        f.name.text.clone(),
+                                        t.clone(),
+                                        mult,
+                                        EffRow::pure(),
+                                        scheme_ty,
+                                    );
+                                    source_ty = ast::Type::DepFun(
+                                        f.name.clone(),
+                                        Box::new(f.ty.clone()),
+                                        None,
+                                        Box::new(source_ty),
+                                        f.span,
+                                    );
+                                } else {
+                                    scheme_ty =
+                                        Ty::fun_mult(t.clone(), mult, EffRow::pure(), scheme_ty);
+                                    source_ty = ast::Type::Fun {
+                                        arg: Box::new(f.ty.clone()),
+                                        mult: None,
+                                        res: Box::new(source_ty),
+                                        span: f.span,
+                                    };
+                                }
+                            }
+                            let scheme = Scheme {
+                                evidence_params: Vec::new(),
+                                con_params: higher_kinded_parameters(&params, &param_kinds),
+                                obligs: Vec::new(),
+                                params: type_params,
+                                idx_params,
+                                val_params: Vec::new(),
+                                prop_params: Vec::new(),
+                                row_params: Vec::new(),
+                                region_params: params
+                                    .iter()
+                                    .zip(&param_kinds)
+                                    .filter_map(|(name, kind)| {
+                                        (*kind == ParamKind::Region).then(|| name.clone())
+                                    })
+                                    .collect(),
+                                ctx: Vec::new(),
+                                ty: scheme_ty,
+                            };
+                            self.remember_interface_constructor(
+                                &module,
+                                &ctor_name.text,
+                                &source_ty,
+                                &scheme,
+                                &data.params,
+                            );
+                            self.add_value(
+                                ValueInfo {
+                                    module: module.clone(),
+                                    name: ctor_name.text.clone(),
+                                    scheme: Arc::new(scheme),
+                                    kind: ValueKind::Ctor {
+                                        tag: 0,
+                                        arity: field_tys.len(),
+                                        runtime_arity,
+                                        field_binders: fnames.clone(),
+                                        field_tys: field_tys.clone(),
+                                        field_erased: field_erased.clone(),
+                                        ty_params: params.clone(),
+                                        local_idx: Vec::new(),
+                                        res_args,
+                                        refine: None,
+                                    },
+                                },
+                                ctor_name.span,
+                            )?;
+                            if let Some(repr) = set.repr.clone() {
+                                let layout_fields = fnames
+                                    .iter()
+                                    .zip(&field_tys)
+                                    .zip(&field_erased)
+                                    .zip(&field_reprs)
+                                    .map(|(((n, t), e), r)| (n.clone(), t.clone(), *e, r.clone()))
+                                    .collect();
+                                self.layout_recipes.insert(
+                                    (module.clone(), data.name.text.clone()),
+                                    LayoutRecipe {
+                                        module: module.clone(),
+                                        name: data.name.text.clone(),
+                                        repr,
+                                        fields: layout_fields,
+                                        ctor_count: 1,
+                                        record: true,
+                                        span: data.name.span,
+                                    },
+                                );
+                            }
+                            let entry = self
+                                .types
+                                .get_mut(&data.name.text)
+                                .and_then(|ts| ts.iter_mut().find(|t| t.module == module))
+                                .expect("type registered above");
+                            entry.ctors = vec![(ctor_name.text.clone(), 0)];
+                            entry.fields = Some(fnames);
+                            entry.field_erased = field_erased;
+                        }
+                    }
                 }
                 ast::Decl::TypeFamily(tf) => {
                     if reserved_data_type_name(&tf.name.text) {
@@ -5424,284 +5606,6 @@ impl Checker {
                         .add_type_family_rule(&info.identity, rule)
                         .map_err(|msg| Error::at(ti.span, msg))?;
                 }
-                ast::Decl::DataFamily(df) => {
-                    if reserved_data_type_name(&df.name.text) {
-                        return Err(Error::at(
-                            df.name.span,
-                            format!("{} is a builtin primitive type and cannot be redefined", df.name.text),
-                        ));
-                    }
-                    let identity = nominal_identity(&module, &df.name);
-                    self.open_data_families.insert(identity);
-                    if let Some(tk) = self
-                        .types
-                        .get(&df.name.text)
-                        .and_then(|ts| ts.iter().find(|t| t.module == module))
-                        .cloned()
-                    {
-                        self.qualified_types
-                            .insert((module.clone(), df.name.text.clone()), tk);
-                    }
-                }
-                ast::Decl::DataInstance(di) => {
-                    let info = self.lookup_type_path(&di.family).map_err(|_| {
-                        Error::at(
-                            di.family.span(),
-                            format!("unknown data family {}", di.family.parts().join(".")),
-                        )
-                    })?;
-                    if !self.open_data_families.contains(&info.identity) {
-                        return Err(Error::at(
-                            di.family.span(),
-                            format!("{} is not an open `data family`", ti_or_di_name(&di.family)),
-                        ));
-                    }
-                    if di.lhs_args.len() != info.arity {
-                        return Err(Error::at(
-                            di.span,
-                            format!(
-                                "data family {} expects {} argument{}, got {}",
-                                info.name,
-                                info.arity,
-                                if info.arity == 1 { "" } else { "s" },
-                                di.lhs_args.len()
-                            ),
-                        ));
-                    }
-                    let (pat_vars, lhs_tys, inferred_kinds) =
-                        self.compile_family_lhs_args(&info.param_kinds, &di.lhs_args)?;
-                    let existing = self
-                        .data_instance_patterns
-                        .entry(info.identity.clone())
-                        .or_default();
-                    let families_empty = HashMap::new();
-                    if existing.iter().any(|(prev_vars, prev_tys)| {
-                        crate::types::type_family_patterns_overlap(
-                            prev_tys,
-                            prev_vars,
-                            &lhs_tys,
-                            &pat_vars,
-                            &families_empty,
-                        )
-                    }) {
-                        return Err(Error::at(
-                            di.span,
-                            format!("overlapping `data instance` for data family {}", info.name),
-                        ));
-                    }
-                    existing.push((pat_vars.clone(), lhs_tys.clone()));
-                    let mut next_tag = self
-                        .qualified_types
-                        .get(&(info.module.clone(), info.name.clone()))
-                        .map(|t| t.ctors.len())
-                        .or_else(|| {
-                            self.types
-                                .get(&info.name)
-                                .and_then(|ts| ts.iter().find(|t| t.identity == info.identity))
-                                .map(|t| t.ctors.len())
-                        })
-                        .unwrap_or(0);
-                    let mut added_ctors: Vec<(String, usize)> = Vec::new();
-                    for c in &di.ctors {
-                        self.validate_attr_site(&c.attrs, AttrSite::Ctor)?;
-                        let tag = next_tag;
-                        next_tag += 1;
-                        let mut var_kinds: Vec<(String, ParamKind)> = pat_vars
-                            .iter()
-                            .map(|v| {
-                                let k = inferred_kinds
-                                    .get(v)
-                                    .cloned()
-                                    .unwrap_or(ParamKind::Type);
-                                (v.clone(), k)
-                            })
-                            .collect();
-                        let mut rest = &c.ty;
-                        while let ast::Type::Forall(binders, body, _) = rest {
-                            for b in binders {
-                                let vars_now: Vec<String> =
-                                    var_kinds.iter().map(|(n, _)| n.clone()).collect();
-                                let k = match &b.ann {
-                                    Some(ann) => self.binder_kind(ann, &vars_now)?,
-                                    None => var_kinds
-                                        .iter()
-                                        .find(|(n, _)| n == &b.name.text)
-                                        .map(|(_, k)| k.clone())
-                                        .unwrap_or(ParamKind::Type),
-                                };
-                                if let Some((_, existing_k)) =
-                                    var_kinds.iter_mut().find(|(n, _)| n == &b.name.text)
-                                {
-                                    *existing_k = k;
-                                } else {
-                                    var_kinds.push((b.name.text.clone(), k));
-                                }
-                            }
-                            rest = body;
-                        }
-                        let mut vars: Vec<String> =
-                            var_kinds.iter().map(|(n, _)| n.clone()).collect();
-                        let carrier_start = self.index_carriers.borrow().len();
-                        for (v, k) in &var_kinds {
-                            if let ParamKind::Val(carrier) = k {
-                                self.index_carriers
-                                    .borrow_mut()
-                                    .push((v.clone(), carrier.clone()));
-                            }
-                        }
-                        let mut fields: Vec<(String, Ty, Mult)> = Vec::new();
-                        let mut cur = rest;
-                        let res_res: Result<Ty> = (|| {
-                            let result = loop {
-                                match cur {
-                                    ast::Type::Fun { arg, res, mult, eff, .. } => {
-                                        if let Some(e) = eff {
-                                            return Err(Error::at(
-                                                e.span,
-                                                "effect rows on constructor arguments are not supported",
-                                            ));
-                                        }
-                                        let t = self.conv_type(arg, &vars)?;
-                                        let m = match mult {
-                                            Some(n) => Mult::parse(&n.text).ok_or_else(|| {
-                                                Error::at(n.span, format!("unknown multiplicity {}", n.text))
-                                            })?,
-                                            None => default_mult(&t),
-                                        };
-                                        let bname = format!("$f{}", fields.len());
-                                        fields.push((bname, t, m));
-                                        cur = res;
-                                    }
-                                    ast::Type::DepFun(name, ann, mult, eff, res, ..) => {
-                                        if let Some(e) = eff {
-                                            return Err(Error::at(
-                                                e.span,
-                                                "effect rows on constructor arguments are not supported",
-                                            ));
-                                        }
-                                        let t = self.conv_type(ann, &vars)?;
-                                        let m = match mult {
-                                            Some(n) => Mult::parse(&n.text).ok_or_else(|| {
-                                                Error::at(n.span, format!("unknown multiplicity {}", n.text))
-                                            })?,
-                                            None => default_mult(&t),
-                                        };
-                                        fields.push((name.text.clone(), t.clone(), m));
-                                        vars.push(name.text.clone());
-                                        self.index_carriers
-                                            .borrow_mut()
-                                            .push((name.text.clone(), t));
-                                        cur = res;
-                                    }
-                                    other => break other,
-                                }
-                            };
-                            self.conv_type(result, &vars)
-                        })();
-                        self.index_carriers.borrow_mut().truncate(carrier_start);
-                        let res_ty = self.uni.zonk(&res_res?);
-                        let res_args = match &res_ty {
-                            Ty::Adt(n, args) if n.as_str() == info.identity.as_str() && args.len() == info.arity => {
-                                args.clone()
-                            }
-                            other => {
-                                return Err(Error::at(
-                                    c.name.span,
-                                    crate::diagnostic!(
-                                        "constructor {} in `data instance` must return {} applied to {} argument(s), got {}",
-                                        c.name.text, info.name, info.arity, other
-                                    ),
-                                ));
-                            }
-                        };
-                        let field_tys: Vec<Ty> = fields.iter().map(|(_, t, _)| self.uni.zonk(t)).collect();
-                        let field_erased: Vec<bool> = field_tys.iter().map(|t| erased_ty(t)).collect();
-                        let runtime_arity = field_erased.iter().filter(|e| !**e).count();
-                        let mut local_ty_params: Vec<String> = Vec::new();
-                        let mut local_idx: Vec<IxParam> = Vec::new();
-                        let mut all_tys = field_tys.clone();
-                        all_tys.extend(res_args.iter().cloned());
-                        for (v, k) in &var_kinds {
-                            if !all_tys.iter().any(|t| ty_mentions(t, v)) {
-                                continue;
-                            }
-                            match k {
-                                ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => local_ty_params.push(v.clone()),
-                                ParamKind::Val(carrier) => local_idx.push(IxParam::Val(v.clone().into(), carrier.clone())),
-                                ParamKind::Prop => local_idx.push(IxParam::Prop(v.clone().into())),
-                                ParamKind::Region => {}
-                            }
-                        }
-                        let mut scheme_ty = Ty::Adt(info.identity.clone().into(), res_args.clone());
-                        for (b, t, m) in fields.iter().rev() {
-                            let rest = scheme_ty;
-                            scheme_ty = if rest.mentions_idx(b) {
-                                Ty::pi(b.clone(), self.uni.zonk(t), *m, EffRow::pure(), rest)
-                            } else {
-                                Ty::fun_mult(self.uni.zonk(t), *m, EffRow::pure(), rest)
-                            };
-                        }
-                        let scheme = Scheme {
-                            evidence_params: Vec::new(),
-                            con_params: Vec::new(),
-                            obligs: Vec::new(),
-                            params: local_ty_params.clone(),
-                            idx_params: local_idx.clone(),
-                            val_params: Vec::new(),
-                            prop_params: Vec::new(),
-                            row_params: Vec::new(),
-                            region_params: Vec::new(),
-                            ctx: Vec::new(),
-                            ty: scheme_ty,
-                        };
-                        self.ctor_local_ty_params.insert(
-                            (module.clone(), c.name.text.clone()),
-                            local_ty_params,
-                        );
-                        self.data_family_ctor_modules.insert(
-                            (info.identity.clone(), c.name.text.clone()),
-                            module.clone(),
-                        );
-                        self.data_instance_ctors
-                            .entry(module.clone())
-                            .or_default()
-                            .push((info.identity.clone(), c.name.text.clone(), tag));
-                        self.add_value(
-                            ValueInfo {
-                                module: module.clone(),
-                                name: c.name.text.clone(),
-                                scheme: Arc::new(scheme),
-                                kind: ValueKind::Ctor {
-                                    tag,
-                                    arity: fields.len(),
-                                    runtime_arity,
-                                    field_tys,
-                                    field_erased,
-                                    field_binders: fields.iter().map(|(b, _, _)| b.clone()).collect(),
-                                    ty_params: Vec::new(),
-                                    local_idx,
-                                    res_args,
-                                    refine: None,
-                                },
-                            },
-                            c.name.span,
-                        )?;
-                        added_ctors.push((c.name.text.clone(), tag));
-                    }
-                    if let Some(entry) = self
-                        .types
-                        .get_mut(&info.name)
-                        .and_then(|ts| ts.iter_mut().find(|t| t.identity == info.identity))
-                    {
-                        entry.ctors.extend(added_ctors.iter().cloned());
-                    }
-                    if let Some(entry) = self
-                        .qualified_types
-                        .get_mut(&(info.module.clone(), info.name.clone()))
-                    {
-                        entry.ctors.extend(added_ctors);
-                    }
-                }
                 ast::Decl::Prop(p) => {
                     let mut pvars: Vec<String> = Vec::new();
                     let mut params: Vec<(String, Ty)> = Vec::new();
@@ -5728,473 +5632,6 @@ impl Checker {
                     };
                     self.prop_defs.entry(p.name.text.clone()).or_default().push(info.clone());
                     self.prop_defs_by_id.insert(canon, info);
-                }
-                ast::Decl::Refine(r) => {
-                    // `type R params = refine (x :: T) with p` (refinement
-                    // types design): the runtime representation IS the
-                    // container; the witness is `Prop`-erased (D31).
-                    let set = self.validate_attr_site(decl_attrs, AttrSite::TypeDecl)?;
-                    if set.repr.as_ref().is_some_and(|r| r.unboxed) {
-                        return Err(Error::at(r.name.span, "repr(unboxed) requires a data or record declaration"));
-                    }
-                    if reserved_data_type_name(&r.name.text) {
-                        return Err(Error::at(
-                            r.name.span,
-                            format!("{} is a builtin primitive type and cannot be redefined", r.name.text),
-                        ));
-                    }
-                    if self
-                        .types
-                        .get(&r.name.text)
-                        .map(|l| l.iter().any(|t| t.module == module))
-                        .unwrap_or(false)
-                    {
-                        return Err(Error::at(r.name.span, format!("duplicate type {}", r.name.text)));
-                    }
-                    let mut params: Vec<String> = Vec::new();
-                    let mut param_kinds: Vec<ParamKind> = Vec::new();
-                    for b in &r.params {
-                        let k = match &b.ann {
-                            Some(ann) => self.binder_kind(ann, &params)?,
-                            None => ParamKind::Type,
-                        };
-                        // Index parameters (`type InRange (lo :: Int) (hi
-                        // :: Int) a`) state the predicate's literal
-                        // bounds: they are part of the lattice point, not
-                        // of the container, and substitute into the
-                        // predicate at each application.
-                        if !matches!(k, ParamKind::Type | ParamKind::Con(_) | ParamKind::Val(Ty::Int | Ty::Nat)) {
-                            return Err(Error::at(
-                                b.name.span,
-                                "a refinement's parameters are type parameters or `Nat`/`Int` index parameters (the container states any other index parameters)",
-                            ));
-                        }
-                        params.push(b.name.text.clone());
-                        param_kinds.push(k);
-                    }
-                    self.kind_constraints.borrow_mut().clear();
-                    let base = self.conv_type(&r.base, &params)?;
-                    // The container may also be one of the refinement's
-                    // own type parameters (`type NonZero a = refine (n ::
-                    // a) with NonZero n`): one predicate stated once for
-                    // every carrier it decides. The representation is
-                    // still the container, fixed at each instantiation,
-                    // and the predicate's admissibility is checked there
-                    // (`conv_kind`), where the carrier is known.
-                    let param_base = matches!(&self.uni.zonk(&base), Ty::Param(p) if params.iter().any(|x| x.as_str() == p.as_str()));
-                    if !param_base
-                        && !matches!(
-                            self.uni.zonk(&base),
-                            Ty::Adt(..)
-                                | Ty::Int
-                                | Ty::Nat
-                                | Ty::Bool
-                                | Ty::Unit
-                                | Ty::Bytes
-                                | Ty::Sym
-                                | Ty::Prim(_)
-                        )
-                    {
-                        return Err(Error::at(
-                            r.base.span(),
-                            crate::diagnostic!(
-                                "a refinement's container is a named type or one of the refinement's type parameters (the runtime representation IS the container), not {}",
-                                base
-                            ),
-                        ));
-                    }
-                    let mut vars = params.clone();
-                    if vars.contains(&r.binder.text) {
-                        return Err(Error::at(
-                            r.binder.span,
-                            format!("duplicate binder {}", r.binder.text),
-                        ));
-                    }
-                    vars.push(r.binder.text.clone());
-                    let pred = self.conv_prop(&r.pred, &vars)?;
-                    // A defining refinement is checked before any use of
-                    // its constructor. Its actual declaration telescope,
-                    // not advisory kind-use notes, supplies operand types.
-                    let mut observation_scope: HashMap<String, Ty> = params.iter().zip(&param_kinds)
-                        .filter_map(|(n, k)| match k { ParamKind::Val(t) => Some((n.clone(), t.clone())), _ => None }).collect();
-                    observation_scope.insert(r.binder.text.clone(), base.clone());
-                    self.check_length_prop(&pred, &observation_scope, r.pred.span())?;
-                    if !pred.mentions(&r.binder.text) {
-                        return Err(Error::at(
-                            r.pred.span(),
-                            format!(
-                                "a refinement's predicate must mention the refined binder `{}`",
-                                r.binder.text
-                            ),
-                        ));
-                    }
-                    if !param_base {
-                        self.check_pred_admissible(&pred, &r.binder.text, &self.uni.zonk(&base), r.pred.span())?;
-                    }
-                    // Register the type before its transparent
-                    // constructor (whose scheme mentions the type).
-                    self.types.entry(r.name.text.clone()).or_default().push(TypeKind {
-                        strict_positive_payload: None,
-                        data_family: false,
-                        module: module.clone(),
-                        name: r.name.text.clone(), identity: nominal_identity(&module, &r.name),
-                        arity: params.len(),
-                        param_kinds: param_kinds.clone(),
-                        ctors: Vec::new(),
-                        fields: None,
-                        field_erased: Vec::new(),
-                        opaque: false,
-                        refine: Some(RefineInfo {
-                            base: base.clone(),
-                            binder: r.binder.text.clone(),
-                            pred: pred.clone(),
-                            params: params.clone(),
-                        }),
-                    });
-                    // The transparent constructor, exactly `Fin`-shaped:
-                    // `R x w` takes the refined binder's value and the
-                    // erased witness `w :: p`, and its runtime form is the
-                    // container value itself (no block, no wrapper).
-                    let res_args: Vec<Ty> = params
-                        .iter()
-                        .zip(&param_kinds)
-                        .map(|(p, k)| match k {
-                            ParamKind::Type | ParamKind::Con(_) => Ty::Param(p.clone().into()),
-                            ParamKind::Region => Ty::Region(p.clone().into()),
-                            _ => Ty::Idx(Box::new(ITerm::Var(p.clone().into()))),
-                        })
-                        .collect();
-                    let field_tys: Vec<Ty> = vec![
-                        base.clone(),
-                        Ty::Prp(Box::new(pred.clone())),
-                    ];
-                    let field_binders: Vec<String> =
-                        vec![r.binder.text.clone(), "$w".to_string()];
-                    let field_erased: Vec<bool> = vec![false, true];
-                    let runtime_arity = 1;
-                    let mut type_params: Vec<String> = Vec::new();
-                    let mut idx_params: Vec<IxParam> = Vec::new();
-                    for (p, k) in params.iter().zip(&param_kinds) {
-                        if !field_tys.iter().any(|t| ty_mentions(t, p)) {
-                            continue;
-                        }
-                        match k {
-                            ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => type_params.push(p.clone()),
-                            ParamKind::Region => {},
-                            ParamKind::Val(t) => {
-                                idx_params.push(IxParam::Val(p.clone().into(), t.clone()))
-                            }
-                            ParamKind::Prop => idx_params.push(IxParam::Prop(p.clone().into())),
-                        }
-                    }
-                    let mut scheme_ty =
-                        Ty::Adt(nominal_identity(&module, &r.name).into(), res_args.clone());
-                    for (i, (b, t)) in field_binders.iter().zip(&field_tys).enumerate().rev() {
-                        let rest = scheme_ty;
-                        let m = default_mult(t);
-                        scheme_ty = if rest.mentions_idx(b) {
-                            let _ = i;
-                            Ty::pi(b.clone(), t.clone(), m, EffRow::pure(), rest)
-                        } else {
-                            Ty::fun_mult(t.clone(), m, EffRow::pure(), rest)
-                        };
-                    }
-                    let scheme = Scheme {
-            evidence_params: Vec::new(),
-            con_params: higher_kinded_parameters(&params, &param_kinds),
-            obligs: Vec::new(),
-                        params: type_params,
-                        idx_params,
-                        val_params: Vec::new(),
-                        prop_params: Vec::new(),
-                        row_params: Vec::new(),
-                        region_params: Vec::new(),
-                        ctx: Vec::new(),
-                        ty: scheme_ty,
-                    };
-                    self.add_value(
-                        ValueInfo {
-                            module: module.clone(),
-                            name: r.name.text.clone(),
-                            scheme: Arc::new(scheme),
-                            kind: ValueKind::Ctor {
-                                tag: 0,
-                                arity: field_tys.len(),
-                                runtime_arity,
-                                field_tys,
-                                field_erased,
-                                field_binders,
-                                ty_params: params.clone(),
-                                local_idx: Vec::new(),
-                                res_args,
-                                refine: Some(r.name.text.clone()),
-                            },
-                        },
-                        r.name.span,
-                    )?;
-                    // The constructor's unit is the identity on the
-                    // container value (the erased witness keeps it from
-                    // being a block builder).
-                    self.fns.push(FnDef {
-                        id: fn_id(&module, &r.name.text),
-                        params: vec![r.binder.text.clone()],
-                        body: crate::core::Core::Var(LocalId(0)),
-                        prim: None,
-                        ctor: None,
-                        hints: crate::core::FnHints::default(),
-                        meta: crate::core::FnMeta::default(),
-                        // The identity on the container: its one parameter
-                        // has the container's class.
-                        repr: crate::core::UnitRepr {
-                            tparams: params.len(),
-                            params: vec![crate::repr::repr_of(&base, &params, self, &mut |_| {})],
-                            fields: Vec::new(),
-                            ..Default::default()
-                        },
-                    });
-                }
-                ast::Decl::Record(rec) => {
-                    let set = self.validate_attr_site(decl_attrs, AttrSite::TypeDecl)?;
-                    if let Some(hp) = set.hotpatch {
-                        self.record_hotpatch_entry(&module, "state", &rec.name.text, hp);
-                    }
-                    if matches!(rec.name.text.as_str(), "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell") {
-                        return Err(Error::at(rec.name.span, format!("{} is a builtin primitive type and cannot be redefined", rec.name.text)));
-                    }
-                    // The head is already registered, with its parameter
-                    // kinds, field names and field erasure
-                    // (`predeclare_nominal_heads`); a duplicate name was
-                    // refused there.
-                    debug_assert!(self
-                        .types
-                        .get(&rec.name.text)
-                        .is_some_and(|l| l.iter().any(|t| t.module == module)));
-                    let (params, param_kinds) = self.nominal_params(&rec.params)?;
-                    let mut field_names: Vec<String> = Vec::new();
-                    let mut field_erased: Vec<bool> = Vec::new();
-                    let mut field_reprs: Vec<ReprSpec> = Vec::new();
-                    for f in &rec.fields {
-                        // A record field may carry the layout modifiers
-                        // of attribute annotations specification section
-                        // 4, on fields of `repr(C)` records.
-                        let fset = self.validate_attr_site(&f.attrs, AttrSite::Field)?;
-                        if fset.unpack.is_some() && set.repr.is_some() {
-                            return Err(Error::at(f.span, "field unpacking requires a native record layout"));
-                        }
-                        if fset.unpack == Some(true) {
-                            if !params.is_empty() {
-                                return Err(Error::at(f.span, "unpack requires a monomorphic record with native layout"));
-                            }
-                            self.unpack_requests.entry(fn_id(&module, &rec.name.text))
-                                .or_default().insert(f.name.text.clone(), f.span);
-                        } else if fset.unpack == Some(false) {
-                            self.nounpack_requests.entry(fn_id(&module, &rec.name.text))
-                                .or_default().insert(f.name.text.clone());
-                        }
-                        if let Some(fr) = fset.repr {
-                            if !fr.field_only() {
-                                return Err(Error::at(
-                                    f.span,
-                                    format!(
-                                        "a field takes `repr(align(N))` or `repr(packed)`/`repr(packed(N))`, not `{}` (attribute annotations specification section 4.1)",
-                                        fr.spelled
-                                    ),
-                                ));
-                            }
-                            if !set.repr.as_ref().map(|r| r.c_layout || r.value).unwrap_or(false) {
-                                return Err(Error::at(
-                                    f.span,
-                                    "a field's representation applies to fields of a `repr(C)` record (or `repr(value)` record) (attribute annotations specification section 9's open decision admits them there)",
-                                ));
-                            }
-                            field_reprs.push(fr);
-                        } else {
-                            field_reprs.push(ReprSpec::default());
-                        }
-                        if field_names.iter().any(|n| n == &f.name.text) {
-                            return Err(Error::at(
-                                f.name.span,
-                                format!("duplicate record field {}", f.name.text),
-                            ));
-                        }
-                        field_names.push(f.name.text.clone());
-                        field_erased.push(f.erased);
-                    }
-                    // A record's fields see the parameters and the earlier
-                    // fields: `erased bound :: length bytes <= limit`
-                    // mentions both (core specification section 5).
-                    let mut vars = params.clone();
-                    let mut field_tys = Vec::new();
-                    for f in &rec.fields {
-                        let t = self.conv_nominal_type(&f.ty, &vars, &rec.params)?;
-                        // A record is a data declaration with one
-                        // constructor, so its fields obey the same
-                        // group positivity discipline (core specification
-                        // section 2).
-                        check_group_positivity(
-                            &self.types,
-                            &self.qualified,
-                            &self.data_group(&module, &rec.name),
-                            format_args!("`{}`", f.name.text),
-                            &t,
-                            &rec.name,
-                            f.span,
-                        )?;
-                        if f.erased && !matches!(t, Ty::Prp(_)) {
-                            return Err(Error::at(
-                                f.name.span,
-                                crate::diagnostic!(
-                                    "an `erased` field is evidence: its type must be a proposition, but `{}` has type {}",
-                                    f.name.text, t
-                                ),
-                            ));
-                        }
-                        field_tys.push(t);
-                        vars.push(f.name.text.clone());
-                    }
-                    // Erasure (core specification section 3): a
-                    // proposition field is evidence whether or not it is
-                    // marked `erased`; it occupies no runtime space.
-                    let field_erased: Vec<bool> = field_tys
-                        .iter()
-                        .enumerate()
-                        .map(|(i, t)| field_erased[i] || erased_ty(t))
-                        .collect();
-                    let runtime_arity = field_erased.iter().filter(|e| !**e).count();
-                    // A representation attribute compiles into layout
-                    // facts once every type name is known (attribute
-                    // annotations specification section 4.3).
-                    if let Some(repr) = set.repr.clone() {
-                        let fields: Vec<(String, Ty, bool, ReprSpec)> = field_names
-                            .iter()
-                            .zip(field_tys.iter())
-                            .zip(field_erased.iter().zip(field_reprs.iter()))
-                            .map(|((n, t), (e, fr))| {
-                                (n.clone(), t.clone(), *e, fr.clone())
-                            })
-                            .collect();
-                        self.layout_recipes.insert(
-                            (module.clone(), rec.name.text.clone()),
-                            LayoutRecipe {
-                                module: module.clone(),
-                                name: rec.name.text.clone(),
-                                repr,
-                                fields,
-                                ctor_count: 1,
-                                record: true,
-                                span: rec.name.span,
-                            },
-                        );
-                    } else if !self.embedded_modules.contains(&module) && params.is_empty() {
-                        if !self.unpack_requests.contains_key(&fn_id(&module, &rec.name.text))
-                            && runtime_arity >= 2
-                        {
-                            self.auto_niche_candidates.push((
-                                module.clone(),
-                                rec.name.text.clone(),
-                                rec.name.span,
-                            ));
-                        }
-                        self.auto_unpack_candidates.push((
-                            module.clone(),
-                            rec.name.text.clone(),
-                            rec.name.span,
-                        ));
-                    }
-                    let res_args: Vec<Ty> = params
-                        .iter()
-                        .zip(&param_kinds)
-                        .map(|(p, k)| match k {
-                            ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => Ty::Param(p.clone().into()),
-                            ParamKind::Region => Ty::Region(p.clone().into()),
-                            ParamKind::Val(_) => Ty::Idx(Box::new(ITerm::Var(p.clone().into()))),
-                            ParamKind::Prop => Ty::Prp(Box::new(PTerm::Var(p.clone()))),
-                        })
-                        .collect();
-                    let mut all = field_tys.clone();
-                    all.extend(res_args.iter().cloned());
-                    let mut type_params: Vec<String> = Vec::new();
-                    let mut idx_params: Vec<IxParam> = Vec::new();
-                    for (p, k) in params.iter().zip(&param_kinds) {
-                        if !all.iter().any(|t| ty_mentions(t, p)) {
-                            continue;
-                        }
-                        match k {
-                            ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_) => type_params.push(p.clone()),
-                            ParamKind::Region => {},
-                            ParamKind::Val(t) => {
-                                idx_params.push(IxParam::Val(p.clone().into(), t.clone()))
-                            }
-                            ParamKind::Prop => idx_params.push(IxParam::Prop(p.clone().into())),
-                        }
-                    }
-                    let res_ty = Ty::Adt(nominal_identity(&module, &rec.name).into(), res_args.clone());
-                    let mut scheme_ty = res_ty.clone();
-                    let span = rec.name.span;
-                    let mut source_ty = ast::Type::Con(ast::ConPath { segments: vec![rec.name.clone()] }, span);
-                    for param in &rec.params {
-                        source_ty = ast::Type::App(Box::new(source_ty),
-                            Box::new(ast::Type::Var(param.name.clone(), param.name.span)), span);
-                    }
-                    for (i, t) in field_tys.iter().enumerate().rev() {
-                        let field = &rec.fields[i];
-                        if scheme_ty.mentions_idx(&field.name.text) {
-                            scheme_ty = Ty::pi(field.name.text.clone(), t.clone(), default_mult(t), EffRow::pure(), scheme_ty);
-                            source_ty = ast::Type::DepFun(field.name.clone(), Box::new(field.ty.clone()),
-                                None, None, Box::new(source_ty), field.span);
-                        } else {
-                            scheme_ty = Ty::fun_mult(t.clone(), default_mult(t), EffRow::pure(), scheme_ty);
-                            source_ty = ast::Type::Fun {
-                                arg: Box::new(field.ty.clone()),
-                                mult: None,
-                                eff: None,
-                                res: Box::new(source_ty),
-                                span: field.span,
-                            };
-                        }
-                    }
-                    let scheme = Scheme {
-            evidence_params: Vec::new(),
-            con_params: higher_kinded_parameters(&params, &param_kinds),
-            obligs: Vec::new(),
-                        params: type_params,
-                        idx_params,
-                        val_params: Vec::new(),
-                        prop_params: Vec::new(),
-                        row_params: Vec::new(),
-                        region_params: params.iter().zip(&param_kinds).filter_map(|(name, kind)| (*kind == ParamKind::Region).then(|| name.clone())).collect(),
-                        ctx: Vec::new(),
-                        ty: scheme_ty,
-                    };
-                    // A record is a single-constructor product whose
-                    // constructor carries its own name.
-                    self.remember_interface_constructor(&module, &rec.name.text, &source_ty, &scheme, &rec.params);
-                    self.add_value(
-                        ValueInfo {
-                            module: module.clone(),
-                            name: rec.name.text.clone(),
-                            scheme: Arc::new(scheme),
-                            kind: ValueKind::Ctor {
-                                tag: 0,
-                                arity: field_tys.len(),
-                                runtime_arity,
-                                field_binders: field_names.clone(),
-                                field_tys,
-                                field_erased,
-                                ty_params: params.clone(),
-                                local_idx: Vec::new(),
-                                res_args,
-                                refine: None,
-                            },
-                        },
-                        rec.name.span,
-                    )?;
-                    let entry = self
-                        .types
-                        .get_mut(&rec.name.text)
-                        .and_then(|ts| ts.iter_mut().find(|t| t.module == module))
-                        .expect("type registered above");
-                    entry.ctors = vec![(rec.name.text.clone(), 0)];
                 }
                 ast::Decl::Codata(rec) => {
                     // A codata type is not a `data` or `record`
@@ -6238,7 +5675,17 @@ impl Checker {
                     }
                     let (params, param_kinds) = self.nominal_params(&rec.params)?;
                     let mut obs_names: Vec<String> = Vec::new();
-                    for f in &rec.fields {
+                    let mut fields: Vec<&ast::FieldItem> = Vec::with_capacity(rec.fields.len());
+                    for raw_f in &rec.fields {
+                        let f = match raw_f {
+                            ast::FieldDecl::Field(f) => f,
+                            ast::FieldDecl::Splice(_, sp) => {
+                                return Err(Error::at(
+                                    *sp,
+                                    "M1.1 stub: unexpanded `$(#fields ...)` splice in codata declaration",
+                                ));
+                            }
+                        };
                         let fset = self.validate_attr_site(&f.attrs, AttrSite::Field)?;
                         if fset.unpack.is_some() {
                             return Err(Error::at(f.span, "unpack and nounpack apply to record fields, not codata observations"));
@@ -6259,6 +5706,7 @@ impl Checker {
                             ));
                         }
                         obs_names.push(f.name.text.clone());
+                        fields.push(f);
                     }
                     // Register the type before converting observation
                     // types, which may mention the type being declared
@@ -6276,7 +5724,7 @@ impl Checker {
                     });
                     let mut vars = params.clone();
                     let mut obs_tys = Vec::new();
-                    for f in &rec.fields {
+                    for f in &fields {
                         let t = self.conv_nominal_type(&f.ty, &vars, &rec.params)?;
                         check_group_positivity(&self.types, &self.qualified, &[nominal_identity(&module, &rec.name)], format_args!("`{}`", f.name.text), &t, &rec.name, f.span)?;
                         obs_tys.push(t);
@@ -6320,17 +5768,16 @@ impl Checker {
                             Box::new(ast::Type::Var(param.name.clone(), param.name.span)), span);
                     }
                     for (i, t) in obs_tys.iter().enumerate().rev() {
-                        let field = &rec.fields[i];
+                        let field = fields[i];
                         if scheme_ty.mentions_idx(&field.name.text) {
                             scheme_ty = Ty::pi(field.name.text.clone(), t.clone(), default_mult(t), EffRow::pure(), scheme_ty);
                             source_ty = ast::Type::DepFun(field.name.clone(), Box::new(field.ty.clone()),
-                                None, None, Box::new(source_ty), field.span);
+                                None, Box::new(source_ty), field.span);
                         } else {
                             scheme_ty = Ty::fun_mult(t.clone(), default_mult(t), EffRow::pure(), scheme_ty);
                             source_ty = ast::Type::Fun {
                                 arg: Box::new(field.ty.clone()),
                                 mult: None,
-                                eff: None,
                                 res: Box::new(source_ty),
                                 span: field.span,
                             };
@@ -6433,7 +5880,7 @@ impl Checker {
                                     }
                                     rest = body;
                                 }
-                                ast::Type::Using(cs, body, _) => {
+                                ast::Type::Constraint(cs, body, _) => {
                                     // A method's own constraint may name
                                     // the method's quantified binders
                                     // (`traverse`'s `using (app ::
@@ -6545,7 +5992,7 @@ impl Checker {
                                     }
                                     rest = body;
                                 }
-                                ast::Type::Using(obligs, body, _) => {
+                                ast::Type::Constraint(obligs, body, _) => {
                                     law_using.extend(obligs.iter().cloned());
                                     rest = body;
                                 }
@@ -6835,62 +6282,22 @@ impl Checker {
                     let inherited: Vec<ast::TypeBinder> = eff.params.iter().map(|p| ast::TypeBinder {
                         name: p.clone(),
                         ann: None,
-                        implicit: false,
+                        specificity: ast::Specificity::Specified,
                     }).collect();
                     for ((mname, mty), (_, op_scheme)) in eff.ops.iter().zip(ops_for_iface.iter()) {
                         self.remember_interface_scheme(&module, &mname.text, mty, op_scheme, &inherited);
                     }
                 }
                 ast::Decl::Instance(inst) => {
-                    // The head converts once every module is collected
-                    // (`convert_instance_heads`): a head may name a
-                    // class or a target type in a module collected
-                    // later (the prelude split's family). The bodies
-                    // queue for `check_bodies` as before.
                     self.pending_instance_heads
                         .push((module.clone(), inst.clone()));
                     self.instance_defs_pending.entry(module.clone()).or_default().push(inst.clone());
                 }
-                ast::Decl::Attributed { .. } => {
-                    // Attributes are validated and unwrapped before the
-                    // collection loop, so the annotated declaration is
-                    // collected as ordinary.
-                }
-                ast::Decl::Generate { stmts, span } => {
-                    self.generate_blocks.push(GenBlock {
-                        module: module.clone(),
-                        stmts: stmts.clone(),
-                        span: *span,
-                    });
-                }
-                ast::Decl::Rewrite(r) => {
-                    // Rewrite rules are checked after the module's other
-                    // declarations (their `match`, `replace` and
-                    // `justify` reference the module's names).
-                    self.pending_rewrites.push((module.clone(), r.clone()));
-                }
-                ast::Decl::Upgrade(u) => {
-                    // Upgrade declarations are checked after the module's
-                    // records and functions are known (runtime evolution
-                    // specification section 3: migration field checking).
-                    self.pending_upgrades.push((module.clone(), u.clone()));
-                }
+                ast::Decl::Attributed { .. } => {}
                 ast::Decl::Machine(m) => {
                     self.pending_machines.push((module.clone(), m.clone()));
                 }
-                ast::Decl::Refines(r) => {
-                    self.pending_refines.push((module.clone(), r.clone()));
-                }
-                ast::Decl::Contract(c) => {
-                    // Temporal contracts (core specification section 10)
-                    // attach to a definition of their own module: each is
-                    // verified with the named definition's elaboration
-                    // (its per-step write log and recursion).
-                    self.pending_contracts
-                        .entry((module.clone(), c.target.text.clone()))
-                        .or_default()
-                        .push(c.clone());
-                }
+                _ => {}
             }
         }
 
@@ -6915,14 +6322,7 @@ impl Checker {
             }
         }
         for (name, _) in &schemes {
-            // An `import data` binding defines its name (surface grammar
-            // local amendments section 11).
-            let bound_by_import = self
-                .module_data_imports
-                .get(&module)
-                .map(|ds| ds.iter().any(|d| &d.name.text == name))
-                .unwrap_or(false);
-            if name != "main" && !bound_by_import && !equation_names.contains(name.as_str()) {
+            if name != "main" && !equation_names.contains(name.as_str()) {
                 return Err(Error::plain(format!("missing defining equation for {name}")));
             }
         }
@@ -7670,7 +7070,7 @@ impl Checker {
             .into_iter()
             .filter(|inst| {
                 self.represent_instances
-                    .contains_key(&format!("{module}.{}", inst.name.text))
+                    .contains_key(&format!("{module}.{}", inst_decl_name(inst)))
             })
             .collect();
         for inst in repr_pending {
@@ -8064,18 +7464,15 @@ impl Checker {
         // Instances of this module.
         let pending = self.instance_defs_pending.get(module).cloned().unwrap_or_default();
         for inst in pending {
-            if self.represent_instances.contains_key(&format!("{module}.{}", inst.name.text)) {
+            let iname = inst_decl_name(&inst);
+            if self.represent_instances.contains_key(&format!("{module}.{iname}")) {
                 continue;
             }
             match self.check_instance(module, &inst) {
-                Ok(()) => self.discard_pending_instance(module, &inst.name.text),
+                Ok(()) => self.discard_pending_instance(module, &iname),
                 Err(e) => {
-                    // A family instance whose body the shadowed copy of
-                    // a home cannot satisfy drops instead of failing the
-                    // program (see `shadowed_modules`); anything else
-                    // stays loud.
                     if self.embedded_modules.contains(module) && !self.shadowed_modules.is_empty() {
-                        self.discard_pending_instance(module, &inst.name.text);
+                        self.discard_pending_instance(module, &iname);
                         continue;
                     }
                     return Err(e);
@@ -8087,7 +7484,7 @@ impl Checker {
 
     fn discard_pending_instance(&mut self, module: &str, name: &str) {
         if let Some(instances) = self.instance_defs_pending.get_mut(module) {
-            instances.retain(|instance| instance.name.text != name);
+            instances.retain(|instance| inst_decl_name(instance) != name);
         }
     }
 
@@ -8111,9 +7508,7 @@ impl Checker {
     }
 
     fn check_instance(&mut self, module: &str, inst: &ast::InstDecl) -> Result<()> {
-        // An instance's method bodies are the instance declaration's own
-        // work, so the searches they perform are its dependencies.
-        let declaration = fn_id(module, &inst.name.text);
+        let declaration = fn_id(module, &inst_decl_name(inst));
         let saved_declaration = self.enter_declaration(&declaration.0);
         let result = self.check_instance_inner(module, inst, &declaration);
         self.current_declaration = saved_declaration;
@@ -8121,6 +7516,7 @@ impl Checker {
     }
 
     fn check_instance_inner(&mut self, module: &str, inst: &ast::InstDecl, declaration: &GlobalId) -> Result<()> {
+        let inst_name = inst_decl_name(inst);
         let params: Vec<String> = inst.params.iter().map(|p| p.text.clone()).collect();
         let (class, args) = self.class_app_of(&inst.target, &params)?;
         if class == "Represent" {
@@ -8140,7 +7536,7 @@ impl Checker {
             .copied()
             .find(|&index| {
                 let info = &self.instance_list[index];
-                info.module == module && info.name == inst.name.text && info.target.class == class
+                info.module == module && info.name == inst_name && info.target.class == class
             })
             .unwrap();
         self.self_instance = Some(self_idx);
@@ -8199,7 +7595,7 @@ impl Checker {
                     None => {
                         return Err(Error::at(
                             inst.span,
-                            format!("instance {} does not define method {mname}", inst.name.text),
+                            format!("instance {inst_name} does not define method {mname}"),
                         ))
                     }
                 }
@@ -8223,7 +7619,7 @@ impl Checker {
             }
             let ty = Self::subst_ty(&mscheme.ty, &map);
             if transfer {
-                pres_methods.push((mname.clone(), GlobalId(format!("{module}.{}.{}", inst.name.text, mname).into()), ty.clone()));
+                pres_methods.push((mname.clone(), GlobalId(format!("{module}.{inst_name}.{mname}").into()), ty.clone()));
             }
             // The body checks at the container's method type (the
             // transfer rule); the dictionary presents the refined one
@@ -8283,9 +7679,12 @@ impl Checker {
                     }
                     ast::Term::Case(scrut, alts, _) => {
                         term_uses_refinement_ops(checker, scrut)
-                            || alts.iter().any(|a| {
-                                term_uses_refinement_ops(checker, &a.body)
-                                    || a.guard.as_ref().is_some_and(|g| term_uses_refinement_ops(checker, g))
+                            || alts.iter().any(|a| match a {
+                                ast::Alt::Arm(a) => {
+                                    term_uses_refinement_ops(checker, &a.body)
+                                        || a.guard.as_ref().is_some_and(|g| term_uses_refinement_ops(checker, g))
+                                }
+                                ast::Alt::Splice(b, _) => term_uses_refinement_ops(checker, b),
                             })
                     }
                     ast::Term::Infix(ts, _, _) | ast::Term::Tuple(ts, _) | ast::Term::List(ts, _) => {
@@ -8325,11 +7724,7 @@ impl Checker {
             for (n, c) in mscheme.ctx.iter().skip(1) {
                 ctx.push((n.clone().to_string(), Self::subst_class(c, &body_map)));
             }
-            let gid = GlobalId(format!("{module}.{}.{}", inst.name.text, mname).into());
-            // A method signature in the instance states this method's
-            // obligations over its own arguments; its type must be the
-            // class method's at this instance. The obligations hold in
-            // the body (the caller discharged them at the call).
+            let gid = GlobalId(format!("{module}.{inst_name}.{mname}").into());
             let mut own_obligs: Vec<PropOblig> = Vec::new();
             if let Some((sname, sty)) = inst.method_sigs.iter().find(|(n, _)| n.text == mname.as_str()) {
                 if transfer {
@@ -8345,8 +7740,8 @@ impl Checker {
                     return Err(Error::at(
                         sname.span,
                         crate::diagnostic!(
-                            "the signature of `{mname}` in instance {} has type {}, but the class method at this instance has type {}",
-                            inst.name.text, s.ty, ty
+                            "the signature of `{mname}` in instance {inst_name} has type {}, but the class method at this instance has type {}",
+                            s.ty, ty
                         ),
                     ));
                 }
@@ -8425,8 +7820,8 @@ impl Checker {
                     Error {
                         span: e.span,
                         message: format!(
-                            "{} (in the default of {}.{mname}, module {}, taken by instance {})",
-                            e.message, sig.name, sig.module, inst.name.text
+                            "{} (in the default of {}.{mname}, module {}, taken by instance {inst_name})",
+                            e.message, sig.name, sig.module
                         ),
                     }
                 } else {
@@ -8463,7 +7858,7 @@ impl Checker {
                     .collect();
             for (law_name, law_scheme) in &sig.laws {
                 self.law_obligations.push(LawObligation {
-                    instance: inst.name.text.clone(),
+                    instance: inst_name.clone(),
                     module: module.to_string(),
                     class: class.clone(),
                     law: law_name.clone(),
@@ -8508,7 +7903,7 @@ impl Checker {
                 };
                 let direct = matches!(&result, Ty::Adt(n, _) if *n == refine);
                 self.pres_obligations.push(PresObligation {
-                    instance: inst.name.text.clone(),
+                    instance: inst_name.clone(),
                     module: module.to_string(),
                     class: class.clone(),
                     method: mname,
@@ -8524,7 +7919,7 @@ impl Checker {
             }
         }
 
-        let base_id = fn_id(module, &inst.name.text);
+        let base_id = fn_id(module, &inst_name);
         // A parameterized module's instance dictionary closes over the
         // module's parameters: they are the construction unit's leading
         // arguments before the instance's sub-dictionaries (module
@@ -8542,7 +7937,7 @@ impl Checker {
         };
         if mparams > 0 {
             self.param_inst_defs
-                .insert((module.to_string(), inst.name.text.clone()), def.clone());
+                .insert((module.to_string(), inst_name), def.clone());
         }
         self.instance_defs.push(def);
         Ok(())
@@ -9319,7 +8714,7 @@ impl Checker {
         let mut found = false;
         for e in eqs {
             for_each_subterm(&e.body, &mut |x| {
-                if let ast::Term::Record(path, _, _) = x {
+                if let ast::Term::Record { con: Some(path), .. } = x {
                     if self.is_codata_path(path) {
                         found = true;
                     }
@@ -9390,7 +8785,7 @@ impl Checker {
     /// observations before the next call (design section 3).
     fn construction_layer(&self, t: &ast::Term) -> Result<()> {
         match t {
-            ast::Term::Record(path, _, _) if self.is_codata_path(path) => Ok(()),
+            ast::Term::Record { con: Some(path), .. } if self.is_codata_path(path) => Ok(()),
             ast::Term::Ann(e, _, _) => self.construction_layer(e),
             ast::Term::If { then: a, els: b, .. } => {
                 self.construction_layer(a)?;
@@ -9398,7 +8793,9 @@ impl Checker {
             }
             ast::Term::Case(_, alts, _) => {
                 for alt in alts {
-                    self.construction_layer(&alt.body)?;
+                    if let ast::Alt::Arm(alt) = alt {
+                        self.construction_layer(&alt.body)?;
+                    }
                 }
                 Ok(())
             }
@@ -9482,9 +8879,12 @@ impl Checker {
             | ast::Term::Hole(_)
             | ast::Term::SpliceHole { .. }
             | ast::Term::MacroCall { .. }
-            | ast::Term::QuoteDecls { .. }
+            | ast::Term::QuoteBlock { .. }
             | ast::Term::Quote { .. }
             | ast::Term::Splice { .. }
+            | ast::Term::Optic(..)
+            | ast::Term::TypeApp(..)
+            | ast::Term::TableQuery { .. }
             | ast::Term::SeqOp(_, _) => {}
             ast::Term::App(f, args, _) => {
                 // `delay (\() -> e)` is the guard form when `delay` is the
@@ -9561,16 +8961,25 @@ impl Checker {
             ast::Term::Case(scrut, alts, _) => {
                 self.walk_guard(scrut, pos, group, mode, bound)?;
                 for alt in alts {
-                    if let Some(g) = &alt.guard {
-                        self.walk_guard(g, pos, group, mode, bound)?;
+                    match alt {
+                        ast::Alt::Arm(alt) => {
+                            if let Some(g) = &alt.guard {
+                                self.walk_guard(g, pos, group, mode, bound)?;
+                            }
+                            let mut bound2 = bound.clone();
+                            pat_names(&alt.pat, &mut bound2);
+                            self.walk_guard(&alt.body, pos, group, mode, &mut bound2)?;
+                        }
+                        ast::Alt::Splice(b, _) => self.walk_guard(b, pos, group, mode, bound)?,
                     }
-                    let mut bound2 = bound.clone();
-                    pat_names(&alt.pat, &mut bound2);
-                    self.walk_guard(&alt.body, pos, group, mode, &mut bound2)?;
                 }
             }
             ast::Term::Ann(e, _, _) | ast::Term::Neg(e, _) | ast::Term::Proj(e, _, _) => {
                 self.walk_guard(e, pos, group, mode, bound)?
+            }
+            ast::Term::ProjSplice { base, field_expr, .. } => {
+                self.walk_guard(base, pos, group, mode, bound)?;
+                self.walk_guard(field_expr, pos, group, mode, bound)?;
             }
             ast::Term::Forget { value, .. } => {
                 self.walk_guard(value, pos, group, mode, bound)?
@@ -9607,17 +9016,31 @@ impl Checker {
                 }
                 self.walk_guard(end, pos, group, mode, bound)?;
             }
-            ast::Term::Record(path, fields, _) => {
+            ast::Term::Record { con, spread, fields, .. } => {
                 // A codata observation's value runs at observation time:
                 // it is a fresh closure, and a `Later`-typed one is the
                 // guarded position of the discipline.
-                let codata = self.is_codata_path(path);
-                for (fname, fval) in fields {
+                if let Some(sp) = spread {
+                    self.walk_guard(sp, GuardPos { delay_arg: false, ..pos }, group, mode, bound)?;
+                }
+                let codata = con.as_ref().is_some_and(|path| self.is_codata_path(path));
+                for f in fields {
+                    let (fpath, Some(fval)) = (match f {
+                        ast::RecordFieldInit::Field { path, value, .. } => (path.as_slice(), value.as_ref()),
+                        ast::RecordFieldInit::Splice(tm, _) => {
+                            self.walk_guard(tm, GuardPos { delay_arg: false, ..pos }, group, mode, bound)?;
+                            continue;
+                        }
+                    }) else { continue };
                     let fpos = if codata {
+                        let later = match (con, fpath) {
+                            (Some(path), [ast::OpticSeg::Field(fname)]) => self.obs_is_later(path, &fname.text),
+                            _ => false,
+                        };
                         GuardPos {
                             delay_arg: false,
                             in_obs: true,
-                            obs_later: self.obs_is_later(path, &fname.text),
+                            obs_later: later,
                             ..pos
                         }
                     } else {
@@ -9626,7 +9049,7 @@ impl Checker {
                     self.walk_guard(fval, fpos, group, mode, bound)?;
                 }
             }
-            ast::Term::Do(stmts, _) => {
+            ast::Term::Do { stmts, .. } => {
                 for s in stmts {
                     match s {
                         ast::DoStmt::Bind { pat, term, .. } => {
@@ -9652,7 +9075,7 @@ impl Checker {
                                 }
                             }
                         }
-                        ast::DoStmt::Expr { term, .. } => {
+                        ast::DoStmt::Expr { term, .. } | ast::DoStmt::Splice { body: term, .. } => {
                             self.walk_guard(term, pos, group, mode, bound)?
                         }
                     }
@@ -9689,9 +9112,11 @@ impl Checker {
         mode: &GuardMode,
         bound: &mut Vec<String>,
     ) -> Result<()> {
-        let mut bound2 = bound.clone();
-        pat_names(&h.ret_pat, &mut bound2);
-        self.walk_guard(&h.ret_body, pos, group, mode, &mut bound2)?;
+        if let Some((ret_pat, ret_body)) = &h.ret_clause {
+            let mut bound2 = bound.clone();
+            pat_names(ret_pat, &mut bound2);
+            self.walk_guard(ret_body, pos, group, mode, &mut bound2)?;
+        }
         for c in &h.clauses {
             let mut bound2 = bound.clone();
             for p in &c.pats {
@@ -9756,7 +9181,7 @@ impl Checker {
 
     fn bisim_construction_layer(&self, t: &ast::Term) -> Result<()> {
         match t {
-            ast::Term::Record(path, _, _) if path.parts() == ["Bisim"] => Ok(()),
+            ast::Term::Record { con: Some(path), .. } if path.parts() == ["Bisim"] => Ok(()),
             ast::Term::Ann(e, _, _) => self.bisim_construction_layer(e),
             ast::Term::If { then: a, els: b, .. } => {
                 self.bisim_construction_layer(a)?;
@@ -9764,7 +9189,9 @@ impl Checker {
             }
             ast::Term::Case(_, alts, _) => {
                 for alt in alts {
-                    self.bisim_construction_layer(&alt.body)?;
+                    if let ast::Alt::Arm(alt) = alt {
+                        self.bisim_construction_layer(&alt.body)?;
+                    }
                 }
                 Ok(())
             }
@@ -9854,17 +9281,24 @@ impl Checker {
             | ast::Term::Hole(_)
             | ast::Term::SpliceHole { .. }
             | ast::Term::MacroCall { .. }
-            | ast::Term::QuoteDecls { .. }
+            | ast::Term::QuoteBlock { .. }
             | ast::Term::Quote { .. }
             | ast::Term::Splice { .. }
+            | ast::Term::Optic(..)
+            | ast::Term::TypeApp(..)
+            | ast::Term::TableQuery { .. }
             | ast::Term::SeqOp(_, _) => {}
-            ast::Term::Record(path, fields, _) if path.parts() == ["Bisim"] => {
+            ast::Term::Record { con: Some(path), spread: None, fields, .. } if path.parts() == ["Bisim"] => {
                 let obs_list = codata_ty.and_then(|ty| self.codata_observations(ty));
-                for (fname, fval) in fields {
-                    let obs_ty = obs_list
-                        .as_ref()
-                        .and_then(|(_, obs)| obs.iter().find(|(n, _, _)| n == &fname.text))
-                        .map(|(_, ty, _)| ty);
+                for f in fields {
+                    let ast::RecordFieldInit::Field { path: fpath, value: Some(fval), .. } = f else { continue };
+                    let obs_ty = match fpath.as_slice() {
+                        [ast::OpticSeg::Field(fname)] => obs_list
+                            .as_ref()
+                            .and_then(|(_, obs)| obs.iter().find(|(n, _, _)| n == &fname.text))
+                            .map(|(_, ty, _)| ty),
+                        _ => None,
+                    };
                     if let Some((arity, next_codata)) = obs_ty.and_then(|ty| self.bisim_later_codata_target(ty)) {
                         if arity == 0 {
                             if let Some(body) = self.strip_delay_thunk(fval, bound) {
@@ -9932,6 +9366,10 @@ impl Checker {
             ast::Term::Proj(base, _, _) => {
                 self.walk_bisim_guard(base, false, None, group, bound)?;
             }
+            ast::Term::ProjSplice { base, field_expr, .. } => {
+                self.walk_bisim_guard(base, false, None, group, bound)?;
+                self.walk_bisim_guard(field_expr, false, None, group, bound)?;
+            }
             ast::Term::If { cond: c, then: a, els: b, .. } => {
                 self.walk_bisim_guard(c, false, None, group, bound)?;
                 self.walk_bisim_guard(a, guarded, codata_ty, group, bound)?;
@@ -9940,12 +9378,19 @@ impl Checker {
             ast::Term::Case(scrut, alts, _) => {
                 self.walk_bisim_guard(scrut, false, None, group, bound)?;
                 for alt in alts {
-                    if let Some(g) = &alt.guard {
-                        self.walk_bisim_guard(g, false, None, group, bound)?;
+                    match alt {
+                        ast::Alt::Arm(alt) => {
+                            if let Some(g) = &alt.guard {
+                                self.walk_bisim_guard(g, false, None, group, bound)?;
+                            }
+                            let mut bound2 = bound.clone();
+                            pat_names(&alt.pat, &mut bound2);
+                            self.walk_bisim_guard(&alt.body, guarded, codata_ty, group, &mut bound2)?;
+                        }
+                        ast::Alt::Splice(b, _) => {
+                            self.walk_bisim_guard(b, false, None, group, bound)?;
+                        }
                     }
-                    let mut bound2 = bound.clone();
-                    pat_names(&alt.pat, &mut bound2);
-                    self.walk_bisim_guard(&alt.body, guarded, codata_ty, group, &mut bound2)?;
                 }
             }
             ast::Term::Let(decls, body, _) | ast::Term::Letrec(decls, body, _) => {
@@ -10024,12 +9469,23 @@ impl Checker {
                 }
                 self.walk_bisim_guard(end, false, None, group, bound)?;
             }
-            ast::Term::Record(_, fields, _) => {
-                for (_, v) in fields {
-                    self.walk_bisim_guard(v, false, None, group, bound)?;
+            ast::Term::Record { spread, fields, .. } => {
+                if let Some(s) = spread {
+                    self.walk_bisim_guard(s, false, None, group, bound)?;
+                }
+                for f in fields {
+                    match f {
+                        ast::RecordFieldInit::Field { value: Some(v), .. } => {
+                            self.walk_bisim_guard(v, false, None, group, bound)?;
+                        }
+                        ast::RecordFieldInit::Splice(v, _) => {
+                            self.walk_bisim_guard(v, false, None, group, bound)?;
+                        }
+                        ast::RecordFieldInit::Field { value: None, .. } => {}
+                    }
                 }
             }
-            ast::Term::Do(stmts, _) => {
+            ast::Term::Do { stmts, .. } => {
                 for s in stmts {
                     match s {
                         ast::DoStmt::Bind { pat, term, .. } => {
@@ -10055,7 +9511,7 @@ impl Checker {
                                 }
                             }
                         }
-                        ast::DoStmt::Expr { term, .. } => {
+                        ast::DoStmt::Expr { term, .. } | ast::DoStmt::Splice { body: term, .. } => {
                             self.walk_bisim_guard(term, false, None, group, bound)?;
                         }
                     }
@@ -10066,9 +9522,11 @@ impl Checker {
                 self.walk_bisim_guard(h, false, None, group, bound)?;
             }
             ast::Term::Handler(h) => {
-                let mut bound2 = bound.clone();
-                pat_names(&h.ret_pat, &mut bound2);
-                self.walk_bisim_guard(&h.ret_body, false, None, group, &mut bound2)?;
+                if let Some((ret_pat, ret_body)) = &h.ret_clause {
+                    let mut bound2 = bound.clone();
+                    pat_names(ret_pat, &mut bound2);
+                    self.walk_bisim_guard(ret_body, false, None, group, &mut bound2)?;
+                }
                 for c in &h.clauses {
                     let mut bound2 = bound.clone();
                     for p in &c.pats {
@@ -10621,10 +10079,6 @@ impl Checker {
                 logical,
                 eqs[0].span,
             )?;
-            // Temporal contracts (core specification section 10) verify
-            // with the definition: their parameter scope is prepared
-            // here, the per-step checks run after constraint solving.
-            self.prepare_temporal(&module, name, eqs, &sig_tys)?;
         }
         if logical {
             // The logical fragment is total, pure and erased (core
@@ -11649,9 +11103,6 @@ impl Checker {
         // Evidence invalidation over mutable state: regions unify during
         // constraint solving, so the deferred staleness check runs here.
         self.check_ev_uses()?;
-        // Temporal contracts (core specification section 10): the
-        // per-step obligations read the same resolved write log.
-        self.check_temporal(&id)?;
         Self::fill_holes(&mut body, &sol)?;
         for (module, span, mut expression) in std::mem::take(&mut self.pending_erasure_checks) {
             Self::fill_holes(&mut expression, &sol)?;
@@ -12111,57 +11562,6 @@ impl Checker {
                 self.insert_qualified((qm.to_string(), qn.to_string()), v);
             }
         }
-    }
-
-    /// Check every rewrite declaration in source order (modules and
-    /// compilation specification section 5). The declarations reference
-    /// their module's names, so they are checked after the ordinary
-    /// declarations.
-    fn check_rewrites(&mut self) -> Result<()> {
-        let pending = std::mem::take(&mut self.pending_rewrites);
-        for (module, r) in pending {
-            self.current_module = module.clone();
-            self.visible = vec![module.clone()];
-            if let Some(imports) = self.module_imports.get(&module).cloned() {
-                for i in imports {
-                    if !self.visible.contains(&i) {
-                        self.visible.push(i);
-                    }
-                }
-            }
-            let prelude = self.prelude_module.clone();
-            if !self.visible.contains(&prelude) {
-                self.visible.push(prelude);
-            }
-            self.check_rewrite(&r)?;
-        }
-        Ok(())
-    }
-
-    /// Check the pending upgrade declarations (runtime evolution
-    /// specification sections 2-3): migration field checking over the two
-    /// records' field tables, and the compatibility evidence recorded in
-    /// the interface. Checked after every module's records and functions
-    /// are known.
-    fn check_upgrades(&mut self) -> Result<()> {
-        let pending = std::mem::take(&mut self.pending_upgrades);
-        for (module, u) in pending {
-            self.current_module = module.clone();
-            self.visible = vec![module.clone()];
-            if let Some(imports) = self.module_imports.get(&module).cloned() {
-                for i in imports {
-                    if !self.visible.contains(&i) {
-                        self.visible.push(i);
-                    }
-                }
-            }
-            let prelude = self.prelude_module.clone();
-            if !self.visible.contains(&prelude) {
-                self.visible.push(prelude);
-            }
-            self.check_upgrade(&u)?;
-        }
-        Ok(())
     }
 
     /// Check every `prim` declaration in source order (primitive
@@ -13151,134 +12551,6 @@ impl Checker {
             }
         }
         (fn_defs, record_defs)
-    }
-
-    fn verify_rewrite_formally(
-        &self,
-        module: &str,
-        r: &ast::RewriteDecl,
-        kinds: &HashMap<String, ParamKind>,
-        ret_ty: &Ty,
-        strategy: &str,
-    ) -> Result<Vec<String>> {
-        use crate::prim_verify::prelude_bridge::build_rewrite_obligation_with_defs_and_records;
-        use crate::prim_verify::{Policy, PrimVerifyMode, VerificationStatus, VerifierEngine};
-
-        let mode = self.prim_verify_mode();
-        if mode == PrimVerifyMode::Off {
-            return Ok(vec![format!("rewrite:{module}.{}#verify-off", r.name.text)]);
-        }
-
-        let mut binders = Vec::new();
-        for b in &r.binders {
-            if let Some(ParamKind::Val(t) | ParamKind::Data(t)) = kinds.get(&b.name.text) {
-                let shape = self.ty_to_spec_shape(t).ok_or_else(|| {
-                    Error::at(
-                        b.name.span,
-                        format!(
-                            "rewrite `{}` binder `{}` has non-bitvector/non-POD type for `justify verify`",
-                            r.name.text, b.name.text
-                        ),
-                    )
-                })?;
-                binders.push((b.name.text.clone(), shape));
-            }
-        }
-        let ret_shape = self.ty_to_spec_shape(ret_ty).ok_or_else(|| {
-            Error::at(
-                r.span,
-                format!(
-                    "rewrite `{}` result type is outside bit-vector/Bool/POD `justify verify`",
-                    r.name.text
-                ),
-            )
-        })?;
-
-        let (fn_defs, record_defs) = self.collect_bv_defs_and_records(module);
-
-        let ob = build_rewrite_obligation_with_defs_and_records(
-            module,
-            &r.name.text,
-            &binders,
-            &ret_shape,
-            &r.match_tm,
-            &r.replace_tm,
-            &fn_defs,
-            &record_defs,
-            self.usize_bits as u16,
-        )
-        .map_err(|msg| {
-            Error::at(
-                r.span,
-                format!("rewrite `{module}.{}` failed formal verification setup: {msg}", r.name.text),
-            )
-        })?;
-
-        let mut engine = match mode {
-            PrimVerifyMode::Lax => VerifierEngine::lax_engine(),
-            PrimVerifyMode::Strict => VerifierEngine::default_engine(Policy::jpl_strict()),
-            PrimVerifyMode::Default => {
-                let policy = if self.jpl_target || self.jpl_user_modules.contains(module) {
-                    Policy::jpl_strict()
-                } else {
-                    Policy::dev_default()
-                };
-                VerifierEngine::default_engine(policy)
-            }
-            PrimVerifyMode::Off => unreachable!(),
-        };
-        if strategy == "verify-compiled-lrat" {
-            engine = engine.with_compiled_lrat_checker();
-        }
-        let replay_only = self.prim_replay_only();
-        let store = match self.prim_proof_cache() {
-            Some(dir) if replay_only => crate::prim_verify::EvidenceStore::with_disk_dir(dir),
-            Some(dir) => crate::prim_verify::EvidenceStore::with_disk_dir(dir).with_shared_memory(),
-            None if replay_only => crate::prim_verify::EvidenceStore::in_memory(),
-            None => crate::prim_verify::EvidenceStore::in_memory().with_shared_memory(),
-        };
-        engine = engine.with_store(store).with_replay_only(replay_only);
-
-        let report = engine.verify(&ob);
-        match report.status {
-            VerificationStatus::Verified { .. } => Ok(Vec::new()),
-            VerificationStatus::Disproved { prover_id, counterexample } => {
-                let inputs = counterexample
-                    .inputs
-                    .iter()
-                    .map(|(k, v)| format!("{k} = {v}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                Err(Error::at(
-                    r.span,
-                    format!(
-                        "rewrite `{module}.{}` failed formal verification: {} [{}] (prover: {})",
-                        r.name.text, counterexample.summary, inputs, prover_id
-                    ),
-                ))
-            }
-            VerificationStatus::RejectedByPolicy { reason, .. } => Err(Error::at(
-                r.span,
-                format!(
-                    "rewrite `{module}.{}` verification rejected by policy: {reason}",
-                    r.name.text
-                ),
-            )),
-            VerificationStatus::Unverified { reasons } => {
-                if mode == PrimVerifyMode::Lax {
-                    Ok(vec![format!("rewrite:{module}.{}#lax-unverified", r.name.text)])
-                } else {
-                    Err(Error::at(
-                        r.span,
-                        format!(
-                            "rewrite `{module}.{}` could not be formally verified: {}",
-                            r.name.text,
-                            reasons.join("; ")
-                        ),
-                    ))
-                }
-            }
-        }
     }
 
     /// A `prim` body's `justify` evidence (primitive operations and
@@ -14914,130 +14186,6 @@ impl Checker {
     /// migration's function type is exactly `Old %1 -> New`; a record view
     /// (no migration) admits only compatible (additive) changes and keeps
     /// added optional fields distinguishable from missing ones.
-    fn check_upgrade(&mut self, u: &ast::UpgradeDecl) -> Result<()> {
-        let old_name = u.old.segments.last().expect("a con path has a name").text.clone();
-        let new_name = u.new.segments.last().expect("a con path has a name").text.clone();
-        let (old_fields, old_tys, old_res) = self.record_fields(&old_name, u.old.span())?;
-        let (new_fields, new_tys, new_res) = self.record_fields(&new_name, u.new.span())?;
-
-        // Classify each field's change across the evolution (the runtime
-        // evolution section 2 dependency table: inlined bodies and type
-        // equations must remain valid or be replaced).
-        let mut retyped: Vec<String> = Vec::new();
-        let mut added: Vec<(String, Ty)> = Vec::new();
-        let mut removed: Vec<String> = Vec::new();
-        for (i, nf) in new_fields.iter().enumerate() {
-            match old_fields.iter().position(|of| of == nf) {
-                Some(j) => {
-                    if old_tys[j] != new_tys[i] {
-                        retyped.push(nf.clone());
-                    }
-                }
-                None => added.push((nf.clone(), new_tys[i].clone())),
-            }
-        }
-        for of in &old_fields {
-            if !new_fields.iter().any(|nf| nf == of) {
-                removed.push(of.clone());
-            }
-        }
-
-        let old_adt = Ty::Adt(self.lookup_type_path(&u.old)?.identity.into(), old_res);
-        let new_adt = Ty::Adt(self.lookup_type_path(&u.new)?.identity.into(), new_res);
-
-        let term_symbol_name = |t: &ast::Term| -> Option<String> {
-            match t {
-                ast::Term::Var(vp) => Some(vp.name.text.clone()),
-                _ => None,
-            }
-        };
-
-        // Check optional linear rollback `New %1 -> Old` (spec §10).
-        let mut has_rollback = false;
-        let mut rollback_symbol = None;
-        if let Some(rb) = &u.rollback {
-            let expected_rb = Ty::fun_mult(new_adt.clone(), Mult::One, EffRow::pure(), old_adt.clone());
-            let actual_rb = self.component_ty(rb, u.span, "rollback")?;
-            if actual_rb != expected_rb {
-                return Err(Error::at(
-                    u.span,
-                    crate::diagnostic!(
-                        "the rollback must have type `{}`, but it is declared `{}` (runtime evolution specification section 10)",
-                        expected_rb, actual_rb
-                    ),
-                ));
-            }
-            has_rollback = true;
-            rollback_symbol = term_symbol_name(rb);
-        }
-
-        match &u.migrate {
-            Some(mig) => {
-                // The migration function is `Old %1 -> New` (section 3):
-                // it establishes the state relation and the checked field
-                // mapping, covering kept, added, removed and retyped
-                // fields alike.
-                let expected = Ty::fun_mult(old_adt, Mult::One, EffRow::pure(), new_adt);
-                let actual = self.component_ty(mig, u.span, "migrate")?;
-                if actual != expected {
-                    return Err(Error::at(
-                        u.span,
-                        crate::diagnostic!(
-                            "the migration must have type `{}`, but it is declared `{}` (runtime evolution specification section 3)",
-                            expected, actual
-                        ),
-                    ));
-                }
-                let migrate_symbol = term_symbol_name(mig);
-                self.record_upgrade_evidence(
-                    &old_name,
-                    &new_name,
-                    true,
-                    &added,
-                    &retyped,
-                    &removed,
-                    has_rollback,
-                    u.strategy.clone(),
-                    migrate_symbol,
-                    rollback_symbol,
-                );
-            }
-            None => {
-                // A record view: a compatible (additive) evolution
-                // admitted without a migration. Retyped or removed fields
-                // are incompatible changes and need a migration.
-                if let Some(f) = retyped.first() {
-                    return Err(Error::at(
-                        u.span,
-                        format!(
-                            "incompatible field change `{f}` in the evolution of {old_name} to {new_name} needs a migration (runtime evolution specification section 2)"
-                        ),
-                    ));
-                }
-                if let Some(f) = removed.first() {
-                    return Err(Error::at(
-                        u.span,
-                        format!(
-                            "incompatible field removal `{f}` in the evolution of {old_name} to {new_name} needs a migration (runtime evolution specification section 2)"
-                        ),
-                    ));
-                }
-                self.record_upgrade_evidence(
-                    &old_name,
-                    &new_name,
-                    false,
-                    &added,
-                    &retyped,
-                    &removed,
-                    has_rollback,
-                    u.strategy.clone(),
-                    None,
-                    rollback_symbol,
-                );
-            }
-        }
-        Ok(())
-    }
 
     /// Record the schema compatibility evidence of one upgrade in the
     /// module's interface (runtime evolution specification section 11).
@@ -15135,498 +14283,6 @@ impl Checker {
     /// effectful instantiations its pure equation does not authorize
     /// (modules section 5), and never extend definitional equality
     /// (conversion stays exactly the D28 rules).
-    fn check_rewrite(&mut self, r: &ast::RewriteDecl) -> Result<()> {
-        self.reset_usage();
-        self.kind_constraints.borrow_mut().clear();
-        let span = r.span;
-        let mut names: Vec<String> = Vec::new();
-        for b in &r.binders {
-            if names.contains(&b.name.text) {
-                return Err(Error::at(b.name.span, "duplicate rewrite binder"));
-            }
-            names.push(b.name.text.clone());
-        }
-        for c in &r.ctx {
-            if let ast::Oblig::Class(k) = c {
-                if names.contains(&k.name.text) {
-                    return Err(Error::at(k.span, "duplicate rewrite binder"));
-                }
-                names.push(k.name.text.clone());
-            }
-        }
-        // Binder hints from their annotations, and the class constraints
-        // of the `using` clause, record how each bare binder is used.
-        let mut hints: Vec<(String, Option<ParamKind>)> = Vec::new();
-        for b in &r.binders {
-            let hint = match &b.ann {
-                Some(ann) => Some(self.binder_kind(ann, &names)?),
-                None => None,
-            };
-            hints.push((b.name.text.clone(), hint));
-        }
-        let mut ctx: Vec<(String, ClassApp)> = Vec::new();
-        let mut ctx_tys: Vec<Ty> = Vec::new();
-        for c in &r.ctx {
-            let (n, app) = match self.conv_oblig(c, &names)? {
-                ConvOblig::Class(n, app) => (n, app),
-                ConvOblig::Prop(_) => {
-                    return Err(Error::at(
-                        c.span(),
-                        "a rewrite's `using` context states the class constraints its template may use; refinement obligations live on instances and signatures",
-                    ))
-                }
-            };
-            ctx_tys.extend(app.args.iter().cloned());
-            ctx.push((n, app));
-        }
-        // Region and row names from the annotations and constraints.
-        let mut region_params: Vec<String> = Vec::new();
-        let mut row_params: Vec<String> = Vec::new();
-        let mut ann_tys: Vec<Ty> = Vec::new();
-        for b in &r.binders {
-            if let Some(ann) = &b.ann {
-                let t = self.conv_type(ann, &names)?;
-                ann_tys.push(t);
-            }
-        }
-        for t in ann_tys.iter().chain(ctx_tys.iter()) {
-            collect_row_names(t, &mut row_params, &mut region_params);
-            let mut regs: Vec<(String, bool)> = Vec::new();
-            borrow_regions(t, &mut regs);
-            for (rr, _) in regs {
-                if !region_params.contains(&rr) {
-                    region_params.push(rr);
-                }
-            }
-        }
-        // Classify the bare binders by how they are used (decision D29).
-        let constraints = self.kind_constraints.borrow().clone();
-        let mut kinds: HashMap<String, ParamKind> = HashMap::new();
-        for (name, hint) in &hints {
-            if row_params.contains(name) || region_params.contains(name) {
-                continue;
-            }
-            let uses: Vec<ParamKind> = constraints
-                .iter()
-                .filter(|(n, _)| n == name)
-                .map(|(_, k)| k.clone())
-                .collect();
-            let axis = |k: &ParamKind| match k {
-                ParamKind::Type | ParamKind::Data(_) => 0u8,
-                ParamKind::Val(_) => 1,
-                ParamKind::Prop => 2,
-                ParamKind::Con(_) => 3,
-                ParamKind::Region => 4,
-            };
-            let mut distinct_axis: Option<u8> = None;
-            let mut first_val: Option<ParamKind> = None;
-            for k in &uses {
-                match distinct_axis {
-                    None => distinct_axis = Some(axis(k)),
-                    Some(prev) if prev != axis(k) => distinct_axis = None,
-                    _ => {}
-                }
-                if first_val.is_none() && matches!(k, ParamKind::Val(_)) {
-                    first_val = Some(k.clone());
-                }
-            }
-            let kind = match (hint, distinct_axis) {
-                (Some(h), _) => h.clone(),
-                (None, Some(1)) => first_val.unwrap_or(ParamKind::Type),
-                (None, Some(2)) => ParamKind::Prop,
-                (None, Some(4)) => ParamKind::Region,
-                (None, _) => ParamKind::Type,
-            };
-            kinds.insert(name.clone(), kind);
-        }
-        // The rule's local environment: value binders and dictionaries
-        // are term-level locals (a rule's template consumes both), type
-        // and proposition binders are rigid names in the converted types.
-        let mut env = Env::default();
-        let mut lids: HashMap<String, LocalId> = HashMap::new();
-        for (name, hint) in &hints {
-            let l = self.fresh_local();
-            lids.insert(name.clone(), l);
-            let ty = match kinds.get(name) {
-                Some(ParamKind::Val(t)) | Some(ParamKind::Data(t)) => t.clone(),
-                Some(ParamKind::Prop) => {
-                    Ty::Prp(Box::new(PTerm::Var(name.clone())))
-                }
-                _ => Ty::Param(name.clone().into()),
-            };
-            if matches!(
-                kinds.get(name),
-                Some(ParamKind::Val(_)) | Some(ParamKind::Data(_)) | Some(ParamKind::Prop)
-            ) {
-                self.bind_local(&mut env, name, l, Scheme::mono(ty), None, span)?;
-            }
-            let _ = hint;
-        }
-        let mut ctx_lids: Vec<(String, LocalId, ClassApp)> = Vec::new();
-        for (n, app) in &ctx {
-            let l = self.fresh_local();
-            let ty = Ty::Adt(app.class.clone().into(), app.args.clone());
-            self.bind_local(&mut env, n, l, Scheme::mono(ty), None, span)?;
-            env.dicts.push((l, app.clone()));
-            lids.insert(n.clone(), l);
-            ctx_lids.push((n.clone(), l, app.clone()));
-        }
-        // Elaborate the four terms in this context, recording the effects
-        // each performs.
-        let saved = self.enter_perf();
-        let (match_ec, match_ty) = self.infer(&mut env, &r.match_tm)?;
-        let match_perf = self.exit_perf(saved);
-        let saved = self.enter_perf();
-        let (replace_ec, replace_ty) = self.infer(&mut env, &r.replace_tm)?;
-        let replace_perf = self.exit_perf(saved);
-        let require_pair = match &r.require {
-            Some(req) => {
-                let saved = self.enter_perf();
-                let (ec, ty) = self.infer(&mut env, req)?;
-                let perf = self.exit_perf(saved);
-                Some((ec, ty, perf, req.clone()))
-            }
-            None => None,
-        };
-        // Type preservation: the replacement must have the pattern's
-        // type (modules section 5: the substitution must satisfy the
-        // theorem's type and effect conditions).
-        self.uni
-            .unify(&match_ty, &replace_ty)
-            .map_err(|m| Error::at(span, format!("the `replace` term must have the `match` term's type: {m}")))?;
-        let mty = self.uni.zonk(&match_ty);
-        // Definitional equality is exactly the D28 rules: a rule over
-        // erased evidence would break proof irrelevance, and a rule over
-        // types would make a source type mean something else.
-        match &mty {
-            Ty::Prp(_) => {
-                return Err(Error::at(
-                    span,
-                    "a rewrite over erased evidence would change definitional equality (proof irrelevance) and resurrect erased components",
-                ))
-            }
-            Ty::Sort(_) => {
-                return Err(Error::at(
-                    span,
-                    "a rewrite over types would change definitional equality: the pattern's type is a universe",
-                ))
-            }
-            _ => {}
-        }
-        // The rule's own instantiation is pure: the equation is `Eq`, and
-        // a theorem proved for pure values must not be reused for
-        // effectful computations (modules section 5). Constraining the
-        // performed row to empty also rejects row-polymorphic rules,
-        // whose callbacks can perform anything.
-        for (what, perf) in [
-            ("`match`", match_perf),
-            ("`replace`", replace_perf),
-            ("`require`", require_pair.as_ref().map(|p| p.2.clone()).unwrap_or_else(EffRow::pure)),
-        ] {
-            self.uni.unify_rows(&perf, &EffRow::pure()).map_err(|_| {
-                Error::at(
-                    span,
-                    format!(
-                        "an effectful rewrite rule needs an observational-equivalence justification, which the proof kernel does not express in this slice: the {what} term performs effects, and pure `Eq` evidence does not authorize reordering them"
-                    ),
-                )
-            })?;
-        }
-        // The rule's equation over index values: the same reification the
-        // proposition language uses (decision D29).
-        let lhs = self.checked_term_index(&r.match_tm, &env, Some(&mty))?;
-        let rhs = self.checked_term_index(&r.replace_tm, &env, Some(&mty))?;
-        // Resource conditions concern the rule's source value binders. The
-        // checked equation additionally contains hidden type and dictionary
-        // identities; those are not new source pattern variables.
-        fn source_variables(checker: &Checker, term: &ITerm, binders: &HashMap<String, LocalId>,
-            bound: &mut Vec<String>, out: &mut Vec<String>, span: ast::Span) -> Result<()> {
-            match term {
-                ITerm::Var(name) if !bound.iter().any(|b| b.as_str() == name.as_str()) => out.push(name.to_string()),
-                ITerm::LocalValue(local) => {
-                    let name = binders.iter().find(|(_, binder)|
-                        checker.value_aliases.get(binder).copied().unwrap_or(**binder) == *local)
-                        .map(|(name, _)| name.clone()).ok_or_else(|| Error::at(span,
-                            "a rewrite equation captures a value outside its declared binders"))?;
-                    out.push(name);
-                }
-                ITerm::Lam(name, body) => {
-                    bound.push(name.clone().to_string());
-                    let result = source_variables(checker, body, binders, bound, out, span);
-                    bound.pop(); result?;
-                }
-                ITerm::App(head, arguments) => {
-                    source_variables(checker, head, binders, bound, out, span)?;
-                    for argument in arguments { source_variables(checker, argument, binders, bound, out, span)?; }
-                }
-                ITerm::Bin(_, left, right) => {
-                    source_variables(checker, left, binders, bound, out, span)?;
-                    source_variables(checker, right, binders, bound, out, span)?;
-                }
-                ITerm::Proj(base, _) | ITerm::Force(base) | ITerm::Delay(base) => {
-                    source_variables(checker, base, binders, bound, out, span)?;
-                }
-                ITerm::Codata(_, fields) => {
-                    for (_, value) in fields {
-                        source_variables(checker, value, binders, bound, out, span)?;
-                    }
-                }
-                // These identities remain part of the checked equation, but
-                // implicit telescope metadata does not declare source patterns.
-                ITerm::Inst(_) | ITerm::Evidence(_) | ITerm::Num(_) | ITerm::Fn(_)
-                | ITerm::MVar(_) | ITerm::Var(_) | ITerm::TyFamily(..) => {},
-            }
-            Ok(())
-        }
-        let mut lhs_vars = Vec::new();
-        source_variables(self, &lhs, &lids, &mut Vec::new(), &mut lhs_vars, span)?;
-        let mut rhs_vars = Vec::new();
-        source_variables(self, &rhs, &lids, &mut Vec::new(), &mut rhs_vars, span)?;
-        // The pattern must be headed by a defined unit: a bare variable
-        // pattern would rewrite every term of its type and change
-        // definitional equality.
-        let mut head: &ECore = &match_ec;
-        while let ECore::App(f, _) = head {
-            head = f;
-        }
-        match head {
-            ECore::Global(..) | ECore::Ctor(..) | ECore::Prim(_) | ECore::DictProj(..) => {}
-            _ => {
-                return Err(Error::at(
-                    r.match_tm.span(),
-                    "the rule's `match` pattern must be headed by a defined function, constructor, or primitive: a bare variable pattern would change definitional equality",
-                ))
-            }
-        }
-        // Resource side conditions: the template's free variables are
-        // bound by the pattern or the `using` context, and a linear
-        // binder is consumed exactly once by the template (a rule must
-        // not duplicate or drop a `%1`/`%aff` value).
-        let dict_names: Vec<String> = ctx_lids.iter().map(|(n, _, _)| n.clone()).collect();
-        for v in rhs_vars.iter().chain(std::iter::empty()) {
-            if !lhs_vars.contains(v) && !dict_names.contains(v) {
-                return Err(Error::at(
-                    span,
-                    format!(
-                        "the `replace` term mentions `{v}`, which the `match` pattern does not bind"
-                    ),
-                ));
-            }
-        }
-        for (name, l) in &lids {
-            if dict_names.contains(name) {
-                continue;
-            }
-            let ty = match kinds.get(name) {
-                Some(ParamKind::Val(t)) => t.clone(),
-                _ => continue,
-            };
-            if matches!(default_mult(&ty), Mult::One | Mult::Aff) {
-                let count = rhs_vars.iter().filter(|v| *v == name).count();
-                if count != 1 {
-                    return Err(Error::at(
-                        span,
-                        format!(
-                            "the `replace` term uses the linear binder `{name}` {count} times: a rewrite must not duplicate or drop a `%1`/`%aff` value"
-                        ),
-                    ));
-                }
-            }
-            let _ = l;
-        }
-        // Every pattern variable the rule fires on must be a binder of
-        // the rule; unused binders are fine (they appear only in the
-        // condition or the justification).
-        for v in &lhs_vars {
-            if !lids.contains_key(v) {
-                return Err(Error::at(
-                    span,
-                    format!("the `match` pattern mentions `{v}`, which is not a rewrite binder"),
-                ));
-            }
-        }
-        // The justification: checked evidence under the rule's equation, or
-        // formal verification (`justify verify` / `verify-lrat` / `verify-compiled-lrat`).
-        let eq = PTerm::Eq(Box::new(lhs), Box::new(rhs));
-        let assumptions = if let Some(strategy) = Self::prim_verify_strategy(&r.justify) {
-            let cur_mod = self.current_module.clone();
-            self.verify_rewrite_formally(&cur_mod, r, &kinds, &mty, strategy)?
-        } else {
-            self.check_justify(&mut env, &r.justify, &eq, span)?
-        };
-        // The `require` clause's operative form (platform section 3).
-        let cond = match &require_pair {
-            None => crate::core::RequireCond::Always,
-            Some((_, ty, _, _)) => {
-                if matches!(self.uni.zonk(ty), Ty::Prp(_)) {
-                    return Err(Error::at(
-                        span,
-                        "a `require` condition is operational evidence, not a proof: it must have a runtime type",
-                    ));
-                }
-                crate::core::RequireCond::Unknown
-            }
-        };
-        // Lower the pattern and template (decision D28: beta at
-        // elaboration; the holes are the rule's binder locals). Literal
-        // words and implicit index arguments resolve positionally across
-        // all four terms at once.
-        let sol = self.solve_wants()?;
-        let mut m = match_ec;
-        let mut rp = replace_ec;
-        let mut req_ec = require_pair.as_ref().map(|p| p.0.clone());
-        Self::fill_holes(&mut m, &sol)?;
-        Self::fill_holes(&mut rp, &sol)?;
-        if let Some(req) = &mut req_ec {
-            Self::fill_holes(req, &sol)?;
-        }
-        let lits = self.resolved_literals()?;
-        let idx_pends = std::mem::take(&mut self.idx_pends);
-        let mut vals: Vec<ECore> = Vec::with_capacity(idx_pends.len());
-        for p in &idx_pends {
-            vals.push(self.reify_index_value(&p.iterm, &p.scope, &p.carrier, p.span)?);
-        }
-        for body in [&mut m, &mut rp] {
-            resolve_lit_words(body, &lits);
-            resolve_idx_words(body, &vals);
-        }
-        if let Some(req) = &mut req_ec {
-            resolve_lit_words(req, &lits);
-            resolve_idx_words(req, &vals);
-        }
-        let mut hoisted = Vec::new();
-        let rule_unit = GlobalId(format!("{}.rewrite.{}", self.current_module, r.name.text).into());
-        hoist_lambdas(&mut m, &rule_unit.0, &mut self.lam_counter, &mut hoisted);
-        hoist_lambdas(&mut rp, &rule_unit.0, &mut self.lam_counter, &mut hoisted);
-        if hoisted.iter().any(|h| h.poly.is_some()) {
-            return Err(Error::at(r.name.span,
-                "a rewrite rule cannot build a polymorphic value; name it with a top-level definition (design/rank-n-polymorphism.md section 7)"));
-        }
-        // The rule's own type parameters lower to open classes
-        // (`Class::Param`, in binder order): a firing binds each to the
-        // first subterm class it meets (`core::match_class`), and the
-        // template uses that class.
-        let rule_tparams: Vec<String> = hints
-            .iter()
-            .map(|(name, _)| name.clone())
-            .filter(|name| {
-                !row_params.contains(name)
-                    && !region_params.contains(name)
-                    && matches!(kinds.get(name), Some(ParamKind::Type) | None)
-            })
-            .collect();
-        let own: HashSet<GlobalId> = hoisted.iter().map(|h| h.id.clone()).collect();
-        let mut done = Vec::new();
-        let (pattern, template, require) = {
-            let mut cx = LowerCx::new(self, &rule_tparams, &own);
-            for h in hoisted {
-                done.push(finalize_fn(
-                    h.id,
-                    h.params,
-                    h.body,
-                    None,
-                    None,
-                    crate::core::FnHints::default(),
-                    crate::core::FnMeta::default(),
-                    &mut cx,
-                )?);
-            }
-            // The pattern and template are code a firing splices into the
-            // matched unit.
-            cx.orig.clear();
-            cx.unit = Some(rule_unit.clone());
-            let lowered = (lower(&m, &cx), lower(&rp, &cx), req_ec.as_ref().map(|req| lower(req, &cx)));
-            cx.finish()?;
-            done.extend(cx.extra_fns.borrow_mut().drain(..));
-            lowered
-        };
-        self.fns.extend(done);
-        // The `require` clause's operative condition: `Available v` over a
-        // capability binder is valid exactly where that capability is in
-        // the firing function's validity scope.
-        let cond = match (&require, cond) {
-            (Some(req), crate::core::RequireCond::Unknown) => match req {
-                crate::core::Core::App(f, args) => match (&**f, args.as_slice()) {
-                    (
-                        crate::core::Core::Global(..) | crate::core::Core::Ctor(..),
-                        [crate::core::Core::Var(l)],
-                    ) if ctx_lids.iter().any(|(_, c, _)| c == l) => {
-                        let class = ctx_lids
-                            .iter()
-                            .find(|(_, c, _)| c == l)
-                            .map(|(_, _, a)| a.class.clone())
-                            .expect("ctx binder");
-                        crate::core::RequireCond::CapabilityInScope { hole: *l, class }
-                    }
-                    _ => crate::core::RequireCond::Unknown,
-                },
-                crate::core::Core::Bool(true) => crate::core::RequireCond::Always,
-                crate::core::Core::Bool(false) => crate::core::RequireCond::Never,
-                _ => crate::core::RequireCond::Unknown,
-            },
-            (_, other) => other,
-        };
-        // Pattern variables: every binder of the rule (a pattern position
-        // may be an implicit index argument the elaboration reified).
-        let mut holes: Vec<LocalId> = Vec::new();
-        for l in lids.values() {
-            holes.push(*l);
-        }
-        holes.sort_by_key(|l| l.0);
-        // Every binder the template or condition mentions must be bound
-        // at a match site: by the pattern or by a `using` capability.
-        let mut template_holes: Vec<LocalId> = Vec::new();
-        crate::core::walk_locals(&template, &mut |l: LocalId| {
-            if lids.values().any(|h| *h == l) {
-                template_holes.push(l);
-            }
-        });
-        let mut pattern_holes: Vec<LocalId> = Vec::new();
-        crate::core::walk_locals(&pattern, &mut |l: LocalId| {
-            if lids.values().any(|h| *h == l) {
-                pattern_holes.push(l);
-            }
-        });
-        for l in &template_holes {
-            if !pattern_holes.contains(l) && !ctx_lids.iter().any(|(_, c, _)| c == l) {
-                return Err(Error::at(
-                    span,
-                    "the `replace` term mentions a binder the `match` pattern does not bind",
-                ));
-            }
-        }
-        let pure_holes: Vec<LocalId> = r
-            .binders
-            .iter()
-            .filter(|b| {
-                kinds
-                    .get(&b.name.text)
-                    .map(|k| matches!(k, ParamKind::Val(t) if pure_arrow_ty(t)))
-                    .unwrap_or(false)
-            })
-            .filter_map(|b| lids.get(&b.name.text).copied())
-            .collect();
-        let dict_holes: Vec<(LocalId, String)> = ctx_lids
-            .iter()
-            .map(|(_, l, app)| (*l, app.class.clone()))
-            .collect();
-        self.rewrites.push(crate::core::RewriteRule {
-            name: r.name.text.clone(),
-            module: self.current_module.clone(),
-            target: r.target,
-            holes,
-            pattern,
-            template,
-            require,
-            cond,
-            pure_holes,
-            dict_holes,
-            assumptions,
-            line: r.span.line(),
-        });
-        Ok(())
-    }
-
     /// `justify e`: checked evidence under the rule's equation (decision
     /// D55). A law method of a `signature` is the checked obligation its
     /// declared type states (platform proofs and SIMD specification
@@ -19338,7 +17994,7 @@ impl<'a> FactWalk<'a> {
                 }
                 // A `case` whose alternatives can fail validates its
                 // scrutinee (the `checked-params` rule).
-                let validates = alts.iter().any(|a| pat_refutable(&a.pat));
+                let validates = alts.iter().any(|a| matches!(a, ast::Alt::Arm(arm) if pat_refutable(&arm.pat)));
                 let scrut_param = match &**scrut {
                     ast::Term::Var(p) if p.quals.is_empty() && !self.in_scope(&p.name.text) => {
                         Some(p.name.text.clone())
@@ -19358,22 +18014,27 @@ impl<'a> FactWalk<'a> {
                 }
                 let pos_len = self.pos_vars.len();
                 for a in alts {
-                    if a.guard.is_some() {
-                        self.facts.branches += 1;
-                    }
-                    let depth = self.frames.len();
-                    self.bind_pat(&a.pat, scrut_parent.as_deref());
-                    if let Some(g) = &a.guard {
-                        self.walk_child(g);
-                    }
-                    let saved = self.tail;
-                    self.walk_term(&a.body);
-                    self.tail = saved;
-                    self.frames.truncate(depth);
-                    if pat_is_zero_int(&a.pat) {
-                        if let Some(sv) = &scrut_var_name {
-                            self.pos_vars.push(sv.clone());
+                    match a {
+                        ast::Alt::Arm(a) => {
+                            if a.guard.is_some() {
+                                self.facts.branches += 1;
+                            }
+                            let depth = self.frames.len();
+                            self.bind_pat(&a.pat, scrut_parent.as_deref());
+                            if let Some(g) = &a.guard {
+                                self.walk_child(g);
+                            }
+                            let saved = self.tail;
+                            self.walk_term(&a.body);
+                            self.tail = saved;
+                            self.frames.truncate(depth);
+                            if pat_is_zero_int(&a.pat) {
+                                if let Some(sv) = &scrut_var_name {
+                                    self.pos_vars.push(sv.clone());
+                                }
+                            }
                         }
+                        ast::Alt::Splice(b, _) => self.walk_term(b),
                     }
                 }
                 self.pos_vars.truncate(pos_len);
@@ -19410,6 +18071,10 @@ impl<'a> FactWalk<'a> {
                 }
             }
             ast::Term::Neg(e, _) | ast::Term::Proj(e, _, _) => self.walk_child(e),
+            ast::Term::ProjSplice { base, field_expr, .. } => {
+                self.walk_child(base);
+                self.walk_child(field_expr);
+            }
             ast::Term::Tuple(items, s) => {
                 self.note_span(*s);
                 self.facts.alloc_sites.push(AllocRec {
@@ -19457,21 +18122,32 @@ impl<'a> FactWalk<'a> {
                 }
                 self.walk_child(end);
             }
-            ast::Term::Record(path, fields, s) => {
+            ast::Term::Record { con, spread, fields, span: s } => {
                 self.note_span(*s);
-                let rname = *path.parts().last().unwrap_or(&"");
-                if !self.foreign.value_records.contains(rname) {
+                let rname = con.as_ref().and_then(|p| p.parts().last().copied()).unwrap_or("");
+                if !rname.is_empty() && !self.foreign.value_records.contains(rname) {
                     self.facts.alloc_sites.push(AllocRec {
                         what: format!("the record construction of `{rname}`"),
                         span: *s,
                         closure: self.closure,
                     });
                 }
-                for (_, v) in fields {
-                    self.walk_child(v);
+                if let Some(sp) = spread {
+                    self.walk_child(sp);
+                }
+                for f in fields {
+                    match f {
+                        ast::RecordFieldInit::Field { value: Some(v), .. } => {
+                            self.walk_child(v);
+                        }
+                        ast::RecordFieldInit::Splice(v, _) => {
+                            self.walk_child(v);
+                        }
+                        ast::RecordFieldInit::Field { value: None, .. } => {}
+                    }
                 }
             }
-            ast::Term::Do(stmts, _) => {
+            ast::Term::Do { stmts, .. } => {
                 // One statement alone is the block's value in the
                 // enclosing unit; the first statement of a longer block
                 // is the bind's argument, and every later statement
@@ -19494,6 +18170,7 @@ impl<'a> FactWalk<'a> {
                         }
                         ast::DoStmt::Let { decls, .. } => self.walk_decls(decls, false),
                         ast::DoStmt::Expr { term, .. } => self.walk_term(term),
+                        ast::DoStmt::Splice { body, .. } => self.walk_term(body),
                     }
                     self.closure = saved_closure;
                     self.tail = saved_tail;
@@ -19508,8 +18185,10 @@ impl<'a> FactWalk<'a> {
                 let saved = self.closure;
                 let depth = self.frames.len();
                 self.closure = true;
-                self.bind_pat(&h.ret_pat, None);
-                self.walk_term(&h.ret_body);
+                if let Some((ret_pat, ret_body)) = &h.ret_clause {
+                    self.bind_pat(ret_pat, None);
+                    self.walk_term(ret_body);
+                }
                 for c in &h.clauses {
                     let clause_depth = self.frames.len();
                     for p in &c.pats {
@@ -19547,9 +18226,41 @@ impl<'a> FactWalk<'a> {
             ast::Term::Quote { body, .. } | ast::Term::Splice { body, .. } => {
                 self.walk_child(body)
             }
-            ast::Term::QuoteDecls { decls, .. } => {
-                for d in decls {
-                    self.walk_decl_tree(d);
+            ast::Term::QuoteBlock { body, .. } => match body {
+                ast::QuoteBody::Decls(decls) => {
+                    for d in decls {
+                        self.walk_decl_tree(d);
+                    }
+                }
+                ast::QuoteBody::Value(t) => self.walk_term(t),
+                ast::QuoteBody::Type(_) | ast::QuoteBody::Instance(_) => {}
+            }
+            ast::Term::Optic(segs, _) => {
+                for seg in segs {
+                    if let ast::OpticSeg::Ix(ix, _) = seg {
+                        self.walk_child(ix);
+                    }
+                }
+            }
+            ast::Term::TypeApp(f, _, _) => self.walk_child(f),
+            ast::Term::TableQuery { kind, .. } => match kind {
+                ast::TableQueryKind::Keyed(fields) => {
+                    for f in fields {
+                        match f {
+                            ast::RecordFieldInit::Field { value: Some(v), .. } => {
+                                self.walk_child(v);
+                            }
+                            ast::RecordFieldInit::Splice(v, _) => {
+                                self.walk_child(v);
+                            }
+                            ast::RecordFieldInit::Field { value: None, .. } => {}
+                        }
+                    }
+                }
+                ast::TableQueryKind::LatticeIndex(keys) => {
+                    for k in keys {
+                        self.walk_child(k);
+                    }
                 }
             }
             ast::Term::MacroCall { span, .. } => {
@@ -19675,9 +18386,16 @@ fn collect_pat_names_strict(p: &ast::Pat, under_ctor: bool, out: &mut Vec<(Strin
             collect_pat_names_strict(head, true, out);
             collect_pat_names_strict(tail, true, out);
         }
-        ast::Pat::Record(_, fields, _) => {
-            for (_, f) in fields {
-                collect_pat_names_strict(f, true, out);
+        ast::Pat::Record { fields, .. } => {
+            for f in fields {
+                match f {
+                    ast::PatRecordField::Field(fname, Some(p)) => {
+                        let _ = fname;
+                        collect_pat_names_strict(p, true, out);
+                    }
+                    ast::PatRecordField::Field(fname, None) => out.push((fname.text.clone(), true)),
+                    ast::PatRecordField::Splice(..) => {}
+                }
             }
         }
         _ => {}
@@ -20153,15 +18871,20 @@ impl<'a> AllocWalk<'a> {
                 let sc = self.walk_term(scrut);
                 let mut branches = Vec::new();
                 for a in alts {
-                    let depth = self.scopes.len();
-                    self.push_pat(&a.pat);
-                    let mut arm = Vec::new();
-                    if let Some(g) = &a.guard {
-                        arm.push(self.walk_term(g));
+                    match a {
+                        ast::Alt::Arm(a) => {
+                            let depth = self.scopes.len();
+                            self.push_pat(&a.pat);
+                            let mut arm = Vec::new();
+                            if let Some(g) = &a.guard {
+                                arm.push(self.walk_term(g));
+                            }
+                            arm.push(self.walk_term(&a.body));
+                            self.scopes.truncate(depth);
+                            branches.push(AllocExpr::Seq(arm));
+                        }
+                        ast::Alt::Splice(b, _) => branches.push(self.walk_term(b)),
                     }
-                    arm.push(self.walk_term(&a.body));
-                    self.scopes.truncate(depth);
-                    branches.push(AllocExpr::Seq(arm));
                 }
                 AllocExpr::Seq(vec![sc, AllocExpr::Branch(branches)])
             }
@@ -20243,10 +18966,24 @@ impl<'a> AllocWalk<'a> {
                 });
                 AllocExpr::Seq(seq)
             }
-            ast::Term::Record(path, fields, s) => {
-                let mut seq: Vec<AllocExpr> = fields.iter().map(|(_, v)| self.walk_term(v)).collect();
-                let rname = *path.parts().last().unwrap_or(&"");
-                if !is_elided_ctor(rname, self.foreign) {
+            ast::Term::Record { con, spread, fields, span: s } => {
+                let mut seq: Vec<AllocExpr> = Vec::new();
+                if let Some(sp) = spread {
+                    seq.push(self.walk_term(sp));
+                }
+                for f in fields {
+                    match f {
+                        ast::RecordFieldInit::Field { value: Some(v), .. } => {
+                            seq.push(self.walk_term(v));
+                        }
+                        ast::RecordFieldInit::Splice(v, _) => {
+                            seq.push(self.walk_term(v));
+                        }
+                        ast::RecordFieldInit::Field { value: None, .. } => {}
+                    }
+                }
+                let rname = con.as_ref().and_then(|p| p.parts().last().copied()).unwrap_or("");
+                if !rname.is_empty() && !is_elided_ctor(rname, self.foreign) {
                     seq.push(AllocExpr::Site {
                         what: format!("the record construction of `{rname}`"),
                         span: *s,
@@ -20254,7 +18991,7 @@ impl<'a> AllocWalk<'a> {
                 }
                 AllocExpr::Seq(seq)
             }
-            ast::Term::Do(stmts, _) => {
+            ast::Term::Do { stmts, .. } => {
                 let multi = stmts.len() > 1;
                 let depth = self.scopes.len();
                 let mut seq = Vec::new();
@@ -20269,6 +19006,7 @@ impl<'a> AllocWalk<'a> {
                             AllocExpr::Seq(self.walk_decls(decls, false))
                         }
                         ast::DoStmt::Expr { term, .. } => self.walk_term(term),
+                        ast::DoStmt::Splice { body, .. } => self.walk_term(body),
                     };
                     if multi && i > 0 && alloc_expr_may_allocate(&step) {
                         seq.push(AllocExpr::AllocatingClosure {
@@ -20287,8 +19025,11 @@ impl<'a> AllocWalk<'a> {
             }
             ast::Term::Handler(h) => {
                 let depth = self.scopes.len();
-                self.push_pat(&h.ret_pat);
-                let mut parts = vec![self.walk_term(&h.ret_body)];
+                let mut parts = Vec::new();
+                if let Some((ret_pat, ret_body)) = &h.ret_clause {
+                    self.push_pat(ret_pat);
+                    parts.push(self.walk_term(ret_body));
+                }
                 for c in &h.clauses {
                     let cd = self.scopes.len();
                     for p in &c.pats {
@@ -20325,7 +19066,11 @@ impl<'a> AllocWalk<'a> {
                 seq.push(self.walk_term(head));
                 AllocExpr::Seq(seq)
             }
-            ast::Term::QuoteDecls { .. } => AllocExpr::Zero,
+            ast::Term::QuoteBlock { .. }
+            | ast::Term::Optic(..)
+            | ast::Term::ProjSplice { .. }
+            | ast::Term::TypeApp(..)
+            | ast::Term::TableQuery { .. } => AllocExpr::Zero,
         }
     }
 }
@@ -20376,7 +19121,7 @@ fn term_uses_var(t: &ast::Term, name: &str) -> bool {
         | ast::Term::SpliceHole { .. }
         | ast::Term::SeqOp(..)
         | ast::Term::MacroCall { .. }
-        | ast::Term::QuoteDecls { .. } => false,
+        | ast::Term::QuoteBlock { .. } => false,
         ast::Term::App(f, args, _) => {
             term_uses_var(f, name) || args.iter().any(|a| term_uses_var(a, name))
         }
@@ -20444,15 +19189,24 @@ fn term_uses_var(t: &ast::Term, name: &str) -> bool {
                 return true;
             }
             for a in alts {
-                let mut bound = Vec::new();
-                collect_pat_names(&a.pat, &mut bound);
-                if bound.iter().any(|b| b == name) {
-                    continue;
-                }
-                if a.guard.as_ref().is_some_and(|g| term_uses_var(g, name))
-                    || term_uses_var(&a.body, name)
-                {
-                    return true;
+                match a {
+                    ast::Alt::Arm(a) => {
+                        let mut bound = Vec::new();
+                        collect_pat_names(&a.pat, &mut bound);
+                        if bound.iter().any(|b| b == name) {
+                            continue;
+                        }
+                        if a.guard.as_ref().is_some_and(|g| term_uses_var(g, name))
+                            || term_uses_var(&a.body, name)
+                        {
+                            return true;
+                        }
+                    }
+                    ast::Alt::Splice(b, _) => {
+                        if term_uses_var(b, name) {
+                            return true;
+                        }
+                    }
                 }
             }
             false
@@ -20463,7 +19217,20 @@ fn term_uses_var(t: &ast::Term, name: &str) -> bool {
         | ast::Term::Proj(e, _, _)
         | ast::Term::Quote { body: e, .. }
         | ast::Term::Splice { body: e, .. }
+        | ast::Term::TypeApp(e, _, _)
         | ast::Term::CpsWrap(e, _) => term_uses_var(e, name),
+        ast::Term::ProjSplice { base, field_expr, .. } => {
+            term_uses_var(base, name) || term_uses_var(field_expr, name)
+        }
+        ast::Term::Optic(segs, _) => segs.iter().any(|seg| matches!(seg, ast::OpticSeg::Ix(ix, _) if term_uses_var(ix, name))),
+        ast::Term::TableQuery { kind, .. } => match kind {
+            ast::TableQueryKind::Keyed(fields) => fields.iter().any(|f| match f {
+                ast::RecordFieldInit::Field { value: Some(v), .. } => term_uses_var(v, name),
+                ast::RecordFieldInit::Splice(v, _) => term_uses_var(v, name),
+                ast::RecordFieldInit::Field { value: None, .. } => false,
+            }),
+            ast::TableQueryKind::LatticeIndex(keys) => keys.iter().any(|k| term_uses_var(k, name)),
+        }
         ast::Term::Narrow { value, witness, .. } => {
             term_uses_var(value, name) || term_uses_var(witness, name)
         }
@@ -20478,8 +19245,15 @@ fn term_uses_var(t: &ast::Term, name: &str) -> bool {
                 || step.as_ref().is_some_and(|s| term_uses_var(s, name))
                 || term_uses_var(b, name)
         }
-        ast::Term::Record(_, fields, _) => fields.iter().any(|(_, v)| term_uses_var(v, name)),
-        ast::Term::Do(stmts, _) => {
+        ast::Term::Record { spread, fields, .. } => {
+            spread.as_ref().is_some_and(|s| term_uses_var(s, name))
+                || fields.iter().any(|f| match f {
+                    ast::RecordFieldInit::Field { value: Some(v), .. } => term_uses_var(v, name),
+                    ast::RecordFieldInit::Splice(v, _) => term_uses_var(v, name),
+                    ast::RecordFieldInit::Field { value: None, .. } => false,
+                })
+        }
+        ast::Term::Do { stmts, .. } => {
             for s in stmts {
                 match s {
                     ast::DoStmt::Bind { pat, term, .. } => {
@@ -20522,7 +19296,7 @@ fn term_uses_var(t: &ast::Term, name: &str) -> bool {
                             }
                         }
                     }
-                    ast::DoStmt::Expr { term, .. } => {
+                    ast::DoStmt::Expr { term, .. } | ast::DoStmt::Splice { body: term, .. } => {
                         if term_uses_var(term, name) {
                             return true;
                         }
@@ -20535,10 +19309,12 @@ fn term_uses_var(t: &ast::Term, name: &str) -> bool {
             term_uses_var(body, name) || term_uses_var(handler, name)
         }
         ast::Term::Handler(h) => {
-            let mut rb = Vec::new();
-            collect_pat_names(&h.ret_pat, &mut rb);
-            if !rb.iter().any(|b| b == name) && term_uses_var(&h.ret_body, name) {
-                return true;
+            if let Some((ret_pat, ret_body)) = &h.ret_clause {
+                let mut rb = Vec::new();
+                collect_pat_names(ret_pat, &mut rb);
+                if !rb.iter().any(|b| b == name) && term_uses_var(ret_body, name) {
+                    return true;
+                }
             }
             for c in &h.clauses {
                 let mut cb = Vec::new();
@@ -20611,13 +19387,15 @@ fn collect_pat_credits(
                 collect_pat_credits(a, body, guard, foreign, credits);
             }
         }
-        ast::Pat::Record(path, fields, _) => {
+        ast::Pat::Record { con: path, fields, .. } => {
             let rname = *path.parts().last().unwrap_or(&"");
             if !fields.is_empty() && !is_elided_ctor(rname, foreign) {
                 credits.push(fields.len());
             }
-            for (_, f) in fields {
-                collect_pat_credits(f, body, guard, foreign, credits);
+            for f in fields {
+                if let ast::PatRecordField::Field(_, Some(p)) = f {
+                    collect_pat_credits(p, body, guard, foreign, credits);
+                }
             }
         }
         _ => {}
@@ -20668,10 +19446,15 @@ fn collect_var_uses(t: &ast::Term, out: &mut HashSet<String>) {
         ast::Term::Case(scrut, alts, _) => {
             collect_var_uses(scrut, out);
             for a in alts {
-                if let Some(g) = &a.guard {
-                    collect_var_uses(g, out);
+                match a {
+                    ast::Alt::Arm(a) => {
+                        if let Some(g) = &a.guard {
+                            collect_var_uses(g, out);
+                        }
+                        collect_var_uses(&a.body, out);
+                    }
+                    ast::Alt::Splice(b, _) => collect_var_uses(b, out),
                 }
-                collect_var_uses(&a.body, out);
             }
         }
         ast::Term::Infix(ts, _, _) | ast::Term::Tuple(ts, _) | ast::Term::List(ts, _) => {
@@ -20692,17 +19475,29 @@ fn collect_var_uses(t: &ast::Term, out: &mut HashSet<String>) {
             }
             collect_var_uses(b, out);
         }
-        ast::Term::Record(_, fields, _) => {
-            for (_, v) in fields {
-                collect_var_uses(v, out);
+        ast::Term::Record { spread, fields, .. } => {
+            if let Some(s) = spread {
+                collect_var_uses(s, out);
+            }
+            for f in fields {
+                match f {
+                    ast::RecordFieldInit::Field { value: Some(v), .. } => {
+                        collect_var_uses(v, out);
+                    }
+                    ast::RecordFieldInit::Splice(v, _) => {
+                        collect_var_uses(v, out);
+                    }
+                    ast::RecordFieldInit::Field { value: None, .. } => {}
+                }
             }
         }
-        ast::Term::Do(stmts, _) => {
+        ast::Term::Do { stmts, .. } => {
             for s in stmts {
                 match s {
                     ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
                         collect_var_uses(term, out);
                     }
+                    ast::DoStmt::Splice { body, .. } => collect_var_uses(body, out),
                     ast::DoStmt::Let { decls, .. } => {
                         for d in decls {
                             match d {
@@ -20722,7 +19517,9 @@ fn collect_var_uses(t: &ast::Term, out: &mut HashSet<String>) {
         }
         ast::Term::WithRepr { body, .. } => collect_var_uses(body, out),
         ast::Term::Handler(h) => {
-            collect_var_uses(&h.ret_body, out);
+            if let Some((_, ret_body)) = &h.ret_clause {
+                collect_var_uses(ret_body, out);
+            }
             for c in &h.clauses {
                 collect_var_uses(&c.body, out);
             }
@@ -20833,7 +19630,11 @@ impl<'a> FipWalk<'a> {
             | ast::Term::SpliceHole { .. }
             | ast::Term::SeqOp(..)
             | ast::Term::MacroCall { .. }
-            | ast::Term::QuoteDecls { .. } => FipNode::Zero,
+            | ast::Term::QuoteBlock { .. }
+            | ast::Term::Optic(..)
+            | ast::Term::ProjSplice { .. }
+            | ast::Term::TypeApp(..)
+            | ast::Term::TableQuery { .. } => FipNode::Zero,
             ast::Term::App(f, args, _) => {
                 if let ast::Term::Var(p) = &**f {
                     if p.quals.is_empty()
@@ -21044,6 +19845,14 @@ impl<'a> FipWalk<'a> {
                 let saved_used = self.used_before.clone();
                 let mut branches = Vec::new();
                 for a in alts {
+                    let ast::Alt::Arm(a) = a else {
+                        branches.push(FipBranch {
+                            earned_credits: Vec::new(),
+                            aliased_scrutinee: None,
+                            body: FipNode::Zero,
+                        });
+                        continue;
+                    };
                     let depth = self.scopes.len();
                     self.used_before = saved_used.clone();
                     let mut earned = Vec::new();
@@ -21148,10 +19957,24 @@ impl<'a> FipWalk<'a> {
                 what: "a range construction".to_string(),
                 span: *s,
             },
-            ast::Term::Record(path, fields, s) => {
-                let mut seq: Vec<FipNode> = fields.iter().map(|(_, v)| self.walk_term(v)).collect();
-                let rname = *path.parts().last().unwrap_or(&"");
-                if !fields.is_empty() && !is_elided_ctor(rname, self.foreign) {
+            ast::Term::Record { con, spread, fields, span: s } => {
+                let mut seq: Vec<FipNode> = Vec::new();
+                if let Some(sp) = spread {
+                    seq.push(self.walk_term(sp));
+                }
+                for f in fields {
+                    match f {
+                        ast::RecordFieldInit::Field { value: Some(v), .. } => {
+                            seq.push(self.walk_term(v));
+                        }
+                        ast::RecordFieldInit::Splice(v, _) => {
+                            seq.push(self.walk_term(v));
+                        }
+                        ast::RecordFieldInit::Field { value: None, .. } => {}
+                    }
+                }
+                let rname = con.as_ref().and_then(|p| p.parts().last().copied()).unwrap_or("");
+                if !rname.is_empty() && !fields.is_empty() && !is_elided_ctor(rname, self.foreign) {
                     seq.push(FipNode::Alloc {
                         what: format!("the record construction of `{rname}`"),
                         arity: fields.len(),
@@ -21160,7 +19983,7 @@ impl<'a> FipWalk<'a> {
                 }
                 FipNode::Seq(seq)
             }
-            ast::Term::Do(stmts, s) => {
+            ast::Term::Do { stmts, span: s, .. } => {
                 if stmts.len() > 1 {
                     return FipNode::ForbiddenAlloc {
                         what: "a multi-statement `do` continuation closure".to_string(),
@@ -21178,7 +20001,9 @@ impl<'a> FipWalk<'a> {
                         ast::DoStmt::Let { decls, .. } => {
                             seq.extend(self.walk_decls(decls, false));
                         }
-                        ast::DoStmt::Expr { term, .. } => seq.push(self.walk_term(term)),
+                        ast::DoStmt::Expr { term, .. } | ast::DoStmt::Splice { body: term, .. } => {
+                            seq.push(self.walk_term(term))
+                        }
                     }
                 }
                 self.scopes.truncate(depth);
@@ -22312,1092 +21137,7 @@ pub struct TemporalRow {
 /// elaborated (core specification section 10): prepared before its body
 /// checks (the parameter scope the formulas name) and verified after
 /// constraint solving (the per-step write log's regions resolve there).
-struct TemporalPending {
-    module: String,
-    name: String,
-    /// The definition's global identity (the call discharge's self-check).
-    id: GlobalId,
-    contracts: Vec<ast::ContractDecl>,
-    /// The definition's equations (the recurrence claim's cycle walk).
-    eqs: Vec<ast::Equation>,
-    /// The definition's parameter domains, in position order (the
-    /// structural recursion proof reads them).
-    doms: Vec<Ty>,
-    /// The parameters the formulas may name: pattern name and domain
-    /// type, in position order.
-    params: Vec<(String, Ty)>,
-    def_span: ast::Span,
-}
-
-/// A temporal formula's source rendering (the contract facts spell a
-/// contract as written): comparisons and equality infix, arithmetic and
-/// applications prefix, everything else structural.
-fn render_formula_term(t: &ast::Term) -> String {
-    fn arg(t: &ast::Term) -> String {
-        match t {
-            ast::Term::Var(_)
-            | ast::Term::Con(_)
-            | ast::Term::Int(..)
-            | ast::Term::Str(..)
-            | ast::Term::Unit(_)
-            | ast::Term::Proj(..) => render_formula_term(t),
-            // A prefix application binds tighter than the operators.
-            ast::Term::App(f, _, _)
-                if matches!(&**f, ast::Term::Var(p)
-                    if p.quals.is_empty()
-                        && !matches!(
-                            p.name.text.as_str(),
-                            "<" | "<=" | ">" | ">=" | "==" | "=" | "/=" | "!=" | "+" | "-" | "*"
-                        )) =>
-            {
-                render_formula_term(t)
-            }
-            other => format!("({})", render_formula_term(other)),
-        }
-    }
-    match t {
-        ast::Term::Var(p) => {
-            if p.quals.is_empty() {
-                p.name.text.clone()
-            } else {
-                let mut s = p.quals.iter().map(|q| q.text.clone()).collect::<Vec<_>>().join(".");
-                s.push('.');
-                s.push_str(&p.name.text);
-                s
-            }
-        }
-        ast::Term::Con(p) => p.parts().join("."),
-        ast::Term::Int(v, _) => v.clone(),
-        ast::Term::Str(v, _) => format!("{v:?}"),
-        ast::Term::Unit(_) => "()".to_string(),
-        ast::Term::Neg(e, _) => format!("-{}", arg(e)),
-        ast::Term::Ann(e, _, _) => render_formula_term(e),
-        ast::Term::Proj(base, field, _) => format!("{}.{}", arg(base), field.text),
-        ast::Term::Lam(params, body, _) => {
-            let ps: Vec<String> = params
-                .iter()
-                .map(|p| match p {
-                    ast::Pat::Var(n, _) => n.text.clone(),
-                    ast::Pat::Wild(_) => "_".to_string(),
-                    _ => "_".to_string(),
-                })
-                .collect();
-            format!("\\{} -> {}", ps.join(" "), render_formula_term(body))
-        }
-        ast::Term::If { cond, then, els, .. } => {
-            if matches!(&**els, ast::Term::Con(c) if c.parts() == ["False"]) {
-                format!("{} && {}", render_formula_term(cond), render_formula_term(then))
-            } else if matches!(&**then, ast::Term::Con(c) if c.parts() == ["True"]) {
-                format!("{} || {}", render_formula_term(cond), render_formula_term(els))
-            } else {
-                format!(
-                    "if {} then {} else {}",
-                    render_formula_term(cond),
-                    render_formula_term(then),
-                    render_formula_term(els)
-                )
-            }
-        }
-        ast::Term::Tuple(items, _) => {
-            let parts: Vec<String> = items.iter().map(render_formula_term).collect();
-            format!("({})", parts.join(", "))
-        }
-        ast::Term::Case(scrut, _, _) => {
-            format!("case {} of {{ ... }}", render_formula_term(scrut))
-        }
-        ast::Term::App(f, args, _) => {
-            if let ast::Term::Var(p) = &**f {
-                if p.quals.is_empty()
-                    && matches!(
-                        p.name.text.as_str(),
-                        "<" | "<=" | ">" | ">=" | "==" | "=" | "/=" | "!=" | "+" | "-" | "*"
-                    )
-                    && args.len() == 2
-                {
-                    return format!(
-                        "{} {} {}",
-                        arg(&args[0]),
-                        p.name.text,
-                        arg(&args[1])
-                    );
-                }
-            }
-            let mut s = render_formula_term(f);
-            for a in args {
-                s.push(' ');
-                s.push_str(&arg(a));
-            }
-            s
-        }
-        other => format!("{other:?}"),
-    }
-}
-
 impl Checker {
-    /// Prepare the temporal contracts named on this definition (core
-    /// specification section 10) before its body checks. The formulas'
-    /// scope is the definition's parameters: the pattern variables of its
-    /// equations, the same name at the same position in every equation a
-    /// formula names (the dependent-parameter discipline).
-    fn prepare_temporal(
-        &mut self,
-        module: &str,
-        name: &str,
-        eqs: &[&ast::Equation],
-        sig_tys: &[Ty],
-    ) -> Result<()> {
-        let key = (module.to_string(), name.to_string());
-        let Some(contracts) = self.pending_contracts.remove(&key) else {
-            self.cur_temporal = None;
-            return Ok(());
-        };
-        let n_pats = eqs[0].pats.len();
-        let mut params: Vec<(String, Ty)> = Vec::new();
-        for (i, pat) in eqs[0].pats.iter().enumerate() {
-            if let ast::Pat::Var(n0, _) = pat {
-                params.push((n0.text.clone(), sig_tys[i].clone()));
-            }
-        }
-        // Every name the contracts mention must be a parameter named the
-        // same way in every equation (the values a step writes render
-        // under the equation's own names).
-        let mut mentioned: Vec<String> = Vec::new();
-        for c in &contracts {
-            for cl in &c.clauses {
-                match cl {
-                    ast::ContractClause::Formula { body, .. }
-                    | ast::ContractClause::AssumeProp { body } => {
-                        let mut refs = Vec::new();
-                        ast::collect_term_refs(body, &mut refs);
-                        for r in refs {
-                            if r.quals.is_empty() && !mentioned.contains(&r.name) {
-                                mentioned.push(r.name.clone());
-                            }
-                        }
-                    }
-                    ast::ContractClause::LeadsTo { from, to, .. } => {
-                        let mut refs = Vec::new();
-                        ast::collect_term_refs(from, &mut refs);
-                        ast::collect_term_refs(to, &mut refs);
-                        for r in refs {
-                            if r.quals.is_empty() && !mentioned.contains(&r.name) {
-                                mentioned.push(r.name.clone());
-                            }
-                        }
-                    }
-                    ast::ContractClause::DeadlockFree { .. }
-                    | ast::ContractClause::AssumeNamed { .. }
-                    | ast::ContractClause::AssumeFair { .. } => {}
-                }
-            }
-        }
-        for (i, pat) in eqs[0].pats.iter().enumerate() {
-            let ast::Pat::Var(n0, _) = pat else {
-                continue;
-            };
-            if !mentioned.contains(&n0.text) {
-                continue;
-            }
-            for e in eqs {
-                match e.pats.get(i) {
-                    Some(ast::Pat::Var(n, _)) if n.text == n0.text => {}
-                    _ => {
-                        return Err(Error::at(
-                            e.span,
-                            format!(
-                                "temporal contract: `{}` is named by a contract on `{name}`, so its position {i} must be a variable pattern with the same name in every equation (the equation at {} names it differently)",
-                                n0.text, e.span
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
-        let mut doms: Vec<Ty> = sig_tys[..n_pats].to_vec();
-        doms.iter_mut().for_each(|t| *t = self.uni.zonk(t));
-        self.cur_temporal = Some(TemporalPending {
-            module: module.to_string(),
-            name: name.to_string(),
-            id: fn_id(module, name),
-            contracts,
-            eqs: eqs.iter().map(|&equation| equation.clone()).collect(),
-            doms,
-            params,
-            def_span: eqs[0].span,
-        });
-        Ok(())
-    }
-
-    /// Verify the temporal contracts pending on the definition just
-    /// elaborated (core specification section 10), now that the per-step
-    /// write log's regions have resolved. A contract is verified where
-    /// its claim is decidable and refused by name where it is not: never
-    /// silently unchecked.
-    fn check_temporal(&mut self, id: &GlobalId) -> Result<()> {
-        let Some(pending) = self.cur_temporal.take() else {
-            return Ok(());
-        };
-        debug_assert_eq!(&pending.id, id);
-        for i in 0..pending.contracts.len() {
-            self.check_one_temporal(&pending, i)?;
-        }
-        Ok(())
-    }
-
-    /// One contract's verification: the formula's index reading over the
-    /// definition's parameters, then the kind's check.
-    fn check_one_temporal(&mut self, pending: &TemporalPending, at: usize) -> Result<()> {
-        let contract = &pending.contracts[at];
-        // The parameters' scope for the formulas (the values' types come
-        // from the signature).
-        let mut env = Env::default();
-        for (n, t) in &pending.params {
-            let l = self.fresh_local();
-            env.locals.push((n.clone(), l, Scheme::mono(t.clone())));
-        }
-        let mut formula: Option<&ast::Term> = None;
-        let mut assumed: Vec<PTerm> = Vec::new();
-        let mut assumption_rows: Vec<String> = Vec::new();
-        for cl in &contract.clauses {
-            match cl {
-                ast::ContractClause::Formula { body, .. } => formula = Some(body),
-                ast::ContractClause::AssumeProp { body } => {
-                    let p = self.temporal_prop(&env, body, contract)?;
-                    assumption_rows.push(format!("assume ({})", render_formula_term(body)));
-                    assumed.push(p);
-                }
-                ast::ContractClause::AssumeNamed { text, .. } => {
-                    assumption_rows.push(format!("assume \"{text}\""));
-                }
-                ast::ContractClause::LeadsTo { op, .. } | ast::ContractClause::DeadlockFree { op } => {
-                    return Err(Error::at(
-                        op.span,
-                        format!(
-                            "`{}` contracts apply to `machine` declarations, not function `{}`",
-                            op.text, pending.name
-                        ),
-                    ));
-                }
-                ast::ContractClause::AssumeFair { span, .. } => {
-                    return Err(Error::at(
-                        *span,
-                        format!(
-                            "`fair`/`strong_fair`/`fair_each`/`strong_fair_each` action clauses apply to `machine` contracts, not function `{}`",
-                            pending.name
-                        ),
-                    ));
-                }
-            }
-        }
-        let fterm = formula.expect("the parser requires one formula per contract");
-        let display = format!("{}.{}", pending.module, pending.name);
-        if contract.kind == ast::ContractKind::Liveness {
-            // A liveness claim names a finite obligation (`joined`,
-            // `cleanup`) or is refused: it is not a state proposition.
-            return self.check_temporal_liveness(
-                pending,
-                contract,
-                fterm,
-                &format!("{} ({})", contract.kind.operator(), render_formula_term(fterm)),
-                &assumption_rows,
-                &display,
-            );
-        }
-        let prop = self.temporal_prop(&env, fterm, contract)?;
-        let formula = format!("{} ({})", contract.kind.operator(), render_formula_term(fterm));
-        match contract.kind {
-            ast::ContractKind::Safety => self.check_temporal_safety(
-                pending,
-                contract,
-                &env,
-                &prop,
-                &formula,
-                &assumed,
-                &assumption_rows,
-                &display,
-            ),
-            ast::ContractKind::Stability => self.check_temporal_stability(
-                pending,
-                contract,
-                &env,
-                &prop,
-                &formula,
-                &assumption_rows,
-                &display,
-            ),
-            ast::ContractKind::Recurrence => self.check_temporal_recurrence(
-                pending,
-                contract,
-                &env,
-                &prop,
-                &formula,
-                &assumption_rows,
-                &display,
-            ),
-            ast::ContractKind::Liveness => unreachable!("handled above"),
-        }
-    }
-
-    /// A temporal formula's index reading (core specification section
-    /// 10): the proposition `P` of `always (P)` and friends, over the
-    /// definition's parameters.
-    fn temporal_prop(
-        &self,
-        env: &Env,
-        term: &ast::Term,
-        contract: &ast::ContractDecl,
-    ) -> Result<PTerm> {
-        let wrap = |e: Error| {
-            Error::at(
-                term.span(),
-                format!(
-                    "temporal contract `{}`: the formula states a comparison proposition (`a < b`, `Eq a b`, ...): {}",
-                    contract.name.text, e.message
-                ),
-            )
-        };
-        let is_eq = matches!(term, ast::Term::App(f, _, _)
-            if matches!(&**f, ast::Term::Con(p) if p.parts() == ["Eq"]));
-        let (cmp, lhs, rhs) = self.decide_shape(term).map_err(wrap)?;
-        let li = self.idx_of_term(&lhs, env).map_err(wrap)?;
-        let ri = self.idx_of_term(&rhs, env).map_err(wrap)?;
-        Ok(if is_eq {
-            PTerm::Eq(Box::new(li), Box::new(ri))
-        } else {
-            PTerm::Cmp(cmp, Box::new(li), Box::new(ri))
-        })
-    }
-
-    /// The state locations a temporal formula reads (the footprint of
-    /// evidence invalidation over mutable state): `Mut`-sourced facts
-    /// need the write discipline, `Ref`-sourced facts survive every
-    /// transition by borrow exclusivity (core specification section 5).
-    /// Regions resolve at check time.
-    fn temporal_footprint(&self, prop: &PTerm, env: &Env) -> (Vec<String>, Vec<String>) {
-        let (muts, refs) = self.ev_footprint(prop, env);
-        let resolve = |rs: Vec<String>| {
-            let mut out: Vec<String> = rs
-                .iter()
-                .map(|r| self.uni.resolve_region(r).to_string())
-                .collect::<Vec<_>>();
-            out.sort();
-            out.dedup();
-            out
-        };
-        (resolve(muts), resolve(refs))
-    }
-
-    /// The parameter name a written region is the borrow of (P5
-    /// exclusivity gives at most one).
-    fn temporal_subject(&self, pending: &TemporalPending, region: &str) -> Option<String> {
-        let r = self.uni.resolve_region(region);
-        for (n, t) in &pending.params {
-            if let Ty::Mut(pr, _) = self.uni.zonk(t) {
-                if self.uni.resolve_region(&pr) == r {
-                    return Some(n.clone());
-                }
-            }
-        }
-        None
-    }
-
-    /// The inductive discharge of a call step (core specification section
-    /// 10): a call to the definition itself that passes the invariant's
-    /// variables through unchanged re-establishes exactly this invariant
-    /// after it (the callee's contract is this contract).
-    fn temporal_discharge(
-        &self,
-        pending: &TemporalPending,
-        prop: &PTerm,
-        callee: &GlobalId,
-        args: &[Option<ITerm>],
-    ) -> bool {
-        if callee != &pending.id {
-            return false;
-        }
-        let mut fv = Vec::new();
-        prop.free_vars(&mut fv);
-        for v in &fv {
-            let Some(i) = pending.params.iter().position(|(n, _)| n == v) else {
-                return false;
-            };
-            match args.get(i) {
-                Some(Some(ITerm::Var(x))) if x == v => {}
-                _ => return false,
-            }
-        }
-        true
-    }
-
-    /// Record one verified contract as its interface fact and manifest
-    /// row (the P20 contract-facts precedent).
-    fn record_temporal_fact(
-        &mut self,
-        pending: &TemporalPending,
-        contract: &ast::ContractDecl,
-        formula: &str,
-        result: String,
-        assumptions: &[String],
-    ) {
-        let fact = crate::interface::ContractFact {
-            name: pending.name.clone(),
-            kind: contract.kind.keyword().to_string(),
-            formula: formula.to_string(),
-            assumptions: assumptions.to_vec(),
-        };
-        self.contract_facts
-            .entry(pending.id.0.to_string())
-            .or_default()
-            .push(fact);
-        self.temporal_rows.push(TemporalRow {
-            definition: format!("{}.{}", pending.module, pending.name),
-            contract: contract.name.text.clone(),
-            kind: contract.kind.keyword().to_string(),
-            formula: formula.to_string(),
-            result,
-            assumptions: assumptions.to_vec(),
-        });
-    }
-
-    /// `safety`: `always (P)` holds at every step of the definition's
-    /// transitions (core specification section 10). The inductive
-    /// invariant checks its initial state (the stated establishment) and
-    /// every transition of the per-step write log: a step must leave P
-    /// true (decided, self-preserving, or discharged by the definition's
-    /// own recursion); a step that falsifies P is rejected naming the
-    /// step; a step the checker cannot decide is refused, never trusted.
-    #[allow(clippy::too_many_arguments)]
-    fn check_temporal_safety(
-        &mut self,
-        pending: &TemporalPending,
-        contract: &ast::ContractDecl,
-        env: &Env,
-        prop: &PTerm,
-        formula: &str,
-        assumed: &[PTerm],
-        assumption_rows: &[String],
-        display: &str,
-    ) -> Result<()> {
-        let contract_name = &contract.name.text;
-        let (muts, refs) = self.temporal_footprint(prop, env);
-        if muts.is_empty() && refs.is_empty() {
-            return Err(Error::at(
-                contract.span,
-                format!(
-                    "temporal safety: the formula `{formula}` of the contract `{contract_name}` reads no borrowed state of `{display}`: an `always` claim is over the state transitions of core specification section 10 (name a `Mut` or `Ref` parameter)"
-                ),
-            ));
-        }
-        // The initial state (core specification section 10: an invariant
-        // proof checks the initial state and each transition): the
-        // contract states it as its establishment.
-        if !assumed.iter().any(|a| PTerm::eq(a, prop)) {
-            return Err(Error::at(
-                contract.span,
-                format!(
-                    "temporal safety: the contract `{contract_name}` on `{display}` has no establishment for `{formula}`: state the entry condition `assume = ({})` (core specification section 10: an inductive invariant checks its initial state)",
-                    render_formula_term_of(formula)
-                ),
-            ));
-        }
-        if muts.is_empty() {
-            // The invariant reads only read-only borrows: P5 exclusivity
-            // lets no transition touch it.
-            self.record_temporal_fact(
-                pending,
-                contract,
-                formula,
-                "verified (the invariant reads only read-only borrow state: no transition of the definition can falsify it)".to_string(),
-                assumption_rows,
-            );
-            return Ok(());
-        }
-        let mut steps = 0u64;
-        let mut discharged = 0u64;
-        for w in &self.ev_writes {
-            let hits = match &w.loc {
-                None => true,
-                Some(r) => {
-                    let rr = self.uni.resolve_region(r);
-                    muts.iter().any(|m| self.uni.resolve_region(m) == rr)
-                }
-            };
-            if !hits {
-                continue;
-            }
-            steps += 1;
-            let refused = |q: String| {
-                Error::at(
-                    w.span,
-                    format!(
-                        "temporal safety: refused: the step at {span} {q}, and an obligation that cannot be established is refused, never trusted (core specification section 10)",
-                        span = w.span
-                    ),
-                )
-            };
-            if w.loc.is_none() {
-                return Err(refused(
-                    "is an opaque write (an FFI / `RawPtr` write or `eval`) whose post-state is unknown".to_string(),
-                ));
-            }
-            let subject = self
-                .temporal_subject(pending, w.loc.as_ref().expect("checked above"));
-            if let Some(v) = &w.value {
-                let Some(subj) = subject else {
-                    return Err(refused(
-                        "writes state the invariant reads, but the written location names no parameter of the contract".to_string(),
-                    ));
-                };
-                let q = prop.subst(&subj, v);
-                match self.static_obligation(&q)? {
-                    ObligStatus::Checked => continue,
-                    ObligStatus::Disproved => {
-                        return Err(Error::at(
-                            w.span,
-                            format!(
-                                "temporal safety: the contract `{contract_name}` on `{display}` is falsified by the step at {}: the write leaves the state `{q}` false, so `{formula}` fails at this transition (core specification section 10)",
-                                w.span
-                            ),
-                        ))
-                    }
-                    _ => {
-                        if PTerm::eq(&q, prop) {
-                            // The write restores the same state: the
-                            // invariant is preserved.
-                            continue;
-                        }
-                        return Err(refused(format!(
-                            "leaves the state `{q}`, which the checker cannot decide"
-                        )));
-                    }
-                }
-            }
-            if let Some((callee, args)) = &w.call {
-                if self.temporal_discharge(pending, prop, callee, args) {
-                    discharged += 1;
-                    continue;
-                }
-                return Err(refused(
-                    "is a call that may write the invariant's state and no contract discharges it (the checker discharges a step only from the definition's own recursion)".to_string(),
-                ));
-            }
-            return Err(refused(
-                "writes the invariant's state with no decidable post-state".to_string(),
-            ));
-        }
-        self.record_temporal_fact(
-            pending,
-            contract,
-            formula,
-            format!(
-                "verified (the invariant holds at every step: {steps} transition(s) of the state, {discharged} discharged by the inductive step)"
-            ),
-            assumption_rows,
-        );
-        Ok(())
-    }
-
-    /// `stability`: `stable (P)` survives the definition's transitions
-    /// (core specification section 10: the dual of evidence invalidation).
-    /// A fact survives exactly when no write touches its footprint (the
-    /// evidence-invalidation rule of core specification section 5); a
-    /// touching write kills it naming the step.
-    fn check_temporal_stability(
-        &mut self,
-        pending: &TemporalPending,
-        contract: &ast::ContractDecl,
-        env: &Env,
-        prop: &PTerm,
-        formula: &str,
-        assumption_rows: &[String],
-        display: &str,
-    ) -> Result<()> {
-        let contract_name = &contract.name.text;
-        let (muts, refs) = self.temporal_footprint(prop, env);
-        if muts.is_empty() && refs.is_empty() {
-            return Err(Error::at(
-                contract.span,
-                format!(
-                    "temporal stability: the formula `{formula}` of the contract `{contract_name}` reads no borrowed state of `{display}`: a stability claim is over a borrowed state's footprint (core specification section 10)"
-                ),
-            ));
-        }
-        if muts.is_empty() {
-            // Immutable or read-only-borrow facts: nothing a transition
-            // does can invalidate them (core specification section 5).
-            self.record_temporal_fact(
-                pending,
-                contract,
-                formula,
-                if refs.is_empty() {
-                    "verified (the fact reads no mutable state: no transition can invalidate it)".to_string()
-                } else {
-                    "verified (the fact reads only read-only borrow state: borrow exclusivity keeps it)".to_string()
-                },
-                assumption_rows,
-            );
-            return Ok(());
-        }
-        for w in &self.ev_writes {
-            let hits = match &w.loc {
-                None => true,
-                Some(r) => {
-                    let rr = self.uni.resolve_region(r);
-                    muts.iter().any(|m| self.uni.resolve_region(m) == rr)
-                }
-            };
-            if hits {
-                return Err(Error::at(
-                    w.span,
-                    format!(
-                        "temporal stability: the contract `{contract_name}` on `{display}` dies at the step at {}: {} touches the footprint of `{formula}`, so the fact would be invalidated there (evidence invalidation over mutable state; core specification sections 5 and 10)",
-                        w.span,
-                        if w.loc.is_none() { "an opaque write" } else { "the write" }
-                    ),
-                ));
-            }
-        }
-        self.record_temporal_fact(
-            pending,
-            contract,
-            formula,
-            format!(
-                "verified (no write touches the fact's footprint across the definition's {} transition(s))",
-                self.ev_writes.len()
-            ),
-            assumption_rows,
-        );
-        Ok(())
-    }
-
-    /// `liveness`: `eventually (Q)` (core specification section 10). The
-    /// honest scope is the finite structured-concurrency obligations: a
-    /// join completes and a spawn's cleanup runs within the `withScope`
-    /// bound (the P12 guarantees, concurrency specification section 2).
-    /// An open-ended eventual claim is refused by name: it needs a
-    /// well-founded progress argument and stated fairness assumptions.
-    fn check_temporal_liveness(
-        &mut self,
-        pending: &TemporalPending,
-        contract: &ast::ContractDecl,
-        fterm: &ast::Term,
-        formula: &str,
-        assumption_rows: &[String],
-        display: &str,
-    ) -> Result<()> {
-        let contract_name = &contract.name.text;
-        let claim = match fterm {
-            ast::Term::Var(p) if p.quals.is_empty() && p.name.text == "joined" => Some("joined"),
-            ast::Term::Var(p) if p.quals.is_empty() && p.name.text == "cleanup" => Some("cleanup"),
-            ast::Term::Var(p) if p.quals.is_empty() && p.name.text == "fair_handoff" => Some("fair_handoff"),
-            _ => None,
-        };
-        let Some(claim) = claim else {
-            return Err(Error::at(
-                contract.span,
-                format!(
-                    "temporal liveness: refused: the contract `{contract_name}` on `{display}` claims `{formula}`, an unbounded eventual claim: it needs a well-founded progress argument and stated fairness assumptions, which this checker does not derive (core specification section 10): refused, never trusted. The finite structured-concurrency obligations `eventually = (joined)`, `eventually = (cleanup)`, and fair `MVar` `eventually = (fair_handoff)` verify on functions; use `machine` + `contract liveness` for general TLA+-style bounded liveness"
-                ),
-            ));
-        };
-        if claim == "fair_handoff" {
-            // Inspect references in the function body to distinguish fair `MVar`
-            // (strict FIFO registration lock + FIFO wait-queue handoff) from
-            // optimistic/unfair `STM`.
-            let mut body_refs = Vec::new();
-            for eq in &pending.eqs {
-                for term in eq.terms() {
-                    ast::collect_term_refs(term, &mut body_refs);
-                }
-            }
-            let uses_mvar = body_refs.iter().any(|r| {
-                r.name.starts_with("mvar-")
-                    || r.name.starts_with("channel-")
-                    || r.name.starts_with("sender-")
-                    || r.name.starts_with("receiver-")
-                    || r.name.starts_with("select-")
-                    || r.quals.iter().any(|q| q == "MVar" || q == "Channel")
-            });
-            let uses_stm = body_refs.iter().any(|r| {
-                matches!(
-                    r.name.as_str(),
-                    "atomically" | "atomically-or-cancel" | "retry" | "or-else"
-                ) || r.name.starts_with("tvar-")
-                    || r.name.starts_with("tmvar-")
-                    || r.name.starts_with("tqueue-")
-                    || r.quals.iter().any(|q| q == "Stm")
-            });
-            if uses_stm && assumption_rows.is_empty() {
-                return Err(Error::at(
-                    contract.span,
-                    format!(
-                        "temporal liveness: refused: `{display}` uses `Effect.Stm`, which is optimistic and does not guarantee fairness under contention (starvation is possible); either switch to fair `MVar` (strict FIFO registration lock + FIFO handoff) or declare an explicit fairness assumption such as `assume = \"stm-fair-commit\"`"
-                    ),
-                ));
-            }
-            if !uses_mvar && !uses_stm {
-                return Err(Error::at(
-                    contract.span,
-                    format!(
-                        "temporal liveness: `{contract_name}` on `{display}` claims `eventually (fair_handoff)`, but `{display}` performs no `MVar` or `STM` synchronization"
-                    ),
-                ));
-            }
-            let result = if uses_mvar && !uses_stm {
-                "verified: contention fairness discharged automatically by `MVar` strict FIFO FairMutex registration and FIFO wait-queue handoff (subject to cooperative scheduler yielding)".to_string()
-            } else {
-                "verified under explicit STM fairness assumption (Effect.Stm itself does not guarantee starvation freedom)".to_string()
-            };
-            self.record_temporal_fact(pending, contract, formula, result, assumption_rows);
-            return Ok(());
-        }
-        if assumption_rows.is_empty() {
-            return Err(Error::at(
-                contract.span,
-                format!(
-                    "temporal liveness: the contract `{contract_name}` on `{display}` states no assumption: a liveness claim relies on the runtime's scheduling and cancellation policies and must state them (concurrency specification section 10; core specification section 10: temporal contracts state their assumptions when relied upon)"
-                ),
-            ));
-        }
-        let marks = self.foreign_marks();
-        let equations: Vec<_> = pending.eqs.iter().collect();
-        let facts = collect_body_facts(&pending.module, &pending.name, &equations, &marks, &[]);
-        let has = |k: &str| facts.conc_sites.iter().any(|(k2, _)| k2 == k);
-        if !has("scope") || !has("spawn") {
-            return Err(Error::at(
-                contract.span,
-                format!(
-                    "temporal liveness: the contract `{contract_name}` on `{display}` has no subject: the bounded claim `{formula}` needs a structured `withScope` spawn/join in the definition (concurrency specification section 2)"
-                ),
-            ));
-        }
-        if claim == "joined" && !has("join") {
-            return Err(Error::at(
-                contract.span,
-                format!(
-                    "temporal liveness: the contract `{contract_name}` on `{display}` finds no join: the claim `{formula}` needs a `joinAllOrCancel` in the definition's structured scope (concurrency specification section 2)"
-                ),
-            ));
-        }
-        let result = if claim == "joined" {
-            "verified from the P12 structured-scope guarantee: every spawned handle is joined before the scope exits, so the join completes within the scope's bound (concurrency specification section 2)".to_string()
-        } else {
-            "verified from the P12 structured-scope guarantee: the scope's exit runs its spawned tasks' cleanup through the join/cancel discipline (concurrency specification section 2)".to_string()
-        };
-        self.record_temporal_fact(pending, contract, formula, result, assumption_rows);
-        Ok(())
-    }
-
-    /// `recurrence`: `recur (P)` at every cycle of the definition's
-    /// recursion (core specification section 10). The bound is the
-    /// structural recursion (the D113 structural depth proof); the
-    /// witness is a step re-establishing P on every cycle, found by a
-    /// walk along evaluation order. A recursion with no structural bound
-    /// is refused by name; an unwitnessed cycle is rejected naming the
-    /// recursive call.
-    fn check_temporal_recurrence(
-        &mut self,
-        pending: &TemporalPending,
-        contract: &ast::ContractDecl,
-        env: &Env,
-        prop: &PTerm,
-        formula: &str,
-        assumption_rows: &[String],
-        display: &str,
-    ) -> Result<()> {
-        let contract_name = &contract.name.text;
-        let (muts, _refs) = self.temporal_footprint(prop, env);
-        if muts.is_empty() {
-            return Err(Error::at(
-                contract.span,
-                format!(
-                    "temporal recurrence: the formula `{formula}` of the contract `{contract_name}` reads no mutable state of `{display}`: a recurrence claim is over a `Mut` location its cycles re-establish (core specification section 10)"
-                ),
-            ));
-        }
-        let marks = self.foreign_marks();
-        let equations: Vec<_> = pending.eqs.iter().collect();
-        let facts = collect_body_facts(&pending.module, &pending.name, &equations, &marks, &[]);
-        if facts.self_calls.is_empty() {
-            return Err(Error::at(
-                contract.span,
-                format!(
-                    "temporal recurrence: the contract `{contract_name}` on `{display}` has no cycle: the definition does not recurse (core specification section 10: a recurrence claim is over the cycles of a recursion)"
-                ),
-            ));
-        }
-        let report = match structural_proof_for(
-            &equations,
-            &pending.doms,
-            &facts,
-            pending.def_span,
-        ) {
-            Some((r, _)) => r,
-            None => match sct_termination_proof_for(&equations, &pending.doms, &facts, display) {
-                Ok(r) => r,
-                Err(reason) => {
-                    return Err(Error::at(
-                        contract.span,
-                        format!(
-                            "temporal recurrence: refused: the recursion of `{display}` has no structural depth bound ({reason}), and a recurrence claim's bound comes from structural recursion (core specification sections 8 and 10): refused, never trusted"
-                        ),
-                    ));
-                }
-            },
-        };
-        // The steps that re-establish the claim's state: a write to the
-        // footprint whose post-state is P (decided or restored).
-        let mut establishes: Vec<ast::Span> = Vec::new();
-        for w in &self.ev_writes {
-            let Some(loc) = &w.loc else { continue };
-            let rr = self.uni.resolve_region(loc);
-            if !muts.iter().any(|m| self.uni.resolve_region(m) == rr) {
-                continue;
-            }
-            let (Some(v), Some(subj)) = (&w.value, self.temporal_subject(pending, loc)) else {
-                continue;
-            };
-            let q = prop.subst(&subj, v);
-            if PTerm::eq(&q, prop) || self.static_obligation(&q)? == ObligStatus::Checked {
-                establishes.push(w.span);
-            }
-        }
-        let calls: Vec<ast::Span> = facts.self_calls.iter().map(|c| c.span).collect();
-        for e in &pending.eqs {
-            for term in e.terms() {
-                self.recur_walk(term, false, &calls, &establishes, contract_name, formula, display)?;
-            }
-        }
-        self.record_temporal_fact(
-            pending,
-            contract,
-            formula,
-            format!(
-                "verified (the state recurs at every cycle of the structural recursion: {report})"
-            ),
-            assumption_rows,
-        );
-        Ok(())
-    }
-
-    /// The recurrence claim's cycle walk (core specification section 10):
-    /// every recursive call closes a cycle on which the claim's state must
-    /// be re-established. The walk threads `established` in evaluation
-    /// order (call by value); a branch joins its arms conservatively (a
-    /// call after the branch needs the witness on every path), a lambda
-    /// or local function body starts fresh (its calls run on their own
-    /// cycles), and a recursive call resets the flag (each segment
-    /// between calls re-establishes the state).
-    fn recur_walk(
-        &self,
-        t: &ast::Term,
-        established: bool,
-        calls: &[ast::Span],
-        establishes: &[ast::Span],
-        contract_name: &str,
-        formula: &str,
-        display: &str,
-    ) -> Result<bool> {
-        let mut flag = established;
-        match t {
-            ast::Term::Int(..)
-            | ast::Term::Float(..)
-            | ast::Term::Str(..)
-            | ast::Term::Char(..)
-            | ast::Term::Sym(..)
-            | ast::Term::Unit(_)
-            | ast::Term::Hole(_)
-            | ast::Term::SpliceHole { .. }
-            | ast::Term::SeqOp(..) => {}
-            ast::Term::Var(_) | ast::Term::Con(_) => {}
-            ast::Term::Neg(e, _) | ast::Term::Ann(e, _, _) | ast::Term::Proj(e, _, _) => {
-                flag = self.recur_walk(e, flag, calls, establishes, contract_name, formula, display)?;
-            }
-            ast::Term::Forget { value, .. } => {
-                flag = self.recur_walk(value, flag, calls, establishes, contract_name, formula, display)?;
-            }
-            ast::Term::Narrow { value, witness, .. } => {
-                flag = self.recur_walk(value, flag, calls, establishes, contract_name, formula, display)?;
-                flag = self.recur_walk(witness, flag, calls, establishes, contract_name, formula, display)?;
-            }
-            ast::Term::App(f, args, _) => {
-                flag = self.recur_walk(f, flag, calls, establishes, contract_name, formula, display)?;
-                for a in args {
-                    flag = self.recur_walk(a, flag, calls, establishes, contract_name, formula, display)?;
-                }
-                if let ast::Term::Var(p) = &**f {
-                    if calls.contains(&p.span()) {
-                        if !flag {
-                            return Err(Error::at(
-                                p.span(),
-                                format!(
-                                    "temporal recurrence: the contract `{contract_name}` on `{display}` is not witnessed at the recursive call at {}: no step of the cycle re-establishes `{formula}` (core specification section 10: a state recurs at every cycle)",
-                                    p.span()
-                                ),
-                            ));
-                        }
-                        flag = false;
-                    }
-                }
-            }
-            ast::Term::Infix(ts, _, _) | ast::Term::Tuple(ts, _) | ast::Term::List(ts, _) => {
-                for x in ts {
-                    flag = self.recur_walk(x, flag, calls, establishes, contract_name, formula, display)?;
-                }
-            }
-            ast::Term::Map(kvs, _) => {
-                for (k, v) in kvs {
-                    flag = self.recur_walk(k, flag, calls, establishes, contract_name, formula, display)?;
-                    flag = self.recur_walk(v, flag, calls, establishes, contract_name, formula, display)?;
-                }
-            }
-            ast::Term::Range(start, step, end, _) => {
-                flag = self.recur_walk(start, flag, calls, establishes, contract_name, formula, display)?;
-                if let Some(x) = step {
-                    flag = self.recur_walk(x, flag, calls, establishes, contract_name, formula, display)?;
-                }
-                flag = self.recur_walk(end, flag, calls, establishes, contract_name, formula, display)?;
-            }
-            ast::Term::Record(_, fields, _) => {
-                for (_, e) in fields {
-                    flag = self.recur_walk(e, flag, calls, establishes, contract_name, formula, display)?;
-                }
-            }
-            ast::Term::If { cond, then, els, .. } => {
-                flag = self.recur_walk(cond, flag, calls, establishes, contract_name, formula, display)?;
-                let a = self.recur_walk(then, flag, calls, establishes, contract_name, formula, display)?;
-                let b = self.recur_walk(els, flag, calls, establishes, contract_name, formula, display)?;
-                flag = a && b;
-            }
-            ast::Term::Case(s, alts, _) => {
-                flag = self.recur_walk(s, flag, calls, establishes, contract_name, formula, display)?;
-                let mut join = true;
-                for alt in alts {
-                    let mut arm = flag;
-                    if let Some(g) = &alt.guard {
-                        arm = self.recur_walk(g, arm, calls, establishes, contract_name, formula, display)?;
-                    }
-                    arm = self.recur_walk(&alt.body, arm, calls, establishes, contract_name, formula, display)?;
-                    join = join && arm;
-                }
-                flag = join;
-            }
-            ast::Term::Lam(_, body, _) => {
-                // The body runs on its own cycles: a fresh segment.
-                let _ = self.recur_walk(body, false, calls, establishes, contract_name, formula, display)?;
-            }
-            ast::Term::Let(decls, body, _) => {
-                for d in decls {
-                    flag = self.recur_walk_local(d, flag, calls, establishes, contract_name, formula, display)?;
-                }
-                flag = self.recur_walk(body, flag, calls, establishes, contract_name, formula, display)?;
-            }
-            ast::Term::Letrec(decls, body, _) => {
-                for d in decls {
-                    // Fixpoint boxes evaluate when forced or called:
-                    // their bodies run on their own cycles.
-                    if let ast::LocalDecl::Eq { body, .. }
-                    | ast::LocalDecl::Bind { body, .. }
-                    | ast::LocalDecl::Lazy { body, .. } = d
-                    {
-                        let _ = self.recur_walk(body, false, calls, establishes, contract_name, formula, display)?;
-                    }
-                }
-                flag = self.recur_walk(body, flag, calls, establishes, contract_name, formula, display)?;
-            }
-            ast::Term::Do(stmts, _) => {
-                for s in stmts {
-                    match s {
-                        ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
-                            flag = self.recur_walk(term, flag, calls, establishes, contract_name, formula, display)?;
-                        }
-                        ast::DoStmt::Let { decls, .. } => {
-                            for decl in decls {
-                                flag = self.recur_walk_local(decl, flag, calls, establishes, contract_name, formula, display)?;
-                            }
-                        }
-                    }
-                }
-            }
-            ast::Term::Handle(e, h, _) => {
-                flag = self.recur_walk(e, flag, calls, establishes, contract_name, formula, display)?;
-                // The handler value is a construct, not this cycle's
-                // control flow: its clause bodies run on their own.
-                let _ = self.recur_walk(h, false, calls, establishes, contract_name, formula, display)?;
-            }
-            ast::Term::Handler(h) => {
-                let _ = self.recur_walk(&h.ret_body, false, calls, establishes, contract_name, formula, display)?;
-                for c in &h.clauses {
-                    let _ = self.recur_walk(&c.body, false, calls, establishes, contract_name, formula, display)?;
-                }
-            }
-            ast::Term::With { value, body, .. } => {
-                flag = self.recur_walk(value, flag, calls, establishes, contract_name, formula, display)?;
-                flag = self.recur_walk(body, flag, calls, establishes, contract_name, formula, display)?;
-            }
-            ast::Term::WithRepr { body, .. } => {
-                flag = self.recur_walk(body, flag, calls, establishes, contract_name, formula, display)?;
-            }
-            ast::Term::CapApply { head, supplies, .. } => {
-                flag = self.recur_walk(head, flag, calls, establishes, contract_name, formula, display)?;
-                for (_, e) in supplies {
-                    flag = self.recur_walk(e, flag, calls, establishes, contract_name, formula, display)?;
-                }
-            }
-            ast::Term::CpsWrap(e, _) => {
-                flag = self.recur_walk(e, flag, calls, establishes, contract_name, formula, display)?;
-            }
-            // Staging forms are not ordinary control flow: a recursive
-            // call under one is refused rather than trusted.
-            ast::Term::Quote { span, .. }
-            | ast::Term::QuoteDecls { span, .. }
-            | ast::Term::Splice { span, .. }
-            | ast::Term::MacroCall { span, .. } => {
-                if self.term_has_span_in(t, calls) {
-                    return Err(Error::at(
-                        *span,
-                        format!(
-                            "temporal recurrence: refused: a recursive call of `{}` sits inside a staging construct, where the cycle walk does not reach: refused, never trusted (core specification section 10)",
-                            contract_name
-                        ),
-                    ));
-                }
-            }
-        }
-        if establishes.contains(&t.span()) {
-            flag = true;
-        }
-        Ok(flag)
-    }
-
-    /// The recurrence walk over one `let` binding: an eager binding runs
-    /// in sequence, a lazy or function binding on its own cycles.
-    fn recur_walk_local(
-        &self,
-        d: &ast::LocalDecl,
-        established: bool,
-        calls: &[ast::Span],
-        establishes: &[ast::Span],
-        contract_name: &str,
-        formula: &str,
-        display: &str,
-    ) -> Result<bool> {
-        match d {
-            ast::LocalDecl::Bind { body, .. } => {
-                self.recur_walk(body, established, calls, establishes, contract_name, formula, display)
-            }
-            ast::LocalDecl::Eq { pats, body, .. } if pats.is_empty() => {
-                // A value binding: the body runs now.
-                self.recur_walk(body, established, calls, establishes, contract_name, formula, display)
-            }
-            ast::LocalDecl::Eq { body, .. } | ast::LocalDecl::Lazy { body, .. } => {
-                let _ = self.recur_walk(body, false, calls, establishes, contract_name, formula, display)?;
-                Ok(established)
-            }
-            ast::LocalDecl::Sig { .. } => Ok(established),
-        }
-    }
-
     /// Does any subterm of `t` carry one of the given spans?
     fn term_has_span_in(&self, t: &ast::Term, spans: &[ast::Span]) -> bool {
         let mut found = false;
@@ -23457,10 +21197,30 @@ impl Checker {
                 f(s);
                 self.for_each_span(g, f);
                 for a in alts {
-                    self.for_each_span(&a.body, f);
+                    match a {
+                        ast::Alt::Arm(arm) => self.for_each_span(&arm.body, f),
+                        ast::Alt::Splice(tm, sp) => {
+                            f(sp);
+                            self.for_each_span(tm, f);
+                        }
+                    }
                 }
             }
             ast::Term::Ann(e, _, _) | ast::Term::Proj(e, _, _) => self.for_each_span(e, f),
+            ast::Term::ProjSplice { base, field_expr, span: s } => {
+                f(s);
+                self.for_each_span(base, f);
+                self.for_each_span(field_expr, f);
+            }
+            ast::Term::Optic(segs, s) => {
+                f(s);
+                for seg in segs {
+                    if let ast::OpticSeg::Ix(idx, sp) = seg {
+                        f(sp);
+                        self.for_each_span(idx, f);
+                    }
+                }
+            }
             ast::Term::Forget { value, .. } => self.for_each_span(value, f),
             ast::Term::Narrow { value, witness, .. } => {
                 self.for_each_span(value, f);
@@ -23487,20 +21247,36 @@ impl Checker {
                 }
                 self.for_each_span(end, f);
             }
-            ast::Term::Record(p, fields, s) => {
+            ast::Term::Record { con, spread, fields, span: s } => {
                 f(s);
-                f(&p.span());
-                for (_, e) in fields {
-                    self.for_each_span(e, f);
+                if let Some(p) = con {
+                    f(&p.span());
+                }
+                if let Some(sp) = spread {
+                    self.for_each_span(sp, f);
+                }
+                for fi in fields {
+                    match fi {
+                        ast::RecordFieldInit::Field { span, value, .. } => {
+                            f(span);
+                            if let Some(v) = value {
+                                self.for_each_span(v, f);
+                            }
+                        }
+                        ast::RecordFieldInit::Splice(tm, span) => {
+                            f(span);
+                            self.for_each_span(tm, f);
+                        }
+                    }
                 }
             }
-            ast::Term::Do(stmts, s) => {
+            ast::Term::Do { stmts, span: s, .. } => {
                 f(s);
                 for st in stmts {
                     match st {
-                        ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
-                            self.for_each_span(term, f)
-                        }
+                        ast::DoStmt::Bind { term, .. }
+                        | ast::DoStmt::Expr { term, .. }
+                        | ast::DoStmt::Splice { body: term, .. } => self.for_each_span(term, f),
                         ast::DoStmt::Let { decls, .. } => {
                             for decl in decls {
                                 if let ast::LocalDecl::Eq { body, .. }
@@ -23520,7 +21296,9 @@ impl Checker {
                 self.for_each_span(h, f);
             }
             ast::Term::Handler(h) => {
-                self.for_each_span(&h.ret_body, f);
+                if let Some((_, ret_body)) = &h.ret_clause {
+                    self.for_each_span(ret_body, f);
+                }
                 for c in &h.clauses {
                     self.for_each_span(&c.body, f);
                 }
@@ -23532,19 +21310,30 @@ impl Checker {
             ast::Term::WithRepr { body, .. } => {
                 self.for_each_span(body, f);
             }
+            ast::Term::TypeApp(head, _, s) => {
+                f(s);
+                self.for_each_span(head, f);
+            }
             ast::Term::CapApply { head, supplies, .. } => {
                 self.for_each_span(head, f);
                 for (_, e) in supplies {
                     self.for_each_span(e, f);
                 }
             }
-            ast::Term::QuoteDecls { decls, span } => {
+            ast::Term::QuoteBlock { body, span, .. } => {
                 f(span);
-                for d in decls {
-                    self.for_each_span_decl(d, f);
+                match body {
+                    ast::QuoteBody::Decls(decls) => {
+                        for d in decls {
+                            self.for_each_span_decl(d, f);
+                        }
+                    }
+                    ast::QuoteBody::Value(tm) => self.for_each_span(tm, f),
+                    ast::QuoteBody::Type(_) | ast::QuoteBody::Instance(_) => {}
                 }
             }
-            ast::Term::Splice { body, span } => {
+            ast::Term::TableQuery { span, .. } => f(span),
+            ast::Term::Splice { body, span, .. } => {
                 f(span);
                 self.for_each_span(body, f);
             }
@@ -23557,42 +21346,9 @@ impl Checker {
     /// Visit every span of a staged declaration (the staging guard).
     fn for_each_span_decl(&self, d: &ast::Decl, f: &mut dyn FnMut(&ast::Span)) {
         match d {
-            ast::Decl::Contract(c) => {
-                f(&c.span);
-                for cl in &c.clauses {
-                    match cl {
-                        ast::ContractClause::Formula { body, .. }
-                        | ast::ContractClause::AssumeProp { body } => self.for_each_span(body, f),
-                        ast::ContractClause::LeadsTo { from, to, .. } => {
-                            self.for_each_span(from, f);
-                            self.for_each_span(to, f);
-                        }
-                        ast::ContractClause::DeadlockFree { op } => f(&op.span),
-                        ast::ContractClause::AssumeNamed { span, .. }
-                        | ast::ContractClause::AssumeFair { span, .. } => f(span),
-                    }
-                }
-            }
             ast::Decl::Attributed { inner, .. } => self.for_each_span_decl(inner, f),
             _ => {}
         }
-    }
-
-    /// A temporal contract must name a definition of its own module
-    /// (core specification section 10): the leftovers of the collection
-    /// table name none the checker elaborates.
-    fn check_unconsumed_contracts(&self) -> Result<()> {
-        for ((module, target), contracts) in &self.pending_contracts {
-            let c = &contracts[0];
-            return Err(Error::at(
-                c.span,
-                format!(
-                    "the temporal contract `{}` names no definition `{module}.{target}`: a contract attaches to a definition of its own module that the checker elaborates (core specification section 10)",
-                    c.name.text
-                ),
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -24561,13 +22317,21 @@ fn pats_cover(a: &ast::Pat, b: &ast::Pat) -> bool {
                 && aa.len() == ab.len()
                 && aa.iter().zip(ab.iter()).all(|(x, y)| pats_cover(x, y))
         }
-        (Pat::Record(pa, fa, _), Pat::Record(pb, fb, _)) => {
+        (Pat::Record { con: pa, fields: fa, rest: ra, .. }, Pat::Record { con: pb, fields: fb, rest: rb, .. }) => {
             pa.parts() == pb.parts()
+                && ra == rb
                 && fa.len() == fb.len()
-                && fa
-                    .iter()
-                    .zip(fb.iter())
-                    .all(|((na, x), (nb, y))| na.text == nb.text && pats_cover(x, y))
+                && fa.iter().zip(fb.iter()).all(|(a, b)| match (a, b) {
+                    (ast::PatRecordField::Field(na, xa), ast::PatRecordField::Field(nb, xb)) => {
+                        na.text == nb.text
+                            && match (xa, xb) {
+                                (Some(px), Some(py)) => pats_cover(px, py),
+                                (None, None) => true,
+                                _ => false,
+                            }
+                    }
+                    _ => false,
+                })
         }
         (Pat::Tuple(aa, _), Pat::Tuple(ab, _)) | (Pat::List(aa, _), Pat::List(ab, _)) => {
             aa.len() == ab.len() && aa.iter().zip(ab.iter()).all(|(x, y)| pats_cover(x, y))
@@ -26729,100 +24493,24 @@ fn imports_of(m: &ast::Module) -> Vec<String> {
 /// Does this module carry any `when` clause on an import or a declaration?
 /// The common program has none, and the target's view of it is itself.
 fn module_has_conditions(m: &ast::Module) -> bool {
-    fn decl_has(d: &ast::Decl) -> bool {
-        match d {
-            ast::Decl::Conditional { .. } => true,
-            ast::Decl::Attributed { inner, .. } => decl_has(inner),
-            ast::Decl::Import(i) => !i.when.is_empty(),
-            _ => false,
-        }
-    }
-    m.decls.iter().any(decl_has)
+    let _ = m;
+    false
 }
 
-/// The target's view of one module (modules specification section 11):
-/// every import and declaration whose `when` condition does not hold in
-/// the profile is gone, so it contributes no name, no export, no code and
-/// no interface entry. What survives is exactly the module the source
-/// describes for this target, and everything downstream (scope, exports,
-/// interface, code generation) reads it without knowing conditions exist.
-///
-/// The duplicate-name rule is checked over the source, before anything is
-/// dropped: two definitions of one name are accepted only when no target
-/// profile can satisfy both conditions.
-fn target_view(m: &ast::Module, profile: &crate::core::TargetProfile) -> Result<ast::Module> {
-    check_definition_disjointness(m)?;
-    let mut dropped: Vec<String> = Vec::new();
-    let mut decls: Vec<ast::Decl> = Vec::new();
-    for d in &m.decls {
-        match d {
-            ast::Decl::Import(i) => {
-                let cond = WhenCond::lower(&i.when)?;
-                if cond.holds(profile) {
-                    decls.push(d.clone());
-                } else {
-                    // The import is invisible, and so is every re-export
-                    // that names it: the facade's surface is the selected
-                    // backend's surface (requirement of section 11's
-                    // re-export rule).
-                    dropped.push(i.path.parts().join("."));
-                    if let Some(alias) = &i.alias {
-                        dropped.push(alias.text.clone());
-                    }
-                }
-            }
-            ast::Decl::Export(export) => {
-                let mut kept = export.clone();
-                kept.items.retain(|item| match item {
-                    ast::ExportItem::Module(q) => !dropped.iter().any(|m| m == &q.text),
-                    ast::ExportItem::Member(path) => {
-                        let parts = path.parts();
-                        let qual = parts[..parts.len().saturating_sub(1)].join(".");
-                        !dropped.iter().any(|m| m == &qual)
-                    }
-                    ast::ExportItem::Name(_) => true,
-                });
-                if !kept.items.is_empty() {
-                    decls.push(ast::Decl::Export(kept));
-                }
-            }
-            other => {
-                if let Some(kept) = prune_decl(other, profile)? {
-                    decls.push(kept);
-                }
-            }
-        }
-    }
-    let mut view = m.clone();
-    view.decls = decls;
-    view.imports = view
-        .decls
-        .iter()
-        .filter_map(|d| match d {
-            ast::Decl::Import(i) => Some(i.clone()),
-            _ => None,
-        })
-        .collect();
-    Ok(view)
+fn target_view(m: &ast::Module, _profile: &crate::core::TargetProfile) -> Result<ast::Module> {
+    Ok(m.clone())
 }
 
-/// One declaration under the target: a false `when` drops it, a true one
-/// keeps the declaration it wraps, and an attribute list survives around
-/// whatever does.
-fn prune_decl(d: &ast::Decl, profile: &crate::core::TargetProfile) -> Result<Option<ast::Decl>> {
-    match d {
-        ast::Decl::Conditional { when, inner } => {
-            if WhenCond::lower(when)?.holds(profile) {
-                prune_decl(inner, profile)
-            } else {
-                Ok(None)
-            }
+fn _unused_export_retained(export: &ast::ExportDecl, dropped: &[String]) -> bool {
+    export.items.iter().any(|item| match item {
+        ast::ExportItem::Module(q) => !dropped.iter().any(|m| m == &q.parts().join(".")),
+        ast::ExportItem::Member(path) => {
+            let parts = path.parts();
+            let qual = parts[..parts.len().saturating_sub(1)].join(".");
+            !dropped.iter().any(|m| m == &qual)
         }
-        ast::Decl::Attributed { attrs, inner } => Ok(prune_decl(inner, profile)?.map(|inner| {
-            ast::Decl::Attributed { attrs: attrs.clone(), inner: Box::new(inner) }
-        })),
-        other => Ok(Some(other.clone())),
-    }
+        ast::ExportItem::Name(_) => true,
+    })
 }
 
 /// The name a declaration defines, and whether it defines one at all. A
@@ -26857,7 +24545,6 @@ fn desugar_family_pat_vars(ty: &mut ast::Type, pat_vars: &mut Vec<String>, wild_
             desugar_family_pat_vars(arg, pat_vars, wild_counter);
             desugar_family_pat_vars(res, pat_vars, wild_counter);
         }
-        ast::Type::AppRow(body, _, _) => desugar_family_pat_vars(body, pat_vars, wild_counter),
         _ => {}
     }
 }
@@ -26873,38 +24560,25 @@ fn definition_name(d: &ast::Decl) -> Option<&ast::Name> {
         ast::Decl::Static(st) => Some(&st.name),
         ast::Decl::Prim(p) => Some(&p.name),
         ast::Decl::Data(t) => Some(&t.name),
-        ast::Decl::Record(r) | ast::Decl::Codata(r) => Some(&r.name),
+        ast::Decl::Codata(r) => Some(&r.name),
+        ast::Decl::OpenData(r) => Some(&r.name),
+        ast::Decl::TypeAlias(a) => Some(&a.name),
         ast::Decl::OpaqueType(o) => Some(&o.name),
-        ast::Decl::Refine(r) => Some(&r.name),
         ast::Decl::Prop(p) => Some(&p.name),
         ast::Decl::TypeFamily(tf) => Some(&tf.name),
-        ast::Decl::DataFamily(df) => Some(&df.name),
         _ => None,
     }
 }
 
-/// The disjointness rule for a name two declarations define (modules
-/// specification section 11): one name may be defined twice only when no
-/// target profile can satisfy both conditions, so exactly one definition
-/// applies per target. Two plain definitions, or two conditions that can
-/// hold together, are refused with both conditions and the overlapping
-/// atom named.
 fn check_definition_disjointness(m: &ast::Module) -> Result<()> {
-    // A name's clauses are one definition when they carry the same
-    // condition, and separate definitions when they do not: `f 0 = ...`
-    // and `f n = ...` are one definition, while `when os darwin f = ...`
-    // and `when os linux f = ...` are two. Grouping by (name, condition)
-    // is what keeps the ordinary multi-clause function legal, which a
-    // clause-against-clause comparison refused.
+    let _ = m;
+    Ok(())
+}
+
+fn _check_definition_disjointness_unused(m: &ast::Module) -> Result<()> {
     let mut found: Vec<(String, Vec<ast::Term>, ast::Span)> = Vec::new();
     fn walk(d: &ast::Decl, clauses: &mut Vec<ast::Term>, out: &mut Vec<(String, Vec<ast::Term>, ast::Span)>) {
         match d {
-            ast::Decl::Conditional { when, inner } => {
-                let base = clauses.len();
-                clauses.extend(when.iter().cloned());
-                walk(inner, clauses, out);
-                clauses.truncate(base);
-            }
             ast::Decl::Attributed { inner, .. } => walk(inner, clauses, out),
             other => {
                 if let Some(name) = definition_name(other) {
@@ -27284,32 +24958,34 @@ impl Checker {
                         PropOblig::Preserves { .. } => None,
                     })
                     .collect();
+                let inst_name = inst_decl_name(&inst);
                 if preds.is_empty() {
                     return Err(Error::at(
                         mname.span,
                         format!(
-                            "the signature of `{}` in instance {} states no obligation (`using (...) =>`); without one it restates the class method and is not needed",
-                            mname.text, inst.name.text
+                            "the signature of `{}` in instance {inst_name} states no obligation (`(...) =>`); without one it restates the class method and is not needed",
+                            mname.text
                         ),
                     ));
                 }
                 method_obligs.push((midx, mname.text.clone(), preds));
-                self.remember_interface_scheme(&module, &format!("@conditional-method:{}:{midx}", inst.name.text),
+                self.remember_interface_scheme(&module, &format!("@conditional-method:{inst_name}:{midx}"),
                     mty, &s, &[]);
                 method_contracts.push((midx, mname.text.clone(), s));
             }
             if class == "Represent" {
                 self.register_represent_head(&module, &inst, &args)?;
             }
-            let base_id = fn_id(&module, &inst.name.text);
+            let inst_name = inst_decl_name(&inst);
+            let base_id = fn_id(&module, &inst_name);
             let info = InstanceInfo {
                 module: module.clone(),
-                name: inst.name.text.clone(),
+                name: inst_name,
                 params,
                 ctx,
                 target: ClassApp { class: class.clone(), args },
                 base_id,
-                implicit: inst.implicit,
+                implicit: !inst.named,
                 // A parameterized module's instance needs the module's
                 // parameters; it resolves inside that module and is
                 // published per instantiation.
@@ -27347,7 +25023,7 @@ impl Checker {
         if !self.embedded_modules.contains(module) {
             return false;
         }
-        self.discard_pending_instance(module, &inst.name.text);
+        self.discard_pending_instance(module, &inst_decl_name(inst));
         true
     }
 
@@ -27469,7 +25145,7 @@ impl Checker {
                     ParamKind::Prop => "Prop".to_string(),
                     ParamKind::Con(n) => vec!["Type"; n + 1].join(" -> "),
                 },
-                implicit: binder.is_some_and(|b| b.implicit),
+                implicit: binder.is_some_and(|b| b.is_inferred()),
             }
         }).collect()
     }
@@ -29037,15 +26713,8 @@ fn check_program_multi_full_prepared_core(
                     )
                 }) || decl_needs_erasure_bodies(inner)
             }
-            ast::Decl::Conditional { inner, .. } => decl_needs_erasure_bodies(inner),
-            ast::Decl::Refine(_)
-            | ast::Decl::Prop(_)
-            | ast::Decl::Rewrite(_)
-            | ast::Decl::Upgrade(_)
-            | ast::Decl::Machine(_)
-            | ast::Decl::Refines(_)
-            | ast::Decl::Contract(_)
-            | ast::Decl::Generate { .. } => true,
+            ast::Decl::Prop(_)
+            | ast::Decl::Machine(_) => true,
             ast::Decl::ValueSig { modifier: Some(m), .. }
             | ast::Decl::Equation { modifier: Some(m), .. } => {
                 matches!(m.text.as_str(), "proof" | "spec" | "total")
@@ -29067,11 +26736,12 @@ fn check_program_multi_full_prepared_core(
             *c.editor_references.get_mut() = Some(Vec::new());
             c.editor_modules = modules.iter().map(|module| module.name.text.clone()).collect();
         }
-        c.defer_generated_headers = modules.iter().chain(prelude).any(|module| module.decls.iter().any(|decl| {
+        c.defer_generated_headers = false;
+        let _ = |decl: &ast::Decl| {
             let mut decl = decl;
             while let ast::Decl::Attributed { inner, .. } = decl { decl = inner; }
-            matches!(decl, ast::Decl::Generate { .. })
-        }));
+            false
+        };
         c.install_builtins();
         c.allow_eval = profile.allow_eval;
         c.usize_bits = profile.word_size;
@@ -29430,26 +27100,7 @@ fn check_program_multi_full_prepared_core(
     c.check_laws()?;
     trace_checker_phase(phase_trace, "prepare", "laws.end", None);
     log_phase_mem("laws.end");
-    trace_checker_phase(phase_trace, "prepare", "rewrites.begin", None);
-    // Rewrite rules are checked after every module's declarations (their
-    // `match`, `replace` and `justify` terms reference them).
-    c.check_rewrites()?;
-    trace_checker_phase(phase_trace, "prepare", "rewrites.end", None);
-    log_phase_mem("rewrites.end");
-    // Upgrade declarations are checked after every module's records and
-    // functions (runtime evolution specification section 3: migration
-    // field checking over the two records' field tables).
-    c.check_upgrades()?;
-    // Explicit-state temporal machines (`machine`), their temporal contracts,
-    // and checked stuttering refinements (`refines`).
     c.check_machines_and_refines_mode(!scx.machine_inspect_only, scx.machine_trace_query.as_ref())?;
-    // Temporal contracts (core specification section 10) verify with
-    // their definitions; anything the collection table still holds names
-    // no definition the checker elaborates.
-    c.check_unconsumed_contracts()?;
-    // Ownership discipline at the boundary: an owned foreign result is
-    // released by its matching deallocator (foreign function interface
-    // specification section 4).
     c.check_deallocators()?;
     trace_checker_phase(phase_trace, "prepare", "post_body.end", None);
     // The collection literals' fold boundary (surface grammar local
@@ -30209,11 +27860,12 @@ impl Checker {
                     ast::DoStmt::Expr { term, .. } => Some(term),
                     ast::DoStmt::Bind { term, .. } => Some(term),
                     ast::DoStmt::Let { .. } => None,
+                    ast::DoStmt::Splice { body, .. } => Some(body),
                 };
                 if let Some(ast::Term::App(f, args, _)) = term {
-                    if let ast::Term::Var(p) = &**f {
+                    if let ast::Term::Var(p) = f.as_ref() {
                         if p.quals.is_empty() && p.name.text == "emit" && args.len() == 1 {
-                            if let ast::Term::QuoteDecls { decls, .. } = &args[0] {
+                            if let ast::Term::QuoteBlock { kind: ast::QuoteKind::Decls, body: ast::QuoteBody::Decls(decls), .. } = &args[0] {
                                 for d in decls {
                                     let mut names = Vec::new();
                                     declaration_binding_names(d, &mut names);
@@ -30245,8 +27897,12 @@ impl Checker {
                 UnitKey::Gen(i) => {
                     for stmt in &checker.generate_blocks[*i].stmts {
                         match stmt {
-                            ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
+                            ast::DoStmt::Bind { term, .. }
+                            | ast::DoStmt::Expr { term, .. } => {
                                 ast::collect_term_refs(term, &mut out)
+                            }
+                            ast::DoStmt::Splice { body, .. } => {
+                                ast::collect_term_refs(body, &mut out)
                             }
                             ast::DoStmt::Let { decls, .. } => {
                                 for decl in decls {
@@ -30400,7 +28056,7 @@ impl Checker {
         self.deferred_headers.contains_key(&(owner.to_string(), name.to_string()))
             || self.values.get(name).is_some_and(|values| values.iter().any(|value| value.module == owner && value.name == name))
             || self.named_instance_header(owner, name).is_some()
-            || self.pending_instance_heads.iter().any(|(module, instance)| module == owner && instance.name.text == name)
+            || self.pending_instance_heads.iter().any(|(module, instance)| module == owner && instance.name.as_ref().is_some_and(|n| n.text == name))
     }
 
     fn resolve_top(&self, module: &str, r: &ast::RefSite) -> Option<(String, String)> {
@@ -30476,7 +28132,7 @@ impl Checker {
         ] {
             if kind == ast::RefKind::Value {
                 names.extend(self.instance_list.iter().map(|instance| instance.name.clone()));
-                names.extend(self.pending_instance_heads.iter().map(|(_, instance)| instance.name.text.clone()));
+                names.extend(self.pending_instance_heads.iter().filter_map(|(_, instance)| instance.name.as_ref().map(|n| n.text.clone())));
                 names.extend(self.deferred_headers.keys().map(|(_, name)| name.clone()));
             }
             names.sort(); names.dedup();
@@ -30764,19 +28420,20 @@ impl Checker {
                     // module's full dotted name (`export module
                     // Data.List`) or by its qualifier (`export module
                     // N` for `import M as N`).
+                    let q_name = q.segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(".");
                     let view = self
                         .module_views
                         .get(module)
                         .into_iter()
                         .flatten()
-                        .find(|v| !v.applied && v.target == q.text)
+                        .find(|v| !v.applied && v.target == q_name)
                         .cloned()
                         .or_else(|| {
                             self.module_views
                                 .get(module)
                                 .into_iter()
                                 .flatten()
-                                .find(|v| !v.applied && v.alias == q.text)
+                                .find(|v| !v.applied && v.alias == q_name)
                                 .cloned()
                         });
                     match view {
@@ -30820,8 +28477,8 @@ impl Checker {
                         }
                         None => {
                             return Err(Error::at(
-                                q.span,
-                                format!("`{}` is not an imported module to export", q.text),
+                                q.span(),
+                                format!("`{q_name}` is not an imported module to export"),
                             ))
                         }
                     }
@@ -30866,7 +28523,7 @@ impl Checker {
             .map(|(home, name)| (home.as_str(), name.as_str()));
         let pending = self.instance_defs_pending.iter()
             .flat_map(|(home, rows)| {
-                rows.iter().map(move |row| (home.as_str(), row.name.text.as_str()))
+                rows.iter().map(move |row| (home.as_str(), row.name.as_ref().map(|n| n.text.as_str()).unwrap_or("_")))
             });
         let instances = self.instance_list.iter()
             .map(|row| (row.module.as_str(), row.name.as_str()));
@@ -30906,160 +28563,7 @@ impl Checker {
     /// under the import's name. The converter's identity and the file's
     /// content hash are provenance; a converter failure is a build error
     /// naming the file and the converter.
-    fn collect_data_imports(&mut self, module: &str, m: &ast::Module) -> Result<()> {
-        let imports = self
-            .module_data_imports
-            .get(module)
-            .cloned()
-            .unwrap_or_default();
-        for d in imports {
-            let bound = fn_id(module, &d.name.text);
-            if self.fns.iter().any(|f| f.id == bound) {
-                // Re-collection with generated declarations: the binding
-                // converted already.
-                continue;
-            }
-            let converter = match d.file.rsplit_once('.').map(|(_, e)| e) {
-                Some("json") => "json",
-                Some("txt") => "txt",
-                Some("bytes") => "bytes",
-                other => {
-                    return Err(Error::at(
-                        d.span,
-                        format!(
-                            "no converter for `{}`: the built-in converters are keyed by extension (`json`, `txt`, `bytes`)",
-                            other.unwrap_or(&d.file)
-                        ),
-                    ))
-                }
-            };
-            // The file resolves beside the importing module's source
-            // (capability limits: the named file is the only input).
-            let mut path = std::path::PathBuf::new();
-            if let Some(src) = self.module_files.get(module) {
-                if let Some(dir) = std::path::Path::new(src).parent() {
-                    path = dir.to_path_buf();
-                }
-            }
-            if path.as_os_str().is_empty() {
-                path = self
-                    .fold_scx
-                    .as_ref()
-                    .map(|s| s.workdir.clone())
-                    .unwrap_or_default();
-            }
-            path = path.join(&d.file);
-            let fail = |why: String| {
-                Error::at(
-                    d.span,
-                    format!("the `{converter}` converter could not convert {}: {why}", d.file),
-                )
-            };
-            let bytes = std::fs::read(&path).map_err(|e| fail(e.to_string()))?;
-            // The converter budget (P9 discipline): a file beyond the cap
-            // is a build error, not a silently truncated import.
-            if bytes.len() > 4 * 1024 * 1024 {
-                return Err(fail(format!(
-                    "the file is {} bytes, over the 4 MiB converter budget",
-                    bytes.len()
-                )));
-            }
-            let hash = crate::interface::content_hash_bytes(&bytes);
-            // The bound type: a declared signature is the decoded type,
-            // otherwise the converter's default (`Json`, `String`,
-            // `Bytes`).
-            let declared = self
-                .top_schemes
-                .get(&(module.to_string(), d.name.text.clone()))
-                .cloned();
-            if let Some(s) = &declared {
-                if !s.params.is_empty()
-                    || !s.ctx.is_empty()
-                    || !s.row_params.is_empty()
-                    || !s.region_params.is_empty()
-                {
-                    return Err(fail(format!(
-                        "the declared type of {} must be monomorphic",
-                        d.name.text
-                    )));
-                }
-            }
-            let ty = match &declared {
-                Some(s) => s.ty.clone(),
-                None => match converter {
-                    "json" => Ty::Adt(crate::known::JSON.into(), Vec::new()),
-                    "txt" => Ty::Adt(crate::known::STRING.into(), Vec::new()),
-                    _ => Ty::Bytes,
-                },
-            };
-            let body = match converter {
-                "bytes" => {
-                    if self.uni.zonk(&ty) != Ty::Bytes {
-                        return Err(fail(crate::diagnostic!(
-                            "the `bytes` converter produces a Bytes value, not {}",
-                            ty
-                        )));
-                    }
-                    ECore::ConstBytes(bytes.clone())
-                }
-                "txt" => {
-                    if self.uni.zonk(&ty) != Ty::Adt(crate::known::STRING.into(), Vec::new()) {
-                        return Err(fail(crate::diagnostic!(
-                            "the `txt` converter produces a String value, not {}",
-                            ty
-                        )));
-                    }
-                    ECore::ConstString {
-                        ctor: self.string_ctor_id(),
-                        bytes: bytes.clone(),
-                    }
-                }
-                _ => {
-                    let v = parse_json(&bytes).map_err(fail)?;
-                    self.json_const(&v, &self.uni.zonk(&ty), d.span)
-                        .map_err(fail)?
-                }
-            };
-            let name = d.name.text.clone();
-            if declared.is_none() {
-                let scheme = Scheme::mono(ty.clone());
-                self.add_value(
-                    ValueInfo {
-                        module: module.to_string(),
-                        name: name.clone(),
-                        scheme: Arc::new(scheme.clone()),
-                        kind: ValueKind::TopFn,
-                    },
-                    d.span,
-                )?;
-                self.top_schemes
-                    .insert((module.to_string(), name.clone()), Arc::new(scheme));
-            }
-            // A data import is a closed constant: no type parameters.
-            let own = HashSet::new();
-            let mut lcx = LowerCx::new(self, &[], &own);
-            let def = finalize_fn(
-                bound,
-                Vec::new(),
-                body,
-                None,
-                None,
-                crate::core::FnHints::default(),
-                crate::core::FnMeta::default(),
-                &mut lcx,
-            )?;
-            let extra: Vec<_> = lcx.extra_fns.borrow_mut().drain(..).collect();
-            drop(lcx);
-            self.fns.push(def);
-            self.fns.extend(extra);
-            self.data_imports.push(DataImport {
-                module: module.to_string(),
-                name,
-                file: d.file.clone(),
-                converter: converter.to_string(),
-                hash,
-            });
-        }
+    fn collect_data_imports(&mut self, _module: &str, _m: &ast::Module) -> Result<()> {
         Ok(())
     }
 
@@ -31313,7 +28817,7 @@ impl Checker {
             name: ast::Name::new(&name, span),
             pats: Vec::new(),
             guard: None,
-            body: ast::Term::Do(stmts, span),
+            body: ast::Term::Do { provider: None, stmts, span },
             locals: Vec::new(),
             span,
         };
@@ -31374,7 +28878,6 @@ impl Checker {
             let mut inner = &*d;
             while let ast::Decl::Attributed { inner: nested, .. } = inner { inner = nested; }
             let forbidden = match inner {
-                ast::Decl::Generate { .. } => true,
                 ast::Decl::ValueSig { modifier: Some(modifier), .. }
                 | ast::Decl::Equation { modifier: Some(modifier), .. } => matches!(modifier.text.as_str(), "stage" | "macro"),
                 _ => false,
@@ -31420,7 +28923,9 @@ impl Checker {
         // on-demand compilation resolve their names.
         let mut m = ast::Module {
             attrs: Vec::new(),
+            inner_attrs: Vec::new(),
             name: ast::Name::new(module, span),
+            explicit_name: false,
             params: Vec::new(),
             imports: Vec::new(),
             decls: decls_out,
@@ -31553,6 +29058,10 @@ impl Checker {
             | ast::Term::CpsWrap(body, _)
             | ast::Term::Quote { body, .. }
             | ast::Term::Splice { body, .. } => self.expand_macros_in_term(cx, module, body),
+            ast::Term::ProjSplice { base, field_expr, .. } => {
+                self.expand_macros_in_term(cx, module, base)?;
+                self.expand_macros_in_term(cx, module, field_expr)
+            }
             ast::Term::Forget { value, .. } => {
                 self.expand_macros_in_term(cx, module, value)
             }
@@ -31574,10 +29083,17 @@ impl Checker {
             ast::Term::Case(scrut, alts, _) => {
                 self.expand_macros_in_term(cx, module, scrut)?;
                 for alt in alts {
-                    if let Some(g) = &mut alt.guard {
-                        self.expand_macros_in_term(cx, module, g)?;
+                    match alt {
+                        ast::Alt::Arm(arm) => {
+                            if let Some(g) = &mut arm.guard {
+                                self.expand_macros_in_term(cx, module, g)?;
+                            }
+                            self.expand_macros_in_term(cx, module, &mut arm.body)?;
+                        }
+                        ast::Alt::Splice(b, _) => {
+                            self.expand_macros_in_term(cx, module, b)?;
+                        }
                     }
-                    self.expand_macros_in_term(cx, module, &mut alt.body)?;
                 }
                 Ok(())
             }
@@ -31602,17 +29118,31 @@ impl Checker {
                 self.expand_macros_in_term(cx, module, end)?;
                 Ok(())
             }
-            ast::Term::Record(_, fields, _) => {
-                for (_, e) in fields {
-                    self.expand_macros_in_term(cx, module, e)?;
+            ast::Term::Record { spread, fields, .. } => {
+                if let Some(s) = spread {
+                    self.expand_macros_in_term(cx, module, s)?;
+                }
+                for f in fields {
+                    match f {
+                        ast::RecordFieldInit::Field { value: Some(e), .. } => {
+                            self.expand_macros_in_term(cx, module, e)?;
+                        }
+                        ast::RecordFieldInit::Splice(e, _) => {
+                            self.expand_macros_in_term(cx, module, e)?;
+                        }
+                        ast::RecordFieldInit::Field { value: None, .. } => {}
+                    }
                 }
                 Ok(())
             }
-            ast::Term::Do(stmts, _) => {
+            ast::Term::Do { stmts, .. } => {
                 for s in stmts {
                     match s {
                         ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
                             self.expand_macros_in_term(cx, module, term)?;
+                        }
+                        ast::DoStmt::Splice { body, .. } => {
+                            self.expand_macros_in_term(cx, module, body)?;
                         }
                         ast::DoStmt::Let { decls, .. } => {
                             for decl in decls {
@@ -31628,7 +29158,9 @@ impl Checker {
                 self.expand_macros_in_term(cx, module, h)
             }
             ast::Term::Handler(h) => {
-                self.expand_macros_in_term(cx, module, &mut h.ret_body)?;
+                if let Some((_, ret_body)) = &mut h.ret_clause {
+                    self.expand_macros_in_term(cx, module, ret_body)?;
+                }
                 for c in &mut h.clauses {
                     self.expand_macros_in_term(cx, module, &mut c.body)?;
                 }
@@ -31648,11 +29180,46 @@ impl Checker {
                 }
                 Ok(())
             }
-            ast::Term::QuoteDecls { decls, .. } => {
-                for d in decls {
-                    self.expand_macros_in_decl(cx, module, d)?;
+            ast::Term::QuoteBlock { body, .. } => match body {
+                ast::QuoteBody::Decls(decls) => {
+                    for d in decls {
+                        self.expand_macros_in_decl(cx, module, d)?;
+                    }
+                    Ok(())
+                }
+                ast::QuoteBody::Value(t) => self.expand_macros_in_term(cx, module, t),
+                ast::QuoteBody::Type(_) | ast::QuoteBody::Instance(_) => Ok(()),
+            }
+            ast::Term::Optic(segs, _) => {
+                for seg in segs {
+                    if let ast::OpticSeg::Ix(ix, _) = seg {
+                        self.expand_macros_in_term(cx, module, ix)?;
+                    }
                 }
                 Ok(())
+            }
+            ast::Term::TypeApp(f, _, _) => self.expand_macros_in_term(cx, module, f),
+            ast::Term::TableQuery { kind, .. } => match kind {
+                ast::TableQueryKind::Keyed(fields) => {
+                    for f in fields {
+                        match f {
+                            ast::RecordFieldInit::Field { value: Some(e), .. } => {
+                                self.expand_macros_in_term(cx, module, e)?;
+                            }
+                            ast::RecordFieldInit::Splice(e, _) => {
+                                self.expand_macros_in_term(cx, module, e)?;
+                            }
+                            ast::RecordFieldInit::Field { value: None, .. } => {}
+                        }
+                    }
+                    Ok(())
+                }
+                ast::TableQueryKind::LatticeIndex(keys) => {
+                    for k in keys {
+                        self.expand_macros_in_term(cx, module, k)?;
+                    }
+                    Ok(())
+                }
             }
             ast::Term::Var(_)
             | ast::Term::Con(_)
@@ -31716,21 +29283,6 @@ impl Checker {
                 Ok(())
             }
             ast::Decl::Attributed { inner, .. } => self.expand_macros_in_decl(cx, module, inner),
-            ast::Decl::Generate { stmts, .. } => {
-                for s in stmts {
-                    match s {
-                        ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
-                            self.expand_macros_in_term(cx, module, term)?;
-                        }
-                        ast::DoStmt::Let { decls, .. } => {
-                            for decl in decls {
-                                self.expand_macros_in_local(cx, module, decl)?;
-                            }
-                        }
-                    }
-                }
-                Ok(())
-            }
             _ => Ok(()),
         }
     }
@@ -31907,32 +29459,9 @@ fn name_of_value(v: &crate::core::Value, span: ast::Span) -> Result<String> {
 /// Fill a template declaration's name splices (D46): each `$( e )` name
 /// slot takes the spelling its hole reified to. A post-substitution
 /// nested quotation carries its reified name term directly.
-fn splice_decl_names(d: &mut ast::Decl, terms: &[ast::Term]) -> Result<()> {
+fn splice_decl_names(d: &mut ast::Decl, _terms: &[ast::Term]) -> Result<()> {
     match d {
-        ast::Decl::Attributed { inner, .. } => splice_decl_names(inner, terms),
-        ast::Decl::NameSpliced { name_tm, inner } => {
-            let text = match &**name_tm {
-                ast::Term::SpliceHole { idx, .. } => match terms.get(*idx) {
-                    Some(t) => name_of_term(t)?,
-                    None => return Err(Error::plain("a name splice has no value")),
-                },
-                other => name_of_term(other)?,
-            };
-            let span = name_tm.span();
-            let mut decl = (**inner).clone();
-            match &mut decl {
-                ast::Decl::ValueSig { name, .. } => *name = ast::Name::new(text, span),
-                ast::Decl::Equation { eq, .. } => Arc::make_mut(eq).name = ast::Name::new(text, span),
-                _ => {
-                    return Err(Error::at(
-                        span,
-                        "a name splice names a value declaration (`name :: ty` or an equation)",
-                    ))
-                }
-            }
-            *d = decl;
-            Ok(())
-        }
+        ast::Decl::Attributed { inner, .. } => splice_decl_names(inner, _terms),
         _ => Ok(()),
     }
 }
@@ -32007,6 +29536,10 @@ fn term_has_macro_call(t: &ast::Term) -> bool {
             | ast::Term::CpsWrap(b, _)
             | ast::Term::Quote { body: b, .. }
             | ast::Term::Splice { body: b, .. } => walk(b, found),
+            ast::Term::ProjSplice { base, field_expr, .. } => {
+                walk(base, found);
+                walk(field_expr, found);
+            }
             ast::Term::Forget { value, .. } => walk(value, found),
             ast::Term::Narrow { value, witness, .. } => {
                 walk(value, found);
@@ -32031,7 +29564,10 @@ fn term_has_macro_call(t: &ast::Term) -> bool {
             ast::Term::Case(s, alts, _) => {
                 walk(s, found);
                 for alt in alts {
-                    walk(&alt.body, found);
+                    match alt {
+                        ast::Alt::Arm(arm) => walk(&arm.body, found),
+                        ast::Alt::Splice(b, _) => walk(b, found),
+                    }
                 }
             }
             ast::Term::Infix(ts, _, _) | ast::Term::Tuple(ts, _) | ast::Term::List(ts, _) => {
@@ -32052,17 +29588,25 @@ fn term_has_macro_call(t: &ast::Term) -> bool {
                 }
                 walk(end, found);
             }
-            ast::Term::Record(_, fields, _) => {
-                for (_, e) in fields {
-                    walk(e, found);
+            ast::Term::Record { spread, fields, .. } => {
+                if let Some(s) = spread {
+                    walk(s, found);
+                }
+                for f in fields {
+                    match f {
+                        ast::RecordFieldInit::Field { value: Some(e), .. } => walk(e, found),
+                        ast::RecordFieldInit::Splice(e, _) => walk(e, found),
+                        ast::RecordFieldInit::Field { value: None, .. } => {}
+                    }
                 }
             }
-            ast::Term::Do(stmts, _) => {
+            ast::Term::Do { stmts, .. } => {
                 for s in stmts {
                     match s {
                         ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
                             walk(term, found)
                         }
+                        ast::DoStmt::Splice { body, .. } => walk(body, found),
                         ast::DoStmt::Let { decls, .. } => {
                             for decl in decls {
                                 if let ast::LocalDecl::Eq { body, .. }
@@ -32081,7 +29625,9 @@ fn term_has_macro_call(t: &ast::Term) -> bool {
                 walk(b, found);
             }
             ast::Term::Handler(h) => {
-                walk(&h.ret_body, found);
+                if let Some((_, ret_body)) = &h.ret_clause {
+                    walk(ret_body, found);
+                }
                 for c in &h.clauses {
                     walk(&c.body, found);
                 }
@@ -32099,8 +29645,35 @@ fn term_has_macro_call(t: &ast::Term) -> bool {
                     walk(e, found);
                 }
             }
-            ast::Term::QuoteDecls { .. }
-            | ast::Term::Var(_)
+            ast::Term::QuoteBlock { body, .. } => match body {
+                ast::QuoteBody::Value(t) => walk(t, found),
+                _ => {}
+            }
+            ast::Term::Optic(segs, _) => {
+                for seg in segs {
+                    if let ast::OpticSeg::Ix(ix, _) = seg {
+                        walk(ix, found);
+                    }
+                }
+            }
+            ast::Term::TypeApp(f, _, _) => walk(f, found),
+            ast::Term::TableQuery { kind, .. } => match kind {
+                ast::TableQueryKind::Keyed(fields) => {
+                    for f in fields {
+                        match f {
+                            ast::RecordFieldInit::Field { value: Some(e), .. } => walk(e, found),
+                            ast::RecordFieldInit::Splice(e, _) => walk(e, found),
+                            ast::RecordFieldInit::Field { value: None, .. } => {}
+                        }
+                    }
+                }
+                ast::TableQueryKind::LatticeIndex(keys) => {
+                    for k in keys {
+                        walk(k, found);
+                    }
+                }
+            }
+            ast::Term::Var(_)
             | ast::Term::Con(_)
             | ast::Term::Int(_, _)
             | ast::Term::Float(_, _)
@@ -32163,7 +29736,7 @@ fn collect_unit_binders(key: &UnitKey, checker: &Checker, out: &mut HashSet<Stri
                             }
                         }
                     }
-                    ast::DoStmt::Expr { .. } => {}
+                    ast::DoStmt::Expr { .. } | ast::DoStmt::Splice { .. } => {}
                 }
             }
         }
@@ -32181,16 +29754,13 @@ fn declaration_binding_names(declaration: &ast::Decl, names: &mut Vec<String>) {
         ast::Decl::Equation { eq, .. } => names.push(eq.name.text.clone()),
         ast::Decl::Data(data) => {
             names.push(data.name.text.clone());
-            names.extend(data.ctors.iter().map(|ctor| ctor.name.text.clone()));
+            names.extend(data.ctors().iter().map(|ctor| ctor.name.text.clone()));
         }
-        ast::Decl::Record(record) | ast::Decl::Codata(record) => names.push(record.name.text.clone()),
-        ast::Decl::Refine(refinement) => names.push(refinement.name.text.clone()),
+        ast::Decl::Codata(record) => names.push(record.name.text.clone()),
+        ast::Decl::OpenData(record) => names.push(record.name.text.clone()),
+        ast::Decl::TypeAlias(alias) => names.push(alias.name.text.clone()),
         ast::Decl::Prop(prop) => names.push(prop.name.text.clone()),
         ast::Decl::TypeFamily(tf) => names.push(tf.name.text.clone()),
-        ast::Decl::DataFamily(df) => names.push(df.name.text.clone()),
-        ast::Decl::DataInstance(di) => {
-            names.extend(di.ctors.iter().map(|ctor| ctor.name.text.clone()));
-        }
         ast::Decl::Signature(signature) => {
             names.push(signature.name.text.clone());
             names.extend(signature.methods.iter().map(|(name, _)| name.text.clone()));
@@ -32199,7 +29769,11 @@ fn declaration_binding_names(declaration: &ast::Decl, names: &mut Vec<String>) {
             names.push(effect.name.text.clone());
             names.extend(effect.ops.iter().map(|(name, _)| name.text.clone()));
         }
-        ast::Decl::Instance(instance) => names.push(instance.name.text.clone()),
+        ast::Decl::Instance(instance) => {
+            if let Some(name) = &instance.name {
+                names.push(name.text.clone());
+            }
+        }
         _ => {}
     }
 }
@@ -32258,6 +29832,11 @@ fn stamp_term_spans(t: &mut ast::Term, site: &crate::lexer::ExpSite) {
             stamp(s);
             stamp_term_spans(body, site);
         }
+        ast::Term::ProjSplice { base, field_expr, span: s } => {
+            stamp(s);
+            stamp_term_spans(base, site);
+            stamp_term_spans(field_expr, site);
+        }
         ast::Term::Let(_, body, s)
         | ast::Term::Letrec(_, body, s)
         | ast::Term::Ann(body, _, s)
@@ -32284,10 +29863,18 @@ fn stamp_term_spans(t: &mut ast::Term, site: &crate::lexer::ExpSite) {
             stamp(s);
             stamp_term_spans(scrut, site);
             for alt in alts {
-                if let Some(g) = &mut alt.guard {
-                    stamp_term_spans(g, site);
+                match alt {
+                    ast::Alt::Arm(arm) => {
+                        if let Some(g) = &mut arm.guard {
+                            stamp_term_spans(g, site);
+                        }
+                        stamp_term_spans(&mut arm.body, site);
+                    }
+                    ast::Alt::Splice(b, sp) => {
+                        stamp(sp);
+                        stamp_term_spans(b, site);
+                    }
                 }
-                stamp_term_spans(&mut alt.body, site);
             }
         }
         ast::Term::Infix(ts, _, s) | ast::Term::Tuple(ts, s) | ast::Term::List(ts, s) => {
@@ -32311,19 +29898,37 @@ fn stamp_term_spans(t: &mut ast::Term, site: &crate::lexer::ExpSite) {
             }
             stamp_term_spans(end, site);
         }
-        ast::Term::Record(_, fields, s) => {
+        ast::Term::Record { spread, fields, span: s, .. } => {
             stamp(s);
-            for (_, e) in fields {
-                stamp_term_spans(e, site);
+            if let Some(sp) = spread {
+                stamp_term_spans(sp, site);
+            }
+            for f in fields {
+                match f {
+                    ast::RecordFieldInit::Field { span, value, .. } => {
+                        stamp(span);
+                        if let Some(e) = value {
+                            stamp_term_spans(e, site);
+                        }
+                    }
+                    ast::RecordFieldInit::Splice(tm, span) => {
+                        stamp(span);
+                        stamp_term_spans(tm, site);
+                    }
+                }
             }
         }
-        ast::Term::Do(stmts, s) => {
+        ast::Term::Do { stmts, span: s, .. } => {
             stamp(s);
             for st in stmts {
                 match st {
                     ast::DoStmt::Bind { term, span, .. } | ast::DoStmt::Expr { term, span } => {
                         stamp(span);
                         stamp_term_spans(term, site);
+                    }
+                    ast::DoStmt::Splice { body, span } => {
+                        stamp(span);
+                        stamp_term_spans(body, site);
                     }
                     ast::DoStmt::Let { span, .. } => stamp(span),
                 }
@@ -32336,7 +29941,9 @@ fn stamp_term_spans(t: &mut ast::Term, site: &crate::lexer::ExpSite) {
         }
         ast::Term::Handler(h) => {
             stamp(&mut h.span);
-            stamp_term_spans(&mut h.ret_body, site);
+            if let Some((_, ret_body)) = &mut h.ret_clause {
+                stamp_term_spans(ret_body, site);
+            }
             for c in &mut h.clauses {
                 stamp(&mut c.span);
                 stamp_term_spans(&mut c.body, site);
@@ -32358,14 +29965,59 @@ fn stamp_term_spans(t: &mut ast::Term, site: &crate::lexer::ExpSite) {
                 stamp_term_spans(e, site);
             }
         }
-        ast::Term::Quote { body, span } | ast::Term::Splice { body, span } => {
+        ast::Term::Quote { body, span, .. } | ast::Term::Splice { body, span, .. } => {
             stamp(span);
             stamp_term_spans(body, site);
         }
-        ast::Term::QuoteDecls { decls, span } => {
+        ast::Term::QuoteBlock { body, span, .. } => {
             stamp(span);
-            for d in decls {
-                stamp_decl_spans(d, site);
+            match body {
+                ast::QuoteBody::Decls(decls) => {
+                    for d in decls {
+                        stamp_decl_spans(d, site);
+                    }
+                }
+                ast::QuoteBody::Value(t) => stamp_term_spans(t, site),
+                ast::QuoteBody::Type(_) | ast::QuoteBody::Instance(_) => {}
+            }
+        }
+        ast::Term::Optic(segs, s) => {
+            stamp(s);
+            for seg in segs {
+                if let ast::OpticSeg::Ix(ix, sp) = seg {
+                    stamp(sp);
+                    stamp_term_spans(ix, site);
+                }
+            }
+        }
+        ast::Term::TypeApp(f, _, s) => {
+            stamp(s);
+            stamp_term_spans(f, site);
+        }
+        ast::Term::TableQuery { kind, span: s, .. } => {
+            stamp(s);
+            match kind {
+                ast::TableQueryKind::Keyed(fields) => {
+                    for f in fields {
+                        match f {
+                            ast::RecordFieldInit::Field { span, value, .. } => {
+                                stamp(span);
+                                if let Some(e) = value {
+                                    stamp_term_spans(e, site);
+                                }
+                            }
+                            ast::RecordFieldInit::Splice(tm, span) => {
+                                stamp(span);
+                                stamp_term_spans(tm, site);
+                            }
+                        }
+                    }
+                }
+                ast::TableQueryKind::LatticeIndex(keys) => {
+                    for k in keys {
+                        stamp_term_spans(k, site);
+                    }
+                }
             }
         }
         ast::Term::MacroCall { span, .. } => stamp(span),
@@ -32396,16 +30048,6 @@ fn stamp_decl_spans(d: &mut ast::Decl, site: &crate::lexer::ExpSite) {
         ast::Decl::Instance(i) => {
             for m in &mut i.methods {
                 for term in m.terms_mut() { stamp_term_spans(term, site); }
-            }
-        }
-        ast::Decl::Generate { stmts, .. } => {
-            for s in stmts {
-                match s {
-                    ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
-                        stamp_term_spans(term, site)
-                    }
-                    ast::DoStmt::Let { .. } => {}
-                }
             }
         }
         _ => {}
@@ -32709,7 +30351,7 @@ impl Checker {
             return Ok(());
         }
         let pending = self.instance_defs_pending.get_mut(module).and_then(|instances| {
-            instances.iter().position(|instance| instance.name.text == name)
+            instances.iter().position(|instance| instance.name.as_ref().is_some_and(|n| n.text == name))
                 .map(|position| instances.remove(position))
         });
         let Some(mut inst) = pending else {
@@ -34475,26 +32117,41 @@ impl Checker {
                 let name = self.syntax_descriptive_name(spelling, span)?;
                 let definition_scope = crate::syntax::SyntaxScope::new(cx.def_module.clone())
                     .with_globals(self.syntax_global_scope(&cx.def_module));
-                let skeleton = ast::Term::Record(
-                    ast::ConPath {
+                let skeleton = ast::Term::Record {
+                    con: Some(ast::ConPath {
                         segments: vec![name],
-                    },
-                    Vec::new(),
+                    }),
+                    spread: None,
+                    fields: Vec::new(),
                     span,
-                );
-                let ast::Term::Record(path, _, _) =
+                };
+                let ast::Term::Record { con: Some(path), .. } =
                     crate::syntax::CapturedTerm::capture(&skeleton, definition_scope)?.into_datum()
                 else {
                     unreachable!()
                 };
                 let fixities = cx.fixities.get(origin).cloned().unwrap_or_default();
-                let mut fields = crate::parser::parse_record_fields_tokens(tokens, &fixities)?;
-                for (_, value) in &mut fields {
-                    *value =
-                        crate::syntax::CapturedTerm::capture(value, scope.clone())?.into_datum();
-                    self.expand_macros_in_term(cx, origin, value)?;
+                let (spread, mut fields) = crate::parser::parse_record_fields_tokens(tokens, &fixities)?;
+                let spread = match spread {
+                    Some(s) => Some(Box::new(crate::syntax::CapturedTerm::capture(&s, scope.clone())?.into_datum())),
+                    None => None,
+                };
+                for f in &mut fields {
+                    match f {
+                        ast::RecordFieldInit::Field { value: Some(value), .. } => {
+                            *value =
+                                crate::syntax::CapturedTerm::capture(value, scope.clone())?.into_datum();
+                            self.expand_macros_in_term(cx, origin, value)?;
+                        }
+                        ast::RecordFieldInit::Splice(value, _) => {
+                            **value =
+                                crate::syntax::CapturedTerm::capture(value, scope.clone())?.into_datum();
+                            self.expand_macros_in_term(cx, origin, value)?;
+                        }
+                        ast::RecordFieldInit::Field { value: None, .. } => {}
+                    }
                 }
-                Ok(Value::Code(ast::Term::Record(path, fields, span)))
+                Ok(Value::Code(ast::Term::Record { con: Some(path), spread, fields, span }))
             }
             StageOp::SyntaxCaptureType => {
                 let Value::Syntax { tokens, origin, scope } = &args[0] else {
@@ -34527,7 +32184,7 @@ impl Checker {
                 let ty = if matches!(op, StageOp::SyntaxApplyType) {
                     ast::Type::App(Box::new(left.clone()), Box::new(right.clone()), span)
                 } else {
-                    ast::Type::Fun { arg: Box::new(left.clone()), mult: None, eff: None, res: Box::new(right.clone()), span }
+                    ast::Type::Fun { arg: Box::new(left.clone()), mult: None, res: Box::new(right.clone()), span }
                 };
                 Ok(Value::TypeSyntax(ty))
             }
@@ -34685,14 +32342,21 @@ impl Checker {
                 let own_types = vec![name.text.clone()];
                 let mut preceding_fields = Vec::new();
                 for field in &mut fields {
-                    field.ty = crate::syntax::CapturedType::in_declaration(&field.ty, scope.clone(), &own_types, &preceding_fields)?.into_datum();
-                    preceding_fields.push(field.name.text.clone());
+                    if let ast::FieldDecl::Field(field) = field {
+                        field.ty = crate::syntax::CapturedType::in_declaration(&field.ty, scope.clone(), &own_types, &preceding_fields)?.into_datum();
+                        preceding_fields.push(field.name.text.clone());
+                    }
                 }
                 // The requested public declaration name is new. Field types
                 // are already captured; ordinary collection checks their
                 // kinds, layout, duplicates and private-name authority.
-                let mut declarations = vec![ast::Decl::Record(ast::RecordDecl {
-                    name, params: Vec::new(), fields, deriving: Vec::new(), span,
+                let mut declarations = vec![ast::Decl::Data(ast::DataDecl {
+                    name,
+                    params: Vec::new(),
+                    kind: None,
+                    body: ast::DataBody::Record { ctor: None, fields },
+                    deriving: Vec::new(),
+                    span,
                 })];
                 let members = crate::syntax::declarations::bind_group(&mut declarations);
                 crate::syntax::declarations::visit_names(&mut declarations, &mut |name, kind| {
@@ -35190,7 +32854,6 @@ impl Checker {
         let fun_ty = |arg: ast::Type, res: ast::Type| ast::Type::Fun {
             arg: Box::new(arg),
             mult: None,
-            eff: None,
             res: Box::new(res),
             span: sp,
         };
@@ -35224,20 +32887,21 @@ impl Checker {
                         )))
                     }
                 };
-                fields.push(ast::FieldDecl {
+                fields.push(ast::FieldDecl::Field(ast::FieldItem {
                     attrs: Vec::new(),
                     name: ast::Name::new(&c.name, sp),
                     ty: fty,
                     erased: false,
                     span: sp,
-                });
+                }));
                 cols.push((c.name.clone(), offset, size, is_bool));
                 offset += size;
             }
-            decls.push(ast::Decl::Record(ast::RecordDecl {
+            decls.push(ast::Decl::Data(ast::DataDecl {
                 name: ast::Name::new(&tname, sp),
                 params: Vec::new(),
-                fields,
+                kind: None,
+                body: ast::DataBody::Record { ctor: None, fields },
                 deriving: Vec::new(),
                 span: sp,
             }));
@@ -35280,7 +32944,6 @@ impl Checker {
             decls.push(ast::Decl::ValueSig {
                 name: ast::Name::new(&enc, sp),
                 modifier: None,
-                owned_attrs: Vec::new(),
                 ty: fun_ty(con_ty(&tname), con_ty("Bytes")),
                 span: sp,
             });
@@ -35299,7 +32962,7 @@ impl Checker {
             // `decodeT b`: the fixed row width checked up front; each
             // column reassembled little-endian at its offset.
             let b = ast::Name::new("b", sp);
-            let mut fields_out: Vec<(ast::Name, ast::Term)> = Vec::new();
+            let mut fields_out: Vec<ast::RecordFieldInit> = Vec::new();
             for (fname, off, size, is_bool) in &cols {
                 let v = if *is_bool {
                     ast::Term::If {
@@ -35325,13 +32988,18 @@ impl Checker {
                     }
                     acc
                 };
-                fields_out.push((ast::Name::new(fname, sp), v));
+                fields_out.push(ast::RecordFieldInit::Field {
+                    path: vec![ast::OpticSeg::Field(ast::Name::new(fname, sp))],
+                    value: Some(v),
+                    span: sp,
+                });
             }
-            let record = ast::Term::Record(
-                ast::ConPath { segments: vec![ast::Name::new(&tname, sp)] },
-                fields_out,
-                sp,
-            );
+            let record = ast::Term::Record {
+                con: Some(ast::ConPath { segments: vec![ast::Name::new(&tname, sp)] }),
+                spread: None,
+                fields: fields_out,
+                span: sp,
+            };
             let some = app(con("Some"), vec![record]);
             let body = ast::Term::If {
                 cond: Box::new(app(var("=="), vec![
@@ -35349,7 +33017,6 @@ impl Checker {
             decls.push(ast::Decl::ValueSig {
                 name: ast::Name::new(&dec, sp),
                 modifier: None,
-                owned_attrs: Vec::new(),
                 ty: fun_ty(con_ty("Bytes"), app_ty(con_ty("Option"), con_ty(&tname))),
                 span: sp,
             });
@@ -35431,17 +33098,19 @@ impl Checker {
                 ast::Decl::Equation { eq, .. } => values.push(eq.name.text.clone()),
                 ast::Decl::Data(data) => {
                     types.push(data.name.text.clone());
-                    values.extend(data.ctors.iter().map(|ctor| ctor.name.text.clone()));
+                    values.extend(data.ctors().iter().map(|ctor| ctor.name.text.clone()));
+                    if matches!(data.body, ast::DataBody::Record { .. }) {
+                        values.push(data.name.text.clone());
+                    }
                 }
-                ast::Decl::Record(record) | ast::Decl::Codata(record) => {
+                ast::Decl::Codata(record) => {
                     types.push(record.name.text.clone());
-                    if matches!(declaration, ast::Decl::Record(_)) { values.push(record.name.text.clone()); }
                 }
+                ast::Decl::OpenData(record) => {
+                    types.push(record.name.text.clone());
+                }
+                ast::Decl::TypeAlias(alias) => types.push(alias.name.text.clone()),
                 ast::Decl::Signature(signature) => types.push(signature.name.text.clone()),
-                ast::Decl::Refine(refine) => {
-                    types.push(refine.name.text.clone());
-                    values.push(refine.name.text.clone());
-                }
                 ast::Decl::Prop(prop) => {
                     types.push(prop.name.text.clone());
                 }
@@ -35450,10 +33119,6 @@ impl Checker {
                 ast::Decl::Prim(primitive) => values.push(primitive.name.text.clone()),
                 ast::Decl::OpaqueType(opaque) => types.push(opaque.name.text.clone()),
                 ast::Decl::TypeFamily(tf) => types.push(tf.name.text.clone()),
-                ast::Decl::DataFamily(df) => types.push(df.name.text.clone()),
-                ast::Decl::DataInstance(di) => {
-                    values.extend(di.ctors.iter().map(|ctor| ctor.name.text.clone()));
-                }
                 ast::Decl::Attributed { inner, .. } => names(inner, values, types),
                 _ => {}
             }

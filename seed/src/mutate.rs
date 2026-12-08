@@ -395,9 +395,7 @@ fn decl_subject_name(decl: &ast::Decl) -> Option<String> {
         ast::Decl::ValueSig { name, .. } => Some(name.text.clone()),
         ast::Decl::Equation { eq, .. } => Some(eq.name.text.clone()),
         ast::Decl::Machine(m) => Some(m.name.text.clone()),
-        ast::Decl::Contract(c) => Some(c.name.text.clone()),
-        ast::Decl::Refines(r) => Some(format!("refines:{}:{}", r.concrete.text, r.abstract_target.text)),
-        ast::Decl::Instance(i) => Some(i.name.text.clone()),
+        ast::Decl::Instance(i) => i.name.as_ref().map(|n| n.text.clone()),
         _ => None,
     }
 }
@@ -408,8 +406,6 @@ fn decl_allows_compile_fail(decl: &ast::Decl) -> bool {
         ast::Decl::ValueSig { .. }
         | ast::Decl::Equation { .. }
         | ast::Decl::Machine(_)
-        | ast::Decl::Contract(_)
-        | ast::Decl::Refines(_)
         | ast::Decl::Instance(_) => true,
         _ => false,
     }
@@ -927,7 +923,6 @@ pub fn build_bv_equiv_check_modules(
     cm.decls.push(ast::Decl::ValueSig {
         name: ast::Name::new(&orig_name, sig_span),
         modifier: None,
-        owned_attrs: Vec::new(),
         ty: ty.clone(),
         span: sig_span,
     });
@@ -938,7 +933,6 @@ pub fn build_bv_equiv_check_modules(
     cm.decls.push(ast::Decl::ValueSig {
         name: ast::Name::new(&mut_name, sig_span),
         modifier: None,
-        owned_attrs: Vec::new(),
         ty: ty.clone(),
         span: sig_span,
     });
@@ -948,7 +942,7 @@ pub fn build_bv_equiv_check_modules(
     });
 
     // Synthesize:
-    //   proof __cinch_equiv_proof :: (p0 :: T0) -> ... -> Eq (__orig p0 ...) (__mut p0 ...)
+    //   proof __cinch_equiv_proof : (p0 : T0) -> ... -> Eq (__orig p0 ...) (__mut p0 ...)
     //   proof __cinch_equiv_proof p0 ... = by bv_decide
     let arg_names: Vec<String> = (0..param_tys.len()).map(|i| format!("__eq_p{i}")).collect();
     let make_ty_call = |fname: &str| {
@@ -983,7 +977,6 @@ pub fn build_bv_equiv_check_modules(
             ast::Name::new(aname, sig_span),
             Box::new(pty.clone()),
             None,
-            None,
             Box::new(proof_ty),
             sig_span,
         );
@@ -992,7 +985,6 @@ pub fn build_bv_equiv_check_modules(
     cm.decls.push(ast::Decl::ValueSig {
         name: ast::Name::new(&proof_name, sig_span),
         modifier: Some(ast::Name::new("proof", sig_span)),
-        owned_attrs: Vec::new(),
         ty: proof_ty,
         span: sig_span,
     });
@@ -1043,14 +1035,14 @@ fn split_simple_bv_fn_ty(ty: &ast::Type) -> Option<(Vec<ast::Type>, ast::Type)> 
     let mut cur = ty;
     loop {
         match cur {
-            ast::Type::DepFun(_, dom, _, None, cod, _) => {
+            ast::Type::DepFun(_, dom, _, cod, _) => {
                 if !is_bv_scalar_type(dom) {
                     return None;
                 }
                 params.push((**dom).clone());
                 cur = cod;
             }
-            ast::Type::Fun { arg, eff: None, res, .. } => {
+            ast::Type::Fun { arg, res, .. } => {
                 if !is_bv_scalar_type(arg) {
                     return None;
                 }
@@ -1311,7 +1303,6 @@ fn build_schemata_modules(
         let fn_ty = ast::Type::Fun {
             arg: Box::new(ast::Type::Unit(sp)),
             mult: None,
-            eff: None,
             res: Box::new(ast::Type::Con(
                 ast::ConPath {
                     segments: vec![ast::Name::new("I64", sp)],

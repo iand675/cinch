@@ -558,14 +558,14 @@ impl Checker {
                     let con_pat = |c: &str, ps: Vec<ast::Pat>| {
                         ast::Pat::Con(ast::ConPath { segments: vec![nm(c)] }, ps, span)
                     };
-                    let alt = |pat: ast::Pat, body: ast::Term| ast::Alt {
+                    let alt = |pat: ast::Pat, body: ast::Term| ast::Alt::Arm(ast::AltArm {
                         attrs: Vec::new(),
                         pat,
                         guard: None,
                         guard_attrs: Vec::new(),
                         body,
                         span,
-                    };
+                    });
                     let bool_con = |b: &str| ast::Term::Con(ast::ConPath { segments: vec![nm(b)] });
                     let nil_branch = ast::Term::Case(
                         Box::new(var("$ys")),

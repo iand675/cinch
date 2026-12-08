@@ -24,10 +24,10 @@ fn check_with_family(mut family: cinch::driver::PreludeSources, module: &str, or
         let method_name = old.split_whitespace().next().unwrap().trim_matches(['(', ')']);
         let (instance_name, equation) = changed.decls.iter().find_map(|declaration| {
             let cinch::ast::Decl::Instance(instance) = declaration else { return None };
-            instance.methods.iter().find(|method| method.name.text == method_name).map(|method| (instance.name.text.clone(), method.clone()))
+            instance.methods.iter().find(|method| method.name.text == method_name).map(|method| (instance.name.as_ref().map(|n| n.text.clone()), method.clone()))
         }).expect("changed defining method");
         let instance = destination.decls.iter_mut().find_map(|declaration| match declaration {
-            cinch::ast::Decl::Instance(instance) if instance.name.text == instance_name => Some(instance), _ => None,
+            cinch::ast::Decl::Instance(instance) if instance.name.as_ref().map(|n| n.text.as_str()) == instance_name.as_deref() => Some(instance), _ => None,
         }).expect("same selected instance in isolated checked provider");
         *instance.methods.iter_mut().find(|method| method.name.text == method_name).unwrap() = equation;
     } else { *destination = changed; }

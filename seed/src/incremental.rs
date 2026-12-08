@@ -496,18 +496,41 @@ pub fn instance_head(
 /// a change there propagates through.
 fn surface_refs(d: &Decl, out: &mut Vec<RefSite>) {
     match d {
-        Decl::Conditional { inner, .. } => surface_refs(inner, out),
         Decl::ValueSig { ty, .. } => ast::collect_type_refs(ty, out),
         Decl::Equation { .. } => {}
-        Decl::Data(data) => {
-            for c in &data.ctors {
+        Decl::Data(data) => match &data.body {
+            ast::DataBody::Ctors(ctors) => {
+                for c in ctors {
+                    ast::collect_type_refs(&c.ty, out);
+                }
+            }
+            ast::DataBody::Record { fields, .. } => {
+                for f in fields {
+                    if let ast::FieldDecl::Field(f) = f {
+                        ast::collect_type_refs(&f.ty, out);
+                    }
+                }
+            }
+        },
+        Decl::Codata(r) => {
+            for f in &r.fields {
+                if let ast::FieldDecl::Field(f) = f {
+                    ast::collect_type_refs(&f.ty, out);
+                }
+            }
+        }
+        Decl::OpenData(o) => {
+            for c in &o.ctors {
                 ast::collect_type_refs(&c.ty, out);
             }
         }
-        Decl::Record(r) | Decl::Codata(r) => {
-            for f in &r.fields {
-                ast::collect_type_refs(&f.ty, out);
+        Decl::TypeAlias(a) => {
+            for b in &a.params {
+                if let Some(ann) = &b.ann {
+                    ast::collect_type_refs(ann, out);
+                }
             }
+            ast::collect_type_refs(&a.rhs, out);
         }
         Decl::Signature(s) => {
             for (_, ty) in &s.methods {
@@ -528,20 +551,12 @@ fn surface_refs(d: &Decl, out: &mut Vec<RefSite>) {
                     }
                     ast::Oblig::Pred(t) => ast::collect_type_refs(t, out),
                     ast::Oblig::Preserves { pred, .. } => ast::collect_type_refs(pred, out),
+                    ast::Oblig::Splice(tm, _) => ast::collect_term_refs(tm, out),
                 }
             }
             for (_, ty) in &i.method_sigs {
                 ast::collect_type_refs(ty, out);
             }
-        }
-        Decl::Refine(r) => {
-            for b in &r.params {
-                if let Some(ann) = &b.ann {
-                    ast::collect_type_refs(ann, out);
-                }
-            }
-            ast::collect_type_refs(&r.base, out);
-            ast::collect_type_refs(&r.pred, out);
         }
         Decl::Prop(p) => {
             for b in &p.params {
@@ -574,22 +589,6 @@ fn surface_refs(d: &Decl, out: &mut Vec<RefSite>) {
             }
             ast::collect_type_refs(&ti.rhs, out);
         }
-        Decl::DataFamily(df) => {
-            for b in &df.params {
-                if let Some(ann) = &b.ann {
-                    ast::collect_type_refs(ann, out);
-                }
-            }
-        }
-        Decl::DataInstance(di) => {
-            out.push(path_ref(RefKind::Type, &di.family.segments, di.family.span()));
-            for arg in &di.lhs_args {
-                ast::collect_type_refs(arg, out);
-            }
-            for c in &di.ctors {
-                ast::collect_type_refs(&c.ty, out);
-            }
-        }
         Decl::Prim(p) => {
             ast::collect_type_refs(&p.ty, out);
             for b in &p.bodies {
@@ -598,51 +597,31 @@ fn surface_refs(d: &Decl, out: &mut Vec<RefSite>) {
                 }
             }
         }
-        Decl::Upgrade(u) => {
-            out.push(path_ref(RefKind::Type, &u.old.segments, u.old.span()));
-            out.push(path_ref(RefKind::Type, &u.new.segments, u.new.span()));
-        }
         Decl::Machine(m) => {
             ast::collect_type_refs(&m.state, out);
             for s in &m.symmetry {
                 out.push(path_ref(RefKind::Type, &s.segments, s.span()));
             }
         }
-        Decl::Refines(_) => {}
         Decl::Effect(e) => {
             for (_, ty) in &e.ops {
                 ast::collect_type_refs(ty, out);
             }
         }
-        Decl::Rewrite(r) => {
-            for b in &r.binders {
-                if let Some(ann) = &b.ann {
-                    ast::collect_type_refs(ann, out);
-                }
-            }
-            for c in &r.ctx {
-                match c {
-                    ast::Oblig::Class(c) => {
-                        for a in &c.args {
-                            ast::collect_type_refs(a, out);
-                        }
-                    }
-                    ast::Oblig::Pred(t) => ast::collect_type_refs(t, out),
-                    ast::Oblig::Preserves { pred, .. } => ast::collect_type_refs(pred, out),
-                }
+        Decl::Attributed { inner, .. } => surface_refs(inner, out),
+        Decl::Module(m) => {
+            for d in &m.decls {
+                surface_refs(d, out);
             }
         }
-        Decl::Attributed { inner, .. } => surface_refs(inner, out),
-        Decl::NameSpliced { inner, .. } => surface_refs(inner, out),
         Decl::Foreign(_)
         | Decl::Static(_)
         | Decl::OpaqueType(_)
-        | Decl::Contract(_)
+        | Decl::Extend(_)
+        | Decl::Meta(_)
         | Decl::Import(_)
-        | Decl::ImportData(_)
         | Decl::Export(_)
-        | Decl::Fixity(_)
-        | Decl::Generate { .. } => {}
+        | Decl::Fixity(_) => {}
     }
 }
 
@@ -650,7 +629,6 @@ fn surface_refs(d: &Decl, out: &mut Vec<RefSite>) {
 /// body depends on (calls, constructor uses, value references).
 fn body_refs(d: &Decl, out: &mut Vec<RefSite>) {
     match d {
-        Decl::Conditional { inner, .. } => body_refs(inner, out),
         Decl::Equation { eq, .. } => {
             for term in eq.terms() { ast::collect_term_refs(term, out); }
             local_refs(&eq.locals, out);
@@ -669,14 +647,6 @@ fn body_refs(d: &Decl, out: &mut Vec<RefSite>) {
                 local_refs(&eq.locals, out);
             }
         }
-        Decl::Rewrite(r) => {
-            ast::collect_term_refs(&r.match_tm, out);
-            ast::collect_term_refs(&r.replace_tm, out);
-            if let Some(req) = &r.require {
-                ast::collect_term_refs(req, out);
-            }
-            ast::collect_term_refs(&r.justify, out);
-        }
         Decl::Prim(p) => {
             for b in &p.bodies {
                 for w in &b.when {
@@ -685,14 +655,6 @@ fn body_refs(d: &Decl, out: &mut Vec<RefSite>) {
                 if let Some(j) = &b.justify {
                     ast::collect_term_refs(j, out);
                 }
-            }
-        }
-        Decl::Upgrade(u) => {
-            if let Some(m) = &u.migrate {
-                ast::collect_term_refs(m, out);
-            }
-            if let Some(r) = &u.related {
-                ast::collect_term_refs(r, out);
             }
         }
         Decl::Machine(m) => {
@@ -704,45 +666,36 @@ fn body_refs(d: &Decl, out: &mut Vec<RefSite>) {
                 ast::collect_term_refs(obs, out);
             }
         }
-        Decl::Refines(r) => {
-            ast::collect_term_refs(&r.view, out);
-            if let Some(m) = &r.measure {
-                ast::collect_term_refs(m, out);
+        Decl::Attributed { inner, .. } => body_refs(inner, out),
+        Decl::Module(m) => {
+            for d in &m.decls {
+                body_refs(d, out);
             }
         }
-        Decl::Generate { stmts, .. } => {
-            for s in stmts {
-                match s {
-                    ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
-                        ast::collect_term_refs(term, out)
+        Decl::Data(data) => {
+            if let ast::DataBody::Record { fields, .. } = &data.body {
+                for f in fields {
+                    if let ast::FieldDecl::Splice(tm, _) = f {
+                        ast::collect_term_refs(tm, out);
                     }
-                    ast::DoStmt::Let { decls, .. } => local_refs(decls, out),
                 }
             }
         }
-        Decl::NameSpliced { name_tm, inner } => {
-            ast::collect_term_refs(name_tm, out);
-            body_refs(inner, out);
-        }
-        Decl::Attributed { inner, .. } => body_refs(inner, out),
         Decl::ValueSig { .. }
-        | Decl::Data(_)
-        | Decl::Record(_)
         | Decl::Codata(_)
+        | Decl::OpenData(_)
+        | Decl::TypeAlias(_)
+        | Decl::Extend(_)
+        | Decl::Meta(_)
         | Decl::Signature(_)
-        | Decl::Refine(_)
         | Decl::Prop(_)
         | Decl::TypeFamily(_)
         | Decl::TypeInstance(_)
-        | Decl::DataFamily(_)
-        | Decl::DataInstance(_)
         | Decl::Foreign(_)
         | Decl::Static(_)
         | Decl::OpaqueType(_)
         | Decl::Effect(_)
-        | Decl::Contract(_)
         | Decl::Import(_)
-        | Decl::ImportData(_)
         | Decl::Export(_)
         | Decl::Fixity(_) => {}
     }
@@ -2864,20 +2817,18 @@ fn decl_item_of(d: &Decl, module: &str) -> Option<String> {
     match d {
         Decl::ValueSig { name, .. } => Some(item_id(ItemKind::Value, module, &name.text)),
         Decl::Equation { eq, .. } => Some(item_id(ItemKind::Value, module, &eq.name.text)),
-        Decl::Instance(i) => Some(item_id(ItemKind::Instance, module, &i.name.text)),
+        Decl::Instance(i) => i.name.as_ref().map(|n| item_id(ItemKind::Instance, module, &n.text)),
         Decl::Data(data) => Some(item_id(ItemKind::Type, module, &data.name.text)),
-        Decl::Record(r) | Decl::Codata(r) => Some(item_id(ItemKind::Type, module, &r.name.text)),
+        Decl::Codata(r) => Some(item_id(ItemKind::Type, module, &r.name.text)),
+        Decl::OpenData(r) => Some(item_id(ItemKind::Type, module, &r.name.text)),
+        Decl::TypeAlias(a) => Some(item_id(ItemKind::Type, module, &a.name.text)),
         Decl::Signature(s) => Some(item_id(ItemKind::Class, module, &s.name.text)),
-        Decl::Refine(r) => Some(item_id(ItemKind::Type, module, &r.name.text)),
         Decl::Prop(p) => Some(item_id(ItemKind::Type, module, &p.name.text)),
         Decl::TypeFamily(tf) => Some(item_id(ItemKind::Type, module, &tf.name.text)),
-        Decl::DataFamily(df) => Some(item_id(ItemKind::Type, module, &df.name.text)),
         Decl::Prim(p) => Some(item_id(ItemKind::Value, module, &p.name.text)),
         Decl::Static(st) => Some(item_id(ItemKind::Value, module, &st.name.text)),
         Decl::OpaqueType(o) => Some(item_id(ItemKind::Type, module, &o.name.text)),
-        Decl::Contract(c) => Some(item_id(ItemKind::Value, module, &c.target.text)),
         Decl::Attributed { inner, .. } => decl_item_of(inner, module),
-        Decl::NameSpliced { inner, .. } => decl_item_of(inner, module),
         _ => None,
     }
 }

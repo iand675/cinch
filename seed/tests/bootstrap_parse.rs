@@ -314,14 +314,14 @@ fn decl_name(d: &cinch::ast::Decl) -> Option<String> {
     use cinch::ast::Decl::*;
     match d {
         Signature(s) => Some(s.name.text.clone()),
-        Instance(i) => Some(i.name.text.clone()),
+        Instance(i) => i.name.as_ref().map(|n| n.text.clone()),
         Data(x) => Some(x.name.text.clone()),
-        Record(x) => Some(x.name.text.clone()),
+        OpenData(x) => Some(x.name.text.clone()),
+        TypeAlias(x) => Some(x.name.text.clone()),
         Codata(x) => Some(x.name.text.clone()),
         ValueSig { name, .. } => Some(name.text.clone()),
         Equation { eq, .. } => Some(eq.name.text.clone()),
         Foreign(x) => Some(x.name.text.clone()),
-        Refine(x) => Some(x.name.text.clone()),
         OpaqueType(x) => Some(x.name.text.clone()),
         Effect(x) => Some(x.name.text.clone()),
         Attributed { inner, .. } => decl_name(inner),
@@ -483,12 +483,45 @@ fn record_syntax_keeps_labels_order_patterns_and_nested_values() {
     let equations: BTreeMap<_, _> = native.modules[0].decls.iter().filter_map(|decl| {
         if let cinch::ast::Decl::Equation { eq, .. } = decl { Some((eq.name.text.as_str(), eq)) } else { None }
     }).collect();
-    let cinch::ast::Term::Record(_, fields, _) = &equations["make"].body else { panic!("Native make is not a record") };
-    assert_eq!(fields.iter().map(|(name, _)| name.text.as_str()).collect::<Vec<_>>(), ["value", "name", "zed"]);
-    let cinch::ast::Pat::Record(_, fields, _) = &equations["read"].pats[0] else { panic!("Native read lost its record pattern") };
-    assert_eq!(fields.iter().map(|(name, _)| name.text.as_str()).collect::<Vec<_>>(), ["value", "zed"]);
-    let cinch::ast::Term::Record(_, fields, _) = &equations["duplicates"].body else { panic!("Native duplicates is not a record") };
-    assert_eq!(fields.iter().map(|(name, _)| name.text.as_str()).collect::<Vec<_>>(), ["value", "value"]);
+    let cinch::ast::Term::Record { fields, .. } = &equations["make"].body else { panic!("Native make is not a record") };
+    assert_eq!(
+        fields
+            .iter()
+            .filter_map(|f| match f {
+                cinch::ast::RecordFieldInit::Field { path, .. } => match path.as_slice() {
+                    [cinch::ast::OpticSeg::Field(name)] => Some(name.text.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["value", "name", "zed"]
+    );
+    let cinch::ast::Pat::Record { fields, .. } = &equations["read"].pats[0] else { panic!("Native read lost its record pattern") };
+    assert_eq!(
+        fields
+            .iter()
+            .filter_map(|f| match f {
+                cinch::ast::PatRecordField::Field(name, _) => Some(name.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["value", "zed"]
+    );
+    let cinch::ast::Term::Record { fields, .. } = &equations["duplicates"].body else { panic!("Native duplicates is not a record") };
+    assert_eq!(
+        fields
+            .iter()
+            .filter_map(|f| match f {
+                cinch::ast::RecordFieldInit::Field { path, .. } => match path.as_slice() {
+                    [cinch::ast::OpticSeg::Field(name)] => Some(name.text.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["value", "value"]
+    );
     std::fs::write(dir.join("source.cinch"), source).unwrap();
     let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
     let report = common::read_output(&dir, "record-syntax-report.txt");

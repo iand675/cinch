@@ -1793,6 +1793,14 @@ fn index_defs(
         Decl::Equation { eq, .. } => {
             add(&eq.name, SymKind::Value, defs);
         }
+        Decl::Module(m) => {
+            if m.explicit_name && !m.name.text.is_empty() {
+                add(&m.name, SymKind::Type, defs);
+            }
+            for inner in &m.decls {
+                index_defs(inner, defs, sig_text, conv);
+            }
+        }
         Decl::Data(t) => {
             add(&t.name, SymKind::Type, defs);
             sig_text.insert(
@@ -1803,22 +1811,92 @@ fn index_defs(
                 format!("kind:{}", t.name.text),
                 kind_shape(&t.params, false),
             );
-            for c in &t.ctors {
+            for c in t.ctors() {
+                add(&c.name, SymKind::Ctor, defs);
+                sig_text
+                    .entry(c.name.text.clone())
+                    .or_insert_with(|| render_ast_type(&c.ty));
+            }
+            if let ast::DataBody::Record { ctor, fields } = &t.body {
+                if let Some(c) = ctor {
+                    add(c, SymKind::Ctor, defs);
+                } else {
+                    add(&t.name, SymKind::Value, defs);
+                }
+                for fd in fields {
+                    if let Some(f) = fd.as_field() {
+                        add(&f.name, SymKind::Field, defs);
+                        sig_text.insert(f.name.text.clone(), render_ast_type(&f.ty));
+                    }
+                }
+            }
+        }
+        Decl::Codata(r) => {
+            add(&r.name, SymKind::Type, defs);
+            add(&r.name, SymKind::Value, defs);
+            sig_text.insert(format!("kind:{}", r.name.text), kind_shape(&r.params, false));
+            for fd in &r.fields {
+                if let Some(f) = fd.as_field() {
+                    add(&f.name, SymKind::Field, defs);
+                    sig_text.insert(f.name.text.clone(), render_ast_type(&f.ty));
+                }
+            }
+        }
+        Decl::TypeAlias(a) => {
+            add(&a.name, SymKind::Type, defs);
+            sig_text.insert(format!("kind:{}", a.name.text), kind_shape(&a.params, false));
+            sig_text.insert(a.name.text.clone(), render_ast_type(&a.rhs));
+        }
+        Decl::OpenData(o) => {
+            add(&o.name, SymKind::Type, defs);
+            sig_text.insert(format!("kind:{}", o.name.text), kind_shape(&o.params, false));
+            for c in &o.ctors {
                 add(&c.name, SymKind::Ctor, defs);
                 sig_text
                     .entry(c.name.text.clone())
                     .or_insert_with(|| render_ast_type(&c.ty));
             }
         }
-        Decl::Record(r) | Decl::Codata(r) => {
-            add(&r.name, SymKind::Type, defs);
-            add(&r.name, SymKind::Value, defs);
-            sig_text.insert(format!("kind:{}", r.name.text), kind_shape(&r.params, false));
-            for f in &r.fields {
-                add(&f.name, SymKind::Field, defs);
-                sig_text.insert(f.name.text.clone(), render_ast_type(&f.ty));
+        Decl::Extend(ext) => {
+            for c in &ext.ctors {
+                add(&c.name, SymKind::Ctor, defs);
+                sig_text
+                    .entry(c.name.text.clone())
+                    .or_insert_with(|| render_ast_type(&c.ty));
             }
         }
+        Decl::Meta(meta) => match meta {
+            ast::MetaDecl::Table { name, fields, .. } => {
+                add(name, SymKind::Type, defs);
+                for fd in fields {
+                    if let Some(f) = fd.as_field() {
+                        add(&f.name, SymKind::Field, defs);
+                        sig_text.insert(f.name.text.clone(), render_ast_type(&f.ty));
+                    }
+                }
+            }
+            ast::MetaDecl::Lattice { name, ty, .. } => {
+                add(name, SymKind::Type, defs);
+                sig_text.insert(name.text.clone(), render_ast_type(ty));
+            }
+            ast::MetaDecl::Attr { name, .. } => add(name, SymKind::Value, defs),
+            ast::MetaDecl::Rule { name, ty, .. } => {
+                add(name, SymKind::Value, defs);
+                if let Some(t) = ty {
+                    sig_text.insert(name.text.clone(), render_ast_type(t));
+                }
+            }
+            ast::MetaDecl::Lint { name, .. } => add(name, SymKind::Value, defs),
+            ast::MetaDecl::FnSig { name, ty, .. } => {
+                add(name, SymKind::Value, defs);
+                sig_text.insert(name.text.clone(), render_ast_type(ty));
+            }
+            ast::MetaDecl::FnEq { eq } => add(&eq.name, SymKind::Value, defs),
+            ast::MetaDecl::Snapshot { name, .. } => add(name, SymKind::Value, defs),
+            ast::MetaDecl::Test { .. }
+            | ast::MetaDecl::Fact { .. }
+            | ast::MetaDecl::UseMeta { .. } => {}
+        },
         Decl::Signature(s) => {
             add(&s.name, SymKind::Class, defs);
             sig_text.insert(format!("kind:{}", s.name.text), kind_shape(&s.params, true));
@@ -1832,7 +1910,9 @@ fn index_defs(
             }
         }
         Decl::Instance(i) => {
-            add(&i.name, SymKind::Instance, defs);
+            if let Some(name) = &i.name {
+                add(name, SymKind::Instance, defs);
+            }
             for m in &i.methods {
                 add(&m.name, SymKind::Value, defs);
             }
@@ -1856,15 +1936,6 @@ fn index_defs(
         Decl::TypeFamily(tf) => {
             add(&tf.name, SymKind::Type, defs);
         }
-        Decl::DataFamily(df) => {
-            add(&df.name, SymKind::Type, defs);
-        }
-        Decl::DataInstance(di) => {
-            for c in &di.ctors {
-                add(&c.name, SymKind::Ctor, defs);
-                sig_text.insert(c.name.text.clone(), render_ast_type(&c.ty));
-            }
-        }
         Decl::Effect(e) => {
             add(&e.name, SymKind::Effect, defs);
             for (op, ty) in &e.ops {
@@ -1874,11 +1945,7 @@ fn index_defs(
         }
         Decl::Machine(m) => {
             add(&m.name, SymKind::Machine, defs);
-            sig_text.insert(m.name.text.clone(), format!("machine (state :: {})", render_ast_type(&m.state)));
-        }
-        Decl::Contract(c) => {
-            add(&c.name, SymKind::Contract, defs);
-            sig_text.insert(c.name.text.clone(), format!("{} contract for {}", c.kind.keyword(), c.target.text));
+            sig_text.insert(m.name.text.clone(), format!("machine (state: {})", render_ast_type(&m.state)));
         }
         Decl::Attributed { inner, .. } => index_defs(inner, defs, sig_text, conv),
         _ => {}
@@ -1918,19 +1985,19 @@ pub fn render_ast_type(t: &ast::Type) -> String {
     match t {
         Type::Elaborated(scheme, _) => scheme.ty.to_string(),
         Type::IndexOperand(value, _, _) => value.to_string(),
-        Type::IndexAnnotated(value, annotation, _) => format!("({} :: {})", render_ast_type(value), render_ast_type(annotation)),
-        Type::Con(p, _) => p.parts().join("."),
+        Type::IndexAnnotated(value, annotation, _) => format!("({}: {})", render_ast_type(value), render_ast_type(annotation)),
+        Type::Con(p, _) => p.parts().join("/"),
         Type::Var(n, _) => n.text.clone(),
         Type::App(f, a, _) => {
             let f = render_ast_type(f);
             let a = render_ast_type(a);
             format!("{f} {a}")
         }
-        Type::AppRow(f, row, _) => {
-            format!("{} {{{}}}", render_ast_type(f), render_effect_row(row))
+        Type::Comp(row, body, _) => {
+            format!("[{}] {}", render_effect_row(row), render_ast_type(body))
         }
         Type::Via(inner, inst, _) => {
-            format!("({} via {})", render_ast_type(inner), inst.parts().join("."))
+            format!("({} via {})", render_ast_type(inner), inst.parts().join("/"))
         }
         Type::Proj(inner, field, _) => {
             format!("{}.{}", render_ast_type(inner), field.text)
@@ -1939,17 +2006,13 @@ pub fn render_ast_type(t: &ast::Type) -> String {
             let b = render_ast_type(b);
             format!("\\{} -> {}", n.text, b)
         }
-        Type::Fun { arg, mult, eff, res, .. } => {
+        Type::Fun { arg, mult, res, .. } => {
             let m = match mult {
-                Some(n) => format!("{} ", n.text),
-                None => String::new(),
-            };
-            let e = match eff {
-                Some(row) => format!("{{{}}} ", render_effect_row(row)),
-                None => String::new(),
+                Some(n) => format!(" {} ", n.text),
+                None => " ".to_string(),
             };
             format!(
-                "{} ->{m}{e} {}",
+                "{}{m}-> {}",
                 render_ast_type(arg),
                 render_ast_type(res)
             )
@@ -1958,38 +2021,44 @@ pub fn render_ast_type(t: &ast::Type) -> String {
             "forall {}. {}",
             binders
                 .iter()
-                .map(|b| b.name.text.clone())
+                .map(|b| if b.is_inferred() { format!("{{{}}}", b.name.text) } else { b.name.text.clone() })
                 .collect::<Vec<_>>()
                 .join(" "),
             render_ast_type(body)
         ),
-        Type::Using(ctx, body, _) => format!(
-            "using ({}) => {}",
+        Type::Constraint(ctx, body, _) => format!(
+            "({}) => {}",
             ctx.iter()
                 .map(|c| match c {
-                    Oblig::Class(c) => {
-                        format!("{} :: {}", c.name.text, c.class.parts().join("."))
-                    }
+                    Oblig::Class(c) => match &c.name {
+                        Some(n) => format!("{}: {}", n.text, c.class.parts().join("/")),
+                        None => c.class.parts().join("/"),
+                    },
                     Oblig::Pred(t) => render_ast_type(t),
                     Oblig::Preserves { method, pred, .. } => {
                         format!("Preserves ({}) {}", method.text, render_ast_type(pred))
                     }
+                    Oblig::Splice(..) => "$(#constraints ...)".to_string(),
                 })
                 .collect::<Vec<_>>()
                 .join(", "),
             render_ast_type(body)
         ),
-        Type::DepFun(n, dom, mult, eff, cod, _) => {
+        Type::SpliceConstraint(_, body, _) => format!("$(#constraints ...) => {}", render_ast_type(body)),
+        Type::Splice(..) => "$(...)".to_string(),
+        Type::Refine { binder, base, pred, .. } => format!(
+            "{{ {}: {} | {} }}",
+            binder.text,
+            render_ast_type(base),
+            render_ast_type(pred)
+        ),
+        Type::DepFun(n, dom, mult, cod, _) => {
             let m = match mult {
-                Some(n) => format!("{} ", n.text),
-                None => String::new(),
-            };
-            let e = match eff {
-                Some(row) => format!("{{{}}} ", render_effect_row(row)),
-                None => String::new(),
+                Some(n) => format!(" {} ", n.text),
+                None => " ".to_string(),
             };
             format!(
-                "({} :: {}) ->{m}{e} {}",
+                "({}: {}){m}-> {}",
                 n.text,
                 render_ast_type(dom),
                 render_ast_type(cod)
@@ -2180,12 +2249,11 @@ fn token_kind_of_def(k: Option<SymKind>) -> &'static str {
 fn keyword_of(tok: &Tok) -> Option<&'static str> {
     use Tok::*;
     let kind = match tok {
-        Module | Where | Data | Record | Codata | Effect | Signature | Instance | Implicit
-        | Import | As | TypeKw | Opaque | Forall | Sigma | Using | In | Let | Letrec | If
-        | Then | Else | Case | Of | Do | Handle | With | Rewrite | Target | Justify | MatchKw
-        | Replace | Require | Upgrade | Prim | Law | Contract | To | Generate | QuoteDecls
-        | Foreign | Export | Ccall | Component | Proof | Spec | Stage | Corec | Macro | Infix
-        | Infixl | Infixr | Erased | Own | Return | Resume => "keyword",
+        Module | Where | Data | Codata | Effect | Signature | Instance
+        | Import | As | TypeKw | Opaque | Forall | Sigma | In | Let | Letrec | If
+        | Then | Else | Case | Of | Do | Handle | With | Prim | Law
+        | Foreign | Export | Ccall | Component | Proof | Spec | Corec | Infix
+        | Infixl | Infixr | Erased | Own | Return | Resume | Meta | Fact => "keyword",
         _ => return None,
     };
     Some(kind)
@@ -2197,19 +2265,16 @@ fn keyword_len(tok: &Tok) -> u32 {
         Tok::Module => "module",
         Tok::Where => "where",
         Tok::Data => "data",
-        Tok::Record => "record",
         Tok::Codata => "codata",
         Tok::Effect => "effect",
         Tok::Signature => "signature",
         Tok::Instance => "instance",
-        Tok::Implicit => "implicit",
         Tok::Import => "import",
         Tok::As => "as",
         Tok::TypeKw => "type",
         Tok::Opaque => "opaque",
         Tok::Forall => "forall",
         Tok::Sigma => "Sigma",
-        Tok::Using => "using",
         Tok::In => "in",
         Tok::Let => "let",
         Tok::Letrec => "letrec",
@@ -2221,28 +2286,15 @@ fn keyword_len(tok: &Tok) -> u32 {
         Tok::Do => "do",
         Tok::Handle => "handle",
         Tok::With => "with",
-        Tok::Rewrite => "rewrite",
-        Tok::Target => "target",
-        Tok::Justify => "justify",
-        Tok::MatchKw => "match",
-        Tok::Replace => "replace",
-        Tok::Require => "require",
-        Tok::Upgrade => "upgrade",
         Tok::Prim => "prim",
         Tok::Law => "law",
-        Tok::Contract => "contract",
-        Tok::To => "to",
-        Tok::Generate => "generate",
-        Tok::QuoteDecls => "decls",
         Tok::Foreign => "foreign",
         Tok::Export => "export",
         Tok::Ccall => "ccall",
         Tok::Component => "component",
         Tok::Proof => "proof",
         Tok::Spec => "spec",
-        Tok::Stage => "stage",
         Tok::Corec => "corec",
-        Tok::Macro => "macro",
         Tok::Infix => "infix",
         Tok::Infixl => "infixl",
         Tok::Infixr => "infixr",
@@ -2250,6 +2302,8 @@ fn keyword_len(tok: &Tok) -> u32 {
         Tok::Own => "own",
         Tok::Return => "return",
         Tok::Resume => "resume",
+        Tok::Meta => "meta",
+        Tok::Fact => "fact",
         _ => "?",
     };
     s.chars().count() as u32

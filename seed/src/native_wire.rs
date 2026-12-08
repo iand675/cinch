@@ -209,39 +209,41 @@ impl Encoder<'_> {
             Type::Var(n, _) => node("TName", [local(&n.text)?.into()]),
             Type::Con(p, _) => node("TName", [self.global(RefKind::Type, p)?.into()]),
             Type::Unit(_) => node("TName", ["Unit".into()]),
-            Type::App(..) | Type::AppRow(..) => {
+            Type::App(..) => {
                 let mut arguments = Vec::new();
                 let mut head = ty;
                 loop {
                     match head {
                         Type::App(f, a, _) => { arguments.push(self.ty(a)?); head = f; },
-                        Type::AppRow(f, row, _) => { arguments.push(self.row(row)?); head = f; },
                         _ => break,
                     }
                 }
                 arguments.reverse();
                 node("TApp", [self.ty(head)?, spine("TArg", "TArgsEnd", arguments)])
             },
-            Type::Fun { arg, mult, eff, res, .. } => {
-                let arrow = match eff {
-                    Some(row) => node("TFunEff", [self.ty(arg)?, self.row(row)?, self.ty(res)?]),
-                    None => node("TFun", [self.ty(arg)?, self.ty(res)?]),
+            Type::Fun { arg, mult, res, .. } => {
+                let arrow = match res.as_ref() {
+                    Type::Comp(row, inner, _) => node("TFunEff", [self.ty(arg)?, self.row(row)?, self.ty(inner)?]),
+                    _ => node("TFun", [self.ty(arg)?, self.ty(res)?]),
                 };
                 match mult { Some(usage) => node("TUsageArrow", [usage.text.as_str().into(), arrow]), None => arrow }
             },
-            Type::DepFun(n, arg, mult, eff, res, _) => {
+            Type::DepFun(n, arg, mult, res, _) => {
                 let domain = node("TBound", [local(&n.text)?.into(), self.ty(arg)?, node("TBoundsEnd", [])]);
-                let arrow = match eff { Some(row) => node("TFunEff", [domain, self.row(row)?, self.ty(res)?]), None => node("TFun", [domain, self.ty(res)?]) };
+                let arrow = match res.as_ref() {
+                    Type::Comp(row, inner, _) => node("TFunEff", [domain, self.row(row)?, self.ty(inner)?]),
+                    _ => node("TFun", [domain, self.ty(res)?]),
+                };
                 match mult { Some(usage) => node("TUsageArrow", [usage.text.as_str().into(), arrow]), None => arrow }
             },
             Type::Forall(params, body, _) => {
                 let mut rest = node("TQuantifiersEnd", []);
                 for p in params.iter().rev() {
-                    rest = node("TQuantifier", [local(&p.name.text)?.into(), p.implicit.into(), match &p.ann { Some(t) => self.ty(t)?, None => node("TNoKind", []) }, rest]);
+                    rest = node("TQuantifier", [local(&p.name.text)?.into(), p.is_inferred().into(), match &p.ann { Some(t) => self.ty(t)?, None => node("TNoKind", []) }, rest]);
                 }
                 node("TForall", [rest, self.ty(body)?])
             },
-            Type::Using(bounds, body, _) => node("TUsing", [self.bounds(bounds)?, self.ty(body)?]),
+            Type::Constraint(bounds, body, _) => node("TUsing", [self.bounds(bounds)?, self.ty(body)?]),
             Type::Tuple(values, _) => node("TTuple", [spine("TArg", "TArgsEnd", values.iter().map(|v| self.ty(v)).collect::<R<Vec<_>>>()?)]),
             Type::List(values, _) => node("TList", [spine("TArg", "TArgsEnd", values.iter().map(|v| self.ty(v)).collect::<R<Vec<_>>>()?)]),
             Type::Num(value, _) => node("TIndex", [value.into()]),
@@ -324,7 +326,7 @@ impl Encoder<'_> {
             let (label, ty) = match bound {
                 ast::Oblig::Class(c) => {
                     let head = node("TName", [self.global(RefKind::Type, &c.class)?.into()]);
-                    (c.name.text.as_str(), if c.args.is_empty() { head } else { node("TApp", [head, spine("TArg", "TArgsEnd", c.args.iter().map(|t| self.ty(t)).collect::<R<Vec<_>>>()?)]) })
+                    (c.name.as_ref().map(|n| n.text.as_str()).unwrap_or(""), if c.args.is_empty() { head } else { node("TApp", [head, spine("TArg", "TArgsEnd", c.args.iter().map(|t| self.ty(t)).collect::<R<Vec<_>>>()?)]) })
                 },
                 ast::Oblig::Pred(ty) => ("", self.predicate_type(ty)?),
                 _ => return Err(err("unsupported obligation")),
@@ -349,7 +351,7 @@ impl Encoder<'_> {
             Pat::Tuple(args, _) => node("PTuple", [J::Arr(args.iter().map(|p| self.pat(p, locals)).collect::<R<Vec<_>>>()?)]),
             Pat::List(args, _) => node("PList", [J::Arr(args.iter().map(|p| self.pat(p, locals)).collect::<R<Vec<_>>>()?)]),
             Pat::Cons(a, b, _) => node("PCons", [self.pat(a, locals)?, self.pat(b, locals)?]),
-            Pat::Record(_, _, _) => return Err(err("unsupported record pattern")),
+            Pat::Record { .. } => return Err(err("unsupported record pattern")),
         })
     }
     fn term(&self, term: &Term, locals: &[String]) -> R<J> {
@@ -385,6 +387,7 @@ impl Encoder<'_> {
             Term::Case(subject, alts, _) => {
                 let mut rows = Vec::with_capacity(alts.len());
                 for alt in alts {
+                    let ast::Alt::Arm(alt) = alt else { return Err(err("unsupported splice alternative")); };
                     if !alt.attrs.is_empty() || !alt.guard_attrs.is_empty() { return Err(err("unsupported alternative attributes")); }
                     let mut bound = Vec::new();
                     let pattern = self.pat(&alt.pat, &mut bound)?;
@@ -405,9 +408,18 @@ impl Encoder<'_> {
                 result
             },
             Term::Proj(value, field, _) => node("EProject", [self.term(value, locals)?, field.text.as_str().into()]),
-            Term::Record(p, fields, _) => {
+            Term::ProjSplice { .. } => return Err(err("unsupported projection splice")),
+            Term::Record { con: Some(p), spread: None, fields, .. } => {
                 let mut rows = Vec::with_capacity(fields.len());
-                for (label, value) in fields { rows.push(node("ERecordField", [local(&label.text)?.into(), self.term(value, locals)?])); }
+                for f in fields {
+                    let ast::RecordFieldInit::Field { path, value, .. } = f else {
+                        return Err(err("unsupported record field splice"));
+                    };
+                    if path.len() != 1 { return Err(err("unsupported deep record field initializer")); }
+                    let ast::OpticSeg::Field(label) = &path[0] else { return Err(err("unsupported record path")); };
+                    let value = value.as_ref().ok_or_else(|| err("unsupported record pun"))?;
+                    rows.push(node("ERecordField", [local(&label.text)?.into(), self.term(value, locals)?]));
+                }
                 node("ERecord", [self.global(RefKind::Value, p)?.into(), J::Arr(rows)])
             },
             _ => return Err(err("unsupported native source expression")),
@@ -476,7 +488,7 @@ impl Encoder<'_> {
         Ok(J::Arr(clauses))
     }
     fn params(&self, params: &[ast::TypeBinder]) -> R<J> {
-        Ok(J::Arr(params.iter().map(|p| Ok(J::Arr(vec![local(&p.name.text)?.into(), p.implicit.into(), match &p.ann { Some(ty) => self.ty(ty)?, None => J::Null }]))).collect::<R<Vec<_>>>()?))
+        Ok(J::Arr(params.iter().map(|p| Ok(J::Arr(vec![local(&p.name.text)?.into(), p.is_inferred().into(), match &p.ann { Some(ty) => self.ty(ty)?, None => J::Null }]))).collect::<R<Vec<_>>>()?))
     }
 }
 
@@ -484,7 +496,7 @@ impl Encoder<'_> {
     fn law(&self, ty: &Type, locals: &[String]) -> R<J> {
         Ok(match ty {
             Type::Forall(params, body, _) => node("LawForall", [self.params(params)?, self.law(body, locals)?]),
-            Type::Using(bounds, body, _) => {
+            Type::Constraint(bounds, body, _) => {
                 let mut rows = Vec::new();
                 let bounds_doc = self.bounds(bounds)?;
                 let mut cursor = &bounds_doc;
@@ -497,11 +509,11 @@ impl Encoder<'_> {
                 }
                 node("LawUsing", [J::Arr(rows), self.law(body, locals)?])
             },
-            Type::DepFun(n, domain, None, None, body, _) => {
+            Type::DepFun(n, domain, None, body, _) if !matches!(body.as_ref(), Type::Comp(..)) => {
                 let mut bound = locals.to_vec(); bound.push(local(&n.text)?.into());
                 node("LawArrow", [n.text.as_str().into(), self.ty(domain)?, self.law(body, &bound)?])
             },
-            Type::Fun { arg, mult: None, eff: None, res, .. } => node("LawArrow", [J::Null, self.ty(arg)?, self.law(res, locals)?]),
+            Type::Fun { arg, mult: None, res, .. } if !matches!(res.as_ref(), Type::Comp(..)) => node("LawArrow", [J::Null, self.ty(arg)?, self.law(res, locals)?]),
             _ => {
                 let mut arguments = Vec::new();
                 let mut head = ty;
@@ -618,30 +630,44 @@ impl Encoder<'_> {
                 inner = next;
             }
             let emitted: R<Option<J>> = (|| Ok(match inner {
-                Decl::ValueSig { name, ty, modifier: None, owned_attrs, .. } if owned_attrs.is_empty() && attributes_supported =>
+                Decl::ValueSig { name, ty, modifier: None, .. } if attributes_supported =>
                     Some(node("DSig", [declaration_name(&name.text), self.ty(ty)?])),
                 Decl::Equation { eq, modifier: None } if attributes_supported => {
                     if let Some(clauses) = functions.remove(eq.name.text.as_str()) {
                         Some(node("DFun", [declaration_name(&eq.name.text), self.clauses(&clauses)?]))
                     } else { None }
                 },
-                Decl::Data(data) if attributes_supported => {
-                    let mut constructors = Vec::new();
-                    for ctor in &data.ctors {
-                        if !ctor.attrs.is_empty() { return Err(err("unsupported constructor attributes")); }
-                        constructors.push(J::Arr(vec![self.definition(&ctor.name.text), self.ty(&ctor.ty)?]));
+                Decl::Data(data) if attributes_supported => match &data.body {
+                    ast::DataBody::Ctors(ctors) => {
+                        let mut constructors = Vec::new();
+                        for ctor in ctors {
+                            if !ctor.attrs.is_empty() { return Err(err("unsupported constructor attributes")); }
+                            constructors.push(J::Arr(vec![self.definition(&ctor.name.text), self.ty(&ctor.ty)?]));
+                        }
+                        Some(node("DData", [self.definition(&data.name.text), self.params(&data.params)?, J::Arr(constructors)]))
                     }
-                    Some(node("DData", [self.definition(&data.name.text), self.params(&data.params)?, J::Arr(constructors)]))
+                    ast::DataBody::Record { fields: raw_fields, .. } => {
+                        let mut fields = Vec::new();
+                        for field in raw_fields {
+                            let ast::FieldDecl::Field(field) = field else { return Err(err("unsupported spliced field")); };
+                            if !field.attrs.is_empty() { return Err(err("unsupported field attributes")); }
+                            let ty = self.ty(&field.ty)?;
+                            let ty = if field.erased { node("TEvidenceField", [field.name.text.as_str().into(), ty]) } else { ty };
+                            fields.push(J::Arr(vec![local(&field.name.text)?.into(), ty]));
+                        }
+                        Some(node("DRecord", [self.definition(&data.name.text), self.params(&data.params)?, J::Arr(fields)]))
+                    }
                 },
-                Decl::Record(record) | Decl::Codata(record) if attributes_supported => {
+                Decl::Codata(record) if attributes_supported => {
                     let mut fields = Vec::new();
                     for field in &record.fields {
+                        let ast::FieldDecl::Field(field) = field else { return Err(err("unsupported spliced field")); };
                         if !field.attrs.is_empty() { return Err(err("unsupported field attributes")); }
                         let ty = self.ty(&field.ty)?;
                         let ty = if field.erased { node("TEvidenceField", [field.name.text.as_str().into(), ty]) } else { ty };
                         fields.push(J::Arr(vec![local(&field.name.text)?.into(), ty]));
                     }
-                    Some(node(if matches!(inner, Decl::Codata(_)) { "DCodata" } else { "DRecord" }, [self.definition(&record.name.text), self.params(&record.params)?, J::Arr(fields)]))
+                    Some(node("DCodata", [self.definition(&record.name.text), self.params(&record.params)?, J::Arr(fields)]))
                 },
                 Decl::Signature(class) if attributes_supported => {
                     if !class.member_decls.is_empty() || !class.type_members.is_empty() { return Err(err("unsupported associated class declarations")); }
@@ -656,14 +682,15 @@ impl Encoder<'_> {
                     Some(node("DClass", [self.definition(&class.name.text), self.params(&class.params)?, J::Arr(members)]))
                 },
                 Decl::Instance(instance) if attributes_supported => {
-                    let params = instance.params.iter().map(|n| ast::TypeBinder { name: n.clone(), ann: None, implicit: false }).collect::<Vec<_>>();
+                    let params = instance.params.iter().map(|n| ast::TypeBinder { name: n.clone(), ann: None, specificity: ast::Specificity::Specified }).collect::<Vec<_>>();
                     let target = if instance.ctx.is_empty() { self.ty(&instance.target)? } else { node("TUsing", [self.bounds(&instance.ctx)?, self.ty(&instance.target)?]) };
                     let mut members = Vec::new();
                     for (label, ty) in &instance.method_sigs { members.push(node("DSig", [local(&label.text)?.into(), self.ty(ty)?])); }
                     let mut methods: BTreeMap<&str, Vec<&ast::Equation>> = BTreeMap::new();
                     for eq in &instance.methods { methods.entry(&eq.name.text).or_default().push(eq); }
                     for (label, clauses) in methods { members.push(node("DFun", [local(label)?.into(), self.clauses(&clauses)?])); }
-                    Some(node("DInstance", [instance.implicit.into(), self.definition(&instance.name.text), self.params(&params)?, target, J::Arr(members)]))
+                    let inst_name = instance.name.as_ref().map(|n| n.text.as_str()).unwrap_or("");
+                    Some(node("DInstance", [(!instance.named).into(), self.definition(inst_name), self.params(&params)?, target, J::Arr(members)]))
                 },
                 Decl::Prim(primitive) if attributes_supported => {
                     let spec = match &primitive.spec { Some(spec) => self.term(spec, &[])?, None => J::Null };
@@ -802,15 +829,15 @@ fn declaration_member(decl: &Decl) -> Option<&str> {
         Decl::ValueSig { name, .. } => &name.text,
         Decl::Equation { eq, .. } => &eq.name.text,
         Decl::Data(d) => &d.name.text,
-        Decl::Record(d) | Decl::Codata(d) => &d.name.text,
+        Decl::Codata(d) => &d.name.text,
+        Decl::OpenData(d) => &d.name.text,
+        Decl::TypeAlias(d) => &d.name.text,
         Decl::Signature(d) => &d.name.text,
-        Decl::Instance(d) => &d.name.text,
+        Decl::Instance(d) => d.name.as_ref().map(|n| n.text.as_str())?,
         Decl::Prim(d) => &d.name.text,
         Decl::OpaqueType(d) => &d.name.text,
-        Decl::Refine(d) => &d.name.text,
         Decl::TypeFamily(d) => &d.name.text,
-        Decl::DataFamily(d) => &d.name.text,
-        Decl::Attributed { inner, .. } | Decl::Conditional { inner, .. } => return declaration_member(inner),
+        Decl::Attributed { inner, .. } => return declaration_member(inner),
         _ => return None,
     })
 }

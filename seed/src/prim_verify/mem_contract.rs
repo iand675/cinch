@@ -306,8 +306,8 @@ fn parse_align(line: &str) -> Option<usize> {
 
 fn prim_sig_is_pure(ty: &Type) -> bool {
     match ty {
-        Type::Fun { eff, res, .. } => eff.is_none() && prim_sig_is_pure(res),
-        Type::DepFun(_, _, _, eff, res, _) => eff.is_none() && prim_sig_is_pure(res),
+        Type::Fun { res, .. } => !matches!(res.as_ref(), Type::Comp(..)) && prim_sig_is_pure(res),
+        Type::DepFun(_, _, _, res, _) => !matches!(res.as_ref(), Type::Comp(..)) && prim_sig_is_pure(res),
         _ => true,
     }
 }
@@ -872,7 +872,7 @@ pub fn audit_source_contracts_for_word_bits(
         for d in decls {
             match d {
                 Decl::Prim(p) => audit_prim_decl_for_word_bits(module, p, default_word_bits, report),
-                Decl::Attributed { inner, .. } | Decl::Conditional { inner, .. } => {
+                Decl::Attributed { inner, .. } => {
                     visit(module, std::slice::from_ref(inner.as_ref()), default_word_bits, report);
                 }
                 _ => {}

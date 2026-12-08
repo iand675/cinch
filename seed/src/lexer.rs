@@ -1,9 +1,11 @@
-//! Tokenizer for the draft 0.2 surface syntax.
+//! Tokenizer for the draft 0.3 surface syntax.
 //!
-//! Lexical rules follow `specifications/surface-syntax-and-grammar.md`:
-//! comment recognition wins over symbol identifiers, reserved punctuation is
-//! matched longest first, tabs are rejected in indentation, identifiers are
-//! ASCII, string and character contents are Unicode scalar values.
+//! Lexical rules follow `design/surface-syntax-v2-proposal.md`:
+//! comment recognition wins over symbol identifiers, tight punctuation (`-`,
+//! `/`, `:`, `.`) separates qualification/typing/projection from operators and
+//! optics, reserved punctuation is matched longest first, tabs are rejected in
+//! indentation, identifiers are ASCII, string and character contents are
+//! Unicode scalar values.
 
 use crate::{Error, Result};
 use std::fmt;
@@ -212,19 +214,16 @@ pub enum Tok {
     Module,
     Where,
     Data,
-    Record,
     Codata,
     Effect,
     Signature,
     Instance,
-    Implicit,
     Import,
     As,
     TypeKw,
     Opaque,
     Forall,
     Sigma,
-    Using,
     In,
     Let,
     Letrec,
@@ -236,35 +235,18 @@ pub enum Tok {
     Do,
     Handle,
     With,
-    Rewrite,
-    Target,
-    Justify,
-    MatchKw,
-    Replace,
-    Require,
-    Upgrade,
-    /// `prim` (primitive operations and inline target IR specification
-    /// section 2): a primitive operation with inline target-IR bodies.
+    /// `prim` (primitive operations and inline target IR specification):
+    /// a primitive operation with inline target-IR bodies.
     Prim,
-    /// `law` (primitive operations and inline target IR specification
-    /// section 5): a class law declaration, citable as `justify`
-    /// evidence by identity.
+    /// `law`: a signature law declaration.
     Law,
-    /// `contract` (core specification section 10): a temporal contract
-    /// declaration.
-    Contract,
-    To,
-    Generate,
-    QuoteDecls,
     Foreign,
     Export,
     Ccall,
     Component,
     Proof,
     Spec,
-    Stage,
     Corec,
-    Macro,
     Infix,
     Infixl,
     Infixr,
@@ -272,18 +254,33 @@ pub enum Tok {
     Own,
     Return,
     Resume,
+    /// `meta`: relational metaprogramming declarations (`meta table`, `meta
+    /// lattice`, `meta attr`, `meta rule`, `meta lint`, `meta test`, `meta fn`).
+    Meta,
+    /// `fact`: top-level relational fact publication.
+    Fact,
 
     // Reserved punctuation.
-    ColonColon,
+    /// Tight `:` (`x: T`, `Circle: Nat -> Shape`, `(0: U128)`). Whitespace
+    /// on the left produces `Tok::Op(":")` (list cons).
+    Colon,
+    /// Tight `/` (`data/list/map`, `semigroup/(<>)`). Spaced or numeric `/`
+    /// produces `Tok::Op("/")` (division).
+    QualSlash,
+    /// Tight `.` on the left (`p.x`, `user.address.city`, `.users.[0].name`).
+    ProjDot,
+    /// Leading `.` not tight on the left (`.name`, `.Some`, `.[]`, `.[k]`,
+    /// or trailing/incomplete `.`).
+    OpticDot,
     Arrow,
     LArrow,
+    /// `<-?`, flat short-circuiting bind inside `do`.
+    LArrowOpt,
     Darrow,
     /// `[|` typed quote open.
     LQuote,
     /// `|]` typed quote close.
     RQuote,
-    /// `$(` splice open.
-    DollarParen,
     MultZero,
     MultOne,
     MultAff,
@@ -291,9 +288,7 @@ pub enum Tok {
     Bang,
     At,
     Dot,
-    /// Bare `..`, the range-literal separator (reserved punctuation;
-    /// `1..10` lexes as one integer, `..`, one integer since a float
-    /// needs a digit after its dot).
+    /// Bare `..`, range-literal / open-row / record-spread separator.
     DotDot,
     Equals,
     Pipe,
@@ -303,10 +298,10 @@ pub enum Tok {
     /// ordinary operators.
     Tilde,
 
-    /// One `#[name]` or `#[name(args)]` attribute (attribute annotations
-    /// specification, section 1). `args` is the raw argument text: the
-    /// parentheses content, or the `= literal` tail of the named form.
+    /// One `#[name]`, `#[name(args)]`, or `#[name = literal]` outer attribute.
     Attr { name: String, args: Option<String> },
+    /// One `#![name]`, `#![name(args)]`, or `#![name = literal]` inner module attribute.
+    InnerAttr { name: String, args: Option<String> },
 
     /// The verbatim inner text of a `prim` body's inline target-IR
     /// fragment (primitive operations and inline target IR
@@ -390,19 +385,16 @@ fn keyword(w: &str) -> Option<Tok> {
         "module" => Module,
         "where" => Where,
         "data" => Data,
-        "record" => Record,
         "codata" => Codata,
         "effect" => Effect,
         "signature" => Signature,
         "instance" => Instance,
-        "implicit" => Implicit,
         "import" => Import,
         "as" => As,
         "type" => TypeKw,
         "opaque" => Opaque,
         "forall" => Forall,
         "Sigma" => Sigma,
-        "using" => Using,
         "in" => In,
         "let" => Let,
         "letrec" => Letrec,
@@ -414,28 +406,15 @@ fn keyword(w: &str) -> Option<Tok> {
         "do" => Do,
         "handle" => Handle,
         "with" => With,
-        "rewrite" => Rewrite,
         "prim" => Prim,
         "law" => Law,
-        "target" => Target,
-        "justify" => Justify,
-        "match" => MatchKw,
-        "replace" => Replace,
-        "require" => Require,
-        "upgrade" => Upgrade,
-        "contract" => Contract,
-        "to" => To,
-        "generate" => Generate,
-        "quoteDecls" => QuoteDecls,
         "foreign" => Foreign,
         "export" => Export,
         "ccall" => Ccall,
         "component" => Component,
         "proof" => Proof,
         "spec" => Spec,
-        "stage" => Stage,
         "corec" => Corec,
-        "macro" => Macro,
         "infix" => Infix,
         "infixl" => Infixl,
         "infixr" => Infixr,
@@ -443,6 +422,8 @@ fn keyword(w: &str) -> Option<Tok> {
         "own" => Own,
         "return" => Return,
         "resume" => Resume,
+        "meta" => Meta,
+        "fact" => Fact,
         _ => return None,
     })
 }
@@ -601,6 +582,15 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
     Lexer::new(&normalized).run()
 }
 
+#[derive(Clone, Debug)]
+struct PrimLexState {
+    prim_col: u32,
+    seen_colon: bool,
+    in_body: bool,
+    paren_depth: usize,
+    bracket_depth: usize,
+}
+
 struct Lexer {
     cs: Vec<char>,
     i: usize,
@@ -608,13 +598,21 @@ struct Lexer {
     col: u32,
     /// True while only spaces have been seen on the current line.
     leading: bool,
-    /// The innermost `prim` declaration being scanned: the `prim`
-    /// keyword's column and whether its `where` has been seen. Inline
-    /// fragments capture raw only inside a prim body block.
-    prim: Option<(u32, bool)>,
-    /// The last scanned word (`llvm`, a record constructor, ...), so a
-    /// `family { fragment }` body opener can be recognized.
+    /// The innermost `prim` declaration being scanned: tracks `:` and body
+    /// entry (indented line or explicit `{`) without `where`. Inline fragments
+    /// capture raw only inside a prim body block.
+    prim: Option<PrimLexState>,
+    /// The last scanned word (`llvm`, `unsafe`, ...), so a `family { fragment }`
+    /// body opener or `unsafe prim` column anchor can be recognized.
     last_word: Option<String>,
+    last_word_line: u32,
+    last_word_col: u32,
+    /// True iff the immediately preceding emitted token was `VarId` or `ConId`
+    /// (prevents `1/n` or `(a + b)/c` from lexing `/` as `QualSlash`).
+    last_was_ident: bool,
+    /// True immediately after emitting `Tok::QualSlash`, so trailing keyword
+    /// path segments like `cinch/type` or `crypto/tls/spec` lex as `VarId`.
+    after_qual_slash: bool,
 }
 
 impl Lexer {
@@ -627,6 +625,50 @@ impl Lexer {
             leading: true,
             prim: None,
             last_word: None,
+            last_word_line: 0,
+            last_word_col: 0,
+            last_was_ident: false,
+            after_qual_slash: false,
+        }
+    }
+
+    fn prev_char(&self) -> Option<char> {
+        self.cs.get(self.i.wrapping_sub(1)).copied()
+    }
+
+    fn prev_tight(&self) -> bool {
+        self.prev_char()
+            .map(|c| is_ident_char(c) || is_expr_end_char(c))
+            .unwrap_or(false)
+    }
+
+    fn looks_like_paren_op(&self, lparen_offset: usize) -> bool {
+        if self.peek_at(lparen_offset) != Some('(') {
+            return false;
+        }
+        let mut k = lparen_offset + 1;
+        let mut len = 0usize;
+        while let Some(c) = self.peek_at(k) {
+            if c == ')' {
+                return len > 0;
+            }
+            if is_symbol_char(c) || c == '$' {
+                len += 1;
+                k += 1;
+            } else {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// True if `self.peek_at(slash_offset)` is `'/'` followed tightly by a
+    /// path segment start (`a-z`, `A-Z`, `_`, or `(op)`).
+    fn is_qual_slash_rhs_at(&self, slash_offset: usize) -> bool {
+        match self.peek_at(slash_offset + 1) {
+            Some(c) if c.is_ascii_alphabetic() || c == '_' => true,
+            Some('(') => self.looks_like_paren_op(slash_offset + 1),
+            _ => false,
         }
     }
 
@@ -720,25 +762,73 @@ impl Lexer {
         }
     }
 
-    /// Track the `prim` declaration context (for raw fragment capture)
-    /// and the last word (the fragment's family name).
+    /// Track the `prim` declaration context (for raw fragment capture),
+    /// the last word (for `family { fragment }` and `unsafe prim`), and
+    /// `last_was_ident` / `after_qual_slash` for `/` qualification.
     fn note(&mut self, tok: &Tok, span: Span, at_line_start: bool) {
+        let prev_is_ir_family = matches!(
+            self.last_word.as_deref(),
+            Some("llvm" | "wasm" | "asm" | "clr" | "jvm")
+        );
+        let unsafe_col = if self.last_word.as_deref() == Some("unsafe")
+            && self.last_word_line == span.line()
+        {
+            Some(self.last_word_col)
+        } else {
+            None
+        };
         match tok {
-            Tok::VarId(w) | Tok::ConId(w) => self.last_word = Some(w.clone()),
-            _ => self.last_word = None,
+            Tok::VarId(w) | Tok::ConId(w) => {
+                self.last_word = Some(w.clone());
+                self.last_word_line = span.line();
+                self.last_word_col = span.col();
+                self.last_was_ident = true;
+            }
+            _ => {
+                self.last_word = None;
+                self.last_was_ident = false;
+            }
         }
+        self.after_qual_slash = matches!(tok, Tok::QualSlash);
+
         if matches!(tok, Tok::Prim) {
-            self.prim = Some((span.col(), false));
+            let prim_col = unsafe_col.unwrap_or_else(|| span.col());
+            self.prim = Some(PrimLexState {
+                prim_col,
+                seen_colon: false,
+                in_body: false,
+                paren_depth: 0,
+                bracket_depth: 0,
+            });
             return;
         }
-        if let Some((prim_col, seen_where)) = &mut self.prim {
-            if matches!(tok, Tok::Where) {
-                *seen_where = true;
-            }
+        if let Some(st) = &mut self.prim {
             // The body block ends at the next token on the `prim`
             // keyword's own (or an outer) indentation level.
-            if at_line_start && span.col() <= *prim_col {
+            if at_line_start && span.col() <= st.prim_col {
                 self.prim = None;
+                return;
+            }
+            match tok {
+                Tok::LParen => st.paren_depth += 1,
+                Tok::RParen => st.paren_depth = st.paren_depth.saturating_sub(1),
+                Tok::LBracket => st.bracket_depth += 1,
+                Tok::RBracket => st.bracket_depth = st.bracket_depth.saturating_sub(1),
+                _ => {}
+            }
+            if !st.seen_colon {
+                if matches!(tok, Tok::Colon) && st.paren_depth == 0 && st.bracket_depth == 0 {
+                    st.seen_colon = true;
+                }
+            } else if !st.in_body {
+                if (at_line_start && span.col() > st.prim_col)
+                    || (matches!(tok, Tok::LBrace)
+                        && !prev_is_ir_family
+                        && st.paren_depth == 0
+                        && st.bracket_depth == 0)
+                {
+                    st.in_body = true;
+                }
             }
         }
     }
@@ -746,8 +836,8 @@ impl Lexer {
     /// A `prim` body's fragment opens here: a registered target-IR
     /// family name followed by `{` inside the body block.
     fn at_prim_fragment(&self) -> bool {
-        let Some((_, seen_where)) = self.prim else { return false };
-        seen_where
+        let Some(st) = &self.prim else { return false };
+        st.in_body
             && matches!(
                 self.last_word.as_deref(),
                 Some("llvm" | "wasm" | "asm" | "clr" | "jvm")
@@ -859,7 +949,40 @@ impl Lexer {
                 self.bump();
                 Ok(Tok::DotDot)
             }
-            '(' | ')' | ']' | '{' | '}' | ',' | ';' | '.' => {
+            '.' => {
+                let tight_left = self.prev_tight();
+                let next = self.peek_at(1);
+                let is_proj_splice = next == Some('$') && self.peek_at(2) == Some('(');
+                self.bump();
+                if !tight_left {
+                    Ok(Tok::OpticDot)
+                } else if is_proj_splice
+                    || next
+                        .map(|n| n.is_ascii_alphabetic() || n == '_' || n == '[')
+                        .unwrap_or(false)
+                {
+                    Ok(Tok::ProjDot)
+                } else {
+                    Ok(Tok::Dot)
+                }
+            }
+            ':' if !self.peek_at(1).map(is_symbol_char).unwrap_or(false) => {
+                let tight_left = self.prev_tight();
+                self.bump();
+                if tight_left {
+                    Ok(Tok::Colon)
+                } else {
+                    Ok(Tok::Op(":".into()))
+                }
+            }
+            '/' if self.last_was_ident
+                && self.prev_char().map(is_ident_char).unwrap_or(false)
+                && self.is_qual_slash_rhs_at(0) =>
+            {
+                self.bump();
+                Ok(Tok::QualSlash)
+            }
+            '(' | ')' | ']' | '{' | '}' | ',' | ';' => {
                 self.bump();
                 Ok(match c {
                     '(' => Tok::LParen,
@@ -869,7 +992,6 @@ impl Lexer {
                     '}' => Tok::RBrace,
                     ',' => Tok::Comma,
                     ';' => Tok::Semicolon,
-                    '.' => Tok::Dot,
                     _ => unreachable!(),
                 })
             }
@@ -892,7 +1014,10 @@ impl Lexer {
                     Ok(self.lex_symbol())
                 }
             }
-            '#' if self.peek_at(1) == Some('[') => self.lex_attr(span),
+            '#' if self.peek_at(1) == Some('[') => self.lex_attr(span, false),
+            '#' if self.peek_at(1) == Some('!') && self.peek_at(2) == Some('[') => {
+                self.lex_attr(span, true)
+            }
             '%' => match self.lex_multiplicity() {
                 Some(t) => Ok(t),
                 None => Ok(self.lex_symbol()),
@@ -958,11 +1083,14 @@ impl Lexer {
         }
     }
 
-    /// `#[name]`, `#[name(args)]`, or `#[name = literal]`: one attribute
-    /// token (attribute annotations specification, section 1). The name is
-    /// dotted; the argument text is captured raw for per-family validation.
-    fn lex_attr(&mut self, span: Span) -> Result<Tok> {
+    /// `#[name]`, `#[name(args)]`, or `#[name = literal]` (or `#![...]`): one
+    /// outer or inner attribute token. The name is dotted; the argument text
+    /// is captured raw for per-family validation.
+    fn lex_attr(&mut self, span: Span, is_inner: bool) -> Result<Tok> {
         self.bump(); // `#`
+        if is_inner {
+            self.bump(); // `!`
+        }
         self.bump(); // `[`
         let mut name = String::new();
         while let Some(c) = self.peek() {
@@ -1051,7 +1179,11 @@ impl Lexer {
             return Err(Error::at(span, "unterminated attribute"));
         }
         self.bump();
-        Ok(Tok::Attr { name, args })
+        if is_inner {
+            Ok(Tok::InnerAttr { name, args })
+        } else {
+            Ok(Tok::Attr { name, args })
+        }
     }
 
     /// Capture one raw string from its opening quote through its closing quote.
@@ -1129,9 +1261,9 @@ impl Lexer {
             }
         }
         match s.as_str() {
-            "::" => Tok::ColonColon,
             "->" => Tok::Arrow,
             "<-" => Tok::LArrow,
+            "<-?" => Tok::LArrowOpt,
             "=>" => Tok::Darrow,
             "!" => Tok::Bang,
             "@" => Tok::At,
@@ -1144,8 +1276,12 @@ impl Lexer {
 
     fn lex_word(&mut self) -> Tok {
         let w = self.scan_ident();
-        if let Some(kw) = keyword(&w) {
-            return kw;
+        let followed_by_qual_slash =
+            self.peek() == Some('/') && self.is_qual_slash_rhs_at(0);
+        if !self.after_qual_slash && !followed_by_qual_slash {
+            if let Some(kw) = keyword(&w) {
+                return kw;
+            }
         }
         let first = w.chars().next().unwrap();
         if first.is_ascii_uppercase() {
@@ -1327,7 +1463,17 @@ impl Lexer {
                 "a tick literal needs an identifier name: `'name` is a symbol (or `''T` a type name) and `'c'` a character",
             ));
         }
-        let name = self.scan_ident();
+        let mut name = self.scan_ident();
+        while self.peek() == Some('/')
+            && self
+                .peek_at(1)
+                .map(|c| c.is_ascii_alphabetic() || c == '_')
+                .unwrap_or(false)
+        {
+            self.bump();
+            name.push('/');
+            name.push_str(&self.scan_ident());
+        }
         Ok(if ticked {
             Tok::TypeNameLit(name)
         } else {
@@ -1434,8 +1580,15 @@ mod tests {
     #[test]
     fn identifiers_and_keywords() {
         assert_eq!(
-            kinds("module Foo where"),
-            vec![Tok::Module, Tok::ConId("Foo".into()), Tok::Where, Tok::Eof]
+            kinds("module foo meta fact where"),
+            vec![
+                Tok::Module,
+                Tok::VarId("foo".into()),
+                Tok::Meta,
+                Tok::Fact,
+                Tok::Where,
+                Tok::Eof,
+            ]
         );
     }
 
@@ -1636,17 +1789,19 @@ mod tests {
     #[test]
     fn reserved_punctuation_longest_first() {
         assert_eq!(
-            kinds("a :: b -> c <- d => e"),
+            kinds("a :: b -> c <- d <-? e => f"),
             vec![
                 Tok::VarId("a".into()),
-                Tok::ColonColon,
+                Tok::Op("::".into()),
                 Tok::VarId("b".into()),
                 Tok::Arrow,
                 Tok::VarId("c".into()),
                 Tok::LArrow,
                 Tok::VarId("d".into()),
-                Tok::Darrow,
+                Tok::LArrowOpt,
                 Tok::VarId("e".into()),
+                Tok::Darrow,
+                Tok::VarId("f".into()),
                 Tok::Eof
             ]
         );
@@ -1746,8 +1901,174 @@ mod tests {
 
     #[test]
     fn tabs_in_indentation_rejected() {
-        assert!(lex("module M where\n\tfoo = 1").is_err());
+        assert!(lex("foo\n\tbar = 1").is_err());
         assert!(lex("x\t= 1").is_ok());
+    }
+
+    #[test]
+    fn tight_colon_versus_cons_operator() {
+        assert_eq!(
+            kinds("x: Int (:): a x : xs (:) 0: U128"),
+            vec![
+                Tok::VarId("x".into()),
+                Tok::Colon,
+                Tok::ConId("Int".into()),
+                Tok::LParen,
+                Tok::Op(":".into()),
+                Tok::RParen,
+                Tok::Colon,
+                Tok::VarId("a".into()),
+                Tok::VarId("x".into()),
+                Tok::Op(":".into()),
+                Tok::VarId("xs".into()),
+                Tok::LParen,
+                Tok::Op(":".into()),
+                Tok::RParen,
+                Tok::Int("0".into()),
+                Tok::Colon,
+                Tok::ConId("U128".into()),
+                Tok::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn tight_slash_paths_keyword_segments_and_division() {
+        assert_eq!(
+            kinds("data/list/map meta/tables local/Foo cinch/type crypto/tls/spec data/list/(+)"),
+            vec![
+                Tok::VarId("data".into()),
+                Tok::QualSlash,
+                Tok::VarId("list".into()),
+                Tok::QualSlash,
+                Tok::VarId("map".into()),
+                Tok::VarId("meta".into()),
+                Tok::QualSlash,
+                Tok::VarId("tables".into()),
+                Tok::VarId("local".into()),
+                Tok::QualSlash,
+                Tok::ConId("Foo".into()),
+                Tok::VarId("cinch".into()),
+                Tok::QualSlash,
+                Tok::VarId("type".into()),
+                Tok::VarId("crypto".into()),
+                Tok::QualSlash,
+                Tok::VarId("tls".into()),
+                Tok::QualSlash,
+                Tok::VarId("spec".into()),
+                Tok::VarId("data".into()),
+                Tok::QualSlash,
+                Tok::VarId("list".into()),
+                Tok::QualSlash,
+                Tok::LParen,
+                Tok::Op("+".into()),
+                Tok::RParen,
+                Tok::Eof,
+            ]
+        );
+        // Division expressions stay `Op("/")`.
+        assert_eq!(
+            kinds("a / b 1/2 n/(k + 1) (a + b)/c a // b a /= b"),
+            vec![
+                Tok::VarId("a".into()),
+                Tok::Op("/".into()),
+                Tok::VarId("b".into()),
+                Tok::Int("1".into()),
+                Tok::Op("/".into()),
+                Tok::Int("2".into()),
+                Tok::VarId("n".into()),
+                Tok::Op("/".into()),
+                Tok::LParen,
+                Tok::VarId("k".into()),
+                Tok::Op("+".into()),
+                Tok::Int("1".into()),
+                Tok::RParen,
+                Tok::LParen,
+                Tok::VarId("a".into()),
+                Tok::Op("+".into()),
+                Tok::VarId("b".into()),
+                Tok::RParen,
+                Tok::Op("/".into()),
+                Tok::VarId("c".into()),
+                Tok::VarId("a".into()),
+                Tok::Op("//".into()),
+                Tok::VarId("b".into()),
+                Tok::VarId("a".into()),
+                Tok::Op("/=".into()),
+                Tok::VarId("b".into()),
+                Tok::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn dots_projection_optic_dotdot_and_forall() {
+        assert_eq!(
+            kinds("forall a. p.x .name .users.[0].name .Some .[] . .. 1..10"),
+            vec![
+                Tok::Forall,
+                Tok::VarId("a".into()),
+                Tok::Dot,
+                Tok::VarId("p".into()),
+                Tok::ProjDot,
+                Tok::VarId("x".into()),
+                Tok::OpticDot,
+                Tok::VarId("name".into()),
+                Tok::OpticDot,
+                Tok::VarId("users".into()),
+                Tok::ProjDot,
+                Tok::LBracket,
+                Tok::Int("0".into()),
+                Tok::RBracket,
+                Tok::ProjDot,
+                Tok::VarId("name".into()),
+                Tok::OpticDot,
+                Tok::ConId("Some".into()),
+                Tok::OpticDot,
+                Tok::LBracket,
+                Tok::RBracket,
+                Tok::OpticDot,
+                Tok::DotDot,
+                Tok::Int("1".into()),
+                Tok::DotDot,
+                Tok::Int("10".into()),
+                Tok::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn inner_attributes_and_qualified_symbols() {
+        assert_eq!(
+            kinds("#![deny-warnings] #![profile \"jpl\"] 'db/users/load-email ''db/User"),
+            vec![
+                Tok::InnerAttr { name: "deny-warnings".into(), args: None },
+                Tok::InnerAttr { name: "profile".into(), args: Some("\"jpl\"".into()) },
+                Tok::SymLit("db/users/load-email".into()),
+                Tok::TypeNameLit("db/User".into()),
+                Tok::Eof,
+            ]
+        );
+    }
+
+    #[test]
+    fn prim_fragment_capture_without_where() {
+        let toks = kinds("prim add: I64 -> I64 -> I64\n  llvm { %r = add i64 %0, %1 }\nnext = 1");
+        assert!(toks.iter().any(|t| matches!(t, Tok::Fragment(s) if s.contains("add i64"))));
+        let braced = kinds("unsafe prim sub: I64 -> I64 { llvm { %r = sub i64 %0, %1 } }");
+        assert!(braced.iter().any(|t| matches!(t, Tok::Fragment(s) if s.contains("sub i64"))));
+    }
+
+    #[test]
+    fn retired_draft_02_keywords_are_plain_identifiers() {
+        let retired = "record implicit using rewrite target justify match replace require upgrade contract to generate quoteDecls stage macro";
+        let toks = kinds(retired);
+        for tok in &toks[..toks.len() - 1] {
+            assert!(
+                matches!(tok, Tok::VarId(_)),
+                "expected retired keyword to lex as VarId, got {tok:?}"
+            );
+        }
     }
 
     #[test]
@@ -1770,6 +2091,35 @@ mod tests {
         // The `$(` pair shares a span; the spaced `$ (` pair does not.
         assert_eq!(toks[4].span, toks[5].span);
         assert_ne!(toks[1].span, toks[2].span);
+    }
+
+    #[test]
+    fn projection_splice_emits_proj_dot() {
+        assert_eq!(
+            kinds("[| a.$(f.name) == b.$(f.name) |]"),
+            vec![
+                Tok::LQuote,
+                Tok::VarId("a".into()),
+                Tok::ProjDot,
+                Tok::Dollar,
+                Tok::LParen,
+                Tok::VarId("f".into()),
+                Tok::ProjDot,
+                Tok::VarId("name".into()),
+                Tok::RParen,
+                Tok::Op("==".into()),
+                Tok::VarId("b".into()),
+                Tok::ProjDot,
+                Tok::Dollar,
+                Tok::LParen,
+                Tok::VarId("f".into()),
+                Tok::ProjDot,
+                Tok::VarId("name".into()),
+                Tok::RParen,
+                Tok::RQuote,
+                Tok::Eof,
+            ]
+        );
     }
 
     #[test]

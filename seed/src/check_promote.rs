@@ -393,7 +393,7 @@ impl Checker {
             }
             ast::Pat::Str(_, _) => Err("string patterns are not supported in promoted functions".into()),
             ast::Pat::Sym(_, _) => Err("symbol patterns are not supported in promoted functions".into()),
-            ast::Pat::Record(_, _, _) => {
+            ast::Pat::Record { .. } => {
                 Err("record field patterns are not yet supported in promoted functions".into())
             }
         }
@@ -613,13 +613,16 @@ impl Checker {
                 let s = self.compile_promoted_term(module, scrut, locals)?;
                 let mut arms = Vec::with_capacity(alts.len());
                 for alt in alts {
+                    let ast::Alt::Arm(arm) = alt else {
+                        return Err("spliced case alternative cannot be promoted to the type level".into());
+                    };
                     let saved = locals.len();
-                    let pat = self.compile_promoted_pat(module, &alt.pat, locals)?;
-                    let guard = match &alt.guard {
+                    let pat = self.compile_promoted_pat(module, &arm.pat, locals)?;
+                    let guard = match &arm.guard {
                         Some(g) => Some(self.compile_promoted_term(module, g, locals)?),
                         None => None,
                     };
-                    let body = self.compile_promoted_term(module, &alt.body, locals)?;
+                    let body = self.compile_promoted_term(module, &arm.body, locals)?;
                     locals.truncate(saved);
                     arms.push(PCaseArm { pat, guard, body });
                 }
@@ -632,7 +635,7 @@ impl Checker {
             ast::Term::Let(decls, body, _) => {
                 self.compile_promoted_body_with_locals(module, decls, body, locals)
             }
-            ast::Term::Do(_, _) => Err("`do` effect blocks cannot be promoted to the type level".into()),
+            ast::Term::Do { .. } => Err("`do` effect blocks cannot be promoted to the type level".into()),
             ast::Term::Handle(_, _, _) | ast::Term::Handler(_) => {
                 Err("effect handlers cannot be promoted to the type level".into())
             }

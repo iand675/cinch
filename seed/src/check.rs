@@ -2061,11 +2061,11 @@ fn effect_decl_is_type_param(eff: &ast::EffectDecl) -> bool {
             ast::Type::App(f, a, _) | ast::Type::IndexAnnotated(f, a, _) => {
                 mentions_var_as_type(f, name) || mentions_var_as_type(a, name)
             }
-            ast::Type::AppRow(f, _, _) => mentions_var_as_type(f, name),
             ast::Type::Fun { arg, res, .. } => {
                 mentions_var_as_type(arg, name) || mentions_var_as_type(res, name)
             }
-            ast::Type::DepFun(_, arg, _, _, res, _) | ast::Type::Sigma(_, arg, res, _) => {
+            ast::Type::Comp(_, res, _) => mentions_var_as_type(res, name),
+            ast::Type::DepFun(_, arg, _, res, _) | ast::Type::Sigma(_, arg, res, _) => {
                 mentions_var_as_type(arg, name) || mentions_var_as_type(res, name)
             }
             ast::Type::Tuple(items, _) => items.iter().any(|t| mentions_var_as_type(t, name)),
@@ -2076,7 +2076,7 @@ fn effect_decl_is_type_param(eff: &ast::EffectDecl) -> bool {
                     mentions_var_as_type(body, name)
                 }
             }
-            ast::Type::Using(obligs, body, _) => {
+            ast::Type::Constraint(obligs, body, _) => {
                 obligs.iter().any(|o| match o {
                     ast::Oblig::Class(c) => c.args.iter().any(|a| mentions_var_as_type(a, name)),
                     _ => false,
@@ -6332,10 +6332,7 @@ struct Checker {
     /// Each module's `export` items; a module with none exports its
     /// declared names as before.
     module_exports: HashMap<String, Vec<ast::ExportItem>>,
-    /// Each module's `import data` bindings, in declaration order.
-    module_data_imports: HashMap<String, Vec<ast::ImportData>>,
-    /// The `import data` bindings' provenance (converter identity and
-    /// file content hash), for the artifact manifest.
+    /// The `import data` / snapshot bindings' provenance, for the artifact manifest.
     data_imports: Vec<DataImport>,
     /// Each module's export surface: the name as its importers see it to
     /// the definition it names (a re-export names another module's
@@ -6876,10 +6873,6 @@ struct Checker {
     /// P20: the user modules (the profiled program; the prelude family
     /// is not flight code).
     jpl_user_modules: HashSet<String>,
-    /// Temporal contracts awaiting the named definition's elaboration
-    /// (core specification section 10), keyed by `Module.name`: collected
-    /// at declaration time and verified with the definition.
-    pending_contracts: HashMap<(String, String), Vec<ast::ContractDecl>>,
     /// The verified temporal contract facts per definition, for the
     /// interface's contract rows (like the P20 assertion facts).
     contract_facts: HashMap<String, Vec<crate::interface::ContractFact>>,
@@ -6891,13 +6884,6 @@ struct Checker {
     machine_reports: Vec<MachineReport>,
     /// Optional predicate trace result for `cinch model trace --where`.
     machine_trace_result: Option<(usize, String)>,
-    /// The temporal contracts pending on the definition being elaborated:
-    /// prepared before its body checks (the parameter scope) and verified
-    /// after constraint solving (the write log's regions resolve there).
-    cur_temporal: Option<TemporalPending>,
-    /// Rewrite declarations awaiting checking, in source order (modules
-    /// and compilation specification section 5).
-    pending_rewrites: Vec<(String, ast::RewriteDecl)>,
     /// `prim` declarations awaiting their deferred pass (primitive
     /// operations and inline target IR specification sections 2-6):
     /// capability conditions, justifications and body selection need
@@ -6933,14 +6919,8 @@ struct Checker {
     /// The class law check rows for the artifact manifest: the honest
     /// record of what the sample-wise check decided.
     law_rows: Vec<crate::core::LawRow>,
-    /// Upgrade declarations awaiting checking, in source order (runtime
-    /// evolution specification section 3): the migration field checking
-    /// runs after every module's records and functions are known.
-    pending_upgrades: Vec<(String, ast::UpgradeDecl)>,
-    /// Explicit-state temporal machines (`machine Name where ...`) awaiting exploration.
+    /// Explicit-state temporal machines (`machine Name ...`) awaiting exploration.
     pending_machines: Vec<(String, ast::MachineDecl)>,
-    /// Checked stuttering refinements (`refines Concrete Abstract where ...`).
-    pending_refines: Vec<(String, ast::RefinesDecl)>,
     /// Schema compatibility evidence from checked upgrades, for the
     /// module's interface (runtime evolution specification section 11),
     /// keyed by module.
@@ -7356,7 +7336,6 @@ impl Checker {
             scope_views: Vec::new(),
             module_views: HashMap::new(),
             module_exports: HashMap::new(),
-            module_data_imports: HashMap::new(),
             data_imports: Vec::new(),
             module_surface: HashMap::new(),
             top_schemes: HashMap::new(),
@@ -7557,12 +7536,10 @@ impl Checker {
             global_alloc_hooks: Vec::new(),
             safety_records: Vec::new(),
             safety_facts: HashMap::new(),
-            pending_contracts: HashMap::new(),
             contract_facts: HashMap::new(),
             temporal_rows: Vec::new(),
             machine_reports: Vec::new(),
             machine_trace_result: None,
-            cur_temporal: None,
             cur_runtime_decides: Vec::new(),
             cur_constructor_allocations: Vec::new(),
             cur_def_deny: false,
@@ -7574,7 +7551,6 @@ impl Checker {
             checked_proofs: HashSet::new(),
             simp_lemmas: HashMap::new(),
             jpl_user_modules: HashSet::new(),
-            pending_rewrites: Vec::new(),
             pending_prims: Vec::new(),
             spec_equations: HashMap::new(),
             prims: Vec::new(),
@@ -7584,9 +7560,7 @@ impl Checker {
             law_obligations: Vec::new(),
             pres_obligations: Vec::new(),
             law_rows: Vec::new(),
-            pending_upgrades: Vec::new(),
             pending_machines: Vec::new(),
-            pending_refines: Vec::new(),
             upgrade_evidence: Vec::new(),
             hotpatch_entries: Vec::new(),
             rewrites: Vec::new(),
@@ -7802,7 +7776,6 @@ impl Checker {
         self.ev_pre.clear();
         self.col_readings.clear();
         self.inline_cols.clear();
-        self.cur_temporal = None;
         self.lam_depth = 0;
         self.memo_depth = 0;
         self.let_depth = 0;
@@ -10660,7 +10633,7 @@ impl Checker {
                 .unwrap_or(false)
             || self.effect_bindings.contains_key(&(module.to_string(), name.to_string()))
             || self.instance_defs_pending.get(module).is_some_and(|instances| {
-                instances.iter().any(|instance| instance.name.text == name)
+                instances.iter().any(|instance| instance.name.as_ref().is_some_and(|n| n.text == name))
             })
             || self.named_instance_header(module, name).is_some()
             || self.deferred_headers.contains_key(&(module.to_string(), name.to_string()));
@@ -11788,6 +11761,12 @@ impl Checker {
                 method: method.text.clone(),
                 pred: self.conv_pred_former(pred, vars)?,
             }),
+            ast::Oblig::Splice(_, span) => {
+                return Err(Error::at(
+                    *span,
+                    "M1.1 stub: unexpanded `$(#constraints ...)` splice in constraint position",
+                ))
+            }
         })
     }
 
@@ -11837,7 +11816,8 @@ impl Checker {
                 }
             }
         }
-        Ok((c.name.text.clone(), app))
+        let dict_name = c.name.as_ref().map(|n| n.text.clone()).unwrap_or_default();
+        Ok((dict_name, app))
     }
 
     fn conv_type(&self, ty: &ast::Type, vars: &[String]) -> Result<Ty> {
@@ -14536,10 +14516,6 @@ impl Checker {
                     args.push(Arg::Ty((**a).clone()));
                     cur = f;
                 }
-                ast::Type::AppRow(f, r, _) => {
-                    args.push(Arg::Row((**r).clone()));
-                    cur = f;
-                }
                 _ => break,
             }
         }
@@ -15274,10 +15250,14 @@ impl Checker {
                     Err(Error::at(n.span, format!("unknown type variable {}", n.text)))
                 }
             }
-            ast::Type::App(_, _, _) | ast::Type::AppRow(_, _, _) => {
+            ast::Type::App(_, _, _) => {
                 self.conv_spine(ty, vars, expect)
             }
-            ast::Type::Fun { arg, mult, eff, res, span } => {
+            ast::Type::Comp(_, _, span) => Err(Error::at(
+                *span,
+                "standalone computation type `[E] T` is not yet lowered in M1.1 (deferred to M1.2)",
+            )),
+            ast::Type::Fun { arg, mult, res, span } => {
                 let arg_ty = self.conv_type(arg, vars)?;
                 let m = match mult {
                     Some(n) => Mult::parse(&n.text)
@@ -15285,23 +15265,23 @@ impl Checker {
                     None => default_mult(&arg_ty),
                 };
                 self.check_later_mult(&arg_ty, m, *span)?;
-                let eff = match eff {
-                    Some(e) => self.conv_row(e, vars)?,
-                    None => EffRow::pure(),
+                let (eff, res_inner) = match res.as_ref() {
+                    ast::Type::Comp(e, inner, _) => (self.conv_row(e, vars)?, inner.as_ref()),
+                    other => (EffRow::pure(), other),
                 };
                 let _ = span;
-                Ok(Ty::fun_mult(arg_ty, m, eff, self.conv_type(res, vars)?))
+                Ok(Ty::fun_mult(arg_ty, m, eff, self.conv_type(res_inner, vars)?))
             }
             ast::Type::Forall(binders, body, span) => self.conv_nested_forall(binders, body, vars, *span),
-            ast::Type::Using(cs, body, span) => {
+            ast::Type::Constraint(cs, body, span) => {
                 let mut ctx = Vec::new();
                 for c in cs {
                     match c {
                         ast::Oblig::Class(class) => ctx.push(self.conv_class(class, vars)?),
-                        ast::Oblig::Preserves { .. } | ast::Oblig::Pred(_) => {
+                        ast::Oblig::Preserves { .. } | ast::Oblig::Pred(_) | ast::Oblig::Splice(..) => {
                             return Err(Error::at(
                                 *span,
-                                "higher-rank `using` constraints support dictionary and capability constraints (`name :: Class ...`), not value predicates",
+                                "higher-rank constraints support dictionary and capability constraints (`name : Class ...`), not value predicates",
                             ))
                         }
                     }
@@ -15313,7 +15293,11 @@ impl Checker {
                     Ok(Ty::Qual(ctx, Box::new(inner)))
                 }
             }
-            ast::Type::DepFun(name, ann, mult, eff, res, span) => {
+            ast::Type::SpliceConstraint(_, _, span) | ast::Type::Splice(_, span) | ast::Type::Refine { span, .. } => Err(Error::at(
+                *span,
+                "Draft 0.3 type syntax (`$(#constraints)` / `$(...)` / `{ x : T | P }`) is not yet lowered in M1.1 (deferred to M1.2/M1.4)",
+            )),
+            ast::Type::DepFun(name, ann, mult, res, span) => {
                 let dom = self.conv_type(ann, vars)?;
                 let m = match mult {
                     Some(n) => Mult::parse(&n.text).ok_or_else(|| {
@@ -15322,22 +15306,22 @@ impl Checker {
                     None => default_mult(&dom),
                 };
                 self.check_later_mult(&dom, m, *span)?;
-                let eff = match eff {
-                    Some(e) => self.conv_row(e, vars)?,
-                    None => EffRow::pure(),
-                };
                 if vars.contains(&name.text) {
                     return Err(Error::at(name.span, format!("duplicate binder {}", name.text)));
                 }
                 let mut vars2 = vars.to_vec();
                 vars2.push(name.text.clone());
+                let (eff, res_inner) = match res.as_ref() {
+                    ast::Type::Comp(e, inner, _) => (self.conv_row(e, &vars2)?, inner.as_ref()),
+                    other => (EffRow::pure(), other),
+                };
                 match &dom {
                     Ty::Sort(_) => self.note_kind(&name.text, ParamKind::Type),
                     Ty::Prp(_) => self.note_kind(&name.text, ParamKind::Prop),
                     other => self.note_kind(&name.text, ParamKind::Val(other.clone())),
                 }
                 self.index_carriers.borrow_mut().push((name.text.clone(), dom.clone()));
-                let cod = self.conv_type(res, &vars2);
+                let cod = self.conv_type(res_inner, &vars2);
                 self.index_carriers.borrow_mut().pop();
                 let cod = cod?;
                 let _ = span;
@@ -15499,7 +15483,8 @@ impl Checker {
         let mut cur = ann;
         loop {
             match cur {
-                ast::Type::Fun { arg, mult, eff, res, .. } if mult.is_none() && eff.is_none() => {
+                ast::Type::Fun { arg, mult, res, .. }
+                    if mult.is_none() && !matches!(res.as_ref(), ast::Type::Comp(..)) => {
                     let is_type = |t: &ast::Type| {
                         matches!(t, ast::Type::Con(p, _) if p.parts().as_slice() == ["Type"])
                     };
@@ -16181,7 +16166,7 @@ impl Checker {
         loop {
             match rest {
                 ast::Type::Forall(more, body, _) => { binders.extend(more.iter().cloned()); rest = body; }
-                ast::Type::Using(_, body, _) => rest = body,
+                ast::Type::Constraint(_, body, _) => rest = body,
                 _ => break,
             }
         }
@@ -16228,17 +16213,23 @@ impl Checker {
                     }
                     rest = body;
                 }
-                ast::Type::Using(cs, body, _) => {
+                ast::Type::Constraint(cs, body, _) => {
                     for c in cs {
                         match c {
                             ast::Oblig::Class(class) => ctx.push(self.conv_class(class, &params)?),
                             ast::Oblig::Preserves { .. } => {
                                 return Err(Error::at(
                                     c.span(),
-                                    "`Preserves` is the generic transfer's obligation on an instance; a signature's `using` context states per-argument predicates (`Ordered xs`) or class constraints",
+                                    "`Preserves` is the generic transfer's obligation on an instance; a signature's constraint context states per-argument predicates (`Ordered xs`) or class constraints",
                                 ))
                             }
                             ast::Oblig::Pred(_) => pending_predicates.push(c),
+                            ast::Oblig::Splice(_, span) => {
+                                return Err(Error::at(
+                                    *span,
+                                    "M1.1 stub: unexpanded `$(#constraints ...)` splice in signature",
+                                ))
+                            }
                         }
                     }
                     rest = body;
@@ -16269,11 +16260,17 @@ impl Checker {
                                 _ => break,
                             };
                             syntax = match syntax {
-                                ast::Type::DepFun(name, _, _, _, result, _) => {
+                                ast::Type::DepFun(name, _, _, result, _) => {
                                     self.index_carriers.borrow_mut().push((name.text.clone(), (**domain).clone()));
-                                    result
+                                    match result.as_ref() {
+                                        ast::Type::Comp(_, inner, _) => inner,
+                                        other => other,
+                                    }
                                 }
-                                ast::Type::Fun { res, .. } => res,
+                                ast::Type::Fun { res, .. } => match res.as_ref() {
+                                    ast::Type::Comp(_, inner, _) => inner,
+                                    other => other,
+                                },
                                 _ => break,
                             };
                             carrier = result;
@@ -16289,8 +16286,8 @@ impl Checker {
                     self.index_carriers.borrow_mut().truncate(carriers_start);
                     let t = t?;
                     // Refinement obligations can name quantified values or
-                    // the signature's dependent arguments (`using (Sorted xs,
-                    // Sorted ys)` over `(xs :: T) -> (ys :: T) -> ...`):
+                    // the signature's dependent arguments (`Sorted xs => ...`
+                    // over `(xs : T) -> ...`):
                     // the caller discharges one per named argument (the
                     // `Dec` evidence path). Dependent argument names normalize to
                     // positional binders (`$a{i}` names the i-th
@@ -16303,13 +16300,19 @@ impl Checker {
                     let mut cur_ast = rest;
                     loop {
                         match cur_ast {
-                            ast::Type::DepFun(name, _, _, _, res, _) => {
+                            ast::Type::DepFun(name, _, _, res, _) => {
                                 arg_binders.push(name.text.clone());
-                                cur_ast = res;
+                                cur_ast = match res.as_ref() {
+                                    ast::Type::Comp(_, inner, _) => inner,
+                                    other => other,
+                                };
                             }
                             ast::Type::Fun { res, .. } => {
                                 arg_binders.push(String::new());
-                                cur_ast = res;
+                                cur_ast = match res.as_ref() {
+                                    ast::Type::Comp(_, inner, _) => inner,
+                                    other => other,
+                                };
                             }
                             _ => break,
                         }
@@ -18886,10 +18889,15 @@ mod owned_effect_scope_tests {
         let path = ast::ConPath { segments: vec![ast::Name::new("Event", span)] };
         assert_eq!(checker.effect_head(&path, false).unwrap(), "Main.Event");
         let annotation = ast::Type::Fun { arg: Box::new(ast::Type::Unit(span)), mult: None,
-            eff: Some(Box::new(ast::EffectRow { labels: vec![(path.clone(), vec![])], label_tys: vec![], tail: None, span })),
-            res: Box::new(ast::Type::Unit(span)), span };
+            res: Box::new(ast::Type::Comp(
+                ast::EffectRow { labels: vec![(path.clone(), vec![])], label_tys: vec![], tail: None, span },
+                Box::new(ast::Type::Unit(span)),
+                span,
+            )),
+            span };
         let captured = ast::capture_type_in_declaration_scope(&annotation, &[], Some(std::sync::Arc::new(ast::GlobalScope::new("Before"))), &[], &[], &[]).unwrap();
-        let ast::Type::Fun { eff: Some(row), .. } = captured else { panic!("function annotation") };
+        let ast::Type::Fun { res, .. } = captured else { panic!("function annotation") };
+        let ast::Type::Comp(row, _, _) = res.as_ref() else { panic!("computation result") };
         assert_eq!(checker.effect_head(&row.labels[0].0, false).unwrap(), "Event");
         assert!(checker.effect_head(&row.labels[0].0, true).is_err());
         let mut scope = ast::GlobalScope::new("Main");
@@ -18915,10 +18923,15 @@ mod owned_effect_qualified_scope_tests {
         let path = ast::ConPath { segments: vec![ast::Name::new("Owner", span), ast::Name::new("Secret", span)] };
         assert!(checker.effect_head(&path, false).is_err());
         let annotation = ast::Type::Fun { arg: Box::new(ast::Type::Unit(span)), mult: None,
-            eff: Some(Box::new(ast::EffectRow { labels: vec![(path, vec![])], label_tys: vec![], tail: None, span })),
-            res: Box::new(ast::Type::Unit(span)), span };
+            res: Box::new(ast::Type::Comp(
+                ast::EffectRow { labels: vec![(path, vec![])], label_tys: vec![], tail: None, span },
+                Box::new(ast::Type::Unit(span)),
+                span,
+            )),
+            span };
         let captured = ast::capture_type_in_declaration_scope(&annotation, &[], Some(std::sync::Arc::new(ast::GlobalScope::new("Outside"))), &[], &[], &[]).unwrap();
-        let ast::Type::Fun { eff: Some(row), .. } = captured else { panic!("function annotation") };
+        let ast::Type::Fun { res, .. } = captured else { panic!("function annotation") };
+        let ast::Type::Comp(row, _, _) = res.as_ref() else { panic!("computation result") };
         assert!(checker.effect_head(&row.labels[0].0, false).is_err());
     }
 }

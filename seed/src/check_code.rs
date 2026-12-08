@@ -314,7 +314,7 @@ impl Checker {
         scope.ty = arguments[0].clone();
         ECore::Quote {
             template: Box::new(ast::Term::Ann(
-                Box::new(ast::Term::SpliceHole { idx: 0, span }),
+                Box::new(ast::Term::SpliceHole { kind: ast::SpliceKind::Term, idx: 0, span }),
                 Box::new(ast::Type::Elaborated(Box::new(scope), span)),
                 span,
             )),

@@ -169,10 +169,7 @@ pub fn compute_tokens_hash(
         h.update(b"\n");
         let mut w = Sha256Writer(&mut h);
         for t in tokens {
-            if matches!(
-                t.tok,
-                Tok::Stage | Tok::Generate | Tok::Macro | Tok::DollarParen
-            ) {
+            if matches!(t.tok, Tok::Meta | Tok::Fact) {
                 return None;
             }
             let _ = write!(w, "{:?}|{}|", t.tok, t.virtual_ as u8);

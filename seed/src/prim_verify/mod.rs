@@ -1262,15 +1262,15 @@ mod tests {
     #[test]
     fn proves_poison_freedom_of_masked_shift_and_simd_splat_with_lrat() {
         let src = r#"
-module Test where
-  prim wrapping-shl-i8 :: I8 -> U32 -> I8 where
+module Test
+  prim wrapping-shl-i8: I8 -> U32 -> I8
     llvm {
       %m = and i32 %1, 7
       %s = trunc i32 %m to i8
       %r = shl i8 %0, %s
       ret i8 %r
     }
-  prim simd-u8x16-splat :: U8 -> U128 where
+  prim simd-u8x16-splat: U8 -> U128
     llvm {
       %v0 = insertelement <16 x i8> poison, i8 %0, i64 0
       %v = shufflevector <16 x i8> %v0, <16 x i8> poison, <16 x i32> zeroinitializer
@@ -1294,13 +1294,13 @@ module Test where
     #[test]
     fn disproves_unmasked_shift_poison_and_sdiv_ub_with_validated_counterexamples() {
         let src = r#"
-module Bad where
-  prim unmasked-shl-i8 :: I8 -> I8 -> I8 where
+module Bad
+  prim unmasked-shl-i8: I8 -> I8 -> I8
     llvm {
       %r = shl i8 %0, %1
       ret i8 %r
     }
-  prim raw-sdiv-i8 :: I8 -> I8 -> I8 where
+  prim raw-sdiv-i8: I8 -> I8 -> I8
     llvm {
       %r = sdiv i8 %0, %1
       ret i8 %r
@@ -1325,13 +1325,13 @@ module Bad where
     #[test]
     fn catches_u64_to_usize_32bit_refinement_violation_and_proves_i8_to_isize() {
         let src = r#"
-module Narrow where
-  prim u64-to-usize :: (x :: U64) -> refined (r == x) Usize where
+module Narrow
+  prim u64-to-usize: (x: U64) -> refined (r == x) Usize
     llvm {
       %r = trunc i64 %0 to i32
       ret i32 %r
     } when word-size 32
-  prim i8-to-isize :: (x :: I8) -> refined (InRange (-128) 127 r && r == x) Isize where
+  prim i8-to-isize: (x: I8) -> refined (InRange (-128) 127 r && r == x) Isize
     llvm {
       %r = sext i8 %0 to i32
       ret i32 %r
@@ -1359,8 +1359,8 @@ module Narrow where
     #[test]
     fn tampered_lrat_certificate_is_rejected_by_independent_checker() {
         let src = r#"
-module Tamper where
-  prim wrapping-shl-i8 :: I8 -> U32 -> I8 where
+module Tamper
+  prim wrapping-shl-i8: I8 -> U32 -> I8
     llvm {
       %m = and i32 %1, 7
       %s = trunc i32 %m to i8
@@ -1416,8 +1416,8 @@ module Tamper where
         }
 
         let src = r#"
-module FloatTest where
-  prim saturating-f64-to-i8 :: F64 -> I8 where
+module FloatTest
+  prim saturating-f64-to-i8: F64 -> I8
     llvm {
       %lo = fcmp ogt double %0, 0xC060200000000000
       %hi = fcmp olt double %0, 0x4060000000000000
@@ -1457,8 +1457,8 @@ module FloatTest where
     #[test]
     fn evidence_cache_replays_verified_lrat_without_any_prover_registered() {
         let src = r#"
-module CacheTest where
-  prim simd-bitselect :: U128 -> U128 -> U128 -> U128 where
+module CacheTest
+  prim simd-bitselect: U128 -> U128 -> U128 -> U128
     llvm {
       %notm = xor i128 %0, -1
       %a = and i128 %0, %1
@@ -1523,11 +1523,11 @@ module CacheTest where
     #[test]
     fn source_spec_clause_proves_equivalent_llvm_body_and_rejects_wrong_body() {
         let good = r#"
-module SpecTest where
-  spec twice-spec :: U32 -> U32
+module SpecTest
+  spec twice-spec: U32 -> U32
   twice-spec x = wrapping-add-u32 x x
 
-  prim twice :: U32 -> U32 spec twice-spec where
+  prim twice: U32 -> U32 spec twice-spec
     llvm {
       %r = shl i32 %0, 1
       ret i32 %r
@@ -1611,8 +1611,8 @@ module SpecTest where
         // Guarded udiv via acyclic `br i1` + `phi`: well-defined for ALL U8 inputs
         // because the `udiv` in `nonzero:` is guarded by `reach[nonzero] = (%1 != 0)`!
         let src = r#"
-module Test where
-  prim safe-div-u8 :: U8 -> U8 -> U8 where
+module Test
+  prim safe-div-u8: U8 -> U8 -> U8
     llvm {
       %z = icmp eq i8 %1, 0
       br i1 %z, label %zero, label %nonzero
@@ -1642,8 +1642,8 @@ module Test where
 
         // Backward branch (cycle) MUST be rejected!
         let cyclic = r#"
-module Test where
-  prim loop-u8 :: U8 -> U8 where
+module Test
+  prim loop-u8: U8 -> U8
     llvm {
     head:
       br label %head
@@ -1662,8 +1662,8 @@ module Test where
     #[test]
     fn cross_target_equivalence_proves_agreeing_bodies_and_catches_mismatch() {
         let good = r#"
-module Test where
-  prim fast-double :: U32 -> U32 where
+module Test
+  prim fast-double: U32 -> U32
     llvm {
       %r = shl i32 %0, 1
       ret i32 %r

@@ -921,7 +921,7 @@ module Main where
     //    inductive loop-step bisimulation MUST DISPROVE it with a counterexample!
     let sum_fn = program.fns.iter().find(|f| f.id.0 == "Main.sum-down").unwrap();
     let prim_bodies = collect_program_prim_bodies(&program);
-    let all_fns: HashMap<String, _> = program.fns.iter().map(|f| (f.id.0.clone(), f)).collect();
+    let all_fns: HashMap<String, _> = program.fns.iter().map(|f| (f.id.0.to_string(), f)).collect();
     let sd_pos = ir.find("@\"Main.sum-down\"").expect("Main.sum-down in IR");
     let tampered_loop_ir = format!(
         "{}{}",
