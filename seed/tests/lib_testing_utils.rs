@@ -443,7 +443,7 @@ module Main where
     (Ok (wrapping-i64-to-u64 (bytes-len-i64 chunk)), buf-capture-writer cap-len cap-buf))
 
   -- | Verify TruncateWriter vector.
-  check-truncate :: forall r. using (io :: Io r) => List String -> Nat -> List U64 -> String ->{IO r} Bool
+  check-truncate :: forall r. using (io :: Io r) => List String -> U64 -> List U64 -> String ->{IO r} Bool
   check-truncate chunks limit reported expected =
     let cap-len = bytes-new 1 in
     let cap-buf = bytes-new 64 in

@@ -28,7 +28,7 @@ module Effect.Test.Io where
     -- | The full bytes read differed from the expected bytes; carries expected and actual buffers.
     IoTestContentMismatch :: Bytes -> Bytes -> IoTestError
     -- | Input reached EOF before all expected bytes arrived; carries expected and actual lengths.
-    IoTestShortRead :: Nat -> Nat -> IoTestError
+    IoTestShortRead :: U64 -> U64 -> IoTestError
     -- | A read after EOF returned additional bytes instead of an empty buffer.
     IoTestExtraData :: Bytes -> IoTestError
     -- | A zero-length read returned non-empty data.
@@ -53,51 +53,64 @@ module Effect.Test.Io where
     StreamEncodingError kind _ msg -> kind == "timeout" && msg == "timeout"
     _ -> False
 
+  -- | Byte buffer length as an unsigned 64-bit word.
+  bytes-len-u64 :: Bytes -> U64
+  bytes-len-u64 b = wrapping-i64-to-u64 (bytes-len-i64 b)
+
+  -- | Allocate an independent byte buffer from a checked unsigned length.
+  alloc-bytes-u64 :: U64 -> Bytes
+  alloc-bytes-u64 n = case checked-u64-to-i64 n of
+    Some ni -> if 0 <= ni then bytes-new (nat-from-i64 ni) else bytes-new 0
+    None -> bytes-new 9223372036854775807
+
+  -- | Copy a checked half-open byte slice using unsigned machine offsets and counts.
+  copy-range-u64 :: Bytes -> Bytes -> U64 -> U64 -> U64 -> Unit
+  copy-range-u64 dst src di si n =
+    if gt-u64 n 0 then
+      case (checked-u64-to-i64 di, checked-u64-to-i64 si, checked-u64-to-i64 n) of
+        (Some di-i, Some si-i, Some n-i) ->
+          if 0 <= di-i && 0 <= si-i && 0 < n-i then
+            let ndi = nat-from-i64 di-i in
+            let nsi = nat-from-i64 si-i in
+            let nn = nat-from-i64 n-i in
+            if ndi + nn <= bytes-len dst && nsi + nn <= bytes-len src then
+              bytes-copy-range dst src ndi nsi nn
+            else ()
+          else ()
+        _ -> ()
+    else ()
+
   -- | Copy a checked byte interval into a fresh buffer.
-  slice-bytes :: Bytes -> Nat -> Nat -> Bytes
-  slice-bytes input start count =
-    if start + count <= bytes-len input then
-      let out = bytes-new count in
-      let copied = bytes-copy-range out input 0 start count in
-      out
-    else bytes-new 0
+  slice-bytes :: Bytes -> U64 -> U64 -> Bytes
+  slice-bytes input start count = case checked-add-u64 start count of
+    Some end ->
+      if le-u64 end (bytes-len-u64 input) then
+        let out = alloc-bytes-u64 count in
+        let copied = copy-range-u64 out input 0 start count in
+        out
+      else bytes-new 0
+    None -> bytes-new 0
 
   -- | Join a list of byte chunks into one contiguous buffer.
-  concat-chunks :: Nat -> List Bytes -> Bytes
+  concat-chunks :: U64 -> List Bytes -> Bytes
   concat-chunks total chunks =
-    let out = bytes-new total in
+    let out = alloc-bytes-u64 total in
     let copied = copy-chunk-list out 0 chunks in
     out
 
   -- | Copy each chunk into the pre-sized output buffer in order.
-  copy-chunk-list :: Bytes -> Nat -> List Bytes -> Unit
+  copy-chunk-list :: Bytes -> U64 -> List Bytes -> Unit
   copy-chunk-list out pos chunks = case chunks of
     Nil -> ()
     Cons chunk rest ->
-      let size = bytes-len chunk in
-      if pos + size <= bytes-len out then
-        let copied = bytes-copy-range out chunk pos 0 size in
-        copy-chunk-list out (pos + size) rest
-      else ()
-
-  -- | Exact conversion from Nat to U64 (clamped at max-bound-u64).
-  nat-to-u64-clamped :: Nat -> U64
-  nat-to-u64-clamped n = case checked-nat-to-i64 n of
-    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
-    None ->
-      let trimmed = saturating-sub n 9223372036854775808 in
-      case checked-nat-to-i64 trimmed of
-        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
-        None -> max-bound-u64
-
-  -- | Exact conversion from U64 to Nat.
-  u64-to-nat-exact :: U64 -> Nat
-  u64-to-nat-exact w = case checked-u64-to-i64 w of
-    Some i -> if 0 <= i then nat-from-i64 i else 0
-    None ->
-      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
-      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
-      nat-add (nat-mul hi 4294967296) lo
+      let size = bytes-len-u64 chunk in
+      case checked-add-u64 pos size of
+        Some end ->
+          if le-u64 end (bytes-len-u64 out) then
+            let copied = copy-range-u64 out chunk pos 0 size in
+            copy-chunk-list out end rest
+          else ()
+        None -> ()
 
   -- | Limit every positive read on the wrapped reader to at most one byte.
   one-byte-reader :: forall r. using (io :: Io r) => ByteReader r -> ByteReader r
@@ -138,16 +151,16 @@ module Effect.Test.Io where
     case stream-read source 1024 of
       (Err e, next) -> (Ok chunk, data-err-state next (bytes-new 0) (Some e) True)
       (Ok ahead, next) ->
-        if bytes-len ahead == 0 then (Ok chunk, data-err-state next (bytes-new 0) None True)
+        if eq-u64 (bytes-len-u64 ahead) 0 then (Ok chunk, data-err-state next (bytes-new 0) None True)
         else (Ok chunk, data-err-state next ahead None False)
 
   -- | Serve up to n bytes from buffered lookahead data, probing ahead when emptied.
-  data-err-serve :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> Option StreamError -> Bool -> Nat ->{IO r} (Result StreamError Bytes, ByteReader r)
+  data-err-serve :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> Option StreamError -> Bool -> U64 ->{IO r} (Result StreamError Bytes, ByteReader r)
   data-err-serve source buf pending eof n =
-    let avail = bytes-len buf in
-    if n < avail then
+    let avail = bytes-len-u64 buf in
+    if lt-u64 n avail then
       let chunk = slice-bytes buf 0 n in
-      let rest = slice-bytes buf n (avail - n) in
+      let rest = slice-bytes buf n (wrapping-sub-u64 avail n) in
       (Ok chunk, data-err-state source rest pending eof)
     else if eof then
       (Ok buf, data-err-state source (bytes-new 0) pending True)
@@ -160,8 +173,8 @@ module Effect.Test.Io where
   data-err-step :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> Option StreamError -> Bool -> U64 ->{IO r} (Result StreamError Bytes, ByteReader r)
   data-err-step source unread pending eof n =
     if eq-u64 n 0 then (Ok (bytes-new 0), data-err-state source unread pending eof)
-    else if bytes-len unread > 0 then
-      data-err-serve source unread pending eof (u64-to-nat-exact n)
+    else if gt-u64 (bytes-len-u64 unread) 0 then
+      data-err-serve source unread pending eof n
     else case pending of
       Some e -> (Err e, data-err-state source (bytes-new 0) None True)
       None ->
@@ -171,25 +184,25 @@ module Effect.Test.Io where
           case stream-read source req of
             (Err e, next) -> (Err e, data-err-state next (bytes-new 0) None True)
             (Ok got, next) ->
-              if bytes-len got == 0 then (Ok (bytes-new 0), data-err-state next (bytes-new 0) None True)
-              else data-err-serve next got None False (u64-to-nat-exact n)
+              if eq-u64 (bytes-len-u64 got) 0 then (Ok (bytes-new 0), data-err-state next (bytes-new 0) None True)
+              else data-err-serve next got None False n
 
   -- | Return err-timeout with no data on the second positive read, then delegate all subsequent reads normally.
   timeout-reader :: forall r. using (io :: Io r) => ByteReader r -> ByteReader r
   timeout-reader source = timeout-state source 0
 
   -- | Track how many positive reads have occurred on a timeout-reader.
-  timeout-state :: forall r. using (io :: Io r) => ByteReader r -> Nat -> ByteReader r
+  timeout-state :: forall r. using (io :: Io r) => ByteReader r -> U64 -> ByteReader r
   timeout-state source count = stream-reader (\n -> timeout-step source count n)
 
   -- | Fail with err-timeout on the second positive read and delegate otherwise.
-  timeout-step :: forall r. using (io :: Io r) => ByteReader r -> Nat -> U64 ->{IO r} (Result StreamError Bytes, ByteReader r)
+  timeout-step :: forall r. using (io :: Io r) => ByteReader r -> U64 -> U64 ->{IO r} (Result StreamError Bytes, ByteReader r)
   timeout-step source count n =
     if eq-u64 n 0 then (Ok (bytes-new 0), timeout-state source count)
-    else if count == 1 then (Err err-timeout, timeout-state source 2)
+    else if eq-u64 count 1 then (Err err-timeout, timeout-state source 2)
     else
       case stream-read source n of
-        (res, next) -> (res, timeout-state next (if count == 0 then 1 else 2))
+        (res, next) -> (res, timeout-state next (if eq-u64 count 0 then 1 else 2))
 
   -- | Return the supplied stream error on every positive read without producing bytes.
   err-reader :: forall r. using (io :: Io r) => StreamError -> ByteReader r
@@ -202,24 +215,23 @@ module Effect.Test.Io where
     else (Err err, err-reader err)
 
   -- | Forward at most limit bytes to the underlying writer, then silently accept subsequent writes.
-  truncate-writer :: forall r. using (io :: Io r) => ByteWriter r -> Nat -> ByteWriter r
+  truncate-writer :: forall r. using (io :: Io r) => ByteWriter r -> U64 -> ByteWriter r
   truncate-writer sink limit = stream-writer (\chunk -> truncate-step sink limit chunk)
 
   -- | Write the allowed prefix to the wrapped sink and report full acceptance on success.
-  truncate-step :: forall r. using (io :: Io r) => ByteWriter r -> Nat -> Bytes ->{IO r} (Result StreamError U64, ByteWriter r)
+  truncate-step :: forall r. using (io :: Io r) => ByteWriter r -> U64 -> Bytes ->{IO r} (Result StreamError U64, ByteWriter r)
   truncate-step sink limit chunk =
-    let total = bytes-len chunk in
-    if total == 0 then (Ok 0, truncate-writer sink limit)
-    else if limit == 0 then (Ok (nat-to-u64-clamped total), truncate-writer sink 0)
+    let total = bytes-len-u64 chunk in
+    if eq-u64 total 0 then (Ok 0, truncate-writer sink limit)
+    else if eq-u64 limit 0 then (Ok total, truncate-writer sink 0)
     else
-      let take-len = if total > limit then limit else total in
+      let take-len = if gt-u64 total limit then limit else total in
       let prefix = slice-bytes chunk 0 take-len in
       case stream-write-all sink prefix of
         (Err e, next) -> (Err e, truncate-writer next limit)
-        (Ok wrote-u64, next) ->
-          let wrote = u64-to-nat-exact wrote-u64 in
-          let remaining = if wrote <= limit then limit - wrote else 0 in
-          (Ok (nat-to-u64-clamped total), truncate-writer next remaining)
+        (Ok wrote, next) ->
+          let remaining = if le-u64 wrote limit then wrapping-sub-u64 limit wrote else 0 in
+          (Ok total, truncate-writer next remaining)
 
   -- | Wrap a reader and invoke the supplied effectful logger with prefix and observed bytes on every read.
   read-logger :: forall r. using (io :: Io r) => String -> (String -> Bytes ->{IO r} Unit) -> ByteReader r -> ByteReader r
@@ -248,7 +260,7 @@ module Effect.Test.Io where
         let logged = logger prefix (bytes-new 0) in
         (Err e, write-logger prefix logger next)
       (Ok wrote, next) ->
-        let accepted = slice-bytes chunk 0 (u64-to-nat-exact wrote) in
+        let accepted = slice-bytes chunk 0 wrote in
         let logged = logger prefix accepted in
         (Ok wrote, write-logger prefix logger next)
 
@@ -258,60 +270,63 @@ module Effect.Test.Io where
     case stream-read source 0 of
       (Err e, _) -> Err (IoTestStreamError e)
       (Ok z, r1) ->
-        if bytes-len z /= 0 then Err (IoTestZeroReadNonEmpty z)
+        if ne-u64 (bytes-len-u64 z) 0 then Err (IoTestZeroReadNonEmpty z)
         else
-          let want-len = bytes-len expected in
-          if want-len == 0 then check-eof-idempotent r1 2
+          let want-len = bytes-len-u64 expected in
+          if eq-u64 want-len 0 then check-eof-idempotent r1 2
           else test-reader-loop r1 expected 0 Nil 0
 
   -- | Choose varied positive request sizes (1, 2, 0-probe + 3, 5, 11, 64, 1024) to exercise short and large reads.
-  test-chunk-size :: Nat -> Nat
+  test-chunk-size :: U64 -> U64
   test-chunk-size step =
-    if step == 0 then 1
-    else if step == 1 then 2
-    else if step == 2 then 3
-    else if step == 3 then 5
-    else if step == 4 then 11
-    else if step == 5 then 64
+    if eq-u64 step 0 then 1
+    else if eq-u64 step 1 then 2
+    else if eq-u64 step 2 then 3
+    else if eq-u64 step 3 then 5
+    else if eq-u64 step 4 then 11
+    else if eq-u64 step 5 then 64
     else 1024
 
   -- | Drain the reader using varied chunk sizes, checking an interleaved zero-length read and final content match.
-  test-reader-loop :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> Nat -> List Bytes -> Nat ->{IO r} Result IoTestError Unit
+  test-reader-loop :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> U64 -> List Bytes -> U64 ->{IO r} Result IoTestError Unit
   test-reader-loop source expected total acc step =
-    if step == 2 then
+    if eq-u64 step 2 then
       case stream-read source 0 of
         (Err e, _) -> Err (IoTestStreamError e)
         (Ok z, r1) ->
-          if bytes-len z /= 0 then Err (IoTestZeroReadNonEmpty z)
+          if ne-u64 (bytes-len-u64 z) 0 then Err (IoTestZeroReadNonEmpty z)
           else test-reader-read r1 expected total acc step
     else test-reader-read source expected total acc step
 
   -- | Perform one positive read step in the verification loop.
-  test-reader-read :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> Nat -> List Bytes -> Nat ->{IO r} Result IoTestError Unit
+  test-reader-read :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> U64 -> List Bytes -> U64 ->{IO r} Result IoTestError Unit
   test-reader-read source expected total acc step =
     let req = test-chunk-size step in
-    case stream-read source (nat-to-u64-clamped req) of
+    case stream-read source req of
       (Err e, _) -> Err (IoTestStreamError e)
       (Ok chunk, next) ->
-        let got = bytes-len chunk in
-        if got == 0 then
+        let got = bytes-len-u64 chunk in
+        if eq-u64 got 0 then
           let actual = concat-chunks total (reverse acc) in
-          if total < bytes-len expected then Err (IoTestShortRead (bytes-len expected) total)
+          let want-len = bytes-len-u64 expected in
+          if lt-u64 total want-len then Err (IoTestShortRead want-len total)
           else if eq-i64 (bytes-compare actual expected) 0 then check-eof-idempotent next 2
           else Err (IoTestContentMismatch expected actual)
         else
-          test-reader-loop next expected (total + got) (Cons chunk acc) (step + 1)
+          case checked-add-u64 total got of
+            None -> Err (IoTestStreamError (StreamInvalidCount max-bound-u64 total))
+            Some next-total -> test-reader-loop next expected next-total (Cons chunk acc) (saturating-add-u64 step 1)
 
   -- | Confirm that zero-length and positive reads after EOF consistently return empty buffers without errors.
-  check-eof-idempotent :: forall r. using (io :: Io r) => ByteReader r -> Nat ->{IO r} Result IoTestError Unit
+  check-eof-idempotent :: forall r. using (io :: Io r) => ByteReader r -> U64 ->{IO r} Result IoTestError Unit
   check-eof-idempotent source remaining =
-    if remaining == 0 then Ok ()
+    if eq-u64 remaining 0 then Ok ()
     else case stream-read source 0 of
       (Err e, _) -> Err (IoTestStreamError e)
       (Ok z, r1) ->
-        if bytes-len z /= 0 then Err (IoTestZeroReadNonEmpty z)
-        else case stream-read r1 (if remaining == 2 then 1 else 10) of
+        if ne-u64 (bytes-len-u64 z) 0 then Err (IoTestZeroReadNonEmpty z)
+        else case stream-read r1 (if eq-u64 remaining 2 then 1 else 10) of
           (Err e, _) -> Err (IoTestStreamError e)
           (Ok extra, r2) ->
-            if bytes-len extra /= 0 then Err (IoTestExtraData extra)
-            else check-eof-idempotent r2 (remaining - 1)
+            if ne-u64 (bytes-len-u64 extra) 0 then Err (IoTestExtraData extra)
+            else check-eof-idempotent r2 (wrapping-sub-u64 remaining 1)

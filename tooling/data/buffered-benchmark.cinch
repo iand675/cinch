@@ -92,10 +92,14 @@ module Main where
   source input at = buffer-source (\wanted -> source-read input at wanted)
 
   -- | Return fresh bounded byte prefixes, with end-of-input reported on the next request after the final nonempty prefix.
-  source-read :: forall r. using (io :: Io r) => Bytes -> Nat -> Nat ->{IO r} (ReadEvent, BufferSource r)
+  source-read :: forall r. using (io :: Io r) => Bytes -> Nat -> U64 ->{IO r} (ReadEvent, BufferSource r)
   source-read input at wanted = if at < bytes-len input then
-    let remaining = bytes-len input - at in let count = if remaining < wanted then remaining else wanted in
-    (ReadEvent (nat-to-int count) (part input at count) None, source input (at + count))
+    let remaining = bytes-len input - at in
+    let count = case checked-u64-to-i64 wanted of
+          Some w-i -> if 0 <= w-i && nat-from-i64 w-i < remaining then nat-from-i64 w-i else remaining
+          None -> remaining in
+    let output = part input at count in
+    (ReadEvent (bytes-len-i64 output) output None, source input (at + count))
     else (ReadEvent 0 (bytes-new 0) (Some BufferEnd), source input at)
 
   -- | Construct an inspectable memory sink with only the ordinary byte-write capability.
@@ -107,8 +111,8 @@ module Main where
   sink-write output at input = let count = bytes-len input in
     if at + count <= bytes-len output then
       let copied = bytes-copy-range output input at 0 count in
-      (WriteEvent (nat-to-int count) None, sink output (at + count))
-    else (WriteEvent 0 (Some (BufferShortWrite count 0)), sink output at)
+      (WriteEvent (nat-to-i64 count) None, sink output (at + count))
+    else (WriteEvent 0 (Some (BufferShortWrite (wrapping-i64-to-u64 (bytes-len-i64 input)) 0)), sink output at)
 
   -- | Consume each public byte observation with a machine checksum and no unrelated optional counter arithmetic.
   read-bytes :: forall r. using (io :: Io r) => BufferedReader r -> U64 ->{IO r} U64
@@ -121,7 +125,7 @@ module Main where
   read-runes :: forall r. using (io :: Io r) => BufferedReader r -> U64 ->{IO r} U64
   read-runes reader hash = case buffered-read-rune reader of
     (Ok (value, width), next) -> let code = char-to-u32 value in let scalar = wrapping-u32-to-u64 code in
-      let count = word width in let total = plus scalar count in let result = plus hash total in read-runes next result
+      let total = plus scalar width in let result = plus hash total in read-runes next result
     (Err BufferEnd, next) -> hash
     other -> 4294967295
 
@@ -146,7 +150,7 @@ module Main where
     let writer = buffered-writer-sized 4096 (sink output 0) in
     case buffered-write writer input of
       (WriteEvent count None, next) -> case buffered-flush next of
-        (None, final) -> if 0 <= count then let accepted = word (nat-from-int count) in
+        (None, final) -> if ge-i64 count 0 then let accepted = wrapping-i64-to-u64 count in
           let value = fingerprint output in plus value accepted else 4294967295
         other -> 4294967295
       other -> 4294967295

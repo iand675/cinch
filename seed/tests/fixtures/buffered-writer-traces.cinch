@@ -53,22 +53,33 @@ module Main where
     let output = bytes-new count in let copied = bytes-copy-range output input 0 at count in output
     else bytes-new 0
 
+  -- | Convert an unsigned 64-bit word to its exact mathematical natural number.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Preserve actual source request widths in initialized private I/O storage.
   source :: forall r. using (io :: Io r) => Bytes -> Nat -> Nat -> Bool -> Nat -> Cell.IoCell r (List Int) -> Bool -> Bool -> BufferSource r
   source input at chunk together empties calls logging fast = let plain = buffer-source (\wanted -> source-read input at chunk together empties calls logging fast wanted) in
     if fast then buffer-source-with-transfer plain (\write -> source-transfer input at chunk together empties calls logging write) else plain
 
   -- | Advance the immutable transport cursor and distinguish transient emptiness from end-of-input.
-  source-read :: forall r. using (io :: Io r) => Bytes -> Nat -> Nat -> Bool -> Nat -> Cell.IoCell r (List Int) -> Bool -> Bool -> Nat ->{IO r} (ReadEvent, BufferSource r)
+  source-read :: forall r. using (io :: Io r) => Bytes -> Nat -> Nat -> Bool -> Nat -> Cell.IoCell r (List Int) -> Bool -> Bool -> U64 ->{IO r} (ReadEvent, BufferSource r)
   source-read input at chunk together empties calls logging fast wanted =
-    let logged = if logging then Cell.cell-write calls (Cons (nat-to-int wanted) (Cell.cell-read calls)) else () in
+    let wanted-nat = u64-to-nat-exact wanted in
+    let logged = if logging then Cell.cell-write calls (Cons (nat-to-int wanted-nat) (Cell.cell-read calls)) else () in
     if empties > 0 then (ReadEvent 0 (bytes-new 0) None, source input at chunk together (empties - 1) calls logging fast)
-    else if wanted == 0 then (ReadEvent 0 (bytes-new 0) None, source input at chunk together 0 calls logging fast)
+    else if wanted-nat == 0 then (ReadEvent 0 (bytes-new 0) None, source input at chunk together 0 calls logging fast)
     else if at < bytes-len input then
-      let remaining = bytes-len input - at in let limited = if remaining < wanted then remaining else wanted in
+      let remaining = bytes-len input - at in let limited = if remaining < wanted-nat then remaining else wanted-nat in
       let count = if chunk > 0 && chunk < limited then chunk else limited in
       let status = if together && at + count == bytes-len input then Some BufferEnd else None in
-      (ReadEvent (nat-to-int count) (part input at count) status, source input (at + count) chunk together 0 calls logging fast)
+      let output = part input at count in
+      (ReadEvent (bytes-len-i64 output) output status, source input (at + count) chunk together 0 calls logging fast)
     else (ReadEvent 0 (bytes-new 0) (Some BufferEnd), source input at chunk together 0 calls logging fast)
 
   -- | Expose a direct source transfer whose request log remains distinguishable from ordinary reads.
@@ -77,18 +88,25 @@ module Main where
     let logged = if logging then Cell.cell-write calls (Cons (-1) (Cell.cell-read calls)) else () in
     let remaining = if at <= bytes-len input then bytes-len input - at else 0 in
     let payload = part input at remaining in
+    let rem-u64 = wrapping-i64-to-u64 (bytes-len-i64 payload) in
     case write payload of
-      event -> case buffer-write-accepted remaining event of
+      event -> case buffer-write-accepted rem-u64 event of
         Err failure -> (TransferEvent 0 (Some failure), source input at chunk together empties calls logging True)
         Ok accepted -> case event of
-          WriteEvent actual status -> if accepted <= 9223372036854775807 then
-            (TransferEvent (nat-to-i64 accepted) status, source input (at + accepted) chunk together empties calls logging True)
-            else (TransferEvent 0 (Some (BufferInvalidWriteCount remaining actual)), source input at chunk together empties calls logging True)
+          WriteEvent actual status -> case checked-u64-to-i64 accepted of
+            Some acc-i -> if 0 <= acc-i then
+              (TransferEvent acc-i status, source input (at + nat-from-i64 acc-i) chunk together empties calls logging True)
+              else (TransferEvent 0 (Some (BufferInvalidWriteCount rem-u64 actual)), source input at chunk together empties calls logging True)
+            None -> (TransferEvent 0 (Some (BufferInvalidWriteCount rem-u64 actual)), source input at chunk together empties calls logging True)
 
   -- | Produce an independently configured invalid source count without inventing initialized payload bytes.
   fault-source :: forall r. using (io :: Io r) => Int -> Cell.IoCell r (List Int) -> BufferSource r
-  fault-source fault calls = buffer-source (\wanted -> let logged = Cell.cell-write calls (Cons (nat-to-int wanted) (Cell.cell-read calls)) in
-    let actual = if fault < 0 then (-1) else nat-to-int wanted + 1 in
+  fault-source fault calls = buffer-source (\wanted -> let wanted-nat = u64-to-nat-exact wanted in
+    let logged = Cell.cell-write calls (Cons (nat-to-int wanted-nat) (Cell.cell-read calls)) in
+    let actual = if fault < 0 then (-1) else
+          case checked-u64-to-i64 wanted of
+            Some w-i -> if lt-i64 w-i 9223372036854775807 then wrapping-add-i64 w-i 1 else max-bound-i64
+            None -> max-bound-i64 in
     (ReadEvent actual (bytes-new 0) None, fault-source fault calls))
 
   -- | Compare complete callback histories rather than only the final byte result.
@@ -125,21 +143,23 @@ module Main where
     let remaining = Cell.cell-read budget in let size = bytes-len input in
     let limited = if 0 <= limit && limit < nat-to-int size then natural (nat-from-int limit) else size in
     let count = if 0 <= remaining && remaining < nat-to-int limited then natural (nat-from-int remaining) else limited in
-    let saved = Cell.cell-write output (Cons (part input 0 count) (Cell.cell-read output)) in
+    let saved-chunk = part input 0 count in
+    let saved = Cell.cell-write output (Cons saved-chunk (Cell.cell-read output)) in
     let spent = if 0 <= remaining then Cell.cell-write budget (remaining - nat-to-int count) else () in
     let status = if 0 <= remaining && count < size then Some (BufferCustomError "fixture-sink") else None in
-    (WriteEvent (nat-to-int count) status, sink output calls budget limit)
+    (WriteEvent (bytes-len-i64 saved-chunk) status, sink output calls budget limit)
 
   -- | Report a deliberately invalid signed count without mutating any output bytes.
   fault-sink :: forall r. using (io :: Io r) => Int -> Cell.IoCell r (List Int) -> BufferSink r
   fault-sink fault calls = buffer-sink (\input -> let logged = Cell.cell-write calls (Cons (nat-to-int (bytes-len input)) (Cell.cell-read calls)) in
-    let actual = if fault < 0 then (-1) else nat-to-int (bytes-len input) + 1 in
+    let size-i = bytes-len-i64 input in
+    let actual = if fault < 0 then (-1) else if lt-i64 size-i 9223372036854775807 then wrapping-add-i64 size-i 1 else max-bound-i64 in
     (WriteEvent actual None, fault-sink fault calls))
 
   -- | Retain a reported write count independently of the error accompanying that accepted prefix.
   write-observation :: WriteEvent -> Observation
   write-observation event = case event of
-    WriteEvent actual status -> if 0 <= actual then Observed (nat-from-int actual) (error-code status) 0 else Observed 0 99 0
+    WriteEvent actual status -> if 0 <= actual then Observed (nat-from-i64 actual) (error-code status) 0 else Observed 0 99 0
 
   -- | Convert a fixture's signed rune into its explicit32-bit numeric input without requiring scalar validity.
   rune-code :: Int -> I32
@@ -147,8 +167,8 @@ module Main where
 
   -- | Run an available-buffer append with explicit reservation growth before ordinary checked commit.
   write-space :: forall r. using (io :: Io r) => BufferedWriter r -> Bytes ->{IO r} (Observation, BufferedWriter r)
-  write-space writer input = let initial = buffered-writer-space writer in let capacity = buffer-space-capacity initial in
-    let space = buffer-space-reserve initial (bytes-len input) in
+  write-space writer input = let initial = buffered-writer-space writer in let capacity = u64-to-nat-exact (buffer-space-capacity initial) in
+    let space = buffer-space-reserve initial (wrapping-i64-to-u64 (bytes-len-i64 input)) in
     case buffer-space-append space input of
       Err failure -> (Observed 0 99 capacity, writer)
       Ok appended -> case buffered-write-space writer appended of
@@ -184,7 +204,7 @@ module Main where
         case action writer op argument input original calls of
           (Observed actual actual-error actual-capacity, next) ->
             if actual == count && actual-error == error && actual-capacity == capacity
-              && buffered-writer-buffered next == buffered && buffered-writer-available next == available
+              && u64-to-nat-exact (buffered-writer-buffered next) == buffered && u64-to-nat-exact (buffered-writer-available next) == available
               && same (bytes-concat (reverse (Cell.cell-read output))) expected
               && same-calls (reverse (Cell.cell-read calls)) requests then checks next original output calls rest (index + 1)
             else nat-to-int index
@@ -197,7 +217,7 @@ module Main where
   tracecase0 :: forall r. using (io :: Io r) => Unit ->{IO r} Int
   tracecase0 unit = let output = Cell.cell-new Nil in let calls = Cell.cell-new Nil in let budget = Cell.cell-new ((-1) :: Int) in
     let original = sink output calls budget (-1) in let writer = buffered-writer-sized (-1) original in
-    if buffered-writer-size writer == 4096 then checks writer original output calls [
+    if u64-to-nat-exact (buffered-writer-size writer) == 4096 then checks writer original output calls [
       (Check 0 0 (unhex "") 0 0 0 4096 0 (unhex "") []),
       (Check 2 0 (unhex "") 0 0 0 4096 0 (unhex "") []),
       (Check 3 0 (unhex "4142") 2 0 2 4094 0 (unhex "") []),
@@ -221,7 +241,7 @@ module Main where
   tracecase1 :: forall r. using (io :: Io r) => Unit ->{IO r} Int
   tracecase1 unit = let output = Cell.cell-new Nil in let calls = Cell.cell-new Nil in let budget = Cell.cell-new (0 :: Int) in
     let original = sink output calls budget (-1) in let writer = buffered-writer-sized (-1) original in
-    if buffered-writer-size writer == 4096 then checks writer original output calls [
+    if u64-to-nat-exact (buffered-writer-size writer) == 4096 then checks writer original output calls [
       (Check 0 0 (unhex "") 0 0 0 4096 0 (unhex "") []),
       (Check 2 0 (unhex "") 0 0 0 4096 0 (unhex "") []),
       (Check 3 0 (unhex "4142") 2 0 2 4094 0 (unhex "") []),
@@ -245,7 +265,7 @@ module Main where
   tracecase2 :: forall r. using (io :: Io r) => Unit ->{IO r} Int
   tracecase2 unit = let output = Cell.cell-new Nil in let calls = Cell.cell-new Nil in let budget = Cell.cell-new (1 :: Int) in
     let original = sink output calls budget (-1) in let writer = buffered-writer-sized (-1) original in
-    if buffered-writer-size writer == 4096 then checks writer original output calls [
+    if u64-to-nat-exact (buffered-writer-size writer) == 4096 then checks writer original output calls [
       (Check 0 0 (unhex "") 0 0 0 4096 0 (unhex "") []),
       (Check 2 0 (unhex "") 0 0 0 4096 0 (unhex "") []),
       (Check 3 0 (unhex "4142") 2 0 2 4094 0 (unhex "") []),
@@ -269,7 +289,7 @@ module Main where
   tracecase3 :: forall r. using (io :: Io r) => Unit ->{IO r} Int
   tracecase3 unit = let output = Cell.cell-new Nil in let calls = Cell.cell-new Nil in let budget = Cell.cell-new ((-1) :: Int) in
     let original = sink output calls budget 1 in let writer = buffered-writer-sized (-1) original in
-    if buffered-writer-size writer == 4096 then checks writer original output calls [
+    if u64-to-nat-exact (buffered-writer-size writer) == 4096 then checks writer original output calls [
       (Check 0 0 (unhex "") 0 0 0 4096 0 (unhex "") []),
       (Check 2 0 (unhex "") 0 0 0 4096 0 (unhex "") []),
       (Check 3 0 (unhex "4142") 2 0 2 4094 0 (unhex "") []),
@@ -293,7 +313,7 @@ module Main where
   tracecase4 :: forall r. using (io :: Io r) => Unit ->{IO r} Int
   tracecase4 unit = let output = Cell.cell-new Nil in let calls = Cell.cell-new Nil in let budget = Cell.cell-new ((-1) :: Int) in
     let original = sink output calls budget (-1) in let writer = buffered-writer-sized 1 original in
-    if buffered-writer-size writer == 1 then checks writer original output calls [
+    if u64-to-nat-exact (buffered-writer-size writer) == 1 then checks writer original output calls [
       (Check 0 0 (unhex "") 0 0 0 1 0 (unhex "") []),
       (Check 2 0 (unhex "") 0 0 0 1 0 (unhex "") []),
       (Check 3 0 (unhex "4142") 2 0 0 1 0 (unhex "4142") [2]),
@@ -317,7 +337,7 @@ module Main where
   tracecase5 :: forall r. using (io :: Io r) => Unit ->{IO r} Int
   tracecase5 unit = let output = Cell.cell-new Nil in let calls = Cell.cell-new Nil in let budget = Cell.cell-new ((-1) :: Int) in
     let original = sink output calls budget (-1) in let writer = buffered-writer-sized 2 original in
-    if buffered-writer-size writer == 2 then checks writer original output calls [
+    if u64-to-nat-exact (buffered-writer-size writer) == 2 then checks writer original output calls [
       (Check 0 0 (unhex "") 0 0 0 2 0 (unhex "") []),
       (Check 2 0 (unhex "") 0 0 0 2 0 (unhex "") []),
       (Check 3 0 (unhex "4142") 2 0 2 0 0 (unhex "") []),
@@ -341,7 +361,7 @@ module Main where
   tracecase6 :: forall r. using (io :: Io r) => Unit ->{IO r} Int
   tracecase6 unit = let output = Cell.cell-new Nil in let calls = Cell.cell-new Nil in let budget = Cell.cell-new ((-1) :: Int) in
     let original = sink output calls budget (-1) in let writer = buffered-writer-sized 3 original in
-    if buffered-writer-size writer == 3 then checks writer original output calls [
+    if u64-to-nat-exact (buffered-writer-size writer) == 3 then checks writer original output calls [
       (Check 0 0 (unhex "") 0 0 0 3 0 (unhex "") []),
       (Check 2 0 (unhex "") 0 0 0 3 0 (unhex "") []),
       (Check 3 0 (unhex "4142") 2 0 2 1 0 (unhex "") []),
@@ -365,7 +385,7 @@ module Main where
   tracecase7 :: forall r. using (io :: Io r) => Unit ->{IO r} Int
   tracecase7 unit = let output = Cell.cell-new Nil in let calls = Cell.cell-new Nil in let budget = Cell.cell-new ((-1) :: Int) in
     let original = sink output calls budget (-1) in let writer = buffered-writer-sized 16 original in
-    if buffered-writer-size writer == 16 then checks writer original output calls [
+    if u64-to-nat-exact (buffered-writer-size writer) == 16 then checks writer original output calls [
       (Check 0 0 (unhex "") 0 0 0 16 0 (unhex "") []),
       (Check 2 0 (unhex "") 0 0 0 16 0 (unhex "") []),
       (Check 3 0 (unhex "4142") 2 0 2 14 0 (unhex "") []),
@@ -389,7 +409,7 @@ module Main where
   tracecase8 :: forall r. using (io :: Io r) => Unit ->{IO r} Int
   tracecase8 unit = let output = Cell.cell-new Nil in let calls = Cell.cell-new Nil in let budget = Cell.cell-new ((-1) :: Int) in
     let original = sink output calls budget (-1) in let writer = buffered-writer-sized 17 original in
-    if buffered-writer-size writer == 17 then checks writer original output calls [
+    if u64-to-nat-exact (buffered-writer-size writer) == 17 then checks writer original output calls [
       (Check 0 0 (unhex "") 0 0 0 17 0 (unhex "") []),
       (Check 2 0 (unhex "") 0 0 0 17 0 (unhex "") []),
       (Check 3 0 (unhex "4142") 2 0 2 15 0 (unhex "") []),
@@ -413,7 +433,7 @@ module Main where
   tracecase9 :: forall r. using (io :: Io r) => Unit ->{IO r} Int
   tracecase9 unit = let output = Cell.cell-new Nil in let calls = Cell.cell-new Nil in let budget = Cell.cell-new ((-1) :: Int) in
     let original = sink output calls budget (-1) in let writer = buffered-writer-sized 32 original in
-    if buffered-writer-size writer == 32 then checks writer original output calls [
+    if u64-to-nat-exact (buffered-writer-size writer) == 32 then checks writer original output calls [
       (Check 0 0 (unhex "") 0 0 0 32 0 (unhex "") []),
       (Check 2 0 (unhex "") 0 0 0 32 0 (unhex "") []),
       (Check 3 0 (unhex "4142") 2 0 2 30 0 (unhex "") []),

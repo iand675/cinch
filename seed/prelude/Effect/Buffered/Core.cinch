@@ -4,9 +4,7 @@
 module Effect.Buffered.Core where
   import Data.Bytes
   import Data.Bool
-  import Data.Int
   import Data.Machine
-  import Data.Nat
   import Data.Option
   import Data.Result
   import Data.String
@@ -33,21 +31,21 @@ module Effect.Buffered.Core where
     -- | The input has ended; a read may also return its final nonempty byte prefix.
     BufferEnd :: BufferError
     -- | The requested count exceeds the available fixed buffer; carries capacity and requested count.
-    BufferFull :: Nat -> Int -> BufferError
+    BufferFull :: U64 -> U64 -> BufferError
     -- | A public signed count is negative.
-    BufferNegativeCount :: Int -> BufferError
+    BufferNegativeCount :: I64 -> BufferError
     -- | No preceding operation permits a byte to be unread.
     BufferInvalidUnreadByte :: BufferError
     -- | The preceding successful operation was not a rune read.
     BufferInvalidUnreadRune :: BufferError
     -- | A source count is negative, exceeds its request, or exceeds its supplied data length.
-    BufferInvalidReadCount :: Nat -> Int -> Nat -> BufferError
+    BufferInvalidReadCount :: U64 -> I64 -> U64 -> BufferError
     -- | A sink count is negative or exceeds the offered byte count.
-    BufferInvalidWriteCount :: Nat -> Int -> BufferError
+    BufferInvalidWriteCount :: U64 -> I64 -> BufferError
     -- | A source repeatedly returned no bytes and no terminal status.
     BufferNoProgress :: BufferError
     -- | A sink accepted a short prefix without reporting a failure.
-    BufferShortWrite :: Nat -> Nat -> BufferError
+    BufferShortWrite :: U64 -> U64 -> BufferError
     -- | A default stream source reported this original structured failure.
     BufferSourceError :: StreamError -> BufferError
     -- | A default stream sink reported this original structured failure.
@@ -75,12 +73,12 @@ module Effect.Buffered.Core where
   -- Callback data is mutable. Buffered readers snapshot accepted bytes before retaining them.
   data ReadEvent where
     -- | Report a signed count, supplied bytes and optional terminal status without losing partial progress.
-    ReadEvent :: Int -> Bytes -> Option BufferError -> ReadEvent
+    ReadEvent :: I64 -> Bytes -> Option BufferError -> ReadEvent
 
   -- | A raw sink event retaining both the accepted count and an optional failure.
   data WriteEvent where
     -- | Report a signed accepted count and optional failure; adapters validate its range.
-    WriteEvent :: Int -> Option BufferError -> WriteEvent
+    WriteEvent :: I64 -> Option BufferError -> WriteEvent
 
   -- | A direct transfer's signed count and optional failure; negative reports remain observable.
   data TransferEvent where
@@ -90,27 +88,27 @@ module Effect.Buffered.Core where
   -- | A source continuation with an optional direct-to-sink transfer capability.
   data BufferSource r where
     -- | A private read callback returning the authoritative advanced source handle.
-    SourceStep :: (Nat ->{IO r} (ReadEvent, BufferSource r)) -> BufferSource r
+    SourceStep :: (U64 ->{IO r} (ReadEvent, BufferSource r)) -> BufferSource r
     -- | Direct callbacks; the transfer writes through a supplied effectful operation.
-    SourceTransferStep :: (Nat ->{IO r} (ReadEvent, BufferSource r)) -> ((Bytes ->{IO r} WriteEvent) ->{IO r} (TransferEvent, BufferSource r)) -> BufferSource r
+    SourceTransferStep :: (U64 ->{IO r} (ReadEvent, BufferSource r)) -> ((Bytes ->{IO r} WriteEvent) ->{IO r} (TransferEvent, BufferSource r)) -> BufferSource r
     -- | Private forwarding operations observe an internal cell's current continuation and capabilities.
-    SourceProxyStep :: (Nat ->{IO r} (ReadEvent, BufferSource r)) -> (Unit ->{IO r} Bool) -> ((Bytes ->{IO r} WriteEvent) ->{IO r} (Option TransferEvent, BufferSource r)) -> BufferSource r
+    SourceProxyStep :: (U64 ->{IO r} (ReadEvent, BufferSource r)) -> (Unit ->{IO r} Bool) -> ((Bytes ->{IO r} WriteEvent) ->{IO r} (Option TransferEvent, BufferSource r)) -> BufferSource r
 
   -- | A sink continuation with an optional direct-from-source transfer capability.
   data BufferSink r where
     -- | A private write callback retaining the authoritative advanced sink handle.
     SinkStep :: (Bytes ->{IO r} (WriteEvent, BufferSink r)) -> BufferSink r
     -- | Direct callbacks; the transfer reads through a supplied effectful operation.
-    SinkTransferStep :: (Bytes ->{IO r} (WriteEvent, BufferSink r)) -> ((Nat ->{IO r} ReadEvent) ->{IO r} (TransferEvent, BufferSink r)) -> BufferSink r
+    SinkTransferStep :: (Bytes ->{IO r} (WriteEvent, BufferSink r)) -> ((U64 ->{IO r} ReadEvent) ->{IO r} (TransferEvent, BufferSink r)) -> BufferSink r
     -- | Private forwarding operations preserve retained callbacks without exposing mutable cell storage.
-    SinkProxyStep :: (Bytes ->{IO r} (WriteEvent, BufferSink r)) -> (Unit ->{IO r} Bool) -> ((Nat ->{IO r} ReadEvent) ->{IO r} (Option TransferEvent, BufferSink r)) -> (Unit ->{IO r} Bool) -> (Bytes ->{IO r} (Option WriteEvent, BufferSink r)) -> (Unit ->{IO r} Bool) -> (Unit ->{IO r} (Option (Option BufferError), BufferSink r)) -> BufferSink r
+    SinkProxyStep :: (Bytes ->{IO r} (WriteEvent, BufferSink r)) -> (Unit ->{IO r} Bool) -> ((U64 ->{IO r} ReadEvent) ->{IO r} (Option TransferEvent, BufferSink r)) -> (Unit ->{IO r} Bool) -> (Bytes ->{IO r} (Option WriteEvent, BufferSink r)) -> (Unit ->{IO r} Bool) -> (Unit ->{IO r} (Option (Option BufferError), BufferSink r)) -> BufferSink r
     -- | An optional raw-text write operation; its returned sink determines all subsequent capabilities.
     SinkTextStep :: BufferSink r -> (Bytes ->{IO r} (WriteEvent, BufferSink r)) -> BufferSink r
     -- | An optional flush operation retains its advanced sink, including after a failure.
     SinkFlushStep :: BufferSink r -> (Unit ->{IO r} (Option BufferError, BufferSink r)) -> BufferSink r
 
   -- | Construct a source whose raw events are validated by each buffered consumer before copying.
-  buffer-source :: forall r. (Nat ->{IO r} (ReadEvent, BufferSource r)) -> BufferSource r
+  buffer-source :: forall r. (U64 ->{IO r} (ReadEvent, BufferSource r)) -> BufferSource r
   buffer-source step = SourceStep step
 
   -- | Construct a sink whose raw signed counts remain observable to buffered consumers.
@@ -125,7 +123,7 @@ module Effect.Buffered.Core where
     SourceProxyStep step query ignored -> SourceTransferStep step transfer
 
   -- | Attach a direct transfer; the supplied read operation preserves the other handle's progress.
-  buffer-sink-with-transfer :: forall r. BufferSink r -> ((Nat ->{IO r} ReadEvent) ->{IO r} (TransferEvent, BufferSink r)) -> BufferSink r
+  buffer-sink-with-transfer :: forall r. BufferSink r -> ((U64 ->{IO r} ReadEvent) ->{IO r} (TransferEvent, BufferSink r)) -> BufferSink r
   buffer-sink-with-transfer sink transfer = case sink of
     SinkStep step -> SinkTransferStep step transfer
     SinkTransferStep step ignored -> SinkTransferStep step transfer
@@ -150,7 +148,7 @@ module Effect.Buffered.Core where
     SinkFlushStep sink flush -> buffer-sink-has-transfer sink
 
   -- | Invoke one raw source callback, retaining its event and advanced handle even for malformed counts.
-  buffer-source-read :: forall r. using (io :: Io r) => BufferSource r -> Nat ->{IO r} (ReadEvent, BufferSource r)
+  buffer-source-read :: forall r. using (io :: Io r) => BufferSource r -> U64 ->{IO r} (ReadEvent, BufferSource r)
   buffer-source-read source wanted = case source of
     SourceStep step -> step wanted
     SourceTransferStep step transfer -> step wanted
@@ -170,7 +168,7 @@ module Effect.Buffered.Core where
   source-proxy cell = SourceProxyStep (\wanted -> source-proxy-read cell wanted) (\unit -> source-proxy-query cell) (\write -> source-proxy-transfer cell write)
 
   -- | Advance the underlying source first, then return another view of the same coherent continuation cell.
-  source-proxy-read :: forall r. using (io :: Io r) => Cell.IoCell r (BufferSource r) -> Nat ->{IO r} (ReadEvent, BufferSource r)
+  source-proxy-read :: forall r. using (io :: Io r) => Cell.IoCell r (BufferSource r) -> U64 ->{IO r} (ReadEvent, BufferSource r)
   source-proxy-read cell wanted = let current = Cell.cell-read cell in
     case buffer-source-read current wanted of
       (event, next) -> let stored = Cell.cell-write cell next in (event, source-proxy cell)
@@ -200,7 +198,7 @@ module Effect.Buffered.Core where
   sink-proxy-query cell = let current = Cell.cell-read cell in buffer-sink-has-transfer current
 
   -- | Keep a retained sink-transfer operation attached to its latest underlying continuation.
-  sink-proxy-transfer :: forall r. using (io :: Io r) => Cell.IoCell r (BufferSink r) -> (Nat ->{IO r} ReadEvent) ->{IO r} (Option TransferEvent, BufferSink r)
+  sink-proxy-transfer :: forall r. using (io :: Io r) => Cell.IoCell r (BufferSink r) -> (U64 ->{IO r} ReadEvent) ->{IO r} (Option TransferEvent, BufferSink r)
   sink-proxy-transfer cell read = let current = Cell.cell-read cell in
     case run-sink-transfer current read of
       (event, next) -> let stored = Cell.cell-write cell next in (event, sink-proxy cell)
@@ -213,7 +211,7 @@ module Effect.Buffered.Core where
     SourceProxyStep step query capability -> capability write
 
   -- | Invoke a sink's own transfer callback without introducing a negatively recursive source field.
-  run-sink-transfer :: forall r. using (io :: Io r) => BufferSink r -> (Nat ->{IO r} ReadEvent) ->{IO r} (Option TransferEvent, BufferSink r)
+  run-sink-transfer :: forall r. using (io :: Io r) => BufferSink r -> (U64 ->{IO r} ReadEvent) ->{IO r} (Option TransferEvent, BufferSink r)
   run-sink-transfer sink read = case sink of
     SinkStep step -> (None, sink)
     SinkTransferStep step capability -> case capability read of (event, next) -> (Some event, next)
@@ -226,7 +224,7 @@ module Effect.Buffered.Core where
   sink-event sink input = case buffer-sink-write sink input of (event, next) -> event
 
   -- | Read through a forwarding source whose private cell already retains the advanced continuation.
-  source-event :: forall r. using (io :: Io r) => BufferSource r -> Nat ->{IO r} ReadEvent
+  source-event :: forall r. using (io :: Io r) => BufferSource r -> U64 ->{IO r} ReadEvent
   source-event source wanted = case buffer-source-read source wanted of (event, next) -> event
 
   -- | Invoke an optional source transfer; absence performs no transport I/O and returns the original handles.
@@ -246,48 +244,35 @@ module Effect.Buffered.Core where
     else (None, source, sink)
 
   -- | Validate a source's signed report before using it as a byte count or buffer index.
-  buffer-read-accepted :: Nat -> ReadEvent -> Result BufferError Nat
+  buffer-read-accepted :: U64 -> ReadEvent -> Result BufferError U64
   buffer-read-accepted wanted event = case event of
     ReadEvent actual payload status ->
-      if 0 <= actual && actual <= nat-to-int wanted && actual <= nat-to-int (bytes-len payload) then Ok (nat-from-int actual)
-      else Err (BufferInvalidReadCount wanted actual (bytes-len payload))
+      let supplied = wrapping-i64-to-u64 (bytes-len-i64 payload) in
+      case checked-i64-to-u64 actual of
+        Some count -> if le-u64 count wanted && le-u64 count supplied then Ok count
+          else Err (BufferInvalidReadCount wanted actual supplied)
+        None -> Err (BufferInvalidReadCount wanted actual supplied)
 
   -- | Validate a sink's signed report before advancing any buffered byte interval.
-  buffer-write-accepted :: Nat -> WriteEvent -> Result BufferError Nat
+  buffer-write-accepted :: U64 -> WriteEvent -> Result BufferError U64
   buffer-write-accepted wanted event = case event of
-    WriteEvent actual status -> if 0 <= actual && actual <= nat-to-int wanted then Ok (nat-from-int actual)
-      else Err (BufferInvalidWriteCount wanted actual)
+    WriteEvent actual status -> case checked-i64-to-u64 actual of
+      Some count -> if le-u64 count wanted then Ok count else Err (BufferInvalidWriteCount wanted actual)
+      None -> Err (BufferInvalidWriteCount wanted actual)
 
   -- | Adapt an existing source while preserving its original failures and explicit next continuation.
   -- A successful empty positive read becomes end-of-input; a zero request remains nonterminal.
   buffer-source-from-stream :: forall r. using (io :: Io r) => ByteReader r -> BufferSource r
   buffer-source-from-stream source = buffer-source (\wanted -> source-stream-step source wanted)
 
-  -- | Exact conversion from Nat to U64 (clamped at max-bound-u64).
-  nat-to-u64-clamped :: Nat -> U64
-  nat-to-u64-clamped n = case checked-nat-to-i64 n of
-    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
-    None ->
-      let trimmed = saturating-sub n 9223372036854775808 in
-      case checked-nat-to-i64 trimmed of
-        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
-        None -> max-bound-u64
-
-  -- | Exact conversion from U64 to Nat.
-  u64-to-nat-exact :: U64 -> Nat
-  u64-to-nat-exact w = case checked-u64-to-i64 w of
-    Some i -> if 0 <= i then nat-from-i64 i else 0
-    None ->
-      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
-      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
-      nat-add (nat-mul hi 4294967296) lo
-
   -- | Translate one existing source event without inventing simultaneous progress on a failure-only result.
-  source-stream-step :: forall r. using (io :: Io r) => ByteReader r -> Nat ->{IO r} (ReadEvent, BufferSource r)
-  source-stream-step source wanted = case stream-read source (nat-to-u64-clamped wanted) of
+  source-stream-step :: forall r. using (io :: Io r) => ByteReader r -> U64 ->{IO r} (ReadEvent, BufferSource r)
+  source-stream-step source wanted = case stream-read source wanted of
     (Err error, next) -> (ReadEvent 0 (bytes-new 0) (Some (BufferSourceError error)), buffer-source-from-stream next)
-    (Ok payload, next) -> let status = if wanted > 0 && bytes-len payload == 0 then Some BufferEnd else None in
-      let count = nat-to-int (bytes-len payload) in (ReadEvent count payload status, buffer-source-from-stream next)
+    (Ok payload, next) ->
+      let count = bytes-len-i64 payload in
+      let status = if gt-u64 wanted 0 && eq-i64 count 0 then Some BufferEnd else None in
+      (ReadEvent count payload status, buffer-source-from-stream next)
 
   -- | Adapt an existing sink, preserving its original structured errors and authoritative next handle.
   -- A failure-only stream result reports zero progress; richer raw callbacks can report data and error together.
@@ -298,7 +283,9 @@ module Effect.Buffered.Core where
   sink-stream-step :: forall r. using (io :: Io r) => ByteWriter r -> Bytes ->{IO r} (WriteEvent, BufferSink r)
   sink-stream-step sink input = case stream-write sink input of
     (Err error, next) -> (WriteEvent 0 (Some (BufferSinkError error)), buffer-sink-from-stream next)
-    (Ok count, next) -> (WriteEvent (nat-to-int (u64-to-nat-exact count)) None, buffer-sink-from-stream next)
+    (Ok count, next) -> case checked-u64-to-i64 count of
+      Some c -> (WriteEvent c None, buffer-sink-from-stream next)
+      None -> (WriteEvent 0 (Some (BufferSinkError (StreamInvalidCount (wrapping-i64-to-u64 (bytes-len-i64 input)) count))), buffer-sink-from-stream next)
 
   -- | Attach an optional text-write operation receiving arbitrary bytes, including malformed UTF-8.
   -- Its returned sink is authoritative. Ordinary byte writes retain only capabilities
@@ -371,5 +358,5 @@ module Effect.Buffered.Core where
       (status, next) -> let stored = Cell.cell-write cell next in (status, sink-proxy cell)
 
   -- | Attach a current direct-transfer operation without dropping a proxy's independent text and flush queries.
-  attached-sink-transfer :: forall r. ((Nat ->{IO r} ReadEvent) ->{IO r} (TransferEvent, BufferSink r)) -> (Nat ->{IO r} ReadEvent) ->{IO r} (Option TransferEvent, BufferSink r)
+  attached-sink-transfer :: forall r. ((U64 ->{IO r} ReadEvent) ->{IO r} (TransferEvent, BufferSink r)) -> (U64 ->{IO r} ReadEvent) ->{IO r} (Option TransferEvent, BufferSink r)
   attached-sink-transfer callback read = case callback read of (event, next) -> (Some event, next)

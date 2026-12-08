@@ -7,43 +7,40 @@ module Effect.Sha512 where
   import Effect.Stream
   import Text.Sha512
   import Data.Bytes
-  import Data.Machine (max-bound-u64, wrapping-add-u64, wrapping-i64-to-u64)
-  import Data.Nat
+  import Data.Machine (checked-add-u64, eq-u64, max-bound-u64, wrapping-i64-to-u64)
   import Data.Option
   import Data.Result
 
   export sha512-write, sha512-hashing-writer, sha512-copy
 
-  -- | Convert a Nat to U64, clamping above max-bound-u64.
-  nat-to-u64-clamped :: Nat -> U64
-  nat-to-u64-clamped n = case checked-nat-to-i64 n of
-    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
-    None ->
-      let trimmed = saturating-sub n 9223372036854775808 in
-      case checked-nat-to-i64 trimmed of
-        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
-        None -> max-bound-u64
+  -- | Byte buffer length as an unsigned 64-bit word.
+  bytes-len-u64 :: Bytes -> U64
+  bytes-len-u64 b = wrapping-i64-to-u64 (bytes-len-i64 b)
 
   -- | Hash a whole chunk, returning its accepted count and the advanced immutable state.
-  sha512-write :: forall r. using (io :: Io r) => Sha512State -> Bytes ->{IO r} (Nat, Sha512State)
-  sha512-write state input = (bytes-len input, sha512-state-update state input)
+  sha512-write :: forall r. using (io :: Io r) => Sha512State -> Bytes ->{IO r} (U64, Sha512State)
+  sha512-write state input = (bytes-len-u64 input, sha512-state-update state input)
 
   -- | Adapt a digest state to the generic byte-writer protocol.
   -- Use the explicit state or sha512-copy when the advanced digest must be inspected.
   sha512-hashing-writer :: forall r. using (io :: Io r) => Sha512State -> ByteWriter r
   sha512-hashing-writer state = stream-writer (\input -> case sha512-write state input of
-    (count, next) -> (Ok (nat-to-u64-clamped count), sha512-hashing-writer next))
+    (count, next) -> (Ok count, sha512-hashing-writer next))
 
   -- | Hash successful reader chunks through EOF, preserving both advanced handles on errors.
   -- A zero chunk size is rejected before reading. Invalid source counts do not enter the digest.
-  sha512-copy :: forall r. using (io :: Io r) => Nat -> ByteReader r -> Sha512State ->{IO r} (Result StreamError Nat, (ByteReader r, Sha512State))
+  sha512-copy :: forall r. using (io :: Io r) => U64 -> ByteReader r -> Sha512State ->{IO r} (Result StreamError U64, (ByteReader r, Sha512State))
   sha512-copy chunk source state =
-    if chunk == 0 then (Err StreamInvalidChunkSize, (source, state))
+    if eq-u64 chunk 0 then (Err StreamInvalidChunkSize, (source, state))
     else copy-from chunk source state 0
 
   -- | Carry only the opaque digest state and accepted byte count through the bounded copying loop.
-  copy-from :: forall r. using (io :: Io r) => Nat -> ByteReader r -> Sha512State -> Nat ->{IO r} (Result StreamError Nat, (ByteReader r, Sha512State))
-  copy-from chunk source state count = case stream-read source (nat-to-u64-clamped chunk) of
+  copy-from :: forall r. using (io :: Io r) => U64 -> ByteReader r -> Sha512State -> U64 ->{IO r} (Result StreamError U64, (ByteReader r, Sha512State))
+  copy-from chunk source state count = case stream-read source chunk of
     (Err error, next) -> (Err error, (next, state))
-    (Ok input, next) -> if bytes-len input == 0 then (Ok count, (next, state))
-      else copy-from chunk next (sha512-state-update state input) (count + bytes-len input)
+    (Ok input, next) ->
+      let n = bytes-len-u64 input in
+      if eq-u64 n 0 then (Ok count, (next, state))
+      else case checked-add-u64 count n of
+        None -> (Err (StreamInvalidCount max-bound-u64 count), (next, state))
+        Some next-count -> copy-from chunk next (sha512-state-update state input) next-count

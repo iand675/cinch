@@ -28,11 +28,14 @@ module Main where
     if at == 0 then buffer-source-with-transfer plain (\write -> (TransferEvent 0 None, plain)) else plain
 
   -- | Advance a source's immutable cursor; zero reads neither consume input nor report end-of-input.
-  memory-read :: forall r. using (io :: Io r) => Bytes -> Nat -> Nat ->{IO r} (ReadEvent, BufferSource r)
+  memory-read :: forall r. using (io :: Io r) => Bytes -> Nat -> U64 ->{IO r} (ReadEvent, BufferSource r)
   memory-read input at wanted = if at <= bytes-len input then
-    let remaining = bytes-len input - at in let count = if wanted < remaining then wanted else remaining in
-    let output = part input at count in let terminal = if wanted > 0 && count == 0 then Some BufferEnd else None in
-    (ReadEvent (nat-to-int count) output terminal, memory-source input (at + count))
+    let remaining = bytes-len input - at in
+    let count = case checked-u64-to-i64 wanted of
+          Some w-i -> if 0 <= w-i && nat-from-i64 w-i < remaining then nat-from-i64 w-i else remaining
+          None -> remaining in
+    let output = part input at count in let terminal = if gt-u64 wanted 0 && count == 0 then Some BufferEnd else None in
+    (ReadEvent (bytes-len-i64 output) output terminal, memory-source input (at + count))
     else (ReadEvent 0 (bytes-new 0) (Some BufferEnd), memory-source input at)
 
   -- | Keep a sink's logical cursor in its continuation rather than an externally shared counter.
@@ -45,33 +48,33 @@ module Main where
   memory-write output at input = let size = bytes-len input in
     if at + size <= bytes-len output then
       let copied = bytes-copy-range output input at 0 size in
-      (WriteEvent (nat-to-int size) None, memory-sink output (at + size))
+      (WriteEvent (bytes-len-i64 input) None, memory-sink output (at + size))
     else (WriteEvent 0 (Some (BufferCustomError "fixture capacity")), memory-sink output at)
 
   -- | Check accepted read bytes while keeping data-plus-error events distinguishable from failures without data.
   read-is :: ReadEvent -> String -> Bool
   read-is event expected = case event of
-    ReadEvent count payload status -> count == nat-to-int (bytes-len payload) && same payload (string-to-bytes expected)
+    ReadEvent count payload status -> eq-i64 count (bytes-len-i64 payload) && same payload (string-to-bytes expected)
 
   -- | Check a valid sink count independently of its optional terminal status.
-  write-is :: WriteEvent -> Int -> Bool
-  write-is event expected = case event of WriteEvent count status -> count == expected
+  write-is :: WriteEvent -> I64 -> Bool
+  write-is event expected = case event of WriteEvent count status -> eq-i64 count expected
 
   -- | A negative source report retains all malformed-count metadata instead of reaching an index conversion.
   negative-read-count :: Bytes -> Bool
   negative-read-count payload = case buffer-read-accepted 8 (ReadEvent (-1) payload None) of
-    Err (BufferInvalidReadCount wanted actual supplied) -> wanted == 8 && actual == (-1) && supplied == 3
+    Err (BufferInvalidReadCount wanted actual supplied) -> eq-u64 wanted 8 && eq-i64 actual (-1) && eq-u64 supplied 3
     other -> False
 
   -- | Validate all signed count boundaries before any count becomes a byte index.
   counts :: Unit -> Bool
   counts unit = let payload = string-to-bytes "ABC" in
-    let good-read = case buffer-read-accepted 8 (ReadEvent 2 payload (Some BufferEnd)) of Ok count -> count == 2; Err error -> False in
+    let good-read = case buffer-read-accepted 8 (ReadEvent 2 payload (Some BufferEnd)) of Ok count -> eq-u64 count 2; Err error -> False in
     let negative-read = negative-read-count payload in
     let excess-read = case buffer-read-accepted 2 (ReadEvent 3 payload None) of Err error -> True; Ok count -> False in
     let missing-read = case buffer-read-accepted 8 (ReadEvent 4 payload None) of Err error -> True; Ok count -> False in
-    let huge-read = case buffer-read-accepted 8 (ReadEvent 999999999999999999999999 payload None) of Err error -> True; Ok count -> False in
-    let good-write = case buffer-write-accepted 3 (WriteEvent 2 (Some BufferEnd)) of Ok count -> count == 2; Err error -> False in
+    let huge-read = case buffer-read-accepted 8 (ReadEvent 9223372036854775807 payload None) of Err error -> True; Ok count -> False in
+    let good-write = case buffer-write-accepted 3 (WriteEvent 2 (Some BufferEnd)) of Ok count -> eq-u64 count 2; Err error -> False in
     let negative-write = case buffer-write-accepted 3 (WriteEvent (-1) None) of Err error -> True; Ok count -> False in
     let excess-write = case buffer-write-accepted 3 (WriteEvent 4 None) of Err error -> True; Ok count -> False in
     good-read && negative-read && excess-read && missing-read && huge-read && good-write && negative-write && excess-write
@@ -81,7 +84,7 @@ module Main where
   retained-write-source write = buffer-source (\wanted -> retained-write-step write wanted)
 
   -- | A retained callback must observe writes performed through the separately returned sink handle.
-  retained-write-step :: forall r. using (io :: Io r) => (Bytes ->{IO r} WriteEvent) -> Nat ->{IO r} (ReadEvent, BufferSource r)
+  retained-write-step :: forall r. using (io :: Io r) => (Bytes ->{IO r} WriteEvent) -> U64 ->{IO r} (ReadEvent, BufferSource r)
   retained-write-step write wanted = let event = write (string-to-bytes "C") in
     (ReadEvent 1 (string-to-bytes "R") None, memory-source (bytes-new 0) 0)
 
@@ -111,16 +114,16 @@ module Main where
                 && same output (string-to-bytes "ABDCE")
 
   -- | Retain a supplied read operation in an advanced sink and observe its next byte later.
-  retained-read-sink :: forall r. using (io :: Io r) => (Nat ->{IO r} ReadEvent) -> Bytes -> BufferSink r
+  retained-read-sink :: forall r. using (io :: Io r) => (U64 ->{IO r} ReadEvent) -> Bytes -> BufferSink r
   retained-read-sink read output = buffer-sink (\input -> retained-read-step read output input)
 
   -- | The retained read must follow reads made through the separately returned source handle.
-  retained-read-step :: forall r. using (io :: Io r) => (Nat ->{IO r} ReadEvent) -> Bytes -> Bytes ->{IO r} (WriteEvent, BufferSink r)
+  retained-read-step :: forall r. using (io :: Io r) => (U64 ->{IO r} ReadEvent) -> Bytes -> Bytes ->{IO r} (WriteEvent, BufferSink r)
   retained-read-step read output input = case read 1 of
     ReadEvent count payload status ->
       if bytes-len payload == 1 && bytes-len output == 1 then
         let copied = bytes-copy-range output payload 0 0 1 in
-        (WriteEvent (nat-to-int (bytes-len input)) None, memory-sink (bytes-new 0) 0)
+        (WriteEvent (bytes-len-i64 input) None, memory-sink (bytes-new 0) 0)
       else (WriteEvent 0 (Some (BufferCustomError "missing retained byte")), memory-sink (bytes-new 0) 0)
 
   -- | A sink transfer reads a prefix and retains its reader in the returned advanced sink.
@@ -129,7 +132,7 @@ module Main where
     buffer-sink-with-transfer plain (\read -> transfer-sink-step read output)
 
   -- | Keep direct-transfer count reporting independent from the later retained read operation.
-  transfer-sink-step :: forall r. using (io :: Io r) => (Nat ->{IO r} ReadEvent) -> Bytes ->{IO r} (TransferEvent, BufferSink r)
+  transfer-sink-step :: forall r. using (io :: Io r) => (U64 ->{IO r} ReadEvent) -> Bytes ->{IO r} (TransferEvent, BufferSink r)
   transfer-sink-step read output = let first = read 1 in
     (TransferEvent 1 None, retained-read-sink read output)
 
@@ -172,10 +175,10 @@ module Main where
   stream-adapters :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
   stream-adapters unit = let source = buffer-source-from-stream (reader-from-string "A") in
     case buffer-source-read source 0 of
-      (zero, next) -> let nonterminal = case zero of ReadEvent count payload status -> count == 0 && (case status of None -> True; Some error -> False) in
+      (zero, next) -> let nonterminal = case zero of ReadEvent count payload status -> eq-i64 count 0 && (case status of None -> True; Some error -> False) in
         case buffer-source-read next 1 of
           (first, after) -> case buffer-source-read after 1 of
-            (last, final) -> let ended = case last of ReadEvent count payload status -> count == 0 && (case status of Some BufferEnd -> True; other -> False) in
+            (last, final) -> let ended = case last of ReadEvent count payload status -> eq-i64 count 0 && (case status of Some BufferEnd -> True; other -> False) in
               nonterminal && read-is first "A" && ended && stream-failures ()
 
   -- | Original reader/writer failure tags survive adaptation without replaying an obsolete callback.
@@ -184,7 +187,7 @@ module Main where
     (event, next) -> let original-read = case event of ReadEvent count payload status -> case status of Some (BufferSourceError (StreamClosed name)) -> name == "reader-once"; other -> False in
       case buffer-source-read next 1 of
         (data-event, after) -> case buffer-sink-write (buffer-sink-from-stream failing-writer) (string-to-bytes "X") of
-          (failed, next-sink) -> let original-write = case failed of WriteEvent count status -> count == 0 && (case status of Some (BufferSinkError (StreamClosed name)) -> name == "writer-once"; other -> False) in
+          (failed, next-sink) -> let original-write = case failed of WriteEvent count status -> eq-i64 count 0 && (case status of Some (BufferSinkError (StreamClosed name)) -> name == "writer-once"; other -> False) in
             case buffer-sink-write next-sink (string-to-bytes "YZ") of
               (written, after-sink) -> original-read && original-write && read-is data-event "Q" && write-is written 2
 
@@ -198,7 +201,7 @@ module Main where
   text-sink-write output at allowed input = let count = bytes-len input in
     if at + count <= bytes-len output then
       let copied = bytes-copy-range output input at 0 count in
-      (WriteEvent (nat-to-int count) None, text-sink output (at + count) allowed)
+      (WriteEvent (bytes-len-i64 input) None, text-sink output (at + count) allowed)
     else (WriteEvent 0 (Some (BufferCustomError "text fixture capacity")), text-sink output at allowed)
 
   -- | Interleave direct transfer, raw-text forwarding and a retained byte callback through one authoritative sink proxy.
@@ -230,7 +233,7 @@ module Main where
   flush-sink-write output at allowed failing input = let count = bytes-len input in
     if at + count <= bytes-len output then
       let copied = bytes-copy-range output input at 0 count in
-      (WriteEvent (nat-to-int count) None, flush-sink output (at + count) allowed failing)
+      (WriteEvent (bytes-len-i64 input) None, flush-sink output (at + count) allowed failing)
     else (WriteEvent 0 (Some (BufferCustomError "flush fixture capacity")), flush-sink output at allowed failing)
 
   -- | A flush confirms one transport marker before returning either success or a structured failure and its advanced sink.

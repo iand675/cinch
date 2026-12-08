@@ -83,17 +83,28 @@ module Main where
   source input at chunk together empties calls logging fast = let plain = buffer-source (\\wanted -> source-read input at chunk together empties calls logging fast wanted) in
     if fast then buffer-source-with-transfer plain (\\write -> source-transfer input at chunk together empties calls logging write) else plain
 
+  -- | Convert an unsigned 64-bit word to its exact mathematical natural number.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Advance the immutable transport cursor and distinguish transient emptiness from end-of-input.
-  source-read :: forall r. using (io :: Io r) => Bytes -> Nat -> Nat -> Bool -> Nat -> Cell.IoCell r (List Int) -> Bool -> Bool -> Nat ->{IO r} (ReadEvent, BufferSource r)
+  source-read :: forall r. using (io :: Io r) => Bytes -> Nat -> Nat -> Bool -> Nat -> Cell.IoCell r (List Int) -> Bool -> Bool -> U64 ->{IO r} (ReadEvent, BufferSource r)
   source-read input at chunk together empties calls logging fast wanted =
-    let logged = if logging then Cell.cell-write calls (Cons (nat-to-int wanted) (Cell.cell-read calls)) else () in
+    let wanted-nat = u64-to-nat-exact wanted in
+    let logged = if logging then Cell.cell-write calls (Cons (nat-to-int wanted-nat) (Cell.cell-read calls)) else () in
     if empties > 0 then (ReadEvent 0 (bytes-new 0) None, source input at chunk together (empties - 1) calls logging fast)
-    else if wanted == 0 then (ReadEvent 0 (bytes-new 0) None, source input at chunk together 0 calls logging fast)
+    else if wanted-nat == 0 then (ReadEvent 0 (bytes-new 0) None, source input at chunk together 0 calls logging fast)
     else if at < bytes-len input then
-      let remaining = bytes-len input - at in let limited = if remaining < wanted then remaining else wanted in
+      let remaining = bytes-len input - at in let limited = if remaining < wanted-nat then remaining else wanted-nat in
       let count = if chunk > 0 && chunk < limited then chunk else limited in
       let status = if together && at + count == bytes-len input then Some BufferEnd else None in
-      (ReadEvent (nat-to-int count) (part input at count) status, source input (at + count) chunk together 0 calls logging fast)
+      let output = part input at count in
+      (ReadEvent (bytes-len-i64 output) output status, source input (at + count) chunk together 0 calls logging fast)
     else (ReadEvent 0 (bytes-new 0) (Some BufferEnd), source input at chunk together 0 calls logging fast)
 
   -- | Expose a direct source transfer whose request log remains distinguishable from ordinary reads.
@@ -102,18 +113,25 @@ module Main where
     let logged = if logging then Cell.cell-write calls (Cons (-1) (Cell.cell-read calls)) else () in
     let remaining = if at <= bytes-len input then bytes-len input - at else 0 in
     let payload = part input at remaining in
+    let rem-u64 = wrapping-i64-to-u64 (bytes-len-i64 payload) in
     case write payload of
-      event -> case buffer-write-accepted remaining event of
+      event -> case buffer-write-accepted rem-u64 event of
         Err failure -> (TransferEvent 0 (Some failure), source input at chunk together empties calls logging True)
         Ok accepted -> case event of
-          WriteEvent actual status -> if accepted <= 9223372036854775807 then
-            (TransferEvent (nat-to-i64 accepted) status, source input (at + accepted) chunk together empties calls logging True)
-            else (TransferEvent 0 (Some (BufferInvalidWriteCount remaining actual)), source input at chunk together empties calls logging True)
+          WriteEvent actual status -> case checked-u64-to-i64 accepted of
+            Some acc-i -> if 0 <= acc-i then
+              (TransferEvent acc-i status, source input (at + nat-from-i64 acc-i) chunk together empties calls logging True)
+              else (TransferEvent 0 (Some (BufferInvalidWriteCount rem-u64 actual)), source input at chunk together empties calls logging True)
+            None -> (TransferEvent 0 (Some (BufferInvalidWriteCount rem-u64 actual)), source input at chunk together empties calls logging True)
 
   -- | Produce an independently configured invalid source count without inventing initialized payload bytes.
   fault-source :: forall r. using (io :: Io r) => Int -> Cell.IoCell r (List Int) -> BufferSource r
-  fault-source fault calls = buffer-source (\\wanted -> let logged = Cell.cell-write calls (Cons (nat-to-int wanted) (Cell.cell-read calls)) in
-    let actual = if fault < 0 then (-1) else nat-to-int wanted + 1 in
+  fault-source fault calls = buffer-source (\\wanted -> let wanted-nat = u64-to-nat-exact wanted in
+    let logged = Cell.cell-write calls (Cons (nat-to-int wanted-nat) (Cell.cell-read calls)) in
+    let actual = if fault < 0 then (-1) else
+          case checked-u64-to-i64 wanted of
+            Some w-i -> if lt-i64 w-i 9223372036854775807 then wrapping-add-i64 w-i 1 else max-bound-i64
+            None -> max-bound-i64 in
     (ReadEvent actual (bytes-new 0) None, fault-source fault calls))
 
   -- | Compare complete callback histories rather than only the final byte result.
@@ -127,7 +145,7 @@ module Main where
   -- | Normalize one raw read event without losing its simultaneous terminal status.
   read-observation :: ReadEvent -> Observation
   read-observation event = case event of
-    ReadEvent count payload status -> if 0 <= count then Observed payload (nat-from-int count) 0 0 False (error-code status)
+    ReadEvent count payload status -> if 0 <= count then Observed payload (nat-from-i64 count) 0 0 False (error-code status)
       else Observed payload 0 0 0 False 99
 
   -- | Preserve an unread result's exact structural failure family.
@@ -150,22 +168,26 @@ module Main where
   sink :: forall r. using (io :: Io r) => Cell.IoCell r (List Bytes) -> BufferSink r
   sink output = buffer-sink (\\payload -> let prior = Cell.cell-read output in
     let stored = Cell.cell-write output (Cons (part payload 0 (bytes-len payload)) prior) in
-    (WriteEvent (nat-to-int (bytes-len payload)) None, sink output))
+    (WriteEvent (bytes-len-i64 payload) None, sink output))
 
   -- | Run one public reader operation, retaining every authoritative advanced handle.
   action :: forall r. using (io :: Io r) => BufferedReader r -> Nat -> Int -> Bytes -> Cell.IoCell r (List Int) ->{IO r} (Observation, BufferedReader r)
   action reader op argument reset calls = if op <= 1 then (Observed (bytes-new 0) 0 0 0 False 0, reader)
-    else if op == 2 then case buffered-peek reader argument of (event, next) -> (read-observation event, next)
-    else if op == 3 then case buffered-discard reader argument of
-      (CountEvent count status, next) -> (Observed (bytes-new 0) count 0 0 False (error-code status), next)
+    else if op == 2 then case checked-int-to-i64 argument of
+      Some arg -> case buffered-peek reader arg of (event, next) -> (read-observation event, next)
+      None -> (Observed (bytes-new 0) 0 0 0 False 99, reader)
+    else if op == 3 then case checked-int-to-i64 argument of
+      Some arg -> case buffered-discard reader arg of
+        (CountEvent count status, next) -> (Observed (bytes-new 0) (u64-to-nat-exact count) 0 0 False (error-code status), next)
+      None -> (Observed (bytes-new 0) 0 0 0 False 99, reader)
     else if op == 4 then
-      let wanted = if 0 <= argument then natural (nat-from-int argument) else 0 in
+      let wanted = if 0 <= argument then (case checked-int-to-i64 argument of Some arg -> wrapping-i64-to-u64 arg; None -> max-bound-u64) else 0 in
       case buffered-read reader wanted of (event, next) -> (read-observation event, next)
     else if op == 5 then case buffered-read-byte reader of
       (Ok value, next) -> let payload = bytes-new 1 in let written = bytes-set payload 0 (u8-to-nat value) in (Observed payload 1 0 0 False 0, next)
       (Err error, next) -> (Observed (bytes-new 1) 0 0 0 False (error-code (Some error)), next)
     else if op == 6 then case buffered-read-rune reader of
-      (Ok (value, width), next) -> (Observed (bytes-new 0) width (char-code value) width False 0, next)
+      (Ok (value, width), next) -> let w = u64-to-nat-exact width in (Observed (bytes-new 0) w (char-code value) w False 0, next)
       (Err error, next) -> (Observed (bytes-new 0) 0 0 0 False (error-code (Some error)), next)
     else if op == 7 then case buffered-unread-byte reader of (event, next) -> (unread-observation event, next)
     else if op == 8 then case buffered-unread-rune reader of (event, next) -> (unread-observation event, next)
@@ -196,7 +218,7 @@ module Main where
           (observed, next) -> case observed of
             Observed payload actual actual-scalar actual-width actual-prefix actual-error ->
               if same payload expected && actual == count && actual-scalar == scalar && actual-width == width
-                && actual-prefix == prefix && actual-error == error && buffered-reader-buffered next == buffered
+                && actual-prefix == prefix && actual-error == error && u64-to-nat-exact (buffered-reader-buffered next) == buffered
                 && same-calls (reverse (Cell.cell-read calls)) requests then checks next calls rest (index + 1)
               else nat-to-int index
 
@@ -248,7 +270,7 @@ def main() -> None:
             elif expected['panic']:raise ValueError('unreviewed reference reader panic')
             steps.append(f'Check {OPS[op["name"]]} {literal(op.get("n",0))} (unhex "{op.get("data","")}") (unhex "{expected["data"]}") {expected["count"]} {expected["rune"]} {expected["width"]} {str(expected["prefix"])} {CODES[expected["error"]]} {expected["buffered"]} {calls}')
         raw=f'fault-source {literal(row["fault"])} calls' if row['fault'] else f'source (unhex "{row["input"]}") 0 {row["chunk"]} {str(row["together"])} {row["empties"]} calls True {row["fast"]}'
-        text+=f'\n  -- | Independently observed complete reader trace {positions[number]}, including transfer and reset continuations.\n  tracecase{number} :: forall r. using (io :: Io r) => Unit ->{{IO r}} Int\n  tracecase{number} unit = let calls = Cell.cell-new Nil in\n    let reader = buffered-reader-sized {literal(row["size"])} ({raw}) in\n    if buffered-reader-size reader == {row["expected"][0]["size"]} then checks reader calls [\n'
+        text+=f'\n  -- | Independently observed complete reader trace {positions[number]}, including transfer and reset continuations.\n  tracecase{number} :: forall r. using (io :: Io r) => Unit ->{{IO r}} Int\n  tracecase{number} unit = let calls = Cell.cell-new Nil in\n    let reader = buffered-reader-sized {literal(row["size"])} ({raw}) in\n    if u64-to-nat-exact (buffered-reader-size reader) == {row["expected"][0]["size"]} then checks reader calls [\n'
         text+=',\n'.join('      ('+s+')' for s in steps)+f'\n    ] {1+(a.start+number)*100} else {99+(a.start+number)*100}\n'
     text+=runner([f'tracecase{i}' for i in range(len(rows))]);a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(text)
     print(f'Generated {len(rows)} independent reader histories')

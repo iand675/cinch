@@ -43,22 +43,33 @@ module Main where
     let output = bytes-new count in let copied = bytes-copy-range output input 0 at count in output
     else bytes-new 0
 
+  -- | Convert an unsigned 64-bit word to its exact mathematical natural number.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Preserve actual source request widths in initialized private I/O storage.
   source :: forall r. using (io :: Io r) => Bytes -> Nat -> Nat -> Bool -> Nat -> Cell.IoCell r (List Int) -> Bool -> Bool -> BufferSource r
   source input at chunk together empties calls logging fast = let plain = buffer-source (\wanted -> source-read input at chunk together empties calls logging fast wanted) in
     if fast then buffer-source-with-transfer plain (\write -> source-transfer input at chunk together empties calls logging write) else plain
 
   -- | Advance the immutable transport cursor and distinguish transient emptiness from end-of-input.
-  source-read :: forall r. using (io :: Io r) => Bytes -> Nat -> Nat -> Bool -> Nat -> Cell.IoCell r (List Int) -> Bool -> Bool -> Nat ->{IO r} (ReadEvent, BufferSource r)
+  source-read :: forall r. using (io :: Io r) => Bytes -> Nat -> Nat -> Bool -> Nat -> Cell.IoCell r (List Int) -> Bool -> Bool -> U64 ->{IO r} (ReadEvent, BufferSource r)
   source-read input at chunk together empties calls logging fast wanted =
-    let logged = if logging then Cell.cell-write calls (Cons (nat-to-int wanted) (Cell.cell-read calls)) else () in
+    let wanted-nat = u64-to-nat-exact wanted in
+    let logged = if logging then Cell.cell-write calls (Cons (nat-to-int wanted-nat) (Cell.cell-read calls)) else () in
     if empties > 0 then (ReadEvent 0 (bytes-new 0) None, source input at chunk together (empties - 1) calls logging fast)
-    else if wanted == 0 then (ReadEvent 0 (bytes-new 0) None, source input at chunk together 0 calls logging fast)
+    else if wanted-nat == 0 then (ReadEvent 0 (bytes-new 0) None, source input at chunk together 0 calls logging fast)
     else if at < bytes-len input then
-      let remaining = bytes-len input - at in let limited = if remaining < wanted then remaining else wanted in
+      let remaining = bytes-len input - at in let limited = if remaining < wanted-nat then remaining else wanted-nat in
       let count = if chunk > 0 && chunk < limited then chunk else limited in
       let status = if together && at + count == bytes-len input then Some BufferEnd else None in
-      (ReadEvent (nat-to-int count) (part input at count) status, source input (at + count) chunk together 0 calls logging fast)
+      let output = part input at count in
+      (ReadEvent (bytes-len-i64 output) output status, source input (at + count) chunk together 0 calls logging fast)
     else (ReadEvent 0 (bytes-new 0) (Some BufferEnd), source input at chunk together 0 calls logging fast)
 
   -- | Expose a direct source transfer whose request log remains distinguishable from ordinary reads.
@@ -67,18 +78,25 @@ module Main where
     let logged = if logging then Cell.cell-write calls (Cons (-1) (Cell.cell-read calls)) else () in
     let remaining = if at <= bytes-len input then bytes-len input - at else 0 in
     let payload = part input at remaining in
+    let rem-u64 = wrapping-i64-to-u64 (bytes-len-i64 payload) in
     case write payload of
-      event -> case buffer-write-accepted remaining event of
+      event -> case buffer-write-accepted rem-u64 event of
         Err failure -> (TransferEvent 0 (Some failure), source input at chunk together empties calls logging True)
         Ok accepted -> case event of
-          WriteEvent actual status -> if accepted <= 9223372036854775807 then
-            (TransferEvent (nat-to-i64 accepted) status, source input (at + accepted) chunk together empties calls logging True)
-            else (TransferEvent 0 (Some (BufferInvalidWriteCount remaining actual)), source input at chunk together empties calls logging True)
+          WriteEvent actual status -> case checked-u64-to-i64 accepted of
+            Some acc-i -> if 0 <= acc-i then
+              (TransferEvent acc-i status, source input (at + nat-from-i64 acc-i) chunk together empties calls logging True)
+              else (TransferEvent 0 (Some (BufferInvalidWriteCount rem-u64 actual)), source input at chunk together empties calls logging True)
+            None -> (TransferEvent 0 (Some (BufferInvalidWriteCount rem-u64 actual)), source input at chunk together empties calls logging True)
 
   -- | Produce an independently configured invalid source count without inventing initialized payload bytes.
   fault-source :: forall r. using (io :: Io r) => Int -> Cell.IoCell r (List Int) -> BufferSource r
-  fault-source fault calls = buffer-source (\wanted -> let logged = Cell.cell-write calls (Cons (nat-to-int wanted) (Cell.cell-read calls)) in
-    let actual = if fault < 0 then (-1) else nat-to-int wanted + 1 in
+  fault-source fault calls = buffer-source (\wanted -> let wanted-nat = u64-to-nat-exact wanted in
+    let logged = Cell.cell-write calls (Cons (nat-to-int wanted-nat) (Cell.cell-read calls)) in
+    let actual = if fault < 0 then (-1) else
+          case checked-u64-to-i64 wanted of
+            Some w-i -> if lt-i64 w-i 9223372036854775807 then wrapping-add-i64 w-i 1 else max-bound-i64
+            None -> max-bound-i64 in
     (ReadEvent actual (bytes-new 0) None, fault-source fault calls))
 
   -- | Compare complete callback histories rather than only the final byte result.

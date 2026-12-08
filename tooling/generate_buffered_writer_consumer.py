@@ -69,21 +69,23 @@ HEADER+='''
     let remaining = Cell.cell-read budget in let size = bytes-len input in
     let limited = if 0 <= limit && limit < nat-to-int size then natural (nat-from-int limit) else size in
     let count = if 0 <= remaining && remaining < nat-to-int limited then natural (nat-from-int remaining) else limited in
-    let saved = Cell.cell-write output (Cons (part input 0 count) (Cell.cell-read output)) in
+    let saved-chunk = part input 0 count in
+    let saved = Cell.cell-write output (Cons saved-chunk (Cell.cell-read output)) in
     let spent = if 0 <= remaining then Cell.cell-write budget (remaining - nat-to-int count) else () in
     let status = if 0 <= remaining && count < size then Some (BufferCustomError "fixture-sink") else None in
-    (WriteEvent (nat-to-int count) status, sink output calls budget limit)
+    (WriteEvent (bytes-len-i64 saved-chunk) status, sink output calls budget limit)
 
   -- | Report a deliberately invalid signed count without mutating any output bytes.
   fault-sink :: forall r. using (io :: Io r) => Int -> Cell.IoCell r (List Int) -> BufferSink r
   fault-sink fault calls = buffer-sink (\\input -> let logged = Cell.cell-write calls (Cons (nat-to-int (bytes-len input)) (Cell.cell-read calls)) in
-    let actual = if fault < 0 then (-1) else nat-to-int (bytes-len input) + 1 in
+    let size-i = bytes-len-i64 input in
+    let actual = if fault < 0 then (-1) else if lt-i64 size-i 9223372036854775807 then wrapping-add-i64 size-i 1 else max-bound-i64 in
     (WriteEvent actual None, fault-sink fault calls))
 
   -- | Retain a reported write count independently of the error accompanying that accepted prefix.
   write-observation :: WriteEvent -> Observation
   write-observation event = case event of
-    WriteEvent actual status -> if 0 <= actual then Observed (nat-from-int actual) (error-code status) 0 else Observed 0 99 0
+    WriteEvent actual status -> if 0 <= actual then Observed (nat-from-i64 actual) (error-code status) 0 else Observed 0 99 0
 
   -- | Convert a fixture's signed rune into its explicit32-bit numeric input without requiring scalar validity.
   rune-code :: Int -> I32
@@ -91,8 +93,8 @@ HEADER+='''
 
   -- | Run an available-buffer append with explicit reservation growth before ordinary checked commit.
   write-space :: forall r. using (io :: Io r) => BufferedWriter r -> Bytes ->{IO r} (Observation, BufferedWriter r)
-  write-space writer input = let initial = buffered-writer-space writer in let capacity = buffer-space-capacity initial in
-    let space = buffer-space-reserve initial (bytes-len input) in
+  write-space writer input = let initial = buffered-writer-space writer in let capacity = u64-to-nat-exact (buffer-space-capacity initial) in
+    let space = buffer-space-reserve initial (wrapping-i64-to-u64 (bytes-len-i64 input)) in
     case buffer-space-append space input of
       Err failure -> (Observed 0 99 capacity, writer)
       Ok appended -> case buffered-write-space writer appended of
@@ -128,7 +130,7 @@ HEADER+='''
         case action writer op argument input original calls of
           (Observed actual actual-error actual-capacity, next) ->
             if actual == count && actual-error == error && actual-capacity == capacity
-              && buffered-writer-buffered next == buffered && buffered-writer-available next == available
+              && u64-to-nat-exact (buffered-writer-buffered next) == buffered && u64-to-nat-exact (buffered-writer-available next) == available
               && same (bytes-concat (reverse (Cell.cell-read output))) expected
               && same-calls (reverse (Cell.cell-read calls)) requests then checks next original output calls rest (index + 1)
             else nat-to-int index
@@ -161,7 +163,7 @@ def main() -> None:
             steps.append(f'Check {OPS[op["name"]]} {literal(op.get("n",0))} (unhex "{op.get("data","")}") {e["count"]} {CODES[e["error"]]} {e["buffered"]} {e["available"]} {e["capacity"]} (unhex "{e["output"]}") {calls}')
         size=row['expected'][0]['size']
         original=f'fault-sink {literal(row["fault"])} calls' if row['fault'] else f'sink output calls budget {literal(row["limit"])}'
-        text+=f'\n  -- | Independent full writer history {positions[number]} with its own transport budget and output.\n  tracecase{number} :: forall r. using (io :: Io r) => Unit ->{{IO r}} Int\n  tracecase{number} unit = let output = Cell.cell-new Nil in let calls = Cell.cell-new Nil in let budget = Cell.cell-new ({literal(row["budget"])} :: Int) in\n    let original = {original} in let writer = buffered-writer-sized {literal(row["size"])} original in\n    if buffered-writer-size writer == {size} then checks writer original output calls [\n'
+        text+=f'\n  -- | Independent full writer history {positions[number]} with its own transport budget and output.\n  tracecase{number} :: forall r. using (io :: Io r) => Unit ->{{IO r}} Int\n  tracecase{number} unit = let output = Cell.cell-new Nil in let calls = Cell.cell-new Nil in let budget = Cell.cell-new ({literal(row["budget"])} :: Int) in\n    let original = {original} in let writer = buffered-writer-sized {literal(row["size"])} original in\n    if u64-to-nat-exact (buffered-writer-size writer) == {size} then checks writer original output calls [\n'
         text+=',\n'.join('      ('+s+')' for s in steps)+f'\n    ] {1+number*100} else {99+number*100}\n'
     text+=runner([f'tracecase{i}' for i in range(len(rows))]);a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(text)
     print(f'Generated {len(rows)} complete independent writer histories')

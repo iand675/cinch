@@ -9,6 +9,7 @@ module Effect.Scanner where
   import Data.Bool
   import Data.Bytes
   import Data.Int
+  import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.Result
@@ -130,6 +131,28 @@ module Effect.Scanner where
           else failed current ScanTooLong
         else current
 
+  -- | Convert an unsigned 64-bit word to its exact mathematical natural number.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
+  -- | Convert a natural number to an unsigned 64-bit word, clamping at max-bound-u64.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if le-i64 0 i then wrapping-i64-to-u64 i else 0
+    None ->
+      let hi-nat = nat-div n 4294967296 in
+      let lo-nat = nat-rem n 4294967296 in
+      case (checked-nat-to-i64 hi-nat, checked-nat-to-i64 lo-nat) of
+        (Some h, Some l) ->
+          if lt-i64 h 0 || gt-i64 h 4294967295 || lt-i64 l 0 then max-bound-u64
+          else bit-or-u64 (wrapping-shl-u64 (wrapping-i64-to-u64 h) 32) (wrapping-i64-to-u64 l)
+        _ -> max-bound-u64
+
   -- | Read into fresh private storage and retry exactly 101 empty nonterminal source events before refusing nonprogress.
   read-more :: forall r. using (io :: Io r) => Scanner r -> Nat ->{IO r} Scanner r
   read-more current attempts = case current of
@@ -137,11 +160,13 @@ module Effect.Scanner where
       Window owner start end ->
         if end < bytes-len owner then
           let wanted = bytes-len owner - end in
-          case buffer-source-read source wanted of
+          let wanted-u64 = nat-to-u64-clamped wanted in
+          case buffer-source-read source wanted-u64 of
             (event, next-source) -> case event of
-              ReadEvent actual payload status -> case buffer-read-accepted wanted event of
-                Err failure -> Scanning next-source split maximum window (first-error error (ScanBadReadCount wanted actual (bytes-len payload))) token empties started done
-                Ok count ->
+              ReadEvent actual payload status -> case buffer-read-accepted wanted-u64 event of
+                Err failure -> Scanning next-source split maximum window (first-error error (ScanBadReadCount wanted (int-from-i64 actual) (bytes-len payload))) token empties started done
+                Ok count-u64 ->
+                  let count = u64-to-nat-exact count-u64 in
                   if end + count <= bytes-len owner && count <= bytes-len payload then
                     let output = part owner 0 (bytes-len owner) in
                     if end + count <= bytes-len output then
@@ -154,7 +179,7 @@ module Effect.Scanner where
                           else if attempts < 100 then read-more next (attempts + 1)
                           else failed next ScanNoProgress
                     else failed current (ScanCustomError "invalid private scanner refill")
-                  else Scanning next-source split maximum window (first-error error (ScanBadReadCount wanted actual (bytes-len payload))) token empties started done
+                  else Scanning next-source split maximum window (first-error error (ScanBadReadCount wanted (int-from-i64 actual) (bytes-len payload))) token empties started done
         else failed current ScanTooLong
 
   -- | Request more input only after split processing found no token and no terminal error.

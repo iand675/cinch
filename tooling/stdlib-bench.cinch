@@ -228,7 +228,7 @@ module Main where
           Err error -> 1000000000
           Ok loaded -> fingerprint saved + fingerprint (fnv-state-sum loaded)
       else case fnv-copy 64 (reader-from-bytes b) (fnv-writer initial) of
-        (Ok count, (source, sink)) -> count + fingerprint (fnv-state-sum (fnv-writer-state sink))
+        (Ok count, (source, sink)) -> word-nat count + fingerprint (fnv-state-sum (fnv-writer-state sink))
         other -> 1000000000
     else if eq-u32 mode __CODE_adler32-state__ then fingerprint (Adler.adler32-state-sum (Adler.adler32-state-update Adler.adler32-state b))
     else if eq-u32 mode __CODE_adler32-roundtrip__ then
@@ -380,10 +380,10 @@ module Main where
           Err error -> 1000000000
           Ok restored -> fingerprint saved + fingerprint (Sha.sha256-state-sum restored)
       else
-        let chunk = if eq-u32 mode __CODE_sha256-stream4096__ || eq-u32 mode __CODE_sha224-stream4096__ then (4096 :: Nat) else 64 in
+        let chunk = if eq-u32 mode __CODE_sha256-stream4096__ || eq-u32 mode __CODE_sha224-stream4096__ then (4096 :: U64) else 64 in
         case sha256-copy chunk (reader-from-bytes b) initial of
           (Err error, handles) -> 1000000000
-          (Ok count, (source, state)) -> count + fingerprint (Sha.sha256-state-sum state)
+          (Ok count, (source, state)) -> word-nat count + fingerprint (Sha.sha256-state-sum state)
 
   -- | Repeat digest samples without adding new arguments to existing measured loops.
   sha256-repeat :: forall r. using (io :: Io r) => U32 -> Bytes -> Nat -> Nat -> Nat ->{IO r} Nat
