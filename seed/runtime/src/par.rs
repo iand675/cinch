@@ -504,6 +504,7 @@ fn parallel_participant() -> Option<&'static Participant> {
 #[cfg(not(target_os = "unknown"))]
 #[cold]
 fn start_workers(want: usize) {
+    crate::small::disable_fast_sole();
     let _g = lock(&POOL.spawn);
     let stack = crate::platform::program_stack_bytes();
     while POOL.started.load(Relaxed) < want {

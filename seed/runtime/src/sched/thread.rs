@@ -53,6 +53,7 @@ pub(crate) fn yield_now() {}
 /// The thread's stack is guarded like the program's, so overflowing it
 /// is the `Exhausted` exit, and a refused thread is one too.
 pub(crate) fn spawn(task: Arc<TaskState>, body: Box<dyn FnOnce() + Send>) {
+    crate::small::disable_fast_sole();
     std::thread::Builder::new()
         .stack_size(crate::task::TASK_STACK_BYTES)
         .spawn(move || {

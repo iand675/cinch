@@ -218,6 +218,9 @@ fn pool() -> &'static FastPool {
                 done_lock: Mutex::new(()),
                 done_cv: Condvar::new(),
             }));
+            if hw > 1 {
+                crate::small::disable_fast_sole();
+            }
             for tid in 1..hw {
                 let _ = std::thread::Builder::new()
                     .name(format!("cinch-arr-{tid}"))

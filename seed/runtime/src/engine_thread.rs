@@ -216,6 +216,7 @@ pub unsafe extern "C" fn cinch_engine_spawn_pinned(
                 crate::rc::cinch_mark_mt(fn_closure);
             }
         }
+        crate::small::disable_fast_sole();
         crate::heap::enable_thread_counters();
 
         let spawned = std::thread::Builder::new().spawn(move || {

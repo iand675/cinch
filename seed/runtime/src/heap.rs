@@ -85,29 +85,31 @@ pub const DEFAULT_HEAP_LIMIT: u64 = 8 << 30;
 /// The counters of one thread (on its small heap), or of the threads
 /// that have none ([`UNHOMED`]). The stats line's values are the sums
 /// over every tally.
+#[repr(C)]
 pub(crate) struct Tally {
+    /// Bytes this thread has added to [`Live::reserved`] beyond its own
+    /// net allocation, spent before it touches the shared counter again
+    /// ([`charge`]). Always 0 in [`UNHOMED`]. Kept first at a fixed ABI
+    /// offset for `@cinch.typed.alloc.ctor.{8,16,24}`.
+    pub(crate) credit: AtomicU64,
     blocks: AtomicU64,
     bytes: AtomicU64,
     header_blocks: AtomicU64,
     header_bytes: AtomicU64,
     immortal: AtomicU64,
     freed: AtomicU64,
-    /// Bytes this thread has added to [`Live::reserved`] beyond its own
-    /// net allocation, spent before it touches the shared counter again
-    /// ([`charge`]). Always 0 in [`UNHOMED`].
-    credit: AtomicU64,
 }
 
 impl Tally {
     const fn new() -> Self {
         Tally {
+            credit: AtomicU64::new(0),
             blocks: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
             header_blocks: AtomicU64::new(0),
             header_bytes: AtomicU64::new(0),
             immortal: AtomicU64::new(0),
             freed: AtomicU64::new(0),
-            credit: AtomicU64::new(0),
         }
     }
 }
@@ -351,6 +353,7 @@ fn reserve(credit: &AtomicU64, need: u64) {
         // here on.
         MODE.store(EXACT, Relaxed);
         credit.store(0, Relaxed);
+        crate::small::sync_fast_sole_heap();
         let reserved = LIVE.reserved.fetch_sub(CREDIT, Relaxed) - CREDIT;
         check_cap(reserved);
     }
@@ -481,15 +484,23 @@ pub(crate) fn fast_alloc_enabled() -> bool {
     SLOW_ALLOC_HOOKS.load(Relaxed) == 0
 }
 
-/// Whether generated code may pop directly from `CINCH_FAST_SOLE_HEAP`:
-/// requires zero active slow hooks AND no `CINCH_ALLOC_STATS`, `CINCH_LEAK_CHECK`,
-/// `CINCH_RC_DEBUG`, or `CINCH_HEAP_LIMIT`.
+/// Whether generated code may pop directly from `CINCH_FAST_SOLE_HEAP_V2`:
+/// requires zero active slow hooks, `MODE == BATCHED`, and no
+/// `CINCH_ALLOC_STATS`, `CINCH_LEAK_CHECK`, `CINCH_RC_DEBUG`, or explicit
+/// `CINCH_HEAP_LIMIT`.
 pub(crate) fn inline_alloc_allowed() -> bool {
     if !fast_alloc_enabled() {
         return false;
     }
     let c = &*CONFIG;
-    !c.stats && !c.leak_check && !c.rc_debug && !c.explicit_limit
+    if c.stats || c.leak_check || c.rc_debug || c.explicit_limit {
+        return false;
+    }
+    if MODE.load(Relaxed) == UNREAD {
+        LIMIT.store(if c.limit == 0 { u64::MAX } else { c.limit }, Relaxed);
+        let _ = MODE.compare_exchange(UNREAD, BATCHED, Relaxed, Relaxed);
+    }
+    MODE.load(Relaxed) == BATCHED
 }
 
 #[inline(always)]
@@ -1159,5 +1170,29 @@ mod tests {
         assert!(n1 >= n0 + 4096);
         assert!(peak >= 4096);
         drop(v);
+    }
+
+    #[test]
+    fn inline_credit_accounting_never_underflows_live_reserved() {
+        let local = small::local().expect("small heap available");
+        // Ensure MODE is initialized.
+        charge(Some(local), 24);
+        discharge(Some(local), 24);
+        // Simulate 200,000 inline-allocated + runtime-freed cycles (4.8 MiB total,
+        // far exceeding CREDIT = 64 KiB) using the exact protocol emitted by
+        // `@cinch.typed.alloc.ctor.{8,16,24}`: decrement `credit` when `credit >= 24`,
+        // otherwise fall back to `charge`.
+        for _ in 0..200_000 {
+            let cr = local.tally.credit.load(Relaxed);
+            if MODE.load(Relaxed) == BATCHED && cr >= 24 {
+                local.tally.credit.store(cr - 24, Relaxed);
+            } else {
+                charge(Some(local), 24);
+            }
+            discharge(Some(local), 24);
+        }
+        // `LIVE.reserved` must remain well below 1 GiB (never wrapped to ~u64::MAX).
+        let reserved = LIVE.reserved.load(Relaxed);
+        assert!(reserved < (1 << 30), "LIVE.reserved underflowed or grew unexpectedly: {reserved}");
     }
 }

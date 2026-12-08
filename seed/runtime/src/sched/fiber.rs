@@ -722,6 +722,7 @@ impl Shared {
 #[cold]
 #[inline(never)]
 fn start_worker() {
+    crate::small::disable_fast_sole();
     THREADS.fetch_add(1, Relaxed);
     std::thread::Builder::new()
         .name("cinch-sched".into())
