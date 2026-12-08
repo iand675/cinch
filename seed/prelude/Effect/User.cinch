@@ -13,7 +13,7 @@ module Effect.User where
   import Data.Bytes
   import Data.List
   import Data.Machine
-  import Data.Nat
+  import Data.Nat (nat-from-i64)
   import Data.Option
   import Data.Path
   import Data.Result
@@ -47,73 +47,82 @@ module Effect.User where
   -- ---------------------------------------------------------------------------
 
   -- | Copy the first `count` bytes of `chunk` into a tight fresh buffer.
-  copy-prefix :: Bytes -> Nat -> Bytes
+  copy-prefix :: Bytes -> I64 -> Bytes
   copy-prefix chunk count =
-    if count <= bytes-len chunk then
-      let out = bytes-new count in
+    if 0 <= count && count <= bytes-len-i64 chunk then
+      let n = nat-from-i64 count in
+      let out = bytes-new n in
       let copied = (
-        if count <= bytes-len out && count <= bytes-len chunk then
-          bytes-copy-range out chunk 0 0 count
+        if n <= bytes-len out && n <= bytes-len chunk then
+          bytes-copy-range out chunk 0 0 n
         else ()
       ) in
       out
     else bytes-new 0
 
   -- | Copy a list of byte chunks sequentially into a pre-sized buffer.
-  copy-chunks-into :: Bytes -> Nat -> List Bytes -> Unit
+  copy-chunks-into :: Bytes -> I64 -> List Bytes -> Unit
   copy-chunks-into dst pos chunks = case chunks of
     Nil -> ()
     Cons piece rest ->
-      let plen = bytes-len piece in
-      if pos + plen <= bytes-len dst && plen <= bytes-len piece then
-        let copied = bytes-copy-range dst piece pos 0 plen in
-        copy-chunks-into dst (pos + plen) rest
+      let plen = bytes-len-i64 piece in
+      if 0 <= pos && 0 <= plen then
+        let npos = nat-from-i64 pos in
+        let nlen = nat-from-i64 plen in
+        if npos + nlen <= bytes-len dst && nlen <= bytes-len piece then
+          let copied = bytes-copy-range dst piece npos 0 nlen in
+          copy-chunks-into dst (wrapping-add-i64 pos plen) rest
+        else ()
       else ()
 
   -- | Concatenate an ordered list of byte chunks whose total byte length is `total`.
-  concat-chunks :: List Bytes -> Nat -> Bytes
+  concat-chunks :: List Bytes -> I64 -> Bytes
   concat-chunks chunks total =
-    let out = bytes-new total in
-    let filled = copy-chunks-into out 0 chunks in
-    out
+    if 0 <= total then
+      let out = bytes-new (nat-from-i64 total) in
+      let filled = copy-chunks-into out 0 chunks in
+      out
+    else bytes-new 0
 
   -- | Test whether an ASCII byte is whitespace (space, tab, LF, or CR).
-  is-ascii-space :: Nat -> Bool
-  is-ascii-space b = b == 32 || b == 9 || b == 10 || b == 13
+  is-ascii-space :: U8 -> Bool
+  is-ascii-space b = eq-u8 b 32 || eq-u8 b 9 || eq-u8 b 10 || eq-u8 b 13
 
   -- | Find the first non-whitespace byte offset from `pos` to `end`.
-  trim-start :: Bytes -> Nat -> Nat -> Nat
+  trim-start :: Bytes -> I64 -> I64 -> I64
   trim-start buf pos end =
-    if pos < end && pos < bytes-len buf then
-      if is-ascii-space (bytes-get buf pos) then trim-start buf (pos + 1) end else pos
+    if 0 <= pos && pos < end && pos < bytes-len-i64 buf then
+      if is-ascii-space (bytes-get-u8-at buf pos) then trim-start buf (wrapping-add-i64 pos 1) end else pos
     else pos
 
   -- | Find one past the last non-whitespace byte offset in `[start, end)`.
-  trim-end :: Bytes -> Nat -> Nat -> Nat
+  trim-end :: Bytes -> I64 -> I64 -> I64
   trim-end buf start end =
-    if end > start && end <= bytes-len buf then
-      let prev = end - 1 in
-      if is-ascii-space (bytes-get buf prev) then trim-end buf start prev else end
+    if start < end && end <= bytes-len-i64 buf then
+      let prev = wrapping-sub-i64 end 1 in
+      if 0 <= prev && prev < bytes-len-i64 buf then
+        if is-ascii-space (bytes-get-u8-at buf prev) then trim-end buf start prev else end
+      else end
     else end
 
   -- | Strip leading and trailing ASCII spaces, tabs, and line endings from a string.
   trim-ascii :: String -> String
   trim-ascii text =
     let raw = string-to-bytes text in
-    let total = bytes-len raw in
+    let total = bytes-len-i64 raw in
     let lo = trim-start raw 0 total in
     let hi = trim-end raw lo total in
-    if lo <= hi && hi <= total then
-      let count = hi - lo in
-      let out = bytes-new count in
-      let copied = (
-        if count <= bytes-len out && lo + count <= bytes-len raw then
-          bytes-copy-range out raw 0 lo count
-        else ()
-      ) in
-      case string-from-bytes out of
-        Some trimmed -> trimmed
-        None -> empty-string
+    if 0 <= lo && lo <= hi && hi <= total then
+      let nlo = nat-from-i64 lo in
+      let nhi = nat-from-i64 hi in
+      if nhi <= bytes-len raw && nlo <= nhi then
+        let count = nhi - nlo in
+        let out = bytes-new count in
+        let copied = bytes-copy-range out raw 0 nlo count in
+        case string-from-bytes out of
+          Some trimmed -> trimmed
+          None -> empty-string
+      else empty-string
     else empty-string
 
   -- | Convert an `FsError` into a short descriptive text phrase.
@@ -148,22 +157,20 @@ module Effect.User where
   -- ---------------------------------------------------------------------------
 
   -- | Read up to `limit` 4096-byte chunks from an open descriptor until EOF.
-  read-fd-chunks :: forall r. using (io :: Io r) => I64 -> Nat -> List Bytes -> Nat ->{IO r} Result SysError Bytes
+  read-fd-chunks :: forall r. using (io :: Io r) => I64 -> U64 -> List Bytes -> I64 ->{IO r} Result SysError Bytes
   read-fd-chunks fd limit chunks total =
-    if limit == 0 then Ok (concat-chunks (reverse chunks) total)
+    if eq-u64 limit 0 then Ok (concat-chunks (reverse chunks) total)
     else
       let buf = bytes-new 4096 in
       let read-res = sys-read fd buf 0 4096 in
       case read-res of
         Err err -> Err err
         Ok got ->
-          if got == 0 then Ok (concat-chunks (reverse chunks) total)
-          else case 0 <= got of
-            False -> Err SysIoError
-            True ->
-              let count = nat-from-i64 got in
-              let piece = copy-prefix buf count in
-              read-fd-chunks fd (limit - 1) (Cons piece chunks) (total + count)
+          if eq-i64 got 0 then Ok (concat-chunks (reverse chunks) total)
+          else if lt-i64 got 0 then Err SysIoError
+          else
+            let piece = copy-prefix buf got in
+            read-fd-chunks fd (wrapping-sub-u64 limit 1) (Cons piece chunks) (wrapping-add-i64 total got)
 
   -- | Read all bytes of `path` using streaming `Prim.Sys` reads without requiring `lseek`.
   read-streaming-bytes :: forall r. using (io :: Io r) => String ->{IO r} Result UserError Bytes
@@ -213,61 +220,64 @@ module Effect.User where
   -- ---------------------------------------------------------------------------
 
   -- | Find the next occurrence of byte `needle` in `buf` starting at `pos`.
-  find-byte-from :: Bytes -> Nat -> Nat -> Nat -> Option Nat
+  find-byte-from :: Bytes -> U8 -> I64 -> I64 -> Option I64
   find-byte-from buf needle pos total =
-    if pos < total && pos < bytes-len buf then
-      if bytes-get buf pos == needle then Some pos
-      else find-byte-from buf needle (pos + 1) total
+    if 0 <= pos && pos < total && pos < bytes-len-i64 buf then
+      if eq-u8 (bytes-get-u8-at buf pos) needle then Some pos
+      else find-byte-from buf needle (wrapping-add-i64 pos 1) total
     else None
 
   -- | Check whether `buf` at `[pos, end)` begins with `key` followed immediately by `=`.
-  env-entry-matches :: Bytes -> Nat -> Nat -> Bytes -> Bool
+  env-entry-matches :: Bytes -> I64 -> I64 -> Bytes -> Bool
   env-entry-matches buf pos end key =
-    let klen = bytes-len key in
-    if pos + klen < end && pos + klen < bytes-len buf then
-      if bytes-get buf (pos + klen) == 61 then
+    let klen = bytes-len-i64 key in
+    let eq-pos = wrapping-add-i64 pos klen in
+    if 0 <= pos && 0 <= eq-pos && eq-pos < end && eq-pos < bytes-len-i64 buf then
+      if eq-u8 (bytes-get-u8-at buf eq-pos) 61 then
         env-bytes-eq buf pos key 0 klen
       else False
     else False
 
   -- | Compare `klen` bytes of `buf` starting at `pos` against `key` starting at `0`.
-  env-bytes-eq :: Bytes -> Nat -> Bytes -> Nat -> Nat -> Bool
+  env-bytes-eq :: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
   env-bytes-eq buf pos key idx klen =
-    if idx >= klen then True
-    else if pos + idx < bytes-len buf && idx < bytes-len key then
-      if bytes-get buf (pos + idx) == bytes-get key idx then
-        env-bytes-eq buf pos key (idx + 1) klen
+    if ge-i64 idx klen then True
+    else
+      let bidx = wrapping-add-i64 pos idx in
+      if 0 <= idx && 0 <= bidx && bidx < bytes-len-i64 buf && idx < bytes-len-i64 key then
+        if eq-u8 (bytes-get-u8-at buf bidx) (bytes-get-u8-at key idx) then
+          env-bytes-eq buf pos key (wrapping-add-i64 idx 1) klen
+        else False
       else False
-    else False
 
   -- | Look up `key` inside a NUL-delimited `KEY=VALUE` byte buffer (such as `/proc/self/environ`).
   lookup-environ-bytes :: Bytes -> String -> Option String
   lookup-environ-bytes buf key =
     let key-bytes = string-to-bytes key in
-    lookup-environ-scan buf 0 (bytes-len buf) key-bytes
+    lookup-environ-scan buf 0 (bytes-len-i64 buf) key-bytes
 
   -- | Scan NUL-terminated entries in an environ buffer for a matching key prefix.
-  lookup-environ-scan :: Bytes -> Nat -> Nat -> Bytes -> Option String
+  lookup-environ-scan :: Bytes -> I64 -> I64 -> Bytes -> Option String
   lookup-environ-scan buf pos total key-bytes =
-    if pos >= total then None
+    if lt-i64 pos 0 || ge-i64 pos total then None
     else
       let entry-end = (
         case find-byte-from buf 0 pos total of
           None -> total
           Some nul -> nul
       ) in
-      let next-pos = if entry-end < total then entry-end + 1 else total in
+      let next-pos = if lt-i64 entry-end total then wrapping-add-i64 entry-end 1 else total in
       if env-entry-matches buf pos entry-end key-bytes then
-        let val-start = pos + bytes-len key-bytes + 1 in
-        if val-start <= entry-end && entry-end <= bytes-len buf then
-          let count = entry-end - val-start in
-          let out = bytes-new count in
-          let copied = (
-            if count <= bytes-len out && val-start + count <= bytes-len buf then
-              bytes-copy-range out buf 0 val-start count
-            else ()
-          ) in
-          string-from-bytes out
+        let val-start = wrapping-add-i64 (wrapping-add-i64 pos (bytes-len-i64 key-bytes)) 1 in
+        if 0 <= val-start && val-start <= entry-end && entry-end <= bytes-len-i64 buf then
+          let nstart = nat-from-i64 val-start in
+          let nend = nat-from-i64 entry-end in
+          if nend <= bytes-len buf && nstart <= nend then
+            let count = nend - nstart in
+            let out = bytes-new count in
+            let copied = bytes-copy-range out buf 0 nstart count in
+            string-from-bytes out
+          else None
         else None
       else lookup-environ-scan buf next-pos total key-bytes
 
@@ -300,17 +310,17 @@ module Effect.User where
   -- ---------------------------------------------------------------------------
 
   -- | Drain up to `limit` chunks from a child process's stdout pipe.
-  read-child-chunks :: forall r. using (io :: Io r) => Child -> Nat -> List Bytes -> Nat ->{IO r} Option Bytes
+  read-child-chunks :: forall r. using (io :: Io r) => Child -> U64 -> List Bytes -> I64 ->{IO r} Option Bytes
   read-child-chunks child limit chunks total =
-    if limit == 0 then Some (concat-chunks (reverse chunks) total)
+    if eq-u64 limit 0 then Some (concat-chunks (reverse chunks) total)
     else
       let chunk-res = child-read child Stdout 4096 in
       case chunk-res of
         Err _ -> None
         Ok chunk ->
-          let n = bytes-len chunk in
-          if n == 0 then Some (concat-chunks (reverse chunks) total)
-          else read-child-chunks child (limit - 1) (Cons chunk chunks) (total + n)
+          let n = bytes-len-i64 chunk in
+          if eq-i64 n 0 then Some (concat-chunks (reverse chunks) total)
+          else read-child-chunks child (wrapping-sub-u64 limit 1) (Cons chunk chunks) (wrapping-add-i64 total n)
 
   -- | Spawn a short-lived helper command, capture and trim its stdout, and always reap/close it.
   run-helper-stdout :: forall r. using (io :: Io r) => String -> List String ->{IO r} Option String

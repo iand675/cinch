@@ -133,6 +133,7 @@ fn suite_reports_counts_and_names_the_first_failure() {
   import Effect.Test
   import Data.Bool
   import Data.List
+  import Data.Machine
   import Data.Option
   import Data.String
 
@@ -270,6 +271,7 @@ fn assertion_count_is_the_prefix_through_the_first_failure() {
   import Effect.Test
   import Data.Bool
   import Data.List
+  import Data.Machine
   import Data.Option
 
   early :: TestCase
@@ -302,10 +304,12 @@ fn assertion_count_is_the_prefix_through_the_first_failure() {
     None -> False
     Some o -> outcome-ok o
 
-  assertions-at :: Report -> Int -> Int
+  assertions-at :: Report -> Int -> I64
   assertions-at report i = case at report i of
     None -> -1
-    Some o -> outcome-assertions o
+    Some o -> case checked-u64-to-i64 (outcome-assertions o) of
+      Some n -> n
+      None -> -1
 
   first-failure :: Report -> Option CaseFailure
   first-failure report = case report-failures report of
@@ -352,6 +356,7 @@ fn suite_appends_counts_and_failures_in_run_order() {
   import Algebra.Semigroup
   import Data.Bool
   import Data.List
+  import Data.Machine
 
   pass :: String -> TestCase
   pass name = TestCase name (\u -> [assert "a" True, assert "b" True])
@@ -390,8 +395,8 @@ fn suite_appends_counts_and_failures_in_run_order() {
 
   checks :: Report -> Report -> Report -> Report -> Report -> Int
   checks whole-r xs-r ys-r empty-r ok-r =
-    let c1 = if report-runs whole-r == report-runs xs-r + report-runs ys-r then 0 else 1 in
-    let c2 = if report-assertions whole-r == report-assertions xs-r + report-assertions ys-r then 0 else 2 in
+    let c1 = if report-runs whole-r == wrapping-add-u64 (report-runs xs-r) (report-runs ys-r) then 0 else 1 in
+    let c2 = if report-assertions whole-r == wrapping-add-u64 (report-assertions xs-r) (report-assertions ys-r) then 0 else 2 in
     let c3 = if report-runs whole-r == 4 && report-assertions whole-r == 8 then 0 else 4 in
     let c4 = if order-right (failures-of whole-r) then 0 else 8 in
     let c5 = if report-runs empty-r == 0 && report-assertions empty-r == 0 && length (report-failures empty-r) == 0 && report-ok empty-r then 0 else 16 in

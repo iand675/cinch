@@ -176,7 +176,6 @@ module Main where
   import Data.Json
   import Data.List
   import Data.Machine
-  import Data.Nat
   import Data.Option
   import Data.Result
   import Data.String
@@ -443,7 +442,6 @@ module Main where
   import Data.Bytes
   import Data.List
   import Data.Machine
-  import Data.Nat
   import Data.Option
   import Data.Path (path-from-string)
   import Data.Result

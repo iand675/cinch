@@ -15,9 +15,8 @@ module Effect.Tls where
   import Data.Bool
   import Data.Bytes
   import Data.Bytes.Build
-  import Data.Int
   import Data.Machine
-  import Data.Nat
+  import Data.Nat (nat-from-i64)
   import Data.Option
   import Data.Result
   import Data.String

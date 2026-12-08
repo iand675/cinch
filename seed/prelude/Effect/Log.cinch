@@ -21,6 +21,7 @@
 -- the contract `Text.Otlp` exports over the wire (OTLP/JSON).
 module Effect.Log where
 
+  import Data.Int (int-from-i64)
   import Data.Json
   import Data.List
   export LogLevel, Debug, Info, Warn, Error, debug, info, warn, error, level-name
@@ -89,7 +90,7 @@ module Effect.Log where
   -- records one measurement of `kind` at `name` with its fields.
   effect Log (r :: Region) where
     log :: LogLevel -> String -> Json ->{Log r} Unit
-    metric :: MetricKind -> String -> Int -> Json ->{Log r} Unit
+    metric :: MetricKind -> String -> I64 -> Json ->{Log r} Unit
 
   -- The field payload of a record: a `Json` object. `no-fields` is the
   -- empty payload; `fields` builds one from its pairs (the DX shape:
@@ -128,9 +129,9 @@ module Effect.Log where
 
   -- A metric record: `{"metric": ..., "name": ..., "value": ...,
   -- "fields": ...}`.
-  metric-record :: MetricKind -> String -> Int -> Json -> Json
+  metric-record :: MetricKind -> String -> I64 -> Json -> Json
   metric-record kind name value payload =
     JObj "metric" (JStr (metric-kind-name kind))
       (JObj "name" (JStr name)
-        (JObj "value" (JNum value)
+        (JObj "value" (JNum (int-from-i64 value))
           (JObj "fields" payload JObjEnd)))

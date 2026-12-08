@@ -403,7 +403,22 @@ module Main where
         let cl = sql-stmt-close stmt in
         let ok1 = (case r1 of Ok row -> res-ok (scan-string row 0) "p1"; Err _ -> False) in
         ok1 && res-err r2 SqlErrNoRows && q1 && res-ok-unit cl) in
-    [bad-prep, after-bad, ok-ins-stmt, ok-sel-stmt, stats-in-use (sql-db-stats db) == 0]
+    let ok-num-input = (case driver-open (sql-memory-driver-new ()) "memory://numinput" of
+      Err _ -> False
+      Ok conn ->
+        let n-unk = (case driver-conn-prepare conn "INSERT INTO items" of
+          Ok st ->
+            let res = eq-i64 (driver-stmt-num-input st) -1 in
+            res && res-ok-unit (driver-stmt-close st)
+          Err _ -> False) in
+        let n-two = (case driver-conn-prepare conn "UPDATE items SET name = ? WHERE id = ?" of
+          Ok st ->
+            let res = eq-i64 (driver-stmt-num-input st) 2 in
+            res && res-ok-unit (driver-stmt-close st)
+          Err _ -> False) in
+        let cl = driver-conn-close conn in
+        n-unk && n-two && res-ok-unit cl) in
+    [bad-prep, after-bad, ok-ins-stmt, ok-sel-stmt, ok-num-input, stats-in-use (sql-db-stats db) == 0]
 
   -- | Check transactions: commit, rollback, double-finish errors, read-only, tx prepared statements.
   test-tx :: forall r. SqlDb r ->{IO r, STM, Diverge} List Bool

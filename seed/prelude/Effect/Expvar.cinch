@@ -12,7 +12,6 @@ module Effect.Expvar where
   import Data.List
   import Data.Machine
   import Data.Mutable.Var (Var, var-new, var-read, var-write)
-  import Data.Nat
   import Data.Option
   import Data.Result
   import Data.String
@@ -236,10 +235,10 @@ module Effect.Expvar where
       else ExpvarEntriesCons k v (entries-delete key rest)
 
   -- | Count the number of bindings in a sorted entry spine.
-  entries-count :: forall (r :: Region). ExpvarEntries r -> Nat -> Nat
+  entries-count :: forall (r :: Region). ExpvarEntries r -> U64 -> U64
   entries-count xs acc = case xs of
     ExpvarEntriesNil -> acc
-    ExpvarEntriesCons _ _ rest -> entries-count rest (acc + 1)
+    ExpvarEntriesCons _ _ rest -> entries-count rest (wrapping-add-u64 acc 1)
 
   -- | Convert a sorted entry spine to a standard list of key-variable pairs in ascending key order.
   entries-to-list :: forall (r :: Region). ExpvarEntries r -> List (String, ExpvarVar r)
@@ -296,7 +295,7 @@ module Effect.Expvar where
     m
 
   -- | Return the number of keys currently stored in a metric map.
-  expvar-map-len :: forall (r :: Region). ExpvarMap r ->{Mut r} Nat
+  expvar-map-len :: forall (r :: Region). ExpvarMap r ->{Mut r} U64
   expvar-map-len m = entries-count (slots-read (map-cell m) 0) 0
 
   -- | Snapshot all key-variable pairs of a metric map in sorted key order.

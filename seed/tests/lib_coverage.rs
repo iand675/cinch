@@ -44,7 +44,7 @@ const COVERAGE: &str = include_str!("../prelude/Effect/Coverage.cinch");
 /// element pair is `String` and `Nat`), and the counts sum the total
 /// agreement check compares against.
 const HELPERS: &str = r#"
-  same :: List (String, Nat) -> List (String, Nat) -> Bool
+  same :: List (String, U64) -> List (String, U64) -> Bool
   same a b = case a of
     Nil -> case b of
       Nil -> True
@@ -53,22 +53,22 @@ const HELPERS: &str = r#"
       Nil -> False
       Cons q qs -> if eq-pair p q then same ps qs else False
 
-  eq-pair :: (String, Nat) -> (String, Nat) -> Bool
+  eq-pair :: (String, U64) -> (String, U64) -> Bool
   eq-pair p q = case p of
     (k1, v1) -> case q of
       (k2, v2) -> if k1 == k2 then v1 == v2 else False
 
-  total-of :: List (String, Nat) -> Nat
+  total-of :: List (String, U64) -> U64
   total-of rows = case rows of
     Nil -> 0
     Cons p ps -> case p of
-      (site, n) -> n + total-of ps
+      (site, n) -> wrapping-add-u64 n (total-of ps)
 "#;
 
 /// The `Main` module of a check program: the explicit import of the
 /// module under test, the shared helpers, then the program body.
 fn main_module(body: &str) -> String {
-    let mut src = String::from("module Main where\n\n  import Effect.Coverage\n\n");
+    let mut src = String::from("module Main where\n\n  import Data.Machine (wrapping-add-u64)\n  import Effect.Coverage\n\n");
     src.push_str(HELPERS);
     src.push('\n');
     src.push_str(body);

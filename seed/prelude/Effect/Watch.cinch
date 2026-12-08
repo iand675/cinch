@@ -13,14 +13,12 @@ module Effect.Watch where
 
   import Algebra.Semigroup
   import Data.Bytes
-  import Data.Int
   import Data.Machine
-  import Data.Nat
+  import Data.Nat (nat-from-i64)
   import Data.Option
   import Data.Result
   import Data.String
   import Text.Scan (string-index-of, string-drop, string-take, string-starts-with)
-  import Text.Show (nat-to-string)
 
   export WatchRoot, WatchClock, WatchBatch, WatchError, WatchConfig
   export watch-error-message, default-watch-config
@@ -46,8 +44,8 @@ module Effect.Watch where
     MkWatchError :: String -> WatchError
 
   record WatchConfig where
-    settle-ms :: Nat
-    max-settle-ms :: Nat
+    settle-ms :: U64
+    max-settle-ms :: U64
     ignore-unchanged-content :: Bool
     use-default-ignores :: Bool
     load-project-config :: Bool
@@ -143,8 +141,8 @@ module Effect.Watch where
 
   config-to-json :: WatchConfig -> String
   config-to-json cfg =
-    "{\"settle_ms\":" <> nat-to-string (cfg.settle-ms)
-    <> ",\"max_settle_ms\":" <> nat-to-string (cfg.max-settle-ms)
+    "{\"settle_ms\":" <> string-from-u64 (cfg.settle-ms)
+    <> ",\"max_settle_ms\":" <> string-from-u64 (cfg.max-settle-ms)
     <> ",\"ignore_unchanged_content\":" <> bool-json (cfg.ignore-unchanged-content)
     <> ",\"use_default_ignores\":" <> bool-json (cfg.use-default-ignores)
     <> ",\"load_project_config\":" <> bool-json (cfg.load-project-config)
@@ -173,18 +171,13 @@ module Effect.Watch where
     if msg == "" then MkWatchError "file watcher operation failed"
     else MkWatchError msg
 
-  nat-to-u64-clamped :: Nat -> U64
-  nat-to-u64-clamped n = case checked-nat-to-i64 n of
-    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
-    None -> max-bound-u64
-
   extract-json-string-field :: String -> String -> String
   extract-json-string-field json key =
     let needle = "\"" <> key <> "\":\"" in
     case string-index-of needle json of
       None -> ""
       Some pos ->
-        let rest = string-drop (wrapping-add-u64 pos (nat-to-u64-clamped (string-length needle))) json in
+        let rest = string-drop (wrapping-add-u64 pos (wrapping-i64-to-u64 (string-byte-length-i64 needle))) json in
         case string-index-of "\"" rest of
           None -> ""
           Some end -> string-take end rest
@@ -195,7 +188,7 @@ module Effect.Watch where
     case string-index-of needle json of
       None -> False
       Some pos ->
-        let rest = string-drop (wrapping-add-u64 pos (nat-to-u64-clamped (string-length needle))) json in
+        let rest = string-drop (wrapping-add-u64 pos (wrapping-i64-to-u64 (string-byte-length-i64 needle))) json in
         string-starts-with "true" rest
 
   parse-batch :: String -> WatchBatch

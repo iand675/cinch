@@ -4,7 +4,7 @@
 module Effect.Evolution where
 
   import Data.Bytes
-  import Data.Nat
+  import Data.Nat (nat-from-i64)
   import Data.Option
   import Data.Result
   import Data.String
@@ -157,9 +157,6 @@ module Effect.Evolution where
 
   check-i64 :: I64 -> Result EvoError I64
   check-i64 rc = if lt-i64 rc 0 then Err (evo-error-from-code rc) else Ok rc
-
-  bytes-len-i64 :: Bytes -> I64
-  bytes-len-i64 bs = int-to-i64 (nat-to-int (bytes-len bs))
 
   -- Keep `b` alive until `x` has been evaluated across a `bytes-data` FFI call.
   #[inline(never)]

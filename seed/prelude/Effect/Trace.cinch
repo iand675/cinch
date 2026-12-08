@@ -57,7 +57,7 @@ module Effect.Trace where
   -- the trace flags (`0`-`255`), all indexed by the identity the
   -- context propagates through.
   data TraceContext r where
-    TraceContext :: Nat -> String -> String -> Nat -> TraceContext r
+    TraceContext :: U8 -> String -> String -> U8 -> TraceContext r
 
   -- A span record: `{"name": ..., "fields": ..., "children": [...]}`,
   -- where children are the collected records of the scope (log,

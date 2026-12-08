@@ -795,7 +795,7 @@ module Main where
   f-flip-i64 x = bit-xor-i64 x 1
 
   -- | Run a named Go quick vector case.
-  check-quick-vector :: String -> Nat -> Bool -> Nat -> Bool
+  check-quick-vector :: String -> U64 -> Bool -> U64 -> Bool
   check-quick-vector name max-count should-pass fail-count =
     let cfg = QuickConfig max-count 50 (pcg-new 12345 67890) in
     if name == "always_true_100" then
@@ -837,7 +837,7 @@ module Main where
     else False
 
   -- | Check whether a Result is Ok with expected count.
-  is-ok-count :: forall e. Result e Nat -> Nat -> Bool
+  is-ok-count :: forall e. Result e U64 -> U64 -> Bool
   is-ok-count res expected = case res of
     Ok n -> n == expected
     Err _ -> False

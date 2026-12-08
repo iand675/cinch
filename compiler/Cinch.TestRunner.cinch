@@ -26,11 +26,12 @@ module Cinch.TestRunner where
   import Data.Bool
   import Data.Bytes (bytes-len)
   import Data.Char (char-code, char-from-code)
+  import Data.Int (int-from-i64)
   import Data.List (reverse, map, split-at)
-  import Data.Machine (max-bound-u64, wrapping-i64-to-u64, wrapping-add-u64, div-u64, saturating-sub-u64, wrapping-u64-to-i64)
-  import Data.Nat (nat-to-int, checked-nat-to-i64, checked-nat-from-i64)
+  import Data.Machine (eq-u64, gt-u64, max-bound-u64, wrapping-i64-to-u64, wrapping-add-u64, div-u64, saturating-sub-u64, wrapping-u64-to-i64, wrapping-u64-to-u32, wrapping-shr-u64, checked-u64-to-i64, u32-to-nat)
+  import Data.Nat (nat-add, nat-mul, nat-to-int, checked-nat-to-i64, checked-nat-from-i64)
   import Data.Path (Path, path-from-string, path-to-string, path-is-absolute)
-  import Data.String (unpack, pack, string-compare, string-concat, string-concat-all, string-length, string-to-bytes, string-from-bytes)
+  import Data.String (unpack, pack, string-compare, string-concat, string-concat-all, string-length, string-to-bytes, string-from-bytes, string-from-u64)
   import Effect.Clock (clock-monotonic-ns)
   import Effect.Fs (fs-write)
   import Effect.Process (Command, command, command-with-env, Child, Stream, Stdout, Stderr, process-spawn, child-close-stdin, child-read, child-wait, child-close)
@@ -660,22 +661,22 @@ module Cinch.TestRunner where
     TRCheck -> "Check"
     TRCheckList -> "List Check"
 
-  signal-name :: Nat -> String
+  signal-name :: U64 -> String
   signal-name sig =
-    if sig == 4 then "SIGILL"
-    else if sig == 6 then "SIGABRT"
-    else if sig == 8 then "SIGFPE"
-    else if sig == 9 then "SIGKILL"
-    else if sig == 10 then "SIGBUS"
-    else if sig == 11 then "SIGSEGV"
-    else if sig == 14 then "SIGALRM"
-    else if sig == 15 then "SIGTERM"
-    else "SIG" <> nat-to-string sig
+    if eq-u64 sig 4 then "SIGILL"
+    else if eq-u64 sig 6 then "SIGABRT"
+    else if eq-u64 sig 8 then "SIGFPE"
+    else if eq-u64 sig 9 then "SIGKILL"
+    else if eq-u64 sig 10 then "SIGBUS"
+    else if eq-u64 sig 11 then "SIGSEGV"
+    else if eq-u64 sig 14 then "SIGALRM"
+    else if eq-u64 sig 15 then "SIGTERM"
+    else "SIG" <> string-from-u64 sig
 
-  describe-exit :: Nat -> String
+  describe-exit :: U64 -> String
   describe-exit code =
-    if code > 128 then "signal " <> signal-name (code - 128) <> " (exit " <> nat-to-string code <> ")"
-    else "exit " <> nat-to-string code
+    if gt-u64 code 128 then "signal " <> signal-name (saturating-sub-u64 code 128) <> " (exit " <> string-from-u64 code <> ")"
+    else "exit " <> string-from-u64 code
 
   -- ------------------------------------------------------------------
   -- Listing (--list and --list-json)
@@ -777,7 +778,7 @@ module Cinch.TestRunner where
       -> Nat       -- attempts used (0 for skipped)
       -> Nat       -- max attempts
       -> Bool      -- slow
-      -> Nat       -- exit code
+      -> U64       -- exit code
       -> String    -- captured stdout
       -> String    -- captured stderr
       -> TestResult
@@ -794,7 +795,7 @@ module Cinch.TestRunner where
   result-max-attempts r = case r of MkTestResult t ok ms att ma sl ec so se -> ma
   result-slow :: TestResult -> Bool
   result-slow r = case r of MkTestResult t ok ms att ma sl ec so se -> sl
-  result-exit :: TestResult -> Nat
+  result-exit :: TestResult -> U64
   result-exit r = case r of MkTestResult t ok ms att ma sl ec so se -> ec
   result-stdout :: TestResult -> String
   result-stdout r = case r of MkTestResult t ok ms att ma sl ec so se -> so
@@ -876,21 +877,21 @@ module Cinch.TestRunner where
         sp -> case spawn-wave exe-path cfg rest of
           more -> Cons sp more
 
-  classify-attempt :: TestCliConfig -> DiscoveredTest -> Nat -> Nat -> Nat -> Nat -> Nat -> String -> String -> TestResult
+  classify-attempt :: TestCliConfig -> DiscoveredTest -> U64 -> Nat -> Nat -> Nat -> Nat -> String -> String -> TestResult
   classify-attempt cfg t exit-code elapsed-ms to-ms attempt max-att out-s err-s =
     let sp = test-spec t in
     let slow = elapsed-ms >= config-slow-timeout-ms cfg in
-    let is-timeout = to-ms > 0 && exit-code == 142 in
+    let is-timeout = to-ms > 0 && eq-u64 exit-code 142 in
     let outcome = (if is-timeout then OutcomeTimeout to-ms
       else if test-spec-should-fail sp then
-        if exit-code == 0 then OutcomeFail "expected failure, but test exited 0"
+        if eq-u64 exit-code 0 then OutcomeFail "expected failure, but test exited 0"
         else case test-spec-fail-expected sp of
           None -> if attempt > 1 then OutcomeFlaky else OutcomePass
           Some needle ->
             if string-contains needle err-s || string-contains needle out-s then
               if attempt > 1 then OutcomeFlaky else OutcomePass
             else OutcomeFail ("failure output did not contain expected substring `" <> needle <> "` (" <> describe-exit exit-code <> ")")
-      else if exit-code == 0 then
+      else if eq-u64 exit-code 0 then
         if attempt > 1 then OutcomeFlaky else OutcomePass
       else OutcomeFail (describe-exit exit-code)) in
     MkTestResult t outcome elapsed-ms attempt max-att slow exit-code out-s err-s
@@ -910,8 +911,7 @@ module Cinch.TestRunner where
                   case wait-res of
                     Err _ -> MkTestResult t (OutcomeFail "failed to reap test process") elapsed-ms att max-att False 127 out-s err-s
                     Ok code ->
-                      let code-nat = case checked-nat-from-i64 (wrapping-u64-to-i64 code) of Some n -> n; None -> 1 in
-                      classify-attempt cfg t code-nat elapsed-ms to-ms att max-att out-s err-s
+                      classify-attempt cfg t code elapsed-ms to-ms att max-att out-s err-s
 
   retry-loop :: forall r. using (io :: Io r) => Path -> TestCliConfig -> TestResult ->{IO r, Diverge} TestResult
   retry-loop exe-path cfg res =
@@ -1202,6 +1202,14 @@ module Cinch.TestRunner where
     OutcomeSkip (Some r) -> JStr r
     other -> JNull
 
+  test-u64-to-int :: U64 -> Int
+  test-u64-to-int w = case checked-u64-to-i64 w of
+    Some i -> int-from-i64 i
+    None ->
+      let hi = nat-mul (u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32))) 4294967296 in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-to-int (nat-add hi lo)
+
   result-to-json :: TestResult -> Json
   result-to-json r =
     let t = result-test r in
@@ -1212,7 +1220,7 @@ module Cinch.TestRunner where
     (JObj "duration_ms" (JNum (nat-to-int (result-ms r)))
     (JObj "attempts" (JNum (nat-to-int (result-attempts r)))
     (JObj "slow" (JBool (result-slow r))
-    (JObj "exit_code" (JNum (nat-to-int (result-exit r)))
+    (JObj "exit_code" (JNum (test-u64-to-int (result-exit r)))
     (JObj "tags" (json-str-list (test-spec-tags (test-spec t)))
     (JObj "stdout" (JStr (result-stdout r))
     (JObj "stderr" (JStr (result-stderr r)) JObjEnd))))))))))

@@ -73,6 +73,7 @@ module Effect.Test where
 
   import Data.Bool
   import Data.List
+  import Data.Machine (wrapping-add-u64)
   import Data.Option
   import Data.String
   import Relation.Eq
@@ -171,8 +172,8 @@ module Effect.Test where
   -- One case's outcome: its name and the number of assertions
   -- observed (law 3), plus the failure detail when it failed.
   data CaseOutcome where
-    CasePassed :: String -> Int -> CaseOutcome
-    CaseFailed :: Int -> CaseFailure -> CaseOutcome
+    CasePassed :: String -> U64 -> CaseOutcome
+    CaseFailed :: U64 -> CaseFailure -> CaseOutcome
 
   outcome-name :: CaseOutcome -> String
   outcome-name o = case o of
@@ -184,7 +185,7 @@ module Effect.Test where
     CasePassed name n -> True
     CaseFailed n f -> False
 
-  outcome-assertions :: CaseOutcome -> Int
+  outcome-assertions :: CaseOutcome -> U64
   outcome-assertions o = case o of
     CasePassed name n -> n
     CaseFailed n f -> n
@@ -194,14 +195,22 @@ module Effect.Test where
   data Report where
     Report :: List CaseOutcome -> Report
 
+  list-len-u64-loop :: forall a. List a -> U64 -> U64
+  list-len-u64-loop xs acc = case xs of
+    Nil -> acc
+    Cons _ rest -> list-len-u64-loop rest (wrapping-add-u64 acc 1)
+
+  list-len-u64 :: forall a. List a -> U64
+  list-len-u64 xs = list-len-u64-loop xs 0
+
   report-outcomes :: Report -> List CaseOutcome
   report-outcomes r = case r of
     Report os -> os
 
-  report-runs :: Report -> Int
-  report-runs r = length (report-outcomes r)
+  report-runs :: Report -> U64
+  report-runs r = list-len-u64 (report-outcomes r)
 
-  report-assertions :: Report -> Int
+  report-assertions :: Report -> U64
   report-assertions r = count-assertions (report-outcomes r)
 
   -- The failing cases, in run order.
@@ -244,12 +253,12 @@ module Effect.Test where
   -- The assertion count (every check up to and including the first
   -- `Fail`) and, when the case failed, its failing assertion's label
   -- and message. The tail after a failure is never scanned.
-  scan-checks :: List Check -> Int -> (Int, Option (String, String))
+  scan-checks :: List Check -> U64 -> (U64, Option (String, String))
   scan-checks cs n = case cs of
     Nil -> (n, None)
     Cons c rest -> case c of
-      Pass _ -> scan-checks rest (n + 1)
-      Fail label msg -> (n + 1, Some (label, msg))
+      Pass _ -> scan-checks rest (wrapping-add-u64 n 1)
+      Fail label msg -> (wrapping-add-u64 n 1, Some (label, msg))
 
   -- The per-case progress line: Minitest prints one marker per case,
   -- this runner one line per case.
@@ -273,36 +282,39 @@ module Effect.Test where
     Nil -> totals-line r
     fs -> string-concat-all (failure-blocks fs 1 (Cons "\n" (Cons (totals-line r) Nil)))
 
-  failure-blocks :: List CaseFailure -> Int -> List String -> List String
+  failure-blocks :: List CaseFailure -> U64 -> List String -> List String
   failure-blocks fs i after = case fs of
     Nil -> after
-    Cons f rest -> Cons (int-to-string i)
+    Cons f rest -> Cons (string-from-u64 i)
       (Cons ") "
         (Cons (failure-case f)
           (Cons ": "
             (Cons (failure-assertion f)
               (Cons "\n  "
                 (Cons (failure-message f)
-                  (Cons "\n" (failure-blocks rest (i + 1) after))))))))
+                  (Cons "\n" (failure-blocks rest (wrapping-add-u64 i 1) after))))))))
 
   -- The counts line: Minitest's format, always plural (one shape for
   -- every report).
   totals-line :: Report -> String
-  totals-line r = string-concat (int-to-string (report-runs r))
+  totals-line r = string-concat (string-from-u64 (report-runs r))
     (string-concat " cases, "
-      (string-concat (int-to-string (report-assertions r))
+      (string-concat (string-from-u64 (report-assertions r))
         (string-concat " assertions, "
-          (string-concat (int-to-string (length (report-failures r)))
+          (string-concat (string-from-u64 (list-len-u64 (report-failures r)))
             " failures\n"))))
 
   -- ------------------------------------------------------------------
   -- The report's derived views (the counts law, in one place).
   -- ------------------------------------------------------------------
 
-  count-assertions :: List CaseOutcome -> Int
-  count-assertions os = case os of
-    Nil -> 0
-    Cons o rest -> outcome-assertions o + count-assertions rest
+  count-assertions-loop :: List CaseOutcome -> U64 -> U64
+  count-assertions-loop os acc = case os of
+    Nil -> acc
+    Cons o rest -> count-assertions-loop rest (wrapping-add-u64 acc (outcome-assertions o))
+
+  count-assertions :: List CaseOutcome -> U64
+  count-assertions os = count-assertions-loop os 0
 
   collect-failures :: List CaseOutcome -> List CaseFailure
   collect-failures os = case os of

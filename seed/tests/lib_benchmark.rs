@@ -93,6 +93,7 @@ fn measure_returns_the_value_and_orders_a_busy_action_above_a_trivial_one() {
         "measure-order",
         r#"module Main where
 
+  import Data.Machine
   import Data.Nat
   import Effect.Benchmark
 
@@ -129,6 +130,7 @@ fn table_has_a_row_per_label_and_a_total_that_is_the_sum_of_the_rows() {
         r#"module Main where
 
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Effect.Benchmark
   import Text.Scan
@@ -145,12 +147,12 @@ fn table_has_a_row_per_label_and_a_total_that_is_the_sum_of_the_rows() {
     let tr = measured "trivial" (\() -> ()) in
     let br = measured "busy" (\() -> spin 20000 0) in
     let table = benchmark-table (Cons tr (Cons br Nil)) in
-    let total = benchmark-elapsed-ns tr + benchmark-elapsed-ns br in
+    let total = wrapping-add-u64 (benchmark-elapsed-ns tr) (benchmark-elapsed-ns br) in
     let c1 = if string-contains "trivial" table then 0 else 1 in
     let c2 = if string-contains "busy" table then 0 else 2 in
     let c3 = if string-contains "total" table then 0 else 4 in
     let c4 = if length (string-lines table) == 4 then 0 else 8 in
-    let c5 = if string-contains (nat-to-string total) table then 0 else 16 in
+    let c5 = if string-contains (string-from-u64 total) table then 0 else 16 in
     c1 + c2 + c3 + c4 + c5
 "#,
         0,
@@ -169,6 +171,7 @@ fn realtime_runs_the_action_and_orders_the_busy_span_above_the_trivial_one() {
 
   import Data.Bytes
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Effect.Benchmark
   import Effect.Clock

@@ -33,10 +33,10 @@ module Cinch.BenchRunner where
   import Data.Bytes (bytes-len)
   import Data.Char (char-code, char-from-code)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
-  import Data.Int (checked-int-to-i64)
+  import Data.Int (checked-int-to-i64, int-from-i64)
   import Data.List (reverse, map, list-length)
-  import Data.Machine (div-u64, saturating-sub-u64, wrapping-u64-to-i64, flt-f64, fle-f64, fgt-f64, div-f64, mul-f64, i64-to-f64, round-f64, saturating-f64-to-i64, abs-f64)
-  import Data.Nat (nat-to-int, checked-nat-from-i64, saturating-sub)
+  import Data.Machine (eq-u64, gt-u64, le-u64, lt-i64, gt-i64, div-u64, saturating-sub-u64, wrapping-add-u64, wrapping-u64-to-i64, wrapping-i64-to-u64, wrapping-u64-to-u32, wrapping-shl-u64, wrapping-shr-u64, bit-or-u64, checked-u64-to-i64, checked-add-u64, checked-mul-u64, max-bound-u64, u32-to-nat, u64-to-f64, flt-f64, fle-f64, fgt-f64, div-f64, mul-f64, i64-to-f64, round-f64, saturating-f64-to-u64, abs-f64)
+  import Data.Nat (nat-add, nat-mul, nat-div, nat-rem, nat-to-i64, nat-to-int, nat-from-int, checked-nat-from-i64, checked-nat-to-i64, saturating-sub)
   import Data.Path (Path, path-from-string, path-to-string, path-is-absolute)
   import Data.String (unpack, pack, string-compare, string-concat, string-concat-all, string-length, string-to-bytes, string-from-bytes, string-from-u64)
   import Effect.Benchmark
@@ -603,6 +603,46 @@ module Cinch.BenchRunner where
         let chunk = case string-from-bytes bs of Some txt -> txt; None -> "" in
         drain-pipe c s (Cons chunk acc)
 
+  bench-nat-to-u64 :: Nat -> U64
+  bench-nat-to-u64 n =
+    case checked-nat-to-i64 n of
+      Some i -> if lt-i64 i 0 then 0 else wrapping-i64-to-u64 i
+      None ->
+        let hi = nat-div n 4294967296 in
+        let lo = nat-rem n 4294967296 in
+        case (checked-nat-to-i64 hi, checked-nat-to-i64 lo) of
+          (Some h, Some l) ->
+            if lt-i64 h 0 || gt-i64 h 4294967295 || lt-i64 l 0 then max-bound-u64
+            else bit-or-u64 (wrapping-shl-u64 (wrapping-i64-to-u64 h) 32) (wrapping-i64-to-u64 l)
+          _ -> max-bound-u64
+
+  bench-u64-to-int :: U64 -> Int
+  bench-u64-to-int w = case checked-u64-to-i64 w of
+    Some i -> int-from-i64 i
+    None ->
+      let hi = nat-mul (u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32))) 4294967296 in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-to-int (nat-add hi lo)
+
+  parse-u64-digits :: List Char -> U64 -> Option U64
+  parse-u64-digits cs acc = case cs of
+    Nil -> Some acc
+    Cons ch rest ->
+      let c = char-code ch in
+      if c >= 48 && c <= 57 then
+        let d = wrapping-i64-to-u64 (nat-to-i64 (c - 48)) in
+        case checked-mul-u64 acc 10 of
+          None -> None
+          Some scaled -> case checked-add-u64 scaled d of
+            None -> None
+            Some next -> parse-u64-digits rest next
+      else None
+
+  parse-u64-word :: String -> Option U64
+  parse-u64-word word = case unpack word of
+    Nil -> None
+    Cons ch rest -> parse-u64-digits (Cons ch rest) 0
+
   resolve-bench-config :: BenchCliConfig -> BenchSpec -> BenchConfig
   resolve-bench-config cfg sp =
     let quick = bench-cfg-quick cfg in
@@ -620,21 +660,28 @@ module Cinch.BenchRunner where
           Some s -> s
           None -> case bench-spec-sample-size sp of Some s -> s; None -> def-samp in
     let res = case bench-cfg-resamples cfg of Some r -> r; None -> def-res in
-    MkBenchConfig warm meas samp res (bench-cfg-noise-bps cfg) (bench-cfg-sig-bps cfg) quick
+    MkBenchConfig
+      (bench-nat-to-u64 warm)
+      (bench-nat-to-u64 meas)
+      (bench-nat-to-u64 samp)
+      (bench-nat-to-u64 res)
+      (bench-nat-to-u64 (bench-cfg-noise-bps cfg))
+      (bench-nat-to-u64 (bench-cfg-sig-bps cfg))
+      quick
 
   resolve-default-throughput :: BenchSpec -> Throughput
   resolve-default-throughput sp = case bench-spec-throughput-bytes sp of
-    Some b -> ThroughputBytes b
+    Some b -> ThroughputBytes (bench-nat-to-u64 b)
     None -> case bench-spec-throughput-elements sp of
-      Some e -> ThroughputElements e
+      Some e -> ThroughputElements (bench-nat-to-u64 e)
       None -> ThroughputNone
 
   parse-throughput-pair :: String -> String -> BenchSpec -> Throughput
   parse-throughput-pair kind val-s sp =
     if string-compare kind "bytes" == 0 then
-      case parse-nat-word val-s of Some n | n > 0 -> ThroughputBytes n; other -> resolve-default-throughput sp
+      case parse-u64-word val-s of Some n | gt-u64 n 0 -> ThroughputBytes n; other -> resolve-default-throughput sp
     else if string-compare kind "elements" == 0 then
-      case parse-nat-word val-s of Some n | n > 0 -> ThroughputElements n; other -> resolve-default-throughput sp
+      case parse-u64-word val-s of Some n | gt-u64 n 0 -> ThroughputElements n; other -> resolve-default-throughput sp
     else resolve-default-throughput sp
 
   data ActiveRecord where
@@ -662,7 +709,7 @@ module Cinch.BenchRunner where
             let parts = string-split-on "\t" (string-drop 19 line) in
             case parts of
               Cons it-s (Cons ns-s _) ->
-                case (parse-nat-word (string-strip it-s), parse-nat-word (string-strip ns-s)) of
+                case (parse-u64-word (string-strip it-s), parse-u64-word (string-strip ns-s)) of
                   (Some it, Some ns) ->
                     parse-protocol-lines b bcfg rest (InRecord nm gp pm tp (Cons (MkBenchSample it ns) ss)) acc
                   other -> parse-protocol-lines b bcfg rest cur acc
@@ -682,14 +729,14 @@ module Cinch.BenchRunner where
   execute-one-bench exe-path cfg b =
     let bcfg = resolve-bench-config cfg (bench-spec b) in
     let (wm, mm, ss, nr, qf) = case bcfg of
-          MkBenchConfig w m s r _ _ q -> (w, m, s, r, if q then (1 :: Nat) else (0 :: Nat)) in
+          MkBenchConfig w m s r _ _ q -> (w, m, s, r, if q then (1 :: U64) else (0 :: U64)) in
     let args =
           [ nat-to-string (bench-index b)
-          , nat-to-string wm
-          , nat-to-string mm
-          , nat-to-string ss
-          , nat-to-string nr
-          , nat-to-string qf
+          , string-from-u64 wm
+          , string-from-u64 mm
+          , string-from-u64 ss
+          , string-from-u64 nr
+          , string-from-u64 qf
           ] in
     let cmd = if bench-cfg-leak-check cfg then command-with-env exe-path args [("CINCH_RC_DEBUG", "1"), ("CINCH_LEAK_CHECK", "1")] else command exe-path args in
     case process-spawn None cmd of
@@ -726,7 +773,7 @@ module Cinch.BenchRunner where
   samples-to-json ss = case ss of
     Nil -> JArrEnd
     Cons s rest ->
-      JArr (JArr (JNum (nat-to-int (sample-iterations s))) (JArr (JNum (nat-to-int (sample-elapsed-ns s))) JArrEnd))
+      JArr (JArr (JNum (bench-u64-to-int (sample-iterations s))) (JArr (JNum (bench-u64-to-int (sample-elapsed-ns s))) JArrEnd))
         (samples-to-json rest)
 
   outcome-baseline-json :: BenchOutcome -> Json
@@ -734,8 +781,8 @@ module Cinch.BenchRunner where
     let st = outcome-stats o in
     JObj "name" (JStr (outcome-full-name o))
     (JObj "samples" (samples-to-json (outcome-samples o))
-    (JObj "median_ns" (JNum (nat-to-int (f64-to-nat-round (ci-point (stats-median st)))))
-    (JObj "mean_ns" (JNum (nat-to-int (f64-to-nat-round (ci-point (stats-mean st))))) JObjEnd)))
+    (JObj "median_ns" (JNum (bench-u64-to-int (f64-to-u64-round (ci-point (stats-median st)))))
+    (JObj "mean_ns" (JNum (bench-u64-to-int (f64-to-u64-round (ci-point (stats-mean st))))) JObjEnd)))
 
   outcomes-baseline-json :: List BenchOutcome -> Json
   outcomes-baseline-json os = case os of
@@ -762,15 +809,18 @@ module Cinch.BenchRunner where
     JObj k v rest -> if string-compare k wanted == 0 then Some v else json-field wanted rest
     other -> None
 
-  int-to-nat-clamped :: Int -> Nat
-  int-to-nat-clamped x = case checked-int-to-i64 x of
-    Some i -> case checked-nat-from-i64 i of Some n -> n; None -> 0
-    None -> 0
+  int-to-u64-clamped :: Int -> U64
+  int-to-u64-clamped x =
+    if 0 <= x then
+      case checked-int-to-i64 x of
+        Some i -> if lt-i64 i 0 then 0 else wrapping-i64-to-u64 i
+        None -> bench-nat-to-u64 (nat-from-int x)
+    else 0
 
   parse-baseline-samples :: Json -> List BenchSample -> List BenchSample
   parse-baseline-samples arr acc = case arr of
     JArr (JArr (JNum it) (JArr (JNum ns) JArrEnd)) rest ->
-      parse-baseline-samples rest (Cons (MkBenchSample (int-to-nat-clamped it) (int-to-nat-clamped ns)) acc)
+      parse-baseline-samples rest (Cons (MkBenchSample (int-to-u64-clamped it) (int-to-u64-clamped ns)) acc)
     JArr _ rest -> parse-baseline-samples rest acc
     other -> reverse acc
 
@@ -816,12 +866,10 @@ module Cinch.BenchRunner where
   ansi-wrap enabled code txt =
     if enabled then ansi-esc <> "[" <> code <> "m" <> txt <> ansi-esc <> "[0m" else txt
 
-  f64-to-nat-round :: F64 -> Nat
-  f64-to-nat-round x =
+  f64-to-u64-round :: F64 -> U64
+  f64-to-u64-round x =
     if fle-f64 x (i64-to-f64 0) then 0
-    else case checked-nat-from-i64 (saturating-f64-to-i64 (round-f64 x)) of
-      Some n -> n
-      None -> 0
+    else saturating-f64-to-u64 (round-f64 x)
 
   format-ci-dur :: ConfidenceInterval -> String
   format-ci-dur ci =
@@ -836,12 +884,12 @@ module Cinch.BenchRunner where
     if string-length s >= width then s <> " "
     else pad-right width (s <> " ")
 
-  render-outlier-row :: Nat -> Nat -> String -> String
+  render-outlier-row :: U64 -> U64 -> String -> String
   render-outlier-row count total lbl =
-    if count == 0 then ""
+    if eq-u64 count 0 then ""
     else
-      let pct = if total == 0 then i64-to-f64 0 else div-f64 (mul-f64 (i64-to-f64 (case checked-int-to-i64 (nat-to-int count) of Some v -> v; None -> 0)) (i64-to-f64 100)) (i64-to-f64 (case checked-int-to-i64 (nat-to-int total) of Some v -> v; None -> 1)) in
-      "  " <> nat-to-string count <> " (" <> format-f64-fixed 2 pct <> "%) " <> lbl <> "\n"
+      let pct = if eq-u64 total 0 then i64-to-f64 0 else div-f64 (mul-f64 (u64-to-f64 count) (i64-to-f64 100)) (u64-to-f64 total) in
+      "  " <> string-from-u64 count <> " (" <> format-f64-fixed 2 pct <> "%) " <> lbl <> "\n"
 
   render-human-entry :: Bool -> BenchEntryResult -> String
   render-human-entry col res =
@@ -872,10 +920,10 @@ module Cinch.BenchRunner where
     let total-out = outliers-total-count out in
     let total-n = outliers-total-samples out in
     let outlier-block = (
-          if total-out == 0 then ""
+          if eq-u64 total-out 0 then ""
           else
-            let pct = if total-n == 0 then i64-to-f64 0 else div-f64 (mul-f64 (i64-to-f64 (case checked-int-to-i64 (nat-to-int total-out) of Some v -> v; None -> 0)) (i64-to-f64 100)) (i64-to-f64 (case checked-int-to-i64 (nat-to-int total-n) of Some v -> v; None -> 1)) in
-            ansi-wrap col "33" ("Found " <> nat-to-string total-out <> " outliers among " <> nat-to-string total-n <> " measurements (" <> format-f64-fixed 2 pct <> "%)\n")
+            let pct = if eq-u64 total-n 0 then i64-to-f64 0 else div-f64 (mul-f64 (u64-to-f64 total-out) (i64-to-f64 100)) (u64-to-f64 total-n) in
+            ansi-wrap col "33" ("Found " <> string-from-u64 total-out <> " outliers among " <> string-from-u64 total-n <> " measurements (" <> format-f64-fixed 2 pct <> "%)\n")
             <> render-outlier-row (outliers-low-severe out) total-n "low severe"
             <> render-outlier-row (outliers-low-mild out) total-n "low mild"
             <> render-outlier-row (outliers-high-mild out) total-n "high mild"
@@ -936,8 +984,8 @@ module Cinch.BenchRunner where
   json-throughput :: Throughput -> String
   json-throughput tp = case tp of
     ThroughputNone -> "null"
-    ThroughputBytes b -> "{\"unit\":\"bytes\",\"value\":" <> nat-to-string b <> "}"
-    ThroughputElements e -> "{\"unit\":\"elements\",\"value\":" <> nat-to-string e <> "}"
+    ThroughputBytes b -> "{\"unit\":\"bytes\",\"value\":" <> string-from-u64 b <> "}"
+    ThroughputElements e -> "{\"unit\":\"elements\",\"value\":" <> string-from-u64 e <> "}"
 
   json-entry :: BenchEntryResult -> String
   json-entry res =
@@ -950,9 +998,9 @@ module Cinch.BenchRunner where
       , ",\"group\":", json-opt-str (outcome-group o)
       , ",\"param\":", json-opt-str (outcome-param o)
       , ",\"throughput\":", json-throughput (outcome-throughput o)
-      , ",\"samples\":", nat-to-string (stats-sample-count st)
-      , ",\"total_iterations\":", nat-to-string (stats-total-iterations st)
-      , ",\"total_time_ns\":", nat-to-string (stats-total-time-ns st)
+      , ",\"samples\":", string-from-u64 (stats-sample-count st)
+      , ",\"total_iterations\":", string-from-u64 (stats-total-iterations st)
+      , ",\"total_time_ns\":", string-from-u64 (stats-total-time-ns st)
       , ",\"slope\":", json-ci (stats-slope st)
       , ",\"r_squared\":", format-f64-fixed 4 (stats-r-squared st)
       , ",\"mean\":", json-ci (stats-mean st)
@@ -961,11 +1009,11 @@ module Cinch.BenchRunner where
       , ",\"mad\":", json-ci (stats-mad st)
       , ",\"min_ns\":", format-f64-fixed 3 (stats-min-ns st)
       , ",\"max_ns\":", format-f64-fixed 3 (stats-max-ns st)
-      , ",\"outliers\":{\"low_severe\":", nat-to-string (outliers-low-severe out)
-      , ",\"low_mild\":", nat-to-string (outliers-low-mild out)
-      , ",\"high_mild\":", nat-to-string (outliers-high-mild out)
-      , ",\"high_severe\":", nat-to-string (outliers-high-severe out)
-      , ",\"total\":", nat-to-string (outliers-total-count out), "}"
+      , ",\"outliers\":{\"low_severe\":", string-from-u64 (outliers-low-severe out)
+      , ",\"low_mild\":", string-from-u64 (outliers-low-mild out)
+      , ",\"high_mild\":", string-from-u64 (outliers-high-mild out)
+      , ",\"high_severe\":", string-from-u64 (outliers-high-severe out)
+      , ",\"total\":", string-from-u64 (outliers-total-count out), "}"
       , ",\"comparison\":", json-comparison (entry-comparison res)
       , "}"
       ]
@@ -1004,8 +1052,8 @@ module Cinch.BenchRunner where
       [ csv-escape (outcome-full-name o)
       , csv-escape gp
       , csv-escape pm
-      , nat-to-string (stats-sample-count st)
-      , nat-to-string (stats-total-iterations st)
+      , string-from-u64 (stats-sample-count st)
+      , string-from-u64 (stats-total-iterations st)
       , format-f64-fixed 3 (ci-point (stats-median st))
       , format-f64-fixed 3 (ci-lower (stats-median st))
       , format-f64-fixed 3 (ci-upper (stats-median st))
@@ -1016,7 +1064,7 @@ module Cinch.BenchRunner where
       , format-f64-fixed 3 (ci-point (stats-mad st))
       , format-f64-fixed 3 (stats-min-ns st)
       , format-f64-fixed 3 (stats-max-ns st)
-      , nat-to-string (outliers-total-count (stats-outliers st))
+      , string-from-u64 (outliers-total-count (stats-outliers st))
       , chg-s, p-s, st-s
       ] <> "\n"
 
@@ -1051,16 +1099,16 @@ module Cinch.BenchRunner where
   svg-bar-for :: F64 -> ConfidenceInterval -> String
   svg-bar-for scale ci =
     let safe-scale = if fle-f64 scale (i64-to-f64 0) then i64-to-f64 1 else scale in
-    let to-x = \v -> f64-to-nat-round (mul-f64 (div-f64 v safe-scale) (i64-to-f64 160)) in
+    let to-x = \v -> f64-to-u64-round (mul-f64 (div-f64 v safe-scale) (i64-to-f64 160)) in
     let x-lo = to-x (ci-lower ci) in
     let x-pt = to-x (ci-point ci) in
     let x-hi = to-x (ci-upper ci) in
-    let x-hi2 = if x-hi <= x-lo then x-lo + 2 else x-hi in
+    let x-hi2 = if le-u64 x-hi x-lo then wrapping-add-u64 x-lo 2 else x-hi in
     string-concat-all
       [ "<svg width=\"170\" height=\"18\" viewBox=\"0 0 170 18\" aria-label=\"CI chart\">"
-      , "<rect x=\"0\" y=\"6\" width=\"", nat-to-string x-pt, "\" height=\"6\" rx=\"3\" fill=\"#38bdf8\" opacity=\"0.35\"/>"
-      , "<line x1=\"", nat-to-string x-lo, "\" y1=\"9\" x2=\"", nat-to-string x-hi2, "\" y2=\"9\" stroke=\"#0284c7\" stroke-width=\"2\"/>"
-      , "<circle cx=\"", nat-to-string x-pt, "\" cy=\"9\" r=\"3.5\" fill=\"#0369a1\"/>"
+      , "<rect x=\"0\" y=\"6\" width=\"", string-from-u64 x-pt, "\" height=\"6\" rx=\"3\" fill=\"#38bdf8\" opacity=\"0.35\"/>"
+      , "<line x1=\"", string-from-u64 x-lo, "\" y1=\"9\" x2=\"", string-from-u64 x-hi2, "\" y2=\"9\" stroke=\"#0284c7\" stroke-width=\"2\"/>"
+      , "<circle cx=\"", string-from-u64 x-pt, "\" cy=\"9\" r=\"3.5\" fill=\"#0369a1\"/>"
       , "</svg>"
       ]
 
@@ -1088,7 +1136,7 @@ module Cinch.BenchRunner where
       , "<td>", svg-bar-for max-ns med, "</td>"
       , "<td class=\"num\">", format-duration-ns (ci-point (stats-slope st)), " (R&sup2;=", format-f64-fixed 4 (stats-r-squared st), ")</td>"
       , "<td class=\"num\">", html-escape tp-str, "</td>"
-      , "<td class=\"num\">", nat-to-string (outliers-total-count (stats-outliers st)), "/", nat-to-string (stats-sample-count st), "</td>"
+      , "<td class=\"num\">", string-from-u64 (outliers-total-count (stats-outliers st)), "/", string-from-u64 (stats-sample-count st), "</td>"
       , "<td>", badge, "</td></tr>\n"
       ]
 
@@ -1129,7 +1177,7 @@ module Cinch.BenchRunner where
   attach-comparisons cfg base-opt outcomes = case outcomes of
     Nil -> Nil
     Cons o rest ->
-      let bcfg = MkBenchConfig 0 0 100 (case bench-cfg-resamples cfg of Some r -> r; None -> 1000) (bench-cfg-noise-bps cfg) (bench-cfg-sig-bps cfg) (bench-cfg-quick cfg) in
+      let bcfg = MkBenchConfig 0 0 100 (bench-nat-to-u64 (case bench-cfg-resamples cfg of Some r -> r; None -> 1000)) (bench-nat-to-u64 (bench-cfg-noise-bps cfg)) (bench-nat-to-u64 (bench-cfg-sig-bps cfg)) (bench-cfg-quick cfg) in
       let cmp = case base-opt of
             None -> None
             Some bmap -> case hash-map-lookup (outcome-full-name o) bmap of

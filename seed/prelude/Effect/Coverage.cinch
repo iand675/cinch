@@ -77,11 +77,10 @@ module Effect.Coverage where
   import Algebra.Semigroup
   import Algebra.Monoid
   import Data.List
+  import Data.Machine (wrapping-add-u64)
   import Data.Map
-  import Data.Nat
   import Data.Option
   import Data.String
-  import Text.Show
 
 
   export Coverage, coverage-new, coverage-hit, coverage-counts, coverage-total, coverage-report, coverage-merge
@@ -91,7 +90,7 @@ module Effect.Coverage where
   -- `Data.Map` ordered map, so a hit is a lookup plus an insert and
   -- `coverage-counts` is the map's in-order walk.
   data Coverage where
-    Coverage :: Map String Nat -> Coverage
+    Coverage :: Map String U64 -> Coverage
 
   -- A recorder with no hits (the merge identity).
   coverage-new :: Coverage
@@ -104,33 +103,33 @@ module Effect.Coverage where
   coverage-hit site c = case c of
     Coverage m -> Coverage (bump site m)
 
-  bump :: String -> Map String Nat -> Map String Nat
+  bump :: String -> Map String U64 -> Map String U64
   bump site m = case map-lookup site m of
     None -> map-insert site 1 m
-    Some n -> map-insert site (n + 1) m
+    Some n -> map-insert site (wrapping-add-u64 n 1) m
 
   -- Every site with its count, in ascending label order: the in-order
   -- walk of the search tree, so the order is byte-wise on the label
   -- (the `Ord String` the map is built over), independent of the order
   -- the hits arrived in.
-  coverage-counts :: Coverage -> List (String, Nat)
+  coverage-counts :: Coverage -> List (String, U64)
   coverage-counts c = case c of
     Coverage m -> counts-into m Nil
 
-  counts-into :: Map String Nat -> List (String, Nat) -> List (String, Nat)
+  counts-into :: Map String U64 -> List (String, U64) -> List (String, U64)
   counts-into m acc = case m of
     Tip -> acc
     Bin k v l r -> counts-into l (Cons (k, v) (counts-into r acc))
 
   -- The sum of every count: the number of hits recorded.
-  coverage-total :: Coverage -> Nat
+  coverage-total :: Coverage -> U64
   coverage-total c = total-into (coverage-counts c)
 
-  total-into :: List (String, Nat) -> Nat
+  total-into :: List (String, U64) -> U64
   total-into rows = case rows of
     Nil -> 0
     Cons p ps -> case p of
-      (site, n) -> n + total-into ps
+      (site, n) -> wrapping-add-u64 n (total-into ps)
 
   -- The report: one line per site, `label` TAB count NEWLINE, then a
   -- final `total` TAB total NEWLINE. An empty recorder is the total
@@ -140,17 +139,17 @@ module Effect.Coverage where
   coverage-report :: Coverage -> String
   coverage-report c = mconcat (report-lines (coverage-counts c) (Cons (total-line c) Nil))
 
-  report-lines :: List (String, Nat) -> List String -> List String
+  report-lines :: List (String, U64) -> List String -> List String
   report-lines rows after = case rows of
     Nil -> after
     Cons row rest -> Cons (count-line row) (report-lines rest after)
 
-  count-line :: (String, Nat) -> String
+  count-line :: (String, U64) -> String
   count-line p = case p of
-    (label, n) -> label <> "\t" <> nat-to-string n <> "\n"
+    (label, n) -> label <> "\t" <> string-from-u64 n <> "\n"
 
   total-line :: Coverage -> String
-  total-line c = "total\t" <> nat-to-string (coverage-total c) <> "\n"
+  total-line c = "total\t" <> string-from-u64 (coverage-total c) <> "\n"
 
   -- Combine two recorders: the counts at equal labels add, and a label
   -- present in only one side keeps its count. The identity element is
@@ -163,12 +162,12 @@ module Effect.Coverage where
 
   -- Insert every pair of `a` into `b`, summing at equal labels. The
   -- insert order does not matter, only the keywise sum does.
-  merge-into :: Map String Nat -> Map String Nat -> Map String Nat
+  merge-into :: Map String U64 -> Map String U64 -> Map String U64
   merge-into a b = case a of
     Tip -> b
     Bin k v l r -> merge-into l (merge-into r (insert-add k v b))
 
-  insert-add :: String -> Nat -> Map String Nat -> Map String Nat
+  insert-add :: String -> U64 -> Map String U64 -> Map String U64
   insert-add k v m = case map-lookup k m of
     None -> map-insert k v m
-    Some n -> map-insert k (n + v) m
+    Some n -> map-insert k (wrapping-add-u64 n v) m

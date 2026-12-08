@@ -29,23 +29,23 @@ module Effect.Test.Quick where
   -- | Generator of arbitrary test values driven by an explicit PCG state and a size hint.
   signature Arbitrary a where
     -- | Produce a pseudorandom value and the next PCG generator state using the given size hint.
-    arbitrary :: Pcg -> Nat -> (a, Pcg)
+    arbitrary :: Pcg -> U64 -> (a, Pcg)
 
   -- | Configuration controlling trial count, compound-value size bound, and initial PRNG seed.
   data QuickConfig where
     -- | Maximum number of trials, compound size hint, and initial PCG state.
-    QuickConfig :: Nat -> Nat -> Pcg -> QuickConfig
+    QuickConfig :: U64 -> U64 -> Pcg -> QuickConfig
 
   -- | Default configuration: 100 trials, size bound 50, deterministic PCG seed (1, 2).
   default-quick-config :: QuickConfig
   default-quick-config = QuickConfig 100 50 (pcg-new 1 2)
 
   -- | Read the configured maximum number of trials.
-  quick-config-max-count :: QuickConfig -> Nat
+  quick-config-max-count :: QuickConfig -> U64
   quick-config-max-count cfg = case cfg of QuickConfig n _ _ -> n
 
   -- | Read the configured compound-value size hint.
-  quick-config-max-size :: QuickConfig -> Nat
+  quick-config-max-size :: QuickConfig -> U64
   quick-config-max-size cfg = case cfg of QuickConfig _ s _ -> s
 
   -- | Read the initial PCG seed stored in the configuration.
@@ -55,10 +55,10 @@ module Effect.Test.Quick where
   -- | Counterexample reported when a property returns False.
   data QuickFailure a where
     -- | One-based failing trial count, counterexample input, and diagnostic reason.
-    QuickFailure :: Nat -> a -> String -> QuickFailure a
+    QuickFailure :: U64 -> a -> String -> QuickFailure a
 
   -- | Return the one-based trial index on which the property failed.
-  quick-failure-count :: forall a. QuickFailure a -> Nat
+  quick-failure-count :: forall a. QuickFailure a -> U64
   quick-failure-count f = case f of QuickFailure c _ _ -> c
 
   -- | Return the input value that falsified the property.
@@ -72,10 +72,10 @@ module Effect.Test.Quick where
   -- | Counterexample reported when two functions disagree on a generated input.
   data QuickEqualFailure a b where
     -- | One-based failing trial count, shared input, left output, and right output.
-    QuickEqualFailure :: Nat -> a -> b -> b -> QuickEqualFailure a b
+    QuickEqualFailure :: U64 -> a -> b -> b -> QuickEqualFailure a b
 
   -- | Return the one-based trial index on which the two functions disagreed.
-  quick-equal-count :: forall a b. QuickEqualFailure a b -> Nat
+  quick-equal-count :: forall a b. QuickEqualFailure a b -> U64
   quick-equal-count f = case f of QuickEqualFailure c _ _ _ -> c
 
   -- | Return the input value on which the two functions disagreed.
@@ -90,39 +90,50 @@ module Effect.Test.Quick where
   quick-equal-right :: forall a b. QuickEqualFailure a b -> b
   quick-equal-right f = case f of QuickEqualFailure _ _ _ r -> r
 
-  -- | Draw a uniform Nat in the inclusive range [0, bound].
-  rand-nat-inclusive :: Pcg -> Nat -> (Nat, Pcg)
-  rand-nat-inclusive g bound =
-    let limit = if bound < 4611686018427387903 then wrapping-i64-to-u64 (nat-to-i64 (bound + 1)) else 4611686018427387904 in
-    case rand-uint64-n g limit of
-      Some (w, g1) -> (nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807), g1)
-      None -> (0, g)
+  -- | Convert an unsigned 64-bit word to its exact mathematical `Nat` value.
+  u64-to-nat :: U64 -> Nat
+  u64-to-nat w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
+  -- | Draw a uniform U64 in the inclusive range [0, bound].
+  rand-u64-inclusive :: Pcg -> U64 -> (U64, Pcg)
+  rand-u64-inclusive g bound =
+    if eq-u64 bound max-bound-u64 then pcg-uint64 g
+    else
+      let limit = wrapping-add-u64 bound 1 in
+      case rand-uint64-n g limit of
+        Some (w, g1) -> (w, g1)
+        None -> (0, g)
 
   -- | Generate a list of n arbitrary characters with constant stack depth.
-  arbitrary-chars :: Pcg -> Nat -> List Char -> (List Char, Pcg)
+  arbitrary-chars :: Pcg -> U64 -> List Char -> (List Char, Pcg)
   arbitrary-chars g remaining acc =
-    if remaining == 0 then (reverse acc, g)
+    if eq-u64 remaining 0 then (reverse acc, g)
     else case arbitrary g 0 of
-      (c, g1) -> arbitrary-chars g1 (remaining - 1) (Cons c acc)
+      (c, g1) -> arbitrary-chars g1 (wrapping-sub-u64 remaining 1) (Cons c acc)
 
   -- | Fill a preallocated byte buffer with uniform random bytes from index i to len.
-  fill-arbitrary-bytes :: Bytes -> Nat -> Nat -> Pcg -> Pcg
+  fill-arbitrary-bytes :: Bytes -> I64 -> I64 -> Pcg -> Pcg
   fill-arbitrary-bytes out i len g =
-    if i >= len then g
-    else if i < bytes-len out then
+    if ge-i64 i len then g
+    else if 0 <= i && i < bytes-len-i64 out then
       case pcg-uint64 g of
         (w, g1) ->
-          let byte = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 255) in
-          let written = bytes-set out i byte in
-          fill-arbitrary-bytes out (i + 1) len g1
+          let byte = wrapping-u64-to-u8 w in
+          let written = bytes-set-u8-at out i byte in
+          fill-arbitrary-bytes out (wrapping-add-i64 i 1) len g1
     else g
 
   -- | Generate a list of n arbitrary elements with constant stack depth.
-  arbitrary-list-elems :: forall a. using (arba :: Arbitrary a) => Pcg -> Nat -> Nat -> List a -> (List a, Pcg)
+  arbitrary-list-elems :: forall a. using (arba :: Arbitrary a) => Pcg -> U64 -> U64 -> List a -> (List a, Pcg)
   arbitrary-list-elems g remaining elem-size acc =
-    if remaining == 0 then (reverse acc, g)
+    if eq-u64 remaining 0 then (reverse acc, g)
     else case arbitrary g elem-size of
-      (x, g1) -> arbitrary-list-elems g1 (remaining - 1) elem-size (Cons x acc)
+      (x, g1) -> arbitrary-list-elems g1 (wrapping-sub-u64 remaining 1) elem-size (Cons x acc)
 
   -- | Arbitrary booleans with equal probability of True and False.
   implicit instance Arbitrary_Bool :: Arbitrary Bool where
@@ -172,7 +183,9 @@ module Effect.Test.Quick where
   implicit instance Arbitrary_Nat :: Arbitrary Nat where
     arbitrary g size = case pcg-uint64 g of
       (w, g1) ->
-        if eq-u64 (bit-and-u64 w 7) 0 then rand-nat-inclusive g1 size
+        if eq-u64 (bit-and-u64 w 7) 0 then
+          case rand-u64-inclusive g1 size of
+            (v, g2) -> (u64-to-nat v, g2)
         else (nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807), g1)
 
   -- | Arbitrary mathematical integers mixing small signed values and full 64-bit draws.
@@ -180,9 +193,9 @@ module Effect.Test.Quick where
     arbitrary g size = case pcg-uint64 g of
       (w, g1) ->
         if eq-u64 (bit-and-u64 w 7) 0 then
-          case rand-nat-inclusive g1 size of
+          case rand-u64-inclusive g1 size of
             (mag, g2) ->
-              let v = nat-to-int mag in
+              let v = nat-to-int (u64-to-nat mag) in
               if eq-u64 (bit-and-u64 w 8) 8 then (0 - v, g2) else (v, g2)
         else (int-from-i64 (wrapping-u64-to-i64 w), g1)
 
@@ -207,16 +220,16 @@ module Effect.Test.Quick where
 
   -- | Arbitrary valid UTF-8 strings with scalar length drawn uniformly in [0, size].
   implicit instance Arbitrary_String :: Arbitrary String where
-    arbitrary g size = case rand-nat-inclusive g size of
+    arbitrary g size = case rand-u64-inclusive g size of
       (len, g1) -> case arbitrary-chars g1 len Nil of
         (cs, g2) -> (pack cs, g2)
 
   -- | Arbitrary byte buffers with byte length drawn uniformly in [0, size].
   implicit instance Arbitrary_Bytes :: Arbitrary Bytes where
-    arbitrary g size = case rand-nat-inclusive g size of
+    arbitrary g size = case rand-u64-inclusive g size of
       (len, g1) ->
-        let out = bytes-new len in
-        let g2 = fill-arbitrary-bytes out 0 len g1 in
+        let out = bytes-new (u64-to-nat len) in
+        let g2 = fill-arbitrary-bytes out 0 (bytes-len-i64 out) g1 in
         (out, g2)
 
   -- | Arbitrary optional values yielding None one quarter of the time and Some otherwise.
@@ -229,9 +242,9 @@ module Effect.Test.Quick where
 
   -- | Arbitrary lists with length drawn uniformly in [0, size] and halved element size hints.
   implicit instance Arbitrary_List a :: using (arba :: Arbitrary a) => Arbitrary (List a) where
-    arbitrary g size = case rand-nat-inclusive g size of
+    arbitrary g size = case rand-u64-inclusive g size of
       (len, g1) ->
-        let elem-size = if size > 2 then nat-div size 2 else size in
+        let elem-size = if gt-u64 size 2 then div-u64 size 2 else size in
         arbitrary-list-elems g1 len elem-size Nil
 
   -- | Arbitrary pairs generated independently in left-to-right order.
@@ -248,54 +261,54 @@ module Effect.Test.Quick where
           (z, g3) -> ((x, y, z), g3)
 
   -- | Run a one-argument property under explicit configuration and return either the failing trial or total passing trials.
-  quick-check-with :: forall a. using (arb :: Arbitrary a) => QuickConfig -> (a -> Bool) -> Result (QuickFailure a) Nat
+  quick-check-with :: forall a. using (arb :: Arbitrary a) => QuickConfig -> (a -> Bool) -> Result (QuickFailure a) U64
   quick-check-with cfg prop =
     check-loop prop (quick-config-max-count cfg) (quick-config-max-size cfg) 0 (quick-config-seed cfg)
 
   -- | Tail-recursive trial loop for quick-check-with.
-  check-loop :: forall a. using (arb :: Arbitrary a) => (a -> Bool) -> Nat -> Nat -> Nat -> Pcg -> Result (QuickFailure a) Nat
+  check-loop :: forall a. using (arb :: Arbitrary a) => (a -> Bool) -> U64 -> U64 -> U64 -> Pcg -> Result (QuickFailure a) U64
   check-loop prop max-count max-size done g =
-    if done >= max-count then Ok done
+    if ge-u64 done max-count then Ok done
     else
-      let trial = done + 1 in
+      let trial = wrapping-add-u64 done 1 in
       case arbitrary g max-size of
         (input, next-g) ->
           if prop input then check-loop prop max-count max-size trial next-g
           else Err (QuickFailure trial input "property returned false")
 
   -- | Run a one-argument property using default-quick-config.
-  quick-check :: forall a. using (arb :: Arbitrary a) => (a -> Bool) -> Result (QuickFailure a) Nat
+  quick-check :: forall a. using (arb :: Arbitrary a) => (a -> Bool) -> Result (QuickFailure a) U64
   quick-check prop = quick-check-with default-quick-config prop
 
   -- | Run a two-argument property under explicit configuration.
-  quick-check2-with :: forall a b. using (arba :: Arbitrary a, arbb :: Arbitrary b) => QuickConfig -> (a -> b -> Bool) -> Result (QuickFailure (a, b)) Nat
+  quick-check2-with :: forall a b. using (arba :: Arbitrary a, arbb :: Arbitrary b) => QuickConfig -> (a -> b -> Bool) -> Result (QuickFailure (a, b)) U64
   quick-check2-with cfg prop =
     quick-check-with cfg (\pair -> case pair of (x, y) -> prop x y)
 
   -- | Run a two-argument property using default-quick-config.
-  quick-check2 :: forall a b. using (arba :: Arbitrary a, arbb :: Arbitrary b) => (a -> b -> Bool) -> Result (QuickFailure (a, b)) Nat
+  quick-check2 :: forall a b. using (arba :: Arbitrary a, arbb :: Arbitrary b) => (a -> b -> Bool) -> Result (QuickFailure (a, b)) U64
   quick-check2 prop = quick-check2-with default-quick-config prop
 
   -- | Run a three-argument property under explicit configuration.
-  quick-check3-with :: forall a b c. using (arba :: Arbitrary a, arbb :: Arbitrary b, arbc :: Arbitrary c) => QuickConfig -> (a -> b -> c -> Bool) -> Result (QuickFailure (a, b, c)) Nat
+  quick-check3-with :: forall a b c. using (arba :: Arbitrary a, arbb :: Arbitrary b, arbc :: Arbitrary c) => QuickConfig -> (a -> b -> c -> Bool) -> Result (QuickFailure (a, b, c)) U64
   quick-check3-with cfg prop =
     quick-check-with cfg (\triple -> case triple of (x, y, z) -> prop x y z)
 
   -- | Run a three-argument property using default-quick-config.
-  quick-check3 :: forall a b c. using (arba :: Arbitrary a, arbb :: Arbitrary b, arbc :: Arbitrary c) => (a -> b -> c -> Bool) -> Result (QuickFailure (a, b, c)) Nat
+  quick-check3 :: forall a b c. using (arba :: Arbitrary a, arbb :: Arbitrary b, arbc :: Arbitrary c) => (a -> b -> c -> Bool) -> Result (QuickFailure (a, b, c)) U64
   quick-check3 prop = quick-check3-with default-quick-config prop
 
   -- | Check whether two functions produce equal outputs over generated inputs under explicit configuration.
-  quick-check-equal-with :: forall a b. using (arb :: Arbitrary a, eqb :: Eq b) => QuickConfig -> (a -> b) -> (a -> b) -> Result (QuickEqualFailure a b) Nat
+  quick-check-equal-with :: forall a b. using (arb :: Arbitrary a, eqb :: Eq b) => QuickConfig -> (a -> b) -> (a -> b) -> Result (QuickEqualFailure a b) U64
   quick-check-equal-with cfg f h =
     check-equal-loop f h (quick-config-max-count cfg) (quick-config-max-size cfg) 0 (quick-config-seed cfg)
 
   -- | Tail-recursive trial loop for quick-check-equal-with.
-  check-equal-loop :: forall a b. using (arb :: Arbitrary a, eqb :: Eq b) => (a -> b) -> (a -> b) -> Nat -> Nat -> Nat -> Pcg -> Result (QuickEqualFailure a b) Nat
+  check-equal-loop :: forall a b. using (arb :: Arbitrary a, eqb :: Eq b) => (a -> b) -> (a -> b) -> U64 -> U64 -> U64 -> Pcg -> Result (QuickEqualFailure a b) U64
   check-equal-loop f h max-count max-size done g =
-    if done >= max-count then Ok done
+    if ge-u64 done max-count then Ok done
     else
-      let trial = done + 1 in
+      let trial = wrapping-add-u64 done 1 in
       case arbitrary g max-size of
         (input, next-g) ->
           let left = f input in
@@ -304,5 +317,5 @@ module Effect.Test.Quick where
           else Err (QuickEqualFailure trial input left right)
 
   -- | Check whether two functions agree on generated inputs using default-quick-config.
-  quick-check-equal :: forall a b. using (arb :: Arbitrary a, eqb :: Eq b) => (a -> b) -> (a -> b) -> Result (QuickEqualFailure a b) Nat
+  quick-check-equal :: forall a b. using (arb :: Arbitrary a, eqb :: Eq b) => (a -> b) -> (a -> b) -> Result (QuickEqualFailure a b) U64
   quick-check-equal f h = quick-check-equal-with default-quick-config f h

@@ -17,17 +17,15 @@ module Effect.Sql where
   import Algebra.Semigroup
   import Data.Bool
   import Data.Bytes
-  import Data.Int
   import Data.List
   import Data.Machine
-  import Data.Nat
+  import Data.Nat (nat-from-i64)
   import Data.Option hiding (or-else)
   import Data.Result
   import Data.Sql
   import Data.String
   import Effect.Stm
   import Relation.Eq
-  import Text.Show
 
   export SqlDriverRows, MkSqlDriverRows, sql-driver-rows
   export driver-rows-columns, driver-rows-column-types, driver-rows-next, driver-rows-close
@@ -103,7 +101,7 @@ module Effect.Sql where
       (List SqlNamedArg ->{IO r, STM, Diverge} Result SqlError SqlExecResult) ->
       (List SqlNamedArg ->{IO r, STM, Diverge} Result SqlError (SqlDriverRows r)) ->
       (Unit ->{IO r, STM, Diverge} Result SqlError Unit) ->
-      Int ->
+      I64 ->
       SqlDriverStmt r
 
   -- | Construct a driver prepared statement.
@@ -111,7 +109,7 @@ module Effect.Sql where
     (List SqlNamedArg ->{IO r, STM, Diverge} Result SqlError SqlExecResult) ->
     (List SqlNamedArg ->{IO r, STM, Diverge} Result SqlError (SqlDriverRows r)) ->
     (Unit ->{IO r, STM, Diverge} Result SqlError Unit) ->
-    Int ->
+    I64 ->
     SqlDriverStmt r
   sql-driver-stmt exec query close num-input = MkSqlDriverStmt exec query close num-input
 
@@ -131,7 +129,7 @@ module Effect.Sql where
     MkSqlDriverStmt _ _ close _ -> close ()
 
   -- | Return the expected placeholder count for a driver statement (`-1` if unknown).
-  driver-stmt-num-input :: forall (r :: Region). SqlDriverStmt r -> Int
+  driver-stmt-num-input :: forall (r :: Region). SqlDriverStmt r -> I64
   driver-stmt-num-input s = case s of
     MkSqlDriverStmt _ _ _ n -> n
 
@@ -235,25 +233,25 @@ module Effect.Sql where
   -- | Snapshot of connection pool limits, utilization, and lifetime counters.
   data SqlDbStats where
     -- | Max open limit, open connections, in-use connections, idle connections, wait count, and max-idle closed count.
-    MkSqlDbStats :: Nat -> Nat -> Nat -> Nat -> I64 -> I64 -> SqlDbStats
+    MkSqlDbStats :: U64 -> U64 -> U64 -> U64 -> I64 -> I64 -> SqlDbStats
 
   -- | Maximum open connections permitted (`0` means unlimited).
-  stats-max-open-connections :: SqlDbStats -> Nat
+  stats-max-open-connections :: SqlDbStats -> U64
   stats-max-open-connections s = case s of
     MkSqlDbStats max-open _ _ _ _ _ -> max-open
 
   -- | Total established connections currently tracked by the pool (in-use plus idle).
-  stats-open-connections :: SqlDbStats -> Nat
+  stats-open-connections :: SqlDbStats -> U64
   stats-open-connections s = case s of
     MkSqlDbStats _ open _ _ _ _ -> open
 
   -- | Number of connections currently checked out for queries or transactions.
-  stats-in-use :: SqlDbStats -> Nat
+  stats-in-use :: SqlDbStats -> U64
   stats-in-use s = case s of
     MkSqlDbStats _ _ in-use _ _ _ -> in-use
 
   -- | Number of idle connections retained in the pool.
-  stats-idle :: SqlDbStats -> Nat
+  stats-idle :: SqlDbStats -> U64
   stats-idle s = case s of
     MkSqlDbStats _ _ _ idle _ _ -> idle
 
@@ -277,7 +275,7 @@ module Effect.Sql where
   -- | Internal shareable STM state for pool limits and counters.
   data PoolGateState where
     -- | Max open, max idle, open count, in-use count, idle count, closed flag, wait count, and max-idle-closed count.
-    MkPoolGateState :: Nat -> Nat -> Nat -> Nat -> Nat -> Bool -> I64 -> I64 -> PoolGateState
+    MkPoolGateState :: U64 -> U64 -> U64 -> U64 -> U64 -> Bool -> I64 -> I64 -> PoolGateState
 
   -- | Shareable STM coordination gate for connection pool limits and stats.
   -- Contains only shareable scalars and a `TVar`, so it may be shared across concurrent tasks.
@@ -306,7 +304,7 @@ module Effect.Sql where
 
   -- | Update the maximum open connections limit on a shared pool gate.
   -- Reduces `max-idle` if the new positive limit is smaller than `max-idle`.
-  sql-pool-gate-set-max-open :: SqlPoolGate -> Nat ->{STM, Diverge} Unit
+  sql-pool-gate-set-max-open :: SqlPoolGate -> U64 ->{STM, Diverge} Unit
   sql-pool-gate-set-max-open g n =
     atomically (tvar-modify (gate-var g) (\st -> case st of
       MkPoolGateState _ max-idle open in-use idle closed waits idle-closed ->
@@ -315,7 +313,7 @@ module Effect.Sql where
 
   -- | Update the maximum idle connections limit on a shared pool gate.
   -- Clamps the limit to `max-open` when `max-open > 0`.
-  sql-pool-gate-set-max-idle :: SqlPoolGate -> Nat ->{STM, Diverge} Unit
+  sql-pool-gate-set-max-idle :: SqlPoolGate -> U64 ->{STM, Diverge} Unit
   sql-pool-gate-set-max-idle g n =
     atomically (tvar-modify (gate-var g) (\st -> case st of
       MkPoolGateState max-open _ open in-use idle closed waits idle-closed ->
@@ -354,22 +352,25 @@ module Effect.Sql where
   sql-db-stats db = case db of
     MkSqlDb _ _ gate _ _ -> sql-pool-gate-stats gate
 
-  -- | Saturating natural subtraction helper.
-  nat-sub-sat :: Nat -> Nat -> Nat
-  nat-sub-sat a b = if b <= a then a - b else 0
+  -- | Convert a `U64` to `I64`, clamping values above `max-bound-i64`.
+  u64-to-i64-clamped :: U64 -> I64
+  u64-to-i64-clamped w = case checked-u64-to-i64 w of
+    Some i -> i
+    None -> max-bound-i64
 
-  -- | Convert a `Nat` to `I64`, clamping values above `max-bound-i64`.
-  nat-to-i64-clamped :: Nat -> I64
-  nat-to-i64-clamped n =
-    if n <= 9223372036854775807 then nat-to-i64 n else 9223372036854775807
+  -- | Tail-recursive list length as `U64`.
+  list-len-u64 :: forall a. List a -> U64 -> U64
+  list-len-u64 xs acc = case xs of
+    Nil -> acc
+    Cons _ rest -> list-len-u64 rest (wrapping-add-u64 acc 1)
 
   -- | Split a list into its first `k` elements to keep and the remaining elements to evict.
-  split-keep :: forall a. Nat -> List a -> List a -> (List a, List a)
+  split-keep :: forall a. U64 -> List a -> List a -> (List a, List a)
   split-keep k xs kept =
-    if k == 0 then (reverse kept, xs)
+    if eq-u64 k 0 then (reverse kept, xs)
     else case xs of
       Nil -> (reverse kept, Nil)
-      Cons x rest -> split-keep (k - 1) rest (Cons x kept)
+      Cons x rest -> split-keep (wrapping-sub-u64 k 1) rest (Cons x kept)
 
   -- | Close a list of driver connections, returning the first error encountered.
   close-conns :: forall r. List (SqlDriverConn r) -> Result SqlError Unit ->{IO r, STM, Diverge} Result SqlError Unit
@@ -383,7 +384,7 @@ module Effect.Sql where
       close-conns rest next-err
 
   -- | STM transaction adjusting `max-idle` and draining excess idle connections.
-  stm-set-max-idle :: forall (r :: Region). TVar PoolGateState -> TVar (List (SqlDriverConn r)) -> Nat -> STM (List (SqlDriverConn r))
+  stm-set-max-idle :: forall (r :: Region). TVar PoolGateState -> TVar (List (SqlDriverConn r)) -> U64 -> STM (List (SqlDriverConn r))
   stm-set-max-idle gvar ivar n =
     stm-bind (tvar-read gvar) (\st -> case st of
       MkPoolGateState max-open _ open in-use idle-count closed waits idle-closed ->
@@ -391,10 +392,10 @@ module Effect.Sql where
         stm-bind (tvar-read ivar) (\conns ->
           case split-keep new-max-idle conns Nil of
             (keep, evict) ->
-              let evicted = list-length evict in
-              let new-open = nat-sub-sat open evicted in
-              let new-idle-cnt = nat-sub-sat idle-count evicted in
-              let new-closed-cnt = wrapping-add-i64 idle-closed (nat-to-i64-clamped evicted) in
+              let evicted = list-len-u64 evict 0 in
+              let new-open = saturating-sub-u64 open evicted in
+              let new-idle-cnt = saturating-sub-u64 idle-count evicted in
+              let new-closed-cnt = wrapping-add-i64 idle-closed (u64-to-i64-clamped evicted) in
               stm-then
                 (tvar-write ivar keep)
                 (stm-then
@@ -402,7 +403,7 @@ module Effect.Sql where
                   (stm-pure evict))))
 
   -- | STM transaction adjusting `max-open`, clamping `max-idle`, and draining excess idle connections.
-  stm-set-max-open :: forall (r :: Region). TVar PoolGateState -> TVar (List (SqlDriverConn r)) -> Nat -> STM (List (SqlDriverConn r))
+  stm-set-max-open :: forall (r :: Region). TVar PoolGateState -> TVar (List (SqlDriverConn r)) -> U64 -> STM (List (SqlDriverConn r))
   stm-set-max-open gvar ivar n =
     stm-bind (tvar-read gvar) (\st -> case st of
       MkPoolGateState _ max-idle open in-use idle-count closed waits idle-closed ->
@@ -410,10 +411,10 @@ module Effect.Sql where
         stm-bind (tvar-read ivar) (\conns ->
           case split-keep new-max-idle conns Nil of
             (keep, evict) ->
-              let evicted = list-length evict in
-              let new-open = nat-sub-sat open evicted in
-              let new-idle-cnt = nat-sub-sat idle-count evicted in
-              let new-closed-cnt = wrapping-add-i64 idle-closed (nat-to-i64-clamped evicted) in
+              let evicted = list-len-u64 evict 0 in
+              let new-open = saturating-sub-u64 open evicted in
+              let new-idle-cnt = saturating-sub-u64 idle-count evicted in
+              let new-closed-cnt = wrapping-add-i64 idle-closed (u64-to-i64-clamped evicted) in
               stm-then
                 (tvar-write ivar keep)
                 (stm-then
@@ -422,7 +423,7 @@ module Effect.Sql where
 
   -- | Set the maximum number of open connections (`0` means unlimited).
   -- If positive and lower than `max-idle`, reduces `max-idle` and closes surplus idle connections.
-  sql-db-set-max-open-conns :: forall r. SqlDb r -> Nat ->{IO r, STM, Diverge} Unit
+  sql-db-set-max-open-conns :: forall r. SqlDb r -> U64 ->{IO r, STM, Diverge} Unit
   sql-db-set-max-open-conns db n = case db of
     MkSqlDb _ _ gate ivar _ ->
       let evicted = atomically (stm-set-max-open (gate-var gate) ivar n) in
@@ -431,7 +432,7 @@ module Effect.Sql where
 
   -- | Set the maximum number of idle connections retained in the pool (`0` retains none).
   -- Clamped to `max-open` when `max-open > 0`, closing any surplus idle connections immediately.
-  sql-db-set-max-idle-conns :: forall r. SqlDb r -> Nat ->{IO r, STM, Diverge} Unit
+  sql-db-set-max-idle-conns :: forall r. SqlDb r -> U64 ->{IO r, STM, Diverge} Unit
   sql-db-set-max-idle-conns db n = case db of
     MkSqlDb _ _ gate ivar _ ->
       let evicted = atomically (stm-set-max-idle (gate-var gate) ivar n) in
@@ -464,12 +465,12 @@ module Effect.Sql where
                 stm-then
                   (tvar-write ivar rest)
                   (stm-then
-                    (tvar-write gvar (MkPoolGateState max-open max-idle open (in-use + 1) (nat-sub-sat idle-count 1) closed waits idle-closed))
+                    (tvar-write gvar (MkPoolGateState max-open max-idle open (wrapping-add-u64 in-use 1) (saturating-sub-u64 idle-count 1) closed waits idle-closed))
                     (stm-pure (AcquireReused c)))
               Nil ->
                 if max-open == 0 || open < max-open then
                   stm-then
-                    (tvar-write gvar (MkPoolGateState max-open max-idle (open + 1) (in-use + 1) idle-count closed waits idle-closed))
+                    (tvar-write gvar (MkPoolGateState max-open max-idle (wrapping-add-u64 open 1) (wrapping-add-u64 in-use 1) idle-count closed waits idle-closed))
                     (stm-pure AcquireOpenNew)
                 else
                   stm-then
@@ -478,14 +479,14 @@ module Effect.Sql where
           else
             if max-open == 0 || open < max-open then
               stm-then
-                (tvar-write gvar (MkPoolGateState max-open max-idle (open + 1) (in-use + 1) idle-count closed waits idle-closed))
+                (tvar-write gvar (MkPoolGateState max-open max-idle (wrapping-add-u64 open 1) (wrapping-add-u64 in-use 1) idle-count closed waits idle-closed))
                 (stm-pure AcquireOpenNew)
             else case conns of
               Cons c rest ->
                 stm-then
                   (tvar-write ivar rest)
                   (stm-then
-                    (tvar-write gvar (MkPoolGateState max-open max-idle open (in-use + 1) (nat-sub-sat idle-count 1) closed waits idle-closed))
+                    (tvar-write gvar (MkPoolGateState max-open max-idle open (wrapping-add-u64 in-use 1) (saturating-sub-u64 idle-count 1) closed waits idle-closed))
                     (stm-pure (AcquireReplaceIdle c)))
               Nil ->
                 stm-then
@@ -505,25 +506,25 @@ module Effect.Sql where
                 stm-then
                   (tvar-write ivar rest)
                   (stm-then
-                    (tvar-write gvar (MkPoolGateState max-open max-idle open (in-use + 1) (nat-sub-sat idle-count 1) closed waits idle-closed))
+                    (tvar-write gvar (MkPoolGateState max-open max-idle open (wrapping-add-u64 in-use 1) (saturating-sub-u64 idle-count 1) closed waits idle-closed))
                     (stm-pure (AcquireReused c)))
               Nil ->
                 if max-open == 0 || open < max-open then
                   stm-then
-                    (tvar-write gvar (MkPoolGateState max-open max-idle (open + 1) (in-use + 1) idle-count closed waits idle-closed))
+                    (tvar-write gvar (MkPoolGateState max-open max-idle (wrapping-add-u64 open 1) (wrapping-add-u64 in-use 1) idle-count closed waits idle-closed))
                     (stm-pure AcquireOpenNew)
                 else retry)
           else
             if max-open == 0 || open < max-open then
               stm-then
-                (tvar-write gvar (MkPoolGateState max-open max-idle (open + 1) (in-use + 1) idle-count closed waits idle-closed))
+                (tvar-write gvar (MkPoolGateState max-open max-idle (wrapping-add-u64 open 1) (wrapping-add-u64 in-use 1) idle-count closed waits idle-closed))
                 (stm-pure AcquireOpenNew)
             else case conns of
               Cons c rest ->
                 stm-then
                   (tvar-write ivar rest)
                   (stm-then
-                    (tvar-write gvar (MkPoolGateState max-open max-idle open (in-use + 1) (nat-sub-sat idle-count 1) closed waits idle-closed))
+                    (tvar-write gvar (MkPoolGateState max-open max-idle open (wrapping-add-u64 in-use 1) (saturating-sub-u64 idle-count 1) closed waits idle-closed))
                     (stm-pure (AcquireReplaceIdle c)))
               Nil -> retry))
 
@@ -532,7 +533,7 @@ module Effect.Sql where
   abort-reserved-slot gvar =
     atomically (tvar-modify gvar (\st -> case st of
       MkPoolGateState max-open max-idle open in-use idle-count closed waits idle-closed ->
-        MkPoolGateState max-open max-idle (nat-sub-sat open 1) (nat-sub-sat in-use 1) idle-count closed waits idle-closed))
+        MkPoolGateState max-open max-idle (saturating-sub-u64 open 1) (saturating-sub-u64 in-use 1) idle-count closed waits idle-closed))
 
   -- | Complete an acquisition step outside STM, opening a fresh driver connection if needed.
   finish-acquire :: forall r. SqlDb r -> AcquireStep r ->{IO r, STM, Diverge} Result SqlError (SqlDriverConn r)
@@ -569,19 +570,19 @@ module Effect.Sql where
   stm-release-conn gvar ivar shared-gate conn keep =
     stm-bind (tvar-read gvar) (\st -> case st of
       MkPoolGateState max-open max-idle open in-use idle-count closed waits idle-closed ->
-        let next-in-use = nat-sub-sat in-use 1 in
+        let next-in-use = saturating-sub-u64 in-use 1 in
         let can-keep = keep && not closed && not shared-gate && max-idle > 0 && idle-count < max-idle && (max-open == 0 || open <= max-open) in
         if can-keep then
           stm-then
             (tvar-modify ivar (\cs -> Cons conn cs))
             (stm-then
-              (tvar-write gvar (MkPoolGateState max-open max-idle open next-in-use (idle-count + 1) closed waits idle-closed))
+              (tvar-write gvar (MkPoolGateState max-open max-idle open next-in-use (wrapping-add-u64 idle-count 1) closed waits idle-closed))
               (stm-pure False))
         else
           let hit-idle-cap = keep && not closed && not shared-gate && idle-count >= max-idle in
           let next-idle-closed = if hit-idle-cap then wrapping-add-i64 idle-closed 1 else idle-closed in
           stm-then
-            (tvar-write gvar (MkPoolGateState max-open max-idle (nat-sub-sat open 1) next-in-use idle-count closed waits next-idle-closed))
+            (tvar-write gvar (MkPoolGateState max-open max-idle (saturating-sub-u64 open 1) next-in-use idle-count closed waits next-idle-closed))
             (stm-pure True))
 
   -- | Return a checked-out connection to the pool, closing it when unhealthy or over the idle limit.
@@ -600,11 +601,11 @@ module Effect.Sql where
     stm-bind (tvar-read gvar) (\st -> case st of
       MkPoolGateState max-open max-idle open in-use idle-count _ waits idle-closed ->
         stm-bind (tvar-read ivar) (\conns ->
-          let drained = list-length conns in
+          let drained = list-len-u64 conns 0 in
           stm-then
             (tvar-write ivar Nil)
             (stm-then
-              (tvar-write gvar (MkPoolGateState max-open max-idle (nat-sub-sat open drained) in-use (nat-sub-sat idle-count drained) True waits idle-closed))
+              (tvar-write gvar (MkPoolGateState max-open max-idle (saturating-sub-u64 open drained) in-use (saturating-sub-u64 idle-count drained) True waits idle-closed))
               (stm-pure conns))))
 
   -- | Close the database pool, preventing new operations and closing all idle connections.
@@ -645,14 +646,14 @@ module Effect.Sql where
       Err e -> Err e
 
   -- | Maximum number of fresh-connection retries after `SqlErrBadConn`.
-  max-bad-conn-retries :: Nat
+  max-bad-conn-retries :: U64
   max-bad-conn-retries = 2
 
   -- | Run a connection action with up to 2 automatic retries on `SqlErrBadConn`.
   -- Attempt 0 may reuse an idle connection; retries open fresh connections.
-  with-retry :: forall r a. SqlDb r -> Nat -> (SqlDriverConn r ->{IO r, STM, Diverge} Result SqlError a) ->{IO r, STM, Diverge} Result SqlError a
+  with-retry :: forall r a. SqlDb r -> U64 -> (SqlDriverConn r ->{IO r, STM, Diverge} Result SqlError a) ->{IO r, STM, Diverge} Result SqlError a
   with-retry db attempt action =
-    let allow-cached = attempt == 0 in
+    let allow-cached = eq-u64 attempt 0 in
     case acquire-conn db allow-cached of
       Err e -> Err e
       Ok conn ->
@@ -661,7 +662,7 @@ module Effect.Sql where
             _ -> Ok v
           Err SqlErrBadConn ->
             case release-conn db conn False of
-              _ -> if attempt < max-bad-conn-retries then with-retry db (attempt + 1) action
+              _ -> if lt-u64 attempt max-bad-conn-retries then with-retry db (wrapping-add-u64 attempt 1) action
                    else Err SqlErrBadConn
           Err e -> case release-conn db conn True of
             _ -> Err e
@@ -759,9 +760,9 @@ module Effect.Sql where
   sql-rows-all rows = collect-rows rows Nil
 
   -- | Execute a query on a pool with automatic `SqlErrBadConn` retries.
-  db-query-attempt :: forall r. SqlDb r -> String -> List SqlNamedArg -> Nat ->{IO r, STM, Diverge} Result SqlError (SqlRows r)
+  db-query-attempt :: forall r. SqlDb r -> String -> List SqlNamedArg -> U64 ->{IO r, STM, Diverge} Result SqlError (SqlRows r)
   db-query-attempt db query args attempt =
-    let allow-cached = attempt == 0 in
+    let allow-cached = eq-u64 attempt 0 in
     case acquire-conn db allow-cached of
       Err e -> Err e
       Ok conn ->
@@ -777,7 +778,7 @@ module Effect.Sql where
               Ok (make-sql-rows drows cleanup)
           Err SqlErrBadConn ->
             case release-conn db conn False of
-              _ -> if attempt < max-bad-conn-retries then db-query-attempt db query args (attempt + 1)
+              _ -> if lt-u64 attempt max-bad-conn-retries then db-query-attempt db query args (wrapping-add-u64 attempt 1)
                    else Err SqlErrBadConn
           Err e -> case release-conn db conn True of
             _ -> Err e
@@ -828,16 +829,16 @@ module Effect.Sql where
       Ok _ -> Ok (PoolStmt db query (tvar-new-io False))
 
   -- | Execute a pool-scoped prepared statement on a checked-out connection with retry.
-  pool-stmt-query-attempt :: forall r. SqlDb r -> String -> List SqlNamedArg -> Nat ->{IO r, STM, Diverge} Result SqlError (SqlRows r)
+  pool-stmt-query-attempt :: forall r. SqlDb r -> String -> List SqlNamedArg -> U64 ->{IO r, STM, Diverge} Result SqlError (SqlRows r)
   pool-stmt-query-attempt db query args attempt =
-    let allow-cached = attempt == 0 in
+    let allow-cached = eq-u64 attempt 0 in
     case acquire-conn db allow-cached of
       Err e -> Err e
       Ok conn ->
         case driver-conn-prepare conn query of
           Err SqlErrBadConn ->
             case release-conn db conn False of
-              _ -> if attempt < max-bad-conn-retries then pool-stmt-query-attempt db query args (attempt + 1)
+              _ -> if lt-u64 attempt max-bad-conn-retries then pool-stmt-query-attempt db query args (wrapping-add-u64 attempt 1)
                    else Err SqlErrBadConn
           Err e -> case release-conn db conn True of
             _ -> Err e
@@ -852,7 +853,7 @@ module Effect.Sql where
               Err SqlErrBadConn ->
                 case driver-stmt-close drv-stmt of
                   _ -> case release-conn db conn False of
-                    _ -> if attempt < max-bad-conn-retries then pool-stmt-query-attempt db query args (attempt + 1)
+                    _ -> if lt-u64 attempt max-bad-conn-retries then pool-stmt-query-attempt db query args (wrapping-add-u64 attempt 1)
                          else Err SqlErrBadConn
               Err e ->
                 case driver-stmt-close drv-stmt of
@@ -915,9 +916,9 @@ module Effect.Sql where
     MkSqlTx :: SqlDb r -> SqlDriverConn r -> SqlDriverTx r -> TVar Bool -> TVar (List (SqlStmt r)) -> SqlTx r
 
   -- | Attempt to begin a transaction on a pooled connection with `SqlErrBadConn` retries.
-  begin-tx-attempt :: forall r. SqlDb r -> SqlTxOptions -> Nat ->{IO r, STM, Diverge} Result SqlError (SqlTx r)
+  begin-tx-attempt :: forall r. SqlDb r -> SqlTxOptions -> U64 ->{IO r, STM, Diverge} Result SqlError (SqlTx r)
   begin-tx-attempt db opts attempt =
-    let allow-cached = attempt == 0 in
+    let allow-cached = eq-u64 attempt 0 in
     case acquire-conn db allow-cached of
       Err e -> Err e
       Ok conn ->
@@ -928,7 +929,7 @@ module Effect.Sql where
             Ok (MkSqlTx db conn drv-tx done-var stmts-var)
           Err SqlErrBadConn ->
             case release-conn db conn False of
-              _ -> if attempt < max-bad-conn-retries then begin-tx-attempt db opts (attempt + 1)
+              _ -> if lt-u64 attempt max-bad-conn-retries then begin-tx-attempt db opts (wrapping-add-u64 attempt 1)
                    else Err SqlErrBadConn
           Err e -> case release-conn db conn True of
             _ -> Err e
@@ -1075,19 +1076,18 @@ module Effect.Sql where
       MkMemDbState _ _ closes -> closes
 
   -- | Convert `Bytes` into a shareable `List U8` tail-recursively.
-  bytes-to-u8s-go :: Bytes -> Nat -> List U8 -> List U8
+  bytes-to-u8s-go :: Bytes -> I64 -> List U8 -> List U8
   bytes-to-u8s-go b i acc =
-    if i == 0 then acc
+    if le-i64 i 0 then acc
     else
-      let idx = i - 1 in
-      if idx < bytes-len b then
-        let w = wrapping-i64-to-u8 (nat-to-i64 (bytes-get b idx)) in
-        bytes-to-u8s-go b idx (Cons w acc)
+      let idx = wrapping-sub-i64 i 1 in
+      if 0 <= idx && idx < bytes-len-i64 b then
+        bytes-to-u8s-go b idx (Cons (bytes-get-u8-at b idx) acc)
       else acc
 
   -- | Convert a byte buffer into a shareable byte list.
   bytes-to-u8s :: Bytes -> List U8
-  bytes-to-u8s b = bytes-to-u8s-go b (bytes-len b) Nil
+  bytes-to-u8s b = bytes-to-u8s-go b (bytes-len-i64 b) Nil
 
   -- | Convert a `String` into a shareable UTF-8 byte list.
   str-to-u8s :: String -> List U8
@@ -1149,98 +1149,108 @@ module Effect.Sql where
   u8-cols-to-strs xs = map u8s-to-str xs
 
   -- | Convert an ASCII byte to uppercase when it is lowercase `a`..`z`.
-  ascii-upper-byte :: Nat -> InRange 0 255 Nat
+  ascii-upper-byte :: U8 -> U8
   ascii-upper-byte b =
-    if b >= 97 && b <= 122 then b - 32
-    else if b <= 255 then b
-    else 0
+    if ge-u8 b 97 && le-u8 b 122 then wrapping-sub-u8 b 32
+    else b
 
   -- | Convert an ASCII string to uppercase for keyword matching.
-  ascii-upper-into :: Bytes -> Bytes -> Nat -> Unit
+  ascii-upper-into :: Bytes -> Bytes -> I64 -> Unit
   ascii-upper-into dst src i =
-    if i >= bytes-len src then ()
-    else if i < bytes-len dst then
-      let u = bytes-set dst i (ascii-upper-byte (bytes-get src i)) in
-      ascii-upper-into dst src (i + 1)
+    if 0 <= i && i < bytes-len-i64 src && i < bytes-len-i64 dst then
+      let u = bytes-set-u8-at dst i (ascii-upper-byte (bytes-get-u8-at src i)) in
+      ascii-upper-into dst src (wrapping-add-i64 i 1)
     else ()
 
   -- | Return an uppercase ASCII copy of a string.
   ascii-upper :: String -> String
   ascii-upper s =
     let src = string-to-bytes s in
-    let n = bytes-len src in
-    let dst = bytes-new n in
+    let n = bytes-len-i64 src in
+    let dst = bytes-new (nat-from-i64 n) in
     let u = ascii-upper-into dst src 0 in
     case string-from-bytes dst of
       Some t -> t
       None -> ""
 
   -- | Check whether a byte is ASCII whitespace or semicolon.
-  is-sep-byte :: Nat -> Bool
-  is-sep-byte b = b == 32 || b == 9 || b == 10 || b == 13 || b == 59
+  is-sep-byte :: U8 -> Bool
+  is-sep-byte b = eq-u8 b 32 || eq-u8 b 9 || eq-u8 b 10 || eq-u8 b 13 || eq-u8 b 59
 
   -- | Check whether a byte is a standalone SQL punctuation token `(`, `)`, `,`, or `=`.
-  is-punct-byte :: Nat -> Bool
-  is-punct-byte b = b == 40 || b == 41 || b == 44 || b == 61
+  is-punct-byte :: U8 -> Bool
+  is-punct-byte b = eq-u8 b 40 || eq-u8 b 41 || eq-u8 b 44 || eq-u8 b 61
 
   -- | Slice `[start, end)` from a byte buffer as UTF-8 text.
-  slice-text :: Bytes -> Nat -> Nat -> String
+  slice-text :: Bytes -> I64 -> I64 -> String
   slice-text b start end =
-    let n = nat-sub-sat end start in
-    let out = bytes-new n in
-    let copied = (if start + n <= bytes-len b then bytes-copy-range out b 0 start n else ()) in
-    case string-from-bytes out of
-      Some s -> s
-      None -> ""
+    if 0 <= start && start <= end && end <= bytes-len-i64 b then
+      let ns = nat-from-i64 start in
+      let ne = nat-from-i64 end in
+      if ne <= bytes-len b && ns <= ne then
+        let n = ne - ns in
+        let out = bytes-new n in
+        let copied = bytes-copy-range out b 0 ns n in
+        case string-from-bytes out of
+          Some s -> s
+          None -> ""
+      else ""
+    else ""
 
   -- | Scan a non-separator, non-punctuation token starting at `i`.
-  scan-word-end :: Bytes -> Nat -> Nat
+  scan-word-end :: Bytes -> I64 -> I64
   scan-word-end b i =
-    if i >= bytes-len b then i
-    else
-      let c = bytes-get b i in
+    if 0 <= i && i < bytes-len-i64 b then
+      let c = bytes-get-u8-at b i in
       if is-sep-byte c || is-punct-byte c then i
-      else scan-word-end b (i + 1)
+      else scan-word-end b (wrapping-add-i64 i 1)
+    else i
 
   -- | Tokenize a SQL statement into words and punctuation tokens `(`, `)`, `,`, `=`.
-  tokenize-go :: Bytes -> Nat -> List String -> List String
+  tokenize-go :: Bytes -> I64 -> List String -> List String
   tokenize-go b i acc =
-    if i >= bytes-len b then reverse acc
-    else
-      let c = bytes-get b i in
-      if is-sep-byte c then tokenize-go b (i + 1) acc
+    if 0 <= i && i < bytes-len-i64 b then
+      let c = bytes-get-u8-at b i in
+      let i1 = wrapping-add-i64 i 1 in
+      if is-sep-byte c then tokenize-go b i1 acc
       else if is-punct-byte c then
-        tokenize-go b (i + 1) (Cons (slice-text b i (i + 1)) acc)
+        tokenize-go b i1 (Cons (slice-text b i i1) acc)
       else
         let end = scan-word-end b i in
         tokenize-go b end (Cons (slice-text b i end) acc)
+    else reverse acc
 
   -- | Tokenize a mini-SQL query string.
   tokenize-sql :: String -> List String
   tokenize-sql q = tokenize-go (string-to-bytes q) 0 Nil
 
   -- | Check whether a token begins with a specific ASCII byte.
-  starts-with-byte :: String -> Nat -> Bool
+  starts-with-byte :: String -> U8 -> Bool
   starts-with-byte s code =
     let b = string-to-bytes s in
-    if bytes-len b > 0 then bytes-get b 0 == code else False
+    if 0 < bytes-len-i64 b then eq-u8 (bytes-get-u8-at b 0) code else False
 
   -- | Drop the first byte of a string.
   drop-first-byte :: String -> String
   drop-first-byte s =
     let b = string-to-bytes s in
-    if bytes-len b > 0 then slice-text b 1 (bytes-len b) else ""
+    let n = bytes-len-i64 b in
+    if 0 < n then slice-text b 1 n else ""
 
   -- | Parse a positive 1-based decimal index after `$` (e.g. `$1` -> `Some 0`).
-  parse-pos-digits :: Bytes -> Nat -> Nat -> Option Nat
+  parse-pos-digits :: Bytes -> I64 -> U64 -> Option U64
   parse-pos-digits b i acc =
-    if i >= bytes-len b then
-      if acc == 0 then None else Some (acc - 1)
-    else
-      let c = bytes-get b i in
-      if c >= 48 && c <= 57 then
-        parse-pos-digits b (i + 1) (acc * 10 + (c - 48))
+    if 0 <= i && i < bytes-len-i64 b then
+      let c = bytes-get-u8-at b i in
+      if ge-u8 c 48 && le-u8 c 57 then
+        let d = u8-to-u64 (wrapping-sub-u8 c 48) in
+        case checked-mul-u64 acc 10 of
+          None -> None
+          Some scaled -> case checked-add-u64 scaled d of
+            None -> None
+            Some next -> parse-pos-digits b (wrapping-add-i64 i 1) next
       else None
+    else if eq-u64 acc 0 then None else Some (wrapping-sub-u64 acc 1)
 
   -- | Look up a named argument by parameter name.
   find-named-arg :: List SqlNamedArg -> String -> Option SqlValue
@@ -1251,19 +1261,19 @@ module Effect.Sql where
       SqlPositional _ -> find-named-arg rest name
 
   -- | Look up the `idx`-th argument (0-based) in the argument list.
-  nth-arg-value :: List SqlNamedArg -> Nat -> Option SqlValue
+  nth-arg-value :: List SqlNamedArg -> U64 -> Option SqlValue
   nth-arg-value args idx = case args of
     Nil -> None
     Cons a rest ->
-      if idx == 0 then Some (sql-arg-value a)
-      else nth-arg-value rest (idx - 1)
+      if eq-u64 idx 0 then Some (sql-arg-value a)
+      else nth-arg-value rest (wrapping-sub-u64 idx 1)
 
   -- | Resolve a placeholder token (`?`, `$N`, `@name`, `:name`) against `args` and current positional cursor.
-  resolve-placeholder :: String -> List SqlNamedArg -> Nat -> Result SqlError (SqlValue, Nat)
+  resolve-placeholder :: String -> List SqlNamedArg -> U64 -> Result SqlError (SqlValue, U64)
   resolve-placeholder tok args pos =
     if tok == "?" then
       case nth-arg-value args pos of
-        Some v -> Ok (v, pos + 1)
+        Some v -> Ok (v, wrapping-add-u64 pos 1)
         None -> Err (SqlErrDriver "missing positional parameter")
     else if starts-with-byte tok 64 || starts-with-byte tok 58 then
       let name = drop-first-byte tok in
@@ -1428,11 +1438,11 @@ module Effect.Sql where
         else Err (SqlErrDriver (string-concat "unsupported SQL statement: " query))
 
   -- | Count placeholder tokens in a parsed command for `driver-stmt-num-input`.
-  cmd-num-input :: MemCmd -> Int
+  cmd-num-input :: MemCmd -> I64
   cmd-num-input cmd = case cmd of
     CmdCreateTable _ _ -> 0
     CmdDropTable _ -> 0
-    CmdInsert _ phs -> if is-empty phs then -1 else length phs
+    CmdInsert _ phs -> if is-empty phs then -1 else u64-to-i64-clamped (list-len-u64 phs 0)
     CmdSelect _ _ wh -> case wh of
       None -> 0
       Some _ -> 1
@@ -1448,7 +1458,7 @@ module Effect.Sql where
     CmdFail -> 0
 
   -- | Resolve a list of placeholder tokens into `MemVal` cells.
-  resolve-placeholders :: List String -> List SqlNamedArg -> Nat -> List MemVal -> Result SqlError (List MemVal)
+  resolve-placeholders :: List String -> List SqlNamedArg -> U64 -> List MemVal -> Result SqlError (List MemVal)
   resolve-placeholders phs args pos acc = case phs of
     Nil -> Ok (reverse acc)
     Cons ph rest -> case resolve-placeholder ph args pos of
@@ -1484,27 +1494,27 @@ module Effect.Sql where
         else remove-table rest name (Cons t acc)
 
   -- | Find the zero-based index of a column byte-name in a table's column list.
-  find-mem-col-idx :: List (List U8) -> List U8 -> Nat -> Option Nat
+  find-mem-col-idx :: List (List U8) -> List U8 -> U64 -> Option U64
   find-mem-col-idx cols name idx = case cols of
     Nil -> None
-    Cons c rest -> if u8-list-eq c name then Some idx else find-mem-col-idx rest name (idx + 1)
+    Cons c rest -> if u8-list-eq c name then Some idx else find-mem-col-idx rest name (wrapping-add-u64 idx 1)
 
   -- | Get the `idx`-th `MemVal` in a row.
-  nth-mem-val :: List MemVal -> Nat -> Option MemVal
+  nth-mem-val :: List MemVal -> U64 -> Option MemVal
   nth-mem-val vals idx = case vals of
     Nil -> None
-    Cons v rest -> if idx == 0 then Some v else nth-mem-val rest (idx - 1)
+    Cons v rest -> if eq-u64 idx 0 then Some v else nth-mem-val rest (wrapping-sub-u64 idx 1)
 
   -- | Update the `idx`-th `MemVal` in a row.
-  set-mem-val :: List MemVal -> Nat -> MemVal -> List MemVal -> List MemVal
+  set-mem-val :: List MemVal -> U64 -> MemVal -> List MemVal -> List MemVal
   set-mem-val vals idx new-v acc = case vals of
     Nil -> reverse acc
     Cons v rest ->
-      if idx == 0 then reverse acc <> Cons new-v rest
-      else set-mem-val rest (idx - 1) new-v (Cons v acc)
+      if eq-u64 idx 0 then reverse acc <> Cons new-v rest
+      else set-mem-val rest (wrapping-sub-u64 idx 1) new-v (Cons v acc)
 
   -- | Filter rows by optional `(column-index, expected-value)`.
-  filter-mem-rows :: List (List MemVal) -> Option (Nat, MemVal) -> List (List MemVal) -> List (List MemVal)
+  filter-mem-rows :: List (List MemVal) -> Option (U64, MemVal) -> List (List MemVal) -> List (List MemVal)
   filter-mem-rows rows pred acc = case rows of
     Nil -> reverse acc
     Cons r rest ->
@@ -1517,7 +1527,7 @@ module Effect.Sql where
       filter-mem-rows rest pred (if keep then Cons r acc else acc)
 
   -- | Project selected column indices from one row.
-  project-row :: List MemVal -> List Nat -> List MemVal -> List MemVal
+  project-row :: List MemVal -> List U64 -> List MemVal -> List MemVal
   project-row row idxs acc = case idxs of
     Nil -> reverse acc
     Cons i rest ->
@@ -1527,7 +1537,7 @@ module Effect.Sql where
       project-row row rest (Cons v acc)
 
   -- | Resolve requested column names into zero-based column indices.
-  resolve-col-idxs :: List (List U8) -> List String -> List Nat -> Result SqlError (List Nat)
+  resolve-col-idxs :: List (List U8) -> List String -> List U64 -> Result SqlError (List U64)
   resolve-col-idxs table-cols req acc = case req of
     Nil -> Ok (reverse acc)
     Cons name rest -> case find-mem-col-idx table-cols (str-to-u8s name) 0 of
@@ -1535,7 +1545,7 @@ module Effect.Sql where
       None -> Err (SqlErrDriver (string-concat "unknown column: " name))
 
   -- | Update matching rows in a table, returning updated rows and affected row count.
-  update-mem-rows :: List (List MemVal) -> Nat -> MemVal -> Option (Nat, MemVal) -> List (List MemVal) -> I64 -> (List (List MemVal), I64)
+  update-mem-rows :: List (List MemVal) -> U64 -> MemVal -> Option (U64, MemVal) -> List (List MemVal) -> I64 -> (List (List MemVal), I64)
   update-mem-rows rows set-idx new-v pred acc count = case rows of
     Nil -> (reverse acc, count)
     Cons r rest ->
@@ -1551,7 +1561,7 @@ module Effect.Sql where
         update-mem-rows rest set-idx new-v pred (Cons r acc) count
 
   -- | Delete matching rows in a table, returning remaining rows and deleted row count.
-  delete-mem-rows :: List (List MemVal) -> Option (Nat, MemVal) -> List (List MemVal) -> I64 -> (List (List MemVal), I64)
+  delete-mem-rows :: List (List MemVal) -> Option (U64, MemVal) -> List (List MemVal) -> I64 -> (List (List MemVal), I64)
   delete-mem-rows rows pred acc count = case rows of
     Nil -> (reverse acc, count)
     Cons r rest ->
@@ -1565,7 +1575,7 @@ module Effect.Sql where
       else delete-mem-rows rest pred (Cons r acc) count
 
   -- | Resolve an optional WHERE clause against a table's column list and query arguments.
-  resolve-where-pred :: List (List U8) -> Option (String, String) -> List SqlNamedArg -> Nat -> Result SqlError (Option (Nat, MemVal))
+  resolve-where-pred :: List (List U8) -> Option (String, String) -> List SqlNamedArg -> U64 -> Result SqlError (Option (U64, MemVal))
   resolve-where-pred cols wh args pos = case wh of
     None -> Ok None
     Some pair -> case pair of
@@ -1603,7 +1613,7 @@ module Effect.Sql where
             case resolved of
               Err e -> Err e
               Ok vals ->
-                if list-length vals /= list-length cols then
+                if ne-u64 (list-len-u64 vals 0) (list-len-u64 cols 0) then
                   Err (SqlErrDriver "column count does not match value count")
                 else
                   let updated = MkMemTable tn cols (rows <> [vals]) (wrapping-add-i64 next-id 1) in
@@ -1644,7 +1654,7 @@ module Effect.Sql where
     _ -> Err (SqlErrDriver "statement does not support exec")
 
   -- | Infer a database type name for a column from the first non-null cell in result rows.
-  infer-col-type-name :: List (List SqlValue) -> Nat -> String
+  infer-col-type-name :: List (List SqlValue) -> U64 -> String
   infer-col-type-name rows idx = case rows of
     Nil -> "ANY"
     Cons r rest -> case nth-value-sql r idx of
@@ -1653,19 +1663,19 @@ module Effect.Sql where
       Some v -> sql-value-type-name v
 
   -- | Look up the `idx`-th `SqlValue` in a list.
-  nth-value-sql :: List SqlValue -> Nat -> Option SqlValue
+  nth-value-sql :: List SqlValue -> U64 -> Option SqlValue
   nth-value-sql xs idx = case xs of
     Nil -> None
-    Cons x rest -> if idx == 0 then Some x else nth-value-sql rest (idx - 1)
+    Cons x rest -> if eq-u64 idx 0 then Some x else nth-value-sql rest (wrapping-sub-u64 idx 1)
 
   -- | Build `SqlColumnType` metadata for result columns.
-  build-col-types :: List String -> List (List SqlValue) -> Nat -> List SqlColumnType -> List SqlColumnType
+  build-col-types :: List String -> List (List SqlValue) -> U64 -> List SqlColumnType -> List SqlColumnType
   build-col-types cols rows idx acc = case cols of
     Nil -> reverse acc
     Cons name rest ->
       let tname = infer-col-type-name rows idx in
       let ct = sql-column-type name tname (Some True) None None None in
-      build-col-types rest rows (idx + 1) (Cons ct acc)
+      build-col-types rest rows (wrapping-add-u64 idx 1) (Cons ct acc)
 
   -- | Execute a read-only query command against a snapshot of tables.
   apply-mem-query :: List MemTable -> MemCmd -> List SqlNamedArg -> Result SqlError (List String, List SqlColumnType, List (List SqlValue))
@@ -1680,7 +1690,7 @@ module Effect.Sql where
               Err e -> Err e
               Ok pred ->
                 let matched = filter-mem-rows rows pred Nil in
-                let cnt = nat-to-i64-clamped (list-length matched) in
+                let cnt = u64-to-i64-clamped (list-len-u64 matched 0) in
                 let ct = sql-column-type "count" "INT" (Some False) None None None in
                 Ok (["count"], [ct], [[SqlInt cnt]])
     CmdSelect name req-cols wh ->
