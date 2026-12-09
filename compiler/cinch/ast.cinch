@@ -177,6 +177,64 @@ is-operator-code n =
   else if n == 126 then True
   else False
 
+-- ------------------------------------------------------------------ meta
+
+-- A relational metaprogramming declaration: the irreducible primitives
+-- of the convergent relational engine. Each node carries what a later
+-- pass consumes: the table's columns, the lattice's parameters and cell
+-- type, the attribute's parameters/payload/targets, a rule's optional
+-- signature and body, a lint's body, an inline test's name and body, a
+-- compile-time function's signature or equation, a fact's table and
+-- payload, a `use meta` module with its arguments, and a snapshot's
+-- options, destination table and source.
+data MetaDecl
+  | MetaTable: Span -> String -> List (String, TypeExpr) -> MetaDecl
+  | MetaLattice: Span -> String -> List TypeParam -> TypeExpr -> MetaDecl
+  | MetaAttr: Span -> String -> List TypeParam -> Option TypeExpr -> List String -> MetaDecl
+  | MetaRule: Span -> Bool -> String -> Option TypeExpr -> Expr -> MetaDecl
+  | MetaLint: Span -> Bool -> String -> Expr -> MetaDecl
+  | MetaTest: Span -> String -> Expr -> MetaDecl
+  | MetaFnSig: Span -> String -> TypeExpr -> MetaDecl
+  | MetaFnEq: Span -> String -> List Pat -> Expr -> MetaDecl
+  | MetaFact: Span -> Bool -> String -> FactPayload -> MetaDecl
+  | MetaUse: Span -> String -> List Expr -> Option String -> MetaDecl
+  | MetaSnapshot: Span -> String -> List (String, Expr) -> Option String -> Option Expr -> MetaDecl
+
+-- A fact's payload: a set-table row's field initializers, or a lattice
+-- cell's keys and value.
+data FactPayload
+  | FactRow: List (String, Expr) -> FactPayload
+  | FactCell: List Expr -> Expr -> FactPayload
+
+meta-decl-span: MetaDecl -> Span
+meta-decl-span d = case d of
+  MetaTable s n fields -> s
+  MetaLattice s n params ty -> s
+  MetaAttr s n params payload targets -> s
+  MetaRule s scoped n ty body -> s
+  MetaLint s scoped n body -> s
+  MetaTest s n body -> s
+  MetaFnSig s n ty -> s
+  MetaFnEq s n pats body -> s
+  MetaFact s scoped table payload -> s
+  MetaUse s path args alias -> s
+  MetaSnapshot s n options table source -> s
+
+-- A meta declaration's name, where it registers one.
+meta-decl-name: MetaDecl -> Option String
+meta-decl-name d = case d of
+  MetaTable s n fields -> Some n
+  MetaLattice s n params ty -> Some n
+  MetaAttr s n params payload targets -> Some n
+  MetaRule s scoped n ty body -> Some n
+  MetaLint s scoped n body -> Some n
+  MetaTest s n body -> None
+  MetaFnSig s n ty -> Some n
+  MetaFnEq s n pats body -> Some n
+  MetaFact s scoped table payload -> None
+  MetaUse s path args alias -> None
+  MetaSnapshot s n options table source -> Some n
+
 -- ------------------------------------------------------------------ types
 
 data TypeExpr
@@ -750,6 +808,10 @@ data Decl
   -- `extend Target | ctors ...`: constructor additions to an open data
   -- type.
   | DExtend: Span -> String -> List (String, TypeExpr) -> Decl
+  -- A relational metaprogramming declaration (`meta table`, `meta
+  -- lattice`, `meta attr`, `meta rule`, `meta lint`, `meta test`,
+  -- `meta fn`, `fact`, `use meta`, `snapshot`).
+  | DMeta: Span -> MetaDecl -> Decl
   | DDataInstance: Span -> String -> TypeExpr -> List (String, TypeExpr) -> Decl
   | DOpaque: Span -> String -> List TypeParam -> TypeExpr -> Decl
   | DRefine: Span -> String -> List TypeParam -> TypeParam -> TypeExpr -> Decl
@@ -959,6 +1021,7 @@ decl-span d = case d of
   DDataFamily s n params -> s
   DOpenData s n scope params ctors -> s
   DExtend s target ctors -> s
+  DMeta s decl -> s
   DDataInstance s fam args ctors -> s
   DOpaque s n params kind -> s
   DRefine s n params binder predicate -> s
@@ -1029,6 +1092,7 @@ decl-name d = case d of
   DDataFamily s n params -> Some n
   DOpenData s n scope params ctors -> Some n
   DExtend s target ctors -> None
+  DMeta s decl -> meta-decl-name decl
   DDataInstance s fam args ctors -> None
   DOpaque s n params kind -> Some n
   DRefine s n params binder predicate -> Some n

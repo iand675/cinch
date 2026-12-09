@@ -254,11 +254,27 @@ header-decls toks src fix acc = case toks of
     TPunct p | (p == ";") -> header-decls rest src fix acc
     TPunct p | (p == "}") -> POk (reverse acc) rest
     TEOF -> POk (reverse acc) toks
-    TVar name | (name /= "when") && not (is-operator-name name) -> header-decls (skip-header-body rest 0) src fix acc
+    TVar name | (name /= "when") && not (is-operator-name name) ->
+      if is-meta-head name then
+        (case parse-decl-recover toks src fix of
+          POk d tail -> header-decls tail src fix (d : acc)
+          PBad -> POk (reverse acc) toks)
+      else header-decls (skip-header-body rest 0) src fix acc
+    TWord name -> (case parse-decl-recover toks src fix of
+      POk d tail -> header-decls tail src fix (d : acc)
+      PBad -> POk (reverse acc) toks)
     TAttr text -> decls-loop toks src fix acc
     other -> (case parse-decl-recover toks src fix of
       POk d tail -> header-decls tail src fix (d : acc)
       PBad -> POk (reverse acc) toks)
+
+-- The contextual heads whose declarations the prescan must build rather
+-- than skip: a meta form carries no fixity, but its body is a term the
+-- second pass reads, so it is parsed here like any other declaration.
+is-meta-head: String -> Bool
+is-meta-head name = name == "open" || name == "extend" || name == "use"
+  || name == "snapshot" || name == "scoped" || name == "machine" || name == "refines"
+  || name == "static" || name == "prop" || name == "unsafe" || name == "axiom"
 
 skip-header-body: List LToken -> Nat -> List LToken
 skip-header-body toks depth = case toks of

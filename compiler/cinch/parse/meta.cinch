@@ -1,0 +1,500 @@
+-- The relational metaprogramming declarations: `meta table`,
+-- `meta lattice`, `meta attr`, `meta rule`, `meta lint`, `meta test`,
+-- `meta fn`, `fact`, `scoped`, `use meta`, and `snapshot`.
+--
+-- These are the irreducible primitives of the convergent relational
+-- engine. The surface keeps every word that names a construct
+-- contextual (`table`, `lattice`, `attr`, `rule`, `lint`, `test`,
+-- `scoped`, `snapshot`, `into`), so a program may still use them as
+-- ordinary identifiers; only the position after `meta` or `fact` reads
+-- them as keywords.
+--
+-- A declaration's body is an expression, so a rule, lint or test body
+-- reuses the term grammar. The table and lattice cell types reuse the
+-- type grammar. Nothing here checks: the checker consumes these nodes.
+
+import cinch/ast
+import cinch/report
+import text/lex (Span, span-start, span-end, span-line, span-col, Token, TVar, TCon, TOp, TInt, TStr
+  , TWord, TPunct, TAttr, TInnerAttr, TColon, TQualSlash, TProjDot, TOpticDot, TLArrowOpt
+  , TPrimFrag, TTickName, TTickType, TEOF, LToken, lt-virtual, lt-token)
+import data/bool
+import data/bytes
+import data/char
+import data/list
+import data/nat
+import data/option (Option, None, Some)
+import data/string
+import algebra/semigroup
+import cinch/parse/type (PBad, POk, Ps, bytes-to-string, is-colon-t, is-punct-t, is-qual-slash-t
+  , parse-path, parse-type, parse-type-app, parse-type-atom, sp-of, starts-type-atom)
+import cinch/parse/token (Fix, drop-toks, is-word-t, list-start-span, run-span, slice-src)
+import cinch/parse/pattern (expect-colon-t, expect-punct-t, expect-word-t, parse-pat, parse-value-name)
+import cinch/parse/expr (parse-ctor-name, parse-expr)
+
+export parse-fact-decl, parse-meta-decl, parse-meta-dispatch, parse-snapshot-decl, parse-use-meta
+
+-- ------------------------------------------------------------------
+-- Small helpers.
+-- ------------------------------------------------------------------
+
+is-var-word: Token -> String -> Bool
+is-var-word t s = case t of
+  TVar x -> x == s
+  _ -> False
+
+is-con-word: Token -> String -> Bool
+is-con-word t s = case t of
+  TCon x -> x == s
+  _ -> False
+
+-- A constructor-or-variable name, as a table or lattice name.
+meta-name: List LToken -> Ps String
+meta-name toks = case toks of
+  t : rest -> case lt-token t of
+    TCon s -> POk s rest
+    TVar s -> if s == "_" then PBad else POk s rest
+    _ -> PBad
+  [] -> PBad
+
+-- A table's columns: `{ name: T, name: T }`.
+parse-meta-fields: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+parse-meta-fields toks src acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "{" then meta-fields-loop rest src acc
+    else PBad
+  [] -> PBad
+
+meta-fields-loop: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+meta-fields-loop toks src acc = case toks of
+  t : rest -> case lt-token t of
+    TPunct p ->
+      if p == ";" || p == "," then meta-fields-loop rest src acc
+      else if p == "}" then POk (reverse acc) rest
+      else meta-field-step toks src acc
+    TEOF -> POk (reverse acc) toks
+    _ -> meta-field-step toks src acc
+  [] -> POk (reverse acc) []
+
+meta-field-step: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+meta-field-step toks src acc = case parse-value-name toks of
+  POk name rest -> case rest of
+    colon : rest2 | is-colon-t (lt-token colon) -> case parse-type rest2 src of
+      POk ty tail -> meta-fields-loop tail src ((name, ty) : acc)
+      PBad -> PBad
+    other -> PBad
+  PBad -> PBad
+
+-- `(p: T, q: T)`: a meta declaration's parameters.
+parse-meta-params: List LToken -> Bytes -> List TypeParam -> Ps (List TypeParam)
+parse-meta-params toks src acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "(" then meta-params-loop rest src acc
+    else POk (reverse acc) toks
+  [] -> POk (reverse acc) []
+
+meta-params-loop: List LToken -> Bytes -> List TypeParam -> Ps (List TypeParam)
+meta-params-loop toks src acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) ")" then POk (reverse acc) rest
+    else if is-punct-t (lt-token t) "," then meta-params-loop rest src acc
+    else case parse-value-name toks of
+      POk name rest1 -> case rest1 of
+        colon : rest2 | is-colon-t (lt-token colon) -> case parse-type rest2 src of
+          POk ty tail -> meta-params-loop tail src ((TypeParam (sp-of t) name (Some ty) False) : acc)
+          PBad -> PBad
+        other -> meta-params-loop other src ((TypeParam (sp-of t) name None False) : acc)
+      PBad -> PBad
+  [] -> POk (reverse acc) []
+
+-- `on Function, Type`: the declaration kinds an attribute applies to.
+parse-attr-targets: List LToken -> List String -> Ps (List String)
+parse-attr-targets toks acc = case toks of
+  t : rest ->
+    if is-var-word (lt-token t) "on" then attr-targets-loop rest acc
+    else POk (reverse acc) toks
+  [] -> POk (reverse acc) []
+
+attr-targets-loop: List LToken -> List String -> Ps (List String)
+attr-targets-loop toks acc = case toks of
+  t : rest -> case lt-token t of
+    TCon name -> attr-targets-tail rest (name : acc)
+    TVar name -> if name == "_" then PBad else attr-targets-tail rest (name : acc)
+    _ -> POk (reverse acc) toks
+  [] -> POk (reverse acc) []
+
+attr-targets-tail: List LToken -> List String -> Ps (List String)
+attr-targets-tail toks acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "," then attr-targets-loop rest acc
+    else POk (reverse acc) toks
+  [] -> POk (reverse acc) []
+
+-- A `meta` body expression: `= e`.
+meta-body: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+meta-body toks src fix = case toks of
+  eq : rest | is-punct-t (lt-token eq) "=" -> parse-expr rest src fix
+  other -> PBad
+  [] -> PBad
+
+-- ------------------------------------------------------------------
+-- `meta ...`.
+-- ------------------------------------------------------------------
+
+-- The declaration after `meta` (and an optional `scoped`). The word that
+-- follows selects the form; an unrecognized word means a compile-time
+-- function whose name is that word.
+parse-meta-decl: Span -> Bool -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+parse-meta-decl sp scoped toks src fix = case toks of
+  t : rest -> case lt-token t of
+    TVar w ->
+      if w == "table" then meta-table sp rest src
+      else if w == "lattice" then meta-lattice sp rest src
+      else if w == "attr" then meta-attr sp rest src
+      else if w == "rule" then meta-rule sp scoped rest src fix
+      else if w == "lint" then meta-lint sp scoped rest src fix
+      else if w == "test" then meta-test sp rest src fix
+      else meta-fn sp rest src fix
+    TCon w -> meta-fn-named sp (TCon w) toks src fix
+    _ -> PBad
+  [] -> PBad
+
+-- `meta table Name = { fields }`.
+meta-table: Span -> List LToken -> Bytes -> Ps Decl
+meta-table sp toks src = case meta-name toks of
+  POk name rest1 -> case rest1 of
+    eq : rest2 | is-punct-t (lt-token eq) "=" -> case parse-meta-fields rest2 src [] of
+      POk fields tail -> POk (DMeta sp (MetaTable sp name fields)) tail
+      PBad -> PBad
+    other -> PBad
+  PBad -> PBad
+
+-- `meta lattice Name (params): CellType`.
+meta-lattice: Span -> List LToken -> Bytes -> Ps Decl
+meta-lattice sp toks src = case meta-name toks of
+  POk name rest1 -> case parse-meta-params rest1 src [] of
+    POk params rest2 -> case rest2 of
+      colon : rest3 | is-colon-t (lt-token colon) -> case parse-type rest3 src of
+        POk ty tail -> POk (DMeta sp (MetaLattice sp name params ty)) tail
+        PBad -> PBad
+      other -> PBad
+    PBad -> PBad
+  PBad -> PBad
+
+-- `meta attr name (params) [: Payload] [on Targets]`.
+meta-attr: Span -> List LToken -> Bytes -> Ps Decl
+meta-attr sp toks src = case parse-value-name toks of
+  POk name rest1 -> case parse-meta-params rest1 src [] of
+    POk params rest2 -> case rest2 of
+      colon : rest3 | is-colon-t (lt-token colon) -> case parse-type rest3 src of
+        POk payload rest4 -> case parse-attr-targets rest4 [] of
+          POk targets tail -> POk (DMeta sp (MetaAttr sp name params (Some payload) targets)) tail
+          PBad -> PBad
+        PBad -> PBad
+      other -> case parse-attr-targets other [] of
+        POk targets tail -> POk (DMeta sp (MetaAttr sp name params None targets)) tail
+        PBad -> PBad
+    PBad -> PBad
+  PBad -> PBad
+
+-- `meta rule name [: Type] = body`.
+meta-rule: Span -> Bool -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+meta-rule sp scoped toks src fix = case parse-value-name toks of
+  POk name rest1 -> case rest1 of
+    colon : rest2 | is-colon-t (lt-token colon) -> case parse-type rest2 src of
+      POk ty rest3 -> case meta-body rest3 src fix of
+        POk body tail -> POk (DMeta sp (MetaRule sp scoped name (Some ty) body)) tail
+        PBad -> PBad
+      PBad -> PBad
+    other -> case meta-body other src fix of
+      POk body tail -> POk (DMeta sp (MetaRule sp scoped name None body)) tail
+      PBad -> PBad
+    [] -> PBad
+  PBad -> PBad
+
+-- `meta lint name = body`.
+meta-lint: Span -> Bool -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+meta-lint sp scoped toks src fix = case parse-value-name toks of
+  POk name rest1 -> case meta-body rest1 src fix of
+    POk body tail -> POk (DMeta sp (MetaLint sp scoped name body)) tail
+    PBad -> PBad
+  PBad -> PBad
+
+-- `meta test "name" = body`.
+meta-test: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+meta-test sp toks src fix = case toks of
+  t : rest -> case lt-token t of
+    TStr b -> case meta-body rest src fix of
+      POk body tail -> POk (DMeta sp (MetaTest sp (bytes-to-string b) body)) tail
+      PBad -> PBad
+    _ -> PBad
+  [] -> PBad
+
+-- `meta name: Type` or `meta name pats = body`: a compile-time function.
+meta-fn: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+meta-fn sp toks src fix = case meta-name toks of
+  POk name rest1 -> case rest1 of
+    colon : rest2 | is-colon-t (lt-token colon) -> case parse-type rest2 src of
+      POk ty tail -> POk (DMeta sp (MetaFnSig sp name ty)) tail
+      PBad -> PBad
+    other -> meta-fn-equation sp name other src fix
+  PBad -> PBad
+
+meta-fn-named: Span -> Token -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+meta-fn-named sp tok toks src fix = case lt-token tok of
+  TCon name -> case toks of
+    colon : rest | is-colon-t (lt-token colon) -> case parse-type rest src of
+      POk ty tail -> POk (DMeta sp (MetaFnSig sp name ty)) tail
+      PBad -> PBad
+    other -> meta-fn-equation sp name other src fix
+  other -> PBad
+
+meta-fn-equation: Span -> String -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+meta-fn-equation sp name toks src fix = case parse-pats toks src [] of
+  POk pats rest -> case meta-body rest src fix of
+    POk body tail -> POk (DMeta sp (MetaFnEq sp name pats body)) tail
+    PBad -> PBad
+  PBad -> PBad
+
+-- ------------------------------------------------------------------
+-- `fact`.
+-- ------------------------------------------------------------------
+
+-- `fact Table { fields }` (a set-table row) or `fact Lattice keys = v`
+-- (a lattice cell).
+parse-fact-decl: Span -> Bool -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+parse-fact-decl sp scoped toks src fix = case parse-table-ref toks of
+  POk table rest1 -> fact-payload sp scoped table rest1 src fix
+  PBad -> PBad
+
+fact-payload: Span -> Bool -> String -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+fact-payload sp scoped table toks src fix = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "{" then
+      (case parse-fact-row rest src fix [] of
+        POk fields tail -> POk (DMeta sp (MetaFact sp scoped table (FactRow fields))) tail
+        PBad -> PBad)
+    else fact-cell sp scoped table toks src fix []
+  [] -> PBad
+
+-- A fact row's initializers: `name = e, name = e`.
+parse-fact-row: List LToken -> Bytes -> List (String, Fix) -> List (String, Expr) -> Ps (List (String, Expr))
+parse-fact-row toks src fix acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "}" then POk (reverse acc) rest
+    else if is-punct-t (lt-token t) "," then parse-fact-row rest src fix acc
+    else case parse-value-name toks of
+      POk name rest1 -> case rest1 of
+        eq : rest2 | is-punct-t (lt-token eq) "=" -> case parse-expr rest2 src fix of
+          POk value tail -> parse-fact-row tail src fix ((name, value) : acc)
+          PBad -> PBad
+        other -> PBad
+      PBad -> PBad
+  [] -> PBad
+
+-- A lattice cell: key atoms up to `=`, then the value expression.
+fact-cell: Span -> Bool -> String -> List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps Decl
+fact-cell sp scoped table toks src fix keys = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "=" then
+      (case parse-expr rest src fix of
+        POk value tail -> POk (DMeta sp (MetaFact sp scoped table (FactCell (reverse keys) value))) tail
+        PBad -> PBad)
+    else (case parse-atom-for-key toks src fix of
+      POk key tail -> fact-cell sp scoped table tail src fix (key : keys)
+      PBad -> PBad)
+  [] -> PBad
+
+parse-atom-for-key: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+parse-atom-for-key toks src fix = case toks of
+  t : rest -> case lt-token t of
+    TTickName name -> POk (ELitSym (sp-of t) name) rest
+    TTickType name -> POk (EUnmodeled (sp-of t) "a type name quote in a lattice key") rest
+    TStr b -> POk (ELitStr (sp-of t) (bytes-to-string b)) rest
+    TInt s -> POk (ELitInt (sp-of t) s) rest
+    TCon s -> POk (ECon (sp-of t) s (EArgsEnd (sp-of t))) rest
+    TVar s -> POk (EVar (sp-of t) s) rest
+    TWord s -> POk (EVar (sp-of t) s) rest
+    _ -> PBad
+  [] -> PBad
+
+-- A table reference: `Table`, `module/Table`, `local/Table`,
+-- `package/Table`, `world/Table`.
+parse-table-ref: List LToken -> Ps String
+parse-table-ref toks = case toks of
+  t : rest -> case lt-token t of
+    TCon s -> table-ref-more rest [s]
+    TVar s -> table-ref-more rest [s]
+    TWord s -> table-ref-more rest [s]
+    _ -> PBad
+  [] -> PBad
+
+table-ref-more: List LToken -> List String -> Ps String
+table-ref-more toks acc = case toks of
+  t : rest ->
+    if is-qual-slash-t (lt-token t) then
+      (case rest of
+        seg : more -> case lt-token seg of
+          TCon s -> table-ref-more more (s : acc)
+          TVar s -> table-ref-more more (s : acc)
+          TWord s -> table-ref-more more (s : acc)
+          _ -> POk (join-table acc) toks
+        [] -> POk (join-table acc) toks)
+    else POk (join-table acc) toks
+  [] -> POk (join-table acc) []
+
+join-table: List String -> String
+join-table rev = string-concat-all (table-segments (reverse rev) True)
+
+table-segments: List String -> Bool -> List String
+table-segments segs first = case segs of
+  [] -> []
+  s : more -> if first then s : (table-segments more False) else "/" : s : (table-segments more False)
+
+-- ------------------------------------------------------------------
+-- `use meta` and `snapshot`.
+-- ------------------------------------------------------------------
+
+-- `use meta module/path [(args)] [as alias]`.
+parse-use-meta: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+parse-use-meta sp toks src fix = case toks of
+  kw : rest ->
+    if is-var-word (lt-token kw) "meta" then
+      (case parse-path rest of
+        POk path rest2 -> use-meta-args sp path rest2 src fix
+        PBad -> PBad)
+    else PBad
+  [] -> PBad
+
+use-meta-args: Span -> String -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+use-meta-args sp path toks src fix = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "(" then
+      (case parse-arg-list rest src fix [] of
+        POk args rest2 -> use-meta-alias sp path args rest2
+        PBad -> PBad)
+    else use-meta-alias sp path [] toks
+  [] -> POk (DMeta sp (MetaUse sp path [] None)) []
+
+use-meta-alias: Span -> String -> List Expr -> List LToken -> Ps Decl
+use-meta-alias sp path args toks = case toks of
+  t : rest ->
+    if is-var-word (lt-token t) "as" then
+      (case parse-value-name rest of
+        POk alias tail -> POk (DMeta sp (MetaUse sp path args (Some alias))) tail
+        PBad -> PBad)
+    else POk (DMeta sp (MetaUse sp path args None)) toks
+  [] -> POk (DMeta sp (MetaUse sp path args None)) []
+
+parse-arg-list: List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps (List Expr)
+parse-arg-list toks src fix acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) ")" then POk (reverse acc) rest
+    else if is-punct-t (lt-token t) "," then parse-arg-list rest src fix acc
+    else case parse-expr toks src fix of
+      POk arg tail -> parse-arg-list tail src fix (arg : acc)
+      PBad -> PBad
+  [] -> PBad
+
+-- `snapshot name [(options)] [into Table | : Table] [= source]`.
+parse-snapshot-decl: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+parse-snapshot-decl sp toks src fix = case toks of
+  t : rest -> case lt-token t of
+    TStr b -> snapshot-options sp (bytes-to-string b) rest src fix
+    _ -> case parse-value-name toks of
+      POk name rest1 -> snapshot-options sp name rest1 src fix
+      PBad -> PBad
+  [] -> PBad
+
+snapshot-options: Span -> String -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+snapshot-options sp name toks src fix = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "(" then
+      (case parse-option-list rest src fix [] of
+        POk options rest2 -> snapshot-table sp name options rest2 src fix
+        PBad -> PBad)
+    else snapshot-table sp name [] toks src fix
+  [] -> POk (DMeta sp (MetaSnapshot sp name [] None None)) []
+
+parse-option-list: List LToken -> Bytes -> List (String, Fix) -> List (String, Expr) -> Ps (List (String, Expr))
+parse-option-list toks src fix acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) ")" then POk (reverse acc) rest
+    else if is-punct-t (lt-token t) "," then parse-option-list rest src fix acc
+    else case parse-value-name toks of
+      POk key rest1 -> case rest1 of
+        eq : rest2 | is-punct-t (lt-token eq) "=" -> case parse-expr rest2 src fix of
+          POk value tail -> parse-option-list tail src fix ((key, value) : acc)
+          PBad -> PBad
+        other -> PBad
+      PBad -> PBad
+  [] -> PBad
+
+snapshot-table: Span -> String -> List (String, Expr) -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+snapshot-table sp name options toks src fix = case toks of
+  t : rest ->
+    if is-var-word (lt-token t) "into" then
+      (case parse-table-ref rest of
+        POk table rest2 -> snapshot-source sp name options (Some table) rest2 src fix
+        PBad -> PBad)
+    else if is-colon-t (lt-token t) then
+      (case parse-table-ref rest of
+        POk table rest2 -> snapshot-source sp name options (Some table) rest2 src fix
+        PBad -> PBad)
+    else snapshot-source sp name options None toks src fix
+  [] -> POk (DMeta sp (MetaSnapshot sp name options None None)) []
+
+snapshot-source: Span -> String -> List (String, Expr) -> Option String -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+snapshot-source sp name options table toks src fix = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "=" then
+      (case parse-expr rest src fix of
+        POk source tail -> POk (DMeta sp (MetaSnapshot sp name options table (Some source))) tail
+        PBad -> PBad)
+    else POk (DMeta sp (MetaSnapshot sp name options table None)) toks
+  [] -> POk (DMeta sp (MetaSnapshot sp name options table None)) []
+
+-- ------------------------------------------------------------------
+-- The dispatch the declaration loop calls.
+-- ------------------------------------------------------------------
+
+-- The declaration after a `meta`, `fact`, `scoped`, `use` or `snapshot`
+-- word. `word` is that word's spelling; `sp` is its span.
+parse-meta-dispatch: Span -> String -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+parse-meta-dispatch sp word toks src fix =
+  if word == "meta" then parse-meta-decl sp False toks src fix
+  else if word == "fact" then parse-fact-decl sp False toks src fix
+  else if word == "scoped" then
+    (case toks of
+      t : rest -> case lt-token t of
+        TVar w -> if w == "meta" then parse-meta-decl (sp-of t) True rest src fix
+          else if w == "fact" then parse-fact-decl (sp-of t) True rest src fix
+          else PBad
+        _ -> PBad
+      [] -> PBad)
+  else if word == "use" then parse-use-meta sp toks src fix
+  else if word == "snapshot" then parse-snapshot-decl sp toks src fix
+  else PBad
+
+-- The patterns of a compile-time function's equation, as the ordinary
+-- pattern grammar reads them.
+parse-pats: List LToken -> Bytes -> List Pat -> Ps (List Pat)
+parse-pats toks src acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "=" then POk (reverse acc) toks
+    else (case parse-pat toks src of
+      POk pat tail -> if same-shape toks tail then parse-pats tail src (pat : acc) else POk (reverse acc) toks
+      PBad -> POk (reverse acc) toks)
+  [] -> POk (reverse acc) []
+
+-- Did the pattern parse consume anything? A failed or empty parse ends
+-- the pattern list.
+same-shape: List LToken -> List LToken -> Bool
+same-shape before after = not (same-length before after)
+
+same-length: List LToken -> List LToken -> Bool
+same-length a b = case a of
+  [] -> (case b of [] -> True; y : ys -> False)
+  x : xs -> case b of
+    [] -> False
+    y : ys -> same-length xs ys

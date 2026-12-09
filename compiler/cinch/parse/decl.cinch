@@ -30,6 +30,7 @@ import cinch/parse/expr (prim-word)
 import cinch/parse/pragma (derive-marker-owner, hiding-items, import-alias, import-hiding-tail, import-items, import-mods)
 import cinch/parse/data (parse-codata, parse-data-decl, parse-extend, parse-open-data, parse-opaque
   , parse-refinement-decl, parse-type-alias)
+import cinch/parse/meta (parse-fact-decl, parse-meta-decl, parse-meta-dispatch, parse-snapshot-decl, parse-use-meta)
 import cinch/parse/pragma (is-represent-type-head, json-marker-owner, parse-contract, parse-csv-nonempty, parse-data-or-family)
 import cinch/parse/pragma (parse-effect, parse-emitted-value, parse-field-declaration, parse-fields, parse-foreign, parse-machine)
 import cinch/parse/pragma (parse-marked-decl, parse-named-sig-or-eq, parse-opaque, parse-prop-decl, parse-record, parse-refines)
@@ -527,9 +528,30 @@ parse-decl-recover toks src fix = case parse-decl toks src fix of
 parse-decl: List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 parse-decl toks src fix = case toks of
   t : rest -> case lt-token t of
-    TWord w -> if w == "when" then parse-conditional-decl toks src fix
+    TWord w ->
+      if w == "when" then parse-conditional-decl toks src fix
+      else if w == "meta" || w == "fact" then
+        (case parse-meta-dispatch (sp-of t) w rest src fix of
+          POk d tail -> POk d tail
+          PBad -> decl-by-word w toks src fix)
       else decl-by-word w toks src fix
-    TVar s -> if s == "open" then
+    TVar s -> if s == "meta" || s == "fact" || s == "scoped" then
+      (case parse-meta-dispatch (sp-of t) s rest src fix of
+        POk d tail -> POk d tail
+        PBad -> parse-sig-or-eq toks src fix)
+      else if s == "use" then
+      (case rest of
+        kw : more -> if is-word-t (lt-token kw) "meta" then
+            (case parse-use-meta (sp-of t) (kw : more) src fix of
+              POk d tail -> POk d tail
+              PBad -> parse-sig-or-eq toks src fix)
+          else parse-sig-or-eq toks src fix
+        [] -> parse-sig-or-eq toks src fix)
+      else if s == "snapshot" then
+      (case parse-snapshot-decl (sp-of t) rest src fix of
+        POk d tail -> POk d tail
+        PBad -> parse-sig-or-eq toks src fix)
+      else if s == "open" then
       (case rest of
         kw : more -> if is-word-t (lt-token kw) "data" then
             (case parse-open-data (sp-of t) (kw : more) src of

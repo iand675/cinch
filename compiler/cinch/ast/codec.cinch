@@ -228,6 +228,7 @@ decl-unmodeled-count d = case d of
   DDataFamily s n params -> params-unmodeled params
   DOpenData s n scope params ctors -> params-unmodeled params + ctors-unmodeled ctors
   DExtend s target ctors -> ctors-unmodeled ctors
+  DMeta s decl -> meta-unmodeled decl
   DDataInstance s fam args ctors -> type-unmodeled-count args + ctors-unmodeled ctors
   DOpaque s n params kind -> params-unmodeled params + type-unmodeled-count kind
   DRefine s n params binder predicate -> params-unmodeled (binder : params) + type-unmodeled-count predicate
@@ -1152,3 +1153,35 @@ optic-seg-unmodeled seg = case seg of
   OpticCtor name -> 0
   OpticEach -> 0
   OpticIx index -> expr-unmodeled-count index
+
+-- The unmodeled coverage a meta declaration contributes: its column and
+-- parameter types, its rule/lint/fact bodies, and its snapshot source.
+meta-unmodeled: MetaDecl -> Nat
+meta-unmodeled d = case d of
+  MetaTable s n fields -> fields-unmodeled fields
+  MetaLattice s n params ty -> params-unmodeled params + type-unmodeled-count ty
+  MetaAttr s n params payload targets -> params-unmodeled params + case payload of
+    Some ty -> type-unmodeled-count ty
+    None -> 0
+  MetaRule s scoped n ty body -> case ty of
+    Some t -> type-unmodeled-count t + expr-unmodeled-count body
+    None -> expr-unmodeled-count body
+  MetaLint s scoped n body -> expr-unmodeled-count body
+  MetaTest s n body -> expr-unmodeled-count body
+  MetaFnSig s n ty -> type-unmodeled-count ty
+  MetaFnEq s n pats body -> expr-unmodeled-count body
+  MetaFact s scoped table payload -> fact-payload-unmodeled payload
+  MetaUse s path args alias -> 0
+  MetaSnapshot s n options table source -> case source of
+    Some e -> expr-unmodeled-count e
+    None -> 0
+
+fact-payload-unmodeled: FactPayload -> Nat
+fact-payload-unmodeled p = case p of
+  FactRow fields -> fields-unmodeled fields
+  FactCell keys value -> expr-unmodeled-count value
+
+fields-unmodeled: List (String, TypeExpr) -> Nat
+fields-unmodeled fields = case fields of
+  [] -> 0
+  (name, ty) : rest -> type-unmodeled-count ty + fields-unmodeled rest
