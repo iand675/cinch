@@ -743,6 +743,13 @@ data Decl
   | DTypeFamily: Span -> String -> List TypeParam -> Option TypeExpr -> Bool -> List TypeFamilyEq -> Decl
   | DTypeInstance: Span -> String -> TypeExpr -> TypeExpr -> Decl
   | DDataFamily: Span -> String -> List TypeParam -> Decl
+  -- `open data Name [(scope = ...)] params [| ctors]`: a data type whose
+  -- constructors other modules may add with `extend`. The constructors
+  -- declared here are the initial set.
+  | DOpenData: Span -> String -> String -> List TypeParam -> List (String, TypeExpr) -> Decl
+  -- `extend Target | ctors ...`: constructor additions to an open data
+  -- type.
+  | DExtend: Span -> String -> List (String, TypeExpr) -> Decl
   | DDataInstance: Span -> String -> TypeExpr -> List (String, TypeExpr) -> Decl
   | DOpaque: Span -> String -> List TypeParam -> TypeExpr -> Decl
   | DRefine: Span -> String -> List TypeParam -> TypeParam -> TypeExpr -> Decl
@@ -950,6 +957,8 @@ decl-span d = case d of
   DTypeFamily s n params rk closed eqs -> s
   DTypeInstance s fam args rhs -> s
   DDataFamily s n params -> s
+  DOpenData s n scope params ctors -> s
+  DExtend s target ctors -> s
   DDataInstance s fam args ctors -> s
   DOpaque s n params kind -> s
   DRefine s n params binder predicate -> s
@@ -1018,6 +1027,8 @@ decl-name d = case d of
   DTypeFamily s n params rk closed eqs -> Some n
   DTypeInstance s fam args rhs -> None
   DDataFamily s n params -> Some n
+  DOpenData s n scope params ctors -> Some n
+  DExtend s target ctors -> None
   DDataInstance s fam args ctors -> None
   DOpaque s n params kind -> Some n
   DRefine s n params binder predicate -> Some n

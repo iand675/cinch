@@ -226,6 +226,8 @@ decl-unmodeled-count d = case d of
   DTypeFamily s n params rk closed eqs -> params-unmodeled params + (case rk of None -> 0; Some k -> type-unmodeled-count k) + type-family-eqs-unmodeled eqs
   DTypeInstance s fam args rhs -> type-unmodeled-count args + type-unmodeled-count rhs
   DDataFamily s n params -> params-unmodeled params
+  DOpenData s n scope params ctors -> params-unmodeled params + ctors-unmodeled ctors
+  DExtend s target ctors -> ctors-unmodeled ctors
   DDataInstance s fam args ctors -> type-unmodeled-count args + ctors-unmodeled ctors
   DOpaque s n params kind -> params-unmodeled params + type-unmodeled-count kind
   DRefine s n params binder predicate -> params-unmodeled (binder : params) + type-unmodeled-count predicate

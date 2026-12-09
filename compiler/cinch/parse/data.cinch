@@ -380,23 +380,23 @@ parse-opaque sp toks src = case toks of
   [] -> PBad
 
 -- `open data Name [(scope = local | package | world)] params [: Kind]
--- [deriving ...] [| ctors ...]`. The scope is carried in the declaration's
--- name field's companion slot; this surface keeps the name and the
--- constructors, and the scope is recorded as an attribute-like prefix in
--- the declaration's raw text so a later pass can read it.
+-- [deriving ...] [| ctors ...]`: a data type whose constructor set other
+-- modules may extend.
 parse-open-data: Span -> List LToken -> Bytes -> Ps Decl
 parse-open-data sp toks src = case toks of
   w : rest | is-word-t (lt-token w) "data" -> case parse-ctor-name rest of
-    POk name more -> case parse-params more src [] of
-      POk params after -> case parse-kind-annotation after src of
-        POk _kind after-kind -> case parse-deriving-clauses after-kind [] of
-          POk pre after-derives -> case after-derives of
-            t : rest2 | is-punct-t (lt-token t) "|" ->
-              (case parse-pipe-ctors (t : rest2) src name params [] of
-                POk ctors tail -> POk (wrap-derives sp pre (DDataFamily sp name params)) tail
-                PBad -> PBad)
-            other ->
-              if at-boundary other then POk (DDataFamily sp name params) other else PBad
+    POk name more -> case parse-open-scope more of
+      POk scope after-scope -> case parse-params after-scope src [] of
+        POk params after -> case parse-kind-annotation after src of
+          POk _kind after-kind -> case parse-deriving-clauses after-kind [] of
+            POk pre after-derives -> case after-derives of
+              t : rest2 | is-punct-t (lt-token t) "|" ->
+                (case parse-pipe-ctors (t : rest2) src name params [] of
+                  POk ctors tail -> POk (wrap-derives sp pre (DOpenData sp name scope params ctors)) tail
+                  PBad -> PBad)
+              other ->
+                if at-boundary other then POk (DOpenData sp name scope params []) other else PBad
+            PBad -> PBad
           PBad -> PBad
         PBad -> PBad
       PBad -> PBad
@@ -404,13 +404,32 @@ parse-open-data sp toks src = case toks of
   other -> PBad
   [] -> PBad
 
--- `extend Target | ctors ...`.
+-- `(scope = local | package | world)`, or no scope.
+parse-open-scope: List LToken -> Ps String
+parse-open-scope toks = case toks of
+  open : rest ->
+    if is-punct-t (lt-token open) "(" then
+      (case rest of
+        kw : eq : value : rest2 ->
+          if is-word-t (lt-token kw) "scope" && is-punct-t (lt-token eq) "=" then
+            (case lt-token value of
+              TVar w -> case rest2 of
+                close : tail | is-punct-t (lt-token close) ")" -> POk w tail
+                other -> PBad
+              other -> PBad)
+          else PBad
+        other -> PBad)
+    else POk "" toks
+  [] -> POk "" toks
+
+-- `extend Target | ctors ...`: constructor additions to an open data
+-- type. The target is a constructor path (`Shape` or `module/Shape`).
 parse-extend: Span -> List LToken -> Bytes -> Ps Decl
 parse-extend sp toks src = case parse-path toks of
   POk target rest1 -> case rest1 of
     t : rest2 | is-punct-t (lt-token t) "|" ->
       (case parse-pipe-ctors (t : rest2) src target [] [] of
-        POk ctors tail -> POk (DDataInstance sp target (TArgsEnd sp) ctors) tail
+        POk ctors tail -> POk (DExtend sp target ctors) tail
         PBad -> PBad)
     other -> PBad
   PBad -> PBad

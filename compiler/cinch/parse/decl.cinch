@@ -913,26 +913,47 @@ law-arrow toks src fix = case parse-type-infix toks src 0 of
     PBad -> POk (LawProposition domain) rest
   PBad -> PBad
 
+-- `instance Class Type` (unnamed by default) or `named instance name:
+-- Class Type`, with the body by indentation or in `{ ... }`. The
+-- instance's name is empty for the unnamed form; the checker derives one.
 parse-instance: List LToken -> Bytes -> List (String, Fix) -> Bool -> Ps Decl
 parse-instance toks src fix is-impl = case toks of
   t : rest ->
-    if is-word-t (lt-token t) "instance" then
-      case parse-ctor-name rest of
-        POk name rest1 -> case parse-params rest1 src [] of
-          POk params rest2 -> case rest2 of
-            c : rest3 ->
-              if is-colon-t (lt-token c) then
-                case parse-type rest3 src of
-                  POk cls rest4 -> case expect-word-t rest4 "where" of
-                    POk _ rest5 ->
-                      let parsed = if is-represent-type-head cls then parse-repr-block rest5 src fix else parse-block rest5 src fix in
-                      case parsed of
-                        POk members rest6 -> POk (DInstance (sp-of t) is-impl name params cls (decl-spine (sp-of t) members)) rest6
-                        PBad -> PBad
-                    PBad -> PBad
-                  PBad -> PBad
-              else PBad
-            [] -> PBad
+    if is-word-t (lt-token t) "instance" then instance-head (sp-of t) rest src fix is-impl
+    else PBad
+  [] -> PBad
+
+-- The instance after its `instance` keyword. A `named` instance must
+-- carry `name:`; an unnamed one starts directly at its class type.
+instance-head: Span -> List LToken -> Bytes -> List (String, Fix) -> Bool -> Ps Decl
+instance-head sp toks src fix is-impl = case toks of
+  first : rest -> case lt-token first of
+    TVar w ->
+      if w == "named" then instance-named sp rest src fix
+      else instance-class sp "" [] toks src fix is-impl
+    TCon w -> instance-class sp "" [] toks src fix is-impl
+    _ -> PBad
+  [] -> PBad
+
+-- `named instance name params: Class Type`.
+instance-named: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+instance-named sp toks src fix = case parse-ctor-name toks of
+  POk name rest1 -> case parse-params rest1 src [] of
+    POk params rest2 -> case rest2 of
+      c : rest3 | is-colon-t (lt-token c) -> instance-class sp name params rest3 src fix True
+      other -> PBad
+    PBad -> PBad
+  PBad -> PBad
+
+-- The class type and the body of an instance.
+instance-class: Span -> String -> List TypeParam -> List LToken -> Bytes -> List (String, Fix) -> Bool -> Ps Decl
+instance-class sp name params toks src fix is-impl = case parse-type toks src of
+  POk cls rest4 ->
+    let parsed = if is-represent-type-head cls then parse-repr-block rest4 src fix else parse-block rest4 src fix in
+    case parsed of
+      POk members rest6 -> POk (DInstance sp is-impl name params cls (decl-spine sp members)) rest6
+      PBad -> PBad
+  PBad -> PBad
           PBad -> PBad
         PBad -> PBad
     else PBad
