@@ -581,8 +581,8 @@ module Data.String where
   string-compare a b = bytes-compare (string-bytes-raw a) (string-bytes-raw b)
 
   implicit instance Eq_String :: Eq String where
-    (==) x y = eq-i64 (string-compare x y) 0
-    (/=) x y = ne-i64 (string-compare x y) 0
+    (==) x y = bytes-content-eq (string-bytes-raw x) (string-bytes-raw y)
+    (/=) x y = if bytes-content-eq (string-bytes-raw x) (string-bytes-raw y) then False else True
 
   implicit instance Ord_String :: Ord String where
     (<) x y = lt-i64 (string-compare x y) 0

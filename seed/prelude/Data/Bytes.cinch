@@ -29,7 +29,7 @@ module Data.Bytes where
   export bytes-load-le64, bytes-store-le64, bytes-load-le64-at, bytes-store-le64-at
   export bytes-load-u128, bytes-store-u128, bytes-load-u128-at, bytes-store-u128-at
   export bytes-find-byte-from, bytes-find-substring-from, bytes-match-range
-  export bytes-data, bytes-copy-range, bytes-compare, bytes-from-list, bytes-from-u8s, sha256-bytes
+  export bytes-data, bytes-copy-range, bytes-compare, bytes-content-eq, bytes-from-list, bytes-from-u8s, sha256-bytes
   export bytes-split-spans
 
 
@@ -94,6 +94,10 @@ module Data.Bytes where
   -- immediate (the `nat-cmp` convention), read in place: no copy and
   -- no allocation.
   foreign import ccall "cinch.runtime.bytesCompare" bytes-compare :: Bytes -> Bytes -> I64
+
+  -- Fast-path equality over two buffers' contents, checking pointer identity
+  -- and length before payload bytes (no allocation).
+  foreign import ccall "cinch.runtime.bytesEq" bytes-content-eq :: Bytes -> Bytes -> Bool
 
   -- SHA-256 (FIPS 180-4) at content-addressing strength over a
   -- buffer (the P31 content identity; `seed/runtime/src/text.rs`,
@@ -206,8 +210,8 @@ module Data.Bytes where
   -- collision, so an instance that hashes without comparing is not a
   -- key.
   implicit instance Eq_Bytes :: Eq Bytes where
-    (==) x y = eq-i64 (bytes-compare x y) 0
-    (/=) x y = ne-i64 (bytes-compare x y) 0
+    (==) x y = bytes-content-eq x y
+    (/=) x y = if bytes-content-eq x y then False else True
 
   -- -----------------------------------------------------------------
   -- Word-at-a-time wyhash / rapidhash-style hashing (Wang Yi / De Carli).

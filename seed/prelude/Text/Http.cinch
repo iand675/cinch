@@ -503,7 +503,7 @@ module Text.Http where
 
   -- | Test byte-wise equality of two byte buffers.
   bytes-same :: Bytes -> Bytes -> Bool
-  bytes-same a b = eq-i64 (bytes-compare a b) 0
+  bytes-same a b = bytes-content-eq a b
 
   -- | Find the first occurrence of byte v at or after index i.
   find-byte-from :: Bytes -> Nat -> Nat -> Option Nat

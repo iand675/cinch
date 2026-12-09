@@ -618,8 +618,8 @@ module Effect.Http.Server where
   has-scheme-prefix :: String -> Bool
   has-scheme-prefix s =
     let b = string-to-bytes s in
-    (bytes-len b >= 7 && eq-i64 (bytes-compare (slice-bytes b 0 7) (string-to-bytes "http://")) 0)
-    || (bytes-len b >= 8 && eq-i64 (bytes-compare (slice-bytes b 0 8) (string-to-bytes "https://")) 0)
+    (bytes-len b >= 7 && bytes-content-eq (slice-bytes b 0 7) (string-to-bytes "http://"))
+    || (bytes-len b >= 8 && bytes-content-eq (slice-bytes b 0 8) (string-to-bytes "https://"))
 
   -- | Resolve the current timestamp in Unix seconds from either the pinned clock or Effect.Clock.
   client-now :: forall r. using (io :: Io r) => HttpClient ->{IO r} Int

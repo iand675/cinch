@@ -371,7 +371,7 @@ module Text.Gob where
     GobInt ia -> case b of GobInt ib -> eq-i64 ia ib; _ -> False
     GobUint ua -> case b of GobUint ub -> eq-u64 ua ub; _ -> False
     GobFloat fa -> case b of GobFloat fb -> eq-u64 (f64-bits fa) (f64-bits fb); _ -> False
-    GobBytes bsa -> case b of GobBytes bsb -> eq-i64 (bytes-compare bsa bsb) 0; _ -> False
+    GobBytes bsa -> case b of GobBytes bsb -> bytes-content-eq bsa bsb; _ -> False
     GobString sa -> case b of GobString sb -> eq-i64 (string-compare sa sb) 0; _ -> False
     GobComplex ra ia -> case b of
       GobComplex rb ib -> eq-u64 (f64-bits ra) (f64-bits rb) && eq-u64 (f64-bits ia) (f64-bits ib)

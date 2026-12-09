@@ -535,14 +535,14 @@ module Text.Cookie where
   zone-valid z =
     let n = bytes-len z in
     if n < 3 then False
-    else if eq-i64 (bytes-compare (slice z 0 3) (string-to-bytes "UTC")) 0 then n == 3
-    else if n >= 4 && (eq-i64 (bytes-compare (slice z 0 4) (string-to-bytes "ChST")) 0 || eq-i64 (bytes-compare (slice z 0 4) (string-to-bytes "MeST")) 0) then n == 4
-    else if eq-i64 (bytes-compare (slice z 0 3) (string-to-bytes "GMT")) 0 then n == 3 || signed-hour (slice z 3 (minus n 3))
+    else if bytes-content-eq (slice z 0 3) (string-to-bytes "UTC") then n == 3
+    else if n >= 4 && (bytes-content-eq (slice z 0 4) (string-to-bytes "ChST") || bytes-content-eq (slice z 0 4) (string-to-bytes "MeST")) then n == 4
+    else if bytes-content-eq (slice z 0 3) (string-to-bytes "GMT") then n == 3 || signed-hour (slice z 3 (minus n 3))
     else if at z 0 == 43 || at z 0 == 45 then signed-hour z
     else
       let upper = upper-run z 0 in
       if upper == 3 then n == 3
-      else if upper == 4 then n == 4 && (at z 3 == 84 || eq-i64 (bytes-compare z (string-to-bytes "WITA")) 0)
+      else if upper == 4 then n == 4 && (at z 3 == 84 || bytes-content-eq z (string-to-bytes "WITA"))
       else if upper == 5 then n == 5 && at z 4 == 84
       else False
 

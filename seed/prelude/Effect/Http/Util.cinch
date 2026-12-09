@@ -138,7 +138,7 @@ module Effect.Http.Util where
     let sb = string-to-bytes s in
     let pb = string-to-bytes pre in
     let pn = bytes-len pb in
-    bytes-len sb >= pn && eq-i64 (bytes-compare (slice-range sb 0 pn) pb) 0
+    bytes-len sb >= pn && bytes-content-eq (slice-range sb 0 pn) pb
 
   -- | Find the first occurrence of byte `v` at or after index `i`.
   find-byte :: Bytes -> Nat -> Nat -> Option Nat

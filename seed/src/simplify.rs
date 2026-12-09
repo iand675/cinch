@@ -4371,6 +4371,12 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         (PrimOp::Bytes(BytesOp::Compare), [x, y]) if alpha_eq(x, y) && droppable(x, tables) => {
             Some(Core::Int(0))
         }
+        (PrimOp::Bytes(BytesOp::Eq), [Core::ConstBytes(a), Core::ConstBytes(b)]) => {
+            Some(Core::Bool(a == b))
+        }
+        (PrimOp::Bytes(BytesOp::Eq), [x, y]) if alpha_eq(x, y) && droppable(x, tables) => {
+            Some(Core::Bool(true))
+        }
 
         _ => None,
     };
@@ -10966,6 +10972,24 @@ mod prim_fold_tests {
         assert!(alpha_eq(
             &run_pass(prim_app(PrimOp::Bytes(BytesOp::Compare), vec![Core::Var(a), Core::Var(a)])),
             &Core::Int(0),
+        ));
+        assert!(alpha_eq(
+            &run_pass(prim_app(
+                PrimOp::Bytes(BytesOp::Eq),
+                vec![Core::ConstBytes(b"abc".to_vec()), Core::ConstBytes(b"abc".to_vec())],
+            )),
+            &Core::Bool(true),
+        ));
+        assert!(alpha_eq(
+            &run_pass(prim_app(
+                PrimOp::Bytes(BytesOp::Eq),
+                vec![Core::ConstBytes(b"abc".to_vec()), Core::ConstBytes(b"abcd".to_vec())],
+            )),
+            &Core::Bool(false),
+        ));
+        assert!(alpha_eq(
+            &run_pass(prim_app(PrimOp::Bytes(BytesOp::Eq), vec![Core::Var(a), Core::Var(a)])),
+            &Core::Bool(true),
         ));
     }
 }

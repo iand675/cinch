@@ -294,19 +294,28 @@ fn lower_byte_primitive(g: &mut SemGraph, operation: crate::core::BytesOp, args:
             dma.copy(g, reach, destination, source, count)?;
             Ok(CoreVal::Scalar(g.bv_const(64, 0)))
         }
-        B::Compare => {
-            if args.len() != 2 { return Err("bytesCompare actual argument arity mismatch".into()); }
+        B::Compare | B::Eq => {
+            if args.len() != 2 {
+                return Err(if operation == B::Eq {
+                    "bytesEq actual argument arity mismatch"
+                } else {
+                    "bytesCompare actual argument arity mismatch"
+                }
+                .into());
+            }
             let right = actual_byte_reference(&args[1])?;
             let (right_kind, right_length, right_data) = byte_fields(g, dma, uf, right)?;
             let readable = byte_kind_valid(g, right_kind, false);
             observation_requires(g, uf, reach, readable);
             let prestate = dma.writes.len();
             let epoch = g.bv_const(64, prestate as u128);
-            let result = uf.record(g, "__runtime_bytes_compare", &[reference, right, epoch], SemTy::Bv(64));
+            let is_eq = operation == B::Eq;
+            let op_sym = if is_eq { "__runtime_bytes_eq" } else { "__runtime_bytes_compare" };
+            let result = uf.record(g, op_sym, &[reference, right, epoch], SemTy::Bv(64));
             let witness = uf.record(g, "__runtime_bytes_compare_difference_index", &[reference, right, epoch], SemTy::Bv(64));
             uf.byte_comparisons.push(ByteComparison {
                 reach, left_data: data, right_data, left_length: length, right_length,
-                prestate, result, witness,
+                prestate, result, witness, is_eq,
             });
             Ok(CoreVal::Scalar(result))
         }
@@ -326,6 +335,7 @@ struct ByteComparison {
     prestate: usize,
     result: NodeId,
     witness: NodeId,
+    is_eq: bool,
 }
 
 fn relative_byte_address(g: &mut SemGraph, address: NodeId, base: NodeId) -> Option<NodeId> {
@@ -372,10 +382,13 @@ fn add_byte_observer_axioms(g: &mut SemGraph, dma: &DmaMem, uf: &mut UfRegistry)
     let minus_one = g.bv_const(64, u64::MAX as u128);
     let one = g.bv_const(64, 1);
     for comparison in &comparisons {
-        let equal = g.bv_eq(comparison.result, zero);
-        let less = g.bv_eq(comparison.result, minus_one);
-        let greater = g.bv_eq(comparison.result, one);
-        let unequal = g.or(less, greater);
+        let (equal, unequal) = if comparison.is_eq {
+            (g.bv_eq(comparison.result, one), g.bv_eq(comparison.result, zero))
+        } else {
+            let less = g.bv_eq(comparison.result, minus_one);
+            let greater = g.bv_eq(comparison.result, one);
+            (g.bv_eq(comparison.result, zero), g.or(less, greater))
+        };
         let result_valid = g.or(equal, unequal);
         uf.world_facts.push(g.implies(comparison.reach, result_valid));
         let lengths_equal = g.bv_eq(comparison.left_length, comparison.right_length);

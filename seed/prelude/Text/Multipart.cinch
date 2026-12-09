@@ -104,7 +104,7 @@ module Text.Multipart where
 
   -- | Compare raw byte contents without imposing equality on mutable buffers.
   same :: Bytes -> Bytes -> Bool
-  same first second = eq-i64 (bytes-compare first second) 0
+  same first second = bytes-content-eq first second
 
   -- | Snapshot a complete ordered multi-value list.
   copy-values :: List Bytes -> List Bytes

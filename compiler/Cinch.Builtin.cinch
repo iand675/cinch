@@ -243,6 +243,7 @@ module Cinch.Builtin where
   platform-intrinsic symbol = case symbol of
     "cinch.runtime.bytesCopy" -> Some ("using (di + n <= bytes-len dst, si + n <= bytes-len src) => (dst :: Bytes) -> (src :: Bytes) -> (di :: Nat) -> (si :: Nat) -> (n :: Nat) -> Unit", "cinch_bytes_copy", [1, 1, 2, 2, 2], 0)
     "cinch.runtime.bytesCompare" -> Some ("Bytes -> Bytes -> I64", "cinch_bytes_compare", [1, 1], 0)
+    "cinch.runtime.bytesEq" -> Some ("Bytes -> Bytes -> Bool", "cinch_bytes_eq", [1, 1], 0)
     "cinch.runtime.intNeg" -> Some ("Int -> Int", "cinch_int_neg", [4], 0)
     "cinch.runtime.textNatToDecimal" -> Some ("Nat -> Bytes", "cinch_text_nat_to_decimal", [4], 0)
     "cinch.runtime.textIntToDecimal" -> Some ("Int -> Bytes", "cinch_text_int_to_decimal", [4], 0)

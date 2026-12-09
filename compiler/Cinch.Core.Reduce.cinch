@@ -4049,6 +4049,7 @@ module Cinch.Core.Reduce where
     ("runtime:cinch.runtime.bytesSetU8", [CBBuffer a destination, CBNumber b index, value], CBWorld next ledger roots dirty) -> if nat-type b then core-bytes-store-value gamma facts destination index value world else None
     ("runtime:cinch.runtime.bytesSetU8At", [CBBuffer a destination, CBNumber b index, value], CBWorld next ledger roots dirty) -> if body-types-equal b (UCon "I64" KType) then core-bytes-store-value gamma facts destination index value world else None
     ("runtime:cinch.runtime.bytesCompare", [CBBuffer a first, CBBuffer b second], CBWorld next ledger roots dirty) -> core-bytes-compare-values gamma facts first second world
+    ("runtime:cinch.runtime.bytesEq", [CBBuffer a first, CBBuffer b second], CBWorld next ledger roots dirty) -> core-bytes-eq-values gamma facts first second world
     other -> core-bytes-natural-operation gamma facts result implementation arguments world
   core-bytes-read-length :: ProofScope -> List Proposition -> UType -> CoreBytesLeaf -> CoreBytesWorld -> Option (CoreBytesValue, CoreBytesWorld)
   core-bytes-read-length gamma facts result ref world = case world of
@@ -4081,6 +4082,12 @@ module Cinch.Core.Reduce where
     CBWorld next ledger roots dirty -> let ops = bytes-ledger-arithmetic (core-bytes-arithmetic gamma facts) ledger in
       case (bytes-capture ops ledger first, bytes-capture ops ledger second) of
         (Some left, Some right) -> Some (CBComparison left right, world)
+        other -> None
+  core-bytes-eq-values :: ProofScope -> List Proposition -> CoreBytesLeaf -> CoreBytesLeaf -> CoreBytesWorld -> Option (CoreBytesValue, CoreBytesWorld)
+  core-bytes-eq-values gamma facts first second world = case world of
+    CBWorld next ledger roots dirty -> let ops = bytes-ledger-arithmetic (core-bytes-arithmetic gamma facts) ledger in
+      case (bytes-capture ops ledger first, bytes-capture ops ledger second) of
+        (Some left, Some right) -> if bytes-equal ops left right then Some (CBBoolean (BvConstant 1 1), world) else None
         other -> None
   core-bytes-natural-operation :: ProofScope -> List Proposition -> UType -> String -> List CoreBytesValue -> CoreBytesWorld -> Option (CoreBytesValue, CoreBytesWorld)
   core-bytes-natural-operation gamma facts result implementation arguments world = case arguments of

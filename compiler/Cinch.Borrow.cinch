@@ -155,6 +155,7 @@ module Cinch.Borrow where
     || same-text name "cinch.runtime.bytesLoadLe64"
     || same-text name "cinch.runtime.bytesLoadLe64At"
     || same-text name "cinch.runtime.bytesCompare"
+    || same-text name "cinch.runtime.bytesEq"
     || same-text name "cinch.runtime.bytesData"
     || same-text name "cinch.runtime.utf8Validate"
     || same-text name "cinch.runtime.utf8CountChars"

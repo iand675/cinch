@@ -507,6 +507,7 @@ module Cinch.Ownership where
     || same-str name "cinch.runtime.bytesLoadLe64"
     || same-str name "cinch.runtime.bytesLoadLe64At"
     || same-str name "cinch.runtime.bytesCompare"
+    || same-str name "cinch.runtime.bytesEq"
     || same-str name "cinch.runtime.bytesData"
     || same-str name "cinch.runtime.utf8Validate"
     || same-str name "cinch.runtime.utf8CountChars"

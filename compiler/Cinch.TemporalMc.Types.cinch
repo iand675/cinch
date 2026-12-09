@@ -1054,6 +1054,9 @@ module Cinch.TemporalMc.Types where
     [a, b] | operation == "cinch.runtime.bytesCompare" -> (case (mc-byte-buffer session a, mc-byte-buffer session b) of
       (Ok first, Ok second) -> (case mc-byte-compare (first.contents) (second.contents) fuel of Err error -> Err error; Ok (order, rem) -> Ok (McInt order, rem, session))
       other -> Err "checked byte comparison requires byte buffers")
+    [a, b] | operation == "cinch.runtime.bytesEq" -> (case (mc-byte-buffer session a, mc-byte-buffer session b) of
+      (Ok first, Ok second) -> (case mc-byte-compare (first.contents) (second.contents) fuel of Err error -> Err error; Ok (order, rem) -> Ok (McBool (order == 0), rem, session))
+      other -> Err "checked byte equality requires byte buffers")
     other -> mc-primitive-result session (mc-eval-prim operation values fuel)
   mc-byte-wide-size :: String -> Option Nat
   mc-byte-wide-size operation =

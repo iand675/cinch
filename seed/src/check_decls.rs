@@ -33917,6 +33917,14 @@ impl Checker {
                         let ord = a.borrow().as_slice().cmp(b.borrow().as_slice());
                         Value::Word(ord as i64)
                     }
+                    BytesOp::Eq => {
+                        let (Value::Bytes(a), Value::Bytes(b)) = (&args[0], &args[1]) else {
+                            return Err(Error::plain(
+                                "expected two `Bytes` buffers at compile time for `bytesEq`",
+                            ));
+                        };
+                        Value::Bool(a.borrow().as_slice() == b.borrow().as_slice())
+                    }
                     BytesOp::LenI64 => match &args[0] {
                         Value::Bytes(b) => Value::Word(b.borrow().len() as i64),
                         other => {

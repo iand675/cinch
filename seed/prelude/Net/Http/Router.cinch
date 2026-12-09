@@ -1613,7 +1613,7 @@ module Net.Http.Router where
                   let pc1 = make-chain rest-segs hid amask in
                   Ok (BNode k pref has-h cur-hid cur-amask fc ns pc1 wc)
                 BNode _ cur-pname _ _ _ _ _ _ _ ->
-                  if ne-i64 (bytes-compare cur-pname pname) 0 then
+                  if not (bytes-content-eq cur-pname pname) then
                     Err "conflicting parameter names at same route segment"
                   else
                     case insert-after-param pc rest2 hid amask of

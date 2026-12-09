@@ -5990,6 +5990,7 @@ fn callee_writes_opaque(core: &ECore) -> bool {
                     | crate::core::BytesOp::New
                     | crate::core::BytesOp::Data
                     | crate::core::BytesOp::Compare
+                    | crate::core::BytesOp::Eq
             )
         }
         // The platform ops mutate the filesystem and the process table:
@@ -8878,7 +8879,8 @@ impl Checker {
                     | BytesOp::LoadLe32At | BytesOp::LoadLe64 | BytesOp::LoadLe64At
                     | BytesOp::New
                     | BytesOp::LoadU128 | BytesOp::LoadU128At | BytesOp::Data
-                    | BytesOp::Compare)),
+                    | BytesOp::Compare
+                    | BytesOp::Eq)),
             ECore::Ctor(..) => false,
             _ => true,
         }

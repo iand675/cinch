@@ -139,7 +139,7 @@ module Data.CookieJar where
     let b = string-to-bytes s in
     let x = string-to-bytes suffix in
     bytes-len b > bytes-len x && at b (minus (bytes-len b) (bytes-len x + 1)) == 46
-      && eq-i64 (bytes-compare (slice b (minus (bytes-len b) (bytes-len x)) (bytes-len x)) x) 0
+      && bytes-content-eq (slice b (minus (bytes-len b) (bytes-len x)) (bytes-len x)) x
 
   -- | The group key of a host: its registrable domain, or the host itself for IP addresses and suffixes.
   jar-key :: String -> Option (String -> String) -> String
@@ -255,7 +255,7 @@ module Data.CookieJar where
     else
       let c = string-to-bytes cookie-path in
       let r = string-to-bytes request in
-      bytes-len c > 0 && bytes-len r > bytes-len c && eq-i64 (bytes-compare (slice r 0 (bytes-len c)) c) 0
+      bytes-len c > 0 && bytes-len r > bytes-len c && bytes-content-eq (slice r 0 (bytes-len c)) c
         && (at c (minus (bytes-len c) 1) == 47 || at r (bytes-len c) == 47)
 
   -- ---------------------------------------------------------------------

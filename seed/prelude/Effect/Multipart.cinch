@@ -815,7 +815,7 @@ module Effect.Multipart where
   begin-part :: forall (r :: Region) e. Var r (ReaderState r e) -> MultipartHeaders -> Bool ->{Mut r} MultipartPart r e
   begin-part reader headers raw =
     let transfer = multipart-header-get (string-to-bytes "Content-Transfer-Encoding") headers in
-    let decoded = not raw && eq-i64 (bytes-compare (multipart-header-key transfer) (string-to-bytes "Quoted-Printable")) 0 in
+    let decoded = not raw && bytes-content-eq (multipart-header-key transfer) (string-to-bytes "Quoted-Printable") in
     let visible = if decoded then multipart-header-drop (string-to-bytes "Content-Transfer-Encoding") headers else headers in
     let qp = if decoded then Some (QPState quoted-printable-decoder (bytes-new 0) MultipartMore) else None in
     let cell = var-new (PartState visible None (RawState 0 0 MultipartMore MultipartMore) qp) in
@@ -848,7 +848,7 @@ module Effect.Multipart where
             MultipartNoDelimiter ->
               if expect then Err (MultipartProtocolFailure (MultipartExpectedPart line))
               else if parts == 0 then next-lines reader raw memory headers False
-              else if eq-i64 (bytes-compare line (string-to-bytes (if lf then "\n" else "\r\n"))) 0 then next-lines reader raw memory headers True
+              else if bytes-content-eq line (string-to-bytes (if lf then "\n" else "\r\n")) then next-lines reader raw memory headers True
               else Err (MultipartProtocolFailure (MultipartUnexpectedLine line))
 
   -- | Drain the current body before framing, retaining a negative-budget sentinel.
@@ -1154,19 +1154,19 @@ module Effect.Multipart where
   fields-get :: forall a. Bytes -> List (Bytes, List a) -> List a
   fields-get name fields = case fields of
     Nil -> Nil
-    Cons field rest -> case field of (key, values) -> if eq-i64 (bytes-compare key name) 0 then values else fields-get name rest
+    Cons field rest -> case field of (key, values) -> if bytes-content-eq key name then values else fields-get name rest
 
   -- | Replace a complete ordered value list for one owned exact key.
   fields-set :: forall a. Bytes -> List a -> List (Bytes, List a) -> List (Bytes, List a)
   fields-set name values fields = case fields of
     Nil -> Cons (name, values) Nil
-    Cons field rest -> case field of (key, old) -> if eq-i64 (bytes-compare key name) 0 then Cons (name, values) rest else Cons field (fields-set name values rest)
+    Cons field rest -> case field of (key, old) -> if bytes-content-eq key name then Cons (name, values) rest else Cons field (fields-set name values rest)
 
   -- | Remove only the exact key, preserving other field lists and insertion order.
   fields-drop :: forall a. Bytes -> List (Bytes, List a) -> List (Bytes, List a)
   fields-drop name fields = case fields of
     Nil -> Nil
-    Cons field rest -> case field of (key, values) -> if eq-i64 (bytes-compare key name) 0 then rest else Cons field (fields-drop name rest)
+    Cons field rest -> case field of (key, values) -> if bytes-content-eq key name then rest else Cons field (fields-drop name rest)
 
   -- | Append one ordered value without mutating an earlier list snapshot.
   fields-append :: forall a. List a -> a -> List a

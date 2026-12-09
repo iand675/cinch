@@ -603,7 +603,7 @@ module Text.Snappy where
       if gt-i64 next-pos total then Err SnappyTruncated
       else if eq-u8 ctype 0xff then
         -- Stream identifier chunk
-        if eq-i64 clen 6 && eq-i64 (bytes-compare (slice-i64 src body-pos 6) (string-to-bytes "sNaPpY")) 0 then
+        if eq-i64 clen 6 && bytes-content-eq (slice-i64 src body-pos 6) (string-to-bytes "sNaPpY") then
           decode-frame-loop src next-pos total max-out acc-len chunks
         else Err SnappyInvalidHeader
       else if eq-u8 ctype 0x00 then
@@ -640,7 +640,7 @@ module Text.Snappy where
   snappy-frame-decompress-limit max-out src =
     let n = bytes-len-i64 src in
     if lt-i64 n 10 then Err SnappyInvalidHeader
-    else if ne-i64 (bytes-compare (slice-i64 src 0 10) snappy-frame-magic) 0 then Err SnappyInvalidHeader
+    else if not (bytes-content-eq (slice-i64 src 0 10) snappy-frame-magic) then Err SnappyInvalidHeader
     else decode-frame-loop src 10 n max-out 0 Nil
 
   -- | Decompress a Snappy Framing Format stream (default 256 MiB limit).
@@ -704,7 +704,7 @@ module Text.Snappy where
   snappy-xerial-decompress-limit :: Nat -> Bytes -> Result SnappyError Bytes
   snappy-xerial-decompress-limit max-out src =
     let n = bytes-len-i64 src in
-    if ge-i64 n 16 && eq-i64 (bytes-compare (slice-i64 src 0 8) xerial-magic) 0 then
+    if ge-i64 n 16 && bytes-content-eq (slice-i64 src 0 8) xerial-magic then
       decode-xerial-loop src 16 n max-out 0 Nil
     else
       snappy-decompress-limit max-out src

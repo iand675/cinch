@@ -1290,6 +1290,204 @@ pub unsafe extern "C" fn cinch_bytes_compare(a: i64, b: i64) -> i64 {
     compare_bytes(a.as_slice(), b.as_slice())
 }
 
+/// Fast-path `Bytes` equality returning `1` if equal or `0` otherwise.
+///
+/// Inspired by Daniel Lemire ("Faster string equality", lemire.me),
+/// Wojciech Muła (0x80.pl SIMD string algorithms), and Travis Downs
+/// (avoiding unnecessary cache loads and mispredicted branches): checks
+/// pointer identity and byte length *before* reading payload bytes,
+/// uses branchless native-endian overlapping XOR for `1..16` bytes, and
+/// SIMD XOR/OR (NEON `veorq_u8`+`vorrq_u8`+`vmaxvq_u8`, AVX2
+/// `vpxor`+`vptest`, SSE2 `pcmpeqb`+`pmovmskb`) without lexicographic
+/// first-diff localization for larger buffers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_bytes_eq(a: i64, b: i64) -> i64 {
+    let a_bytes = unsafe { as_bytes(a) };
+    if a == b {
+        return 1;
+    }
+    let b_bytes = unsafe { as_bytes(b) };
+    i64::from(eq_bytes(a_bytes.as_slice(), b_bytes.as_slice()))
+}
+
+/// Length-first, pointer-aliasing, branchless XOR/SIMD byte-slice equality.
+#[inline]
+pub(crate) fn eq_bytes(x: &[u8], y: &[u8]) -> bool {
+    let n = x.len();
+    if n != y.len() {
+        return false;
+    }
+    if n == 0 {
+        return true;
+    }
+    let xp = x.as_ptr();
+    let yp = y.as_ptr();
+    if std::ptr::eq(xp, yp) {
+        return true;
+    }
+    if n < 16 {
+        unsafe { eq_bytes_short(xp, yp, n) }
+    } else {
+        unsafe { eq_bytes_simd(xp, yp, n) }
+    }
+}
+
+/// Branchless overlapping native-endian XOR equality for `1 <= n < 16` bytes.
+#[inline]
+unsafe fn eq_bytes_short(xp: *const u8, yp: *const u8, n: usize) -> bool {
+    if n >= 8 {
+        let d0 = unsafe { xp.cast::<u64>().read_unaligned() ^ yp.cast::<u64>().read_unaligned() };
+        let off = n - 8;
+        let d1 = unsafe {
+            xp.add(off).cast::<u64>().read_unaligned()
+                ^ yp.add(off).cast::<u64>().read_unaligned()
+        };
+        return (d0 | d1) == 0;
+    }
+    if n >= 4 {
+        let d0 = unsafe { xp.cast::<u32>().read_unaligned() ^ yp.cast::<u32>().read_unaligned() };
+        let off = n - 4;
+        let d1 = unsafe {
+            xp.add(off).cast::<u32>().read_unaligned()
+                ^ yp.add(off).cast::<u32>().read_unaligned()
+        };
+        return (d0 | d1) == 0;
+    }
+    if n >= 2 {
+        let d0 = unsafe { xp.cast::<u16>().read_unaligned() ^ yp.cast::<u16>().read_unaligned() };
+        let off = n - 2;
+        let d1 = unsafe {
+            xp.add(off).cast::<u16>().read_unaligned()
+                ^ yp.add(off).cast::<u16>().read_unaligned()
+        };
+        return (d0 | d1) == 0;
+    }
+    unsafe { *xp == *yp }
+}
+
+/// AArch64 NEON XOR/OR equality for `n >= 16` bytes.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn eq_bytes_simd(xp: *const u8, yp: *const u8, n: usize) -> bool {
+    use std::arch::aarch64::{veorq_u8, vld1q_u8, vmaxvq_u8, vorrq_u8};
+    let mut i = 0usize;
+    while i + 64 <= n {
+        let d0 = unsafe { veorq_u8(vld1q_u8(xp.add(i)), vld1q_u8(yp.add(i))) };
+        let d1 = unsafe { veorq_u8(vld1q_u8(xp.add(i + 16)), vld1q_u8(yp.add(i + 16))) };
+        let d2 = unsafe { veorq_u8(vld1q_u8(xp.add(i + 32)), vld1q_u8(yp.add(i + 32))) };
+        let d3 = unsafe { veorq_u8(vld1q_u8(xp.add(i + 48)), vld1q_u8(yp.add(i + 48))) };
+        let d01 = unsafe { vorrq_u8(d0, d1) };
+        let d23 = unsafe { vorrq_u8(d2, d3) };
+        if unsafe { vmaxvq_u8(vorrq_u8(d01, d23)) } != 0 {
+            return false;
+        }
+        i += 64;
+    }
+    while i + 16 <= n {
+        let d = unsafe { veorq_u8(vld1q_u8(xp.add(i)), vld1q_u8(yp.add(i))) };
+        if unsafe { vmaxvq_u8(d) } != 0 {
+            return false;
+        }
+        i += 16;
+    }
+    if i < n {
+        let off = n - 16;
+        let d = unsafe { veorq_u8(vld1q_u8(xp.add(off)), vld1q_u8(yp.add(off))) };
+        if unsafe { vmaxvq_u8(d) } != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn eq_bytes_avx2(xp: *const u8, yp: *const u8, n: usize) -> bool {
+    use std::arch::x86_64::{__m256i, _mm256_loadu_si256, _mm256_testz_si256, _mm256_xor_si256};
+    let mut i = 0usize;
+    while i + 32 <= n {
+        let a = unsafe { _mm256_loadu_si256(xp.add(i).cast::<__m256i>()) };
+        let b = unsafe { _mm256_loadu_si256(yp.add(i).cast::<__m256i>()) };
+        let diff = _mm256_xor_si256(a, b);
+        if _mm256_testz_si256(diff, diff) == 0 {
+            return false;
+        }
+        i += 32;
+    }
+    if i < n {
+        let off = n - 32;
+        let a = unsafe { _mm256_loadu_si256(xp.add(off).cast::<__m256i>()) };
+        let b = unsafe { _mm256_loadu_si256(yp.add(off).cast::<__m256i>()) };
+        let diff = _mm256_xor_si256(a, b);
+        if _mm256_testz_si256(diff, diff) == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn eq_bytes_sse2(xp: *const u8, yp: *const u8, n: usize) -> bool {
+    use std::arch::x86_64::{__m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8};
+    let mut i = 0usize;
+    while i + 16 <= n {
+        let a = unsafe { _mm_loadu_si128(xp.add(i).cast::<__m128i>()) };
+        let b = unsafe { _mm_loadu_si128(yp.add(i).cast::<__m128i>()) };
+        let mask = unsafe { _mm_movemask_epi8(_mm_cmpeq_epi8(a, b)) } as u32;
+        if mask != 0xFFFF {
+            return false;
+        }
+        i += 16;
+    }
+    if i < n {
+        let off = n - 16;
+        let a = unsafe { _mm_loadu_si128(xp.add(off).cast::<__m128i>()) };
+        let b = unsafe { _mm_loadu_si128(yp.add(off).cast::<__m128i>()) };
+        let mask = unsafe { _mm_movemask_epi8(_mm_cmpeq_epi8(a, b)) } as u32;
+        if mask != 0xFFFF {
+            return false;
+        }
+    }
+    true
+}
+
+/// x86_64 equality for `n >= 16` bytes: AVX2 when available and `n >= 32`, else SSE2.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn eq_bytes_simd(xp: *const u8, yp: *const u8, n: usize) -> bool {
+    if n >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        return unsafe { eq_bytes_avx2(xp, yp, n) };
+    }
+    unsafe { eq_bytes_sse2(xp, yp, n) }
+}
+
+/// Portable 8-byte unaligned XOR fallback for other targets.
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[inline]
+unsafe fn eq_bytes_simd(xp: *const u8, yp: *const u8, n: usize) -> bool {
+    let mut i = 0usize;
+    while i + 8 <= n {
+        let d = unsafe {
+            xp.add(i).cast::<u64>().read_unaligned() ^ yp.add(i).cast::<u64>().read_unaligned()
+        };
+        if d != 0 {
+            return false;
+        }
+        i += 8;
+    }
+    if i < n {
+        let off = n - 8;
+        let d = unsafe {
+            xp.add(off).cast::<u64>().read_unaligned() ^ yp.add(off).cast::<u64>().read_unaligned()
+        };
+        if d != 0 {
+            return false;
+        }
+    }
+    true
+}
+
 /// Lexicographic byte comparison returning `-1`, `0`, or `1`.
 #[inline]
 pub(crate) fn compare_bytes(x: &[u8], y: &[u8]) -> i64 {
@@ -2122,6 +2320,76 @@ mod tests {
                     let w2 = cinch_bytes_from_data(v2.as_ptr(), v2.len() as i64);
                     assert_eq!(cinch_bytes_compare(w1, w2), -1);
                     assert_eq!(cinch_bytes_compare(w2, w1), 1);
+                    cinch_free(w1);
+                    cinch_free(w2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn eq_bytes_matches_slice_eq_across_lengths_alignments_and_diffs() {
+        let mut buf_a = vec![0u8; 220];
+        let mut buf_b = vec![0u8; 220];
+        for (i, b) in buf_a.iter_mut().enumerate() {
+            *b = ((i * 73 + 19) & 0xFF) as u8;
+        }
+
+        // 1. Lengths 0..=160, length mismatches, pointer aliasing, and every differing offset.
+        for len in 0..=160usize {
+            let off_a = len % 17;
+            let off_b = (len * 5 + 3) % 17;
+            buf_b[off_b..off_b + len].copy_from_slice(&buf_a[off_a..off_a + len]);
+            let sa = &buf_a[off_a..off_a + len];
+            let sb = &buf_b[off_b..off_b + len];
+            assert!(eq_bytes(sa, sb), "eq len={len}");
+            assert!(eq_bytes(sa, sa), "same ptr len={len}");
+            if len > 0 {
+                assert!(!eq_bytes(&sa[..len - 1], sa), "len mismatch same ptr len={len}");
+                assert!(!eq_bytes(sa, &sb[..len - 1]), "len mismatch diff ptr len={len}");
+            }
+            for diff in 0..len {
+                let saved = buf_b[off_b + diff];
+                buf_b[off_b + diff] = saved ^ 0x01;
+                let sb_diff = &buf_b[off_b..off_b + len];
+                assert!(!eq_bytes(sa, sb_diff), "diff len={len} diff={diff}");
+                assert!(!eq_bytes(sb_diff, sa), "rev diff len={len} diff={diff}");
+                buf_b[off_b + diff] = saved;
+            }
+        }
+
+        // 2. Every alignment pair across 16/32/64 boundaries.
+        for &len in &[0usize, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 128, 160] {
+            for off_a in 0..16usize {
+                for off_b in 0..16usize {
+                    buf_b[off_b..off_b + len].copy_from_slice(&buf_a[off_a..off_a + len]);
+                    let sa = &buf_a[off_a..off_a + len];
+                    let sb = &buf_b[off_b..off_b + len];
+                    assert!(eq_bytes(sa, sb));
+                }
+            }
+        }
+
+        // 3. End-to-end through extern "C" cinch_bytes_eq (equal, unequal content, unequal len, static, empty).
+        for &len in &[0usize, 1, 3, 7, 8, 15, 16, 31, 32, 64, 65, 129, 256] {
+            let v1: Vec<u8> = (0..len).map(|i| ((i * 17 + 5) & 0xFF) as u8).collect();
+            let mut v2 = v1.clone();
+            unsafe {
+                let w1 = cinch_bytes_from_data(v1.as_ptr(), v1.len() as i64);
+                let w2 = cinch_bytes_from_data(v2.as_ptr(), v2.len() as i64);
+                assert_eq!(cinch_bytes_eq(w1, w1), 1);
+                assert_eq!(cinch_bytes_eq(w1, w2), 1);
+                let shorter = cinch_bytes_from_data(v1.as_ptr(), len.saturating_sub(1) as i64);
+                assert_eq!(cinch_bytes_eq(w1, shorter), i64::from(len == 0));
+                cinch_free(shorter);
+                cinch_free(w1);
+                cinch_free(w2);
+                if len > 0 {
+                    v2[len - 1] ^= 0x80;
+                    let w1 = cinch_bytes_from_data(v1.as_ptr(), v1.len() as i64);
+                    let w2 = cinch_bytes_from_data(v2.as_ptr(), v2.len() as i64);
+                    assert_eq!(cinch_bytes_eq(w1, w2), 0);
+                    assert_eq!(cinch_bytes_eq(w2, w1), 0);
                     cinch_free(w1);
                     cinch_free(w2);
                 }

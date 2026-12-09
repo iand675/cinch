@@ -806,6 +806,9 @@ pub enum BytesOp {
     /// `bytesCompare :: Bytes -> Bytes -> I64`: the lexicographic order
     /// of the two buffers' contents as -1/0/1, read in place.
     Compare,
+    /// `bytesEq :: Bytes -> Bytes -> Bool`: fast-path byte-buffer
+    /// equality checking pointer identity and length first, read in place.
+    Eq,
     /// `bytesLenI64 :: Bytes -> I64`: buffer length as an unboxed `I64`.
     LenI64,
     /// `bytesGetU8 :: Bytes -> Nat -> U8`: unboxed byte read at `Nat` index.
@@ -852,6 +855,7 @@ impl BytesOp {
             BytesOp::Data => "Data",
             BytesOp::Copy => "Copy",
             BytesOp::Compare => "Compare",
+            BytesOp::Eq => "Eq",
             BytesOp::LenI64 => "LenI64",
             BytesOp::GetU8 => "GetU8",
             BytesOp::SetU8 => "SetU8",
@@ -899,6 +903,7 @@ impl BytesOp {
             BytesOp::Data => "cinch_bytes_data",
             BytesOp::Copy => "cinch_bytes_copy",
             BytesOp::Compare => "cinch_bytes_compare",
+            BytesOp::Eq => "cinch_bytes_eq",
         }
     }
 }
@@ -2313,6 +2318,7 @@ impl PrimOp {
                 "bytesData" => Bytes(BytesOp::Data),
                 "bytesCopy" => Bytes(BytesOp::Copy),
                 "bytesCompare" => Bytes(BytesOp::Compare),
+                "bytesEq" => Bytes(BytesOp::Eq),
                 "bytesGetU8" => Bytes(BytesOp::GetU8),
                 "bytesSetU8" => Bytes(BytesOp::SetU8),
                 "bytesLoadLe32" => Bytes(BytesOp::LoadLe32),
@@ -2769,6 +2775,7 @@ impl PrimOp {
             }
             Bytes(BytesOp::Data) => (vec![Ty::Bytes], i64t),
             Bytes(BytesOp::Compare) => (vec![Ty::Bytes, Ty::Bytes], i64t),
+            Bytes(BytesOp::Eq) => (vec![Ty::Bytes, Ty::Bytes], Ty::Bool),
             Utf8(Utf8Op::Validate) => (vec![Ty::Bytes], Ty::Bool),
             Utf8(Utf8Op::CountChars) => (vec![Ty::Bytes], Ty::Nat),
             Utf8(Utf8Op::DecodeAt) => {
@@ -11740,6 +11747,7 @@ mod tests {
             PrimOp::Bytes(BytesOp::Set),
             PrimOp::Bytes(BytesOp::Copy),
             PrimOp::Bytes(BytesOp::Compare),
+            PrimOp::Bytes(BytesOp::Eq),
             PrimOp::NotBool,
             PrimOp::Delay,
             PrimOp::Bound { ty: Scalar::U8, max: false },

@@ -6121,7 +6121,8 @@ impl Checker {
                     if matches!(op, BytesOp::Get | BytesOp::GetU8 | BytesOp::GetU8At
                         | BytesOp::LoadLe32 | BytesOp::LoadLe32At | BytesOp::LoadLe64
                         | BytesOp::LoadLe64At | BytesOp::LoadU128 | BytesOp::LoadU128At
-                        | BytesOp::Compare)
+                        | BytesOp::Compare
+                        | BytesOp::Eq)
                     {
                         return args.len() == PrimOp::Bytes(op).arity();
                     }
@@ -21550,13 +21551,9 @@ fn string_pattern_bytes(ctor: &crate::core::GlobalId, spelling: &str) -> ECore {
 }
 
 fn string_bytes_eq_cond(col_bytes: ECore, lit_bytes: ECore) -> ECore {
-    let cmp = app_spine(
-        ECore::Prim(PrimOp::Bytes(BytesOp::Compare)),
-        vec![col_bytes, lit_bytes],
-    );
     app_spine(
-        ECore::Prim(PrimOp::Cmp { ty: Scalar::I64, op: CmpOp::Eq }),
-        vec![cmp, ECore::Int(0)],
+        ECore::Prim(PrimOp::Bytes(BytesOp::Eq)),
+        vec![col_bytes, lit_bytes],
     )
 }
 

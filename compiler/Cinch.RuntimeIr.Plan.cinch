@@ -798,7 +798,8 @@ module Cinch.RuntimeIr.Plan where
   argument-words values = case values of [] -> []; value : rest -> (cat ["i64 ", value]) : (argument-words rest)
   bytes-inline-sym :: Writer -> String -> String
   bytes-inline-sym w name =
-    if program-wasm32 (writer-program w) then name
+    if name == "@cinch_bytes_eq" then "@cinch.typed.bytes.eq"
+    else if program-wasm32 (writer-program w) then name
     else if name == "@cinch_bytes_len" then "@cinch.typed.bytes.len"
     else if name == "@cinch_bytes_data" then "@cinch.typed.bytes.data"
     else name

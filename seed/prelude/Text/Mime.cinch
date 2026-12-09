@@ -137,9 +137,9 @@ module Text.Mime where
   -- | Compare only private immutable key contents, without changing buffer equality policies.
   implicit instance Eq_MimeKey :: Eq MimeKey where
     -- Equal private byte sequences identify the same exact parameter key.
-    (==) x y = case x of Key a -> case y of Key b -> eq-i64 (bytes-compare a b) 0
+    (==) x y = case x of Key a -> case y of Key b -> bytes-content-eq a b
     -- Distinct private byte sequences identify distinct exact parameter keys.
-    (/=) x y = case x of Key a -> case y of Key b -> not (eq-i64 (bytes-compare a b) 0)
+    (/=) x y = case x of Key a -> case y of Key b -> not (bytes-content-eq a b)
 
   -- | Reuse stable byte hashing only over immutable privately owned snapshots.
   implicit instance Hash_MimeKey :: Hash MimeKey where
@@ -349,7 +349,7 @@ module Text.Mime where
 
   -- | Recognize a complete exact byte spelling without adding global buffer equality.
   same-bytes :: Bytes -> Bytes -> Bool
-  same-bytes first last = eq-i64 (bytes-compare first last) 0
+  same-bytes first last = bytes-content-eq first last
 
   -- | Allocate one explicitly bounded byte for a generated delimiter or decoded escape.
   one-byte :: InRange 0 255 Nat -> Bytes

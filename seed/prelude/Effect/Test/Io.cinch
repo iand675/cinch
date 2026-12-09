@@ -310,7 +310,7 @@ module Effect.Test.Io where
           let actual = concat-chunks total (reverse acc) in
           let want-len = bytes-len-u64 expected in
           if lt-u64 total want-len then Err (IoTestShortRead want-len total)
-          else if eq-i64 (bytes-compare actual expected) 0 then check-eof-idempotent next 2
+          else if bytes-content-eq actual expected then check-eof-idempotent next 2
           else Err (IoTestContentMismatch expected actual)
         else
           case checked-add-u64 total got of

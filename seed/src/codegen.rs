@@ -940,6 +940,7 @@ fn emit_module_cow(
         crate::runtime_abi::source_manifest::RuntimeCAbiOperation::BytesSet.descriptor().llvm_declaration,
         "declare i64 @cinch_bytes_copy(i64, i64, i64, i64, i64) nounwind",
         "declare noundef range(i64 -1, 2) i64 @cinch_bytes_compare(i64, i64) nounwind willreturn memory(read)",
+        "declare noundef range(i64 0, 2) i64 @cinch_bytes_eq(i64, i64) nounwind willreturn memory(read)",
         // A fresh `Bytes` from a pointer-length span: the constant
         // `Bytes` emission (the P14 constant-emission path) and the
         // canonical ABI glue both materialise buffers through it.
@@ -1148,6 +1149,7 @@ fn emit_module_cow(
         out.push_str(f);
         out.push('\n');
     }
+    out.push_str(&bytes_eq_helper_ir(size_ty));
     // Deterministic pure parallelism (design/parallel-evaluation.md
     // section 3; `seed/runtime/src/par.rs`): the work-stealing entries,
     // or their sequential readings on the cooperative backend
@@ -6160,6 +6162,7 @@ fn build_unit(
                                 | BytesOp::StoreU128
                                 | BytesOp::LoadU128At
                                 | BytesOp::StoreU128At
+                                | BytesOp::Eq
                         )
                 )
             {
@@ -9253,6 +9256,111 @@ fn int_divrem_word(b: &mut Builder, operation: crate::core::IntOp) -> String {
     result
 }
 
+/// Emit `@cinch.typed.bytes.eq(i64 %a, i64 %b) -> i64`: pointer-first,
+/// length-first `Bytes` equality with branchless inline overlapping XOR for
+/// `1..=16` bytes and `@memcmp` for longer buffers.
+fn bytes_eq_helper_ir(size_ty: &str) -> String {
+    let (ptr_align, len_trunc, len_val) = if size_ty == "i32" {
+        (4, "  %n_arg = trunc i64 %la to i32\n", "%n_arg")
+    } else {
+        (8, "", "%la")
+    };
+    format!(
+        "define internal noundef range(i64 0, 2) i64 @cinch.typed.bytes.eq(i64 %a, i64 %b) inlinehint nounwind willreturn memory(read) {{\n\
+entry:\n\
+  %same_w = icmp eq i64 %a, %b\n\
+  br i1 %same_w, label %ret_true, label %check_len\n\
+check_len:\n\
+  %pa = inttoptr i64 %a to ptr\n\
+  %pb = inttoptr i64 %b to ptr\n\
+  %la = load i64, ptr %pa, align 8\n\
+  %lb = load i64, ptr %pb, align 8\n\
+  %len_eq = icmp eq i64 %la, %lb\n\
+  br i1 %len_eq, label %check_empty, label %ret_false\n\
+check_empty:\n\
+  %empty = icmp eq i64 %la, 0\n\
+  br i1 %empty, label %ret_true, label %load_ptrs\n\
+load_ptrs:\n\
+  %dpa = getelementptr inbounds i8, ptr %pa, i64 8\n\
+  %dpb = getelementptr inbounds i8, ptr %pb, i64 8\n\
+  %da = load ptr, ptr %dpa, align {ptr_align}\n\
+  %db = load ptr, ptr %dpb, align {ptr_align}\n\
+  %same_p = icmp eq ptr %da, %db\n\
+  br i1 %same_p, label %ret_true, label %dispatch\n\
+dispatch:\n\
+  %is_long = icmp ugt i64 %la, 16\n\
+  br i1 %is_long, label %long, label %short16\n\
+short16:\n\
+  %ge8 = icmp uge i64 %la, 8\n\
+  br i1 %ge8, label %cmp8, label %short7\n\
+cmp8:\n\
+  %off8 = sub i64 %la, 8\n\
+  %va80 = load i64, ptr %da, align 1\n\
+  %vb80 = load i64, ptr %db, align 1\n\
+  %pa81 = getelementptr inbounds i8, ptr %da, i64 %off8\n\
+  %pb81 = getelementptr inbounds i8, ptr %db, i64 %off8\n\
+  %va81 = load i64, ptr %pa81, align 1\n\
+  %vb81 = load i64, ptr %pb81, align 1\n\
+  %x80 = xor i64 %va80, %vb80\n\
+  %x81 = xor i64 %va81, %vb81\n\
+  %xo8 = or i64 %x80, %x81\n\
+  %eq8 = icmp eq i64 %xo8, 0\n\
+  %res8 = zext i1 %eq8 to i64\n\
+  ret i64 %res8\n\
+short7:\n\
+  %ge4 = icmp uge i64 %la, 4\n\
+  br i1 %ge4, label %cmp4, label %short3\n\
+cmp4:\n\
+  %off4 = sub i64 %la, 4\n\
+  %va40 = load i32, ptr %da, align 1\n\
+  %vb40 = load i32, ptr %db, align 1\n\
+  %pa41 = getelementptr inbounds i8, ptr %da, i64 %off4\n\
+  %pb41 = getelementptr inbounds i8, ptr %db, i64 %off4\n\
+  %va41 = load i32, ptr %pa41, align 1\n\
+  %vb41 = load i32, ptr %pb41, align 1\n\
+  %x40 = xor i32 %va40, %vb40\n\
+  %x41 = xor i32 %va41, %vb41\n\
+  %xo4 = or i32 %x40, %x41\n\
+  %eq4 = icmp eq i32 %xo4, 0\n\
+  %res4 = zext i1 %eq4 to i64\n\
+  ret i64 %res4\n\
+short3:\n\
+  %ge2 = icmp uge i64 %la, 2\n\
+  br i1 %ge2, label %cmp2, label %cmp1\n\
+cmp2:\n\
+  %off2 = sub i64 %la, 2\n\
+  %va20 = load i16, ptr %da, align 1\n\
+  %vb20 = load i16, ptr %db, align 1\n\
+  %pa21 = getelementptr inbounds i8, ptr %da, i64 %off2\n\
+  %pb21 = getelementptr inbounds i8, ptr %db, i64 %off2\n\
+  %va21 = load i16, ptr %pa21, align 1\n\
+  %vb21 = load i16, ptr %pb21, align 1\n\
+  %x20 = xor i16 %va20, %vb20\n\
+  %x21 = xor i16 %va21, %vb21\n\
+  %xo2 = or i16 %x20, %x21\n\
+  %eq2 = icmp eq i16 %xo2, 0\n\
+  %res2 = zext i1 %eq2 to i64\n\
+  ret i64 %res2\n\
+cmp1:\n\
+  %va1 = load i8, ptr %da, align 1\n\
+  %vb1 = load i8, ptr %db, align 1\n\
+  %eq1 = icmp eq i8 %va1, %vb1\n\
+  %res1 = zext i1 %eq1 to i64\n\
+  ret i64 %res1\n\
+long:\n\
+{len_trunc}\
+  %mc = call i32 @memcmp(ptr %da, ptr %db, {size_ty} {len_val})\n\
+  %eqm = icmp eq i32 %mc, 0\n\
+  %resm = zext i1 %eqm to i64\n\
+  ret i64 %resm\n\
+ret_true:\n\
+  ret i64 1\n\
+ret_false:\n\
+  ret i64 0\n\
+}}\n"
+    )
+}
+
 /// Read or update a validated byte-buffer payload directly. Null/wrong-kind
 /// buffers, read-only writes, invalid indices and invalid byte values retain
 /// the runtime's checked fault path. The ABI layout is an i64 length followed
@@ -9264,7 +9372,7 @@ fn bytes_access_word(b: &mut Builder, cx: &LowerCx, reg: &Registry, op: BytesOp)
         BytesOp::LoadU128 | BytesOp::LoadU128At | BytesOp::StoreU128 | BytesOp::StoreU128At => 16,
         BytesOp::Get | BytesOp::Set | BytesOp::GetU8 | BytesOp::SetU8 | BytesOp::GetU8At | BytesOp::SetU8At => 1,
         BytesOp::Len | BytesOp::LenI64 | BytesOp::Data => 0,
-        BytesOp::New | BytesOp::Copy | BytesOp::Compare => unreachable!(),
+        BytesOp::New | BytesOp::Copy | BytesOp::Compare | BytesOp::Eq => unreachable!(),
     };
     let is_write = matches!(
         op,
@@ -10565,6 +10673,10 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     // The order is a machine word (-1/0/1), not a `Nat`:
                     // nothing to box.
                     let r = rt_call(b, k.extern_name(), &args);
+                    ret(b, &r);
+                }
+                BytesOp::Eq => {
+                    let r = rt_call(b, "cinch.typed.bytes.eq", &args);
                     ret(b, &r);
                 }
                 BytesOp::LoadU128
@@ -20788,6 +20900,32 @@ int main(void) {{
             ],
         );
         assert_eq!(run("bytes_compare_prefix", &main_prog(vec![], cmp)), 255);
+
+        // bytesEq returns 0 for unequal lengths, 1 for equal buffers across short/long sizes.
+        let eq_diff_len = app(
+            p(PrimOp::Bytes(BytesOp::Eq)),
+            vec![
+                app(p(PrimOp::Bytes(BytesOp::New)), vec![cnat("2")]),
+                app(p(PrimOp::Bytes(BytesOp::New)), vec![cnat("3")]),
+            ],
+        );
+        assert_eq!(run("bytes_eq_diff_len", &main_prog(vec![], eq_diff_len)), 0);
+        let eq_short = app(
+            p(PrimOp::Bytes(BytesOp::Eq)),
+            vec![
+                Core::ConstBytes(b"hello-13byte!".to_vec()),
+                Core::ConstBytes(b"hello-13byte!".to_vec()),
+            ],
+        );
+        assert_eq!(run("bytes_eq_short", &main_prog(vec![], eq_short)), 1);
+        let eq_long_diff = app(
+            p(PrimOp::Bytes(BytesOp::Eq)),
+            vec![
+                Core::ConstBytes(b"0123456789abcdef_long_tail_a".to_vec()),
+                Core::ConstBytes(b"0123456789abcdef_long_tail_b".to_vec()),
+            ],
+        );
+        assert_eq!(run("bytes_eq_long_diff", &main_prog(vec![], eq_long_diff)), 0);
 
         // A range past either end faults through the panic path.
         let oob = Core::Let(

@@ -511,8 +511,8 @@ module Text.Json.Types where
     None -> ""
 
   implicit instance Eq_Encoding :: Eq Encoding where
-    (==) a b = bytes-compare (encoding-to-bytes a) (encoding-to-bytes b) == 0
-    (/=) a b = bytes-compare (encoding-to-bytes a) (encoding-to-bytes b) /= 0
+    (==) a b = bytes-content-eq (encoding-to-bytes a) (encoding-to-bytes b)
+    (/=) a b = not (bytes-content-eq (encoding-to-bytes a) (encoding-to-bytes b))
 
   push-json-string :: String -> BytesBuilder %1 -> BytesBuilder
   push-json-string s b =
