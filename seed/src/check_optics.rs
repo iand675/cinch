@@ -3157,6 +3157,7 @@ impl Checker {
             }
             ECore::LitFold { body, .. }
             | ECore::WithRepr { body, .. }
+            | ECore::At(_, body)
             | ECore::Lam { body, .. }
             | ECore::PolyIntro { body, .. }
             | ECore::DictProj(body, ..)

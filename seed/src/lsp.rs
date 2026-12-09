@@ -670,6 +670,56 @@ impl LspServer {
                 }
                 out.push(result_response(&id, Json::Arr(items)));
             }
+            "textDocument/codeAction" => {
+                let uri = params
+                    .get("textDocument")
+                    .and_then(|t| t.get("uri"))
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let (start_line, end_line) = params
+                    .get("range")
+                    .map(|r| {
+                        let sl = r
+                            .get("start")
+                            .and_then(|p| p.get("line"))
+                            .and_then(|l| l.as_num())
+                            .map(|l| l as u32 + 1)
+                            .unwrap_or(1);
+                        let el = r
+                            .get("end")
+                            .and_then(|p| p.get("line"))
+                            .and_then(|l| l.as_num())
+                            .map(|l| l as u32 + 1)
+                            .unwrap_or(u32::MAX);
+                        (sl, el)
+                    })
+                    .unwrap_or((1, u32::MAX));
+                let actions: Vec<Json> = if self.is_core(&uri) {
+                    Vec::new()
+                } else {
+                    let key = self.key_of(&uri);
+                    self.analysis
+                        .verified_code_actions_for_file(&key, start_line, end_line)
+                        .into_iter()
+                        .map(|(edit, code, (sl, sc, el, ec))| {
+                            let text_edit = Json::obj(vec![
+                                ("range", range_json(sl, sc, el, ec)),
+                                ("newText", Json::Str(edit.replacement)),
+                            ]);
+                            let mut changes = BTreeMap::new();
+                            changes.insert(uri.clone(), Json::Arr(vec![text_edit]));
+                            Json::obj(vec![
+                                ("title", Json::Str(format!("[{code}] {}", edit.description))),
+                                ("kind", Json::Str("quickfix".to_string())),
+                                ("isPreferred", Json::Bool(edit.verified == Some(true))),
+                                ("edit", Json::obj(vec![("changes", Json::Obj(changes))])),
+                            ])
+                        })
+                        .collect()
+                };
+                out.push(result_response(&id, Json::Arr(actions)));
+            }
             "" if id.is_some() => {
                 out.push(error_response(&id.unwrap_or(Json::Null), -32600, "invalid request"));
             }
@@ -762,6 +812,7 @@ fn initialize_result() -> Json {
                 ("documentSymbolProvider", Json::Bool(true)),
                 ("foldingRangeProvider", Json::Bool(true)),
                 ("workspaceSymbolProvider", Json::Bool(true)),
+                ("codeActionProvider", Json::Bool(true)),
                 (
                     "completionProvider",
                     Json::obj(vec![

@@ -160,11 +160,310 @@ impl MetaCapability {
     }
 }
 
+impl MetaCapability {
+    pub fn satisfies(self, required: MetaCapability) -> bool {
+        if self == required {
+            return true;
+        }
+        match self {
+            MetaCapability::Decls => matches!(
+                required,
+                MetaCapability::Types | MetaCapability::Instances | MetaCapability::Values
+            ),
+            MetaCapability::Wrap => matches!(
+                required,
+                MetaCapability::WrapObserve
+                    | MetaCapability::WrapObservePure
+                    | MetaCapability::WrapAround
+                    | MetaCapability::WrapMock
+            ),
+            _ => false,
+        }
+    }
+}
+
 /// One `"meta_plugins"` capability grant in a `.cinchpkg` manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetaPluginGrant {
     pub module: String,
     pub allow: Vec<MetaCapability>,
+}
+
+/// Map a writable `compiler/*` sink table (plus optional `WrapFn` mode) to its required capability.
+pub fn required_capability(
+    target_table: &str,
+    wrap_mode: Option<&str>,
+) -> Option<MetaCapability> {
+    match target_table {
+        "compiler/Diagnostic" | "compiler/AllowLint" | "compiler/DenyLint" => {
+            Some(MetaCapability::Diagnostics)
+        }
+        "compiler/TypeDecl" => Some(MetaCapability::Types),
+        "compiler/InstanceDecl" => Some(MetaCapability::Instances),
+        "compiler/ValueDecl" => Some(MetaCapability::Values),
+        "compiler/HideSymbol" => Some(MetaCapability::Scope),
+        "compiler/DeriveRequest" => Some(MetaCapability::Derive),
+        "compiler/OpenVariant" => Some(MetaCapability::OpenVariants),
+        "compiler/Test" => Some(MetaCapability::Tests),
+        "compiler/Artifact" => Some(MetaCapability::Artifacts),
+        "compiler/OptHint" => Some(MetaCapability::OptHints),
+        "compiler/RewriteRule" => Some(MetaCapability::Rewrites),
+        "compiler/WrapFn" => Some(match wrap_mode.unwrap_or("") {
+            "observe" => MetaCapability::WrapObserve,
+            "observe-pure" => MetaCapability::WrapObservePure,
+            "around" => MetaCapability::WrapAround,
+            "mock" => MetaCapability::WrapMock,
+            _ => MetaCapability::Wrap,
+        }),
+        "compiler/ProofObligation" => Some(MetaCapability::Proofs),
+        _ => None,
+    }
+}
+
+/// Normalize and validate `compiler/Artifact.rel_path` strictly as a relative path
+/// under `build/artifacts/` (returning the normalized relative path, without prepending `build/artifacts/`).
+pub fn validate_artifact_rel_path(rel_path: &str) -> Result<std::path::PathBuf> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() {
+        return Err(Error::plain(
+            "E-META-ARTIFACT-PATH: `compiler/Artifact.rel_path` must not be empty",
+        ));
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') || trimmed.contains('\\') {
+        return Err(Error::plain(format!(
+            "E-META-ARTIFACT-PATH: `compiler/Artifact.rel_path` `{trimmed}` must be a normalized relative path under `build/artifacts/`"
+        )));
+    }
+    if trimmed.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+        return Err(Error::plain(format!(
+            "E-META-ARTIFACT-PATH: `compiler/Artifact.rel_path` `{trimmed}` must be a normalized relative path under `build/artifacts/` (no `.` / `..` / empty segments)"
+        )));
+    }
+    let p = std::path::Path::new(trimmed);
+    let mut normalized = std::path::PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            std::path::Component::Normal(seg) => normalized.push(seg),
+            std::path::Component::CurDir => {
+                return Err(Error::plain(format!(
+                    "E-META-ARTIFACT-PATH: `compiler/Artifact.rel_path` `{trimmed}` must be normalized (no `.` segments)"
+                )));
+            }
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return Err(Error::plain(format!(
+                    "E-META-ARTIFACT-PATH: `compiler/Artifact.rel_path` `{trimmed}` escapes `build/artifacts/` (`..` and absolute prefixes are forbidden)"
+                )));
+            }
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err(Error::plain(
+            "E-META-ARTIFACT-PATH: `compiler/Artifact.rel_path` resolved to empty path",
+        ));
+    }
+    Ok(normalized)
+}
+
+/// Write `compiler/Artifact` content strictly under `<workdir>/build/artifacts/<rel_path>`,
+/// rejecting any symlink along `build/`, `build/artifacts/`, intermediate directories, or target file,
+/// and verifying `canonicalize(parent)` remains strictly within `canonicalize(artifact_root)` (§7.3).
+pub fn write_confined_artifact(
+    workdir: &Path,
+    rel_path: &str,
+    content: &[u8],
+) -> Result<std::path::PathBuf> {
+    let safe_rel = validate_artifact_rel_path(rel_path)?;
+    let reject_symlink = |p: &Path| -> Result<()> {
+        match std::fs::symlink_metadata(p) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(Error::plain(format!(
+                "E-META-ARTIFACT-PATH: symlink `{}` is forbidden inside `build/artifacts/`",
+                p.display()
+            ))),
+            _ => Ok(()),
+        }
+    };
+
+    let build_dir = workdir.join("build");
+    reject_symlink(&build_dir)?;
+    let artifact_root = build_dir.join("artifacts");
+    reject_symlink(&artifact_root)?;
+    std::fs::create_dir_all(&artifact_root)
+        .map_err(|e| Error::plain(format!("{}: {e}", artifact_root.display())))?;
+
+    let mut cur = artifact_root.clone();
+    for comp in safe_rel.components() {
+        cur.push(comp);
+        reject_symlink(&cur)?;
+    }
+
+    let target = artifact_root.join(&safe_rel);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| Error::plain(format!("{}: {e}", parent.display())))?;
+        let canon_root = std::fs::canonicalize(&artifact_root)
+            .map_err(|e| Error::plain(format!("{}: {e}", artifact_root.display())))?;
+        let canon_parent = std::fs::canonicalize(parent)
+            .map_err(|e| Error::plain(format!("{}: {e}", parent.display())))?;
+        if !canon_parent.starts_with(&canon_root) {
+            return Err(Error::plain(format!(
+                "E-META-ARTIFACT-PATH: resolved artifact parent `{}` escapes `build/artifacts/` (`{}`)",
+                canon_parent.display(),
+                canon_root.display()
+            )));
+        }
+    }
+
+    reject_symlink(&target)?;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&target)
+            .map_err(|e| Error::plain(format!("E-META-ARTIFACT-PATH: {}: {e}", target.display())))?;
+        f.write_all(content)
+            .map_err(|e| Error::plain(format!("{}: {e}", target.display())))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&target, content)
+            .map_err(|e| Error::plain(format!("{}: {e}", target.display())))?;
+    }
+    Ok(target)
+}
+
+/// Context for authorizing a `meta rule` write into a built-in `compiler/*` table (§7.1–7.3).
+#[derive(Debug, Clone)]
+pub struct MetaWriteAuthContext<'a> {
+    pub rule_name: &'a str,
+    pub rule_module: &'a str,
+    pub target_table: &'a str,
+    pub same_package: bool,
+    pub is_root_package: bool,
+    pub is_world_scope: bool,
+    /// Active `deriving (Sig)` clause implicitly authorizes `InstanceDecl` / anchored `Diagnostic` / `Test`
+    /// targeting only `(target_module, target_type)`.
+    pub scoped_derive_authorized: bool,
+    /// True when `compiler/OpenVariant` targets an `open data` owned by `rule_module`'s package.
+    pub open_variant_owned_by_rule_pkg: bool,
+    pub wrap_mode: Option<&'a str>,
+    pub artifact_rel_path: Option<&'a str>,
+    pub grants: &'a [MetaPluginGrant],
+    pub local_use_meta: &'a [String],
+    pub span: Option<crate::lexer::Span>,
+}
+
+/// Authorize a write into a `compiler/*` table, returning structured `E-META-CAPABILITY` on denial.
+pub fn authorize_meta_write(ctx: &MetaWriteAuthContext<'_>) -> Result<()> {
+    if ctx.target_table == "compiler/Artifact" {
+        if let Some(rel) = ctx.artifact_rel_path {
+            let _ = validate_artifact_rel_path(rel)?;
+        }
+    }
+
+    let req_cap_opt = required_capability(ctx.target_table, ctx.wrap_mode);
+
+    // World-scope execution check runs even for non-sink/user-table rules so
+    // Step4World dependency rules must hold `"world"` without requiring `"diagnostics"`.
+    let world_ok = if !ctx.is_world_scope {
+        true
+    } else if ctx.is_root_package && ctx.same_package {
+        true
+    } else {
+        ctx.grants.iter().any(|g| {
+            g.module == ctx.rule_module
+                && g.allow
+                    .iter()
+                    .any(|c| c.satisfies(MetaCapability::World))
+        })
+    };
+
+    if !world_ok {
+        return Err(capability_error(
+            ctx.rule_name,
+            ctx.rule_module,
+            ctx.target_table,
+            MetaCapability::World,
+            req_cap_opt.unwrap_or(MetaCapability::World),
+            ctx.span,
+        ));
+    }
+
+    let Some(req_cap) = req_cap_opt else {
+        return Ok(());
+    };
+
+    // Own-package writes are granted by default (§7.2 table).
+    if ctx.same_package {
+        return Ok(());
+    }
+
+    // `deriving` implicit scoped exemption (§7.1 item 1).
+    if ctx.scoped_derive_authorized
+        && matches!(
+            ctx.target_table,
+            "compiler/InstanceDecl" | "compiler/Diagnostic" | "compiler/Test"
+        )
+    {
+        return Ok(());
+    }
+
+    // `open data` owner exemption for `compiler/OpenVariant`.
+    if req_cap == MetaCapability::OpenVariants && ctx.open_variant_owned_by_rule_pkg {
+        return Ok(());
+    }
+
+    // Otherwise check manifest `meta_plugins` grants (also satisfied by `decls` / `wrap` shorthands).
+    // Local `use meta <mod>` may activate a dependency plugin module within the package's ceiling;
+    // the manifest grant itself is still required for dependency plugins.
+    let _ = ctx.local_use_meta;
+    let allowed = ctx.grants.iter().any(|g| {
+        g.module == ctx.rule_module && g.allow.iter().any(|c| c.satisfies(req_cap))
+    });
+    if allowed {
+        return Ok(());
+    }
+
+    Err(capability_error(
+        ctx.rule_name,
+        ctx.rule_module,
+        ctx.target_table,
+        req_cap,
+        req_cap,
+        ctx.span,
+    ))
+}
+
+fn capability_error(
+    rule_name: &str,
+    rule_module: &str,
+    target_table: &str,
+    missing_cap: MetaCapability,
+    table_cap: MetaCapability,
+    span: Option<crate::lexer::Span>,
+) -> Error {
+    let mut caps = vec![format!("\"{}\"", missing_cap.as_str())];
+    if table_cap != missing_cap {
+        caps.push(format!("\"{}\"", table_cap.as_str()));
+    }
+    let snippet = format!(
+        "\"meta_plugins\": [{{\"module\": \"{rule_module}\", \"allow\": [{}]}}]",
+        caps.join(", ")
+    );
+    let msg = format!(
+        "E-META-CAPABILITY: meta rule `{rule_name}` in `{rule_module}` cannot insert into `{target_table}` without capability `{}`.\nAdd to `.cinchpkg`:\n  {snippet}",
+        missing_cap.as_str()
+    );
+    match span {
+        Some(sp) => Error::at(sp, msg),
+        None => Error::plain(msg),
+    }
 }
 
 /// Validate a Draft 0.3 lowercase kebab-case slash-separated module name.
@@ -4193,6 +4492,138 @@ mod tests {
                 validate_manifest_meta_plugins(&invalid).is_err(),
                 "invalid meta_plugins should fail: {invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn capability_authorization_enforces_matrix_shorthands_deriving_and_artifacts() {
+        assert_eq!(
+            required_capability("compiler/Diagnostic", None),
+            Some(MetaCapability::Diagnostics)
+        );
+        assert_eq!(
+            required_capability("compiler/InstanceDecl", None),
+            Some(MetaCapability::Instances)
+        );
+        assert_eq!(
+            required_capability("compiler/WrapFn", Some("observe-pure")),
+            Some(MetaCapability::WrapObservePure)
+        );
+
+        // `decls` shorthand covers `types`, `instances`, `values`; `wrap` covers `wrap-*`
+        assert!(MetaCapability::Decls.satisfies(MetaCapability::Types));
+        assert!(MetaCapability::Decls.satisfies(MetaCapability::Instances));
+        assert!(MetaCapability::Decls.satisfies(MetaCapability::Values));
+        assert!(!MetaCapability::Decls.satisfies(MetaCapability::Artifacts));
+        assert!(MetaCapability::Wrap.satisfies(MetaCapability::WrapAround));
+
+        // Own package is granted by default (even with empty `grants`)
+        authorize_meta_write(&MetaWriteAuthContext {
+            rule_name: "local-rule",
+            rule_module: "app/gen",
+            target_table: "compiler/ValueDecl",
+            same_package: true,
+            is_root_package: true,
+            is_world_scope: false,
+            scoped_derive_authorized: false,
+            open_variant_owned_by_rule_pkg: false,
+            wrap_mode: None,
+            artifact_rel_path: None,
+            grants: &[],
+            local_use_meta: &[],
+            span: None,
+        })
+        .expect("own package should succeed by default");
+
+        // Dependency plugin without grant fails with E-META-CAPABILITY + exact JSON snippet
+        let err = authorize_meta_write(&MetaWriteAuthContext {
+            rule_name: "lint-n-plus-one",
+            rule_module: "lints/n-plus-one",
+            target_table: "compiler/Diagnostic",
+            same_package: false,
+            is_root_package: true,
+            is_world_scope: false,
+            scoped_derive_authorized: false,
+            open_variant_owned_by_rule_pkg: false,
+            wrap_mode: None,
+            artifact_rel_path: None,
+            grants: &[],
+            local_use_meta: &[],
+            span: None,
+        })
+        .expect_err("dependency without grant must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("E-META-CAPABILITY"));
+        assert!(msg.contains("\"meta_plugins\""));
+        assert!(msg.contains("\"diagnostics\""));
+
+        // `deriving` implicit exemption permits InstanceDecl without manifest grant
+        authorize_meta_write(&MetaWriteAuthContext {
+            rule_name: "derive-to-json",
+            rule_module: "text/json/derive",
+            target_table: "compiler/InstanceDecl",
+            same_package: false,
+            is_root_package: true,
+            is_world_scope: false,
+            scoped_derive_authorized: true,
+            open_variant_owned_by_rule_pkg: false,
+            wrap_mode: None,
+            artifact_rel_path: None,
+            grants: &[],
+            local_use_meta: &[],
+            span: None,
+        })
+        .expect("scoped deriving exemption must allow InstanceDecl");
+
+        // `decls` shorthand authorizes `compiler/TypeDecl` for dependency plugin
+        let grants = vec![MetaPluginGrant {
+            module: "dep/gen".into(),
+            allow: vec![MetaCapability::Decls],
+        }];
+        authorize_meta_write(&MetaWriteAuthContext {
+            rule_name: "emit-types",
+            rule_module: "dep/gen",
+            target_table: "compiler/TypeDecl",
+            same_package: false,
+            is_root_package: true,
+            is_world_scope: false,
+            scoped_derive_authorized: false,
+            open_variant_owned_by_rule_pkg: false,
+            wrap_mode: None,
+            artifact_rel_path: None,
+            grants: &grants,
+            local_use_meta: &[],
+            span: None,
+        })
+        .expect("`decls` shorthand must satisfy `types`");
+
+        // Artifact path confinement
+        assert_eq!(
+            validate_artifact_rel_path("openapi.json").unwrap(),
+            std::path::PathBuf::from("openapi.json")
+        );
+        for bad in ["../escape.json", "/etc/passwd", "a/./b", "a\\b", ""] {
+            assert!(
+                validate_artifact_rel_path(bad).is_err(),
+                "bad artifact path `{bad}` must fail"
+            );
+        }
+
+        // Symlink confinement inside `build/artifacts/`
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let ok_target = write_confined_artifact(tmp.path(), "gen/ok.txt", b"hello").unwrap();
+        assert_eq!(ok_target, tmp.path().join("build/artifacts/gen/ok.txt"));
+        assert_eq!(std::fs::read_to_string(&ok_target).unwrap(), "hello");
+        #[cfg(unix)]
+        {
+            let sym_parent = tmp.path().join("build/artifacts/symdir");
+            std::fs::create_dir_all(&sym_parent).unwrap();
+            std::os::unix::fs::symlink(outside.path(), sym_parent.join("escape")).unwrap();
+            let err = write_confined_artifact(tmp.path(), "symdir/escape/pwned.txt", b"bad")
+                .expect_err("symlink parent must be rejected");
+            assert!(err.to_string().contains("E-META-ARTIFACT-PATH"), "{err}");
+            assert!(!outside.path().join("pwned.txt").exists());
         }
     }
 }

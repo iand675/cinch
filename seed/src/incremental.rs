@@ -362,7 +362,7 @@ fn surface_rows(iface: &Iface, id: &str) -> String {
             out.push_str(&format!("|law={}|{}|{}", l.class, l.law, l.status));
         }
     }
-    if iface.must_use.iter().any(|n| *n == local) {
+    if iface.must_use_names().iter().any(|n| n.as_str() == local) {
         out.push_str("|must-use");
     }
     out
@@ -941,6 +941,9 @@ pub struct Session {
     /// The assembled program IR of the last artifact build (the LINK
     /// artifact, also written to `build/<entry>.ll`).
     ir: Option<String>,
+    /// Latest converged meta tables and columns from the checker.
+    meta_tables: HashMap<String, Vec<Vec<crate::meta_tables::MetaValue>>>,
+    meta_table_cols: HashMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1022,6 +1025,8 @@ impl Session {
             searches: BTreeMap::new(),
             queries: None,
             ir: None,
+            meta_tables: HashMap::new(),
+            meta_table_cols: HashMap::new(),
         };
         session.texts = session.install_project(project);
         let mut report = session.rebuild_from_texts()?;
@@ -1103,7 +1108,12 @@ impl Session {
             crate::driver::query::get(&mut engine, &mut state, &key)
         };
         self.queries = Some(engine);
-        Ok(result?.text().unwrap_or_default().to_string())
+        match result? {
+            crate::driver::query::Value::Text(t) => Ok(t),
+            crate::driver::query::Value::MetaRows(r) => Ok(r.fingerprint_hex()),
+            crate::driver::query::Value::Evicted { digest, .. } => Ok(digest),
+            crate::driver::query::Value::Instances(_) => Ok(String::new()),
+        }
     }
 
     /// The instance buckets a declaration's check consulted, as
@@ -1520,7 +1530,72 @@ impl Session {
                 }
             }
         }
+        state.high_durability_modules = self.prelude_order.iter().cloned().collect();
         state.set_emission(units, inline);
+
+        let reg = crate::meta_tables::TableRegistry::with_builtins();
+        for (tname, rows) in &self.meta_tables {
+            if rows.is_empty() {
+                continue;
+            }
+            let Some(schema) = reg.lookup(tname) else {
+                continue;
+            };
+            let tid = schema.id;
+            let scope = match schema.step {
+                crate::meta_tables::TableStep::Step4World => crate::meta_tables::MetaScope::World,
+                _ => crate::meta_tables::MetaScope::Package,
+            };
+            let canonical = crate::meta_tables::CanonicalRows::from_meta_rows(
+                tid,
+                scope,
+                schema.lattice.is_some(),
+                schema.columns.len() as u16,
+                rows.clone(),
+            );
+            state.meta_tables.insert((scope, tid), canonical);
+            state.demanded_tables.insert((scope, tid));
+            if !schema.key_columns.is_empty() {
+                state.demanded_indices.insert((scope, tid, 0));
+            }
+        }
+        for m in &order {
+            let Some(st) = self.states.get(m) else {
+                continue;
+            };
+            if !st.generated.is_empty() {
+                let mut g = st.generated.clone();
+                g.sort();
+                state.generated_decls.insert(m.clone(), g.join("\n"));
+            }
+            if let Some(iface) = &st.iface {
+                if !iface.call_summary.summary_digest.is_empty() {
+                    state.core_analysis_facts.insert(
+                        (m.clone(), crate::driver::query::CoreFactKind::CallSummary),
+                        iface.call_summary.summary_digest.clone(),
+                    );
+                }
+                if !iface.meta_rules.is_empty() {
+                    let rule_names: Vec<&str> = iface.meta_rules.iter().map(|r| r.name.as_str()).collect();
+                    state.meta_strata.insert(
+                        (crate::meta_tables::MetaScope::World, 0),
+                        rule_names.join(","),
+                    );
+                }
+            }
+            for f in &st.fns {
+                state.core_analysis_facts.insert(
+                    (f.id.0.to_string(), crate::driver::query::CoreFactKind::Usage),
+                    format!("params={}", f.params.len()),
+                );
+            }
+        }
+        if !self.meta_tables.is_empty() {
+            state
+                .meta_strata
+                .entry((crate::meta_tables::MetaScope::Package, 0))
+                .or_insert_with(|| format!("tables={}", self.meta_tables.len()));
+        }
         state
     }
 
@@ -1568,6 +1643,7 @@ impl Session {
             .queries
             .take()
             .unwrap_or_else(crate::driver::query::Engine::new);
+        let emitted = !self.ir.as_deref().unwrap_or("").is_empty();
         let analysis = {
             let mut state = self.query_state(units, inline);
             // The forced set: every item of every module the checker ran
@@ -1584,7 +1660,11 @@ impl Session {
                 })
                 .collect();
             engine.force(forced);
-            crate::driver::query::analyze(&mut engine, &mut state)?
+            let a = crate::driver::query::analyze(&mut engine, &mut state)?;
+            if emitted {
+                engine.reclaim_core_analysis_after_emit();
+            }
+            a
         };
         let out = QueryReport {
             changed: analysis.changed.iter().cloned().collect(),
@@ -1744,6 +1824,7 @@ impl Session {
             schema_tool: std::env::var("CINCH_SCHEMA_TOOL").ok(),
             machine_inspect_only: false,
             machine_trace_query: None,
+            ..Default::default()
         };
         let (program, ifaces, report, _diags, searches) =
             crate::check::check_program_multi_full_recorded(
@@ -1858,6 +1939,8 @@ impl Session {
         if !report.inputs.is_empty() {
             self.staging_inputs = report.inputs.clone();
         }
+        self.meta_tables = report.meta_tables;
+        self.meta_table_cols = report.meta_table_cols;
 
         // Absorb every module the run covered (prelude and slice), and
         // classify the slice's changes against the prior identity. An
@@ -2301,6 +2384,12 @@ impl Session {
             temporal,
             machines: Vec::new(),
             machine_trace_result: None,
+            meta_tests: Vec::new(),
+            meta_diagnostics: Vec::new(),
+            meta_tables: self.meta_tables.clone(),
+            meta_table_cols: self.meta_table_cols.clone(),
+            meta_artifacts: Vec::new(),
+            opt_hints_applied: Vec::new(),
         }
     }
 

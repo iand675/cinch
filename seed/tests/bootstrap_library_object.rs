@@ -267,7 +267,7 @@ uint32_t make_u32(void) { return UINT32_C(4000000000); }
     let mut wrong = actual.clone();
     let claimed = wrong.exports.values.iter_mut().find(|v| v.name == "probe").unwrap();
     claimed.resolved = Some(cinch::interface::ResolvedScheme {
-        scheme: "(I64 -> I64)".into(), nominals: vec![], measures: vec![],
+        scheme: "(I64 -> I64)".into(), nominals: vec![], measures: vec![], quantifiers: vec![],
     });
     claimed.total_body = Some(graph);
     let text = wrong.to_json();

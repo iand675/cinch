@@ -167,11 +167,21 @@ pub fn compute_tokens_hash(
         h.update(b"file:");
         h.update(key.as_bytes());
         h.update(b"\n");
+        let base_dir = Path::new(key).parent().unwrap_or_else(|| Path::new("."));
+        for idx in 0..tokens.len() {
+            if matches!(&tokens[idx].tok, Tok::VarId(w) if w == "snapshot") {
+                for j in idx + 1..(idx + 8).min(tokens.len()) {
+                    if let Tok::StrLit(ref rel) = tokens[j].tok {
+                        let cand = base_dir.join(rel);
+                        if cand.exists() {
+                            hash_file_identity(&mut h, "snapshot", &cand, true);
+                        }
+                    }
+                }
+            }
+        }
         let mut w = Sha256Writer(&mut h);
         for t in tokens {
-            if matches!(t.tok, Tok::Meta | Tok::Fact) {
-                return None;
-            }
             let _ = write!(w, "{:?}|{}|", t.tok, t.virtual_ as u8);
         }
         h.update(b"\n");

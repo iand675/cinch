@@ -88,8 +88,9 @@ fn explicit_native_library_fixture_produces_checked_interfaces() {
         ("Main.cinch", "module Main where\n  import Library\n  main :: Int\n  main = Library.value\n"),
     ]);
     common::check_library_fixture_native(&dir, "Main.cinch").unwrap();
-    assert!(dir.join("build/Library.cinchif").is_file());
-    assert!(dir.join("build/Main.cinchif").is_file());
+    assert!(dir.join("build/Main.cinch.cpk").is_file());
+    assert!(!dir.join("build/Library.cinchif").exists());
+    assert!(!dir.join("build/Main.cinchif").exists());
     common::cleanup(&dir);
 }
 

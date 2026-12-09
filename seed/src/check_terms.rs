@@ -1728,6 +1728,9 @@ impl Checker {
             return Ok((core, ty));
         }
         let ty_z = self.uni.zonk(&ty);
+        if self.elab_info_enabled {
+            self.record_elab_info(env, term.span(), None, &ty_z, None, None);
+        }
         if let Ty::Thunk { eff, inner } = ty_z {
             self.check_performed_blocking(&eff, term.span())?;
             self.perform(&eff)?;
@@ -1752,7 +1755,15 @@ impl Checker {
             };
             self.remember_runtime_index_reading(term, env, &core, &ty);
             self.capture_mutation_site(env, term, &core, &ty);
-            Ok((self.code_expectation(core, &ty, term.span(), scope), ty))
+            let out = self.code_expectation(core, &ty, term.span(), scope);
+            let out = if self.step3_demand.any_core()
+                && !matches!(&out, ECore::At(s, _) if *s == term.span())
+            {
+                ECore::At(term.span(), Box::new(out))
+            } else {
+                out
+            };
+            Ok((out, ty))
         })();
         self.uni.set_family_eq_span(prev_span);
         res
@@ -1853,18 +1864,58 @@ impl Checker {
                     self.note_pattern_scope_read();
                     self.infer_quote_decls(env, decls, *span)
                 }
+                (ast::QuoteKind::Value, ast::QuoteBody::Decls(decls)) => {
+                    self.note_pattern_scope_read();
+                    self.infer_quote_decls_as(env, decls, "ValueDeclAst", *span)
+                }
+                (ast::QuoteKind::Type, ast::QuoteBody::Decls(decls)) => {
+                    self.note_pattern_scope_read();
+                    self.infer_quote_decls_as(env, decls, "TypeDeclAst", *span)
+                }
+                (ast::QuoteKind::Instance, ast::QuoteBody::Decls(decls)) => {
+                    self.note_pattern_scope_read();
+                    self.infer_quote_decls_as(env, decls, "InstanceDeclAst", *span)
+                }
+                (ast::QuoteKind::Instance, ast::QuoteBody::Instance(inst)) => {
+                    self.note_pattern_scope_read();
+                    let decls = vec![ast::Decl::Instance((**inst).clone())];
+                    self.infer_quote_decls_as(env, &decls, "InstanceDeclAst", *span)
+                }
+                (ast::QuoteKind::Value, ast::QuoteBody::Value(term)) => {
+                    self.note_pattern_scope_read();
+                    self.infer_quote(env, term, *span)
+                }
+                (ast::QuoteKind::Type, ast::QuoteBody::Type(ty)) => {
+                    self.note_pattern_scope_read();
+                    self.infer_quote_type(env, ty, *span)
+                }
                 _ => Err(Error::at(
                     *span,
-                    "`quote-type`/`quote-instance`/`quote-value` blocks are not yet lowered in M1.1 (deferred to M1.4)",
+                    "invalid quotation block payload for its `quote-*` kind",
                 )),
             },
             ast::Term::TypeApp(..) => self.infer_instantiated(env, term, 0),
             ast::Term::Optic(segs, span) => self.infer_optic_term(env, segs, *span),
-            ast::Term::ProjSplice { span, .. }
-            | ast::Term::TableQuery { span, .. } => Err(Error::at(
-                *span,
-                "Draft 0.3 term form (projection splice / table query) is not yet lowered in M1.1",
-            )),
+            ast::Term::ProjSplice { base, field_expr, span } => {
+                if self.record_quote_bindings {
+                    let _ = self.infer(env, base)?;
+                    let _ = self.infer(env, field_expr)?;
+                    Ok((ECore::Unit, self.uni.fresh()))
+                } else {
+                    Err(Error::at(
+                        *span,
+                        "a projection splice `a.$(...)` is only valid inside a quotation",
+                    ))
+                }
+            }
+            ast::Term::TableQuery { kind, .. } => {
+                if let ast::TableQueryKind::LatticeIndex(keys) = kind {
+                    for k in keys {
+                        let _ = self.infer(env, k)?;
+                    }
+                }
+                Ok((ECore::Unit, Ty::Adt("Query".into(), vec![self.uni.fresh()])))
+            }
             ast::Term::Splice { span, .. } => Err(Error::at(
                 *span,
                 "a splice `$( ... )` is only valid inside a quotation",
@@ -3614,9 +3665,19 @@ impl Checker {
         let res = self.check_inner(env, term, expected);
         self.uni.set_family_eq_span(prev_span);
         let core = res?;
+        if self.elab_info_enabled {
+            self.record_elab_info(env, term.span(), Some(expected), expected, None, None);
+        }
         self.remember_runtime_index_reading(term, env, &core, expected);
         self.capture_mutation_site(env, term, &core, expected);
-        Ok(self.code_expectation(core, expected, term.span(), scope))
+        let out = self.code_expectation(core, expected, term.span(), scope);
+        Ok(if self.step3_demand.any_core()
+            && !matches!(&out, ECore::At(s, _) if *s == term.span())
+        {
+            ECore::At(term.span(), Box::new(out))
+        } else {
+            out
+        })
     }
 
     fn check_inner(&mut self, env: &mut Env, term: &ast::Term, expected: &Ty) -> Result<ECore> {
@@ -3928,11 +3989,15 @@ impl Checker {
             ast::Term::Float(v, span) => self.float_lit_check(expected, v, *span),
             ast::Term::Quote { body, span } => {
                 self.note_pattern_scope_read();
-                // Against a known `Code t`, check the template at `t`
+                // Against a known `Code t` (or `ExprAst`), check the template at `t`
                 // directly (better errors than infer-and-unify).
                 if let Ty::Adt(name, args) = self.uni.zonk(expected) {
                     if name == "Code" && args.len() == 1 {
                         return self.check_quote_template(env, body, &args[0], *span);
+                    }
+                    if name == "ExprAst" && args.is_empty() {
+                        let t = self.uni.fresh();
+                        return self.check_quote_template(env, body, &t, *span);
                     }
                 }
                 let (core, ty) = self.infer_quote(env, body, *span)?;
@@ -3940,6 +4005,56 @@ impl Checker {
                     .unify(&ty, expected)
                     .map_err(|m| Error::at(term.span(), m))?;
                 Ok(core)
+            }
+            ast::Term::QuoteBlock { kind, body, span } => {
+                self.note_pattern_scope_read();
+                let zonked = self.uni.zonk(expected);
+                match (kind, body) {
+                    (ast::QuoteKind::Value, ast::QuoteBody::Value(tm)) => {
+                        if let Ty::Adt(name, args) = &zonked {
+                            if name == "Code" && args.len() == 1 {
+                                return self.check_quote_template(env, tm, &args[0], *span);
+                            }
+                            if name == "ExprAst" && args.is_empty() {
+                                let t = self.uni.fresh();
+                                return self.check_quote_template(env, tm, &t, *span);
+                            }
+                        }
+                        let (core, ty) = self.infer_quote(env, tm, *span)?;
+                        self.check_subsume(env, term, &ty, expected)?;
+                        Ok(core)
+                    }
+                    (ast::QuoteKind::Type, ast::QuoteBody::Type(ty_ast)) => {
+                        let (core, ty) = self.infer_quote_type(env, ty_ast, *span)?;
+                        if matches!(&zonked, Ty::Adt(n, a) if a.is_empty() && (n == "TypeSyntax" || n == "TypeAst")) {
+                            return Ok(core);
+                        }
+                        self.check_subsume(env, term, &ty, expected)?;
+                        Ok(core)
+                    }
+                    _ => {
+                        let (core, ty) = self.infer(env, term)?;
+                        let decl_compatible = matches!(
+                            &zonked,
+                            Ty::Adt(n, a) if a.is_empty() && matches!(
+                                n.as_str(),
+                                "Declarations" | "DeclAst" | "TypeDeclAst" | "InstanceDeclAst" | "ValueDeclAst"
+                            )
+                        ) && matches!(
+                            &ty,
+                            Ty::Adt(n, a) if a.is_empty() && matches!(
+                                n.as_str(),
+                                "Declarations" | "DeclAst" | "TypeDeclAst" | "InstanceDeclAst" | "ValueDeclAst"
+                            )
+                        );
+                        if decl_compatible {
+                            Ok(core)
+                        } else {
+                            self.check_subsume(env, term, &ty, expected)?;
+                            Ok(core)
+                        }
+                    }
+                }
             }
             ast::Term::Neg(inner, span) => {
                 // Prefix `-` folds into a literal and is range-checked with
@@ -4540,16 +4655,50 @@ impl Checker {
         &mut self,
         env: &mut Env,
         decls: &[ast::Decl],
+        span: ast::Span,
+    ) -> Result<(ECore, Ty)> {
+        self.infer_quote_decls_as(env, decls, "Declarations", span)
+    }
+
+    fn infer_quote_decls_as(
+        &mut self,
+        env: &mut Env,
+        decls: &[ast::Decl],
+        ty_name: &str,
         _span: ast::Span,
     ) -> Result<(ECore, Ty)> {
         let mut template = decls.to_vec();
         let mut holes: Vec<ast::HoleExpr> = Vec::new();
-        ast::collect_decl_template_holes(&mut template, &mut holes);
-        let name_holes = Vec::new();
+        let mut name_holes: Vec<usize> = Vec::new();
+        ast::collect_decl_template_holes_with_names(&mut template, &mut holes, &mut name_holes);
         let (hole_cores, _) = self.elaborate_holes(env, &holes)?;
         Ok((
             ECore::DeclsQuote { template, holes: hole_cores, name_holes },
-            Ty::Adt("Declarations".into(), Vec::new()),
+            Ty::Adt(ty_name.into(), Vec::new()),
+        ))
+    }
+
+    fn infer_quote_type(
+        &mut self,
+        env: &mut Env,
+        ty: &ast::Type,
+        span: ast::Span,
+    ) -> Result<(ECore, Ty)> {
+        let mut template_ty = ty.clone();
+        let mut holes: Vec<ast::HoleExpr> = Vec::new();
+        ast::collect_type_holes(&mut template_ty, &mut holes);
+        let (hole_cores, _) = self.elaborate_holes(env, &holes)?;
+        Ok((
+            ECore::Quote {
+                template: Box::new(ast::Term::QuoteBlock {
+                    kind: ast::QuoteKind::Type,
+                    body: ast::QuoteBody::Type(Box::new(template_ty)),
+                    span,
+                }),
+                holes: hole_cores,
+                body: Box::new(ECore::Unit),
+            },
+            Ty::Adt("TypeSyntax".into(), Vec::new()),
         ))
     }
 
@@ -4610,6 +4759,71 @@ impl Checker {
             // to the named binding, both checked where the code lands.
             Ty::Sym => Ok((core, ty)),
             Ty::Adt(name, args) if name == "Name" && args.is_empty() => Ok((core, ty)),
+            Ty::Adt(name, args)
+                if args.is_empty()
+                    && matches!(
+                        name.as_str(),
+                        "TypeSyntax"
+                            | "TypeAst"
+                            | "ExprAst"
+                            | "Declarations"
+                            | "DeclAst"
+                            | "TypeDeclAst"
+                            | "InstanceDeclAst"
+                            | "ValueDeclAst"
+                            | "ConstraintAst"
+                            | "AltAst"
+                            | "FieldAst"
+                            | "StmtAst"
+                            | "MetaDyn"
+                    ) =>
+            {
+                let fresh = self.uni.fresh();
+                Ok((core, fresh))
+            }
+            Ty::Adt(name, args)
+                if (name == "List" || name.ends_with(".List")) && args.len() == 1 =>
+            {
+                let elem = self.uni.zonk(&args[0]);
+                let allowed_elem = match &elem {
+                    Ty::Sym => true,
+                    Ty::Adt(en, ea) => {
+                        (en == "Code" && ea.len() == 1)
+                            || (ea.is_empty()
+                                && matches!(
+                                    en.as_str(),
+                                    "Syntax"
+                                        | "Name"
+                                        | "TypeSyntax"
+                                        | "TypeAst"
+                                        | "ExprAst"
+                                        | "Declarations"
+                                        | "DeclAst"
+                                        | "TypeDeclAst"
+                                        | "InstanceDeclAst"
+                                        | "ValueDeclAst"
+                                        | "ConstraintAst"
+                                        | "AltAst"
+                                        | "FieldAst"
+                                        | "StmtAst"
+                                        | "MetaDyn"
+                                ))
+                    }
+                    _ => false,
+                };
+                if allowed_elem {
+                    let fresh = self.uni.fresh();
+                    Ok((core, fresh))
+                } else {
+                    Err(Error::at(
+                        span,
+                        crate::diagnostic!(
+                            "a splice or macro invocation in a template must produce `Code t`, `Syntax`, `Name`, `Sym`, or an AST syntax value, but this one produces {}",
+                            elem
+                        ),
+                    ))
+                }
+            }
             other => Err(Error::at(
                 span,
                 crate::diagnostic!(
@@ -7342,6 +7556,7 @@ impl Checker {
                     if let Some(value) = candidates.iter().find(|value| value.module == info.module
                         && info.ctors.iter().any(|(name, _)| *name == value.name))
                     {
+                        self.check_symbol_not_hidden(&value.module, &value.name, "constructor", span)?;
                         self.record_quote_constructor(path, value);
                         return Ok(value.clone());
                     }
@@ -7376,6 +7591,7 @@ impl Checker {
                             }
                             let mut v = v.clone();
                             v.name = last.to_string();
+                            self.check_symbol_not_hidden(&v.module, &v.name, "constructor", span)?;
                             if self.record_quote_bindings {
                                 path.segments.last().unwrap().record_binding(ast::RefKind::Value, &v.module, &v.name);
                             }
@@ -8039,7 +8255,11 @@ impl Checker {
     fn note_value_alias(&mut self, local: LocalId, core: &ECore) {
         self.note_ev_carrier(local, core);
         self.note_native_pending_local(local, core);
-        if let ECore::Var(original) = core {
+        let mut bare = core;
+        while let ECore::At(_, inner) = bare {
+            bare = inner;
+        }
+        if let ECore::Var(original) = bare {
             let original = self.value_aliases.get(original).copied().unwrap_or(*original);
             self.value_aliases.insert(local, original);
         }
@@ -8255,6 +8475,17 @@ impl Checker {
         }
         let scoped_prop = self.proof_values_in_scope(&frozen_prop, &HashMap::new(), env);
         let prop = &scoped_prop;
+        if self.elab_info_enabled {
+            let pty = Ty::Prp(Box::new(prop.clone()));
+            self.record_elab_info(
+                env,
+                term.span(),
+                Some(&pty),
+                &pty,
+                Some(format!("{prop}")),
+                Some("checking".to_string()),
+            );
+        }
         let status = self.static_obligation(prop)?;
         // A hypothetical proof parameter remains usable even when its
         // proposition is closed and false (the domain is uninhabited).
@@ -9274,7 +9505,11 @@ impl Checker {
 
     fn refine_proof_rows(&self, rows: &mut [Row], column: &ECore,
         form: ITerm, fields: &[LocalId]) {
-        let ECore::Var(local) = column else { return };
+        let mut bare = column;
+        while let ECore::At(_, inner) = bare {
+            bare = inner;
+        }
+        let ECore::Var(local) = bare else { return };
         let subject = self.value_aliases.get(local).copied().unwrap_or(*local);
         let replacement = HashMap::from([(subject, form.clone())]);
         for row in rows {
@@ -9452,10 +9687,14 @@ impl Checker {
 
     pub(crate) fn scheme_concludes_prop(scheme: &Scheme) -> bool {
         let mut t = &scheme.ty;
-        while let Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } = t {
-            t = cod;
+        loop {
+            match t {
+                Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } | Ty::Qual(_, cod) => t = cod,
+                Ty::Forall(sc) => t = &sc.ty,
+                Ty::Prp(_) => return true,
+                _ => return false,
+            }
         }
-        matches!(t, Ty::Prp(_))
     }
 
     fn param_sort_of_ty(&self, ty: &Ty) -> Option<crate::simp::ParamSort> {
@@ -9488,6 +9727,17 @@ impl Checker {
         let mut t = &scheme.ty;
         loop {
             match t {
+                Ty::Forall(sc) => {
+                    for p in &sc.params {
+                        if !params.iter().any(|(n, _)| n == p) {
+                            params.push((p.clone(), crate::simp::ParamSort::Any));
+                        }
+                    }
+                    t = &sc.ty;
+                }
+                Ty::Qual(_, cod) => {
+                    t = cod;
+                }
                 Ty::Pi { var, dom, cod, .. } => {
                     if let Ty::Prp(pre) = self.uni.zonk(dom) {
                         preconditions.push(self.canonicalize_promoted_prop(&pre));
@@ -10217,16 +10467,28 @@ impl Checker {
     }
 
     fn module_simp_lemmas(&self) -> Vec<crate::simp::LemmaRule> {
-        self.simp_lemmas
-            .get(&self.current_module)
-            .cloned()
-            .unwrap_or_default()
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        if let Some(cur) = self.simp_lemmas.get(&self.current_module) {
+            seen.insert(self.current_module.clone());
+            out.extend(cur.iter().cloned());
+        }
+        let mut vis: Vec<&String> = self.visible.iter().collect();
+        vis.sort();
+        for m in vis {
+            if seen.insert(m.clone()) {
+                if let Some(ls) = self.simp_lemmas.get(m) {
+                    out.extend(ls.iter().cloned());
+                }
+            }
+        }
+        out
     }
 
     /// Experimental plan executor. It sees the checker's actual goal and
     /// shadow-safe evidence snapshot, never text guessed by a syntax macro.
     /// Failed alternatives do not unify metas or record evidence uses.
-    fn search_proof(
+    pub(crate) fn search_proof(
         &mut self,
         env: &Env,
         args: &[ast::Term],
@@ -12721,7 +12983,7 @@ impl Checker {
                 ECore::If(cond, then, els) => walk(cond) && walk(&then.body) && walk(&els.body),
                 ECore::Case { scrut, alts } => walk(scrut) && alts.iter().all(|a| walk(&a.body)),
                 ECore::Proj(base, ..) => walk(base),
-                ECore::LitFold { body, .. } => walk(body),
+                ECore::LitFold { body, .. } | ECore::At(_, body) => walk(body),
                 _ => true,
             }
         }
@@ -12854,6 +13116,23 @@ impl Checker {
                         Ok(v) => v,
                         Err(_) => return false,
                     };
+                    if let ValueKind::BoolLit(b) = v.kind {
+                        if !subpats.is_empty() {
+                            return false;
+                        }
+                        let ok = match a {
+                            ITerm::TyFamily(t, targs) if targs.is_empty() => {
+                                (b && t.as_str() == crate::promote::PROMOTED_TRUE)
+                                    || (!b && t.as_str() == crate::promote::PROMOTED_FALSE)
+                            }
+                            ITerm::Fn(id) => id.as_str() == fn_id(&v.module, &v.name).0,
+                            _ => false,
+                        };
+                        if !ok {
+                            return false;
+                        }
+                        continue;
+                    }
                     let gid = fn_id(&v.module, &v.name).0;
                     let (head, cargs) = match self.idx_ctor(a) {
                         Some(x) => x,
@@ -12982,6 +13261,7 @@ impl Checker {
         joins: &mut Vec<(crate::core::JoinId, &'a [(LocalId, Ty)], &'a ECore)>) -> Option<ITerm> {
         if fuel == 0 { return None; }
         match body {
+            ECore::At(_, inner) => self.project_index_core_with_joins(inner, locals, types, construct, fuel, joins),
             ECore::Var(local) => locals.get(local).cloned(),
             ECore::Ctor(id, actuals) | ECore::Global(id, actuals) if construct =>
                 self.checked_index_core_head(id, actuals, types),
@@ -17297,6 +17577,12 @@ impl Checker {
                 // so nesting compiles recursively in source order.
                 let mut ctor_rows: Vec<Vec<Row>> =
                     (0..info.ctors.len()).map(|_| Vec::new()).collect();
+                let tag_to_pos: HashMap<usize, usize> = info
+                    .ctors
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, (_, t))| (*t, idx))
+                    .collect();
                 let mut var_rows: Vec<Row> = Vec::new();
                 let mut parts_by_tag: Vec<Option<CtorParts>> =
                     (0..info.ctors.len()).map(|_| None).collect();
@@ -17350,10 +17636,11 @@ impl Checker {
                             // Index equations decide whether this
                             // constructor can build the type at all
                             // (dependent core kernel design, section 5).
-                            if parts_by_tag[tag].is_none() {
+                            let tag_pos = *tag_to_pos.get(&tag).unwrap_or(&tag);
+                            if parts_by_tag[tag_pos].is_none() {
                                 match self.match_ctor(&v, &ty_args)? {
                                     CtorMatch::Possible(parts) => {
-                                        parts_by_tag[tag] = Some(parts);
+                                        parts_by_tag[tag_pos] = Some(parts);
                                     }
                                     CtorMatch::Refuted => {}
                                     CtorMatch::Unknown(msg) => {
@@ -17367,7 +17654,7 @@ impl Checker {
                                     }
                                 }
                             }
-                            if parts_by_tag[tag].is_none() {
+                            if parts_by_tag[tag_pos].is_none() {
                                 return Err(Error::at(
                                     *span,
                                     crate::diagnostic!(
@@ -17376,7 +17663,7 @@ impl Checker {
                                     ),
                                 ));
                             }
-                            let parts = parts_by_tag[tag].as_ref().unwrap();
+                            let parts = parts_by_tag[tag_pos].as_ref().unwrap();
                             // Dependent field types mention earlier field
                             // binders by name (Fin's `bound :: i < n`);
                             // every row must agree on those names.
@@ -17482,7 +17769,7 @@ impl Checker {
                             let mut pats = kept;
                             pats.extend(r.pats[1..].iter().cloned());
                             a.pats = pats;
-                            ctor_rows[tag].push(a);
+                            ctor_rows[tag_pos].push(a);
                         }
                         other => {
                             return Err(Error::at(
@@ -17508,11 +17795,20 @@ impl Checker {
                     ECore::Var(l) => self.col_readings.get(l).cloned(),
                     _ => None,
                 };
+                let is_world_open = self.open_type_scopes.get(&info.identity) == Some(&ast::OpenScope::World)
+                    || self.open_type_scopes.get(&info.name) == Some(&ast::OpenScope::World)
+                    || self.open_type_scopes.get(&format!("{}.{}", info.module, info.name)) == Some(&ast::OpenScope::World);
+                if is_world_open && !self.in_world_root_scope && var_rows.is_empty() {
+                    return Err(uncovered
+                        .branch("open variant (`world`-scoped `open data` requires wildcard `_ -> ...` outside Step 4)")
+                        .missing(ctx_span));
+                }
                 let mut unmatched_nullary = false;
                 let mut unmatched_non_nullary = false;
                 if list_shaped {
                     for (cname, tag) in &info.ctors {
-                        if ctor_rows[*tag].is_empty() {
+                        let tag_pos = *tag_to_pos.get(tag).unwrap_or(tag);
+                        if ctor_rows[tag_pos].is_empty() {
                             let ra = self
                                 .qualified
                                 .get(&(info.module.clone(), cname.clone()))
@@ -17534,17 +17830,27 @@ impl Checker {
                     && !matches!(ty0, Ty::Mut(..))
                     && !matches!(column_reading.as_ref().map(|r| &r.kind), Some(ReadingKind::Order(..)))
                     && var_rows.iter().all(|r| r.proof.is_none())
-                    && info.ctors.iter().filter(|(_, tag)| ctor_rows[*tag].is_empty()).count() >= 2;
+                    && (is_world_open
+                        || info
+                            .ctors
+                            .iter()
+                            .filter(|(_, tag)| {
+                                let tp = *tag_to_pos.get(tag).unwrap_or(tag);
+                                ctor_rows[tp].is_empty()
+                            })
+                            .count()
+                            >= 2);
                 let shared_weights = share_default.then(|| {
                     var_rows.sort_by_key(|row| row.idx);
                     BranchWeights::of(&var_rows)
                 });
                 let mut default_alt: Option<(ECore, HashMap<LocalId, UseNode>, usize)> = None;
                 for (name, tag) in info.ctors.clone() {
+                    let tag_pos = *tag_to_pos.get(&tag).unwrap_or(&tag);
                     // A constructor with no explicit arm may still run
                     // (wildcard rows reach it), so it gets a branch unless
                     // the indices refute it.
-                    let parts = match parts_by_tag[tag].take() {
+                    let parts = match parts_by_tag[tag_pos].take() {
                         Some(p) => p,
                         None => {
                             let v = self.ctor_of_type(&info, &name)?;
@@ -17562,7 +17868,7 @@ impl Checker {
                         .map(|(b, t, _)| (b.clone(), t.clone()))
                         .collect();
                     let arity = runtime_fields.len();
-                    if let Some(weights) = shared_weights.as_ref().filter(|_| ctor_rows[tag].is_empty()) {
+                    if let Some(weights) = shared_weights.as_ref().filter(|_| ctor_rows[tag_pos].is_empty()) {
                         // Count the shared rows once per possible constructor.
                         let branch_index = branch_weights.len();
                         if default_alt.is_none() {
@@ -17590,7 +17896,7 @@ impl Checker {
                             self.smaller.insert(*f, *l);
                         }
                     }
-                    let mut branch = std::mem::take(&mut ctor_rows[tag]);
+                    let mut branch = std::mem::take(&mut ctor_rows[tag_pos]);
                     for r in &var_rows {
                         // A var or wildcard row matches this constructor
                         // too; its fields are unconstrained.
@@ -17842,6 +18148,24 @@ impl Checker {
                         alt_pats.push(CPat::con(tag, slots));
                     }
                     alts.push(core);
+                }
+                if is_world_open && !var_rows.is_empty() && default_alt.is_none() {
+                    let branch_index = branch_weights.len();
+                    let mut branch_rows = var_rows.clone();
+                    branch_rows.sort_by_key(|row| row.idx);
+                    let w = BranchWeights::of(&branch_rows);
+                    let (core, m) = self.isolate(|s| {
+                        s.compile_rows(
+                            branch_rows,
+                            cols[1..].to_vec(),
+                            types[1..].to_vec(),
+                            expected,
+                            ctx_span,
+                            &uncovered.branch("open variant wildcard"),
+                        )
+                    })?;
+                    branch_weights.push(w);
+                    default_alt = Some((core, m, branch_index));
                 }
                 if let Some((core, m, branch_index)) = default_alt {
                     alt_branch.push(branch_index);
@@ -18770,6 +19094,7 @@ impl Checker {
                 if let Some(value) = self.scoped_constructors(scope).into_iter().find(|value| value.module == info.module
                     && info.ctors.iter().any(|(name, _)| *name == value.name))
                 {
+                    self.check_symbol_not_hidden(&value.module, &value.name, "constructor", span)?;
                     self.record_quote_constructor(p, &value);
                     return Ok(value);
                 }
@@ -18799,6 +19124,7 @@ impl Checker {
                         }
                         let mut v = v;
                         v.name = last.to_string();
+                        self.check_symbol_not_hidden(&v.module, &v.name, "constructor", span)?;
                         if self.record_quote_bindings {
                             p.segments.last().unwrap().record_binding(ast::RefKind::Value, &v.module, &v.name);
                         }
@@ -24548,7 +24874,7 @@ fn rec_initializer_stable(core: &ECore, partial: &impl Fn(LocalId, usize) -> boo
         | ECore::Bool(_) | ECore::Unit | ECore::Var(_)
         | ECore::Ctor(..) | ECore::Prim(_) | ECore::Lam { .. }
         | ECore::LazyAlloc | ECore::BoxAlloc => true,
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => stable(body),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => stable(body),
         ECore::Proj(value, field, ..) => !field.mutable && stable(value),
         ECore::App(head, args) => {
             let known_stable = match &**head {
@@ -24708,7 +25034,7 @@ impl<'a> KnotFlow<'a> {
     fn value(&mut self, node: &'a ECore) -> Result<Option<usize>> {
         Ok(match node {
             ECore::Var(local) => self.locals.get(local).copied(),
-            ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => self.value(body)?,
+            ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => self.value(body)?,
             ECore::Let(local, value, body) => {
                 let captured = self.value(value)?;
                 self.bind(*local, captured);
@@ -25047,7 +25373,7 @@ fn rec_walk(
         }
     };
     match e {
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => rec_walk(body, guard, owner, by_local, edges),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => rec_walk(body, guard, owner, by_local, edges),
         ECore::Var(l) => record(l, None),
         ECore::Int(_) | ECore::Wide(_)
         | ECore::ConstBig { .. } | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_)
@@ -25144,7 +25470,7 @@ fn rec_walk(
 /// The group members referenced from one member's core, by index.
 fn rec_collect_refs(e: &ECore, by_local: &HashMap<LocalId, usize>, out: &mut Vec<usize>) {
     match e {
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => rec_collect_refs(body, by_local, out),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => rec_collect_refs(body, by_local, out),
         ECore::Var(l) => {
             if let Some(&r) = by_local.get(l) {
                 out.push(r);
@@ -25239,7 +25565,7 @@ fn rec_collect_refs(e: &ECore, by_local: &HashMap<LocalId, usize>, out: &mut Vec
 /// recorded binding's index into the checker's `top_binds`.
 fn top_rec_walk(e: &ECore, guard: i32, owner: usize, edges: &mut Vec<(usize, GlobalId, bool)>) {
     match e {
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => top_rec_walk(body, guard, owner, edges),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => top_rec_walk(body, guard, owner, edges),
         ECore::Global(g, _) => edges.push((owner, g.clone(), guard >= 1)),
         ECore::Var(_)
         | ECore::Int(_) | ECore::Wide(_)
@@ -25346,7 +25672,7 @@ fn subst_rec_refs(e: &mut ECore, subs: &HashMap<LocalId, RecSub>) {
         }
     }
     match e {
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => subst_rec_refs(body, subs),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => subst_rec_refs(body, subs),
         ECore::Var(l) => match subs.get(l) {
             Some(RecSub::Fun(id, cap)) => {
                 let (id, cap) = (id.clone(), cap.clone());
@@ -25455,6 +25781,7 @@ fn ecore_mentions_local(e: &ECore, target: LocalId) -> bool {
         ECore::Var(l) => *l == target,
         ECore::LitFold { body, .. }
         | ECore::WithRepr { body, .. }
+        | ECore::At(_, body)
         | ECore::DictProj(body, ..)
         | ECore::Proj(body, ..)
         | ECore::Demand(body, _)
@@ -25581,7 +25908,8 @@ fn ecore_local_escapes(e: &ECore, k: LocalId) -> bool {
         | ECore::BoxGet(x, _)
         | ECore::BoxClear(x, _)
         | ECore::LitFold { body: x, .. }
-        | ECore::WithRepr { body: x, .. } => ecore_local_escapes(x, k),
+        | ECore::WithRepr { body: x, .. }
+        | ECore::At(_, x) => ecore_local_escapes(x, k),
         ECore::PolyIntro { body: x, .. } => ecore_mentions_local(x, k),
         ECore::LazyInit(l, x) | ECore::BoxInit(l, x, _) | ECore::RefSet(l, x, _) => {
             *l == k || ecore_mentions_local(x, k)
@@ -25645,6 +25973,7 @@ fn ecore_is_tail_resumptive(e: &ECore, k: LocalId) -> bool {
             }
             ECore::LitFold { body, .. }
             | ECore::WithRepr { body, .. }
+            | ECore::At(_, body)
             | ECore::EffCheck(body, _) => walk(body, k, joins),
             ECore::Fault => true,
             _ => false,
@@ -25690,6 +26019,7 @@ fn strip_tail_resumption(e: &ECore, k: LocalId) -> ECore {
             idx: *idx,
             body: Box::new(strip_tail_resumption(body, k)),
         },
+        ECore::At(sp, body) => ECore::At(*sp, Box::new(strip_tail_resumption(body, k))),
         ECore::WithRepr { target_key, inst, body, result_ty } => ECore::WithRepr {
             target_key: target_key.clone(),
             inst: inst.clone(),

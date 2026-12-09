@@ -217,6 +217,17 @@ pub struct Analysis {
     prepared: Option<check::PreparedCheck>,
     /// Explored state-machine inspection snapshots keyed by `(module, machine_name)`.
     machines: BTreeMap<(String, String), check::MachineReport>,
+    /// Meta diagnostics with unbanded workspace file coordinates and optional verified `SuggestEdit`s.
+    meta_diagnostics: Vec<(String, crate::meta_driver::MetaDiagnosticRecord)>,
+}
+
+fn byte_offset_to_line_col(text: &str, offset: usize) -> (u32, u32) {
+    let clamped = offset.min(text.len());
+    let prefix = &text[..clamped];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32 + 1;
+    let line_start = prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let col = prefix[line_start..].chars().count() as u32 + 1;
+    (line, col)
 }
 
 /// The band width per file: a file larger than this cannot be analyzed.
@@ -265,7 +276,69 @@ impl Analysis {
             prelude_index: None,
             prepared: None,
             machines: BTreeMap::new(),
+            meta_diagnostics: Vec::new(),
         }
+    }
+
+    /// Verified `SuggestEdit` code actions for `file_key` overlapping 1-based lines `[start_line, end_line]`.
+    pub fn verified_code_actions_for_file(
+        &self,
+        file_key: &str,
+        start_line: u32,
+        end_line: u32,
+    ) -> Vec<(crate::meta_driver::SuggestEdit, String, (u32, u32, u32, u32))> {
+        let Some(fstate) = self.files.get(file_key) else {
+            return Vec::new();
+        };
+        let prelude_mods = self
+            .prelude
+            .as_ref()
+            .map(|p| p.modules.as_slice())
+            .unwrap_or(&[]);
+        let mut extra_modules = Vec::new();
+        for (other_key, other_state) in &self.files {
+            if other_key == file_key {
+                continue;
+            }
+            if let Some(pm) = &other_state.parsed {
+                extra_modules.extend(pm.modules.iter().cloned());
+            }
+        }
+        let module_name = self
+            .modules
+            .iter()
+            .find(|(_, st)| st.file == file_key)
+            .map(|(n, _)| n.as_str())
+            .unwrap_or("");
+        let mut out = Vec::new();
+        for (diag_file, rec) in &self.meta_diagnostics {
+            if diag_file != file_key {
+                continue;
+            }
+            let Some(mut edit) = rec.suggest_edit.clone() else {
+                continue;
+            };
+            let Some((sb, eb)) = crate::meta_driver::suggest_edit_byte_range(&fstate.text, edit.span) else {
+                continue;
+            };
+            let (sl, sc) = byte_offset_to_line_col(&fstate.text, sb);
+            let (el, ec) = byte_offset_to_line_col(&fstate.text, eb);
+            if el < start_line || sl > end_line {
+                continue;
+            }
+            if !crate::meta_driver::verify_suggested_edit(
+                &fstate.text,
+                module_name,
+                &extra_modules,
+                prelude_mods,
+                &edit,
+            ) {
+                continue;
+            }
+            edit.verified = Some(true);
+            out.push((edit, rec.code.clone(), (sl, sc, el, ec)));
+        }
+        out
     }
 
     #[cfg(test)]
@@ -795,6 +868,7 @@ impl Analysis {
             hashes.insert(name.clone(), interface::content_hash(&text));
             files.insert(name.clone(), file);
         }
+        let captured_meta_diags = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let scx = check::StagingCx {
             fixities: tables.clone(),
             files,
@@ -805,6 +879,8 @@ impl Analysis {
             schema_tool: None,
             machine_inspect_only: false,
             machine_trace_query: None,
+            captured_meta_diagnostics: Some(captured_meta_diags.clone()),
+            ..Default::default()
         };
         let adapters = driver::wit_for_source(&self.root.join("_.cinch")).unwrap_or_default();
         // The probe expression, parsed in its module's fixity context.
@@ -916,6 +992,26 @@ impl Analysis {
                     self.machines
                         .insert((mrep.module.clone(), mrep.name.clone()), mrep);
                 }
+                self.meta_diagnostics
+                    .retain(|(_, rec)| !slice.contains(&rec.module));
+                let raw_recs = if stage.meta_diagnostics.is_empty() {
+                    captured_meta_diags
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default()
+                } else {
+                    stage.meta_diagnostics
+                };
+                for mut rec in raw_recs {
+                    let (file, line, col) = self.unband(rec.span);
+                    let file = self.attr_file(file, &modules);
+                    rec.span = Span::new(line, col);
+                    if let Some(ref mut edit) = rec.suggest_edit {
+                        let (_, el, ec) = self.unband(edit.span);
+                        edit.span = Span::new(el, ec);
+                    }
+                    self.meta_diagnostics.push((file, rec));
+                }
                 if let Some(p) = probe_out {
                     outcome = outcome_from_probe(p);
                 }
@@ -966,6 +1062,20 @@ impl Analysis {
                         message: e.message.clone(),
                     }],
                 );
+                self.meta_diagnostics
+                    .retain(|(_, rec)| !slice.contains(&rec.module));
+                if let Ok(raw_recs) = captured_meta_diags.lock() {
+                    for mut rec in raw_recs.iter().cloned() {
+                        let (mfile, mline, mcol) = self.unband(rec.span);
+                        let mfile = self.attr_file(mfile, &modules);
+                        rec.span = Span::new(mline, mcol);
+                        if let Some(ref mut edit) = rec.suggest_edit {
+                            let (_, el, ec) = self.unband(edit.span);
+                            edit.span = Span::new(el, ec);
+                        }
+                        self.meta_diagnostics.push((mfile, rec));
+                    }
+                }
                 if had_probe {
                     outcome.error = Some(e);
                 }
@@ -1719,6 +1829,7 @@ fn topo_slice(analysis: &Analysis, slice: &BTreeSet<String>) -> Vec<String> {
                     .filter(|i| slice.contains(*i))
                     .map(|i| interface::IfaceRef {
                         module: i.clone(),
+                        in_scc: false,
                         iface_hash: String::new(),
                     })
                     .collect()

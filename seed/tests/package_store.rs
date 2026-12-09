@@ -508,6 +508,7 @@ fn an_entry_from_another_build_is_refreshed_not_fatal() {
         target: "StoreFixture".into(),
         args: Vec::new(),
         unit_id: "StoreFixture".into(),
+        meta_reachable: false,
     });
     assert_eq!(instantiated[2].iface_hash(), ifaces[2].iface_hash());
     assert_eq!(store.write(pkg, &profile, &[], &instantiated, false).unwrap(), Outcome::Repaired(key.clone()));
@@ -706,7 +707,7 @@ fn the_cli_repairs_a_corrupt_entry_and_accepts_rebuild() {
     assert_eq!(keys.len(), 1, "one key per package version and input set");
     let victim = Kind::Interface.path_in(&keys[0], "");
     let bytes = std::fs::read(&victim).expect("the stored package");
-    assert!(bytes.starts_with(b"CINCHPK4"));
+    assert!(bytes.starts_with(b"CINCHPK1"));
     assert!(dir.join("build/Main.cpk").is_file());
     assert!(!dir.join("build/Main.cinchif").exists());
     std::fs::write(&victim, &bytes[..bytes.len() / 2]).expect("truncate it");

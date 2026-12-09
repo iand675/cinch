@@ -2,7 +2,7 @@
 #[global_allocator]
 static GLOBAL_ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use cinch::driver::{driver_opts, DriverOptions, Mode};
+use cinch::driver::{driver_opts, DriverOptions, Mode, OutputFormat};
 use std::path::PathBuf;
 use std::process::exit;
 
@@ -11,6 +11,7 @@ cinch: bootstrap compiler for the safe language design
 
 usage:
   cinch check <file.cinch> [--rebuild]         typecheck only
+  cinch fix <file.cinch> [--strict]            verify and apply meta suggest_edit quickfixes
   cinch emit-ir <file.cinch> [--per-module] [-o <out.ll|out-dir>] [--rebuild]
   cinch emit-object <library.cinch> [-o <out.o>] [--object-roots <roots.json>] [--rebuild]
   cinch build <file.cinch> [-o <out>] [--rebuild]
@@ -157,6 +158,41 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mode, rest): (Mode, &[String]) = match args.first().map(|s| s.as_str()) {
         Some("check") => (Mode::Check, &args[1..]),
+        Some("fix") => {
+            let mut strict = false;
+            let mut file_arg: Option<&str> = None;
+            for a in &args[1..] {
+                match a.as_str() {
+                    "--strict" => strict = true,
+                    s if s.starts_with('-') => {
+                        eprintln!("cinch fix: unknown option `{s}`");
+                        eprintln!("usage: cinch fix [--strict] <file.cinch>");
+                        exit(2);
+                    }
+                    _ => file_arg = Some(a),
+                }
+            }
+            let Some(file) = file_arg else {
+                eprintln!("usage: cinch fix [--strict] <file.cinch>");
+                exit(2);
+            };
+            match cinch::driver::run_fix_for_file(std::path::Path::new(file), strict) {
+                Ok(summary) => {
+                    println!(
+                        "cinch fix: applied {} fix(es) across {} file(s) (skipped {} unverified, {} overlapping)",
+                        summary.applied,
+                        summary.modified_files.len(),
+                        summary.skipped_unverified,
+                        summary.skipped_overlapping,
+                    );
+                    exit(0);
+                }
+                Err(e) => {
+                    eprintln!("cinch fix: {e}");
+                    exit(1);
+                }
+            }
+        }
         Some("emit-ir") => (Mode::EmitIr, &args[1..]),
         Some("emit-object") => (Mode::EmitObject, &args[1..]),
         Some("build") => (Mode::Build, &args[1..]),
@@ -178,6 +214,114 @@ fn main() {
             exit(0);
         }
         Some("pkg") => exit(cinch::pkg::cli(&args[1..])),
+        Some("test") | Some("meta") => {
+            if args.first().map(|s| s.as_str()) == Some("meta") {
+                match args.get(1).map(|s| s.as_str()) {
+                    Some("graph") => {
+                        let mut fmt = cinch::driver::MetaGraphFormat::Text;
+                        let mut file_arg: Option<&str> = None;
+                        for a in &args[2..] {
+                            match a.as_str() {
+                                "--dot" => fmt = cinch::driver::MetaGraphFormat::Dot,
+                                "--json" => fmt = cinch::driver::MetaGraphFormat::Json,
+                                "--strata" => fmt = cinch::driver::MetaGraphFormat::Strata,
+                                s if s.starts_with('-') => {
+                                    eprintln!("cinch meta graph: unknown option `{s}`");
+                                    eprintln!("usage: cinch meta graph [--dot|--json|--strata] <file.cinch>");
+                                    exit(2);
+                                }
+                                _ => file_arg = Some(a),
+                            }
+                        }
+                        let Some(file) = file_arg else {
+                            eprintln!("usage: cinch meta graph [--dot|--json|--strata] <file.cinch>");
+                            exit(2);
+                        };
+                        match cinch::driver::run_meta_graph_for_file_fmt(std::path::Path::new(file), fmt) {
+                            Ok(rendered) => {
+                                println!("{rendered}");
+                                exit(0);
+                            }
+                            Err(e) => {
+                                eprintln!("cinch meta graph: {e}");
+                                exit(1);
+                            }
+                        }
+                    }
+                    Some("diff") => {
+                        let (Some(old_p), Some(new_p)) = (args.get(2), args.get(3)) else {
+                            eprintln!("usage: cinch meta diff <old.cpk> <new.cpk>");
+                            exit(2);
+                        };
+                        match cinch::driver::run_meta_diff(
+                            std::path::Path::new(old_p),
+                            std::path::Path::new(new_p),
+                        ) {
+                            Ok(rendered) => {
+                                println!("{rendered}");
+                                exit(0);
+                            }
+                            Err(e) => {
+                                eprintln!("cinch meta diff: {e}");
+                                exit(1);
+                            }
+                        }
+                    }
+                    Some("test") => {}
+                    _ => {
+                        eprintln!("usage: cinch meta <test|graph|diff> ...");
+                        exit(2);
+                    }
+                }
+            }
+            let sub = if args.first().map(|s| s.as_str()) == Some("meta") {
+                &args[2..]
+            } else {
+                &args[1..]
+            };
+            let mut file_arg: Option<&str> = None;
+            let mut idx = 0usize;
+            while idx < sub.len() {
+                match sub[idx].as_str() {
+                    "--meta" => {}
+                    other if !other.starts_with('-') => file_arg = Some(other),
+                    _ => {}
+                }
+                idx += 1;
+            }
+            let Some(file) = file_arg else {
+                eprintln!("usage: cinch test [--meta] <file.cinch> | cinch meta test <file.cinch>");
+                exit(2);
+            };
+            match cinch::driver::run_meta_tests_for_file(std::path::Path::new(file), None) {
+                Ok(results) => {
+                    let mut failed = 0usize;
+                    for r in &results {
+                        if r.passed {
+                            println!("meta test {}.{}: ok", r.module, r.name);
+                        } else {
+                            failed += 1;
+                            eprintln!(
+                                "meta test {}.{}: FAILED{}",
+                                r.module,
+                                r.name,
+                                r.message.as_deref().map(|m| format!(": {m}")).unwrap_or_default()
+                            );
+                        }
+                    }
+                    if results.is_empty() {
+                        println!("meta test: 0 tests found in {file}");
+                    } else {
+                        println!("meta test: {} passed, {} failed", results.len() - failed, failed);
+                    }
+                    exit(if failed > 0 { 1 } else { 0 });
+                }
+                Err(error) => {
+                    eprintln!("cinch meta test: {error}");
+                    exit(1);
+                }
+            }
+        }
         Some("jit") => {
             #[cfg(all(feature = "jit", any(target_os = "macos", target_os = "linux")))]
             if args.get(1).is_some_and(|word| word == "--native-stage") {
@@ -617,6 +761,27 @@ fn main() {
                 }
             }
             "--escape-report" => opts.escape_report = true,
+            "--format" => {
+                i += 1;
+                match rest.get(i).map(|s| s.as_str()) {
+                    Some("text") => opts.format = OutputFormat::Text,
+                    Some("sarif") => opts.format = OutputFormat::Sarif,
+                    _ => {
+                        eprintln!("cinch: --format takes `text` or `sarif`");
+                        exit(2);
+                    }
+                }
+            }
+            other if other.starts_with("--format=") => {
+                match &other["--format=".len()..] {
+                    "text" => opts.format = OutputFormat::Text,
+                    "sarif" => opts.format = OutputFormat::Sarif,
+                    _ => {
+                        eprintln!("cinch: --format takes `text` or `sarif`");
+                        exit(2);
+                    }
+                }
+            }
             "--print-link-plan" => opts.print_link_plan = true,
             "--allow-raw-link" => {
                 i += 1;
@@ -680,7 +845,7 @@ fn main() {
                     }
                 }
             }
-            "--package-object" if matches!(mode, Mode::Build | Mode::Run) => {
+            "--package-object" if matches!(mode, Mode::Check | Mode::EmitObject | Mode::Build | Mode::Run) => {
                 i += 1;
                 match rest.get(i) {
                     Some(path) => opts.package_objects.push(PathBuf::from(path)),
@@ -714,8 +879,12 @@ fn main() {
         out.map(std::path::Path::new),
         &opts,
     ) {
-        Ok(code) => exit(code),
+        Ok(code) => {
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            exit(code);
+        }
         Err(e) => {
+            let _ = std::io::Write::flush(&mut std::io::stdout());
             eprintln!("cinch: {e}");
             exit(1);
         }

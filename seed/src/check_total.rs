@@ -821,7 +821,12 @@ impl Checker {
             if declaration != crate::interface::total_declaration(actual) { return None; }
             Some(crate::interface::InstanceMethodBody {
                 slot: slot as u64, implementation: implementation.0.to_string(),
-                resolved: crate::interface::ResolvedScheme { scheme: declaration, nominals: Vec::new(), measures: Vec::new() },
+                resolved: crate::interface::ResolvedScheme {
+                    scheme: declaration,
+                    nominals: Vec::new(),
+                    measures: Vec::new(),
+                    quantifiers: Vec::new(),
+                },
                 total_body: graph.closure([implementation.0.as_str()]).ok()?,
             })
         }).collect()

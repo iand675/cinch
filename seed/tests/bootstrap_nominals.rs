@@ -43,7 +43,7 @@ fn imported_nominals_are_checked_with_defining_identities_in_cinch() {
     // ABI, rather than passing because its source arrows happen to match.
     let a = Iface::from_json(&std::fs::read_to_string(source.join("build/A.cinchif")).unwrap()).unwrap();
     let mut wrong_arity = Iface::new("WrongArity", "");
-    wrong_arity.imports.push(IfaceRef { module: "A".into(), iface_hash: a.iface_hash() });
+    wrong_arity.imports.push(IfaceRef { module: "A".into(), in_scc: false, iface_hash: a.iface_hash() });
     let mut call = a.exports.values.iter().find(|v| v.name == "context-api").unwrap().clone();
     assert_eq!(call.arity, 2, "one dictionary and one source value argument");
     call.name = "call".into();
@@ -55,7 +55,7 @@ fn imported_nominals_are_checked_with_defining_identities_in_cinch() {
     rows.push(format!("[{},{},{}]", quote("WrongArity"), quote(&wrong_arity.iface_hash()), quote(&path.display().to_string())));
     for (module, scheme, resolved) in [
         ("DisplayOnly", "String", None),
-        ("Unbound", "Int", Some(ResolvedScheme { measures: vec![], scheme: "Missing.Token".into(), nominals: vec![] })),
+        ("Unbound", "Int", Some(ResolvedScheme { measures: vec![], scheme: "Missing.Token".into(), nominals: vec![], quantifiers: vec![] })),
     ] {
         let mut iface = Iface::new(module, "");
         iface.exports.values.push(ValueExport { total_body: None, keyed_ordering: None, kernel: None, name: "value".into(), symbol: format!("{module}.value"), scheme: scheme.into(), resolved, arity: 0 });
@@ -79,12 +79,12 @@ fn imported_nominals_are_checked_with_defining_identities_in_cinch() {
     ] {
         let mut iface = Iface::new(module, "");
         let nominals = if nominal {
-            iface.imports.push(IfaceRef { module: "A".into(), iface_hash: a.iface_hash() });
+            iface.imports.push(IfaceRef { module: "A".into(), in_scc: false, iface_hash: a.iface_hash() });
             vec![NominalContract { usage: None, refinement: None, identity: "A.Token".into(), kind: "data".into(), parameters: vec![], constructors: Some(vec!["A.Mk".into()]) }]
         } else { vec![] };
         iface.exports.values.push(ValueExport { total_body: None, keyed_ordering: None, kernel: None,
             name: "value".into(), symbol: format!("{module}.value"), scheme: scheme.into(), arity: 1,
-            resolved: Some(ResolvedScheme { measures: vec![], scheme: scheme.into(), nominals }),
+            resolved: Some(ResolvedScheme { measures: vec![], scheme: scheme.into(), nominals, quantifiers: vec![] }),
         });
         let path = dir.join(format!("{module}.cinchif"));
         std::fs::write(&path, iface.to_json()).unwrap();
@@ -104,6 +104,7 @@ fn imported_nominals_are_checked_with_defining_identities_in_cinch() {
             ownership: None,
             capability: false,
             share: false,
+            open_scope: None,
             name: "Box".into(), identity: identity.clone(),
             params: parameters.iter().map(|p| p.name.clone()).collect(), parameters: parameters.clone(),
             kind: "data".into(), fields: vec![], refinement: None,
@@ -113,7 +114,7 @@ fn imported_nominals_are_checked_with_defining_identities_in_cinch() {
                 private: false,
                 resolved: Some(ResolvedScheme { measures: vec![], scheme: format!("forall (a :: Type). {body}"), nominals: vec![NominalContract { usage: None, refinement: None,
                     identity, kind: "data".into(), parameters, constructors: Some(vec![symbol]),
-                }] }),
+                }], quantifiers: vec![] }),
             }],
         });
         let path = dir.join(format!("{module}.cinchif"));

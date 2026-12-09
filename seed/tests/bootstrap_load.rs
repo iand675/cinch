@@ -162,14 +162,14 @@ fn the_loader_checks_emitted_interfaces_and_dependency_identities() {
     duplicate.push(original.clone());
     let mut cycle_a = Iface::new("CycleA", "");
     let mut cycle_b = Iface::new("CycleB", "");
-    cycle_a.imports.push(IfaceRef { module: "CycleB".into(), iface_hash: "0".into() });
-    cycle_b.imports.push(IfaceRef { module: "CycleA".into(), iface_hash: "0".into() });
+    cycle_a.imports.push(IfaceRef { module: "CycleB".into(), in_scc: false, iface_hash: "0".into() });
+    cycle_b.imports.push(IfaceRef { module: "CycleA".into(), in_scc: false, iface_hash: "0".into() });
     let cycle = vec![row(&dir, "cycle-a.cinchif", &cycle_a), row(&dir, "cycle-b.cinchif", &cycle_b)];
     let nominal_value = |symbol: &str, identity: &str, constructors: Vec<String>| ValueExport { total_body: None, keyed_ordering: None, kernel: None,
         name: symbol.into(), symbol: format!("Origin.{symbol}"), scheme: "Hidden".into(), arity: 0,
         resolved: Some(ResolvedScheme { measures: vec![], scheme: identity.into(), nominals: vec![NominalContract { usage: None, refinement: None,
             identity: identity.into(), kind: "data".into(), parameters: vec![], constructors: Some(constructors),
-        }] }),
+        }], quantifiers: vec![] }),
     };
     let mut outside = Iface::new("Outside", "");
     outside.exports.values.push(nominal_value("value", "Missing.Token", vec![]));
@@ -180,16 +180,16 @@ fn the_loader_checks_emitted_interfaces_and_dependency_identities() {
     let left_type = Iface::new("LeftType", "");
     let right_type = Iface::new("RightType", "");
     let mut left = Iface::new("Left", "");
-    left.imports.push(IfaceRef { module: left_type.module.clone(), iface_hash: left_type.iface_hash() });
+    left.imports.push(IfaceRef { module: left_type.module.clone(), in_scc: false, iface_hash: left_type.iface_hash() });
     let mut right = Iface::new("Right", "");
     right.imports = vec![
-        IfaceRef { module: left_type.module.clone(), iface_hash: left_type.iface_hash() },
-        IfaceRef { module: right_type.module.clone(), iface_hash: right_type.iface_hash() },
+        IfaceRef { module: left_type.module.clone(), in_scc: false, iface_hash: left_type.iface_hash() },
+        IfaceRef { module: right_type.module.clone(), in_scc: false, iface_hash: right_type.iface_hash() },
     ];
     let mut root = Iface::new("Origin", "");
     root.imports = vec![
-        IfaceRef { module: left.module.clone(), iface_hash: left.iface_hash() },
-        IfaceRef { module: right.module.clone(), iface_hash: right.iface_hash() },
+        IfaceRef { module: left.module.clone(), in_scc: false, iface_hash: left.iface_hash() },
+        IfaceRef { module: right.module.clone(), in_scc: false, iface_hash: right.iface_hash() },
     ];
     root.exports.values = vec![
         nominal_value("first", "LeftType.Token", vec![]),
@@ -249,11 +249,11 @@ fn the_loader_checks_emitted_interfaces_and_dependency_identities() {
     let reader = |module: &str, dependency: Option<&Iface>, literal: &str| {
         let mut iface = Iface::new(module, "");
         if let Some(dependency) = dependency {
-            iface.imports.push(IfaceRef { module: dependency.module.clone(), iface_hash: dependency.iface_hash() });
+            iface.imports.push(IfaceRef { module: dependency.module.clone(), in_scc: false, iface_hash: dependency.iface_hash() });
         }
         iface.exports.values.push(ValueExport {
             name: "read".into(), symbol: format!("{module}.read"), scheme: "Int".into(), arity: 0,
-            resolved: Some(ResolvedScheme { scheme: "Int".into(), nominals: Vec::new(), measures: Vec::new() }),
+            resolved: Some(ResolvedScheme { scheme: "Int".into(), nominals: Vec::new(), measures: Vec::new(), quantifiers: Vec::new() }),
             total_body: Some(CheckedGraph::check(definitions(module, literal)).unwrap()),
             keyed_ordering: None,
             kernel: None,
@@ -373,14 +373,14 @@ fn body_owners_keep_longest_dot_boundary_prefixes_for_utf8_identities() {
 fn the_body_loader_prunes_stale_importers_and_keeps_dependency_order() {
     let root = Iface::new("Root", "");
     let mut stale = Iface::new("Stale", "");
-    stale.imports.push(IfaceRef { module: root.module.clone(), iface_hash: "0000000000000000".into() });
+    stale.imports.push(IfaceRef { module: root.module.clone(), in_scc: false, iface_hash: "0000000000000000".into() });
     let mut middle = Iface::new("Middle", "");
-    middle.imports.push(IfaceRef { module: stale.module.clone(), iface_hash: stale.iface_hash() });
+    middle.imports.push(IfaceRef { module: stale.module.clone(), in_scc: false, iface_hash: stale.iface_hash() });
     let mut leaf = Iface::new("Leaf", "");
-    leaf.imports.push(IfaceRef { module: middle.module.clone(), iface_hash: middle.iface_hash() });
+    leaf.imports.push(IfaceRef { module: middle.module.clone(), in_scc: false, iface_hash: middle.iface_hash() });
     let independent = Iface::new("Independent", "");
     let mut child = Iface::new("Child", "");
-    child.imports.push(IfaceRef { module: root.module.clone(), iface_hash: root.iface_hash() });
+    child.imports.push(IfaceRef { module: root.module.clone(), in_scc: false, iface_hash: root.iface_hash() });
     let documents = |rows: &[&Iface]| -> String {
         rows.iter().map(|iface|
             format!("({}, {}, {})", quote(&iface.module), quote(&iface.iface_hash()), quote(&iface.to_json()))

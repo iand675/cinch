@@ -11,6 +11,8 @@ struct NameExtra {
     local: Option<LocalBinding>,
     scoped: Option<Arc<ScopedReference>>,
     declaration: Option<LocalBinding>,
+    splice: Option<Box<Term>>,
+    splice_hole: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +62,48 @@ impl std::fmt::Debug for LocalBinding {
 impl Name {
     pub fn new(text: impl Into<String>, span: Span) -> Self {
         Name { text: text.into(), span, resolved: Arc::new(OnceLock::new()), extra: None }
+    }
+
+    pub fn with_splice(expr: Term, span: Span) -> Self {
+        let placeholder = format!("__splice@{}:{}", span.line(), span.col());
+        Name {
+            text: placeholder,
+            span,
+            resolved: Arc::new(OnceLock::new()),
+            extra: Some(Box::new(NameExtra {
+                local: None,
+                scoped: None,
+                declaration: None,
+                splice: Some(Box::new(expr)),
+                splice_hole: None,
+            })),
+        }
+    }
+
+    pub fn splice_expr(&self) -> Option<&Term> {
+        self.extra.as_deref().and_then(|e| e.splice.as_deref())
+    }
+
+    pub fn splice_expr_mut(&mut self) -> Option<&mut Term> {
+        self.extra.as_deref_mut().and_then(|e| e.splice.as_deref_mut())
+    }
+
+    pub fn splice_hole(&self) -> Option<usize> {
+        self.extra.as_deref().and_then(|e| e.splice_hole)
+    }
+
+    pub fn set_splice_hole(&mut self, idx: usize) {
+        let extra = self.extra.get_or_insert_with(Default::default);
+        extra.splice = None;
+        extra.splice_hole = Some(idx);
+    }
+
+    pub fn clear_splice(&mut self, resolved_text: impl Into<String>) {
+        self.text = resolved_text.into();
+        if let Some(extra) = self.extra.as_deref_mut() {
+            extra.splice = None;
+            extra.splice_hole = None;
+        }
     }
 
     /// Identity of a lexical syntax node, preserved through checker clones.
@@ -3111,7 +3155,7 @@ fn hyg_pat_named(p: &Pat, cx: &mut HygCx, sc: &mut HygScope, names: &[(Name, Nam
     })
 }
 
-fn hyg_type(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> {
+pub fn hyg_type(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> {
     if sc.source { return Ok(t.clone()); }
     sc.scoped(|sc| hyg_type_scoped(t, cx, sc))
 }
@@ -4524,45 +4568,330 @@ fn subst_holes_pat(p: &Pat, vals: &[Term]) -> Pat {
             Box::new(subst_holes_pat(t, vals)),
             *s,
         ),
-        Pat::Record { con, fields, rest, span } => Pat::Record {
-            con: con.clone(),
-            fields: fields
-                .iter()
-                .map(|f| match f {
-                    PatRecordField::Field(n, opt) => PatRecordField::Field(
+        Pat::Record { con, fields, rest, span } => {
+            let mut new_fields = Vec::with_capacity(fields.len());
+            for f in fields {
+                match f {
+                    PatRecordField::Field(n, opt) => new_fields.push(PatRecordField::Field(
                         n.clone(),
                         opt.as_ref().map(|x| subst_holes_pat(x, vals)),
-                    ),
+                    )),
                     PatRecordField::Splice(tm, sp) => {
-                        PatRecordField::Splice(Box::new(subst_holes(tm, vals)), *sp)
+                        let rep = subst_holes(tm, vals);
+                        if let Term::List(items, _) = rep {
+                            for it in items {
+                                match it {
+                                    Term::Record { fields: inner, .. } => {
+                                        for rf in inner {
+                                            if let RecordFieldInit::Field { path, value, .. } = rf {
+                                                if let Some(OpticSeg::Field(n)) = path.last() {
+                                                    new_fields.push(PatRecordField::Field(
+                                                        n.clone(),
+                                                        value.map(|v| term_to_pat(&v)),
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Term::Var(vp) => {
+                                        new_fields.push(PatRecordField::Field(vp.name, None));
+                                    }
+                                    Term::Sym(s, s_sp) | Term::Str(s, s_sp) => {
+                                        let name_str = s.strip_prefix('\'').unwrap_or(&s);
+                                        new_fields.push(PatRecordField::Field(
+                                            Name::new(name_str, s_sp),
+                                            None,
+                                        ));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        } else {
+                            new_fields.push(PatRecordField::Splice(Box::new(rep), *sp));
+                        }
                     }
-                })
-                .collect(),
-            rest: *rest,
-            span: *span,
-        },
+                }
+            }
+            Pat::Record {
+                con: con.clone(),
+                fields: new_fields,
+                rest: *rest,
+                span: *span,
+            }
+        }
         _ => p.clone(),
     }
 }
 
+fn term_to_pat(t: &Term) -> Pat {
+    match t {
+        Term::Var(vp) if vp.quals.is_empty() => Pat::Var(vp.name.clone(), vp.name.span),
+        Term::Unit(sp) => Pat::Unit(*sp),
+        Term::Int(s, sp) => Pat::Int(s.clone(), *sp),
+        Term::Str(s, sp) => Pat::Str(s.clone(), *sp),
+        Term::Sym(s, sp) => Pat::Sym(s.clone(), *sp),
+        Term::Con(cp) => Pat::Con(cp.clone(), Vec::new(), cp.span()),
+        Term::Tuple(xs, sp) => Pat::Tuple(xs.iter().map(term_to_pat).collect(), *sp),
+        Term::List(xs, sp) => Pat::List(xs.iter().map(term_to_pat).collect(), *sp),
+        Term::App(h, args, sp) => match h.as_ref() {
+            Term::Con(cp) => Pat::Con(cp.clone(), args.iter().map(term_to_pat).collect(), *sp),
+            _ => Pat::Wild(*sp),
+        },
+        _ => Pat::Wild(t.span()),
+    }
+}
+
 fn subst_holes_field_inits(fields: &[RecordFieldInit], vals: &[Term]) -> Vec<RecordFieldInit> {
-    fields
-        .iter()
-        .map(|f| match f {
-            RecordFieldInit::Field { path, value, span } => RecordFieldInit::Field {
+    let mut out = Vec::with_capacity(fields.len());
+    for f in fields {
+        match f {
+            RecordFieldInit::Field { path, value, span } => out.push(RecordFieldInit::Field {
                 path: path.iter().map(|s| subst_holes_optic_seg(s, vals)).collect(),
                 value: value.as_ref().map(|v| subst_holes(v, vals)),
                 span: *span,
-            },
+            }),
             RecordFieldInit::Splice(tm, span) => {
-                RecordFieldInit::Splice(Box::new(subst_holes(tm, vals)), *span)
+                let rep = subst_holes(tm, vals);
+                if let Term::List(items, _) = rep {
+                    for it in items {
+                        if let Term::Record { fields: inner, .. } = it {
+                            out.extend(inner);
+                        }
+                    }
+                } else {
+                    out.push(RecordFieldInit::Splice(Box::new(rep), *span));
+                }
             }
-        })
-        .collect()
+        }
+    }
+    out
+}
+
+fn term_to_type_syntax(t: Term, span: Span) -> Type {
+    match t {
+        Term::QuoteBlock {
+            kind: QuoteKind::Type,
+            body: QuoteBody::Type(ty),
+            ..
+        } => *ty,
+        Term::Con(cp) => Type::Con(cp, span),
+        Term::Var(vp) if vp.quals.is_empty() => Type::Var(vp.name, span),
+        Term::Var(vp) => {
+            let mut segments = vp.quals;
+            segments.push(vp.name);
+            Type::Con(ConPath { segments }, span)
+        }
+        Term::Sym(s, _) => {
+            let raw = s.strip_prefix('\'').unwrap_or(&s);
+            let segments: Vec<Name> = raw.split('/').map(|seg| Name::new(seg, span)).collect();
+            Type::Con(ConPath { segments }, span)
+        }
+        Term::Tuple(xs, _) => Type::Tuple(xs.into_iter().map(|x| term_to_type_syntax(x, span)).collect(), span),
+        Term::List(xs, _) => Type::List(xs.into_iter().map(|x| term_to_type_syntax(x, span)).collect(), span),
+        Term::App(h, args, _) => {
+            let mut acc = term_to_type_syntax(*h, span);
+            for a in args {
+                acc = Type::App(Box::new(acc), Box::new(term_to_type_syntax(a, span)), span);
+            }
+            acc
+        }
+        Term::Unit(_) => Type::Unit(span),
+        other => Type::Splice(Box::new(other), span),
+    }
+}
+
+fn term_to_obligs(t: Term, span: Span) -> Option<Vec<Oblig>> {
+    match t {
+        Term::List(items, _) => {
+            let mut out = Vec::new();
+            for it in items {
+                if let Some(sub) = term_to_obligs(it, span) {
+                    out.extend(sub);
+                }
+            }
+            Some(out)
+        }
+        Term::QuoteBlock {
+            kind: QuoteKind::Type,
+            body: QuoteBody::Type(ty),
+            ..
+        } => match *ty {
+            Type::Constraint(cs, _, _) => Some(cs),
+            Type::Con(cp, sp) => Some(vec![Oblig::Class(Constraint {
+                name: None,
+                class: cp,
+                args: Vec::new(),
+                span: sp,
+            })]),
+            Type::App(..) => {
+                // Decompose `(Cls arg1 arg2 ...)`
+                fn decompose_app(t: Type, args: &mut Vec<Type>) -> Option<ConPath> {
+                    match t {
+                        Type::App(h, a, _) => {
+                            let head = decompose_app(*h, args)?;
+                            args.push(*a);
+                            Some(head)
+                        }
+                        Type::Con(cp, _) => Some(cp),
+                        _ => None,
+                    }
+                }
+                let mut args = Vec::new();
+                if let Some(class) = decompose_app(*ty.clone(), &mut args) {
+                    Some(vec![Oblig::Class(Constraint {
+                        name: None,
+                        class,
+                        args,
+                        span,
+                    })])
+                } else {
+                    Some(vec![Oblig::Pred(*ty)])
+                }
+            }
+            other => Some(vec![Oblig::Pred(other)]),
+        },
+        _ => None,
+    }
+}
+
+fn subst_holes_obligs(obligs: &[Oblig], vals: &[Term]) -> Vec<Oblig> {
+    let mut out = Vec::with_capacity(obligs.len());
+    for ob in obligs {
+        match ob {
+            Oblig::Class(c) => out.push(Oblig::Class(Constraint {
+                name: c.name.clone(),
+                class: c.class.clone(),
+                args: c.args.iter().map(|a| subst_holes_type(a, vals)).collect(),
+                span: c.span,
+            })),
+            Oblig::Pred(t) => out.push(Oblig::Pred(subst_holes_type(t, vals))),
+            Oblig::Preserves { method, pred, span } => out.push(Oblig::Preserves {
+                method: method.clone(),
+                pred: subst_holes_type(pred, vals),
+                span: *span,
+            }),
+            Oblig::Splice(tm, sp) => {
+                let rep = subst_holes(tm, vals);
+                if let Some(expanded) = term_to_obligs(rep.clone(), *sp) {
+                    out.extend(expanded);
+                } else {
+                    out.push(Oblig::Splice(Box::new(rep), *sp));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Substitute template holes inside a type syntax tree (`Type::Splice` & `Type::SpliceConstraint`).
+pub fn subst_holes_type(ty: &Type, vals: &[Term]) -> Type {
+    match ty {
+        Type::Splice(tm, sp) => {
+            let rep = subst_holes(tm, vals);
+            term_to_type_syntax(rep, *sp)
+        }
+        Type::SpliceConstraint(tm, body, sp) => {
+            let rep = subst_holes(tm, vals);
+            let new_body = Box::new(subst_holes_type(body, vals));
+            if let Some(cs) = term_to_obligs(rep.clone(), *sp) {
+                if cs.is_empty() {
+                    *new_body
+                } else {
+                    Type::Constraint(cs, new_body, *sp)
+                }
+            } else {
+                Type::SpliceConstraint(Box::new(rep), new_body, *sp)
+            }
+        }
+        Type::Constraint(cs, body, sp) => {
+            let new_cs = subst_holes_obligs(cs, vals);
+            let new_body = Box::new(subst_holes_type(body, vals));
+            if new_cs.is_empty() {
+                *new_body
+            } else {
+                Type::Constraint(new_cs, new_body, *sp)
+            }
+        }
+        Type::App(a, b, s) => Type::App(
+            Box::new(subst_holes_type(a, vals)),
+            Box::new(subst_holes_type(b, vals)),
+            *s,
+        ),
+        Type::Fun { arg, mult, res, span } => Type::Fun {
+            arg: Box::new(subst_holes_type(arg, vals)),
+            mult: mult.clone(),
+            res: Box::new(subst_holes_type(res, vals)),
+            span: *span,
+        },
+        Type::DepFun(n, ann, mult, res, s) => Type::DepFun(
+            n.clone(),
+            Box::new(subst_holes_type(ann, vals)),
+            mult.clone(),
+            Box::new(subst_holes_type(res, vals)),
+            *s,
+        ),
+        Type::Forall(bs, body, s) => Type::Forall(
+            bs.iter()
+                .map(|b| TypeBinder {
+                    name: b.name.clone(),
+                    ann: b.ann.as_ref().map(|a| subst_holes_type(a, vals)),
+                    specificity: b.specificity,
+                })
+                .collect(),
+            Box::new(subst_holes_type(body, vals)),
+            *s,
+        ),
+        Type::Sigma(n, ann, b, s) => Type::Sigma(
+            n.clone(),
+            Box::new(subst_holes_type(ann, vals)),
+            Box::new(subst_holes_type(b, vals)),
+            *s,
+        ),
+        Type::Exists(n, ann, b, s) => Type::Exists(
+            n.clone(),
+            Box::new(subst_holes_type(ann, vals)),
+            Box::new(subst_holes_type(b, vals)),
+            *s,
+        ),
+        Type::Tuple(ts, s) => {
+            Type::Tuple(ts.iter().map(|t| subst_holes_type(t, vals)).collect(), *s)
+        }
+        Type::List(ts, s) => {
+            Type::List(ts.iter().map(|t| subst_holes_type(t, vals)).collect(), *s)
+        }
+        Type::Comp(e, b, s) => Type::Comp(e.clone(), Box::new(subst_holes_type(b, vals)), *s),
+        Type::Lam(p, b, s) => Type::Lam(p.clone(), Box::new(subst_holes_type(b, vals)), *s),
+        Type::Via(b, c, s) => Type::Via(Box::new(subst_holes_type(b, vals)), c.clone(), *s),
+        Type::Proj(b, f, s) => Type::Proj(Box::new(subst_holes_type(b, vals)), f.clone(), *s),
+        Type::Refine { binder, base, pred, span } => Type::Refine {
+            binder: binder.clone(),
+            base: Box::new(subst_holes_type(base, vals)),
+            pred: Box::new(subst_holes_type(pred, vals)),
+            span: *span,
+        },
+        Type::IndexAnnotated(a, b, s) => Type::IndexAnnotated(
+            Box::new(subst_holes_type(a, vals)),
+            Box::new(subst_holes_type(b, vals)),
+            *s,
+        ),
+        Type::Infix(ts, ops, s) => Type::Infix(
+            ts.iter().map(|t| subst_holes_type(t, vals)).collect(),
+            ops.clone(),
+            *s,
+        ),
+        other => other.clone(),
+    }
 }
 
 fn subst_holes_inst(i: &InstDecl, vals: &[Term]) -> InstDecl {
     let mut i = i.clone();
+    i.ctx = subst_holes_obligs(&i.ctx, vals);
+    i.target = subst_holes_type(&i.target, vals);
+    i.method_sigs = i
+        .method_sigs
+        .iter()
+        .map(|(n, ty)| (n.clone(), subst_holes_type(ty, vals)))
+        .collect();
     i.methods = i
         .methods
         .iter()
@@ -4620,24 +4949,34 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
             else_attrs: else_attrs.clone(),
             span: *span,
         },
-        Term::Case(scrut, alts, s) => Term::Case(
-            Box::new(subst_holes(scrut, vals)),
-            alts
-                .iter()
-                .map(|a| match a {
-                    Alt::Arm(arm) => Alt::Arm(AltArm {
+        Term::Case(scrut, alts, s) => {
+            let mut out_alts = Vec::with_capacity(alts.len());
+            for a in alts {
+                match a {
+                    Alt::Arm(arm) => out_alts.push(Alt::Arm(AltArm {
                         attrs: arm.attrs.clone(),
                         pat: subst_holes_pat(&arm.pat, vals),
                         guard: arm.guard.as_ref().map(|g| subst_holes(g, vals)),
                         guard_attrs: arm.guard_attrs.clone(),
                         body: subst_holes(&arm.body, vals),
                         span: arm.span,
-                    }),
-                    Alt::Splice(tm, span) => Alt::Splice(Box::new(subst_holes(tm, vals)), *span),
-                })
-                .collect(),
-            *s,
-        ),
+                    })),
+                    Alt::Splice(tm, span) => {
+                        let rep = subst_holes(tm, vals);
+                        if let Term::List(items, _) = rep {
+                            for it in items {
+                                if let Term::Case(_, inner_alts, _) = it {
+                                    out_alts.extend(inner_alts);
+                                }
+                            }
+                        } else {
+                            out_alts.push(Alt::Splice(Box::new(rep), *span));
+                        }
+                    }
+                }
+            }
+            Term::Case(Box::new(subst_holes(scrut, vals)), out_alts, *s)
+        }
         Term::Ann(e, ty, s) => Term::Ann(Box::new(subst_holes(e, vals)), ty.clone(), *s),
         Term::Forget { atoms, value, span } => Term::Forget {
             atoms: atoms.clone(),
@@ -4669,11 +5008,25 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
             *s,
         ),
         Term::Proj(e, n, s) => Term::Proj(Box::new(subst_holes(e, vals)), n.clone(), *s),
-        Term::ProjSplice { base, field_expr, span } => Term::ProjSplice {
-            base: Box::new(subst_holes(base, vals)),
-            field_expr: Box::new(subst_holes(field_expr, vals)),
-            span: *span,
-        },
+        Term::ProjSplice { base, field_expr, span } => {
+            let new_base = subst_holes(base, vals);
+            let new_field = subst_holes(field_expr, vals);
+            let field_name = match &new_field {
+                Term::Var(vp) if vp.quals.is_empty() => Some(vp.name.text.clone()),
+                Term::Sym(s, _) => Some(s.strip_prefix('\'').unwrap_or(s).to_string()),
+                Term::Str(s, _) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            };
+            if let Some(fname) = field_name {
+                Term::Proj(Box::new(new_base), Name::new(fname, *span), *span)
+            } else {
+                Term::ProjSplice {
+                    base: Box::new(new_base),
+                    field_expr: Box::new(new_field),
+                    span: *span,
+                }
+            }
+        }
         Term::Optic(segs, s) => Term::Optic(
             segs.iter().map(|seg| subst_holes_optic_seg(seg, vals)).collect(),
             *s,
@@ -4684,33 +5037,48 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
             fields: subst_holes_field_inits(fields, vals),
             span: *span,
         },
-        Term::Do { provider, stmts, span } => Term::Do {
-            provider: provider.clone(),
-            stmts: stmts
-                .iter()
-                .map(|x| match x {
-                    DoStmt::Bind { pat, term, fallible, span } => DoStmt::Bind {
+        Term::Do { provider, stmts, span } => {
+            let mut out_stmts = Vec::with_capacity(stmts.len());
+            for x in stmts {
+                match x {
+                    DoStmt::Bind { pat, term, fallible, span } => out_stmts.push(DoStmt::Bind {
                         pat: subst_holes_pat(pat, vals),
                         term: subst_holes(term, vals),
                         fallible: *fallible,
                         span: *span,
-                    },
-                    DoStmt::Let { decls, span } => DoStmt::Let {
+                    }),
+                    DoStmt::Let { decls, span } => out_stmts.push(DoStmt::Let {
                         decls: decls.iter().map(|d| subst_holes_local(d, vals)).collect(),
                         span: *span,
-                    },
-                    DoStmt::Expr { term, span } => DoStmt::Expr {
+                    }),
+                    DoStmt::Expr { term, span } => out_stmts.push(DoStmt::Expr {
                         term: subst_holes(term, vals),
                         span: *span,
-                    },
-                    DoStmt::Splice { body, span } => DoStmt::Splice {
-                        body: subst_holes(body, vals),
-                        span: *span,
-                    },
-                })
-                .collect(),
-            span: *span,
-        },
+                    }),
+                    DoStmt::Splice { body, span } => {
+                        let rep = subst_holes(body, vals);
+                        if let Term::List(items, _) = rep {
+                            for it in items {
+                                match it {
+                                    Term::Do { stmts: inner_stmts, .. } => out_stmts.extend(inner_stmts),
+                                    other => {
+                                        let sp = other.span();
+                                        out_stmts.push(DoStmt::Expr { term: other, span: sp });
+                                    }
+                                }
+                            }
+                        } else {
+                            out_stmts.push(DoStmt::Splice { body: rep, span: *span });
+                        }
+                    }
+                }
+            }
+            Term::Do {
+                provider: provider.clone(),
+                stmts: out_stmts,
+                span: *span,
+            }
+        }
         Term::Handle(e, h, s) => Term::Handle(
             Box::new(subst_holes(e, vals)),
             Box::new(subst_holes(h, vals)),
@@ -4774,7 +5142,7 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
             kind: *kind,
             body: match body {
                 QuoteBody::Decls(decls) => QuoteBody::Decls(decls.iter().map(|d| subst_holes_decl(d, vals)).collect()),
-                QuoteBody::Type(ty) => QuoteBody::Type(ty.clone()),
+                QuoteBody::Type(ty) => QuoteBody::Type(Box::new(subst_holes_type(ty, vals))),
                 QuoteBody::Instance(inst) => QuoteBody::Instance(Box::new(subst_holes_inst(inst, vals))),
                 QuoteBody::Value(tm) => QuoteBody::Value(Box::new(subst_holes(tm, vals))),
             },
@@ -4822,13 +5190,55 @@ fn subst_holes_local(d: &LocalDecl, vals: &[Term]) -> LocalDecl {
 }
 
 fn subst_holes_fields(fields: &[FieldDecl], vals: &[Term]) -> Vec<FieldDecl> {
-    fields
-        .iter()
-        .map(|f| match f {
-            FieldDecl::Field(_) => f.clone(),
-            FieldDecl::Splice(tm, s) => FieldDecl::Splice(Box::new(subst_holes(tm, vals)), *s),
-        })
-        .collect()
+    let mut out = Vec::with_capacity(fields.len());
+    for f in fields {
+        match f {
+            FieldDecl::Field(fi) => {
+                let mut fi = fi.clone();
+                fi.ty = subst_holes_type(&fi.ty, vals);
+                out.push(FieldDecl::Field(fi));
+            }
+            FieldDecl::Splice(tm, s) => {
+                let rep = subst_holes(tm, vals);
+                if let Term::List(items, _) = rep {
+                    for it in items {
+                        if let Term::QuoteBlock {
+                            kind: QuoteKind::Type,
+                            body: QuoteBody::Decls(ds),
+                            ..
+                        } = it
+                        {
+                            for d in ds {
+                                if let Decl::Data(data) = d {
+                                    out.extend(data.fields().iter().cloned());
+                                }
+                            }
+                        } else if let Term::Record { fields: rinits, .. } = it {
+                            for ri in rinits {
+                                if let RecordFieldInit::Field { path, value, span } = ri {
+                                    if let Some(OpticSeg::Field(fname)) = path.last() {
+                                        let fty = value
+                                            .map(|v| term_to_type_syntax(v, span))
+                                            .unwrap_or_else(|| Type::Unit(span));
+                                        out.push(FieldDecl::Field(FieldItem {
+                                            attrs: Vec::new(),
+                                            name: fname.clone(),
+                                            ty: fty,
+                                            erased: false,
+                                            span,
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    out.push(FieldDecl::Splice(Box::new(rep), *s));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Substitute template holes in a declaration template.
@@ -4841,6 +5251,9 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
         }
         Decl::Signature(s) => {
             let mut s = s.clone();
+            for (_, ty) in &mut s.methods {
+                *ty = subst_holes_type(ty, vals);
+            }
             for eq in &mut s.defaults {
                 eq.pats = eq.pats.iter().map(|p| subst_holes_pat(p, vals)).collect();
                 for term in eq.terms_mut() { *term = subst_holes(term, vals); }
@@ -4848,19 +5261,52 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
             }
             Decl::Signature(s)
         }
+        Decl::ValueSig { name, modifier, ty, span } => Decl::ValueSig {
+            name: name.clone(),
+            modifier: modifier.clone(),
+            ty: subst_holes_type(ty, vals),
+            span: *span,
+        },
+        Decl::TypeAlias(ta) => {
+            let mut ta = ta.clone();
+            ta.rhs = subst_holes_type(&ta.rhs, vals);
+            Decl::TypeAlias(ta)
+        }
+        Decl::OpenData(od) => {
+            let mut od = od.clone();
+            for c in &mut od.ctors {
+                c.ty = subst_holes_type(&c.ty, vals);
+            }
+            Decl::OpenData(od)
+        }
+        Decl::Extend(ex) => {
+            let mut ex = ex.clone();
+            for c in &mut ex.ctors {
+                c.ty = subst_holes_type(&c.ty, vals);
+            }
+            Decl::Extend(ex)
+        }
         Decl::Import(_) | Decl::Export(_) | Decl::Fixity(_)
         | Decl::Foreign(_) | Decl::Static(_) | Decl::OpaqueType(_)
-        | Decl::TypeAlias(_) | Decl::OpenData(_) | Decl::Extend(_)
         | Decl::Prop(_) | Decl::TypeFamily(_) | Decl::TypeInstance(_)
-        | Decl::Effect(_) | Decl::ValueSig { .. } => d.clone(),
+        | Decl::Effect(_) => d.clone(),
         Decl::Data(data) => {
             let mut data = data.clone();
-            if let DataBody::Record { ctor, fields } = &data.body {
-                data.body = DataBody::Record {
+            data.body = match &data.body {
+                DataBody::Record { ctor, fields } => DataBody::Record {
                     ctor: ctor.clone(),
                     fields: subst_holes_fields(fields, vals),
-                };
-            }
+                },
+                DataBody::Ctors(cs) => DataBody::Ctors(
+                    cs.iter()
+                        .map(|c| {
+                            let mut c = c.clone();
+                            c.ty = subst_holes_type(&c.ty, vals);
+                            c
+                        })
+                        .collect(),
+                ),
+            };
             Decl::Data(data)
         }
         Decl::Codata(c) => {
@@ -5030,7 +5476,7 @@ fn collect_pat_holes(pat: &mut Pat, holes: &mut Vec<HoleExpr>) {
     }
 }
 
-fn collect_type_holes(ty: &mut Type, holes: &mut Vec<HoleExpr>) {
+pub fn collect_type_holes(ty: &mut Type, holes: &mut Vec<HoleExpr>) {
     match ty {
         Type::SpliceConstraint(tm, body, _) => {
             let idx = holes.len();
@@ -5088,7 +5534,7 @@ fn collect_type_holes(ty: &mut Type, holes: &mut Vec<HoleExpr>) {
     }
 }
 
-fn collect_inst_holes(i: &mut InstDecl, holes: &mut Vec<HoleExpr>) {
+pub fn collect_inst_holes(i: &mut InstDecl, holes: &mut Vec<HoleExpr>) {
     for c in &mut i.ctx {
         match c {
             Oblig::Class(cl) => for a in &mut cl.args { collect_type_holes(a, holes); },
@@ -5245,7 +5691,10 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
         Term::Proj(e, _, _) => collect_template_holes_with_macros(e, holes, macros),
         Term::ProjSplice { base, field_expr, .. } => {
             collect_template_holes_with_macros(base, holes, macros);
-            collect_template_holes_with_macros(field_expr, holes, macros);
+            let idx = holes.len();
+            let sp = field_expr.span();
+            holes.push(HoleExpr::Term(field_expr.clone()));
+            **field_expr = Term::SpliceHole { kind: SpliceKind::Term, idx, span: sp };
         }
         Term::Optic(segs, _) => collect_optic_holes(segs, holes, macros),
         Term::Record { spread, fields, .. } => {
@@ -5348,22 +5797,43 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
 
 /// The declaration-template form of [`collect_template_holes`].
 pub fn collect_decl_template_holes(decls: &mut Vec<Decl>, holes: &mut Vec<HoleExpr>) {
+    let mut dummy_names = Vec::new();
+    collect_decl_template_holes_with_names(decls, holes, &mut dummy_names);
+}
+
+pub fn collect_decl_template_holes_with_names(
+    decls: &mut Vec<Decl>,
+    holes: &mut Vec<HoleExpr>,
+    name_holes: &mut Vec<usize>,
+) {
     for d in decls.iter_mut() {
-        collect_decl_holes(d, holes);
+        collect_decl_holes_inner(d, holes, name_holes);
+    }
+}
+
+fn lift_name_splice(name: &mut Name, holes: &mut Vec<HoleExpr>, name_holes: &mut Vec<usize>) {
+    if let Some(expr) = name.splice_expr().cloned() {
+        let idx = holes.len();
+        holes.push(HoleExpr::Term(Box::new(expr)));
+        name_holes.push(idx);
+        name.set_splice_hole(idx);
     }
 }
 
 fn collect_field_decl_holes(fields: &mut [FieldDecl], holes: &mut Vec<HoleExpr>) {
     for f in fields {
-        if let FieldDecl::Splice(tm, span) = f {
-            let idx = holes.len();
-            holes.push(HoleExpr::Slot { kind: SpliceKind::Fields, body: tm.clone() });
-            **tm = Term::SpliceHole { kind: SpliceKind::Fields, idx, span: *span };
+        match f {
+            FieldDecl::Field(fi) => collect_type_holes(&mut fi.ty, holes),
+            FieldDecl::Splice(tm, span) => {
+                let idx = holes.len();
+                holes.push(HoleExpr::Slot { kind: SpliceKind::Fields, body: tm.clone() });
+                **tm = Term::SpliceHole { kind: SpliceKind::Fields, idx, span: *span };
+            }
         }
     }
 }
 
-fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
+fn collect_decl_holes_inner(d: &mut Decl, holes: &mut Vec<HoleExpr>, name_holes: &mut Vec<usize>) {
     match d {
         Decl::Import(_)
         | Decl::Export(_)
@@ -5371,16 +5841,33 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
         | Decl::Foreign(_)
         | Decl::Static(_)
         | Decl::OpaqueType(_)
-        | Decl::TypeAlias(_)
-        | Decl::OpenData(_)
-        | Decl::Extend(_)
         | Decl::Prop(_)
         | Decl::TypeFamily(_)
         | Decl::TypeInstance(_)
-        | Decl::Effect(_)
-        | Decl::ValueSig { .. } => {}
-        Decl::Module(m) => collect_decl_template_holes(&mut m.decls, holes),
-        Decl::Attributed { inner, .. } => collect_decl_holes(inner, holes),
+        | Decl::Effect(_) => {}
+        Decl::ValueSig { name, ty, .. } => {
+            lift_name_splice(name, holes, name_holes);
+            collect_type_holes(ty, holes);
+        }
+        Decl::TypeAlias(ta) => {
+            lift_name_splice(&mut ta.name, holes, name_holes);
+            collect_type_holes(&mut ta.rhs, holes);
+        }
+        Decl::OpenData(od) => {
+            lift_name_splice(&mut od.name, holes, name_holes);
+            for c in &mut od.ctors {
+                lift_name_splice(&mut c.name, holes, name_holes);
+                collect_type_holes(&mut c.ty, holes);
+            }
+        }
+        Decl::Extend(ex) => {
+            for c in &mut ex.ctors {
+                lift_name_splice(&mut c.name, holes, name_holes);
+                collect_type_holes(&mut c.ty, holes);
+            }
+        }
+        Decl::Module(m) => collect_decl_template_holes_with_names(&mut m.decls, holes, name_holes),
+        Decl::Attributed { inner, .. } => collect_decl_holes_inner(inner, holes, name_holes),
         Decl::Machine(m) => {
             collect_template_holes_with_macros(&mut m.init, holes, false);
             if let Some(obs) = &mut m.observe {
@@ -5388,12 +5875,18 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
             }
         }
         Decl::Signature(s) => {
+            lift_name_splice(&mut s.name, holes, name_holes);
+            for (_, ty) in &mut s.methods {
+                collect_type_holes(ty, holes);
+            }
             for eq in &mut s.defaults {
+                lift_name_splice(&mut eq.name, holes, name_holes);
                 for p in &mut eq.pats { collect_pat_holes(p, holes); }
                 for term in eq.terms_mut() { collect_template_holes_with_macros(term, holes, false); }
                 for l in &mut eq.locals {
                     match l {
-                        LocalDecl::Eq { pats, body, .. } => {
+                        LocalDecl::Eq { name, pats, body, .. } => {
+                            lift_name_splice(name, holes, name_holes);
                             for p in pats { collect_pat_holes(p, holes); }
                             collect_template_holes_with_macros(body, holes, false);
                         }
@@ -5402,30 +5895,68 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
                             collect_pat_holes(pat, holes);
                             collect_template_holes_with_macros(body, holes, false);
                         }
-                        LocalDecl::Sig { .. } => {}
+                        LocalDecl::Sig { name, ty, .. } => {
+                            lift_name_splice(name, holes, name_holes);
+                            collect_type_holes(ty, holes);
+                        }
                     }
                 }
             }
         }
         Decl::Instance(i) => collect_inst_holes(i, holes),
         Decl::Data(data) => {
-            if let DataBody::Record { fields, .. } = &mut data.body {
-                collect_field_decl_holes(fields, holes);
+            lift_name_splice(&mut data.name, holes, name_holes);
+            match &mut data.body {
+                DataBody::Record { ctor, fields } => {
+                    if let Some(c) = ctor {
+                        lift_name_splice(c, holes, name_holes);
+                    }
+                    collect_field_decl_holes(fields, holes);
+                }
+                DataBody::Ctors(cs) => {
+                    for c in cs {
+                        lift_name_splice(&mut c.name, holes, name_holes);
+                        collect_type_holes(&mut c.ty, holes);
+                    }
+                }
             }
         }
-        Decl::Codata(c) => collect_field_decl_holes(&mut c.fields, holes),
+        Decl::Codata(c) => {
+            lift_name_splice(&mut c.name, holes, name_holes);
+            collect_field_decl_holes(&mut c.fields, holes);
+        }
         Decl::Meta(meta) => match meta {
-            MetaDecl::Table { fields, .. } => collect_field_decl_holes(fields, holes),
-            MetaDecl::Rule { body, .. } | MetaDecl::Lint { body, .. } | MetaDecl::Test { body, .. } => {
+            MetaDecl::Table { name, fields, .. } => {
+                lift_name_splice(name, holes, name_holes);
+                collect_field_decl_holes(fields, holes);
+            }
+            MetaDecl::Rule { name, ty, body, .. } => {
+                lift_name_splice(name, holes, name_holes);
+                if let Some(t) = ty {
+                    collect_type_holes(t, holes);
+                }
                 collect_template_holes_with_macros(body, holes, false);
+            }
+            MetaDecl::Lint { name, body, .. } => {
+                lift_name_splice(name, holes, name_holes);
+                collect_template_holes_with_macros(body, holes, false);
+            }
+            MetaDecl::Test { body, .. } => {
+                collect_template_holes_with_macros(body, holes, false);
+            }
+            MetaDecl::FnSig { name, ty, .. } => {
+                lift_name_splice(name, holes, name_holes);
+                collect_type_holes(ty, holes);
             }
             MetaDecl::FnEq { eq } => {
                 let eq = std::sync::Arc::make_mut(eq);
+                lift_name_splice(&mut eq.name, holes, name_holes);
                 for p in &mut eq.pats { collect_pat_holes(p, holes); }
                 for term in eq.terms_mut() { collect_template_holes_with_macros(term, holes, false); }
                 for l in &mut eq.locals {
                     match l {
-                        LocalDecl::Eq { pats, body, .. } => {
+                        LocalDecl::Eq { name, pats, body, .. } => {
+                            lift_name_splice(name, holes, name_holes);
                             for p in pats { collect_pat_holes(p, holes); }
                             collect_template_holes_with_macros(body, holes, false);
                         }
@@ -5434,7 +5965,10 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
                             collect_pat_holes(pat, holes);
                             collect_template_holes_with_macros(body, holes, false);
                         }
-                        LocalDecl::Sig { .. } => {}
+                        LocalDecl::Sig { name, ty, .. } => {
+                            lift_name_splice(name, holes, name_holes);
+                            collect_type_holes(ty, holes);
+                        }
                     }
                 }
             }
@@ -5452,7 +5986,7 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
                 for (_, val) in options { collect_template_holes_with_macros(val, holes, false); }
                 if let Some(s) = source { collect_template_holes_with_macros(s, holes, false); }
             }
-            MetaDecl::Lattice { .. } | MetaDecl::Attr { .. } | MetaDecl::FnSig { .. } => {}
+            MetaDecl::Lattice { .. } | MetaDecl::Attr { .. } => {}
         },
         Decl::Prim(p) => {
             if let Some(s) = &mut p.spec {
@@ -5469,11 +6003,13 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
         }
         Decl::Equation { eq, .. } => {
             let eq = std::sync::Arc::make_mut(eq);
+            lift_name_splice(&mut eq.name, holes, name_holes);
             for p in &mut eq.pats { collect_pat_holes(p, holes); }
             for term in eq.terms_mut() { collect_template_holes_with_macros(term, holes, false); }
             for l in &mut eq.locals {
                 match l {
-                    LocalDecl::Eq { pats, body, .. } => {
+                    LocalDecl::Eq { name, pats, body, .. } => {
+                        lift_name_splice(name, holes, name_holes);
                         for p in pats { collect_pat_holes(p, holes); }
                         collect_template_holes_with_macros(body, holes, false);
                     }
@@ -5482,7 +6018,10 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
                         collect_pat_holes(pat, holes);
                         collect_template_holes_with_macros(body, holes, false);
                     }
-                    LocalDecl::Sig { .. } => {}
+                    LocalDecl::Sig { name, ty, .. } => {
+                        lift_name_splice(name, holes, name_holes);
+                        collect_type_holes(ty, holes);
+                    }
                 }
             }
         }
@@ -5816,5 +6355,76 @@ mod tests {
         );
         let rewritten = hyg_term(&tm, &mut cx, &mut scope).expect("hyg_term should succeed");
         assert!(matches!(rewritten, Term::TypeApp(_, TypeArg::Ty(Type::Con(..)), _)));
+    }
+
+    #[test]
+    fn proj_splice_name_splice_and_type_subst_gaps_work() {
+        let s = Span::new(0, 0);
+        // Gap (d): ProjSplice hole lifting + collapse to Term::Proj
+        let mut tm = Term::ProjSplice {
+            base: Box::new(Term::Var(VarPath { quals: vec![], name: Name::new("a", s) })),
+            field_expr: Box::new(Term::Proj(
+                Box::new(Term::Var(VarPath { quals: vec![], name: Name::new("f", s) })),
+                Name::new("name", s),
+                s,
+            )),
+            span: s,
+        };
+        let mut holes = Vec::new();
+        collect_template_holes(&mut tm, &mut holes);
+        assert_eq!(holes.len(), 1);
+        assert!(matches!(holes[0], HoleExpr::Term(_)));
+        let collapsed = subst_holes(&tm, &[Term::Str("email".into(), s)]);
+        assert!(matches!(collapsed, Term::Proj(_, ref n, _) if n.text == "email"));
+
+        // Gap (b): Name splice lifting in decls
+        let mut decls = vec![Decl::ValueSig {
+            name: Name::with_splice(Term::Var(VarPath { quals: vec![], name: Name::new("sym", s) }), s),
+            modifier: None,
+            ty: Type::Splice(Box::new(Term::Var(VarPath { quals: vec![], name: Name::new("ty", s) })), s),
+            span: s,
+        }];
+        let mut dh = Vec::new();
+        let mut nh = Vec::new();
+        collect_decl_template_holes_with_names(&mut decls, &mut dh, &mut nh);
+        assert_eq!(dh.len(), 2);
+        assert_eq!(nh, vec![0]);
+
+        // Type & constraint substitution + Term::List flattening in DoStmt::Splice
+        let type_val = Term::QuoteBlock {
+            kind: QuoteKind::Type,
+            body: QuoteBody::Type(Box::new(Type::Con(
+                ConPath { segments: vec![Name::new("Int", s)] },
+                s,
+            ))),
+            span: s,
+        };
+        let sub_decl = subst_holes_decl(
+            &decls[0],
+            &[Term::Sym("foo".into(), s), type_val],
+        );
+        match sub_decl {
+            Decl::ValueSig { ty, .. } => {
+                assert!(matches!(ty, Type::Con(ref cp, _) if cp.parts() == ["Int"]));
+            }
+            other => panic!("expected ValueSig, got {other:?}"),
+        }
+
+        let do_tmpl = Term::Do {
+            provider: None,
+            stmts: vec![DoStmt::Splice {
+                body: Term::SpliceHole { kind: SpliceKind::Stmts, idx: 0, span: s },
+                span: s,
+            }],
+            span: s,
+        };
+        let flattened = subst_holes(
+            &do_tmpl,
+            &[Term::List(vec![Term::Int("10".into(), s), Term::Int("20".into(), s)], s)],
+        );
+        match flattened {
+            Term::Do { stmts, .. } => assert_eq!(stmts.len(), 2),
+            other => panic!("expected Do, got {other:?}"),
+        }
     }
 }

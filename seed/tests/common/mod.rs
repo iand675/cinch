@@ -62,10 +62,6 @@ fn inspect_package(path: &Path, projection: &str, argument: Option<&std::ffi::Os
         "editable" => {
             let contracts = Path::new(argument.expect("contracts dir"));
             std::fs::create_dir_all(contracts).expect("create contracts dir");
-            for (name, _, doc) in package.documents().expect("decode packed documents") {
-                std::fs::write(contracts.join(format!("{name}.cinchif")), cpk::canonical(&doc))
-                    .unwrap_or_else(|e| panic!("write {name}.cinchif: {e}"));
-            }
             package.full_metadata().expect("decode full metadata")
         }
         _ => package.full_metadata().expect("decode full metadata"),
@@ -456,8 +452,7 @@ pub fn project_interface(dir: &Path, entry: &str, module: &str) -> cinch::interf
         .unwrap_or_else(|| panic!("missing checked interface for {module}"))
 }
 
-/// Produce editable Native contracts for tests that author manifests or
-/// intentionally corrupt individual documents.
+/// Check a Native fixture and validate its packed interfaces (without writing loose `.cinchif` files).
 pub fn check_library_fixture_native(dir: &Path, entry: &str) -> Result<(), String> {
     drive_native(Mode::Check, dir, entry, None)?;
     let interfaces = project_interfaces(dir, entry)?;
@@ -467,8 +462,6 @@ pub fn check_library_fixture_native(dir: &Path, entry: &str) -> Result<(), Strin
         if module == "Cinch" || module.starts_with("Cinch.") {
             return Err(format!("Native library fixture contains compiler implementation module {module}"));
         }
-        std::fs::write(dir.join("build").join(format!("{module}.cinchif")), iface.to_json())
-            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }

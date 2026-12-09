@@ -1105,14 +1105,15 @@ module Main where
     assert!(text.contains("\"assertions\""), "{text}");
     assert!(text.contains("recursion=tail"), "{text}");
 
-    // The `must_use` rows of the return-value discipline.
+    // The `must_use` rows of the return-value discipline (projected via `meta/must_use`).
     for iface in [&base, &with] {
+        let must_use = iface.must_use_names();
         assert!(
-            iface.must_use.iter().any(|n| n == "mightFail"),
+            must_use.iter().any(|n| n == "mightFail"),
             "must_use must record the Result-returning value: {:?}",
-            iface.must_use
+            must_use
         );
-        assert!(iface.to_json().contains("\"must_use\""), "{}", iface.to_json());
+        assert!(iface.to_json().contains("\"meta/must_use\""), "{}", iface.to_json());
     }
 
     // Interface identity is pinned both ways: the assertion's

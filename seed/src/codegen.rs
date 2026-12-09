@@ -313,6 +313,25 @@ pub(crate) fn emit_packed_object(
     emit_module(profile, program, EmissionKind::Object, modules, false)
 }
 
+/// Parallel CoW object emission for an intra-package module SCC member using `Arc<Program>`.
+pub(crate) fn emit_packed_object_shared(
+    profile: &crate::core::TargetProfile,
+    program: std::sync::Arc<Program>,
+    modules: &[String],
+) -> Result<EmittedModule> {
+    if program.main.is_some() {
+        return err("object emission requires a library program without a process entry");
+    }
+    emit_module_cow(
+        profile,
+        std::borrow::Cow::Borrowed(program.as_ref()),
+        EmissionKind::Object,
+        modules,
+        false,
+        None,
+    )
+}
+
 /// The `target datalayout` string for a profile's target, in clang's own
 /// spelling for that triple: `e` little endian, `m:o` Mach-O, `m:e` ELF,
 /// `p` pointer width, and the integer, float, and vector alignments the
@@ -766,7 +785,7 @@ fn emit_module_cow(
             if let Some(desc) = reg.ctor_descs.get(name).copied() {
                 let symbol = format!("{name}.blk");
                 if reg.emitted_blocks.borrow_mut().insert(symbol.clone()) {
-                    out.push_str(&static_ctor_block(reg.pointer_bytes, &symbol, desc, &[]));
+                    out.push_str(&static_ctor_block_reg(&reg, &symbol, desc, &[]));
                 }
             }
         }
@@ -1880,6 +1899,51 @@ fn emit_module_cow(
     // constructor that turns counting on. An object leaves the latter to
     // the program that links it.
     out.push_str(&reg.descs.borrow().globals());
+    // Emit Step-4 sealed `world` open-data tag + descriptor definitions once in the root unit,
+    // or external declarations for unsealed library/non-root units.
+    {
+        let define_here = !program.open_world_sealed_defs.is_empty()
+            && (emit_modules.is_empty()
+                || program
+                    .open_world_seal_module
+                    .as_ref()
+                    .is_some_and(|m| emit_modules.contains(m)));
+        let mut defined_syms: HashSet<String> = HashSet::new();
+        if define_here {
+            let mut sorted = program.open_world_sealed_defs.clone();
+            sorted.sort_by(|a, b| a.tag_sym.cmp(&b.tag_sym));
+            for ow in &sorted {
+                let tag = ow.sealed_tag.unwrap_or(ow.placeholder_tag);
+                if defined_syms.insert(ow.tag_sym.clone()) {
+                    out.push_str(&format!(
+                        "@{} = constant i64 {}, align 8\n",
+                        ow.tag_sym, tag
+                    ));
+                }
+                if defined_syms.insert(ow.desc_sym.clone()) {
+                    out.push_str(&format!(
+                        "@{} = constant [3 x i64] [i64 {}, i64 {}, i64 {}], align 8\n",
+                        ow.desc_sym, tag, ow.fields, ow.counted_mask as i64
+                    ));
+                }
+            }
+        }
+        let mut ext_tags: Vec<String> = reg.open_external_tag_syms.iter().cloned().collect();
+        ext_tags.sort();
+        for tsym in ext_tags {
+            if !defined_syms.contains(&tsym) {
+                out.push_str(&format!("@{tsym} = external global i64, align 8\n"));
+            }
+        }
+        let mut ext_descs: Vec<String> = reg.descs.borrow().open_external_syms.clone();
+        ext_descs.sort();
+        ext_descs.dedup();
+        for dsym in ext_descs {
+            if !defined_syms.contains(&dsym) {
+                out.push_str(&format!("@{dsym} = external global [3 x i64], align 8\n"));
+            }
+        }
+    }
     if !object {
         out.push_str(&reclaim_init(reg.reclaim));
     }
@@ -2154,6 +2218,8 @@ struct Registry {
     /// registers (`{ i8, i64 }` or `{ i8, i64, i64 }`, [`csr_units`]).
     csr: HashMap<String, Csr>,
     /// Uniform constructors with 0..=2 non-wide fields eligible for small-sum CSR.
+    open_tag_syms_by_placeholder: HashMap<usize, String>,
+    open_external_tag_syms: HashSet<String>,
     sum_ctors: HashMap<String, Cpr>,
     /// Each unit's parameter classes (concrete after the collector): the
     /// classes of the words a closure over the unit saves.
@@ -3161,21 +3227,44 @@ impl Registry {
                 // index family's): never counted.
                 None => vec![Class::Raw; fields],
             };
-            if types
-                .entry(key.clone())
-                .or_default()
-                .insert(tag, (f.id.0.to_string(), map))
-                .is_some()
+            if !p.open_world_ctors.contains_key(f.id.0.as_str())
+                && types
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(tag, (f.id.0.to_string(), map.clone()))
+                    .is_some()
             {
                 return err(format!(
                     "data type {key} has two constructor units of tag {tag}"
                 ));
             }
+            if let Some(ow) = p.open_world_ctors.get(f.id.0.as_str()) {
+                let desc = self
+                    .descs
+                    .borrow_mut()
+                    .describe_open_external(ow.desc_sym.clone());
+                self.ctor_descs.insert(f.id.0.to_string(), desc);
+                self.open_tag_syms_by_placeholder
+                    .insert(tag, ow.tag_sym.clone());
+                self.open_tag_syms_by_placeholder
+                    .insert(ow.placeholder_tag, ow.tag_sym.clone());
+                self.open_external_tag_syms.insert(ow.tag_sym.clone());
+            }
+        }
+        // Populate placeholder tag symbols for all imported/sealed `world` `open data` ctors too.
+        for ow in p.open_world_ctors.values() {
+            self.open_tag_syms_by_placeholder
+                .entry(ow.placeholder_tag)
+                .or_insert_with(|| ow.tag_sym.clone());
+            self.open_external_tag_syms.insert(ow.tag_sym.clone());
         }
         // Every constructor describes itself by its tag and the counted
         // mask of its fields (design/self-describing-blocks.md).
         for ctors in types.values() {
             for (tag, (unit, map)) in ctors {
+                if p.open_world_ctors.contains_key(unit) {
+                    continue;
+                }
                 let desc = self
                     .descs
                     .borrow_mut()
@@ -3782,11 +3871,13 @@ fn scan_code(c: Class) -> u64 {
 /// header layout field (`block::shape_field`, below 2^24), or
 /// [`DESC_ESCAPED`] with the index of an escaped block's static descriptor
 /// in this module ([`Descs`], emitted as the private constant
-/// [`desc_symbol`] names). Blocks describe themselves
+/// [`local_desc_symbol`] names, or an external symbol via [`desc_symbol_for`]).
+/// Blocks describe themselves
 /// (design/self-describing-blocks.md): there is no layout table and no
 /// layout id, so nothing about a description depends on the rest of the
 /// program or on another artifact.
 const DESC_ESCAPED: u64 = 1 << 63;
+const DESC_OPEN_EXTERNAL: u64 = 1 << 62;
 
 /// Whether a description is escaped (its block points to a descriptor).
 fn desc_escaped(desc: u64) -> bool {
@@ -3802,17 +3893,27 @@ fn desc_field(desc: u64) -> u32 {
     }
 }
 
-/// The symbol of an escaped description's static descriptor.
-fn desc_symbol(desc: u64) -> String {
-    format!("@{}", quote(&format!("cinch.desc.{}", desc & !DESC_ESCAPED)))
+/// The symbol of a module-local escaped description's static descriptor.
+fn local_desc_symbol(idx: usize) -> String {
+    format!("@{}", quote(&format!("cinch.desc.{idx}")))
+}
+
+fn desc_symbol_for(descs: &Descs, desc: u64) -> String {
+    if desc & DESC_OPEN_EXTERNAL != 0 {
+        let idx = (desc & !(DESC_ESCAPED | DESC_OPEN_EXTERNAL)) as usize;
+        if let Some(sym) = descs.open_external_syms.get(idx) {
+            return format!("@{sym}");
+        }
+    }
+    local_desc_symbol((desc & !DESC_ESCAPED) as usize)
 }
 
 /// A description as one word operand (`block::inline_description`, or the
 /// descriptor's address), for the consumers that take either through one
 /// slot: the quote evaluator's nodes and a columnar zip's pair.
-fn description_word(desc: u64) -> String {
+fn description_word(descs: &Descs, desc: u64) -> String {
     if desc_escaped(desc) {
-        format!("ptrtoint (ptr {} to i64)", desc_symbol(desc))
+        format!("ptrtoint (ptr {} to i64)", desc_symbol_for(descs, desc))
     } else {
         (block::inline_description(desc as u32) as i64).to_string()
     }
@@ -3824,9 +3925,18 @@ fn description_word(desc: u64) -> String {
 struct Descs {
     list: Vec<Vec<u64>>,
     index: HashMap<Vec<u64>, usize>,
+    open_external_syms: Vec<String>,
 }
 
 impl Descs {
+    fn describe_open_external(&mut self, sym: String) -> u64 {
+        if let Some(idx) = self.open_external_syms.iter().position(|s| s == &sym) {
+            return DESC_ESCAPED | DESC_OPEN_EXTERNAL | (idx as u64);
+        }
+        let idx = self.open_external_syms.len();
+        self.open_external_syms.push(sym);
+        DESC_ESCAPED | DESC_OPEN_EXTERNAL | (idx as u64)
+    }
     /// The description of a shaped block of `kind` and `tag` whose fields
     /// (after the kind's prefix words) have the classes `fields`: inline
     /// when the tag, the counted mask and the size fit the header, escaped
@@ -3872,7 +3982,7 @@ impl Descs {
             let words: Vec<String> = d.iter().map(|w| format!("i64 {}", *w as i64)).collect();
             out.push_str(&format!(
                 "{} = private unnamed_addr constant [{} x i64] [{}], align 8\n",
-                desc_symbol(DESC_ESCAPED | i as u64),
+                local_desc_symbol(i),
                 d.len(),
                 words.join(", ")
             ));
@@ -3924,10 +4034,11 @@ fn same_inline_ctor_desc(old_tag: usize, old_classes: &[Class], new_desc: u64) -
 /// The call that allocates a constructor block of `bytes` payload bytes
 /// with description `desc` into `dst`: its layout field inline, or its
 /// static descriptor when it is escaped.
-fn ctor_alloc_call(dst: &str, bytes: impl std::fmt::Display, desc: u64) -> String {
+fn ctor_alloc_call(reg: &Registry, dst: &str, bytes: impl std::fmt::Display, desc: u64) -> String {
     let b = bytes.to_string();
     if desc_escaped(desc) {
-        format!("{dst} = call ptr @cinch_alloc_ctor_desc(i64 {b}, ptr {})", desc_symbol(desc))
+        let sym = desc_symbol_for(&reg.descs.borrow(), desc);
+        format!("{dst} = call ptr @cinch_alloc_ctor_desc(i64 {b}, ptr {sym})")
     } else if b == "8" {
         format!("{dst} = call ptr @cinch_alloc_ctor_8(i64 {})", desc_field(desc))
     } else if b == "16" {
@@ -3939,17 +4050,25 @@ fn ctor_alloc_call(dst: &str, bytes: impl std::fmt::Display, desc: u64) -> Strin
     }
 }
 
+fn ctor_alloc_call_reg(reg: &Registry, dst: &str, bytes: impl std::fmt::Display, desc: u64) -> String {
+    ctor_alloc_call(reg, dst, bytes, desc)
+}
+
 /// Allocate a constructor block with descriptor `desc` holding the words
 /// `fields` in order, and return the block word.
-fn ctor_block_word(b: &mut Builder, desc: u64, fields: &[String]) -> String {
+fn ctor_block_word(b: &mut Builder, reg: &Registry, desc: u64, fields: &[String]) -> String {
     let p = b.reg();
-    b.line(&ctor_alloc_call(&p, 8 * fields.len(), desc));
+    b.line(&ctor_alloc_call(reg, &p, 8 * fields.len(), desc));
     for (i, f) in fields.iter().enumerate() {
         b.store_at(&p, 8 * i, f);
     }
     let w = b.reg();
     b.line(&format!("{w} = ptrtoint ptr {p} to i64"));
     w
+}
+
+fn ctor_block_word_reg(b: &mut Builder, reg: &Registry, desc: u64, fields: &[String]) -> String {
+    ctor_block_word(b, reg, desc, fields)
 }
 
 /// The prelude `String` block (`StrBuf`, one field) over the `Bytes`
@@ -3959,7 +4078,7 @@ fn string_block_word(b: &mut Builder, reg: &Registry, bytes: &str) -> String {
         Some(d) => *d,
         None => reg.shape_desc(&[Class::Obj], 0),
     };
-    ctor_block_word(b, desc, &[bytes.to_string()])
+    ctor_block_word(b, reg, desc, &[bytes.to_string()])
 }
 
 /// The counted mask, over payload words, of an anonymous block whose
@@ -4009,8 +4128,56 @@ fn ctor_tag(b: &mut Builder, p: &str, _escapes: bool) -> String {
 
 /// An immortal static constructor block with descriptor `desc` and
 /// payload `words` (`static_shaped_block`).
-fn static_ctor_block(pointer_bytes: usize, sym: &str, desc: u64, words: &[StaticWord]) -> String {
-    static_shaped_block(pointer_bytes, sym, block::KIND_CTOR, desc, words)
+fn static_ctor_block_reg(reg: &Registry, sym: &str, desc: u64, words: &[StaticWord]) -> String {
+    let field = desc_field(desc);
+    let hdr = block::static_header(block::KIND_CTOR, field) as i64;
+    let mut init: Vec<StaticWord> = Vec::new();
+    if desc_escaped(desc) {
+        init.push(StaticWord::Ptr(desc_symbol_for(&reg.descs.borrow(), desc)));
+    }
+    init.push(StaticWord::Int(hdr));
+    init.extend(words.iter().map(|w| match w {
+        StaticWord::Int(v) => StaticWord::Int(*v),
+        StaticWord::Ptr(p) => StaticWord::Ptr(p.clone()),
+    }));
+    if reg.pointer_bytes == 4 {
+        let mut halves: Vec<String> = Vec::with_capacity(init.len() * 2);
+        for w in &init {
+            match w {
+                StaticWord::Int(v) => {
+                    halves.push(format!("i32 {}", *v as u64 as u32 as i32));
+                    halves.push(format!("i32 {}", ((*v as u64) >> 32) as u32 as i32));
+                }
+                StaticWord::Ptr(p) => {
+                    halves.push(format!("i32 ptrtoint (ptr {p} to i32)"));
+                    halves.push("i32 0".to_string());
+                }
+            }
+        }
+        return format!(
+            "@{storage} = internal constant [{len} x i32] [{init}], align 8\n\n",
+            storage = quote(&format!("{sym}#h")),
+            len = halves.len(),
+            init = halves.join(", "),
+        );
+    }
+    let items: Vec<String> = init
+        .iter()
+        .map(|w| match w {
+            StaticWord::Int(v) => format!("i64 {v}"),
+            StaticWord::Ptr(p) => format!("i64 ptrtoint (ptr {p} to i64)"),
+        })
+        .collect();
+    format!(
+        "@{storage} = internal constant [{len} x i64] [{init}]\n\n",
+        storage = quote(&format!("{sym}#h")),
+        len = items.len(),
+        init = items.join(", "),
+    )
+}
+
+fn static_ctor_block(reg: &Registry, sym: &str, desc: u64, words: &[StaticWord]) -> String {
+    static_shaped_block(reg, sym, block::KIND_CTOR, desc, words)
 }
 
 /// One word of a static block's payload.
@@ -4042,17 +4209,18 @@ impl StaticWord {
 /// the same on a little-endian target, so the runtime reads the block
 /// unchanged, and the pointer occupies the half the linker can fill.
 fn static_shaped_block(
-    pointer_bytes: usize,
+    reg: &Registry,
     sym: &str,
     kind: u8,
     desc: u64,
     words: &[StaticWord],
 ) -> String {
+    let pointer_bytes = reg.pointer_bytes;
     let field = desc_field(desc);
     let hdr = block::static_header(kind, field) as i64;
     let mut init: Vec<StaticWord> = Vec::new();
     if desc_escaped(desc) {
-        init.push(StaticWord::Ptr(desc_symbol(desc)));
+        init.push(StaticWord::Ptr(desc_symbol_for(&reg.descs.borrow(), desc)));
     }
     init.push(StaticWord::Int(hdr));
     init.extend(words.iter().map(|w| match w {
@@ -4132,7 +4300,7 @@ fn static_payload(sym: &str, desc: u64) -> String {
 fn ensure_static_ctor(b: &mut Builder, reg: &Registry, name: &str, desc: u64) {
     let symbol = format!("{name}.blk");
     if reg.emitted_blocks.borrow_mut().insert(symbol.clone()) {
-        b.global(static_ctor_block(b.pointer_bytes, &symbol, desc, &[]));
+        b.global(static_ctor_block_reg(reg, &symbol, desc, &[]));
     }
 }
 
@@ -5366,6 +5534,9 @@ fn product_ctors(p: &Program, reg: &Registry) -> HashMap<String, Cpr> {
         .filter_map(|f| {
             f.ctor?;
             let ctor = f.id.0.as_str();
+            if p.open_world_ctors.contains_key(ctor) {
+                return None;
+            }
             let (tag, n) = *reg.ctors.get(ctor)?;
             let fields = &f.repr.fields;
             // Measure both field count and register words: a `Class::Wide` field
@@ -5637,6 +5808,9 @@ fn uniform_sum_ctors(p: &Program, reg: &Registry) -> HashMap<String, Cpr> {
         .filter_map(|f| {
             f.ctor?;
             let ctor = f.id.0.as_str();
+            if p.open_world_ctors.contains_key(ctor) {
+                return None;
+            }
             let (tag, n) = *reg.ctors.get(ctor)?;
             let fields = &f.repr.fields;
             (fields.len() <= 2
@@ -6208,7 +6382,7 @@ fn build_unit(
             // `LT`/`EQ`/`GT`), `Some` is a fresh `{ value }` block.
             if op.returns_option() {
                 globals.push_str(&static_ctor_block(
-                    reg.pointer_bytes,
+                    reg,
                     &format!("{name}.blk"),
                     reg.shape_desc(&[], TAG_NONE),
                     &[],
@@ -6217,7 +6391,7 @@ fn build_unit(
             if op.returns_ordering() {
                 for (suf, tag) in [(".lt", 0), (".eq", 1), (".gt", 2)] {
                     globals.push_str(&static_ctor_block(
-                        reg.pointer_bytes,
+                        reg,
                         &format!("{name}{suf}"),
                         reg.shape_desc(&[], tag),
                         &[],
@@ -6249,7 +6423,7 @@ fn build_unit(
             if *fields == 0
                 && reg.emitted_blocks.borrow_mut().insert(format!("{name}.blk"))
             {
-                globals.push_str(&static_ctor_block(reg.pointer_bytes, &format!("{name}.blk"), desc, &[]));
+                globals.push_str(&static_ctor_block(reg, &format!("{name}.blk"), desc, &[]));
             }
             ctor_body(&mut b, reg, name, desc, *fields, reg.plan_of(name));
         }
@@ -6264,7 +6438,7 @@ fn build_unit(
                     StaticWord::Ptr(static_payload(&format!("{method}.clo"), reg.closure_desc(method)))
                 }));
                 globals.push_str(&static_shaped_block(
-                    reg.pointer_bytes,
+                    reg,
                     &static_dict_name(id),
                     block::KIND_DICT,
                     desc,
@@ -7083,7 +7257,7 @@ fn clo_def(reg: &Registry, name: &str, arity: usize) -> String {
     let app = quote(&format!("{name}.app"));
     let arity_words = closure_word_classes(reg, name, arity).len();
     static_shaped_block(
-        reg.pointer_bytes,
+        reg,
         &format!("{name}.clo"),
         block::KIND_CLOSURE,
         reg.closure_desc(name),
@@ -7237,6 +7411,7 @@ fn stub_grow(
     b.line(&format!("{bytes} = mul i64 {words}, 8"));
     let new = b.reg();
     b.line(&shaped_alloc_call(
+        reg,
         &new,
         &bytes,
         block::KIND_CLOSURE,
@@ -7509,7 +7684,7 @@ fn frame_class(c: Class) -> Class {
 /// raw words, held by the returned (owned) word.
 fn wide_box(b: &mut Builder, reg: &Registry, v: &str) -> String {
     let p = b.reg();
-    b.line(&ctor_alloc_call(&p, 16, reg.shape_desc(&[Class::Raw, Class::Raw], 0)));
+    b.line(&ctor_alloc_call(reg, &p, 16, reg.shape_desc(&[Class::Raw, Class::Raw], 0)));
     b.line(&format!("store i128 {v}, ptr {p}, align 8"));
     let w = b.reg();
     b.line(&format!("{w} = ptrtoint ptr {p} to i64"));
@@ -8239,7 +8414,7 @@ fn ret_option(
         .first()
         .copied()
         .unwrap_or(Class::Raw);
-    let w = ctor_block_word(b, reg.shape_desc(&[field], TAG_SOME), &[v]);
+    let w = ctor_block_word(b, reg, reg.shape_desc(&[field], TAG_SOME), &[v]);
     b.line(&format!("ret i64 {w}"));
 }
 
@@ -8274,11 +8449,11 @@ fn ret_result(
     b.start(&lerr);
     let code = b.reg();
     b.line(&format!("{code} = sub i64 0, {raw}"));
-    let ew = ctor_block_word(b, reg.shape_desc(&[class(0)], TAG_ERR), &[code]);
+    let ew = ctor_block_word(b, reg, reg.shape_desc(&[class(0)], TAG_ERR), &[code]);
     b.line(&format!("ret i64 {ew}"));
     b.start(&lok);
     let v = ok(b);
-    let ow = ctor_block_word(b, reg.shape_desc(&[class(1)], TAG_OK), &[v]);
+    let ow = ctor_block_word(b, reg, reg.shape_desc(&[class(1)], TAG_OK), &[v]);
     b.line(&format!("ret i64 {ow}"));
 }
 
@@ -8395,7 +8570,7 @@ fn ret_option_wide_with(b: &mut Builder, reg: &Registry, name: &str, none_if: &s
     b.start(&lsome);
     let v = val(b);
     let p = b.reg();
-    b.line(&ctor_alloc_call(&p, 16, reg.shape_desc(&[Class::Raw, Class::Raw], TAG_SOME)));
+    b.line(&ctor_alloc_call(reg, &p, 16, reg.shape_desc(&[Class::Raw, Class::Raw], TAG_SOME)));
     b.line(&format!("store i128 {v}, ptr {p}, align 8"));
     let w = b.reg();
     b.line(&format!("{w} = ptrtoint ptr {p} to i64"));
@@ -8717,7 +8892,7 @@ fn wide_prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op:
             let q = b.reg();
             b.line(&format!("{q} = {inst} i128 %p0, %p1"));
             let p = b.reg();
-            b.line(&ctor_alloc_call(&p, 16, reg.shape_desc(&[Class::Raw, Class::Raw], TAG_SOME)));
+            b.line(&ctor_alloc_call(reg, &p, 16, reg.shape_desc(&[Class::Raw, Class::Raw], TAG_SOME)));
             b.line(&format!("store i128 {q}, ptr {p}, align 8"));
             let w = b.reg();
             b.line(&format!("{w} = ptrtoint ptr {p} to i64"));
@@ -9987,9 +10162,10 @@ fn alloc_call(dst: &str, size: impl std::fmt::Display, kind: u8) -> String {
 
 /// The `cinch_alloc_shaped` call that allocates a `size`-byte closure or
 /// dictionary block of shape descriptor `desc` into `dst`.
-fn shaped_alloc_call(dst: &str, size: impl std::fmt::Display, kind: u8, desc: u64) -> String {
+fn shaped_alloc_call(reg: &Registry, dst: &str, size: impl std::fmt::Display, kind: u8, desc: u64) -> String {
     if desc_escaped(desc) {
-        format!("{dst} = call ptr @cinch_alloc_shaped_desc(i64 {size}, i64 {kind}, ptr {})", desc_symbol(desc))
+        let sym = desc_symbol_for(&reg.descs.borrow(), desc);
+        format!("{dst} = call ptr @cinch_alloc_shaped_desc(i64 {size}, i64 {kind}, ptr {sym})")
     } else {
         format!("{dst} = call ptr @cinch_alloc_shaped(i64 {size}, i64 {kind}, i64 {})", desc_field(desc))
     }
@@ -10488,7 +10664,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                         let nw = rt_call(b, "cinch_nat_from_i64", &[format!("i64 {w}")]);
                         // `(Char, Nat)`: the code point is raw, the width a
                         // `Nat` word.
-                        ctor_block_word(b, reg.shape_desc(&[Class::Raw, Class::TObj], 0), &[cp, nw])
+                        ctor_block_word(b, reg, reg.shape_desc(&[Class::Raw, Class::TObj], 0), &[cp, nw])
                     });
                 }
                 Encode => {
@@ -11228,7 +11404,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     );
                     let first = b.load_at(&out, 0);
                     let second = b.load_at(&out, 8);
-                    let pair = ctor_block_word(b, reg.shape_desc(&classes, 0), &[first, second]);
+                    let pair = ctor_block_word(b, reg, reg.shape_desc(&classes, 0), &[first, second]);
                     ret(b, &pair);
                 }
                 Tabulate => {
@@ -11375,7 +11551,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     }
                     let tuple = b.reg();
                     b.line(&format!("{tuple} = ptrtoint ptr {tp} to i64"));
-                    let okw = ctor_block_word(b, reg.shape_desc(&[crate::runtime_abi::native_join_class(join_layout.ok_field_class())], join_layout.ok_tag()), &[tuple]);
+                    let okw = ctor_block_word(b, reg, reg.shape_desc(&[crate::runtime_abi::native_join_class(join_layout.ok_field_class())], join_layout.ok_tag()), &[tuple]);
                     ret(b, &okw);
                 }
                 IoWrite => {
@@ -12101,7 +12277,7 @@ fn ctor_body(
     // size (attribute annotations specification section 4.3).
     if let Some(plan) = plan {
         let p = b.reg();
-        b.line(&ctor_alloc_call(&p, plan.payload, desc));
+        b.line(&ctor_alloc_call_reg(reg, &p, plan.payload, desc));
         for (i, fa) in plan.fields.iter().enumerate() {
             store_field_word(b, reg, &p, fa, &format!("%p{i}"));
         }
@@ -12118,7 +12294,7 @@ fn ctor_body(
         let offsets = field_offsets(classes);
         let bytes: usize = classes.iter().map(|c| 8 * c.words()).sum();
         let p = b.reg();
-        b.line(&ctor_alloc_call(&p, bytes, desc));
+        b.line(&ctor_alloc_call_reg(reg, &p, bytes, desc));
         for (i, (c, off)) in classes.iter().zip(&offsets).enumerate() {
             let at = if *off == 0 { p.clone() } else { b.gep(&p, *off) };
             match *c {
@@ -12156,7 +12332,7 @@ fn ctor_body(
         return;
     }
     let params: Vec<String> = (0..fields).map(|i| format!("%p{i}")).collect();
-    let w = ctor_block_word(b, desc, &params);
+    let w = ctor_block_word_reg(b, reg, desc, &params);
     b.line(&format!("ret i64 {w}"));
 }
 
@@ -12338,6 +12514,7 @@ fn load_field_word(b: &mut Builder, reg: &Registry, payload: &str, fa: &FieldAcc
             // word fields' classes are not recorded.
             let blk = b.reg();
             b.line(&ctor_alloc_call(
+                reg,
                 &blk,
                 size,
                 reg.raw_shape_desc(size.div_ceil(8), *tag as u64),
@@ -13093,6 +13270,7 @@ fn foreign_import_body(
                 // program owns, so none is counted.
                 let blk = b.reg();
                 b.line(&ctor_alloc_call(
+                    reg,
                     &blk,
                     plan.result.width,
                     reg.raw_shape_desc(plan.result.width.div_ceil(8), plan.result.tag as u64),
@@ -13222,6 +13400,7 @@ fn export_entry(out: &mut String, plan: &ForeignPlan, reg: &Registry, cx: &Lower
                 } else {
                     let blk = b.reg();
                     b.line(&ctor_alloc_call(
+                        reg,
                         &blk,
                         p.width,
                         reg.raw_shape_desc(p.width.div_ceil(8), p.tag as u64),
@@ -13411,6 +13590,7 @@ fn mk_body(b: &mut Builder, reg: &Registry, info: &InstInfo) {
     }
     let pointer = b.reg();
     b.line(&shaped_alloc_call(
+        reg,
         &pointer,
         (1 + info.method_count) * 8,
         block::KIND_DICT,
@@ -13479,6 +13659,7 @@ fn mk_body(b: &mut Builder, reg: &Registry, info: &InstInfo) {
         } else {
             let closure = b.reg();
             b.line(&shaped_alloc_call(
+                reg,
                 &closure,
                 (3 + saved.len()) * 8,
                 block::KIND_CLOSURE,
@@ -15189,7 +15370,7 @@ impl CoreEmitter<'_, '_> {
         let symbol = format!("{unit}.blk");
         let desc = self.reg.ctor_desc(unit)?;
         if self.reg.emitted_blocks.borrow_mut().insert(symbol.clone()) {
-            let global = static_ctor_block(self.reg.pointer_bytes, &symbol, desc, &[]);
+            let global = static_ctor_block_reg(self.reg, &symbol, desc, &[]);
             self.b.global(global);
         }
         let r = self.b.reg();
@@ -15352,7 +15533,7 @@ impl CoreEmitter<'_, '_> {
                 let qname = quote(&name);
                 let mut parts: Vec<(String, String)> = Vec::new();
                 if desc_escaped(desc) {
-                    parts.push(("ptr".into(), format!("ptr {}", desc_symbol(desc))));
+                    parts.push(("ptr".into(), format!("ptr {}", desc_symbol_for(&self.reg.descs.borrow(), desc))));
                 }
                 let at = parts.len();
                 let data_ty = format!("[{} x i8]", bytes.len());
@@ -15627,7 +15808,7 @@ impl CoreEmitter<'_, '_> {
                 }
                 let bytes = (3 + env_words) * 8;
                 let c = self.b.reg();
-                self.b.line(&shaped_alloc_call(&c, bytes, block::KIND_CLOSURE, self.reg.closure_desc(&fn_id.0)));
+                self.b.line(&shaped_alloc_call(self.reg, &c, bytes, block::KIND_CLOSURE, self.reg.closure_desc(&fn_id.0)));
                 let cw = self.b.reg();
                 self.b.line(&format!(
                     "{cw} = ptrtoint ptr @{app} to i64",
@@ -16102,7 +16283,8 @@ impl CoreEmitter<'_, '_> {
                 self.b.line(&format!("store i64 {h}, ptr {hp}"));
                 if desc_escaped(desc) {
                     let ep = self.b.gep_dyn(&cell, "-16");
-                    self.b.line(&format!("store ptr {}, ptr {ep}", desc_symbol(desc)));
+                    let dsym = desc_symbol_for(&self.reg.descs.borrow(), desc);
+                    self.b.line(&format!("store ptr {dsym}, ptr {ep}"));
                 }
             }
             for (i, v) in vals.iter().enumerate() {
@@ -16119,7 +16301,7 @@ impl CoreEmitter<'_, '_> {
         // A fresh block holds nothing, so the cold path writes every word.
         self.b.start(&lcold);
         let fresh = self.b.reg();
-        self.b.line(&ctor_alloc_call(&fresh, 8 * fields, desc));
+        self.b.line(&ctor_alloc_call_reg(self.reg, &fresh, 8 * fields, desc));
         for (i, v) in vals.iter().enumerate() {
             self.b.store_at(&fresh, 8 * i, v);
         }
@@ -16151,7 +16333,8 @@ impl CoreEmitter<'_, '_> {
                 // The descriptor word describes the payload; it is rewritten
                 // with the cell's new constructor.
                 let ep = self.b.gep_dyn(&cell, "-16");
-                self.b.line(&format!("store ptr {}, ptr {ep}", desc_symbol(desc)));
+                let dsym = desc_symbol_for(&self.reg.descs.borrow(), desc);
+                self.b.line(&format!("store ptr {dsym}, ptr {ep}"));
             }
         }
         for (i, v) in vals.iter().enumerate() {
@@ -16274,7 +16457,8 @@ impl CoreEmitter<'_, '_> {
         };
         let prefix = usize::from(escaped) * 8;
         if escaped {
-            self.b.line(&format!("store ptr {}, ptr {base}", desc_symbol(desc)));
+            let dsym = desc_symbol_for(&self.reg.descs.borrow(), desc);
+            self.b.line(&format!("store ptr {dsym}, ptr {base}"));
         }
         let h = block::header(block::RC_FRAME, kind, field) as i64;
         let hp = self.b.gep(&base, prefix);
@@ -16355,7 +16539,7 @@ impl CoreEmitter<'_, '_> {
                     quote(&step_id.0)
                 ));
                 let desc = self.reg.shape_desc(&[carrier_class, Class::Obj, Class::Raw], VIEW_PROXY_TAG);
-                Ok(ctor_block_word(self.b, desc, &[carrier_w, "0".to_string(), step_w]))
+                Ok(ctor_block_word(self.b, self.reg, desc, &[carrier_w, "0".to_string(), step_w]))
             }
             PrimOp::ViewProxyIs => {
                 if args.len() != 2 {
@@ -17796,7 +17980,7 @@ impl CoreEmitter<'_, '_> {
             }
             None => {
                 let fresh = self.b.reg();
-                self.b.line(&ctor_alloc_call(&fresh, 8 * step.fields, step.desc));
+                self.b.line(&ctor_alloc_call(self.reg, &fresh, 8 * step.fields, step.desc));
                 for (i, v) in field_vals.iter().enumerate() {
                     self.b.store_at(&fresh, 8 * i, v);
                 }
@@ -18193,7 +18377,10 @@ impl CoreEmitter<'_, '_> {
             }
         }
 
-        let single_irrefutable_con = cons.len() == 1 && default.is_none();
+        let has_open_tags = cons
+            .iter()
+            .any(|(tag, _, _, _)| self.reg.open_tag_syms_by_placeholder.contains_key(tag));
+        let single_irrefutable_con = cons.len() == 1 && default.is_none() && !has_open_tags;
         let (sp, tagv) = if cons.is_empty() {
             (sp, String::new())
         } else if scrut_raw {
@@ -18259,32 +18446,56 @@ impl CoreEmitter<'_, '_> {
             self.b.line(&format!("br label %{ldefault}"));
         }
         let mut alt_labels = Vec::with_capacity(cons.len());
-        let mut sw = format!("switch i64 {tagv}, label %{ldefault} [");
-        for (tag, _, _, _) in &cons {
-            let l = self.b.label();
-            sw.push_str(&format!("\n  i64 {tag}, label %{l}"));
-            alt_labels.push(l);
-        }
-        sw.push_str("\n]");
-        // Branch weights (attribute annotations specification
-        // section 3.1): one weight per successor, and the default is always case
-        // #0 of an LLVM switch, so it is the first weight. The run-out
-        // path of a covered match carries weight 0.
-        let fully = !cons.is_empty()
-            && cons.iter().all(|(_, _, _, w)| w.is_some())
-            && default
-                .as_ref()
-                .map(|(_, _, w)| w.is_some())
-                .unwrap_or(true);
-        if fully {
-            let mut ws = vec![default.as_ref().and_then(|(_, _, w)| *w).unwrap_or(0)];
-            for (_, _, _, w) in &cons {
-                ws.push(w.unwrap_or(0));
+        if has_open_tags {
+            for _ in &cons {
+                alt_labels.push(self.b.label());
             }
-            sw.push_str(&format!(", !prof {}", self.reg.branch_weights(&ws)));
-        }
-        if !cons.is_empty() {
-            self.b.line(&sw);
+            for (idx, ((tag, _, _, _), l)) in cons.iter().zip(&alt_labels).enumerate() {
+                let cmp_rhs = if let Some(tsym) = self.reg.open_tag_syms_by_placeholder.get(tag) {
+                    let loaded = self.b.reg();
+                    self.b.line(&format!("{loaded} = load i64, ptr @{tsym}, align 8"));
+                    loaded
+                } else {
+                    tag.to_string()
+                };
+                let hit = self.b.reg();
+                self.b.line(&format!("{hit} = icmp eq i64 {tagv}, {cmp_rhs}"));
+                if idx + 1 == cons.len() {
+                    self.b.line(&format!("br i1 {hit}, label %{l}, label %{ldefault}"));
+                } else {
+                    let lnext = self.b.label();
+                    self.b.line(&format!("br i1 {hit}, label %{l}, label %{lnext}"));
+                    self.b.start(&lnext);
+                }
+            }
+        } else {
+            let mut sw = format!("switch i64 {tagv}, label %{ldefault} [");
+            for (tag, _, _, _) in &cons {
+                let l = self.b.label();
+                sw.push_str(&format!("\n  i64 {tag}, label %{l}"));
+                alt_labels.push(l);
+            }
+            sw.push_str("\n]");
+            // Branch weights (attribute annotations specification
+            // section 3.1): one weight per successor, and the default is always case
+            // #0 of an LLVM switch, so it is the first weight. The run-out
+            // path of a covered match carries weight 0.
+            let fully = !cons.is_empty()
+                && cons.iter().all(|(_, _, _, w)| w.is_some())
+                && default
+                    .as_ref()
+                    .map(|(_, _, w)| w.is_some())
+                    .unwrap_or(true);
+            if fully {
+                let mut ws = vec![default.as_ref().and_then(|(_, _, w)| *w).unwrap_or(0)];
+                for (_, _, _, w) in &cons {
+                    ws.push(w.unwrap_or(0));
+                }
+                sw.push_str(&format!(", !prof {}", self.reg.branch_weights(&ws)));
+            }
+            if !cons.is_empty() {
+                self.b.line(&sw);
+            }
         }
 
         for ((tag, fields, rhs, _), l) in cons.iter().zip(&alt_labels) {
@@ -21019,9 +21230,9 @@ fn q_imm(out: &mut Vec<QWord>, v: u64) {
 /// A shaped block's description as the evaluator reads it: an inline
 /// layout field's description word, or its static descriptor's address
 /// (`block::inline_description`).
-fn q_desc(out: &mut Vec<QWord>, desc: u64) {
+fn q_desc(out: &mut Vec<QWord>, reg: &Registry, desc: u64) {
     if desc_escaped(desc) {
-        out.push(QWord::Addr(desc_symbol(desc)));
+        out.push(QWord::Addr(desc_symbol_for(&reg.descs.borrow(), desc)));
     } else {
         q_imm(out, block::inline_description(desc as u32));
     }
@@ -21222,7 +21433,7 @@ fn reify(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
             }
             q_imm(out, quote_op::LAM);
             out.push(QWord::Addr(quote(&format!("{}.app", fn_id.0))));
-            q_desc(out, reg.closure_desc(&fn_id.0));
+            q_desc(out, reg, reg.closure_desc(&fn_id.0));
             q_imm(out, arity as u64);
             q_imm(out, env.len() as u64);
             for a in env {
@@ -21373,7 +21584,7 @@ fn reify(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
                 ));
             }
             q_imm(out, quote_op::CTOR);
-            q_desc(out, reg.ctor_desc(&ctor.0)?);
+            q_desc(out, reg, reg.ctor_desc(&ctor.0)?);
             q_imm(out, 1);
             q_imm(out, quote_op::CONST_BYTES);
             q_imm(out, bytes.len() as u64);
@@ -21653,7 +21864,7 @@ fn canon_lift_shape(
                     b.line(&format!("{w} = ptrtoint ptr {blk} to i64"));
                     w
                 }
-                None => ctor_block_word(b, reg.shape_desc(&map, *tag), &vals),
+                None => ctor_block_word(b, reg, reg.shape_desc(&map, *tag), &vals),
             }
         }
     })
@@ -21838,7 +22049,7 @@ fn canon_import_body(b: &mut Builder, reg: &Registry, plan: &ForeignPlan) -> Res
             } else {
                 (vec![payload], vec![canon_class(&case.payload)])
             };
-            let w = ctor_block_word(b, reg.shape_desc(&map, case.safe_tag), &fields);
+            let w = ctor_block_word(b, reg, reg.shape_desc(&map, case.safe_tag), &fields);
             b.store_at(&slot, 0, &w);
             b.line(&format!("br label %{join}"));
             if i + 1 < ret.cases.len() {
@@ -21899,6 +22110,7 @@ fn canon_import_body(b: &mut Builder, reg: &Registry, plan: &ForeignPlan) -> Res
                 let blk = b.reg();
                 let words = fields.len() as u64;
                 b.line(&ctor_alloc_call(
+                    reg,
                     &blk,
                     8 * words,
                     reg.raw_shape_desc(words, *tag),
@@ -22042,7 +22254,7 @@ fn canon_export_entry(out: &mut String, plan: &ForeignPlan, reg: &Registry) -> R
                             b.line(&format!("{r} = ptrtoint ptr {blk} to i64"));
                             r
                         } else {
-                            ctor_block_word(&mut b, reg.shape_desc(&[Class::Raw], 0), &[t])
+                            ctor_block_word(&mut b, reg, reg.shape_desc(&[Class::Raw], 0), &[t])
                         }
                     }
                 }

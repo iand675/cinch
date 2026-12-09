@@ -203,7 +203,7 @@ impl Checker {
             ECore::DeclsQuote { holes, .. } | ECore::Perform { args: holes, .. } | ECore::Jump { args: holes, .. } => {
                 for hole in holes { self.mutation_law_proof_dependencies(hole, pending)?; }
             }
-            ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::Lam { body, .. } | ECore::PolyIntro { body, .. }
+            ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) | ECore::Lam { body, .. } | ECore::PolyIntro { body, .. }
             | ECore::DictProj(body, ..) | ECore::Proj(body, ..) | ECore::Demand(body, _)
             | ECore::LazyInit(_, body) | ECore::BoxInit(_, body, _) | ECore::BoxGet(body, _)
             | ECore::BoxClear(body, _) | ECore::RefSet(_, body, _) | ECore::EffCheck(body, _) => {

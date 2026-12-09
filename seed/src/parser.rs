@@ -135,10 +135,10 @@ pub(crate) fn parse_module_raw(tokens: &[Token], imported: &FixityTable) -> Resu
     Ok(ParsedModule { module, fixities })
 }
 
-/// Parse one module from a layout-processed token stream.
+/// Parse one module from a layout-processed token stream (preserving `deriving` clauses
+/// for relational Step 2 deriving).
 pub fn parse_module(tokens: &[Token], imported: &FixityTable) -> Result<ParsedModule> {
     let mut parsed = parse_module_raw(tokens, imported)?;
-    parsed.module.decls = crate::derive::expand_deriving(&parsed.module.name.text, parsed.module.decls)?;
     parsed.module.imports = parsed
         .module
         .decls
@@ -301,7 +301,7 @@ fn flatten_nested_modules(
             other => kept_decls.push(other),
         }
     }
-    module.decls = crate::derive::expand_deriving(&full_name, kept_decls)?;
+    module.decls = kept_decls;
     module.imports = module
         .decls
         .iter()
@@ -676,6 +676,42 @@ pub(crate) fn token_as_ident_segment(tok: &Tok) -> Option<String> {
         Tok::Law => Some("law".into()),
         Tok::Meta => Some("meta".into()),
         Tok::Fact => Some("fact".into()),
+        _ => None,
+    }
+}
+
+/// Keywords that are valid as record/table field names after `.`, inside `{ ... }`,
+/// or in field declarations.
+fn token_as_field_name(tok: &Tok) -> Option<String> {
+    match tok {
+        Tok::VarId(s) if s != "_" => Some(s.clone()),
+        Tok::Module => Some("module".into()),
+        Tok::Signature => Some("signature".into()),
+        Tok::TypeKw => Some("type".into()),
+        Tok::Effect => Some("effect".into()),
+        Tok::Data => Some("data".into()),
+        Tok::Codata => Some("codata".into()),
+        Tok::Instance => Some("instance".into()),
+        Tok::Import => Some("import".into()),
+        Tok::Export => Some("export".into()),
+        Tok::Meta => Some("meta".into()),
+        Tok::Fact => Some("fact".into()),
+        Tok::As => Some("as".into()),
+        Tok::In => Some("in".into()),
+        Tok::Where => Some("where".into()),
+        Tok::With => Some("with".into()),
+        Tok::Of => Some("of".into()),
+        Tok::Law => Some("law".into()),
+        Tok::Proof => Some("proof".into()),
+        Tok::Spec => Some("spec".into()),
+        Tok::Corec => Some("corec".into()),
+        Tok::Opaque => Some("opaque".into()),
+        Tok::Erased => Some("erased".into()),
+        Tok::Own => Some("own".into()),
+        Tok::Prim => Some("prim".into()),
+        Tok::Foreign => Some("foreign".into()),
+        Tok::Return => Some("return".into()),
+        Tok::Resume => Some("resume".into()),
         _ => None,
     }
 }
@@ -1184,6 +1220,7 @@ impl<'a> Parser<'a> {
                 Ok(Decl::Static(self.parse_static()?))
             }
             Tok::VarId(_) | Tok::LParen => self.parse_sig_or_equation(),
+            _ if self.at_splice() => self.parse_sig_or_equation(),
             t if modifier_name(&t).is_some() => self.parse_sig_or_equation(),
             t => Err(self.err(format!("expected a declaration, found {}", describe(&t)))),
         }
@@ -1609,6 +1646,16 @@ impl<'a> Parser<'a> {
     /// `var_id` or `( operator )`.
     fn parse_value_name(&mut self) -> Result<Name> {
         let span = self.peek().span;
+        if self.at_splice() {
+            if matches!(self.peek_tok_at(2), Some(Tok::Op(s)) if s == "#") {
+                return Err(self.err("declaration name splice `$(...)` cannot use a `#slot`"));
+            }
+            self.bump(); // Dollar
+            self.bump(); // LParen
+            let expr = self.parse_term()?;
+            self.expect(&Tok::RParen, "`)` closing declaration name splice")?;
+            return Ok(Name::with_splice(expr, span));
+        }
         match self.peek_tok().clone() {
             Tok::VarId(s) if s != "_" => {
                 self.bump();
@@ -2766,7 +2813,9 @@ impl<'a> Parser<'a> {
                 fields.push(FieldDecl::Splice(Box::new(body), sspan));
             } else {
                 let mut attrs = self.parse_attr_list()?;
-                let erased = if self.at(&Tok::Erased) {
+                let erased = if self.at(&Tok::Erased)
+                    && !matches!(self.peek_tok_at(1), Some(Tok::Colon))
+                {
                     if !allow_erased {
                         return Err(self.err(
                             "`erased` fields are only allowed in record `data` declarations",
@@ -2777,7 +2826,13 @@ impl<'a> Parser<'a> {
                 } else {
                     false
                 };
-                let name = self.parse_value_name()?;
+                let name = if let Some(s) = token_as_field_name(self.peek_tok()) {
+                    let nspan = self.peek().span;
+                    self.bump();
+                    Name::new(s, nspan)
+                } else {
+                    self.parse_value_name()?
+                };
                 self.expect_tight_colon(&format!("`:` in {what}"))?;
                 attrs.extend(self.parse_attr_list()?);
                 let ty = self.parse_type()?;
@@ -3019,7 +3074,12 @@ impl<'a> Parser<'a> {
                 fields.push(RecordFieldInit::Splice(Box::new(body), sspan));
             } else {
                 let fspan = self.peek().span;
-                let first = self.parse_value_name()?;
+                let first = if let Some(s) = token_as_field_name(self.peek_tok()) {
+                    self.bump();
+                    Name::new(s, fspan)
+                } else {
+                    self.parse_value_name()?
+                };
                 let mut path = vec![OpticSeg::Field(first)];
                 while self.at(&Tok::ProjDot) || self.at(&Tok::Dot) {
                     self.bump();
@@ -3579,6 +3639,13 @@ impl<'a> Parser<'a> {
 
     fn parse_ctor_name(&mut self, what: &str) -> Result<Name> {
         let span = self.peek().span;
+        if self.at_splice() && !matches!(self.peek_tok_at(2), Some(Tok::Op(s)) if s == "#") {
+            self.bump(); // Dollar
+            self.bump(); // LParen
+            let expr = self.parse_term()?;
+            self.expect(&Tok::RParen, "`)` closing name splice")?;
+            return Ok(Name::with_splice(expr, span));
+        }
         match self.peek_tok().clone() {
             Tok::ConId(s) => {
                 self.bump();
@@ -3770,17 +3837,15 @@ impl<'a> Parser<'a> {
                 fields.push(PatRecordField::Splice(Box::new(body), sspan));
             } else {
                 let n_span = self.peek().span;
-                let name = match self.peek_tok().clone() {
-                    Tok::VarId(s) if s != "_" => {
-                        self.bump();
-                        Name::new(s, n_span)
-                    }
-                    t => {
-                        return Err(self.err(format!(
-                            "expected a record field name in the pattern, found {}",
-                            describe(&t)
-                        )))
-                    }
+                let name = if let Some(s) = token_as_field_name(self.peek_tok()) {
+                    self.bump();
+                    Name::new(s, n_span)
+                } else {
+                    let t = self.peek_tok().clone();
+                    return Err(self.err(format!(
+                        "expected a record field name in the pattern, found {}",
+                        describe(&t)
+                    )));
                 };
                 let pat = if self.at(&Tok::Equals) {
                     self.bump();
@@ -5195,17 +5260,15 @@ impl<'a> Parser<'a> {
                         };
                     } else {
                         let n_span = self.peek().span;
-                        let name = match self.peek_tok().clone() {
-                            Tok::VarId(s) if s != "_" => {
-                                self.bump();
-                                Name::new(s, n_span)
-                            }
-                            tok => {
-                                return Err(self.err(format!(
-                                    "expected a field name after `.`, found {}",
-                                    describe(&tok)
-                                )))
-                            }
+                        let name = if let Some(s) = token_as_field_name(self.peek_tok()) {
+                            self.bump();
+                            Name::new(s, n_span)
+                        } else {
+                            let tok = self.peek_tok().clone();
+                            return Err(self.err(format!(
+                                "expected a field name after `.`, found {}",
+                                describe(&tok)
+                            )));
                         };
                         let span = t.span();
                         t = Term::Proj(Box::new(t), name, span);
@@ -5226,9 +5289,32 @@ impl<'a> Parser<'a> {
                     let span = t.span();
                     t = Term::MacroCall { path: Box::new(path), args: Box::new(args), span };
                 }
-                Tok::LBrace if !self.peek().virtual_ => Err(self.err(
-                    "record construction must place `R { x = e, ... }` directly on a constructor name",
-                ))?,
+                Tok::LBrace if !self.peek().virtual_ => match t {
+                    Term::Var(vp) => {
+                        let rspan = vp.name.span;
+                        let mut segs = vp.quals;
+                        segs.push(vp.name);
+                        let (spread, fields) = self.parse_record_field_inits()?;
+                        if spread.is_some() {
+                            return Err(self.err("table query `{ ... }` cannot use `..` spread"));
+                        }
+                        if fields.iter().any(|f| matches!(f, RecordFieldInit::Splice(..))) {
+                            return Err(self.err("`$(#fields ...)` splice is not allowed in table queries"));
+                        }
+                        t = Term::TableQuery {
+                            table: TableRef {
+                                scope: None,
+                                path: ConPath { segments: segs },
+                                span: rspan,
+                            },
+                            kind: TableQueryKind::Keyed(fields),
+                            span: rspan,
+                        };
+                    }
+                    _ => Err(self.err(
+                        "record construction must place `R { x = e, ... }` directly on a constructor name",
+                    ))?,
+                }
                 _ => break,
             }
         }
@@ -5237,11 +5323,11 @@ impl<'a> Parser<'a> {
 
     fn parse_optic_segment(&mut self) -> Result<OpticSeg> {
         let span = self.peek().span;
+        if let Some(s) = token_as_field_name(self.peek_tok()) {
+            self.bump();
+            return Ok(OpticSeg::Field(Name::new(s, span)));
+        }
         match self.peek_tok().clone() {
-            Tok::VarId(s) if s != "_" => {
-                self.bump();
-                Ok(OpticSeg::Field(Name::new(s, span)))
-            }
             Tok::ConId(s) => {
                 self.bump();
                 Ok(OpticSeg::Ctor(Name::new(s, span)))
@@ -5444,17 +5530,52 @@ impl<'a> Parser<'a> {
                 if self.at(&Tok::Where) {
                     return Err(self.err("Draft 0.3 removed `where` on `quote-type`"));
                 }
-                let mut items = self.parse_block_items("the `quote-type` block", |p| {
-                    p.parse_type()
-                })?;
-                if items.len() != 1 {
-                    return Err(Error::at(span, "`quote-type` requires exactly one type"));
+                if self.peek_block_looks_like_type_decl() {
+                    let decls = self.parse_block_items("the `quote-type` declaration block", |p| {
+                        p.parse_declaration()
+                    })?;
+                    if decls.is_empty() {
+                        return Err(Error::at(span, "`quote-type` requires at least one type or type declaration"));
+                    }
+                    for d in &decls {
+                        let mut inner = d;
+                        while let Decl::Attributed { inner: next, .. } = inner {
+                            inner = next;
+                        }
+                        if !matches!(
+                            inner,
+                            Decl::Data(_)
+                                | Decl::Codata(_)
+                                | Decl::OpenData(_)
+                                | Decl::TypeAlias(_)
+                                | Decl::OpaqueType(_)
+                                | Decl::TypeFamily(_)
+                                | Decl::Signature(_)
+                        ) {
+                            return Err(Error::at(
+                                span,
+                                "`quote-type` declaration mode accepts only type declarations (`data`, `codata`, `open data`, `type`, `opaque`, `signature`)",
+                            ));
+                        }
+                    }
+                    Ok(Term::QuoteBlock {
+                        kind: QuoteKind::Type,
+                        body: QuoteBody::Decls(decls),
+                        span,
+                    })
+                } else {
+                    let mut items = self.parse_block_items("the `quote-type` block", |p| {
+                        p.parse_type()
+                    })?;
+                    if items.len() != 1 {
+                        return Err(Error::at(span, "`quote-type` requires exactly one type"));
+                    }
+                    Ok(Term::QuoteBlock {
+                        kind: QuoteKind::Type,
+                        body: QuoteBody::Type(Box::new(items.remove(0))),
+                        span,
+                    })
                 }
-                Ok(Term::QuoteBlock {
-                    kind: QuoteKind::Type,
-                    body: QuoteBody::Type(Box::new(items.remove(0))),
-                    span,
-                })
             }
             Tok::VarId(s) if s == "quote-instance" => {
                 self.bump();
@@ -5489,17 +5610,50 @@ impl<'a> Parser<'a> {
                 if self.at(&Tok::Where) {
                     return Err(self.err("Draft 0.3 removed `where` on `quote-value`"));
                 }
-                let mut items = self.parse_block_items("the `quote-value` block", |p| {
-                    p.parse_term()
-                })?;
-                if items.len() != 1 {
-                    return Err(Error::at(span, "`quote-value` requires exactly one expression"));
+                if self.peek_block_looks_like_value_decls() {
+                    let decls = self.parse_block_items("the `quote-value` declaration block", |p| {
+                        p.parse_declaration()
+                    })?;
+                    if decls.is_empty() {
+                        return Err(Error::at(span, "`quote-value` requires at least one expression or value declaration"));
+                    }
+                    for d in &decls {
+                        let mut inner = d;
+                        while let Decl::Attributed { inner: next, .. } = inner {
+                            inner = next;
+                        }
+                        if !matches!(
+                            inner,
+                            Decl::ValueSig { .. }
+                                | Decl::Equation { .. }
+                                | Decl::Foreign(_)
+                                | Decl::Static(_)
+                                | Decl::Prim(_)
+                        ) {
+                            return Err(Error::at(
+                                span,
+                                "`quote-value` declaration mode accepts only value declarations (`name: T`, `name pats = body`, `foreign`, `static`, `prim`)",
+                            ));
+                        }
+                    }
+                    Ok(Term::QuoteBlock {
+                        kind: QuoteKind::Value,
+                        body: QuoteBody::Decls(decls),
+                        span,
+                    })
+                } else {
+                    let mut items = self.parse_block_items("the `quote-value` block", |p| {
+                        p.parse_term()
+                    })?;
+                    if items.len() != 1 {
+                        return Err(Error::at(span, "`quote-value` requires exactly one expression"));
+                    }
+                    Ok(Term::QuoteBlock {
+                        kind: QuoteKind::Value,
+                        body: QuoteBody::Value(Box::new(items.remove(0))),
+                        span,
+                    })
                 }
-                Ok(Term::QuoteBlock {
-                    kind: QuoteKind::Value,
-                    body: QuoteBody::Value(Box::new(items.remove(0))),
-                    span,
-                })
             }
             Tok::VarId(s) => {
                 self.bump();
@@ -6209,9 +6363,91 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn peek_block_looks_like_type_decl(&self) -> bool {
+        if !self.at(&Tok::LBrace) {
+            return false;
+        }
+        let mut k = 1usize;
+        while let Some(tok) = self.peek_tok_at(k) {
+            match tok {
+                Tok::Attr { .. } | Tok::Semicolon => k += 1,
+                Tok::Data | Tok::Codata | Tok::Opaque | Tok::Signature => return true,
+                Tok::VarId(s) if matches!(s.as_str(), "type" | "open" | "record") => return true,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    fn peek_block_looks_like_value_decls(&self) -> bool {
+        if !self.at(&Tok::LBrace) {
+            return false;
+        }
+        let mut k = 1usize;
+        let mut depth = 0usize;
+        let mut item_start = true;
+        let mut item_is_expr_kw = false;
+        while let Some(tok) = self.peek_tok_at(k) {
+            if depth == 0 {
+                if item_start {
+                    match tok {
+                        Tok::Attr { .. } => return true,
+                        Tok::Foreign | Tok::Prim => return true,
+                        Tok::VarId(s) if s == "static" => return true,
+                        _ if modifier_name(tok).is_some() => return true,
+                        Tok::Let | Tok::Do | Tok::If | Tok::Case => {
+                            item_is_expr_kw = true;
+                        }
+                        Tok::RBrace | Tok::Eof => return false,
+                        Tok::Semicolon => {
+                            k += 1;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    item_start = false;
+                }
+                match tok {
+                    Tok::RBrace | Tok::Eof => return false,
+                    Tok::Semicolon => {
+                        item_start = true;
+                        item_is_expr_kw = false;
+                        k += 1;
+                        continue;
+                    }
+                    Tok::Colon | Tok::Equals if !item_is_expr_kw => return true,
+                    Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                    _ => {}
+                }
+            } else {
+                match tok {
+                    Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                    Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
+                    Tok::Eof => return false,
+                    _ => {}
+                }
+            }
+            k += 1;
+        }
+        false
+    }
+
     fn parse_constraint_items(&mut self) -> Result<Vec<Oblig>> {
         let mut cs = Vec::new();
         loop {
+            if self.at_splice_slot("constraints") {
+                let (sp, body) = self.parse_splice_slot("constraints")?;
+                cs.push(Oblig::Splice(Box::new(body), sp));
+                if self.at(&Tok::Comma) {
+                    self.bump();
+                    if self.at(&Tok::RParen) {
+                        break;
+                    }
+                    continue;
+                } else {
+                    break;
+                }
+            }
             let c_span = self.peek().span;
             let is_preserves = match self.peek_tok().clone() {
                 Tok::VarId(s) | Tok::ConId(s) => s == "Preserves",
@@ -6438,7 +6674,7 @@ impl<'a> Parser<'a> {
     fn parse_type_atom(&mut self) -> Result<Type> {
         let mut atom = self.parse_type_atom_base()?;
         while self.at(&Tok::ProjDot) {
-            if let Some(Tok::VarId(field)) = self.peek_tok_at(1).cloned() {
+            if let Some(field) = self.peek_tok_at(1).and_then(token_as_field_name) {
                 let fspan = self.toks[self.pos + 1].span;
                 self.bump();
                 self.bump();
@@ -7059,14 +7295,28 @@ fn resolve_pat(p: &mut Pat, fix: &FixityTable) -> Result<()> {
     Ok(())
 }
 
+fn resolve_name_splice(name: &mut Name, fix: &FixityTable) -> Result<()> {
+    if let Some(expr) = name.splice_expr_mut() {
+        resolve_term(expr, fix)?;
+    }
+    Ok(())
+}
+
 /// Fixity resolution of one declaration (shared by module and generated
 /// declaration resolution).
 fn resolve_module_decl(d: &mut Decl, fix: &FixityTable) -> Result<()> {
     match d {
         Decl::Module(m) => resolve_module(m, fix)?,
-        Decl::Equation { eq, .. } => resolve_equation(std::sync::Arc::make_mut(eq), fix)?,
+        Decl::Equation { eq, .. } => {
+            let eq = std::sync::Arc::make_mut(eq);
+            resolve_name_splice(&mut eq.name, fix)?;
+            resolve_equation(eq, fix)?;
+        }
         Decl::Instance(inst) => resolve_inst_decl(inst, fix)?,
-        Decl::ValueSig { ty, .. } => resolve_type(ty, fix)?,
+        Decl::ValueSig { name, ty, .. } => {
+            resolve_name_splice(name, fix)?;
+            resolve_type(ty, fix)?;
+        }
         Decl::Prim(p) => {
             resolve_type(&mut p.ty, fix)?;
             if let Some(s) = &mut p.spec {
@@ -7283,6 +7533,12 @@ pub(crate) fn parse_type_tokens(tokens: &[Token], fix: &FixityTable) -> Result<T
     parser.expect_eof()?;
     resolve_type(&mut ty, fix)?;
     Ok(ty)
+}
+
+/// Parse a standalone type expression from source text.
+pub(crate) fn parse_type(src: &str, fix: &FixityTable) -> Result<Type> {
+    let tokens = crate::lexer::lex(src)?;
+    parse_type_tokens(&tokens, fix)
 }
 
 /// Parse a field pack for native structural record construction.
@@ -9071,25 +9327,27 @@ module core/io
         let p = ok("f = g (handler Eff\n  return x -> x\n  op a resume k -> k a)\n");
         assert!(matches!(eq_body(&p.module, "f"), Term::App(_, args, _) if matches!(&args[0], Term::Handler(_))));
 
-        // 9. `deriving mod/Class` without parens.
+        // 9. `deriving mod/Class` without parens is preserved on DataDecl (not erased by parser).
         let p = ok("data Foo | Bar deriving data/eq/Eq\ndata Baz | Qux deriving data/my/CustomClass\n");
         match &p.module.decls[0] {
             Decl::Data(d) => {
                 assert!(matches!(&d.body, DataBody::Ctors(cs) if cs.len() == 1 && cs[0].name.text == "Bar"));
+                assert_eq!(d.deriving.len(), 1);
+                assert_eq!(d.deriving[0].class.parts(), ["data", "eq", "Eq"]);
             }
             other => panic!("expected data decl, got {other:?}"),
         }
-        assert!(matches!(&p.module.decls[1], Decl::Instance(_)));
-        match &p.module.decls[2] {
+        match &p.module.decls[1] {
             Decl::Data(d) => {
                 assert!(matches!(&d.body, DataBody::Ctors(cs) if cs.len() == 1 && cs[0].name.text == "Qux"));
+                assert_eq!(d.deriving.len(), 1);
+                assert_eq!(d.deriving[0].class.parts(), ["data", "my", "CustomClass"]);
             }
             other => panic!("expected data decl, got {other:?}"),
         }
-        assert!(matches!(
-            &p.module.decls[3],
-            Decl::Instance(inst) if matches!(&inst.target, Type::App(f, _, _) if matches!(&**f, Type::Con(cp, _) if cp.parts() == ["data", "my", "CustomClass"]))
-        ));
+        // Legacy fallback helper `derive::expand_deriving` still expands on demand.
+        let expanded = crate::derive::expand_deriving("M", p.module.decls.clone()).expect("expand");
+        assert!(expanded.iter().any(|d| matches!(d, Decl::Instance(_))));
 
         // 10. `named instance` must require a name.
         let e = err("named instance Eq Int\n  (==) a b = True\n");
@@ -9099,6 +9357,54 @@ module core/io
             &p.module.decls[0],
             Decl::Instance(inst) if inst.named && inst.name.as_ref().is_some_and(|n| n.text == "my-eq")
         ));
+    }
+
+    #[test]
+    fn quote_value_type_decl_mode_name_splice_and_constraints_splice_parse() {
+        // Gap (a) + (b): quote-value decl-mode with $(sym) name splice & quote-type decl-mode
+        let p = ok(
+            "infixl 6 +\n\
+             (+) a b = a\n\
+             gen-val sym ty body = quote-value\n\
+             \x20 $(sym): $(ty)\n\
+             \x20 $(sym) x = $(body)\n\
+             gen-val-expr = quote-value\n\
+             \x20 1 + 2\n\
+             gen-ty-decl nm = quote-type\n\
+             \x20 data $(nm) | Mk$(nm)\n\
+             gen-ty-expr = quote-type\n\
+             \x20 List Int\n",
+        );
+        assert!(matches!(
+            eq_body(&p.module, "gen-val"),
+            Term::QuoteBlock { kind: QuoteKind::Value, body: QuoteBody::Decls(ds), .. } if ds.len() == 2
+        ));
+        assert!(matches!(
+            eq_body(&p.module, "gen-val-expr"),
+            Term::QuoteBlock { kind: QuoteKind::Value, body: QuoteBody::Value(_), .. }
+        ));
+        assert!(matches!(
+            eq_body(&p.module, "gen-ty-decl"),
+            Term::QuoteBlock { kind: QuoteKind::Type, body: QuoteBody::Decls(ds), .. } if ds.len() == 1
+        ));
+        assert!(matches!(
+            eq_body(&p.module, "gen-ty-expr"),
+            Term::QuoteBlock { kind: QuoteKind::Type, body: QuoteBody::Type(_), .. }
+        ));
+
+        // Gap (c): $(#constraints ...) inside parenthesized constraint list
+        let p = ok(
+            "gen-inst ctx ty = quote-instance\n\
+             \x20 instance (Show Int, $(#constraints ctx)) => Eq $(ty)\n\
+             \x20   eq a b = True\n",
+        );
+        match eq_body(&p.module, "gen-inst") {
+            Term::QuoteBlock { kind: QuoteKind::Instance, body: QuoteBody::Instance(inst), .. } => {
+                assert_eq!(inst.ctx.len(), 2);
+                assert!(matches!(inst.ctx[1], Oblig::Splice(..)));
+            }
+            other => panic!("expected QuoteBlock Instance, got {other:?}"),
+        }
     }
 
     #[test]
@@ -9251,24 +9557,55 @@ module child
         assert_eq!(top.name.text, "parent");
         assert_eq!(child.name.text, "parent/child");
 
-        // Verify injected imports use Draft 0.3 lowercase slash module paths.
-        let top_imps: Vec<String> = top.imports.iter().map(|i| i.path.parts().join("/")).collect();
+        // Verify parser preserves `#[derive(Generic, Show)]` for Step 2 (instead of eager erasure),
+        // and fallback `derive::expand_deriving` emits lowercase Draft 0.3 imports and full paths.
+        assert!(
+            top.decls.iter().any(|d| matches!(
+                d,
+                Decl::Attributed { attrs, inner } if matches!(inner.as_ref(), Decl::Data(_)) && attrs.iter().any(|a| a.name() == "derive")
+            ) || matches!(d, Decl::Data(dt) if !dt.deriving.is_empty())),
+            "expected DataDecl deriving preserved on parent"
+        );
+        assert!(
+            child.decls.iter().any(|d| matches!(
+                d,
+                Decl::Attributed { attrs, inner } if matches!(inner.as_ref(), Decl::Data(_)) && attrs.iter().any(|a| a.name() == "derive")
+            ) || matches!(d, Decl::Data(dt) if !dt.deriving.is_empty())),
+            "expected DataDecl deriving preserved on parent/child"
+        );
+        let top_expanded = crate::derive::expand_deriving(&top.name.text, top.decls.clone()).unwrap();
+        let child_expanded =
+            crate::derive::expand_deriving(&child.name.text, child.decls.clone()).unwrap();
+
+        let top_imps: Vec<String> = top_expanded
+            .iter()
+            .filter_map(|d| match d {
+                Decl::Import(i) => Some(i.path.parts().join("/")),
+                _ => None,
+            })
+            .collect();
         assert!(top_imps.contains(&"data/generic".to_string()), "{top_imps:?}");
         assert!(top_imps.contains(&"text/show".to_string()), "{top_imps:?}");
         assert!(top_imps.contains(&"data/string".to_string()), "{top_imps:?}");
 
-        let child_imps: Vec<String> = child.imports.iter().map(|i| i.path.parts().join("/")).collect();
+        let child_imps: Vec<String> = child_expanded
+            .iter()
+            .filter_map(|d| match d {
+                Decl::Import(i) => Some(i.path.parts().join("/")),
+                _ => None,
+            })
+            .collect();
         assert!(child_imps.contains(&"data/generic".to_string()), "{child_imps:?}");
         assert!(child_imps.contains(&"text/show".to_string()), "{child_imps:?}");
         assert!(child_imps.contains(&"data/string".to_string()), "{child_imps:?}");
 
         // Verify `derive_generic` recorded `"parent"` and `"parent/child"` (not `""` or `"child"`).
-        let child_rendered = format!("{:?}", child.decls);
+        let child_rendered = format!("{child_expanded:?}");
         assert!(
             child_rendered.contains("\"parent/child\""),
             "expected DatatypeInfo to embed \"parent/child\", got: {child_rendered}"
         );
-        let top_rendered = format!("{:?}", top.decls);
+        let top_rendered = format!("{top_expanded:?}");
         assert!(
             top_rendered.contains("\"parent\""),
             "expected DatatypeInfo to embed \"parent\", got: {top_rendered}"
@@ -9319,6 +9656,136 @@ signature Scoped {r: Region} a { touch: a -> Int }
             }
             other => panic!("expected Signature Scoped, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn m1_3a_reg_r4_contextual_signature_and_module_field_projections() {
+        let p = ok(
+            "data Req = MkReq { signature: String, module: String }\n\
+             get-sig: Req -> String\n\
+             get-sig req = req.signature\n\
+             get-mod: Req -> String\n\
+             get-mod req = req.module\n\
+             pat-sig: Req -> String\n\
+             pat-sig (MkReq { signature = s, .. }) = s\n\
+             meta rule check-req = do\n\
+             \x20 req <- compiler/DeriveRequest { signature = 'Eq }\n\
+             \x20 guard ((==) req.signature 'Eq)\n\
+             \x20 pure req.signature\n",
+        );
+        match eq_body(&p.module, "get-sig") {
+            Term::Proj(_, field, _) => assert_eq!(field.text, "signature"),
+            other => panic!("expected Term::Proj for req.signature, got {other:?}"),
+        }
+        match eq_body(&p.module, "get-mod") {
+            Term::Proj(_, field, _) => assert_eq!(field.text, "module"),
+            other => panic!("expected Term::Proj for req.module, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn m1_3a_reg_r5_field_keywords_and_erased_modifier_disambiguation() {
+        let p = ok(
+            "data R = MkR { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }\n\
+             data Er = MkEr { erased witness: Int, erased erased: Int }\n\
+             meta table T = { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }\n\
+             fact T { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }\n\
+             mk: R\n\
+             mk = MkR { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }\n\
+             proj-prim r = r.prim\n\
+             proj-in r = r.in\n\
+             proj-where r = r.where\n\
+             proj-of r = r.of\n\
+             proj-with r = r.with\n\
+             proj-erased r = r.erased\n\
+             pat-all (MkR { prim = a, in = b, where = c, of = d, with = e, erased = f }) = a\n\
+             pat-pun (MkR { prim, in, where, of, with, erased }) = 1\n\
+             in-handle r = handle r.with\n\
+             \x20 with State Int\n\
+             \x20   return x -> x\n\
+             real-blocks x = case let y = x in y of\n\
+             \x20   0 -> z\n\
+             \x20   n -> n\n\
+             \x20 where z = 1\n\
+             prim prim-fn: Int\n\
+             \x20 llvm { ret i64 0 }\n",
+        );
+
+        // Verify `R` fields and `Er` erased modifier vs `erased:` field name.
+        let mut saw_r = false;
+        let mut saw_er = false;
+        let mut saw_table = false;
+        for d in &p.module.decls {
+            match d {
+                Decl::Data(dd) if dd.name.text == "R" => {
+                    saw_r = true;
+                    let DataBody::Record { fields, .. } = &dd.body else { panic!("expected record") };
+                    let names: Vec<(&str, bool)> = fields
+                        .iter()
+                        .map(|f| match f {
+                            FieldDecl::Field(fi) => (fi.name.text.as_str(), fi.erased),
+                            _ => panic!("unexpected splice"),
+                        })
+                        .collect();
+                    assert_eq!(
+                        names,
+                        vec![
+                            ("prim", false),
+                            ("in", false),
+                            ("where", false),
+                            ("of", false),
+                            ("with", false),
+                            ("erased", false),
+                        ]
+                    );
+                }
+                Decl::Data(dd) if dd.name.text == "Er" => {
+                    saw_er = true;
+                    let DataBody::Record { fields, .. } = &dd.body else { panic!("expected record") };
+                    let names: Vec<(&str, bool)> = fields
+                        .iter()
+                        .map(|f| match f {
+                            FieldDecl::Field(fi) => (fi.name.text.as_str(), fi.erased),
+                            _ => panic!("unexpected splice"),
+                        })
+                        .collect();
+                    assert_eq!(names, vec![("witness", true), ("erased", true)]);
+                }
+                Decl::Meta(MetaDecl::Table { name, fields, .. }) if name.text == "T" => {
+                    saw_table = true;
+                    let names: Vec<&str> = fields
+                        .iter()
+                        .map(|f| match f {
+                            FieldDecl::Field(fi) => fi.name.text.as_str(),
+                            _ => panic!("unexpected splice"),
+                        })
+                        .collect();
+                    assert_eq!(names, vec!["prim", "in", "where", "of", "with", "erased"]);
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_r && saw_er && saw_table);
+
+        for (fn_name, expected_field) in [
+            ("proj-prim", "prim"),
+            ("proj-in", "in"),
+            ("proj-where", "where"),
+            ("proj-of", "of"),
+            ("proj-with", "with"),
+            ("proj-erased", "erased"),
+        ] {
+            match eq_body(&p.module, fn_name) {
+                Term::Proj(_, field, _) => assert_eq!(field.text, expected_field),
+                other => panic!("expected Term::Proj for {fn_name}, got {other:?}"),
+            }
+        }
+        assert!(matches!(eq_body(&p.module, "in-handle"), Term::Handle { .. }));
+        assert!(matches!(eq_body(&p.module, "real-blocks"), Term::Case { .. }));
+
+        // `erased` modifier in `meta table` is still rejected when followed by a name, not `:`.
+        let e = err("meta table Bad = { erased witness: Int }");
+        assert!(e.contains("`erased` fields are only allowed in record `data` declarations"), "{e}");
     }
 }
 

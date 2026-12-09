@@ -159,8 +159,8 @@ module Main where
   main = 0
 "#,
     );
-    let ev = iface
-        .upgrades
+    let upgrades = iface.upgrade_evidences();
+    let ev = upgrades
         .iter()
         .find(|u| u.old == "StateV1" && u.new == "StateV2")
         .expect("the record view records its evidence");
@@ -192,8 +192,8 @@ module Main where
   main = 0
 "#,
     );
-    let ev = iface
-        .upgrades
+    let upgrades = iface.upgrade_evidences();
+    let ev = upgrades
         .iter()
         .find(|u| u.old == "StateV1" && u.new == "StateV2")
         .expect("the migration records its evidence");
@@ -233,8 +233,8 @@ module Main where
   main = 0
 "#,
     );
-    let ev = iface
-        .upgrades
+    let upgrades = iface.upgrade_evidences();
+    let ev = upgrades
         .iter()
         .find(|u| u.old == "StateV1" && u.new == "StateV2")
         .expect("upgrade evidence recorded");
@@ -245,23 +245,21 @@ module Main where
     assert_eq!(ev.rollback_symbol.as_deref(), Some("rollback-v2"));
     assert_eq!(ev.removed, vec!["value".to_string()]);
 
-    let mod_hp = iface
-        .hotpatch
+    let hotpatch = iface.hotpatch_entries();
+    let mod_hp = hotpatch
         .iter()
         .find(|h| h.kind == "module" && h.name == "Main")
         .expect("module #[hotpatch] recorded");
     assert_eq!(mod_hp.strategy.as_deref(), Some("drain"));
     assert_eq!(mod_hp.version, Some(2));
 
-    let fn_hp = iface
-        .hotpatch
+    let fn_hp = hotpatch
         .iter()
         .find(|h| h.kind == "fn" && h.name == "step")
         .expect("fn #[hotpatch] recorded");
     assert_eq!(fn_hp.slot, "step_v2");
 
-    let st_hp = iface
-        .hotpatch
+    let st_hp = hotpatch
         .iter()
         .find(|h| h.kind == "state" && h.name == "StateV2")
         .expect("state #[hotpatch] recorded");

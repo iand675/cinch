@@ -8066,7 +8066,7 @@ fn inline_table(
         if f.prim.is_some() || f.meta.prim_body {
             return None;
         }
-        if f.hints.inline == Some(crate::core::InlineHint::Never) {
+        if f.hints.inline == Some(crate::core::InlineHint::Never) || f.hints.cold {
             return None;
         }
         let name = &f.id.0;
@@ -8360,24 +8360,41 @@ fn candidate(
     // and each site then makes its own decision. A value use is refused
     // because the copy is no longer a replacement for every reference,
     // which is the size argument the class does not need.
+    if f.hints.inline == Some(crate::core::InlineHint::Always) && !is_recursive {
+        return Ok(Admitted {
+            params: params(),
+            cases: Vec::new(),
+            fold: false,
+            charge: false,
+            certain: true,
+            weight: weighted(&f.body, tables),
+            size,
+            benefit: BENEFIT_CALL * 2,
+            case_fold_benefit: 0,
+            folds: false,
+            recursive: false,
+            valued: false,
+        });
+    }
+    let hint_inline = f.hints.inline == Some(crate::core::InlineHint::Inline);
     let weight = weighted(&f.body, tables);
     match opts.inline_model {
         InlineModel::Threshold => {
-            if weight > opts.inline_creation_threshold {
+            if !hint_inline && weight > opts.inline_creation_threshold {
                 return Err(Refused::Large);
             }
-            if valued {
+            if valued && !hint_inline {
                 return Err(Refused::Value);
             }
             Ok(Admitted {
                 params: params(),
                 cases: Vec::new(),
                 fold: false,
-                charge: true,
-                certain: false,
+                charge: !hint_inline,
+                certain: hint_inline,
                 weight,
                 size,
-                benefit: BENEFIT_CALL,
+                benefit: if hint_inline { BENEFIT_CALL * 2 } else { BENEFIT_CALL },
                 case_fold_benefit: 0,
                 folds: false,
                 recursive: is_recursive,
@@ -9765,6 +9782,12 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
                 },
                 ..f.meta.contract.clone()
             },
+            param_refinements: f
+                .meta
+                .param_refinements
+                .iter()
+                .filter_map(|(i, p)| map_idx(*i).map(|j| (j, p.clone())))
+                .collect(),
         };
         // Avoid stale narrow widths on the newly unpacked parameters.
         for pc in &mut ww_meta.contract.params {

@@ -1750,6 +1750,27 @@ fn scan_source_tokens_opts(
                     i += 1;
                 }
             }
+            lexer::Tok::VarId(s)
+                if s == "use"
+                    && at_decl_boundary
+                    && matches!(tokens.get(i + 1).map(|t| &t.tok), Some(lexer::Tok::Meta)) =>
+            {
+                if brace_depth == 1 && block_stack.is_empty() {
+                    has_top_level_non_module = true;
+                }
+                i += 2;
+                let Some(name) = path_at(&mut i) else {
+                    continue;
+                };
+                let target_imps = if let Some(&(block_idx, _)) = block_stack.last() {
+                    &mut module_blocks[block_idx].imports
+                } else {
+                    &mut root_imports
+                };
+                if !target_imps.iter().any(|(n, _)| *n == name) {
+                    target_imps.push((name, true));
+                }
+            }
             lexer::Tok::Import => {
                 if brace_depth == 1 && block_stack.is_empty() {
                     has_top_level_non_module = true;
@@ -1875,6 +1896,8 @@ struct Project {
     entry_modules: Vec<String>,
     /// Module names in dependency order.
     order: Vec<String>,
+    /// Condensed intra-package module SCCs in dependency-first order.
+    sccs: Vec<Vec<String>>,
     /// What each profile of the build resolves for this project
     /// (design/base-as-a-package.md, "Host and target are different
     /// questions"). The compilation uses the target's answer; the host's
@@ -2565,6 +2588,9 @@ fn load_project_for(
             module_file.insert(m.clone(), path.clone());
             let mut resolved_imps = Vec::with_capacity(imps.len());
             for (imp, _) in imps {
+                if matches!(imp.as_str(), "meta/taint" | "meta/dataflow") {
+                    continue;
+                }
                 let mut cur = Some(m.as_str());
                 let mut resolved = imp.clone();
                 while let Some(anc) = cur {
@@ -2585,6 +2611,9 @@ fn load_project_for(
         sources.insert(key, src);
         for (owner_module, imps) in &scanned.modules {
             for (raw_imp, stage) in imps {
+                if matches!(raw_imp.as_str(), "meta/taint" | "meta/dataflow") {
+                    continue;
+                }
                 let imp = imports
                     .get(owner_module)
                     .and_then(|list| {
@@ -2782,15 +2811,38 @@ fn load_project_for(
                     })
                     .map(|i| crate::interface::IfaceRef {
                         module: i.clone(),
+                        in_scc: false,
                         iface_hash: String::new(),
                     })
                     .collect(),
             )
         })
         .collect();
-    let mut order =
-        crate::interface::topo_order(&graph).map_err(|e| Error::plain(e.to_string()))?;
-    order.retain(|m| module_file.contains_key(m));
+    let mut owners_for_scc: HashMap<String, String> = HashMap::new();
+    for m in module_file.keys() {
+        let pkg_owner = owner
+            .get(m)
+            .cloned()
+            .unwrap_or_else(|| "__root__".to_string());
+        owners_for_scc.insert(m.clone(), pkg_owner);
+    }
+    let scc_list = crate::interface::scc_order(&graph, &owners_for_scc, |a, b| {
+        family_root_of(&parent_of_all, a) == family_root_of(&parent_of_all, b)
+    })
+    .map_err(|e| Error::plain(e.to_string()))?;
+    let mut order = Vec::new();
+    let mut sccs = Vec::new();
+    for scc in scc_list {
+        let mods: Vec<String> = scc
+            .modules
+            .into_iter()
+            .filter(|m| module_file.contains_key(m))
+            .collect();
+        if !mods.is_empty() {
+            order.extend(mods.iter().cloned());
+            sccs.push(mods);
+        }
+    }
     Ok(Project {
         module_file,
         file_root,
@@ -2799,6 +2851,7 @@ fn load_project_for(
         imports,
         entry_modules,
         order,
+        sccs,
         packages,
         owner,
         exposed,
@@ -3280,14 +3333,31 @@ fn write_artifacts<'a>(
     // compilation specification section 13: target conditions are
     // preserved in the manifest).
     let conditions = J::arr(program.rewrites.iter().filter(|r| r.target), |r| {
-        let condition = match &r.cond {
-            crate::core::RequireCond::CapabilityInScope { class, .. } => {
-                format!("capability {class} valid in the firing region's validity scope")
+        fn fmt_cond(c: &crate::core::RequireCond) -> String {
+            match c {
+                crate::core::RequireCond::CapabilityInScope { class, .. } => {
+                    format!("capability {class} valid in the firing region's validity scope")
+                }
+                crate::core::RequireCond::All(cs) => cs
+                    .iter()
+                    .map(fmt_cond)
+                    .collect::<Vec<_>>()
+                    .join(" && "),
+                crate::core::RequireCond::GuardDominated { cond_fn, sense, .. } => {
+                    format!("guard `{cond_fn}` ({sense}) dominates match site")
+                }
+                crate::core::RequireCond::RefinementCmp { op, lhs, rhs } => {
+                    format!("refinement `{lhs:?} {op:?} {rhs:?}` holds for literal operands")
+                }
+                crate::core::RequireCond::EffectDisjoint { .. } => {
+                    "effect-disjoint / pure holes".to_string()
+                }
+                crate::core::RequireCond::Always => "always".to_string(),
+                crate::core::RequireCond::Never => "never".to_string(),
+                crate::core::RequireCond::Unknown => "decided at the match site".to_string(),
             }
-            crate::core::RequireCond::Always => "always".to_string(),
-            crate::core::RequireCond::Never => "never".to_string(),
-            crate::core::RequireCond::Unknown => "decided at the match site".to_string(),
-        };
+        }
+        let condition = fmt_cond(&r.cond);
         J::obj([
             ("rule", (&r.name).into()),
             ("condition", condition.into()),
@@ -4162,6 +4232,11 @@ fn check_project_with<T>(
         files.entry(name).or_insert(file);
     }
     let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let (meta_plugins, root_package) = project
+        .packages
+        .first()
+        .map(|(_, pkg, _)| (pkg.meta_plugins.clone(), pkg.name.clone()))
+        .unwrap_or_default();
     let scx = StagingCx {
         fixities: module_fixities,
         files,
@@ -4172,6 +4247,16 @@ fn check_project_with<T>(
         schema_tool: std::env::var("CINCH_SCHEMA_TOOL").ok(),
         machine_inspect_only: false,
         machine_trace_query: None,
+        meta_plugins,
+        root_package,
+        module_owners: project.owner.clone(),
+        is_root_target: true,
+        active_meta_uses: HashMap::new(),
+        run_meta_tests: false,
+        world_ifaces: Vec::new(),
+        captured_meta_diagnostics: None,
+        demand_elab_info: false,
+        demand_core_tables: Default::default(),
     };
     check(&prelude.modules, &modules, &hashes, &scx, &adapters, profile,
         &project.module_preludes)
@@ -4179,6 +4264,420 @@ fn check_project_with<T>(
 
 pub fn check_sources(user_src: &str, user_file: &str) -> Result<crate::core::Program> {
     check_sources_with(user_src, user_file, &mut StagingCx::default())
+}
+
+/// Run inline `meta test` declarations in a single source string in-memory.
+pub fn run_meta_tests_from_source(
+    user_src: &str,
+    user_file: &str,
+) -> Result<Vec<crate::check::MetaTestResult>> {
+    let adapters = wit_for_source(Path::new(user_file))?;
+    let mut scx = StagingCx::default();
+    scx.run_meta_tests = true;
+    let (prelude, user, hashes) = parse_family_and_user(&adapters, user_src, user_file, &mut scx)?;
+    let (_program, _ifaces, report, _) = check::check_program_multi_full(
+        &prelude.modules,
+        &user.modules,
+        &hashes,
+        &scx,
+        &adapters,
+        &crate::core::TargetProfile::native(),
+    )?;
+    Ok(report.meta_tests)
+}
+
+/// Run inline `meta test` declarations across a project entry file.
+pub fn run_meta_tests_for_file(
+    path: &Path,
+    source_edits: Option<&BTreeMap<String, String>>,
+) -> Result<Vec<crate::check::MetaTestResult>> {
+    let build = crate::core::BuildProfiles::of_target(&crate::core::TargetProfile::native());
+    let profile = &build.target;
+    let mut parse_tokens = HashMap::new();
+    let project = load_project_for(path, &build, Some(&mut parse_tokens), source_edits, false)?;
+    let adapters = wit_for_source(path)?;
+    let prelude = parse_prelude(&adapters)?;
+    let prelude_fixities = prelude.base.clone();
+    let mut module_fixities: HashMap<String, FixityTable> = prelude.fixities.clone();
+    let mut exported_fixities = prelude.exported_fixities.clone();
+    let files_using_prelude: HashSet<String> = project
+        .module_file
+        .iter()
+        .filter(|(name, _)| !project.module_preludes.get(*name).is_some_and(String::is_empty))
+        .map(|(_, path)| path.display().to_string())
+        .collect();
+    let mut parsed_by_file: HashMap<String, HashMap<String, crate::ast::Module>> = HashMap::new();
+    let empty_fixities = FixityTable::default();
+    let mut modules: Vec<crate::ast::Module> = Vec::new();
+    for name in &project.order {
+        let file = &project.module_file[name];
+        let key = file.display().to_string();
+        let parsed = match parsed_by_file.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let key = entry.key();
+                let base = if files_using_prelude.contains(key) {
+                    &prelude_fixities
+                } else {
+                    &empty_fixities
+                };
+                let tokens = parse_tokens.remove(key).ok_or_else(|| {
+                    Error::plain(format!("{key}: missing token stream for loaded source"))
+                })?;
+                let root_name = project
+                    .file_root
+                    .get(key.as_str())
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let allow_multi = project
+                    .file_allow_multi
+                    .get(key.as_str())
+                    .copied()
+                    .unwrap_or(true);
+                let parsed = parse_source_tokens_with_root_opts(
+                    &tokens,
+                    key,
+                    root_name,
+                    allow_multi,
+                    base,
+                    &exported_fixities,
+                )?;
+                module_fixities.extend(parsed.fixities);
+                exported_fixities.extend(parsed.exported_fixities);
+                let mut by_name = HashMap::new();
+                for module in parsed.modules {
+                    by_name.entry(module.name.text.clone()).or_insert(module);
+                }
+                entry.insert(by_name)
+            }
+        };
+        let m = parsed
+            .remove(name)
+            .ok_or_else(|| Error::plain(format!("{file:?}: no module {name}")))?;
+        modules.push(m);
+    }
+    let mut hashes: HashMap<String, String> = HashMap::new();
+    let mut files: HashMap<String, String> = HashMap::new();
+    for name in &project.order {
+        let key = project.module_file[name].display().to_string();
+        let digest = crate::interface::content_hash(&project.sources[&key]);
+        hashes.insert(name.clone(), digest);
+        files.insert(name.clone(), key);
+    }
+    for (name, hash) in family_source_hashes() {
+        let file = format!("prelude/{name}.cinch");
+        hashes.entry(name.clone()).or_insert(hash);
+        files.entry(name).or_insert(file);
+    }
+    let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let (meta_plugins, root_package) = project
+        .packages
+        .first()
+        .map(|(_, pkg, _)| (pkg.meta_plugins.clone(), pkg.name.clone()))
+        .unwrap_or_default();
+    let scx = StagingCx {
+        fixities: module_fixities,
+        files,
+        prior_inputs: Vec::new(),
+        mode: StageMode::Refresh,
+        workdir: dir,
+        entry_modules: project.entry_modules.clone(),
+        schema_tool: std::env::var("CINCH_SCHEMA_TOOL").ok(),
+        machine_inspect_only: false,
+        machine_trace_query: None,
+        meta_plugins,
+        root_package,
+        module_owners: project.owner.clone(),
+        is_root_target: true,
+        active_meta_uses: HashMap::new(),
+        run_meta_tests: true,
+        world_ifaces: Vec::new(),
+        captured_meta_diagnostics: None,
+        demand_elab_info: false,
+        demand_core_tables: Default::default(),
+    };
+    let (_program, _ifaces, report, _) = check::check_program_multi_full_with_preludes(
+        &prelude.modules,
+        &modules,
+        &hashes,
+        &scx,
+        &adapters,
+        profile,
+        &project.module_preludes,
+    )?;
+    Ok(report.meta_tests)
+}
+
+/// Summary of applying verified `Diagnostic.suggest_edit` fixes in `cinch fix`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FixSummary {
+    pub applied: usize,
+    pub skipped_unverified: usize,
+    pub skipped_overlapping: usize,
+    pub modified_files: Vec<String>,
+}
+
+/// Verify and apply `SuggestEdit`s emitted by meta rules across `path`'s project.
+///
+/// Always verifies every edit in-memory via [`crate::meta_driver::verify_suggested_edit`]
+/// before touching disk. When `strict` is `true`, any unverified `suggest_edit` causes
+/// the command to fail without writing any edits.
+pub fn run_fix_for_file(path: &Path, strict: bool) -> Result<FixSummary> {
+    let build = crate::core::BuildProfiles::of_target(&crate::core::TargetProfile::native());
+    let profile = &build.target;
+    let mut parse_tokens = HashMap::new();
+    let project = load_project_for(path, &build, Some(&mut parse_tokens), None, false)?;
+    let adapters = wit_for_source(path)?;
+    let prelude = parse_prelude(&adapters)?;
+    let prelude_fixities = prelude.base.clone();
+    let mut module_fixities: HashMap<String, FixityTable> = prelude.fixities.clone();
+    let mut exported_fixities = prelude.exported_fixities.clone();
+    let files_using_prelude: HashSet<String> = project
+        .module_file
+        .iter()
+        .filter(|(name, _)| !project.module_preludes.get(*name).is_some_and(String::is_empty))
+        .map(|(_, p)| p.display().to_string())
+        .collect();
+    let mut parsed_by_file: HashMap<String, HashMap<String, crate::ast::Module>> = HashMap::new();
+    let empty_fixities = FixityTable::default();
+    let mut modules: Vec<crate::ast::Module> = Vec::new();
+    for name in &project.order {
+        let file = &project.module_file[name];
+        let key = file.display().to_string();
+        let parsed = match parsed_by_file.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let key = entry.key();
+                let base = if files_using_prelude.contains(key) {
+                    &prelude_fixities
+                } else {
+                    &empty_fixities
+                };
+                let tokens = parse_tokens.remove(key).ok_or_else(|| {
+                    Error::plain(format!("{key}: missing token stream for loaded source"))
+                })?;
+                let root_name = project
+                    .file_root
+                    .get(key.as_str())
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let allow_multi = project
+                    .file_allow_multi
+                    .get(key.as_str())
+                    .copied()
+                    .unwrap_or(true);
+                let parsed = parse_source_tokens_with_root_opts(
+                    &tokens,
+                    key,
+                    root_name,
+                    allow_multi,
+                    base,
+                    &exported_fixities,
+                )?;
+                module_fixities.extend(parsed.fixities);
+                exported_fixities.extend(parsed.exported_fixities);
+                let mut by_name = HashMap::new();
+                for module in parsed.modules {
+                    by_name.entry(module.name.text.clone()).or_insert(module);
+                }
+                entry.insert(by_name)
+            }
+        };
+        let m = parsed
+            .remove(name)
+            .ok_or_else(|| Error::plain(format!("{file:?}: no module {name}")))?;
+        modules.push(m);
+    }
+    let mut hashes: HashMap<String, String> = HashMap::new();
+    let mut files: HashMap<String, String> = HashMap::new();
+    for name in &project.order {
+        let key = project.module_file[name].display().to_string();
+        let digest = crate::interface::content_hash(&project.sources[&key]);
+        hashes.insert(name.clone(), digest);
+        files.insert(name.clone(), key);
+    }
+    for (name, hash) in family_source_hashes() {
+        let file = format!("prelude/{name}.cinch");
+        hashes.entry(name.clone()).or_insert(hash);
+        files.entry(name).or_insert(file);
+    }
+    let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let (meta_plugins, root_package) = project
+        .packages
+        .first()
+        .map(|(_, pkg, _)| (pkg.meta_plugins.clone(), pkg.name.clone()))
+        .unwrap_or_default();
+    let captured_meta_diags = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let scx = StagingCx {
+        fixities: module_fixities,
+        files: files.clone(),
+        prior_inputs: Vec::new(),
+        mode: StageMode::Refresh,
+        workdir: dir,
+        entry_modules: project.entry_modules.clone(),
+        schema_tool: std::env::var("CINCH_SCHEMA_TOOL").ok(),
+        machine_inspect_only: false,
+        machine_trace_query: None,
+        meta_plugins,
+        root_package,
+        module_owners: project.owner.clone(),
+        is_root_target: true,
+        active_meta_uses: HashMap::new(),
+        run_meta_tests: false,
+        world_ifaces: Vec::new(),
+        captured_meta_diagnostics: Some(captured_meta_diags.clone()),
+        demand_elab_info: false,
+        demand_core_tables: Default::default(),
+    };
+    let check_res = check::check_program_multi_full_with_preludes(
+        &prelude.modules,
+        &modules,
+        &hashes,
+        &scx,
+        &adapters,
+        profile,
+        &project.module_preludes,
+    );
+    let recs = match check_res {
+        Ok((_program, _ifaces, report, _)) => {
+            if report.meta_diagnostics.is_empty() {
+                captured_meta_diags
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default()
+            } else {
+                report.meta_diagnostics
+            }
+        }
+        Err(err) => {
+            let captured = captured_meta_diags
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            if captured.iter().any(|r| r.suggest_edit.is_some()) {
+                captured
+            } else {
+                return Err(err);
+            }
+        }
+    };
+
+    let mut edits_by_file: BTreeMap<String, Vec<(String, crate::meta_driver::SuggestEdit)>> =
+        BTreeMap::new();
+    for rec in recs {
+        if let Some(edit) = rec.suggest_edit {
+            let target_mod = edit.module.as_deref().unwrap_or(&rec.module).to_string();
+            let Some(file_key) = files.get(&target_mod).or_else(|| files.get(&rec.module)) else {
+                continue;
+            };
+            edits_by_file
+                .entry(file_key.clone())
+                .or_default()
+                .push((target_mod, edit));
+        }
+    }
+
+    let mut summary = FixSummary::default();
+    let mut staged_writes: Vec<(String, String)> = Vec::new();
+    for (file_key, file_edits) in edits_by_file {
+        let Some(source) = project.sources.get(&file_key) else {
+            continue;
+        };
+        let file_modules: HashSet<String> = files
+            .iter()
+            .filter_map(|(m, f)| (f == &file_key).then_some(m.clone()))
+            .collect();
+        let file_root = modules
+            .iter()
+            .find(|m| file_modules.contains(&m.name.text))
+            .map(|m| m.name.text.clone())
+            .unwrap_or_else(|| file_edits[0].0.clone());
+        let extra_modules: Vec<crate::ast::Module> = modules
+            .iter()
+            .filter(|m| !file_modules.contains(&m.name.text))
+            .cloned()
+            .collect();
+
+        let mut verified_ranges: Vec<(usize, usize, String)> = Vec::new();
+        for (_mod_name, edit) in file_edits {
+            let verified = crate::meta_driver::verify_suggested_edit_with_ctx(
+                source,
+                &file_root,
+                &extra_modules,
+                &prelude.modules,
+                &edit,
+                &scx.fixities,
+                &project.owner,
+            )
+            .is_ok();
+            if !verified {
+                summary.skipped_unverified += 1;
+                if strict {
+                    return Err(Error::plain(format!(
+                        "cinch fix --strict: unverified suggest_edit in {file_key}: {}",
+                        edit.description
+                    )));
+                }
+                continue;
+            }
+            let Some((sb, eb)) = crate::meta_driver::suggest_edit_byte_range(source, edit.span)
+            else {
+                summary.skipped_unverified += 1;
+                if strict {
+                    return Err(Error::plain(format!(
+                        "cinch fix --strict: invalid suggest_edit span in {file_key}: {}",
+                        edit.description
+                    )));
+                }
+                continue;
+            };
+            verified_ranges.push((sb, eb, edit.replacement));
+        }
+        verified_ranges.sort_by_key(|(s, e, _)| (*s, *e));
+        let mut accepted: Vec<(usize, usize, String)> = Vec::new();
+        for (sb, eb, repl) in verified_ranges {
+            if accepted.last().is_some_and(|(_, prev_e, _)| sb < *prev_e) {
+                summary.skipped_overlapping += 1;
+                continue;
+            }
+            accepted.push((sb, eb, repl));
+        }
+        if accepted.is_empty() {
+            continue;
+        }
+        let mut updated = source.clone();
+        let applied_count = accepted.len();
+        for (sb, eb, repl) in accepted.into_iter().rev() {
+            updated.replace_range(sb..eb, &repl);
+        }
+        if applied_count > 1 {
+            if let Err(reason) = crate::meta_driver::verify_edited_source_with_ctx(
+                &updated,
+                &file_root,
+                &extra_modules,
+                &prelude.modules,
+                &scx.fixities,
+                &project.owner,
+            ) {
+                if strict {
+                    return Err(Error::plain(format!(
+                        "cinch fix --strict: combined edits failed verification in {file_key}: {reason}"
+                    )));
+                }
+                summary.skipped_unverified += applied_count;
+                continue;
+            }
+        }
+        summary.applied += applied_count;
+        staged_writes.push((file_key, updated));
+    }
+
+    for (file_key, updated) in staged_writes {
+        std::fs::write(&file_key, &updated)
+            .map_err(|e| Error::plain(format!("cinch fix: failed to write {file_key}: {e}")))?;
+        summary.modified_files.push(file_key);
+    }
+    Ok(summary)
 }
 
 /// The embedded prelude family and one user source parsed against it:
@@ -4345,6 +4844,36 @@ pub fn check_sources_ifaces(
         &crate::core::TargetProfile::native(),
     )?;
     Ok((program, ifaces))
+}
+
+/// Like [`check_sources_ifaces`] but also returns [`crate::check::StageReport`].
+pub fn check_sources_full_report(
+    user_src: &str,
+    user_file: &str,
+) -> Result<(
+    crate::core::Program,
+    Vec<crate::interface::Iface>,
+    crate::check::StageReport,
+)> {
+    let adapters = wit_for_source(Path::new(user_file))?;
+    let mut scx = StagingCx::default();
+    let (prelude, user, hashes) = parse_family_and_user(&adapters, user_src, user_file, &mut scx)?;
+    let (program, ifaces, report, _) = check::check_program_multi_full(
+        &prelude.modules,
+        &user.modules,
+        &hashes,
+        &scx,
+        &adapters,
+        &crate::core::TargetProfile::native(),
+    )?;
+    Ok((program, ifaces, report))
+}
+
+/// Read binary `CINCHPK1` `.cpk` interfaces from disk.
+pub fn read_package_interfaces(
+    cpk_path: &Path,
+) -> Result<Vec<(crate::interface::Iface, String)>> {
+    crate::package_interfaces::read_interfaces(cpk_path)
 }
 
 /// [`check_sources_ifaces`] for one compile target: the interfaces record
@@ -5213,6 +5742,14 @@ pub fn env_model_fail_on_capped() -> bool {
     )
 }
 
+/// Diagnostic output format selected via `--format text|sarif`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OutputFormat {
+    #[default]
+    Text,
+    Sarif,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DriverOptions {
     /// Build a native shared library with load-time layout registration.
@@ -5401,6 +5938,8 @@ pub struct DriverOptions {
     /// `--no-query-cache`: disable the persisted Salsa-style build query cache
     /// (`<ir>.query-cache.json`) for `cinch build`.
     pub no_query_cache: bool,
+    /// `--format text|sarif`: output format for compiler/meta diagnostics.
+    pub format: OutputFormat,
     pub program_args: Vec<String>,
 }
 
@@ -7309,6 +7848,35 @@ fn driver_with_profile_opts_impl(
     let out_dir = dir.join("build");
     let manifest_path = out_dir.join(format!("{entry_stem}.manifest.json"));
     let prior_inputs = read_stage_snap(&out_dir.join(format!("{entry_stem}.stage.snap")));
+    let (meta_plugins, root_package) = project
+        .packages
+        .first()
+        .map(|(_, pkg, _)| (pkg.meta_plugins.clone(), pkg.name.clone()))
+        .unwrap_or_default();
+    let mut world_ifaces: Vec<crate::interface::Iface> = Vec::new();
+    let mut world_seen: HashSet<String> = HashSet::new();
+    let mut push_world_cpk = |cpk_path: &Path| {
+        if cpk_path.is_file() {
+            if let Ok(loaded) = crate::package_interfaces::read_interfaces(cpk_path) {
+                for (iface, _h) in loaded {
+                    if world_seen.insert(iface.module.clone()) {
+                        world_ifaces.push(iface);
+                    }
+                }
+            }
+        }
+    };
+    for obj in opts.package_objects.iter().chain(opts.lent_objects.iter()) {
+        push_world_cpk(&package_execution_path(obj));
+        push_world_cpk(&obj.with_extension("cpk"));
+    }
+    if let Some(cpk) = &opts.interface_optimisations {
+        push_world_cpk(cpk);
+    }
+    let sarif_files = files.clone();
+    let sarif_cap = Some(std::sync::Arc::new(std::sync::Mutex::new(Vec::<
+        crate::meta_driver::MetaDiagnosticRecord,
+    >::new())));
     let scx = StagingCx {
         fixities: module_fixities,
         files,
@@ -7319,42 +7887,253 @@ fn driver_with_profile_opts_impl(
         schema_tool: std::env::var("CINCH_SCHEMA_TOOL").ok(),
         machine_inspect_only: false,
         machine_trace_query: None,
+        meta_plugins,
+        root_package,
+        module_owners: project.owner.clone(),
+        is_root_target: mode != Mode::EmitObject && !opts.shared,
+        active_meta_uses: HashMap::new(),
+        run_meta_tests: false,
+        world_ifaces,
+        captured_meta_diagnostics: sarif_cap.clone(),
+        demand_elab_info: false,
+        demand_core_tables: Default::default(),
     };
     let prelude_module_names: Vec<String> = prelude
         .modules
         .iter()
         .map(|m| m.name.text.clone())
         .collect();
+    let mut query_engine = query::Engine::<query::Value>::new();
+    for pname in &prelude_module_names {
+        let h = hashes.get(pname).cloned().unwrap_or_default();
+        query_engine.set_input_with_durability(
+            &format!("source:{pname}"),
+            query::Value::Text(h),
+            query::Durability::High,
+        );
+    }
+    for name in &project.order {
+        let h = hashes.get(name).cloned().unwrap_or_default();
+        query_engine.set_input_with_durability(
+            &format!("source:{name}"),
+            query::Value::Text(h),
+            query::Durability::Low,
+        );
+    }
     trace_driver_phase(phase_trace, "check.begin");
-    let (program, ifaces, iface_hashes, report, source_header) =
-        if let Some(attachment) = proof_attachment.as_deref_mut() {
-            let (mut checked, ifaces, hashes, report) =
-                check::check_program_with_interface_hashes_source(&prelude.modules, &modules,
-                    &hashes, &scx, &adapters, profile, &project.module_preludes)?;
+    let check_res = if let Some(attachment) = proof_attachment.as_deref_mut() {
+        check::check_program_with_interface_hashes_source(
+            &prelude.modules,
+            &modules,
+            &hashes,
+            &scx,
+            &adapters,
+            profile,
+            &project.module_preludes,
+        )
+        .and_then(|(mut checked, ifaces, hashes, report)| {
             if let Some(artifact) = attachment.runtime_artifact(&checked.context())? {
                 checked = checked.with_runtime_artifact(artifact).map_err(Error::plain)?;
             }
             let (program, header) = checked.into_production_parts();
-            (program, ifaces, hashes, report, Some(header))
-        } else {
-            let prelude_modules = prelude.modules;
-            let (program, ifaces, hashes, report) = check::with_compact_native_tables(|| {
-                check::check_program_with_interface_hashes_owned(prelude_modules, modules,
-                    &hashes, &scx, &adapters, profile, &project.module_preludes)
-            })?;
-            (program, ifaces, hashes, report, None)
-        };
+            Ok((program, ifaces, hashes, report, Some(header)))
+        })
+    } else {
+        let prelude_modules = prelude.modules;
+        check::with_compact_native_tables(|| {
+            check::check_program_with_interface_hashes_owned(
+                prelude_modules,
+                modules,
+                &hashes,
+                &scx,
+                &adapters,
+                profile,
+                &project.module_preludes,
+            )
+        })
+        .map(|(program, ifaces, hashes, report)| (program, ifaces, hashes, report, None))
+    };
+    let (program, ifaces, iface_hashes, report, source_header) = match check_res {
+        Ok(ok) => ok,
+        Err(err) => {
+            if opts.format == OutputFormat::Sarif {
+                let mut diags = sarif_cap
+                    .as_ref()
+                    .and_then(|c| c.lock().ok())
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                if diags.is_empty() {
+                    let code = err
+                        .message
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+                        .find(|tok| tok.starts_with("E-"))
+                        .unwrap_or("E-CHECK")
+                        .to_string();
+                    diags.push(crate::meta_driver::MetaDiagnosticRecord {
+                        severity: "Error".into(),
+                        code,
+                        module: project.entry_modules.first().cloned().unwrap_or_default(),
+                        span: err.span.unwrap_or_else(|| crate::lexer::Span::new(1, 1)),
+                        message: err.message.clone(),
+                        notes: Vec::new(),
+                        target: None,
+                        derivation: None,
+                        code_flow: Vec::new(),
+                        suggest_edit: None,
+                    });
+                }
+                let sarif = crate::sarif::render_sarif_report(&diags, &sarif_files);
+                println!("{sarif}");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            } else if let Some(diags) = sarif_cap
+                .as_ref()
+                .and_then(|c| c.lock().ok())
+                .map(|g| g.clone())
+            {
+                let mut skipped_primary = false;
+                for rec in &diags {
+                    if !skipped_primary
+                        && rec.severity == "Error"
+                        && err
+                            .message
+                            .contains(&format!("E-META-DIAGNOSTIC [{}]: {}", rec.code, rec.message))
+                    {
+                        skipped_primary = true;
+                        continue;
+                    }
+                    eprintln!(
+                        "cinch: {}:{}: {} [{}]: {}",
+                        rec.module,
+                        rec.span.line(),
+                        rec.severity.to_lowercase(),
+                        rec.code,
+                        rec.message
+                    );
+                }
+            }
+            return Err(err);
+        }
+    };
     let project_entry_modules = project.entry_modules;
     let project_order = project.order;
+    let project_sccs = project.sccs;
     let project_availability = project.availability;
+    let workdir = scx.workdir.clone();
+    let source_hashes_for_query = hashes;
     drop(project.sources);
     drop(project.module_file);
     drop(project.module_preludes);
     drop(project.packages);
-    drop(hashes);
     drop(scx);
     trim_allocator();
     let hashes = iface_hashes;
+    for (iface, h) in ifaces.iter().zip(hashes.iter()) {
+        if let Some(scc_h) = &iface.scc_hash {
+            query_engine.set_input_with_durability(
+                &format!("scc_hash:{}", iface.module),
+                query::Value::Text(scc_h.clone()),
+                query::Durability::Low,
+            );
+        }
+        query_engine.set_input_with_durability(
+            &format!("iface_hash:{}", iface.module),
+            query::Value::Text(h.clone()),
+            query::Durability::Low,
+        );
+    }
+    {
+        let mut qmodules: std::collections::BTreeMap<String, query::ModuleView<'_>> =
+            std::collections::BTreeMap::new();
+        for iface in &ifaces {
+            let sh = source_hashes_for_query
+                .get(&iface.module)
+                .map(String::as_str)
+                .unwrap_or("");
+            qmodules.insert(
+                iface.module.clone(),
+                query::ModuleView {
+                    source_hash: sh,
+                    iface,
+                    fns: &[],
+                },
+            );
+        }
+        let mut qstate = query::QueryState::of(
+            qmodules,
+            &program,
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+        );
+        qstate.high_durability_modules = prelude_module_names.iter().cloned().collect();
+        for iface in &ifaces {
+            qstate
+                .items
+                .insert(iface.module.clone(), vec![format!("m:{}.", iface.module)]);
+            if !iface.call_summary.summary_digest.is_empty() {
+                qstate.core_analysis_facts.insert(
+                    (iface.module.clone(), query::CoreFactKind::CallSummary),
+                    iface.call_summary.summary_digest.clone(),
+                );
+            }
+        }
+        let reg = crate::meta_tables::TableRegistry::with_builtins();
+        for (tname, rows) in &report.meta_tables {
+            if rows.is_empty() {
+                continue;
+            }
+            if let Some(schema) = reg.lookup(tname) {
+                let scope = match schema.step {
+                    crate::meta_tables::TableStep::Step4World => crate::meta_tables::MetaScope::World,
+                    _ => crate::meta_tables::MetaScope::Package,
+                };
+                qstate.meta_tables.insert(
+                    (scope, schema.id),
+                    crate::meta_tables::CanonicalRows::from_meta_rows(
+                        schema.id,
+                        scope,
+                        schema.lattice.is_some(),
+                        schema.columns.len() as u16,
+                        rows.clone(),
+                    ),
+                );
+                qstate.demanded_tables.insert((scope, schema.id));
+            }
+        }
+        for (m, names) in &report.generated {
+            if !names.is_empty() {
+                qstate.generated_decls.insert(m.clone(), names.join("\n"));
+            }
+        }
+        for f in &program.fns {
+            qstate.core_analysis_facts.insert(
+                (f.id.0.to_string(), query::CoreFactKind::Usage),
+                format!("params={}", f.params.len()),
+            );
+        }
+        let _ = query::analyze(&mut query_engine, &mut qstate);
+    }
+    drop(source_hashes_for_query);
+    if opts.format == OutputFormat::Sarif {
+        let sarif = crate::sarif::render_sarif_report(&report.meta_diagnostics, &sarif_files);
+        println!("{sarif}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    } else if !report.meta_diagnostics.is_empty() {
+        for rec in &report.meta_diagnostics {
+            eprintln!(
+                "cinch: {}:{}: {} [{}]: {}",
+                rec.module,
+                rec.span.line(),
+                rec.severity.to_lowercase(),
+                rec.code,
+                rec.message
+            );
+        }
+    }
+    if !report.meta_artifacts.is_empty() {
+        for art in &report.meta_artifacts {
+            crate::pkg::write_confined_artifact(&workdir, &art.rel_path, art.content.as_bytes())?;
+        }
+    }
     if opts.model_fail_on_capped() {
         if let Some(m) = report.machines.iter().find(|m| m.capped) {
             return Err(Error::at(
@@ -7959,7 +8738,26 @@ fn driver_with_profile_opts_impl(
     }
     dump.record(&manifest_path, &core_rows, Some(&program.stack))?;
     if mode == Mode::EmitObject {
-        return write_object(
+        if opts.per_module && !project_sccs.is_empty() {
+            if let Some(out_path) = out {
+                let obj_dir = if out_path.is_dir() || out_path.extension().is_none() {
+                    out_path.to_path_buf()
+                } else {
+                    out_path
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .to_path_buf()
+                };
+                let _ = emit_scc_objects_parallel(
+                    profile,
+                    std::sync::Arc::new(program.clone()),
+                    &project_sccs,
+                    &obj_dir,
+                    opts.opt_level.unwrap_or(2),
+                )?;
+            }
+        }
+        let code = write_object(
             profile,
             &program,
             &ifaces,
@@ -7970,8 +8768,11 @@ fn driver_with_profile_opts_impl(
             opts,
             &contract_hashes,
             optimisation_metadata,
-        );
+        )?;
+        query_engine.reclaim_core_analysis_after_emit();
+        return Ok(code);
     }
+    query_engine.reclaim_core_analysis_after_emit();
     drop(contract_hashes);
     drop(ifaces);
     trim_allocator();
@@ -8354,12 +9155,357 @@ fn write_object(
         ]));
     }
     fields.insert("interface_refs".into(), J::Arr(references));
+    let mut meta_unit_entries: Vec<J> = Vec::new();
+    let meta_unit_targets: HashSet<&str> = ifaces
+        .iter()
+        .flat_map(|iface| iface.units.iter().filter(|u| u.meta_reachable).map(|u| u.target.as_str()))
+        .collect();
+    for f in &program.fns {
+        if meta_unit_targets.contains(f.id.0.as_str()) {
+            let mut unit_fields: std::collections::BTreeMap<String, J> =
+                std::collections::BTreeMap::new();
+            unit_fields.insert("unit".into(), f.id.0.as_str().into());
+            unit_fields.insert("symbol".into(), f.id.0.as_str().into());
+            unit_fields.insert("params".into(), J::arr(&f.params, |p| p.as_str().into()));
+            if let Ok(graph) = program.total_bodies.closure([f.id.0.as_str()]) {
+                unit_fields.insert("total_body".into(), J::PackedGraph(graph));
+            }
+            if let Some(core_body) = crate::ifaceopt::encode_core_with(&f.body, true) {
+                unit_fields.insert("core_body".into(), core_body);
+            }
+            meta_unit_entries.push(J::Obj(unit_fields));
+        }
+    }
+    if !meta_unit_entries.is_empty() {
+        fields.insert("meta_units".into(), J::Arr(meta_unit_entries));
+    }
     if !optimisation_metadata.is_empty() {
         fields.insert("optimisations".into(), J::Obj(optimisation_metadata.into_iter()
             .map(|(module, doc)| (module.to_owned(), doc)).collect()));
     }
     crate::package_interfaces::publish(&package_path, &entries, &J::Obj(fields))?;
     Ok(0)
+}
+
+/// Emit per-module `.o` files across SCC members in parallel via `rayon` and
+/// zero-copy `Arc<Program>` (`codegen::emit_packed_object_shared`).
+pub fn emit_scc_objects_parallel(
+    profile: &crate::core::TargetProfile,
+    program: std::sync::Arc<crate::core::Program>,
+    sccs: &[Vec<String>],
+    out_dir: &Path,
+    opt_level: u8,
+) -> Result<Vec<PathBuf>> {
+    use rayon::prelude::*;
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| Error::plain(format!("{}: {e}", out_dir.display())))?;
+    let all_mods: Vec<String> = sccs.iter().flat_map(|c| c.iter().cloned()).collect();
+    let results: Vec<Result<PathBuf>> = all_mods
+        .par_iter()
+        .map(|module_name| {
+            let single = [module_name.clone()];
+            let obj = codegen::emit_packed_object_shared(profile, std::sync::Arc::clone(&program), &single)?;
+            let safe_stem = module_name.replace('/', "_");
+            let ll_path = out_dir.join(format!("{safe_stem}.ll"));
+            let o_path = out_dir.join(format!("{safe_stem}.o"));
+            std::fs::write(&ll_path, &obj.ir)
+                .map_err(|e| Error::plain(format!("{}: {e}", ll_path.display())))?;
+            let mut cmd = std::process::Command::new(clang());
+            cmd.arg(format!("-O{opt_level}"))
+                .arg("-c")
+                .arg(&ll_path)
+                .arg("-o")
+                .arg(&o_path);
+            if is_foreign(profile) {
+                cmd.arg("-target").arg(&profile.triple);
+            }
+            let out = cmd
+                .output()
+                .map_err(|e| Error::plain(format!("assemble {module_name}: {e}")))?;
+            if !out.status.success() {
+                return Err(Error::plain(format!(
+                    "assemble {module_name} failed:\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                )));
+            }
+            Ok(o_path)
+        })
+        .collect();
+    let mut out_paths = Vec::with_capacity(results.len());
+    for r in results {
+        out_paths.push(r?);
+    }
+    Ok(out_paths)
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MetaGraphFormat {
+    Text,
+    Dot,
+    Json,
+    Strata,
+}
+
+/// Inspect relational meta rules, table dependencies, and module SCCs for `cinch meta graph`.
+pub fn run_meta_graph_for_file(path: &Path, dot: bool) -> Result<String> {
+    run_meta_graph_for_file_fmt(
+        path,
+        if dot { MetaGraphFormat::Dot } else { MetaGraphFormat::Text },
+    )
+}
+
+/// Inspect relational meta rules, table dependencies, and module SCCs for `cinch meta graph`
+/// supporting `--dot`, `--json`, and `--strata` output formats.
+pub fn run_meta_graph_for_file_fmt(path: &Path, format: MetaGraphFormat) -> Result<String> {
+    let build = crate::core::BuildProfiles::of_target(&crate::core::TargetProfile::native());
+    let profile = &build.target;
+    let mut parse_tokens = HashMap::new();
+    let project = load_project_for(path, &build, Some(&mut parse_tokens), None, false)?;
+    let adapters = wit_for_source(path)?;
+    let prelude = parse_prelude(&adapters)?;
+    let prelude_fixities = prelude.base.clone();
+    let mut module_fixities: HashMap<String, FixityTable> = prelude.fixities.clone();
+    let mut exported_fixities = prelude.exported_fixities.clone();
+    let files_using_prelude: HashSet<String> = project
+        .module_file
+        .iter()
+        .filter(|(name, _)| !project.module_preludes.get(*name).is_some_and(String::is_empty))
+        .map(|(_, path)| path.display().to_string())
+        .collect();
+    let mut parsed_by_file: HashMap<String, HashMap<String, crate::ast::Module>> = HashMap::new();
+    let empty_fixities = FixityTable::default();
+    let mut modules: Vec<crate::ast::Module> = Vec::new();
+    for name in &project.order {
+        let file = &project.module_file[name];
+        let key = file.display().to_string();
+        let parsed = match parsed_by_file.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let key = entry.key();
+                let base = if files_using_prelude.contains(key) {
+                    &prelude_fixities
+                } else {
+                    &empty_fixities
+                };
+                let tokens = parse_tokens.remove(key).ok_or_else(|| {
+                    Error::plain(format!("{key}: missing token stream"))
+                })?;
+                let root_name = project.file_root.get(key.as_str()).map(String::as_str).unwrap_or("");
+                let allow_multi = project.file_allow_multi.get(key.as_str()).copied().unwrap_or(true);
+                let parsed = parse_source_tokens_with_root_opts(
+                    &tokens, key, root_name, allow_multi, base, &exported_fixities,
+                )?;
+                module_fixities.extend(parsed.fixities);
+                exported_fixities.extend(parsed.exported_fixities);
+                entry.insert(parsed.modules.into_iter().map(|m| (m.name.text.clone(), m)).collect())
+            }
+        };
+        if let Some(m) = parsed.remove(name) {
+            modules.push(m);
+        }
+    }
+    let mut hashes = HashMap::new();
+    let mut files = HashMap::new();
+    for name in &project.order {
+        let key = project.module_file[name].display().to_string();
+        hashes.insert(name.clone(), crate::interface::content_hash(&project.sources[&key]));
+        files.insert(name.clone(), key);
+    }
+    for (name, hash) in family_source_hashes() {
+        hashes.entry(name.clone()).or_insert(hash);
+        files.entry(name.clone()).or_insert_with(|| format!("prelude/{name}.cinch"));
+    }
+    let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let (meta_plugins, root_package) = project
+        .packages
+        .first()
+        .map(|(_, pkg, _)| (pkg.meta_plugins.clone(), pkg.name.clone()))
+        .unwrap_or_default();
+    let scx = StagingCx {
+        fixities: module_fixities,
+        files,
+        prior_inputs: Vec::new(),
+        mode: StageMode::Refresh,
+        workdir: dir,
+        entry_modules: project.entry_modules.clone(),
+        schema_tool: std::env::var("CINCH_SCHEMA_TOOL").ok(),
+        machine_inspect_only: false,
+        machine_trace_query: None,
+        meta_plugins,
+        root_package,
+        module_owners: project.owner.clone(),
+        is_root_target: true,
+        active_meta_uses: HashMap::new(),
+        run_meta_tests: false,
+        world_ifaces: Vec::new(),
+        captured_meta_diagnostics: None,
+        demand_elab_info: false,
+        demand_core_tables: Default::default(),
+    };
+    let (_program, ifaces, report, _) = check::check_program_multi_full_with_preludes(
+        &prelude.modules,
+        &modules,
+        &hashes,
+        &scx,
+        &adapters,
+        profile,
+        &project.module_preludes,
+    )?;
+    if format == MetaGraphFormat::Dot {
+        let mut out = String::from("digraph MetaGraph {\n  rankdir=LR;\n");
+        for (i, scc) in project.sccs.iter().enumerate() {
+            let label = scc.join(", ");
+            out.push_str(&format!("  scc_{i} [label=\"SCC: {label}\"];\n"));
+        }
+        for iface in &ifaces {
+            for imp in &iface.imports {
+                if imp.iface_hash != "intra-family" {
+                    out.push_str(&format!(
+                        "  \"{}\" -> \"{}\" [label=\"{}\"];\n",
+                        iface.module,
+                        imp.module,
+                        if imp.in_scc { "scc" } else { "import" }
+                    ));
+                }
+            }
+            for r in &iface.meta_rules {
+                for src in &r.reads {
+                    for dst in &r.writes {
+                        out.push_str(&format!(
+                            "  \"{src}\" -> \"{dst}\" [label=\"{}.{}\"];\n",
+                            r.module, r.name
+                        ));
+                    }
+                }
+            }
+        }
+        out.push_str("}\n");
+        return Ok(out);
+    }
+    if format == MetaGraphFormat::Json {
+        let mut edges = Vec::new();
+        for iface in &ifaces {
+            for imp in &iface.imports {
+                if imp.iface_hash != "intra-family" {
+                    edges.push(serde_json::json!({
+                        "kind": if imp.in_scc { "scc_import" } else { "import" },
+                        "from": iface.module,
+                        "to": imp.module,
+                    }));
+                }
+            }
+            for r in &iface.meta_rules {
+                for src in &r.reads {
+                    for dst in &r.writes {
+                        edges.push(serde_json::json!({
+                            "kind": "meta_rule",
+                            "rule": format!("{}.{}", r.module, r.name),
+                            "step": r.step,
+                            "from": src,
+                            "to": dst,
+                        }));
+                    }
+                }
+            }
+        }
+        let mut tables = serde_json::Map::new();
+        let mut tnames: Vec<&String> = report.meta_tables.keys().collect();
+        tnames.sort();
+        for tn in tnames {
+            let count = report.meta_tables.get(tn).map_or(0, Vec::len);
+            if count > 0 || tn.starts_with("user/") || tn.starts_with("compiler/") {
+                tables.insert(tn.clone(), serde_json::json!(count));
+            }
+        }
+        let obj = serde_json::json!({
+            "sccs": project.sccs,
+            "edges": edges,
+            "tables": tables,
+        });
+        return Ok(serde_json::to_string_pretty(&obj).unwrap_or_else(|_| "{}".to_string()));
+    }
+    let mut lines = Vec::new();
+    lines.push(format!("Module SCCs ({}):", project.sccs.len()));
+    for (i, scc) in project.sccs.iter().enumerate() {
+        lines.push(format!("  [{i}] {}", scc.join(" <-> ")));
+    }
+    if format == MetaGraphFormat::Strata {
+        lines.push("Meta Strata & Rule Edges:".to_string());
+        for iface in &ifaces {
+            for r in &iface.meta_rules {
+                lines.push(format!(
+                    "  [{}] {}.{} ({} -> {})",
+                    r.step,
+                    r.module,
+                    r.name,
+                    r.reads.join(", "),
+                    r.writes.join(", ")
+                ));
+            }
+        }
+    }
+    let mut tnames: Vec<&String> = report.meta_tables.keys().collect();
+    tnames.sort();
+    lines.push(format!("Populated Meta Tables ({}):", tnames.len()));
+    for tn in tnames {
+        let count = report.meta_tables.get(tn).map_or(0, Vec::len);
+        if count > 0 || tn.starts_with("user/") || tn.starts_with("compiler/") {
+            lines.push(format!("  {tn}: {count} rows"));
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
+/// Compare two `CINCHPK1` `.cpk` artifacts for metadata/contract changes (`cinch meta diff`).
+pub fn run_meta_diff(old_cpk: &Path, new_cpk: &Path) -> Result<String> {
+    let old_pairs = crate::package_interfaces::read_interfaces(old_cpk)?;
+    let new_pairs = crate::package_interfaces::read_interfaces(new_cpk)?;
+    let old_map: std::collections::BTreeMap<&str, &crate::interface::Iface> =
+        old_pairs.iter().map(|(i, _)| (i.module.as_str(), i)).collect();
+    let new_map: std::collections::BTreeMap<&str, &crate::interface::Iface> =
+        new_pairs.iter().map(|(i, _)| (i.module.as_str(), i)).collect();
+    let mut diffs = Vec::new();
+    for (&m, oi) in &old_map {
+        match new_map.get(m) {
+            None => diffs.push(format!("- module {m} removed")),
+            Some(ni) => {
+                if oi.iface_hash() != ni.iface_hash() {
+                    diffs.push(format!("~ module {m}: iface_hash {} -> {}", oi.iface_hash(), ni.iface_hash()));
+                }
+                if oi.scc_hash != ni.scc_hash {
+                    diffs.push(format!("~ module {m}: scc_hash {:?} -> {:?}", oi.scc_hash, ni.scc_hash));
+                }
+                if oi.meta_schemas != ni.meta_schemas {
+                    diffs.push(format!("~ module {m}: meta_schemas {} -> {}", oi.meta_schemas.len(), ni.meta_schemas.len()));
+                }
+                if oi.meta_facts != ni.meta_facts {
+                    diffs.push(format!("~ module {m}: meta_facts {} -> {}", oi.meta_facts.len(), ni.meta_facts.len()));
+                }
+                if oi.meta_rules != ni.meta_rules {
+                    diffs.push(format!("~ module {m}: meta_rules {} -> {}", oi.meta_rules.len(), ni.meta_rules.len()));
+                }
+                if oi.open_variants != ni.open_variants {
+                    diffs.push(format!("~ module {m}: open_variants {} -> {}", oi.open_variants.len(), ni.open_variants.len()));
+                }
+                if oi.call_summary.summary_digest != ni.call_summary.summary_digest {
+                    diffs.push(format!(
+                        "~ module {m}: call_summary {} -> {}",
+                        oi.call_summary.summary_digest, ni.call_summary.summary_digest
+                    ));
+                }
+            }
+        }
+    }
+    for &m in new_map.keys() {
+        if !old_map.contains_key(m) {
+            diffs.push(format!("+ module {m} added"));
+        }
+    }
+    if diffs.is_empty() {
+        Ok("no metadata differences".to_string())
+    } else {
+        Ok(diffs.join("\n"))
+    }
 }
 
 /// Compile and run a source string; used by tests. Returns the exit code.
@@ -8962,11 +10108,41 @@ module child
         .unwrap_err();
         assert!(err.to_string().contains("must not be empty"), "{err}");
 
-        // Cross-file cycle must be rejected.
+        // Intra-package cycle (same package owner) succeeds as a 2-module SCC.
+        let dir_scc = tempfile::tempdir().unwrap();
+        let root_scc = dir_scc.path();
+        std::fs::write(root_scc.join("a.cinch"), "import b\nfa = 1\n").unwrap();
+        std::fs::write(root_scc.join("b.cinch"), "import a\nfb = 2\n").unwrap();
+        let scc_proj = load_project_for(
+            &root_scc.join("a.cinch"),
+            &crate::core::BuildProfiles::native(),
+            None,
+            None,
+            true,
+        )
+        .expect("intra-package a<->b cycle must condense into an SCC");
+        assert!(
+            scc_proj.sccs.iter().any(|scc| scc.len() == 2 && scc.contains(&"a".to_string()) && scc.contains(&"b".to_string())),
+            "expected [a, b] SCC, got {:?}",
+            scc_proj.sccs
+        );
+
+        // Cross-package cycle (root package `a` <-> vendored `pkg-b` `b`) must still be rejected.
         let dir_cyc = tempfile::tempdir().unwrap();
         let root_cyc = dir_cyc.path();
+        std::fs::create_dir_all(root_cyc.join("vendor/pkg-b")).unwrap();
+        std::fs::write(
+            root_cyc.join(".cinchpkg"),
+            r#"{ "schema": 2, "name": "acme/root-pkg", "version": "0.1.0", "modules": [{ "path": "a.cinch", "name": "a" }] }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root_cyc.join("vendor/pkg-b/.cinchpkg"),
+            r#"{ "schema": 2, "name": "acme/pkg-b", "version": "0.1.0", "modules": [{ "path": "b.cinch", "name": "b" }] }"#,
+        )
+        .unwrap();
         std::fs::write(root_cyc.join("a.cinch"), "import b\nfa = 1\n").unwrap();
-        std::fs::write(root_cyc.join("b.cinch"), "import a\nfb = 2\n").unwrap();
+        std::fs::write(root_cyc.join("vendor/pkg-b/b.cinch"), "import a\nfb = 2\n").unwrap();
         let cyc_err = match load_project_for(
             &root_cyc.join("a.cinch"),
             &crate::core::BuildProfiles::native(),
@@ -8974,12 +10150,12 @@ module child
             None,
             true,
         ) {
-            Ok(_) => panic!("cross-file cycle must be rejected"),
+            Ok(_) => panic!("cross-package cycle must be rejected"),
             Err(e) => e,
         };
         assert!(cyc_err.to_string().contains("cycle"), "{cyc_err}");
 
-        // Distinct top-level multi-wrapper modules in one file cycling must be rejected.
+        // Distinct top-level multi-wrapper modules in one file (same owner) condense into an SCC.
         let dir_wrap = tempfile::tempdir().unwrap();
         let root_wrap = dir_wrap.path();
         std::fs::write(
@@ -8987,17 +10163,19 @@ module child
             "module m1\n  import m2\n  x = 1\nmodule m2\n  import m1\n  y = 2\n",
         )
         .unwrap();
-        let wrap_err = match load_project_for(
+        let wrap_proj = load_project_for(
             &root_wrap.join("entry.cinch"),
             &crate::core::BuildProfiles::native(),
             None,
             None,
             true,
-        ) {
-            Ok(_) => panic!("top-level sibling multi-wrapper cycle must be rejected"),
-            Err(e) => e,
-        };
-        assert!(wrap_err.to_string().contains("cycle"), "{wrap_err}");
+        )
+        .expect("intra-package sibling multi-wrapper cycle condenses into an SCC");
+        assert!(
+            wrap_proj.sccs.iter().any(|scc| scc.len() == 2 && scc.contains(&"m1".to_string()) && scc.contains(&"m2".to_string())),
+            "expected [m1, m2] SCC, got {:?}",
+            wrap_proj.sccs
+        );
 
         // Intra-family mutual parent<->child import in one file succeeds.
         let dir_ok = tempfile::tempdir().unwrap();
@@ -10330,5 +11508,21 @@ main =
         for (_label, src) in cases {
             let (_core, _ir) = crate::check::with_compact_native_tables(|| compile_and_run_d03_m12d(src));
         }
+    }
+
+    #[test]
+    fn m1_3a_scan_file_detects_use_meta_imports() {
+        let src = "\
+use meta security/taint as taint
+import data/list
+main: Int
+main = 0
+";
+        let scanned = scan_file(src, "app.cinch").expect("scan_file should succeed");
+        assert_eq!(scanned.modules.len(), 1);
+        let (mod_name, imps) = &scanned.modules[0];
+        assert_eq!(mod_name, "app");
+        assert!(imps.contains(&("security/taint".to_string(), true)), "imps={imps:?}");
+        assert!(imps.contains(&("data/list".to_string(), false)), "imps={imps:?}");
     }
 }

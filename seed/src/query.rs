@@ -39,6 +39,8 @@
 
 use crate::core::{FnDef, Program};
 use crate::interface::{self, Iface};
+use crate::meta_eval::{self, DerivationTrace, MetaEngine};
+use crate::meta_tables::{CanonicalRows, MetaScope, MetaValue, TableId};
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,14 +51,52 @@ use std::collections::{BTreeMap, BTreeSet};
 /// against the current inputs".
 pub type Revision = u64;
 
+/// Tiered input/memo durability (Salsa `Durability::Low` vs `Durability::High`):
+/// Tier-0 sealed library/prelude/external `.cpk` inputs use `High`, allowing O(1)
+/// verification skip when only `Low` workspace files changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Durability {
+    Low,
+    High,
+}
+
+/// Stratum identifier inside a single Step 2 / Step 4 meta evaluation pass.
+pub type StratumId = u32;
+
+/// Core analysis fact kinds stored in `Query::CoreAnalysisFacts` and reclaimed
+/// after `.cpk` + `.o` emission while preserving content digests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CoreFactKind {
+    Escape,
+    Usage,
+    TailCall,
+    NoAlloc,
+    CallSummary,
+    FlowSummary,
+    CoreIr,
+    CoreCfgDom,
+    CoreSsa,
+    CoreStoresReads,
+    CoreGuards,
+    ElabInfo,
+    MachineGraph,
+}
+
+/// Demanded secondary-index bucket key for `Query::MetaTableBucket`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MetaIndexKey {
+    pub col_index: u16,
+    pub key_value: String,
+}
+
 /// A query key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Query {
     /// A named leaf: a module's source hash, a class's visible instance
     /// set. Nothing computes an input; a client sets it.
     Input(String),
-    /// One item's contract projection (its `.cinchif` rows: scheme,
-    /// contract facts, layouts, laws).
+    /// One item's contract projection (interface rows: scheme,
+    /// contract facts, layouts, laws, `scc_hash`).
     Signature(String),
     /// One item's checked body (its units' `FnDef` state, span free).
     ElaboratedBody(String),
@@ -72,6 +112,17 @@ pub enum Query {
     OptSummary(String),
     /// One codegen unit's emitted IR text.
     Object(String),
+    /// Converged relational table/lattice stored as provenance-free SoA `CanonicalRows`.
+    MetaTable(MetaScope, TableId),
+    /// Secondary index bucket read by a rule on a `(scope, table, col_index, key)`.
+    MetaTableBucket(MetaScope, TableId, MetaIndexKey),
+    /// Stratified meta fixpoint digest for `(scope, stratum)`.
+    MetaStratum(MetaScope, StratumId),
+    /// Generated AST/Core declarations digest for a module produced by Step 2.
+    GeneratedDecls(String),
+    /// Heavy Core analysis fact (`Escape`, `Usage`, `TailCall`, `NoAlloc`,
+    /// `CallSummary`, `FlowSummary`) eligible for LRU / post-emit eviction.
+    CoreAnalysisFacts(String, CoreFactKind),
 }
 
 impl Query {
@@ -92,33 +143,51 @@ impl Query {
             | Query::ElaboratedBody(item)
             | Query::ProofClosure(item)
             | Query::OptSummary(item)
-            | Query::Object(item) => Some(item),
+            | Query::Object(item)
+            | Query::GeneratedDecls(item)
+            | Query::CoreAnalysisFacts(item, _) => Some(item),
             _ => None,
         }
     }
 }
 
-/// A query value. Two variants cover every query here: text (signatures,
-/// bodies, IR, summaries) and an instance answer.
+/// A query value. Covers text, instance sets, packed SoA `CanonicalRows`
+/// (with zero provenance), and evicted heavy facts with intact digests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Text(String),
     Instances(Vec<String>),
+    MetaRows(CanonicalRows),
+    Evicted {
+        kind_tag: &'static str,
+        digest: String,
+    },
 }
 
 impl Value {
     pub fn text(&self) -> Option<&str> {
         match self {
             Value::Text(t) => Some(t),
-            Value::Instances(_) => None,
+            Value::Instances(_) | Value::MetaRows(_) | Value::Evicted { .. } => None,
         }
     }
 
     pub fn instances(&self) -> Option<&[String]> {
         match self {
             Value::Instances(ids) => Some(ids),
-            Value::Text(_) => None,
+            Value::Text(_) | Value::MetaRows(_) | Value::Evicted { .. } => None,
         }
+    }
+
+    pub fn meta_rows(&self) -> Option<&CanonicalRows> {
+        match self {
+            Value::MetaRows(rows) => Some(rows),
+            Value::Text(_) | Value::Instances(_) | Value::Evicted { .. } => None,
+        }
+    }
+
+    pub fn is_evicted(&self) -> bool {
+        matches!(self, Value::Evicted { .. })
     }
 }
 
@@ -137,6 +206,8 @@ impl QueryValue for Value {
             Value::Instances(ids) => {
                 format!("i:{}", interface::content_hash(&ids.join("\u{1}")))
             }
+            Value::MetaRows(rows) => format!("m:{:032x}", rows.content_hash_128),
+            Value::Evicted { digest, .. } => digest.clone(),
         }
     }
 }
@@ -191,6 +262,12 @@ struct Memo<V> {
     /// The revision the value last actually changed at. Early cutoff keeps
     /// the old revision when a re-execution reproduces the value.
     changed_at: Revision,
+    /// Minimum durability of all inputs/queries read while computing this entry.
+    durability: Durability,
+    /// Monotonic access tick for LRU eviction of heavy `CoreAnalysisFacts`.
+    last_accessed_rev: u64,
+    /// Whether this memo value can be replaced by `Value::Evicted` post-emit.
+    evictable: bool,
     /// The dependencies the evaluation read, with each one's fingerprint
     /// at the moment it was read.
     deps: Vec<(Query, String)>,
@@ -199,11 +276,12 @@ struct Memo<V> {
     forced: bool,
 }
 
-/// One evaluation in progress: the key being evaluated and the
-/// dependencies it has read so far.
+/// One evaluation in progress: the key being evaluated, dependencies read, and
+/// running minimum durability.
 struct Frame {
     key: Query,
     deps: Vec<(Query, String)>,
+    min_durability: Durability,
 }
 
 /// The memo table and the revision counter.
@@ -212,6 +290,9 @@ pub struct Engine<V: QueryValue> {
     memo: BTreeMap<Query, Memo<V>>,
     frames: Vec<Frame>,
     report: Report,
+    low_changed_at: Revision,
+    high_changed_at: Revision,
+    access_clock: u64,
     /// Evaluations in the current round, so a runaway graph fails with a
     /// number instead of hanging a build.
     executed_this_round: usize,
@@ -231,8 +312,23 @@ impl<V: QueryValue> Engine<V> {
             memo: BTreeMap::new(),
             frames: Vec::new(),
             report: Report::default(),
+            low_changed_at: 1,
+            high_changed_at: 1,
+            access_clock: 1,
             executed_this_round: 0,
             budget: 8_000_000,
+        }
+    }
+
+    fn bump_clock(&mut self) -> u64 {
+        self.access_clock += 1;
+        self.access_clock
+    }
+
+    pub fn last_changed_at(&self, durability: Durability) -> Revision {
+        match durability {
+            Durability::Low => self.low_changed_at.max(self.high_changed_at),
+            Durability::High => self.high_changed_at,
         }
     }
 
@@ -281,20 +377,29 @@ impl<V: QueryValue> Engine<V> {
             .map(|(k, m)| (k, &m.value, m.changed_at, m.deps.as_slice()))
     }
 
-    /// Set a named input. Returns whether it bumped the revision, which
-    /// happens exactly when the value's fingerprint changed: setting an
-    /// input to what it already was invalidates nothing.
-    pub fn set_input(&mut self, name: &str, value: V) -> bool {
+    /// Set a named input with explicit durability. Returns whether it bumped the revision.
+    pub fn set_input_with_durability(
+        &mut self,
+        name: &str,
+        value: V,
+        durability: Durability,
+    ) -> bool {
         let key = Query::Input(name.to_string());
         let fingerprint = value.fingerprint();
+        let seq = self.bump_clock();
         if let Some(m) = self.memo.get_mut(&key) {
-            if m.fingerprint == fingerprint {
+            if m.fingerprint == fingerprint && m.durability == durability {
                 m.verified_at = self.revision;
+                m.last_accessed_rev = seq;
                 return false;
             }
         }
         self.revision += 1;
         let changed_at = self.revision;
+        match durability {
+            Durability::Low => self.low_changed_at = changed_at,
+            Durability::High => self.high_changed_at = changed_at,
+        }
         self.memo.insert(
             key,
             Memo {
@@ -302,11 +407,21 @@ impl<V: QueryValue> Engine<V> {
                 fingerprint,
                 verified_at: changed_at,
                 changed_at,
+                durability,
+                last_accessed_rev: seq,
+                evictable: false,
                 deps: Vec::new(),
                 forced: false,
             },
         );
         true
+    }
+
+    /// Set a named input (`Durability::Low`). Returns whether it bumped the revision,
+    /// which happens exactly when the value's fingerprint changed: setting an
+    /// input to what it already was invalidates nothing.
+    pub fn set_input(&mut self, name: &str, value: V) -> bool {
+        self.set_input_with_durability(name, value, Durability::Low)
     }
 
     /// Every input's `(name, fingerprint)` the memo holds, sorted: the
@@ -337,6 +452,8 @@ impl<V: QueryValue> Engine<V> {
             return;
         }
         let fingerprint = value.fingerprint();
+        let evictable = matches!(key, Query::CoreAnalysisFacts(_, _));
+        let seq = self.bump_clock();
         self.memo.insert(
             key,
             Memo {
@@ -344,6 +461,9 @@ impl<V: QueryValue> Engine<V> {
                 fingerprint,
                 verified_at: 0,
                 changed_at,
+                durability: Durability::Low,
+                last_accessed_rev: seq,
+                evictable,
                 deps,
                 forced: false,
             },
@@ -392,8 +512,11 @@ impl<V: QueryValue> Engine<V> {
         stale
     }
 
-    fn record(&mut self, key: &Query, fingerprint: String) {
+    fn record(&mut self, key: &Query, fingerprint: String, dep_durability: Durability) {
         if let Some(frame) = self.frames.last_mut() {
+            if dep_durability < frame.min_durability {
+                frame.min_durability = dep_durability;
+            }
             if frame.deps.iter().any(|(k, _)| k == key) {
                 return;
             }
@@ -411,6 +534,61 @@ impl<V: QueryValue> Engine<V> {
     }
 }
 
+impl Engine<Value> {
+    /// Evict oldest resident `CoreAnalysisFacts` values when count exceeds `max_resident`.
+    /// Replaces payloads with `Value::Evicted` while preserving exact `memo.fingerprint`.
+    pub fn evict_core_analysis_lru(&mut self, max_resident: usize) -> usize {
+        let mut resident: Vec<(u64, Query)> = self
+            .memo
+            .iter()
+            .filter_map(|(k, m)| {
+                if matches!(k, Query::CoreAnalysisFacts(_, _)) && !m.value.is_evicted() {
+                    Some((m.last_accessed_rev, k.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if resident.len() <= max_resident {
+            return 0;
+        }
+        resident.sort_by_key(|(seq, _)| *seq);
+        let to_evict = resident.len() - max_resident;
+        let mut evicted = 0usize;
+        for (_, k) in resident.into_iter().take(to_evict) {
+            if let Some(m) = self.memo.get_mut(&k) {
+                m.value = Value::Evicted {
+                    kind_tag: "CoreAnalysisFacts",
+                    digest: m.fingerprint.clone(),
+                };
+                evicted += 1;
+            }
+        }
+        evicted
+    }
+
+    /// Reclaim ALL resident `CoreAnalysisFacts` buffers after `.cpk` and `.o` emission,
+    /// retaining intact digests (`Value::Evicted`) for incremental verification.
+    pub fn reclaim_core_analysis_after_emit(&mut self) -> usize {
+        self.evict_core_analysis_lru(0)
+    }
+
+    pub fn resident_core_analysis_count(&self) -> usize {
+        self.memo
+            .iter()
+            .filter(|(k, m)| matches!(k, Query::CoreAnalysisFacts(_, _)) && !m.value.is_evicted())
+            .count()
+    }
+
+    pub fn resident_meta_bytes(&self) -> usize {
+        self.memo
+            .values()
+            .filter_map(|m| m.value.meta_rows())
+            .map(CanonicalRows::heap_bytes)
+            .sum()
+    }
+}
+
 /// Demand one query. The subject is asked only when the memo has no entry
 /// valid for the current revision, and every read the evaluation performs
 /// is recorded against the enclosing evaluation.
@@ -422,31 +600,45 @@ pub fn get<S: Subject<V>, V: QueryValue>(
     if let Some(at) = engine.frames.iter().position(|f| &f.key == key) {
         return Err(engine.cycle(at, key));
     }
+    let seq = engine.bump_clock();
     // Inputs are leaves: no subject computes them.
     if let Query::Input(_) = key {
-        let Some(m) = engine.memo.get(key) else {
+        let Some(m) = engine.memo.get_mut(key) else {
             return Err(Error::plain(format!(
                 "query graph: the input {key:?} was never set, so nothing can depend on it"
             )));
         };
-        let (value, fingerprint) = (m.value.clone(), m.fingerprint.clone());
-        engine.record(key, fingerprint);
+        m.last_accessed_rev = seq;
+        let (value, fingerprint, dur) = (m.value.clone(), m.fingerprint.clone(), m.durability);
+        engine.record(key, fingerprint, dur);
         return Ok(value);
     }
     // A live entry needs no walk.
-    if let Some(m) = engine.memo.get(key) {
+    if let Some(m) = engine.memo.get_mut(key) {
         if m.verified_at == engine.revision {
-            let (value, fingerprint) = (m.value.clone(), m.fingerprint.clone());
+            m.last_accessed_rev = seq;
+            let (value, fingerprint, dur) = (m.value.clone(), m.fingerprint.clone(), m.durability);
             engine.report.hits += 1;
-            engine.record(key, fingerprint);
+            engine.record(key, fingerprint, dur);
+            return Ok(value);
+        }
+    }
+    // Tier-0 (`Durability::High`) fast path: if no `High` input has changed since
+    // this entry was last verified, validate in O(1) without walking dep edges.
+    let high_changed = engine.last_changed_at(Durability::High);
+    if let Some(m) = engine.memo.get_mut(key) {
+        if !m.forced && m.durability == Durability::High && high_changed <= m.verified_at {
+            m.verified_at = engine.revision;
+            m.last_accessed_rev = seq;
+            let (value, fingerprint, dur) = (m.value.clone(), m.fingerprint.clone(), m.durability);
+            engine.report.verified += 1;
+            engine.record(key, fingerprint, dur);
             return Ok(value);
         }
     }
     // A stale entry is verified by re-reading its dependencies: each one is
     // demanded (which may itself verify or re-execute), and the entry holds
     // only when every fingerprint is the one it was written with.
-    // Fingerprint equality is exactly as precise as the values themselves,
-    // so this needs no `maybe_changed_after` heuristic.
     let forced = engine.memo.get(key).map(|m| m.forced).unwrap_or(false);
     if let Some(deps) = engine.memo.get(key).map(|m| m.deps.clone()).filter(|_| !forced) {
         let mut holds = true;
@@ -460,11 +652,12 @@ pub fn get<S: Subject<V>, V: QueryValue>(
             let mut out = None;
             if let Some(m) = engine.memo.get_mut(key) {
                 m.verified_at = engine.revision;
-                out = Some((m.value.clone(), m.fingerprint.clone()));
+                m.last_accessed_rev = seq;
+                out = Some((m.value.clone(), m.fingerprint.clone(), m.durability));
             }
-            if let Some((value, fingerprint)) = out {
+            if let Some((value, fingerprint, dur)) = out {
                 engine.report.verified += 1;
-                engine.record(key, fingerprint);
+                engine.record(key, fingerprint, dur);
                 return Ok(value);
             }
         }
@@ -481,6 +674,7 @@ pub fn get<S: Subject<V>, V: QueryValue>(
     engine.frames.push(Frame {
         key: key.clone(),
         deps: Vec::new(),
+        min_durability: Durability::High,
     });
     let evaluated = subject.evaluate(engine, key);
     let frame = engine.frames.pop().expect("the frame just pushed");
@@ -500,6 +694,8 @@ pub fn get<S: Subject<V>, V: QueryValue>(
         None => {}
     }
     engine.report.executed += 1;
+    let evictable = matches!(key, Query::CoreAnalysisFacts(_, _));
+    let dur = frame.min_durability;
     engine.memo.insert(
         key.clone(),
         Memo {
@@ -507,12 +703,39 @@ pub fn get<S: Subject<V>, V: QueryValue>(
             fingerprint: fingerprint.clone(),
             verified_at: engine.revision,
             changed_at,
+            durability: dur,
+            last_accessed_rev: seq,
+            evictable,
             deps: frame.deps,
             forced: false,
         },
     );
-    engine.record(key, fingerprint);
+    engine.record(key, fingerprint, dur);
     Ok(value)
+}
+
+/// Demand one query and guarantee a resident (non-evicted) payload, recomputing
+/// on demand if a `CoreAnalysisFacts` entry was previously evicted to `Value::Evicted`.
+pub fn get_resident<S: Subject<Value>>(
+    engine: &mut Engine<Value>,
+    subject: &mut S,
+    key: &Query,
+) -> Result<Value> {
+    let val = get(engine, subject, key)?;
+    if !val.is_evicted() {
+        return Ok(val);
+    }
+    engine.force([key.clone()]);
+    get(engine, subject, key)
+}
+
+/// Separate on-demand derivation provenance query (NEVER stored on `CanonicalRows`).
+pub fn explain_derivation(
+    meta_engine: &MetaEngine<'_>,
+    table: TableId,
+    key: &[MetaValue],
+) -> Option<DerivationTrace> {
+    meta_eval::explain_derivation_values(meta_engine, table, key)
 }
 
 // ============================================================ the compiler's queries
@@ -548,6 +771,7 @@ pub struct SearchRow {
 
 /// The subject: the checked state and the emission, in the shape the
 /// queries read.
+#[derive(Default)]
 pub struct QueryState<'a> {
     pub modules: BTreeMap<String, ModuleView<'a>>,
     /// Item id to its reference dependencies.
@@ -567,6 +791,24 @@ pub struct QueryState<'a> {
     pub units: BTreeMap<String, String>,
     /// The optimizer's per-unit decision facts, rendered.
     pub inline: BTreeMap<String, String>,
+    /// Compact SoA `CanonicalRows` populated ONLY for demanded or `#[materialize]` tables.
+    pub meta_tables: BTreeMap<(MetaScope, TableId), CanonicalRows>,
+    /// Tables explicitly marked `#[materialize]`.
+    pub materialized_tables: BTreeSet<(MetaScope, TableId)>,
+    /// Rule-driven table read demand set (0 bytes allocated for unread tables).
+    pub demanded_tables: BTreeSet<(MetaScope, TableId)>,
+    /// Rule-driven secondary index demand set (0 bytes for unread indices).
+    pub demanded_indices: BTreeSet<(MetaScope, TableId, u16)>,
+    /// Stratified meta fixpoint digests keyed by `(scope, stratum)`.
+    pub meta_strata: BTreeMap<(MetaScope, StratumId), String>,
+    /// Generated declarations digest per module.
+    pub generated_decls: BTreeMap<String, String>,
+    /// Heavy Core analysis facts (LRU-evictable & batch-reclaimable after emit).
+    pub core_analysis_facts: BTreeMap<(String, CoreFactKind), String>,
+    /// Compact SoA `CanonicalRows` for per-function `CoreAnalysisFacts` queries.
+    pub core_analysis_rows: BTreeMap<(String, CoreFactKind), CanonicalRows>,
+    /// Modules whose durability should be promoted to `Durability::High` (Tier-0 deps).
+    pub high_durability_modules: BTreeSet<String>,
 }
 
 impl<'a> QueryState<'a> {
@@ -597,6 +839,15 @@ impl<'a> QueryState<'a> {
             ids.extend(crate::driver::incremental::item_ids_from(view.iface, module));
             items.insert(module.clone(), ids);
         }
+        let mut core_analysis_facts: BTreeMap<(String, CoreFactKind), String> = BTreeMap::new();
+        for (module, view) in &modules {
+            if !view.iface.call_summary.summary_digest.is_empty() {
+                core_analysis_facts.insert(
+                    (module.clone(), CoreFactKind::CallSummary),
+                    view.iface.call_summary.summary_digest.clone(),
+                );
+            }
+        }
         QueryState {
             modules,
             deps,
@@ -606,6 +857,15 @@ impl<'a> QueryState<'a> {
             facts: BTreeMap::new(),
             units: BTreeMap::new(),
             inline: BTreeMap::new(),
+            meta_tables: BTreeMap::new(),
+            materialized_tables: BTreeSet::new(),
+            demanded_tables: BTreeSet::new(),
+            demanded_indices: BTreeSet::new(),
+            meta_strata: BTreeMap::new(),
+            generated_decls: BTreeMap::new(),
+            core_analysis_facts,
+            core_analysis_rows: BTreeMap::new(),
+            high_durability_modules: BTreeSet::new(),
         }
     }
 
@@ -752,7 +1012,17 @@ impl<'a> Subject<Value> for QueryState<'a> {
                 let module_item = format!("m:{module}.");
                 if module_signature || surface.contains(&module_item) {
                     for import in &iface.imports {
-                        if self.modules.contains_key(&import.module) {
+                        if import.in_scc {
+                            // Intra-SCC module contracts converge via shared `scc_hash`;
+                            // reading the peer's `Signature` directly would recurse.
+                            // Use a stable key `scc_hash:<module>` so changing the hash
+                            // updates the existing input in place without leaking stale keys.
+                            if iface.scc_hash.is_some() {
+                                get(engine, self, &Query::Input(format!("scc_hash:{module}")))?;
+                            } else {
+                                get(engine, self, &Query::source(&import.module))?;
+                            }
+                        } else if self.modules.contains_key(&import.module) {
                             get(
                                 engine,
                                 self,
@@ -859,6 +1129,66 @@ impl<'a> Subject<Value> for QueryState<'a> {
                     self.units.get(symbol).cloned().unwrap_or_default(),
                 ))
             }
+            Query::MetaTable(scope, tid) => {
+                // Constraint (2): unread tables allocate 0 bytes unless `#[materialize]`.
+                if !self.demanded_tables.contains(&(*scope, *tid))
+                    && !self.materialized_tables.contains(&(*scope, *tid))
+                {
+                    return Ok(Value::MetaRows(CanonicalRows::empty(*tid, *scope, false, 0)));
+                }
+                let rows = self
+                    .meta_tables
+                    .get(&(*scope, *tid))
+                    .cloned()
+                    .unwrap_or_else(|| CanonicalRows::empty(*tid, *scope, false, 0));
+                Ok(Value::MetaRows(rows))
+            }
+            Query::MetaTableBucket(scope, tid, idx_key) => {
+                // Constraint (2): unread indices allocate 0 bytes unless demanded.
+                if !self.demanded_indices.contains(&(*scope, *tid, idx_key.col_index))
+                    && !self.materialized_tables.contains(&(*scope, *tid))
+                {
+                    return Ok(Value::MetaRows(CanonicalRows::empty(*tid, *scope, false, 0)));
+                }
+                let full = get(engine, self, &Query::MetaTable(*scope, *tid))?;
+                let bucket = full
+                    .meta_rows()
+                    .map(|r| r.filter_col_eq(idx_key.col_index, &idx_key.key_value))
+                    .unwrap_or_else(|| CanonicalRows::empty(*tid, *scope, false, 0));
+                Ok(Value::MetaRows(bucket))
+            }
+            Query::MetaStratum(scope, sid) => {
+                let digest = self
+                    .meta_strata
+                    .get(&(*scope, *sid))
+                    .cloned()
+                    .unwrap_or_default();
+                Ok(Value::Text(digest))
+            }
+            Query::GeneratedDecls(module) => {
+                if self.modules.contains_key(module.as_str()) {
+                    get(engine, self, &Query::source(module))?;
+                }
+                Ok(Value::Text(
+                    self.generated_decls.get(module).cloned().unwrap_or_default(),
+                ))
+            }
+            Query::CoreAnalysisFacts(item, kind) => {
+                if self.modules.contains_key(item.as_str()) {
+                    get(engine, self, &Query::source(item))?;
+                } else if self.view(item).is_ok() {
+                    get(engine, self, &Query::ElaboratedBody(item.clone()))?;
+                }
+                if let Some(rows) = self.core_analysis_rows.get(&(item.clone(), *kind)) {
+                    return Ok(Value::MetaRows(rows.clone()));
+                }
+                Ok(Value::Text(
+                    self.core_analysis_facts
+                        .get(&(item.clone(), *kind))
+                        .cloned()
+                        .unwrap_or_default(),
+                ))
+            }
         }
     }
 }
@@ -924,10 +1254,23 @@ pub struct Analysis {
 pub fn analyze(engine: &mut Engine<Value>, state: &mut QueryState<'_>) -> Result<Analysis> {
     engine.take_report();
     for (module, view) in &state.modules {
-        engine.set_input(
+        let dur = if state.high_durability_modules.contains(module) {
+            Durability::High
+        } else {
+            Durability::Low
+        };
+        engine.set_input_with_durability(
             &format!("source:{module}"),
             Value::Text(view.source_hash.to_string()),
+            dur,
         );
+        if let Some(scc) = &view.iface.scc_hash {
+            engine.set_input_with_durability(
+                &format!("scc_hash:{module}"),
+                Value::Text(scc.clone()),
+                dur,
+            );
+        }
     }
     for (class, instances) in &state.instances {
         let mut ids: Vec<String> = instances.iter().map(|(id, _)| id.clone()).collect();
@@ -952,6 +1295,47 @@ pub fn analyze(engine: &mut Engine<Value>, state: &mut QueryState<'_>) -> Result
             continue;
         }
         get(engine, state, &Query::ElaboratedBody(item.clone()))?;
+    }
+    let demanded_meta: BTreeSet<(MetaScope, TableId)> = state
+        .demanded_tables
+        .iter()
+        .chain(state.materialized_tables.iter())
+        .copied()
+        .collect();
+    for (scope, tid) in demanded_meta {
+        get(engine, state, &Query::MetaTable(scope, tid))?;
+    }
+    let bucket_keys: Vec<(MetaScope, TableId, u16)> = state.demanded_indices.iter().copied().collect();
+    for (scope, tid, col_index) in bucket_keys {
+        if let Some(rows) = state.meta_tables.get(&(scope, tid)) {
+            if let Some(first_val) = rows.col_str_at(0, col_index) {
+                get(
+                    engine,
+                    state,
+                    &Query::MetaTableBucket(
+                        scope,
+                        tid,
+                        MetaIndexKey {
+                            col_index,
+                            key_value: first_val,
+                        },
+                    ),
+                )?;
+            }
+        }
+    }
+    let stratum_keys: Vec<(MetaScope, u32)> =
+        state.meta_strata.keys().copied().collect();
+    for (scope, sid) in stratum_keys {
+        get(engine, state, &Query::MetaStratum(scope, sid))?;
+    }
+    let gen_modules: Vec<String> = state.generated_decls.keys().cloned().collect();
+    for mod_name in gen_modules {
+        get(engine, state, &Query::GeneratedDecls(mod_name))?;
+    }
+    let core_keys: Vec<(String, CoreFactKind)> = state.core_analysis_facts.keys().cloned().collect();
+    for (item, kind) in core_keys {
+        get(engine, state, &Query::CoreAnalysisFacts(item, kind))?;
     }
     let report = engine.take_report();
     let mut analysis = Analysis::default();
@@ -1253,5 +1637,357 @@ mod tests {
         assert_eq!(head_symbol("?m1"), None);
         assert_eq!(head_symbol("(Int, Int)"), None);
         assert_eq!(normalize_head("base.Count"), "Count");
+    }
+
+    #[test]
+    fn durability_high_skips_dep_walks_on_low_workspace_edits() {
+        struct DurProbe {
+            walks: usize,
+        }
+        impl Subject<Value> for DurProbe {
+            fn evaluate(&mut self, engine: &mut Engine<Value>, key: &Query) -> Result<Value> {
+                self.walks += 1;
+                match key {
+                    Query::Signature(n) if n == "tier0" => {
+                        let v = get(engine, self, &Query::Input("tier0_in".into()))?;
+                        Ok(v)
+                    }
+                    Query::Signature(n) if n == "tier1" => {
+                        let t0 = get(engine, self, &Query::Signature("tier0".into()))?;
+                        let l = get(engine, self, &Query::Input("tier1_in".into()))?;
+                        Ok(Value::Text(format!("{}:{}", t0.text().unwrap_or(""), l.text().unwrap_or(""))))
+                    }
+                    other => Err(Error::plain(format!("unexpected {other:?}"))),
+                }
+            }
+        }
+        let mut engine = Engine::new();
+        engine.set_input_with_durability("tier0_in", Value::Text("lib_v1".into()), Durability::High);
+        engine.set_input_with_durability("tier1_in", Value::Text("ws_v1".into()), Durability::Low);
+        let mut probe = DurProbe { walks: 0 };
+        let v1 = get(&mut engine, &mut probe, &Query::Signature("tier1".into())).unwrap();
+        assert_eq!(v1.text(), Some("lib_v1:ws_v1"));
+        assert_eq!(probe.walks, 2);
+        engine.take_report();
+
+        // Low-durability edit: `tier0` (High) verifies in O(1) via `last_changed_at(High)`
+        // without re-evaluating or walking its dependency input!
+        assert!(engine.set_input_with_durability("tier1_in", Value::Text("ws_v2".into()), Durability::Low));
+        let v2 = get(&mut engine, &mut probe, &Query::Signature("tier1".into())).unwrap();
+        assert_eq!(v2.text(), Some("lib_v1:ws_v2"));
+        assert_eq!(probe.walks, 3, "only tier1 re-evaluated, tier0 stayed cached");
+        let rep = engine.take_report();
+        assert_eq!(rep.executed, 1);
+        assert_eq!(rep.verified, 1);
+    }
+
+    #[test]
+    fn rule_driven_demand_allocates_zero_bytes_for_unread_tables_and_indices() {
+        let mut iface = Iface::new("Main", "h1");
+        iface.call_summary.calls.push(("Main.f".into(), "Main.g".into(), false));
+        iface.call_summary.canonicalize_and_digest();
+
+        let t_unread = TableId(901);
+        let t_read = TableId(902);
+        let t_mat = TableId(903);
+        let mut state = QueryState {
+            modules: BTreeMap::from([(
+                "Main".into(),
+                ModuleView { source_hash: "h1", iface: &iface, fns: &[] },
+            )]),
+            deps: BTreeMap::new(),
+            searches: BTreeMap::new(),
+            instances: BTreeMap::new(),
+            items: BTreeMap::new(),
+            facts: BTreeMap::new(),
+            units: BTreeMap::new(),
+            inline: BTreeMap::new(),
+            core_analysis_rows: BTreeMap::new(),
+            meta_tables: BTreeMap::from([
+                (
+                    (MetaScope::Local, t_unread),
+                    CanonicalRows::from_meta_rows(
+                        t_unread,
+                        MetaScope::Local,
+                        false,
+                        2,
+                        vec![vec![MetaValue::Symbol("unused".into()), MetaValue::Nat(42)]],
+                    ),
+                ),
+                (
+                    (MetaScope::Local, t_read),
+                    CanonicalRows::from_meta_rows(
+                        t_read,
+                        MetaScope::Local,
+                        false,
+                        2,
+                        vec![vec![MetaValue::Symbol("k1".into()), MetaValue::Nat(7)]],
+                    ),
+                ),
+                (
+                    (MetaScope::Local, t_mat),
+                    CanonicalRows::from_meta_rows(
+                        t_mat,
+                        MetaScope::Local,
+                        false,
+                        1,
+                        vec![vec![MetaValue::Symbol("mat_row".into())]],
+                    ),
+                ),
+            ]),
+            materialized_tables: BTreeSet::from([(MetaScope::Local, t_mat)]),
+            demanded_tables: BTreeSet::from([(MetaScope::Local, t_read)]),
+            demanded_indices: BTreeSet::new(),
+            meta_strata: BTreeMap::new(),
+            generated_decls: BTreeMap::new(),
+            core_analysis_facts: BTreeMap::new(),
+            high_durability_modules: BTreeSet::new(),
+        };
+
+        let mut engine = Engine::new();
+        let unread_val = get(&mut engine, &mut state, &Query::MetaTable(MetaScope::Local, t_unread)).unwrap();
+        assert_eq!(unread_val.meta_rows().unwrap().heap_bytes(), 0);
+        assert_eq!(engine.resident_meta_bytes(), 0);
+
+        let unread_idx = get(
+            &mut engine,
+            &mut state,
+            &Query::MetaTableBucket(
+                MetaScope::Local,
+                t_read,
+                MetaIndexKey { col_index: 0, key_value: "k1".into() },
+            ),
+        )
+        .unwrap();
+        assert_eq!(unread_idx.meta_rows().unwrap().heap_bytes(), 0);
+
+        let read_val = get(&mut engine, &mut state, &Query::MetaTable(MetaScope::Local, t_read)).unwrap();
+        assert!(read_val.meta_rows().unwrap().heap_bytes() > 0);
+        let mat_val = get(&mut engine, &mut state, &Query::MetaTable(MetaScope::Local, t_mat)).unwrap();
+        assert_eq!(mat_val.meta_rows().unwrap().row_count, 1);
+    }
+
+    #[test]
+    fn core_analysis_lru_and_post_emit_reclamation_preserve_fingerprints() {
+        let mut engine = Engine::new();
+        let mut iface = Iface::new("Main", "s1");
+        iface.call_summary.calls.push(("Main.a".into(), "Main.b".into(), true));
+        iface.call_summary.canonicalize_and_digest();
+        let mut state = QueryState::of(
+            BTreeMap::from([(
+                "Main".into(),
+                ModuleView { source_hash: "s1", iface: &iface, fns: &[] },
+            )]),
+            &Program::from_functions(Vec::new()),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        );
+        state.core_analysis_facts.insert(("Main.a".into(), CoreFactKind::Escape), "no-escape".into());
+        state.core_analysis_facts.insert(("Main.b".into(), CoreFactKind::Usage), "use-once".into());
+        engine.set_input("source:Main", Value::Text("s1".into()));
+
+        let k1 = Query::CoreAnalysisFacts("Main.a".into(), CoreFactKind::Escape);
+        let k2 = Query::CoreAnalysisFacts("Main.b".into(), CoreFactKind::Usage);
+        let k3 = Query::CoreAnalysisFacts("Main".into(), CoreFactKind::CallSummary);
+        let fp1 = get(&mut engine, &mut state, &k1).unwrap().fingerprint();
+        let _ = get(&mut engine, &mut state, &k2).unwrap();
+        let _ = get(&mut engine, &mut state, &k3).unwrap();
+        assert_eq!(engine.resident_core_analysis_count(), 3);
+
+        // LRU cap to 1 resident entry
+        let evicted = engine.evict_core_analysis_lru(1);
+        assert_eq!(evicted, 2);
+        assert_eq!(engine.resident_core_analysis_count(), 1);
+        let (memo_val, memo_fp, _) = engine.memo(&k1).unwrap();
+        assert!(memo_val.is_evicted());
+        assert_eq!(memo_val.fingerprint(), fp1);
+        assert_eq!(memo_fp, fp1);
+
+        // Post-emit reclamation drops remaining entries while preserving fingerprints
+        let reclaimed = engine.reclaim_core_analysis_after_emit();
+        assert_eq!(reclaimed, 1);
+        assert_eq!(engine.resident_core_analysis_count(), 0);
+    }
+
+    #[test]
+    fn canonical_rows_provenance_free_and_explain_derivation_on_demand() {
+        use crate::meta_eval::{MetaEngine, MetaLimits};
+        use crate::meta_tables::TableRegistry;
+        let reg = TableRegistry::with_builtins();
+        let mut meta_engine = MetaEngine::new(&reg, MetaLimits::default());
+        let tid = *reg.by_name.get("meta/calls").expect("builtin table");
+        let row = [
+            MetaValue::Symbol("Main.a".into()),
+            MetaValue::Symbol("Main.b".into()),
+            MetaValue::Bool(false),
+            MetaValue::Bool(false),
+            MetaValue::Span(1, 1),
+        ];
+        meta_engine.provenance.register_rule(1, "check_rule".into(), 0);
+        let rid = meta_engine.insert_fact(tid, &row);
+        meta_engine.provenance.record_row(tid, rid, 1, 0, &[]);
+        let rows = meta_engine.snapshot_canonical(tid, MetaScope::Local);
+        assert_eq!(rows.row_count, 1);
+        // `CanonicalRows` contains zero provenance fields; separate on-demand trace still works.
+        let trace = explain_derivation(&meta_engine, tid, &row);
+        assert!(trace.is_some());
+        assert_eq!(trace.unwrap().rule, "check_rule");
+    }
+
+    #[test]
+    fn scc_hash_and_call_summary_red_green_early_cutoff() {
+        #[derive(Default)]
+        struct SccProbe {
+            scc_hash: String,
+            call_summary_digest: String,
+            evals: Vec<String>,
+        }
+        impl Subject<Value> for SccProbe {
+            fn evaluate(&mut self, engine: &mut Engine<Value>, key: &Query) -> Result<Value> {
+                match key {
+                    Query::Signature(m) if m == "iface:A" => {
+                        self.evals.push("iface:A".into());
+                        let _ = get(engine, self, &Query::Input("src_a".into()))?;
+                        Ok(Value::Text(format!("{}:{}", self.scc_hash, self.call_summary_digest)))
+                    }
+                    Query::Signature(m) if m == "iface:B" => {
+                        self.evals.push("iface:B".into());
+                        let _ = get(engine, self, &Query::Input("src_b".into()))?;
+                        Ok(Value::Text(format!("{}:{}", self.scc_hash, self.call_summary_digest)))
+                    }
+                    Query::ElaboratedBody(m) if m == "check:C" => {
+                        self.evals.push("check:C".into());
+                        let ia = get(engine, self, &Query::Signature("iface:A".into()))?
+                            .text()
+                            .unwrap_or("")
+                            .to_string();
+                        let ib = get(engine, self, &Query::Signature("iface:B".into()))?
+                            .text()
+                            .unwrap_or("")
+                            .to_string();
+                        Ok(Value::Text(format!("{ia}+{ib}")))
+                    }
+                    other => Ok(Value::Text(format!("unexpected:{other:?}"))),
+                }
+            }
+        }
+
+        let mut engine: Engine<Value> = Engine::new();
+        engine.set_input("src_a", Value::Text("a_v1".into()));
+        engine.set_input("src_b", Value::Text("b_v1".into()));
+        let mut probe = SccProbe {
+            scc_hash: "scc_v1".into(),
+            call_summary_digest: "cs_v1".into(),
+            evals: Vec::new(),
+        };
+        let c1 = get(&mut engine, &mut probe, &Query::ElaboratedBody("check:C".into())).unwrap();
+        assert_eq!(c1.text(), Some("scc_v1:cs_v1+scc_v1:cs_v1"));
+        assert_eq!(probe.evals.len(), 3);
+        engine.take_report();
+        probe.evals.clear();
+
+        // Body-only edit inside SCC `A <-> B` changes `src_a` while `scc_hash` + `call_summary_digest` hold:
+        // `Signature("iface:A")` re-evaluates and reproduces its fingerprint; early cutoff skips `ElaboratedBody("check:C")`!
+        assert!(engine.set_input("src_a", Value::Text("a_v2_body_only".into())));
+        let c2 = get(&mut engine, &mut probe, &Query::ElaboratedBody("check:C".into())).unwrap();
+        assert_eq!(c2, c1);
+        assert!(
+            !probe.evals.contains(&"check:C".to_string()),
+            "downstream consumer C must be cut off when scc_hash & call_summary hold: {:?}",
+            probe.evals
+        );
+        let rep2 = engine.take_report();
+        assert!(rep2.cutoff.contains(&Query::Signature("iface:A".into())), "{rep2:?}");
+        probe.evals.clear();
+
+        // Changing `call_summary_digest` invalidates `Signature("iface:B")` and propagates to `ElaboratedBody("check:C")`.
+        probe.call_summary_digest = "cs_v2".into();
+        assert!(engine.set_input("src_b", Value::Text("b_v2_summary_moved".into())));
+        let c3 = get(&mut engine, &mut probe, &Query::ElaboratedBody("check:C".into())).unwrap();
+        assert_eq!(c3.text(), Some("scc_v1:cs_v1+scc_v1:cs_v2"));
+        assert!(probe.evals.contains(&"check:C".to_string()));
+    }
+
+    #[test]
+    fn scc_hash_stable_key_invalidates_without_force_and_no_key_leak() {
+        let mut iface_a = Iface::new("A", "sa1");
+        iface_a.scc_hash = Some("scc_v1".into());
+        iface_a.imports.push(crate::interface::IfaceRef {
+            module: "B".into(),
+            in_scc: true,
+            iface_hash: "scc_v1".into(),
+        });
+        let mut iface_b = Iface::new("B", "sb1");
+        iface_b.scc_hash = Some("scc_v1".into());
+        iface_b.imports.push(crate::interface::IfaceRef {
+            module: "A".into(),
+            in_scc: true,
+            iface_hash: "scc_v1".into(),
+        });
+
+        let mut engine: Engine<Value> = Engine::new();
+        {
+            let mut state = QueryState::of(
+                BTreeMap::from([
+                    ("A".into(), ModuleView { source_hash: "sa1", iface: &iface_a, fns: &[] }),
+                    ("B".into(), ModuleView { source_hash: "sb1", iface: &iface_b, fns: &[] }),
+                ]),
+                &Program::from_functions(Vec::new()),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            );
+            state.items.insert("A".into(), vec!["m:A.".into()]);
+            state.items.insert("B".into(), vec!["m:B.".into()]);
+            let a1 = analyze(&mut engine, &mut state).unwrap();
+            assert_eq!(a1.report.executed, 6, "{a1:?}");
+            assert!(engine.memo(&Query::Input("scc_hash:A".into())).is_some());
+            assert!(engine.memo(&Query::Input("scc_hash:scc_v1".into())).is_none());
+        }
+
+        // Now bump `scc_hash` from `scc_v1` -> `scc_v2` WITHOUT calling `engine.force(...)`:
+        // stable key `scc_hash:A` must update in place and invalidate `m:A.` (with no stale key leak).
+        iface_a.scc_hash = Some("scc_v2".into());
+        iface_b.scc_hash = Some("scc_v2".into());
+        {
+            let mut state2 = QueryState::of(
+                BTreeMap::from([
+                    ("A".into(), ModuleView { source_hash: "sa1", iface: &iface_a, fns: &[] }),
+                    ("B".into(), ModuleView { source_hash: "sb1", iface: &iface_b, fns: &[] }),
+                ]),
+                &Program::from_functions(Vec::new()),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            );
+            state2.items.insert("A".into(), vec!["m:A.".into()]);
+            state2.items.insert("B".into(), vec!["m:B.".into()]);
+            let a2 = analyze(&mut engine, &mut state2).unwrap();
+            assert!(
+                a2.report.executed >= 2 && (a2.cutoff.contains("m:A.") || a2.changed.contains("m:A.")),
+                "changing scc_hash must invalidate and re-evaluate m:A. without force: {a2:?}"
+            );
+            assert_eq!(
+                engine.memo(&Query::Input("scc_hash:A".into())).map(|(v, _, _)| v.clone()),
+                Some(Value::Text("scc_v2".into()))
+            );
+            assert!(engine.memo(&Query::Input("scc_hash:scc_v1".into())).is_none());
+            assert!(engine.memo(&Query::Input("scc_hash:scc_v2".into())).is_none());
+        }
+
+        // Re-running with unchanged `scc_v2` hits memo with 0 re-executions.
+        {
+            let mut state3 = QueryState::of(
+                BTreeMap::from([
+                    ("A".into(), ModuleView { source_hash: "sa1", iface: &iface_a, fns: &[] }),
+                    ("B".into(), ModuleView { source_hash: "sb1", iface: &iface_b, fns: &[] }),
+                ]),
+                &Program::from_functions(Vec::new()),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            );
+            state3.items.insert("A".into(), vec!["m:A.".into()]);
+            state3.items.insert("B".into(), vec!["m:B.".into()]);
+            let a3 = analyze(&mut engine, &mut state3).unwrap();
+            assert_eq!(a3.report.executed, 0, "unchanged scc_v2 must reuse memo: {a3:?}");
+        }
     }
 }

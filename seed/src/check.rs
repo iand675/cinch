@@ -75,6 +75,9 @@ enum ECore {
     LitFold { idx: usize, body: Box<ECore> },
     /// A lexically scoped representation selection (`with (T via Inst) in body`).
     WithRepr { target_key: String, inst: String, body: Box<ECore>, result_ty: Ty },
+    /// Demand-gated AST source span wrapper (`step3_demand.any_core()` only).
+    /// Transparent to lowering (`Core` / `FnDef` / fingerprints are unchanged).
+    At(ast::Span, Box<ECore>),
     /// A deferred integer literal ([`Checker::literal_pends`]): its
     /// constant form is fixed once the literal's type is determined, then
     /// it lowers to `Int` or `ConstBig`.
@@ -532,7 +535,9 @@ impl Checker {
 
 fn free_locals(e: &ECore, bound: &mut Vec<LocalId>, out: &mut Vec<LocalId>) {
     match e {
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => free_locals(body, bound, out),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
+            free_locals(body, bound, out)
+        }
         ECore::Var(l) => {
             if !bound.contains(l) && !out.contains(l) {
                 out.push(*l);
@@ -681,9 +686,21 @@ struct HoistedFn {
 
 /// Administrative naming does not change the returned checked value.
 fn identity_let_value(mut expression: &ECore) -> &ECore {
-    while let ECore::Let(local, value, body) = expression {
-        if !matches!(&**body, ECore::Var(result) if result == local) { break; }
-        expression = value;
+    loop {
+        match expression {
+            ECore::At(_, inner) => expression = inner,
+            ECore::Let(local, value, body) => {
+                let mut b: &ECore = body;
+                while let ECore::At(_, inner) = b {
+                    b = inner;
+                }
+                if !matches!(b, ECore::Var(result) if result == local) {
+                    break;
+                }
+                expression = value;
+            }
+            _ => break,
+        }
     }
     expression
 }
@@ -711,7 +728,9 @@ fn hoist_lambdas(e: &mut ECore, hint: &str, counter: &mut usize, fns: &mut Vec<H
 /// vector (design/rank-n-polymorphism.md section 4).
 fn hoist_lambdas_in(e: &mut ECore, hint: &str, counter: &mut usize, fns: &mut Vec<HoistedFn>, tparams: &[String], scope: &mut Vec<String>) {
     match e {
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => hoist_lambdas_in(body, hint, counter, fns, tparams, scope),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
+            hoist_lambdas_in(body, hint, counter, fns, tparams, scope)
+        }
         ECore::Int(_) | ECore::Wide(_)
         | ECore::ConstBig { .. } | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_)
         | ECore::Lit(_)
@@ -893,7 +912,9 @@ fn note_local(l: LocalId, map: &mut HashMap<LocalId, LocalId>, next: &mut usize)
 
 fn assign_locals(e: &ECore, map: &mut HashMap<LocalId, LocalId>, next: &mut usize) {
     match e {
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => assign_locals(body, map, next),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
+            assign_locals(body, map, next)
+        }
         ECore::Var(l) => note_local(*l, map, next),
         ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Lit(_) | ECore::Bool(_) | ECore::Unit | ECore::Global(..)
         | ECore::Ctor(..) | ECore::Prim(_) | ECore::Foreign(_) | ECore::Hole(_) | ECore::QuoteHole(_) | ECore::IdxPending(_) | ECore::Fault
@@ -1104,6 +1125,7 @@ fn remap_ecore(e: &ECore, r: &Remap) -> ECore {
             body: Box::new(remap_ecore(body, r)),
             result_ty: result_ty.clone(),
         },
+        ECore::At(sp, body) => ECore::At(*sp, Box::new(remap_ecore(body, r))),
         ECore::Var(l) => ECore::Var(m(l)),
         ECore::Int(v) => ECore::Int(*v),
         ECore::Wide(v) => ECore::Wide(*v),
@@ -1298,7 +1320,9 @@ fn def_parts(e: &ECore, parts: &mut CopyParts) {
         ECore::Hole(want) => { parts.wants.insert(*want); }
         ECore::IdxPending(index) => { parts.indices.insert(*index); }
         ECore::Global(g, _) => parts.units.push(g.clone()),
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => def_parts(body, parts),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
+            def_parts(body, parts)
+        }
         ECore::Quote { holes, body, .. } => {
             for h in holes {
                 def_parts(h, parts);
@@ -1380,7 +1404,9 @@ fn def_parts(e: &ECore, parts: &mut CopyParts) {
 /// Replace deferred literal nodes by their resolved constants.
 fn resolve_lit_words(e: &mut ECore, lits: &[ECore]) {
     match e {
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => resolve_lit_words(body, lits),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
+            resolve_lit_words(body, lits)
+        }
         ECore::Lit(i) => *e = lits[*i].clone(),
         ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Bool(_) | ECore::Unit | ECore::Var(_)
         | ECore::Global(..)
@@ -1455,7 +1481,9 @@ fn resolve_lit_words(e: &mut ECore, lits: &[ECore]) {
 /// [`resolve_lit_words`]).
 fn resolve_idx_words(e: &mut ECore, vals: &[ECore]) {
     match e {
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => resolve_idx_words(body, vals),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
+            resolve_idx_words(body, vals)
+        }
         ECore::IdxPending(i) => *e = vals[*i].clone(),
         ECore::Int(_) | ECore::Wide(_)
         | ECore::ConstBig { .. } | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_)
@@ -1618,7 +1646,9 @@ fn fold_blocked(e: &ECore) -> bool {
         | ECore::HandleEvidence { .. }
         | ECore::Perform { .. }
         | ECore::EffCheck(..) => true,
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => fold_blocked(body),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
+            fold_blocked(body)
+        }
         ECore::DictProj(d, ..) | ECore::Proj(d, ..) => fold_blocked(d),
         ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } => {
             args.iter().any(fold_blocked)
@@ -1839,7 +1869,9 @@ impl<'a> LowerCx<'a> {
                 ECore::Var(y) if y == x => Some(self.let_class(*x, v)),
                 _ => self.expr_class(b),
             },
-            ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => self.expr_class(body),
+            ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
+                self.expr_class(body)
+            }
             ECore::Join { rest, .. } => self.expr_class(rest),
             // A jump produces no word here: its destination supplies the
             // surrounding result class, just as in verified Core.
@@ -1986,7 +2018,9 @@ pub(crate) fn row_can_yield(row: &EffRow) -> bool {
 fn ecore_has_ev(e: &ECore) -> bool {
     match e {
         ECore::HandleEvidence { .. } | ECore::Perform { .. } | ECore::EffCheck(..) => true,
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => ecore_has_ev(body),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
+            ecore_has_ev(body)
+        }
         ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _)
         | ECore::BoxGet(d, _) | ECore::BoxClear(d, _) => ecore_has_ev(d),
         ECore::LazyInit(_, v) | ECore::BoxInit(_, v, _) | ECore::RefSet(_, v, _) => ecore_has_ev(v),
@@ -2023,7 +2057,8 @@ fn ecore_uses_poly_ev(e: &ECore, tparams: &[String], poly_defs: &HashMap<GlobalI
         }
         ECore::EffCheck(inner, _)
         | ECore::LitFold { body: inner, .. }
-        | ECore::WithRepr { body: inner, .. } => {
+        | ECore::WithRepr { body: inner, .. }
+        | ECore::At(_, inner) => {
             ecore_uses_poly_ev(inner, tparams, poly_defs, uni)
         }
         ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _)
@@ -2162,6 +2197,7 @@ fn subst_ev_ecore(
             body: Box::new(go(body)),
             result_ty: st(result_ty),
         },
+        ECore::At(sp, body) => ECore::At(*sp, Box::new(go(body))),
         ECore::DictProj(d, i, site, ty) => ECore::DictProj(
             Box::new(go(d)),
             *i,
@@ -2255,7 +2291,8 @@ fn collect_ecore_locals(e: &ECore, out: &mut HashSet<LocalId>) {
         ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _)
         | ECore::BoxGet(d, _) | ECore::BoxClear(d, _) | ECore::EffCheck(d, _)
         | ECore::LitFold { body: d, .. }
-        | ECore::WithRepr { body: d, .. } => collect_ecore_locals(d, out),
+        | ECore::WithRepr { body: d, .. }
+        | ECore::At(_, d) => collect_ecore_locals(d, out),
         ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } | ECore::Perform { args, .. } => {
             for a in args { collect_ecore_locals(a, out); }
         }
@@ -2303,7 +2340,7 @@ fn ecore_node_count_bounded(e: &ECore, limit: usize) -> usize {
         match e {
             ECore::Let(_, v, b) => { go(v, limit, count); go(b, limit, count); }
             ECore::Lam { body, .. } | ECore::PolyIntro { body, .. } | ECore::LitFold { body, .. }
-            | ECore::WithRepr { body, .. } | ECore::LazyInit(_, body) | ECore::BoxInit(_, body, _)
+            | ECore::WithRepr { body, .. } | ECore::At(_, body) | ECore::LazyInit(_, body) | ECore::BoxInit(_, body, _)
             | ECore::RefSet(_, body, _) | ECore::DictProj(body, ..) | ECore::Proj(body, ..)
             | ECore::Demand(body, _) | ECore::BoxGet(body, _) | ECore::BoxClear(body, _)
             | ECore::EffCheck(body, _) => go(body, limit, count),
@@ -2375,7 +2412,7 @@ fn zonk_ecore(e: &mut ECore, uni: &Unifier) {
             zonk_ecore(inner, uni);
             *ty = uni.zonk(ty);
         }
-        ECore::LitFold { body, .. } => zonk_ecore(body, uni),
+        ECore::LitFold { body, .. } | ECore::At(_, body) => zonk_ecore(body, uni),
         ECore::WithRepr { body, result_ty, .. } => {
             zonk_ecore(body, uni);
             *result_ty = uni.zonk(result_ty);
@@ -2470,7 +2507,8 @@ fn max_local_in_ecore(e: &ECore, acc: &mut usize) {
         ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _)
         | ECore::BoxGet(d, _) | ECore::BoxClear(d, _) | ECore::EffCheck(d, _)
         | ECore::LitFold { body: d, .. }
-        | ECore::WithRepr { body: d, .. } => max_local_in_ecore(d, acc),
+        | ECore::WithRepr { body: d, .. }
+        | ECore::At(_, d) => max_local_in_ecore(d, acc),
         ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } | ECore::Perform { args, .. } => {
             for a in args { max_local_in_ecore(a, acc); }
         }
@@ -2905,7 +2943,7 @@ fn materialize_source_calls(captures: &HashMap<GlobalId, SourceCapture>,
             | E::Jump { args: arguments, .. } | E::Perform { args: arguments, .. } => {
                 for argument in arguments { visit(argument, calls); }
             }
-            E::LitFold { body, .. } | E::WithRepr { body, .. } | E::Lam { body, .. } | E::PolyIntro { body, .. }
+            E::LitFold { body, .. } | E::WithRepr { body, .. } | E::At(_, body) | E::Lam { body, .. } | E::PolyIntro { body, .. }
             | E::DictProj(body, ..) | E::Proj(body, ..) | E::EffCheck(body, _)
             | E::Demand(body, _) | E::LazyInit(_, body) | E::BoxInit(_, body, _)
             | E::RefSet(_, body, _) | E::BoxGet(body, _) | E::BoxClear(body, _) => visit(body, calls),
@@ -2936,6 +2974,172 @@ fn materialize_source_calls(captures: &HashMap<GlobalId, SourceCapture>,
     }
     visit(expression, calls);
 }
+enum SpanTree {
+    Node(ast::Span, Vec<SpanTree>),
+    Transparent(ast::Span, Vec<SpanTree>),
+}
+
+impl SpanTree {
+    fn span(&self) -> ast::Span {
+        match self {
+            Self::Node(s, _) | Self::Transparent(s, _) => *s,
+        }
+    }
+    fn child(&self, idx: usize) -> Option<&SpanTree> {
+        match self {
+            Self::Node(_, ch) | Self::Transparent(_, ch) => ch.get(idx),
+        }
+    }
+}
+
+fn build_span_tree(e: &ECore, cx: &LowerCx, cur_sp: ast::Span) -> SpanTree {
+    match e {
+        ECore::At(sp, inner) => build_span_tree(inner, cx, *sp),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => {
+            build_span_tree(body, cx, cur_sp)
+        }
+        ECore::App(f, args) => {
+            if let ECore::Ctor(g, _) = &**f {
+                if let Some((_, cplan)) = cx.ck.niche_ctors.get(g) {
+                    if args.len() == niche_ctor_arity(cplan) {
+                        return SpanTree::Node(
+                            cur_sp,
+                            args.iter().map(|a| build_span_tree(a, cx, cur_sp)).collect(),
+                        );
+                    }
+                }
+            }
+            let mut ch = Vec::with_capacity(args.len() + 1);
+            ch.push(build_span_tree(f, cx, cur_sp));
+            for a in args {
+                ch.push(build_span_tree(a, cx, cur_sp));
+            }
+            SpanTree::Node(cur_sp, ch)
+        }
+        ECore::Let(_, v, body) => SpanTree::Transparent(
+            cur_sp,
+            vec![
+                build_span_tree(v, cx, cur_sp),
+                build_span_tree(body, cx, cur_sp),
+            ],
+        ),
+        ECore::Join { body, rest, .. } => SpanTree::Transparent(
+            cur_sp,
+            vec![
+                build_span_tree(rest, cx, cur_sp),
+                build_span_tree(body, cx, cur_sp),
+            ],
+        ),
+        ECore::Jump { args, .. } | ECore::MkClos { env: args, .. } => SpanTree::Node(
+            cur_sp,
+            args.iter().map(|a| build_span_tree(a, cx, cur_sp)).collect(),
+        ),
+        ECore::If(c, t, f) => SpanTree::Node(
+            cur_sp,
+            vec![
+                build_span_tree(c, cx, cur_sp),
+                build_span_tree(&t.body, cx, cur_sp),
+                build_span_tree(&f.body, cx, cur_sp),
+            ],
+        ),
+        ECore::Case { scrut, alts } => {
+            let mut ch = Vec::with_capacity(alts.len() + 1);
+            ch.push(build_span_tree(scrut, cx, cur_sp));
+            for a in alts {
+                ch.push(build_span_tree(&a.body, cx, cur_sp));
+            }
+            SpanTree::Node(cur_sp, ch)
+        }
+        ECore::Proj(d, ..)
+        | ECore::BoxGet(d, _)
+        | ECore::Demand(d, _)
+        | ECore::RefSet(_, d, _)
+        | ECore::BoxInit(_, d, _)
+        | ECore::LazyInit(_, d) => SpanTree::Node(cur_sp, vec![build_span_tree(d, cx, cur_sp)]),
+        ECore::EffCheck(inner, _) => {
+            SpanTree::Transparent(cur_sp, vec![build_span_tree(inner, cx, cur_sp)])
+        }
+        _ => SpanTree::Node(cur_sp, Vec::new()),
+    }
+}
+
+fn flatten_spans_for_core_facts(
+    c: &crate::core::Core,
+    st: Option<&SpanTree>,
+    fallback: ast::Span,
+    out: &mut Vec<ast::Span>,
+) {
+    use crate::core::Core;
+    let sp = st.map_or(fallback, SpanTree::span);
+    match c {
+        Core::Let(_, _, rhs, body) => {
+            flatten_spans_for_core_facts(rhs, st.and_then(|t| t.child(0)), sp, out);
+            flatten_spans_for_core_facts(body, st.and_then(|t| t.child(1)), sp, out);
+        }
+        Core::Dup(_, _, body) | Core::Drop(_, _, body) => {
+            flatten_spans_for_core_facts(body, st, sp, out);
+        }
+        Core::Release(rel) => {
+            flatten_spans_for_core_facts(&rel.body, st, sp, out);
+        }
+        Core::Join { body, rest, .. } => {
+            flatten_spans_for_core_facts(rest, st.and_then(|t| t.child(0)), sp, out);
+            flatten_spans_for_core_facts(body, st.and_then(|t| t.child(1)), sp, out);
+        }
+        Core::Jump { args, .. } => {
+            out.push(sp);
+            for (i, a) in args.iter().enumerate() {
+                flatten_spans_for_core_facts(a, st.and_then(|t| t.child(i)), sp, out);
+            }
+        }
+        Core::Reuse { args, .. } => {
+            out.push(sp);
+            for (i, a) in args.iter().enumerate() {
+                flatten_spans_for_core_facts(a, st.and_then(|t| t.child(i)), sp, out);
+            }
+        }
+        Core::Proj(base, _)
+        | Core::ClosureEnv { closure: base, .. }
+        | Core::BoxGet(base, _)
+        | Core::Demand(base, _)
+        | Core::RefSet(_, base, _)
+        | Core::BoxInit(_, base, _)
+        | Core::LazyInit(_, base) => {
+            out.push(sp);
+            flatten_spans_for_core_facts(base, st.and_then(|t| t.child(0)), sp, out);
+        }
+        Core::Lam { env, .. } => {
+            out.push(sp);
+            for (i, e) in env.iter().enumerate() {
+                flatten_spans_for_core_facts(e, st.and_then(|t| t.child(i)), sp, out);
+            }
+        }
+        Core::App(head, args) => {
+            out.push(sp);
+            flatten_spans_for_core_facts(head, st.and_then(|t| t.child(0)), sp, out);
+            for (i, a) in args.iter().enumerate() {
+                flatten_spans_for_core_facts(a, st.and_then(|t| t.child(i + 1)), sp, out);
+            }
+        }
+        Core::If(cond, t, f) => {
+            out.push(sp);
+            flatten_spans_for_core_facts(cond, st.and_then(|t| t.child(0)), sp, out);
+            flatten_spans_for_core_facts(&t.body, st.and_then(|t| t.child(1)), sp, out);
+            flatten_spans_for_core_facts(&f.body, st.and_then(|t| t.child(2)), sp, out);
+        }
+        Core::Case { scrut, alts } => {
+            out.push(sp);
+            flatten_spans_for_core_facts(scrut, st.and_then(|t| t.child(0)), sp, out);
+            for (i, a) in alts.iter().enumerate() {
+                flatten_spans_for_core_facts(&a.body, st.and_then(|t| t.child(i + 1)), sp, out);
+            }
+        }
+        _ => {
+            out.push(sp);
+        }
+    }
+}
+
 fn finalize_fn(
     id: GlobalId,
     params: Vec<LocalId>,
@@ -2958,8 +3162,27 @@ fn finalize_fn(
     for (i, c) in param_classes.iter().enumerate() {
         cx.inferred.borrow_mut().insert(LocalId(i), *c);
     }
+    let span_tree = if cx.ck.step3_demand.any_core() {
+        let def_sp = cx
+            .ck
+            .core_fn_def_spans
+            .get(id.0.as_str())
+            .copied()
+            .unwrap_or_else(|| ast::Span::new(1, 1));
+        Some((def_sp, build_span_tree(&body, cx, def_sp)))
+    } else {
+        None
+    };
     let body = lower(&body, cx);
     cx.finish()?;
+    if let Some((def_sp, ref tree)) = span_tree {
+        let mut per_eid = Vec::new();
+        flatten_spans_for_core_facts(&body, Some(tree), def_sp, &mut per_eid);
+        cx.ck
+            .core_fn_spans
+            .borrow_mut()
+            .insert(id.0.to_string(), per_eid);
+    }
     let mut hints = hints;
     if has_ev && hints.inline != Some(crate::core::InlineHint::Never) {
         hints.inline = Some(crate::core::InlineHint::Never);
@@ -4073,7 +4296,9 @@ fn lower_ev(
             }
             core
         }
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => lower_ev(body, cx, next_id, bubble),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
+            lower_ev(body, cx, next_id, bubble)
+        }
         ECore::DictProj(d, i, site, ty) => {
             let dc = cx.expr_class(d).unwrap_or(Class::Obj);
             let dl = fresh(next_id);
@@ -4228,7 +4453,9 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
             bytes: bytes.clone(),
         },
         ECore::ConstSym(s) => C::ConstSym(s.clone()),
-        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } => low(body),
+        ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
+            low(body)
+        }
         ECore::Lit(_) => {
             unreachable!("deferred literals are resolved before lowering")
         }
@@ -6844,6 +7071,10 @@ struct Checker {
     instance_searches: RefCell<Vec<(String, String, String)>>,
     /// The declaration whose check is running, for the rows above.
     current_declaration: String,
+    /// Active function symbol (`Module.fn`) during `check_equations`, used when `record_call_spans_demand` is true.
+    current_check_fn: String,
+    record_call_spans_demand: bool,
+    meta_call_spans: RefCell<HashMap<(String, String), std::collections::VecDeque<ast::Span>>>,
     scoped_type_env: RefCell<Vec<Env>>,
     /// Checked source-header value binders, before runtime locals exist.
     /// Captured references use their authoritative Env path instead.
@@ -7056,6 +7287,14 @@ struct Checker {
     law_rows: Vec<crate::core::LawRow>,
     /// Explicit-state temporal machines (`machine Name ...`) awaiting exploration.
     pending_machines: Vec<(String, ast::MachineDecl)>,
+    /// Lean-style `#[invariant(M)]` checks: `(fn_mod, fn_name, machine_name, fn_term, span)`.
+    pending_machine_invariants: Vec<(String, String, String, ast::Term, ast::Span)>,
+    /// Lean-style `#[liveness(M)]` checks: `(fn_mod, fn_name, machine_name, fn_term, span)`.
+    pending_machine_liveness: Vec<(String, String, String, ast::Term, ast::Span)>,
+    /// Lean-style `#[refines(Spec)]` checks: `(fn_mod, fn_name, abstract_machine, view_term, measure_opt, span)`.
+    pending_machine_refines: Vec<(String, String, String, ast::Term, Option<ast::Term>, ast::Span)>,
+    /// Machines marked `#[critical]` (uncapped exploration enforced unconditionally).
+    critical_machines: HashSet<String>,
     /// Schema compatibility evidence from checked upgrades, for the
     /// module's interface (runtime evolution specification section 11),
     /// keyed by module.
@@ -7183,6 +7422,41 @@ struct Checker {
     /// M1.2c: callees invoked inside cancellable scopes (`spawn`/`with-background`/`timeout`/`race`)
     /// checked post-propagation against `reaches_uncancellable_diverges`: `(span, callee_id, scope_kind)`.
     cancellable_scope_callees: Vec<(ast::Span, String, &'static str)>,
+    /// M1.3a: relational metaprogramming collected declarations, tables, sinks, and provenance.
+    meta_state: crate::meta_driver::MetaState,
+    /// M1.3b: v11 per-module exported meta payloads & Step 3 lemma/proof/call-summary facts.
+    meta_exported_schemas: HashMap<String, Vec<crate::interface::MetaSchemaExport>>,
+    meta_exported_facts: HashMap<String, Vec<crate::interface::MetaFactExport>>,
+    meta_exported_rules: HashMap<String, Vec<crate::interface::MetaRuleExport>>,
+    meta_open_variants: HashMap<String, Vec<crate::interface::OpenVariantExport>>,
+    meta_call_summaries: HashMap<String, crate::interface::CallSummaryExport>,
+    meta_opt_hints_pending: Vec<crate::meta_driver::AppliedOptHint>,
+    lemma_records: HashMap<String, Vec<(String, String, bool, bool, String, ast::Span)>>,
+    proof_records: HashMap<String, Vec<(String, String, bool, String, ast::Span)>>,
+    /// M1.3c Area 1: demand-driven Step 3 extraction & elab-info recording.
+    elab_info_enabled: bool,
+    elab_info_records: Vec<crate::core_facts::ElabInfoRecord>,
+    step3_demand: crate::core_facts::Step3Demand,
+    core_fn_def_spans: HashMap<String, ast::Span>,
+    core_fn_spans: std::cell::RefCell<HashMap<String, Vec<ast::Span>>>,
+    /// M1.3c Area 4: open data scope registry & world-scope enforcement.
+    open_type_scopes: HashMap<String, crate::ast::OpenScope>,
+    static_open_ctors: HashSet<(String, String)>,
+    in_world_root_scope: bool,
+    used_world_meta_in_sig: bool,
+    allow_world_root_scope: bool,
+    open_world_ctors_meta: std::collections::BTreeMap<String, crate::core::OpenWorldCtorMeta>,
+    open_world_sealed_defs: Vec<crate::core::OpenWorldCtorMeta>,
+    open_world_seal_module: Option<String>,
+    /// M1.3c Area 3: `#[rewrite]` annotations and auto-harvested `signature` laws.
+    pending_rewrite_attrs: Vec<(String, String, Option<String>, ast::Span)>,
+    pending_law_rewrites: Vec<crate::core::RewriteRule>,
+    /// M1.3c Area 2: named instance method ASTs for parameterized `meta` modules.
+    named_instance_methods: HashMap<String, HashMap<String, (Vec<String>, ast::Term)>>,
+    ifds_dataflow_specs: Vec<crate::meta_dataflow::DataflowInstanceSpec>,
+    dep_flow_summaries: HashMap<String, Vec<crate::interface::FlowEdgeExport>>,
+    /// M1.3c R2: deferred `GuardMutation`/`NegativeMutation` `compiler/Test` entries executed post-Step-3/4.
+    pending_negative_tests: Vec<(String, String, String, ast::Span)>,
 }
 
 /// A `generate do` block collected for compile-time execution (staging).
@@ -7696,6 +7970,9 @@ impl Checker {
             record_instance_searches: false,
             instance_searches: RefCell::new(Vec::new()),
             current_declaration: String::new(),
+            current_check_fn: String::new(),
+            record_call_spans_demand: false,
+            meta_call_spans: RefCell::new(HashMap::new()),
             scoped_type_env: RefCell::new(Vec::new()),
             index_carriers: RefCell::new(Vec::new()),
             index_lambda_binders: RefCell::new(Vec::new()),
@@ -7782,6 +8059,10 @@ impl Checker {
             pres_obligations: Vec::new(),
             law_rows: Vec::new(),
             pending_machines: Vec::new(),
+            pending_machine_invariants: Vec::new(),
+            pending_machine_liveness: Vec::new(),
+            pending_machine_refines: Vec::new(),
+            critical_machines: HashSet::new(),
             upgrade_evidence: Vec::new(),
             hotpatch_entries: Vec::new(),
             rewrites: Vec::new(),
@@ -7827,6 +8108,34 @@ impl Checker {
             runtime_refs_dirty: false,
             entry_modules: HashSet::new(),
             cancellable_scope_callees: Vec::new(),
+            meta_state: crate::meta_driver::MetaState::default(),
+            meta_exported_schemas: HashMap::new(),
+            meta_exported_facts: HashMap::new(),
+            meta_exported_rules: HashMap::new(),
+            meta_open_variants: HashMap::new(),
+            meta_call_summaries: HashMap::new(),
+            meta_opt_hints_pending: Vec::new(),
+            lemma_records: HashMap::new(),
+            proof_records: HashMap::new(),
+            elab_info_enabled: false,
+            elab_info_records: Vec::new(),
+            step3_demand: crate::core_facts::Step3Demand::default(),
+            core_fn_def_spans: HashMap::new(),
+            core_fn_spans: std::cell::RefCell::new(HashMap::new()),
+            open_type_scopes: HashMap::new(),
+            static_open_ctors: HashSet::new(),
+            in_world_root_scope: false,
+            used_world_meta_in_sig: false,
+            allow_world_root_scope: true,
+            open_world_ctors_meta: std::collections::BTreeMap::new(),
+            open_world_sealed_defs: Vec::new(),
+            open_world_seal_module: None,
+            pending_rewrite_attrs: Vec::new(),
+            pending_law_rewrites: Vec::new(),
+            named_instance_methods: HashMap::new(),
+            ifds_dataflow_specs: Vec::new(),
+            dep_flow_summaries: HashMap::new(),
+            pending_negative_tests: Vec::new(),
         }
     }
 
@@ -10993,7 +11302,7 @@ impl Checker {
                     }
                 }
             }
-            ECore::WithRepr { body, .. } => {
+            ECore::WithRepr { body, .. } | ECore::At(_, body) => {
                 self.fold_pass(body, unit, fold);
             }
             ECore::Int(_) | ECore::Wide(_)
@@ -11474,6 +11783,31 @@ impl Checker {
                 .declared_surface_names
                 .get(module)
                 .is_some_and(|names| names.contains(name))
+            || self
+                .meta_state
+                .attr_defs
+                .values()
+                .any(|a| a.module == module && a.name == name)
+            || self
+                .meta_state
+                .tables
+                .iter()
+                .any(|(m, _, n, _, _)| m == module && n.text == name)
+            || self
+                .meta_state
+                .lattices
+                .iter()
+                .any(|(m, _, n, _, _, _)| m == module && n.text == name)
+            || self
+                .meta_state
+                .rules
+                .iter()
+                .any(|r| r.module == module && r.name == name)
+            || self
+                .meta_state
+                .snapshots
+                .iter()
+                .any(|s| s.module == module && s.name == name)
             || self
                 .qualified_type_aliases
                 .contains_key(&(module.to_string(), name.to_string()));
@@ -12059,6 +12393,17 @@ impl Checker {
     }
 
     fn record_editor_reference(&self, span: ast::Span, kind: ast::RefKind, owner: &str, name: &str) {
+        if self.record_call_spans_demand
+            && matches!(kind, ast::RefKind::Value)
+            && crate::lexer::expansion_of(span).is_none()
+            && !self.current_check_fn.is_empty()
+        {
+            self.meta_call_spans
+                .borrow_mut()
+                .entry((self.current_check_fn.clone(), format!("{owner}.{name}")))
+                .or_default()
+                .push_back(span);
+        }
         if !self.editor_modules.contains(&self.current_module)
             || crate::lexer::expansion_of(span).is_some()
         {
@@ -12935,12 +13280,36 @@ impl Checker {
     }
 
 
+    fn check_symbol_not_hidden(
+        &self,
+        def_module: &str,
+        name: &str,
+        kind_label: &str,
+        span: ast::Span,
+    ) -> Result<()> {
+        if let Some(hidden) =
+            self.meta_state
+                .is_symbol_hidden_resolved(&self.current_module, def_module, name)
+        {
+            return Err(Error::at(
+                span,
+                format!(
+                    "E-META-HIDDEN-SYMBOL: {kind_label} `{name}` is hidden in `{}`: {} ({})",
+                    self.current_module, hidden.reason, hidden.trace_summary
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     fn resolve_var(&self, p: &ast::VarPath, span: ast::Span) -> Result<ValueInfo> {
         if let Some(binding) = p.name.declaration_binding() {
             let key = self.declaration_bindings.get(&(binding.clone(), ast::RefKind::Value))
                 .ok_or_else(|| Error::at(span, "owned syntax value is not bound by this declaration group"))?;
-            return self.qualified.get(key).cloned()
-                .ok_or_else(|| Error::at(span, "owned syntax value is not available"));
+            let value = self.qualified.get(key).cloned()
+                .ok_or_else(|| Error::at(span, "owned syntax value is not available"))?;
+            self.check_symbol_not_hidden(&value.module, &value.name, "symbol", span)?;
+            return Ok(value);
         }
         if p.name.local_binding().is_some() {
             return Err(Error::at(span, format!("captured local `{}` is not in scope", p.name.text)));
@@ -12949,13 +13318,16 @@ impl Checker {
             if binding.kind() != ast::RefKind::Value {
                 return Err(Error::at(span, "a resolved type is not a value name"));
             }
-            return self.qualified.get(&(binding.module().into(), binding.name().into())).cloned()
-                .ok_or_else(|| Error::at(span, "resolved syntax value is no longer available"));
+            let value = self.qualified.get(&(binding.module().into(), binding.name().into())).cloned()
+                .ok_or_else(|| Error::at(span, "resolved syntax value is no longer available"))?;
+            self.check_symbol_not_hidden(&value.module, &value.name, "symbol", span)?;
+            return Ok(value);
         }
         if let Some(scope) = p.name.scoped_reference() {
             let value = self.scoped_values(scope).into_iter().next().ok_or_else(|| Error::at(span,
                 format!("unknown name {} (not bound in captured source scope {})",
                     p.quals.iter().map(|q| q.text.as_str()).chain(std::iter::once(p.name.text.as_str())).collect::<Vec<_>>().join("/"), scope.origin())))?;
+            self.check_symbol_not_hidden(&value.module, &value.name, "symbol", span)?;
             if self.record_quote_bindings { p.name.record_binding(ast::RefKind::Value, &value.module, &value.name); }
             return Ok(value);
         }
@@ -12975,6 +13347,18 @@ impl Checker {
             self.lookup_value(Some(&q), &p.name.text)
                 .map_err(|e| Error::at(span, e.message))
         }?;
+        if let Some(hidden) =
+            self.meta_state
+                .is_symbol_hidden_resolved(&self.current_module, &value.module, &value.name)
+        {
+            return Err(Error::at(
+                span,
+                format!(
+                    "E-META-HIDDEN-SYMBOL: symbol `{}` is hidden in `{}`: {} ({})",
+                    p.name.text, self.current_module, hidden.reason, hidden.trace_summary
+                ),
+            ));
+        }
         if self.record_quote_bindings {
             p.name.record_binding(ast::RefKind::Value, &value.module, &value.name);
         }
@@ -12985,19 +13369,25 @@ impl Checker {
         if let Some(binding) = p.segments.last().and_then(|name| name.declaration_binding()) {
             let key = self.declaration_bindings.get(&(binding.clone(), ast::RefKind::Value))
                 .ok_or_else(|| Error::at(span, "owned syntax constructor is not bound by this declaration group"))?;
-            return self.qualified.get(key).cloned()
-                .ok_or_else(|| Error::at(span, "owned syntax constructor is not available"));
+            let value = self.qualified.get(key).cloned()
+                .ok_or_else(|| Error::at(span, "owned syntax constructor is not available"))?;
+            self.check_symbol_not_hidden(&value.module, &value.name, "constructor", span)?;
+            return Ok(value);
         }
         if let Some(binding) = p.segments.last().and_then(|n| n.resolved_binding()) {
             if binding.kind() != ast::RefKind::Value {
                 return Err(Error::at(span, "a resolved type is not a constructor name"));
             }
-            return self.qualified.get(&(binding.module().into(), binding.name().into())).cloned()
-                .ok_or_else(|| Error::at(span, "resolved syntax constructor is no longer available"));
+            let value = self.qualified.get(&(binding.module().into(), binding.name().into())).cloned()
+                .ok_or_else(|| Error::at(span, "resolved syntax constructor is no longer available"))?;
+            self.check_symbol_not_hidden(&value.module, &value.name, "constructor", span)?;
+            return Ok(value);
         }
         if let Some(scope) = p.segments.last().and_then(|name| name.scoped_reference()) {
-            return self.scoped_values(scope).into_iter().next().ok_or_else(|| Error::at(span,
-                format!("unknown constructor {} (not bound in captured source scope {})", p.parts().join("/"), scope.origin())));
+            let value = self.scoped_values(scope).into_iter().next().ok_or_else(|| Error::at(span,
+                format!("unknown constructor {} (not bound in captured source scope {})", p.parts().join("/"), scope.origin())))?;
+            self.check_symbol_not_hidden(&value.module, &value.name, "constructor", span)?;
+            return Ok(value);
         }
         let parts = p.parts();
         let (module, name) = match parts.as_slice() {
@@ -13033,6 +13423,18 @@ impl Checker {
             }
             _ => return Err(Error::at(span, "an empty constructor path names no constructor")),
         };
+        if let Some(hidden) =
+            self.meta_state
+                .is_symbol_hidden_resolved(&self.current_module, &module, &name)
+        {
+            return Err(Error::at(
+                span,
+                format!(
+                    "E-META-HIDDEN-SYMBOL: constructor `{name}` is hidden in `{}`: {} ({})",
+                    self.current_module, hidden.reason, hidden.trace_summary
+                ),
+            ));
+        }
         let mut v = self
             .qualified
             .get(&(module.clone(), name.clone()))
@@ -13782,6 +14184,9 @@ impl Checker {
                 // those spellings. Explicit index-lambda variables keep the
                 // existing variable rule for named observations.
                 if !args.is_empty() {
+                    if n.source_spelling() == "meta-count" && args.len() == 1 {
+                        return self.conv_meta_count_idx(args[0], expected, span);
+                    }
                     if n.source_spelling() == "force"
                         && args.len() == 1
                         && !vars.contains(&n.text)
@@ -14677,6 +15082,19 @@ impl Checker {
             },
             _ => return Ok(None),
         };
+        if matches!(head, ast::Type::Var(..)) && name.source_spelling() == "meta-count" && args.len() == 1 {
+            if let Some(tname) = Self::extract_ast_type_head_name(args[0]) {
+                if self.is_world_open_type_name(&tname) && !self.in_world_root_scope {
+                    return Err(Error::at(
+                        ty.span(),
+                        format!(
+                            "E-META-WORLD-IN-PACKAGE: `meta-count {tname}` over `world`-scoped open data is restricted to Step-4 `world` modules/rules and cannot appear in package modules or exported `.cpk` signatures"
+                        ),
+                    ));
+                }
+            }
+            return Ok(Some(Ty::Nat));
+        }
         if matches!(head, ast::Type::Var(..))
             && name.source_spelling() == "force"
             && args.len() == 1
@@ -15167,6 +15585,313 @@ impl Checker {
         Ok((carrier, lhs, rhs))
     }
 
+    pub(crate) fn extract_ast_type_head_name(ty: &ast::Type) -> Option<String> {
+        let mut cur = ty;
+        while let ast::Type::App(f, _, _) = cur {
+            cur = f;
+        }
+        match cur {
+            ast::Type::Con(p, _) => Some(p.parts().join("/")),
+            ast::Type::Var(n, _) => Some(n.text.clone()),
+            ast::Type::StrLit(s, _) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    fn is_world_open_type_name(&self, name: &str) -> bool {
+        if name.starts_with("world/") {
+            return true;
+        }
+        if self.open_type_scopes.get(name) == Some(&crate::ast::OpenScope::World) {
+            return true;
+        }
+        let short = name.rsplit('/').next().unwrap_or(name).rsplit('.').next().unwrap_or(name);
+        let parts: Vec<&str> = name.split(['/', '.']).collect();
+        if let Ok(tk) = self.lookup_type(&parts).or_else(|_| self.lookup_type(&[short])) {
+            if self.open_type_scopes.get(&tk.identity) == Some(&crate::ast::OpenScope::World) {
+                return true;
+            }
+        }
+        if self.open_type_scopes.get(short) == Some(&crate::ast::OpenScope::World) {
+            return true;
+        }
+        if !self.current_module.is_empty()
+            && self
+                .open_type_scopes
+                .get(&format!("{}.{}", self.current_module, short))
+                == Some(&crate::ast::OpenScope::World)
+        {
+            return true;
+        }
+        if let Some(tk) = self.known_type(name).or_else(|| self.known_type(short)) {
+            if self.open_type_scopes.get(&tk.identity) == Some(&crate::ast::OpenScope::World) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn conv_meta_count_idx(
+        &self,
+        ty: &ast::Type,
+        expected: Option<&Ty>,
+        span: ast::Span,
+    ) -> Result<ITerm> {
+        if let Some(exp) = expected {
+            let exp_z = self.uni.zonk(exp);
+            if !matches!(exp_z, Ty::Nat | Ty::Int | Ty::Meta(_)) {
+                return Err(Error::at(
+                    span,
+                    format!("`meta-count` produces a `Nat` cardinality, not `{exp_z}`"),
+                ));
+            }
+        }
+        let Some(name) = Self::extract_ast_type_head_name(ty) else {
+            return Err(Error::at(span, "`meta-count` expects a data type name"));
+        };
+        if self.is_world_open_type_name(&name) && !self.in_world_root_scope {
+            return Err(Error::at(
+                span,
+                format!(
+                    "E-META-WORLD-IN-PACKAGE: `meta-count {name}` over `world`-scoped open data is restricted to Step-4 `world` modules/rules and cannot appear in package modules or exported `.cpk` signatures"
+                ),
+            ));
+        }
+        let short = name.rsplit('/').next().unwrap_or(&name).rsplit('.').next().unwrap_or(&name);
+        let parts: Vec<&str> = name.split(['/', '.']).collect();
+        let resolved_tk = self
+            .lookup_type(&parts)
+            .or_else(|_| self.lookup_type(&[short]))
+            .ok()
+            .or_else(|| self.known_type(&name).or_else(|| self.known_type(short)).cloned());
+
+        let mut count: Option<usize> = None;
+        if let Some(ref tk) = resolved_tk {
+            let mut seen_ctors: HashSet<String> =
+                tk.ctors.iter().map(|(cn, _)| cn.clone()).collect();
+            for ov in self.meta_open_variants.values().flatten() {
+                if ov.type_identity == tk.identity {
+                    seen_ctors.insert(ov.ctor_name.clone());
+                }
+            }
+            if let Some(ref scx) = self.fold_scx {
+                for dep in &scx.world_ifaces {
+                    for ov in &dep.open_variants {
+                        if ov.type_identity == tk.identity {
+                            seen_ctors.insert(ov.ctor_name.clone());
+                        }
+                    }
+                }
+            }
+            count = Some(seen_ctors.len());
+        }
+        if count.is_none() {
+            let mut seen_ctors: HashSet<(String, String)> = HashSet::new();
+            for ov in self.meta_open_variants.values().flatten() {
+                let id_short = ov.type_identity.rsplit('.').next().unwrap_or(&ov.type_identity);
+                if ov.type_identity == name
+                    || id_short == short
+                    || ov.type_identity == format!("{}.{short}", self.current_module)
+                {
+                    seen_ctors.insert((ov.type_identity.clone(), ov.ctor_name.clone()));
+                }
+            }
+            if let Some(ref scx) = self.fold_scx {
+                for dep in &scx.world_ifaces {
+                    for ov in &dep.open_variants {
+                        let id_short = ov.type_identity.rsplit('.').next().unwrap_or(&ov.type_identity);
+                        if ov.type_identity == name
+                            || id_short == short
+                            || ov.type_identity == format!("{}.{short}", self.current_module)
+                        {
+                            seen_ctors.insert((ov.type_identity.clone(), ov.ctor_name.clone()));
+                        }
+                    }
+                }
+            }
+            if !seen_ctors.is_empty() {
+                count = Some(seen_ctors.len());
+            }
+        }
+        if count.is_none() {
+            let user_cur = format!("user/{}/{short}", self.current_module);
+            let pkg_name = format!("package/{short}");
+            let world_name = format!("world/{short}");
+            // Exact canonical match first, then scoped / short table match in `last_tables`.
+            if let Some(rows) = self
+                .meta_state
+                .last_tables
+                .get(&name)
+                .or_else(|| self.meta_state.last_tables.get(&user_cur))
+                .or_else(|| self.meta_state.last_tables.get(&pkg_name))
+                .or_else(|| self.meta_state.last_tables.get(&world_name))
+            {
+                count = Some(rows.len());
+            } else {
+                for (tbl, rows) in &self.meta_state.last_tables {
+                    let tbl_short = tbl.rsplit('/').next().unwrap_or(tbl.as_str());
+                    if tbl_short == short {
+                        count = Some(rows.len());
+                        break;
+                    }
+                }
+            }
+        }
+        if count.is_none() {
+            let fact_cnt = self
+                .meta_state
+                .facts
+                .iter()
+                .filter(|f| {
+                    let tbl_s = f.table.path.parts().join("/");
+                    let ft_short = tbl_s.rsplit('/').next().unwrap_or(tbl_s.as_str());
+                    tbl_s == name
+                        || tbl_s == format!("package/{short}")
+                        || tbl_s == format!("world/{short}")
+                        || ft_short == short
+                })
+                .count();
+            if fact_cnt > 0 {
+                count = Some(fact_cnt);
+            }
+        }
+        if count.is_none() {
+            if let Some(vs) = self
+                .meta_state
+                .open_variants
+                .get(&name)
+                .or_else(|| self.meta_state.open_variants.get(short))
+            {
+                count = Some(vs.len());
+            }
+        }
+        let n = count.unwrap_or(0);
+        Ok(ITerm::Num(n.to_string().into()))
+    }
+
+    fn conv_meta_witness_prop(
+        &self,
+        head_kw: &str,
+        args: &[&ast::Type],
+        span: ast::Span,
+    ) -> Result<PTerm> {
+        let mut flat: Vec<&ast::Type> = Vec::new();
+        if args.len() == 1 {
+            let mut cur = args[0];
+            while let ast::Type::App(f, a, _) = cur {
+                flat.push(a);
+                cur = f;
+            }
+            flat.push(cur);
+            flat.reverse();
+        } else {
+            flat.extend_from_slice(args);
+        }
+        let table_name = flat
+            .first()
+            .and_then(|t| Self::extract_ast_type_head_name(t))
+            .unwrap_or_default();
+        let mut arg_strs: Vec<String> = Vec::new();
+        for a in flat.iter().skip(1) {
+            if let Some(s) = Self::extract_ast_type_head_name(a) {
+                arg_strs.push(s);
+            } else if let ast::Type::Num(n, _) = a {
+                arg_strs.push(n.clone());
+            }
+        }
+        let touches_world = table_name.starts_with("world/")
+            || self.is_world_open_type_name(&table_name)
+            || arg_strs.iter().any(|a| self.is_world_open_type_name(a));
+        if touches_world && !self.in_world_root_scope {
+            return Err(Error::at(
+                span,
+                format!(
+                    "E-META-WORLD-IN-PACKAGE: `{head_kw}` over `world/...` is restricted strictly to Step-4 `world` modules/rules and is forbidden in package modules or exported `.cpk` signatures"
+                ),
+            ));
+        }
+
+        let short_tbl = table_name.rsplit('/').next().unwrap_or(&table_name);
+        let mut found_table = false;
+        let mut matched = false;
+        for (tbl, rows) in &self.meta_state.last_tables {
+            let tbl_short = tbl.rsplit('/').next().unwrap_or(tbl.as_str());
+            if tbl == &table_name
+                || tbl == &format!("package/{table_name}")
+                || tbl == &format!("world/{table_name}")
+                || tbl == &format!("user/{}/{table_name}", self.current_module)
+                || tbl_short == short_tbl
+            {
+                found_table = true;
+                if arg_strs.is_empty() {
+                    if !rows.is_empty() {
+                        matched = true;
+                        break;
+                    }
+                } else {
+                    for row in rows {
+                        let fits = arg_strs.iter().enumerate().all(|(i, want)| {
+                            row.get(i).is_some_and(|cell| {
+                                cell.as_str_like().is_some_and(|s| s == want)
+                                    || format!("{cell:?}") == *want
+                            })
+                        });
+                        if fits {
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if matched {
+                    break;
+                }
+            }
+        }
+        if !matched && !found_table {
+            for fact in &self.meta_state.facts {
+                let tbl_s = fact.table.path.parts().join("/");
+                let ft_short = tbl_s.rsplit('/').next().unwrap_or(tbl_s.as_str());
+                if tbl_s == table_name
+                    || tbl_s == format!("package/{table_name}")
+                    || tbl_s == format!("world/{table_name}")
+                    || ft_short == short_tbl
+                {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        Ok(PTerm::Lit(matched))
+    }
+
+    pub(crate) fn record_elab_info(
+        &mut self,
+        env: &Env,
+        span: ast::Span,
+        expected_ty: Option<&Ty>,
+        inferred_ty: &Ty,
+        goal_before: Option<String>,
+        goal_after: Option<String>,
+    ) {
+        if !self.elab_info_enabled {
+            return;
+        }
+        let local_ctx: Vec<(String, String)> = env
+            .locals
+            .iter()
+            .map(|(n, _, sc)| (n.clone(), format!("{}", self.uni.zonk(&sc.ty))))
+            .collect();
+        self.elab_info_records.push(crate::core_facts::ElabInfoRecord {
+            span,
+            module: self.current_module.clone(),
+            expected_ty: expected_ty.map(|t| format!("{}", self.uni.zonk(t))),
+            inferred_ty: format!("{}", self.uni.zonk(inferred_ty)),
+            goal_before,
+            goal_after,
+            local_ctx,
+        });
+    }
+
     fn proposition_indices(&self, left: &ast::Type, right: &ast::Type, vars: &[String], numeric_order: bool) -> Result<(ITerm, ITerm)> {
         let (_, lhs, rhs) = self.proposition_indices_with_carrier(left, right, vars, numeric_order)?;
         Ok((lhs, rhs))
@@ -15231,6 +15956,9 @@ impl Checker {
         let head = cur;
         let span = ty.span();
         match head {
+            ast::Type::Var(n, _) if matches!(n.source_spelling(), "meta-witness" | "meta-cell") && !args.is_empty() => {
+                return self.conv_meta_witness_prop(n.source_spelling(), &args, span);
+            }
             ast::Type::Var(op, _) if args.len() == 2 && (op.text == "&&" || op.text == "||" || op.text == "==>" || op.text == "<->") => {
                 let a = self.conv_prop(args[0], vars)?;
                 let b = self.conv_prop(args[1], vars)?;
@@ -16161,6 +16889,12 @@ impl Checker {
             _ => None,
         };
         match head_name.as_deref() {
+            Some("meta-count") if args.len() == 1 => {
+                return Ok(Ty::Idx(Box::new(self.conv_idx(ty, vars, &Ty::Nat)?)));
+            }
+            Some("meta-witness" | "meta-cell") if !args.is_empty() => {
+                return Ok(Ty::Prp(Box::new(self.conv_prop(ty, vars)?)));
+            }
             Some("<" | "<=" | ">" | ">=" | "==" | "=" | "/=" | "!=") => {
                 return Ok(Ty::Prp(Box::new(self.conv_prop(ty, vars)?)));
             }
@@ -17977,7 +18711,7 @@ impl Checker {
 
     fn is_in_scope_type_level_value(&self, name: &ast::Name, in_idx: bool) -> bool {
         let s = name.text.as_str();
-        if s == "_" || s == "length" || s == "toNat" {
+        if s == "_" || s == "length" || s == "toNat" || s == "meta-count" || s == "meta-witness" {
             return true;
         }
         if self.lookup_promoted_fn(None, s, name.span).ok().flatten().is_some() {
@@ -20889,6 +21623,7 @@ impl Checker {
                 }
                 ECore::LitFold { body, .. }
                 | ECore::WithRepr { body, .. }
+                | ECore::At(_, body)
                 | ECore::Lam { body, .. }
                 | ECore::PolyIntro { body, .. }
                 | ECore::DictProj(body, ..)
@@ -21086,6 +21821,11 @@ fn shifted_meta(meta: &crate::core::FnMeta, k: usize) -> crate::core::FnMeta {
             params: meta.contract.params.iter().skip(k).cloned().collect(),
             ..meta.contract.clone()
         },
+        param_refinements: meta
+            .param_refinements
+            .iter()
+            .filter_map(|(i, p)| shift(*i).map(|j| (j, p.clone())))
+            .collect(),
     }
 }
 

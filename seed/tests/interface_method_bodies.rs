@@ -176,7 +176,7 @@ fn a_nested_module_cannot_lend_its_actual_method_to_another_dictionary() {
     let original = interfaces.iter().find(|interface| interface.module == "Owner").unwrap().clone();
     for replace_dictionary in [false, true] {
         let mut altered = original.clone();
-        altered.imports.push(cinch::interface::IfaceRef { module: "Owner.Sub".into(), iface_hash: nested_hash.clone() });
+        altered.imports.push(cinch::interface::IfaceRef { module: "Owner.Sub".into(), in_scc: false, iface_hash: nested_hash.clone() });
         if replace_dictionary { altered.exports.instances[0].id = "Owner.Sub.AtNat".into(); }
         else {
             let body = &mut altered.exports.instances[0].method_bodies[0];

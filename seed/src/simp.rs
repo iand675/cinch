@@ -13,10 +13,13 @@
 //! facts are always reported by `note_ev_used` / `check_ev_uses` and unused
 //! facts never pollute a valid proof.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::core::LocalId;
+use crate::discr_tree::{flatten_iterm, DiscrTree, DiscrTreeBuilder};
+use crate::meta_eval::TwoTierInterner;
 use crate::types::{ITerm, IdxCmp, IdxOp, IndexEvidence, IntSort, PTerm, PredFn};
 
 const MAX_POLY_TERMS: usize = 32;
@@ -55,45 +58,48 @@ pub(crate) enum LemmaRule {
     },
 }
 
-/// Head-symbol discrimination index for O(1) lemma bucket lookup as `#[simplify]`
-/// libraries scale to thousands of rules.
+/// Flat `u32` Discrimination Tree index for O(term_depth) lemma bucket lookup as
+/// `#[simplify]` / `compiler/RewriteRule` libraries scale to thousands of rules.
 #[derive(Clone, Debug, Default)]
 struct LemmaIndex {
-    eq_by_head: HashMap<String, Vec<usize>>,
-    eq_catchall: Vec<usize>,
+    eq_tree: DiscrTree,
+    interner: RefCell<TwoTierInterner>,
     prop_lemmas: Vec<usize>,
-}
-
-fn iterm_head_key(t: &ITerm) -> Option<String> {
-    match t {
-        ITerm::App(f, _) => match f.as_ref() {
-            ITerm::Fn(name) => Some(format!("fn:{name}")),
-            _ => None,
-        },
-        ITerm::Bin(IdxOp::Add, _, _) => Some("op:+".to_string()),
-        ITerm::Bin(IdxOp::Sub, _, _) => Some("op:-".to_string()),
-        ITerm::Bin(IdxOp::Mul, _, _) => Some("op:*".to_string()),
-        ITerm::Proj(_, field) => Some(format!("proj:{field}")),
-        _ => None,
-    }
 }
 
 impl LemmaIndex {
     fn build(lemmas: &[LemmaRule]) -> Self {
-        let mut idx = Self::default();
+        let mut builder = DiscrTreeBuilder::new();
+        let mut interner = TwoTierInterner::new();
+        let mut prop_lemmas = Vec::new();
         for (i, l) in lemmas.iter().enumerate() {
             match l {
-                LemmaRule::Eq { lhs, .. } => {
-                    if let Some(k) = iterm_head_key(lhs) {
-                        idx.eq_by_head.entry(k).or_default().push(i);
-                    } else {
-                        idx.eq_catchall.push(i);
-                    }
+                LemmaRule::Eq { params, lhs, .. } => {
+                    let pvars: HashSet<String> = params.iter().map(|(n, _)| n.clone()).collect();
+                    let keys = flatten_iterm(lhs, &pvars, &mut interner);
+                    builder.insert(&keys, i as u32);
                 }
-                LemmaRule::Prop { .. } => idx.prop_lemmas.push(i),
+                LemmaRule::Prop { .. } => prop_lemmas.push(i),
             }
         }
-        idx
+        Self {
+            eq_tree: builder.freeze(),
+            interner: RefCell::new(interner),
+            prop_lemmas,
+        }
+    }
+
+    fn query_eq(&self, term: &ITerm) -> Vec<usize> {
+        let empty = HashSet::new();
+        let qkeys = {
+            let mut interner = self.interner.borrow_mut();
+            flatten_iterm(term, &empty, &mut interner)
+        };
+        self.eq_tree
+            .query(&qkeys)
+            .into_iter()
+            .map(|id| id as usize)
+            .collect()
     }
 }
 
@@ -1112,28 +1118,36 @@ fn hash_pterm(p: &PTerm) -> u64 {
 }
 
 struct RuleIndex {
-    head: HashMap<u64, usize>,
-    next: Vec<Option<usize>>,
+    tree: DiscrTree,
+    interner: RefCell<TwoTierInterner>,
 }
 
 impl RuleIndex {
     fn from_rules(rules: &[RewriteRule]) -> Self {
-        let mut head = HashMap::with_capacity(rules.len());
-        let mut next = Vec::with_capacity(rules.len());
+        let mut builder = DiscrTreeBuilder::new();
+        let mut interner = TwoTierInterner::new();
+        let empty = HashSet::new();
         for (idx, r) in rules.iter().enumerate() {
-            let h = hash_iterm(&r.from);
-            next.push(head.insert(h, idx));
+            let keys = flatten_iterm(&r.from, &empty, &mut interner);
+            builder.insert(&keys, idx as u32);
         }
-        Self { head, next }
+        Self {
+            tree: builder.freeze(),
+            interner: RefCell::new(interner),
+        }
     }
 
     fn get(&self, rules: &[RewriteRule], key: &ITerm) -> Option<usize> {
-        let mut cur = self.head.get(&hash_iterm(key)).copied();
-        while let Some(idx) = cur {
-            if rules[idx].from == *key {
+        let empty = HashSet::new();
+        let qkeys = {
+            let mut interner = self.interner.borrow_mut();
+            flatten_iterm(key, &empty, &mut interner)
+        };
+        for rid in self.tree.query(&qkeys) {
+            let idx = rid as usize;
+            if rules.get(idx).is_some_and(|r| r.from == *key) {
                 return Some(idx);
             }
-            cur = self.next[idx];
         }
         None
     }
@@ -1338,16 +1352,7 @@ where
     };
 
     if let Some(idx) = lemma_index {
-        if let Some(head) = iterm_head_key(term) {
-            if let Some(bucket) = idx.eq_by_head.get(&head) {
-                for &i in bucket {
-                    if let Some(hit) = try_one(&lemmas[i]) {
-                        return Some(hit);
-                    }
-                }
-            }
-        }
-        for &i in &idx.eq_catchall {
+        for i in idx.query_eq(term) {
             if let Some(hit) = try_one(&lemmas[i]) {
                 return Some(hit);
             }
@@ -2154,6 +2159,7 @@ impl SimpContext {
 fn build_context<F>(
     hyps: &[(Vec<usize>, PTerm)],
     lemmas: &[LemmaRule],
+    lemma_index: Option<&LemmaIndex>,
     sorts: &SimpSorts,
     reduce_idx: &F,
 ) -> SimpContext
@@ -2167,7 +2173,18 @@ where
 
     for (base_deps, raw_prop) in hyps.iter().rev() {
         let mut deps = base_deps.clone();
-        let simplified = simplify_prop_fixpoint(raw_prop, &[], None, lemmas, sorts, reduce_idx, &mut deps);
+        let simplified = simplify_prop_fixpoint_ctx(
+            raw_prop,
+            &[],
+            None,
+            lemmas,
+            lemma_index,
+            sorts,
+            reduce_idx,
+            &[],
+            0,
+            &mut deps,
+        );
         if simplified == PTerm::Lit(false) && contradiction.is_none() {
             contradiction = Some(deps.clone());
         }
@@ -2295,7 +2312,18 @@ where
     let mut simplified_facts: Vec<Fact> = Vec::new();
     for f in initial_facts {
         let mut deps = f.deps;
-        let sp = simplify_prop_fixpoint(&f.prop, &rules, Some(&rule_index), lemmas, sorts, reduce_idx, &mut deps);
+        let sp = simplify_prop_fixpoint_ctx(
+            &f.prop,
+            &rules,
+            Some(&rule_index),
+            lemmas,
+            lemma_index,
+            sorts,
+            reduce_idx,
+            &[],
+            0,
+            &mut deps,
+        );
         if sp == PTerm::Lit(false) && contradiction.is_none() {
             contradiction = Some(deps.clone());
         }
@@ -2472,7 +2500,7 @@ where
         return Some(zero_used);
     }
 
-    let ctx = build_context(hyps, lemmas, sorts, reduce_idx);
+    let ctx = build_context(hyps, lemmas, Some(&lemma_index), sorts, reduce_idx);
     prove_subgoal(&ctx, lemmas, &lemma_index, sorts, goal, reduce_idx, MAX_SUBGOAL_DEPTH)
 }
 
@@ -2488,7 +2516,7 @@ where
 {
     let lifted = lift_hyps(hyps);
     let empty_sorts = SimpSorts::default();
-    let ctx = build_context(&lifted, &[], &empty_sorts, reduce_idx);
+    let ctx = build_context(&lifted, &[], None, &empty_sorts, reduce_idx);
     let mut used = Vec::new();
     let rewritten = simplify_prop_fixpoint(goal, &ctx.rules, Some(&ctx.rule_index), &[], &empty_sorts, reduce_idx, &mut used);
     (rewritten, used)
@@ -2524,7 +2552,7 @@ where
         return SimpStepResult::Closed(zero_used);
     }
 
-    let ctx = build_context(hyps, lemmas, sorts, reduce_idx);
+    let ctx = build_context(hyps, lemmas, Some(&lemma_index), sorts, reduce_idx);
     if let Some(used) = prove_subgoal(&ctx, lemmas, &lemma_index, sorts, goal, reduce_idx, MAX_SUBGOAL_DEPTH) {
         return SimpStepResult::Closed(used);
     }
@@ -2732,7 +2760,7 @@ where
     F: Fn(&ITerm) -> ITerm,
 {
     let lemma_index = LemmaIndex::build(lemmas);
-    let ctx1 = build_context(hyps, lemmas, sorts, reduce_idx);
+    let ctx1 = build_context(hyps, lemmas, Some(&lemma_index), sorts, reduce_idx);
     if let Some(used) = prove_subgoal(&ctx1, lemmas, &lemma_index, sorts, goal, reduce_idx, MAX_SUBGOAL_DEPTH) {
         return SimpStepResult::Closed(used);
     }

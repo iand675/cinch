@@ -229,6 +229,9 @@ fn format_state_diff(
 #[derive(Clone, Debug)]
 pub struct MachineActionReport {
     pub name: String,
+    pub fn_id: String,
+    pub read_fields: Vec<String>,
+    pub write_fields: Vec<String>,
     pub result_kind: String,
     pub param_domains: Vec<Vec<String>>,
     pub fair: bool,
@@ -784,26 +787,43 @@ impl ExploredMachine {
                 diameter = diameter.max(depths[s]);
             }
         }
+        let field_label = |idx: usize| -> String {
+            self.record_fields
+                .iter()
+                .find_map(|(_, names)| names.get(idx).cloned())
+                .unwrap_or_else(|| format!("slot_{idx}"))
+        };
         let actions: Vec<MachineActionReport> = self
             .actions
             .iter()
             .enumerate()
-            .map(|(idx, a)| MachineActionReport {
-                name: a.name.clone(),
-                result_kind: match a.result_kind {
-                    ActionResultKind::Direct => "State".into(),
-                    ActionResultKind::Option => "Option State".into(),
-                    ActionResultKind::List => "List State".into(),
-                },
-                param_domains: a
-                    .arg_domains
-                    .iter()
-                    .map(|dom| dom.iter().map(|(s, _)| s.clone()).collect())
-                    .collect(),
-                fair: self.fair.contains(&idx),
-                strong_fair: self.strong_fair.contains(&idx),
-                fair_each: self.fair_each.contains(&idx),
-                strong_fair_each: self.strong_fair_each.contains(&idx),
+            .map(|(idx, a)| {
+                let mut rfields: Vec<String> = a.footprint.reads.iter().map(|&i| field_label(i)).collect();
+                rfields.sort();
+                rfields.dedup();
+                let mut wfields: Vec<String> = a.footprint.writes.iter().map(|&i| field_label(i)).collect();
+                wfields.sort();
+                wfields.dedup();
+                MachineActionReport {
+                    name: a.name.clone(),
+                    fn_id: a.fn_id.0.to_string(),
+                    read_fields: rfields,
+                    write_fields: wfields,
+                    result_kind: match a.result_kind {
+                        ActionResultKind::Direct => "State".into(),
+                        ActionResultKind::Option => "Option State".into(),
+                        ActionResultKind::List => "List State".into(),
+                    },
+                    param_domains: a
+                        .arg_domains
+                        .iter()
+                        .map(|dom| dom.iter().map(|(s, _)| s.clone()).collect())
+                        .collect(),
+                    fair: self.fair.contains(&idx),
+                    strong_fair: self.strong_fair.contains(&idx),
+                    fair_each: self.fair_each.contains(&idx),
+                    strong_fair_each: self.strong_fair_each.contains(&idx),
+                }
             })
             .collect();
         let mut fair: Vec<String> = self.fair.iter().map(|&i| self.actions[i].name.clone()).collect();
@@ -1267,6 +1287,43 @@ fn find_fair_violating_lasso(
     None
 }
 
+/// Resolve an attribute's machine target against the explored machines. The
+/// target must name exactly one machine, by short name only when that name is
+/// unambiguous; a typo or a short-name collision refuses instead of silently
+/// checking nothing (or checking the wrong machine).
+fn resolve_machine_target(
+    order: &[(String, String)],
+    target: &str,
+    span: ast::Span,
+    attr: &str,
+) -> Result<(String, String)> {
+    let matches: Vec<&(String, String)> = order
+        .iter()
+        .filter(|(mm, mn)| {
+            mn == target || format!("{mm}.{mn}") == target || format!("{mm}/{mn}") == target
+        })
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(Error::at(
+            span,
+            format!("E-MACHINE-NOT-FOUND: `#[{attr}({target})]` names no machine explored in this build"),
+        )),
+        _ => Err(Error::at(
+            span,
+            format!(
+                "E-MACHINE-AMBIGUOUS: `#[{attr}({target})]` names {} machines ({}); qualify the target with its module",
+                matches.len(),
+                matches
+                    .iter()
+                    .map(|(m, n)| format!("{m}.{n}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
+}
+
 impl Checker {
     /// Check all declared `machine`s, their temporal `contract`s, and `refines`
     /// simulation witnesses after module bodies have been elaborated.
@@ -1286,6 +1343,25 @@ impl Checker {
     ) -> Result<()> {
         let pending_machines = std::mem::take(&mut self.pending_machines);
         if pending_machines.is_empty() {
+            // An attribute with no machine to check would otherwise verify nothing.
+            if let Some((_, name, target, _, span)) = self.pending_machine_invariants.first() {
+                return Err(Error::at(
+                    *span,
+                    format!("E-MACHINE-NOT-FOUND: `#[invariant({target})]` on `{name}` names no machine in this build"),
+                ));
+            }
+            if let Some((_, name, target, _, span)) = self.pending_machine_liveness.first() {
+                return Err(Error::at(
+                    *span,
+                    format!("E-MACHINE-NOT-FOUND: `#[liveness({target})]` on `{name}` names no machine in this build"),
+                ));
+            }
+            if let Some((_, name, target, _, _, span)) = self.pending_machine_refines.first() {
+                return Err(Error::at(
+                    *span,
+                    format!("E-MACHINE-NOT-FOUND: `#[refines({target})]` on `{name}` names no machine in this build"),
+                ));
+            }
             return Ok(());
         }
         let saved_module = self.current_module.clone();
@@ -1327,13 +1403,15 @@ impl Checker {
 
         for key in &order {
             if let Some(m) = explored.get(key) {
-                if fail_fast && m.capped && crate::driver::env_model_fail_on_capped() {
+                let full_sym = format!("{}.{}", m.module, m.name);
+                if fail_fast && m.capped && (crate::driver::env_model_fail_on_capped() || self.critical_machines.contains(&full_sym)) {
                     self.current_module = saved_module;
                     self.visible = saved_visible;
                     return Err(Error::at(
                         m.span,
                         format!(
-                            "machine `{}.{}` hit state exploration cap (`max_states = {}`, explored {} states); raise `max_states` or unset `CINCH_MODEL_FAIL_ON_CAPPED`",
+                            "{}machine `{}.{}` hit state exploration cap (`max_states = {}`, explored {} states); raise `max_states` or unset `CINCH_MODEL_FAIL_ON_CAPPED`",
+                            if self.critical_machines.contains(&full_sym) { "#[critical] " } else { "" },
                             m.module,
                             m.name,
                             m.max_states,
@@ -1341,6 +1419,191 @@ impl Checker {
                         ),
                     ));
                 }
+            }
+        }
+
+        // Evaluate Lean-style `#[invariant(M)]`, `#[liveness(M)]`, and `#[refines(Spec)]` attributes
+        let inv_checks = std::mem::take(&mut self.pending_machine_invariants);
+        for (fn_mod, fn_name, target_machine, fn_term, span) in inv_checks {
+            let mkey = resolve_machine_target(&order, &target_machine, span, "invariant")?;
+            let m = explored.get(&mkey).unwrap();
+            self.current_module = fn_mod.clone();
+            let preds = self.eval_machine_predicate(m, &fn_term, &fn_name)?;
+            let bad_idx = preds.iter().position(|&ok| !ok);
+            let passed = bad_idx.is_none();
+            let detail = match bad_idx {
+                None => format!("verified across {} states", m.states.len()),
+                Some(idx) => format!(
+                    "invariant `{fn_name}` violated at state #{idx}:\n{}",
+                    m.trace_to(idx).join(" -> ")
+                ),
+            };
+            if let Some(m_mut) = explored.get_mut(&mkey) {
+                m_mut.contract_reports.push(MachineContractReport {
+                    name: fn_name.clone(),
+                    kind: "Invariant".to_string(),
+                    formula: format!("{fn_mod}.{fn_name}"),
+                    assumptions: Vec::new(),
+                    passed,
+                    detail: detail.clone(),
+                    span,
+                });
+            }
+            if fail_fast && !passed {
+                self.current_module = saved_module;
+                self.visible = saved_visible;
+                return Err(Error::at(span, detail));
+            }
+        }
+
+        let live_checks = std::mem::take(&mut self.pending_machine_liveness);
+        for (fn_mod, fn_name, target_machine, fn_term, span) in live_checks {
+            let mkey = resolve_machine_target(&order, &target_machine, span, "liveness")?;
+            let m = explored.get(&mkey).unwrap();
+            self.current_module = fn_mod.clone();
+            let preds = self.eval_machine_predicate(m, &fn_term, &fn_name)?;
+            // Liveness (`eventually` / `GF P`): find any fair accepting cycle avoiding `P`, or deadlock avoiding `P`.
+            let allowed_avoid_p: Vec<bool> = preds.iter().map(|&p| !p).collect();
+            let mut starts: Vec<usize> = Vec::new();
+            for s in 0..m.states.len() {
+                if allowed_avoid_p[s] {
+                    starts.push(s);
+                }
+            }
+            let violating_cycle = find_fair_violating_lasso(
+                m,
+                &starts,
+                &allowed_avoid_p,
+                &m.fair,
+                &m.strong_fair,
+                &m.fair_each,
+                &m.strong_fair_each,
+            );
+            let deadlock_viol = m.edges.iter().enumerate().find(|(u, es)| es.is_empty() && !preds.get(*u).copied().unwrap_or(false)).map(|(u, _)| u);
+            let passed = violating_cycle.is_none() && deadlock_viol.is_none();
+            let detail = if passed {
+                format!("liveness `{fn_name}` verified across {} states", m.states.len())
+            } else if let Some((entry, _)) = violating_cycle {
+                format!("liveness `{fn_name}` violated by fair cycle at state #{entry}")
+            } else {
+                format!("liveness `{fn_name}` violated at deadlock state #{}", deadlock_viol.unwrap_or(0))
+            };
+            if let Some(m_mut) = explored.get_mut(&mkey) {
+                m_mut.contract_reports.push(MachineContractReport {
+                    name: fn_name.clone(),
+                    kind: "Liveness".to_string(),
+                    formula: format!("{fn_mod}.{fn_name}"),
+                    assumptions: Vec::new(),
+                    passed,
+                    detail: detail.clone(),
+                    span,
+                });
+            }
+            if fail_fast && !passed {
+                self.current_module = saved_module;
+                self.visible = saved_visible;
+                return Err(Error::at(span, detail));
+            }
+        }
+
+        let ref_checks = std::mem::take(&mut self.pending_machine_refines);
+        for (fn_mod, fn_name, target_abs, view_term, _measure_opt, span) in ref_checks {
+            let abs_key = resolve_machine_target(&order, &target_abs, span, "refines")?;
+            // The concrete machine is the one declared where the view function lives;
+            // the abstract one is the annotated target. Nothing is guessed at: no
+            // machine in that module refuses, and several are ambiguous.
+            let conc_candidates: Vec<&(String, String)> = order
+                .iter()
+                .filter(|k| k.0 == fn_mod && **k != abs_key)
+                .collect();
+            let conc_key = match conc_candidates.as_slice() {
+                [one] => (*one).clone(),
+                [] => {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "E-MACHINE-NOT-FOUND: `#[refines({target_abs})]` on `{fn_mod}.{fn_name}` has no machine in `{fn_mod}` to be the concrete system"
+                        ),
+                    ))
+                }
+                _ => {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "E-MACHINE-AMBIGUOUS: `#[refines({target_abs})]` on `{fn_mod}.{fn_name}` has {} machines in `{fn_mod}`; move the view beside the concrete machine it refines",
+                            conc_candidates.len()
+                        ),
+                    ))
+                }
+            };
+            let (conc_state_ty, conc_states, conc_edges, abs_state_ty, abs_sym_ctors, abs_index, abs_edges) = {
+                let conc = explored.get(&conc_key).unwrap();
+                let abs = explored.get(&abs_key).unwrap();
+                (
+                    conc.state_ty.clone(),
+                    conc.states.clone(),
+                    conc.edges.clone(),
+                    abs.state_ty.clone(),
+                    abs.sym_ctors.clone(),
+                    abs.index.clone(),
+                    abs.edges.clone(),
+                )
+            };
+            self.current_module = fn_mod.clone();
+            let view_ty = Ty::fun_eff(conc_state_ty, EffRow::pure(), abs_state_ty);
+            let mut env = Env::default();
+            let view_ecore = self.check(&mut env, &view_term, &view_ty)?;
+            let scx = self.fold_scx.clone().unwrap_or_default();
+            let mut cx = StageCx::new(&scx);
+            let view_val = self.eval_checked_ecore(&mut cx, &format!("{fn_mod}.refines.{fn_name}"), view_ecore)?;
+            let mut mapped_abs: Vec<Option<usize>> = Vec::with_capacity(conc_states.len());
+            for s in &conc_states {
+                let abs_v = self.apply_value(&mut cx, view_val.clone(), vec![s.clone()])?;
+                let ak = StateKey::from_value(&abs_v)?.canonicalize_symmetry(&abs_sym_ctors);
+                mapped_abs.push(abs_index.get(&ak).copied());
+            }
+            let mut failure: Option<String> = None;
+            if mapped_abs.first().copied().flatten() != Some(0) {
+                failure = Some(format!("refinement `{fn_name}`: concrete init does not map to abstract init state 0"));
+            } else {
+                'edge_chk: for (u, es) in conc_edges.iter().enumerate() {
+                    let Some(au) = mapped_abs[u] else {
+                        failure = Some(format!("refinement `{fn_name}`: concrete state #{u} maps outside abstract state space"));
+                        break 'edge_chk;
+                    };
+                    for (_, lbl, v) in es {
+                        let Some(av) = mapped_abs[*v] else {
+                            failure = Some(format!("refinement `{fn_name}`: successor state #{v} maps outside abstract state space"));
+                            break 'edge_chk;
+                        };
+                        if au != av && !abs_edges[au].iter().any(|(_, _, target)| *target == av) {
+                            failure = Some(format!("refinement `{fn_name}`: concrete step {u} -[{lbl}]-> {v} has no abstract step {au} -> {av}"));
+                            break 'edge_chk;
+                        }
+                    }
+                }
+            }
+            let passed = failure.is_none();
+            let detail = failure.unwrap_or_else(|| format!("refinement `{}` verified", abs_key.1));
+            if let Some(m_mut) = explored.get_mut(&conc_key) {
+                m_mut.refines_reports.push(MachineRefinesReport {
+                    concrete: conc_key.1.clone(),
+                    abstract_target: abs_key.1.clone(),
+                    has_measure: false,
+                    passed,
+                    detail: detail.clone(),
+                    span,
+                });
+            }
+            if fail_fast && !passed {
+                self.current_module = saved_module;
+                self.visible = saved_visible;
+                return Err(Error::at(span, detail));
+            }
+        }
+
+        for key in &order {
+            if let Some(m) = explored.get(key) {
                 self.machine_reports.push(m.to_report());
             }
         }
@@ -1521,6 +1784,18 @@ impl Checker {
         ty: &Ty,
         span: ast::Span,
     ) -> Result<Vec<(String, Value)>> {
+        let mut visiting = HashSet::new();
+        self.enumerate_finite_domain_rec(cx, module, ty, span, &mut visiting)
+    }
+
+    fn enumerate_finite_domain_rec(
+        &mut self,
+        cx: &mut StageCx,
+        module: &str,
+        ty: &Ty,
+        span: ast::Span,
+        visiting: &mut HashSet<String>,
+    ) -> Result<Vec<(String, Value)>> {
         const MAX_DOMAIN: usize = 256;
         let ty = self.uni.zonk(ty);
         match &ty {
@@ -1532,7 +1807,7 @@ impl Checker {
             Ty::Tuple(elems) => {
                 let mut acc: Vec<(Vec<String>, Vec<Value>)> = vec![(Vec::new(), Vec::new())];
                 for elem in elems {
-                    let dom = self.enumerate_finite_domain(cx, module, elem, span)?;
+                    let dom = self.enumerate_finite_domain_rec(cx, module, elem, span, visiting)?;
                     let mut next = Vec::new();
                     for (ls, vs) in &acc {
                         for (l, v) in &dom {
@@ -1572,7 +1847,7 @@ impl Checker {
                 let short = id.rsplit('.').next().unwrap_or(id);
                 // `Option T` when `T` is finite
                 if short == "Option" && args.len() == 1 {
-                    let inner = self.enumerate_finite_domain(cx, module, &args[0], span)?;
+                    let inner = self.enumerate_finite_domain_rec(cx, module, &args[0], span, visiting)?;
                     if inner.len() + 1 > MAX_DOMAIN {
                         return Err(Error::at(
                             span,
@@ -1670,50 +1945,148 @@ impl Checker {
                         }
                     }
                 }
-                // Finite nullary ADT enum (e.g. `data Role = Leader | Follower` or `data Node = N0 | N1`)
-                let mut ctors: Vec<(usize, String, String)> = Vec::new();
+                if let Some(via_class) =
+                    self.try_enumerate_via_finite_class(cx, module, &ty, span, MAX_DOMAIN)?
+                {
+                    return Ok(via_class);
+                }
+                // Structural finite ADT enumeration (nullary enums and finite payload ADTs,
+                // cycle-guarded via `visiting`, without synthesizing `Finite` instances so
+                // `symmetry` reduction invariants remain untouched).
+                #[derive(Clone)]
+                struct AdtCtorMeta {
+                    tag: usize,
+                    unit: String,
+                    name: String,
+                    field_tys: Vec<Ty>,
+                    field_erased: Vec<bool>,
+                    ty_params: Vec<String>,
+                }
+                let mut all_ctors: Vec<AdtCtorMeta> = Vec::new();
                 let mut has_non_nullary = false;
                 for vs in self.values.values() {
                     for v in vs {
                         if let ValueKind::Ctor {
                             tag,
                             runtime_arity,
+                            field_tys,
+                            field_erased,
+                            ty_params,
                             ..
                         } = &v.kind
                         {
                             if Self::ctor_parent_id(v).as_deref() == Some(id.as_str()) {
-                                if *runtime_arity > 0 {
-                                    has_non_nullary = true;
-                                } else {
-                                    let unit = format!("{}.{}", v.module, v.name);
-                                    if !ctors.iter().any(|(_, u, _)| u == &unit) {
-                                        ctors.push((*tag, unit, v.name.clone()));
+                                let unit = format!("{}.{}", v.module, v.name);
+                                if !all_ctors.iter().any(|c| c.unit == unit) {
+                                    if *runtime_arity > 0 {
+                                        has_non_nullary = true;
                                     }
+                                    all_ctors.push(AdtCtorMeta {
+                                        tag: *tag,
+                                        unit,
+                                        name: v.name.clone(),
+                                        field_tys: field_tys.clone(),
+                                        field_erased: field_erased.clone(),
+                                        ty_params: ty_params.clone(),
+                                    });
                                 }
                             }
                         }
                     }
                 }
-                if !has_non_nullary && !ctors.is_empty() {
-                    ctors.sort_by_key(|(t, _, _)| *t);
-                    return Ok(ctors
+                if !all_ctors.is_empty() && !has_non_nullary {
+                    all_ctors.sort_by_key(|c| c.tag);
+                    return Ok(all_ctors
                         .into_iter()
-                        .map(|(tag, unit, name)| {
+                        .map(|c| {
                             (
-                                name,
+                                c.name,
                                 Value::Adt {
-                                    ctor: unit,
-                                    tag,
+                                    ctor: c.unit,
+                                    tag: c.tag,
                                     fields: Vec::new(),
                                 },
                             )
                         })
                         .collect());
                 }
-                if let Some(via_class) =
-                    self.try_enumerate_via_finite_class(cx, module, &ty, span, MAX_DOMAIN)?
-                {
-                    return Ok(via_class);
+                if !all_ctors.is_empty() && visiting.insert(id.to_string()) {
+                    all_ctors.sort_by_key(|c| c.tag);
+                    let res = (|| -> Result<Vec<(String, Value)>> {
+                        let mut out: Vec<(String, Value)> = Vec::new();
+                        for c in all_ctors {
+                            let subst_map: HashMap<String, Ty> = c
+                                .ty_params
+                                .iter()
+                                .cloned()
+                                .zip(args.iter().cloned())
+                                .collect();
+                            let mut field_domains: Vec<Vec<(String, Value)>> = Vec::new();
+                            for (ft, &erased) in c.field_tys.iter().zip(c.field_erased.iter()) {
+                                if erased {
+                                    continue;
+                                }
+                                let sub_ft = Self::subst_ty(ft, &subst_map);
+                                let dom = self.enumerate_finite_domain_rec(
+                                    cx, module, &sub_ft, span, visiting,
+                                )?;
+                                field_domains.push(dom);
+                            }
+                            let mut acc: Vec<(Vec<String>, Vec<Value>)> =
+                                vec![(Vec::new(), Vec::new())];
+                            for dom in field_domains {
+                                let mut next = Vec::new();
+                                for (ls, vs) in &acc {
+                                    for (l, v) in &dom {
+                                        if out.len() + next.len() >= MAX_DOMAIN {
+                                            return Err(Error::at(
+                                                span,
+                                                crate::diagnostic!(
+                                                    "temporal machine action parameter `{}` exceeds finite domain limit ({})",
+                                                    ty, MAX_DOMAIN
+                                                ),
+                                            ));
+                                        }
+                                        let mut ls2 = ls.clone();
+                                        ls2.push(l.clone());
+                                        let mut vs2 = vs.clone();
+                                        vs2.push(v.clone());
+                                        next.push((ls2, vs2));
+                                    }
+                                }
+                                acc = next;
+                            }
+                            for (ls, vs) in acc {
+                                if out.len() >= MAX_DOMAIN {
+                                    return Err(Error::at(
+                                        span,
+                                        crate::diagnostic!(
+                                            "temporal machine action parameter `{}` exceeds finite domain limit ({})",
+                                            ty, MAX_DOMAIN
+                                        ),
+                                    ));
+                                }
+                                let lbl = if ls.is_empty() {
+                                    c.name.clone()
+                                } else {
+                                    format!("{} {}", c.name, ls.join(" "))
+                                };
+                                out.push((
+                                    lbl,
+                                    Value::Adt {
+                                        ctor: c.unit.clone(),
+                                        tag: c.tag,
+                                        fields: vs,
+                                    },
+                                ));
+                            }
+                        }
+                        Ok(out)
+                    })();
+                    visiting.remove(id.as_str());
+                    if let Ok(vals) = res {
+                        return Ok(vals);
+                    }
                 }
                 Err(Error::at(
                     span,

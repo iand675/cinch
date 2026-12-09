@@ -308,6 +308,9 @@ pub fn classify_error_category(message: &str) -> CompileFailCategory {
     let lower = message.to_ascii_lowercase();
     if lower.contains("temporal ")
         || lower.contains("machine `")
+        || lower.contains("invariant `")
+        || lower.contains("liveness `")
+        || lower.contains("refinement `")
         || lower.contains("refinement violation (`refines")
         || lower.contains("refinement liveness violation")
         || lower.contains("vacuous temporal contract")
@@ -319,6 +322,7 @@ pub fn classify_error_category(message: &str) -> CompileFailCategory {
         return CompileFailCategory::Model;
     }
     if lower.contains("bv_decide")
+        || lower.contains("e-meta-proof-failed")
         || lower.contains("vacuous proof hypothesis")
         || lower.contains("tactic `")
         || lower.contains("disproved")
@@ -1207,7 +1211,7 @@ fn load_mutate_sources(
                 }
             }
             dependencies.insert(module, imports.into_iter().map(|(module, _)| crate::interface::IfaceRef {
-                module, iface_hash: String::new(),
+                module, in_scc: false, iface_hash: String::new(),
             }).collect::<Vec<_>>());
         }
         ordered_files.push((path, text));

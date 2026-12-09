@@ -16,10 +16,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
+/// 11: relational metaprogramming v11 (.cpk `CINCHPK1` format 1): intra-package
+///     SCCs (`IfaceRef.in_scc`, `Iface.scc_hash`), `meta_schemas`, `meta_facts`,
+///     `meta_rules`, `open_variants`, `call_summary` (with `flow_summary`),
+///     `Scheme::quantifiers`, `UnitExport.meta_reachable`, and retirement of
+///     top-level `must_use`, `upgrades`, `hotpatch` into `meta_facts`.
 /// 5: definition-site class contexts, method slots and resolved method schemes.
 /// 4: occurrence-resolved pure schemes and their private nominal contracts.
 /// 3: declaration kinds, constructor schemes and class export names.
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 /// 5: negative counts are atomic (mark-on-spawn, `cinch_mark_mt`,
 /// `cinch_dup_mt`/`cinch_drop_mt`); joins hand results out once;
 /// `cinch_reclaim_enable`; the quote encoder gains `SET`/`DUP`/`DROP`; one
@@ -94,6 +99,9 @@ pub fn module_global(module: &str, name: &str) -> String {
 pub struct IfaceRef {
     pub module: String,
     pub iface_hash: String,
+    /// True when `module` belongs to the same intra-package cyclic Module SCC.
+    /// `iface_hash` then carries the shared `scc_hash`.
+    pub in_scc: bool,
 }
 
 /// Errors from link-time metadata checks (design note section 3).
@@ -275,6 +283,22 @@ pub fn verify_chain_with(ifaces: &[Iface], hashes: &BTreeMap<&str, String>) -> R
                                 f.module, imp.module
                             )));
                         }
+                    } else if imp.in_scc {
+                        let expected_scc = f.scc_hash.as_deref().ok_or_else(|| {
+                            CoherenceError(format!(
+                                "{} claims intra-SCC import of {}, but has no scc_hash",
+                                f.module, imp.module
+                            ))
+                        })?;
+                        if target.scc_hash.as_deref() != Some(expected_scc)
+                            || imp.iface_hash != expected_scc
+                            || expected_scc.is_empty()
+                        {
+                            return Err(CoherenceError(format!(
+                                "{} claims intra-SCC link to {} at {}, but target scc_hash is {:?}",
+                                f.module, imp.module, imp.iface_hash, target.scc_hash
+                            )));
+                        }
                     } else {
                         let actual = &hashes[imp.module.as_str()];
                         if actual != &imp.iface_hash {
@@ -388,39 +412,76 @@ fn same_signature_contract(a: &SigExport, b: &SigExport) -> bool {
         }))
 }
 
+/// One condensed intra-package module SCC in dependency-first order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleScc {
+    pub modules: Vec<String>,
+}
+
+/// Order modules in condensed Tarjan SCCs so every external dependency precedes
+/// its consumers; allow cyclic SCCs only within the same owning package or
+/// nested source family, and reject cross-package import cycles.
+pub fn scc_order(
+    modules: &BTreeMap<String, Vec<IfaceRef>>,
+    owners: &HashMap<String, String>,
+    same_family: impl Fn(&str, &str) -> bool,
+) -> Result<Vec<ModuleScc>, CoherenceError> {
+    let names: Vec<String> = modules.keys().cloned().collect();
+    let idx_of: HashMap<&str, usize> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), i))
+        .collect();
+    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); names.len()];
+    for (i, m) in names.iter().enumerate() {
+        if let Some(imps) = modules.get(m) {
+            for imp in imps {
+                if let Some(&j) = idx_of.get(imp.module.as_str()) {
+                    if i != j && !edges[i].contains(&j) {
+                        edges[i].push(j);
+                    }
+                }
+            }
+        }
+    }
+    let sccs = crate::core::strongly_connected(&edges);
+    let mut out = Vec::with_capacity(sccs.len());
+    for comp in sccs {
+        let mut mods: Vec<String> = comp.into_iter().map(|i| names[i].clone()).collect();
+        mods.sort();
+        if mods.len() > 1 {
+            let first = &mods[0];
+            let owner0 = owners.get(first);
+            let same_pkg = owner0.is_some() && mods.iter().all(|m| owners.get(m) == owner0);
+            let same_fam = mods.iter().all(|m| m == first || same_family(first, m));
+            if !same_pkg && !same_fam {
+                return Err(CoherenceError(format!(
+                    "import cycle through {}",
+                    mods.join(", ")
+                )));
+            }
+        }
+        out.push(ModuleScc { modules: mods });
+    }
+    Ok(out)
+}
+
 /// Order modules so every import precedes its importers; detect cycles.
 /// `modules` maps module name to its imports.
 pub fn topo_order(
     modules: &BTreeMap<String, Vec<IfaceRef>>,
 ) -> Result<Vec<String>, CoherenceError> {
-    let mut out: Vec<String> = Vec::new();
-    let mut state: BTreeMap<&str, u8> = BTreeMap::new(); // 0 = visiting, 1 = done
-    fn visit<'a>(
-        m: &'a str,
-        modules: &'a BTreeMap<String, Vec<IfaceRef>>,
-        state: &mut BTreeMap<&'a str, u8>,
-        out: &mut Vec<String>,
-    ) -> Result<(), CoherenceError> {
-        match state.get(m) {
-            Some(1) => return Ok(()),
-            Some(_) => return Err(CoherenceError(format!("import cycle through {m}"))),
-            None => {}
+    let empty_owners = HashMap::new();
+    let sccs = scc_order(modules, &empty_owners, |_, _| false)?;
+    let mut out = Vec::with_capacity(modules.len());
+    for scc in sccs {
+        if scc.modules.len() > 1 {
+            return Err(CoherenceError(format!(
+                "import cycle through {}",
+                scc.modules[0]
+            )));
         }
-        state.insert(m, 0);
-        if let Some(imports) = modules.get(m) {
-            for imp in imports {
-                if modules.contains_key(&imp.module) {
-                    visit(&imp.module, modules, state, out)?;
-                }
-            }
-        }
-        state.insert(m, 1);
-        out.push(m.to_string());
-        Ok(())
-    }
-    let names: Vec<&str> = modules.keys().map(|s| s.as_str()).collect();
-    for m in names {
-        visit(m, modules, &mut state, &mut out)?;
+        out.extend(scc.modules);
     }
     Ok(out)
 }
@@ -474,6 +535,15 @@ pub struct CtorExport {
     pub private: bool,
 }
 
+/// Quantified binder metadata preserved from `types::Scheme::quantifiers`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct QuantifierExport {
+    pub name: String,
+    pub slot_kind: String,
+    pub slot_index: u64,
+    pub specific: bool,
+}
+
 /// A scheme whose nominal occurrences were resolved at the definition site.
 /// `None` on an export means its richer obligations still require a port;
 /// consumers must not infer identities from the display scheme instead.
@@ -482,6 +552,7 @@ pub struct ResolvedScheme {
     pub measures: Vec<MeasureContract>,
     pub scheme: String,
     pub nominals: Vec<NominalContract>,
+    pub quantifiers: Vec<QuantifierExport>,
 }
 
 /// A private defining measure declaration grants no source import names.
@@ -538,6 +609,8 @@ pub struct TypeExport {
     /// True when the compiler structurally proved the type is `Share` (all
     /// constructor fields are `Share` across its transitive type closure).
     pub share: bool,
+    /// M1.3c Area 4: `Some("Local" | "Package" | "World")` when declared via `open data`.
+    pub open_scope: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -717,6 +790,8 @@ pub struct UnitExport {
     pub args: Vec<String>,
     /// The unit's computed identity.
     pub unit_id: String,
+    /// True when this unit is transitively reachable from an exported `meta rule` / `meta fn`.
+    pub meta_reachable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -934,6 +1009,145 @@ pub struct HotpatchEntry {
     pub version: Option<u64>,
 }
 
+/// Exported schema of a `meta table`, `meta lattice`, or `meta attr` owned by this module.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MetaSchemaExport {
+    pub name: String,
+    pub kind: String,
+    pub scope: String,
+    pub primary_key: Vec<String>,
+    pub columns: Vec<(String, String)>,
+    pub lattice_kind: Option<String>,
+    pub widen_after: Option<u8>,
+    pub is_private: bool,
+}
+
+/// Exported `meta table` rows or `meta lattice` cells published by this module
+/// (excluding `#[private]` tables). Stored natively as structured `JsonValue` trees
+/// in `CINCHPK1` binary sections.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MetaFactExport {
+    pub table: String,
+    pub(crate) rows: Vec<JsonValue>,
+    pub is_lattice: bool,
+}
+
+impl MetaFactExport {
+    pub fn from_serde(table: impl Into<String>, rows: Vec<serde_json::Value>, is_lattice: bool) -> Self {
+        Self {
+            table: table.into(),
+            rows: rows.iter().map(serde_json_to_iface_json).collect(),
+            is_lattice,
+        }
+    }
+
+    pub fn rows_serde(&self) -> Vec<serde_json::Value> {
+        self.rows.iter().map(iface_json_to_serde_json).collect()
+    }
+}
+
+/// Serialized `RelPlan` IR for an exported `meta rule` / `meta lint`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MetaRuleExport {
+    pub module: String,
+    pub name: String,
+    pub scoped: bool,
+    pub step: String,
+    pub is_lint: bool,
+    pub(crate) plan_json: JsonValue,
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
+}
+
+impl MetaRuleExport {
+    pub fn from_serde(
+        module: impl Into<String>,
+        name: impl Into<String>,
+        scoped: bool,
+        step: impl Into<String>,
+        is_lint: bool,
+        plan: &serde_json::Value,
+        reads: Vec<String>,
+        writes: Vec<String>,
+    ) -> Self {
+        Self {
+            module: module.into(),
+            name: name.into(),
+            scoped,
+            step: step.into(),
+            is_lint,
+            plan_json: serde_json_to_iface_json(plan),
+            reads,
+            writes,
+        }
+    }
+
+    pub fn plan_serde(&self) -> serde_json::Value {
+        iface_json_to_serde_json(&self.plan_json)
+    }
+}
+
+/// Variant contributed by this module to a `world`- or `package`-scoped `open data` type.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OpenVariantExport {
+    pub type_identity: String,
+    pub ctor_name: String,
+    pub ctor_symbol: String,
+    pub tag_hint: u64,
+    pub fields: Vec<String>,
+    pub resolved: Option<ResolvedScheme>,
+}
+
+/// Big-step IFDS dataflow summary edge (`Param i [.path] -> Return [.path]`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FlowEdgeExport {
+    pub param_index: u16,
+    pub param_path: Vec<String>,
+    pub ret_path: Vec<String>,
+    pub kind: String,
+}
+
+/// Compact interprocedural call, dispatch, allocation, and IFDS dataflow summary
+/// for `world` analyses. Only `summary_digest` enters `iface_hash`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CallSummaryExport {
+    pub calls: Vec<(String, String, bool)>,
+    pub method_calls: Vec<(String, String, String, String, bool)>,
+    pub effect_ops: Vec<(String, String, String)>,
+    pub handler_bindings: Vec<(String, String, String)>,
+    pub param_calls: Vec<(String, u16, bool)>,
+    pub arg_fns: Vec<(String, String, u16, String)>,
+    pub fn_allocs: Vec<(String, bool)>,
+    pub flow_summary: Vec<(String, Vec<FlowEdgeExport>)>,
+    pub summary_digest: String,
+}
+
+impl CallSummaryExport {
+    pub fn canonicalize_and_digest(&mut self) {
+        self.calls.sort();
+        self.calls.dedup();
+        self.method_calls.sort();
+        self.method_calls.dedup();
+        self.effect_ops.sort();
+        self.effect_ops.dedup();
+        self.handler_bindings.sort();
+        self.handler_bindings.dedup();
+        self.param_calls.sort();
+        self.param_calls.dedup();
+        self.arg_fns.sort();
+        self.arg_fns.dedup();
+        self.fn_allocs.sort();
+        self.fn_allocs.dedup();
+        for (_, edges) in &mut self.flow_summary {
+            edges.sort();
+            edges.dedup();
+        }
+        self.flow_summary.sort();
+        let full = call_summary_json(self, false).to_canonical_string();
+        self.summary_digest = content_hash(&full);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Iface {
     pub schema: u32,
@@ -943,6 +1157,8 @@ pub struct Iface {
     pub module: String,
     pub source_hash: String,
     pub imports: Vec<IfaceRef>,
+    /// Present when this module belongs to a cyclic intra-package Module SCC.
+    pub scc_hash: Option<String>,
     /// The parameter block's signatures (`x :: T`), the contract
     /// projection of a parameterized module (module parameters as module
     /// arguments). A plain module records none.
@@ -961,11 +1177,6 @@ pub struct Iface {
     /// (core specification section 10): contract facts recorded exactly
     /// like `repr` facts and hashed into `iface_hash`.
     pub contracts: Vec<ContractFact>,
-    /// The exported values whose result type is `Result`: the
-    /// `must-use` rows of the return-value discipline (attribute
-    /// annotations specification section 10; decision D114's rule 7
-    /// default). A consumer discards one only through `ignore`.
-    pub must_use: Vec<String>,
     /// The law and preservation check rows of the module's instances
     /// (contract facts hashed into `iface_hash`).
     pub laws: Vec<LawFact>,
@@ -973,17 +1184,23 @@ pub struct Iface {
     /// without raw LLVM body hashes, so equivalent verified bodies do not
     /// stale dependents).
     pub prim_proofs: Vec<PrimProofFact>,
-    /// Schema compatibility evidence from the module's checked `upgrade`
-    /// declarations (runtime evolution specification section 11).
-    pub upgrades: Vec<UpgradeEvidence>,
-    /// Registered `#[hotpatch]` declarations (module, entry points, state schemas).
-    pub hotpatch: Vec<HotpatchEntry>,
+    /// Schemas of exported `meta table`, `meta lattice`, and `meta attr` definitions.
+    pub meta_schemas: Vec<MetaSchemaExport>,
+    /// Exported `meta table` rows and `meta lattice` cells (including
+    /// projected `meta/hotpatch`, `meta/upgrades`, and `meta/must_use`).
+    pub meta_facts: Vec<MetaFactExport>,
+    /// Serialized `RelPlan` IR for exported `meta rule`s / `meta lint`s.
+    pub meta_rules: Vec<MetaRuleExport>,
+    /// Variants contributed to `open data` types.
+    pub open_variants: Vec<OpenVariantExport>,
+    /// Compact interprocedural call/dispatch/alloc/flow summary for `world` analyses.
+    pub call_summary: CallSummaryExport,
     /// The module's instantiation units (representation; excluded from
     /// the contract hash).
     pub units: Vec<UnitExport>,
 }
 
-/// Read the checked contracts in a CINCHPK4 package in manifest order.
+/// Read the checked contracts in a CINCHPK1 package in manifest order.
 pub fn read_package(path: &std::path::Path) -> crate::Result<Vec<(Iface, String)>> {
     crate::package_interfaces::read_interfaces(path)
 }
@@ -998,19 +1215,205 @@ impl Iface {
             module: module.into(),
             source_hash: source_hash.into(),
             imports: Vec::new(),
+            scc_hash: None,
             params: Vec::new(),
             exports: Exports::default(),
             assumptions: Assumptions::default(),
             layouts: Vec::new(),
             assertions: Vec::new(),
             contracts: Vec::new(),
-            must_use: Vec::new(),
             laws: Vec::new(),
             prim_proofs: Vec::new(),
-            upgrades: Vec::new(),
-            hotpatch: Vec::new(),
+            meta_schemas: Vec::new(),
+            meta_facts: Vec::new(),
+            meta_rules: Vec::new(),
+            open_variants: Vec::new(),
+            call_summary: CallSummaryExport::default(),
             units: Vec::new(),
         }
+    }
+
+    pub fn push_meta_fact_serde(&mut self, table: impl Into<String>, rows: Vec<serde_json::Value>, is_lattice: bool) {
+        let tbl = table.into();
+        let converted: Vec<JsonValue> = rows.iter().map(serde_json_to_iface_json).collect();
+        if let Some(existing) = self.meta_facts.iter_mut().find(|f| f.table == tbl && f.is_lattice == is_lattice) {
+            existing.rows.extend(converted);
+        } else {
+            self.meta_facts.push(MetaFactExport { table: tbl, rows: converted, is_lattice });
+        }
+    }
+
+    pub fn push_hotpatch_entries(&mut self, entries: &[HotpatchEntry]) {
+        if entries.is_empty() {
+            return;
+        }
+        let rows = entries
+            .iter()
+            .map(|h| {
+                let mut fields: Vec<(&str, JsonValue)> = vec![
+                    ("kind", (&h.kind).into()),
+                    ("name", (&h.name).into()),
+                    ("slot", (&h.slot).into()),
+                ];
+                if let Some(s) = &h.strategy {
+                    fields.push(("strategy", s.into()));
+                }
+                if let Some(r) = h.state_repr {
+                    fields.push(("state_repr", r.into()));
+                }
+                if let Some(v) = h.version {
+                    fields.push(("version", v.into()));
+                }
+                JsonValue::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+            })
+            .collect();
+        self.meta_facts.push(MetaFactExport {
+            table: "meta/hotpatch".into(),
+            rows,
+            is_lattice: false,
+        });
+    }
+
+    pub fn hotpatch_entries(&self) -> Vec<HotpatchEntry> {
+        let mut out = Vec::new();
+        for f in &self.meta_facts {
+            if f.table != "meta/hotpatch" {
+                continue;
+            }
+            for row in &f.rows {
+                if let Ok(o) = row.as_object() {
+                    if let (Ok(kind), Ok(name), Ok(slot)) = (field_str(o, "kind"), field_str(o, "name"), field_str(o, "slot")) {
+                        let strategy = o.get("strategy").and_then(|v| v.as_str().ok()).map(str::to_string);
+                        let state_repr = o.get("state_repr").and_then(|v| v.as_num().ok());
+                        let version = o.get("version").and_then(|v| v.as_num().ok());
+                        out.push(HotpatchEntry { kind, name, slot, strategy, state_repr, version });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn push_upgrade_evidences(&mut self, upgrades: &[UpgradeEvidence]) {
+        if upgrades.is_empty() {
+            return;
+        }
+        let rows = upgrades
+            .iter()
+            .map(|u| {
+                let mut added = u.added.clone();
+                added.sort();
+                let mut fields: Vec<(&str, JsonValue)> = vec![
+                    ("old", (&u.old).into()),
+                    ("new", (&u.new).into()),
+                    ("migrated", u.migrated.into()),
+                    (
+                        "added",
+                        JsonValue::arr(&added, |(n, t)| {
+                            JsonValue::obj([("name", n.into()), ("type", t.into())])
+                        }),
+                    ),
+                    ("retyped", sorted(&u.retyped).into()),
+                ];
+                if !u.removed.is_empty() {
+                    fields.push(("removed", sorted(&u.removed).into()));
+                }
+                if u.rollback {
+                    fields.push(("rollback", true.into()));
+                }
+                if let Some(strat) = &u.strategy {
+                    fields.push(("strategy", strat.into()));
+                }
+                if let Some(sym) = &u.migrate_symbol {
+                    fields.push(("migrate_symbol", sym.into()));
+                }
+                if let Some(sym) = &u.rollback_symbol {
+                    fields.push(("rollback_symbol", sym.into()));
+                }
+                JsonValue::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+            })
+            .collect();
+        self.meta_facts.push(MetaFactExport {
+            table: "meta/upgrades".into(),
+            rows,
+            is_lattice: false,
+        });
+    }
+
+    pub fn upgrade_evidences(&self) -> Vec<UpgradeEvidence> {
+        let mut out = Vec::new();
+        for f in &self.meta_facts {
+            if f.table != "meta/upgrades" {
+                continue;
+            }
+            for row in &f.rows {
+                if let Ok(o) = row.as_object() {
+                    if let (Ok(old), Ok(new), Ok(migrated), Ok(retyped)) = (
+                        field_str(o, "old"),
+                        field_str(o, "new"),
+                        field_bool(o, "migrated"),
+                        field_list(o, "retyped"),
+                    ) {
+                        let mut added = Vec::new();
+                        if let Some(Ok(arr)) = o.get("added").map(|v| v.as_array()) {
+                            for entry in arr {
+                                if let Ok(field) = entry.as_object() {
+                                    if let (Ok(n), Ok(t)) = (field_str(field, "name"), field_str(field, "type")) {
+                                        added.push((n, t));
+                                    }
+                                }
+                            }
+                        }
+                        let removed = o.get("removed").and_then(|_| field_list(o, "removed").ok()).unwrap_or_default();
+                        let rollback = o.get("rollback").and_then(|v| v.as_bool().ok()).unwrap_or(false);
+                        let strategy = o.get("strategy").and_then(|v| v.as_str().ok()).map(str::to_string);
+                        let migrate_symbol = o.get("migrate_symbol").and_then(|v| v.as_str().ok()).map(str::to_string);
+                        let rollback_symbol = o.get("rollback_symbol").and_then(|v| v.as_str().ok()).map(str::to_string);
+                        out.push(UpgradeEvidence {
+                            old,
+                            new,
+                            migrated,
+                            added,
+                            retyped,
+                            removed,
+                            rollback,
+                            strategy,
+                            migrate_symbol,
+                            rollback_symbol,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn push_must_use_names(&mut self, names: &[String]) {
+        if names.is_empty() {
+            return;
+        }
+        let rows = sorted(names).into_iter().map(JsonValue::Str).collect();
+        self.meta_facts.push(MetaFactExport {
+            table: "meta/must_use".into(),
+            rows,
+            is_lattice: false,
+        });
+    }
+
+    pub fn must_use_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for f in &self.meta_facts {
+            if f.table == "meta/must_use" {
+                for row in &f.rows {
+                    if let Ok(s) = row.as_str() {
+                        out.push(s.to_string());
+                    }
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Canonical serialization: lists sorted (content normalization, so
@@ -1031,6 +1434,15 @@ impl Iface {
     }
 
     fn json_document(&self, contract: bool, bodies: &mut BodyDocuments) -> JsonValue {
+        self.json_document_with(contract, bodies, false)
+    }
+
+    fn json_document_with(
+        &self,
+        contract: bool,
+        bodies: &mut BodyDocuments,
+        own_surface_only: bool,
+    ) -> JsonValue {
         // Sort references: moving an exported value into order should not
         // make a second copy of its checked total-body dependency closure.
         fn ordered<T: Ord>(rows: &[T]) -> Vec<&T> {
@@ -1046,8 +1458,6 @@ impl Iface {
         let insts = ordered(&self.exports.instances);
         let fixes = ordered(&self.exports.fixities);
         let foreign = ordered(&self.exports.foreign);
-        let mut ups: Vec<_> = self.upgrades.iter().collect();
-        ups.sort_by(|a, b| (&a.old, &a.new).cmp(&(&b.old, &b.new)));
         let mut symbols: Vec<String> = self
             .exports
             .values
@@ -1060,6 +1470,10 @@ impl Iface {
         let contracts = ordered(&self.contracts);
         let laws = ordered(&self.laws);
         let prim_proofs = ordered(&self.prim_proofs);
+        let meta_schemas = ordered(&self.meta_schemas);
+        let meta_facts = ordered(&self.meta_facts);
+        let meta_rules = ordered(&self.meta_rules);
+        let open_variants = ordered(&self.open_variants);
 
         let exports = JsonValue::obj([
             (
@@ -1142,6 +1556,9 @@ impl Iface {
                         if let JsonValue::Obj(row) = &mut value {
                             row.insert("share".into(), JsonValue::Bool(true));
                         }
+                    }
+                    if let (JsonValue::Obj(row), Some(os)) = (&mut value, &t.open_scope) {
+                        row.insert("open_scope".into(), os.into());
                     }
                     value
                 }),
@@ -1268,9 +1685,15 @@ impl Iface {
             (
                 "imports",
                 JsonValue::arr(&imports, |r| {
+                    let iface_hash = if own_surface_only && r.in_scc {
+                        ""
+                    } else {
+                        r.iface_hash.as_str()
+                    };
                     JsonValue::obj([
                         ("module", (&r.module).into()),
-                        ("iface_hash", (&r.iface_hash).into()),
+                        ("iface_hash", iface_hash.into()),
+                        ("in_scc", r.in_scc.into()),
                     ])
                 }),
             ),
@@ -1285,48 +1708,6 @@ impl Iface {
                     ("foreign", sorted(&self.assumptions.foreign).into()),
                     ("declared", sorted(&self.assumptions.declared).into()),
                 ]),
-            ),
-            // Schema compatibility evidence (runtime evolution
-            // specification section 11): the checked upgrade chain.
-            (
-                "upgrades",
-                JsonValue::arr(&ups, |u| {
-                    let mut added = u.added.clone();
-                    added.sort();
-                    let mut fields: Vec<(&str, JsonValue)> = vec![
-                        ("old", (&u.old).into()),
-                        ("new", (&u.new).into()),
-                        ("migrated", u.migrated.into()),
-                        (
-                            "added",
-                            JsonValue::arr(&added, |(n, t)| {
-                                JsonValue::obj([("name", n.into()), ("type", t.into())])
-                            }),
-                        ),
-                        ("retyped", sorted(&u.retyped).into()),
-                    ];
-                    if !u.removed.is_empty() {
-                        fields.push(("removed", sorted(&u.removed).into()));
-                    }
-                    if u.rollback {
-                        fields.push(("rollback", true.into()));
-                    }
-                    if let Some(strat) = &u.strategy {
-                        fields.push(("strategy", strat.into()));
-                    }
-                    if let Some(sym) = &u.migrate_symbol {
-                        fields.push(("migrate_symbol", sym.into()));
-                    }
-                    if let Some(sym) = &u.rollback_symbol {
-                        fields.push(("rollback_symbol", sym.into()));
-                    }
-                    JsonValue::Obj(
-                        fields
-                            .into_iter()
-                            .map(|(k, v)| (k.to_string(), v))
-                            .collect(),
-                    )
-                }),
             ),
             // The module's instantiation units (module parameters as
             // module arguments): representation, excluded from the
@@ -1370,10 +1751,6 @@ impl Iface {
                     ])
                 }),
             ),
-            // The `must-use` rows of the return-value discipline
-            // (decision D114's rule 7 default): the exported
-            // `Result`-returning values.
-            ("must_use", sorted(&self.must_use).into()),
             // The law and preservation check rows of the module's
             // instances (contract facts hashed into `iface_hash`).
             (
@@ -1387,7 +1764,20 @@ impl Iface {
                     ])
                 }),
             ),
+            ("meta_schemas", JsonValue::arr(&meta_schemas, |s| meta_schema_json(*s))),
+            ("meta_facts", JsonValue::arr(&meta_facts, |f| meta_fact_json(*f))),
+            ("meta_rules", JsonValue::arr(&meta_rules, |r| meta_rule_json(*r))),
+            (
+                "open_variants",
+                JsonValue::arr(&open_variants, |ov| open_variant_json(ov, bodies)),
+            ),
+            ("call_summary", call_summary_json(&self.call_summary, contract)),
         ];
+        if !own_surface_only {
+            if let Some(scc_hash) = &self.scc_hash {
+                doc_fields.push(("scc_hash", scc_hash.into()));
+            }
+        }
         if !prim_proofs.is_empty() {
             doc_fields.push((
                 "prim_proofs",
@@ -1399,34 +1789,6 @@ impl Iface {
                         ("tier", (&p.tier).into()),
                         ("tcb", sorted(&p.tcb).into()),
                     ])
-                }),
-            ));
-        }
-        let hotpatch = ordered(&self.hotpatch);
-        if !hotpatch.is_empty() {
-            doc_fields.push((
-                "hotpatch",
-                JsonValue::arr(&hotpatch, |h| {
-                    let mut fields: Vec<(&str, JsonValue)> = vec![
-                        ("kind", (&h.kind).into()),
-                        ("name", (&h.name).into()),
-                        ("slot", (&h.slot).into()),
-                    ];
-                    if let Some(s) = &h.strategy {
-                        fields.push(("strategy", s.into()));
-                    }
-                    if let Some(r) = h.state_repr {
-                        fields.push(("state_repr", r.into()));
-                    }
-                    if let Some(v) = h.version {
-                        fields.push(("version", v.into()));
-                    }
-                    JsonValue::Obj(
-                        fields
-                            .into_iter()
-                            .map(|(k, v)| (k.to_string(), v))
-                            .collect(),
-                    )
                 }),
             ));
         }
@@ -1442,12 +1804,18 @@ impl Iface {
         let mut units: Vec<_> = self.units.iter().collect();
         units.sort();
         JsonValue::arr(units, |unit| {
-            JsonValue::obj([
+            let mut obj = JsonValue::obj([
                 ("name", (&unit.name).into()),
                 ("target", (&unit.target).into()),
                 ("args", (&unit.args).into()),
                 ("unit_id", (&unit.unit_id).into()),
-            ])
+            ]);
+            if unit.meta_reachable {
+                if let JsonValue::Obj(map) = &mut obj {
+                    map.insert("meta_reachable".into(), JsonValue::Bool(true));
+                }
+            }
+            obj
         })
     }
 
@@ -1458,6 +1826,16 @@ impl Iface {
             ("source_hash", (&self.source_hash).into()),
             ("units", self.unit_document()),
         ]).to_canonical_string())
+    }
+
+    /// Own-surface contract hash for intra-package SCC Pass 1 (excludes `scc_hash`
+    /// and zeroes intra-SCC `IfaceRef.iface_hash` values).
+    pub fn own_surface_hash(&self) -> String {
+        let mut hash = ContractHash(FNV_OFFSET);
+        self.json_document_with(true, &mut BodyDocuments::canonical(), true)
+            .write_canonical_to(&mut hash)
+            .expect("hashing canonical bytes cannot fail");
+        hash.0.to_string()
     }
 
     /// Interface identity: stable across rebuilds with the same contract.
@@ -1502,12 +1880,17 @@ impl Iface {
         let mut imports = Vec::new();
         for item in get("imports")?.as_array()? {
             let o = item.as_object().map_err(|_| ParseError("import entry".into()))?;
+            let in_scc = match o.get("in_scc") {
+                Some(v) => v.as_bool()?,
+                None => false,
+            };
             imports.push(IfaceRef {
                 module: o
                     .get("module")
                     .ok_or_else(|| ParseError("import module".into()))?
                     .as_str()?
                     .to_string(),
+                in_scc,
                 iface_hash: o
                     .get("iface_hash")
                     .ok_or_else(|| ParseError("import iface_hash".into()))?
@@ -1588,6 +1971,10 @@ impl Iface {
                 share: match o.get("share") {
                     Some(v) => v.as_bool()?,
                     None => false,
+                },
+                open_scope: match o.get("open_scope") {
+                    Some(JsonValue::Null) | None => None,
+                    Some(v) => Some(v.as_str()?.to_string()),
                 },
             };
             if let Some(proof) = &exported.ownership {
@@ -1831,81 +2218,23 @@ impl Iface {
                 },
             });
         }
-        let mut upgrades = Vec::new();
-        for item in get("upgrades")?.as_array()? {
-            let o = item.as_object().map_err(|_| ParseError("upgrade entry".into()))?;
-            let mut added = Vec::new();
-            for entry in o.get("added").ok_or_else(|| ParseError("upgrade added".into()))?.as_array()? {
-                let field = entry.as_object().map_err(|_| ParseError("upgrade added".into()))?;
-                added.push((field_str(field, "name")?, field_str(field, "type")?));
-            }
-            let removed = match o.get("removed") {
-                Some(_) => field_list(o, "removed")?,
-                None => Vec::new(),
-            };
-            let rollback = match o.get("rollback") {
-                Some(v) => v.as_bool()?,
-                None => false,
-            };
-            let strategy = match o.get("strategy") {
-                Some(v) => Some(v.as_str()?.to_string()),
-                None => None,
-            };
-            let migrate_symbol = match o.get("migrate_symbol") {
-                Some(v) => Some(v.as_str()?.to_string()),
-                None => None,
-            };
-            let rollback_symbol = match o.get("rollback_symbol") {
-                Some(v) => Some(v.as_str()?.to_string()),
-                None => None,
-            };
-            upgrades.push(UpgradeEvidence {
-                old: field_str(o, "old")?,
-                new: field_str(o, "new")?,
-                migrated: field_bool(o, "migrated")?,
-                added,
-                retyped: field_list(o, "retyped")?,
-                removed,
-                rollback,
-                strategy,
-                migrate_symbol,
-                rollback_symbol,
-            });
-        }
-        let mut hotpatch = Vec::new();
-        if let Some(hp_val) = obj.get("hotpatch") {
-            for item in hp_val.as_array()? {
-                let o = item.as_object().map_err(|_| ParseError("hotpatch entry".into()))?;
-                let strategy = match o.get("strategy") {
-                    Some(v) => Some(v.as_str()?.to_string()),
-                    None => None,
-                };
-                let state_repr = match o.get("state_repr") {
-                    Some(v) => Some(v.as_num()?),
-                    None => None,
-                };
-                let version = match o.get("version") {
-                    Some(v) => Some(v.as_num()?),
-                    None => None,
-                };
-                hotpatch.push(HotpatchEntry {
-                    kind: field_str(o, "kind")?,
-                    name: field_str(o, "name")?,
-                    slot: field_str(o, "slot")?,
-                    strategy,
-                    state_repr,
-                    version,
-                });
-            }
-        }
+        let scc_hash = match obj.get("scc_hash") {
+            Some(JsonValue::Null) | None => None,
+            Some(v) => Some(v.as_str()?.to_string()),
+        };
         let mut units = Vec::new();
         for item in get("units")?.as_array()? {
             let o = item.as_object().map_err(|_| ParseError("unit entry".into()))?;
+            let meta_reachable = match o.get("meta_reachable") {
+                Some(v) => v.as_bool()?,
+                None => false,
+            };
             units.push(UnitExport {
                 name: field_str(o, "name")?,
                 target: field_str(o, "target")?,
                 args: field_list(o, "args")?,
                 unit_id: field_str(o, "unit_id")?,
+                meta_reachable,
             });
         }
         let mut assertions = Vec::new();
@@ -1916,7 +2245,6 @@ impl Iface {
                 facts: field_list(o, "facts")?,
             });
         }
-        let must_use = field_list(obj, "must_use")?;
         let mut laws = Vec::new();
         for item in get("laws")?.as_array()? {
             let o = item.as_object().map_err(|_| ParseError("law entry".into()))?;
@@ -1950,6 +2278,23 @@ impl Iface {
                 });
             }
         }
+        let mut meta_schemas = Vec::new();
+        for item in get("meta_schemas")?.as_array()? {
+            meta_schemas.push(parse_meta_schema(item.as_object()?)?);
+        }
+        let mut meta_facts = Vec::new();
+        for item in get("meta_facts")?.as_array()? {
+            meta_facts.push(parse_meta_fact(item.as_object()?)?);
+        }
+        let mut meta_rules = Vec::new();
+        for item in get("meta_rules")?.as_array()? {
+            meta_rules.push(parse_meta_rule(item.as_object()?)?);
+        }
+        let mut open_variants = Vec::new();
+        for item in get("open_variants")?.as_array()? {
+            open_variants.push(parse_open_variant(item.as_object()?)?);
+        }
+        let call_summary = parse_call_summary(get("call_summary")?.as_object()?)?;
         let mut extra = BTreeMap::new();
         for key in ["type_families", "data_families", "promoted_ctors", "data_param_kinds", "promoted_fns", "native_module", "parent_module", "type_aliases"] {
             if let Some(v) = exports_obj.get(key) {
@@ -1967,6 +2312,7 @@ impl Iface {
             module: get("module")?.as_str()?.to_string(),
             source_hash: get("source_hash")?.as_str()?.to_string(),
             imports,
+            scc_hash,
             params,
             exports: Exports { values, types, signatures, instances, fixities, foreign, extra },
             assumptions: Assumptions {
@@ -1977,11 +2323,13 @@ impl Iface {
             layouts,
             assertions,
             contracts,
-            must_use,
             laws,
             prim_proofs,
-            upgrades,
-            hotpatch,
+            meta_schemas,
+            meta_facts,
+            meta_rules,
+            open_variants,
+            call_summary,
             units,
         })
     }
@@ -2496,6 +2844,384 @@ impl BodyDocuments {
     }
 }
 
+pub(crate) fn serde_json_to_iface_json(v: &serde_json::Value) -> JsonValue {
+    match v {
+        serde_json::Value::Null => JsonValue::Null,
+        serde_json::Value::Bool(b) => JsonValue::Bool(*b),
+        serde_json::Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                JsonValue::Num(u)
+            } else {
+                JsonValue::obj([("__serde_num", JsonValue::Str(n.to_string()))])
+            }
+        }
+        serde_json::Value::String(s) => JsonValue::Str(s.clone()),
+        serde_json::Value::Array(items) => {
+            JsonValue::Arr(items.iter().map(serde_json_to_iface_json).collect())
+        }
+        serde_json::Value::Object(map) => JsonValue::Obj(
+            map.iter()
+                .map(|(k, val)| (k.clone(), serde_json_to_iface_json(val)))
+                .collect(),
+        ),
+    }
+}
+
+pub(crate) fn iface_json_to_serde_json(v: &JsonValue) -> serde_json::Value {
+    match v {
+        JsonValue::Null => serde_json::Value::Null,
+        JsonValue::Bool(b) => serde_json::Value::Bool(*b),
+        JsonValue::Num(u) => serde_json::Value::Number((*u).into()),
+        JsonValue::Str(s) => serde_json::Value::String(s.clone()),
+        JsonValue::Arr(items) => {
+            serde_json::Value::Array(items.iter().map(iface_json_to_serde_json).collect())
+        }
+        JsonValue::Obj(map) => {
+            if map.len() == 1 {
+                if let Some(JsonValue::Str(raw)) = map.get("__serde_num") {
+                    if let Ok(num) = raw.parse::<serde_json::Number>() {
+                        return serde_json::Value::Number(num);
+                    }
+                }
+            }
+            let mut out = serde_json::Map::new();
+            for (k, val) in map {
+                out.insert(k.clone(), iface_json_to_serde_json(val));
+            }
+            serde_json::Value::Object(out)
+        }
+        JsonValue::CanonicalBodyRow(s) => serde_json::from_str(s).unwrap_or(serde_json::Value::Null),
+        JsonValue::PackedBody(_) | JsonValue::PackedGraph(_) => serde_json::Value::Null,
+    }
+}
+
+fn meta_schema_json(s: &MetaSchemaExport) -> JsonValue {
+    let mut fields: Vec<(&str, JsonValue)> = vec![
+        ("name", (&s.name).into()),
+        ("kind", (&s.kind).into()),
+        ("scope", (&s.scope).into()),
+        ("primary_key", (&s.primary_key).into()),
+        (
+            "columns",
+            JsonValue::arr(&s.columns, |(n, t)| {
+                JsonValue::obj([("name", n.into()), ("type", t.into())])
+            }),
+        ),
+        ("is_private", s.is_private.into()),
+    ];
+    if let Some(lk) = &s.lattice_kind {
+        fields.push(("lattice_kind", lk.into()));
+    }
+    if let Some(w) = s.widen_after {
+        fields.push(("widen_after", (w as u64).into()));
+    }
+    JsonValue::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+fn parse_meta_schema(o: &BTreeMap<String, JsonValue>) -> Result<MetaSchemaExport, ParseError> {
+    let mut columns = Vec::new();
+    for item in o.get("columns").ok_or_else(|| ParseError("meta_schema columns".into()))?.as_array()? {
+        let co = item.as_object()?;
+        columns.push((field_str(co, "name")?, field_str(co, "type")?));
+    }
+    Ok(MetaSchemaExport {
+        name: field_str(o, "name")?,
+        kind: field_str(o, "kind")?,
+        scope: field_str(o, "scope")?,
+        primary_key: field_list(o, "primary_key")?,
+        columns,
+        lattice_kind: match o.get("lattice_kind") {
+            Some(JsonValue::Null) | None => None,
+            Some(v) => Some(v.as_str()?.to_string()),
+        },
+        widen_after: match o.get("widen_after") {
+            Some(JsonValue::Null) | None => None,
+            Some(v) => Some(v.as_num()? as u8),
+        },
+        is_private: field_bool(o, "is_private")?,
+    })
+}
+
+fn meta_fact_json(f: &MetaFactExport) -> JsonValue {
+    let mut rows = f.rows.clone();
+    rows.sort();
+    JsonValue::obj([
+        ("table", (&f.table).into()),
+        ("rows", JsonValue::Arr(rows)),
+        ("is_lattice", f.is_lattice.into()),
+    ])
+}
+
+fn parse_meta_fact(o: &BTreeMap<String, JsonValue>) -> Result<MetaFactExport, ParseError> {
+    let rows = o
+        .get("rows")
+        .ok_or_else(|| ParseError("meta_fact rows".into()))?
+        .as_array()?
+        .clone();
+    Ok(MetaFactExport {
+        table: field_str(o, "table")?,
+        rows,
+        is_lattice: field_bool(o, "is_lattice")?,
+    })
+}
+
+fn meta_rule_json(r: &MetaRuleExport) -> JsonValue {
+    JsonValue::obj([
+        ("module", (&r.module).into()),
+        ("name", (&r.name).into()),
+        ("scoped", r.scoped.into()),
+        ("step", (&r.step).into()),
+        ("is_lint", r.is_lint.into()),
+        ("plan_json", r.plan_json.clone()),
+        ("reads", (&r.reads).into()),
+        ("writes", (&r.writes).into()),
+    ])
+}
+
+fn parse_meta_rule(o: &BTreeMap<String, JsonValue>) -> Result<MetaRuleExport, ParseError> {
+    Ok(MetaRuleExport {
+        module: field_str(o, "module")?,
+        name: field_str(o, "name")?,
+        scoped: field_bool(o, "scoped")?,
+        step: field_str(o, "step")?,
+        is_lint: field_bool(o, "is_lint")?,
+        plan_json: o
+            .get("plan_json")
+            .ok_or_else(|| ParseError("meta_rule plan_json".into()))?
+            .clone(),
+        reads: field_list(o, "reads")?,
+        writes: field_list(o, "writes")?,
+    })
+}
+
+fn open_variant_json(v: &OpenVariantExport, bodies: &mut BodyDocuments) -> JsonValue {
+    JsonValue::obj([
+        ("type_identity", (&v.type_identity).into()),
+        ("ctor_name", (&v.ctor_name).into()),
+        ("ctor_symbol", (&v.ctor_symbol).into()),
+        ("tag_hint", v.tag_hint.into()),
+        ("fields", (&v.fields).into()),
+        ("resolved", resolved_scheme_json(v.resolved.as_ref(), bodies)),
+    ])
+}
+
+fn parse_open_variant(o: &BTreeMap<String, JsonValue>) -> Result<OpenVariantExport, ParseError> {
+    Ok(OpenVariantExport {
+        type_identity: field_str(o, "type_identity")?,
+        ctor_name: field_str(o, "ctor_name")?,
+        ctor_symbol: field_str(o, "ctor_symbol")?,
+        tag_hint: field_num(o, "tag_hint")?,
+        fields: field_list(o, "fields")?,
+        resolved: field_resolved_scheme(o)?,
+    })
+}
+
+fn call_summary_json(s: &CallSummaryExport, contract_only: bool) -> JsonValue {
+    if contract_only {
+        return JsonValue::obj([("summary_digest", (&s.summary_digest).into())]);
+    }
+    JsonValue::obj([
+        (
+            "calls",
+            JsonValue::arr(&s.calls, |(caller, callee, is_tail)| {
+                JsonValue::Arr(vec![caller.into(), callee.into(), (*is_tail).into()])
+            }),
+        ),
+        (
+            "method_calls",
+            JsonValue::arr(&s.method_calls, |(caller, sig, head, method, is_tail)| {
+                JsonValue::Arr(vec![
+                    caller.into(),
+                    sig.into(),
+                    head.into(),
+                    method.into(),
+                    (*is_tail).into(),
+                ])
+            }),
+        ),
+        (
+            "effect_ops",
+            JsonValue::arr(&s.effect_ops, |(caller, eff, op)| {
+                JsonValue::Arr(vec![caller.into(), eff.into(), op.into()])
+            }),
+        ),
+        (
+            "handler_bindings",
+            JsonValue::arr(&s.handler_bindings, |(scope, eff, handler)| {
+                JsonValue::Arr(vec![scope.into(), eff.into(), handler.into()])
+            }),
+        ),
+        (
+            "param_calls",
+            JsonValue::arr(&s.param_calls, |(caller, idx, is_tail)| {
+                JsonValue::Arr(vec![
+                    caller.into(),
+                    (*idx as u64).into(),
+                    (*is_tail).into(),
+                ])
+            }),
+        ),
+        (
+            "arg_fns",
+            JsonValue::arr(&s.arg_fns, |(caller, callee, idx, fn_val)| {
+                JsonValue::Arr(vec![
+                    caller.into(),
+                    callee.into(),
+                    (*idx as u64).into(),
+                    fn_val.into(),
+                ])
+            }),
+        ),
+        (
+            "fn_allocs",
+            JsonValue::arr(&s.fn_allocs, |(f, allocs)| {
+                JsonValue::Arr(vec![f.into(), (*allocs).into()])
+            }),
+        ),
+        (
+            "flow_summary",
+            JsonValue::arr(&s.flow_summary, |(f, edges)| {
+                JsonValue::obj([
+                    ("fn", f.into()),
+                    (
+                        "edges",
+                        JsonValue::arr(edges, |e| {
+                            JsonValue::obj([
+                                ("param_index", (e.param_index as u64).into()),
+                                ("param_path", (&e.param_path).into()),
+                                ("ret_path", (&e.ret_path).into()),
+                                ("kind", (&e.kind).into()),
+                            ])
+                        }),
+                    ),
+                ])
+            }),
+        ),
+        ("summary_digest", (&s.summary_digest).into()),
+    ])
+}
+
+fn parse_call_summary(o: &BTreeMap<String, JsonValue>) -> Result<CallSummaryExport, ParseError> {
+    let summary_digest = field_str(o, "summary_digest")?;
+    let mut out = CallSummaryExport {
+        summary_digest,
+        ..CallSummaryExport::default()
+    };
+    if let Some(arr) = o.get("calls").and_then(|v| v.as_array().ok()) {
+        for item in arr {
+            let p = item.as_array()?;
+            if p.len() != 3 {
+                return Err(ParseError("call_summary.calls tuple".into()));
+            }
+            out.calls.push((p[0].as_str()?.to_string(), p[1].as_str()?.to_string(), p[2].as_bool()?));
+        }
+    }
+    if let Some(arr) = o.get("method_calls").and_then(|v| v.as_array().ok()) {
+        for item in arr {
+            let p = item.as_array()?;
+            if p.len() != 5 {
+                return Err(ParseError("call_summary.method_calls tuple".into()));
+            }
+            out.method_calls.push((
+                p[0].as_str()?.to_string(),
+                p[1].as_str()?.to_string(),
+                p[2].as_str()?.to_string(),
+                p[3].as_str()?.to_string(),
+                p[4].as_bool()?,
+            ));
+        }
+    }
+    if let Some(arr) = o.get("effect_ops").and_then(|v| v.as_array().ok()) {
+        for item in arr {
+            let p = item.as_array()?;
+            if p.len() != 3 {
+                return Err(ParseError("call_summary.effect_ops tuple".into()));
+            }
+            out.effect_ops.push((
+                p[0].as_str()?.to_string(),
+                p[1].as_str()?.to_string(),
+                p[2].as_str()?.to_string(),
+            ));
+        }
+    }
+    if let Some(arr) = o.get("handler_bindings").and_then(|v| v.as_array().ok()) {
+        for item in arr {
+            let p = item.as_array()?;
+            if p.len() != 3 {
+                return Err(ParseError("call_summary.handler_bindings tuple".into()));
+            }
+            out.handler_bindings.push((
+                p[0].as_str()?.to_string(),
+                p[1].as_str()?.to_string(),
+                p[2].as_str()?.to_string(),
+            ));
+        }
+    }
+    if let Some(arr) = o.get("param_calls").and_then(|v| v.as_array().ok()) {
+        for item in arr {
+            let p = item.as_array()?;
+            if p.len() != 3 {
+                return Err(ParseError("call_summary.param_calls tuple".into()));
+            }
+            out.param_calls.push((
+                p[0].as_str()?.to_string(),
+                p[1].as_num()? as u16,
+                p[2].as_bool()?,
+            ));
+        }
+    }
+    if let Some(arr) = o.get("arg_fns").and_then(|v| v.as_array().ok()) {
+        for item in arr {
+            let p = item.as_array()?;
+            if p.len() != 4 {
+                return Err(ParseError("call_summary.arg_fns tuple".into()));
+            }
+            out.arg_fns.push((
+                p[0].as_str()?.to_string(),
+                p[1].as_str()?.to_string(),
+                p[2].as_num()? as u16,
+                p[3].as_str()?.to_string(),
+            ));
+        }
+    }
+    if let Some(arr) = o.get("fn_allocs").and_then(|v| v.as_array().ok()) {
+        for item in arr {
+            let p = item.as_array()?;
+            if p.len() != 2 {
+                return Err(ParseError("call_summary.fn_allocs tuple".into()));
+            }
+            out.fn_allocs.push((p[0].as_str()?.to_string(), p[1].as_bool()?));
+        }
+    }
+    if let Some(arr) = o.get("flow_summary").and_then(|v| v.as_array().ok()) {
+        for item in arr {
+            let fo = item.as_object()?;
+            let fname = field_str(fo, "fn")?;
+            let mut edges = Vec::new();
+            for eo in fo.get("edges").ok_or_else(|| ParseError("flow edges".into()))?.as_array()? {
+                let eo = eo.as_object()?;
+                edges.push(FlowEdgeExport {
+                    param_index: field_num(eo, "param_index")? as u16,
+                    param_path: field_list(eo, "param_path")?,
+                    ret_path: field_list(eo, "ret_path")?,
+                    kind: field_str(eo, "kind")?,
+                });
+            }
+            out.flow_summary.push((fname, edges));
+        }
+    }
+    Ok(out)
+}
+
+fn quantifier_json(q: &QuantifierExport) -> JsonValue {
+    JsonValue::obj([
+        ("name", (&q.name).into()),
+        ("slot_kind", (&q.slot_kind).into()),
+        ("slot_index", q.slot_index.into()),
+        ("specific", q.specific.into()),
+    ])
+}
+
 fn resolved_scheme_json(scheme: Option<&ResolvedScheme>, bodies: &mut BodyDocuments) -> JsonValue {
     let Some(scheme) = scheme else { return JsonValue::Null };
     let mut nominals = scheme.nominals.clone();
@@ -2508,6 +3234,7 @@ fn resolved_scheme_json(scheme: Option<&ResolvedScheme>, bodies: &mut BodyDocume
             ("total_body", bodies.measure(&m.total_body)),
         ]))),
         ("nominals", JsonValue::arr(&nominals, nominal_contract_json)),
+        ("quantifiers", JsonValue::arr(&scheme.quantifiers, quantifier_json)),
     ])
 }
 
@@ -2675,7 +3402,19 @@ fn field_resolved_scheme_depth(o: &BTreeMap<String, JsonValue>, depth: usize) ->
             measures.push(MeasureContract { identity, resolved: Box::new(resolved), total_body: graph });
         }
     }
-    Ok(Some(ResolvedScheme { scheme, nominals, measures }))
+    let mut quantifiers: Vec<QuantifierExport> = Vec::new();
+    if let Some(qrows) = value.get("quantifiers") {
+        for row in qrows.as_array()? {
+            let qo = row.as_object()?;
+            quantifiers.push(QuantifierExport {
+                name: field_str(qo, "name")?,
+                slot_kind: field_str(qo, "slot_kind")?,
+                slot_index: field_num(qo, "slot_index")?,
+                specific: field_bool(qo, "specific")?,
+            });
+        }
+    }
+    Ok(Some(ResolvedScheme { scheme, nominals, measures, quantifiers }))
 }
 
 fn field_parameters(o: &BTreeMap<String, JsonValue>) -> Result<Vec<ParameterExport>, ParseError> {
@@ -2984,7 +3723,7 @@ mod native_module_tests {
 
     fn fixture() -> Iface {
         let mut iface = Iface::new("NativeWire", content_hash("checked native module"));
-        let resolved = ResolvedScheme { scheme: "Int".into(), nominals: Vec::new(), measures: Vec::new() };
+        let resolved = ResolvedScheme { scheme: "Int".into(), nominals: Vec::new(), measures: Vec::new(), quantifiers: Vec::new() };
         iface.exports.values.push(ValueExport {
             name: "answer".into(), symbol: "NativeWire.answer".into(), scheme: "Int".into(),
             resolved: Some(resolved.clone()), arity: 0, total_body: None, keyed_ordering: None, kernel: None,
@@ -3036,7 +3775,7 @@ mod native_module_tests {
     fn native_body_changes_invalidate_the_admitted_dependency_identity() {
         let original = fixture();
         let mut importer = Iface::new("Consumer", "source");
-        importer.imports.push(IfaceRef { module: original.module.clone(), iface_hash: original.iface_hash() });
+        importer.imports.push(IfaceRef { module: original.module.clone(), in_scc: false, iface_hash: original.iface_hash() });
         let mut changed = original.clone();
         let JsonValue::Arr(declarations) = table(&mut changed).get_mut("declarations").unwrap() else { unreachable!() };
         declarations[1] = node("DFun", vec![interface_global("NativeWire.answer").into(), JsonValue::Arr(vec![
@@ -3086,7 +3825,7 @@ mod native_module_tests {
         let JsonValue::Arr(bindings) = table(&mut mismatch).get_mut("bindings").unwrap() else { unreachable!() };
         let JsonValue::Obj(row) = &mut bindings[0] else { unreachable!() };
         row.insert("resolved".into(), native_resolved_json(&ResolvedScheme {
-            scheme: "Bool".into(), nominals: Vec::new(), measures: Vec::new(),
+            scheme: "Bool".into(), nominals: Vec::new(), measures: Vec::new(), quantifiers: Vec::new(),
         }));
         assert!(Iface::from_json(&mismatch.to_json()).is_err());
     }
@@ -3100,6 +3839,7 @@ mod tests {
         let mut f = Iface::new("Main", "abc123");
         f.imports.push(IfaceRef {
             module: "prelude".into(),
+            in_scc: false,
             iface_hash: "deadbeef".into(),
         });
         f.exports.values.push(ValueExport {
@@ -3126,6 +3866,7 @@ mod tests {
             ownership: None,
             capability: false,
             share: false,
+            open_scope: None,
             name: "Tree".into(),
             identity: "Main.Tree".into(),
             params: vec!["a".into()],
@@ -3341,6 +4082,7 @@ mod tests {
             refinement: None,
             capability: false,
             share: true,
+            open_scope: None,
         });
         let text = iface.to_json();
         assert!(text.contains("\"private\":true"), "private ctor must serialize private flag");
@@ -3372,6 +4114,7 @@ mod tests {
             kind: "data".into(), ctors: vec![], ownership: Some(proof), fields: vec![], refinement: None,
             capability: false,
             share: false,
+            open_scope: None,
         });
         let text = iface.to_json();
         let decoded = Iface::from_json(&text).expect("complete private field proof");
@@ -3406,7 +4149,7 @@ mod tests {
     #[test]
     fn rejects_incomplete_current_schema_contracts() {
         let mut iface = sample();
-        iface.upgrades.push(UpgradeEvidence {
+        iface.push_upgrade_evidences(&[UpgradeEvidence {
             old: "A".into(),
             new: "B".into(),
             migrated: false,
@@ -3417,30 +4160,36 @@ mod tests {
             strategy: None,
             migrate_symbol: None,
             rollback_symbol: None,
-        });
+        }]);
         let text = iface.to_json();
         let mut parser = JsonParser { b: text.as_bytes(), i: 0 };
         let document = parser.parse_value().unwrap();
         assert!(Iface::from_json(&text).is_ok());
         let JsonValue::Obj(root) = document else { panic!("interface must be an object") };
-        for key in ["abi", "params", "upgrades", "units", "assertions", "must_use", "laws", "contracts"] {
+        for key in [
+            "abi",
+            "params",
+            "meta_schemas",
+            "meta_facts",
+            "meta_rules",
+            "open_variants",
+            "call_summary",
+            "units",
+            "assertions",
+            "laws",
+            "contracts",
+        ] {
             let mut edited = root.clone();
-            assert!(edited.remove(key).is_some());
+            assert!(edited.remove(key).is_some(), "missing {key} in root");
             assert!(Iface::from_json(&JsonValue::Obj(edited.clone()).to_canonical_string()).is_err(), "missing {key}");
             edited.insert(key.into(), JsonValue::Null);
             assert!(Iface::from_json(&JsonValue::Obj(edited).to_canonical_string()).is_err(), "null {key}");
         }
-        let mut incomplete = root.clone();
+        let mut incomplete = root;
         let Some(JsonValue::Obj(exports)) = incomplete.get_mut("exports") else { panic!("missing exports") };
         let Some(JsonValue::Arr(foreign)) = exports.get_mut("foreign") else { panic!("missing foreign table") };
         let JsonValue::Obj(binding) = &mut foreign[0] else { panic!("missing foreign binding") };
         binding.remove("kind").unwrap();
-        assert!(Iface::from_json(&JsonValue::Obj(incomplete).to_canonical_string()).is_err());
-
-        let mut incomplete = root;
-        let Some(JsonValue::Arr(upgrades)) = incomplete.get_mut("upgrades") else { panic!("missing upgrades") };
-        let JsonValue::Obj(upgrade) = &mut upgrades[0] else { panic!("missing upgrade") };
-        upgrade.remove("migrated").unwrap();
         assert!(Iface::from_json(&JsonValue::Obj(incomplete).to_canonical_string()).is_err());
     }
 
@@ -3522,12 +4271,14 @@ mod tests {
         let mut parent = Iface::new("parent", "same-file-hash");
         parent.imports.push(IfaceRef {
             module: "parent/word".into(),
+            in_scc: false,
             iface_hash: "intra-family".into(),
         });
         let mut child = Iface::new("parent/word", "same-file-hash");
         child.exports.extra.insert("parent_module".into(), JsonValue::Str("parent".into()));
         child.imports.push(IfaceRef {
             module: "parent".into(),
+            in_scc: false,
             iface_hash: parent.iface_hash(),
         });
         assert!(verify_chain(&[parent.clone(), child.clone()]).is_ok());
@@ -3549,6 +4300,7 @@ mod tests {
         let mut stranger = Iface::new("other", "same-file-hash");
         stranger.imports.push(IfaceRef {
             module: "parent".into(),
+            in_scc: false,
             iface_hash: "intra-family".into(),
         });
         let mut solo_parent = Iface::new("parent", "same-file-hash");
@@ -3559,6 +4311,7 @@ mod tests {
         spoof.exports.extra.insert("parent_module".into(), JsonValue::Str("stranger-root".into()));
         spoof.imports.push(IfaceRef {
             module: "parent".into(),
+            in_scc: false,
             iface_hash: "intra-family".into(),
         });
         assert!(verify_chain(&[spoof, solo_parent]).is_err());
@@ -3620,6 +4373,7 @@ mod tests {
             let mut iface = Iface::new(name, "");
             iface.imports = imports.iter().map(|&module| IfaceRef {
                 module: module.into(),
+                in_scc: false,
                 iface_hash: "test-hash".into(),
             }).collect();
             iface
@@ -3652,11 +4406,11 @@ mod tests {
         let mut mods: BTreeMap<String, Vec<IfaceRef>> = BTreeMap::new();
         mods.insert(
             "App".into(),
-            vec![IfaceRef { module: "Lib".into(), iface_hash: "h".into() }],
+            vec![IfaceRef { module: "Lib".into(), in_scc: false, iface_hash: "h".into() }],
         );
         mods.insert(
             "Lib".into(),
-            vec![IfaceRef { module: "Base".into(), iface_hash: "h".into() }],
+            vec![IfaceRef { module: "Base".into(), in_scc: false, iface_hash: "h".into() }],
         );
         mods.insert("Base".into(), vec![]);
         let order = topo_order(&mods).expect("order");
@@ -3664,9 +4418,109 @@ mod tests {
 
         mods.insert(
             "Base".into(),
-            vec![IfaceRef { module: "App".into(), iface_hash: "h".into() }],
+            vec![IfaceRef { module: "App".into(), in_scc: false, iface_hash: "h".into() }],
         );
         assert!(topo_order(&mods).is_err());
+    }
+
+    #[test]
+    fn scc_order_allows_intra_package_cycle_and_rejects_cross_package_cycle() {
+        let mut mods: BTreeMap<String, Vec<IfaceRef>> = BTreeMap::new();
+        mods.insert("A".into(), vec![IfaceRef { module: "B".into(), in_scc: true, iface_hash: "s".into() }]);
+        mods.insert("B".into(), vec![IfaceRef { module: "A".into(), in_scc: true, iface_hash: "s".into() }]);
+        let mut owners: HashMap<String, String> = HashMap::new();
+        owners.insert("A".into(), "pkg".into());
+        owners.insert("B".into(), "pkg".into());
+        let sccs = scc_order(&mods, &owners, |_, _| false).expect("intra-package SCC permitted");
+        assert_eq!(sccs.len(), 1);
+        assert_eq!(sccs[0].modules, vec!["A".to_string(), "B".to_string()]);
+
+        owners.insert("B".into(), "other_pkg".into());
+        assert!(scc_order(&mods, &owners, |_, _| false).is_err());
+    }
+
+    #[test]
+    fn v11_meta_and_quantifiers_roundtrip_and_scc_verify() {
+        let mut iface = sample();
+        iface.scc_hash = Some("scc-123".into());
+        iface.exports.values[0].resolved = Some(ResolvedScheme {
+            scheme: "forall (a : Type) {n : Nat}. a -> a".into(),
+            nominals: Vec::new(),
+            measures: Vec::new(),
+            quantifiers: vec![
+                QuantifierExport { name: "a".into(), slot_kind: "Type".into(), slot_index: 0, specific: true },
+                QuantifierExport { name: "n".into(), slot_kind: "Index".into(), slot_index: 0, specific: false },
+            ],
+        });
+        iface.meta_schemas.push(MetaSchemaExport {
+            name: "Pkg.T".into(),
+            kind: "table".into(),
+            scope: "module".into(),
+            primary_key: vec!["k".into()],
+            columns: vec![("k".into(), "Symbol".into())],
+            lattice_kind: None,
+            widen_after: None,
+            is_private: false,
+        });
+        iface.meta_facts.push(MetaFactExport::from_serde(
+            "Pkg.T",
+            vec![serde_json::json!({"k": "v"})],
+            false,
+        ));
+        iface.meta_rules.push(MetaRuleExport::from_serde(
+            "Main",
+            "r",
+            true,
+            "check",
+            false,
+            &serde_json::json!({"op": "project"}),
+            vec!["Pkg.T".into()],
+            vec!["compiler/Diagnostic".into()],
+        ));
+        iface.open_variants.push(OpenVariantExport {
+            type_identity: "Pkg.Op".into(),
+            ctor_name: "MkOp".into(),
+            ctor_symbol: "Main.MkOp".into(),
+            tag_hint: 7,
+            fields: vec!["Int".into()],
+            resolved: None,
+        });
+        iface.call_summary.calls.push(("Main.main".into(), "Main.plus".into(), false));
+        iface.call_summary.flow_summary.push((
+            "Main.main".into(),
+            vec![FlowEdgeExport {
+                param_index: 0,
+                param_path: vec!["x".into()],
+                ret_path: vec![],
+                kind: "direct".into(),
+            }],
+        ));
+        iface.call_summary.canonicalize_and_digest();
+        iface.units.push(UnitExport {
+            name: "u".into(),
+            target: "T".into(),
+            args: vec![],
+            unit_id: "uid".into(),
+            meta_reachable: true,
+        });
+        let text = iface.to_json();
+        let back = Iface::from_json(&text).expect("v11 roundtrip");
+        assert_eq!(iface, back);
+
+        // Two-pass scc_hash verify_chain_with
+        let mut a = Iface::new("A", "sa");
+        let mut b = Iface::new("B", "sb");
+        a.imports.push(IfaceRef { module: "B".into(), in_scc: true, iface_hash: String::new() });
+        b.imports.push(IfaceRef { module: "A".into(), in_scc: true, iface_hash: String::new() });
+        let scc_h = content_hash(&format!("{}:{}", a.own_surface_hash(), b.own_surface_hash()));
+        a.scc_hash = Some(scc_h.clone());
+        b.scc_hash = Some(scc_h.clone());
+        a.imports[0].iface_hash = scc_h.clone();
+        b.imports[0].iface_hash = scc_h;
+        let a_hash = a.iface_hash();
+        let b_hash = b.iface_hash();
+        let hashes = BTreeMap::from([("A", a_hash), ("B", b_hash)]);
+        verify_chain_with(&[a, b], &hashes).expect("SCC verify_chain_with succeeds");
     }
 }
 

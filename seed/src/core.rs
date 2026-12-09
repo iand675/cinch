@@ -4305,6 +4305,8 @@ pub struct FnMeta {
     /// effect-derived function attributes, the usage-derived parameter
     /// attributes, and the P20 assertions code generation re-states).
     pub contract: FnContract,
+    /// Refinement predicates attached to parameters `{ x: T | P }`, `(param_idx, pred_str)`.
+    pub param_refinements: Vec<(usize, String)>,
 }
 
 impl Default for FnMeta {
@@ -4322,6 +4324,7 @@ impl Default for FnMeta {
             prim_body: false,
             ev_noinline: false,
             contract: FnContract::default(),
+            param_refinements: Vec::new(),
         }
     }
 }
@@ -5128,6 +5131,58 @@ pub struct Program {
     pub statics: Vec<StaticDef>,
     /// True once `crate::wide::insert_edges` has already run on this program.
     pub(crate) wide_edges_inserted: bool,
+    /// Metadata for `world`-scoped `open data` constructors (unit id -> meta).
+    pub open_world_ctors: std::collections::BTreeMap<String, OpenWorldCtorMeta>,
+    /// Step-4 sealed `world` `open data` definitions emitted once in the root link unit.
+    pub open_world_sealed_defs: Vec<OpenWorldCtorMeta>,
+    /// Module whose `.o` emits `open_world_sealed_defs` (None = whole-program / entry module).
+    pub open_world_seal_module: Option<String>,
+    /// Per-function effect labels (`"Mod.fn"` -> set of effect names) for `RequireCond::EffectDisjoint`.
+    pub fn_effects: HashMap<String, std::collections::BTreeSet<String>>,
+}
+
+/// Separate-compilation metadata for a `world`-scoped `open data` constructor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenWorldCtorMeta {
+    pub open_type: String,
+    pub owner_module: String,
+    pub ctor_name: String,
+    pub placeholder_tag: usize,
+    pub sealed_tag: Option<usize>,
+    pub tag_sym: String,
+    pub desc_sym: String,
+    pub fields: usize,
+    pub counted_mask: u64,
+}
+
+pub fn mangle_open_symbol_part(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    out
+}
+
+pub fn open_world_tag_symbol(open_type: &str, owner_module: &str, ctor_name: &str) -> String {
+    format!(
+        "__cinch_open_tag_{}_{}_{}",
+        mangle_open_symbol_part(open_type),
+        mangle_open_symbol_part(owner_module),
+        mangle_open_symbol_part(ctor_name),
+    )
+}
+
+pub fn open_world_desc_symbol(open_type: &str, owner_module: &str, ctor_name: &str) -> String {
+    format!(
+        "__cinch_open_desc_{}_{}_{}",
+        mangle_open_symbol_part(open_type),
+        mangle_open_symbol_part(owner_module),
+        mangle_open_symbol_part(ctor_name),
+    )
 }
 
 /// Resolved process-wide global allocator configuration.
@@ -5219,6 +5274,10 @@ impl Program {
             repr_sites: Vec::new(),
             statics: Vec::new(),
             wide_edges_inserted: false,
+            open_world_ctors: Default::default(),
+            open_world_sealed_defs: Vec::new(),
+            open_world_seal_module: None,
+            fn_effects: Default::default(),
         }
     }
 
@@ -5271,6 +5330,10 @@ impl Program {
             repr_sites: self.repr_sites.clone(),
             statics: self.statics.clone(),
             wide_edges_inserted: self.wide_edges_inserted,
+            open_world_ctors: self.open_world_ctors.clone(),
+            open_world_sealed_defs: self.open_world_sealed_defs.clone(),
+            open_world_seal_module: self.open_world_seal_module.clone(),
+            fn_effects: self.fn_effects.clone(),
         }
     }
 }
@@ -5325,14 +5388,40 @@ pub struct RewriteRule {
 pub enum RequireCond {
     /// No `require` clause (or one that is statically true).
     Always,
+    /// Conjunction of multiple conditions (e.g., multiple `%0` preconditions).
+    All(Vec<RequireCond>),
     /// `Available v` over the rule's `using` binder `hole` of class
     /// `class`: the rule applies only where that capability is in the
     /// enclosing function's validity scope.
     CapabilityInScope { hole: LocalId, class: String },
+    /// `%0` side condition discharged via dominating `meta/core-guards` + `DomTree`
+    /// or active branch guard in scope, matching guarded argument holes.
+    GuardDominated {
+        cond_fn: String,
+        arg_holes: Vec<Option<LocalId>>,
+        sense: bool,
+    },
+    /// A refinement comparison over rule holes and integer literals. The
+    /// optimizer discharges it only when both operands are integer literals
+    /// at the match site; every other firing is refused.
+    RefinementCmp {
+        op: CmpOp,
+        lhs: CondOperand,
+        rhs: CondOperand,
+    },
+    /// Effect-aware commutation / pure hole / disjoint effect check via `meta/fn-effects`.
+    EffectDisjoint { holes: Vec<LocalId> },
     /// Statically false: the rule never applies.
     Never,
     /// Not statically decidable at the match site: refused there.
     Unknown,
+}
+
+/// One operand of a [`RequireCond::RefinementCmp`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CondOperand {
+    Hole(LocalId),
+    Int(i128),
 }
 
 /// A `prim` declaration's tier (primitive operations and inline target
@@ -8498,6 +8587,7 @@ struct OptCx {
     opaque: std::collections::HashSet<String>,
     measure: u32,
     fuel: u32,
+    fn_effects: HashMap<String, std::collections::BTreeSet<String>>,
 }
 
 fn scan_calls(e: &Core, f: &mut impl FnMut(&GlobalId)) {
@@ -9017,6 +9107,30 @@ fn pure_value(
     }
 }
 
+/// A hole bound to one of these cannot observe, duplicate or drop an
+/// effect: the value is a leaf with no evaluation order of its own.
+fn is_atomic_core(v: &Core) -> bool {
+    matches!(
+        v,
+        Core::Var(_)
+            | Core::Int(_)
+            | Core::Wide(_)
+            | Core::ConstBig { .. }
+            | Core::ConstBytes(_)
+            | Core::ConstString { .. }
+            | Core::ConstSym(_)
+            | Core::Bool(_)
+            | Core::Unit
+            | Core::Global(..)
+            | Core::Ctor(..)
+            | Core::Prim(_)
+            | Core::Foreign(_)
+            | Core::StrLit(_)
+            | Core::SyntaxLit(..)
+            | Core::Bubble
+    )
+}
+
 /// Split a producer pipeline into its stages and base producer
 /// (`prodMap`/`prodTake` are the prelude's step-form producer library).
 /// Each stage keeps its head (name and class vector) beside its argument.
@@ -9066,6 +9180,14 @@ fn stage_class(v: &[Class], i: usize) -> Class {
     v.get(i).copied().unwrap_or(Class::Raw)
 }
 
+#[derive(Clone, Debug)]
+struct ActiveGuard {
+    cond_fn: String,
+    args: Vec<Core>,
+    sense: bool,
+    raw_cond: Core,
+}
+
 /// The transformation set of supercompilation section 2 and the weight
 /// reconciliation of attribute annotations section 2.4, driven over one
 /// residual unit with the profile's fuel and whistle bounds.
@@ -9080,6 +9202,10 @@ struct Driver<'a> {
     def_sizes: &'a HashMap<String, usize>,
     instances: &'a [InstanceDef],
     rules: &'a [RewriteRule],
+    rule_tree: &'a crate::discr_tree::DiscrTree,
+    rule_interner: &'a mut crate::meta_eval::TwoTierInterner,
+    active_guards: Vec<ActiveGuard>,
+    let_aliases: HashMap<LocalId, Core>,
     caller: &'a FnDef,
     stack: Vec<String>,
     sites: Vec<OptSite>,
@@ -9407,6 +9533,123 @@ impl<'a> Driver<'a> {
         let _ = &mut kids;
     }
 
+    fn resolve_alias<'b>(mut e: &'b Core, aliases: &'b HashMap<LocalId, Core>) -> &'b Core {
+        for _ in 0..8 {
+            if let Core::Var(l) = e {
+                if let Some(rhs) = aliases.get(l) {
+                    e = rhs;
+                    continue;
+                }
+            }
+            break;
+        }
+        e
+    }
+
+    fn decompose_guard(
+        cond: &Core,
+        aliases: &HashMap<LocalId, Core>,
+        out: &mut Vec<ActiveGuard>,
+    ) {
+        let c = Self::resolve_alias(cond, aliases);
+        match c {
+            Core::App(h, args) => match &**h {
+                Core::Global(g, _) if g.0.ends_with(".not") && args.len() == 1 => {
+                    let mut inner = Vec::new();
+                    Self::decompose_guard(&args[0], aliases, &mut inner);
+                    for mut g in inner {
+                        g.sense = !g.sense;
+                        out.push(g);
+                    }
+                }
+                Core::Global(g, _) if g.0.ends_with(".&&") && args.len() == 2 => {
+                    Self::decompose_guard(&args[0], aliases, out);
+                    Self::decompose_guard(&args[1], aliases, out);
+                }
+                Core::Global(g, _) if g.0.ends_with(".==") && args.len() == 2 => {
+                    let lhs = Self::resolve_alias(&args[0], aliases);
+                    let rhs = Self::resolve_alias(&args[1], aliases);
+                    if let Core::Bool(b) = rhs {
+                        let mut inner = Vec::new();
+                        Self::decompose_guard(lhs, aliases, &mut inner);
+                        for mut ig in inner {
+                            if !*b {
+                                ig.sense = !ig.sense;
+                            }
+                            out.push(ig);
+                        }
+                    } else if let Core::Bool(b) = lhs {
+                        let mut inner = Vec::new();
+                        Self::decompose_guard(rhs, aliases, &mut inner);
+                        for mut ig in inner {
+                            if !*b {
+                                ig.sense = !ig.sense;
+                            }
+                            out.push(ig);
+                        }
+                    }
+                    out.push(ActiveGuard {
+                        cond_fn: g.0.to_string(),
+                        args: args
+                            .iter()
+                            .map(|a| Self::resolve_alias(a, aliases).clone())
+                            .collect(),
+                        sense: true,
+                        raw_cond: c.clone(),
+                    });
+                }
+                Core::Global(g, _) => {
+                    out.push(ActiveGuard {
+                        cond_fn: g.0.to_string(),
+                        args: args
+                            .iter()
+                            .map(|a| Self::resolve_alias(a, aliases).clone())
+                            .collect(),
+                        sense: true,
+                        raw_cond: c.clone(),
+                    });
+                }
+                Core::Prim(op) => {
+                    if let PrimOp::Cmp { op: CmpOp::Eq, .. } = op {
+                        if args.len() == 2 {
+                            let lhs = Self::resolve_alias(&args[0], aliases);
+                            let rhs = Self::resolve_alias(&args[1], aliases);
+                            if let Core::Bool(b) = rhs {
+                                let mut inner = Vec::new();
+                                Self::decompose_guard(lhs, aliases, &mut inner);
+                                for mut ig in inner {
+                                    if !*b {
+                                        ig.sense = !ig.sense;
+                                    }
+                                    out.push(ig);
+                                }
+                            }
+                        }
+                    }
+                    out.push(ActiveGuard {
+                        cond_fn: format!("prim:{op:?}"),
+                        args: args
+                            .iter()
+                            .map(|a| Self::resolve_alias(a, aliases).clone())
+                            .collect(),
+                        sense: true,
+                        raw_cond: c.clone(),
+                    });
+                }
+                _ => {}
+            },
+            Core::Global(g, _) => {
+                out.push(ActiveGuard {
+                    cond_fn: g.0.to_string(),
+                    args: Vec::new(),
+                    sense: true,
+                    raw_cond: c.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+
     /// One driving pass over a term: rewrite rules and fusion see the
     /// pipeline as written (before its children are driven), then the
     /// children, then the local managed transformations.
@@ -9421,6 +9664,57 @@ impl<'a> Driver<'a> {
         if let Some(fused) = self.fuse(e) {
             *e = fused;
             self.drive(e);
+            return;
+        }
+        if let Core::Let(lid, _, rhs, body) = e {
+            self.drive(rhs);
+            let prev = self.let_aliases.insert(*lid, (**rhs).clone());
+            self.drive(body);
+            if let Some(old) = prev {
+                self.let_aliases.insert(*lid, old);
+            } else {
+                self.let_aliases.remove(lid);
+            }
+            self.node(e);
+            return;
+        }
+        if let Core::If(cond, then_br, else_br) = e {
+            let mut guards = Vec::new();
+            Self::decompose_guard(cond, &self.let_aliases, &mut guards);
+            self.drive(cond);
+            let saved_guards = self.active_guards.len();
+            self.active_guards.extend(guards.iter().cloned());
+            self.drive(&mut then_br.body);
+            self.active_guards.truncate(saved_guards);
+            for mut g in guards {
+                g.sense = !g.sense;
+                self.active_guards.push(g);
+            }
+            self.drive(&mut else_br.body);
+            self.active_guards.truncate(saved_guards);
+            self.node(e);
+            return;
+        }
+        if let Core::Case { scrut, alts } = e {
+            let mut guards = Vec::new();
+            Self::decompose_guard(scrut, &self.let_aliases, &mut guards);
+            self.drive(scrut);
+            let saved_guards = self.active_guards.len();
+            for alt in alts.iter_mut() {
+                if let CPat::Con { tag, fields, .. } = &alt.pat {
+                    if fields.is_empty() && !guards.is_empty() && (*tag == 0 || *tag == 1) {
+                        for mut g in guards.clone() {
+                            if *tag == 0 {
+                                g.sense = !g.sense;
+                            }
+                            self.active_guards.push(g);
+                        }
+                    }
+                }
+                self.drive(&mut alt.body);
+                self.active_guards.truncate(saved_guards);
+            }
+            self.node(e);
             return;
         }
         let mut kids = child_slots(e);
@@ -9444,11 +9738,17 @@ impl<'a> Driver<'a> {
     /// and its barriers hold; the template's weights replace the target's
     /// entirely (attribute annotations specification section 2.4).
     fn try_rules(&mut self, e: &mut Core) -> bool {
-        // The rule table is shared with the caller and never mutated here, so
-        // the reference is copied out instead of the rules (whose patterns
-        // and templates are whole Core trees) being cloned per node.
         let rules: &'a [RewriteRule] = self.rules;
-        for rule in rules {
+        if rules.is_empty() {
+            return false;
+        }
+        let empty_holes = std::collections::HashSet::new();
+        let qkeys = crate::discr_tree::flatten_core(e, &empty_holes, self.rule_interner);
+        let candidates = self.rule_tree.query(&qkeys);
+        for cand_id in candidates {
+            let Some(rule) = rules.get(cand_id as usize) else {
+                continue;
+            };
             let holes: std::collections::HashSet<LocalId> =
                 rule.holes.iter().copied().collect();
             let mut binds: HashMap<LocalId, Core> = HashMap::new();
@@ -9626,6 +9926,214 @@ impl<'a> Driver<'a> {
             .cloned()
     }
 
+    fn expr_effects(
+        v: &Core,
+        cx: &OptCx,
+        caller: &FnDef,
+        aliases: &HashMap<LocalId, Core>,
+    ) -> Option<std::collections::BTreeSet<String>> {
+        let mut out = std::collections::BTreeSet::new();
+        let resolved = Self::resolve_alias(v, aliases);
+        match resolved {
+            Core::Int(_)
+            | Core::Wide(_)
+            | Core::ConstBig { .. }
+            | Core::ConstBytes(_)
+            | Core::ConstString { .. }
+            | Core::ConstSym(_)
+            | Core::Bool(_)
+            | Core::Unit
+            | Core::Ctor(..) => Some(out),
+            Core::Var(l) => {
+                if caller.meta.pure_arrows.iter().any(|i| *i == l.0) || caller.meta.pure {
+                    Some(out)
+                } else {
+                    None
+                }
+            }
+            Core::Global(g, _) => {
+                if cx.pure.get(g.0.as_str()).copied() == Some(true) {
+                    Some(out)
+                } else {
+                    cx.fn_effects.get(g.0.as_str()).cloned()
+                }
+            }
+            Core::Lam { fn_id, env, .. } => {
+                if cx.pure.get(fn_id.0.as_str()).copied() == Some(true) {
+                    // pure closure body; still check captured env
+                } else if let Some(effs) = cx.fn_effects.get(fn_id.0.as_str()) {
+                    out.extend(effs.iter().cloned());
+                } else {
+                    return None;
+                }
+                for a in env {
+                    out.extend(Self::expr_effects(a, cx, caller, aliases)?);
+                }
+                Some(out)
+            }
+            Core::App(h, args) => {
+                match &**h {
+                    Core::Global(g, _) => {
+                        if cx.pure.get(g.0.as_str()).copied() != Some(true) {
+                            let effs = cx.fn_effects.get(g.0.as_str())?;
+                            out.extend(effs.iter().cloned());
+                        }
+                    }
+                    Core::Ctor(..) => {}
+                    Core::Prim(op) => {
+                        if !prim_is_pure(*op) {
+                            out.insert(format!("prim:{op:?}"));
+                        }
+                    }
+                    _ => return None,
+                }
+                for a in args {
+                    out.extend(Self::expr_effects(a, cx, caller, aliases)?);
+                }
+                Some(out)
+            }
+            Core::Proj(inner, _) | Core::Demand(inner, _) => {
+                Self::expr_effects(inner, cx, caller, aliases)
+            }
+            _ => None,
+        }
+    }
+
+    fn check_cond(&self, cond: &RequireCond, binds: &HashMap<LocalId, Core>) -> Result<(), String> {
+        match cond {
+            RequireCond::Always => Ok(()),
+            RequireCond::All(cs) => {
+                for c in cs {
+                    self.check_cond(c, binds)?;
+                }
+                Ok(())
+            }
+            RequireCond::Never => {
+                Err("applicability condition: the `require` clause is false here".to_string())
+            }
+            RequireCond::Unknown => Err(
+                "applicability condition: the `require` clause is not statically decidable here"
+                    .to_string(),
+            ),
+            RequireCond::CapabilityInScope { hole, class } => {
+                let v = binds
+                    .get(hole)
+                    .ok_or_else(|| "capability scope: the capability is not in scope".to_string())?;
+                match v {
+                    Core::Var(l)
+                        if self
+                            .caller
+                            .meta
+                            .dicts
+                            .iter()
+                            .any(|(i, c)| *i == l.0 && c == class) =>
+                    {
+                        Ok(())
+                    }
+                    _ => Err(format!(
+                        "capability scope: the rule applies only where a `{class}` capability is valid"
+                    )),
+                }
+            }
+            RequireCond::GuardDominated {
+                cond_fn,
+                arg_holes,
+                sense,
+            } => {
+                // The guard must be the same qualified function applied to the
+                // same arguments. An argument the rule does not bind to a hole
+                // cannot be compared here, so it refuses the firing.
+                let ok = self.active_guards.iter().any(|ag| {
+                    ag.sense == *sense
+                        && ag.cond_fn == *cond_fn
+                        && ag.args.len() == arg_holes.len()
+                        && arg_holes.iter().zip(&ag.args).all(|(opt_hole, guard_arg)| {
+                            let Some(bound_val) = opt_hole.and_then(|h| binds.get(&h)) else {
+                                return false;
+                            };
+                            core_eq(
+                                Self::resolve_alias(guard_arg, &self.let_aliases),
+                                Self::resolve_alias(bound_val, &self.let_aliases),
+                            )
+                        })
+                });
+                if !ok {
+                    return Err(format!(
+                        "guard condition: `{cond_fn}` ({sense}) does not dominate this call site with matching argument"
+                    ));
+                }
+                Ok(())
+            }
+            RequireCond::RefinementCmp { op, lhs, rhs } => {
+                let value = |o: &CondOperand| match o {
+                    CondOperand::Int(k) => Some(*k),
+                    CondOperand::Hole(h) => match binds
+                        .get(h)
+                        .map(|v| Self::resolve_alias(v, &self.let_aliases))
+                    {
+                        Some(Core::Int(k)) => Some(i128::from(*k)),
+                        _ => None,
+                    },
+                };
+                let (Some(a), Some(b)) = (value(lhs), value(rhs)) else {
+                    return Err(
+                        "refinement condition: its operands are not integer literals at this match site"
+                            .to_string(),
+                    );
+                };
+                // A `Core::Int` literal of an unsigned type may carry a
+                // wrapped (negative) payload, so only literals on which the
+                // signed and unsigned readings agree are compared.
+                if a < 0 || b < 0 {
+                    return Err(
+                        "refinement condition: negative literals are not decided at the match site"
+                            .to_string(),
+                    );
+                }
+                let holds = match op {
+                    CmpOp::Eq => a == b,
+                    CmpOp::Ne => a != b,
+                    CmpOp::Lt => a < b,
+                    CmpOp::Le => a <= b,
+                    CmpOp::Gt => a > b,
+                    CmpOp::Ge => a >= b,
+                };
+                if holds {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "refinement condition: `{a} {} {b}` is false at this match site",
+                        op.name()
+                    ))
+                }
+            }
+            RequireCond::EffectDisjoint { holes } => {
+                let mut eff_sets: Vec<std::collections::BTreeSet<String>> =
+                    Vec::with_capacity(holes.len());
+                for h in holes {
+                    if let Some(v) = binds.get(h) {
+                        let effs = Self::expr_effects(v, self.cx, &self.caller, &self.let_aliases)
+                            .ok_or_else(|| {
+                                "effect barrier: rewrite argument has unknown effects".to_string()
+                            })?;
+                        eff_sets.push(effs);
+                    }
+                }
+                for i in 0..eff_sets.len() {
+                    for j in (i + 1)..eff_sets.len() {
+                        if !eff_sets[i].is_disjoint(&eff_sets[j]) {
+                            return Err(format!(
+                                "effect barrier: rewrite holes share overlapping effects ({:?} vs {:?})",
+                                eff_sets[i], eff_sets[j]
+                            ));
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// The barriers of supercompilation section 3 for one rule firing.
     fn rule_barriers(&self, rule: &RewriteRule, binds: &HashMap<LocalId, Core>) -> Result<(), String> {
         for (hole, class) in &rule.dict_holes {
@@ -9642,40 +10150,29 @@ impl<'a> Driver<'a> {
                 }
             }
         }
-        match &rule.cond {
-            RequireCond::Always => {}
-            RequireCond::Never => {
-                return Err("applicability condition: the `require` clause is false here".to_string())
-            }
-            RequireCond::Unknown => {
-                return Err(
-                    "applicability condition: the `require` clause is not statically decidable here"
-                        .to_string(),
-                )
-            }
-            RequireCond::CapabilityInScope { hole, class } => {
-                let v = binds
-                    .get(hole)
-                    .ok_or_else(|| "capability scope: the capability is not in scope".to_string())?;
-                match v {
-                    Core::Var(l)
-                        if self
-                            .caller
-                            .meta
-                            .dicts
-                            .iter()
-                            .any(|(i, c)| *i == l.0 && c == class) => {}
-                    _ => {
-                        return Err(format!(
-                            "capability scope: the rule applies only where a `{class}` capability is valid"
-                        ))
-                    }
-                }
-            }
-        }
+        self.check_cond(&rule.cond, binds)?;
         for hole in &rule.pure_holes {
             if let Some(v) = binds.get(hole) {
                 pure_value(v, self.cx, self.defs, &self.caller)?;
+            }
+        }
+        // A lemma proved over values does not license deleting, duplicating
+        // or reordering an effectful subterm: a hole bound to a non-atomic
+        // expression must be effect-free at the match site (the module and
+        // compilation specification section 5 barrier on `RewriteRule`).
+        for hole in &rule.holes {
+            let Some(v) = binds.get(hole) else { continue };
+            if is_atomic_core(v) {
+                continue;
+            }
+            match Self::expr_effects(v, self.cx, &self.caller, &self.let_aliases) {
+                Some(effs) if effs.is_empty() => {}
+                _ => {
+                    return Err(format!(
+                        "effect barrier: rewrite hole `{}` is bound to a non-atomic, non-pure subexpression",
+                        hole.0
+                    ))
+                }
             }
         }
         Ok(())
@@ -10438,8 +10935,19 @@ pub(crate) fn optimize_with_projection_owned(mut program: Program, profile: &Tar
         opaque: std::collections::HashSet::new(),
         measure: profile.measure,
         fuel: profile.fuel,
+        fn_effects: program.fn_effects.clone(),
     };
     program.checked_builtin_constructors = Some(checked_builtin_constructors);
+    let mut rule_interner = crate::meta_eval::TwoTierInterner::new();
+    let rule_tree = {
+        let mut b = crate::discr_tree::DiscrTreeBuilder::new();
+        for (idx, r) in program.rewrites.iter().enumerate() {
+            let holes: std::collections::HashSet<LocalId> = r.holes.iter().copied().collect();
+            let keys = crate::discr_tree::flatten_core(&r.pattern, &holes, &mut rule_interner);
+            b.insert(&keys, idx as u32);
+        }
+        b.freeze()
+    };
     let mut report = OptReport::default();
     let mut new_fns: Vec<FnDef> = Vec::new();
     let orig_len = program.fns.len();
@@ -10459,6 +10967,10 @@ pub(crate) fn optimize_with_projection_owned(mut program: Program, profile: &Tar
                 def_sizes: &def_sizes,
                 instances: &program.instances,
                 rules: &program.rewrites,
+                rule_tree: &rule_tree,
+                rule_interner: &mut rule_interner,
+                active_guards: Vec::new(),
+                let_aliases: HashMap::new(),
                 caller: orig,
                 stack: Vec::new(),
                 sites: Vec::new(),
@@ -11566,6 +12078,10 @@ mod tests {
             global_allocator: GlobalAllocatorPlan::Default,
             statics: Vec::new(),
             wide_edges_inserted: false,
+            open_world_ctors: Default::default(),
+            open_world_sealed_defs: Vec::new(),
+            open_world_seal_module: None,
+            fn_effects: Default::default(),
         };
         for reverse in [false, true] {
             if reverse { program.fns.reverse(); }
@@ -11637,6 +12153,10 @@ mod tests {
             global_allocator: GlobalAllocatorPlan::Default,
             statics: Vec::new(),
             wide_edges_inserted: false,
+            open_world_ctors: Default::default(),
+            open_world_sealed_defs: Vec::new(),
+            open_world_seal_module: None,
+            fn_effects: Default::default(),
         };
         share_repeated_subterms(&mut program);
         assert_eq!(program.fns.len(), 2);
@@ -12109,5 +12629,147 @@ mod production_source_copy_tests {
         assert_eq!(projection.source_local(&target, LocalId(0)).unwrap(), (&original.id, LocalId(27)));
         assert!(projection.source_local(&target, LocalId(100)).is_err());
         assert!(projection.source_parameter(&target, 0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod require_cond_tests {
+    use super::*;
+    use std::collections::{BTreeSet, HashMap, HashSet};
+
+    fn dummy_driver<'a>(
+        caller: &'a FnDef,
+        cx: &'a OptCx,
+        index: &'a HashMap<String, usize>,
+        def_sizes: &'a HashMap<String, usize>,
+        rule_interner: &'a mut crate::meta_eval::TwoTierInterner,
+        rule_tree: &'a crate::discr_tree::DiscrTree,
+    ) -> Driver<'a> {
+        Driver {
+            projection: None,
+            cx,
+            defs: DefTable { fns: &[], index },
+            def_sizes,
+            instances: &[],
+            rules: &[],
+            rule_tree,
+            rule_interner,
+            active_guards: Vec::new(),
+            let_aliases: HashMap::new(),
+            caller,
+            stack: Vec::new(),
+            sites: Vec::new(),
+            fused: Vec::new(),
+            new_fns: Vec::new(),
+            fuse_counter: 0,
+            fresh: 100,
+            changed: false,
+            fuel_left: 64,
+            fuel_reported: false,
+            residual_limit: 4096,
+        }
+    }
+
+    #[test]
+    fn sound_require_cond_variants_check_accurately() {
+        let mut fn_effects = HashMap::new();
+        fn_effects.insert(
+            "Mod.read_io".to_string(),
+            BTreeSet::from(["IO".to_string()]),
+        );
+        fn_effects.insert(
+            "Mod.pure_fn".to_string(),
+            BTreeSet::new(),
+        );
+        let cx = OptCx {
+            pure: HashMap::new(),
+            ctors: FoldCtors { none: None, some: None },
+            usize_bits: 64,
+            opaque: HashSet::new(),
+            measure: 0,
+            fuel: 64,
+            fn_effects,
+        };
+        let caller = FnDef {
+            id: GlobalId("Mod.caller".into()),
+            params: vec!["x".into()].into(),
+            body: Core::Unit,
+            prim: None,
+            ctor: None,
+            hints: FnHints::default(),
+            meta: FnMeta {
+                param_refinements: vec![(0, "NonZero x".to_string())],
+                ..Default::default()
+            },
+            repr: UnitRepr { params: vec![Class::Raw].into(), ..Default::default() },
+        };
+        let defs = HashMap::new();
+        let sizes = HashMap::new();
+        let mut interner = crate::meta_eval::TwoTierInterner::new();
+        let tree = crate::discr_tree::DiscrTreeBuilder::new().freeze();
+        let mut drv = dummy_driver(&caller, &cx, &defs, &sizes, &mut interner, &tree);
+
+        let binds = HashMap::from([(LocalId(0), Core::Var(LocalId(0)))]);
+
+        // EffectDisjoint: two holes commute only when their effects are disjoint.
+        let pure_call = || {
+            Core::App(Box::new(Core::Global(GlobalId("Mod.pure_fn".into()), Vec::new())), vec![Core::Int(1)])
+        };
+        let io_call = || {
+            Core::App(Box::new(Core::Global(GlobalId("Mod.read_io".into()), Vec::new())), vec![Core::Int(1)])
+        };
+        let pure_binds = HashMap::from([(LocalId(0), pure_call()), (LocalId(1), io_call())]);
+        let io_binds = HashMap::from([(LocalId(0), io_call()), (LocalId(1), io_call())]);
+        let eff_cond = RequireCond::EffectDisjoint { holes: vec![LocalId(0), LocalId(1)] };
+        assert!(drv.check_cond(&eff_cond, &pure_binds).is_ok());
+        assert!(drv.check_cond(&eff_cond, &io_binds).is_err());
+
+        // GuardDominated with arg_holes + let alias resolution
+        drv.let_aliases.insert(LocalId(5), Core::Var(LocalId(0)));
+        drv.active_guards.push(ActiveGuard {
+            cond_fn: "Mod.is_ok".into(),
+            args: vec![Core::Var(LocalId(5))],
+            sense: true,
+            raw_cond: Core::Unit,
+        });
+        let gcond = RequireCond::GuardDominated {
+            cond_fn: "Mod.is_ok".into(),
+            arg_holes: vec![Some(LocalId(0))],
+            sense: true,
+        };
+        assert!(drv.check_cond(&gcond, &binds).is_ok());
+        let mismatch_binds = HashMap::from([(LocalId(0), Core::Var(LocalId(1)))]);
+        assert!(drv.check_cond(&gcond, &mismatch_binds).is_err());
+
+        // A guard on a same-named function from another module does not dominate.
+        let other_module = RequireCond::GuardDominated {
+            cond_fn: "Other.is_ok".into(),
+            arg_holes: vec![Some(LocalId(0))],
+            sense: true,
+        };
+        assert!(drv.check_cond(&other_module, &binds).is_err());
+        // A guard argument the rule does not bind cannot be compared, so it refuses.
+        let unbound_arg = RequireCond::GuardDominated {
+            cond_fn: "Mod.is_ok".into(),
+            arg_holes: vec![None],
+            sense: true,
+        };
+        assert!(drv.check_cond(&unbound_arg, &binds).is_err());
+
+        // RefinementCmp decides only integer literals.
+        let positive = RequireCond::RefinementCmp {
+            op: CmpOp::Gt,
+            lhs: CondOperand::Hole(LocalId(0)),
+            rhs: CondOperand::Int(0),
+        };
+        let lit = |k| HashMap::from([(LocalId(0), Core::Int(k))]);
+        assert!(drv.check_cond(&positive, &lit(3)).is_ok());
+        assert!(drv.check_cond(&positive, &lit(0)).is_err());
+        assert!(drv.check_cond(&positive, &lit(-7)).is_err());
+        // A variable operand is not decided, even under the parameter's refinement.
+        assert!(drv.check_cond(&positive, &binds).is_err());
+
+        assert!(drv.check_cond(&RequireCond::All(vec![eff_cond, gcond]), &pure_binds).is_err());
+        assert!(drv.check_cond(&RequireCond::GuardDominated { cond_fn: "Mod.is_ok".into(), arg_holes: vec![Some(LocalId(0))], sense: true }, &binds).is_ok());
     }
 }

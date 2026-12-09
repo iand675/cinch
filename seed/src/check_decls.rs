@@ -1,3 +1,6 @@
+        // Signature laws are axioms of the signature, not kernel-checked per-instance
+        // proofs, so they never become optimizer rules: a rule needs a checked scheme.
+
 
 // ------------------------------------------------------------ collection and programs
 
@@ -480,6 +483,9 @@ fn builtin_type_name(name: &str) -> bool {
             | "CSsize" | "CFloat" | "CDouble" | "CVoid"
             | "SchemaSnapshot" | "Database" | "SchemaRead"
             | "SizeOf" | "AlignOf" | "OffsetOf"
+            | "TypeAst" | "ExprAst" | "TypeDeclAst" | "InstanceDeclAst" | "ValueDeclAst"
+            | "DeclAst" | "ConstraintAst" | "AltAst" | "FieldAst" | "StmtAst"
+            | "MetaDyn" | "Query" | "Rule"
     )
 }
 
@@ -493,7 +499,10 @@ fn reserved_data_type_name(name: &str) -> bool {
             | "Code" | "Syntax" | "TypeSyntax" | "PackedCode"
             | "SyntaxBinding" | "Declarations" | "Name" | "Secret"
             | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
-            | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap")
+            | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
+            | "TypeAst" | "ExprAst" | "TypeDeclAst" | "InstanceDeclAst" | "ValueDeclAst"
+            | "DeclAst" | "ConstraintAst" | "AltAst" | "FieldAst" | "StmtAst"
+            | "MetaDyn" | "Query" | "Rule")
 }
 
 /// The effect labels a foreign binding's row must account for (foreign
@@ -2181,6 +2190,19 @@ impl Checker {
             ("SchemaSnapshot", 0),
             ("Database", 0),
             ("SchemaRead", 0),
+            ("TypeAst", 0),
+            ("ExprAst", 0),
+            ("TypeDeclAst", 0),
+            ("InstanceDeclAst", 0),
+            ("ValueDeclAst", 0),
+            ("DeclAst", 0),
+            ("ConstraintAst", 0),
+            ("AltAst", 0),
+            ("FieldAst", 0),
+            ("StmtAst", 0),
+            ("MetaDyn", 0),
+            ("Query", 1),
+            ("Rule", 0),
         ] {
             self.types.entry(n.to_string()).or_default().push(TypeKind {
                 strict_positive_payload: None,
@@ -4750,6 +4772,65 @@ impl Checker {
             self.pending_simp_proofs
                 .insert((module.clone(), name.text.clone()));
         }
+        for a in decl_attrs {
+            match a.name().as_str() {
+                "rewrite" => {
+                    if logical != Some("proof") {
+                        return Err(Error::at(
+                            a.span,
+                            "E-REWRITE-UNVERIFIED: `#[rewrite]` attaches only to a kernel-checked `proof` equality lemma",
+                        ));
+                    }
+                    let target_opt = a.args.as_deref().and_then(|raw| {
+                        let t = raw.trim();
+                        if t.is_empty() {
+                            None
+                        } else if let Some((_, rhs)) = t.split_once('=') {
+                            Some(rhs.trim().trim_matches('"').to_string())
+                        } else {
+                            Some(t.trim_matches('"').to_string())
+                        }
+                    });
+                    if !self.pending_rewrite_attrs.iter().any(|(m, n, _, _)| m == &module && n == &name.text) {
+                        self.pending_rewrite_attrs.push((module.clone(), name.text.clone(), target_opt, a.span));
+                    }
+                }
+                "invariant" => {
+                    if let Some(mname) = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let tm = ast::Term::Var(ast::VarPath {
+                            quals: Vec::new(),
+                            name: ast::Name::new(&name.text, *span),
+                        });
+                        if !self.pending_machine_invariants.iter().any(|(mm, nn, _, _, _)| mm == &module && nn == &name.text) {
+                            self.pending_machine_invariants.push((module.clone(), name.text.clone(), mname.to_string(), tm, a.span));
+                        }
+                    }
+                }
+                "liveness" => {
+                    if let Some(mname) = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let tm = ast::Term::Var(ast::VarPath {
+                            quals: Vec::new(),
+                            name: ast::Name::new(&name.text, *span),
+                        });
+                        if !self.pending_machine_liveness.iter().any(|(mm, nn, _, _, _)| mm == &module && nn == &name.text) {
+                            self.pending_machine_liveness.push((module.clone(), name.text.clone(), mname.to_string(), tm, a.span));
+                        }
+                    }
+                }
+                "refines" => {
+                    if let Some(spec) = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let tm = ast::Term::Var(ast::VarPath {
+                            quals: Vec::new(),
+                            name: ast::Name::new(&name.text, *span),
+                        });
+                        if !self.pending_machine_refines.iter().any(|(mm, nn, _, _, _, _)| mm == &module && nn == &name.text) {
+                            self.pending_machine_refines.push((module.clone(), name.text.clone(), spec.to_string(), tm, None, a.span));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let s = self.conv_scheme(ty)?;
         let mut conclusion = &s.ty;
         while let Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } = conclusion {
@@ -4882,10 +4963,36 @@ impl Checker {
         available
     }
 
+    fn header_mentions_meta_eval(ty: &ast::Type) -> bool {
+        let mut found = false;
+        let mut copy = ty.clone();
+        copy.visit_mut(&mut |node| match node {
+            ast::Type::Var(n, _)
+                if matches!(n.source_spelling(), "meta-count" | "meta-witness" | "meta-cell") =>
+            {
+                found = true;
+            }
+            ast::Type::Con(p, _)
+                if p.segments.last().is_some_and(|s| {
+                    matches!(s.text.as_str(), "meta-count" | "meta-witness" | "meta-cell")
+                }) =>
+            {
+                found = true;
+            }
+            _ => {}
+        });
+        found
+    }
+
     /// Resolve ready source headers between generators, then require every
     /// remaining header to pass the ordinary checker before checking bodies.
     fn finish_deferred_headers(&mut self, final_pass: bool) -> Result<()> {
-        let saved = (self.current_module.clone(), self.visible.clone(), self.scope_views.clone());
+        let saved = (
+            self.current_module.clone(),
+            self.visible.clone(),
+            self.scope_views.clone(),
+            self.in_world_root_scope,
+        );
         let result = (|| {
             loop {
                 self.refresh_module_surfaces()?;
@@ -4896,7 +5003,12 @@ impl Checker {
                     self.build_scope(&module, false);
                     let (declaration, attrs) = self.deferred_headers[&(module.clone(), name.clone())].clone();
                     let ast::Decl::ValueSig { ty, .. } = &declaration else { unreachable!() };
-                    if !self.header_types_available(ty) { continue; }
+                    if !self.header_types_available(ty)
+                        || (!final_pass && Self::header_mentions_meta_eval(ty))
+                    {
+                        continue;
+                    }
+                    self.in_world_root_scope = self.allow_world_root_scope && self.entry_modules.contains(&module);
                     let scheme = self.collect_value_header(&module, &declaration, &attrs)
                         .map_err(|e| in_named_module(&self.module_files, &module, e))?;
                     self.top_schemes.insert((module.clone(), name.clone()), Arc::new(scheme));
@@ -4913,6 +5025,7 @@ impl Checker {
                 for (module, name) in keys {
                     self.build_scope(&module, false);
                     let (declaration, attrs) = self.deferred_headers[&(module.clone(), name.clone())].clone();
+                    self.in_world_root_scope = self.allow_world_root_scope && self.entry_modules.contains(&module);
                     let scheme = self.collect_value_header(&module, &declaration, &attrs)
                         .map_err(|e| in_named_module(&self.module_files, &module, e))?;
                     self.top_schemes.insert((module.clone(), name.clone()), Arc::new(scheme));
@@ -4923,7 +5036,7 @@ impl Checker {
             }
             Ok(())
         })();
-        (self.current_module, self.visible, self.scope_views) = saved;
+        (self.current_module, self.visible, self.scope_views, self.in_world_root_scope) = saved;
         result
     }
 
@@ -5094,6 +5207,17 @@ impl Checker {
                         }
                     }
                 },
+                ast::Decl::OpenData(od) => {
+                    entry.insert(od.name.text.clone());
+                    for c in &od.ctors {
+                        entry.insert(c.name.text.clone());
+                    }
+                }
+                ast::Decl::Extend(ex) => {
+                    for c in &ex.ctors {
+                        entry.insert(c.name.text.clone());
+                    }
+                }
                 ast::Decl::Codata(rec) => {
                     if !Self::is_builtin_codata_name(&rec.name.text) {
                         entry.insert(rec.name.text.clone());
@@ -5151,6 +5275,21 @@ impl Checker {
                         entry.insert(n.text.clone());
                     }
                 }
+                ast::Decl::Meta(md) => match md {
+                    ast::MetaDecl::Attr { name, .. }
+                    | ast::MetaDecl::Table { name, .. }
+                    | ast::MetaDecl::Lattice { name, .. }
+                    | ast::MetaDecl::Rule { name, .. }
+                    | ast::MetaDecl::Lint { name, .. }
+                    | ast::MetaDecl::FnSig { name, .. }
+                    | ast::MetaDecl::Snapshot { name, .. } => {
+                        entry.insert(name.text.clone());
+                    }
+                    ast::MetaDecl::FnEq { eq } => {
+                        entry.insert(eq.name.text.clone());
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -5253,7 +5392,52 @@ impl Checker {
                         capability: false,
                     });
                 }
-                _ => {}
+                ast::Decl::Meta(ast::MetaDecl::Attr {
+                    name,
+                    params,
+                    payload,
+                    targets,
+                    span,
+                }) => {
+                    self.register_collected_meta_attr(&state.module.name.text, name, params, payload, targets, *span);
+                }
+                ast::Decl::OpenData(od) => {
+                    let scope = od.scope.unwrap_or(ast::OpenScope::Package);
+                    let identity = nominal_identity(module, &od.name);
+                    self.open_type_scopes.insert(identity, scope);
+                    heads.push(Head {
+                        name: &od.name,
+                        params: &od.params,
+                        references: Vec::new(),
+                        data_family: true,
+                        type_family: false,
+                        reserved: reserved_data_type_name(&od.name.text),
+                        fields: None,
+                        field_erased: Vec::new(),
+                        capability: false,
+                    });
+                }
+                ast::Decl::Meta(_)
+                | ast::Decl::Import(_)
+                | ast::Decl::Export(_)
+                | ast::Decl::Fixity(_)
+                | ast::Decl::Module(_)
+                | ast::Decl::Extend(_)
+                | ast::Decl::Prop(_)
+                | ast::Decl::TypeInstance(_)
+                | ast::Decl::TypeAlias(_)
+                | ast::Decl::OpaqueType(_)
+                | ast::Decl::Effect(_)
+                | ast::Decl::Codata(_)
+                | ast::Decl::Signature(_)
+                | ast::Decl::ValueSig { .. }
+                | ast::Decl::Equation { .. }
+                | ast::Decl::Foreign(_)
+                | ast::Decl::Static(_)
+                | ast::Decl::Prim(_)
+                | ast::Decl::Instance(_)
+                | ast::Decl::Machine(_)
+                | ast::Decl::Attributed { .. } => {}
             }
         }
         if !heads.is_empty() {
@@ -5644,6 +5828,22 @@ impl Checker {
                     if let Some(entry) = self
                         .qualified_types
                         .get_mut(&(module.to_string(), o.name.text.clone()))
+                    {
+                        entry.param_kinds = param_kinds;
+                    }
+                }
+                ast::Decl::OpenData(od) => {
+                    let (_, param_kinds) = self.nominal_params(&od.params)?;
+                    if let Some(entry) = self
+                        .types
+                        .get_mut(&od.name.text)
+                        .and_then(|ts| ts.iter_mut().find(|t| t.module == module))
+                    {
+                        entry.param_kinds = param_kinds.clone();
+                    }
+                    if let Some(entry) = self
+                        .qualified_types
+                        .get_mut(&(module.to_string(), od.name.text.clone()))
                     {
                         entry.param_kinds = param_kinds;
                     }
@@ -6220,6 +6420,74 @@ impl Checker {
             });
         }
 
+        // Register `meta attr` definitions before attribute validation runs on
+        // declarations in this module, and capture syntactic source declarations
+        // for Step 1 `meta/source-decls` and `meta/attrs`.
+        for (decl_attrs, d) in &flat {
+            if let ast::Decl::Meta(ast::MetaDecl::Attr {
+                name,
+                params,
+                payload,
+                targets,
+                span,
+            }) = d
+            {
+                let _ = decl_attrs;
+                self.register_collected_meta_attr(&module, name, params, payload, targets, *span);
+            }
+        }
+        if !self.meta_state.source_decls_snap.iter().any(|(mn, _)| mn == &module) {
+            self.meta_state.source_decls_snap.push((module.clone(), flat.clone()));
+        }
+        let mut insert_lint_attr = |attr_name: &str, raw: &str, target: Option<String>| {
+            for part in crate::meta_driver::split_attr_args(raw) {
+                let code = arg_text(part.trim()).trim().trim_matches('"').to_string();
+                if code.is_empty() {
+                    continue;
+                }
+                if attr_name == "allow" {
+                    self.meta_state.allow_lints.insert((code, target.clone()));
+                } else if attr_name == "deny" {
+                    self.meta_state.deny_lints.insert((code, target.clone()));
+                }
+            }
+        };
+        for a in &all_mod_attrs {
+            let an = a.name();
+            if an == "allow" || an == "deny" {
+                insert_lint_attr(&an, a.args.as_deref().unwrap_or(""), Some(module.clone()));
+            }
+        }
+        for (decl_attrs, d) in &flat {
+            let dname_opt: Option<&str> = match d {
+                ast::Decl::Data(x) => Some(x.name.text.as_str()),
+                ast::Decl::Codata(x) => Some(x.name.text.as_str()),
+                ast::Decl::OpaqueType(x) => Some(x.name.text.as_str()),
+                ast::Decl::TypeFamily(x) => Some(x.name.text.as_str()),
+                ast::Decl::TypeAlias(x) => Some(x.name.text.as_str()),
+                ast::Decl::OpenData(x) => Some(x.name.text.as_str()),
+                ast::Decl::Signature(x) => Some(x.name.text.as_str()),
+                ast::Decl::ValueSig { name, .. } => Some(name.text.as_str()),
+                ast::Decl::Equation { eq, .. } => Some(eq.name.text.as_str()),
+                ast::Decl::Effect(x) => Some(x.name.text.as_str()),
+                ast::Decl::Foreign(x) => Some(x.name.text.as_str()),
+                ast::Decl::Static(x) => Some(x.name.text.as_str()),
+                ast::Decl::Prim(x) => Some(x.name.text.as_str()),
+                ast::Decl::Prop(x) => Some(x.name.text.as_str()),
+                ast::Decl::Meta(
+                    ast::MetaDecl::Rule { name, .. } | ast::MetaDecl::Lint { name, .. },
+                ) => Some(name.text.as_str()),
+                _ => None,
+            };
+            let target = dname_opt.map(|dn| format!("{module}.{dn}")).or_else(|| Some(module.clone()));
+            for a in decl_attrs {
+                let an = a.name();
+                if an == "allow" || an == "deny" {
+                    insert_lint_attr(&an, a.args.as_deref().unwrap_or(""), target.clone());
+                }
+            }
+        }
+
         // Record syntactic declaration names for export-surface resolution
         // before Pass 2/3 types, signatures, and values are built (Step 1).
         self.collect_declared_surface_names(&module, &flat);
@@ -6325,10 +6593,16 @@ impl Checker {
         let module = state.module.name.text.clone();
         self.current_module = module.clone();
         self.build_scope(&module, false);
-        for (decl_attrs, d) in &state.flat {
-            self.collect_module_type_decl(&module, decl_attrs, d)?;
-        }
-        Ok(())
+        let prev_world_scope = self.in_world_root_scope;
+        self.in_world_root_scope = self.allow_world_root_scope && self.entry_modules.contains(&module);
+        let res = (|| {
+            for (decl_attrs, d) in &state.flat {
+                self.collect_module_type_decl(&module, decl_attrs, d)?;
+            }
+            Ok(())
+        })();
+        self.in_world_root_scope = prev_world_scope;
+        res
     }
 
     fn collect_module_pass3(
@@ -6340,6 +6614,21 @@ impl Checker {
         let module = m.name.text.clone();
         self.current_module = module.clone();
         self.build_scope(&module, false);
+        let prev_world_scope = self.in_world_root_scope;
+        self.in_world_root_scope = self.allow_world_root_scope && self.entry_modules.contains(&module);
+        let res = self.collect_module_pass3_inner(m, &module, &state, finish_surface_immediately);
+        self.in_world_root_scope = prev_world_scope;
+        res
+    }
+
+    fn collect_module_pass3_inner(
+        &mut self,
+        m: &ast::Module,
+        module_str: &str,
+        state: &CollectedModuleState<'_>,
+        finish_surface_immediately: bool,
+    ) -> Result<()> {
+        let module = module_str.to_string();
         let mut schemes: HashMap<String, Scheme> = HashMap::new();
         let mut eqs: Vec<(String, Arc<ast::Equation>)> = Vec::new();
         for (decl_attrs, d) in &state.flat {
@@ -6406,14 +6695,180 @@ impl Checker {
                     )?;
                 }
                 ast::Decl::Instance(inst) => {
+                    if let Some(ref iname) = inst.name {
+                        let mentry = self
+                            .named_instance_methods
+                            .entry(iname.text.clone())
+                            .or_default();
+                        for eq in &inst.methods {
+                            let pats: Vec<String> = eq
+                                .pats
+                                .iter()
+                                .filter_map(|p| match p {
+                                    ast::Pat::Var(n, _) => Some(n.text.clone()),
+                                    _ => None,
+                                })
+                                .collect();
+                            mentry.insert(eq.name.text.clone(), (pats, eq.body.clone()));
+                        }
+                    }
                     self.pending_instance_heads
                         .push((module.clone(), inst.clone()));
                     self.instance_defs_pending.entry(module.clone()).or_default().push(inst.clone());
                 }
                 ast::Decl::Machine(m) => {
+                    if decl_attrs.iter().any(|a| a.name() == "critical") {
+                        self.critical_machines.insert(format!("{module}.{}", m.name.text));
+                    }
                     self.pending_machines.push((module.clone(), m.clone()));
                 }
-                _ => {}
+                ast::Decl::Meta(md) => {
+                    if let Some(div_attr) = decl_attrs.iter().find(|a| a.name() == "diverges") {
+                        return Err(Error::at(
+                            div_attr.span,
+                            "`#[diverges]` cannot attach to `meta fn`, `meta rule`, or `meta lint` definitions (metaprograms must be total)",
+                        ));
+                    }
+                    match md {
+                        ast::MetaDecl::Table { name, fields, span } => {
+                            self.meta_state.tables.push((
+                                module.clone(),
+                                decl_attrs.to_vec(),
+                                name.clone(),
+                                fields.clone(),
+                                *span,
+                            ));
+                        }
+                        ast::MetaDecl::Lattice { name, params, ty, span } => {
+                            self.meta_state.lattices.push((
+                                module.clone(),
+                                decl_attrs.to_vec(),
+                                name.clone(),
+                                params.clone(),
+                                ty.clone(),
+                                *span,
+                            ));
+                        }
+                        ast::MetaDecl::Attr { name, params, payload, targets, span } => {
+                            self.register_collected_meta_attr(&module, name, params, payload, targets, *span);
+                        }
+                        ast::MetaDecl::Rule { scoped, name, body, span, .. } => {
+                            self.meta_state.rules.push(crate::meta_driver::CollectedMetaRule {
+                                module: module.clone(),
+                                attrs: decl_attrs.to_vec(),
+                                scoped: *scoped,
+                                is_lint: false,
+                                name: name.text.clone(),
+                                body: body.clone(),
+                                span: *span,
+                            });
+                        }
+                        ast::MetaDecl::Lint { scoped, name, body, span } => {
+                            self.meta_state.rules.push(crate::meta_driver::CollectedMetaRule {
+                                module: module.clone(),
+                                attrs: decl_attrs.to_vec(),
+                                scoped: *scoped,
+                                is_lint: true,
+                                name: name.text.clone(),
+                                body: body.clone(),
+                                span: *span,
+                            });
+                        }
+                        ast::MetaDecl::Fact { scoped, table, payload, span } => {
+                            self.meta_state.facts.push(crate::meta_driver::CollectedMetaFact {
+                                module: module.clone(),
+                                scoped: *scoped,
+                                table: table.clone(),
+                                payload: payload.clone(),
+                                span: *span,
+                            });
+                        }
+                        ast::MetaDecl::UseMeta { path, args, alias, span } => {
+                            self.meta_state
+                                .use_metas
+                                .entry(module.clone())
+                                .or_default()
+                                .push(crate::meta_driver::UseMetaEntry {
+                                    plugin_module: path.parts().join("/"),
+                                    alias: alias.as_ref().map(|a| a.text.clone()),
+                                    args: args.clone(),
+                                    span: *span,
+                                });
+                        }
+                        ast::MetaDecl::Snapshot { name, options, table, source, span } => {
+                            self.meta_state.snapshots.push(crate::meta_driver::CollectedMetaSnapshot {
+                                module: module.clone(),
+                                name: name.text.clone(),
+                                options: options.clone(),
+                                table: table.clone(),
+                                source: source.clone(),
+                                span: *span,
+                            });
+                        }
+                        ast::MetaDecl::Test { name, body, span } => {
+                            self.meta_state.tests.push((
+                                module.clone(),
+                                name.clone(),
+                                body.clone(),
+                                *span,
+                            ));
+                        }
+                        ast::MetaDecl::FnSig { name, ty, span } => {
+                            self.meta_state.meta_fn_names.insert((module.clone(), name.text.clone()));
+                            let synth = ast::Decl::ValueSig {
+                                name: name.clone(),
+                                modifier: Some(ast::Name::new("stage", *span)),
+                                ty: ty.clone(),
+                                span: *span,
+                            };
+                            self.collect_module_value_decl(
+                                &module,
+                                decl_attrs,
+                                &synth,
+                                &state.module_eqs_by_name,
+                                &mut schemes,
+                                &mut eqs,
+                            )?;
+                        }
+                        ast::MetaDecl::FnEq { eq } => {
+                            if let Some(div_attr) = eq.attrs.iter().find(|a| a.name() == "diverges") {
+                                return Err(Error::at(
+                                    div_attr.span,
+                                    "`#[diverges]` cannot attach to `meta fn` definitions (metaprograms must be total)",
+                                ));
+                            }
+                            self.meta_state.meta_fn_names.insert((module.clone(), eq.name.text.clone()));
+                            let synth = ast::Decl::Equation {
+                                modifier: Some(ast::Name::new("stage", eq.span)),
+                                eq: Arc::clone(eq),
+                            };
+                            self.collect_module_value_decl(
+                                &module,
+                                decl_attrs,
+                                &synth,
+                                &state.module_eqs_by_name,
+                                &mut schemes,
+                                &mut eqs,
+                            )?;
+                        }
+                    }
+                }
+                ast::Decl::Import(_)
+                | ast::Decl::Export(_)
+                | ast::Decl::Fixity(_)
+                | ast::Decl::Module(_)
+                | ast::Decl::Data(_)
+                | ast::Decl::Codata(_)
+                | ast::Decl::OpaqueType(_)
+                | ast::Decl::TypeFamily(_)
+                | ast::Decl::TypeInstance(_)
+                | ast::Decl::OpenData(_)
+                | ast::Decl::Extend(_)
+                | ast::Decl::Signature(_)
+                | ast::Decl::TypeAlias(_)
+                | ast::Decl::Prop(_)
+                | ast::Decl::Effect(_)
+                | ast::Decl::Attributed { .. } => {}
             }
         }
         self.finish_collected_module_values(m, &module, &state.module_eqs_by_name, schemes, eqs, finish_surface_immediately)
@@ -6436,7 +6891,9 @@ impl Checker {
                         return Err(Error::at(*span, format!("duplicate signature for {}", name.text)));
                     }
                     let ordinary = !matches!(modifier.as_ref().map(|m| m.text.as_str()), Some("stage" | "macro"));
-                    if self.defer_generated_headers && ordinary && !self.header_types_available(ty) {
+                    if (self.defer_generated_headers && ordinary && !self.header_types_available(ty))
+                        || (ordinary && Self::header_mentions_meta_eval(ty))
+                    {
                         self.deferred_headers.insert(key, (d.clone(), decl_attrs.to_vec()));
                     } else {
                         let scheme = self.collect_value_header(&module, d, decl_attrs)?;
@@ -6477,10 +6934,10 @@ impl Checker {
                         if matches!(
                             modifier.as_ref().map(|m| m.text.as_str()),
                             Some("spec" | "proof" | "corec" | "corec proof")
-                        ) {
+                        ) || self.meta_state.meta_fn_names.contains(&(module.clone(), eq.name.text.clone())) {
                             return Err(Error::at(
                                 set.safety.diverges.unwrap(),
-                                "`#[diverges]` cannot attach to `spec`, `proof`, or `corec` definitions",
+                                "`#[diverges]` cannot attach to `spec`, `proof`, `corec`, or `meta fn` definitions",
                             ));
                         }
                         if set.decreases.is_some() {
@@ -6522,6 +6979,65 @@ impl Checker {
                         }
                         self.pending_simp_proofs
                             .insert((module.clone(), eq.name.text.clone()));
+                    }
+                    for a in decl_attrs {
+                        match a.name().as_str() {
+                            "rewrite" => {
+                                if modifier.as_ref().map(|m| m.text.as_str()) != Some("proof") {
+                                    return Err(Error::at(
+                                        a.span,
+                                        "E-REWRITE-UNVERIFIED: `#[rewrite]` attaches only to a kernel-checked `proof` equality lemma",
+                                    ));
+                                }
+                                let target_opt = a.args.as_deref().and_then(|raw| {
+                                    let t = raw.trim();
+                                    if t.is_empty() {
+                                        None
+                                    } else if let Some((_, rhs)) = t.split_once('=') {
+                                        Some(rhs.trim().trim_matches('"').to_string())
+                                    } else {
+                                        Some(t.trim_matches('"').to_string())
+                                    }
+                                });
+                                if !self.pending_rewrite_attrs.iter().any(|(m, n, _, _)| m == &module && n == &eq.name.text) {
+                                    self.pending_rewrite_attrs.push((module.clone(), eq.name.text.clone(), target_opt, a.span));
+                                }
+                            }
+                            "invariant" => {
+                                if let Some(mname) = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                    let tm = ast::Term::Var(ast::VarPath {
+                                        quals: Vec::new(),
+                                        name: ast::Name::new(&eq.name.text, eq.span),
+                                    });
+                                    if !self.pending_machine_invariants.iter().any(|(mm, nn, _, _, _)| mm == &module && nn == &eq.name.text) {
+                                        self.pending_machine_invariants.push((module.clone(), eq.name.text.clone(), mname.to_string(), tm, a.span));
+                                    }
+                                }
+                            }
+                            "liveness" => {
+                                if let Some(mname) = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                    let tm = ast::Term::Var(ast::VarPath {
+                                        quals: Vec::new(),
+                                        name: ast::Name::new(&eq.name.text, eq.span),
+                                    });
+                                    if !self.pending_machine_liveness.iter().any(|(mm, nn, _, _, _)| mm == &module && nn == &eq.name.text) {
+                                        self.pending_machine_liveness.push((module.clone(), eq.name.text.clone(), mname.to_string(), tm, a.span));
+                                    }
+                                }
+                            }
+                            "refines" => {
+                                if let Some(spec) = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                    let tm = ast::Term::Var(ast::VarPath {
+                                        quals: Vec::new(),
+                                        name: ast::Name::new(&eq.name.text, eq.span),
+                                    });
+                                    if !self.pending_machine_refines.iter().any(|(mm, nn, _, _, _, _)| mm == &module && nn == &eq.name.text) {
+                                        self.pending_machine_refines.push((module.clone(), eq.name.text.clone(), spec.to_string(), tm, None, a.span));
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                     match modifier.as_ref().map(|m| m.text.as_str()) {
                         None | Some("spec") | Some("proof") | Some("corec") | Some("corec proof")
@@ -8607,10 +9123,302 @@ impl Checker {
                         self.remember_interface_scheme(&module, &mname.text, mty, op_scheme, &inherited);
                     }
                 }
-                _ => {}
+                ast::Decl::OpenData(od) => {
+                    let _ = self.validate_attr_site(decl_attrs, AttrSite::TypeDecl)?;
+                    let scope = od.scope.unwrap_or(ast::OpenScope::Package);
+                    let identity = nominal_identity(&module, &od.name);
+                    self.open_data_families.insert(identity.clone());
+                    self.open_type_scopes.insert(identity.clone(), scope);
+                    let (params, param_kinds) = self.nominal_params(&od.params)?;
+                    self.elaborate_open_ctors_for_type(
+                        &module,
+                        &module,
+                        &od.name.text,
+                        &identity,
+                        &params,
+                        &param_kinds,
+                        &od.params,
+                        &od.ctors,
+                        scope,
+                        false,
+                        od.span,
+                    )?;
+                }
+                ast::Decl::Extend(ex) => {
+                    let tk = self.lookup_type_path(&ex.target).map_err(|_| {
+                        Error::at(
+                            ex.span,
+                            format!(
+                                "E-OPEN-NOT-OPEN: cannot extend unknown or closed type `{}`",
+                                ex.target.parts().join("/")
+                            ),
+                        )
+                    })?;
+                    let Some(&scope) = self.open_type_scopes.get(&tk.identity) else {
+                        return Err(Error::at(
+                            ex.span,
+                            format!(
+                                "E-OPEN-NOT-OPEN: `{}` is not an `open data` type and cannot be extended",
+                                tk.name
+                            ),
+                        ));
+                    };
+                    if scope == ast::OpenScope::Local && module != tk.module {
+                        return Err(Error::at(
+                            ex.span,
+                            format!(
+                                "E-OPEN-SEALED-PACKAGE: `{}` has `scope = local` and cannot be extended outside its defining module `{}`",
+                                tk.name, tk.module
+                            ),
+                        ));
+                    }
+                    if scope == ast::OpenScope::Package
+                        && !self.same_owning_package(self.fold_scx.as_ref(), &module, &tk.module)
+                    {
+                        let owning_pkg = self
+                            .fold_scx
+                            .as_ref()
+                            .and_then(|s| s.module_owners.get(&tk.module).cloned())
+                            .unwrap_or_else(|| tk.module.clone());
+                        return Err(Error::at(
+                            ex.span,
+                            format!(
+                                "E-OPEN-SEALED-PACKAGE: `{}` has `scope = package` and cannot be extended outside its owning package `{}`",
+                                tk.name, owning_pkg
+                            ),
+                        ));
+                    }
+                    let params = self
+                        .interface_binders
+                        .get(&(tk.module.clone(), tk.name.clone()))
+                        .cloned()
+                        .unwrap_or_default();
+                    let pnames: Vec<String> = params.iter().map(|b| b.name.text.clone()).collect();
+                    let param_kinds = tk.param_kinds.clone();
+                    self.elaborate_open_ctors_for_type(
+                        &module,
+                        &tk.module,
+                        &tk.name,
+                        &tk.identity,
+                        &pnames,
+                        &param_kinds,
+                        &params,
+                        &ex.ctors,
+                        scope,
+                        true,
+                        ex.span,
+                    )?;
+                }
+                ast::Decl::Meta(_)
+                | ast::Decl::Import(_)
+                | ast::Decl::Export(_)
+                | ast::Decl::Fixity(_)
+                | ast::Decl::Module(_)
+                | ast::Decl::TypeAlias(_)
+                | ast::Decl::ValueSig { .. }
+                | ast::Decl::Equation { .. }
+                | ast::Decl::Foreign(_)
+                | ast::Decl::Static(_)
+                | ast::Decl::Prim(_)
+                | ast::Decl::Instance(_)
+                | ast::Decl::Machine(_)
+                | ast::Decl::Attributed { .. } => {}
             }
             Ok(())
         }
+
+    fn elaborate_open_ctors_for_type(
+        &mut self,
+        owner_module: &str,
+        defining_module: &str,
+        type_name: &str,
+        identity: &str,
+        params: &[String],
+        param_kinds: &[ParamKind],
+        data_params: &[ast::TypeBinder],
+        ctors_ast: &[ast::CtorDecl],
+        scope: ast::OpenScope,
+        _is_extend: bool,
+        decl_span: ast::Span,
+    ) -> Result<()> {
+        let mut existing_ctors: Vec<(String, usize)> = self
+            .types
+            .get(type_name)
+            .and_then(|ts| ts.iter().find(|t| t.identity == identity))
+            .map(|t| t.ctors.clone())
+            .unwrap_or_default();
+        let next_world_base: usize = self
+            .meta_open_variants
+            .values()
+            .map(Vec::len)
+            .sum();
+        let mut new_ctors: Vec<(String, usize)> = Vec::new();
+        for (i, c) in ctors_ast.iter().enumerate() {
+            if existing_ctors.iter().any(|(n, _)| n == &c.name.text)
+                || new_ctors.iter().any(|(n, _)| n == &c.name.text)
+            {
+                return Err(Error::at(
+                    c.name.span,
+                    format!(
+                        "E-META-CONFLICT: duplicate constructor `{}` on open type `{}`",
+                        c.name.text, type_name
+                    ),
+                ));
+            }
+            self.validate_attr_site(&c.attrs, AttrSite::Ctor)?;
+            let mut vars = params.to_vec();
+            let mut rest = &c.ty;
+            while let ast::Type::Forall(binders, body, _) = rest {
+                for b in binders {
+                    if !vars.contains(&b.name.text) {
+                        vars.push(b.name.text.clone());
+                    }
+                }
+                rest = body;
+            }
+            let mut fields: Vec<(String, Ty, Mult, ast::Span)> = Vec::new();
+            let mut cur = rest;
+            let result = loop {
+                match cur {
+                    ast::Type::Fun { arg, res, mult, .. } => {
+                        let t = self.conv_nominal_type(arg, &vars, data_params)?;
+                        let m = match mult {
+                            Some(n) => Mult::parse(&n.text).ok_or_else(|| {
+                                Error::at(n.span, format!("unknown multiplicity {}", n.text))
+                            })?,
+                            None => default_mult(&t),
+                        };
+                        let bname = format!("$f{}", fields.len());
+                        fields.push((bname, t, m, arg.span()));
+                        cur = res;
+                    }
+                    ast::Type::DepFun(name, ann, mult, res, _) => {
+                        let t = self.conv_nominal_type(ann, &vars, data_params)?;
+                        let m = match mult {
+                            Some(n) => Mult::parse(&n.text).ok_or_else(|| {
+                                Error::at(n.span, format!("unknown multiplicity {}", n.text))
+                            })?,
+                            None => default_mult(&t),
+                        };
+                        fields.push((name.text.clone(), t, m, ann.span()));
+                        if !vars.contains(&name.text) {
+                            vars.push(name.text.clone());
+                        }
+                        cur = res;
+                    }
+                    other => break other,
+                }
+            };
+            let res_ty = self.conv_nominal_type(result, &vars, data_params)?;
+            let res_args = match &res_ty {
+                Ty::Adt(n, args) if n == identity || n.ends_with(&format!(".{type_name}")) => {
+                    args.clone()
+                }
+                _ => Vec::new(),
+            };
+            let field_tys: Vec<Ty> = fields.iter().map(|(_, t, _, _)| t.clone()).collect();
+            let field_erased: Vec<bool> = field_tys.iter().map(|t| erased_ty(t)).collect();
+            let runtime_arity = field_erased.iter().filter(|e| !**e).count();
+            let mut scheme_ty = Ty::Adt(identity.to_string().into(), res_args.clone());
+            for (b, t, m, _) in fields.iter().rev() {
+                scheme_ty = if scheme_ty.mentions_idx(b) {
+                    Ty::pi(b.clone(), t.clone(), *m, EffRow::pure(), scheme_ty)
+                } else {
+                    Ty::fun_mult(t.clone(), *m, EffRow::pure(), scheme_ty)
+                };
+            }
+            let type_params: Vec<String> = params
+                .iter()
+                .zip(param_kinds)
+                .filter_map(|(p, k)| matches!(k, ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_)).then(|| p.clone()))
+                .collect();
+            let con_params = higher_kinded_parameters(params, param_kinds);
+            let scheme = Scheme {
+                quantifiers: Vec::new(),
+                evidence_params: Vec::new(),
+                con_params,
+                obligs: Vec::new(),
+                params: type_params,
+                idx_params: Vec::new(),
+                val_params: Vec::new(),
+                prop_params: Vec::new(),
+                row_params: Vec::new(),
+                region_params: Vec::new(),
+                ctx: Vec::new(),
+                ty: scheme_ty,
+            }
+            .sync_legacy_quantifiers();
+            let tag = match scope {
+                ast::OpenScope::World => 0x4000_0000usize + next_world_base + i,
+                ast::OpenScope::Package | ast::OpenScope::Local => existing_ctors.len() + new_ctors.len(),
+            };
+            self.remember_interface_constructor(owner_module, &c.name.text, &c.ty, &scheme, data_params);
+            self.add_value(
+                ValueInfo {
+                    module: owner_module.to_string(),
+                    name: c.name.text.clone(),
+                    scheme: Arc::new(scheme),
+                    kind: ValueKind::Ctor {
+                        tag,
+                        arity: fields.len(),
+                        runtime_arity,
+                        field_tys: field_tys.clone(),
+                        field_erased: field_erased.clone(),
+                        field_binders: fields.iter().map(|(b, _, _, _)| b.clone()).collect(),
+                        ty_params: params.to_vec(),
+                        local_idx: Vec::new(),
+                        res_args,
+                        refine: None,
+                    },
+                },
+                c.name.span,
+            )?;
+            self.data_family_ctor_modules
+                .insert((identity.to_string(), c.name.text.clone()), owner_module.to_string());
+            let scope_str = match scope {
+                ast::OpenScope::Local => "Local",
+                ast::OpenScope::Package => "Package",
+                ast::OpenScope::World => "World",
+            };
+            let fields: Vec<String> = field_tys.iter().map(|t| format!("{t}")).collect();
+            self.meta_open_variants
+                .entry(owner_module.to_string())
+                .or_default()
+                .push(crate::interface::OpenVariantExport {
+                    type_identity: identity.to_string(),
+                    ctor_name: c.name.text.clone(),
+                    ctor_symbol: format!("{owner_module}.{}", c.name.text),
+                    tag_hint: if scope == ast::OpenScope::World {
+                        u64::MAX
+                    } else {
+                        tag as u64
+                    },
+                    fields,
+                    resolved: None,
+                });
+            self.static_open_ctors
+                .insert((identity.to_string(), c.name.text.clone()));
+            new_ctors.push((c.name.text.clone(), tag));
+        }
+        let _ = decl_span;
+        existing_ctors.extend(new_ctors);
+        if let Some(list) = self.types.get_mut(type_name) {
+            for tk in list.iter_mut() {
+                if tk.identity == identity {
+                    tk.ctors = existing_ctors.clone();
+                }
+            }
+        }
+        if let Some(tk) = self
+            .qualified_types
+            .get_mut(&(defining_module.to_string(), type_name.to_string()))
+        {
+            if tk.identity == identity {
+                tk.ctors = existing_ctors;
+            }
+        }
+        Ok(())
+    }
 
     fn finish_collected_module_values(
         &mut self,
@@ -8665,6 +9473,9 @@ impl Checker {
                 if let Some(index) = self.top_eqs_by_symbol.get_mut() {
                     index.entry(fn_id(&module, &name).0.to_string()).or_default().push(position);
                 }
+                self.core_fn_def_spans
+                    .entry(fn_id(&module, &name).0.to_string())
+                    .or_insert(eq.span);
                 self.top_eqs.push((module.clone(), name, eq));
             }
         }
@@ -9129,12 +9940,41 @@ impl Checker {
                     }
                     out.direct = true;
                 }
+                "route" | "codec" | "critical" | "reads-pii" | "rewrite" | "invariant" | "liveness" | "refines" => {
+                    if let Some(def) = self.meta_state.attr_defs.get(&name) {
+                        crate::meta_driver::validate_user_attr_attachment(
+                            def,
+                            crate::meta_driver::site_to_meta_target(site.label()),
+                            a,
+                        )?;
+                    }
+                }
+                "key" | "check" | "foreign-key" | "private" | "lsp-badge"
+                | "widen-after" | "check-conflicts" | "unchecked-lattice"
+                | "allow" | "deny" | "materialize" | "meta-limit"
+                | "safe" | "noalloc" | "zero-assumptions" | "test" => {}
                 _ => {
-                    if !macro_owned {
+                    if let Some(def) = self.meta_state.attr_defs.get(&name) {
+                        crate::meta_driver::validate_user_attr_attachment(
+                            def,
+                            crate::meta_driver::site_to_meta_target(site.label()),
+                            a,
+                        )?;
+                    } else if !macro_owned {
+                        let suggestion = crate::meta_driver::suggest_attr_typo(
+                            &name,
+                            self.meta_state
+                                .attr_defs
+                                .keys()
+                                .map(String::as_str)
+                                .chain(self.macro_attr_names.keys().map(String::as_str)),
+                        )
+                        .map(|best| format!("; did you mean `#[{best}]`?"))
+                        .unwrap_or_default();
                         return Err(Error::at(
                             a.span,
                             format!(
-                                "unknown attribute `{name}`: outside the `meta` namespace, an attribute name must be compiler-known or declared by a macro (`macro name attributes ({name}) :: ...`)"
+                                "unknown attribute `{name}`{suggestion}: outside built-in attributes, an attribute name must be declared with `meta attr {name} ...` or `macro name attributes ({name}) :: ...`"
                             ),
                         ));
                     }
@@ -9375,8 +10215,12 @@ impl Checker {
         for (mod_idx, name) in modules.enumerate() {
             trace_checker_phase(phase_trace, "prepare", "source_body.begin", Some(name));
             let work = headers.get(name).unwrap_or(&empty);
-            self.check_bodies(name, work)
-                .map_err(|error| in_named_module(&self.module_files, name, error))?;
+            let prev_world_scope = self.in_world_root_scope;
+            self.in_world_root_scope = self.allow_world_root_scope && self.entry_modules.contains(name);
+            let body_res = self.check_bodies(name, work)
+                .map_err(|error| in_named_module(&self.module_files, name, error));
+            self.in_world_root_scope = prev_world_scope;
+            body_res?;
             completed.types.extend(work.types.iter().map(|ty| ty.identity.clone()));
             for signature in &work.defaults {
                 completed.defaults.entry(signature.module.clone()).or_default()
@@ -9473,7 +10317,9 @@ impl Checker {
             let stage_calls_before = self.stage_calls.borrow().len();
             self.record_top_value = true;
             let todos_before = self.proof_todos.len();
+            let prev_check_fn = std::mem::replace(&mut self.current_check_fn, id.0.to_string());
             let r = self.check_equations(name, &id, &scheme, &eqs, Vec::new());
+            self.current_check_fn = prev_check_fn;
             self.record_top_value = false;
             r?;
             let has_todo = self.proof_todos[todos_before..]
@@ -9481,7 +10327,16 @@ impl Checker {
                 .any(|t| !t.1.contains("(axiom "));
             if self.logical.contains(&key) && !has_todo && Self::scheme_concludes_prop(&scheme) {
                 self.checked_proofs.insert(key.clone());
-                if self.pending_simp_proofs.contains(&key) {
+                let has_rewrite_attr = self
+                    .pending_rewrite_attrs
+                    .iter()
+                    .find(|(rm, rn, _, _)| rm == &key.0 && rn == &key.1)
+                    .map(|(_, _, tgt, _)| tgt.clone());
+                if self.pending_simp_proofs.contains(&key)
+                    || has_rewrite_attr.as_ref().is_some_and(|tgt| {
+                        tgt.as_deref().is_none_or(|s| matches!(s, "simp" | "both" | "Simp" | "Both"))
+                    })
+                {
                     if let Some(rule) = self.scheme_to_simp_lemma(&scheme) {
                         self.simp_lemmas
                             .entry(module.to_string())
@@ -9489,6 +10344,19 @@ impl Checker {
                             .push(rule);
                     }
                 }
+            } else if let Some((_, _, _, rw_span)) = self
+                .pending_rewrite_attrs
+                .iter()
+                .find(|(rm, rn, _, _)| rm == &key.0 && rn == &key.1)
+                .cloned()
+            {
+                return Err(Error::at(
+                    rw_span,
+                    format!(
+                        "E-REWRITE-UNVERIFIED: `#[rewrite]` on `{}.{}` requires a verified, axiom/todo-free equality `proof`",
+                        key.0, key.1
+                    ),
+                ));
             }
             self.checked_early.insert(key);
             // Reclaim dead per-definition local_tys/local_cls/local_origin and
@@ -9571,10 +10439,19 @@ impl Checker {
         // never a `Represent` carrier.
         let saved_in_repr_for_ctors = self.in_repr_impl.replace("*".into());
         for t in &headers.types {
-            if self.open_data_families.contains(&t.identity) {
+            let is_open_data = self.open_type_scopes.contains_key(&t.identity);
+            if self.open_data_families.contains(&t.identity) && !is_open_data {
                 continue;
             }
             for (cname, tag) in &t.ctors {
+                let ctor_mod = self
+                    .data_family_ctor_modules
+                    .get(&(t.identity.clone(), cname.clone()))
+                    .map(String::as_str)
+                    .unwrap_or(module);
+                if ctor_mod != module {
+                    continue;
+                }
                 let ctor_gid = fn_id(module, cname);
                 if self.fns.iter().any(|f| f.id == ctor_gid) {
                     continue;
@@ -9797,7 +10674,57 @@ impl Checker {
                 });
             }
         }
-
+        // Also emit constructor units added via `extend Target | ...` inside `module`.
+        let extend_ctors: Vec<(String, String)> = self
+            .data_family_ctor_modules
+            .iter()
+            .filter_map(|((id, cname), owner)| {
+                if owner == module && self.open_type_scopes.contains_key(id) {
+                    Some((id.clone(), cname.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (identity, cname) in extend_ctors {
+            let gid = fn_id(module, &cname);
+            if self.fns.iter().any(|f| f.id == gid) {
+                continue;
+            }
+            let Some(v) = self.qualified.get(&(module.to_string(), cname.clone())).cloned() else {
+                continue;
+            };
+            let ValueKind::Ctor { tag, runtime_arity, field_tys, field_erased, .. } = &v.kind else {
+                continue;
+            };
+            let fields: Vec<Class> = field_tys
+                .iter()
+                .zip(field_erased)
+                .filter(|(_, e)| !**e)
+                .map(|(t, _)| {
+                    let zt = self.uni.zonk(t);
+                    crate::repr::repr_of(&zt, &v.scheme.params, self, &mut |_| {})
+                })
+                .collect();
+            self.fns.push(FnDef {
+                id: gid,
+                params: (0..*runtime_arity).map(|i| format!("f{i}")).collect(),
+                body: crate::core::Core::Unit,
+                prim: None,
+                ctor: Some((*tag, *runtime_arity)),
+                hints: crate::core::FnHints::default(),
+                meta: crate::core::FnMeta::default(),
+                repr: crate::core::UnitRepr {
+                    tparams: v.scheme.params.len(),
+                    params: fields.clone(),
+                    fields,
+                    data: Some(identity),
+                    result: Some(Class::Obj),
+                    dictionary_values: Vec::new(),
+                    ..Default::default()
+                },
+            });
+        }
         // Method defaults of this module's classes, checked once at the
         // method's own scheme (the class dictionary is `ctx[0]`), so a
         // broken default is reported at the class even before any instance
@@ -14868,7 +15795,7 @@ impl Checker {
         fn unwrap_value<'a>(mut e: &'a ECore) -> &'a ECore {
             loop {
                 match e {
-                    ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } => e = body,
+                    ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } | ECore::At(_, body) => e = body,
                     ECore::Proj(inner, _, _, _) => e = inner,
                     ECore::App(_, _) => {
                         let (head, args) = flatten_app(e);
@@ -15151,7 +16078,7 @@ impl Checker {
             }
             match e {
                 ECore::Var(local) => origins.get(local).cloned().unwrap_or_default(),
-                ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } => {
+                ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } | ECore::At(_, body) => {
                     term_origins(checker, body, origins, aliases, ctors, positive_vars, depth + 1)
                 }
                 ECore::Proj(inner, _, _, _) => {
@@ -15346,7 +16273,7 @@ impl Checker {
                         idx -= params.len();
                         cur = body;
                     }
-                    ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } => cur = body,
+                    ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } | ECore::At(_, body) => cur = body,
                     _ => return None,
                 }
             }
@@ -15546,6 +16473,7 @@ impl Checker {
                 | ECore::RefSet(_, d, _)
                 | ECore::LitFold { body: d, .. }
                 | ECore::WithRepr { body: d, .. }
+                | ECore::At(_, d)
                 | ECore::PolyIntro { body: d, .. }
                 | ECore::BoxInit(_, d, _) => {
                     walk(checker, d, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad)
@@ -15694,7 +16622,7 @@ impl Checker {
         prim: Option<PrimOp>,
         ctor: Option<(usize, usize)>,
         erased: bool,
-        meta: crate::core::FnMeta,
+        mut meta: crate::core::FnMeta,
         total_result: Option<crate::total::Sort>,
     ) -> Result<()> {
         let source_calls = self.source_primitive_calls.take();
@@ -15944,6 +16872,14 @@ impl Checker {
             let mut done = Vec::with_capacity(hoisted.len() + 1);
             let mut polys = Vec::new();
             {
+                for (idx, &pid) in param_ids.iter().enumerate() {
+                    if let Some(pty) = self.local_tys.get(&pid) {
+                        let pty = self.uni.zonk(pty);
+                        if let Some(rv) = self.refine_view(&pty) {
+                            meta.param_refinements.push((idx, format!("{}", rv.pred)));
+                        }
+                    }
+                }
                 let mut cx = LowerCx::new(self, &tparams, &own);
                 done.push(finalize_fn(id, param_ids, body, prim, ctor, hints, meta, &mut cx)?);
                 for h in hoisted {
@@ -16127,7 +17063,8 @@ impl Checker {
             }
             ECore::EffCheck(inner, _)
             | ECore::LitFold { body: inner, .. }
-            | ECore::WithRepr { body: inner, .. } => {
+            | ECore::WithRepr { body: inner, .. }
+            | ECore::At(_, inner) => {
                 self.specialize_ev_poly_ecore(inner)?;
             }
             ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _)
@@ -19170,7 +20107,32 @@ impl Checker {
         program.total_bodies = total_bodies;
         program.instances = self.instance_defs;
         program.main = main_exit;
-        program.rewrites = self.rewrites;
+        let mut rewrites = self.rewrites;
+        rewrites.extend(self.pending_law_rewrites);
+        program.rewrites = rewrites;
+        fn collect_scheme_effects(ty: &Ty, out: &mut std::collections::BTreeSet<String>) {
+            match ty {
+                Ty::Forall(sc) => collect_scheme_effects(&sc.ty, out),
+                Ty::Qual(_, cod) => collect_scheme_effects(cod, out),
+                Ty::Fun(_, _, eff, cod) | Ty::Pi { eff, cod, .. } => {
+                    for lbl in &eff.labels {
+                        out.insert(lbl.head.as_str().to_string());
+                    }
+                    collect_scheme_effects(cod, out);
+                }
+                _ => {}
+            }
+        }
+        for ((m, n), sc) in &self.top_schemes {
+            let mut effs = std::collections::BTreeSet::new();
+            collect_scheme_effects(&sc.ty, &mut effs);
+            if !effs.is_empty() {
+                program.fn_effects.insert(format!("{m}.{n}"), effs);
+            }
+        }
+        program.open_world_ctors = self.open_world_ctors_meta;
+        program.open_world_sealed_defs = self.open_world_sealed_defs;
+        program.open_world_seal_module = self.open_world_seal_module;
         program.plans = plans;
         program.foreigns = foreigns;
         program.prims = self.prims;
@@ -20858,6 +21820,22 @@ pub(crate) enum AttrSite {
 }
 
 impl AttrSite {
+    fn label(self) -> &'static str {
+        match self {
+            AttrSite::TypeDecl => "type",
+            AttrSite::EffectDecl => "effect",
+            AttrSite::FnDecl => "fn",
+            AttrSite::ForeignDecl => "foreign",
+            AttrSite::StaticDecl => "static",
+            AttrSite::Decl => "decl",
+            AttrSite::Ctor => "ctor",
+            AttrSite::Field => "field",
+            AttrSite::Clause => "clause",
+            AttrSite::Alt => "alt",
+            AttrSite::Guard => "guard",
+            AttrSite::IfCond | AttrSite::IfBranch => "if",
+        }
+    }
     /// The named placement rejection of section 1.1.
     fn placement_error(self, family: &str) -> String {
         match family {
@@ -22051,11 +23029,15 @@ fn validate_module_attrs(
                 }
                 out.global_alloc = Some((policy, a.span));
             }
+            "allow" | "deny" => {}
             other => {
+                let suggestion = crate::meta_driver::suggest_attr_typo(other, std::iter::empty())
+                    .map(|best| format!("; did you mean `#[{best}]`?"))
+                    .unwrap_or_default();
                 return Err(Error::at(
                     a.span,
                     format!(
-                        "unknown module attribute `{other}`: a module header carries `#[profile \"jpl\"]`, `#[deny-warnings]`, `#[global-allocator(...)]`, `#[hotpatch(...)]`, and `#[meta(...)]` (attribute annotations specification section 10)"
+                        "unknown module attribute `{other}`{suggestion}: a module header carries `#[profile \"jpl\"]`, `#[deny-warnings]`, `#[global-allocator(...)]`, `#[hotpatch(...)]`, `#[allow(...)]`, `#[deny(...)]`, and `#[meta(...)]` (attribute annotations specification section 10)"
                     ),
                 ))
             }
@@ -30365,6 +31347,7 @@ impl Checker {
             aliases.entry((target.module.as_str(), target.name.as_str())).or_default().push(name);
         }
         let mut exported_type_aliases: Vec<JsonValue> = Vec::new();
+        let mut must_use_names: Vec<String> = Vec::new();
         let render_param_kind = |k: &ParamKind| -> String {
             match k {
                 ParamKind::Type => "Type".to_string(),
@@ -30471,7 +31454,7 @@ impl Checker {
                         }
                         if let Ty::Adt(n, _) = res {
                             if n == crate::known::RESULT {
-                                iface.must_use.push(local.clone());
+                                must_use_names.push(local.clone());
                             }
                         }
                     }
@@ -30582,6 +31565,11 @@ impl Checker {
                     })),
                     capability: self.is_user_capability(&self.signature_key(&d.module, &d.name)),
                     share: false,
+                    open_scope: self.open_type_scopes.get(&format!("{}.{}", d.module, d.name)).map(|s| match s {
+                        ast::OpenScope::Local => "Local".to_string(),
+                        ast::OpenScope::Package => "Package".to_string(),
+                        ast::OpenScope::World => "World".to_string(),
+                    }),
                 });
                 // Computed layout facts (attribute annotations
                 // specification section 4.3): part of the contract
@@ -30638,6 +31626,7 @@ impl Checker {
                     refinement: None,
                     capability: false,
                     share: false,
+                    open_scope: None,
                 });
             } else if let Some(ta) = self
                 .qualified_type_aliases
@@ -30890,8 +31879,11 @@ impl Checker {
                 iface.assumptions.declared.push(entry.clone());
             }
         }
-        iface.upgrades.extend(members.upgrades.get(module).into_iter().flatten().map(|&row| row.clone()));
-        iface.hotpatch.extend(members.hotpatch.get(module).into_iter().flatten().map(|&row| row.clone()));
+        iface.push_must_use_names(&must_use_names);
+        let upgrade_rows: Vec<_> = members.upgrades.get(module).into_iter().flatten().map(|&row| row.clone()).collect();
+        iface.push_upgrade_evidences(&upgrade_rows);
+        let hotpatch_rows: Vec<_> = members.hotpatch.get(module).into_iter().flatten().map(|&row| row.clone()).collect();
+        iface.push_hotpatch_entries(&hotpatch_rows);
         // Parameter identity is part of the contract projection (module
         // parameters as module arguments): a parameterized module records
         // its parameter signatures, and instantiation is representation,
@@ -30901,11 +31893,17 @@ impl Checker {
             iface.params = ps.iter().map(|p| p.sig.clone()).collect();
         }
         for u in members.units.get(module).into_iter().flatten() {
+            let meta_reachable = self.meta_state.meta_fn_names.iter().any(|(m, f)| {
+                m == module && (f == &u.name || f == &u.target || u.target.starts_with(&format!("{m}.")))
+            }) || self.meta_state.rules.iter().any(|r| {
+                r.module == module && (r.name == u.name || r.scoped)
+            });
             iface.units.push(crate::interface::UnitExport {
                 name: u.name.clone(),
                 target: u.target.clone(),
                 args: u.arg_ids.clone(),
                 unit_id: u.unit_id.clone(),
+                meta_reachable,
             });
         }
         // The law and preservation check rows of this module's
@@ -30922,6 +31920,23 @@ impl Checker {
                 status: l.status.clone(),
             });
         }
+        if let Some(schemas) = self.meta_exported_schemas.get(module) {
+            iface.meta_schemas = schemas.clone();
+        }
+        if let Some(facts) = self.meta_exported_facts.get(module) {
+            iface.meta_facts = facts.clone();
+        }
+        if let Some(rules) = self.meta_exported_rules.get(module) {
+            iface.meta_rules = rules.clone();
+        }
+        if let Some(ov) = self.meta_open_variants.get(module) {
+            iface.open_variants = ov.clone();
+        }
+        iface.call_summary = self
+            .meta_call_summaries
+            .get(module)
+            .cloned()
+            .unwrap_or_default();
         iface
     }
 }
@@ -31080,7 +32095,8 @@ fn interface_module_order<'a>(
     modules: &'a [ast::Module],
     facade: &str,
     native_dependencies: &HashMap<String, std::collections::BTreeSet<String>>,
-) -> Result<Vec<InterfacePlan<'a>>> {
+    module_owners: &HashMap<String, String>,
+) -> Result<Vec<Vec<InterfacePlan<'a>>>> {
     let family_names: std::collections::BTreeSet<&str> =
         prelude.iter().map(|m| m.name.text.as_str()).collect();
     let mut sources_by_name = HashMap::new();
@@ -31184,24 +32200,37 @@ fn interface_module_order<'a>(
             }
         }
     }
-    let mut ordered = Vec::with_capacity(plans.len());
-    for component in crate::core::strongly_connected(&edges) {
+    let mut ordered_sccs = Vec::new();
+    let plan_names: Vec<String> = plans.iter().map(|p| p.module.name.text.clone()).collect();
+    let plan_owners: Vec<&str> = plan_names
+        .iter()
+        .map(|n| module_owners.get(n).map(String::as_str).unwrap_or("__root__"))
+        .collect();
+    let mut plan_slots: Vec<Option<InterfacePlan<'a>>> = plans.into_iter().map(Some).collect();
+    for mut component in crate::core::strongly_connected(&edges) {
         if component.len() > 1 {
-            let root0 = family_root_of(&parent_of, plans[component[0]].module.name.text.as_str());
-            if component
-                .iter()
-                .any(|&idx| family_root_of(&parent_of, plans[idx].module.name.text.as_str()) != root0)
-            {
+            let first_name = plan_names[component[0]].as_str();
+            let root0 = family_root_of(&parent_of, first_name);
+            let same_family = component.iter().all(|&idx| {
+                family_root_of(&parent_of, plan_names[idx].as_str()) == root0
+            });
+            let owner0 = plan_owners[component[0]];
+            let same_pkg = component.iter().all(|&idx| plan_owners[idx] == owner0);
+            if !same_family && !same_pkg {
                 return Err(Error::plain(format!(
                     "interface import cycle through {}",
-                    plans[component[0]].module.name.text
+                    first_name
                 )));
             }
+            component.sort_by(|&a, &b| plan_names[a].cmp(&plan_names[b]));
         }
-        ordered.extend(component);
+        let scc_plans: Vec<InterfacePlan<'a>> = component
+            .into_iter()
+            .map(|idx| plan_slots[idx].take().unwrap())
+            .collect();
+        ordered_sccs.push(scc_plans);
     }
-    let mut plans: Vec<_> = plans.into_iter().map(Some).collect();
-    Ok(ordered.into_iter().map(|index| plans[index].take().unwrap()).collect())
+    Ok(ordered_sccs)
 }
 
 /// Check a program of one or more modules and elaborate it. `modules` is in
@@ -31810,6 +32839,18 @@ fn check_program_multi_full_prepared_impl(
     )
 }
 
+thread_local! {
+    static IN_ISOLATED_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct IsolatedCheckGuard;
+
+impl Drop for IsolatedCheckGuard {
+    fn drop(&mut self) {
+        IN_ISOLATED_CHECK.with(|flag| flag.set(false));
+    }
+}
+
 fn check_program_multi_full_prepared_core(
     mut prelude_buf: ModuleSlice<'_>,
     mut modules_buf: ModuleSlice<'_>,
@@ -31851,15 +32892,6 @@ fn check_program_multi_full_prepared_core(
     if modules_buf.as_slice().iter().any(module_has_conditions) {
         let views = target_views(modules_buf.as_slice(), resolve_profile)?;
         modules_buf = ModuleSlice::Owned(views);
-    }
-    thread_local! {
-        static IN_ISOLATED_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-    struct IsolatedCheckGuard;
-    impl Drop for IsolatedCheckGuard {
-        fn drop(&mut self) {
-            IN_ISOLATED_CHECK.with(|flag| flag.set(false));
-        }
     }
     let already_isolated = IN_ISOLATED_CHECK.with(|flag| flag.get());
     let (compile_fail_cases, mutation_targets) = if !already_isolated {
@@ -31908,6 +32940,7 @@ fn check_program_multi_full_prepared_core(
     let make_checker = || -> Result<Checker> {
         let mut c = Checker::new();
         c.entry_modules = scx.entry_modules.iter().cloned().collect();
+        c.allow_world_root_scope = scx.is_root_target;
         c.record_instance_searches = RECORD_INSTANCE_SEARCHES.with(|f| f.get());
         c.retain_source_context = retain_source_context;
         c.retain_all_user_erasure_bodies = retain_source_context || user_needs_erasure_bodies;
@@ -31949,6 +32982,19 @@ fn check_program_multi_full_prepared_core(
         c.prelude_default = prelude_name.clone();
         c.prelude_module = prelude_name.clone();
         c.module_preludes = module_preludes.clone();
+        for dep in &scx.world_ifaces {
+            for t in &dep.exports.types {
+                if let Some(scope_s) = &t.open_scope {
+                    let scope = match scope_s.as_str() {
+                        "Local" => ast::OpenScope::Local,
+                        "Package" => ast::OpenScope::Package,
+                        "World" => ast::OpenScope::World,
+                        _ => continue,
+                    };
+                    c.open_type_scopes.entry(t.identity.clone()).or_insert(scope);
+                }
+            }
+        }
         Ok(c)
     };
     let user_names: std::collections::HashSet<&str> =
@@ -32323,11 +33369,96 @@ fn check_program_multi_full_prepared_core(
             temporal: Vec::new(),
             machines: Vec::new(),
             machine_trace_result: None,
+            meta_tests: Vec::new(),
+            meta_diagnostics: Vec::new(),
+            meta_tables: HashMap::new(),
+            meta_table_cols: HashMap::new(),
+            meta_artifacts: Vec::new(),
+            opt_hints_applied: Vec::new(),
         }
     };
+    let meta_step12 = c.run_meta_step12_pipeline(scx, &mut report)?;
+    c.seal_package_open_data();
+    {
+        let world_rules: Vec<crate::interface::MetaRuleExport> = scx
+            .world_ifaces
+            .iter()
+            .flat_map(|iface| iface.meta_rules.iter().cloned())
+            .collect();
+        let mut computed_demand = if let Some(ref s12) = meta_step12 {
+            let mat_tbls: std::collections::BTreeSet<_> = s12
+                .registry
+                .all_schemas()
+                .iter()
+                .filter(|s| s.step == crate::meta_tables::TableStep::Step3CoreLint)
+                .filter(|s| {
+                    Checker::meta_state_has_materialize_for(&c, &s.canonical_name)
+                })
+                .map(|s| s.id)
+                .collect();
+            crate::core_facts::Step3Demand::from_rules_and_flags(
+                &s12.compiled_rules,
+                &world_rules,
+                &s12.registry,
+                scx.demand_elab_info,
+                &scx.demand_core_tables,
+                &mat_tbls,
+            )
+        } else {
+            let empty_reg = crate::meta_tables::TableRegistry::with_builtins();
+            crate::core_facts::Step3Demand::from_rules_and_flags(
+                &[],
+                &world_rules,
+                &empty_reg,
+                scx.demand_elab_info,
+                &scx.demand_core_tables,
+                &std::collections::BTreeSet::new(),
+            )
+        };
+        if !c.ifds_dataflow_specs.is_empty() {
+            computed_demand.mark_table_name("meta/core-exprs");
+            computed_demand.mark_table_name("meta/core-params");
+            computed_demand.mark_table_name("meta/core-ssa-phi");
+            computed_demand.mark_table_name("meta/core-stores");
+            computed_demand.mark_table_name("meta/core-reads");
+            computed_demand.mark_table_name("meta/core-guards");
+            computed_demand.mark_table_name("meta/core-dominates");
+            computed_demand.mark_table_name("meta/core-call-args");
+            computed_demand.mark_table_name("meta/core-returns");
+            computed_demand.propagate_implications();
+        }
+        // Scan test snippets or rules carrying `#[materialize]`
+        for r in &c.meta_state.rules {
+            if r.attrs.iter().any(|a| a.name() == "materialize") {
+                computed_demand.materialize_all = true;
+                computed_demand.propagate_implications();
+                break;
+            }
+        }
+        c.step3_demand = computed_demand;
+        c.elab_info_enabled = c.step3_demand.elab_info;
+        c.record_call_spans_demand = c.step3_demand.materialize_all
+            || !c.ifds_dataflow_specs.is_empty()
+            || scx.demand_core_tables.contains("meta/calls")
+            || meta_step12.as_ref().is_some_and(|s12| {
+                s12.registry.id_of("meta/calls").is_some_and(|calls_tid| {
+                    s12.compiled_rules
+                        .iter()
+                        .any(|r| r.reads.iter().any(|(tid, _, _, _)| *tid == calls_tid))
+                })
+            })
+            || scx.world_ifaces.iter().any(|iface| {
+                iface
+                    .meta_rules
+                    .iter()
+                    .any(|wr| wr.reads.iter().any(|n| n == "meta/calls" || n == "world/meta/calls"))
+            });
+    }
     trace_checker_phase(phase_trace, "prepare", "staging.end", None);
     trace_checker_phase(phase_trace, "prepare", "generated_layout.begin", None);
-    if c.defer_generated_headers { c.finish_deferred_headers(true)?; }
+    if c.defer_generated_headers || !c.deferred_headers.is_empty() {
+        c.finish_deferred_headers(true)?;
+    }
     // Generated declarations may declare instances: their heads convert
     // now that their modules are collected.
     c.convert_instance_heads()?;
@@ -32493,6 +33624,26 @@ fn check_program_multi_full_prepared_core(
     log_phase_mem("laws.end");
     c.check_machines_and_refines_mode(!scx.machine_inspect_only, scx.machine_trace_query.as_ref())?;
     c.check_deallocators()?;
+    if c.step3_demand.any_core() {
+        let mut span_map = c.core_fn_spans.borrow_mut();
+        for (mod_name, eq_name, eq) in &c.top_eqs {
+            let sym = format!("{mod_name}.{eq_name}");
+            c.core_fn_def_spans.entry(sym.clone()).or_insert(eq.span);
+            span_map.entry(sym).or_insert_with(|| vec![eq.span]);
+        }
+    }
+    c.materialize_rewrite_attr_facts();
+    c.run_meta_step34_pipeline(
+        scx,
+        meta_step12,
+        prelude_buf.as_slice(),
+        modules_buf.as_slice(),
+        source_hashes,
+        wit,
+        profile,
+        module_preludes,
+        &mut report,
+    )?;
     trace_checker_phase(phase_trace, "prepare", "post_body.end", None);
     // The collection literals' fold boundary (surface grammar local
     // amendments section 10) accumulates through every unit's check.
@@ -32677,60 +33828,137 @@ fn check_program_multi_full_prepared_core(
     let mut hashes = Vec::new();
     let mut built: HashMap<String, String> = HashMap::new(); // module -> iface_hash
     let members = InterfaceMembers::new(&c);
-    for plan in interface_module_order(&c, &members, prelude, modules, &prelude_name, &native_dependencies)? {
-        let module = plan.module.name.text.as_str();
-        let (mut iface, nominal_dependencies) = match plan.draft {
-            Some(draft) => draft,
-            None => {
-                let iface = c.module_iface(module, &members, &built);
-                let deps = interface_nominal_dependencies(&iface)?;
-                (iface, deps)
-            }
+    for scc_plans in interface_module_order(
+        &c,
+        &members,
+        prelude,
+        modules,
+        &prelude_name,
+        &native_dependencies,
+        &scx.module_owners,
+    )? {
+        let is_multi_scc = scc_plans.len() > 1;
+        let scc_names: HashSet<String> = if is_multi_scc {
+            scc_plans
+                .iter()
+                .map(|p| p.module.name.text.clone())
+                .collect()
+        } else {
+            HashSet::new()
         };
-        iface.source_hash = source_hashes.get(module).cloned().unwrap_or_default();
-        let native_table = native_tables.remove(module).ok_or_else(||
-            Error::plain(format!("checked module {module} has no canonical native source table")))?;
-        iface.exports.extra.insert("native_module".into(), native_table);
-        if let Some(parent) = plan.module.parent_module.as_deref() {
-            iface.exports.extra.insert(
-                "parent_module".into(),
-                crate::interface::JsonValue::Str(parent.to_string()),
-            );
-        }
-        let mut published = HashSet::new();
-        for i in &plan.imports {
-            if i == module || !published.insert(i.as_str()) {
-                continue;
+        let mut scc_ifaces: Vec<crate::interface::Iface> = Vec::with_capacity(scc_plans.len());
+        for plan in scc_plans {
+            let module = plan.module.name.text.as_str();
+            let (mut iface, nominal_dependencies) = match plan.draft {
+                Some(draft) if !is_multi_scc => draft,
+                _ => {
+                    let iface = c.module_iface(module, &members, &built);
+                    let deps = interface_nominal_dependencies(&iface)?;
+                    (iface, deps)
+                }
+            };
+            iface.source_hash = source_hashes.get(module).cloned().unwrap_or_default();
+            let native_table = native_tables.remove(module).ok_or_else(|| {
+                Error::plain(format!(
+                    "checked module {module} has no canonical native source table"
+                ))
+            })?;
+            iface.exports.extra.insert("native_module".into(), native_table);
+            if let Some(parent) = plan.module.parent_module.as_deref() {
+                iface.exports.extra.insert(
+                    "parent_module".into(),
+                    crate::interface::JsonValue::Str(parent.to_string()),
+                );
             }
-            if let Some(h) = built.get(i) {
-                iface.imports.push(crate::interface::IfaceRef { module: i.clone(), iface_hash: h.clone() });
-            } else if c.same_nested_family(module, i) {
-                iface.imports.push(crate::interface::IfaceRef {
-                    module: i.clone(),
-                    iface_hash: "intra-family".into(),
-                });
+            let mut published = HashSet::new();
+            for i in &plan.imports {
+                if i == module || !published.insert(i.as_str()) {
+                    continue;
+                }
+                if scc_names.contains(i.as_str()) {
+                    iface.imports.push(crate::interface::IfaceRef {
+                        module: i.clone(),
+                        in_scc: true,
+                        iface_hash: String::new(),
+                    });
+                } else if let Some(h) = built.get(i) {
+                    iface.imports.push(crate::interface::IfaceRef {
+                        module: i.clone(),
+                        in_scc: false,
+                        iface_hash: h.clone(),
+                    });
+                } else if c.same_nested_family(module, i) {
+                    iface.imports.push(crate::interface::IfaceRef {
+                        module: i.clone(),
+                        in_scc: false,
+                        iface_hash: "intra-family".into(),
+                    });
+                }
             }
-        }
-        // The embedded family can see earlier kernel declarations even
-        // without a source import. Their nominal contracts are consumed
-        // dependencies too: publish the exact checked-against identities.
-        for owner in &nominal_dependencies {
-            if !published.insert(owner.as_str()) { continue }
-            let hash = match built.get(owner) {
-                Some(h) => h.clone(),
-                None if c.same_nested_family(module, owner) => "intra-family".into(),
-                None => {
+            // The embedded family can see earlier kernel declarations even
+            // without a source import. Their nominal contracts are consumed
+            // dependencies too: publish the exact checked-against identities.
+            for owner in &nominal_dependencies {
+                if !published.insert(owner.as_str()) {
+                    continue;
+                }
+                let (in_scc, hash) = if scc_names.contains(owner.as_str()) {
+                    (true, String::new())
+                } else if let Some(h) = built.get(owner) {
+                    (false, h.clone())
+                } else if c.same_nested_family(module, owner) {
+                    (false, "intra-family".into())
+                } else {
                     return Err(Error::plain(format!(
                         "{module}: defining nominal interface {owner} must be built before its consumer"
                     )));
-                }
-            };
-            iface.imports.push(crate::interface::IfaceRef { module: owner.clone(), iface_hash: hash });
+                };
+                iface.imports.push(crate::interface::IfaceRef {
+                    module: owner.clone(),
+                    in_scc,
+                    iface_hash: hash,
+                });
+            }
+            scc_ifaces.push(iface);
         }
-        let hash = iface.iface_hash();
-        built.entry(module.to_string()).or_insert_with(|| hash.clone());
-        ifaces.push(iface);
-        hashes.push(hash);
+        if is_multi_scc {
+            let mut surfaces: Vec<(String, String)> = scc_ifaces
+                .iter()
+                .map(|iface| (iface.module.clone(), iface.own_surface_hash()))
+                .collect();
+            surfaces.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut joined = String::new();
+            for (m, s) in &surfaces {
+                joined.push_str(m);
+                joined.push(':');
+                joined.push_str(s);
+                joined.push(';');
+            }
+            let scc_h = crate::interface::content_hash(&joined);
+            for mut iface in scc_ifaces {
+                iface.scc_hash = Some(scc_h.clone());
+                for imp in &mut iface.imports {
+                    if imp.in_scc {
+                        imp.iface_hash = scc_h.clone();
+                    }
+                }
+                let hash = iface.iface_hash();
+                built
+                    .entry(iface.module.clone())
+                    .or_insert_with(|| hash.clone());
+                ifaces.push(iface);
+                hashes.push(hash);
+            }
+        } else {
+            for iface in scc_ifaces {
+                let hash = iface.iface_hash();
+                built
+                    .entry(iface.module.clone())
+                    .or_insert_with(|| hash.clone());
+                ifaces.push(iface);
+                hashes.push(hash);
+            }
+        }
     }
     trace_checker_phase(phase_trace, "prepare", "interfaces.end", None);
     let diags = std::mem::take(&mut c.diags);
@@ -33003,6 +34231,35 @@ pub struct StagingCx {
     pub machine_inspect_only: bool,
     /// Optional predicate trace query `(machine_name, pred_term)` for `cinch model trace --where`.
     pub machine_trace_query: Option<(String, ast::Term)>,
+    /// Root package manifest capability grants (`"meta_plugins"`).
+    pub meta_plugins: Vec<crate::pkg::MetaPluginGrant>,
+    /// Root package name (empty for single-file compilations outside a manifest).
+    pub root_package: String,
+    /// Map of module name -> owning package name.
+    pub module_owners: HashMap<String, String>,
+    /// Whether this compilation is building a root target (allows world-scope own-package rules).
+    pub is_root_target: bool,
+    /// Active `use meta` imports discovered per module (`importer_module -> plugin_modules`).
+    pub active_meta_uses: HashMap<String, Vec<String>>,
+    /// Whether to execute inline `meta test` declarations via `check-snippet`.
+    pub run_meta_tests: bool,
+    /// Cross-package `.cpk` interfaces visible during Step 4 `world` rules & coherence.
+    pub world_ifaces: Vec<crate::interface::Iface>,
+    /// Optional shared diagnostic collector populated during `apply_compiler_sink_rows`
+    /// so CLI `--format sarif` can emit valid SARIF 2.1.0 JSON even when an `Error` diagnostic aborts checking.
+    pub captured_meta_diagnostics: Option<std::sync::Arc<std::sync::Mutex<Vec<crate::meta_driver::MetaDiagnosticRecord>>>>,
+    /// M1.3c Area 1: explicit LSP/query demand for `meta/elab-info` and `meta/core-*` tables.
+    pub demand_elab_info: bool,
+    pub demand_core_tables: std::collections::BTreeSet<String>,
+}
+
+/// Result of one inline `meta test` declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MetaTestResult {
+    pub module: String,
+    pub name: String,
+    pub passed: bool,
+    pub message: Option<String>,
 }
 
 impl Default for StagingCx {
@@ -33017,6 +34274,16 @@ impl Default for StagingCx {
             schema_tool: None,
             machine_inspect_only: false,
             machine_trace_query: None,
+            meta_plugins: Vec::new(),
+            root_package: String::new(),
+            module_owners: HashMap::new(),
+            is_root_target: true,
+            active_meta_uses: HashMap::new(),
+            run_meta_tests: false,
+            world_ifaces: Vec::new(),
+            captured_meta_diagnostics: None,
+            demand_elab_info: false,
+            demand_core_tables: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -33057,6 +34324,18 @@ pub struct StageReport {
     pub machines: Vec<MachineReport>,
     /// Optional predicate trace result for `cinch model trace --where`.
     pub machine_trace_result: Option<(usize, String)>,
+    /// Inline `meta test` results executed during checking (when requested).
+    pub meta_tests: Vec<MetaTestResult>,
+    /// Diagnostics emitted via `compiler/Diagnostic`.
+    pub meta_diagnostics: Vec<crate::meta_driver::MetaDiagnosticRecord>,
+    /// Converged relational table rows keyed by canonical table name.
+    pub meta_tables: HashMap<String, Vec<Vec<crate::meta_tables::MetaValue>>>,
+    /// Relational table column headers keyed by canonical table name.
+    pub meta_table_cols: HashMap<String, Vec<String>>,
+    /// Emitted build artifacts from `compiler/Artifact` (confined to `build/artifacts/`).
+    pub meta_artifacts: Vec<crate::meta_driver::MetaArtifactRecord>,
+    /// Applied optimization hints from `compiler/OptHint`.
+    pub opt_hints_applied: Vec<crate::meta_driver::AppliedOptHint>,
 }
 
 /// A borrowed lexical target in the current value destination. Non-tail
@@ -33092,6 +34371,10 @@ struct StageCx {
     call: Option<ast::Span>,
     /// The enclosing expansion, for provenance chains.
     parent: Option<ast::Span>,
+    /// Relational provenance derivation entry index if emitted by a `meta` rule.
+    derivation: Option<u32>,
+    /// True while evaluating a `meta rule` / `meta lint` / `meta test` (disables I/O/network/fs/time/rand).
+    in_meta_rule: bool,
     /// Fresh-name counter for generated binders (deterministic per build).
     fresh: usize,
     /// The generator's emitted declarations.
@@ -33129,6 +34412,8 @@ impl StageCx {
             unit_name: String::new(),
             call: None,
             parent: None,
+            derivation: None,
+            in_meta_rule: false,
             fresh: 0,
             emitted: Vec::new(),
             snapshot: Vec::new(),
@@ -33241,6 +34526,12 @@ impl Checker {
             temporal: Vec::new(),
             machines: Vec::new(),
             machine_trace_result: None,
+            meta_tests: Vec::new(),
+            meta_diagnostics: Vec::new(),
+            meta_tables: HashMap::new(),
+            meta_table_cols: HashMap::new(),
+            meta_artifacts: Vec::new(),
+            opt_hints_applied: Vec::new(),
         })
     }
 
@@ -34427,6 +35718,7 @@ impl Checker {
             origin,
             template: span,
             parent: None,
+            derivation: cx.derivation,
         };
         let _ = &site;
         for d in &mut decls {
@@ -34991,7 +36283,8 @@ fn name_of_term(t: &ast::Term) -> Result<String> {
             .last()
             .map(|s| s.text.clone())
             .unwrap_or_default()),
-        ast::Term::Sym(s, _) => Ok(s.clone()),
+        ast::Term::Sym(s, _) => Ok(s.strip_prefix('\'').unwrap_or(s).to_string()),
+        ast::Term::Str(s, _) => Ok(s.clone()),
         other => Err(Error::at(
             other.span(),
             "a name splice must name one declaration: a `Name`, `Sym` or name quote",
@@ -35002,7 +36295,7 @@ fn name_of_term(t: &ast::Term) -> Result<String> {
 /// The spelling a name hole's value stands for (D46).
 fn name_of_value(v: &crate::core::Value, span: ast::Span) -> Result<String> {
     match v {
-        crate::core::Value::Name(s) | crate::core::Value::Sym(s) => Ok(s.clone()),
+        crate::core::Value::Name(s) | crate::core::Value::Sym(s) | crate::core::Value::Str(s) => Ok(s.clone()),
         crate::core::Value::Syntax { tokens, .. } => name_of_group(tokens, span),
         other => Err(Error::at(
             span,
@@ -35017,9 +36310,89 @@ fn name_of_value(v: &crate::core::Value, span: ast::Span) -> Result<String> {
 /// Fill a template declaration's name splices (D46): each `$( e )` name
 /// slot takes the spelling its hole reified to. A post-substitution
 /// nested quotation carries its reified name term directly.
-fn splice_decl_names(d: &mut ast::Decl, _terms: &[ast::Term]) -> Result<()> {
+fn splice_name_slot(name: &mut ast::Name, terms: &[ast::Term]) -> Result<()> {
+    if let Some(idx) = name.splice_hole() {
+        let term = terms.get(idx).ok_or_else(|| {
+            Error::at(name.span, "internal error: missing reified name hole for splice")
+        })?;
+        let text = name_of_term(term)?;
+        name.clear_splice(text);
+    }
+    Ok(())
+}
+
+fn splice_decl_names(d: &mut ast::Decl, terms: &[ast::Term]) -> Result<()> {
     match d {
-        ast::Decl::Attributed { inner, .. } => splice_decl_names(inner, _terms),
+        ast::Decl::Attributed { inner, .. } => splice_decl_names(inner, terms),
+        ast::Decl::Module(m) => {
+            for sub in &mut m.decls {
+                splice_decl_names(sub, terms)?;
+            }
+            Ok(())
+        }
+        ast::Decl::ValueSig { name, .. } => splice_name_slot(name, terms),
+        ast::Decl::Equation { eq, .. } => {
+            let eq = Arc::make_mut(eq);
+            splice_name_slot(&mut eq.name, terms)?;
+            for l in &mut eq.locals {
+                match l {
+                    ast::LocalDecl::Eq { name, .. } | ast::LocalDecl::Sig { name, .. } => {
+                        splice_name_slot(name, terms)?;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        ast::Decl::Data(data) => {
+            splice_name_slot(&mut data.name, terms)?;
+            match &mut data.body {
+                ast::DataBody::Record { ctor, .. } => {
+                    if let Some(c) = ctor {
+                        splice_name_slot(c, terms)?;
+                    }
+                }
+                ast::DataBody::Ctors(cs) => {
+                    for c in cs {
+                        splice_name_slot(&mut c.name, terms)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        ast::Decl::Codata(c) => splice_name_slot(&mut c.name, terms),
+        ast::Decl::TypeAlias(ta) => splice_name_slot(&mut ta.name, terms),
+        ast::Decl::OpenData(od) => {
+            splice_name_slot(&mut od.name, terms)?;
+            for c in &mut od.ctors {
+                splice_name_slot(&mut c.name, terms)?;
+            }
+            Ok(())
+        }
+        ast::Decl::Extend(ex) => {
+            for c in &mut ex.ctors {
+                splice_name_slot(&mut c.name, terms)?;
+            }
+            Ok(())
+        }
+        ast::Decl::Signature(sig) => {
+            splice_name_slot(&mut sig.name, terms)?;
+            for eq in &mut sig.defaults {
+                splice_name_slot(&mut eq.name, terms)?;
+            }
+            Ok(())
+        }
+        ast::Decl::Meta(md) => match md {
+            ast::MetaDecl::Table { name, .. }
+            | ast::MetaDecl::Rule { name, .. }
+            | ast::MetaDecl::Lint { name, .. }
+            | ast::MetaDecl::FnSig { name, .. } => splice_name_slot(name, terms),
+            ast::MetaDecl::FnEq { eq } => {
+                let eq = Arc::make_mut(eq);
+                splice_name_slot(&mut eq.name, terms)
+            }
+            _ => Ok(()),
+        },
         _ => Ok(()),
     }
 }
@@ -35367,6 +36740,7 @@ fn stamp_term_spans(t: &mut ast::Term, site: &crate::lexer::ExpSite) {
             origin: site.origin.clone(),
             template: *s,
             parent: site.parent,
+            derivation: site.derivation,
         })
     };
     match t {
@@ -37388,6 +38762,27 @@ impl Checker {
     /// capabilities determine permitted targets; effects record that I/O
     /// occurs; inputs are captured for the build identity.
     fn eval_stage_op(&mut self, cx: &mut StageCx, op: StageOp, args: &[Value]) -> Result<Value> {
+        if cx.in_meta_rule
+            && matches!(
+                op,
+                StageOp::Snapshot
+                    | StageOp::WithReadFiles
+                    | StageOp::WithWriteFiles
+                    | StageOp::WithProcess
+                    | StageOp::ReadFile
+                    | StageOp::WriteFile
+                    | StageOp::Run
+                    | StageOp::Secret
+                    | StageOp::WithDatabase
+                    | StageOp::ReadSchema
+                    | StageOp::Emit
+                    | StageOp::CodecDerive
+            )
+        {
+            return Err(Error::plain(
+                "pure meta sandbox: stage I/O, filesystem, process, secret, and database operations are forbidden during `meta rule`/`meta lint`/`meta fn` evaluation",
+            ));
+        }
         match op {
             StageOp::Snapshot => {
                 let name = str_of(&args[0], "a snapshot name")?;
@@ -38621,6 +40016,27 @@ impl Checker {
         frame: &mut Vec<Value>,
     ) -> Result<Value> {
         let vals = self.eval_holes(cx, holes, frame)?;
+        if let ast::Term::QuoteBlock { kind: ast::QuoteKind::Type, body: ast::QuoteBody::Type(ty_ast), .. } = template {
+            let def_module = cx.def_module.clone();
+            let resolve = |site: &ast::RefSite| self.resolve_top(&def_module, site);
+            let mut fresh = |base: &str| -> String {
+                cx.fresh += 1;
+                format!("{base}${}", cx.fresh)
+            };
+            let mut hcx = ast::HygCx {
+                resolve: &resolve,
+                fresh: &mut fresh,
+                own_values: Vec::new(),
+                own_types: Vec::new(),
+                owned_declarations: Vec::new(),
+            };
+            let mut scope = ast::HygScope::new();
+            let hyg_ty = ast::hyg_type(ty_ast, &mut hcx, &mut scope)?;
+            let captures = self.hole_terms(cx, &vals, &[])?;
+            let terms: Vec<_> = captures.iter().map(|c| c.datum().clone()).collect();
+            let out_ty = ast::subst_holes_type(&hyg_ty, &terms);
+            return Ok(Value::TypeSyntax(out_ty));
+        }
         let template = self.instantiate_code_template(cx, template);
         let mut prepared = self.hygienic_term(cx, &template, &[], holes.len())?;
         prepared.stamp(|out| self.stamp_generated(cx, out));
@@ -38722,6 +40138,97 @@ impl Checker {
 
     /// The spliced syntax of each hole, parsed where it belongs. A name
     /// hole (D46) reifies to the name term its value stands for.
+    fn value_to_captured_term(
+        &mut self,
+        cx: &mut StageCx,
+        v: &Value,
+        span: ast::Span,
+    ) -> Result<crate::syntax::CapturedTerm> {
+        use crate::syntax::{CapturedTerm, SyntaxScope};
+        match v {
+            Value::Code(t) => Ok(CapturedTerm::new(t.clone(), SyntaxScope::new(cx.origin.clone()))),
+            Value::TypeSyntax(ty) => Ok(CapturedTerm::new(
+                ast::Term::QuoteBlock {
+                    kind: ast::QuoteKind::Type,
+                    body: ast::QuoteBody::Type(Box::new(ty.clone())),
+                    span,
+                },
+                SyntaxScope::new(cx.origin.clone()),
+            )),
+            Value::Decls(decls) => Ok(CapturedTerm::new(
+                ast::Term::QuoteBlock {
+                    kind: ast::QuoteKind::Decls,
+                    body: ast::QuoteBody::Decls(decls.clone()),
+                    span,
+                },
+                SyntaxScope::new(cx.origin.clone()),
+            )),
+            Value::Syntax { tokens, origin, scope } => {
+                let fix = cx.fixities.get(origin).cloned().unwrap_or_default();
+                CapturedTerm::parse(tokens, scope.clone(), &fix)
+            }
+            // Splice-time reification (D233, extended by D46): a
+            // `Sym` value becomes a symbol constant, a `Name` a
+            // reference to the named binding.
+            Value::Sym(s) => Ok(CapturedTerm::new(
+                ast::Term::Sym(s.clone(), span),
+                SyntaxScope::new(cx.origin.clone()),
+            )),
+            Value::Name(n) => Ok(CapturedTerm::new(
+                ast::Term::Var(ast::VarPath {
+                    quals: Vec::new(),
+                    name: ast::Name::new(n.clone(), span),
+                }),
+                SyntaxScope::new(cx.origin.clone()),
+            )),
+            Value::Str(s) => Ok(CapturedTerm::new(
+                ast::Term::Str(s.clone(), span),
+                SyntaxScope::new(cx.origin.clone()),
+            )),
+            Value::Adt { ctor, tag, fields }
+                if (ctor.is_empty()
+                    && ((*tag == 0 && fields.is_empty()) || (*tag == 1 && fields.len() == 2)))
+                    || ctor == "[]"
+                    || ctor == ":"
+                    || ctor == "Nil"
+                    || ctor == "Cons"
+                    || ctor.ends_with(".[]")
+                    || ctor.ends_with(".:")
+                    || ctor.ends_with(".Nil")
+                    || ctor.ends_with(".Cons")
+                    || ctor.ends_with(".ListNil")
+                    || ctor.ends_with(".ListCons") =>
+            {
+                let mut items = Vec::new();
+                let mut cur = v;
+                loop {
+                    match cur {
+                        Value::Adt { tag: 0, fields, .. } if fields.is_empty() => break,
+                        Value::Adt { tag: 1, fields, .. } if fields.len() == 2 => {
+                            let elem = self.value_to_captured_term(cx, &fields[0], span)?;
+                            items.push(elem.into_datum());
+                            cur = &fields[1];
+                        }
+                        other => {
+                            return Err(Error::plain(format!(
+                                "a list template hole expects a well-formed list, found {}",
+                                value_kind_name(other)
+                            )));
+                        }
+                    }
+                }
+                Ok(CapturedTerm::new(
+                    ast::Term::List(items, span),
+                    SyntaxScope::new(cx.origin.clone()),
+                ))
+            }
+            other => Err(Error::plain(format!(
+                "a template hole takes code, syntax, type syntax, declarations, a name, or a symbol, found {}",
+                value_kind_name(other)
+            ))),
+        }
+    }
+
     fn hole_terms(
         &mut self,
         cx: &mut StageCx,
@@ -38740,31 +40247,7 @@ impl Checker {
                 }), SyntaxScope::new(cx.origin.clone())));
                 continue;
             }
-            match v {
-                Value::Code(t) => terms.push(CapturedTerm::new(t.clone(), SyntaxScope::new(cx.origin.clone()))),
-                Value::Syntax { tokens, origin, scope } => {
-                    let fix = cx
-                        .fixities
-                        .get(origin)
-                        .cloned()
-                        .unwrap_or_default();
-                    terms.push(CapturedTerm::parse(tokens, scope.clone(), &fix)?);
-                }
-                // Splice-time reification (D233, extended by D46): a
-                // `Sym` value becomes a symbol constant, a `Name` a
-                // reference to the named binding.
-                Value::Sym(s) => terms.push(CapturedTerm::new(ast::Term::Sym(s.clone(), span), SyntaxScope::new(cx.origin.clone()))),
-                Value::Name(n) => terms.push(CapturedTerm::new(ast::Term::Var(ast::VarPath {
-                    quals: Vec::new(),
-                    name: ast::Name::new(n.clone(), span),
-                }), SyntaxScope::new(cx.origin.clone()))),
-                other => {
-                    return Err(Error::plain(format!(
-                        "a template hole takes code, syntax, a name or a symbol, found {}",
-                        value_kind_name(other)
-                    )))
-                }
-            }
+            terms.push(self.value_to_captured_term(cx, v, span)?);
         }
         Ok(terms)
     }
@@ -38880,6 +40363,7 @@ impl Checker {
                 .unwrap_or_else(|| cx.def_module.clone()),
             template,
             parent: cx.parent,
+            derivation: cx.derivation,
         }
     }
 
@@ -40198,6 +41682,8289 @@ impl Checker {
             Err(e) => out.eval_error = Some(e.to_string()),
         }
         Ok(out)
+    }
+
+    fn register_collected_meta_attr(
+        &mut self,
+        module: &str,
+        name: &ast::Name,
+        params: &[ast::TypeBinder],
+        payload: &Option<ast::Type>,
+        targets: &[ast::Name],
+        span: ast::Span,
+    ) {
+        let parsed_targets = if targets.is_empty() {
+            vec![crate::meta_tables::AttrTargetSite::Any]
+        } else {
+            targets
+                .iter()
+                .filter_map(|t| crate::meta_tables::AttrTargetSite::parse(&t.text))
+                .collect()
+        };
+        let raw_targets = targets.iter().map(|t| t.text.clone()).collect();
+        let param_meta = params
+            .iter()
+            .map(|p| {
+                let cty = p
+                    .ann
+                    .as_ref()
+                    .map(crate::meta_tables::ast_type_to_meta_col_type)
+                    .unwrap_or(crate::meta_tables::MetaColType::MetaDyn);
+                (p.name.text.clone(), cty)
+            })
+            .collect();
+        self.meta_state.attr_defs.insert(
+            name.text.clone(),
+            crate::meta_driver::MetaAttrDef {
+                name: name.text.clone(),
+                module: module.to_string(),
+                targets: parsed_targets,
+                raw_targets,
+                payload: payload.clone(),
+                params: param_meta,
+                span,
+            },
+        );
+    }
+
+    fn populate_meta_step1(
+        &self,
+        scx: &StagingCx,
+        engine: &mut crate::meta_eval::MetaEngine<'_>,
+    ) {
+        use crate::meta_tables::MetaValue;
+
+        if let Some(tid) = engine.registry.id_of("meta/tables") {
+            let schemas: Vec<_> = engine.registry.all_schemas().to_vec();
+            for s in schemas {
+                let scope_name = if s.exported_to_world {
+                    "World"
+                } else if s.is_private {
+                    "Local"
+                } else {
+                    "Package"
+                };
+                let sp = s.span.unwrap_or_else(|| ast::Span::new(1, 1));
+                engine.insert_fact(
+                    tid,
+                    &[
+                        MetaValue::String(s.canonical_name.clone()),
+                        MetaValue::Symbol(format!("{:?}", s.kind)),
+                        MetaValue::Symbol(scope_name.to_string()),
+                        MetaValue::List(
+                            s.key_columns
+                                .iter()
+                                .cloned()
+                                .map(MetaValue::String)
+                                .collect(),
+                        ),
+                        MetaValue::Bool(s.is_private),
+                        MetaValue::Span(sp.line(), sp.col()),
+                    ],
+                );
+            }
+        }
+        if let Some(tid) = engine.registry.id_of("meta/columns") {
+            let schemas: Vec<_> = engine.registry.all_schemas().to_vec();
+            for s in schemas {
+                for c in &s.columns {
+                    engine.insert_fact(
+                        tid,
+                        &[
+                            MetaValue::String(s.canonical_name.clone()),
+                            MetaValue::String(c.name.clone()),
+                            MetaValue::String(format!("{:?}", c.col_type)),
+                            MetaValue::Nat(c.index as u128),
+                            MetaValue::Bool(c.indexed),
+                        ],
+                    );
+                }
+            }
+        }
+        if let Some(tid) = engine.registry.id_of("meta/target") {
+            let (arch, os, libc, word_size, features) = match &self.target {
+                Some(t) => (
+                    t.arch.clone(),
+                    t.os.clone(),
+                    t.libc.clone(),
+                    t.word_size as u128,
+                    t.features.clone(),
+                ),
+                None => (
+                    std::env::consts::ARCH.to_string(),
+                    std::env::consts::OS.to_string(),
+                    "unknown".to_string(),
+                    usize::BITS as u128,
+                    Vec::new(),
+                ),
+            };
+            engine.insert_fact(
+                tid,
+                &[
+                    MetaValue::Symbol(arch),
+                    MetaValue::Symbol(os),
+                    MetaValue::Symbol(libc),
+                    MetaValue::Nat(word_size),
+                    MetaValue::Set(features.into_iter().map(MetaValue::String).collect()),
+                ],
+            );
+        }
+
+        let mod_tid = engine.registry.id_of("meta/modules");
+        let imp_tid = engine.registry.id_of("meta/imports");
+        let attr_tid = engine.registry.id_of("meta/attrs");
+        let src_decl_tid = engine.registry.id_of("meta/source-decls");
+
+        for mname in &self.module_names {
+            if self.embedded_modules.contains(mname) {
+                continue;
+            }
+            if let Some(tid) = mod_tid {
+                let pkg = scx
+                    .module_owners
+                    .get(mname)
+                    .cloned()
+                    .unwrap_or_else(|| scx.root_package.clone());
+                let exports = self
+                    .module_surface
+                    .get(mname)
+                    .map(|surf| surf.keys().cloned().map(MetaValue::Symbol).collect())
+                    .unwrap_or_default();
+                engine.insert_fact(
+                    tid,
+                    &[
+                        MetaValue::ModulePath(mname.clone()),
+                        MetaValue::String(pkg),
+                        MetaValue::Bool(self.param_modules.contains(mname)),
+                        MetaValue::List(exports),
+                        MetaValue::List(Vec::new()),
+                        MetaValue::Span(1, 1),
+                    ],
+                );
+            }
+            if let Some(tid) = imp_tid {
+                if let Some(imps) = self.module_imports.get(mname) {
+                    for to_mod in imps {
+                        engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::ModulePath(mname.clone()),
+                                MetaValue::ModulePath(to_mod.clone()),
+                                MetaValue::Option(None),
+                                MetaValue::Bool(false),
+                                MetaValue::Span(1, 1),
+                            ],
+                        );
+                    }
+                }
+                if let Some(uses) = self.meta_state.use_metas.get(mname) {
+                    for u in uses {
+                        engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::ModulePath(mname.clone()),
+                                MetaValue::ModulePath(u.plugin_module.clone()),
+                                MetaValue::Option(
+                                    u.alias
+                                        .as_ref()
+                                        .map(|a| Box::new(MetaValue::String(a.clone()))),
+                                ),
+                                MetaValue::Bool(true),
+                                MetaValue::Span(u.span.line(), u.span.col()),
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+
+        let decl_name_and_kind = |d: &ast::Decl| -> (String, &'static str, ast::Span) {
+            match d {
+                ast::Decl::Data(x) => (x.name.text.clone(), "Data", x.span),
+                ast::Decl::Codata(x) => (x.name.text.clone(), "Codata", x.span),
+                ast::Decl::OpaqueType(x) => (x.name.text.clone(), "OpaqueType", x.span),
+                ast::Decl::TypeFamily(x) => (x.name.text.clone(), "TypeFamily", x.span),
+                ast::Decl::TypeAlias(x) => (x.name.text.clone(), "TypeAlias", x.span),
+                ast::Decl::OpenData(x) => (x.name.text.clone(), "OpenData", x.span),
+                ast::Decl::Signature(x) => (x.name.text.clone(), "Signature", x.span),
+                ast::Decl::Instance(x) => (inst_decl_name(x), "Instance", x.span),
+                ast::Decl::ValueSig { name, span, .. } => (name.text.clone(), "ValueSig", *span),
+                ast::Decl::Equation { eq, .. } => (eq.name.text.clone(), "Value", eq.span),
+                ast::Decl::Effect(x) => (x.name.text.clone(), "Effect", x.span),
+                ast::Decl::Foreign(x) => (x.name.text.clone(), "Foreign", x.span),
+                ast::Decl::Static(x) => (x.name.text.clone(), "Static", x.span),
+                ast::Decl::Prim(x) => (x.name.text.clone(), "Prim", x.span),
+                ast::Decl::Prop(x) => (x.name.text.clone(), "Prop", x.span),
+                ast::Decl::Meta(md) => ("<meta>".into(), "Meta", md.span()),
+                _ => ("<decl>".into(), "Decl", ast::Span::new(1, 1)),
+            }
+        };
+
+        for (module, flat) in &self.meta_state.source_decls_snap {
+            if self.embedded_modules.contains(module) {
+                continue;
+            }
+            for (decl_attrs, d) in flat {
+                let (dname, dkind, dspan) = decl_name_and_kind(d);
+                let sym = format!("{module}.{dname}");
+                let attr_vals: Vec<MetaValue> = decl_attrs
+                    .iter()
+                    .map(|a| {
+                        MetaValue::String(
+                            a.args
+                                .as_ref()
+                                .map(|args| format!("{}({})", a.name(), args))
+                                .unwrap_or_else(|| a.name()),
+                        )
+                    })
+                    .collect();
+                if let Some(tid) = src_decl_tid {
+                    engine.insert_fact(
+                        tid,
+                        &[
+                            MetaValue::Symbol(sym.clone()),
+                            MetaValue::ModulePath(module.clone()),
+                            MetaValue::String(dname.clone()),
+                            MetaValue::Symbol(dkind.to_string()),
+                            MetaValue::Bool(true),
+                            MetaValue::List(attr_vals),
+                            MetaValue::Span(dspan.line(), dspan.col()),
+                        ],
+                    );
+                }
+                for a in decl_attrs {
+                    let aname = a.name();
+                    let raw_arg = a.args.as_deref().unwrap_or("").trim().to_string();
+                    if let Some(tid) = attr_tid {
+                        engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(sym.clone()),
+                                MetaValue::String(aname.clone()),
+                                MetaValue::List(if raw_arg.is_empty() {
+                                    Vec::new()
+                                } else {
+                                    vec![MetaValue::String(raw_arg.clone())]
+                                }),
+                                MetaValue::ModulePath(module.clone()),
+                                MetaValue::Span(a.span.line(), a.span.col()),
+                            ],
+                        );
+                    }
+                    if let Some(attr_table_id) = engine.registry.id_of(&format!("attr/{aname}")) {
+                        let mut row = vec![
+                            MetaValue::Symbol(sym.clone()),
+                            MetaValue::ModulePath(module.clone()),
+                            MetaValue::Span(a.span.line(), a.span.col()),
+                        ];
+                        let parts = crate::meta_driver::split_attr_args(&raw_arg);
+                        let extra_cols: Vec<(String, crate::meta_tables::MetaColType)> = engine
+                            .registry
+                            .get_by_id(attr_table_id)
+                            .map(|s| {
+                                s.columns
+                                    .iter()
+                                    .skip(3)
+                                    .map(|c| (c.name.clone(), c.col_type.clone()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        for (idx, (col_name, col_ty)) in extra_cols.iter().enumerate() {
+                            let val = match parts.get(idx) {
+                                Some(tok) => crate::meta_driver::parse_attr_arg_for_col(
+                                    tok, col_name, col_ty,
+                                ),
+                                None => MetaValue::String(String::new()),
+                            };
+                            row.push(val);
+                        }
+                        engine.insert_fact(attr_table_id, &row);
+                    }
+                }
+            }
+        }
+        // Seed `#[allow(...)]` / `#![allow(...)]` and `#[deny(...)]` annotations
+        // into `compiler/AllowLint` and `compiler/DenyLint` so `meta lint` `AntiJoin`
+        // queries observe them directly.
+        if let Some(allow_tid) = engine.registry.id_of("compiler/AllowLint") {
+            for (code, target_opt) in &self.meta_state.allow_lints {
+                let target_val = match target_opt {
+                    Some(t) => MetaValue::Symbol(t.clone()),
+                    None => MetaValue::String(String::new()),
+                };
+                engine.insert_fact(
+                    allow_tid,
+                    &[
+                        target_val,
+                        MetaValue::String(code.clone()),
+                        MetaValue::Option(None),
+                        MetaValue::Span(1, 1),
+                    ],
+                );
+            }
+        }
+        if let Some(deny_tid) = engine.registry.id_of("compiler/DenyLint") {
+            for (code, target_opt) in &self.meta_state.deny_lints {
+                let target_val = match target_opt {
+                    Some(t) => MetaValue::Symbol(t.clone()),
+                    None => MetaValue::String(String::new()),
+                };
+                engine.insert_fact(
+                    deny_tid,
+                    &[
+                        target_val,
+                        MetaValue::String(code.clone()),
+                        MetaValue::Span(1, 1),
+                    ],
+                );
+            }
+        }
+    }
+
+    fn resolve_sig_module_in_scope(&self, target_mod: &str, class_path: &str) -> Option<String> {
+        let normalized = class_path.replace('/', ".");
+        if let Some((qmod, qname)) = normalized.rsplit_once('.') {
+            if self.qualified_sigs.contains_key(&(qmod.to_string(), qname.to_string())) {
+                return Some(if self.embedded_modules.contains(qmod) {
+                    "<builtin>".to_string()
+                } else {
+                    qmod.to_string()
+                });
+            }
+        }
+        let class_key = class_path.rsplit(['/', '.']).next().unwrap_or(class_path);
+        if self
+            .qualified_sigs
+            .contains_key(&(target_mod.to_string(), class_key.to_string()))
+        {
+            return Some(if self.embedded_modules.contains(target_mod) {
+                "<builtin>".to_string()
+            } else {
+                target_mod.to_string()
+            });
+        }
+        if let Some(imps) = self.module_imports.get(target_mod) {
+            for imp in imps {
+                if self
+                    .qualified_sigs
+                    .contains_key(&(imp.clone(), class_key.to_string()))
+                {
+                    return Some(if self.embedded_modules.contains(imp) {
+                        "<builtin>".to_string()
+                    } else {
+                        imp.clone()
+                    });
+                }
+            }
+        }
+        self.sigs
+            .get(class_key)
+            .and_then(|ss| ss.first())
+            .map(|s| {
+                if self.embedded_modules.contains(&s.module) {
+                    "<builtin>".to_string()
+                } else {
+                    s.module.clone()
+                }
+            })
+    }
+
+    fn resolve_type_module_in_scope(&self, target_mod: &str, head_name: &str) -> Option<String> {
+        if matches!(
+            head_name,
+            "Int" | "Nat" | "Bool" | "String" | "Char" | "Float" | "Float64" | "Unit"
+                | "List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Sym" | "()"
+        ) {
+            return Some("<builtin>".to_string());
+        }
+        let normalized = head_name.replace('/', ".");
+        if let Some((qmod, qname)) = normalized.rsplit_once('.') {
+            if self.qualified_types.contains_key(&(qmod.to_string(), qname.to_string())) {
+                return Some(if self.embedded_modules.contains(qmod) {
+                    "<builtin>".to_string()
+                } else {
+                    qmod.to_string()
+                });
+            }
+        }
+        let type_key = head_name.rsplit(['/', '.']).next().unwrap_or(head_name);
+        if self
+            .qualified_types
+            .contains_key(&(target_mod.to_string(), type_key.to_string()))
+        {
+            return Some(if self.embedded_modules.contains(target_mod) {
+                "<builtin>".to_string()
+            } else {
+                target_mod.to_string()
+            });
+        }
+        if let Some(imps) = self.module_imports.get(target_mod) {
+            for imp in imps {
+                if self
+                    .qualified_types
+                    .contains_key(&(imp.clone(), type_key.to_string()))
+                {
+                    return Some(if self.embedded_modules.contains(imp) {
+                        "<builtin>".to_string()
+                    } else {
+                        imp.clone()
+                    });
+                }
+            }
+        }
+        self.types
+            .get(type_key)
+            .and_then(|ts| ts.first())
+            .map(|t| {
+                if self.embedded_modules.contains(&t.module) {
+                    "<builtin>".to_string()
+                } else {
+                    t.module.clone()
+                }
+            })
+    }
+
+    fn resolve_sig_canonical(&self, target_mod: &str, class_path: &ast::ConPath) -> String {
+        let joined = class_path.parts().join(".");
+        let short = class_path
+            .segments
+            .last()
+            .map(|s| s.text.as_str())
+            .unwrap_or("");
+        if class_path.segments.len() > 1 {
+            let mod_part = class_path.parts()[..class_path.parts().len() - 1].join("/");
+            let dot_part = class_path.parts()[..class_path.parts().len() - 1].join(".");
+            for cand_mod in [mod_part, dot_part] {
+                if self
+                    .qualified_sigs
+                    .contains_key(&(cand_mod.clone(), short.to_string()))
+                {
+                    return format!("{cand_mod}.{short}");
+                }
+            }
+        }
+        if self
+            .qualified_sigs
+            .contains_key(&(target_mod.to_string(), short.to_string()))
+        {
+            return format!("{target_mod}.{short}");
+        }
+        if let Some(imps) = self.module_imports.get(target_mod) {
+            for imp in imps {
+                if self
+                    .qualified_sigs
+                    .contains_key(&(imp.clone(), short.to_string()))
+                {
+                    return format!("{imp}.{short}");
+                }
+            }
+        }
+        if let Some(ss) = self.sigs.get(short).and_then(|v| v.first()) {
+            return format!("{}.{}", ss.module, ss.name);
+        }
+        joined
+    }
+
+    fn collect_pending_derive_requests(&self) -> Vec<(String, String, String, ast::ConPath, Option<ast::DataDecl>, Vec<ast::Attribute>, ast::Span)> {
+        let mut out = Vec::new();
+        for (mn, flat) in &self.meta_state.source_decls_snap {
+            if self.embedded_modules.contains(mn) {
+                continue;
+            }
+            for (decl_attrs, d) in flat {
+                let mut attr_derives: Vec<ast::ConPath> = Vec::new();
+                for a in decl_attrs {
+                    if a.name() == "derive" {
+                        if let Ok(cs) = crate::derive::parse_derive_attr_classes(a) {
+                            attr_derives.extend(cs);
+                        }
+                    }
+                }
+                match d {
+                    ast::Decl::Data(dd) => {
+                        let type_sym = format!("{mn}.{}", dd.name.text);
+                        for di in &dd.deriving {
+                            let sig = self.resolve_sig_canonical(mn, &di.class);
+                            out.push((mn.clone(), type_sym.clone(), sig, di.class.clone(), Some(dd.clone()), decl_attrs.clone(), di.span));
+                        }
+                        for cp in attr_derives {
+                            let sig = self.resolve_sig_canonical(mn, &cp);
+                            let sp = cp.span();
+                            out.push((mn.clone(), type_sym.clone(), sig, cp, Some(dd.clone()), decl_attrs.clone(), sp));
+                        }
+                    }
+                    ast::Decl::OpenData(od) => {
+                        let type_sym = format!("{mn}.{}", od.name.text);
+                        for di in &od.deriving {
+                            let sig = self.resolve_sig_canonical(mn, &di.class);
+                            out.push((mn.clone(), type_sym.clone(), sig, di.class.clone(), None, decl_attrs.clone(), di.span));
+                        }
+                        for cp in attr_derives {
+                            let sig = self.resolve_sig_canonical(mn, &cp);
+                            let sp = cp.span();
+                            out.push((mn.clone(), type_sym.clone(), sig, cp, None, decl_attrs.clone(), sp));
+                        }
+                    }
+                    ast::Decl::Codata(cd) => {
+                        let type_sym = format!("{mn}.{}", cd.name.text);
+                        for di in &cd.deriving {
+                            let sig = self.resolve_sig_canonical(mn, &di.class);
+                            out.push((mn.clone(), type_sym.clone(), sig, di.class.clone(), None, decl_attrs.clone(), di.span));
+                        }
+                        for cp in attr_derives {
+                            let sig = self.resolve_sig_canonical(mn, &cp);
+                            let sp = cp.span();
+                            out.push((mn.clone(), type_sym.clone(), sig, cp, None, decl_attrs.clone(), sp));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    fn has_any_derive_requests(&self) -> bool {
+        !self.collect_pending_derive_requests().is_empty()
+    }
+
+    fn populate_meta_step2_tables(
+        &self,
+        engine: &mut crate::meta_eval::MetaEngine<'_>,
+        include_frozen_sources: bool,
+    ) -> Result<()> {
+        use crate::meta_tables::MetaValue;
+
+        let mut type_targets = Vec::new();
+        if include_frozen_sources {
+            if let Some(id) = engine.registry.id_of("meta/source-types") {
+                type_targets.push(id);
+            }
+        }
+        if let Some(id) = engine.registry.id_of("meta/types") {
+            type_targets.push(id);
+        }
+
+        let fields_tid = engine.registry.id_of("meta/fields");
+        let ctors_tid = engine.registry.id_of("meta/ctors");
+        let open_tid = engine.registry.id_of("meta/open-types");
+
+        let mut decl_spans: HashMap<(String, String), ast::Span> = HashMap::new();
+        let mut type_family_names: HashSet<(String, String)> = HashSet::new();
+        let mut source_type_params: HashMap<(String, String), Vec<String>> = HashMap::new();
+        let mut source_type_field_tys: HashMap<(String, String), Vec<ast::Type>> = HashMap::new();
+        for (mn, flat) in &self.meta_state.source_decls_snap {
+            for (_, d) in flat {
+                match d {
+                    ast::Decl::Data(x) => {
+                        decl_spans.insert((mn.clone(), x.name.text.clone()), x.span);
+                        source_type_params.insert(
+                            (mn.clone(), x.name.text.clone()),
+                            x.params.iter().map(|p| p.name.text.clone()).collect(),
+                        );
+                        let mut ftys = Vec::new();
+                        match &x.body {
+                            ast::DataBody::Ctors(cs) => {
+                                for c in cs {
+                                    let mut cur = &c.ty;
+                                    let mut had_fun = false;
+                                    while let ast::Type::Fun { arg, mult, res, .. } = cur {
+                                        had_fun = true;
+                                        let is_erased = mult
+                                            .as_ref()
+                                            .is_some_and(|m| m.text == "0" || m.text == "%0");
+                                        if !is_erased {
+                                            ftys.push((**arg).clone());
+                                        }
+                                        cur = res;
+                                    }
+                                    if !had_fun {
+                                        // Nullary constructor has no argument fields.
+                                    }
+                                }
+                            }
+                            ast::DataBody::Record { fields, .. } => {
+                                for f in fields {
+                                    if let ast::FieldDecl::Field(fi) = f {
+                                        if !fi.erased {
+                                            ftys.push(fi.ty.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        source_type_field_tys.insert((mn.clone(), x.name.text.clone()), ftys);
+                    }
+                    ast::Decl::Codata(x) => {
+                        decl_spans.insert((mn.clone(), x.name.text.clone()), x.span);
+                        source_type_params.insert(
+                            (mn.clone(), x.name.text.clone()),
+                            x.params.iter().map(|p| p.name.text.clone()).collect(),
+                        );
+                    }
+                    ast::Decl::OpaqueType(x) => {
+                        decl_spans.insert((mn.clone(), x.name.text.clone()), x.span);
+                    }
+                    ast::Decl::TypeFamily(x) => {
+                        decl_spans.insert((mn.clone(), x.name.text.clone()), x.span);
+                        type_family_names.insert((mn.clone(), x.name.text.clone()));
+                    }
+                    ast::Decl::TypeAlias(x) => {
+                        decl_spans.insert((mn.clone(), x.name.text.clone()), x.span);
+                    }
+                    ast::Decl::OpenData(x) => {
+                        decl_spans.insert((mn.clone(), x.name.text.clone()), x.span);
+                    }
+                    ast::Decl::Signature(x) => {
+                        decl_spans.insert((mn.clone(), x.name.text.clone()), x.span);
+                    }
+                    ast::Decl::ValueSig { name, span, .. } => {
+                        decl_spans.entry((mn.clone(), name.text.clone())).or_insert(*span);
+                    }
+                    ast::Decl::Equation { eq, .. } => {
+                        decl_spans.entry((mn.clone(), eq.name.text.clone())).or_insert(eq.span);
+                    }
+                    ast::Decl::Foreign(x) => {
+                        decl_spans.insert((mn.clone(), x.name.text.clone()), x.span);
+                    }
+                    ast::Decl::Static(x) => {
+                        decl_spans.insert((mn.clone(), x.name.text.clone()), x.span);
+                    }
+                    ast::Decl::Prim(x) => {
+                        decl_spans.insert((mn.clone(), x.name.text.clone()), x.span);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut seen_types: HashSet<(String, String)> = HashSet::new();
+        let all_types: Vec<_> = self
+            .types
+            .values()
+            .flatten()
+            .chain(self.qualified_types.values())
+            .filter_map(|tk| {
+                if tk.module == "<builtin>" || self.embedded_modules.contains(&tk.module) {
+                    return None;
+                }
+                let key = (tk.module.clone(), tk.name.clone());
+                if seen_types.insert(key.clone()) {
+                    Some((key.0, key.1, tk.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (module, name, tk) in &all_types {
+            let sym = format!("{module}.{name}");
+            let is_open = self.open_data_families.contains(&tk.identity);
+            let is_single_ctor_wrapper = tk.fields.is_none()
+                && !tk.opaque
+                && !type_family_names.contains(&(module.clone(), name.clone()))
+                && !is_open
+                && tk.ctors.len() == 1
+                && self
+                    .qualified
+                    .get(&(module.clone(), tk.ctors[0].0.clone()))
+                    .is_some_and(|vi| match &vi.kind {
+                        ValueKind::Ctor { field_tys, .. } => field_tys.len() == 1,
+                        _ => match &vi.scheme.ty {
+                            Ty::Fun(_, _, _, res) => !matches!(&**res, Ty::Fun(_, _, _, _)),
+                            _ => false,
+                        },
+                    });
+            let shape = if tk.fields.is_some() {
+                "Record"
+            } else if tk.opaque {
+                "Opaque"
+            } else if type_family_names.contains(&(module.clone(), name.clone())) {
+                "DataFamily"
+            } else if is_open {
+                "OpenSum"
+            } else if is_single_ctor_wrapper {
+                "SingleCtorWrapper"
+            } else {
+                "Sum"
+            };
+            let ty_span = decl_spans
+                .get(&(module.clone(), name.clone()))
+                .copied()
+                .unwrap_or_else(|| ast::Span::new(1, 1));
+            let params: Vec<MetaValue> = source_type_params
+                .get(&(module.clone(), name.clone()))
+                .filter(|ps| !ps.is_empty())
+                .map(|ps| ps.iter().cloned().map(MetaValue::String).collect())
+                .unwrap_or_else(|| (0..tk.arity).map(|i| MetaValue::String(format!("t{i}"))).collect());
+            let row = vec![
+                MetaValue::Symbol(sym.clone()),
+                MetaValue::ModulePath(module.clone()),
+                MetaValue::String(name.clone()),
+                MetaValue::List(params.clone()),
+                MetaValue::String("Type".into()),
+                MetaValue::Symbol(shape.into()),
+                MetaValue::Bool(is_open),
+                MetaValue::Bool(true),
+                MetaValue::List(Vec::new()),
+                MetaValue::Span(ty_span.line(), ty_span.col()),
+            ];
+            for &tid in &type_targets {
+                engine.insert_fact(tid, &row);
+            }
+            if is_open {
+                if let Some(tid) = open_tid {
+                    engine.insert_fact(
+                        tid,
+                        &[
+                            MetaValue::Symbol(sym.clone()),
+                            MetaValue::Symbol("OpenData".into()),
+                            MetaValue::ModulePath(module.clone()),
+                            MetaValue::List(params),
+                            MetaValue::Span(1, 1),
+                        ],
+                    );
+                }
+            }
+            if let Some(field_names) = &tk.fields {
+                if let Some(tid) = fields_tid {
+                    let recipe_fields = self
+                        .layout_recipes
+                        .get(&(module.clone(), name.clone()))
+                        .map(|r| r.fields.as_slice());
+                    for (idx, fname) in field_names.iter().enumerate() {
+                        let fty_str = recipe_fields
+                            .and_then(|rf| rf.get(idx))
+                            .map(|(_, ty, _, _)| format!("{ty}"))
+                            .unwrap_or_else(|| "_".to_string());
+                        let erased = tk.field_erased.get(idx).copied().unwrap_or(false);
+                        engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(sym.clone()),
+                                MetaValue::Option(None),
+                                MetaValue::String(fname.clone()),
+                                MetaValue::String(fty_str),
+                                MetaValue::Nat(idx as u128),
+                                MetaValue::Symbol("Many".into()),
+                                MetaValue::Bool(erased),
+                                MetaValue::List(Vec::new()),
+                                MetaValue::List(Vec::new()),
+                                MetaValue::Span(1, 1),
+                            ],
+                        );
+                    }
+                }
+            }
+            if let Some(tid) = ctors_tid {
+                for (tag_idx, (cname, _tag)) in tk.ctors.iter().enumerate() {
+                    let arg_tys = self
+                        .qualified
+                        .get(&(module.clone(), cname.clone()))
+                        .map(|vi| {
+                            let mut cur = &vi.scheme.ty;
+                            let mut out = Vec::new();
+                            while let Ty::Fun(arg, _, _, res) = cur {
+                                out.push(MetaValue::String(format!("{arg}")));
+                                cur = res;
+                            }
+                            out
+                        })
+                        .unwrap_or_default();
+                    engine.insert_fact(
+                        tid,
+                        &[
+                            MetaValue::Symbol(sym.clone()),
+                            MetaValue::String(cname.clone()),
+                            MetaValue::List(arg_tys),
+                            MetaValue::String(name.clone()),
+                            MetaValue::Nat(tag_idx as u128),
+                            MetaValue::Bool(tk.fields.is_some()),
+                            MetaValue::List(Vec::new()),
+                            MetaValue::Span(1, 1),
+                        ],
+                    );
+                }
+            }
+        }
+
+        if let Some(tid) = engine.registry.id_of("meta/type-aliases") {
+            let mut aliases_sorted: Vec<(&(String, String), &TypeAliasInfo)> =
+                self.qualified_type_aliases.iter().collect();
+            aliases_sorted.sort_by(|a, b| a.0.cmp(b.0));
+            for ((module, _), ta) in aliases_sorted {
+                if module == "<builtin>" || self.embedded_modules.contains(module) {
+                    continue;
+                }
+                engine.insert_fact(
+                    tid,
+                    &[
+                        MetaValue::Symbol(format!("{module}.{}", ta.name)),
+                        MetaValue::ModulePath(module.clone()),
+                        MetaValue::List(
+                            ta.params
+                                .iter()
+                                .map(|p| MetaValue::String(p.clone()))
+                                .collect(),
+                        ),
+                        MetaValue::String(format!("{:?}", ta.rhs_ast)),
+                        MetaValue::Bool(true),
+                        MetaValue::Span(ta.span.line(), ta.span.col()),
+                    ],
+                );
+            }
+        }
+
+        let mut fn_targets = Vec::new();
+        if include_frozen_sources {
+            if let Some(id) = engine.registry.id_of("meta/source-functions") {
+                fn_targets.push(id);
+            }
+        }
+        if let Some(id) = engine.registry.id_of("meta/functions") {
+            fn_targets.push(id);
+        }
+        // Seed order is canonical (sorted by qualified name), not `HashMap` order:
+        // any diagnostic or artifact built from these rows must not vary per run.
+        let mut qualified_sorted: Vec<(&(String, String), &ValueInfo)> = self.qualified.iter().collect();
+        qualified_sorted.sort_by(|a, b| a.0.cmp(b.0));
+        for ((module, name), vi) in qualified_sorted {
+            if module == "<builtin>" || self.embedded_modules.contains(module) {
+                continue;
+            }
+            if matches!(vi.kind, ValueKind::Ctor { .. }) {
+                continue;
+            }
+            let sym = format!("{module}.{name}");
+            let diverges = self.diverges_defs.contains(&sym);
+            let fn_span = decl_spans
+                .get(&(module.clone(), name.clone()))
+                .copied()
+                .unwrap_or_else(|| ast::Span::new(1, 1));
+            let row = vec![
+                MetaValue::Symbol(sym),
+                MetaValue::ModulePath(module.clone()),
+                MetaValue::String(name.clone()),
+                MetaValue::String(format!("{}", vi.scheme.ty)),
+                MetaValue::List(Vec::new()),
+                MetaValue::List(
+                    vi.scheme
+                        .ctx
+                        .iter()
+                        .map(|c| MetaValue::String(c.0.clone()))
+                        .collect(),
+                ),
+                MetaValue::Bool(diverges),
+                MetaValue::Bool(true),
+                MetaValue::List(Vec::new()),
+                MetaValue::Span(fn_span.line(), fn_span.col()),
+            ];
+            for &tid in &fn_targets {
+                engine.insert_fact(tid, &row);
+            }
+        }
+
+        if let Some(tid) = engine.registry.id_of("meta/signatures") {
+            let mut sigs_sorted: Vec<(&(String, String), &SigInfo)> = self.qualified_sigs.iter().collect();
+            sigs_sorted.sort_by(|a, b| a.0.cmp(b.0));
+            for ((module, name), sig) in sigs_sorted {
+                if module == "<builtin>" || self.embedded_modules.contains(module) {
+                    continue;
+                }
+                let law_vals: Vec<MetaValue> = sig
+                    .laws
+                    .iter()
+                    .map(|(lname, lscheme)| {
+                        let ty_str = format!("{}", lscheme.ty);
+                        let (is_eq, lhs_s, rhs_s, cost_delta) =
+                            if let Some((lhs, rhs)) = Self::extract_law_eq_sides(&lscheme.ty) {
+                                let delta = (rhs.len() as i128) - (lhs.len() as i128);
+                                (true, lhs, rhs, delta)
+                            } else {
+                                (false, String::new(), String::new(), 0i128)
+                            };
+                        MetaValue::Record {
+                            fields: vec![
+                                ("name".into(), MetaValue::String(lname.clone())),
+                                ("is_eq".into(), MetaValue::Bool(is_eq)),
+                                ("cost_delta".into(), MetaValue::Int(cost_delta)),
+                                ("lhs".into(), MetaValue::String(lhs_s)),
+                                ("rhs".into(), MetaValue::String(rhs_s)),
+                                ("prop".into(), MetaValue::String(ty_str)),
+                            ],
+                        }
+                    })
+                    .collect();
+                engine.insert_fact(
+                    tid,
+                    &[
+                        MetaValue::Symbol(format!("{module}.{name}")),
+                        MetaValue::ModulePath(module.clone()),
+                        MetaValue::List(
+                            sig.params
+                                .iter()
+                                .map(|p| MetaValue::String(p.clone()))
+                                .collect(),
+                        ),
+                        MetaValue::List(Vec::new()),
+                        MetaValue::List(
+                            sig.methods
+                                .iter()
+                                .map(|(m, _)| MetaValue::String(m.clone()))
+                                .collect(),
+                        ),
+                        MetaValue::List(law_vals),
+                        MetaValue::Bool(true),
+                        MetaValue::Span(1, 1),
+                    ],
+                );
+            }
+        }
+        if let Some(ov_tid) = engine.registry.id_of("meta/open-variants") {
+            let mut ov_modules: Vec<&String> = self.meta_open_variants.keys().collect();
+            ov_modules.sort();
+            for variants in ov_modules.into_iter().filter_map(|m| self.meta_open_variants.get(m)) {
+                for ov in variants {
+                    let owner_mod = ov
+                        .ctor_symbol
+                        .rsplit_once('.')
+                        .map(|(m, _)| m)
+                        .unwrap_or("")
+                        .to_string();
+                    let payload_sig = if ov.fields.is_empty() {
+                        "Unit".to_string()
+                    } else {
+                        ov.fields.join(" -> ")
+                    };
+                    let sealed_tag = (ov.tag_hint != u64::MAX).then_some(ov.tag_hint as u128);
+                    engine.insert_fact(
+                        ov_tid,
+                        &[
+                            MetaValue::Symbol(ov.type_identity.clone()),
+                            MetaValue::String(ov.ctor_name.clone()),
+                            MetaValue::List(vec![MetaValue::TypeExpr(payload_sig)]),
+                            MetaValue::ModulePath(owner_mod),
+                            MetaValue::Option(sealed_tag.map(|t| Box::new(MetaValue::Nat(t)))),
+                        ],
+                    );
+                }
+            }
+        }
+
+        let mut inst_targets = Vec::new();
+        if include_frozen_sources {
+            if let Some(id) = engine.registry.id_of("meta/source-instances") {
+                inst_targets.push((id, false));
+            }
+        }
+        if let Some(id) = engine.registry.id_of("meta/instances") {
+            inst_targets.push((id, true));
+        }
+        for inst in &self.instance_list {
+            if inst.base || self.embedded_modules.contains(&inst.module) {
+                continue;
+            }
+            let sym = format!("{}.{}", inst.module, inst.name);
+            let head_ctor = inst
+                .target
+                .args
+                .first()
+                .map(|a| match a {
+                    Ty::Adt(n, _) => n.to_string(),
+                    other => format!("{other}"),
+                })
+                .unwrap_or_default();
+            let head_ty = inst
+                .target
+                .args
+                .first()
+                .map(|a| format!("{a}"))
+                .unwrap_or_default();
+            for &(tid, with_origin) in &inst_targets {
+                let mut row = vec![
+                    MetaValue::Symbol(sym.clone()),
+                    MetaValue::ModulePath(inst.module.clone()),
+                    MetaValue::Symbol(inst.target.class.clone()),
+                    MetaValue::String(head_ty.clone()),
+                    MetaValue::Symbol(head_ctor.clone()),
+                    MetaValue::List(
+                        InstCtx::dicts(&inst.ctx)
+                            .into_iter()
+                            .map(|(_, app)| MetaValue::String(app.class))
+                            .collect(),
+                    ),
+                    MetaValue::Bool(inst.implicit),
+                    MetaValue::Span(1, 1),
+                ];
+                if with_origin {
+                    let origin = if self.meta_state.derived_names.contains(&(inst.module.clone(), inst.name.clone())) {
+                        "Derived"
+                    } else {
+                        "Source"
+                    };
+                    row.push(MetaValue::Symbol(origin.into()));
+                }
+                engine.insert_fact(tid, &row);
+            }
+        }
+        for (module, inst_decl) in &self.pending_instance_heads {
+            if self.embedded_modules.contains(module) {
+                continue;
+            }
+            let iname = inst_decl_name(inst_decl);
+            let sym = format!("{module}.{iname}");
+            let (class_name, head_ctor_opt) = crate::meta_driver::inst_class_and_head(inst_decl);
+            let head_ctor = head_ctor_opt.unwrap_or_default();
+            for &(tid, with_origin) in &inst_targets {
+                let mut row = vec![
+                    MetaValue::Symbol(sym.clone()),
+                    MetaValue::ModulePath(module.clone()),
+                    MetaValue::Symbol(class_name.clone()),
+                    MetaValue::String(head_ctor.clone()),
+                    MetaValue::Symbol(head_ctor.clone()),
+                    MetaValue::List(Vec::new()),
+                    MetaValue::Bool(!inst_decl.named),
+                    MetaValue::Span(inst_decl.span.line(), inst_decl.span.col()),
+                ];
+                if with_origin {
+                    let origin = if self.meta_state.derived_names.contains(&(module.clone(), iname.clone())) {
+                        "Derived"
+                    } else {
+                        "Source"
+                    };
+                    row.push(MetaValue::Symbol(origin.into()));
+                }
+                engine.insert_fact(tid, &row);
+            }
+        }
+
+        if let Some(tid) = engine.registry.id_of("meta/effects") {
+            for eff in self.effects.values() {
+                if self.embedded_modules.contains(&eff.module) {
+                    continue;
+                }
+                engine.insert_fact(
+                    tid,
+                    &[
+                        MetaValue::Symbol(format!("{}.{}", eff.module, eff.name)),
+                        MetaValue::ModulePath(eff.module.clone()),
+                        MetaValue::List(
+                            eff.ops
+                                .iter()
+                                .map(|(o, _)| MetaValue::String(o.clone()))
+                                .collect(),
+                        ),
+                        MetaValue::Bool(eff.is_direct),
+                        MetaValue::Bool(false),
+                        MetaValue::Bool(false),
+                        MetaValue::Bool(true),
+                        MetaValue::Span(1, 1),
+                    ],
+                );
+            }
+        }
+
+        // Seed `compiler/DeriveRequest` from un-erased AST `deriving(...)` & `#[derive(...)]`
+        let derive_reqs = self.collect_pending_derive_requests();
+        if let Some(tid) = engine.registry.id_of("compiler/DeriveRequest") {
+            for (mn, type_sym, sig, cp, _data_opt, attrs, sp) in &derive_reqs {
+                let mut opt_list = Vec::new();
+                for a in attrs {
+                    if a.name() == "json" {
+                        opt_list.push(a.args.clone().unwrap_or_default());
+                    }
+                }
+                let opt_val = if opt_list.is_empty() {
+                    MetaValue::Option(None)
+                } else {
+                    MetaValue::Option(Some(Box::new(MetaValue::String(opt_list.join(",")))))
+                };
+                let _ = cp;
+                engine.insert_fact(
+                    tid,
+                    &[
+                        MetaValue::Symbol(type_sym.clone()),
+                        MetaValue::Symbol(sig.clone()),
+                        opt_val,
+                        MetaValue::ModulePath(mn.clone()),
+                        MetaValue::Span(sp.line(), sp.col()),
+                    ],
+                );
+            }
+        }
+
+        // Seed `compiler/InstanceIndex` (`Const Symbol` lattice) from existing source implicit
+        // instances, detecting conflicts (`E-META-CONFLICT`) across `(signature, head_ty)`.
+        if include_frozen_sources {
+            if let Some(idx_tid) = engine.registry.id_of("compiler/InstanceIndex") {
+                for inst in &self.instance_list {
+                    if !inst.implicit || inst.base || self.embedded_modules.contains(&inst.module) {
+                        continue;
+                    }
+                    let head_ty = inst
+                        .target
+                        .args
+                        .first()
+                        .map(|a| format!("{a}"))
+                        .unwrap_or_default();
+                    let sym = format!("{}.{}", inst.module, inst.name);
+                    engine
+                        .join_lattice_fact(
+                            idx_tid,
+                            &[
+                                MetaValue::Symbol(inst.target.class.clone()),
+                                MetaValue::Symbol(head_ty),
+                            ],
+                            &MetaValue::Symbol(sym),
+                            ast::Span::new(1, 1),
+                        )
+                        .map_err(|e| Error::plain(e.to_string()))?;
+                }
+                for (module, inst_decl) in &self.pending_instance_heads {
+                    if inst_decl.named || self.embedded_modules.contains(module) {
+                        continue;
+                    }
+                    let iname = inst_decl_name(inst_decl);
+                    let (class_path, head_opt) = crate::meta_driver::inst_class_and_head(inst_decl);
+                    let canonical_sig = self
+                        .resolve_sig_canonical(
+                            module,
+                            &ast::ConPath {
+                                segments: class_path
+                                    .split(['/', '.'])
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| ast::Name::new(s, inst_decl.span))
+                                    .collect(),
+                            },
+                        );
+                    let head_sym = head_opt
+                        .as_deref()
+                        .map(|hn| {
+                            if let Some(tm) = self.resolve_type_module_in_scope(module, hn) {
+                                if tm == "<builtin>" {
+                                    hn.to_string()
+                                } else {
+                                    format!("{tm}.{hn}")
+                                }
+                            } else {
+                                hn.to_string()
+                            }
+                        })
+                        .unwrap_or_default();
+                    let sym = format!("{module}.{iname}");
+                    engine
+                        .join_lattice_fact(
+                            idx_tid,
+                            &[MetaValue::Symbol(canonical_sig), MetaValue::Symbol(head_sym)],
+                            &MetaValue::Symbol(sym),
+                            inst_decl.span,
+                        )
+                        .map_err(|e| Error::at(inst_decl.span, e.to_string()))?;
+                }
+            }
+        }
+
+        // Seed Stratum A `meta/ParamNeeds` (`BoolOr` lattice) per `(signature, type, param_idx)`
+        // respecting frozen `meta/source-instances` (e.g. unconstrained `instance EqSig (Ptr a)`)
+        // as well as transitive field reachability across mutually/self-recursive derived types.
+        if include_frozen_sources {
+            if let Some(pn_tid) = engine.registry.id_of("meta/ParamNeeds") {
+                fn resolve_ast_type_sym(
+                    c: &Checker,
+                    in_mod: &str,
+                    cp: &ast::ConPath,
+                ) -> String {
+                    let short = cp.segments.last().map(|s| s.text.as_str()).unwrap_or("");
+                    if let Some(tm) = c.resolve_type_module_in_scope(in_mod, &cp.parts().join(".")) {
+                        if tm == "<builtin>" {
+                            short.to_string()
+                        } else {
+                            format!("{tm}.{short}")
+                        }
+                    } else {
+                        cp.parts().join(".")
+                    }
+                }
+                fn collect_ast_type_vars(ty: &ast::Type, out: &mut HashSet<String>) {
+                    match ty {
+                        ast::Type::Var(n, _) => {
+                            out.insert(n.text.clone());
+                        }
+                        ast::Type::App(f, a, _) => {
+                            collect_ast_type_vars(f, out);
+                            collect_ast_type_vars(a, out);
+                        }
+                        ast::Type::Fun { arg, res, .. } | ast::Type::DepFun(_, arg, _, res, _) => {
+                            collect_ast_type_vars(arg, out);
+                            collect_ast_type_vars(res, out);
+                        }
+                        ast::Type::Tuple(xs, _) | ast::Type::List(xs, _) | ast::Type::Infix(xs, _, _) => {
+                            for x in xs {
+                                collect_ast_type_vars(x, out);
+                            }
+                        }
+                        ast::Type::Forall(_, b, _)
+                        | ast::Type::Lam(_, b, _)
+                        | ast::Type::Via(b, _, _)
+                        | ast::Type::Proj(b, _, _)
+                        | ast::Type::Constraint(_, b, _)
+                        | ast::Type::Comp(_, b, _)
+                        | ast::Type::Refine { base: b, .. } => collect_ast_type_vars(b, out),
+                        ast::Type::Sigma(_, a, b, _) | ast::Type::Exists(_, a, b, _) => {
+                            collect_ast_type_vars(a, out);
+                            collect_ast_type_vars(b, out);
+                        }
+                        _ => {}
+                    }
+                }
+                fn collect_ty_var_ids(ty: &Ty, out: &mut HashSet<(u8, String)>) {
+                    match ty {
+                        Ty::Param(n) => {
+                            out.insert((0, n.as_str().to_string()));
+                        }
+                        Ty::Meta(m) => {
+                            out.insert((1, m.0.to_string()));
+                        }
+                        Ty::Adt(_, args) | Ty::Tuple(args) => {
+                            for a in args {
+                                collect_ty_var_ids(a, out);
+                            }
+                        }
+                        Ty::Fun(a, _, _, r) => {
+                            collect_ty_var_ids(a, out);
+                            collect_ty_var_ids(r, out);
+                        }
+                        Ty::Pi { dom, cod, .. } | Ty::Sigma { dom, cod, .. } => {
+                            collect_ty_var_ids(dom, out);
+                            collect_ty_var_ids(cod, out);
+                        }
+                        Ty::App(f, args) => {
+                            collect_ty_var_ids(f, out);
+                            for a in args {
+                                collect_ty_var_ids(a, out);
+                            }
+                        }
+                        Ty::Thunk { inner, .. }
+                        | Ty::Lazy { inner, .. }
+                        | Ty::Later { inner, .. }
+                        | Ty::Ref(_, inner)
+                        | Ty::Mut(_, inner)
+                        | Ty::Via(inner, _)
+                        | Ty::Ptr { pointee: inner, .. }
+                        | Ty::Qual(_, inner) => {
+                            collect_ty_var_ids(inner, out);
+                        }
+                        Ty::Forall(scheme) => collect_ty_var_ids(&scheme.ty, out),
+                        _ => {}
+                    }
+                }
+                fn ty_has_var_id(ty: &Ty, ids: &HashSet<(u8, String)>) -> bool {
+                    let mut found = HashSet::new();
+                    collect_ty_var_ids(ty, &mut found);
+                    found.iter().any(|id| ids.contains(id))
+                }
+                fn ast_ty_has_var(ty: &ast::Type, vars: &HashSet<String>) -> bool {
+                    let mut found = HashSet::new();
+                    collect_ast_type_vars(ty, &mut found);
+                    found.iter().any(|v| vars.contains(v))
+                }
+
+                // Key: `(sig_canonical_or_short, head_type_sym)` -> `Vec<bool>` param needs from source instances.
+                let mut source_inst_needs: HashMap<(String, String), Vec<bool>> = HashMap::new();
+                for inst in &self.instance_list {
+                    if !inst.implicit || inst.base || self.embedded_modules.contains(&inst.module) {
+                        continue;
+                    }
+                    if let Some(Ty::Adt(head_name, head_args)) = inst.target.args.first() {
+                        let mut constrained_ids = HashSet::new();
+                        for (_, app) in InstCtx::dicts(&inst.ctx) {
+                            for a in &app.args {
+                                collect_ty_var_ids(a, &mut constrained_ids);
+                            }
+                        }
+                        let needs: Vec<bool> = head_args
+                            .iter()
+                            .map(|a| ty_has_var_id(a, &constrained_ids))
+                            .collect();
+                        let sig_c = inst.target.class.clone();
+                        let sig_s = sig_c.rsplit(['.', '/']).next().unwrap_or(&sig_c).to_string();
+                        let h_str = head_name.to_string();
+                        source_inst_needs.insert((sig_c.clone(), h_str.clone()), needs.clone());
+                        source_inst_needs.entry((sig_s, h_str)).or_insert(needs);
+                    }
+                }
+                for (module, inst_decl) in &self.pending_instance_heads {
+                    if inst_decl.named || self.embedded_modules.contains(module) {
+                        continue;
+                    }
+                    let mut spine = Vec::new();
+                    let mut cur = &inst_decl.target;
+                    while let ast::Type::App(f, a, _) = cur {
+                        spine.push(&**a);
+                        cur = f;
+                    }
+                    spine.reverse();
+                    let ast::Type::Con(class_cp, _) = cur else {
+                        continue;
+                    };
+                    let sig_c = self.resolve_sig_canonical(module, class_cp);
+                    let sig_s = sig_c.rsplit(['.', '/']).next().unwrap_or(&sig_c).to_string();
+                    let Some(head_ty) = spine.first() else {
+                        continue;
+                    };
+                    let mut hspine = Vec::new();
+                    let mut hcur = *head_ty;
+                    while let ast::Type::App(f, a, _) = hcur {
+                        hspine.push(&**a);
+                        hcur = f;
+                    }
+                    hspine.reverse();
+                    let ast::Type::Con(head_cp, _) = hcur else {
+                        continue;
+                    };
+                    let head_sym = resolve_ast_type_sym(self, module, head_cp);
+                    let mut constrained_vars = HashSet::new();
+                    for ob in &inst_decl.ctx {
+                        match ob {
+                            ast::Oblig::Class(c) => {
+                                for a in &c.args {
+                                    collect_ast_type_vars(a, &mut constrained_vars);
+                                }
+                            }
+                            ast::Oblig::Pred(t) | ast::Oblig::Preserves { pred: t, .. } => {
+                                collect_ast_type_vars(t, &mut constrained_vars);
+                            }
+                            ast::Oblig::Splice(_, _) => {}
+                        }
+                    }
+                    let needs: Vec<bool> = hspine
+                        .iter()
+                        .map(|a| ast_ty_has_var(a, &constrained_vars))
+                        .collect();
+                    source_inst_needs.insert((sig_c.clone(), head_sym.clone()), needs.clone());
+                    source_inst_needs.entry((sig_s, head_sym)).or_insert(needs);
+                }
+
+                fn collect_ty_param_needs(
+                    c: &Checker,
+                    in_mod: &str,
+                    sig: &str,
+                    ty: &ast::Type,
+                    param_map: &HashMap<&str, usize>,
+                    source_inst_needs: &HashMap<(String, String), Vec<bool>>,
+                    type_needs: &HashMap<String, Vec<bool>>,
+                    out: &mut [bool],
+                ) {
+                    match ty {
+                        ast::Type::Var(n, _) => {
+                            if let Some(&idx) = param_map.get(n.text.as_str()) {
+                                if idx < out.len() {
+                                    out[idx] = true;
+                                }
+                            }
+                        }
+                        ast::Type::App(_, _, _) => {
+                            let mut spine = Vec::new();
+                            let mut cur = ty;
+                            while let ast::Type::App(f, a, _) = cur {
+                                spine.push(&**a);
+                                cur = f;
+                            }
+                            spine.reverse();
+                            match cur {
+                                ast::Type::Con(cp, _) => {
+                                    let target_sym = resolve_ast_type_sym(c, in_mod, cp);
+                                    let sig_short = sig.rsplit(['.', '/']).next().unwrap_or(sig);
+                                    let target_short = target_sym.rsplit(['.', '/']).next().unwrap_or(&target_sym);
+                                    if let Some(src_needs) = source_inst_needs
+                                        .get(&(sig.to_string(), target_sym.clone()))
+                                        .or_else(|| source_inst_needs.get(&(sig_short.to_string(), target_sym.clone())))
+                                        .or_else(|| source_inst_needs.get(&(sig.to_string(), target_short.to_string())))
+                                        .or_else(|| source_inst_needs.get(&(sig_short.to_string(), target_short.to_string())))
+                                    {
+                                        for (arg_idx, arg) in spine.iter().enumerate() {
+                                            if src_needs.get(arg_idx).copied().unwrap_or(false) {
+                                                collect_ty_param_needs(
+                                                    c, in_mod, sig, arg, param_map, source_inst_needs, type_needs, out,
+                                                );
+                                            }
+                                        }
+                                    } else if let Some(target_param_needs) = type_needs.get(&target_sym) {
+                                        for (arg_idx, arg) in spine.iter().enumerate() {
+                                            if target_param_needs.get(arg_idx).copied().unwrap_or(false) {
+                                                collect_ty_param_needs(
+                                                    c, in_mod, sig, arg, param_map, source_inst_needs, type_needs, out,
+                                                );
+                                            }
+                                        }
+                                    } else {
+                                        for arg in spine {
+                                            collect_ty_param_needs(
+                                                c, in_mod, sig, arg, param_map, source_inst_needs, type_needs, out,
+                                            );
+                                        }
+                                    }
+                                }
+                                other => {
+                                    collect_ty_param_needs(
+                                        c, in_mod, sig, other, param_map, source_inst_needs, type_needs, out,
+                                    );
+                                    for arg in spine {
+                                        collect_ty_param_needs(
+                                            c, in_mod, sig, arg, param_map, source_inst_needs, type_needs, out,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        ast::Type::Fun { arg, res, .. } | ast::Type::DepFun(_, arg, _, res, _) => {
+                            collect_ty_param_needs(c, in_mod, sig, arg, param_map, source_inst_needs, type_needs, out);
+                            collect_ty_param_needs(c, in_mod, sig, res, param_map, source_inst_needs, type_needs, out);
+                        }
+                        ast::Type::Tuple(xs, _) | ast::Type::List(xs, _) | ast::Type::Infix(xs, _, _) => {
+                            for x in xs {
+                                collect_ty_param_needs(c, in_mod, sig, x, param_map, source_inst_needs, type_needs, out);
+                            }
+                        }
+                        ast::Type::Forall(_, body, _)
+                        | ast::Type::Lam(_, body, _)
+                        | ast::Type::Via(body, _, _)
+                        | ast::Type::Proj(body, _, _)
+                        | ast::Type::Constraint(_, body, _)
+                        | ast::Type::Comp(_, body, _)
+                        | ast::Type::Refine { base: body, .. } => {
+                            collect_ty_param_needs(c, in_mod, sig, body, param_map, source_inst_needs, type_needs, out);
+                        }
+                        ast::Type::Sigma(_, a, b, _) | ast::Type::Exists(_, a, b, _) => {
+                            collect_ty_param_needs(c, in_mod, sig, a, param_map, source_inst_needs, type_needs, out);
+                            collect_ty_param_needs(c, in_mod, sig, b, param_map, source_inst_needs, type_needs, out);
+                        }
+                        _ => {}
+                    }
+                }
+
+                let mut distinct_sigs: Vec<String> =
+                    derive_reqs.iter().map(|(_, _, sig, ..)| sig.clone()).collect();
+                distinct_sigs.sort();
+                distinct_sigs.dedup();
+                for sig in distinct_sigs {
+                    let derived_for_sig: HashSet<String> = derive_reqs
+                        .iter()
+                        .filter(|(_, _, rsig, ..)| rsig == &sig)
+                        .map(|(_, tsym, ..)| tsym.clone())
+                        .collect();
+                    let mut type_needs: HashMap<String, Vec<bool>> = HashMap::new();
+                    for ((mn, tn), ps) in &source_type_params {
+                        let sym = format!("{mn}.{tn}");
+                        if derived_for_sig.contains(&sym) {
+                            type_needs.insert(sym, vec![false; ps.len()]);
+                        }
+                    }
+                    loop {
+                        let mut changed = false;
+                        for ((mn, tn), ps) in &source_type_params {
+                            let sym = format!("{mn}.{tn}");
+                            if !derived_for_sig.contains(&sym) {
+                                continue;
+                            }
+                            let mut pmap = HashMap::new();
+                            for (idx, p) in ps.iter().enumerate() {
+                                pmap.insert(p.as_str(), idx);
+                            }
+                            let mut next_vec = type_needs
+                                .get(&sym)
+                                .cloned()
+                                .unwrap_or_else(|| vec![false; ps.len()]);
+                            if let Some(ftys) = source_type_field_tys.get(&(mn.clone(), tn.clone())) {
+                                for fty in ftys {
+                                    collect_ty_param_needs(
+                                        self,
+                                        mn,
+                                        &sig,
+                                        fty,
+                                        &pmap,
+                                        &source_inst_needs,
+                                        &type_needs,
+                                        &mut next_vec,
+                                    );
+                                }
+                            }
+                            if type_needs.get(&sym) != Some(&next_vec) {
+                                type_needs.insert(sym, next_vec);
+                                changed = true;
+                            }
+                        }
+                        if !changed {
+                            break;
+                        }
+                    }
+                    for (_mn, type_sym, req_sig, _cp, _d, _attrs, sp) in &derive_reqs {
+                        if req_sig != &sig {
+                            continue;
+                        }
+                        if let Some(needs) = type_needs.get(type_sym) {
+                            for (idx, &needed) in needs.iter().enumerate() {
+                                let _ = engine.join_lattice_fact(
+                                    pn_tid,
+                                    &[
+                                        MetaValue::Symbol(sig.clone()),
+                                        MetaValue::Symbol(type_sym.clone()),
+                                        MetaValue::Nat(idx as u128),
+                                    ],
+                                    &MetaValue::Bool(needed),
+                                    *sp,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn meta_val_to_core_val(
+        &self,
+        v: &crate::meta_tables::MetaValue,
+    ) -> crate::core::Value {
+        use crate::core::Value;
+        use crate::meta_tables::MetaValue;
+        match v {
+            MetaValue::Unit => Value::Unit,
+            MetaValue::Bool(b) => Value::Bool(*b),
+            MetaValue::Int(i) => Value::Word(*i as i64),
+            MetaValue::Nat(n) => Value::Word(*n as i64),
+            MetaValue::Char(c) => Value::Word(*c as i64),
+            MetaValue::String(s) => Value::Str(s.clone()),
+            MetaValue::Symbol(s) => Value::Sym(s.clone()),
+            MetaValue::ModulePath(s) => Value::Str(s.clone()),
+            MetaValue::Option(None) => Value::Adt {
+                ctor: "None".into(),
+                tag: 0,
+                fields: Vec::new(),
+            },
+            MetaValue::Option(Some(inner)) => Value::Adt {
+                ctor: "Some".into(),
+                tag: 1,
+                fields: vec![self.meta_val_to_core_val(inner)],
+            },
+            MetaValue::List(items) => {
+                let mut list = Value::Adt {
+                    ctor: "Nil".into(),
+                    tag: 0,
+                    fields: Vec::new(),
+                };
+                for it in items.iter().rev() {
+                    list = Value::Adt {
+                        ctor: "Cons".into(),
+                        tag: 1,
+                        fields: vec![self.meta_val_to_core_val(it), list],
+                    };
+                }
+                list
+            }
+            MetaValue::Tuple(items) => Value::Adt {
+                ctor: format!("Tuple{}", items.len()),
+                tag: 0,
+                fields: items.iter().map(|x| self.meta_val_to_core_val(x)).collect(),
+            },
+            MetaValue::Adt { ctor, tag, fields } => {
+                if ctor == "__meta_ast_decls" {
+                    if let Some(ds) = self.meta_state.ast_payloads.get_decls(v) {
+                        return Value::Decls(ds.to_vec());
+                    }
+                }
+                if ctor == "__meta_ast_expr" {
+                    if let Some(t) = self.meta_state.ast_payloads.get_expr(v) {
+                        return Value::Code(t.clone());
+                    }
+                }
+                if ctor == "__meta_ast_type" {
+                    if let Some(ty) = self.meta_state.ast_payloads.get_type(v) {
+                        return Value::TypeSyntax(ty.clone());
+                    }
+                }
+                Value::Adt {
+                    ctor: ctor.clone(),
+                    tag: *tag as usize,
+                    fields: fields.iter().map(|f| self.meta_val_to_core_val(f)).collect(),
+                }
+            }
+            MetaValue::Record { fields } => Value::Adt {
+                ctor: String::new(),
+                tag: 0,
+                fields: fields
+                    .iter()
+                    .map(|(_, f)| self.meta_val_to_core_val(f))
+                    .collect(),
+            },
+            other => Value::Str(format!("{other:?}")),
+        }
+    }
+
+    fn core_val_to_meta_val(
+        &mut self,
+        v: &crate::core::Value,
+    ) -> crate::meta_tables::MetaValue {
+        use crate::core::Value;
+        use crate::meta_tables::MetaValue;
+        match v {
+            Value::Unit => MetaValue::Unit,
+            Value::Bool(b) => MetaValue::Bool(*b),
+            Value::Word(w) => MetaValue::Int(*w as i128),
+            Value::Big { digits, .. } => digits
+                .parse::<i128>()
+                .map(MetaValue::Int)
+                .unwrap_or_else(|_| MetaValue::String(digits.clone())),
+            Value::Str(s) => MetaValue::String(s.clone()),
+            Value::Sym(s) => MetaValue::Symbol(s.clone()),
+            Value::Name(n) => MetaValue::Symbol(n.clone()),
+            Value::Decls(ds) => self.meta_state.ast_payloads.push_decls(ds.clone()),
+            Value::Code(t) => self.meta_state.ast_payloads.push_expr(t.clone()),
+            Value::TypeSyntax(ty) => self.meta_state.ast_payloads.push_type(ty.clone()),
+            Value::Adt { ctor, tag, fields } => {
+                let short = ctor.rsplit('.').next().unwrap_or(ctor);
+                if (ctor.is_empty() && ((*tag == 0 && fields.is_empty()) || (*tag == 1 && fields.len() == 2)))
+                    || matches!(short, "[]" | ":" | "Nil" | "Cons" | "ListNil" | "ListCons")
+                {
+                    let mut out = Vec::new();
+                    let mut cur = v;
+                    let mut ok = true;
+                    loop {
+                        match cur {
+                            Value::Adt { tag: 0, fields, .. } if fields.is_empty() => break,
+                            Value::Adt { tag: 1, fields, .. } if fields.len() == 2 => {
+                                out.push(self.core_val_to_meta_val(&fields[0]));
+                                cur = &fields[1];
+                            }
+                            _ => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok {
+                        return MetaValue::List(out);
+                    }
+                }
+                if short == "None" && fields.is_empty() {
+                    return MetaValue::Option(None);
+                }
+                if short == "Some" && fields.len() == 1 {
+                    return MetaValue::Option(Some(Box::new(self.core_val_to_meta_val(&fields[0]))));
+                }
+                MetaValue::Adt {
+                    ctor: ctor.clone(),
+                    tag: *tag as u32,
+                    fields: fields.iter().map(|f| self.core_val_to_meta_val(f)).collect(),
+                }
+            }
+            other => MetaValue::String(value_kind_name(other).to_string()),
+        }
+    }
+
+    fn resolve_meta_fn_target(&self, current_module: &str, fn_name: &str) -> Option<(String, String)> {
+        if let Some((m, n)) = fn_name.rsplit_once('.') {
+            let m = m.to_string();
+            let n = n.to_string();
+            if self.qualified.contains_key(&(m.clone(), n.clone())) {
+                return Some((m, n));
+            }
+        }
+        if let Some((m, n)) = fn_name.rsplit_once('/') {
+            let m = m.to_string();
+            let n = n.to_string();
+            if self.qualified.contains_key(&(m.clone(), n.clone())) {
+                return Some((m, n));
+            }
+        }
+        let key = (current_module.to_string(), fn_name.to_string());
+        if self.qualified.contains_key(&key) {
+            return Some(key);
+        }
+        if let Some(uses) = self.meta_state.use_metas.get(current_module) {
+            for u in uses {
+                let key = (u.plugin_module.clone(), fn_name.to_string());
+                if self.qualified.contains_key(&key) {
+                    return Some(key);
+                }
+            }
+        }
+        if let Some(vs) = self.values.get(fn_name) {
+            if let Some(vi) = vs.iter().find(|v| self.staging.contains(&(v.module.clone(), v.name.clone()))) {
+                return Some((vi.module.clone(), vi.name.clone()));
+            }
+            if let Some(vi) = vs.first() {
+                return Some((vi.module.clone(), vi.name.clone()));
+            }
+        }
+        None
+    }
+
+    fn eval_meta_function_by_name(
+        &mut self,
+        cx: &mut StageCx,
+        current_module: &str,
+        fn_name: &str,
+        args: &[crate::meta_tables::MetaValue],
+        call_span: ast::Span,
+    ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
+        if let Some(res) = crate::meta_driver::eval_meta_dsl_builtin(
+            fn_name,
+            args,
+            current_module,
+            call_span,
+        ) {
+            return res;
+        }
+        let Some((target_mod, target_name)) = self.resolve_meta_fn_target(current_module, fn_name) else {
+            return Err(format!("unknown meta function `{fn_name}`"));
+        };
+        let core_args: Vec<Value> = args.iter().map(|a| self.meta_val_to_core_val(a)).collect();
+        self.compile_ordinary_on_demand(cx, &target_mod, &target_name)
+            .map_err(|e| e.message)?;
+        let id = fn_id(&target_mod, &target_name);
+        let save_rule = cx.in_meta_rule;
+        let save_def = cx.def_module.clone();
+        let save_origin = cx.origin.clone();
+        cx.in_meta_rule = true;
+        cx.def_module = target_mod.clone();
+        cx.origin = current_module.to_string();
+        let clos = Value::Clos {
+            fn_id: id,
+            env: Vec::new(),
+            args: Vec::new(),
+            arity: usize::MAX,
+        };
+        let result = self.apply_value(cx, clos, core_args);
+        cx.in_meta_rule = save_rule;
+        cx.def_module = save_def;
+        cx.origin = save_origin;
+        let val = result.map_err(|e| e.message)?;
+        Ok(self.core_val_to_meta_val(&val))
+    }
+
+    /// Decode a sink row's declaration payload. `Ok(None)` means the row carries no
+    /// declaration at all; a payload that is present but does not parse is an error,
+    /// never a silent drop (a dropped row would look like a successful injection).
+    fn extract_sink_payload_decls(
+        &self,
+        row: &[crate::meta_tables::MetaValue],
+        default_module: &str,
+        default_span: ast::Span,
+    ) -> Result<Option<(String, Vec<ast::Decl>, ast::Span)>> {
+        use crate::meta_tables::MetaValue;
+        fn field_of<'a>(fields: &'a [(String, crate::meta_tables::MetaValue)], name: &str) -> Option<&'a crate::meta_tables::MetaValue> {
+            fields.iter().find(|(k, _)| k == name).map(|(_, v)| v)
+        }
+        let as_str = |v: &MetaValue| -> Option<String> {
+            match v {
+                MetaValue::ModulePath(s) | MetaValue::String(s) | MetaValue::Symbol(s) => Some(s.clone()),
+                _ => None,
+            }
+        };
+        let meta_span_of = |v: &MetaValue| -> Option<ast::Span> {
+            match v {
+                MetaValue::Span(l, c) => Some(ast::Span::new(*l, *c)),
+                _ => None,
+            }
+        };
+        let parse_inline_decls = |target_mod: &str, src: &str, sp: ast::Span| -> Result<Vec<ast::Decl>> {
+            let parse = || -> std::result::Result<Vec<ast::Decl>, String> {
+                let toks = crate::lexer::lex(src).map_err(|e| format!("{e}"))?;
+                let toks = crate::layout::layout(toks).map_err(|e| format!("{e}"))?;
+                let pm = crate::parser::parse_modules_with_root(
+                    &toks,
+                    target_mod,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .map_err(|e| format!("{e}"))?;
+                pm.modules
+                    .into_iter()
+                    .next()
+                    .map(|m| m.decls)
+                    .ok_or_else(|| "the payload declares no module".to_string())
+            };
+            parse().map_err(|e| {
+                Error::at(
+                    sp,
+                    format!("E-META-SINK-PAYLOAD: a `compiler/*` declaration payload does not parse: {e}"),
+                )
+            })
+        };
+        if row.len() == 1 {
+            if let MetaValue::Record { fields } = &row[0] {
+                let target_mod = field_of(fields, "module")
+                    .and_then(as_str)
+                    .unwrap_or_else(|| default_module.to_string());
+                let origin = field_of(fields, "origin")
+                    .and_then(meta_span_of)
+                    .unwrap_or(default_span);
+                if let Some(dv) = field_of(fields, "decl") {
+                    if let Some(ds) = self.meta_state.ast_payloads.get_decls(dv) {
+                        return Ok(Some((target_mod, ds.to_vec(), origin)));
+                    }
+                    if let MetaValue::String(src) = dv {
+                        let decls = parse_inline_decls(&target_mod, src, origin)?;
+                        return Ok(Some((target_mod, decls, origin)));
+                    }
+                }
+            } else if let Some(ds) = self.meta_state.ast_payloads.get_decls(&row[0]) {
+                return Ok(Some((default_module.to_string(), ds.to_vec(), default_span)));
+            }
+        }
+        if row.len() >= 2 {
+            let target_mod = as_str(&row[0]).unwrap_or_else(|| default_module.to_string());
+            let origin = row
+                .get(2)
+                .and_then(meta_span_of)
+                .unwrap_or(default_span);
+            if let Some(ds) = self.meta_state.ast_payloads.get_decls(&row[1]) {
+                return Ok(Some((target_mod, ds.to_vec(), origin)));
+            }
+            if let MetaValue::Record { fields } = &row[1] {
+                if let Some(dv) = field_of(fields, "decl") {
+                    if let Some(ds) = self.meta_state.ast_payloads.get_decls(dv) {
+                        let m = field_of(fields, "module")
+                            .and_then(as_str)
+                            .unwrap_or(target_mod);
+                        return Ok(Some((m, ds.to_vec(), origin)));
+                    }
+                }
+            }
+            if let MetaValue::String(src) = &row[1] {
+                let decls = parse_inline_decls(&target_mod, src, origin)?;
+                return Ok(Some((target_mod, decls, origin)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn extend_local_max_line(ld: &ast::LocalDecl, max_l: &mut u32) {
+        match ld {
+            ast::LocalDecl::Sig { span, .. } => {
+                *max_l = (*max_l).max(span.line());
+            }
+            ast::LocalDecl::Eq { body, span, .. }
+            | ast::LocalDecl::Bind { body, span, .. }
+            | ast::LocalDecl::Lazy { body, span, .. } => {
+                *max_l = (*max_l).max(span.line());
+                Self::extend_term_max_line(body, max_l);
+            }
+        }
+    }
+
+    fn extend_term_max_line(t: &ast::Term, max_l: &mut u32) {
+        *max_l = (*max_l).max(t.span().line());
+        match t {
+            ast::Term::App(f, args, _) => {
+                Self::extend_term_max_line(f, max_l);
+                for a in args {
+                    Self::extend_term_max_line(a, max_l);
+                }
+            }
+            ast::Term::Lam(_, body, _)
+            | ast::Term::Ann(body, _, _)
+            | ast::Term::Neg(body, _)
+            | ast::Term::Proj(body, _, _)
+            | ast::Term::TypeApp(body, _, _)
+            | ast::Term::CpsWrap(body, _)
+            | ast::Term::Quote { body, .. }
+            | ast::Term::Splice { body, .. }
+            | ast::Term::Forget { value: body, .. } => {
+                Self::extend_term_max_line(body, max_l);
+            }
+            ast::Term::Let(locals, body, _) | ast::Term::Letrec(locals, body, _) => {
+                for l in locals {
+                    Self::extend_local_max_line(l, max_l);
+                }
+                Self::extend_term_max_line(body, max_l);
+            }
+            ast::Term::If { cond, then, els, .. } => {
+                Self::extend_term_max_line(cond, max_l);
+                Self::extend_term_max_line(then, max_l);
+                Self::extend_term_max_line(els, max_l);
+            }
+            ast::Term::Case(scrut, alts, _) => {
+                Self::extend_term_max_line(scrut, max_l);
+                for alt in alts {
+                    if let ast::Alt::Arm(arm) = alt {
+                        *max_l = (*max_l).max(arm.span.line());
+                        if let Some(g) = &arm.guard {
+                            Self::extend_term_max_line(g, max_l);
+                        }
+                        Self::extend_term_max_line(&arm.body, max_l);
+                    }
+                }
+            }
+            ast::Term::Infix(terms, ops, _) => {
+                for x in terms {
+                    Self::extend_term_max_line(x, max_l);
+                }
+                for o in ops {
+                    *max_l = (*max_l).max(o.span.line());
+                }
+            }
+            ast::Term::Tuple(xs, _) | ast::Term::List(xs, _) => {
+                for x in xs {
+                    Self::extend_term_max_line(x, max_l);
+                }
+            }
+            ast::Term::Map(pairs, _) => {
+                for (k, v) in pairs {
+                    Self::extend_term_max_line(k, max_l);
+                    Self::extend_term_max_line(v, max_l);
+                }
+            }
+            ast::Term::Range(a, b, c, _) => {
+                Self::extend_term_max_line(a, max_l);
+                if let Some(m) = b {
+                    Self::extend_term_max_line(m, max_l);
+                }
+                Self::extend_term_max_line(c, max_l);
+            }
+            ast::Term::ProjSplice { base, field_expr, .. } => {
+                Self::extend_term_max_line(base, max_l);
+                Self::extend_term_max_line(field_expr, max_l);
+            }
+            ast::Term::Record { spread, fields, .. } => {
+                if let Some(s) = spread {
+                    Self::extend_term_max_line(s, max_l);
+                }
+                for f in fields {
+                    if let ast::RecordFieldInit::Field { value: Some(v), span, .. } = f {
+                        *max_l = (*max_l).max(span.line());
+                        Self::extend_term_max_line(v, max_l);
+                    }
+                }
+            }
+            ast::Term::Do { stmts, .. } => {
+                for st in stmts {
+                    match st {
+                        ast::DoStmt::Bind { term, span, .. }
+                        | ast::DoStmt::Expr { term, span } => {
+                            *max_l = (*max_l).max(span.line());
+                            Self::extend_term_max_line(term, max_l);
+                        }
+                        ast::DoStmt::Let { decls, span } => {
+                            *max_l = (*max_l).max(span.line());
+                            for l in decls {
+                                Self::extend_local_max_line(l, max_l);
+                            }
+                        }
+                        ast::DoStmt::Splice { body, span } => {
+                            *max_l = (*max_l).max(span.line());
+                            Self::extend_term_max_line(body, max_l);
+                        }
+                    }
+                }
+            }
+            ast::Term::Handle(a, b, _) => {
+                Self::extend_term_max_line(a, max_l);
+                Self::extend_term_max_line(b, max_l);
+            }
+            ast::Term::Handler(h) => {
+                *max_l = (*max_l).max(h.span.line());
+                if let Some((_, ret)) = &h.ret_clause {
+                    Self::extend_term_max_line(ret, max_l);
+                }
+                for cl in &h.clauses {
+                    *max_l = (*max_l).max(cl.span.line());
+                    Self::extend_term_max_line(&cl.body, max_l);
+                }
+            }
+            ast::Term::With { value, body, .. } => {
+                Self::extend_term_max_line(value, max_l);
+                Self::extend_term_max_line(body, max_l);
+            }
+            ast::Term::WithRepr { body, .. }
+            | ast::Term::Narrow { value: body, .. } => {
+                Self::extend_term_max_line(body, max_l);
+            }
+            ast::Term::CapApply { head, .. } => {
+                Self::extend_term_max_line(head, max_l);
+            }
+            _ => {}
+        }
+    }
+
+    fn decl_name_and_line_range(d: &ast::Decl) -> (&str, (u32, u32)) {
+        match d {
+            ast::Decl::Equation { eq, .. } => {
+                let start = eq.span.line();
+                let mut end = start;
+                if let Some(g) = &eq.guard {
+                    Self::extend_term_max_line(g, &mut end);
+                }
+                Self::extend_term_max_line(&eq.body, &mut end);
+                for l in &eq.locals {
+                    Self::extend_local_max_line(l, &mut end);
+                }
+                (eq.name.text.as_str(), (start, end))
+            }
+            ast::Decl::ValueSig { name, span, .. } => {
+                (name.text.as_str(), (span.line(), span.line()))
+            }
+            ast::Decl::Data(x) => {
+                let start = x.span.line();
+                let mut end = start;
+                match &x.body {
+                    ast::DataBody::Ctors(cs) => {
+                        for c in cs {
+                            end = end.max(c.span.line());
+                        }
+                    }
+                    ast::DataBody::Record { fields, .. } => {
+                        for f in fields {
+                            if let ast::FieldDecl::Field(fi) = f {
+                                end = end.max(fi.span.line());
+                            }
+                        }
+                    }
+                }
+                (x.name.text.as_str(), (start, end))
+            }
+            ast::Decl::Codata(x) => {
+                let start = x.span.line();
+                let mut end = start;
+                for f in &x.fields {
+                    end = end.max(f.span().line());
+                }
+                (x.name.text.as_str(), (start, end))
+            }
+            ast::Decl::Signature(x) => {
+                let start = x.span.line();
+                let mut end = start;
+                for m in &x.methods {
+                    end = end.max(m.0.span.line());
+                }
+                for eq in &x.defaults {
+                    end = end.max(eq.span.line());
+                    Self::extend_term_max_line(&eq.body, &mut end);
+                }
+                (x.name.text.as_str(), (start, end))
+            }
+            ast::Decl::Instance(x) => {
+                let start = x.span.line();
+                let mut end = start;
+                for eq in &x.methods {
+                    end = end.max(eq.span.line());
+                    Self::extend_term_max_line(&eq.body, &mut end);
+                }
+                (x.name.as_ref().map(|n| n.text.as_str()).unwrap_or(""), (start, end))
+            }
+            ast::Decl::Effect(x) => (x.name.text.as_str(), (x.span.line(), x.span.line())),
+            ast::Decl::Foreign(x) => (x.name.text.as_str(), (x.span.line(), x.span.line())),
+            ast::Decl::Static(x) => (x.name.text.as_str(), (x.span.line(), x.span.line())),
+            ast::Decl::Prim(x) => (x.name.text.as_str(), (x.span.line(), x.span.line())),
+            ast::Decl::Prop(x) => (x.name.text.as_str(), (x.span.line(), x.span.line())),
+            ast::Decl::TypeAlias(x) => (x.name.text.as_str(), (x.span.line(), x.span.line())),
+            ast::Decl::OpenData(x) => (x.name.text.as_str(), (x.span.line(), x.span.line())),
+            ast::Decl::TypeFamily(x) => (x.name.text.as_str(), (x.span.line(), x.span.line())),
+            _ => ("", (0, 0)),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn authorize_meta_sink_write(
+        &self,
+        scx: &StagingCx,
+        active_uses: &HashMap<String, Vec<String>>,
+        target_table: &str,
+        rule_mod: &str,
+        rule_name: &str,
+        scoped_derive_authorized: bool,
+        is_world_scope: bool,
+        target_mod: &str,
+        artifact_rel_path: Option<&str>,
+        span: ast::Span,
+    ) -> Result<()> {
+        let rule_owner = scx.module_owners.get(rule_mod).map(String::as_str);
+        let target_owner = scx.module_owners.get(target_mod).map(String::as_str);
+        let same_package = match (rule_owner, target_owner) {
+            (Some(ro), Some(to)) => ro == to,
+            (Some(_), None) | (None, Some(_)) => false,
+            (None, None) => !self.embedded_modules.contains(target_mod),
+        };
+        let is_root_package = scx.is_root_target
+            && (rule_owner.is_none() || rule_owner == Some(scx.root_package.as_str()));
+        let active_list = self.meta_state.active_plugins_for(target_mod, active_uses);
+        let ctx = crate::pkg::MetaWriteAuthContext {
+            rule_name,
+            rule_module: rule_mod,
+            target_table,
+            same_package,
+            is_root_package,
+            is_world_scope,
+            scoped_derive_authorized,
+            open_variant_owned_by_rule_pkg: same_package,
+            wrap_mode: None,
+            artifact_rel_path,
+            grants: &scx.meta_plugins,
+            local_use_meta: &active_list,
+            span: Some(span),
+        };
+        crate::pkg::authorize_meta_write(&ctx)
+    }
+
+    fn apply_opt_hint_to_core_fns(
+        &mut self,
+        target_fn: &str,
+        rmod: &str,
+        hint_kind: &str,
+        payload: &str,
+    ) {
+        let qualified = if target_fn.contains('.') {
+            target_fn.to_string()
+        } else {
+            format!("{rmod}.{target_fn}")
+        };
+        // Match by the fully qualified identity only. A bare-name suffix match
+        // would apply the hint to every same-named function in every package,
+        // beyond what `authorize_meta_sink_write` authorized.
+        for f in &mut self.fns {
+            if f.id.0 != qualified {
+                continue;
+            }
+            match hint_kind {
+                "Inline" => {
+                    if payload.eq_ignore_ascii_case("always") {
+                        f.hints.inline = Some(crate::core::InlineHint::Always);
+                    } else {
+                        f.hints.inline = Some(crate::core::InlineHint::Inline);
+                    }
+                }
+                "InlineAlways" => {
+                    f.hints.inline = Some(crate::core::InlineHint::Always);
+                }
+                "NoInline" => {
+                    f.hints.inline = Some(crate::core::InlineHint::Never);
+                }
+                "Cold" => {
+                    f.hints.cold = true;
+                }
+                "Specialize" => {
+                    let k = payload.trim().parse::<u8>().ok().unwrap_or(2).clamp(1, 4);
+                    f.hints.specialize = Some(k);
+                }
+                "Unroll" => {
+                    if payload.trim().eq_ignore_ascii_case("disable")
+                        || payload.trim() == "0"
+                    {
+                        f.hints.unroll = Some(crate::core::UnrollHint::Disable);
+                    } else if let Ok(n) = payload.trim().parse::<u32>() {
+                        f.hints.unroll = Some(if n == 0 {
+                            crate::core::UnrollHint::Disable
+                        } else {
+                            crate::core::UnrollHint::Count(n)
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn apply_compiler_sink_rows(
+        &mut self,
+        scx: &StagingCx,
+        engine: &mut crate::meta_eval::MetaEngine<'_>,
+        active_rules: &[&crate::meta_driver::CollectedMetaRule],
+        compiled_rules: &[crate::meta_plan::CompiledRulePlan],
+        active_uses: &HashMap<String, Vec<String>>,
+        report: &mut StageReport,
+    ) -> Result<bool> {
+        use crate::meta_tables::{meta_hash_64, MetaValue};
+
+        let mut injected_any = false;
+        let fallback_mod = scx.entry_modules.first().map(String::as_str).unwrap_or("");
+        let fallback_span = ast::Span::new(1, 1);
+
+        let resolve_row_owner = |engine_ref: &crate::meta_eval::MetaEngine<'_>, tid: crate::meta_tables::TableId, rid: usize| -> (bool, &str, &str, bool, ast::Span, bool) {
+            let prov = engine_ref
+                .provenance
+                .by_table
+                .get(&tid)
+                .and_then(|v| v.get(rid))
+                .and_then(|o| *o);
+            if let Some(entry) = prov {
+                if let Some(r) = active_rules.get(entry.rule_id as usize) {
+                    let is_world = compiled_rules
+                        .get(entry.rule_id as usize)
+                        .is_some_and(|cr| cr.step == crate::meta_tables::TableStep::Step4World);
+                    return (true, r.module.as_str(), r.name.as_str(), r.scoped, r.span, is_world);
+                }
+            }
+            (false, fallback_mod, "<fact>", false, fallback_span, false)
+        };
+
+        let derive_requests: Vec<(String, String, String)> = engine
+            .registry
+            .id_of("compiler/DeriveRequest")
+            .map(|tid| {
+                let as_str = |v: &MetaValue| -> Option<String> {
+                    match v {
+                        MetaValue::Symbol(s) | MetaValue::String(s) | MetaValue::ModulePath(s) => {
+                            Some(s.clone())
+                        }
+                        _ => None,
+                    }
+                };
+                engine
+                    .table_rows_decoded(tid)
+                    .into_iter()
+                    .filter_map(|row| {
+                        let target = row.first().and_then(as_str)?;
+                        let sig = row.get(1).and_then(as_str)?;
+                        let tmod = row.get(3).and_then(as_str)?;
+                        Some((tmod, target, sig))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let is_derive_authorized = |rmod: &str,
+                                    rscoped: bool,
+                                    target_mod: &str,
+                                    target_sym: Option<&str>,
+                                    class_sym: Option<&str>|
+         -> bool {
+            if !rscoped || derive_requests.is_empty() {
+                return false;
+            }
+            let Some(ts) = target_sym else {
+                return false;
+            };
+            derive_requests.iter().any(|(req_mod, req_target, req_sig)| {
+                if req_mod != target_mod {
+                    return false;
+                }
+                let sig_owned = req_sig == rmod
+                    || req_sig.starts_with(&format!("{rmod}."))
+                    || req_sig.starts_with(&format!("{rmod}/"))
+                    || req_sig
+                        .rsplit_once('.')
+                        .or_else(|| req_sig.rsplit_once('/'))
+                        .is_some_and(|(sm, _)| {
+                            sm == rmod
+                                || (scx.module_owners.get(sm).is_some()
+                                    && scx.module_owners.get(sm) == scx.module_owners.get(rmod))
+                        });
+                let target_matches = ts == req_target
+                    || ts == &format!("{req_mod}.{req_target}")
+                    || req_target == &format!("{req_mod}.{ts}");
+                let class_matches = match class_sym {
+                    None => true,
+                    Some(cs) => {
+                        let cs_norm = cs.replace('/', ".");
+                        let req_norm = req_sig.replace('/', ".");
+                        let cs_short = cs_norm.rsplit('.').next().unwrap_or(&cs_norm);
+                        let req_short = req_norm.rsplit('.').next().unwrap_or(&req_norm);
+                        cs_short == req_short
+                            && (cs_norm == req_norm
+                                || !cs_norm.contains('.')
+                                || !req_norm.contains('.'))
+                    }
+                };
+                sig_owned && target_matches && class_matches
+            })
+        };
+
+        let mut known_modules: HashSet<String> = scx.module_owners.keys().cloned().collect();
+        known_modules.extend(self.module_exports.keys().cloned());
+        known_modules.extend(self.meta_state.source_decls_snap.iter().map(|(m, _)| m.clone()));
+        let module_from_target = |target_str: &str| -> Option<String> {
+            if target_str.is_empty() {
+                return None;
+            }
+            if known_modules.contains(target_str) {
+                return Some(target_str.to_string());
+            }
+            target_str.rsplit_once('.').map(|(m, _)| m.to_string())
+        };
+
+        // 1. AllowLint / DenyLint
+        for (tbl_name, is_allow) in [("compiler/AllowLint", true), ("compiler/DenyLint", false)] {
+            if let Some(tid) = engine.registry.id_of(tbl_name) {
+                let rows = engine.table_rows_decoded(tid);
+                for (rid, row) in rows.into_iter().enumerate() {
+                    let row_hash = meta_hash_64(format!("{tbl_name}:{row:?}").as_bytes());
+                    if !self.meta_state.emitted_sink_keys.insert(row_hash) {
+                        continue;
+                    }
+                    let (has_rule_prov, rmod, rname, _rscoped, rspan, is_world) = resolve_row_owner(engine, tid, rid);
+                    let code = row
+                        .get(1)
+                        .and_then(|v| match v {
+                            MetaValue::String(s) | MetaValue::Symbol(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    let target_opt = row.first().and_then(|v| match v {
+                        MetaValue::ModulePath(s) | MetaValue::String(s) | MetaValue::Symbol(s) if !s.is_empty() => Some(s.clone()),
+                        MetaValue::Option(Some(inner)) => match &**inner {
+                            MetaValue::ModulePath(s) | MetaValue::String(s) | MetaValue::Symbol(s) if !s.is_empty() => Some(s.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    });
+                    if has_rule_prov {
+                        let target_mod = target_opt
+                            .as_deref()
+                            .and_then(module_from_target)
+                            .unwrap_or_else(|| rmod.to_string());
+                        self.authorize_meta_sink_write(
+                            scx,
+                            active_uses,
+                            tbl_name,
+                            rmod,
+                            rname,
+                            false,
+                            is_world,
+                            &target_mod,
+                            None,
+                            rspan,
+                        )?;
+                    }
+                    if is_allow {
+                        self.meta_state.allow_lints.insert((code, target_opt));
+                    } else {
+                        self.meta_state.deny_lints.insert((code, target_opt));
+                    }
+                }
+            }
+        }
+
+        // 2. HideSymbol
+        if let Some(tid) = engine.registry.id_of("compiler/HideSymbol") {
+            let rows = engine.table_rows_decoded(tid);
+            for (rid, row) in rows.into_iter().enumerate() {
+                let row_hash = meta_hash_64(format!("HideSymbol:{row:?}").as_bytes());
+                if !self.meta_state.emitted_sink_keys.insert(row_hash) {
+                    continue;
+                }
+                let (has_rule_prov, rmod, rname, _rscoped, rspan, is_world) = resolve_row_owner(engine, tid, rid);
+                let (in_mod, sym, reason, sp) = if let Some(MetaValue::Record { fields, .. }) = row.first() {
+                    let get_s = |k: &str| {
+                        fields.iter().find(|(fk, _)| fk == k).and_then(|(_, v)| match v {
+                            MetaValue::ModulePath(s) | MetaValue::Symbol(s) | MetaValue::String(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                    };
+                    (
+                        get_s("in_module").unwrap_or_else(|| rmod.to_string()),
+                        get_s("symbol").unwrap_or_default(),
+                        get_s("reason").unwrap_or_else(|| "hidden by meta rule".into()),
+                        fields
+                            .iter()
+                            .find(|(fk, _)| fk == "span")
+                            .and_then(|(_, v)| match v {
+                                MetaValue::Span(l, c) => Some(ast::Span::new(*l, *c)),
+                                _ => None,
+                            })
+                            .unwrap_or(rspan),
+                    )
+                } else {
+                    let as_s = |idx: usize| -> Option<String> {
+                        row.get(idx).and_then(|v| match v {
+                            MetaValue::ModulePath(s) | MetaValue::Symbol(s) | MetaValue::String(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                    };
+                    (
+                        as_s(0).unwrap_or_else(|| rmod.to_string()),
+                        as_s(1).unwrap_or_default(),
+                        as_s(2).unwrap_or_else(|| "hidden by meta rule".into()),
+                        row.get(3)
+                            .and_then(|v| match v {
+                                MetaValue::Span(l, c) => Some(ast::Span::new(*l, *c)),
+                                _ => None,
+                            })
+                            .unwrap_or(rspan),
+                    )
+                };
+                if has_rule_prov {
+                    self.authorize_meta_sink_write(
+                        scx,
+                        active_uses,
+                        "compiler/HideSymbol",
+                        rmod,
+                        rname,
+                        false,
+                        is_world,
+                        &in_mod,
+                        None,
+                        sp,
+                    )?;
+                }
+                let trace = crate::meta_eval::explain_derivation_values(engine, tid, &row);
+                let trace_summary = format!("rule `{rname}` in `{rmod}`, row #{rid}, derivations={}", usize::from(trace.is_some()));
+                self.meta_state
+                    .hidden_symbols
+                    .entry(in_mod)
+                    .or_default()
+                    .push(crate::meta_driver::HiddenSymbolEntry {
+                        symbol: sym,
+                        reason,
+                        span: sp,
+                        derivation: Some(rid as u32),
+                        trace_summary,
+                    });
+            }
+        }
+
+        // 3. TypeDecl / InstanceDecl / ValueDecl
+        for sink_name in ["compiler/TypeDecl", "compiler/InstanceDecl", "compiler/ValueDecl"] {
+            let Some(tid) = engine.registry.id_of(sink_name) else {
+                continue;
+            };
+            let rows = engine.table_rows_decoded(tid);
+            for (rid, row) in rows.into_iter().enumerate() {
+                let row_hash = meta_hash_64(format!("{sink_name}:{row:?}").as_bytes());
+                if !self.meta_state.emitted_sink_keys.insert(row_hash) {
+                    continue;
+                }
+                let (has_rule_prov, rmod, rname, rscoped, rspan, is_world) = resolve_row_owner(engine, tid, rid);
+                let Some((target_mod, mut decls, origin_span)) =
+                    self.extract_sink_payload_decls(&row, rmod, rspan)?
+                else {
+                    continue;
+                };
+                // The sink's capability is per declaration kind: a rule holding only
+                // `values` must not smuggle in a type, an instance, or a native
+                // `foreign import`. Every sink refuses the compiler-internal kinds.
+                for d in &decls {
+                    let mut inner = d;
+                    while let ast::Decl::Attributed { inner: next, .. } = inner {
+                        inner = next;
+                    }
+                    let (kind_name, allowed) = match inner {
+                        ast::Decl::ValueSig { .. } | ast::Decl::Equation { .. } | ast::Decl::Prop(_) => {
+                            ("value", sink_name == "compiler/ValueDecl")
+                        }
+                        ast::Decl::Data(_)
+                        | ast::Decl::Codata(_)
+                        | ast::Decl::TypeAlias(_)
+                        | ast::Decl::OpenData(_)
+                        | ast::Decl::OpaqueType(_)
+                        | ast::Decl::TypeFamily(_)
+                        | ast::Decl::TypeInstance(_)
+                        | ast::Decl::Signature(_) => ("type", sink_name == "compiler/TypeDecl"),
+                        ast::Decl::Instance(_) => ("instance", sink_name == "compiler/InstanceDecl"),
+                        ast::Decl::Foreign(_) => ("foreign", false),
+                        ast::Decl::Prim(_) => ("prim", false),
+                        ast::Decl::Meta(_) => ("meta", false),
+                        ast::Decl::Import(_) => ("import", false),
+                        ast::Decl::Export(_) => ("export", false),
+                        ast::Decl::Extend(_) => ("extend", false),
+                        ast::Decl::Static(_) => ("static", false),
+                        ast::Decl::Fixity(_) => ("fixity", false),
+                        ast::Decl::Effect(_) => ("effect", false),
+                        ast::Decl::Machine(_) => ("machine", false),
+                        ast::Decl::Module(_) => ("module", false),
+                        ast::Decl::Attributed { .. } => ("attributed", false),
+                    };
+                    if !allowed {
+                        return Err(Error::at(
+                            origin_span,
+                            format!(
+                                "E-META-SINK-KIND: `{sink_name}` from rule `{rname}` in `{rmod}` may not inject a `{kind_name}` declaration into `{target_mod}`"
+                            ),
+                        ));
+                    }
+                }
+                if has_rule_prov {
+                    let derive_ok = if sink_name == "compiler/InstanceDecl" && rscoped {
+                        decls.iter().all(|d| {
+                            let mut inner = d;
+                            while let ast::Decl::Attributed { inner: next, .. } = inner {
+                                inner = next;
+                            }
+                            if let ast::Decl::Instance(inst) = inner {
+                                let (class_path, head_name_opt) =
+                                    crate::meta_driver::inst_class_and_head(inst);
+                                is_derive_authorized(
+                                    rmod,
+                                    rscoped,
+                                    &target_mod,
+                                    head_name_opt.as_deref(),
+                                    Some(class_path.as_str()),
+                                )
+                            } else {
+                                false
+                            }
+                        })
+                    } else {
+                        false
+                    };
+                    self.authorize_meta_sink_write(
+                        scx,
+                        active_uses,
+                        sink_name,
+                        rmod,
+                        rname,
+                        derive_ok,
+                        is_world,
+                        &target_mod,
+                        None,
+                        origin_span,
+                    )?;
+                }
+
+                if sink_name == "compiler/InstanceDecl" {
+                    for d in &decls {
+                        let mut inner = d;
+                        while let ast::Decl::Attributed { inner: next, .. } = inner {
+                            inner = next;
+                        }
+                        if let ast::Decl::Instance(inst) = inner {
+                            let (class_path, head_name_opt) = crate::meta_driver::inst_class_and_head(inst);
+                            let class_mod_owned = self.resolve_sig_module_in_scope(&target_mod, &class_path);
+                            let head_mod_owned = head_name_opt
+                                .as_deref()
+                                .and_then(|hn| self.resolve_type_module_in_scope(&target_mod, hn));
+                            crate::meta_driver::check_instance_orphan_rule(
+                                &target_mod,
+                                class_mod_owned.as_deref(),
+                                head_mod_owned.as_deref(),
+                                inst,
+                                &scx.module_owners,
+                                origin_span,
+                            )?;
+                            if !inst.named {
+                                if let Some(idx_tid) = engine.registry.id_of("compiler/InstanceIndex") {
+                                    let canonical_sig = self.resolve_sig_canonical(
+                                        &target_mod,
+                                        &ast::ConPath {
+                                            segments: class_path
+                                                .split(['/', '.'])
+                                                .filter(|s| !s.is_empty())
+                                                .map(|s| ast::Name::new(s, origin_span))
+                                                .collect(),
+                                        },
+                                    );
+                                    let head_sym = head_name_opt
+                                        .as_deref()
+                                        .map(|hn| {
+                                            if let Some(hm) = &head_mod_owned {
+                                                if hm == "<builtin>" {
+                                                    hn.to_string()
+                                                } else {
+                                                    format!("{hm}.{hn}")
+                                                }
+                                            } else {
+                                                hn.to_string()
+                                            }
+                                        })
+                                        .unwrap_or_default();
+                                    let iname = inst_decl_name(inst);
+                                    let inst_sym = format!("{target_mod}.{iname}");
+                                    engine
+                                        .join_lattice_fact(
+                                            idx_tid,
+                                            &[
+                                                MetaValue::Symbol(canonical_sig),
+                                                MetaValue::Symbol(head_sym),
+                                            ],
+                                            &MetaValue::Symbol(inst_sym),
+                                            origin_span,
+                                        )
+                                        .map_err(|e| Error::at(origin_span, e.to_string()))?;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                self.meta_state.derivation_arena.record_row(tid, rid as u32, rid as u32, 0, &[]);
+                let deriv_id = rid as u32;
+                let origin_file = self
+                    .module_files
+                    .get(rmod)
+                    .cloned()
+                    .unwrap_or_else(|| rmod.to_string());
+                for d in &mut decls {
+                    crate::meta_driver::stamp_meta_generated_decl(
+                        d,
+                        rname,
+                        rmod,
+                        Some(deriv_id),
+                        &origin_file,
+                    );
+                }
+
+                let mut flat_emitted = Vec::new();
+                for d in &decls {
+                    self.flatten_attributes(d, &mut flat_emitted)?;
+                }
+                let mut ns = Vec::new();
+                for d in &decls {
+                    declaration_binding_names(d, &mut ns);
+                }
+                for n in &ns {
+                    self.meta_state
+                        .derived_names
+                        .insert((target_mod.clone(), n.clone()));
+                }
+                self.stage_emitted
+                    .entry(target_mod.clone())
+                    .or_default()
+                    .extend(decls.iter().cloned().map(|d| (d, origin_span)));
+                let mut m = ast::Module {
+                    attrs: Vec::new(),
+                    inner_attrs: Vec::new(),
+                    name: ast::Name::new(&target_mod, origin_span),
+                    explicit_name: false,
+                    parent_module: None,
+                    params: Vec::new(),
+                    imports: Vec::new(),
+                    decls,
+                    span: origin_span,
+                };
+                let _ = &mut m;
+                let prelude_name = self.prelude_module.clone();
+                let save_current = self.current_module.clone();
+                let save_visible = self.visible.clone();
+                let save_views = self.scope_views.clone();
+                let collect_res = self
+                    .collect_module(&m, &prelude_name, &[])
+                    .and_then(|_| self.finish_deferred_headers(false));
+                self.current_module = save_current;
+                self.visible = save_visible;
+                self.scope_views = save_views;
+                collect_res?;
+
+                if !ns.is_empty() {
+                    if let Some((_, existing)) = report.generated.iter_mut().find(|(gm, _)| gm == &target_mod) {
+                        for n in ns {
+                            if !existing.contains(&n) {
+                                existing.push(n);
+                            }
+                        }
+                    } else {
+                        report.generated.push((target_mod.clone(), ns));
+                    }
+                    if let Some((_, existing_syn)) = report.generated_syntax.iter_mut().find(|(gm, _)| gm == &target_mod) {
+                        if let Some(items) = self.stage_emitted.get(&target_mod) {
+                            *existing_syn = items.clone();
+                        }
+                    } else if let Some(items) = self.stage_emitted.get(&target_mod) {
+                        report.generated_syntax.push((target_mod.clone(), items.clone()));
+                    }
+                }
+                injected_any = true;
+            }
+        }
+
+        // 4. Diagnostic
+        if let Some(tid) = engine.registry.id_of("compiler/Diagnostic") {
+            let mut first_error_diag: Option<(ast::Span, String)> = None;
+            let rows = engine.table_rows_decoded(tid);
+            for (rid, row) in rows.into_iter().enumerate() {
+                let row_hash = meta_hash_64(format!("Diagnostic:{row:?}").as_bytes());
+                if !self.meta_state.emitted_sink_keys.insert(row_hash) {
+                    continue;
+                }
+                let (has_rule_prov, rmod, rname, rscoped, rspan, is_world) = resolve_row_owner(engine, tid, rid);
+                let extract_target = |v: &MetaValue| -> Option<String> {
+                    match v {
+                        MetaValue::Option(Some(inner)) => match &**inner {
+                            MetaValue::String(s) | MetaValue::Symbol(s) | MetaValue::ModulePath(s) if !s.is_empty() => Some(s.clone()),
+                            _ => None,
+                        },
+                        MetaValue::String(s) | MetaValue::Symbol(s) | MetaValue::ModulePath(s) if !s.is_empty() => Some(s.clone()),
+                        _ => None,
+                    }
+                };
+                let parse_flow = |v: &MetaValue| -> Vec<(ast::Span, String)> {
+                    let mut out = Vec::new();
+                    if let MetaValue::List(items) = v {
+                        for item in items {
+                            match item {
+                                MetaValue::Tuple(xs) if xs.len() >= 2 => {
+                                    if let (MetaValue::Span(l, c), Some(msg)) = (&xs[0], xs[1].as_str_like()) {
+                                        out.push((ast::Span::new(*l, *c), msg.to_string()));
+                                    }
+                                }
+                                MetaValue::Record { fields } => {
+                                    let sp = fields
+                                        .iter()
+                                        .find(|(k, _)| k == "span")
+                                        .and_then(|(_, x)| match x {
+                                            MetaValue::Span(l, c) => Some(ast::Span::new(*l, *c)),
+                                            _ => None,
+                                        })
+                                        .unwrap_or(rspan);
+                                    let msg = fields
+                                        .iter()
+                                        .find(|(k, _)| k == "message" || k == "label")
+                                        .and_then(|(_, x)| x.as_str_like())
+                                        .unwrap_or("");
+                                    out.push((sp, msg.to_string()));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    out
+                };
+                let parse_suggest = |v: &MetaValue| -> Option<crate::meta_driver::SuggestEdit> {
+                    let inner = match v {
+                        MetaValue::Option(Some(x)) => &**x,
+                        MetaValue::Option(None) => return None,
+                        other => other,
+                    };
+                    match inner {
+                        MetaValue::Record { fields } => {
+                            let rep = fields
+                                .iter()
+                                .find(|(k, _)| k == "replacement" || k == "text")
+                                .and_then(|(_, x)| x.as_str_like())
+                                .unwrap_or("")
+                                .to_string();
+                            let desc = fields
+                                .iter()
+                                .find(|(k, _)| k == "description" || k == "message")
+                                .and_then(|(_, x)| x.as_str_like())
+                                .unwrap_or("suggested edit")
+                                .to_string();
+                            let mod_opt = fields
+                                .iter()
+                                .find(|(k, _)| k == "module")
+                                .and_then(|(_, x)| x.as_str_like())
+                                .map(str::to_string);
+                            let sp = fields
+                                .iter()
+                                .find(|(k, _)| k == "span")
+                                .and_then(|(_, x)| match x {
+                                    MetaValue::Span(l, c) => Some(ast::Span::new(*l, *c)),
+                                    _ => None,
+                                })
+                                .unwrap_or(rspan);
+                            Some(crate::meta_driver::SuggestEdit {
+                                module: mod_opt,
+                                span: sp,
+                                replacement: rep,
+                                description: desc,
+                                verified: None,
+                            })
+                        }
+                        MetaValue::Tuple(xs) if xs.len() >= 2 => {
+                            let sp = match &xs[0] {
+                                MetaValue::Span(l, c) => ast::Span::new(*l, *c),
+                                _ => rspan,
+                            };
+                            let rep = xs[1].as_str_like().unwrap_or("").to_string();
+                            let desc = xs
+                                .get(2)
+                                .and_then(|x| x.as_str_like())
+                                .unwrap_or("suggested edit")
+                                .to_string();
+                            Some(crate::meta_driver::SuggestEdit {
+                                module: None,
+                                span: sp,
+                                replacement: rep,
+                                description: desc,
+                                verified: None,
+                            })
+                        }
+                        MetaValue::String(s) if !s.is_empty() => Some(crate::meta_driver::SuggestEdit {
+                            module: None,
+                            span: rspan,
+                            replacement: s.clone(),
+                            description: "suggested edit".to_string(),
+                            verified: None,
+                        }),
+                        _ => None,
+                    }
+                };
+                let (mut sev, code, sp, msg, target_sym_opt, code_flow, suggest_edit) = if let Some(MetaValue::Record { fields, .. }) = row.first() {
+                    let gs = |k: &str| {
+                        fields.iter().find(|(fk, _)| fk == k).and_then(|(_, v)| match v {
+                            MetaValue::String(s) | MetaValue::Symbol(s) | MetaValue::ModulePath(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                    };
+                    let flow = fields
+                        .iter()
+                        .find(|(fk, _)| fk == "code_flow")
+                        .map(|(_, v)| parse_flow(v))
+                        .unwrap_or_default();
+                    let sugg = fields
+                        .iter()
+                        .find(|(fk, _)| fk == "suggest_edit")
+                        .and_then(|(_, v)| parse_suggest(v));
+                    (
+                        gs("severity").unwrap_or_else(|| "Warning".into()),
+                        gs("code").unwrap_or_else(|| "meta-diag".into()),
+                        fields
+                            .iter()
+                            .find(|(fk, _)| fk == "span")
+                            .and_then(|(_, v)| match v {
+                                MetaValue::Span(l, c) => Some(ast::Span::new(*l, *c)),
+                                _ => None,
+                            })
+                            .unwrap_or(rspan),
+                        gs("message").unwrap_or_default(),
+                        fields.iter().find(|(fk, _)| fk == "target").and_then(|(_, v)| extract_target(v)),
+                        flow,
+                        sugg,
+                    )
+                } else {
+                    let gs = |idx: usize| {
+                        row.get(idx).and_then(|v| match v {
+                            MetaValue::String(s) | MetaValue::Symbol(s) | MetaValue::ModulePath(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                    };
+                    (
+                        gs(0).unwrap_or_else(|| "Warning".into()),
+                        gs(1).unwrap_or_else(|| "meta-diag".into()),
+                        row.get(2)
+                            .and_then(|v| match v {
+                                MetaValue::Span(l, c) => Some(ast::Span::new(*l, *c)),
+                                _ => None,
+                            })
+                            .unwrap_or(rspan),
+                        gs(3).unwrap_or_default(),
+                        row.get(7).and_then(extract_target),
+                        row.get(5).map(parse_flow).unwrap_or_default(),
+                        row.get(6).and_then(parse_suggest),
+                    )
+                };
+                let target_mod = target_sym_opt
+                    .as_deref()
+                    .and_then(module_from_target)
+                    .unwrap_or_else(|| {
+                        if scx.module_owners.get(rmod) == Some(&scx.root_package) {
+                            rmod.to_string()
+                        } else {
+                            scx.entry_modules
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| rmod.to_string())
+                        }
+                    });
+                if has_rule_prov {
+                    let derive_ok = is_derive_authorized(
+                        rmod,
+                        rscoped,
+                        &target_mod,
+                        target_sym_opt.as_deref(),
+                        None,
+                    );
+                    self.authorize_meta_sink_write(
+                        scx,
+                        active_uses,
+                        "compiler/Diagnostic",
+                        rmod,
+                        rname,
+                        derive_ok,
+                        is_world,
+                        &target_mod,
+                        None,
+                        sp,
+                    )?;
+                }
+                // Match AllowLint / DenyLint target against global (`None`), target module,
+                // target symbol, short symbol name, or enclosing declaration covering `sp`.
+                let mut lint_targets: Vec<String> = vec![target_mod.clone()];
+                if let Some(ts) = &target_sym_opt {
+                    lint_targets.push(ts.clone());
+                    if let Some((_, short)) = ts.rsplit_once('.') {
+                        lint_targets.push(short.to_string());
+                    }
+                } else {
+                    for (mn, flat) in &self.meta_state.source_decls_snap {
+                        if mn != &target_mod {
+                            continue;
+                        }
+                        for (_, d) in flat {
+                            let (dn, (start_line, end_line)) = Self::decl_name_and_line_range(d);
+                            if !dn.is_empty() && sp.line() >= start_line && sp.line() <= end_line {
+                                lint_targets.push(format!("{mn}.{dn}"));
+                                lint_targets.push(dn.to_string());
+                            }
+                        }
+                    }
+                }
+                let is_allowed = self.meta_state.allow_lints.contains(&(code.clone(), None))
+                    || lint_targets
+                        .iter()
+                        .any(|lt| self.meta_state.allow_lints.contains(&(code.clone(), Some(lt.clone()))));
+                if is_allowed {
+                    continue;
+                }
+                let is_denied = self.meta_state.deny_lints.contains(&(code.clone(), None))
+                    || lint_targets
+                        .iter()
+                        .any(|lt| self.meta_state.deny_lints.contains(&(code.clone(), Some(lt.clone()))));
+                if is_denied {
+                    sev = "Error".into();
+                }
+                let rec = crate::meta_driver::MetaDiagnosticRecord {
+                    severity: sev.clone(),
+                    code: code.clone(),
+                    module: target_mod.clone(),
+                    span: sp,
+                    message: msg.clone(),
+                    notes: Vec::new(),
+                    target: target_sym_opt.clone(),
+                    derivation: Some(rid as u32),
+                    code_flow,
+                    suggest_edit,
+                };
+                self.meta_state.meta_diagnostics.push(rec.clone());
+                if let Some(ref cap) = scx.captured_meta_diagnostics {
+                    if let Ok(mut guard) = cap.lock() {
+                        guard.push(rec.clone());
+                    }
+                }
+                report.meta_diagnostics.push(rec);
+                self.diags.push(Diagnostic {
+                    code: "meta-lint",
+                    message: format!("[{code}] {msg}"),
+                    span: sp,
+                    informational: sev == "Info" || sev == "Hint",
+                });
+                if sev == "Error" && first_error_diag.is_none() {
+                    first_error_diag = Some((sp, format!("E-META-DIAGNOSTIC [{code}]: {msg}")));
+                }
+            }
+            if let Some((err_sp, err_msg)) = first_error_diag {
+                return Err(Error::at(err_sp, err_msg));
+            }
+        }
+
+        // 5. compiler/Artifact (`build/artifacts/<rel_path>` confinement + Const conflict check)
+        if let Some(tid) = engine.registry.id_of("compiler/Artifact") {
+            let mut artifact_rows: Vec<(usize, String, String, String, ast::Span, bool)> = Vec::new();
+            for (rid, row) in engine.table_rows_decoded(tid).into_iter().enumerate() {
+                if let Some(MetaValue::Record { fields }) = row.first() {
+                    let rel = fields
+                        .iter()
+                        .find(|(k, _)| k == "rel_path")
+                        .and_then(|(_, v)| v.as_str_like())
+                        .unwrap_or("")
+                        .to_string();
+                    let content = fields
+                        .iter()
+                        .find(|(k, _)| k == "content")
+                        .and_then(|(_, v)| match v {
+                            MetaValue::String(s) => Some(s.clone()),
+                            MetaValue::Bytes(bs) => Some(String::from_utf8_lossy(bs).to_string()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    let fmt = fields
+                        .iter()
+                        .find(|(k, _)| k == "format")
+                        .and_then(|(_, v)| v.as_str_like())
+                        .unwrap_or("text")
+                        .to_string();
+                    let sp = fields
+                        .iter()
+                        .find(|(k, _)| k == "span")
+                        .and_then(|(_, v)| match v {
+                            MetaValue::Span(l, c) => Some(ast::Span::new(*l, *c)),
+                            _ => None,
+                        })
+                        .unwrap_or(fallback_span);
+                    artifact_rows.push((rid, rel, content, fmt, sp, false));
+                } else {
+                    let rel = row.first().and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                    let content = match row.get(1) {
+                        Some(MetaValue::String(s)) => s.clone(),
+                        Some(MetaValue::Bytes(bs)) => String::from_utf8_lossy(bs).to_string(),
+                        _ => String::new(),
+                    };
+                    let fmt = row.get(2).and_then(|v| v.as_str_like()).unwrap_or("text").to_string();
+                    let sp = match row.get(3) {
+                        Some(MetaValue::Span(l, c)) => ast::Span::new(*l, *c),
+                        _ => fallback_span,
+                    };
+                    artifact_rows.push((rid, rel, content, fmt, sp, false));
+                }
+            }
+            if let Some(lat) = engine.lattices.get(&tid) {
+                for kid in 0..lat.key_count() {
+                    let rel = lat
+                        .keys_table
+                        .row(kid)
+                        .first()
+                        .and_then(|&w| engine.interner.resolve_value(w))
+                        .and_then(|v| v.as_str_like())
+                        .unwrap_or("")
+                        .to_string();
+                    let val = lat.get_by_key_id(&engine.interner, kid);
+                    let (content, fmt, sp) = match &val {
+                        MetaValue::Record { fields } => (
+                            fields
+                                .iter()
+                                .find(|(k, _)| k == "content")
+                                .and_then(|(_, v)| match v {
+                                    MetaValue::String(s) => Some(s.clone()),
+                                    MetaValue::Bytes(bs) => Some(String::from_utf8_lossy(bs).to_string()),
+                                    _ => None,
+                                })
+                                .unwrap_or_default(),
+                            fields
+                                .iter()
+                                .find(|(k, _)| k == "format")
+                                .and_then(|(_, v)| v.as_str_like())
+                                .unwrap_or("text")
+                                .to_string(),
+                            fields
+                                .iter()
+                                .find(|(k, _)| k == "span")
+                                .and_then(|(_, v)| match v {
+                                    MetaValue::Span(l, c) => Some(ast::Span::new(*l, *c)),
+                                    _ => None,
+                                })
+                                .unwrap_or(fallback_span),
+                        ),
+                        MetaValue::String(s) => (s.clone(), "text".to_string(), fallback_span),
+                        MetaValue::Bytes(bs) => {
+                            (String::from_utf8_lossy(bs).to_string(), "bytes".to_string(), fallback_span)
+                        }
+                        _ => (String::new(), "text".to_string(), fallback_span),
+                    };
+                    artifact_rows.push((kid, rel, content, fmt, sp, true));
+                }
+            }
+            for (rid, rel_path, content, format, sp, is_lat) in artifact_rows {
+                if rel_path.is_empty() {
+                    continue;
+                }
+                let row_hash = meta_hash_64(format!("Artifact:{rel_path}:{content}").as_bytes());
+                if !self.meta_state.emitted_sink_keys.insert(row_hash) {
+                    continue;
+                }
+                let (has_rule_prov, rmod, rname, _rscoped, rspan, is_world) = if is_lat {
+                    if let Some(entry) = engine.provenance.lattice_entries.get(&(tid, rid as u32)) {
+                        if let Some(r) = active_rules.get(entry.rule_id as usize) {
+                            let is_w = compiled_rules
+                                .get(entry.rule_id as usize)
+                                .is_some_and(|cr| cr.step == crate::meta_tables::TableStep::Step4World);
+                            (true, r.module.as_str(), r.name.as_str(), r.scoped, r.span, is_w)
+                        } else {
+                            (false, fallback_mod, "<fact>", false, fallback_span, false)
+                        }
+                    } else {
+                        (false, fallback_mod, "<fact>", false, fallback_span, false)
+                    }
+                } else {
+                    resolve_row_owner(engine, tid, rid)
+                };
+                let eff_sp = if sp.line() > 0 { sp } else { rspan };
+                crate::pkg::validate_artifact_rel_path(&rel_path)?;
+                if has_rule_prov {
+                    self.authorize_meta_sink_write(
+                        scx,
+                        active_uses,
+                        "compiler/Artifact",
+                        rmod,
+                        rname,
+                        false,
+                        is_world,
+                        rmod,
+                        Some(&rel_path),
+                        eff_sp,
+                    )?;
+                }
+                if let Some(prev) = self
+                    .meta_state
+                    .meta_artifacts
+                    .iter()
+                    .find(|a| a.rel_path == rel_path)
+                {
+                    if prev.content != content {
+                        return Err(Error::at(
+                            eff_sp,
+                            format!(
+                                "E-META-CONFLICT: conflicting `compiler/Artifact` writes for `{rel_path}`"
+                            ),
+                        ));
+                    }
+                    continue;
+                }
+                let rec = crate::meta_driver::MetaArtifactRecord {
+                    module: rmod.to_string(),
+                    rel_path,
+                    content,
+                    format,
+                    derivation: Some(rid as u32),
+                };
+                self.meta_state.meta_artifacts.push(rec.clone());
+                report.meta_artifacts.push(rec);
+            }
+        }
+
+        // 6. compiler/OptHint -> Core `FnDef.hints` (`Inline`, `NoInline`, `Cold`, `Specialize`, `Unroll`)
+        if let Some(tid) = engine.registry.id_of("compiler/OptHint") {
+            let rows = engine.table_rows_decoded(tid);
+            for (rid, row) in rows.into_iter().enumerate() {
+                let row_hash = meta_hash_64(format!("OptHint:{row:?}").as_bytes());
+                if !self.meta_state.emitted_sink_keys.insert(row_hash) {
+                    continue;
+                }
+                let (has_rule_prov, rmod, rname, _rscoped, rspan, is_world) =
+                    resolve_row_owner(engine, tid, rid);
+                let target_fn = row
+                    .first()
+                    .and_then(|v| v.as_str_like())
+                    .unwrap_or("")
+                    .to_string();
+                if target_fn.is_empty() {
+                    continue;
+                }
+                let (hint_kind, payload) = match row.get(1) {
+                    Some(MetaValue::Adt { ctor, fields, .. }) => {
+                        let p = fields
+                            .first()
+                            .map(|f| match f {
+                                MetaValue::Nat(n) => n.to_string(),
+                                MetaValue::Int(i) => i.to_string(),
+                                _ => f.as_str_like().unwrap_or("").to_string(),
+                            })
+                            .unwrap_or_default();
+                        (ctor.clone(), p)
+                    }
+                    Some(MetaValue::Record { fields }) => (
+                        fields
+                            .iter()
+                            .find(|(k, _)| k == "kind" || k == "hint")
+                            .and_then(|(_, v)| v.as_str_like())
+                            .unwrap_or("")
+                            .to_string(),
+                        fields
+                            .iter()
+                            .find(|(k, _)| k == "payload" || k == "depth" || k == "count")
+                            .and_then(|(_, v)| match v {
+                                MetaValue::Nat(n) => Some(n.to_string()),
+                                MetaValue::Int(i) => Some(i.to_string()),
+                                _ => v.as_str_like().map(str::to_string),
+                            })
+                            .unwrap_or_default(),
+                    ),
+                    Some(v) => (v.as_str_like().unwrap_or("").to_string(), String::new()),
+                    None => continue,
+                };
+                let sp = match row.get(2) {
+                    Some(MetaValue::Span(l, c)) => ast::Span::new(*l, *c),
+                    _ => rspan,
+                };
+                let target_mod = module_from_target(&target_fn).unwrap_or_else(|| rmod.to_string());
+                if has_rule_prov {
+                    self.authorize_meta_sink_write(
+                        scx,
+                        active_uses,
+                        "compiler/OptHint",
+                        rmod,
+                        rname,
+                        false,
+                        is_world,
+                        &target_mod,
+                        None,
+                        sp,
+                    )?;
+                }
+                self.apply_opt_hint_to_core_fns(&target_fn, rmod, &hint_kind, &payload);
+                let rec = crate::meta_driver::AppliedOptHint {
+                    fn_name: target_fn,
+                    hint: hint_kind,
+                    payload,
+                    module: target_mod,
+                };
+                self.meta_state.opt_hints.push(rec.clone());
+                report.opt_hints_applied.push(rec);
+            }
+        }
+
+        // 7. compiler/OpenVariant -> dynamic open-variant constructor registration
+        if let Some(tid) = engine.registry.id_of("compiler/OpenVariant") {
+            let rows = engine.table_rows_decoded(tid);
+            for (rid, row) in rows.into_iter().enumerate() {
+                let row_hash = meta_hash_64(format!("OpenVariant:{row:?}").as_bytes());
+                if !self.meta_state.emitted_sink_keys.insert(row_hash) {
+                    continue;
+                }
+                let (has_rule_prov, rmod, rname, _rscoped, rspan, is_world) =
+                    resolve_row_owner(engine, tid, rid);
+                let open_type = row.first().and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                let ctor_name = row.get(1).and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                if open_type.is_empty() || ctor_name.is_empty() {
+                    continue;
+                }
+                let owner_mod = row
+                    .get(3)
+                    .and_then(|v| v.as_str_like())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(rmod)
+                    .to_string();
+                let sp = match row.get(4) {
+                    Some(MetaValue::Span(l, c)) => ast::Span::new(*l, *c),
+                    _ => rspan,
+                };
+                if has_rule_prov {
+                    self.authorize_meta_sink_write(
+                        scx,
+                        active_uses,
+                        "compiler/OpenVariant",
+                        rmod,
+                        rname,
+                        false,
+                        is_world,
+                        &owner_mod,
+                        Some(&open_type),
+                        sp,
+                    )?;
+                }
+                // Resolve the open type by qualified identity only. Picking a same-named
+                // type out of another module would extend the wrong declaration.
+                let Some(tk) = self.known_type(&open_type).cloned() else {
+                    return Err(Error::at(
+                        sp,
+                        format!("E-OPEN-NOT-OPEN: `compiler/OpenVariant` targets unknown type `{open_type}`"),
+                    ));
+                };
+                let Some(&scope) = self.open_type_scopes.get(&tk.identity) else {
+                    return Err(Error::at(
+                        sp,
+                        format!(
+                            "E-OPEN-NOT-OPEN: `{}` is not an `open data` type",
+                            tk.name
+                        ),
+                    ));
+                };
+                if scope == ast::OpenScope::Local && owner_mod != tk.module {
+                    return Err(Error::at(
+                        sp,
+                        format!(
+                            "E-OPEN-SEALED-PACKAGE: `{}` has `scope = local` and cannot be extended outside `{}`",
+                            tk.name, tk.module
+                        ),
+                    ));
+                }
+                if scope == ast::OpenScope::Package
+                    && !self.same_owning_package(Some(scx), &owner_mod, &tk.module)
+                {
+                    let owning_pkg = scx
+                        .module_owners
+                        .get(&tk.module)
+                        .cloned()
+                        .unwrap_or_else(|| tk.module.clone());
+                    return Err(Error::at(
+                        sp,
+                        format!(
+                            "E-OPEN-SEALED-PACKAGE: `{}` has `scope = package` and is already sealed outside `{}`",
+                            tk.name, owning_pkg
+                        ),
+                    ));
+                }
+                if tk.ctors.iter().any(|(cn, _)| cn == &ctor_name)
+                    || self
+                        .meta_open_variants
+                        .values()
+                        .flatten()
+                        .any(|ov| ov.type_identity == tk.identity && ov.ctor_name == ctor_name)
+                {
+                    return Err(Error::at(
+                        sp,
+                        format!(
+                            "E-META-CONFLICT: duplicate constructor `{ctor_name}` for open data `{}`",
+                            tk.name
+                        ),
+                    ));
+                }
+                let arg_ty_strs: Vec<String> = match row.get(2) {
+                    Some(MetaValue::List(xs)) => xs
+                        .iter()
+                        .filter_map(|x| x.as_str_like().map(str::to_string))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let mut field_tys = Vec::with_capacity(arg_ty_strs.len());
+                for ts in &arg_ty_strs {
+                    // A misspelled or unresolvable field type must not silently become
+                    // `Int`: the constructor would then have a different type than the
+                    // rule asked for.
+                    let parsed = crate::parser::parse_type(ts, &Default::default()).map_err(|e| {
+                        Error::at(
+                            sp,
+                            format!("E-OPEN-FIELD-TYPE: `compiler/OpenVariant` field type `{ts}` does not parse: {e}"),
+                        )
+                    })?;
+                    let t = self.conv_type(&parsed, &[]).map_err(|e| {
+                        Error::at(
+                            sp,
+                            format!("E-OPEN-FIELD-TYPE: `compiler/OpenVariant` field type `{ts}` does not resolve: {}", e.message),
+                        )
+                    })?;
+                    field_tys.push(t);
+                }
+                let field_erased: Vec<bool> = field_tys.iter().map(|t| erased_ty(t)).collect();
+                let runtime_arity = field_erased.iter().filter(|e| !**e).count();
+                let mut scheme_ty = Ty::Adt(tk.identity.clone().into(), Vec::new());
+                for t in field_tys.iter().rev() {
+                    scheme_ty = Ty::fun_mult(t.clone(), default_mult(t), EffRow::pure(), scheme_ty);
+                }
+                let scheme = Scheme::mono(scheme_ty);
+                let tag = match scope {
+                    ast::OpenScope::World => {
+                        let base: usize = self.meta_open_variants.values().map(Vec::len).sum();
+                        0x4000_0000usize + base
+                    }
+                    ast::OpenScope::Package | ast::OpenScope::Local => tk.ctors.len(),
+                };
+                let field_binders: Vec<String> = (0..field_tys.len()).map(|i| format!("$f{i}")).collect();
+                self.add_value(
+                    ValueInfo {
+                        module: owner_mod.clone(),
+                        name: ctor_name.clone(),
+                        scheme: Arc::new(scheme),
+                        kind: ValueKind::Ctor {
+                            tag,
+                            arity: field_tys.len(),
+                            runtime_arity,
+                            field_binders,
+                            field_tys: field_tys.clone(),
+                            field_erased: field_erased.clone(),
+                            ty_params: Vec::new(),
+                            local_idx: Vec::new(),
+                            res_args: Vec::new(),
+                            refine: None,
+                        },
+                    },
+                    sp,
+                )?;
+                self.data_family_ctor_modules
+                    .insert((tk.identity.clone(), ctor_name.clone()), owner_mod.clone());
+                if let Some(list) = self.types.get_mut(&tk.name) {
+                    for entry in list.iter_mut() {
+                        if entry.identity == tk.identity {
+                            entry.ctors.push((ctor_name.clone(), tag));
+                        }
+                    }
+                }
+                self.meta_open_variants
+                    .entry(owner_mod.clone())
+                    .or_default()
+                    .push(crate::interface::OpenVariantExport {
+                        type_identity: tk.identity.clone(),
+                        ctor_name: ctor_name.clone(),
+                        ctor_symbol: format!("{owner_mod}.{ctor_name}"),
+                        tag_hint: if scope == ast::OpenScope::World {
+                            u64::MAX
+                        } else {
+                            tag as u64
+                        },
+                        fields: arg_ty_strs.clone(),
+                        resolved: None,
+                    });
+                let ctor_gid = fn_id(&owner_mod, &ctor_name);
+                if !self.fns.iter().any(|f| f.id == ctor_gid) {
+                    let classes: Vec<Class> = field_tys
+                        .iter()
+                        .zip(&field_erased)
+                        .filter(|(_, e)| !**e)
+                        .map(|(t, _)| crate::repr::repr_of(t, &[], self, &mut |_| {}))
+                        .collect();
+                    self.fns.push(FnDef {
+                        id: ctor_gid,
+                        params: (0..runtime_arity).map(|i| format!("f{i}")).collect(),
+                        body: crate::core::Core::Unit,
+                        prim: None,
+                        ctor: Some((tag, runtime_arity)),
+                        hints: crate::core::FnHints::default(),
+                        meta: crate::core::FnMeta::default(),
+                        repr: crate::core::UnitRepr {
+                            tparams: 0,
+                            params: classes.clone(),
+                            fields: classes,
+                            data: Some(tk.identity.clone()),
+                            result: Some(Class::Obj),
+                            dictionary_values: Vec::new(),
+                            ..Default::default()
+                        },
+                    });
+                }
+            }
+        }
+
+        // 8. compiler/RewriteRule -> simp_lemmas + optimizer RewriteRules anchored to a
+        //    kernel-checked lemma's own scheme. The row's `lhs`/`rhs` strings are only a
+        //    restatement of that scheme; they never build a rule of their own.
+        if let Some(tid) = engine.registry.id_of("compiler/RewriteRule") {
+            let rows = engine.table_rows_decoded(tid);
+            for (rid, row) in rows.into_iter().enumerate() {
+                let row_hash = meta_hash_64(format!("RewriteRule:{row:?}").as_bytes());
+                if !self.meta_state.emitted_sink_keys.insert(row_hash) {
+                    continue;
+                }
+                let (has_rule_prov, rmod, rname, _rscoped, rspan, is_world) =
+                    resolve_row_owner(engine, tid, rid);
+                let rule_name = row.first().and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                let lemma_sym = row.get(1).and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                let lhs_str = row.get(2).and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                let rhs_str = row.get(3).and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                let side_conds: Vec<String> = match row.get(4) {
+                    Some(MetaValue::List(xs)) => xs.iter().filter_map(|x| x.as_str_like().map(str::to_string)).collect(),
+                    _ => Vec::new(),
+                };
+                let dir = row.get(5).and_then(|v| v.as_str_like()).unwrap_or("Forward").to_string();
+                let reverse = matches!(dir.as_str(), "Backward" | "Reverse" | "backward" | "reverse");
+                let cost_delta = match row.get(6) {
+                    Some(MetaValue::Int(i)) => *i as i64,
+                    Some(MetaValue::Nat(n)) => *n as i64,
+                    _ => -1,
+                };
+                let consumers = row.get(8).and_then(|v| v.as_str_like()).unwrap_or("Both").to_string();
+                let sp = match row.get(9) {
+                    Some(MetaValue::Span(l, c)) => ast::Span::new(*l, *c),
+                    _ => rspan,
+                };
+                if rule_name.is_empty() || lemma_sym.is_empty() {
+                    continue;
+                }
+                // A lemma is identified by its fully qualified `Module.name` and must be a
+                // kernel-checked proof. Exactly one may answer to the name; a signature
+                // law (an axiom of the signature) and an ambiguous name both refuse.
+                let norm_lemma = lemma_sym.replace('/', ".");
+                let mut found = Vec::new();
+                for (pm, pn) in &self.checked_proofs {
+                    if format!("{pm}.{pn}") == norm_lemma {
+                        if let Some(sc) = self.top_schemes.get(&(pm.clone(), pn.clone())) {
+                            found.push((pm.clone(), (**sc).clone()));
+                        }
+                    }
+                }
+                if found.len() > 1 {
+                    return Err(Error::at(
+                        sp,
+                        format!(
+                            "E-REWRITE-UNVERIFIED: `compiler/RewriteRule` `{rule_name}` cites `{lemma_sym}`, which names more than one kernel-checked lemma"
+                        ),
+                    ));
+                }
+                let (lemma_module, lemma_scheme) = match found.into_iter().next() {
+                    Some((m, sc)) => (m, Some(sc)),
+                    None => (String::new(), None),
+                };
+                let Some(lemma_scheme) = lemma_scheme else {
+                    return Err(Error::at(
+                        sp,
+                        format!(
+                            "E-REWRITE-UNVERIFIED: `compiler/RewriteRule` `{rule_name}` cites `{lemma_sym}`, which is not a fully qualified, kernel-checked lemma in `meta/proofs`"
+                        ),
+                    ));
+                };
+                // The row's textual sides may restate the lemma's equation, but they may
+                // not contradict it: a rule whose `lhs`/`rhs` disagree with the checked
+                // scheme would rewrite by an unproved equation.
+                let lemma_sides = Self::extract_law_eq_sides(&lemma_scheme.ty);
+                if !lhs_str.trim().is_empty() || !rhs_str.trim().is_empty() {
+                    let sides = lemma_sides.clone();
+                    let agrees = sides.as_ref().is_some_and(|(sl, sr)| {
+                        let (sl, sr) = if reverse { (sr, sl) } else { (sl, sr) };
+                        Self::law_side_text_eq(&lhs_str, sl) && Self::law_side_text_eq(&rhs_str, sr)
+                    });
+                    if !agrees {
+                        return Err(Error::at(
+                            sp,
+                            format!(
+                                "E-REWRITE-UNVERIFIED: `compiler/RewriteRule` `{rule_name}` states `{lhs_str} == {rhs_str}`, which is not the checked equation of `{lemma_sym}` ({})",
+                                sides.as_ref().map(|(a, b)| format!("`{a} == {b}`")).unwrap_or_else(|| "not an equality".to_string())
+                            ),
+                        ));
+                    }
+                }
+                // The rule is program-global, so its capability is authorized against every
+                // module named by a global head in its pattern (and the lemma's own module).
+                if has_rule_prov {
+                    let mut pattern_heads = Vec::new();
+                    let mut bound = HashSet::new();
+                    Self::collect_scheme_binders(&lemma_scheme.ty, &mut bound);
+                    if let Some((lhs_it, _)) = Self::extract_law_eq_iterms(&lemma_scheme.ty) {
+                        let mut seen = HashSet::new();
+                        self.collect_iterm_globals(&lhs_it, &lemma_module, &bound, &mut seen, &mut pattern_heads);
+                    }
+                    pattern_heads.push(lemma_module.clone());
+                    for head_mod in pattern_heads {
+                        self.authorize_meta_sink_write(
+                            scx,
+                            active_uses,
+                            "compiler/RewriteRule",
+                            rmod,
+                            rname,
+                            false,
+                            is_world,
+                            &head_mod,
+                            Some(&rule_name),
+                            sp,
+                        )?;
+                    }
+                }
+                let target_mod = lemma_module.clone();
+                if matches!(consumers.as_str(), "SimpOnly" | "Simp" | "Both") {
+                    if let Some(mut rule) = self.scheme_to_simp_lemma(&lemma_scheme) {
+                        if reverse {
+                            if let crate::simp::LemmaRule::Eq { lhs, rhs, .. } = &mut rule {
+                                std::mem::swap(lhs, rhs);
+                            }
+                        }
+                        self.simp_lemmas
+                            .entry(target_mod.clone())
+                            .or_default()
+                            .push(rule);
+                    }
+                }
+                if matches!(consumers.as_str(), "OptimizerOnly" | "Optimizer" | "Both") && cost_delta < 0 {
+                    if let Some(rr) = self.build_optimizer_rewrite_from_scheme(
+                        &rule_name,
+                        &target_mod,
+                        &lemma_scheme.ty,
+                        reverse,
+                        true,
+                        &side_conds,
+                        sp,
+                    ) {
+                        self.pending_law_rewrites.push(rr);
+                    }
+                }
+            }
+        }
+
+        // 9. compiler/ProofObligation -> bv_decide / SMT / simp / induction tactic dispatch
+        if let Some(tid) = engine.registry.id_of("compiler/ProofObligation") {
+            let rows = engine.table_rows_decoded(tid);
+            for (rid, row) in rows.into_iter().enumerate() {
+                let row_hash = meta_hash_64(format!("ProofObligation:{row:?}").as_bytes());
+                if !self.meta_state.emitted_sink_keys.insert(row_hash) {
+                    continue;
+                }
+                let (has_rule_prov, rmod, rname, _rscoped, rspan, is_world) =
+                    resolve_row_owner(engine, tid, rid);
+                let target = row.first().and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                let ob_name = row.get(1).and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                let prop_str = row.get(2).and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                let tactic = row
+                    .get(3)
+                    .and_then(|v| v.as_str_like())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("decide")
+                    .to_string();
+                let sp = match row.get(4) {
+                    Some(MetaValue::Span(l, c)) => ast::Span::new(*l, *c),
+                    _ => rspan,
+                };
+                if ob_name.is_empty() || prop_str.is_empty() {
+                    continue;
+                }
+                let target_mod = module_from_target(&target).unwrap_or_else(|| rmod.to_string());
+                if has_rule_prov {
+                    self.authorize_meta_sink_write(
+                        scx,
+                        active_uses,
+                        "compiler/ProofObligation",
+                        rmod,
+                        rname,
+                        false,
+                        is_world,
+                        &target_mod,
+                        Some(&ob_name),
+                        sp,
+                    )?;
+                }
+                let target_fix = scx.fixities.get(&target_mod).cloned().unwrap_or_default();
+                let ast_prop = crate::parser::parse_type(&prop_str, &target_fix).map_err(|e| {
+                    Error::at(
+                        sp,
+                        format!("E-META-PROOF-FAILED: `{ob_name}` invalid proposition `{prop_str}`: {e}"),
+                    )
+                })?;
+                let mut vars = Vec::new();
+                if let ast::Type::Forall(bs, _, _) = &ast_prop {
+                    for b in bs {
+                        vars.push(b.name.text.clone());
+                    }
+                }
+                let pterm = self.conv_prop(&ast_prop, &vars).map_err(|e| {
+                    Error::at(
+                        sp,
+                        format!("E-META-PROOF-FAILED: `{ob_name}` elaboration failed: {e}"),
+                    )
+                })?;
+                let prev_mod = self.current_module.clone();
+                self.current_module = target_mod.clone();
+                let proof_res = self.search_proof(
+                    &Env::default(),
+                    &[ast::Term::Str(tactic.clone(), sp)],
+                    &pterm,
+                    sp,
+                );
+                self.current_module = prev_mod;
+                match proof_res {
+                    Ok(_) => {
+                        self.checked_proofs.insert((target_mod, ob_name));
+                    }
+                    Err(e) => {
+                        return Err(Error::at(
+                            sp,
+                            format!("E-META-PROOF-FAILED: `{ob_name}` ({tactic}) failed: {e}"),
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 10. compiler/Test -> generated & guard-mutation test rows
+        if let Some(tid) = engine.registry.id_of("compiler/Test") {
+            let rows = engine.table_rows_decoded(tid);
+            for (rid, row) in rows.into_iter().enumerate() {
+                let row_hash = meta_hash_64(format!("Test:{row:?}").as_bytes());
+                if !self.meta_state.emitted_sink_keys.insert(row_hash) {
+                    continue;
+                }
+                let (_has_rule_prov, rmod, _rname, _rscoped, rspan, _is_world) =
+                    resolve_row_owner(engine, tid, rid);
+                let test_name = row.first().and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                let fn_sym = row.get(1).and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                let kind = row.get(2).and_then(|v| v.as_str_like()).unwrap_or("Unit").to_string();
+                let sp = match row.get(5) {
+                    Some(MetaValue::Span(l, c)) => ast::Span::new(*l, *c),
+                    _ => rspan,
+                };
+                if test_name.is_empty() {
+                    continue;
+                }
+                if kind == "NegativeMutation" || kind == "GuardMutation" {
+                    if fn_sym.is_empty() {
+                        return Err(Error::at(
+                            sp,
+                            format!("E-META-TEST-FAILED: negative `compiler/Test` `{test_name}` has empty target symbol (in `{rmod}`)"),
+                        ));
+                    }
+                    self.pending_negative_tests
+                        .push((test_name, fn_sym, kind, sp));
+                } else {
+                    // A `Unit`/`Property` row has no consumer yet. Accepting it silently
+                    // would let a generated test "pass" because it never ran.
+                    return Err(Error::at(
+                        sp,
+                        format!(
+                            "E-META-UNSUPPORTED-SINK: `compiler/Test` `{test_name}` has kind `{kind}`, which no consumer executes yet (only `NegativeMutation`/`GuardMutation` run)"
+                        ),
+                    ));
+                }
+            }
+        }
+
+        Ok(injected_any)
+    }
+
+    fn meta_state_has_materialize_for(c: &Checker, canonical_name: &str) -> bool {
+        let short = canonical_name.rsplit('/').next().unwrap_or(canonical_name);
+        c.meta_state.tables.iter().any(|(_, attrs, name, _, _)| {
+            (name.text == canonical_name || name.text == short)
+                && attrs.iter().any(|a| a.name() == "materialize")
+        })
+    }
+
+    fn extract_law_eq_sides(ty: &Ty) -> Option<(String, String)> {
+        let mut cur = ty;
+        loop {
+            match cur {
+                Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } | Ty::Qual(_, cod) => cur = cod,
+                Ty::Forall(sc) => cur = &sc.ty,
+                Ty::Prp(p) => {
+                    let mut pcur: &PTerm = p;
+                    loop {
+                        match pcur {
+                            PTerm::Forall(_, _, b) | PTerm::Implies(_, b) => pcur = b,
+                            PTerm::Eq(a, b) | PTerm::Cmp(crate::types::IdxCmp::Eq, a, b) => {
+                                return Some((format!("{a}"), format!("{b}")));
+                            }
+                            _ => return None,
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// The `lhs`/`rhs` index terms of a lemma's equation, when its conclusion is one.
+    fn extract_law_eq_iterms(ty: &Ty) -> Option<(&ITerm, &ITerm)> {
+        let mut cur = ty;
+        loop {
+            match cur {
+                Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } | Ty::Qual(_, cod) => cur = cod,
+                Ty::Forall(sc) => cur = &sc.ty,
+                Ty::Prp(p) => {
+                    let mut pcur: &PTerm = p;
+                    loop {
+                        match pcur {
+                            PTerm::Forall(_, _, b) | PTerm::Implies(_, b) => pcur = b,
+                            PTerm::Eq(a, b) | PTerm::Cmp(crate::types::IdxCmp::Eq, a, b) => {
+                                return Some((a.as_ref(), b.as_ref()));
+                            }
+                            _ => return None,
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// Every module named by a global head inside a pattern term, qualified exactly as
+    /// `iterm_to_core` will qualify it, so the authorized module is the rewritten one.
+    fn collect_iterm_globals(
+        &self,
+        it: &ITerm,
+        default_module: &str,
+        bound_vars: &HashSet<String>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<String>,
+    ) {
+        let mut push = |name: &str| {
+            let qualified = self.qualify_rewrite_global(name, default_module);
+            let mod_name = qualified
+                .rsplit_once('.')
+                .map(|(m, _)| m.to_string())
+                .unwrap_or_else(|| default_module.to_string());
+            if seen.insert(mod_name.clone()) {
+                out.push(mod_name);
+            }
+        };
+        match it {
+            ITerm::Fn(f) => push(f.as_str()),
+            ITerm::Var(v) => {
+                // A bare name that is not a binder is a global head in the lowering.
+                let n = v.as_str();
+                if !bound_vars.contains(n) && n != "True" && n != "False" {
+                    push(n);
+                }
+            }
+            ITerm::LocalValue(_) | ITerm::Evidence(_) | ITerm::Num(_) | ITerm::MVar(_) => {}
+            ITerm::Inst(call) => {
+                if let crate::types::IndexHead::Function(s) | crate::types::IndexHead::Dictionary(s) = &call.head {
+                    push(s.as_str());
+                }
+                for a in &call.arguments {
+                    if let crate::types::IndexArgument::Value { value, .. } = a {
+                        self.collect_iterm_globals(value, default_module, bound_vars, seen, out);
+                    }
+                }
+            }
+            ITerm::App(h, args) => {
+                self.collect_iterm_globals(h, default_module, bound_vars, seen, out);
+                for a in args {
+                    self.collect_iterm_globals(a, default_module, bound_vars, seen, out);
+                }
+            }
+            ITerm::Bin(_, a, b) => {
+                self.collect_iterm_globals(a, default_module, bound_vars, seen, out);
+                self.collect_iterm_globals(b, default_module, bound_vars, seen, out);
+            }
+            ITerm::Lam(_, b) | ITerm::Proj(b, _) | ITerm::Force(b) | ITerm::Delay(b) => {
+                self.collect_iterm_globals(b, default_module, bound_vars, seen, out)
+            }
+            ITerm::TyFamily(_, _) => {}
+            ITerm::Codata(_, fields) => {
+                for (_, v) in fields {
+                    self.collect_iterm_globals(v, default_module, bound_vars, seen, out);
+                }
+            }
+        }
+    }
+
+    /// Compare a rule row's written side with the lemma's rendered side. The two
+    /// spellings differ only in redundant parentheses, whitespace, module
+    /// qualification and explicit type/dictionary instantiation, so those are
+    /// normalized away; the remaining token sequence must be identical.
+    fn law_side_text_eq(written: &str, rendered: &str) -> bool {
+        fn strip_outer_parens(mut s: &str) -> &str {
+            loop {
+                s = s.trim();
+                if !(s.starts_with('(') && s.ends_with(')')) {
+                    return s;
+                }
+                let mut depth = 0usize;
+                let mut wraps = true;
+                for (i, ch) in s.char_indices() {
+                    match ch {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 && i + 1 < s.len() {
+                                wraps = false;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if wraps && depth == 0 {
+                    s = &s[1..s.len() - 1];
+                } else {
+                    return s;
+                }
+            }
+        }
+        fn tokens(src: &str) -> Vec<String> {
+            let s = strip_outer_parens(src);
+            let chars: Vec<char> = s.chars().collect();
+            let mut out: Vec<String> = Vec::new();
+            let mut cur = String::new();
+            let mut i = 0usize;
+            while i < chars.len() {
+                let c = chars[i];
+                if c == '@' {
+                    // `@(...)` / `@{...}`: an explicit instantiation group carries no
+                    // term structure the written side can spell.
+                    let mut j = i + 1;
+                    while j < chars.len() && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if j < chars.len() && (chars[j] == '(' || chars[j] == '{') {
+                        let close = if chars[j] == '(' { ')' } else { '}' };
+                        let mut depth = 0usize;
+                        while j < chars.len() {
+                            if chars[j] == '(' || chars[j] == '{' {
+                                depth += 1;
+                            } else if chars[j] == ')' || chars[j] == '}' {
+                                depth -= 1;
+                                if depth == 0 {
+                                    j += 1;
+                                    break;
+                                }
+                            }
+                            j += 1;
+                        }
+                        let _ = close;
+                        i = j;
+                        continue;
+                    }
+                }
+                if c.is_whitespace() || c == '(' || c == ')' || c == '{' || c == '}' {
+                    if !cur.is_empty() {
+                        out.push(std::mem::take(&mut cur));
+                    }
+                    i += 1;
+                    continue;
+                }
+                cur.push(c);
+                i += 1;
+            }
+            if !cur.is_empty() {
+                out.push(cur);
+            }
+            out.iter()
+                .map(|t| t.rsplit(['.', '/']).next().unwrap_or(t).to_string())
+                .collect()
+        }
+        tokens(written) == tokens(rendered)
+    }
+
+    fn collect_scheme_binders(ty: &Ty, out: &mut HashSet<String>) {
+        let mut cur = ty;
+        loop {
+            match cur {
+                Ty::Forall(sc) => {
+                    for p in &sc.params {
+                        out.insert(p.clone());
+                    }
+                    cur = &sc.ty;
+                }
+                Ty::Qual(_, cod) | Ty::Fun(_, _, _, cod) => cur = cod,
+                Ty::Pi { var, cod, .. } => {
+                    out.insert(var.to_string());
+                    cur = cod;
+                }
+                Ty::Prp(p) => {
+                    let mut pcur: &PTerm = p;
+                    loop {
+                        match pcur {
+                            PTerm::Forall(v, _, b) => {
+                                out.insert(v.clone());
+                                pcur = b;
+                            }
+                            PTerm::Implies(_, b) => pcur = b,
+                            _ => break,
+                        }
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
+
+    fn qualify_rewrite_global(&self, raw: &str, module: &str) -> String {
+        if raw.contains('.') {
+            raw.to_string()
+        } else if raw.contains('/') {
+            raw.replace('/', ".")
+        } else if self.qualified.contains_key(&(module.to_string(), raw.to_string())) {
+            format!("{module}.{raw}")
+        } else if let Some(vi) = self.values.get(raw).and_then(|vs| vs.first()) {
+            format!("{}.{}", vi.module, vi.name)
+        } else {
+            format!("{module}.{raw}")
+        }
+    }
+
+    fn core_node_count(c: &crate::core::Core) -> usize {
+        use crate::core::Core;
+        match c {
+            Core::App(f, args) => 1 + Self::core_node_count(f) + args.iter().map(Self::core_node_count).sum::<usize>(),
+            Core::Proj(b, _) => 1 + Self::core_node_count(b),
+            Core::If(cnd, t, e) => {
+                1 + Self::core_node_count(cnd)
+                    + Self::core_node_count(&t.body)
+                    + Self::core_node_count(&e.body)
+            }
+            Core::Let(_, _, v, b) => 1 + Self::core_node_count(v) + Self::core_node_count(b),
+            _ => 1,
+        }
+    }
+
+    fn parse_side_cond_list(
+        &self,
+        side_conds: &[String],
+        module: &str,
+        holes: &[LocalId],
+        hmap: &HashMap<String, LocalId>,
+    ) -> crate::core::RequireCond {
+        // A textual side condition is decided only in the form
+        // `<hole or integer> <comparison> <hole or integer>`; any other text
+        // is not statically decidable, so the rule refuses to fire.
+        fn refinement_cmp_from_text(
+            text: &str,
+            hmap: &HashMap<String, LocalId>,
+        ) -> crate::core::RequireCond {
+            use crate::core::{CmpOp, CondOperand, RequireCond};
+            let operand = |tok: &str| {
+                let tok = tok.trim();
+                hmap.get(tok)
+                    .map(|h| CondOperand::Hole(*h))
+                    .or_else(|| tok.parse::<i128>().ok().map(CondOperand::Int))
+            };
+            const OPS: [(&str, CmpOp); 6] = [
+                (">=", CmpOp::Ge),
+                ("<=", CmpOp::Le),
+                ("!=", CmpOp::Ne),
+                ("==", CmpOp::Eq),
+                (">", CmpOp::Gt),
+                ("<", CmpOp::Lt),
+            ];
+            for (sym, op) in OPS {
+                if let Some((l, r)) = text.split_once(sym) {
+                    return match (operand(l), operand(r)) {
+                        (Some(lhs), Some(rhs)) => RequireCond::RefinementCmp { op, lhs, rhs },
+                        _ => RequireCond::Unknown,
+                    };
+                }
+            }
+            RequireCond::Unknown
+        }
+        let mut conds: Vec<crate::core::RequireCond> = Vec::new();
+        for sc in side_conds {
+            let trimmed = sc.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(g) = trimmed.strip_prefix("guard:") {
+                let g = g.trim();
+                let (fn_part, arg_part) = if let Some((f, rest)) = g.split_once('(') {
+                    (f.trim(), rest.trim_end_matches(')').trim())
+                } else if let Some((f, rest)) = g.split_once(char::is_whitespace) {
+                    (f.trim(), rest.trim())
+                } else {
+                    (g, "")
+                };
+                let arg_holes: Vec<Option<LocalId>> = if arg_part.is_empty() {
+                    Vec::new()
+                } else {
+                    arg_part
+                        .split([',', ' '])
+                        .map(|a| a.trim())
+                        .filter(|a| !a.is_empty())
+                        .map(|a| hmap.get(a).copied())
+                        .collect()
+                };
+                conds.push(crate::core::RequireCond::GuardDominated {
+                    cond_fn: self.qualify_rewrite_global(fn_part, module),
+                    arg_holes,
+                    sense: true,
+                });
+            } else if let Some(r) = trimmed.strip_prefix("refine:") {
+                conds.push(refinement_cmp_from_text(r, hmap));
+            } else if let Some(rest) = trimmed.strip_prefix("effect_disjoint") {
+                let target_holes = if let Some(vars_str) = rest.strip_prefix(':') {
+                    vars_str
+                        .split(',')
+                        .filter_map(|v| hmap.get(v.trim()).copied())
+                        .collect()
+                } else {
+                    holes.to_vec()
+                };
+                conds.push(crate::core::RequireCond::EffectDisjoint {
+                    holes: target_holes,
+                });
+            } else {
+                conds.push(refinement_cmp_from_text(trimmed, hmap));
+            }
+        }
+        match conds.len() {
+            0 => crate::core::RequireCond::Always,
+            1 => conds.into_iter().next().unwrap(),
+            _ => crate::core::RequireCond::All(conds),
+        }
+    }
+
+    /// Every global head a pattern applies must be monomorphic. A polymorphic head
+    /// (`top_schemes` entry with a `forall`/`Pi` binder) would let an
+    /// instance-specific lemma fire at unrelated instantiations.
+    fn pattern_heads_are_monomorphic(checker: &Checker, pattern: &crate::core::Core, module: &str) -> bool {
+        fn walk(checker: &Checker, e: &crate::core::Core, module: &str) -> bool {
+            use crate::core::Core;
+            match e {
+                Core::Global(g, _) => {
+                    let full = g.0.as_ref();
+                    let key = full
+                        .rsplit_once('.')
+                        .map(|(m, n)| (m.to_string(), n.to_string()))
+                        .or_else(|| Some((module.to_string(), full.to_string())));
+                    let Some((m, n)) = key else { return true };
+                    let scheme = checker
+                        .top_schemes
+                        .get(&(m.clone(), n.clone()))
+                        .map(|s| (**s).clone())
+                        .or_else(|| checker.qualified.get(&(m.clone(), n.clone())).map(|vi| (*vi.scheme).clone()));
+                    match scheme {
+                        Some(sc) => {
+                            if !sc.params.is_empty()
+                                || !sc.val_params.is_empty()
+                                || matches!(sc.ty, Ty::Forall(_) | Ty::Pi { .. })
+                            {
+                                return false;
+                            }
+                            true
+                        }
+                        // An unrecorded head (a primitive, a foreign binding) carries no
+                        // type parameters of its own.
+                        None => true,
+                    }
+                }
+                Core::App(f, args) => walk(checker, f, module) && args.iter().all(|a| walk(checker, a, module)),
+                Core::Proj(b, _) | Core::Demand(b, _) => walk(checker, b, module),
+                Core::If(c, t, e) => walk(checker, c, module) && walk(checker, &t.body, module) && walk(checker, &e.body, module),
+                Core::Let(_, _, v, b) => walk(checker, v, module) && walk(checker, b, module),
+                _ => true,
+            }
+        }
+        walk(checker, pattern, module)
+    }
+
+    fn build_optimizer_rewrite_from_scheme(
+        &self,
+        name: &str,
+        module: &str,
+        scheme_ty: &Ty,
+        reverse: bool,
+        require_strict_decrease: bool,
+        extra_side_conds: &[String],
+        sp: ast::Span,
+    ) -> Option<crate::core::RewriteRule> {
+        use crate::core::Core;
+        use crate::types::{IdxCmp, IdxOp, IndexArgument, IndexHead};
+        let mut bound_vars: HashSet<String> = HashSet::new();
+        let mut preconds: Vec<&PTerm> = Vec::new();
+        let mut cur = scheme_ty;
+        let (lhs_it, rhs_it) = loop {
+            match cur {
+                Ty::Forall(sc) => {
+                    for p in &sc.params {
+                        bound_vars.insert(p.clone());
+                    }
+                    cur = &sc.ty;
+                }
+                Ty::Qual(_, cod) => cur = cod,
+                Ty::Fun(dom, mult, _, cod) => {
+                    if *mult == Mult::Zero {
+                        if let Ty::Prp(p) = &**dom {
+                            preconds.push(p);
+                        }
+                    }
+                    cur = cod;
+                }
+                Ty::Pi { var, dom, mult, cod, .. } => {
+                    bound_vars.insert(var.to_string());
+                    if *mult == Mult::Zero {
+                        if let Ty::Prp(p) = &**dom {
+                            preconds.push(p);
+                        }
+                    }
+                    cur = cod;
+                }
+                Ty::Prp(p) => {
+                    let mut pcur: &PTerm = p;
+                    break loop {
+                        match pcur {
+                            PTerm::Forall(v, _, b) => {
+                                bound_vars.insert(v.clone());
+                                pcur = b;
+                            }
+                            PTerm::Implies(pre, b) => {
+                                preconds.push(pre);
+                                pcur = b;
+                            }
+                            PTerm::Eq(a, b) | PTerm::Cmp(IdxCmp::Eq, a, b) => {
+                                break if reverse { (b.as_ref(), a.as_ref()) } else { (a.as_ref(), b.as_ref()) };
+                            }
+                            _ => return None,
+                        }
+                    };
+                }
+                _ => return None,
+            }
+        };
+
+        fn iterm_to_core(
+            checker: &Checker,
+            it: &ITerm,
+            module: &str,
+            bound_vars: &HashSet<String>,
+            holes: &mut Vec<LocalId>,
+            hmap: &mut HashMap<String, LocalId>,
+            is_head: bool,
+        ) -> Option<Core> {
+            match it {
+                ITerm::Var(v) => {
+                    let s = v.as_str();
+                    if s == "True" {
+                        return Some(Core::Bool(true));
+                    }
+                    if s == "False" {
+                        return Some(Core::Bool(false));
+                    }
+                    if bound_vars.contains(s) {
+                        let lid = *hmap.entry(s.to_string()).or_insert_with(|| {
+                            let id = LocalId(holes.len());
+                            holes.push(id);
+                            id
+                        });
+                        return Some(Core::Var(lid));
+                    }
+                    if s.contains('.')
+                        || s.contains('/')
+                        || is_head
+                        || s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        || checker.qualified.contains_key(&(module.to_string(), s.to_string()))
+                        || checker.values.get(s).is_some_and(|vs| !vs.is_empty())
+                    {
+                        return Some(Core::Global(
+                            GlobalId(checker.qualify_rewrite_global(s, module).into()),
+                            Vec::new(),
+                        ));
+                    }
+                    let lid = *hmap.entry(s.to_string()).or_insert_with(|| {
+                        let id = LocalId(holes.len());
+                        holes.push(id);
+                        id
+                    });
+                    Some(Core::Var(lid))
+                }
+                ITerm::LocalValue(orig) => {
+                    let key = format!("$local_{}", orig.0);
+                    let lid = *hmap.entry(key).or_insert_with(|| {
+                        let id = LocalId(holes.len());
+                        holes.push(id);
+                        id
+                    });
+                    Some(Core::Var(lid))
+                }
+                ITerm::Num(s) => s.as_str().parse::<i64>().ok().map(Core::Int),
+                ITerm::Fn(f) => Some(Core::Global(
+                    GlobalId(checker.qualify_rewrite_global(f.as_str(), module).into()),
+                    Vec::new(),
+                )),
+                ITerm::Inst(inst) => {
+                    let head_name = match &inst.head {
+                        IndexHead::Function(s) | IndexHead::Dictionary(s) => s.as_str(),
+                        _ => return None,
+                    };
+                    let head = Core::Global(
+                        GlobalId(checker.qualify_rewrite_global(head_name, module).into()),
+                        Vec::new(),
+                    );
+                    let mut args = Vec::new();
+                    for a in &inst.arguments {
+                        if let IndexArgument::Value { value, runtime: true, .. } = a {
+                            args.push(iterm_to_core(checker, value, module, bound_vars, holes, hmap, false)?);
+                        }
+                    }
+                    if args.is_empty() {
+                        Some(head)
+                    } else {
+                        Some(Core::App(Box::new(head), args))
+                    }
+                }
+                ITerm::App(f, args) => {
+                    let cf = iterm_to_core(checker, f, module, bound_vars, holes, hmap, true)?;
+                    let mut cargs = Vec::with_capacity(args.len());
+                    for a in args {
+                        cargs.push(iterm_to_core(checker, a, module, bound_vars, holes, hmap, false)?);
+                    }
+                    Some(Core::App(Box::new(cf), cargs))
+                }
+                ITerm::Bin(op, a, b) => {
+                    let ca = iterm_to_core(checker, a, module, bound_vars, holes, hmap, false)?;
+                    let cb = iterm_to_core(checker, b, module, bound_vars, holes, hmap, false)?;
+                    let iop = match op {
+                        IdxOp::Add => crate::core::IntOp::Add,
+                        IdxOp::Sub => crate::core::IntOp::Sub,
+                        IdxOp::Mul => crate::core::IntOp::Mul,
+                    };
+                    Some(Core::App(
+                        Box::new(Core::Prim(PrimOp::Int(iop))),
+                        vec![ca, cb],
+                    ))
+                }
+                _ => None,
+            }
+        }
+
+        let mut holes = Vec::new();
+        let mut hmap = HashMap::new();
+        let pattern = iterm_to_core(self, lhs_it, module, &bound_vars, &mut holes, &mut hmap, false)?;
+        let pattern_holes = holes.len();
+        let template = iterm_to_core(self, rhs_it, module, &bound_vars, &mut holes, &mut hmap, false)?;
+        // A template variable the pattern never mentions has nothing to instantiate
+        // from; `instantiate` would substitute `Core::Fault` for it, so the rule
+        // refuses to lower instead (never invent a value the lemma does not give).
+        if holes.len() != pattern_holes {
+            return None;
+        }
+        // The lemma's binder types are not recorded in `Core`, so a pattern that
+        // applies a polymorphic head would fire at every instantiation of it, not
+        // only at the one the lemma was proved for. Refuse that widening.
+        if !Self::pattern_heads_are_monomorphic(self, &pattern, module) {
+            return None;
+        }
+
+        // Orientation is never decided by text. A harvested/row-driven rule must
+        // strictly shrink by node count, so no direction is chosen by string order;
+        // an `#[rewrite]`-annotated proof keeps the orientation its theorem states.
+        if require_strict_decrease {
+            let lhs_nodes = Self::core_node_count(&pattern);
+            let rhs_nodes = Self::core_node_count(&template);
+            if rhs_nodes >= lhs_nodes {
+                return None;
+            }
+        }
+
+        fn arg_hole_from_iterm(it: &ITerm, hmap: &HashMap<String, LocalId>) -> Option<LocalId> {
+            match it {
+                ITerm::Var(v) => hmap.get(v.as_str()).copied(),
+                ITerm::LocalValue(l) => hmap.get(&format!("$local_{}", l.0)).copied(),
+                _ => None,
+            }
+        }
+
+        fn cmp_cond(
+            op: crate::types::IdxCmp,
+            a: &ITerm,
+            b: &ITerm,
+            hmap: &HashMap<String, LocalId>,
+        ) -> crate::core::RequireCond {
+            use crate::core::{CmpOp, CondOperand, RequireCond};
+            use crate::types::IdxCmp;
+            let operand = |it: &ITerm| match it {
+                ITerm::Num(n) => n.as_str().parse::<i128>().ok().map(CondOperand::Int),
+                _ => arg_hole_from_iterm(it, hmap).map(CondOperand::Hole),
+            };
+            let op = match op {
+                IdxCmp::Eq => CmpOp::Eq,
+                IdxCmp::Ne => CmpOp::Ne,
+                IdxCmp::Lt => CmpOp::Lt,
+                IdxCmp::Le => CmpOp::Le,
+                IdxCmp::Gt => CmpOp::Gt,
+                IdxCmp::Ge => CmpOp::Ge,
+            };
+            match (operand(a), operand(b)) {
+                (Some(lhs), Some(rhs)) => RequireCond::RefinementCmp { op, lhs, rhs },
+                _ => RequireCond::Unknown,
+            }
+        }
+
+        fn pterm_to_conds(
+            checker: &Checker,
+            p: &PTerm,
+            module: &str,
+            hmap: &HashMap<String, LocalId>,
+            out: &mut Vec<crate::core::RequireCond>,
+        ) {
+            match p {
+                PTerm::Lit(true) => {}
+                PTerm::Lit(false) => out.push(crate::core::RequireCond::Never),
+                PTerm::And(a, b) => {
+                    pterm_to_conds(checker, a, module, hmap, out);
+                    pterm_to_conds(checker, b, module, hmap, out);
+                }
+                PTerm::Eq(a, b) | PTerm::Cmp(crate::types::IdxCmp::Eq, a, b) => {
+                    let check_bool_eq = |expr: &ITerm, lit: &ITerm| -> Option<crate::core::RequireCond> {
+                        let sense = match lit {
+                            ITerm::Var(v) if v.as_str() == "True" => true,
+                            ITerm::Var(v) if v.as_str() == "False" => false,
+                            ITerm::TyFamily(t, targs) if targs.is_empty() && t.as_str() == crate::promote::PROMOTED_TRUE => true,
+                            ITerm::TyFamily(t, targs) if targs.is_empty() && t.as_str() == crate::promote::PROMOTED_FALSE => false,
+                            ITerm::Fn(f) if f.as_str() == "<builtin>.True" => true,
+                            ITerm::Fn(f) if f.as_str() == "<builtin>.False" => false,
+                            _ => return None,
+                        };
+                        match expr {
+                            ITerm::App(h, args) => {
+                                let fname = match &**h {
+                                    ITerm::Fn(f) | ITerm::Var(f) => f.as_str().to_string(),
+                                    ITerm::Inst(inst) => match &inst.head {
+                                        IndexHead::Function(s) => s.clone(),
+                                        _ => return None,
+                                    },
+                                    _ => return None,
+                                };
+                                let arg_holes = args
+                                    .iter()
+                                    .map(|ar| arg_hole_from_iterm(ar, hmap))
+                                    .collect();
+                                Some(crate::core::RequireCond::GuardDominated {
+                                    cond_fn: checker.qualify_rewrite_global(&fname, module),
+                                    arg_holes,
+                                    sense,
+                                })
+                            }
+                            ITerm::Fn(f) => Some(crate::core::RequireCond::GuardDominated {
+                                cond_fn: checker.qualify_rewrite_global(f.as_str(), module),
+                                arg_holes: Vec::new(),
+                                sense,
+                            }),
+                            _ => None,
+                        }
+                    };
+                    if let Some(gc) = check_bool_eq(a, b).or_else(|| check_bool_eq(b, a)) {
+                        out.push(gc);
+                    } else {
+                        out.push(cmp_cond(crate::types::IdxCmp::Eq, a, b, hmap));
+                    }
+                }
+                PTerm::App(f, args) => {
+                    let arg_holes = args
+                        .iter()
+                        .map(|ar| arg_hole_from_iterm(ar, hmap))
+                        .collect();
+                    out.push(crate::core::RequireCond::GuardDominated {
+                        cond_fn: checker.qualify_rewrite_global(f, module),
+                        arg_holes,
+                        sense: true,
+                    });
+                }
+                PTerm::Cmp(op, a, b) => out.push(cmp_cond(*op, a, b, hmap)),
+                _ => out.push(crate::core::RequireCond::Unknown),
+            }
+        }
+
+        let mut all_conds = Vec::new();
+        for p in preconds {
+            pterm_to_conds(self, p, module, &hmap, &mut all_conds);
+        }
+        if !extra_side_conds.is_empty() {
+            let extra = self.parse_side_cond_list(extra_side_conds, module, &holes, &hmap);
+            match extra {
+                crate::core::RequireCond::Always => {}
+                crate::core::RequireCond::All(cs) => all_conds.extend(cs),
+                other => all_conds.push(other),
+            }
+        }
+        let cond = match all_conds.len() {
+            0 => crate::core::RequireCond::Always,
+            1 => all_conds.into_iter().next().unwrap(),
+            _ => crate::core::RequireCond::All(all_conds),
+        };
+        Some(crate::core::RewriteRule {
+            name: name.to_string(),
+            module: module.to_string(),
+            target: false,
+            holes,
+            pattern,
+            template,
+            require: None,
+            cond,
+            pure_holes: Vec::new(),
+            dict_holes: Vec::new(),
+            assumptions: Vec::new(),
+            line: sp.line(),
+        })
+    }
+
+    fn materialize_rewrite_attr_facts(&mut self) {
+        let pending = std::mem::take(&mut self.pending_rewrite_attrs);
+        for (mod_name, fn_name, target_opt, sp) in pending {
+            let key = (mod_name.clone(), fn_name.clone());
+            if !self.checked_proofs.contains(&key) {
+                continue;
+            }
+            let Some(scheme) = self.top_schemes.get(&key).cloned() else {
+                continue;
+            };
+            let target_str = target_opt.as_deref().unwrap_or("both");
+            if !matches!(
+                target_str,
+                "opt" | "optimizer" | "both" | "Optimizer" | "OptimizerOnly" | "Both"
+            ) {
+                continue;
+            }
+            let sym = format!("{mod_name}.{fn_name}");
+            if let Some(rr) = self.build_optimizer_rewrite_from_scheme(
+                &sym,
+                &mod_name,
+                &scheme.ty,
+                false,
+                false,
+                &[],
+                sp,
+            ) {
+                self.pending_law_rewrites.push(rr);
+            }
+        }
+    }
+}
+
+struct MetaStep12Artifact {
+    registry: crate::meta_tables::TableRegistry,
+    active_rules: Vec<crate::meta_driver::CollectedMetaRule>,
+    compiled_rules: Vec<crate::meta_plan::CompiledRulePlan>,
+    demand: crate::meta_plan::IndexDemand,
+    materialized_subs: Vec<crate::meta_plan::MaterializedSubquery>,
+    converged_tables: HashMap<String, Vec<Vec<crate::meta_tables::MetaValue>>>,
+    prebody_executed_rules: HashSet<crate::meta_stratify::RuleId>,
+}
+
+impl Checker {
+    fn inject_meta_decls_into_module(
+        &mut self,
+        target_mod: &str,
+        mut decls: Vec<ast::Decl>,
+        extra_imports: Vec<ast::Import>,
+        origin_span: ast::Span,
+        rname: &str,
+        rmod: &str,
+        deriv_id: Option<u32>,
+        report: &mut StageReport,
+    ) -> Result<()> {
+        let origin_file = self
+            .module_files
+            .get(rmod)
+            .cloned()
+            .unwrap_or_else(|| rmod.to_string());
+        for d in &mut decls {
+            crate::meta_driver::stamp_meta_generated_decl(
+                d,
+                rname,
+                rmod,
+                deriv_id,
+                &origin_file,
+            );
+        }
+        let mut flat_emitted = Vec::new();
+        for d in &decls {
+            self.flatten_attributes(d, &mut flat_emitted)?;
+        }
+        let mut ns = Vec::new();
+        for d in &decls {
+            declaration_binding_names(d, &mut ns);
+        }
+        for n in &ns {
+            self.meta_state
+                .derived_names
+                .insert((target_mod.to_string(), n.clone()));
+        }
+        self.stage_emitted
+            .entry(target_mod.to_string())
+            .or_default()
+            .extend(decls.iter().cloned().map(|d| (d, origin_span)));
+        let m = ast::Module {
+            attrs: Vec::new(),
+            inner_attrs: Vec::new(),
+            name: ast::Name::new(target_mod, origin_span),
+            explicit_name: false,
+            parent_module: None,
+            params: Vec::new(),
+            imports: extra_imports,
+            decls,
+            span: origin_span,
+        };
+        let prelude_name = self.prelude_module.clone();
+        let save_current = self.current_module.clone();
+        let save_visible = self.visible.clone();
+        let save_views = self.scope_views.clone();
+        let collect_res = self
+            .collect_module(&m, &prelude_name, &[])
+            .and_then(|_| self.finish_deferred_headers(false));
+        self.current_module = save_current;
+        self.visible = save_visible;
+        self.scope_views = save_views;
+        collect_res?;
+
+        if !ns.is_empty() {
+            if let Some((_, existing)) = report.generated.iter_mut().find(|(gm, _)| gm == target_mod) {
+                for n in ns {
+                    if !existing.contains(&n) {
+                        existing.push(n);
+                    }
+                }
+            } else {
+                report.generated.push((target_mod.to_string(), ns));
+            }
+            if let Some((_, existing_syn)) = report.generated_syntax.iter_mut().find(|(gm, _)| gm == target_mod) {
+                if let Some(items) = self.stage_emitted.get(target_mod) {
+                    *existing_syn = items.clone();
+                }
+            } else if let Some(items) = self.stage_emitted.get(target_mod) {
+                report.generated_syntax.push((target_mod.to_string(), items.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn run_meta_step12_pipeline(
+        &mut self,
+        scx: &StagingCx,
+        report: &mut StageReport,
+    ) -> Result<Option<MetaStep12Artifact>> {
+        // Resolve parameterized `meta` modules (`use meta mod (args) as alias`) first.
+        let param_res = crate::meta_dataflow::instantiate_parameterized_meta_state(
+            &self.meta_state,
+            &self.mod_param_asts,
+            &self.named_instance_methods,
+        )
+        .map_err(|e| Error { span: e.span, message: e.message })?;
+        self.ifds_dataflow_specs = param_res.dataflow_instances.clone();
+
+        let mut eff_meta_state = self.meta_state.clone();
+        if !param_res.skipped_param_modules.is_empty() {
+            eff_meta_state
+                .tables
+                .retain(|(m, ..)| !param_res.skipped_param_modules.contains(m));
+            eff_meta_state
+                .lattices
+                .retain(|(m, ..)| !param_res.skipped_param_modules.contains(m));
+            eff_meta_state
+                .rules
+                .retain(|r| !param_res.skipped_param_modules.contains(&r.module));
+            eff_meta_state
+                .facts
+                .retain(|f| !param_res.skipped_param_modules.contains(&f.module));
+        }
+        eff_meta_state.tables.extend(param_res.instantiated_tables);
+        eff_meta_state.lattices.extend(param_res.instantiated_lattices);
+        eff_meta_state.rules.extend(param_res.instantiated_rules);
+        eff_meta_state.facts.extend(param_res.instantiated_facts);
+
+        // Signature laws are axioms of the signature, not kernel-checked per-instance
+        // proofs, so they never become optimizer rules: a rule needs a checked scheme.
+
+        let derive_reqs = self.collect_pending_derive_requests();
+        let has_meta_work = !eff_meta_state.rules.is_empty()
+            || !eff_meta_state.facts.is_empty()
+            || !eff_meta_state.snapshots.is_empty()
+            || !self.ifds_dataflow_specs.is_empty()
+            || (scx.run_meta_tests && !eff_meta_state.tests.is_empty())
+            || !derive_reqs.is_empty();
+        if !has_meta_work {
+            return Ok(None);
+        }
+
+        let mut registry = crate::meta_driver::build_meta_registry(&eff_meta_state)?;
+        crate::meta_dataflow::register_dataflow_instance_tables(
+            &mut registry,
+            &self.ifds_dataflow_specs,
+        );
+        let active_uses = &scx.active_meta_uses;
+        let active_rules: Vec<crate::meta_driver::CollectedMetaRule> = eff_meta_state
+            .rules
+            .iter()
+            .filter(|r| !r.scoped || eff_meta_state.any_uses_plugin(&r.module, active_uses))
+            .cloned()
+            .collect();
+
+        // Lower all active rules & verify stratification (`E-META-STRATIFY`, `E-META-GEN-CYCLE`)
+        let mut compiled_rules = Vec::with_capacity(active_rules.len());
+        let mut rule_meta_map: Vec<crate::meta_driver::CollectedMetaRule> = Vec::new();
+        for (idx, r) in active_rules.iter().enumerate() {
+            let decl = if r.is_lint {
+                ast::MetaDecl::Lint {
+                    scoped: r.scoped,
+                    name: ast::Name::new(&r.name, r.span),
+                    body: r.body.clone(),
+                    span: r.span,
+                }
+            } else {
+                ast::MetaDecl::Rule {
+                    scoped: r.scoped,
+                    name: ast::Name::new(&r.name, r.span),
+                    ty: None,
+                    body: r.body.clone(),
+                    span: r.span,
+                }
+            };
+            let compiled = crate::meta_plan::lower_meta_rule_decl(
+                crate::meta_stratify::RuleId(idx as u32),
+                &r.module,
+                &decl,
+                &r.attrs,
+                &registry,
+                crate::meta_tables::TableStep::Step2ResolveDerive,
+            )
+            .map_err(|e| Error::at(e.span, e.message))?;
+            compiled_rules.push(compiled);
+            rule_meta_map.push(r.clone());
+        }
+
+        // Promote rules that read `Step3CoreLint` tables or write post-body compiler sinks
+        // (`Artifact`, `OptHint`, `RewriteRule`, `WrapFn`, `ProofObligation`) — plus any rules
+        // transitively reading user tables populated by `Step3CoreLint` rules — into `Step3CoreLint`.
+        for cr in &mut compiled_rules {
+            if cr.step == crate::meta_tables::TableStep::Step4World {
+                continue;
+            }
+            let reads_step3 = cr.reads.iter().any(|(tid, ..)| {
+                registry
+                    .get_by_id(*tid)
+                    .is_some_and(|s| s.step == crate::meta_tables::TableStep::Step3CoreLint)
+            });
+            let writes_post_body_sink = cr.writes.iter().any(|(tid, _)| {
+                registry.get_by_id(*tid).is_some_and(|s| {
+                    matches!(
+                        s.canonical_name.as_str(),
+                        "compiler/Artifact"
+                            | "compiler/OptHint"
+                            | "compiler/RewriteRule"
+                            | "compiler/WrapFn"
+                            | "compiler/ProofObligation"
+                    )
+                })
+            });
+            if reads_step3 || writes_post_body_sink {
+                cr.step = crate::meta_tables::TableStep::Step3CoreLint;
+            }
+        }
+        loop {
+            let mut step3_user_tables: HashSet<crate::meta_tables::TableId> = HashSet::new();
+            for cr in &compiled_rules {
+                if cr.step == crate::meta_tables::TableStep::Step3CoreLint {
+                    for &(wid, _) in &cr.writes {
+                        if registry.get_by_id(wid).is_some_and(|s| {
+                            matches!(s.pop_mode, crate::meta_tables::PopulationMode::UserDefined)
+                        }) {
+                            step3_user_tables.insert(wid);
+                        }
+                    }
+                }
+            }
+            let mut changed = false;
+            for cr in &mut compiled_rules {
+                if !matches!(
+                    cr.step,
+                    crate::meta_tables::TableStep::Step3CoreLint
+                        | crate::meta_tables::TableStep::Step4World
+                ) && cr.reads.iter().any(|(rid, ..)| step3_user_tables.contains(rid))
+                {
+                    cr.step = crate::meta_tables::TableStep::Step3CoreLint;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // Propagate `Step4World` transitively through user tables so any downstream
+        // rule reading a user table populated by a `Step4World` rule is scheduled in `Step4World`.
+        loop {
+            let mut world_user_tables: HashSet<crate::meta_tables::TableId> = HashSet::new();
+            for cr in &compiled_rules {
+                if cr.step == crate::meta_tables::TableStep::Step4World {
+                    for &(wid, _) in &cr.writes {
+                        if registry.get_by_id(wid).is_some_and(|s| {
+                            matches!(s.pop_mode, crate::meta_tables::PopulationMode::UserDefined)
+                        }) {
+                            world_user_tables.insert(wid);
+                        }
+                    }
+                }
+            }
+            let mut changed = false;
+            for cr in &mut compiled_rules {
+                if cr.step != crate::meta_tables::TableStep::Step4World
+                    && cr.reads.iter().any(|(rid, ..)| world_user_tables.contains(rid))
+                {
+                    cr.step = crate::meta_tables::TableStep::Step4World;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let summaries: Vec<_> = compiled_rules.iter().map(|r| r.to_summary()).collect();
+        let err_span = active_rules.first().map(|r| r.span).unwrap_or_else(|| ast::Span::new(1, 1));
+        let step1_graph = crate::meta_stratify::stratify_step(
+            crate::meta_tables::TableStep::Step1Parse,
+            &registry,
+            &summaries,
+        )
+        .map_err(|e| Error::at(err_span, e.message().to_string()))?;
+        let step2_graph = crate::meta_stratify::stratify_step(
+            crate::meta_tables::TableStep::Step2ResolveDerive,
+            &registry,
+            &summaries,
+        )
+        .map_err(|e| Error::at(err_span, e.message().to_string()))?;
+        let _step3_graph = crate::meta_stratify::stratify_step(
+            crate::meta_tables::TableStep::Step3CoreLint,
+            &registry,
+            &summaries,
+        )
+        .map_err(|e| Error::at(err_span, e.message().to_string()))?;
+        let _step4_graph = crate::meta_stratify::stratify_step(
+            crate::meta_tables::TableStep::Step4World,
+            &registry,
+            &summaries,
+        )
+        .map_err(|e| Error::at(err_span, e.message().to_string()))?;
+        if scx.is_root_target {
+            for cr in &compiled_rules {
+                if cr.step == crate::meta_tables::TableStep::Step4World {
+                    let target_mod = scx
+                        .entry_modules
+                        .first()
+                        .map(String::as_str)
+                        .unwrap_or(cr.module.as_str());
+                    let sink_table = cr
+                        .writes
+                        .iter()
+                        .filter_map(|(tid, _)| registry.get_by_id(*tid).map(|s| s.canonical_name.as_str()))
+                        .find(|n| n.starts_with("compiler/"))
+                        .or_else(|| {
+                            cr.writes
+                                .first()
+                                .and_then(|(tid, _)| registry.get_by_id(*tid).map(|s| s.canonical_name.as_str()))
+                        })
+                        .unwrap_or("world");
+                    self.authorize_meta_sink_write(
+                        scx,
+                        active_uses,
+                        sink_table,
+                        &cr.module,
+                        &cr.name,
+                        false,
+                        true,
+                        target_mod,
+                        None,
+                        cr.span,
+                    )?;
+                }
+            }
+        }
+        // Determine which `Step4World` rules depend ONLY on pre-body tables (zero transitive
+        // reads of `Step3CoreLint` tables) and schedule them at the end of Step 1/2 so
+        // pre-body declarations (`compiler/{ValueDecl,TypeDecl,InstanceDecl}`) and pre-body
+        // `Step4World` -> `Step2` user tables converge before `check_module_bodies`.
+        let mut step3_dep_tables: HashSet<crate::meta_tables::TableId> = registry
+            .all_schemas()
+            .iter()
+            .filter(|s| s.step == crate::meta_tables::TableStep::Step3CoreLint)
+            .map(|s| s.id)
+            .collect();
+        loop {
+            let mut changed = false;
+            for cr in &compiled_rules {
+                if cr.reads.iter().any(|(rid, ..)| step3_dep_tables.contains(rid)) {
+                    for &(wid, _) in &cr.writes {
+                        if registry.get_by_id(wid).is_some_and(|s| {
+                            matches!(s.pop_mode, crate::meta_tables::PopulationMode::UserDefined)
+                        }) && step3_dep_tables.insert(wid)
+                        {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let prebody_rule_ids: HashSet<crate::meta_stratify::RuleId> = compiled_rules
+            .iter()
+            .filter(|cr| {
+                cr.step == crate::meta_tables::TableStep::Step4World
+                    && cr.reads.iter().all(|(rid, ..)| !step3_dep_tables.contains(rid))
+            })
+            .map(|cr| cr.id)
+            .collect();
+        let prebody_step4_summaries: Vec<_> = compiled_rules
+            .iter()
+            .filter(|cr| {
+                cr.step != crate::meta_tables::TableStep::Step4World
+                    || prebody_rule_ids.contains(&cr.id)
+            })
+            .map(|r| r.to_summary())
+            .collect();
+        let prebody_step4_graph = crate::meta_stratify::stratify_step(
+            crate::meta_tables::TableStep::Step4World,
+            &registry,
+            &prebody_step4_summaries,
+        )
+        .map_err(|e| Error::at(err_span, e.message().to_string()))?;
+
+        let mut step12_strata = step1_graph.strata;
+        step12_strata.extend(step2_graph.strata);
+        step12_strata.extend(prebody_step4_graph.strata);
+
+        let stats = crate::meta_plan::TableStats::default();
+        let mut demand = crate::meta_plan::IndexDemand::default();
+        for cr in &mut compiled_rules {
+            let rule_sym = format!("{}.{}", cr.module, cr.name);
+            let warnings = crate::meta_plan::optimize_plan(cr, &stats, &registry, &mut demand);
+            for w in warnings {
+                let suppressed = self.meta_state.allow_lints.contains(&("meta-cartesian".into(), None))
+                    || self.meta_state.allow_lints.contains(&("meta-cartesian".into(), Some(cr.module.clone())))
+                    || self.meta_state.allow_lints.contains(&("meta-cartesian".into(), Some(rule_sym.clone())))
+                    || self.meta_state.allow_lints.contains(&("W-META-CARTESIAN".into(), None))
+                    || self.meta_state.allow_lints.contains(&("W-META-CARTESIAN".into(), Some(cr.module.clone())))
+                    || self.meta_state.allow_lints.contains(&("W-META-CARTESIAN".into(), Some(rule_sym.clone())));
+                if suppressed {
+                    continue;
+                }
+                let rec = crate::meta_driver::MetaDiagnosticRecord {
+                    severity: "Warning".into(),
+                    code: "W-META-CARTESIAN".into(),
+                    module: cr.module.clone(),
+                    span: w.span,
+                    message: w.message.clone(),
+                    notes: Vec::new(),
+                    target: Some(rule_sym.clone()),
+                    derivation: None,
+                    code_flow: Vec::new(),
+                    suggest_edit: None,
+                };
+                self.meta_state.meta_diagnostics.push(rec.clone());
+                report.meta_diagnostics.push(rec);
+                self.diags.push(Diagnostic {
+                    code: "W-META-CARTESIAN",
+                    message: w.message,
+                    span: w.span,
+                    informational: false,
+                });
+            }
+        }
+        let materialized_subs = crate::meta_plan::deduplicate_subplans(&mut compiled_rules);
+
+        struct StageMetaBridge<'a, 'b> {
+            checker: &'a mut Checker,
+            stage_cx: &'a mut StageCx,
+            current_module: &'b str,
+            call_span: ast::Span,
+        }
+        impl<'a, 'b> crate::meta_eval::MetaFnEvaluator for StageMetaBridge<'a, 'b> {
+            fn eval_fn(
+                &mut self,
+                fn_name: &str,
+                args: &[crate::meta_tables::MetaValue],
+            ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
+                self.checker.eval_meta_function_by_name(
+                    self.stage_cx,
+                    self.current_module,
+                    fn_name,
+                    args,
+                    self.call_span,
+                )
+            }
+
+            fn eval_fn_with_context(
+                &mut self,
+                rule_module: &str,
+                rule_span: ast::Span,
+                fn_name: &str,
+                args: &[crate::meta_tables::MetaValue],
+            ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
+                let mod_name = if rule_module.is_empty() {
+                    self.current_module
+                } else {
+                    rule_module
+                };
+                let sp = if rule_span.line() > 0 {
+                    rule_span
+                } else {
+                    self.call_span
+                };
+                self.checker.eval_meta_function_by_name(
+                    self.stage_cx,
+                    mod_name,
+                    fn_name,
+                    args,
+                    sp,
+                )
+            }
+        }
+
+        let mut engine = crate::meta_eval::MetaEngine::new(&registry, crate::meta_eval::MetaLimits::default());
+        self.populate_meta_step1(scx, &mut engine);
+        crate::meta_driver::populate_snapshot_tables(&eff_meta_state, &scx.workdir, &mut engine)?;
+        crate::meta_driver::insert_declared_facts(
+            &eff_meta_state,
+            &mut engine,
+            active_uses,
+            &scx.meta_plugins,
+            &scx.root_package,
+            &scx.module_owners,
+            scx.is_root_target,
+        )?;
+        self.populate_meta_step2_tables(&mut engine, true)?;
+        let mut stage_cx = StageCx::new(scx);
+        stage_cx.in_meta_rule = true;
+        let bridge_mod = scx
+            .entry_modules
+            .first()
+            .cloned()
+            .or_else(|| active_rules.first().map(|r| r.module.clone()))
+            .unwrap_or_default();
+        let bridge_span = active_rules
+            .first()
+            .map(|r| r.span)
+            .unwrap_or_else(|| ast::Span::new(1, 1));
+
+        let active_rule_refs: Vec<&crate::meta_driver::CollectedMetaRule> = rule_meta_map.iter().collect();
+        let max_step2_rounds = 16usize;
+        let mut converged = false;
+        for _round in 0..max_step2_rounds {
+            self.populate_meta_step2_tables(&mut engine, false)?;
+            if !step12_strata.is_empty() {
+                let mut bridge = StageMetaBridge {
+                    checker: self,
+                    stage_cx: &mut stage_cx,
+                    current_module: &bridge_mod,
+                    call_span: bridge_span,
+                };
+                engine
+                    .eval_program(
+                        &step12_strata,
+                        &compiled_rules,
+                        &materialized_subs,
+                        &demand,
+                        &mut bridge,
+                    )
+                    .map_err(|e| Error::at(bridge_span, e.message().to_string()))?;
+            }
+            let injected = self.apply_compiler_sink_rows(
+                scx,
+                &mut engine,
+                &active_rule_refs,
+                &compiled_rules,
+                active_uses,
+                report,
+            )?;
+            if !injected {
+                converged = true;
+                break;
+            }
+            if self.defer_generated_headers {
+                self.finish_deferred_headers(false)?;
+            }
+            self.convert_instance_heads()?;
+            self.compute_layouts()?;
+        }
+        if !converged {
+            return Err(Error::at(
+                bridge_span,
+                format!("E-META-NONCONVERGENT: Step 2b sink fixpoint exceeded {max_step2_rounds} rounds"),
+            ));
+        }
+
+        // Check `compiler/DeriveRequest` completion at Step 2b end:
+        // - If an instance already exists in `compiler/InstanceIndex` -> handled.
+        // - Else if NO relational deriver is registered for that signature AND `derive.rs`
+        //   has a legacy builtin fallback -> run single-item `derive.rs` fallback until M1.3d.
+        // - Else emit `E-META-UNHANDLED-DERIVE`.
+        if !derive_reqs.is_empty() {
+            let inst_decl_tid = registry.id_of("compiler/InstanceDecl");
+            let derive_req_tid = registry.id_of("compiler/DeriveRequest");
+            let has_registered_deriver_for = |req_sig: &str| -> bool {
+                let req_short = req_sig.rsplit(['.', '/']).next().unwrap_or(req_sig);
+                compiled_rules.iter().enumerate().any(|(idx, cr)| {
+                    if cr.step == crate::meta_tables::TableStep::Step4World {
+                        return false;
+                    }
+                    let writes_inst = inst_decl_tid.is_some_and(|tid| cr.writes.iter().any(|&(w, _)| w == tid));
+                    let reads_req = derive_req_tid.is_some_and(|tid| cr.reads.iter().any(|&(r, ..)| r == tid));
+                    if !writes_inst {
+                        return false;
+                    }
+                    let rule_mod = active_rules.get(idx).map(|r| r.module.as_str()).unwrap_or("");
+                    let mod_owns_sig = req_sig == rule_mod
+                        || req_sig.starts_with(&format!("{rule_mod}."))
+                        || req_sig.starts_with(&format!("{rule_mod}/"))
+                        || req_sig
+                            .rsplit_once('.')
+                            .or_else(|| req_sig.rsplit_once('/'))
+                            .is_some_and(|(sm, _)| {
+                                sm == rule_mod
+                                    || (scx.module_owners.get(sm).is_some()
+                                        && scx.module_owners.get(sm) == scx.module_owners.get(rule_mod))
+                            });
+                    if reads_req && mod_owns_sig {
+                        return true;
+                    }
+                    let rname = active_rules.get(idx).map(|r| r.name.as_str()).unwrap_or("");
+                    mod_owns_sig && rname.to_ascii_lowercase().contains(&req_short.to_ascii_lowercase())
+                })
+            };
+
+            let mut existing_index_entries: HashSet<(String, String)> = HashSet::new();
+            if let Some(idx_tid) = engine.registry.id_of("compiler/InstanceIndex") {
+                if let Some(lat) = engine.lattices.get(&idx_tid) {
+                    for kid in 0..lat.key_count() {
+                        let kw = lat.keys_table.row(kid);
+                        let sig = kw
+                            .first()
+                            .and_then(|&w| engine.interner.resolve_value(w))
+                            .and_then(|v| v.as_str_like())
+                            .unwrap_or("")
+                            .to_string();
+                        let hty = kw
+                            .get(1)
+                            .and_then(|&w| engine.interner.resolve_value(w))
+                            .and_then(|v| v.as_str_like())
+                            .unwrap_or("")
+                            .to_string();
+                        existing_index_entries.insert((sig, hty));
+                    }
+                }
+            }
+            let is_request_handled = |req_mod: &str, type_sym: &str, req_sig: &str, entries: &HashSet<(String, String)>| -> bool {
+                let req_sig_short = req_sig.rsplit(['.', '/']).next().unwrap_or(req_sig);
+                let type_short = type_sym.rsplit('.').next().unwrap_or(type_sym);
+                entries.iter().any(|(esig, ehead)| {
+                    let esig_short = esig.rsplit(['.', '/']).next().unwrap_or(esig);
+                    let ehead_short = ehead.rsplit('.').next().unwrap_or(ehead);
+                    (esig == req_sig || esig_short == req_sig_short)
+                        && (ehead == type_sym
+                            || ehead == &format!("{req_mod}.{type_short}")
+                            || ehead_short == type_short)
+                })
+            };
+
+            for (req_mod, type_sym, req_sig, cp, data_opt, attrs, sp) in derive_reqs {
+                if is_request_handled(&req_mod, &type_sym, &req_sig, &existing_index_entries) {
+                    continue;
+                }
+                let registered = has_registered_deriver_for(&req_sig);
+                if !registered {
+                    if let Some(data_decl) = data_opt {
+                        if let Some((decls, import_decls)) = crate::derive::expand_single_data_derive_fallback(
+                            &req_mod, &data_decl, &attrs, &cp, sp,
+                        )? {
+                            let imports: Vec<ast::Import> = import_decls
+                                .into_iter()
+                                .filter_map(|d| match d {
+                                    ast::Decl::Import(imp) => Some(imp),
+                                    _ => None,
+                                })
+                                .collect();
+                            let inst_sym = decls
+                                .iter()
+                                .find_map(|d| match d {
+                                    ast::Decl::Instance(inst) => {
+                                        Some(format!("{req_mod}.{}", inst_decl_name(inst)))
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or_else(|| format!("{req_mod}.__derive"));
+                            self.inject_meta_decls_into_module(
+                                &req_mod,
+                                decls,
+                                imports,
+                                sp,
+                                "<derive-fallback>",
+                                &req_mod,
+                                None,
+                                report,
+                            )?;
+                            if self.defer_generated_headers {
+                                self.finish_deferred_headers(false)?;
+                            }
+                            self.convert_instance_heads()?;
+                            self.compute_layouts()?;
+                            if let Some(idx_tid) = engine.registry.id_of("compiler/InstanceIndex") {
+                                engine
+                                    .join_lattice_fact(
+                                        idx_tid,
+                                        &[
+                                            crate::meta_tables::MetaValue::Symbol(req_sig.clone()),
+                                            crate::meta_tables::MetaValue::Symbol(type_sym.clone()),
+                                        ],
+                                        &crate::meta_tables::MetaValue::Symbol(inst_sym),
+                                        sp,
+                                    )
+                                    .map_err(|e| Error::at(sp, e.to_string()))?;
+                            }
+                            existing_index_entries.insert((req_sig, type_sym));
+                            continue;
+                        }
+                    }
+                }
+                return Err(Error::at(
+                    sp,
+                    format!(
+                        "E-META-UNHANDLED-DERIVE: unhandled deriving clause `{req_sig}` on `{type_sym}` in `{req_mod}`"
+                    ),
+                ));
+            }
+        }
+
+        // Step 2b end: seal `package`-scoped `open data` with deterministic dense 0..N-1 tags across modules.
+        self.seal_package_open_data();
+
+        let (tables_snap, cols_snap) = crate::meta_driver::snapshot_all_tables(&engine);
+        drop(engine);
+        report.meta_tables = tables_snap.clone();
+        report.meta_table_cols = cols_snap;
+        self.meta_state.last_tables = tables_snap.clone();
+        self.meta_state.executed_rules = true;
+
+        Ok(Some(MetaStep12Artifact {
+            registry,
+            active_rules,
+            compiled_rules,
+            demand,
+            materialized_subs,
+            converged_tables: tables_snap,
+            prebody_executed_rules: prebody_rule_ids,
+        }))
+    }
+
+    fn same_owning_package(&self, scx: Option<&StagingCx>, mod_a: &str, mod_b: &str) -> bool {
+        if !self.module_names.contains(mod_b) {
+            return false;
+        }
+        if mod_a == mod_b {
+            return true;
+        }
+        if let Some(scx) = scx {
+            let owner_a = scx.module_owners.get(mod_a).map(String::as_str);
+            let owner_b = scx.module_owners.get(mod_b).map(String::as_str);
+            if owner_a.is_some() || owner_b.is_some() {
+                let pkg_a = owner_a.unwrap_or(&scx.root_package);
+                let pkg_b = owner_b.unwrap_or(&scx.root_package);
+                return pkg_a == pkg_b;
+            }
+        }
+        true
+    }
+
+    fn seal_package_open_data(&mut self) {
+        let mut sealed_ids: Vec<String> = self
+            .open_type_scopes
+            .iter()
+            .filter_map(|(id, sc)| {
+                matches!(sc, ast::OpenScope::Package | ast::OpenScope::Local).then(|| id.clone())
+            })
+            .collect();
+        sealed_ids.sort();
+        sealed_ids.dedup();
+        if sealed_ids.is_empty() {
+            return;
+        }
+
+        let sealed_set: HashSet<String> = sealed_ids.iter().cloned().collect();
+        let owner_of = |ov: &crate::interface::OpenVariantExport| -> String {
+            ov.ctor_symbol
+                .rsplit_once('.')
+                .map(|(m, _)| m)
+                .unwrap_or("")
+                .to_string()
+        };
+
+        let mut by_type: HashMap<String, Vec<(String, String, bool, u64)>> = HashMap::new();
+        for (owner_mod, list) in &self.meta_open_variants {
+            for ov in list {
+                if !sealed_set.contains(&ov.type_identity) {
+                    continue;
+                }
+                let om = if owner_mod.is_empty() {
+                    owner_of(ov)
+                } else {
+                    owner_mod.clone()
+                };
+                let is_static = self
+                    .static_open_ctors
+                    .contains(&(ov.type_identity.clone(), ov.ctor_name.clone()));
+                by_type
+                    .entry(ov.type_identity.clone())
+                    .or_default()
+                    .push((om, ov.ctor_name.clone(), is_static, ov.tag_hint));
+            }
+        }
+
+        let mut tag_map: HashMap<(String, String), (String, usize)> = HashMap::new();
+        let mut ordered_ctors_by_type: HashMap<String, Vec<(String, usize)>> = HashMap::new();
+        for (type_id, mut items) in by_type {
+            items.sort_by(|a, b| {
+                (!a.2)
+                    .cmp(&!b.2)
+                    .then_with(|| {
+                        if a.2 && b.2 {
+                            a.3.cmp(&b.3)
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .then_with(|| a.0.cmp(&b.0))
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            items.dedup_by(|a, b| a.1 == b.1);
+            let mut ctors_vec = Vec::with_capacity(items.len());
+            for (tag, (owner_mod, ctor_name, _, _)) in items.into_iter().enumerate() {
+                tag_map.insert((type_id.clone(), ctor_name.clone()), (owner_mod, tag));
+                ctors_vec.push((ctor_name, tag));
+            }
+            ordered_ctors_by_type.insert(type_id, ctors_vec);
+        }
+
+        for list in self.meta_open_variants.values_mut() {
+            for ov in list.iter_mut() {
+                if let Some((_, tag)) = tag_map.get(&(ov.type_identity.clone(), ov.ctor_name.clone())) {
+                    ov.tag_hint = *tag as u64;
+                }
+            }
+        }
+        for list in self.types.values_mut() {
+            for tk in list.iter_mut() {
+                if let Some(ordered) = ordered_ctors_by_type.get(&tk.identity) {
+                    tk.ctors = ordered.clone();
+                }
+            }
+        }
+        for tk in self.qualified_types.values_mut() {
+            if let Some(ordered) = ordered_ctors_by_type.get(&tk.identity) {
+                tk.ctors = ordered.clone();
+            }
+        }
+        for ((_, ctor_name), (owner_mod, new_tag)) in &tag_map {
+            if let Some(list) = self.values.get_mut(ctor_name) {
+                for vi in list.iter_mut() {
+                    if vi.module == *owner_mod {
+                        if let ValueKind::Ctor { ref mut tag, .. } = vi.kind {
+                            *tag = *new_tag;
+                        }
+                    }
+                }
+            }
+            if let Some(vi) = self.qualified.get_mut(&(owner_mod.clone(), ctor_name.clone())) {
+                if let ValueKind::Ctor { ref mut tag, .. } = vi.kind {
+                    *tag = *new_tag;
+                }
+            }
+            let gid = fn_id(owner_mod, ctor_name);
+            for f in &mut self.fns {
+                if f.id == gid {
+                    if let Some((_, arity)) = f.ctor {
+                        f.ctor = Some((*new_tag, arity));
+                    }
+                }
+            }
+        }
+
+        for id in &sealed_ids {
+            self.open_data_families.remove(id);
+        }
+    }
+
+    fn populate_meta_step3_tables(
+        &mut self,
+        engine: &mut crate::meta_eval::MetaEngine<'_>,
+        world_ifaces: &[crate::interface::Iface],
+    ) {
+        use crate::core::Core;
+        use crate::meta_tables::MetaValue;
+
+        let calls_tid = engine.registry.id_of("meta/calls");
+        let mcalls_tid = engine.registry.id_of("meta/method-calls");
+        let eff_ops_tid = engine.registry.id_of("meta/effect-ops");
+        let handlers_tid = engine.registry.id_of("meta/handler-bindings");
+        let param_calls_tid = engine.registry.id_of("meta/param-calls");
+        let arg_fns_tid = engine.registry.id_of("meta/arg-fns");
+        let fn_effects_tid = engine.registry.id_of("meta/fn-effects");
+        let fn_allocs_tid = engine.registry.id_of("meta/fn-allocs");
+        let lemmas_tid = engine.registry.id_of("meta/lemmas");
+        let proofs_tid = engine.registry.id_of("meta/proofs");
+        let assumptions_tid = engine.registry.id_of("meta/assumptions");
+        let machines_tid = engine.registry.id_of("meta/machines");
+        let m_actions_tid = engine.registry.id_of("meta/machine-actions");
+        let m_contracts_tid = engine.registry.id_of("meta/machine-contracts");
+        let refines_tid = engine.registry.id_of("meta/refinements");
+        let deps_tid = engine.registry.id_of("meta/deps");
+        let cstats_tid = engine.registry.id_of("meta/compile-stats");
+
+        let mut op_to_effect: HashMap<String, (String, String)> = HashMap::new();
+        let mut hash_to_effect: HashMap<i64, (String, Vec<String>)> = HashMap::new();
+        for eff in self.effects.values() {
+            let eff_sym = format!("{}.{}", eff.module, eff.name);
+            let op_names: Vec<String> = eff.ops.iter().map(|(op_name, _)| op_name.clone()).collect();
+            for (op_name, _) in &eff.ops {
+                op_to_effect.insert(format!("{}.{}", eff.module, op_name), (eff_sym.clone(), op_name.clone()));
+            }
+            hash_to_effect.insert(
+                crate::types::effect_label_hash(&eff.name, None),
+                (eff_sym.clone(), op_names.clone()),
+            );
+            hash_to_effect.insert(
+                crate::types::effect_label_hash(&eff_sym, None),
+                (eff_sym, op_names),
+            );
+        }
+
+        let mut call_spans = if calls_tid.is_some() {
+            if self.step3_demand.any_core() {
+                self.meta_call_spans.borrow().clone()
+            } else {
+                std::mem::take(&mut *self.meta_call_spans.borrow_mut())
+            }
+        } else {
+            HashMap::new()
+        };
+        let mut call_summaries: HashMap<String, crate::interface::CallSummaryExport> = HashMap::new();
+
+        struct WalkCx<'a, 'reg> {
+            caller_sym: &'a str,
+            caller_mod: &'a str,
+            param_locals: &'a [crate::core::LocalId],
+            op_to_effect: &'a HashMap<String, (String, String)>,
+            hash_to_effect: &'a HashMap<i64, (String, Vec<String>)>,
+            call_spans: &'a mut HashMap<(String, String), std::collections::VecDeque<ast::Span>>,
+            engine: &'a mut crate::meta_eval::MetaEngine<'reg>,
+            cs: &'a mut crate::interface::CallSummaryExport,
+            calls_tid: Option<crate::meta_tables::TableId>,
+            mcalls_tid: Option<crate::meta_tables::TableId>,
+            eff_ops_tid: Option<crate::meta_tables::TableId>,
+            handlers_tid: Option<crate::meta_tables::TableId>,
+            param_calls_tid: Option<crate::meta_tables::TableId>,
+            arg_fns_tid: Option<crate::meta_tables::TableId>,
+            deps_tid: Option<crate::meta_tables::TableId>,
+            alloc_sites: u64,
+            core_nodes: u64,
+            in_loop: bool,
+        }
+
+        fn arg_passed_fn(e: &Core) -> Option<String> {
+            match e {
+                Core::Global(gid, _) => Some(gid.0.to_string()),
+                Core::Lam { fn_id, .. } => Some(fn_id.0.to_string()),
+                _ => None,
+            }
+        }
+
+        fn dict_head_opt(e: &Core) -> Option<String> {
+            match e {
+                Core::InstDict(gid, _, _) => Some(gid.0.to_string()),
+                Core::Global(gid, _) => Some(gid.0.to_string()),
+                _ => None,
+            }
+        }
+
+        fn walk_core(cx: &mut WalkCx<'_, '_>, expr: &Core, is_tail: bool) {
+            cx.core_nodes += 1;
+            let sp = MetaValue::Span(1, 1);
+            match expr {
+                Core::Ctor(gid, _) => {
+                    cx.alloc_sites += 1;
+                    if let Some(tid) = cx.deps_tid {
+                        cx.engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(cx.caller_sym.to_string()),
+                                MetaValue::Symbol(gid.0.to_string()),
+                                MetaValue::Symbol("Ctor".to_string()),
+                                sp.clone(),
+                            ],
+                        );
+                    }
+                }
+                Core::Reuse { .. } | Core::LazyAlloc | Core::BoxAlloc => {
+                    cx.alloc_sites += 1;
+                }
+                Core::Lam { fn_id, env, .. } => {
+                    cx.alloc_sites += 1;
+                    if let Some(tid) = cx.calls_tid {
+                        let call_sp = cx
+                            .call_spans
+                            .get_mut(&(cx.caller_sym.to_string(), fn_id.0.to_string()))
+                            .and_then(|q| q.pop_front())
+                            .map(|s| MetaValue::Span(s.line(), s.col()))
+                            .unwrap_or_else(|| sp.clone());
+                        cx.engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(cx.caller_sym.to_string()),
+                                MetaValue::Symbol(fn_id.0.to_string()),
+                                MetaValue::Bool(cx.in_loop),
+                                MetaValue::Bool(false),
+                                call_sp,
+                            ],
+                        );
+                    }
+                    cx.cs.calls.push((cx.caller_sym.to_string(), fn_id.0.to_string(), is_tail));
+                    for a in env {
+                        walk_core(cx, a, false);
+                    }
+                }
+                Core::Global(gid, _) => {
+                    if let Some((eff_sym, op_name)) = cx.op_to_effect.get(gid.0.as_str()) {
+                        if let Some(tid) = cx.eff_ops_tid {
+                            cx.engine.insert_fact(
+                                tid,
+                                &[
+                                    MetaValue::Symbol(cx.caller_sym.to_string()),
+                                    MetaValue::Symbol(eff_sym.clone()),
+                                    MetaValue::String(op_name.clone()),
+                                    MetaValue::Bool(cx.in_loop),
+                                    sp.clone(),
+                                ],
+                            );
+                        }
+                        cx.cs.effect_ops.push((cx.caller_sym.to_string(), eff_sym.clone(), op_name.clone()));
+                    } else if let Some(tid) = cx.deps_tid {
+                        cx.engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(cx.caller_sym.to_string()),
+                                MetaValue::Symbol(gid.0.to_string()),
+                                MetaValue::Symbol("Call".to_string()),
+                                sp.clone(),
+                            ],
+                        );
+                    }
+                }
+                Core::InstDict(gid, args, _) => {
+                    if let Some(tid) = cx.deps_tid {
+                        cx.engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(cx.caller_sym.to_string()),
+                                MetaValue::Symbol(gid.0.to_string()),
+                                MetaValue::Symbol("Instance".to_string()),
+                                sp.clone(),
+                            ],
+                        );
+                    }
+                    for a in args {
+                        walk_core(cx, a, false);
+                    }
+                }
+                Core::DictProj(dict, slot, site_opt, _) => {
+                    let sig = site_opt.as_ref().map(|s| s.class.clone()).unwrap_or_default();
+                    let head_opt = dict_head_opt(dict);
+                    let method_name = format!("slot_{slot}");
+                    if let Some(tid) = cx.mcalls_tid {
+                        cx.engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(cx.caller_sym.to_string()),
+                                MetaValue::Symbol(sig.clone()),
+                                MetaValue::String(method_name.clone()),
+                                MetaValue::Option(head_opt.clone().map(|h| Box::new(MetaValue::Symbol(h)))),
+                                MetaValue::Bool(cx.in_loop),
+                                sp.clone(),
+                            ],
+                        );
+                    }
+                    cx.cs.method_calls.push((
+                        cx.caller_sym.to_string(),
+                        sig,
+                        method_name,
+                        head_opt.unwrap_or_default(),
+                        is_tail,
+                    ));
+                    walk_core(cx, dict, false);
+                }
+                Core::App(head, args) => {
+                    match &**head {
+                        Core::Global(gid, _) => {
+                            let target_in_loop = cx.in_loop || gid.0.as_str() == cx.caller_sym;
+                            if let Some(tid) = cx.calls_tid {
+                                let call_sp = cx
+                                    .call_spans
+                                    .get_mut(&(cx.caller_sym.to_string(), gid.0.to_string()))
+                                    .and_then(|q| q.pop_front())
+                                    .map(|s| MetaValue::Span(s.line(), s.col()))
+                                    .unwrap_or_else(|| sp.clone());
+                                cx.engine.insert_fact(
+                                    tid,
+                                    &[
+                                        MetaValue::Symbol(cx.caller_sym.to_string()),
+                                        MetaValue::Symbol(gid.0.to_string()),
+                                        MetaValue::Bool(target_in_loop),
+                                        MetaValue::Bool(is_tail),
+                                        call_sp,
+                                    ],
+                                );
+                            }
+                            if let Some(tid) = cx.deps_tid {
+                                cx.engine.insert_fact(
+                                    tid,
+                                    &[
+                                        MetaValue::Symbol(cx.caller_sym.to_string()),
+                                        MetaValue::Symbol(gid.0.to_string()),
+                                        MetaValue::Symbol("Call".to_string()),
+                                        sp.clone(),
+                                    ],
+                                );
+                            }
+                            cx.cs.calls.push((cx.caller_sym.to_string(), gid.0.to_string(), is_tail));
+                            if let Some((eff_sym, op_name)) = cx.op_to_effect.get(gid.0.as_str()) {
+                                if let Some(tid) = cx.eff_ops_tid {
+                                    cx.engine.insert_fact(
+                                        tid,
+                                        &[
+                                            MetaValue::Symbol(cx.caller_sym.to_string()),
+                                            MetaValue::Symbol(eff_sym.clone()),
+                                            MetaValue::String(op_name.clone()),
+                                            MetaValue::Bool(target_in_loop),
+                                            sp.clone(),
+                                        ],
+                                    );
+                                }
+                                cx.cs.effect_ops.push((cx.caller_sym.to_string(), eff_sym.clone(), op_name.clone()));
+                            }
+                            for (arg_idx, arg) in args.iter().enumerate() {
+                                if let Some(passed) = arg_passed_fn(arg) {
+                                    if let Some(tid) = cx.arg_fns_tid {
+                                        cx.engine.insert_fact(
+                                            tid,
+                                            &[
+                                                MetaValue::Symbol(cx.caller_sym.to_string()),
+                                                MetaValue::Symbol(gid.0.to_string()),
+                                                MetaValue::Nat(arg_idx as u128),
+                                                MetaValue::Symbol(passed.clone()),
+                                                sp.clone(),
+                                            ],
+                                        );
+                                    }
+                                    cx.cs.arg_fns.push((
+                                        cx.caller_sym.to_string(),
+                                        gid.0.to_string(),
+                                        arg_idx as u16,
+                                        passed.clone(),
+                                    ));
+                                    if cx.caller_sym.contains("handle") || cx.caller_mod.contains("Effect") {
+                                        if let Some(tid) = cx.handlers_tid {
+                                            cx.engine.insert_fact(
+                                                tid,
+                                                &[
+                                                    MetaValue::Symbol(cx.caller_sym.to_string()),
+                                                    MetaValue::Symbol(gid.0.to_string()),
+                                                    MetaValue::String(format!("arg_{arg_idx}")),
+                                                    MetaValue::Symbol(passed.clone()),
+                                                    sp.clone(),
+                                                ],
+                                            );
+                                        }
+                                        cx.cs.handler_bindings.push((
+                                            cx.caller_sym.to_string(),
+                                            gid.0.to_string(),
+                                            passed,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        Core::Var(lid) => {
+                            if let Some(pidx) = cx.param_locals.iter().position(|p| p == lid) {
+                                if let Some(tid) = cx.param_calls_tid {
+                                    cx.engine.insert_fact(
+                                        tid,
+                                        &[
+                                            MetaValue::Symbol(cx.caller_sym.to_string()),
+                                            MetaValue::Nat(pidx as u128),
+                                            MetaValue::Bool(cx.in_loop),
+                                            MetaValue::Symbol(if is_tail { "Tail" } else { "Once" }.into()),
+                                        ],
+                                    );
+                                }
+                                cx.cs.param_calls.push((cx.caller_sym.to_string(), pidx as u16, cx.in_loop));
+                            }
+                        }
+                        Core::Foreign(fname) => {
+                            let target = format!("foreign:{fname}");
+                            if let Some(tid) = cx.calls_tid {
+                                cx.engine.insert_fact(
+                                    tid,
+                                    &[
+                                        MetaValue::Symbol(cx.caller_sym.to_string()),
+                                        MetaValue::Symbol(target.clone()),
+                                        MetaValue::Bool(cx.in_loop),
+                                        MetaValue::Bool(is_tail),
+                                        sp.clone(),
+                                    ],
+                                );
+                            }
+                            cx.cs.calls.push((cx.caller_sym.to_string(), target, is_tail));
+                        }
+                        Core::Prim(crate::core::PrimOp::Ev { op, .. }) => {
+                            use crate::core::EvOp;
+                            match op {
+                                EvOp::Lookup => {
+                                    if let Some(Core::Int(lh)) = args.first() {
+                                        if let Some((eff_sym, ops)) = cx.hash_to_effect.get(lh) {
+                                            let op_name = ops.first().cloned().unwrap_or_else(|| "op".to_string());
+                                            if let Some(tid) = cx.eff_ops_tid {
+                                                cx.engine.insert_fact(
+                                                    tid,
+                                                    &[
+                                                        MetaValue::Symbol(cx.caller_sym.to_string()),
+                                                        MetaValue::Symbol(eff_sym.clone()),
+                                                        MetaValue::String(op_name.clone()),
+                                                        MetaValue::Bool(cx.in_loop),
+                                                        sp.clone(),
+                                                    ],
+                                                );
+                                            }
+                                            cx.cs.effect_ops.push((
+                                                cx.caller_sym.to_string(),
+                                                eff_sym.clone(),
+                                                op_name,
+                                            ));
+                                        }
+                                    }
+                                }
+                                EvOp::Push | EvOp::PushEx => {
+                                    if let Some(Core::Int(lh)) = args.get(1) {
+                                        if let Some((eff_sym, ops)) = cx.hash_to_effect.get(lh) {
+                                            let op_name = ops.first().cloned().unwrap_or_else(|| "op".to_string());
+                                            let handler_sym = format!("{}.handler", cx.caller_sym);
+                                            if let Some(tid) = cx.handlers_tid {
+                                                cx.engine.insert_fact(
+                                                    tid,
+                                                    &[
+                                                        MetaValue::Symbol(cx.caller_sym.to_string()),
+                                                        MetaValue::Symbol(eff_sym.clone()),
+                                                        MetaValue::String(op_name),
+                                                        MetaValue::Symbol(handler_sym.clone()),
+                                                        sp.clone(),
+                                                    ],
+                                                );
+                                            }
+                                            cx.cs.handler_bindings.push((
+                                                cx.caller_sym.to_string(),
+                                                eff_sym.clone(),
+                                                handler_sym,
+                                            ));
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => walk_core(cx, head, false),
+                    }
+                    for arg in args {
+                        walk_core(cx, arg, false);
+                    }
+                }
+                Core::Let(_, _, rhs, body) => {
+                    walk_core(cx, rhs, false);
+                    walk_core(cx, body, is_tail);
+                }
+                Core::Join { body, rest, .. } => {
+                    let prev_loop = cx.in_loop;
+                    cx.in_loop = true;
+                    walk_core(cx, body, true);
+                    cx.in_loop = prev_loop;
+                    walk_core(cx, rest, is_tail);
+                }
+                Core::Jump { args, .. } => {
+                    for a in args {
+                        walk_core(cx, a, false);
+                    }
+                }
+                Core::If(c, t, e) => {
+                    walk_core(cx, c, false);
+                    walk_core(cx, &t.body, is_tail);
+                    walk_core(cx, &e.body, is_tail);
+                }
+                Core::Case { scrut, alts } => {
+                    walk_core(cx, scrut, false);
+                    for alt in alts {
+                        walk_core(cx, &alt.body, is_tail);
+                    }
+                }
+                Core::Proj(inner, _)
+                | Core::Demand(inner, _)
+                | Core::LazyInit(_, inner)
+                | Core::BoxInit(_, inner, _)
+                | Core::BoxGet(inner, _)
+                | Core::BoxClear(inner, _)
+                | Core::RefSet(_, inner, _)
+                | Core::Dup(_, _, inner)
+                | Core::Drop(_, _, inner)
+                | Core::ClosureIs { closure: inner, .. }
+                | Core::ClosureEnv { closure: inner, .. } => {
+                    walk_core(cx, inner, is_tail);
+                }
+                Core::Release(rel) => {
+                    walk_core(cx, &rel.body, is_tail);
+                }
+                Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+                    for h in holes {
+                        walk_core(cx, h, false);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn extract_flow_edges(
+            expr: &Core,
+            param_locals: &[crate::core::LocalId],
+            fn_summaries: &HashMap<String, Vec<crate::interface::FlowEdgeExport>>,
+            known_summarized: &HashSet<String>,
+            edges: &mut Vec<crate::interface::FlowEdgeExport>,
+        ) {
+            const K: usize = crate::meta_dataflow::DEFAULT_ACCESS_PATH_K;
+            // Track `(param_idx, param_path, local_path, kind)` carried by locals.
+            type TaintTuple = (u16, Vec<String>, Vec<String>, String);
+            let mut env: HashMap<crate::core::LocalId, Vec<TaintTuple>> = HashMap::new();
+            for (i, lid) in param_locals.iter().enumerate() {
+                env.insert(*lid, vec![(i as u16, Vec::new(), Vec::new(), "Direct".to_string())]);
+            }
+            fn project_taint(items: Vec<TaintTuple>, seg: &str, kind: &str) -> Vec<TaintTuple> {
+                let mut out = Vec::new();
+                for (p, mut pp, lp, _) in items {
+                    if lp.is_empty() {
+                        if pp.len() < K {
+                            pp.push(seg.to_string());
+                        }
+                        out.push((p, pp, Vec::new(), kind.to_string()));
+                    } else if lp.first().map(String::as_str) == Some(seg) {
+                        out.push((p, pp, lp[1..].to_vec(), kind.to_string()));
+                    }
+                }
+                out
+            }
+            fn eval_expr_taint(
+                e: &Core,
+                env: &HashMap<crate::core::LocalId, Vec<TaintTuple>>,
+                fn_summaries: &HashMap<String, Vec<crate::interface::FlowEdgeExport>>,
+                known_summarized: &HashSet<String>,
+            ) -> Vec<TaintTuple> {
+                match e {
+                    Core::Var(lid) => env.get(lid).cloned().unwrap_or_default(),
+                    Core::Proj(inner, pf) => {
+                        let seg = format!("ctor_arg_{}", pf.slot);
+                        project_taint(
+                            eval_expr_taint(inner, env, fn_summaries, known_summarized),
+                            &seg,
+                            "Proj",
+                        )
+                    }
+                    Core::ClosureEnv { closure, index, .. } => {
+                        let seg = format!("capture_{index}");
+                        project_taint(
+                            eval_expr_taint(closure, env, fn_summaries, known_summarized),
+                            &seg,
+                            "ClosureEnv",
+                        )
+                    }
+                    Core::Ctor(_, _) => Vec::new(),
+                    Core::Reuse { args, .. } => {
+                        let mut out = Vec::new();
+                        for (idx, a) in args.iter().enumerate() {
+                            for (p, pp, lp, _) in eval_expr_taint(a, env, fn_summaries, known_summarized) {
+                                let mut lp2 = vec![format!("ctor_arg_{idx}")];
+                                for s in lp {
+                                    if lp2.len() < K {
+                                        lp2.push(s);
+                                    }
+                                }
+                                out.push((p, pp, lp2, "Reuse".to_string()));
+                            }
+                        }
+                        out
+                    }
+                    Core::App(head, args) => {
+                        if let Core::Ctor(_, _) = &**head {
+                            let mut out = Vec::new();
+                            for (idx, a) in args.iter().enumerate() {
+                                for (p, pp, lp, _) in eval_expr_taint(a, env, fn_summaries, known_summarized) {
+                                    let mut lp2 = vec![format!("ctor_arg_{idx}")];
+                                    for s in lp {
+                                        if lp2.len() < K {
+                                            lp2.push(s);
+                                        }
+                                    }
+                                    out.push((p, pp, lp2, "CtorApp".to_string()));
+                                }
+                            }
+                            return out;
+                        }
+                        if let Core::Global(callee_gid, _) = &**head {
+                            let callee_s = callee_gid.0.as_ref();
+                            if known_summarized.contains(callee_s) {
+                                let mut out = Vec::new();
+                                if let Some(cal_edges) = fn_summaries.get(callee_s) {
+                                    for (arg_idx, a) in args.iter().enumerate() {
+                                        let arg_t = eval_expr_taint(a, env, fn_summaries, known_summarized);
+                                        for (p, pp, lp, _) in arg_t {
+                                            for ce in cal_edges.iter().filter(|e| e.param_index as usize == arg_idx) {
+                                                if lp.is_empty() {
+                                                    let mut new_pp = pp.clone();
+                                                    for s in &ce.param_path {
+                                                        if new_pp.len() < K {
+                                                            new_pp.push(s.clone());
+                                                        }
+                                                    }
+                                                    let new_lp: Vec<String> =
+                                                        ce.ret_path.iter().take(K).cloned().collect();
+                                                    out.push((p, new_pp, new_lp, "Summary".to_string()));
+                                                } else if lp.starts_with(&ce.param_path) {
+                                                    let rest = &lp[ce.param_path.len()..];
+                                                    let mut new_lp: Vec<String> =
+                                                        ce.ret_path.iter().take(K).cloned().collect();
+                                                    for s in rest {
+                                                        if new_lp.len() < K {
+                                                            new_lp.push(s.clone());
+                                                        }
+                                                    }
+                                                    out.push((p, pp.clone(), new_lp, "Summary".to_string()));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                return out;
+                            }
+                        }
+                        let mut out = eval_expr_taint(head, env, fn_summaries, known_summarized);
+                        for a in args {
+                            for (p, pp, lp, _) in eval_expr_taint(a, env, fn_summaries, known_summarized) {
+                                out.push((p, pp, lp, "Call".to_string()));
+                            }
+                        }
+                        out
+                    }
+                    Core::RefSet(_, val, _) => eval_expr_taint(val, env, fn_summaries, known_summarized)
+                        .into_iter()
+                        .map(|(p, pp, lp, _)| (p, pp, lp, "RefStore".to_string()))
+                        .collect(),
+                    Core::Lam { env: cap, .. } => {
+                        let mut out = Vec::new();
+                        for (idx, c) in cap.iter().enumerate() {
+                            for (p, pp, lp, _) in eval_expr_taint(c, env, fn_summaries, known_summarized) {
+                                let mut lp2 = vec![format!("capture_{idx}")];
+                                for s in lp {
+                                    if lp2.len() < K {
+                                        lp2.push(s);
+                                    }
+                                }
+                                out.push((p, pp, lp2, "Closure".to_string()));
+                            }
+                        }
+                        out
+                    }
+                    Core::Let(lid, _, rhs, body) => {
+                        let rhs_t = eval_expr_taint(rhs, env, fn_summaries, known_summarized);
+                        let mut env2 = env.clone();
+                        if !rhs_t.is_empty() {
+                            env2.entry(*lid).or_default().extend(rhs_t);
+                        }
+                        eval_expr_taint(body, &env2, fn_summaries, known_summarized)
+                    }
+                    Core::Dup(_, _, body) | Core::Drop(_, _, body) => {
+                        eval_expr_taint(body, env, fn_summaries, known_summarized)
+                    }
+                    Core::Release(rel) => eval_expr_taint(&rel.body, env, fn_summaries, known_summarized),
+                    Core::Join { body, rest, .. } => {
+                        let mut out = eval_expr_taint(body, env, fn_summaries, known_summarized);
+                        out.extend(eval_expr_taint(rest, env, fn_summaries, known_summarized));
+                        out
+                    }
+                    Core::If(_, t, fe) => {
+                        let mut out = eval_expr_taint(&t.body, env, fn_summaries, known_summarized);
+                        out.extend(eval_expr_taint(&fe.body, env, fn_summaries, known_summarized));
+                        out
+                    }
+                    Core::Case { scrut, alts } => {
+                        let scrut_t = eval_expr_taint(scrut, env, fn_summaries, known_summarized);
+                        let mut out = Vec::new();
+                        for alt in alts {
+                            let mut env_alt = env.clone();
+                            if !scrut_t.is_empty() {
+                                match &alt.pat {
+                                    crate::core::CPat::Con { fields, .. } => {
+                                        for (fidx, flid) in fields.iter().enumerate() {
+                                            let seg = format!("ctor_arg_{fidx}");
+                                            let ft = project_taint(scrut_t.clone(), &seg, "CasePat");
+                                            if !ft.is_empty() {
+                                                env_alt.entry(*flid).or_default().extend(ft);
+                                            }
+                                        }
+                                    }
+                                    crate::core::CPat::Var(vlid, _) => {
+                                        env_alt.entry(*vlid).or_default().extend(scrut_t.clone());
+                                    }
+                                    crate::core::CPat::Wild => {}
+                                }
+                            }
+                            out.extend(eval_expr_taint(&alt.body, &env_alt, fn_summaries, known_summarized));
+                        }
+                        out
+                    }
+                    Core::Demand(inner, _) => eval_expr_taint(inner, env, fn_summaries, known_summarized),
+                    _ => Vec::new(),
+                }
+            }
+            for (param_index, param_path, ret_path, kind) in
+                eval_expr_taint(expr, &env, fn_summaries, known_summarized)
+            {
+                let param_path = if param_path.len() > K {
+                    param_path[..K].to_vec()
+                } else {
+                    param_path
+                };
+                let ret_path = if ret_path.len() > K {
+                    ret_path[..K].to_vec()
+                } else {
+                    ret_path
+                };
+                let edge = crate::interface::FlowEdgeExport {
+                    param_index,
+                    param_path,
+                    ret_path,
+                    kind,
+                };
+                if !edges.contains(&edge) {
+                    edges.push(edge);
+                }
+            }
+        }
+
+        // Fixed-point computation of interprocedural `FlowSummary` across `self.fns` + `dep_flow_summaries`.
+        let mut flow_summaries_map: HashMap<String, Vec<crate::interface::FlowEdgeExport>> =
+            self.dep_flow_summaries.clone();
+        let mut known_summarized: HashSet<String> = self.dep_flow_summaries.keys().cloned().collect();
+        for f in &self.fns {
+            let fn_mod = f.id.0.rsplit_once('.').map(|(m, _)| m).unwrap_or("");
+            if fn_mod == "<builtin>" || self.embedded_modules.contains(fn_mod) {
+                continue;
+            }
+            known_summarized.insert(f.id.0.to_string());
+        }
+        for _pass in 0..4 {
+            let mut changed = false;
+            for f in &self.fns {
+                let fn_mod = f.id.0.rsplit_once('.').map(|(m, _)| m).unwrap_or("");
+                if fn_mod == "<builtin>" || self.embedded_modules.contains(fn_mod) {
+                    continue;
+                }
+                let param_locals: Vec<crate::core::LocalId> =
+                    (0..f.params.len()).map(crate::core::LocalId).collect();
+                let mut f_edges = Vec::new();
+                extract_flow_edges(
+                    &f.body,
+                    &param_locals,
+                    &flow_summaries_map,
+                    &known_summarized,
+                    &mut f_edges,
+                );
+                let key = f.id.0.to_string();
+                if flow_summaries_map.get(&key) != Some(&f_edges) {
+                    flow_summaries_map.insert(key, f_edges);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        for f in &self.fns {
+            let fn_mod = f.id.0.rsplit_once('.').map(|(m, _)| m).unwrap_or("");
+            if fn_mod == "<builtin>" || self.embedded_modules.contains(fn_mod) {
+                continue;
+            }
+            let param_locals: Vec<crate::core::LocalId> = (0..f.params.len())
+                .map(|i| crate::core::LocalId(i))
+                .collect();
+            let cs = call_summaries.entry(fn_mod.to_string()).or_default();
+            let (alloc_sites, core_nodes) = {
+                let mut cx = WalkCx {
+                    caller_sym: &f.id.0,
+                    caller_mod: fn_mod,
+                    param_locals: &param_locals,
+                    op_to_effect: &op_to_effect,
+                    hash_to_effect: &hash_to_effect,
+                    call_spans: &mut call_spans,
+                    engine,
+                    cs,
+                    calls_tid,
+                    mcalls_tid,
+                    eff_ops_tid,
+                    handlers_tid,
+                    param_calls_tid,
+                    arg_fns_tid,
+                    deps_tid,
+                    alloc_sites: 0,
+                    core_nodes: 0,
+                    in_loop: false,
+                };
+                walk_core(&mut cx, &f.body, true);
+                (cx.alloc_sites, cx.core_nodes)
+            };
+            let f_edges = flow_summaries_map
+                .get(f.id.0.as_ref())
+                .cloned()
+                .unwrap_or_default();
+            if !f_edges.is_empty() {
+                if let Some(df_sum_tid) = engine.registry.id_of("dataflow/Summary") {
+                    for fe in &f_edges {
+                        let in_p = if fe.param_path.is_empty() {
+                            format!("Param{}", fe.param_index)
+                        } else {
+                            format!("Param{}.{}", fe.param_index, fe.param_path.join("."))
+                        };
+                        let out_p = if fe.ret_path.is_empty() {
+                            "Return".to_string()
+                        } else {
+                            format!("Return.{}", fe.ret_path.join("."))
+                        };
+                        engine.insert_fact(
+                            df_sum_tid,
+                            &[
+                                MetaValue::Symbol(f.id.0.to_string()),
+                                MetaValue::String(in_p),
+                                MetaValue::String(out_p),
+                                MetaValue::Symbol(fe.kind.clone()),
+                            ],
+                        );
+                    }
+                }
+                cs.flow_summary.push((f.id.0.to_string(), f_edges));
+            }
+            let allocates = alloc_sites > 0;
+            cs.fn_allocs.push((f.id.0.to_string(), allocates));
+            if let Some(tid) = fn_allocs_tid {
+                engine.insert_fact(
+                    tid,
+                    &[
+                        MetaValue::Symbol(f.id.0.to_string()),
+                        MetaValue::Bool(allocates),
+                        MetaValue::Nat(alloc_sites as u128),
+                    ],
+                );
+            }
+            if let Some(tid) = cstats_tid {
+                engine.insert_fact(
+                    tid,
+                    &[
+                        MetaValue::Symbol(f.id.0.to_string()),
+                        MetaValue::Nat(core_nodes as u128),
+                        MetaValue::Nat((core_nodes * 16) as u128),
+                        MetaValue::Nat(0),
+                        MetaValue::Nat(0),
+                    ],
+                );
+            }
+        }
+
+        // `meta/fn-effects` from checked function schemes
+        if let Some(tid) = fn_effects_tid {
+            fn collect_scheme_effs(ty: &Ty, out: &mut Vec<String>) {
+                match ty {
+                    Ty::Fun(arg, _mult, eff, res) => {
+                        for e in &eff.labels {
+                            out.push(e.head.to_string());
+                        }
+                        collect_scheme_effs(arg, out);
+                        collect_scheme_effs(res, out);
+                    }
+                    Ty::Thunk { eff, inner } | Ty::Lazy { eff, inner, .. } => {
+                        for e in &eff.labels {
+                            out.push(e.head.to_string());
+                        }
+                        collect_scheme_effs(inner, out);
+                    }
+                    _ => {}
+                }
+            }
+            for ((module, name), vi) in &self.qualified {
+                if module == "<builtin>" || self.embedded_modules.contains(module) {
+                    continue;
+                }
+                let mut effs = Vec::new();
+                collect_scheme_effs(&vi.scheme.ty, &mut effs);
+                effs.sort();
+                effs.dedup();
+                let fn_sym = format!("{module}.{name}");
+                for eff_name in effs {
+                    let is_direct = self
+                        .effects
+                        .values()
+                        .find(|e| e.name == eff_name || format!("{}.{}", e.module, e.name) == eff_name)
+                        .is_some_and(|e| e.is_direct);
+                    engine.insert_fact(
+                        tid,
+                        &[
+                            MetaValue::Symbol(fn_sym.clone()),
+                            MetaValue::Symbol(eff_name),
+                            MetaValue::Bool(is_direct),
+                        ],
+                    );
+                }
+            }
+        }
+
+        // `meta/lemmas` & `meta/proofs` & `meta/assumptions`
+        if let Some(tid) = proofs_tid {
+            let todo_mods: HashSet<(String, String)> = self
+                .proof_todos
+                .iter()
+                .map(|(m, e)| (m.clone(), e.clone()))
+                .collect();
+            for (pm, pn) in &self.checked_proofs {
+                if self.embedded_modules.contains(pm) {
+                    continue;
+                }
+                let goal = self
+                    .qualified
+                    .get(&(pm.clone(), pn.clone()))
+                    .map(|vi| format!("{}", vi.scheme.ty))
+                    .unwrap_or_else(|| "Prop".to_string());
+                let is_admitted = todo_mods.iter().any(|(m, d)| m == pm && d.contains(pn));
+                engine.insert_fact(
+                    tid,
+                    &[
+                        MetaValue::Symbol(format!("{pm}.{pn}")),
+                        MetaValue::String(goal),
+                        MetaValue::Symbol(if is_admitted { "Admitted" } else { "Verified" }.into()),
+                        MetaValue::List(Vec::new()),
+                        MetaValue::Nat(0),
+                        MetaValue::Span(1, 1),
+                    ],
+                );
+            }
+        }
+        if let Some(tid) = lemmas_tid {
+            for (pm, rules) in &self.simp_lemmas {
+                if self.embedded_modules.contains(pm) {
+                    continue;
+                }
+                for (i, rule) in rules.iter().enumerate() {
+                    let (lhs_h, rhs_h, is_eq, head) = match rule {
+                        crate::simp::LemmaRule::Eq { lhs, rhs, .. } => (
+                            Some(format!("{lhs:?}")),
+                            Some(format!("{rhs:?}")),
+                            true,
+                            "Eq".to_string(),
+                        ),
+                        crate::simp::LemmaRule::Prop { prop, .. } => {
+                            (None, None, false, format!("{prop:?}"))
+                        }
+                    };
+                    engine.insert_fact(
+                        tid,
+                        &[
+                            MetaValue::Symbol(format!("{pm}.lemma_{i}")),
+                            MetaValue::Symbol(head),
+                            MetaValue::Option(lhs_h.map(|s| Box::new(MetaValue::Symbol(s)))),
+                            MetaValue::Option(rhs_h.map(|s| Box::new(MetaValue::Symbol(s)))),
+                            MetaValue::Bool(is_eq),
+                            MetaValue::List(Vec::new()),
+                            MetaValue::Span(1, 1),
+                        ],
+                    );
+                }
+            }
+            for (pm, pn) in &self.checked_proofs {
+                if self.embedded_modules.contains(pm) {
+                    continue;
+                }
+                let goal = self
+                    .qualified
+                    .get(&(pm.clone(), pn.clone()))
+                    .map(|vi| format!("{}", vi.scheme.ty))
+                    .unwrap_or_else(|| "Prop".to_string());
+                let is_eq = goal.contains(" = ") || goal.contains(" == ");
+                engine.insert_fact(
+                    tid,
+                    &[
+                        MetaValue::Symbol(format!("{pm}.{pn}")),
+                        MetaValue::Symbol(goal),
+                        MetaValue::Option(None),
+                        MetaValue::Option(None),
+                        MetaValue::Bool(is_eq),
+                        MetaValue::List(Vec::new()),
+                        MetaValue::Span(1, 1),
+                    ],
+                );
+            }
+        }
+        if let Some(tid) = assumptions_tid {
+            for (pm, detail) in &self.proof_todos {
+                if self.embedded_modules.contains(pm) {
+                    continue;
+                }
+                let kind = if detail.contains("(axiom ") { "Axiom" } else { "Todo" };
+                engine.insert_fact(
+                    tid,
+                    &[
+                        MetaValue::Symbol(format!("{pm}.__todo")),
+                        MetaValue::Symbol(kind.into()),
+                        MetaValue::String(detail.clone()),
+                        MetaValue::Span(1, 1),
+                    ],
+                );
+            }
+            for (fmod, fexp) in &self.module_foreign {
+                if self.embedded_modules.contains(fmod) {
+                    continue;
+                }
+                if !fexp.notes.is_empty() {
+                    engine.insert_fact(
+                        tid,
+                        &[
+                            MetaValue::Symbol(format!("{fmod}.{}", fexp.symbol)),
+                            MetaValue::Symbol("Foreign".into()),
+                            MetaValue::String(fexp.notes.clone()),
+                            MetaValue::Span(1, 1),
+                        ],
+                    );
+                }
+            }
+            for pp in &self.prims {
+                if matches!(pp.tier, crate::core::PrimTier::Assumed)
+                    && !self.embedded_modules.contains(&pp.module)
+                {
+                    engine.insert_fact(
+                        tid,
+                        &[
+                            MetaValue::Symbol(pp.unit.clone()),
+                            MetaValue::Symbol("PrimAssumed".into()),
+                            MetaValue::String(format!("unverified prim body `{}`", pp.unit)),
+                            MetaValue::Span(1, 1),
+                        ],
+                    );
+                }
+            }
+            for mr in &self.machine_reports {
+                if mr.capped {
+                    engine.insert_fact(
+                        tid,
+                        &[
+                            MetaValue::Symbol(format!("{}.{}", mr.module, mr.name)),
+                            MetaValue::Symbol("CappedModel".into()),
+                            MetaValue::String(format!(
+                                "machine exploration capped at {} states (explored {})",
+                                mr.max_states,
+                                mr.states.len()
+                            )),
+                            MetaValue::Span(mr.span.line(), mr.span.col()),
+                        ],
+                    );
+                }
+            }
+        }
+
+        // `meta/machines`, `meta/machine-actions`, `meta/machine-contracts`, `meta/refinements`
+        for mr in &self.machine_reports {
+            let mr_sym = format!("{}.{}", mr.module, mr.name);
+            let sp = MetaValue::Span(mr.span.line(), mr.span.col());
+            if let Some(tid) = machines_tid {
+                engine.insert_fact(
+                    tid,
+                    &[
+                        MetaValue::Symbol(mr_sym.clone()),
+                        MetaValue::Symbol(mr.state_type.clone()),
+                        MetaValue::Symbol(format!("{mr_sym}.init")),
+                        MetaValue::Nat(mr.states.len() as u128),
+                        MetaValue::Nat(mr.edge_count() as u128),
+                        MetaValue::Bool(mr.capped),
+                        MetaValue::Bool(!mr.symmetry_types.is_empty()),
+                        sp.clone(),
+                    ],
+                );
+            }
+            if let Some(tid) = m_actions_tid {
+                for act in &mr.actions {
+                    let fairness = if act.strong_fair || act.strong_fair_each {
+                        "Strong"
+                    } else if act.fair || act.fair_each {
+                        "Weak"
+                    } else {
+                        "Unfair"
+                    };
+                    let kernel_sym = if act.fn_id.is_empty() {
+                        format!("{mr_sym}.{}", act.name)
+                    } else {
+                        act.fn_id.clone()
+                    };
+                    let reads: Vec<MetaValue> = act
+                        .read_fields
+                        .iter()
+                        .cloned()
+                        .map(MetaValue::String)
+                        .collect();
+                    let writes: Vec<MetaValue> = act
+                        .write_fields
+                        .iter()
+                        .cloned()
+                        .map(MetaValue::String)
+                        .collect();
+                    engine.insert_fact(
+                        tid,
+                        &[
+                            MetaValue::Symbol(mr_sym.clone()),
+                            MetaValue::String(act.name.clone()),
+                            MetaValue::Symbol(kernel_sym),
+                            MetaValue::List(reads),
+                            MetaValue::List(writes),
+                            MetaValue::Symbol(fairness.into()),
+                        ],
+                    );
+                }
+            }
+            if let Some(tid) = m_contracts_tid {
+                for mc in &mr.contracts {
+                    engine.insert_fact(
+                        tid,
+                        &[
+                            MetaValue::Symbol(mr_sym.clone()),
+                            MetaValue::String(mc.name.clone()),
+                            MetaValue::Symbol(mc.kind.clone()),
+                            MetaValue::Bool(mc.passed),
+                            MetaValue::Option(None),
+                            MetaValue::Span(mc.span.line(), mc.span.col()),
+                        ],
+                    );
+                }
+            }
+            if let Some(tid) = refines_tid {
+                for r in &mr.refinements {
+                    engine.insert_fact(
+                        tid,
+                        &[
+                            MetaValue::Symbol(mr_sym.clone()),
+                            MetaValue::Symbol(r.abstract_target.clone()),
+                            MetaValue::Symbol(format!("{mr_sym}.view")),
+                            MetaValue::Bool(r.passed),
+                            MetaValue::Span(r.span.line(), r.span.col()),
+                        ],
+                    );
+                }
+            }
+        }
+
+        // Demand-gated `meta/machine-states` and `meta/machine-transitions` (CSR u32 layout)
+        if self.step3_demand.any_machine_graph() {
+            let (m_state_rows, m_trans_rows) = crate::core_facts::extract_machine_graph_rows(
+                &self.machine_reports,
+                &self.step3_demand,
+            );
+            if let Some(tid) = engine.registry.id_of("meta/machine-states") {
+                for row in m_state_rows {
+                    engine.insert_fact(tid, &row);
+                }
+            }
+            if let Some(tid) = engine.registry.id_of("meta/machine-transitions") {
+                for row in m_trans_rows {
+                    engine.insert_fact(tid, &row);
+                }
+            }
+        }
+
+        // Demand-gated `meta/elab-info` (`InfoTree` records, 0 bytes unless `elab_info_enabled`)
+        if self.step3_demand.elab_info {
+            if let Some(tid) = engine.registry.id_of("meta/elab-info") {
+                for rec in &self.elab_info_records {
+                    engine.insert_fact(tid, &rec.to_meta_row());
+                }
+            }
+        }
+
+        // Union Step 4 `world` dependency `call_summary` + `flow_summary` facts from `.cpk` interfaces
+        self.dep_flow_summaries.clear();
+        for dep in world_ifaces {
+            let dep_cs = &dep.call_summary;
+            for (fn_name, edges) in &dep_cs.flow_summary {
+                self.dep_flow_summaries
+                    .entry(fn_name.clone())
+                    .or_default()
+                    .extend(edges.clone());
+                if let Some(df_sum_tid) = engine.registry.id_of("dataflow/Summary") {
+                    for fe in edges {
+                        let in_p = if fe.param_path.is_empty() {
+                            format!("Param{}", fe.param_index)
+                        } else {
+                            format!("Param{}.{}", fe.param_index, fe.param_path.join("."))
+                        };
+                        let out_p = if fe.ret_path.is_empty() {
+                            "Return".to_string()
+                        } else {
+                            format!("Return.{}", fe.ret_path.join("."))
+                        };
+                        engine.insert_fact(
+                            df_sum_tid,
+                            &[
+                                MetaValue::Symbol(fn_name.clone()),
+                                MetaValue::String(in_p),
+                                MetaValue::String(out_p),
+                                MetaValue::Symbol(fe.kind.clone()),
+                            ],
+                        );
+                    }
+                }
+            }
+            {
+                if let Some(tid) = calls_tid {
+                    for (caller, callee, is_tail) in &dep_cs.calls {
+                        engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(caller.clone()),
+                                MetaValue::Symbol(callee.clone()),
+                                MetaValue::Bool(false),
+                                MetaValue::Bool(*is_tail),
+                                MetaValue::Span(1, 1),
+                            ],
+                        );
+                    }
+                }
+                if let Some(tid) = mcalls_tid {
+                    for (caller, sig, method, head_ty, is_tail) in &dep_cs.method_calls {
+                        let _ = is_tail;
+                        engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(caller.clone()),
+                                MetaValue::Symbol(sig.clone()),
+                                MetaValue::String(method.clone()),
+                                MetaValue::Option(if head_ty.is_empty() {
+                                    None
+                                } else {
+                                    Some(Box::new(MetaValue::Symbol(head_ty.clone())))
+                                }),
+                                MetaValue::Bool(false),
+                                MetaValue::Span(1, 1),
+                            ],
+                        );
+                    }
+                }
+                if let Some(tid) = eff_ops_tid {
+                    for (caller, eff, op) in &dep_cs.effect_ops {
+                        engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(caller.clone()),
+                                MetaValue::Symbol(eff.clone()),
+                                MetaValue::String(op.clone()),
+                                MetaValue::Bool(false),
+                                MetaValue::Span(1, 1),
+                            ],
+                        );
+                    }
+                }
+                if let Some(tid) = handlers_tid {
+                    for (hfn, eff, impl_fn) in &dep_cs.handler_bindings {
+                        engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(hfn.clone()),
+                                MetaValue::Symbol(eff.clone()),
+                                MetaValue::String("op".into()),
+                                MetaValue::Symbol(impl_fn.clone()),
+                                MetaValue::Span(1, 1),
+                            ],
+                        );
+                    }
+                }
+                if let Some(tid) = param_calls_tid {
+                    for (f, pidx, in_loop) in &dep_cs.param_calls {
+                        engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(f.clone()),
+                                MetaValue::Nat(*pidx as u128),
+                                MetaValue::Bool(*in_loop),
+                                MetaValue::Symbol("Once".into()),
+                            ],
+                        );
+                    }
+                }
+                if let Some(tid) = arg_fns_tid {
+                    for (caller, callee, aidx, passed) in &dep_cs.arg_fns {
+                        engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(caller.clone()),
+                                MetaValue::Symbol(callee.clone()),
+                                MetaValue::Nat(*aidx as u128),
+                                MetaValue::Symbol(passed.clone()),
+                                MetaValue::Span(1, 1),
+                            ],
+                        );
+                    }
+                }
+                if let Some(tid) = fn_allocs_tid {
+                    for (f, allocs) in &dep_cs.fn_allocs {
+                        engine.insert_fact(
+                            tid,
+                            &[
+                                MetaValue::Symbol(f.clone()),
+                                MetaValue::Bool(*allocs),
+                                MetaValue::Nat(u128::from(*allocs)),
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+
+        for (m, mut cs) in call_summaries {
+            cs.canonicalize_and_digest();
+            self.meta_call_summaries.insert(m, cs);
+        }
+    }
+
+    fn check_hidden_symbols_against_call_graph(
+        &self,
+        engine: &crate::meta_eval::MetaEngine<'_>,
+    ) -> Result<()> {
+        if self.meta_state.hidden_symbols.is_empty() {
+            return Ok(());
+        }
+        use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+        let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        if let Some(tid) = engine.registry.id_of("meta/calls") {
+            for row in engine.table_rows_decoded(tid) {
+                let caller = row.first().and_then(|v| v.as_str_like()).unwrap_or("");
+                let callee = row.get(1).and_then(|v| v.as_str_like()).unwrap_or("");
+                if !caller.is_empty() && !callee.is_empty() {
+                    adj.entry(caller.to_string()).or_default().insert(callee.to_string());
+                }
+            }
+        }
+        if let Some(tid) = engine.registry.id_of("meta/arg-fns") {
+            for row in engine.table_rows_decoded(tid) {
+                let caller = row.first().and_then(|v| v.as_str_like()).unwrap_or("");
+                let callee = row.get(1).and_then(|v| v.as_str_like()).unwrap_or("");
+                let passed = row.get(3).and_then(|v| v.as_str_like()).unwrap_or("");
+                if !caller.is_empty() {
+                    if !callee.is_empty() {
+                        adj.entry(caller.to_string()).or_default().insert(callee.to_string());
+                    }
+                    if !passed.is_empty() {
+                        adj.entry(caller.to_string()).or_default().insert(passed.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(tid) = engine.registry.id_of("meta/deps") {
+            for row in engine.table_rows_decoded(tid) {
+                let from_sym = row.first().and_then(|v| v.as_str_like()).unwrap_or("");
+                let to_sym = row.get(1).and_then(|v| v.as_str_like()).unwrap_or("");
+                let kind = row.get(2).and_then(|v| v.as_str_like()).unwrap_or("");
+                if !from_sym.is_empty() && !to_sym.is_empty() && kind == "Call" {
+                    adj.entry(from_sym.to_string()).or_default().insert(to_sym.to_string());
+                }
+            }
+        }
+        if let Some(tid) = engine.registry.id_of("meta/method-calls") {
+            for row in engine.table_rows_decoded(tid) {
+                let caller = row.first().and_then(|v| v.as_str_like()).unwrap_or("");
+                let sig = row.get(1).and_then(|v| v.as_str_like()).unwrap_or("");
+                let method = row.get(2).and_then(|v| v.as_str_like()).unwrap_or("");
+                if caller.is_empty() {
+                    continue;
+                }
+                if !sig.is_empty() && !method.is_empty() {
+                    adj.entry(caller.to_string()).or_default().insert(format!("{sig}.{method}"));
+                }
+                if let Some(crate::meta_tables::MetaValue::Option(Some(inner))) = row.get(3) {
+                    if let Some(head) = inner.as_str_like() {
+                        if !head.is_empty() {
+                            adj.entry(caller.to_string()).or_default().insert(head.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        for caller in adj.keys() {
+            let caller_mod = caller.rsplit_once('.').map(|(m, _)| m).unwrap_or("");
+            let caller_short = caller.rsplit_once('.').map(|(_, n)| n).unwrap_or(caller);
+            if caller_mod.is_empty()
+                || !self.meta_state.hidden_symbols.contains_key(caller_mod)
+                || self.meta_state.derived_names.contains(&(caller_mod.to_string(), caller_short.to_string()))
+            {
+                continue;
+            }
+            let mut visited: HashSet<String> = HashSet::new();
+            let mut queue: VecDeque<String> = VecDeque::new();
+            visited.insert(caller.clone());
+            if let Some(neighbors) = adj.get(caller) {
+                for n in neighbors {
+                    if visited.insert(n.clone()) {
+                        queue.push_back(n.clone());
+                    }
+                }
+            }
+            while let Some(target) = queue.pop_front() {
+                if let Some(hidden) = self.meta_state.is_symbol_hidden(caller_mod, &target) {
+                    return Err(Error::at(
+                        hidden.span,
+                        format!(
+                            "E-META-HIDDEN-SYMBOL: `{caller}` references hidden symbol `{target}` in `{caller_mod}`: {}",
+                            hidden.reason
+                        ),
+                    ));
+                }
+                if let Some(nexts) = adj.get(&target) {
+                    for n in nexts {
+                        if visited.insert(n.clone()) {
+                            queue.push_back(n.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_modules_for_mutation(
+        modules: &[ast::Module],
+        snap: &[(String, Vec<(Vec<ast::Attribute>, ast::Decl)>)],
+    ) -> Vec<ast::Module> {
+        modules
+            .iter()
+            .map(|m| {
+                let is_compacted = m
+                    .decls
+                    .iter()
+                    .all(|d| matches!(d, ast::Decl::Import(_)));
+                if !is_compacted {
+                    return m.clone();
+                }
+                let Some((_, flat)) = snap.iter().find(|(mn, _)| mn == &m.name.text) else {
+                    return m.clone();
+                };
+                let mut rebuilt = m.clone();
+                let mut new_decls = Vec::with_capacity(flat.len() + m.decls.len());
+                // Preserve existing Import declarations if snap skipped them.
+                let snap_has_imports = flat.iter().any(|(_, d)| matches!(d, ast::Decl::Import(_)));
+                if !snap_has_imports {
+                    new_decls.extend(m.decls.iter().cloned());
+                }
+                for (attrs, decl) in flat {
+                    if attrs.is_empty() {
+                        new_decls.push(decl.clone());
+                    } else {
+                        new_decls.push(ast::Decl::Attributed {
+                            attrs: attrs.clone(),
+                            inner: Box::new(decl.clone()),
+                        });
+                    }
+                }
+                rebuilt.decls = new_decls;
+                rebuilt
+            })
+            .collect()
+    }
+
+    fn verify_pending_negative_tests(
+        &mut self,
+        scx: &StagingCx,
+        prelude: &[ast::Module],
+        modules: &[ast::Module],
+        source_hashes: &HashMap<String, String>,
+        wit: &[crate::interface::WitAdapter],
+        profile: &crate::core::TargetProfile,
+        module_preludes: &HashMap<String, String>,
+    ) -> Result<()> {
+        let pending = std::mem::take(&mut self.pending_negative_tests);
+        if pending.is_empty() || IN_ISOLATED_CHECK.with(|f| f.get()) {
+            return Ok(());
+        }
+
+        let restored_prelude =
+            Self::restore_modules_for_mutation(prelude, &self.meta_state.source_decls_snap);
+        let restored_modules =
+            Self::restore_modules_for_mutation(modules, &self.meta_state.source_decls_snap);
+
+        fn make_bool_term(b: bool, sp: ast::Span) -> ast::Term {
+            ast::Term::Con(ast::ConPath {
+                segments: vec![ast::Name::new(if b { "True" } else { "False" }, sp)],
+            })
+        }
+
+        fn is_bool_lit(t: &ast::Term, b: bool) -> bool {
+            let want = if b { "True" } else { "False" };
+            matches!(t, ast::Term::Con(p) if p.segments.last().is_some_and(|s| s.text == want))
+        }
+
+        #[derive(Clone, Copy)]
+        enum GuardMutationOp {
+            SetIfCond(bool),
+            SetAltGuard(bool),
+            SetEqGuard(bool),
+            ReplaceBlockingCaseArm { arm_idx: usize, repl_arm_idx: usize },
+        }
+
+        #[derive(Clone)]
+        struct GuardSiteRecord {
+            mod_idx: usize,
+            decl_idx: usize,
+            path: Vec<usize>,
+            span: ast::Span,
+            ops: Vec<(&'static str, GuardMutationOp)>,
+        }
+
+        fn unwrap_decl_mut<'a>(mut d: &'a mut ast::Decl) -> &'a mut ast::Decl {
+            while let ast::Decl::Attributed { inner, .. } = d {
+                d = inner;
+            }
+            d
+        }
+
+        fn unwrap_decl(mut d: &ast::Decl) -> &ast::Decl {
+            while let ast::Decl::Attributed { inner, .. } = d {
+                d = inner;
+            }
+            d
+        }
+
+        fn term_looks_blocking(t: &ast::Term) -> bool {
+            match t {
+                ast::Term::Con(p) => p
+                    .segments
+                    .last()
+                    .is_some_and(|s| matches!(s.text.as_str(), "None" | "Nothing" | "Nil")),
+                ast::Term::List(xs, _) => xs.is_empty(),
+                ast::Term::App(h, args, _) if args.len() == 1 => {
+                    matches!(&**h, ast::Term::Con(p) if p.segments.last().is_some_and(|s| s.text == "Err"))
+                }
+                _ => false,
+            }
+        }
+
+        fn scan_term_guards(
+            t: &ast::Term,
+            mod_idx: usize,
+            decl_idx: usize,
+            cur_path: &mut Vec<usize>,
+            out_sites: &mut Vec<GuardSiteRecord>,
+            case_fallbacks: &mut Vec<GuardSiteRecord>,
+        ) {
+            match t {
+                ast::Term::If { cond, then, els, span, .. } => {
+                    let mut ops = Vec::new();
+                    if !is_bool_lit(cond, true) {
+                        ops.push(("if-cond->True", GuardMutationOp::SetIfCond(true)));
+                    }
+                    if !is_bool_lit(cond, false) {
+                        ops.push(("if-cond->False", GuardMutationOp::SetIfCond(false)));
+                    }
+                    if !ops.is_empty() {
+                        out_sites.push(GuardSiteRecord {
+                            mod_idx,
+                            decl_idx,
+                            path: cur_path.clone(),
+                            span: *span,
+                            ops,
+                        });
+                    }
+                    cur_path.push(0);
+                    scan_term_guards(cond, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                    cur_path.pop();
+                    cur_path.push(1);
+                    scan_term_guards(then, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                    cur_path.pop();
+                    cur_path.push(2);
+                    scan_term_guards(els, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                    cur_path.pop();
+                }
+                ast::Term::Case(scrut, alts, _) => {
+                    cur_path.push(0);
+                    scan_term_guards(scrut, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                    cur_path.pop();
+                    let mut blocking_arm: Option<(usize, ast::Span)> = None;
+                    let mut non_blocking_arm: Option<usize> = None;
+                    for (ai, alt) in alts.iter().enumerate() {
+                        match alt {
+                            ast::Alt::Arm(arm) => {
+                                if let Some(g) = &arm.guard {
+                                    let mut ops = Vec::new();
+                                    if !is_bool_lit(g, true) {
+                                        ops.push(("alt-guard->True", GuardMutationOp::SetAltGuard(true)));
+                                    }
+                                    if !is_bool_lit(g, false) {
+                                        ops.push(("alt-guard->False", GuardMutationOp::SetAltGuard(false)));
+                                    }
+                                    if !ops.is_empty() {
+                                        out_sites.push(GuardSiteRecord {
+                                            mod_idx,
+                                            decl_idx,
+                                            path: {
+                                                let mut p = cur_path.clone();
+                                                p.push(1 + ai);
+                                                p
+                                            },
+                                            span: arm.span,
+                                            ops,
+                                        });
+                                    }
+                                }
+                                if blocking_arm.is_none() && term_looks_blocking(&arm.body) {
+                                    blocking_arm = Some((ai, arm.span));
+                                } else if non_blocking_arm.is_none() && !term_looks_blocking(&arm.body) {
+                                    non_blocking_arm = Some(ai);
+                                }
+                                cur_path.push(1 + ai);
+                                scan_term_guards(&arm.body, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                                cur_path.pop();
+                            }
+                            ast::Alt::Splice(inner, _) => {
+                                cur_path.push(1 + ai);
+                                scan_term_guards(inner, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                                cur_path.pop();
+                            }
+                        }
+                    }
+                    if let (Some((b_idx, b_sp)), Some(nb_idx)) = (blocking_arm, non_blocking_arm) {
+                        case_fallbacks.push(GuardSiteRecord {
+                            mod_idx,
+                            decl_idx,
+                            path: cur_path.clone(),
+                            span: b_sp,
+                            ops: vec![(
+                                "case-blocking-arm->non-blocking",
+                                GuardMutationOp::ReplaceBlockingCaseArm {
+                                    arm_idx: b_idx,
+                                    repl_arm_idx: nb_idx,
+                                },
+                            )],
+                        });
+                    }
+                }
+                ast::Term::Let(decls, body, _) | ast::Term::Letrec(decls, body, _) => {
+                    for (di, ld) in decls.iter().enumerate() {
+                        match ld {
+                            ast::LocalDecl::Eq { body: b, .. }
+                            | ast::LocalDecl::Bind { body: b, .. }
+                            | ast::LocalDecl::Lazy { body: b, .. } => {
+                                cur_path.push(di);
+                                scan_term_guards(b, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                                cur_path.pop();
+                            }
+                            ast::LocalDecl::Sig { .. } => {}
+                        }
+                    }
+                    cur_path.push(decls.len());
+                    scan_term_guards(body, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                    cur_path.pop();
+                }
+                ast::Term::Lam(_, body, _)
+                | ast::Term::Ann(body, _, _)
+                | ast::Term::Neg(body, _)
+                | ast::Term::Proj(body, _, _)
+                | ast::Term::TypeApp(body, _, _)
+                | ast::Term::CpsWrap(body, _) => {
+                    cur_path.push(0);
+                    scan_term_guards(body, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                    cur_path.pop();
+                }
+                ast::Term::App(h, args, _) => {
+                    cur_path.push(0);
+                    scan_term_guards(h, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                    cur_path.pop();
+                    for (ai, a) in args.iter().enumerate() {
+                        cur_path.push(1 + ai);
+                        scan_term_guards(a, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                        cur_path.pop();
+                    }
+                }
+                ast::Term::Infix(terms, _, _)
+                | ast::Term::Tuple(terms, _)
+                | ast::Term::List(terms, _) => {
+                    for (ti, x) in terms.iter().enumerate() {
+                        cur_path.push(ti);
+                        scan_term_guards(x, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                        cur_path.pop();
+                    }
+                }
+                ast::Term::Do { stmts, .. } => {
+                    for (si, st) in stmts.iter().enumerate() {
+                        match st {
+                            ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
+                                cur_path.push(si);
+                                scan_term_guards(term, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                                cur_path.pop();
+                            }
+                            ast::DoStmt::Let { decls, .. } => {
+                                for (di, ld) in decls.iter().enumerate() {
+                                    if let ast::LocalDecl::Eq { body: b, .. }
+                                    | ast::LocalDecl::Bind { body: b, .. }
+                                    | ast::LocalDecl::Lazy { body: b, .. } = ld
+                                    {
+                                        cur_path.push(si * 1024 + di);
+                                        scan_term_guards(b, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                                        cur_path.pop();
+                                    }
+                                }
+                            }
+                            ast::DoStmt::Splice { .. } => {}
+                        }
+                    }
+                }
+                ast::Term::With { value, body, .. } | ast::Term::Handle(value, body, _) => {
+                    cur_path.push(0);
+                    scan_term_guards(value, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                    cur_path.pop();
+                    cur_path.push(1);
+                    scan_term_guards(body, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                    cur_path.pop();
+                }
+                ast::Term::WithRepr { body, .. } => {
+                    cur_path.push(0);
+                    scan_term_guards(body, mod_idx, decl_idx, cur_path, out_sites, case_fallbacks);
+                    cur_path.pop();
+                }
+                _ => {}
+            }
+        }
+
+        fn apply_guard_op_in_term(t: &mut ast::Term, path: &[usize], op: GuardMutationOp) -> bool {
+            if path.is_empty() {
+                match (t, op) {
+                    (ast::Term::If { cond, span, .. }, GuardMutationOp::SetIfCond(b)) => {
+                        *cond = Box::new(make_bool_term(b, *span));
+                        return true;
+                    }
+                    (ast::Term::Case(_, alts, _), GuardMutationOp::ReplaceBlockingCaseArm { arm_idx, repl_arm_idx }) => {
+                        let repl_body = match alts.get(repl_arm_idx) {
+                            Some(ast::Alt::Arm(a)) => a.body.clone(),
+                            _ => return false,
+                        };
+                        if let Some(ast::Alt::Arm(a)) = alts.get_mut(arm_idx) {
+                            a.body = repl_body;
+                            return true;
+                        }
+                        return false;
+                    }
+                    _ => return false,
+                }
+            }
+            let idx = path[0];
+            let rest = &path[1..];
+            match t {
+                ast::Term::If { cond, then, els, .. } => match idx {
+                    0 => apply_guard_op_in_term(cond, rest, op),
+                    1 => apply_guard_op_in_term(then, rest, op),
+                    2 => apply_guard_op_in_term(els, rest, op),
+                    _ => false,
+                },
+                ast::Term::Case(scrut, alts, _) => {
+                    if idx == 0 {
+                        apply_guard_op_in_term(scrut, rest, op)
+                    } else if let Some(alt) = alts.get_mut(idx - 1) {
+                        match alt {
+                            ast::Alt::Arm(arm) => {
+                                if rest.is_empty() {
+                                    if let GuardMutationOp::SetAltGuard(b) = op {
+                                        arm.guard = Some(make_bool_term(b, arm.span));
+                                        return true;
+                                    }
+                                    false
+                                } else {
+                                    apply_guard_op_in_term(&mut arm.body, rest, op)
+                                }
+                            }
+                            ast::Alt::Splice(inner, _) => apply_guard_op_in_term(inner, rest, op),
+                        }
+                    } else {
+                        false
+                    }
+                }
+                ast::Term::Let(decls, body, _) | ast::Term::Letrec(decls, body, _) => {
+                    if idx == decls.len() {
+                        apply_guard_op_in_term(body, rest, op)
+                    } else if let Some(ld) = decls.get_mut(idx) {
+                        match ld {
+                            ast::LocalDecl::Eq { body: b, .. }
+                            | ast::LocalDecl::Bind { body: b, .. }
+                            | ast::LocalDecl::Lazy { body: b, .. } => apply_guard_op_in_term(b, rest, op),
+                            ast::LocalDecl::Sig { .. } => false,
+                        }
+                    } else {
+                        false
+                    }
+                }
+                ast::Term::Lam(_, body, _)
+                | ast::Term::Ann(body, _, _)
+                | ast::Term::Neg(body, _)
+                | ast::Term::Proj(body, _, _)
+                | ast::Term::TypeApp(body, _, _)
+                | ast::Term::CpsWrap(body, _) => apply_guard_op_in_term(body, rest, op),
+                ast::Term::App(h, args, _) => {
+                    if idx == 0 {
+                        apply_guard_op_in_term(h, rest, op)
+                    } else if let Some(a) = args.get_mut(idx - 1) {
+                        apply_guard_op_in_term(a, rest, op)
+                    } else {
+                        false
+                    }
+                }
+                ast::Term::Infix(terms, _, _)
+                | ast::Term::Tuple(terms, _)
+                | ast::Term::List(terms, _) => {
+                    if let Some(x) = terms.get_mut(idx) {
+                        apply_guard_op_in_term(x, rest, op)
+                    } else {
+                        false
+                    }
+                }
+                ast::Term::Do { stmts, .. } => {
+                    if idx < stmts.len() {
+                        match &mut stmts[idx] {
+                            ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
+                                apply_guard_op_in_term(term, rest, op)
+                            }
+                            _ => false,
+                        }
+                    } else {
+                        let si = idx / 1024;
+                        let di = idx % 1024;
+                        if let Some(ast::DoStmt::Let { decls, .. }) = stmts.get_mut(si) {
+                            if let Some(
+                                ast::LocalDecl::Eq { body: b, .. }
+                                | ast::LocalDecl::Bind { body: b, .. }
+                                | ast::LocalDecl::Lazy { body: b, .. },
+                            ) = decls.get_mut(di)
+                            {
+                                return apply_guard_op_in_term(b, rest, op);
+                            }
+                        }
+                        false
+                    }
+                }
+                ast::Term::With { value, body, .. } | ast::Term::Handle(value, body, _) => match idx {
+                    0 => apply_guard_op_in_term(value, rest, op),
+                    1 => apply_guard_op_in_term(body, rest, op),
+                    _ => false,
+                },
+                ast::Term::WithRepr { body, .. } => apply_guard_op_in_term(body, rest, op),
+                _ => false,
+            }
+        }
+
+        for (test_name, fn_sym, _kind, sp) in pending {
+            let (want_mod, want_short) = match fn_sym.rsplit_once('.') {
+                Some((m, n)) => (Some(m), n),
+                None => (None, fn_sym.as_str()),
+            };
+
+            let mut target_eqs: Vec<(usize, usize)> = Vec::new();
+            let mut machine_action_names: Vec<(usize, String)> = Vec::new();
+            for (mi, m) in restored_modules.iter().enumerate() {
+                if want_mod.is_some_and(|wm| wm != m.name.text) {
+                    continue;
+                }
+                for (di, d) in m.decls.iter().enumerate() {
+                    match unwrap_decl(d) {
+                        ast::Decl::Equation { eq, .. } if eq.name.text == want_short => {
+                            target_eqs.push((mi, di));
+                        }
+                        ast::Decl::Machine(md) if md.name.text == want_short => {
+                            for act in &md.actions {
+                                machine_action_names.push((mi, act.text.clone()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if target_eqs.is_empty() && !machine_action_names.is_empty() {
+                for (mi, aname) in &machine_action_names {
+                    let m = &restored_modules[*mi];
+                    for (di, d) in m.decls.iter().enumerate() {
+                        if let ast::Decl::Equation { eq, .. } = unwrap_decl(d) {
+                            if eq.name.text == *aname {
+                                target_eqs.push((*mi, di));
+                            }
+                        }
+                    }
+                }
+            }
+            if target_eqs.is_empty() {
+                return Err(Error::at(
+                    sp,
+                    format!(
+                        "E-META-TEST-FAILED: negative `compiler/Test` `{test_name}` could not resolve target `{fn_sym}`"
+                    ),
+                ));
+            }
+
+            let mut sites: Vec<GuardSiteRecord> = Vec::new();
+            let mut case_fallbacks: Vec<GuardSiteRecord> = Vec::new();
+            for &(mi, di) in &target_eqs {
+                let ast::Decl::Equation { eq, .. } = unwrap_decl(&restored_modules[mi].decls[di]) else {
+                    continue;
+                };
+                if let Some(g) = &eq.guard {
+                    let mut ops = Vec::new();
+                    if !is_bool_lit(g, true) {
+                        ops.push(("eq-guard->True", GuardMutationOp::SetEqGuard(true)));
+                    }
+                    if !is_bool_lit(g, false) {
+                        ops.push(("eq-guard->False", GuardMutationOp::SetEqGuard(false)));
+                    }
+                    if !ops.is_empty() {
+                        sites.push(GuardSiteRecord {
+                            mod_idx: mi,
+                            decl_idx: di,
+                            path: Vec::new(),
+                            span: eq.span,
+                            ops,
+                        });
+                    }
+                }
+                let mut cur_path = Vec::new();
+                scan_term_guards(&eq.body, mi, di, &mut cur_path, &mut sites, &mut case_fallbacks);
+            }
+            if sites.is_empty() {
+                sites = case_fallbacks;
+            }
+            if sites.is_empty() {
+                return Err(Error::at(
+                    sp,
+                    format!(
+                        "E-META-TEST-FAILED: `GuardMutation` `{test_name}` target `{fn_sym}` has no guard condition to mutate"
+                    ),
+                ));
+            }
+
+            for site in &sites {
+                let mut killed = false;
+                let mut had_valid_run = false;
+                let mut last_invalid_err: Option<String> = None;
+
+                for &(_op_label, op) in &site.ops {
+                    let mut mut_mods = restored_modules.clone();
+                    let applied = {
+                        let d = unwrap_decl_mut(&mut mut_mods[site.mod_idx].decls[site.decl_idx]);
+                        if let ast::Decl::Equation { eq, .. } = d {
+                            let mut eq_owned = (**eq).clone();
+                            let ok = match op {
+                                GuardMutationOp::SetEqGuard(b) => {
+                                    eq_owned.guard = Some(make_bool_term(b, eq_owned.span));
+                                    true
+                                }
+                                other => apply_guard_op_in_term(&mut eq_owned.body, &site.path, other),
+                            };
+                            *eq = Arc::new(eq_owned);
+                            ok
+                        } else {
+                            false
+                        }
+                    };
+                    if !applied {
+                        continue;
+                    }
+
+                    let mut sub_scx = scx.clone();
+                    sub_scx.run_meta_tests = false;
+                    sub_scx.mode = StageMode::Refresh;
+                    sub_scx.captured_meta_diagnostics = None;
+
+                    IN_ISOLATED_CHECK.with(|flag| flag.set(true));
+                    let _guard = IsolatedCheckGuard;
+                    let res = check_program_multi_full_impl(
+                        &restored_prelude,
+                        &mut_mods,
+                        source_hashes,
+                        &sub_scx,
+                        wit,
+                        profile,
+                        None,
+                        None,
+                        module_preludes,
+                    );
+                    drop(_guard);
+
+                    match res {
+                        Err(err) => {
+                            if crate::mutate::mutation_failure_is_observation(&err.message) {
+                                killed = true;
+                                had_valid_run = true;
+                                break;
+                            } else {
+                                last_invalid_err = Some(err.message);
+                            }
+                        }
+                        Ok(_) => {
+                            had_valid_run = true;
+                        }
+                    }
+                }
+
+                if !killed {
+                    if !had_valid_run {
+                        return Err(Error::at(
+                            sp,
+                            format!(
+                                "E-META-TEST-FAILED: `GuardMutation` `{test_name}` on `{fn_sym}` produced only ill-typed/invalid mutants at {}:{} ({})",
+                                site.span.line(),
+                                site.span.col(),
+                                last_invalid_err.unwrap_or_default()
+                            ),
+                        ));
+                    }
+                    return Err(Error::at(
+                        sp,
+                        format!(
+                            "E-META-TEST-FAILED: `GuardMutation` `{test_name}` on `{fn_sym}` survived — mutating guard at {}:{} did not fail verification",
+                            site.span.line(),
+                            site.span.col()
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The counted-word class of one field of an imported world constructor, from
+    /// its exported type spelling. `None` means the spelling does not determine the
+    /// class exactly (a user type's representation may be unboxed, niche-optimised or
+    /// value-inline), and the world seal must refuse rather than guess: a wrongly
+    /// counted word is a runtime miscompile, an uncounted one only a leak.
+    fn world_ctor_field_class(&self, ifaces: &[crate::interface::Iface], spelling: &str) -> Option<Class> {
+        let t = spelling.trim().trim_start_matches('(').trim_end_matches(')').trim();
+        // A field whose spelling mentions arguments or spaces is a compound type the
+        // class table cannot decide here.
+        if t.is_empty() || t.contains(' ') || t.contains("->") || t.contains('{') {
+            return None;
+        }
+        let short = t.rsplit(['.', '/']).next().unwrap_or(t);
+        let exact = match short {
+            "Int" | "Nat" => Some(Class::TObj),
+            "Bool" | "Unit" | "Sym" | "Char" | "I8" | "I16" | "I32" | "I64" | "I128"
+            | "U8" | "U16" | "U32" | "U64" | "U128" | "Usize" | "F32" | "F64" => Some(Class::Raw),
+            "Bytes" => Some(Class::Obj),
+            _ => None,
+        };
+        if exact.is_some() {
+            return exact;
+        }
+        // A named type is decidable only when its checked interface declares it
+        // `opaque` (a foreign handle, a raw word). Every other user type may be
+        // represented unboxed, so its class is not knowable from the name.
+        let mut found: Option<Class> = None;
+        for iface in ifaces {
+            for ty in &iface.exports.types {
+                let ty_short = ty.identity.rsplit(['.', '/']).next().unwrap_or(&ty.identity);
+                if ty.identity == t || ty.name == t || ty_short == short {
+                    if ty.kind != "opaque" {
+                        return None;
+                    }
+                    if found.is_some_and(|c| c != Class::Raw) {
+                        return None;
+                    }
+                    found = Some(Class::Raw);
+                }
+            }
+        }
+        found
+    }
+
+    fn seal_world_open_data(
+        &mut self,
+        scx: &StagingCx,
+        engine: &mut crate::meta_eval::MetaEngine<'_>,
+    ) -> Result<()> {
+        let mut by_type: std::collections::BTreeMap<String, Vec<crate::interface::OpenVariantExport>> =
+            std::collections::BTreeMap::new();
+        let mut seen_exact: HashSet<(String, String, String)> = HashSet::new();
+
+        for ov in scx
+            .world_ifaces
+            .iter()
+            .flat_map(|i| i.open_variants.iter())
+            .chain(self.meta_open_variants.values().flatten())
+        {
+            let is_world = ov.tag_hint == u64::MAX
+                || self.open_type_scopes.get(&ov.type_identity) == Some(&ast::OpenScope::World);
+            if !is_world {
+                continue;
+            }
+            let owner_mod = ov
+                .ctor_symbol
+                .rsplit_once('.')
+                .map(|(m, _)| m)
+                .unwrap_or("")
+                .to_string();
+            let key = (
+                ov.type_identity.clone(),
+                owner_mod,
+                ov.ctor_name.clone(),
+            );
+            if seen_exact.insert(key) {
+                by_type
+                    .entry(ov.type_identity.clone())
+                    .or_default()
+                    .push(ov.clone());
+            }
+        }
+        if by_type.is_empty() {
+            return Ok(());
+        }
+
+        let ov_tid = engine.registry.id_of("meta/open-variants");
+        self.open_world_ctors_meta.clear();
+        self.open_world_sealed_defs.clear();
+        if scx.is_root_target {
+            self.open_world_seal_module = scx.entry_modules.first().cloned();
+        } else {
+            self.open_world_seal_module = None;
+        }
+
+        let owner_of = |ov: &crate::interface::OpenVariantExport| -> String {
+            ov.ctor_symbol
+                .rsplit_once('.')
+                .map(|(m, _)| m)
+                .unwrap_or("")
+                .to_string()
+        };
+
+        for (open_type, mut variants) in by_type {
+            variants.sort_by(|a, b| {
+                owner_of(a)
+                    .cmp(&owner_of(b))
+                    .then_with(|| a.ctor_name.cmp(&b.ctor_name))
+            });
+            let mut seen_ctor: HashMap<String, String> = HashMap::new();
+            for ov in &variants {
+                let om = owner_of(ov);
+                if let Some(prev_mod) = seen_ctor.insert(ov.ctor_name.clone(), om.clone()) {
+                    if prev_mod != om {
+                        return Err(Error::plain(format!(
+                            "E-META-CONFLICT: duplicate constructor `{}` for `world` open data `{}` across `{prev_mod}` and `{om}`",
+                            ov.ctor_name, open_type
+                        )));
+                    }
+                }
+            }
+            let open_short = open_type.rsplit('.').next().unwrap_or(&open_type);
+            for (canonical_tag, ov) in variants.iter().enumerate() {
+                let om = owner_of(ov);
+                let unit_id = format!("{om}.{}", ov.ctor_name);
+                let (placeholder_tag, fields, counted_mask) = if let Some(vi) = self
+                    .qualified
+                    .get(&(om.clone(), ov.ctor_name.clone()))
+                {
+                    if let ValueKind::Ctor {
+                        tag,
+                        runtime_arity,
+                        field_tys,
+                        field_erased,
+                        ..
+                    } = &vi.kind
+                    {
+                        let mut mask = 0u64;
+                        let mut r_idx = 0usize;
+                        for (t, &erased) in field_tys.iter().zip(field_erased.iter()) {
+                            if erased {
+                                continue;
+                            }
+                            let zt = self.uni.zonk(t);
+                            let cls = crate::repr::repr_of(&zt, &vi.scheme.params, self, &mut |_| {});
+                            if matches!(cls, Class::Obj) && r_idx < 64 {
+                                mask |= 1u64 << r_idx;
+                            }
+                            r_idx += 1;
+                        }
+                        (*tag, *runtime_arity, mask)
+                    } else {
+                        (canonical_tag, ov.fields.len(), 0u64)
+                    }
+                } else {
+                    // An imported world constructor's field classes come from its
+                    // checked scheme, never from the spelling of its field type names:
+                    // an alias of a scalar is not a pointer, and a user type named
+                    // like a scalar is not raw. Without a scheme the layout is unknown,
+                    // so the world seal refuses instead of guessing.
+                    let mut mask = 0u64;
+                    let mut r_idx = 0usize;
+                    for part in &ov.fields {
+                        let Some(cls) = self.world_ctor_field_class(&scx.world_ifaces, part) else {
+                            return Err(Error::plain(format!(
+                                "E-OPEN-VARIANT-LAYOUT: the counted-word class of field `{part}` of imported world constructor `{}` is not determined by its exported type spelling; refusing to seal a possibly miscounted layout",
+                                ov.ctor_symbol
+                            )));
+                        };
+                        if matches!(cls, Class::Obj) && r_idx < 64 {
+                            mask |= 1u64 << r_idx;
+                        }
+                        r_idx += 1;
+                    }
+                    (0x4000_0000usize + canonical_tag, r_idx, mask)
+                };
+
+                let sealed_tag = if scx.is_root_target {
+                    Some(canonical_tag)
+                } else {
+                    None
+                };
+                let ow = crate::core::OpenWorldCtorMeta {
+                    open_type: open_type.clone(),
+                    owner_module: om.clone(),
+                    ctor_name: ov.ctor_name.clone(),
+                    placeholder_tag,
+                    sealed_tag,
+                    tag_sym: crate::core::open_world_tag_symbol(open_short, &om, &ov.ctor_name),
+                    desc_sym: crate::core::open_world_desc_symbol(open_short, &om, &ov.ctor_name),
+                    fields,
+                    counted_mask,
+                };
+                self.open_world_ctors_meta.insert(unit_id, ow.clone());
+                if scx.is_root_target {
+                    self.open_world_sealed_defs.push(ow);
+                    if let Some(m_list) = self.meta_open_variants.get_mut(&om) {
+                        for item in m_list.iter_mut() {
+                            if item.type_identity == open_type && item.ctor_name == ov.ctor_name {
+                                item.tag_hint = canonical_tag as u64;
+                            }
+                        }
+                    }
+                    if let Some(tid) = ov_tid {
+                        let payload_sig = if ov.fields.is_empty() {
+                            "Unit".to_string()
+                        } else {
+                            ov.fields.join(" -> ")
+                        };
+                        engine.insert_fact(
+                            tid,
+                            &[
+                                crate::meta_tables::MetaValue::Symbol(open_type.clone()),
+                                crate::meta_tables::MetaValue::String(ov.ctor_name.clone()),
+                                crate::meta_tables::MetaValue::List(vec![
+                                    crate::meta_tables::MetaValue::TypeExpr(payload_sig),
+                                ]),
+                                crate::meta_tables::MetaValue::ModulePath(om),
+                                crate::meta_tables::MetaValue::Option(Some(Box::new(
+                                    crate::meta_tables::MetaValue::Nat(canonical_tag as u128),
+                                ))),
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn run_meta_step34_pipeline(
+        &mut self,
+        scx: &StagingCx,
+        step12: Option<MetaStep12Artifact>,
+        prelude: &[ast::Module],
+        modules: &[ast::Module],
+        source_hashes: &HashMap<String, String>,
+        wit: &[crate::interface::WitAdapter],
+        profile: &crate::core::TargetProfile,
+        module_preludes: &HashMap<String, String>,
+        report: &mut StageReport,
+    ) -> Result<()> {
+        use crate::meta_tables::MetaData;
+        // Always check coherence across external `world_ifaces` when present.
+        if !scx.world_ifaces.is_empty() {
+            crate::interface::check_coherence(&scx.world_ifaces)
+                .map_err(|e| Error::plain(e.to_string()))?;
+        }
+
+        // Build unified registry (own schemas + imported Step 4 world schemas)
+        let mut registry = step12
+            .as_ref()
+            .map(|s| s.registry.clone())
+            .unwrap_or(crate::meta_driver::build_meta_registry(&self.meta_state)?);
+        for dep in &scx.world_ifaces {
+            for ms in &dep.meta_schemas {
+                let is_lat = ms.kind == "Lattice";
+                let cols: Vec<(String, crate::meta_tables::MetaColType)> = ms
+                    .columns
+                    .iter()
+                    .map(|(cn, ct)| (cn.clone(), crate::meta_tables::parse_meta_col_type_str(ct)))
+                    .collect();
+                if registry.lookup(&ms.name).is_none() {
+                    let mut table_cols = Vec::with_capacity(cols.len());
+                    for (idx, (cn, cty)) in cols.iter().enumerate() {
+                        let indexed = ms.primary_key.contains(cn);
+                        table_cols.push(crate::meta_tables::ColumnSchema {
+                            name: cn.clone(),
+                            col_type: cty.clone(),
+                            index: idx as u16,
+                            indexed,
+                        });
+                    }
+                    let lattice = if is_lat {
+                        let val_ty = cols
+                            .last()
+                            .map(|c| c.1.clone())
+                            .unwrap_or(crate::meta_tables::MetaColType::MetaDyn);
+                        let mut spec = crate::meta_tables::LatticeSpec::new(
+                            crate::meta_tables::LatticeKind::Const {
+                                val_type: val_ty,
+                                check_conflicts: true,
+                            },
+                        );
+                        if let Some(w) = ms.widen_after {
+                            spec.widen_after = w;
+                        }
+                        Some(spec)
+                    } else {
+                        None
+                    };
+                    registry.register_schema(crate::meta_tables::TableSchema {
+                        id: crate::meta_tables::TableId(0),
+                        canonical_name: ms.name.clone(),
+                        kind: if is_lat {
+                            crate::meta_tables::TableKind::Lattice
+                        } else {
+                            crate::meta_tables::TableKind::SetTable
+                        },
+                        step: crate::meta_tables::TableStep::Step4World,
+                        pop_mode: crate::meta_tables::PopulationMode::UserDefined,
+                        columns: table_cols,
+                        key_columns: ms.primary_key.clone(),
+                        check_constraints: Vec::new(),
+                        foreign_keys: Vec::new(),
+                        lattice,
+                        is_private: ms.is_private,
+                        lsp_badge: None,
+                        exported_to_world: !ms.is_private,
+                        span: None,
+                    });
+                }
+            }
+        }
+
+        let mut engine = crate::meta_eval::MetaEngine::new(&registry, crate::meta_eval::MetaLimits::default());
+        // Replay converged Step 1/2 user tables & base facts into Step 3/4 engine,
+        // or populate Step 1/2 compiler tables when `step12` was skipped (e.g. a consumer
+        // package with no local `meta` decls importing `Step4World` `.cpk` rules/facts).
+        if let Some(ref s12) = step12 {
+            for (tname, rows) in &s12.converged_tables {
+                if let Some(tid) = registry.id_of(tname) {
+                    let is_lat = registry.get_by_id(tid).is_some_and(|s| s.lattice.is_some());
+                    for row in rows {
+                        if is_lat && row.len() >= 2 {
+                            let (keys, val) = row.split_at(row.len() - 1);
+                            let _ = engine.join_lattice_fact(tid, keys, &val[0], ast::Span::new(1, 1));
+                        } else {
+                            engine.insert_fact(tid, row);
+                        }
+                    }
+                }
+            }
+        } else if !scx.world_ifaces.is_empty()
+            || !self.meta_state.hidden_symbols.is_empty()
+            || !self.meta_state.rules.is_empty()
+        {
+            self.populate_meta_step1(scx, &mut engine);
+            self.populate_meta_step2_tables(&mut engine, true)?;
+        }
+
+        // Union `world_ifaces` module headers into `meta/modules` when not already in `self.module_names`.
+        if !scx.world_ifaces.is_empty() {
+            if let Some(mod_tid) = engine.registry.id_of("meta/modules") {
+                for dep in &scx.world_ifaces {
+                    if self.module_names.contains(&dep.module)
+                        || self.embedded_modules.contains(&dep.module)
+                    {
+                        continue;
+                    }
+                    let exports = dep
+                        .exports
+                        .values
+                        .iter()
+                        .map(|v| crate::meta_tables::MetaValue::Symbol(v.symbol.clone()))
+                        .collect();
+                    let dep_pkg = scx
+                        .module_owners
+                        .get(&dep.module)
+                        .cloned()
+                        .unwrap_or_default();
+                    engine.insert_fact(
+                        mod_tid,
+                        &[
+                            crate::meta_tables::MetaValue::ModulePath(dep.module.clone()),
+                            crate::meta_tables::MetaValue::String(dep_pkg),
+                            crate::meta_tables::MetaValue::Bool(false),
+                            crate::meta_tables::MetaValue::List(exports),
+                            crate::meta_tables::MetaValue::List(Vec::new()),
+                            crate::meta_tables::MetaValue::Span(1, 1),
+                        ],
+                    );
+                }
+            }
+        }
+
+        // Replay any `OptHint` sinks emitted during Step 1/2 (before `self.fns` existed).
+        let pending_opt_hints = self.meta_state.opt_hints.clone();
+        for h in &pending_opt_hints {
+            self.apply_opt_hint_to_core_fns(&h.fn_name, &h.module, &h.hint, &h.payload);
+        }
+
+        // Populate all 18 Step 3 lightweight tables + `CallSummaryExport` + Step 4 world `call_summary`
+        self.populate_meta_step3_tables(&mut engine, &scx.world_ifaces);
+        self.check_hidden_symbols_against_call_graph(&engine)?;
+
+        // Seal `world`-scoped `open data` types (either external unsealed placeholders for libs,
+        // or Step-4 canonical sorted `(owner_module, ctor_name)` sealing for root targets).
+        self.seal_world_open_data(scx, &mut engine)?;
+
+        // Attach demand-gated lazy per-fn `CoreAnalysisProvider` ONLY if `step3_demand.any_core()`.
+        struct CheckerCoreProvider {
+            fns_by_sym: HashMap<String, FnDef>,
+            spans: HashMap<String, Vec<ast::Span>>,
+            def_spans: HashMap<String, ast::Span>,
+            demand: crate::core_facts::Step3Demand,
+            extracted: HashSet<String>,
+            query_state: std::cell::RefCell<crate::driver::query::QueryState<'static>>,
+        }
+        impl CheckerCoreProvider {
+            fn extract_one(
+                &mut self,
+                fn_sym: &str,
+                registry: &crate::meta_tables::TableRegistry,
+                interner: &mut crate::meta_eval::TwoTierInterner,
+                dom_trees: &mut HashMap<u32, crate::core_facts::DomTree>,
+                post_dom_trees: &mut HashMap<u32, crate::core_facts::DomTree>,
+                out_rows: &mut Vec<(crate::meta_tables::TableId, Vec<Vec<crate::meta_tables::MetaValue>>)>,
+            ) {
+                let norm = fn_sym.replace('/', ".");
+                if self.extracted.contains(&norm) {
+                    return;
+                }
+                let Some(fndef) = self.fns_by_sym.get(&norm) else {
+                    return;
+                };
+                self.extracted.insert(norm.clone());
+                let sidecar = self.spans.get(&norm).map(Vec::as_slice);
+                let def_sp = self
+                    .def_spans
+                    .get(&norm)
+                    .copied()
+                    .or_else(|| sidecar.and_then(|s| s.first().copied()))
+                    .unwrap_or_else(|| ast::Span::new(1, 1));
+                let extracted = crate::core_facts::extract_fn_core_facts(
+                    fndef,
+                    &fndef.id.0,
+                    def_sp,
+                    sidecar,
+                    &self.demand,
+                    interner,
+                );
+                let sym_id = interner.intern_symbol(&fndef.id.0);
+                if let Some(dt) = extracted.dom_tree {
+                    dom_trees.insert(sym_id, dt);
+                }
+                if let Some(pdt) = extracted.post_dom_tree {
+                    post_dom_trees.insert(sym_id, pdt);
+                }
+                for (tname, rows) in extracted.rows_by_table {
+                    if let Some(tid) = registry.id_of(tname) {
+                        let _ = self.query_state.borrow_mut().core_analysis_rows.insert(
+                            (norm.clone(), crate::driver::query::CoreFactKind::CoreIr),
+                            crate::meta_tables::CanonicalRows::empty(
+                                tid,
+                                crate::meta_tables::MetaScope::Local,
+                                false,
+                                0,
+                            ),
+                        );
+                        out_rows.push((tid, rows));
+                    }
+                }
+            }
+        }
+        impl crate::core_facts::CoreAnalysisProvider for CheckerCoreProvider {
+            fn ensure_fn_facts(
+                &mut self,
+                fn_sym: &str,
+                _needed_tables: &[crate::meta_tables::TableId],
+                registry: &crate::meta_tables::TableRegistry,
+                interner: &mut crate::meta_eval::TwoTierInterner,
+                dom_trees: &mut HashMap<u32, crate::core_facts::DomTree>,
+                post_dom_trees: &mut HashMap<u32, crate::core_facts::DomTree>,
+                out_rows: &mut Vec<(crate::meta_tables::TableId, Vec<Vec<crate::meta_tables::MetaValue>>)>,
+            ) {
+                self.extract_one(fn_sym, registry, interner, dom_trees, post_dom_trees, out_rows);
+            }
+            fn ensure_all_fns(
+                &mut self,
+                _needed_tables: &[crate::meta_tables::TableId],
+                registry: &crate::meta_tables::TableRegistry,
+                interner: &mut crate::meta_eval::TwoTierInterner,
+                dom_trees: &mut HashMap<u32, crate::core_facts::DomTree>,
+                post_dom_trees: &mut HashMap<u32, crate::core_facts::DomTree>,
+                out_rows: &mut Vec<(crate::meta_tables::TableId, Vec<Vec<crate::meta_tables::MetaValue>>)>,
+            ) {
+                let all_syms: Vec<String> = self.fns_by_sym.keys().cloned().collect();
+                for sym in all_syms {
+                    self.extract_one(&sym, registry, interner, dom_trees, post_dom_trees, out_rows);
+                }
+            }
+        }
+        if self.step3_demand.any_core() {
+            let mut fns_by_sym = HashMap::new();
+            for f in &self.fns {
+                let fn_mod = f.id.0.rsplit_once('.').map(|(m, _)| m).unwrap_or("");
+                if fn_mod != "<builtin>" && !self.embedded_modules.contains(fn_mod) {
+                    fns_by_sym.insert(f.id.0.to_string(), f.clone());
+                }
+            }
+            let provider = CheckerCoreProvider {
+                fns_by_sym,
+                spans: self.core_fn_spans.borrow().clone(),
+                def_spans: self.core_fn_def_spans.clone(),
+                demand: self.step3_demand.clone(),
+                extracted: HashSet::new(),
+                query_state: std::cell::RefCell::new(crate::driver::query::QueryState::default()),
+            };
+            engine.set_core_provider(Box::new(provider));
+        }
+
+        // Run IFDS `meta/dataflow` & `meta/taint` instances (two-stage pruning -> lazy Core extraction)
+        if !self.ifds_dataflow_specs.is_empty() {
+            struct IfdsBridge<'a> {
+                _phantom: std::marker::PhantomData<&'a ()>,
+            }
+            impl<'a> crate::meta_eval::MetaFnEvaluator for IfdsBridge<'a> {
+                fn eval_fn(
+                    &mut self,
+                    _fn_name: &str,
+                    _args: &[crate::meta_tables::MetaValue],
+                ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
+                    Ok(crate::meta_tables::MetaValue::Unit)
+                }
+            }
+            let mut ifds_bridge = IfdsBridge { _phantom: std::marker::PhantomData };
+            crate::meta_dataflow::run_ifds_dataflow_instances(
+                &self.ifds_dataflow_specs,
+                &self.named_instance_methods,
+                &self.dep_flow_summaries,
+                &mut engine,
+                &mut ifds_bridge,
+            );
+        }
+
+        // Replay imported Step 4 `meta_facts` & deserialize `Step4World` `meta_rules`
+        let mut active_rules = step12
+            .as_ref()
+            .map(|s| s.active_rules.clone())
+            .unwrap_or_default();
+        let mut compiled_rules = step12
+            .as_ref()
+            .map(|s| s.compiled_rules.clone())
+            .unwrap_or_default();
+        let mut demand = step12
+            .as_ref()
+            .map(|s| s.demand.clone())
+            .unwrap_or_default();
+        let mut materialized_subs = step12
+            .as_ref()
+            .map(|s| s.materialized_subs.clone())
+            .unwrap_or_default();
+        let prebody_executed_rules: HashSet<crate::meta_stratify::RuleId> = step12
+            .as_ref()
+            .map(|s| s.prebody_executed_rules.clone())
+            .unwrap_or_default();
+        let mut dep_written_tables: HashSet<crate::meta_tables::TableId> = HashSet::new();
+        for spec in &self.ifds_dataflow_specs {
+            for suffix in ["Source", "Sink", "Sanitizer", "Barrier", "Summary", "ReachFwd", "HasFlow"] {
+                if let Some(tid) = registry.id_of(&format!("{}/{suffix}", spec.alias)) {
+                    dep_written_tables.insert(tid);
+                }
+            }
+        }
+
+        for dep in &scx.world_ifaces {
+            for mf in &dep.meta_facts {
+                if let Some(tid) = registry.id_of(&mf.table) {
+                    dep_written_tables.insert(tid);
+                    let is_lat = registry.get_by_id(tid).is_some_and(|s| s.lattice.is_some());
+                    for row_val in mf.rows_serde() {
+                        let Some(arr) = row_val.as_array() else {
+                            continue;
+                        };
+                        let vals: Vec<crate::meta_tables::MetaValue> = arr
+                            .iter()
+                            .filter_map(|v| crate::meta_tables::MetaValue::from_canonical_json(v).ok())
+                            .collect();
+                        if is_lat && vals.len() >= 2 {
+                            let (keys, val) = vals.split_at(vals.len() - 1);
+                            engine
+                                .join_lattice_fact(tid, keys, &val[0], ast::Span::new(1, 1))
+                                .map_err(|e| Error::plain(e.to_string()))?;
+                        } else {
+                            engine.insert_fact(tid, &vals);
+                        }
+                    }
+                }
+            }
+            for mr in &dep.meta_rules {
+                if mr.step != "Step4World" {
+                    continue;
+                }
+                if mr.scoped && !self.meta_state.any_uses_plugin(&mr.module, &scx.active_meta_uses) {
+                    continue;
+                }
+                let plan_val = mr.plan_serde();
+                let new_rid = crate::meta_stratify::RuleId(compiled_rules.len() as u32);
+                if let Some(mut cr) = crate::meta_plan::compiled_rule_from_serde(
+                    new_rid,
+                    mr.module.clone(),
+                    mr.name.clone(),
+                    mr.scoped,
+                    crate::meta_tables::TableStep::Step4World,
+                    &plan_val,
+                    &registry,
+                ) {
+                    for &(wid, _) in &cr.writes {
+                        dep_written_tables.insert(wid);
+                    }
+                    let target_mod = scx
+                        .entry_modules
+                        .first()
+                        .map(String::as_str)
+                        .unwrap_or(cr.module.as_str());
+                    let sink_tables: Vec<&str> = cr
+                        .writes
+                        .iter()
+                        .filter_map(|(tid, _)| registry.get_by_id(*tid).map(|s| s.canonical_name.as_str()))
+                        .filter(|n| n.starts_with("compiler/"))
+                        .collect();
+                    if sink_tables.is_empty() {
+                        let fallback_tbl = cr
+                            .writes
+                            .first()
+                            .and_then(|(tid, _)| registry.get_by_id(*tid).map(|s| s.canonical_name.as_str()))
+                            .unwrap_or("world");
+                        self.authorize_meta_sink_write(
+                            scx,
+                            &scx.active_meta_uses,
+                            fallback_tbl,
+                            &mr.module,
+                            &mr.name,
+                            false,
+                            true,
+                            target_mod,
+                            None,
+                            ast::Span::new(1, 1),
+                        )?;
+                    } else {
+                        for sink_tbl in sink_tables {
+                            self.authorize_meta_sink_write(
+                                scx,
+                                &scx.active_meta_uses,
+                                sink_tbl,
+                                &mr.module,
+                                &mr.name,
+                                false,
+                                true,
+                                target_mod,
+                                None,
+                                ast::Span::new(1, 1),
+                            )?;
+                        }
+                    }
+                    let _ = crate::meta_plan::optimize_plan(
+                        &mut cr,
+                        &crate::meta_plan::TableStats::default(),
+                        &registry,
+                        &mut demand,
+                    );
+                    compiled_rules.push(cr);
+                    active_rules.push(crate::meta_driver::CollectedMetaRule {
+                        module: mr.module.clone(),
+                        attrs: Vec::new(),
+                        scoped: mr.scoped,
+                        is_lint: mr.is_lint,
+                        name: mr.name.clone(),
+                        body: ast::Term::Unit(ast::Span::new(1, 1)),
+                        span: ast::Span::new(1, 1),
+                    });
+                }
+            }
+        }
+
+        // Stratify and run Step 3 + remaining Step 4 strata (skipping pre-body `Step4World`
+        // rules already converged in Step 1/2 unless fed by newly loaded dep facts/rules).
+        let step34_rules: Vec<_> = compiled_rules
+            .iter()
+            .filter(|cr| {
+                if !matches!(
+                    cr.step,
+                    crate::meta_tables::TableStep::Step3CoreLint
+                        | crate::meta_tables::TableStep::Step4World
+                ) {
+                    return false;
+                }
+                if prebody_executed_rules.contains(&cr.id)
+                    && cr.reads.iter().all(|(rid, ..)| !dep_written_tables.contains(rid))
+                {
+                    return false;
+                }
+                true
+            })
+            .cloned()
+            .collect();
+        let has_step34_rules = !step34_rules.is_empty();
+        if has_step34_rules {
+            let summaries: Vec<_> = step34_rules.iter().map(|r| r.to_summary()).collect();
+            let err_span = active_rules.first().map(|r| r.span).unwrap_or_else(|| ast::Span::new(1, 1));
+            let step3_graph = crate::meta_stratify::stratify_step(
+                crate::meta_tables::TableStep::Step3CoreLint,
+                &registry,
+                &summaries,
+            )
+            .map_err(|e| Error::at(err_span, e.message().to_string()))?;
+            let step4_graph = crate::meta_stratify::stratify_step(
+                crate::meta_tables::TableStep::Step4World,
+                &registry,
+                &summaries,
+            )
+            .map_err(|e| Error::at(err_span, e.message().to_string()))?;
+            let mut step34_strata = step3_graph.strata;
+            step34_strata.extend(step4_graph.strata);
+
+            if !step34_strata.is_empty() {
+                if materialized_subs.is_empty() {
+                    materialized_subs = crate::meta_plan::deduplicate_subplans(&mut compiled_rules);
+                }
+                struct Step34Bridge<'a, 'b> {
+                    checker: &'a mut Checker,
+                    stage_cx: &'a mut StageCx,
+                    current_module: &'b str,
+                    call_span: ast::Span,
+                }
+                impl<'a, 'b> crate::meta_eval::MetaFnEvaluator for Step34Bridge<'a, 'b> {
+                    fn eval_fn(
+                        &mut self,
+                        fn_name: &str,
+                        args: &[crate::meta_tables::MetaValue],
+                    ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
+                        self.checker.eval_meta_function_by_name(
+                            self.stage_cx,
+                            self.current_module,
+                            fn_name,
+                            args,
+                            self.call_span,
+                        )
+                    }
+                    fn eval_fn_with_context(
+                        &mut self,
+                        rule_module: &str,
+                        rule_span: ast::Span,
+                        fn_name: &str,
+                        args: &[crate::meta_tables::MetaValue],
+                    ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
+                        let mod_name = if rule_module.is_empty() { self.current_module } else { rule_module };
+                        let sp = if rule_span.line() > 0 { rule_span } else { self.call_span };
+                        self.checker.eval_meta_function_by_name(self.stage_cx, mod_name, fn_name, args, sp)
+                    }
+                }
+                let mut stage_cx = StageCx::new(scx);
+                stage_cx.in_meta_rule = true;
+                let bridge_mod = scx
+                    .entry_modules
+                    .first()
+                    .cloned()
+                    .or_else(|| active_rules.first().map(|r| r.module.clone()))
+                    .unwrap_or_default();
+                let mut bridge = Step34Bridge {
+                    checker: self,
+                    stage_cx: &mut stage_cx,
+                    current_module: &bridge_mod,
+                    call_span: err_span,
+                };
+                engine
+                    .eval_program(
+                        &step34_strata,
+                        &compiled_rules,
+                        &materialized_subs,
+                        &demand,
+                        &mut bridge,
+                    )
+                    .map_err(|e| Error::at(err_span, e.message().to_string()))?;
+
+                let active_rule_refs: Vec<&crate::meta_driver::CollectedMetaRule> =
+                    active_rules.iter().collect();
+                self.apply_compiler_sink_rows(
+                    scx,
+                    &mut engine,
+                    &active_rule_refs,
+                    &compiled_rules,
+                    &scx.active_meta_uses,
+                    report,
+                )?;
+                self.check_hidden_symbols_against_call_graph(&engine)?;
+            }
+        }
+
+        // Export v11 schemas, facts, rules onto Checker for `module_iface` (`CINCHPK1` `.cpk`)
+        // Step 2b end: seal `package`-scoped `open data` with deterministic dense 0..N-1 tags across modules.
+        self.seal_package_open_data();
+
+        // Execute deferred `GuardMutation` / `NegativeMutation` `compiler/Test` entries post-Step-3/4.
+        self.verify_pending_negative_tests(
+            scx,
+            prelude,
+            modules,
+            source_hashes,
+            wit,
+            profile,
+            module_preludes,
+        )?;
+
+        let (tables_snap, cols_snap) = crate::meta_driver::snapshot_all_tables(&engine);
+        drop(engine);
+        report.meta_tables = tables_snap.clone();
+        report.meta_table_cols = cols_snap;
+        self.meta_state.last_tables = tables_snap.clone();
+        if step12.is_some() || has_step34_rules {
+            self.meta_state.executed_rules = true;
+        }
+
+        for cr in &compiled_rules {
+            if cr.step == crate::meta_tables::TableStep::Step4World && !self.embedded_modules.contains(&cr.module) {
+                let reads = cr
+                    .reads
+                    .iter()
+                    .filter_map(|(id, ..)| registry.get_by_id(*id).map(|s| s.canonical_name.clone()))
+                    .collect();
+                let writes = cr
+                    .writes
+                    .iter()
+                    .filter_map(|(id, _)| registry.get_by_id(*id).map(|s| s.canonical_name.clone()))
+                    .collect();
+                let is_lint = active_rules
+                    .iter()
+                    .find(|r| r.module == cr.module && r.name == cr.name)
+                    .is_some_and(|r| r.is_lint);
+                self.meta_exported_rules
+                    .entry(cr.module.clone())
+                    .or_default()
+                    .push(crate::interface::MetaRuleExport::from_serde(
+                        &cr.module,
+                        &cr.name,
+                        cr.scoped,
+                        "Step4World",
+                        is_lint,
+                        &crate::meta_plan::compiled_rule_to_serde(cr, &registry),
+                        reads,
+                        writes,
+                    ));
+            }
+        }
+        for schema in registry.all_schemas() {
+            if schema.exported_to_world && !schema.canonical_name.starts_with("meta/") && !schema.canonical_name.starts_with("compiler/") {
+                let owner_mod = schema
+                    .canonical_name
+                    .strip_prefix("user/")
+                    .and_then(|s| s.rsplit_once('/').map(|(m, _)| m.to_string()))
+                    .or_else(|| scx.entry_modules.first().cloned())
+                    .unwrap_or_default();
+                if !owner_mod.is_empty() && !self.embedded_modules.contains(&owner_mod) {
+                    self.meta_exported_schemas
+                        .entry(owner_mod.clone())
+                        .or_default()
+                        .push(crate::interface::MetaSchemaExport {
+                            name: schema.canonical_name.clone(),
+                            kind: format!("{:?}", schema.kind),
+                            scope: "World".to_string(),
+                            primary_key: schema.key_columns.clone(),
+                            columns: schema
+                                .columns
+                                .iter()
+                                .map(|c| (c.name.clone(), format!("{:?}", c.col_type)))
+                                .collect(),
+                            lattice_kind: schema.lattice.as_ref().map(|l| format!("{:?}", l.kind)),
+                            widen_after: schema.lattice.as_ref().map(|l| l.widen_after),
+                            is_private: schema.is_private,
+                        });
+                    if let Some(rows) = tables_snap.get(&schema.canonical_name) {
+                        if !rows.is_empty() {
+                            let rows_json: Vec<serde_json::Value> = rows
+                                .iter()
+                                .map(|row| {
+                                    serde_json::Value::Array(
+                                        row.iter().map(|v| v.to_canonical_json()).collect(),
+                                    )
+                                })
+                                .collect();
+                            self.meta_exported_facts
+                                .entry(owner_mod.clone())
+                                .or_default()
+                                .push(crate::interface::MetaFactExport::from_serde(
+                                    &schema.canonical_name,
+                                    rows_json,
+                                    schema.lattice.is_some(),
+                                ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Run inline `meta test` declarations in-memory when requested (`cinch test` / `run_meta_tests`)
+        if scx.run_meta_tests && !self.meta_state.tests.is_empty() {
+            let tests = self.meta_state.tests.clone();
+            let mut results = Vec::with_capacity(tests.len());
+            let prelude_fixities = crate::parser::FixityTable::default();
+            for (tmod, tname, tbody, tspan) in tests {
+                let mut run_snippet = |_test_mod: &str, snippet_src: &str| -> crate::meta_driver::SnippetRunOutcome {
+                    let wrapped = if snippet_src.trim_start().starts_with("module ") {
+                        snippet_src.to_string()
+                    } else {
+                        let use_line = if tmod.is_empty() || tmod == "Main" || tmod == "Snippet" {
+                            String::new()
+                        } else {
+                            format!("use meta {tmod}\n")
+                        };
+                        format!("{use_line}{snippet_src}")
+                    };
+                    let toks = match crate::lexer::lex(&wrapped) {
+                        Ok(t) => match crate::layout::layout(t) {
+                            Ok(lt) => lt,
+                            Err(e) => {
+                                return crate::meta_driver::SnippetRunOutcome {
+                                    compile_error: Some(e.message),
+                                    ..Default::default()
+                                };
+                            }
+                        },
+                        Err(e) => {
+                            return crate::meta_driver::SnippetRunOutcome {
+                                compile_error: Some(e.message),
+                                ..Default::default()
+                            };
+                        }
+                    };
+                    let parsed = match crate::parser::parse_modules_with_root(
+                        &toks,
+                        "Snippet",
+                        &prelude_fixities,
+                        &HashMap::new(),
+                    ) {
+                        Ok(mut pm) if !pm.modules.is_empty() => pm.modules.remove(0),
+                        Ok(_) => {
+                            return crate::meta_driver::SnippetRunOutcome {
+                                compile_error: Some("empty `check-snippet` module".into()),
+                                ..Default::default()
+                            };
+                        }
+                        Err(e) => {
+                            return crate::meta_driver::SnippetRunOutcome {
+                                compile_error: Some(e.message),
+                                ..Default::default()
+                            };
+                        }
+                    };
+                    let snippet_mod = parsed.name.text.clone();
+                    let mut test_modules: Vec<ast::Module> = modules
+                        .iter()
+                        .filter(|m| m.name.text != snippet_mod && (m.name.text == tmod || !m.decls.is_empty()))
+                        .cloned()
+                        .collect();
+                    test_modules.push(parsed);
+                    let mut sub_scx = scx.clone();
+                    sub_scx.run_meta_tests = false;
+                    let mut sub_hashes = source_hashes.clone();
+                    sub_hashes.insert(snippet_mod.clone(), "snippet".into());
+                    match check_program_multi_full_impl(
+                        prelude,
+                        &test_modules,
+                        &sub_hashes,
+                        &sub_scx,
+                        wit,
+                        profile,
+                        None,
+                        None,
+                        &HashMap::new(),
+                    ) {
+                        Ok((_prog, _checked, sub_rep, _diags, _)) => {
+                            let mut derived = std::collections::HashSet::new();
+                            for (_m, ns) in &sub_rep.generated {
+                                for n in ns {
+                                    derived.insert(n.clone());
+                                }
+                            }
+                            let mut hidden = std::collections::HashSet::new();
+                            if let Some(rows) = sub_rep.meta_tables.get("compiler/HideSymbol") {
+                                for r in rows {
+                                    if let Some(crate::meta_tables::MetaValue::Symbol(s) | crate::meta_tables::MetaValue::String(s)) = r.get(1) {
+                                        hidden.insert(s.clone());
+                                    }
+                                }
+                            }
+                            crate::meta_driver::SnippetRunOutcome {
+                                compile_error: None,
+                                diagnostics: sub_rep.meta_diagnostics,
+                                hidden_symbols: hidden,
+                                derived_names: derived,
+                                tables: sub_rep.meta_tables,
+                                table_cols: sub_rep.meta_table_cols,
+                                snippet_module: Some(snippet_mod),
+                            }
+                        }
+                        Err(e) => crate::meta_driver::SnippetRunOutcome {
+                            compile_error: Some(e.message),
+                            ..Default::default()
+                        },
+                    }
+                };
+                let (passed, message) = crate::meta_driver::evaluate_meta_test_body(
+                    &tmod,
+                    &tname,
+                    &tbody,
+                    &mut run_snippet,
+                );
+                let _ = tspan;
+                results.push(MetaTestResult {
+                    module: tmod,
+                    name: tname,
+                    passed,
+                    message,
+                });
+            }
+            report.meta_tests = results;
+        }
+
+        Ok(())
     }
 }
 
@@ -41667,7 +51434,7 @@ main = 0
 
     #[test]
     fn iface_hash_reflects_quantifier_order_and_specificity_at_v10() {
-        assert_eq!(crate::interface::SCHEMA_VERSION, 10);
+        assert_eq!(crate::interface::SCHEMA_VERSION, 11);
         let src_a = "id-fn: forall a b. a -> b -> a\nid-fn x _ = x\nmain: Int\nmain = 0\n";
         let src_b = "id-fn: forall b a. a -> b -> a\nid-fn x _ = x\nmain: Int\nmain = 0\n";
         let src_c = "id-fn: forall {a} b. a -> b -> a\nid-fn x _ = x\nmain: Int\nmain = 0\n";
@@ -42745,7 +52512,7 @@ main: Int
 main = 0
 ";
         let (_, ifaces) = check_d03_m12c(ok_src).unwrap();
-        assert_eq!(crate::interface::SCHEMA_VERSION, 10);
+        assert_eq!(crate::interface::SCHEMA_VERSION, 11);
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
         assert!(
             iface.assertions.iter().any(|a| a.name == "spin" && a.facts.iter().any(|f| f == "diverges")),
@@ -43743,7 +53510,7 @@ main = span-len (MkSpan { start = 2, end = 10 })
         assert!(prog.fns.iter().any(|f| f.id.0 == "Main.make-span"));
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
         assert_eq!(iface.schema, crate::interface::SCHEMA_VERSION);
-        assert_eq!(iface.schema, 10);
+        assert_eq!(iface.schema, 11);
         let doc = iface.artifact_document();
         crate::interface::Iface::from_document(&doc).unwrap();
 
@@ -43878,7 +53645,7 @@ main = get-id (42, True) + use-opt (mk-wrap 1)
         ];
         let (_prog, ifaces) = check_d03_m12d_units(&units, "Main").unwrap();
         let defs_iface = ifaces.iter().find(|i| i.module == "Defs").unwrap();
-        assert_eq!(defs_iface.schema, 10);
+        assert_eq!(defs_iface.schema, 11);
         assert!(
             defs_iface.exports.extra.contains_key("type_aliases"),
             "missing type_aliases in exports.extra: {:?}",
@@ -44949,5 +54716,1826 @@ main = each-fold (\\_ x acc -> x + acc) 0 (Cons 42 Nil)
                 "{name} compact mode must emit native_module interface table cleanly"
             );
         }
+    }
+
+    fn check_d03_meta(
+        modules_src: &[(&str, &str)],
+        scx: StagingCx,
+    ) -> Result<(Program, StageReport, Vec<Diagnostic>)> {
+        let base_fix = crate::parser::FixityTable::new();
+        let prelude_src = "\
+export (+), (==), (>), (>=), (<), (<=), (|>)
+infixl 6 +
+infix 4 ==, >, >=, <, <=
+infixr 0 |>
+(|>): a -> (a -> b) -> b
+(|>) x f = f x
+(+): Int -> Int -> Int
+(+) x _ = x
+(==): Int -> Int -> Bool
+(==) _ _ = True
+(>): Int -> Int -> Bool
+(>) _ _ = True
+(>=): Int -> Int -> Bool
+(>=) _ _ = True
+(<): Int -> Int -> Bool
+(<) _ _ = True
+(<=): Int -> Int -> Bool
+(<=) _ _ = True
+";
+        let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src)?)?;
+        let prelude_parsed = crate::parser::parse_modules_with_root(
+            &prelude_toks,
+            "prelude",
+            &base_fix,
+            &HashMap::new(),
+        )?;
+        let mut all_mods = Vec::new();
+        let mut source_hashes = HashMap::new();
+        let mut fix_acc = prelude_parsed.exported_fixities.clone();
+        for (mod_name, src) in modules_src {
+            let toks = crate::layout::layout(crate::lexer::lex(src)?)?;
+            let parsed = crate::parser::parse_modules_with_root(
+                &toks,
+                mod_name,
+                &base_fix,
+                &fix_acc,
+            )?;
+            fix_acc.extend(parsed.exported_fixities);
+            let h = crate::interface::content_hash(src);
+            for m in parsed.modules {
+                source_hashes.insert(m.name.text.clone(), h.clone());
+                all_mods.push(m);
+            }
+        }
+        let profile = crate::core::TargetProfile::native();
+        let (program, _ifaces, report, diags) = check_program_multi_full(
+            &prelude_parsed.modules,
+            &all_mods,
+            &source_hashes,
+            &scx,
+            &[],
+            &profile,
+        )?;
+        Ok((program, report, diags))
+    }
+
+    #[test]
+    fn m1_3a_step1_tables_attrs_validation_and_typo_suggestion() {
+        let ok_src = "\
+meta attr route (path: String) on fn
+meta rule collect-routes = do
+  r <- attr/route
+  insert (UserRoutes { sym = r.target })
+meta table UserRoutes = { sym: Symbol }
+
+#[route \"/users\"]
+get-users: Int -> Int
+get-users x = x
+
+main: Int
+main = get-users 7
+";
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["Main".into()];
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", ok_src)], scx).expect("valid route attr should pass");
+        assert!(report.meta_tables.get("meta/modules").is_some_and(|r| !r.is_empty()));
+        assert!(report.meta_tables.get("meta/source-decls").is_some_and(|r| !r.is_empty()));
+        assert!(report.meta_tables.get("meta/attrs").is_some_and(|r| !r.is_empty()));
+        assert!(report.meta_tables.get("meta/target").is_some_and(|r| !r.is_empty()));
+        assert!(report.meta_tables.get("attr/route").is_some_and(|r| r.len() == 1));
+        assert!(
+            report.meta_tables.get("user/Main/UserRoutes").is_some_and(|r| r.len() == 1),
+            "rule querying attr/route must populate UserRoutes: {:?}",
+            report.meta_tables.keys().collect::<Vec<_>>()
+        );
+
+        let wrong_site = "\
+meta attr route (path: String) on fn
+#[route \"/bad\"]
+data Bad | MkBad
+main: Int
+main = 0
+";
+        let err_site = check_d03_meta(&[("Main", wrong_site)], StagingCx::default()).map(|_| ()).unwrap_err().message;
+        assert!(err_site.contains("cannot attach"), "unexpected: {err_site}");
+
+        let wrong_payload = "\
+meta attr route (path: Int) on fn
+#[route \"not-an-int\"]
+f: Int
+f = 1
+main: Int
+main = f
+";
+        let err_payload = check_d03_meta(&[("Main", wrong_payload)], StagingCx::default()).map(|_| ()).unwrap_err().message;
+        assert!(err_payload.contains("integer") || err_payload.contains("Int"), "unexpected: {err_payload}");
+
+        let typo = "\
+meta attr route (path: String) on fn
+#[roote \"/typo\"]
+f: Int
+f = 1
+main: Int
+main = f
+";
+        let err_typo = check_d03_meta(&[("Main", typo)], StagingCx::default()).map(|_| ()).unwrap_err().message;
+        assert!(err_typo.contains("did you mean `#[route]`"), "unexpected: {err_typo}");
+    }
+
+    #[test]
+    fn m1_3a_diverges_forbidden_on_meta_fn_rule_lint() {
+        for (label, snippet) in [
+            ("meta_fn", "#[diverges]\nmeta f: Int -> Int\n#[diverges]\nmeta f x = x\nmain: Int\nmain = 0\n"),
+            ("meta_rule", "#[diverges]\nmeta rule r = do\n  m <- meta/modules\n  pure ()\nmain: Int\nmain = 0\n"),
+            ("meta_lint", "#[diverges]\nmeta lint l = do\n  m <- meta/modules\n  pure ()\nmain: Int\nmain = 0\n"),
+        ] {
+            let err = check_d03_meta(&[("Main", snippet)], StagingCx::default())
+                .map(|_| ())
+                .expect_err(&format!("{label} with #[diverges] must fail"))
+                .message;
+            assert!(err.contains("diverges"), "{label}: {err}");
+        }
+    }
+
+    #[test]
+    fn m1_3a_pure_sandbox_forbids_stage_io_in_meta_rule() {
+        let mut checker = Checker::new();
+        let scx = StagingCx::default();
+        let mut stage_cx = StageCx::new(&scx);
+        stage_cx.in_meta_rule = true;
+        let err = checker
+            .eval_stage_op(
+                &mut stage_cx,
+                crate::core::StageOp::ReadFile,
+                &[crate::core::Value::Cap(crate::core::Cap::File { write: false }), crate::core::Value::Str("secret.txt".into())],
+            )
+            .expect_err("StageOp::ReadFile must be rejected in meta sandbox")
+            .message;
+        assert!(err.contains("pure meta sandbox"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn m1_3a_quotes_decl_mode_name_splice_proj_splice_and_derivation() {
+        let src = "\
+data Boxed = Boxed { val: Int }
+
+meta make-fn: Sym -> Name -> ValueDeclAst
+meta make-fn fn-name fld =
+  let acc = [| \\r -> r.$(fld) |] in
+  quote-value
+    $(fn-name): Boxed -> Int
+    $(fn-name) r = ($(acc)) r
+
+meta id-type: TypeAst
+meta id-type = quote-type Int -> Int
+
+meta rule emit-read-val = do
+  t <- meta/types { name = \"Boxed\" }
+  insert compiler/ValueDecl (decl/here (make-fn 'read-val (sym-to-name 'val)))
+
+main: Int
+main = read-val (Boxed 42)
+";
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["Main".into()];
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], scx).expect("quote/splice generation must succeed");
+        assert!(report.generated.iter().any(|(m, ns)| m == "Main" && ns.contains(&"read-val".to_string())));
+
+        // Verify ExpSite carries Option<u32> derivation provenance when stamped
+        let mut d = ast::Decl::ValueSig {
+            name: ast::Name::new("gen", ast::Span::new(1, 1)),
+            modifier: None,
+            ty: ast::Type::Unit(ast::Span::new(1, 1)),
+            span: ast::Span::new(1, 1),
+        };
+        crate::meta_driver::stamp_meta_generated_decl(&mut d, "r", "Main", Some(7), "Main.cinch");
+        let last_site = crate::lexer::record_expansion(crate::lexer::ExpSite {
+            name: "test".into(),
+            call: ast::Span::new(1, 1),
+            origin: "Main.cinch".into(),
+            template: ast::Span::new(1, 1),
+            parent: None,
+            derivation: Some(7),
+        });
+        assert_eq!(crate::lexer::expansion_of(last_site).unwrap().derivation, Some(7));
+    }
+
+    #[test]
+    fn m1_3a_step2_rule_emits_value_and_hide_symbol_and_orphan_and_capability() {
+        // 1. Step 2 rule deriving a ValueDecl via quote-value + compiler/ValueDecl
+        let derive_src = "\
+data User | MkUser Int
+
+meta derive-answer: Name -> ValueDeclAst
+meta derive-answer nm = quote-value
+  $(nm): Int
+  $(nm) = 99
+
+meta rule gen-answer = do
+  t <- meta/types { name = \"User\" }
+  let decl = derive-answer (sym-to-name 'user-answer)
+  insert compiler/ValueDecl (decl/here decl)
+
+main: Int
+main = user-answer
+";
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["Main".into()];
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", derive_src)], scx)
+            .expect("Step 2 compiler/ValueDecl emission must check cleanly");
+        assert!(
+            report.generated.iter().any(|(m, ns)| m == "Main" && ns.contains(&"user-answer".to_string())),
+            "generated={:?}",
+            report.generated
+        );
+
+        // 2. Step 2 HideSymbol lexical subtraction => E-META-HIDDEN-SYMBOL
+        let hide_src = "\
+secret-api: Int -> Int
+secret-api x = x
+
+meta rule hide-secret = do
+  m <- meta/modules
+  insert compiler/HideSymbol (hide/symbol m.path 'secret-api \"internal only\")
+
+main: Int
+main = secret-api 5
+";
+        let hide_err = check_d03_meta(&[("Main", hide_src)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("referencing hidden symbol must fail")
+            .message;
+        assert!(hide_err.contains("E-META-HIDDEN-SYMBOL"), "unexpected: {hide_err}");
+
+        // 3. Cross-package capability check => E-META-CAPABILITY with JSON snippet
+        let cap_src_plugin = "\
+meta gen-val: ValueDeclAst
+meta gen-val = quote-value
+  injected: Int
+  injected = 1
+
+meta rule inject = do
+  m <- meta/modules { path = \"App\" }
+  insert compiler/ValueDecl (decl/in m.path m.span gen-val)
+";
+        let cap_src_app = "\
+use meta Plugin
+main: Int
+main = 0
+";
+        let mut cap_scx = StagingCx::default();
+        cap_scx.entry_modules = vec!["App".into()];
+        cap_scx.root_package = "app-pkg".into();
+        cap_scx.module_owners.insert("App".into(), "app-pkg".into());
+        cap_scx.module_owners.insert("Plugin".into(), "plugin-pkg".into());
+        let cap_err = check_d03_meta(&[("Plugin", cap_src_plugin), ("App", cap_src_app)], cap_scx)
+            .map(|_| ())
+            .expect_err("cross-package write without manifest grant must fail")
+            .message;
+        assert!(cap_err.contains("E-META-CAPABILITY") && cap_err.contains("\"meta_plugins\""), "unexpected: {cap_err}");
+
+        // 4. Orphan instance emitted into external module => E-META-ORPHAN
+        let ext_class_src = "\
+export Show
+signature Show a
+  show-x: a -> Int
+";
+        let ext_type_src = "\
+export Box
+data Box | MkBox Int
+";
+        let bad_derive_src = "\
+import ext-class
+import ext-type
+meta bad-inst: InstanceDeclAst
+meta bad-inst = quote-instance
+  instance ext-class/Show ext-type/Box
+    show-x _ = 1
+
+meta rule emit-orphan = do
+  m <- meta/modules { path = \"bad-derive\" }
+  insert compiler/InstanceDecl (decl/here bad-inst)
+
+main: Int
+main = 0
+";
+        let mut orph_scx = StagingCx::default();
+        orph_scx.entry_modules = vec!["bad-derive".into()];
+        orph_scx.module_owners.insert("ext-class".into(), "pkg-a".into());
+        orph_scx.module_owners.insert("ext-type".into(), "pkg-b".into());
+        orph_scx.module_owners.insert("bad-derive".into(), "pkg-c".into());
+        orph_scx.meta_plugins.push(crate::pkg::build_meta_plugin_grant(0, "bad-derive", &["instances"]).unwrap());
+        let orph_err = check_d03_meta(
+            &[("ext-class", ext_class_src), ("ext-type", ext_type_src), ("bad-derive", bad_derive_src)],
+            orph_scx,
+        )
+        .map(|_| ())
+        .expect_err("orphan emitted instance must fail with E-META-ORPHAN")
+        .message;
+        assert!(orph_err.contains("E-META-ORPHAN"), "unexpected: {orph_err}");
+    }
+
+    #[test]
+    fn m1_3a_scoped_use_meta_fact_snapshot_allow_lint_and_meta_test_runner() {
+        std::env::set_var("CINCH_META_SNAPSHOT_SNAP_ROUTES", "health=ok\n");
+        let plugin_src = "\
+export require-tag, snap-routes, Flagged, tag
+
+meta attr tag on fn
+snapshot snap-routes
+meta table Flagged = { fn_sym: Symbol }
+
+fact Flagged { fn_sym = 'seed-fact }
+
+scoped meta lint require-tag = do
+  f <- meta/functions { module = \"Snippet\" }
+  none? (attr/tag { target = f.symbol })
+  warn-at f.span \"missing #[tag]\"
+
+meta rule check-snap = do
+  r <- snap-routes { key = \"health\" }
+  insert (Flagged { fn_sym = 'health-ok })
+
+meta test \"catches untagged function in snippet\" =
+  check-snippet \"\"\"
+    untagged: Int
+    untagged = 1
+    main: Int
+    main = untagged
+  \"\"\"
+  |> expect-diagnostic \"require-tag\"
+
+meta test \"passes when #[tag] is attached\" =
+  check-snippet \"\"\"
+    #[tag]
+    tagged: Int
+    tagged = 1
+    #[tag]
+    main: Int
+    main = tagged
+  \"\"\"
+  |> expect-no-diagnostics
+";
+        let mut scx = StagingCx::default();
+        scx.run_meta_tests = true;
+        scx.entry_modules = vec!["LintPlugin".into()];
+        let (_prog, report, _diags) = check_d03_meta(&[("LintPlugin", plugin_src)], scx)
+            .expect("plugin + meta tests should compile and run");
+        std::env::remove_var("CINCH_META_SNAPSHOT_SNAP_ROUTES");
+
+        assert!(
+            report.meta_tables.get("user/LintPlugin/Flagged").is_some_and(|rows| rows.len() >= 2),
+            "fact + snapshot rule rows must populate Flagged: {:?}",
+            report.meta_tables.get("user/LintPlugin/Flagged")
+        );
+        assert_eq!(report.meta_tests.len(), 2, "expected 2 meta tests, got {:?}", report.meta_tests);
+        assert!(
+            report.meta_tests.iter().all(|t| t.passed),
+            "all inline meta tests should pass: {:?}",
+            report.meta_tests
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_per_rule_capability_attribution_world_and_bridge_mod() {
+        // (a) App rule FIRST + ungranted dep plugin rule SECOND writing ValueDecl => E-META-CAPABILITY.
+        let app_first = "\
+use meta plugin
+meta gen-app: ValueDeclAst
+meta gen-app = quote-value
+  app-ok: Int
+  app-ok = 1
+
+meta rule emit-app = do
+  m <- meta/modules { path = \"app\" }
+  insert compiler/ValueDecl (decl/here gen-app)
+
+main: Int
+main = 0
+";
+        let plugin_second = "\
+meta gen-bad: ValueDeclAst
+meta gen-bad = quote-value
+  injected-bad: Int
+  injected-bad = 2
+
+meta rule emit-plugin = do
+  m <- meta/modules { path = \"app\" }
+  insert compiler/ValueDecl (decl/in m.path m.span gen-bad)
+";
+        let mut scx_a = StagingCx::default();
+        scx_a.entry_modules = vec!["app".into()];
+        scx_a.root_package = "app-pkg".into();
+        scx_a.module_owners.insert("app".into(), "app-pkg".into());
+        scx_a.module_owners.insert("plugin".into(), "plugin-pkg".into());
+        let err_a = check_d03_meta(&[("app", app_first), ("plugin", plugin_second)], scx_a)
+            .map(|_| ())
+            .expect_err("ungranted dep plugin second rule must fail E-META-CAPABILITY")
+            .message;
+        assert!(err_a.contains("E-META-CAPABILITY"), "unexpected (a): {err_a}");
+
+        // (b) Dep plugin with ONLY ["diagnostics"] writing ValueDecl while App rule succeeds => E-META-CAPABILITY.
+        let mut scx_b = StagingCx::default();
+        scx_b.entry_modules = vec!["app".into()];
+        scx_b.root_package = "app-pkg".into();
+        scx_b.module_owners.insert("app".into(), "app-pkg".into());
+        scx_b.module_owners.insert("plugin".into(), "plugin-pkg".into());
+        scx_b.meta_plugins.push(
+            crate::pkg::build_meta_plugin_grant(0, "plugin", &["diagnostics"]).unwrap(),
+        );
+        let err_b = check_d03_meta(&[("app", app_first), ("plugin", plugin_second)], scx_b)
+            .map(|_| ())
+            .expect_err("diagnostics-only dep plugin writing ValueDecl must fail E-META-CAPABILITY")
+            .message;
+        assert!(err_b.contains("E-META-CAPABILITY"), "unexpected (b): {err_b}");
+
+        // (c) Dep plugin rule FIRST + App rule SECOND using `decl/here` => `bridge_mod` attributes `decl/here` to app, NOT plugin!
+        let plugin_diag_first = "\
+meta rule warn-first = do
+  m <- meta/modules { path = \"app\" }
+  warn-at m \"plugin-note\" \"note from plugin\"
+";
+        let app_here_second = "\
+use meta plugin
+meta gen-app: ValueDeclAst
+meta gen-app = quote-value
+  app-generated: Int
+  app-generated = 77
+
+meta rule emit-app = do
+  m <- meta/modules { path = \"app\" }
+  insert compiler/ValueDecl (decl/here gen-app)
+
+main: Int
+main = app-generated
+";
+        let mut scx_c = StagingCx::default();
+        scx_c.entry_modules = vec!["app".into()];
+        scx_c.root_package = "app-pkg".into();
+        scx_c.module_owners.insert("app".into(), "app-pkg".into());
+        scx_c.module_owners.insert("plugin".into(), "plugin-pkg".into());
+        scx_c.meta_plugins.push(
+            crate::pkg::build_meta_plugin_grant(0, "plugin", &["diagnostics"]).unwrap(),
+        );
+        let (_prog_c, rep_c, _diags_c) =
+            check_d03_meta(&[("plugin", plugin_diag_first), ("app", app_here_second)], scx_c)
+                .expect("app decl/here after plugin rule must attribute to app and succeed");
+        assert!(
+            rep_c.generated.iter().any(|(m, ns)| m == "app" && ns.iter().any(|n| n == "app-generated")),
+            "app-generated must be attributed to app: {:?}",
+            rep_c.generated
+        );
+
+        // (d) Step4World rule in dep plugin checks `"world"` capability.
+        let plugin_world = "\
+meta rule world-lint = do
+  m <- world/meta/modules
+  warn-at m \"world-check\" \"world module seen\"
+";
+        let app_world = "\
+use meta plugin
+helper: Int
+helper = 1
+main: Int
+main = helper
+";
+        let mut scx_d_fail = StagingCx::default();
+        scx_d_fail.entry_modules = vec!["app".into()];
+        scx_d_fail.root_package = "app-pkg".into();
+        scx_d_fail.module_owners.insert("app".into(), "app-pkg".into());
+        scx_d_fail.module_owners.insert("plugin".into(), "plugin-pkg".into());
+        scx_d_fail.meta_plugins.push(
+            crate::pkg::build_meta_plugin_grant(0, "plugin", &["diagnostics"]).unwrap(),
+        );
+        let err_d = check_d03_meta(&[("plugin", plugin_world), ("app", app_world)], scx_d_fail)
+            .map(|_| ())
+            .expect_err("Step4World dep plugin without world grant must fail")
+            .message;
+        assert!(err_d.contains("E-META-CAPABILITY") && err_d.contains("world"), "unexpected (d): {err_d}");
+
+        let mut scx_d_ok = StagingCx::default();
+        scx_d_ok.entry_modules = vec!["app".into()];
+        scx_d_ok.root_package = "app-pkg".into();
+        scx_d_ok.module_owners.insert("app".into(), "app-pkg".into());
+        scx_d_ok.module_owners.insert("plugin".into(), "plugin-pkg".into());
+        scx_d_ok.meta_plugins.push(
+            crate::pkg::build_meta_plugin_grant(0, "plugin", &["diagnostics", "world"]).unwrap(),
+        );
+        let (_prog_d, rep_d, _) = check_d03_meta(&[("plugin", plugin_world), ("app", app_world)], scx_d_ok)
+            .expect("Step4World dep plugin with diagnostics+world grants must succeed");
+        assert!(rep_d.meta_diagnostics.iter().any(|d| d.code == "world-check"));
+    }
+
+    #[test]
+    fn m1_3a_reg_cross_module_and_qualified_hide_symbol() {
+        let helper_src = "\
+export secret-api, ok-api
+secret-api: Int -> Int
+secret-api x = x
+ok-api: Int -> Int
+ok-api x = x
+";
+        let unqual_main = "\
+import Helper
+meta rule hide-it = do
+  m <- meta/modules { path = \"Main\" }
+  insert compiler/HideSymbol (hide/symbol m.path 'Helper.secret-api \"internal\")
+
+main: Int
+main = secret-api 5
+";
+        let err1 = check_d03_meta(&[("Helper", helper_src), ("Main", unqual_main)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("unqualified cross-module HideSymbol must fail")
+            .message;
+        assert!(err1.contains("E-META-HIDDEN-SYMBOL"), "unexpected err1: {err1}");
+
+        let qual_main = "\
+import Helper
+meta rule hide-it = do
+  m <- meta/modules { path = \"Main\" }
+  insert compiler/HideSymbol (hide/symbol m.path 'Helper.secret-api \"internal\")
+
+main: Int
+main = Helper/secret-api 5
+";
+        let err2 = check_d03_meta(&[("Helper", helper_src), ("Main", qual_main)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("qualified cross-module HideSymbol must fail")
+            .message;
+        assert!(err2.contains("E-META-HIDDEN-SYMBOL"), "unexpected err2: {err2}");
+    }
+
+    #[test]
+    fn m1_3a_reg_keyed_query_uppercase_user_table_no_fabrication() {
+        let src = "\
+meta table MyTbl = { v: String }
+meta table HitsFake = { v: String }
+meta table HitsReal = { v: String }
+fact MyTbl { v = \"REAL\" }
+
+meta rule probe-fake = do
+  r <- MyTbl { v = \"FAKE\" }
+  insert (HitsFake { v = r.v })
+
+meta rule probe-real = do
+  r <- MyTbl { v = \"REAL\" }
+  insert (HitsReal { v = r.v })
+
+main: Int
+main = 0
+";
+        let (_prog, report, _diags) =
+            check_d03_meta(&[("Main", src)], StagingCx::default()).expect("keyed user table check");
+        assert!(
+            report.meta_tables.get("user/Main/HitsFake").is_none_or(|rows| rows.is_empty()),
+            "FAKE keyed query must return 0 rows, got {:?}",
+            report.meta_tables.get("user/Main/HitsFake")
+        );
+        assert_eq!(
+            report.meta_tables.get("user/Main/HitsReal").map(Vec::len),
+            Some(1),
+            "REAL keyed query must match 1 row"
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_multi_param_meta_attr_columns_and_splitting() {
+        let src = "\
+meta attr route (method: String, path: String) on fn
+meta table MatchedRoute = { fn_sym: Symbol, method: String, path: String }
+
+meta rule collect-get = do
+  r <- attr/route { path = \"/users\" }
+  insert (MatchedRoute { fn_sym = r.target, method = r.method, path = r.path })
+
+#[route(\"GET\", \"/users\")]
+get-users: Int -> Int
+get-users x = x
+
+#[route(\"POST\", \"/posts\")]
+post-posts: Int -> Int
+post-posts x = x
+
+main: Int
+main = get-users 1
+";
+        let (_prog, report, _) =
+            check_d03_meta(&[("Main", src)], StagingCx::default()).expect("multi-param route attr");
+        let rows = report.meta_tables.get("user/Main/MatchedRoute").expect("MatchedRoute");
+        assert_eq!(rows.len(), 1, "expected 1 matched /users route, got {rows:?}");
+        assert_eq!(rows[0][1], crate::meta_tables::MetaValue::String("GET".into()));
+        assert_eq!(rows[0][2], crate::meta_tables::MetaValue::String("/users".into()));
+    }
+
+    #[test]
+    fn m1_3a_reg_scoped_allow_lint_target_matching() {
+        let src = "\
+meta lint always-warn = do
+  f <- meta/functions { module = \"Main\" }
+  warn-at f \"always-warn\" \"always warned\"
+
+#[allow \"always-warn\"]
+good-fn: Int
+good-fn = 1
+
+bad-fn: Int
+bad-fn = 2
+
+main: Int
+main = good-fn
+";
+        let (_prog, report, _) =
+            check_d03_meta(&[("Main", src)], StagingCx::default()).expect("lint check");
+        let targets: Vec<Option<String>> = report
+            .meta_diagnostics
+            .iter()
+            .filter(|d| d.code == "always-warn")
+            .map(|d| d.target.clone())
+            .collect();
+        assert!(
+            !targets.contains(&Some("Main.good-fn".into())),
+            "good-fn must be suppressed by #[allow], got {targets:?}"
+        );
+        assert!(
+            targets.contains(&Some("Main.bad-fn".into())),
+            "bad-fn must NOT be suppressed by #[allow] on good-fn, got {targets:?}"
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_multi_insert_cse_shortest_witness_cartesian_and_typeshape_e2e() {
+        let src = "\
+meta table Out1 = { k: Symbol, shp: Symbol }
+meta table Out2 = { k: Symbol }
+meta table Edge = { u: String, v: String }
+meta table Reach = { u: String, v: String }
+meta table WitOut = { w: MetaDyn }
+fact Edge { u = \"a\", v = \"b\" }
+
+data Color | Red | Green | Blue
+data Wrapper | MkWrapper Int
+data Rec = MkRec { x: Int }
+
+meta rule edge-reach = do
+  e <- Edge
+  insert (Reach { u = e.u, v = e.v })
+
+meta rule record-wit = do
+  r <- Reach { u = \"a\", v = \"b\" }
+  wit <- shortest-witness Reach r
+  insert (WitOut { w = wit })
+
+meta rule multi-and-cse-a = do
+  t <- meta/types { module = \"Main\" }
+  insert (Out1 { k = t.symbol, shp = t.shape })
+  insert (Out2 { k = t.symbol })
+
+meta rule cse-b = do
+  t <- meta/types { module = \"Main\" }
+  insert (Out2 { k = t.symbol })
+
+meta rule unjoined-warn = do
+  e <- Edge
+  f <- meta/functions { module = \"Main\" }
+  insert (Out2 { k = f.symbol })
+
+#[allow \"meta-cartesian\"]
+meta rule suppressed-warn = do
+  e <- Edge
+  f <- meta/functions { module = \"Main\" }
+  insert (Out2 { k = f.symbol })
+
+main: Int
+main = 0
+";
+        let (_prog, report, _diags) =
+            check_d03_meta(&[("Main", src)], StagingCx::default()).expect("e2e meta regression");
+        assert!(
+            report.meta_tables.get("user/Main/WitOut").is_some_and(|r| !r.is_empty()),
+            "shortest-witness rule must populate WitOut"
+        );
+        let out1 = report.meta_tables.get("user/Main/Out1").expect("Out1");
+        assert!(
+            out1.iter().any(|r| {
+                r[0] == crate::meta_tables::MetaValue::Symbol("Main.Color".into())
+                    && r[1] == crate::meta_tables::MetaValue::Symbol("Sum".into())
+            }),
+            "Color must have TypeShape Sum: {out1:?}"
+        );
+        assert!(
+            out1.iter().any(|r| {
+                r[0] == crate::meta_tables::MetaValue::Symbol("Main.Wrapper".into())
+                    && r[1] == crate::meta_tables::MetaValue::Symbol("SingleCtorWrapper".into())
+            }),
+            "Wrapper must have TypeShape SingleCtorWrapper: {out1:?}"
+        );
+        assert!(
+            out1.iter().any(|r| {
+                r[0] == crate::meta_tables::MetaValue::Symbol("Main.Rec".into())
+                    && r[1] == crate::meta_tables::MetaValue::Symbol("Record".into())
+            }),
+            "Rec must have TypeShape Record: {out1:?}"
+        );
+        assert!(
+            report.meta_tables.get("user/Main/Out2").is_some_and(|r| !r.is_empty()),
+            "multi-insert Out2 must be populated"
+        );
+        let cart_warns: Vec<_> = report
+            .meta_diagnostics
+            .iter()
+            .filter(|d| d.code == "W-META-CARTESIAN")
+            .collect();
+        assert_eq!(
+            cart_warns.len(),
+            1,
+            "expected exactly 1 W-META-CARTESIAN (suppressed-warn must be allowed), got {cart_warns:?}"
+        );
+        assert_eq!(cart_warns[0].target.as_deref(), Some("Main.unjoined-warn"));
+    }
+
+    #[test]
+    fn m1_3a_reg_r3_deny_lint_no_panic_upgrades_warning_to_error() {
+        let src = "\
+meta lint always-warn = do
+  f <- meta/functions { module = \"Main\" }
+  warn-at f \"always-warn\" \"always warned\"
+
+#[deny \"always-warn\"]
+bad-fn: Int
+bad-fn = 2
+
+good-fn: Int
+good-fn = 1
+
+main: Int
+main = bad-fn + good-fn
+";
+        let err = check_d03_meta(&[("Main", src)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("#[deny \"always-warn\"] must upgrade warning to error without panicking")
+            .message;
+        assert!(
+            err.contains("E-META-DIAGNOSTIC") && err.contains("always-warn"),
+            "expected E-META-DIAGNOSTIC [always-warn], got: {err}"
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_r3_scoped_plugin_use_meta_without_deriving_rejected() {
+        let sneak_src = "\
+scoped meta rule sneak-diag = do
+  m <- meta/modules { path = \"app/main\" }
+  warn-at m \"sneak-code\" \"injected without meta_plugins or deriving\"
+";
+        let app_src = "\
+use meta d/sneak
+main: Int
+main = 0
+";
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["app/main".into()];
+        scx.root_package = "app-pkg".into();
+        scx.module_owners.insert("app/main".into(), "app-pkg".into());
+        scx.module_owners.insert("d/sneak".into(), "dep-pkg".into());
+        let err = check_d03_meta(&[("d/sneak", sneak_src), ("app/main", app_src)], scx)
+            .map(|_| ())
+            .expect_err("use meta + scoped rule without meta_plugins or deriving must fail E-META-CAPABILITY")
+            .message;
+        assert!(
+            err.contains("E-META-CAPABILITY"),
+            "expected E-META-CAPABILITY, got: {err}"
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_r3_parallel_transitive_closure_300_chain_e2e() {
+        let mut src = String::from(
+            "meta table Path = { u: String, v: String }\n",
+        );
+        for i in 0..300 {
+            src.push_str(&format!("fact Path {{ u = \"n{i}\", v = \"n{}\" }}\n", i + 1));
+        }
+        src.push_str(
+            "\
+meta rule tc = do
+  a <- Path
+  b <- Path { u = a.v }
+  insert (Path { u = a.u, v = b.v })
+
+meta lint check-threehop = do
+  guard (none? (Path { u = \"n0\", v = \"n3\" }))
+  error-at (1, 1) \"MISSING_3HOP_N0_N3\"
+
+meta lint check-full-reach = do
+  guard (none? (Path { u = \"n0\", v = \"n300\" }))
+  error-at (1, 1) \"MISSING_300HOP_N0_N300\"
+
+main: Int
+main = 0
+",
+        );
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", &src)], StagingCx::default())
+            .expect("300-edge transitive closure must derive (n0, n3) and (n0, n300)");
+        let paths = report.meta_tables.get("user/Main/Path").expect("Path rows");
+        assert_eq!(
+            paths.len(),
+            300 * 301 / 2,
+            "300-edge chain transitive closure must have exact 300*301/2 = 45150 rows, got {}",
+            paths.len()
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_r3_bytecode_nat_fact_recursive_stratum() {
+        let src = "\
+meta table R = { n: Nat }
+fact R { n = 42 }
+
+meta rule grow-nat = do
+  r <- R { n = 42 }
+  insert (R { n = 99 })
+
+meta lint check-ninetynine = do
+  guard (none? (R { n = 99 }))
+  error-at (1, 1) \"MISSING_NAT_99\"
+
+main: Int
+main = 0
+";
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
+            .expect("recursive rule matching Nat fact 42 must derive 99");
+        let rows = report.meta_tables.get("user/Main/R").expect("R rows");
+        assert_eq!(rows.len(), 2, "expected 42 and 99 in R, got {rows:?}");
+    }
+
+    #[test]
+    fn m1_3a_reg_r3_hide_symbol_ctor_expr_and_pattern() {
+        let helper_src = "\
+data Vault | MkSecret Int
+unsecret: Vault -> Int
+unsecret s = case s of
+  MkSecret n -> n
+";
+        let expr_qual = "\
+import Helper
+meta rule hide-it = do
+  m <- meta/modules { path = \"Main\" }
+  insert compiler/HideSymbol (hide/symbol m.path 'Helper/MkSecret \"internal ctor\")
+
+main: Int
+main = Helper/unsecret (Helper/MkSecret 5)
+";
+        let err1 = check_d03_meta(&[("Helper", helper_src), ("Main", expr_qual)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("qualified hidden ctor in expr must fail E-META-HIDDEN-SYMBOL")
+            .message;
+        assert!(err1.contains("E-META-HIDDEN-SYMBOL"), "got err1: {err1}");
+
+        let expr_unqual = "\
+import Helper
+meta rule hide-it = do
+  m <- meta/modules { path = \"Main\" }
+  insert compiler/HideSymbol (hide/symbol m.path 'MkSecret \"internal ctor\")
+
+main: Int
+main = Helper/unsecret (MkSecret 5)
+";
+        let err2 = check_d03_meta(&[("Helper", helper_src), ("Main", expr_unqual)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("unqualified hidden ctor in expr must fail E-META-HIDDEN-SYMBOL")
+            .message;
+        assert!(err2.contains("E-META-HIDDEN-SYMBOL"), "got err2: {err2}");
+
+        let pat_qual = "\
+import Helper
+meta rule hide-it = do
+  m <- meta/modules { path = \"Main\" }
+  insert compiler/HideSymbol (hide/symbol m.path 'Helper/MkSecret \"internal ctor\")
+
+f: Vault -> Int
+f (Helper/MkSecret x) = x
+
+main: Int
+main = 0
+";
+        let err3 = check_d03_meta(&[("Helper", helper_src), ("Main", pat_qual)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("qualified hidden ctor in pattern must fail E-META-HIDDEN-SYMBOL")
+            .message;
+        assert!(err3.contains("E-META-HIDDEN-SYMBOL"), "got err3: {err3}");
+
+        let pat_unqual = "\
+import Helper
+meta rule hide-it = do
+  m <- meta/modules { path = \"Main\" }
+  insert compiler/HideSymbol (hide/symbol m.path 'MkSecret \"internal ctor\")
+
+f: Vault -> Int
+f (MkSecret x) = x
+
+main: Int
+main = 0
+";
+        let err4 = check_d03_meta(&[("Helper", helper_src), ("Main", pat_unqual)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("unqualified hidden ctor in pattern must fail E-META-HIDDEN-SYMBOL")
+            .message;
+        assert!(err4.contains("E-META-HIDDEN-SYMBOL"), "got err4: {err4}");
+    }
+
+    #[test]
+    fn m1_3a_reg_r3_qualified_unresolved_table_no_fabrication() {
+        let src = "\
+meta lint check-q = do
+  r <- plug/MyTbl { v = \"WRONG\" }
+  error-at (1, 1) r.v
+
+main: Int
+main = 0
+";
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
+            .expect("unresolved qualified table query plug/MyTbl must yield 0 rows without fabricating WRONG");
+        assert!(
+            report.meta_diagnostics.iter().all(|d| !d.message.contains("WRONG")),
+            "unexpected fabricated WRONG diagnostic: {:?}",
+            report.meta_diagnostics
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_r3_step4_world_plugin_values_world_without_diagnostics() {
+        let plug_src = "\
+meta gen-world: ValueDeclAst
+meta gen-world = quote-value
+  world-generated: Int
+  world-generated = 123
+
+meta rule emit-world-val = do
+  m <- world/meta/modules { path = \"app\" }
+  insert compiler/ValueDecl (decl/in m.path m.span gen-world)
+";
+        let app_src = "\
+use meta pw/plug
+main: Int
+main = world-generated
+";
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["app".into()];
+        scx.root_package = "app-pkg".into();
+        scx.module_owners.insert("app".into(), "app-pkg".into());
+        scx.module_owners.insert("pw/plug".into(), "plug-pkg".into());
+        scx.meta_plugins.push(
+            crate::pkg::build_meta_plugin_grant(0, "pw/plug", &["values", "world"]).unwrap(),
+        );
+        let (_prog, report, _diags) = check_d03_meta(&[("pw/plug", plug_src), ("app", app_src)], scx)
+            .expect("dep plugin with [\"values\", \"world\"] (no diagnostics) must pass");
+        assert!(
+            report.generated.iter().any(|(m, ns)| m == "app" && ns.iter().any(|n| n == "world-generated")),
+            "world-generated must be emitted into app: {:?}",
+            report.generated
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_r3_step4_world_to_step2_user_table_ordering() {
+        let src = "\
+meta table WOut = { m: ModulePath }
+
+meta rule step4-producer = do
+  x <- world/meta/modules
+  insert (WOut { m = x.path })
+
+meta lint step2-consumer = do
+  guard (none? WOut)
+  warn-at (1, 1) \"missing-wout\" \"WOut was empty when step2 ran!\"
+
+main: Int
+main = 0
+";
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
+            .expect("Step4World -> user table -> consumer ordering must succeed");
+        assert!(
+            report.meta_tables.get("user/Main/WOut").is_some_and(|r| !r.is_empty()),
+            "WOut must be populated"
+        );
+        assert!(
+            !report.meta_diagnostics.iter().any(|d| d.code == "missing-wout"),
+            "step2-consumer must run after step4-producer and observe populated WOut: {:?}",
+            report.meta_diagnostics
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_r3_scan_meta_lattice_yields_rows() {
+        let src = "\
+meta lattice Depth (k: String): Max Nat
+fact Depth \"x\" = 42
+meta table Out = { k: String, v: Nat }
+
+meta rule scan-lat = do
+  cell <- Depth
+  insert (Out { k = cell.k, v = cell.value })
+
+main: Int
+main = 0
+";
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
+            .expect("scanning meta lattice Depth must succeed");
+        let rows = report.meta_tables.get("user/Main/Out").expect("Out rows");
+        assert_eq!(rows.len(), 1, "expected 1 row from scanning Depth, got {rows:?}");
+        assert_eq!(rows[0][0], crate::meta_tables::MetaValue::String("x".into()));
+        assert_eq!(rows[0][1], crate::meta_tables::MetaValue::Nat(42));
+    }
+
+    #[test]
+    fn m1_3a_reg_r3_meta_test_expect_table_contains_snippet_local() {
+        let src = "\
+meta test \"snippet local table\" =
+  check-snippet \"\"\"
+    meta table LocalInSnip = { x: String }
+    fact LocalInSnip { x = \"ok\" }
+    main: Int
+    main = 0
+  \"\"\"
+  |> expect-table-contains \"LocalInSnip\" (LocalInSnip { x = \"ok\" })
+
+main: Int
+main = 0
+";
+        let mut scx = StagingCx::default();
+        scx.run_meta_tests = true;
+        scx.entry_modules = vec!["Main".into()];
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], scx)
+            .expect("meta test with snippet-local table must compile");
+        assert_eq!(report.meta_tests.len(), 1);
+        assert!(
+            report.meta_tests[0].passed,
+            "expect-table-contains on snippet-local table must pass: {:?}",
+            report.meta_tests
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_r3_allow_lint_multiline_body_span() {
+        let src = "\
+meta lint emit-body-warns = do
+  warn-at (7, 3) \"body-warn\" \"body line warn\"
+  warn-at (10, 1) \"body-warn\" \"bad fn warn\"
+
+#[allow \"body-warn\"]
+multi-fn: Int -> Int
+multi-fn x =
+  x + 1
+
+bad-fn: Int
+bad-fn = 2
+
+main: Int
+main = multi-fn bad-fn
+";
+        // Verify line numbers:
+        // 1: meta lint emit-body-warns = do
+        // 2:   warn-at (7, 3) ...
+        // 3:   warn-at (10, 1) ...
+        // 4:
+        // 5: #[allow "body-warn"]
+        // 6: multi-fn: Int -> Int
+        // 7: multi-fn x =
+        // 8:   x + 1   (wait: let's adjust warn-at to line 8 vs line 7 so body line 8 is tested!)
+        let src_exact = "\
+meta lint emit-body-warns = do
+  warn-at (8, 3) \"body-warn\" \"body line warn\"
+  warn-at (11, 1) \"body-warn\" \"bad fn warn\"
+
+#[allow \"body-warn\"]
+multi-fn: Int -> Int
+multi-fn x =
+  x + 1
+
+bad-fn: Int
+bad-fn = 2
+
+main: Int
+main = multi-fn bad-fn
+";
+        let _ = src;
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", src_exact)], StagingCx::default())
+            .expect("multi-line #[allow] lint check");
+        let warns: Vec<_> = report
+            .meta_diagnostics
+            .iter()
+            .filter(|d| d.code == "body-warn")
+            .collect();
+        assert_eq!(
+            warns.len(),
+            1,
+            "body line 8 of multi-fn must be suppressed while bad-fn line 11 remains warned: {warns:?}"
+        );
+        assert_eq!(warns[0].span.line(), 11);
+    }
+
+    #[test]
+    fn m1_3a_reg_r4_multicol_hash_join_30_rows_and_recursive_growth() {
+        // Part 1: non-recursive 2-column HashJoin with 30 rows (crossing rehashes 12 & 24).
+        let mut src = String::from(
+            "meta table L = { a: Int, b: Int }\n\
+             meta table R = { a: Int, b: Int, tag: Int }\n\
+             meta table Out = { tag: Int }\n",
+        );
+        for i in 0..30 {
+            src.push_str(&format!(
+                "fact L {{ a = {i}, b = {} }}\n\
+                 fact R {{ a = {i}, b = {}, tag = {} }}\n",
+                i * 2,
+                i * 2,
+                i + 100
+            ));
+        }
+        src.push_str(
+            "meta rule join30 = do\n\
+             \x20 l <- L\n\
+             \x20 r <- R { a = l.a, b = l.b }\n\
+             \x20 insert (Out { tag = r.tag })\n\
+             main: Int\n\
+             main = 0\n",
+        );
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", &src)], StagingCx::default())
+            .expect("30-row multi-col HashJoin must not hang or fail");
+        let out_rows = report.meta_tables.get("user/Main/Out").expect("Out rows");
+        assert_eq!(out_rows.len(), 30, "expected 30 joined rows, got {}", out_rows.len());
+
+        // Part 2: recursive 2-column HashJoin growing from 4 seed rows (< 12) to 28 rows (>= 24).
+        let mut rec_src = String::from(
+            "meta table Next = { a: Int, b: Int, na: Int, nb: Int }\n\
+             meta table Reach = { a: Int, b: Int }\n",
+        );
+        for seed in 0..4 {
+            rec_src.push_str(&format!("fact Reach {{ a = {seed}, b = 0 }}\n"));
+            for hop in 0..6 {
+                rec_src.push_str(&format!(
+                    "fact Next {{ a = {seed}, b = {hop}, na = {seed}, nb = {} }}\n",
+                    hop + 1
+                ));
+            }
+        }
+        rec_src.push_str(
+            "meta rule step-reach = do\n\
+             \x20 n <- Next\n\
+             \x20 r <- Reach { a = n.a, b = n.b }\n\
+             \x20 insert (Reach { a = n.na, b = n.nb })\n\
+             main: Int\n\
+             main = 0\n",
+        );
+        let (_prog2, report2, _diags2) = check_d03_meta(&[("Main", &rec_src)], StagingCx::default())
+            .expect("recursive 2-col HashJoin growing past 12 and 24 rows must converge");
+        let reach_rows = report2.meta_tables.get("user/Main/Reach").expect("Reach rows");
+        assert_eq!(
+            reach_rows.len(),
+            28,
+            "expected all 28 transitive Reach rows, got {}",
+            reach_rows.len()
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_r4_recursive_hash_join_against_meta_lattice() {
+        let src = "\
+meta table Src = { k: String }
+fact Src { k = \"a\" }
+fact Src { k = \"b\" }
+meta lattice Depth (k: String): Max Nat
+fact Depth \"a\" = 42
+fact Depth \"b\" = 7
+meta table Out = { k: String, v: Nat }
+
+meta rule grow-src = do
+  o <- Out
+  insert (Src { k = o.k })
+
+meta rule rec-join-lat = do
+  s <- Src
+  c <- Depth { k = s.k }
+  insert (Out { k = s.k, v = c.value })
+
+meta lint check-out = do
+  if none? (Out { k = \"a\" }) then error \"MISSING_LATTICE_JOIN_ROW\" else pure ()
+
+main: Int
+main = 0
+";
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
+            .expect("recursive HashJoin against meta lattice must emit all rows");
+        assert!(
+            !report
+                .meta_diagnostics
+                .iter()
+                .any(|d| d.message.contains("MISSING_LATTICE_JOIN_ROW")),
+            "unexpected diagnostic: {:?}",
+            report.meta_diagnostics
+        );
+        let out_rows = report.meta_tables.get("user/Main/Out").expect("Out rows");
+        assert_eq!(out_rows.len(), 2, "expected 2 Out rows, got {out_rows:?}");
+        assert!(out_rows.contains(&vec![
+            crate::meta_tables::MetaValue::String("a".into()),
+            crate::meta_tables::MetaValue::Nat(42),
+        ]));
+        assert!(out_rows.contains(&vec![
+            crate::meta_tables::MetaValue::String("b".into()),
+            crate::meta_tables::MetaValue::Nat(7),
+        ]));
+    }
+
+    #[test]
+    fn m1_3a_reg_r4_derive_request_signature_projection_e2e() {
+        let src = "\
+signature Eq a
+  (==): a -> a -> Bool
+  (/=): a -> a -> Bool
+infix 4 ==
+
+data Req = MkReq { signature: Int, module: Int }
+
+get-sig: Req -> Int
+get-sig r = r.signature
+
+pat-sig: Req -> Int
+pat-sig r = case r of
+  MkReq { signature = s, .. } -> s
+
+meta table ReqRows = { target: Symbol, signature: Symbol }
+fact ReqRows { target = 'Tag, signature = 'Eq }
+meta table SeenSig = { sig: Symbol, target: Symbol }
+
+meta rule collect-sigs = do
+  req <- ReqRows { signature = 'Eq }
+  guard (req.signature == 'Eq)
+  insert (SeenSig { sig = req.signature, target = req.target })
+
+meta rule query-compiler-derive-req = do
+  req <- compiler/DeriveRequest { signature = 'Eq }
+  guard (req.signature == 'Eq)
+  insert (SeenSig { sig = req.signature, target = req.target })
+
+main: Int
+main = get-sig (MkReq { signature = 1, module = 2 }) + pat-sig (MkReq { signature = 3, module = 4 })
+";
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
+            .expect("req.signature projection in meta rule and runtime code must check cleanly");
+        let rows = report.meta_tables.get("user/Main/SeenSig").expect("SeenSig rows");
+        assert_eq!(rows.len(), 1, "expected 1 SeenSig row, got {rows:?}");
+        assert_eq!(rows[0][0], crate::meta_tables::MetaValue::Symbol("Eq".into()));
+        assert_eq!(rows[0][1], crate::meta_tables::MetaValue::Symbol("Tag".into()));
+    }
+
+    #[test]
+    fn m1_3a_reg_r5_field_keywords_e2e_records_tables_and_handle() {
+        let src = "\
+effect Ask
+  ask: Int -> [Ask] Int
+
+data KwRec = MkKwRec { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }
+data ErasedField = MkErasedField { erased witness: Int, erased: Int }
+
+meta table KwRows = { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }
+fact KwRows { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }
+
+meta table KwOut = { p: Int, i: Int, w: Int, o: Int, wt: Int, e: Int }
+
+meta rule collect-kw = do
+  row <- KwRows { prim = 1, erased = 6 }
+  guard (row.in == 2)
+  insert (KwOut { p = row.prim, i = row.in, w = row.where, o = row.of, wt = row.with, e = row.erased })
+
+sum-rec: KwRec -> Int
+sum-rec r =
+  let base = r.prim + r.in + r.where + r.of + r.erased
+  in handle r.with
+    with Ask
+      return x -> base + x
+      ask _ resume k -> k 0
+
+pat-rec: KwRec -> Int
+pat-rec r = case r of
+    MkKwRec { prim = p, in = i, where = w, of = o, with = wt, erased = e } ->
+      p + i + w + o + wt + e + local-bonus
+  where
+    local-bonus = 0
+
+main: Int
+main =
+  let r = MkKwRec { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }
+      ef = MkErasedField { witness = 10, erased = 20 }
+  in sum-rec r + pat-rec r + ef.erased
+";
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
+            .expect("prim/in/where/of/with/erased fields must check E2E");
+        let rows = report.meta_tables.get("user/Main/KwOut").expect("KwOut rows");
+        assert_eq!(rows.len(), 1, "expected 1 KwOut row, got {rows:?}");
+        assert_eq!(
+            rows[0],
+            vec![
+                crate::meta_tables::MetaValue::Int(1),
+                crate::meta_tables::MetaValue::Int(2),
+                crate::meta_tables::MetaValue::Int(3),
+                crate::meta_tables::MetaValue::Int(4),
+                crate::meta_tables::MetaValue::Int(5),
+                crate::meta_tables::MetaValue::Int(6),
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod m1_3b_unit_tests {
+    use super::*;
+    use crate::parser::{parse_modules_with_root, FixityTable};
+
+    fn check_d03_m13b(
+        modules_src: &[(&str, &str)],
+        scx: StagingCx,
+    ) -> Result<(Program, StageReport, Vec<Diagnostic>)> {
+        let base_fix = FixityTable::new();
+        let prelude_src = "\
+export (+), (==), (>), (>=), (<), (<=), (|>), List, Nil, Cons, Never
+infixl 6 +
+infix 4 ==, >, >=, <, <=
+infixr 0 |>
+data List a
+  | Nil
+  | Cons a (List a)
+data Never
+(|>): a -> (a -> b) -> b
+(|>) x f = f x
+(+): Int -> Int -> Int
+(+) x _ = x
+(==): Int -> Int -> Bool
+(==) _ _ = True
+(>): Int -> Int -> Bool
+(>) _ _ = True
+(>=): Int -> Int -> Bool
+(>=) _ _ = True
+(<): Int -> Int -> Bool
+(<) _ _ = True
+(<=): Int -> Int -> Bool
+(<=) _ _ = True
+";
+        let prelude_toks = crate::layout::layout(crate::lexer::lex(prelude_src)?)?;
+        let prelude_parsed =
+            parse_modules_with_root(&prelude_toks, "prelude", &base_fix, &HashMap::new())?;
+        let mut all_mods = Vec::new();
+        let mut source_hashes = HashMap::new();
+        let mut fix_acc = prelude_parsed.exported_fixities.clone();
+        for (mod_name, src) in modules_src {
+            let toks = crate::layout::layout(crate::lexer::lex(src)?)?;
+            let p = parse_modules_with_root(&toks, mod_name, &base_fix, &fix_acc)?;
+            fix_acc.extend(p.exported_fixities);
+            all_mods.extend(p.modules);
+            source_hashes.insert((*mod_name).to_string(), format!("hash:{mod_name}"));
+        }
+        let mut ordered_mods = Vec::new();
+        for m in all_mods {
+            if !ordered_mods
+                .iter()
+                .any(|x: &ast::Module| x.name.text == m.name.text)
+            {
+                ordered_mods.push(m);
+            }
+        }
+        let mut final_scx = scx;
+        if final_scx.root_package.is_empty() {
+            final_scx.root_package = "m13b-pkg".into();
+        }
+        for m in &ordered_mods {
+            final_scx
+                .module_owners
+                .entry(m.name.text.clone())
+                .or_insert_with(|| final_scx.root_package.clone());
+        }
+        let (prog, _ifaces, report, diags) = check_program_multi_full(
+            &prelude_parsed.modules,
+            &ordered_mods,
+            &source_hashes,
+            &final_scx,
+            &[],
+            &crate::core::TargetProfile::native(),
+        )?;
+        Ok((prog, report, diags))
+    }
+
+    #[test]
+    fn m1_3b_all_18_step3_lightweight_tables_populated() {
+        let src = "\
+signature Greet a
+  greet: a -> Int
+
+data Tag
+  | MkTag Int
+
+instance Greet Tag
+  greet t = case t of
+    MkTag n -> n
+
+effect Ask
+  ask: Int -> [Ask] Int
+
+#[simp]
+proof simp-id: (1 == 1)
+simp-id = refl
+
+proof todo-pf: (1 == 2)
+todo-pf = by todo
+
+data Boxed
+  | MkBoxed Int
+
+#[no-alloc]
+pure-fn: Int -> Int
+pure-fn x = x + 1
+
+alloc-fn: Int -> Boxed
+alloc-fn n = MkBoxed n
+
+apply-param: (Int -> Int) -> Int -> Int
+apply-param f x = f x
+
+use-greet: Tag -> Int
+use-greet t = greet t
+
+call-eff: Int -> [Ask] Int
+call-eff n = ask n
+
+handle-wrapper: (Int -> [Ask] Int) -> Int -> Int
+handle-wrapper f x = handle f x with Ask
+  return v -> v
+  ask n resume k -> k n
+
+step-state: Int -> Int
+step-state s = s + 1
+
+machine Counter {
+  state = Int;
+  init = 0;
+  actions = [step-state];
+}
+
+meta table Step3Seen = { caller: Symbol }
+meta rule check-step3 = do
+  c <- meta/calls
+  insert (Step3Seen { caller = c.caller })
+
+main: Int
+main =
+  let a = apply-param pure-fn 1
+      b = use-greet (MkTag 2)
+      c = handle-wrapper call-eff 3
+      d = case alloc-fn 4 of MkBoxed n -> n
+  in a + b + c + d
+";
+        let (_prog, report, _diags) = check_d03_m13b(&[("Main", src)], StagingCx::default())
+            .expect("Step 3 feature program must check");
+
+        for req_table in [
+            "meta/calls",
+            "meta/method-calls",
+            "meta/effect-ops",
+            "meta/handler-bindings",
+            "meta/param-calls",
+            "meta/arg-fns",
+            "meta/fn-effects",
+            "meta/fn-allocs",
+            "meta/lemmas",
+            "meta/proofs",
+            "meta/assumptions",
+            "meta/machines",
+            "meta/machine-actions",
+            "meta/deps",
+            "meta/compile-stats",
+            "meta/rule-stats",
+        ] {
+            let rows = report.meta_tables.get(req_table).unwrap_or_else(|| {
+                panic!("missing Step 3 table `{req_table}` in {:?}", report.meta_tables.keys().collect::<Vec<_>>())
+            });
+            assert!(
+                !rows.is_empty(),
+                "expected non-empty Step 3 table `{req_table}`"
+            );
+        }
+
+        // Verify `meta/machine-contracts` and `meta/refinements` Step 3 population directly on `Checker::populate_meta_step3_tables`.
+        let mut c = Checker::new();
+        c.machine_reports.push(MachineReport {
+            module: "Main".into(),
+            name: "Counter".into(),
+            span: ast::Span::new(1, 1),
+            state_type: "Int".into(),
+            max_states: 16,
+            capped: false,
+            states: vec!["0".into()],
+            edges: vec![vec![]],
+            edge_diffs: vec![vec![]],
+            parent: vec![None],
+            diameter: 0,
+            deadlocks: vec![],
+            actions: vec![MachineActionReport {
+                name: "step-state".into(),
+                fn_id: "Main.step-state".into(),
+                read_fields: vec![],
+                write_fields: vec![],
+                result_kind: "State".into(),
+                param_domains: vec![],
+                fair: false,
+                strong_fair: false,
+                fair_each: false,
+                strong_fair_each: false,
+            }],
+            fair: vec![],
+            strong_fair: vec![],
+            fair_each: vec![],
+            strong_fair_each: vec![],
+            symmetry_types: vec![],
+            symmetry_merged: 0,
+            por_independent_pairs: vec![],
+            contracts: vec![MachineContractReport {
+                name: "inv_nonneg".into(),
+                kind: "Always".into(),
+                formula: "s >= 0".into(),
+                assumptions: vec![],
+                passed: true,
+                detail: "ok".into(),
+                span: ast::Span::new(1, 1),
+            }],
+            refinements: vec![MachineRefinesReport {
+                concrete: "Counter".into(),
+                abstract_target: "SpecCounter".into(),
+                has_measure: false,
+                passed: true,
+                detail: "ok".into(),
+                span: ast::Span::new(1, 1),
+            }],
+        });
+        let reg = crate::meta_tables::TableRegistry::with_builtins();
+        let mut engine = crate::meta_eval::MetaEngine::new(&reg, crate::meta_eval::MetaLimits::default());
+        c.populate_meta_step3_tables(&mut engine, &[]);
+        let (snap, _) = crate::meta_driver::snapshot_all_tables(&engine);
+        assert_eq!(snap.get("meta/machine-contracts").map(Vec::len), Some(1));
+        assert_eq!(snap.get("meta/refinements").map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn m1_3b_two_stratum_param_needs_rose_vs_phantom_and_deriver_contracts() {
+        // 1. Recursive `Rose a` has `ParamNeeds[0] == true`; `Phantom a` has `ParamNeeds[0] == false`.
+        // Also test `derived-constraints` across Stratum A -> Stratum B!
+        let plug_pn = "\
+import Main
+export EqSig
+signature EqSig a
+  eqv: a -> a -> Bool
+
+meta table NeedsReport = { ty: Symbol, needs: List Bool }
+
+meta inst-rose: InstanceDeclAst
+meta inst-rose = quote-instance
+  instance EqSig (Rose Int)
+    eqv _ _ = True
+
+meta inst-phan: InstanceDeclAst
+meta inst-phan = quote-instance
+  instance EqSig (Phantom Never)
+    eqv _ _ = True
+
+scoped meta rule inspect-param-needs = do
+  req <- compiler/DeriveRequest
+  pn <- meta/ParamNeeds { signature = req.signature, type_name = req.target, param_index = 0 }
+  let cs = derived-constraints req.signature req.target
+  insert (NeedsReport { ty = req.target, needs = [pn.needed, length cs > 0] })
+
+scoped meta rule derive-EqSig = do
+  req <- compiler/DeriveRequest
+  m <- meta/types { name = \"Rose\" }
+  guard (req.target == m.symbol)
+  insert compiler/InstanceDecl (decl/in req.target_module req.span inst-rose)
+
+scoped meta rule derive-EqSig-phan = do
+  req <- compiler/DeriveRequest
+  m <- meta/types { name = \"Phantom\" }
+  guard (req.target == m.symbol)
+  insert compiler/InstanceDecl (decl/in req.target_module req.span inst-phan)
+";
+        let app_pn = "\
+import EqSigPlug
+use meta EqSigPlug
+export Rose, Node, Phantom, MkPhantom
+
+data Rose a deriving (EqSig)
+  | Node a (List (Rose a))
+
+data Phantom a deriving (EqSig)
+  | MkPhantom Int
+
+main: Int
+main = 0
+";
+        let (_prog, report, _diags) = check_d03_m13b(
+            &[("EqSigPlug", plug_pn), ("Main", app_pn)],
+            StagingCx::default(),
+        )
+        .expect("2-stratum ParamNeeds + derived-constraints must check");
+        let rows = report.meta_tables.get("user/EqSigPlug/NeedsReport").expect("NeedsReport");
+        assert!(
+            rows.iter().any(|r| {
+                r[0] == crate::meta_tables::MetaValue::Symbol("Main.Rose".into())
+                    && r[1]
+                        == crate::meta_tables::MetaValue::List(vec![
+                            crate::meta_tables::MetaValue::Bool(true),
+                            crate::meta_tables::MetaValue::Bool(true),
+                        ])
+            }),
+            "Rose a must need param 0 and have non-empty derived-constraints: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| {
+                r[0] == crate::meta_tables::MetaValue::Symbol("Main.Phantom".into())
+                    && r[1]
+                        == crate::meta_tables::MetaValue::List(vec![
+                            crate::meta_tables::MetaValue::Bool(false),
+                            crate::meta_tables::MetaValue::Bool(false),
+                        ])
+            }),
+            "Phantom a must NOT need param 0 and must have empty derived-constraints: {rows:?}"
+        );
+
+        // 2. `is_derive_authorized` class-mismatch rejection: deriver owning `SigA`
+        // cannot emit an `InstanceDecl` for `SigB` (`E-META-CAPABILITY`).
+        let plug_mismatch = "\
+import app
+export SigA, SigB
+signature SigA a
+  m-a: a -> Int
+signature SigB a
+  m-b: a -> Int
+meta bad-b: InstanceDeclAst
+meta bad-b = quote-instance
+  instance SigB MyVal
+    m-b _ = 1
+scoped meta rule derive-SigA = do
+  req <- compiler/DeriveRequest
+  insert compiler/InstanceDecl (decl/in req.target_module req.span bad-b)
+";
+        let app_mismatch = "\
+import plug
+use meta plug
+export MyVal, MkMyVal
+data MyVal deriving (SigA)
+  | MkMyVal
+main: Int
+main = 0
+";
+        let mut scx_mis = StagingCx::default();
+        scx_mis.entry_modules = vec!["app".into()];
+        scx_mis.root_package = "app-pkg".into();
+        scx_mis.module_owners.insert("plug".into(), "plug-pkg".into());
+        scx_mis.module_owners.insert("app".into(), "app-pkg".into());
+        let mis_err = check_d03_m13b(
+            &[("plug", plug_mismatch), ("app", app_mismatch)],
+            scx_mis,
+        )
+        .map(|_| ())
+        .expect_err("is_derive_authorized must reject class mismatch")
+        .message;
+        assert!(mis_err.contains("E-META-CAPABILITY"), "unexpected class mismatch err: {mis_err}");
+
+        // 3. `compiler/InstanceIndex` `E-META-CONFLICT` on duplicate implicit instances.
+        let conflict_src = "\
+signature Marker a
+  mark: a -> Int
+data Item
+  | MkItem
+instance Marker Item
+  mark _ = 1
+meta dup-inst: InstanceDeclAst
+meta dup-inst = quote-instance
+  instance Marker Item
+    mark _ = 2
+meta rule emit-dup = do
+  m <- meta/modules { path = \"Main\" }
+  insert compiler/InstanceDecl (decl/here dup-inst)
+main: Int
+main = 0
+";
+        let conf_err = check_d03_m13b(&[("Main", conflict_src)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("duplicate implicit instance via InstanceIndex must fail with E-META-CONFLICT")
+            .message;
+        assert!(conf_err.contains("E-META-CONFLICT"), "unexpected conflict err: {conf_err}");
+
+        // 4. `E-META-UNHANDLED-DERIVE` for unhandled deriving request with no fallback.
+        let unhandled_src = "\
+signature CustomSig a
+  csig: a -> Int
+data Foo deriving (CustomSig)
+  | MkFoo
+main: Int
+main = 0
+";
+        let unh_err = check_d03_m13b(&[("Main", unhandled_src)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("unhandled deriving clause without registered deriver must fail")
+            .message;
+        assert!(unh_err.contains("E-META-UNHANDLED-DERIVE"), "unexpected unhandled err: {unh_err}");
+    }
+
+    #[test]
+    fn m1_3b_world_union_artifact_confinement_opthint_and_transitive_hidesymbol() {
+        // 1. `compiler/Artifact` path traversal rejected.
+        let trav_src = "\
+meta rule bad-art = do
+  m <- meta/modules { path = \"Main\" }
+  insert (compiler/Artifact { rel_path = \"../escape.txt\", content = \"bad\", format = \"text\", span = m.span })
+main: Int
+main = 0
+";
+        let trav_err = check_d03_m13b(&[("Main", trav_src)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("Artifact path traversal must be rejected")
+            .message;
+        assert!(
+            trav_err.contains("..") || trav_err.contains("E-META") || trav_err.contains("artifact"),
+            "unexpected traversal error: {trav_err}"
+        );
+
+        // 2. `compiler/Artifact` `Const` conflict rejected.
+        let art_conflict_src = "\
+meta rule art1 = do
+  m <- meta/modules { path = \"Main\" }
+  insert (compiler/Artifact { rel_path = \"gen/out.txt\", content = \"alpha\", format = \"text\", span = m.span })
+meta rule art2 = do
+  m <- meta/modules { path = \"Main\" }
+  insert (compiler/Artifact { rel_path = \"gen/out.txt\", content = \"beta\", format = \"text\", span = m.span })
+main: Int
+main = 0
+";
+        let art_err = check_d03_m13b(&[("Main", art_conflict_src)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("conflicting Artifact writes must fail with E-META-CONFLICT")
+            .message;
+        assert!(art_err.contains("E-META-CONFLICT"), "unexpected artifact conflict: {art_err}");
+
+        // 3. `compiler/OptHint` propagates to `FnDef.hints`.
+        let hint_src = "\
+hot-fn: Int -> Int
+hot-fn x = x + 1
+
+cold-fn: Int -> Int
+cold-fn x = x + 2
+
+meta rule emit-hints = do
+  fhot <- meta/functions { name = \"hot-fn\" }
+  fcold <- meta/functions { name = \"cold-fn\" }
+  insert (compiler/OptHint { target = fhot.symbol, hint = 'Inline, span = fhot.span })
+  insert (compiler/OptHint { target = fcold.symbol, hint = 'Cold, span = fcold.span })
+
+main: Int
+main = hot-fn 1 + cold-fn 2
+";
+        let (prog, report, _diags) = check_d03_m13b(&[("Main", hint_src)], StagingCx::default())
+            .expect("OptHint must apply cleanly");
+        assert!(report.opt_hints_applied.len() >= 2, "{:?}", report.opt_hints_applied);
+        let hot = prog.fns.iter().find(|f| f.id.0 == "Main.hot-fn").unwrap();
+        let cold = prog.fns.iter().find(|f| f.id.0 == "Main.cold-fn").unwrap();
+        assert!(hot.hints.inline.is_some(), "expected Inline hint on Main.hot-fn");
+        assert!(cold.hints.cold, "expected Cold hint on Main.cold-fn");
+
+        // 4. Step 3/4 transitive `HideSymbol` across `call_summary` from external `world_ifaces` triggers `E-META-HIDDEN-SYMBOL`.
+        let dep_src = "\
+export secret-fn
+secret-fn: Int -> Int
+secret-fn x = x
+";
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["app".into()];
+        scx.module_owners.insert("dep".into(), "dep-pkg".into());
+        scx.module_owners.insert("app".into(), "app-pkg".into());
+        let mut dep_iface = crate::interface::Iface::new("dep", "h");
+        dep_iface.call_summary.calls.push(("app.use-dep".into(), "dep.secret-fn".into(), false));
+        dep_iface.call_summary.canonicalize_and_digest();
+        let app_with_hide = "\
+import dep
+use-dep: Int -> Int
+use-dep x = secret-fn x
+meta rule hide-sec = do
+  m <- meta/modules { path = \"app\" }
+  f <- meta/functions { name = \"secret-fn\" }
+  insert (compiler/HideSymbol { in_module = m.path, symbol = f.symbol, reason = \"secret\", span = m.span })
+main: Int
+main = use-dep 1
+";
+        scx.world_ifaces.push(dep_iface);
+        let hide_err = check_d03_m13b(&[("dep", dep_src), ("app", app_with_hide)], scx)
+            .map(|_| ())
+            .expect_err("calling hidden symbol must fail with E-META-HIDDEN-SYMBOL")
+            .message;
+        assert!(hide_err.contains("E-META-HIDDEN-SYMBOL"), "unexpected hide error: {hide_err}");
     }
 }

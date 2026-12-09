@@ -11,6 +11,7 @@ struct DefinitionScheme {
     con_params: Vec<(String, usize)>,
     measure_calls: std::collections::BTreeSet<String>,
     instance_header: Option<DefinitionInstanceHeader>,
+    quantifiers: Vec<crate::interface::QuantifierExport>,
 }
 
 #[derive(Clone)]
@@ -393,8 +394,35 @@ impl Checker {
         };
         let text = render(text);
         let display = display.map(render);
+        let synced;
+        let qs = if scheme.quantifiers.is_empty() {
+            synced = scheme.clone().sync_legacy_quantifiers();
+            &synced.quantifiers
+        } else {
+            &scheme.quantifiers
+        };
+        let quantifiers = qs
+            .iter()
+            .map(|q| {
+                let (slot_kind, slot_index) = match q.slot {
+                    crate::types::QuantSlot::Type(i) => ("Type", i as u64),
+                    crate::types::QuantSlot::Con(i) => ("Con", i as u64),
+                    crate::types::QuantSlot::Idx(i) => ("Index", i as u64),
+                    crate::types::QuantSlot::Val(i) => ("Val", i as u64),
+                    crate::types::QuantSlot::Prop(i) => ("Prop", i as u64),
+                    crate::types::QuantSlot::Row(i) => ("Row", i as u64),
+                    crate::types::QuantSlot::Region(i) => ("Region", i as u64),
+                };
+                crate::interface::QuantifierExport {
+                    name: q.name.clone(),
+                    slot_kind: slot_kind.to_string(),
+                    slot_index,
+                    specific: q.specificity == crate::ast::Specificity::Specified,
+                }
+            })
+            .collect();
         self.interface_source_schemes.insert((module.to_string(), name.to_string()), DefinitionScheme {
-            text, display, references, con_params: scheme.con_params.clone(), measure_calls, instance_header,
+            text, display, references, con_params: scheme.con_params.clone(), measure_calls, instance_header, quantifiers,
         });
     }
 
@@ -1285,7 +1313,12 @@ impl Checker {
             });
         }
         nominals.sort_by(|a, b| a.identity.cmp(&b.identity));
-        Some(crate::interface::ResolvedScheme { scheme: source.text.clone(), nominals, measures })
+        Some(crate::interface::ResolvedScheme {
+            scheme: source.text.clone(),
+            nominals,
+            measures,
+            quantifiers: source.quantifiers.clone(),
+        })
     }
 }
 

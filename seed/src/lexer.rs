@@ -127,6 +127,8 @@ pub struct ExpSite {
     pub template: Span,
     /// The expansion this one happened inside, if any.
     pub parent: Option<Span>,
+    /// Provenance derivation index into `ProvenanceArena`, if derived by a `meta` rule.
+    pub derivation: Option<u32>,
 }
 
 thread_local! {
@@ -1382,6 +1384,33 @@ impl Lexer {
     fn lex_string(&mut self) -> Result<Tok> {
         let span = self.span();
         self.bump(); // opening quote
+        if self.peek() == Some('"') && self.peek_at(1) == Some('"') {
+            self.bump();
+            self.bump();
+            let mut s = String::new();
+            loop {
+                match self.peek() {
+                    None => {
+                        return Err(Error::at(span, "unterminated triple-quoted string literal"));
+                    }
+                    Some('"') if self.peek_at(1) == Some('"') && self.peek_at(2) == Some('"') => {
+                        self.bump();
+                        self.bump();
+                        self.bump();
+                        return Ok(Tok::StrLit(s));
+                    }
+                    Some('\\') => {
+                        self.bump();
+                        let c = self.lex_escape(span)?;
+                        s.push(c);
+                    }
+                    Some(c) => {
+                        self.bump();
+                        s.push(c);
+                    }
+                }
+            }
+        }
         let mut s = String::new();
         loop {
             match self.peek() {

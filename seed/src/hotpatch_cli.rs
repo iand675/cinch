@@ -138,17 +138,19 @@ fn all_foreign_exports(iface: &Iface) -> Vec<(String, String, String)> {
 }
 
 fn inferred_strategy(iface: &Iface) -> String {
-    if let Some(m) = iface.hotpatch.iter().find(|h| h.kind == "module") {
+    let hotpatch = iface.hotpatch_entries();
+    let upgrades = iface.upgrade_evidences();
+    if let Some(m) = hotpatch.iter().find(|h| h.kind == "module") {
         if let Some(s) = &m.strategy {
             return s.clone();
         }
     }
-    if let Some(u) = iface.upgrades.iter().rev().find(|u| u.strategy.is_some()) {
+    if let Some(u) = upgrades.iter().rev().find(|u| u.strategy.is_some()) {
         if let Some(s) = &u.strategy {
             return s.clone();
         }
     }
-    if iface.upgrades.iter().any(|u| u.migrated) {
+    if upgrades.iter().any(|u| u.migrated) {
         "drain".to_string()
     } else {
         "drain".to_string()
@@ -156,9 +158,9 @@ fn inferred_strategy(iface: &Iface) -> String {
 }
 
 fn inferred_state_repr(iface: &Iface) -> u64 {
+    let hotpatch = iface.hotpatch_entries();
     // Prefer the highest explicit `#[hotpatch(state = N)]` on a record, then module header.
-    if let Some(max_state) = iface
-        .hotpatch
+    if let Some(max_state) = hotpatch
         .iter()
         .filter(|h| h.kind == "state")
         .filter_map(|h| h.state_repr)
@@ -166,7 +168,7 @@ fn inferred_state_repr(iface: &Iface) -> u64 {
     {
         return max_state;
     }
-    if let Some(m) = iface.hotpatch.iter().find(|h| h.kind == "module") {
+    if let Some(m) = hotpatch.iter().find(|h| h.kind == "module") {
         if let Some(s) = m.state_repr {
             return s;
         }
@@ -176,8 +178,8 @@ fn inferred_state_repr(iface: &Iface) -> u64 {
 
 fn inferred_version(iface: &Iface) -> Option<u64> {
     iface
-        .hotpatch
-        .iter()
+        .hotpatch_entries()
+        .into_iter()
         .find(|h| h.kind == "module")
         .and_then(|h| h.version)
 }
@@ -255,15 +257,18 @@ fn cli_inspect(args: &[String]) -> i32 {
     let strategy = inferred_strategy(&iface);
     let state_repr = inferred_state_repr(&iface);
 
+    let hotpatch = iface.hotpatch_entries();
+    let upgrades = iface.upgrade_evidences();
+
     if as_json {
         let doc = serde_json::json!({
             "module": iface.module,
             "iface_hash": hash,
-            "hotpatch_registered": !iface.hotpatch.is_empty() || !iface.upgrades.is_empty(),
+            "hotpatch_registered": !hotpatch.is_empty() || !upgrades.is_empty(),
             "default_strategy": strategy,
             "state_repr": state_repr,
-            "hotpatch": iface.hotpatch.iter().map(|h| hotpatch_entry_to_json(h, &iface)).collect::<Vec<_>>(),
-            "upgrades": iface.upgrades.iter().map(upgrade_to_json).collect::<Vec<_>>(),
+            "hotpatch": hotpatch.iter().map(|h| hotpatch_entry_to_json(h, &iface)).collect::<Vec<_>>(),
+            "upgrades": upgrades.iter().map(upgrade_to_json).collect::<Vec<_>>(),
             "foreign_exports": exports.iter().map(|(n, sym, ty)| serde_json::json!({
                 "name": n,
                 "symbol": sym,
@@ -284,11 +289,11 @@ fn cli_inspect(args: &[String]) -> i32 {
     println!("iface_hash: {hash}");
     println!("default_strategy: {strategy}");
     println!("state_repr: {state_repr}");
-    if iface.hotpatch.is_empty() {
+    if hotpatch.is_empty() {
         println!("hotpatch registrations: (none — annotate module, records, or functions with #[hotpatch])");
     } else {
-        println!("hotpatch registrations ({}):", iface.hotpatch.len());
-        for h in &iface.hotpatch {
+        println!("hotpatch registrations ({}):", hotpatch.len());
+        for h in &hotpatch {
             let mut details = Vec::new();
             if h.slot != h.name {
                 details.push(format!("slot={}", h.slot));
@@ -315,11 +320,11 @@ fn cli_inspect(args: &[String]) -> i32 {
             println!("  - [{}] {}{}", h.kind, h.name, suffix);
         }
     }
-    if iface.upgrades.is_empty() {
+    if upgrades.is_empty() {
         println!("upgrades: (none)");
     } else {
-        println!("upgrades ({}):", iface.upgrades.len());
-        for u in &iface.upgrades {
+        println!("upgrades ({}):", upgrades.len());
+        for u in &upgrades {
             let mode = if u.migrated { "migrated" } else { "record-view" };
             let rb = if u.rollback { "rollback=authorized" } else { "rollback=none" };
             let strat = u.strategy.as_deref().unwrap_or(&strategy);
@@ -398,8 +403,10 @@ fn verify_revisions(old_iface: &Iface, new_iface: &Iface) -> VerifyReport {
     }
 
     // 1. Check that all old #[hotpatch] function slots remain present in new.
-    let new_fn_slots: BTreeSet<&str> = new_iface
-        .hotpatch
+    let old_hotpatch = old_iface.hotpatch_entries();
+    let new_hotpatch = new_iface.hotpatch_entries();
+    let new_upgrades = new_iface.upgrade_evidences();
+    let new_fn_slots: BTreeSet<&str> = new_hotpatch
         .iter()
         .filter(|h| h.kind == "fn")
         .map(|h| h.slot.as_str())
@@ -412,7 +419,7 @@ fn verify_revisions(old_iface: &Iface, new_iface: &Iface) -> VerifyReport {
         .map(|f| (f.external.as_str(), f.ty.as_str()))
         .collect();
 
-    for h in old_iface.hotpatch.iter().filter(|h| h.kind == "fn") {
+    for h in old_hotpatch.iter().filter(|h| h.kind == "fn") {
         if !new_fn_slots.contains(h.slot.as_str()) {
             findings.push(VerifyFinding {
                 severity: "error",
@@ -458,8 +465,8 @@ fn verify_revisions(old_iface: &Iface, new_iface: &Iface) -> VerifyReport {
 
     // 3. Check state_repr evolution & checked `upgrade` coverage.
     let requires_migration = old_state_repr != new_state_repr || !layout_changed_types.is_empty();
-    let checked_upgrade = new_iface.upgrades.iter().find(|u| u.migrated);
-    let compatible_view = new_iface.upgrades.iter().find(|u| !u.migrated);
+    let checked_upgrade = new_upgrades.iter().find(|u| u.migrated);
+    let compatible_view = new_upgrades.iter().find(|u| !u.migrated);
 
     let migration_verified;
     let rollback_authorized;
@@ -873,8 +880,10 @@ fn build_one_bundle(cfg: &BundleArgs) -> crate::Result<serde_json::Value> {
         .unwrap_or_else(|| inferred_strategy(&new_iface));
     let version_num = inferred_version(&new_iface).unwrap_or(next_epoch);
 
+    let new_hotpatch = new_iface.hotpatch_entries();
+    let new_upgrades = new_iface.upgrade_evidences();
     // Resolve migrate / rollback C export symbols from explicit flags or checked `upgrade` evidence.
-    let latest_upgrade = new_iface.upgrades.iter().rev().find(|u| u.migrated);
+    let latest_upgrade = new_upgrades.iter().rev().find(|u| u.migrated);
     let migrate_symbol = cfg
         .migrate_symbol
         .clone()
@@ -920,8 +929,8 @@ fn build_one_bundle(cfg: &BundleArgs) -> crate::Result<serde_json::Value> {
         "rollback_symbol": rollback_symbol,
         "rollback_authorized": rollback_authorized,
         "required_features": [],
-        "hotpatch": new_iface.hotpatch.iter().map(|h| hotpatch_entry_to_json(h, &new_iface)).collect::<Vec<_>>(),
-        "upgrades": new_iface.upgrades.iter().map(upgrade_to_json).collect::<Vec<_>>(),
+        "hotpatch": new_hotpatch.iter().map(|h| hotpatch_entry_to_json(h, &new_iface)).collect::<Vec<_>>(),
+        "upgrades": new_upgrades.iter().map(upgrade_to_json).collect::<Vec<_>>(),
         "foreign_exports": all_foreign_exports(&new_iface).into_iter().map(|(n, sym, ty)| serde_json::json!({
             "name": n,
             "symbol": sym,

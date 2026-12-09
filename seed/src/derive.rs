@@ -445,7 +445,7 @@ fn transform_ctor_tag(opts: &JsonDeriveOptions, raw: &str) -> String {
 // Derive attribute parsing & datatype shape extraction
 // ---------------------------------------------------------------------------
 
-fn parse_derive_attr_classes(attr: &Attribute) -> Result<Vec<ConPath>> {
+pub(crate) fn parse_derive_attr_classes(attr: &Attribute) -> Result<Vec<ConPath>> {
     let Some(raw) = &attr.args else {
         return Err(Error::at(
             attr.span,
@@ -2066,6 +2066,68 @@ fn classify_derive_class(path: &ConPath) -> DeriveKind {
         Some("Show") => DeriveKind::Show,
         _ => DeriveKind::AnyClass,
     }
+}
+
+/// Returns true if `class_path` names one of the built-in legacy derive
+/// classes (`Eq`, `Show`, `Generic`, `ToJSON`, `FromJSON`) eligible for
+/// fallback expansion when no relational deriver is registered.
+pub fn is_legacy_builtin_derive(class_path: &ConPath) -> bool {
+    !matches!(classify_derive_class(class_path), DeriveKind::AnyClass)
+}
+
+/// Legacy single-declaration derive fallback for M1.3b when NO relational
+/// deriver is registered for `class_path` (scheduled for retirement in M1.3d).
+/// Returns `Ok(None)` for non-builtin classes (`DeriveKind::AnyClass`).
+pub fn expand_single_data_derive_fallback(
+    module_name: &str,
+    data: &DataDecl,
+    attrs: &[Attribute],
+    class_path: &ConPath,
+    span: Span,
+) -> Result<Option<(Vec<Decl>, Vec<Decl>)>> {
+    let kind = classify_derive_class(class_path);
+    if matches!(kind, DeriveKind::AnyClass) {
+        return Ok(None);
+    }
+    let is_newtype = has_repr_transparent(attrs);
+    let mut json_opts = JsonDeriveOptions::default();
+    for attr in attrs {
+        if attr.name() == "json" {
+            parse_json_attr(attr, &mut json_opts)?;
+        }
+    }
+    let shape = shape_from_data(data, is_newtype)?;
+    let mut decls = Vec::new();
+    let mut imports = Vec::new();
+    match kind {
+        DeriveKind::Generic => {
+            if module_name != "data/generic" {
+                imports.push(mk_import(&["data", "generic"], GENERIC_ALIAS, span));
+            }
+            decls.push(derive_generic(module_name, &shape));
+        }
+        DeriveKind::ToJSON => {
+            imports.push(mk_import(&["text", "json", "types"], JSON_TYPES_ALIAS, span));
+            imports.push(mk_import(&["text", "json", "generic"], JSON_GENERIC_ALIAS, span));
+            decls.push(derive_to_json(&shape, &json_opts));
+        }
+        DeriveKind::FromJSON => {
+            imports.push(mk_import(&["text", "json", "types"], JSON_TYPES_ALIAS, span));
+            imports.push(mk_import(&["text", "json", "generic"], JSON_GENERIC_ALIAS, span));
+            imports.push(mk_import(&["data", "string"], STRING_ALIAS, span));
+            decls.push(derive_from_json(&shape, &json_opts));
+        }
+        DeriveKind::Eq => {
+            decls.push(derive_eq(&shape));
+        }
+        DeriveKind::Show => {
+            imports.push(mk_import(&["text", "show"], SHOW_ALIAS, span));
+            imports.push(mk_import(&["data", "string"], STRING_ALIAS, span));
+            decls.push(derive_show(&shape));
+        }
+        DeriveKind::AnyClass => unreachable!(),
+    }
+    Ok(Some((decls, imports)))
 }
 
 /// Expand all `deriving (...)`, `#[derive(...)]`, and `#[json(...)]` clauses

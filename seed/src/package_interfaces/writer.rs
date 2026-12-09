@@ -1,4 +1,4 @@
-//! Publish a CINCHPK4 interface set from checked compiler artifacts.
+//! Publish a CINCHPK1 interface set from checked compiler artifacts.
 use super::{invalid, Decode, HEADER, MAX_DEPTH};
 use crate::interface::{Iface, JsonValue as Value};
 use crate::total::{CheckedGraph, Definition, Expr};
@@ -241,12 +241,13 @@ impl<'a> Writer<'a> {
                 put(out, [6, word(fields.len())?]);
                 for (name, field) in fields {
                     put(out, [intern(&mut self.strings, name)?]);
-                    if use_body_ids && name == "total_body" {
+                    if use_body_ids && (name == "total_body" || name == "body") {
                         if let Value::PackedGraph(graph) = field {
                             let root = fields
                                 .get("symbol")
                                 .or_else(|| fields.get("implementation"))
                                 .or_else(|| fields.get("identity"))
+                                .or_else(|| fields.get("unit"))
                                 .ok_or_else(|| invalid("checked body document lacks a root name"))?
                                 .as_str()?;
                             put(out, [9, self.body_reference(root, graph)?]);
@@ -316,6 +317,9 @@ fn encode(rows: &[(&Iface, &str)], abi: Option<&Value>) -> Decode<EncodedPackage
     for document in &documents {
         collect_definitions(document, &mut definitions)?;
     }
+    if let Some(abi_val) = abi {
+        collect_definitions(abi_val, &mut definitions)?;
+    }
     let mut definitions: Vec<_> = definitions.into_values().collect();
     definitions.sort_unstable_by_key(|definition| definition.identity.as_str());
     let mut writer = Writer::default();
@@ -375,7 +379,7 @@ fn encode(rows: &[(&Iface, &str)], abi: Option<&Value>) -> Decode<EncodedPackage
     let mut packed_abi = Vec::new();
     if let Some(abi) = abi {
         put(&mut packed_abi, [word(writer.strings.spans.len())?]);
-        writer.value(abi, &mut packed_abi, false, 0, Strings::id)?;
+        writer.value(abi, &mut packed_abi, true, 0, Strings::id)?;
     }
     let sections = [
         writer.strings.section()?,
@@ -391,8 +395,8 @@ fn encode(rows: &[(&Iface, &str)], abi: Option<&Value>) -> Decode<EncodedPackage
     let total = HEADER + sections.iter().map(Vec::len).sum::<usize>();
     let length = word(total)?;
     let mut header = Vec::with_capacity(HEADER);
-    header.extend_from_slice(b"CINCHPK4");
-    put(&mut header, [length, 4]);
+    header.extend_from_slice(b"CINCHPK1");
+    put(&mut header, [length, 1]);
     let mut offset = HEADER;
     for section in &sections {
         put(&mut header, [word(offset)?, word(section.len())?]);
@@ -481,6 +485,7 @@ mod tests {
                 scheme: "Nat -> Nat".into(),
                 measures: vec![],
                 nominals: vec![],
+                quantifiers: vec![],
             }),
             arity: 1,
         });

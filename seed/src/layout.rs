@@ -390,6 +390,16 @@ fn layout_inner(tokens: Vec<Token>, root_block: bool) -> Result<(Vec<Token>, boo
             }
         }
 
+        let prev_was_qual_or_dot = matches!(
+            prev_tok,
+            Some(Tok::QualSlash | Tok::ProjDot | Tok::OpticDot)
+        );
+        let is_field_punct_next = matches!(
+            tokens.get(idx + 1).map(|t| &t.tok),
+            Some(Tok::Colon | Tok::Equals | Tok::Comma | Tok::RBrace | Tok::ProjDot)
+        );
+        let is_field_keyword = prev_was_qual_or_dot || is_field_punct_next;
+
         match tok.tok {
             Tok::Eof => {
                 while let Some(Frame::Implicit { .. }) = stack.last() {
@@ -434,13 +444,13 @@ fn layout_inner(tokens: Vec<Token>, root_block: bool) -> Result<(Vec<Token>, boo
                 prev_tok = Some(out.last().unwrap().tok.clone());
                 continue;
             }
-            Tok::In if explicit_in => {
+            Tok::In if explicit_in && !is_field_keyword => {
                 out.push(tok);
                 prev = Some(span);
                 prev_tok = Some(Tok::In);
                 continue;
             }
-            Tok::In => {
+            Tok::In if !is_field_keyword => {
                 let mut let_at = None;
                 let mut crossed_delim = false;
                 for (i, f) in stack.iter().enumerate().rev() {
@@ -496,7 +506,7 @@ fn layout_inner(tokens: Vec<Token>, root_block: bool) -> Result<(Vec<Token>, boo
                     .unwrap_or(0);
                 handle_stack.push((stack.len(), enclosing_col));
             }
-            Tok::With => {
+            Tok::With if !is_field_keyword => {
                 if check && prev.is_some_and(|p| span.line() != p.line()) {
                     while let Some(Frame::Implicit { col, .. }) = stack.last() {
                         if span.col() < *col {
@@ -557,10 +567,6 @@ fn layout_inner(tokens: Vec<Token>, root_block: bool) -> Result<(Vec<Token>, boo
             }
         }
 
-        let prev_was_qual_or_dot = matches!(
-            prev_tok,
-            Some(Tok::QualSlash | Tok::ProjDot | Tok::OpticDot)
-        );
         let at_decl_boundary = matches!(
             out.last().map(|t| &t.tok),
             Some(Tok::LBrace | Tok::Semicolon | Tok::Attr { .. } | Tok::InnerAttr { .. })
@@ -570,13 +576,15 @@ fn layout_inner(tokens: Vec<Token>, root_block: bool) -> Result<(Vec<Token>, boo
         let is_quote_block = matches!(
             &tok.tok,
             Tok::VarId(s)
-                if !prev_was_qual_or_dot
+                if !is_field_keyword
                     && matches!(
                         s.as_str(),
                         "quote-decls" | "quote-type" | "quote-instance" | "quote-value"
                     )
         );
-        let opens_layout = matches!(tok.tok, Tok::Where | Tok::Of | Tok::Let) || is_quote_block;
+        let opens_layout = (matches!(tok.tok, Tok::Where | Tok::Of) && !is_field_keyword)
+            || tok.tok == Tok::Let
+            || is_quote_block;
         let is_open_delim = matches!(tok.tok, Tok::LParen | Tok::LBracket | Tok::LBrace);
 
         // Header-triggered blocks (where-less Draft 0.3 headers).
@@ -585,12 +593,17 @@ fn layout_inner(tokens: Vec<Token>, root_block: bool) -> Result<(Vec<Token>, boo
                 Tok::Module
                     if at_decl_boundary
                         && !matches!(prev_tok, Some(Tok::Export))
+                        && !is_field_punct_next
                         && !matches!(tokens.get(idx + 1).map(|t| &t.tok), Some(Tok::LParen)) =>
                 {
                     Some((span.col(), true))
                 }
-                Tok::Signature if !prev_was_qual_or_dot => Some((span.col(), false)),
-                Tok::Instance if !matches!(prev_tok, Some(Tok::TypeKw)) => {
+                Tok::Signature if !is_field_keyword => {
+                    Some((span.col(), false))
+                }
+                Tok::Instance
+                    if !is_field_keyword && !matches!(prev_tok, Some(Tok::TypeKw)) =>
+                {
                     let hcol = match &last_word_pos {
                         Some((w, w_span)) if w == "named" && w_span.line() == span.line() => {
                             w_span.col()
@@ -599,8 +612,10 @@ fn layout_inner(tokens: Vec<Token>, root_block: bool) -> Result<(Vec<Token>, boo
                     };
                     Some((hcol, false))
                 }
-                Tok::Effect if !prev_was_qual_or_dot => Some((span.col(), false)),
-                Tok::Prim => {
+                Tok::Effect if !is_field_keyword => {
+                    Some((span.col(), false))
+                }
+                Tok::Prim if !is_field_keyword => {
                     let hcol = match &last_word_pos {
                         Some((w, w_span)) if w == "unsafe" && w_span.line() == span.line() => {
                             w_span.col()
@@ -1506,6 +1521,84 @@ mod tests {
                 Tok::RBrace,
                 Tok::Eof,
             ]
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_r4_field_keywords_do_not_trigger_header_blocks() {
+        let toks = kinds("data R = MkR { signature: Int, module: Int }\nf r = r.signature");
+        // Only the root implicit `{` .. `}` plus the explicit `{` .. `}` around R's fields.
+        assert_eq!(
+            toks.iter().filter(|t| matches!(t, Tok::LBrace)).count(),
+            2,
+            "unexpected virtual LBrace in {toks:?}"
+        );
+        assert_eq!(
+            toks.iter().filter(|t| matches!(t, Tok::RBrace)).count(),
+            2,
+            "unexpected virtual RBrace in {toks:?}"
+        );
+    }
+
+    #[test]
+    fn m1_3a_reg_r5_contextual_field_keywords_prim_in_where_of_with() {
+        // Record declaration + projections + inits for prim, in, where, of, with, erased
+        // must not open header/layout blocks or trigger `in` matching errors.
+        let toks = kinds(
+            "data R = MkR { prim: Int, in: Int, where: Int, of: Int, with: Int, erased: Int }\n\
+             proj r = (r.prim, r.in, r.where, r.of, r.with, r.erased)\n\
+             mk = MkR { prim = 1, in = 2, where = 3, of = 4, with = 5, erased = 6 }\n",
+        );
+        // Root block `{` + record decl `{` + record init `{` = 3 LBrace / 3 RBrace.
+        assert_eq!(
+            toks.iter().filter(|t| matches!(t, Tok::LBrace)).count(),
+            3,
+            "unexpected LBrace in {toks:?}"
+        );
+        assert_eq!(
+            toks.iter().filter(|t| matches!(t, Tok::RBrace)).count(),
+            3,
+            "unexpected RBrace in {toks:?}"
+        );
+
+        // `.with` and `{ with = 1 }` inside an active `handle ... with Eff` must not
+        // pop `handle_stack` or corrupt the real `with` handler block.
+        let h = kinds(
+            "f r = handle (let x = MkR { with = 1 } in r.with)\n\
+             \x20 with State Int\n\
+             \x20   return v -> v\n",
+        );
+        // Root `{` + `let` `{` + `MkR` `{` + `with State Int` `{` = 4 LBrace / 4 RBrace.
+        assert_eq!(
+            h.iter().filter(|t| matches!(t, Tok::LBrace)).count(),
+            4,
+            "unexpected LBrace in handle+with-field {h:?}"
+        );
+        assert_eq!(
+            h.iter().filter(|t| matches!(t, Tok::RBrace)).count(),
+            4,
+            "unexpected RBrace in handle+with-field {h:?}"
+        );
+
+        // Real `let ... in`, `case ... of`, `where`, and `prim` blocks remain intact.
+        let real = kinds(
+            "prim PrimOps\n\
+             \x20 op: Int -> Int\n\
+             g x = case let y = x in y of\n\
+             \x20   0 -> x + z\n\
+             \x20   n -> n\n\
+             \x20 where z = 1\n",
+        );
+        // Root `{` + `prim` `{` + `let` `{` + `case ... of` `{` + `where` `{` = 5.
+        assert_eq!(
+            real.iter().filter(|t| matches!(t, Tok::LBrace)).count(),
+            5,
+            "real layout openers regressed: {real:?}"
+        );
+        assert_eq!(
+            real.iter().filter(|t| matches!(t, Tok::RBrace)).count(),
+            5,
+            "real layout closers regressed: {real:?}"
         );
     }
 }

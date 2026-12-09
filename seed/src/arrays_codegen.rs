@@ -125,7 +125,7 @@ pub(super) fn emit(
                         arg(1),
                         // The pair the zip builds per row, as a
                         // description word the runtime allocates from.
-                        format!("i64 {}", super::description_word(reg.shape_desc(&classes, 0))),
+                        format!("i64 {}", super::description_word(&reg.descs.borrow(), reg.shape_desc(&classes, 0))),
                     ],
                 ),
                 _ => unreachable!(),
