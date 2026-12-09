@@ -1,0 +1,51 @@
+-- | Data.Det.Promise: write-once deterministic single-assignment cell (`Promise a`).
+--
+-- Known in PL literature as an `IVar` (a flat-lattice LVar: `Empty < Full a < Conflict`).
+-- Any number of parallel tasks may `promise-await` the cell; once a producer calls
+-- `promise-fulfill`, all waiters wake and observe the exact same value. Fulfilling
+-- twice with an equal value is idempotent (`Ok ()`); fulfilling with a distinct value
+-- returns `Err (DetConflict ...)`.
+
+import data/option (Option, Some, None)
+import data/result (Result, Ok, Err)
+import effect/concurrent/mvar (MVar, mvar-new, mvar-new-empty, mvar-read, mvar-take, mvar-put)
+import effect/det (DetError, DetConflict)
+import relation/eq (Eq)
+
+export Promise
+export promise-new, promise-fulfill, promise-try-read, promise-await
+
+-- | A write-once deterministic promise cell. Constructors are private.
+data Promise a
+  | MkPromise: MVar (Option a) -> MVar a -> Promise a
+
+-- | Allocate an empty `Promise`.
+promise-new: forall a. [MVar] Promise a
+promise-new u =
+  let state = mvar-new None in
+  let gate = mvar-new-empty () in
+  MkPromise state gate
+
+-- | Fulfill `p` with `val`.
+-- Succeeds (`Ok ()`) if `p` was empty or already held an equal value;
+-- returns `Err (DetConflict ...)` if `p` was already fulfilled with a different value.
+promise-fulfill: forall a. (eq: Eq a) => Promise a -> a -> [MVar, Diverge] Result DetError Unit
+promise-fulfill (MkPromise state gate) val =
+  case mvar-take state of
+    None ->
+      case mvar-put gate val of
+        _ -> case mvar-put state (Some val) of
+          _ -> Ok ()
+    Some existing ->
+      case mvar-put state (Some existing) of
+        _ ->
+          if existing == val then Ok ()
+          else Err (DetConflict "Data.Det.Promise: conflicting fulfill")
+
+-- | Non-blocking inspection of `p` (`None` if not yet fulfilled).
+promise-try-read: forall a. Promise a -> [MVar, Diverge] Option a
+promise-try-read (MkPromise state _) = mvar-read state
+
+-- | Block the calling fiber until `p` is fulfilled, then return its value.
+promise-await: forall a. Promise a -> [MVar, Diverge] a
+promise-await (MkPromise _ gate) = mvar-read gate

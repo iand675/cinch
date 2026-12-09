@@ -1,0 +1,871 @@
+-- | Zero-allocation (`#[no-alloc]`) hardware-accelerated Castagnoli CRC32C
+-- (RFC 3720, reflected polynomial `0x82F63B78`) built over LRAT-verified
+-- `Prim.SimdExt.hw-crc32c-u64`, `hw-crc32c-u32`, and `hw-crc32c-u8`.
+--
+-- Supports both bounds-checked `Bytes` buffers and raw 4 KiB-aligned `O_DIRECT`
+-- DMA pages (`Store.Wal`), plus zero-allocation GF(2) polynomial-ring combine
+-- (`crc32c-combine`) for parallel and segmented checksums.
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/wide
+import prim/atomic
+import prim/simd-ext
+
+export crc32c-init
+export crc32c-finish
+export crc32c-update-bytes
+export crc32c-bytes
+export crc32c-update-dma
+export crc32c-copy-update-dma
+export crc32c-combine
+
+-- | Initial Castagnoli CRC32C running accumulator (`0xFFFFFFFF`).
+#[inline(always)]
+#[no-alloc]
+crc32c-init: U32
+crc32c-init = 0xFFFFFFFF
+
+-- | Finalize a running Castagnoli CRC32C accumulator by XORing with `0xFFFFFFFF`.
+#[inline(always)]
+#[no-alloc]
+crc32c-finish: U32 -> U32
+crc32c-finish crc = bit-xor-u32 crc 0xFFFFFFFF
+
+-- =========================================================================
+-- 1. GF(2) polynomial-ring combine (O(1) clmul-u64 + portable GF(2) fallback)
+-- =========================================================================
+
+-- | Multiply a reflected GF(2)[x]/(P(x)) polynomial by `x` mod Castagnoli `0x82F63B78`.
+#[inline(always)]
+#[no-alloc]
+gf2-shift-x: U32 -> U32
+gf2-shift-x r =
+  let shifted = wrapping-shr-u32 r 1 in
+  if ne-u32 (bit-and-u32 r 1) 0 then bit-xor-u32 shifted 0x82F63B78
+  else shifted
+
+-- | Multiply two reflected polynomials in GF(2)[x]/(P(x)) (`bit (31 - j)` is coeff of `x^j`).
+#[no-alloc]
+gf2-mul-mod-loop: U32 -> U32 -> U32 -> U32 -> U32
+gf2-mul-mod-loop a cur acc steps =
+  if eq-u32 steps 0 then acc
+  else
+    let next-acc = if ne-u32 (bit-and-u32 a 0x80000000) 0 then bit-xor-u32 acc cur else acc in
+    gf2-mul-mod-loop (wrapping-shl-u32 a 1) (gf2-shift-x cur) next-acc (wrapping-sub-u32 steps 1)
+
+#[inline(always)]
+#[no-alloc]
+gf2-mul-mod: U32 -> U32 -> U32
+gf2-mul-mod a b = gf2-mul-mod-loop a b 0 32
+
+-- | Repeated squaring: compute `acc * base^exp mod P(x)` in GF(2)[x]/(P(x)).
+#[no-alloc]
+gf2-pow-mul: U32 -> U32 -> U64 -> U32
+gf2-pow-mul base acc exp =
+  if eq-u64 exp 0 then acc
+  else
+    let next-acc = if ne-u64 (bit-and-u64 exp 1) 0 then gf2-mul-mod base acc else acc in
+    let next-base = gf2-mul-mod base base in
+    gf2-pow-mul next-base next-acc (wrapping-shr-u64 exp 1)
+
+-- | Combine two finalized Castagnoli CRC32C checksums `crc1 = crc32c(A)` and
+-- `crc2 = crc32c(B)` where `len2 = bytes-len(B)`, yielding `crc32c(A ++ B)`.
+-- Uses zero-allocation GF(2) repeated squaring over `x^8 mod P(x)` (`0x00800000`).
+#[no-alloc]
+crc32c-combine: U32 -> U32 -> U64 -> U32
+crc32c-combine crc1 crc2 len2 =
+  if eq-u64 len2 0 then bit-xor-u32 crc1 crc2
+  else
+    let shifted = gf2-pow-mul 0x00800000 crc1 len2 in
+    bit-xor-u32 shifted crc2
+
+-- | O(1) combine of 3 equal-length lane accumulators `(c0, c1, c2)` each
+-- spanning `B` bytes: computes `c0 * x^(16B) ^ c1 * x^(8B) ^ c2 mod P(x)`.
+-- Calls `cpu-has-clmul 0` directly so `#[multiversion]` constant-folds the
+-- branch away in both `$mv_hw` (`clmul-u64` + single `hw-crc32c-u64`) and
+-- `$mv_base` (portable `gf2-mul-mod`) clones.
+#[inline(always)]
+#[no-alloc]
+crc32c-combine3: U32 -> U32 -> U32 -> U64 -> U64 -> U32 -> U32 -> U32
+crc32c-combine3 c0 c1 c2 k2 k1 g2 g1 =
+  if ne-u32 (cpu-has-clmul 0) 0 then
+    let p0 = wrapping-u128-to-u64 (clmul-u64 (u32-to-u64 c0) k2) in
+    let p1 = wrapping-u128-to-u64 (clmul-u64 (u32-to-u64 c1) k1) in
+    bit-xor-u32 (hw-crc32c-u64 0 (bit-xor-u64 p0 p1)) c2
+  else
+    let s0 = gf2-mul-mod g2 c0 in
+    let s1 = gf2-mul-mod g1 c1 in
+    bit-xor-u32 (bit-xor-u32 s0 s1) c2
+
+-- | O(1) combine of 4 equal-length lane accumulators `(c0, c1, c2, c3)` each
+-- spanning `B` bytes: computes `c0*x^(24B) ^ c1*x^(16B) ^ c2*x^(8B) ^ c3 mod P(x)`.
+#[inline(always)]
+#[no-alloc]
+crc32c-combine4: U32 -> U32 -> U32 -> U32 -> U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> U32
+crc32c-combine4 c0 c1 c2 c3 k3 k2 k1 g3 g2 g1 =
+  if ne-u32 (cpu-has-clmul 0) 0 then
+    let p0 = wrapping-u128-to-u64 (clmul-u64 (u32-to-u64 c0) k3) in
+    let p1 = wrapping-u128-to-u64 (clmul-u64 (u32-to-u64 c1) k2) in
+    let p2 = wrapping-u128-to-u64 (clmul-u64 (u32-to-u64 c2) k1) in
+    bit-xor-u32 (hw-crc32c-u64 0 (bit-xor-u64 (bit-xor-u64 p0 p1) p2)) c3
+  else
+    let s0 = gf2-mul-mod g3 c0 in
+    let s1 = gf2-mul-mod g2 c1 in
+    let s2 = gf2-mul-mod g1 c2 in
+    bit-xor-u32 (bit-xor-u32 (bit-xor-u32 s0 s1) s2) c3
+
+-- =========================================================================
+-- 2. Bytes CRC32C (3-way interleaved 3072B/768B/192B + 32B/8B/4B/1B tail)
+-- =========================================================================
+
+#[no-alloc]
+crc32c-bytes-tail1: (end <= bytes-len b) => U32 -> (b: Bytes) -> (pos: I64) -> (end: Nat) -> U32
+crc32c-bytes-tail1 crc b pos end =
+  if 0 <= pos then
+    if nat-from-i64 pos < end then
+      let next = hw-crc32c-u8 crc (bytes-get-u8-at b pos) in
+      crc32c-bytes-tail1 next b (wrapping-add-i64 pos 1) end
+    else crc
+  else crc
+
+#[no-alloc]
+crc32c-bytes-tail4: (lim4 + 4 <= bytes-len b, end <= bytes-len b) => U32 -> (b: Bytes) -> (pos: I64) -> (lim4: Nat) -> (end: Nat) -> U32
+crc32c-bytes-tail4 crc b pos lim4 end =
+  if 0 <= pos then
+    if nat-from-i64 pos <= lim4 then
+      let next = hw-crc32c-u32 crc (bytes-load-le32-at b pos) in
+      crc32c-bytes-tail1 next b (wrapping-add-i64 pos 4) end
+    else crc32c-bytes-tail1 crc b pos end
+  else crc
+
+#[no-alloc]
+crc32c-bytes-loop8: (lim8 + 8 <= bytes-len b, lim4 + 4 <= bytes-len b, end <= bytes-len b) => U32 -> (b: Bytes) -> (pos: I64) -> (lim8: Nat) -> (lim4: Nat) -> (end: Nat) -> U32
+crc32c-bytes-loop8 crc b pos lim8 lim4 end =
+  if 0 <= pos then
+    if nat-from-i64 pos <= lim8 then
+      let next = hw-crc32c-u64 crc (bytes-load-le64-at b pos) in
+      crc32c-bytes-loop8 next b (wrapping-add-i64 pos 8) lim8 lim4 end
+    else crc32c-bytes-tail4 crc b pos lim4 end
+  else crc
+
+#[no-alloc]
+crc32c-bytes-loop32: (lim32 + 32 <= bytes-len b, lim8 + 8 <= bytes-len b, lim4 + 4 <= bytes-len b, end <= bytes-len b)
+  => U32 -> (b: Bytes) -> (pos: I64) -> (lim32: Nat) -> (lim8: Nat) -> (lim4: Nat) -> (end: Nat) -> U32
+crc32c-bytes-loop32 crc b pos lim32 lim8 lim4 end =
+  if 0 <= pos then
+    if nat-from-i64 pos <= lim32 then
+      let p1 = wrapping-add-i64 pos 8 in
+      let p2 = wrapping-add-i64 pos 16 in
+      let p3 = wrapping-add-i64 pos 24 in
+      if 0 <= p1 then
+        if 0 <= p2 then
+          if 0 <= p3 then
+            if nat-from-i64 p1 <= lim8 then
+              if nat-from-i64 p2 <= lim8 then
+                if nat-from-i64 p3 <= lim8 then
+                  let c0 = hw-crc32c-u64 crc (bytes-load-le64-at b pos) in
+                  let c1 = hw-crc32c-u64 c0 (bytes-load-le64-at b p1) in
+                  let c2 = hw-crc32c-u64 c1 (bytes-load-le64-at b p2) in
+                  let c3 = hw-crc32c-u64 c2 (bytes-load-le64-at b p3) in
+                  crc32c-bytes-loop32 c3 b (wrapping-add-i64 pos 32) lim32 lim8 lim4 end
+                else crc32c-bytes-loop8 crc b pos lim8 lim4 end
+              else crc32c-bytes-loop8 crc b pos lim8 lim4 end
+            else crc32c-bytes-loop8 crc b pos lim8 lim4 end
+          else crc32c-bytes-loop8 crc b pos lim8 lim4 end
+        else crc32c-bytes-loop8 crc b pos lim8 lim4 end
+      else crc32c-bytes-loop8 crc b pos lim8 lim4 end
+    else crc32c-bytes-loop8 crc b pos lim8 lim4 end
+  else crc
+
+-- | 3-way interleaved `Bytes` inner block (`rem8` iterations of 8B per lane = 24B/iter).
+#[no-alloc]
+#[multiversion]
+crc32c-bytes-tri-block: (lim8 + 8 <= bytes-len b)
+  => U32 -> U32 -> U32 -> (b: Bytes) -> I64 -> I64 -> I64 -> U32 -> (lim8: Nat) -> U64 -> U64 -> U32 -> U32 -> U32
+crc32c-bytes-tri-block c0 c1 c2 b p0 p1 p2 rem8 lim8 k2 k1 g2 g1 =
+  if eq-u32 rem8 0 then
+    crc32c-combine3 c0 c1 c2 k2 k1 g2 g1
+  else if 0 <= p0 then
+    if 0 <= p1 then
+      if 0 <= p2 then
+        if nat-from-i64 p0 <= lim8 then
+          if nat-from-i64 p1 <= lim8 then
+            if nat-from-i64 p2 <= lim8 then
+              let a0 = hw-crc32c-u64 c0 (bytes-load-le64-at b p0) in
+              let b0 = hw-crc32c-u64 c1 (bytes-load-le64-at b p1) in
+              let d0 = hw-crc32c-u64 c2 (bytes-load-le64-at b p2) in
+              crc32c-bytes-tri-block a0 b0 d0 b
+                (wrapping-add-i64 p0 8)
+                (wrapping-add-i64 p1 8)
+                (wrapping-add-i64 p2 8)
+                (wrapping-sub-u32 rem8 1)
+                lim8 k2 k1 g2 g1
+            else crc32c-combine3 c0 c1 c2 k2 k1 g2 g1
+          else crc32c-combine3 c0 c1 c2 k2 k1 g2 g1
+        else crc32c-combine3 c0 c1 c2 k2 k1 g2 g1
+      else crc32c-combine3 c0 c1 c2 k2 k1 g2 g1
+    else crc32c-combine3 c0 c1 c2 k2 k1 g2 g1
+  else crc32c-combine3 c0 c1 c2 k2 k1 g2 g1
+
+#[no-alloc]
+#[multiversion]
+crc32c-bytes-tri64: (lim32 + 32 <= bytes-len b, lim8 + 8 <= bytes-len b, lim4 + 4 <= bytes-len b, end <= bytes-len b)
+  => U32 -> (b: Bytes) -> I64 -> (lim32: Nat) -> (lim8: Nat) -> (lim4: Nat) -> (end: Nat) -> U32
+crc32c-bytes-tri64 crc b pos lim32 lim8 lim4 end =
+  if 0 <= pos then
+    if nat-from-i64 pos + 192 <= end then
+      let next = crc32c-bytes-tri-block crc 0 0 b pos (wrapping-add-i64 pos 64) (wrapping-add-i64 pos 128) 8 lim8 0x0D3B6092 0x9E4ADDF8 0xB8FDB1E7 0xB82BE955 in
+      crc32c-bytes-tri64 next b (wrapping-add-i64 pos 192) lim32 lim8 lim4 end
+    else crc32c-bytes-loop32 crc b pos lim32 lim8 lim4 end
+  else crc
+
+#[no-alloc]
+#[multiversion]
+crc32c-bytes-tri256: (lim32 + 32 <= bytes-len b, lim8 + 8 <= bytes-len b, lim4 + 4 <= bytes-len b, end <= bytes-len b)
+  => U32 -> (b: Bytes) -> I64 -> (lim32: Nat) -> (lim8: Nat) -> (lim4: Nat) -> (end: Nat) -> U32
+crc32c-bytes-tri256 crc b pos lim32 lim8 lim4 end =
+  if 0 <= pos then
+    if nat-from-i64 pos + 768 <= end then
+      let next = crc32c-bytes-tri-block crc 0 0 b pos (wrapping-add-i64 pos 256) (wrapping-add-i64 pos 512) 32 lim8 0xDD7E3B0C 0xB9E02B86 0x74C360A4 0x88E56F72 in
+      crc32c-bytes-tri256 next b (wrapping-add-i64 pos 768) lim32 lim8 lim4 end
+    else crc32c-bytes-tri64 crc b pos lim32 lim8 lim4 end
+  else crc
+
+#[no-alloc]
+#[multiversion]
+crc32c-bytes-tri1024: (lim32 + 32 <= bytes-len b, lim8 + 8 <= bytes-len b, lim4 + 4 <= bytes-len b, end <= bytes-len b)
+  => U32 -> (b: Bytes) -> I64 -> (lim32: Nat) -> (lim8: Nat) -> (lim4: Nat) -> (end: Nat) -> U32
+crc32c-bytes-tri1024 crc b pos lim32 lim8 lim4 end =
+  if 0 <= pos then
+    if nat-from-i64 pos + 3072 <= end then
+      let next = crc32c-bytes-tri-block crc 0 0 b pos (wrapping-add-i64 pos 1024) (wrapping-add-i64 pos 2048) 128 lim8 0xA51B6135 0x170076FA 0x0D65762A 0xE4172B16 in
+      crc32c-bytes-tri1024 next b (wrapping-add-i64 pos 3072) lim32 lim8 lim4 end
+    else crc32c-bytes-tri256 crc b pos lim32 lim8 lim4 end
+  else crc
+
+#[inline(always)]
+#[no-alloc]
+clamp-to-len: (x: Nat) -> (b: Bytes) -> { r: Nat | r <= bytes-len b }
+clamp-to-len x b = if x <= bytes-len b then x else bytes-len b
+
+-- | Update a running Castagnoli CRC32C accumulator over `b[off..off+len)`
+-- (clamped to `bytes-len b`) using 3-way interleaved hardware `hw-crc32c-u64`
+-- with O(1) GF(2) combine + 32B/8B/4B/1B tail.
+#[no-alloc]
+#[multiversion]
+crc32c-update-bytes: U32 -> Bytes -> Nat -> Nat -> U32
+crc32c-update-bytes crc b off len =
+  let start-n = clamp-to-len off b in
+  let end-n = clamp-to-len (start-n + len) b in
+  if start-n < end-n then
+    let s = nat-to-i64 start-n in
+    let actual = end-n - start-n in
+    if 32 <= end-n then
+      if 192 <= actual then
+        if 3072 <= actual then
+          crc32c-bytes-tri1024 crc b s (end-n - 32) (end-n - 8) (end-n - 4) end-n
+        else if 768 <= actual then
+          crc32c-bytes-tri256 crc b s (end-n - 32) (end-n - 8) (end-n - 4) end-n
+        else
+          crc32c-bytes-tri64 crc b s (end-n - 32) (end-n - 8) (end-n - 4) end-n
+      else
+        crc32c-bytes-loop32 crc b s (end-n - 32) (end-n - 8) (end-n - 4) end-n
+    else if 8 <= end-n then
+      crc32c-bytes-loop8 crc b s (end-n - 8) (end-n - 4) end-n
+    else if 4 <= end-n then
+      crc32c-bytes-tail4 crc b s (end-n - 4) end-n
+    else
+      crc32c-bytes-tail1 crc b s end-n
+  else crc
+
+-- | Compute the finalized Castagnoli CRC32C checksum of an entire `Bytes` buffer.
+#[no-alloc]
+crc32c-bytes: Bytes -> U32
+crc32c-bytes b =
+  crc32c-finish (crc32c-update-bytes crc32c-init b 0 (bytes-len b))
+
+-- =========================================================================
+-- 3. Raw DMA CRC32C (4-way / 3-way interleaved 4x8B unrolled + O(1) combine)
+-- =========================================================================
+
+#[no-alloc]
+crc32c-dma-tail1: U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-tail1 crc addr rem =
+  if eq-u32 rem 0 then crc
+  else
+    let b = raw-load-u8 addr in
+    crc32c-dma-tail1 (hw-crc32c-u8 crc b) (wrapping-add-i64 addr 1) (wrapping-sub-u32 rem 1)
+
+#[no-alloc]
+crc32c-dma-tail4: U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-tail4 crc addr rem =
+  if ge-u32 rem 4 then
+    let w = raw-load-u32 addr in
+    crc32c-dma-tail1 (hw-crc32c-u32 crc w) (wrapping-add-i64 addr 4) (wrapping-sub-u32 rem 4)
+  else crc32c-dma-tail1 crc addr rem
+
+#[no-alloc]
+crc32c-dma-loop8: U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-loop8 crc addr rem =
+  if ge-u32 rem 8 then
+    let q = raw-load-u64 addr in
+    crc32c-dma-loop8 (hw-crc32c-u64 crc q) (wrapping-add-i64 addr 8) (wrapping-sub-u32 rem 8)
+  else crc32c-dma-tail4 crc addr rem
+
+#[no-alloc]
+crc32c-dma-loop32: U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-loop32 crc addr rem =
+  if ge-u32 rem 32 then
+    let c0 = hw-crc32c-u64 crc (raw-load-u64 addr) in
+    let c1 = hw-crc32c-u64 c0 (raw-load-u64 (wrapping-add-i64 addr 8)) in
+    let c2 = hw-crc32c-u64 c1 (raw-load-u64 (wrapping-add-i64 addr 16)) in
+    let c3 = hw-crc32c-u64 c2 (raw-load-u64 (wrapping-add-i64 addr 24)) in
+    crc32c-dma-loop32 c3 (wrapping-add-i64 addr 32) (wrapping-sub-u32 rem 32)
+  else crc32c-dma-loop8 crc addr rem
+
+-- | Zero-spill 4-way interleaved 4096B (4 x 1024B) kernel (6 register args).
+#[no-alloc]
+#[multiversion]
+crc32c-dma-quad1024-loop: U32 -> U32 -> U32 -> U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-quad1024-loop c0 c1 c2 c3 p0 rem32 =
+  if eq-u32 rem32 0 then
+    crc32c-combine4 c0 c1 c2 c3 0x359674F7 0xA51B6135 0x170076FA 0x5F60970F 0x0D65762A 0xE4172B16
+  else
+    let p1 = wrapping-add-i64 p0 1024 in
+    let p2 = wrapping-add-i64 p0 2048 in
+    let p3 = wrapping-add-i64 p0 3072 in
+    let a0 = hw-crc32c-u64 c0 (raw-load-u64 p0) in
+    let b0 = hw-crc32c-u64 c1 (raw-load-u64 p1) in
+    let d0 = hw-crc32c-u64 c2 (raw-load-u64 p2) in
+    let e0 = hw-crc32c-u64 c3 (raw-load-u64 p3) in
+    let a1 = hw-crc32c-u64 a0 (raw-load-u64 (wrapping-add-i64 p0 8)) in
+    let b1 = hw-crc32c-u64 b0 (raw-load-u64 (wrapping-add-i64 p1 8)) in
+    let d1 = hw-crc32c-u64 d0 (raw-load-u64 (wrapping-add-i64 p2 8)) in
+    let e1 = hw-crc32c-u64 e0 (raw-load-u64 (wrapping-add-i64 p3 8)) in
+    let a2 = hw-crc32c-u64 a1 (raw-load-u64 (wrapping-add-i64 p0 16)) in
+    let b2 = hw-crc32c-u64 b1 (raw-load-u64 (wrapping-add-i64 p1 16)) in
+    let d2 = hw-crc32c-u64 d1 (raw-load-u64 (wrapping-add-i64 p2 16)) in
+    let e2 = hw-crc32c-u64 e1 (raw-load-u64 (wrapping-add-i64 p3 16)) in
+    let a3 = hw-crc32c-u64 a2 (raw-load-u64 (wrapping-add-i64 p0 24)) in
+    let b3 = hw-crc32c-u64 b2 (raw-load-u64 (wrapping-add-i64 p1 24)) in
+    let d3 = hw-crc32c-u64 d2 (raw-load-u64 (wrapping-add-i64 p2 24)) in
+    let e3 = hw-crc32c-u64 e2 (raw-load-u64 (wrapping-add-i64 p3 24)) in
+    crc32c-dma-quad1024-loop a3 b3 d3 e3 (wrapping-add-i64 p0 32) (wrapping-sub-u32 rem32 1)
+
+-- | Zero-spill 3-way interleaved 3072B (3 x 1024B) kernel (5 register args).
+#[no-alloc]
+#[multiversion]
+crc32c-dma-tri1024-loop: U32 -> U32 -> U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-tri1024-loop c0 c1 c2 p0 rem32 =
+  if eq-u32 rem32 0 then
+    crc32c-combine3 c0 c1 c2 0xA51B6135 0x170076FA 0x0D65762A 0xE4172B16
+  else
+    let p1 = wrapping-add-i64 p0 1024 in
+    let p2 = wrapping-add-i64 p0 2048 in
+    let a0 = hw-crc32c-u64 c0 (raw-load-u64 p0) in
+    let b0 = hw-crc32c-u64 c1 (raw-load-u64 p1) in
+    let d0 = hw-crc32c-u64 c2 (raw-load-u64 p2) in
+    let a1 = hw-crc32c-u64 a0 (raw-load-u64 (wrapping-add-i64 p0 8)) in
+    let b1 = hw-crc32c-u64 b0 (raw-load-u64 (wrapping-add-i64 p1 8)) in
+    let d1 = hw-crc32c-u64 d0 (raw-load-u64 (wrapping-add-i64 p2 8)) in
+    let a2 = hw-crc32c-u64 a1 (raw-load-u64 (wrapping-add-i64 p0 16)) in
+    let b2 = hw-crc32c-u64 b1 (raw-load-u64 (wrapping-add-i64 p1 16)) in
+    let d2 = hw-crc32c-u64 d1 (raw-load-u64 (wrapping-add-i64 p2 16)) in
+    let a3 = hw-crc32c-u64 a2 (raw-load-u64 (wrapping-add-i64 p0 24)) in
+    let b3 = hw-crc32c-u64 b2 (raw-load-u64 (wrapping-add-i64 p1 24)) in
+    let d3 = hw-crc32c-u64 d2 (raw-load-u64 (wrapping-add-i64 p2 24)) in
+    crc32c-dma-tri1024-loop a3 b3 d3 (wrapping-add-i64 p0 32) (wrapping-sub-u32 rem32 1)
+
+-- | Zero-spill 3-way interleaved 768B (3 x 256B) kernel (5 register args).
+#[no-alloc]
+#[multiversion]
+crc32c-dma-tri256-loop: U32 -> U32 -> U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-tri256-loop c0 c1 c2 p0 rem32 =
+  if eq-u32 rem32 0 then
+    crc32c-combine3 c0 c1 c2 0xDD7E3B0C 0xB9E02B86 0x74C360A4 0x88E56F72
+  else
+    let p1 = wrapping-add-i64 p0 256 in
+    let p2 = wrapping-add-i64 p0 512 in
+    let a0 = hw-crc32c-u64 c0 (raw-load-u64 p0) in
+    let b0 = hw-crc32c-u64 c1 (raw-load-u64 p1) in
+    let d0 = hw-crc32c-u64 c2 (raw-load-u64 p2) in
+    let a1 = hw-crc32c-u64 a0 (raw-load-u64 (wrapping-add-i64 p0 8)) in
+    let b1 = hw-crc32c-u64 b0 (raw-load-u64 (wrapping-add-i64 p1 8)) in
+    let d1 = hw-crc32c-u64 d0 (raw-load-u64 (wrapping-add-i64 p2 8)) in
+    let a2 = hw-crc32c-u64 a1 (raw-load-u64 (wrapping-add-i64 p0 16)) in
+    let b2 = hw-crc32c-u64 b1 (raw-load-u64 (wrapping-add-i64 p1 16)) in
+    let d2 = hw-crc32c-u64 d1 (raw-load-u64 (wrapping-add-i64 p2 16)) in
+    let a3 = hw-crc32c-u64 a2 (raw-load-u64 (wrapping-add-i64 p0 24)) in
+    let b3 = hw-crc32c-u64 b2 (raw-load-u64 (wrapping-add-i64 p1 24)) in
+    let d3 = hw-crc32c-u64 d2 (raw-load-u64 (wrapping-add-i64 p2 24)) in
+    crc32c-dma-tri256-loop a3 b3 d3 (wrapping-add-i64 p0 32) (wrapping-sub-u32 rem32 1)
+
+-- | Zero-spill 3-way interleaved 192B (3 x 64B) kernel (5 register args).
+#[no-alloc]
+#[multiversion]
+crc32c-dma-tri64-loop: U32 -> U32 -> U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-tri64-loop c0 c1 c2 p0 rem32 =
+  if eq-u32 rem32 0 then
+    crc32c-combine3 c0 c1 c2 0x0D3B6092 0x9E4ADDF8 0xB8FDB1E7 0xB82BE955
+  else
+    let p1 = wrapping-add-i64 p0 64 in
+    let p2 = wrapping-add-i64 p0 128 in
+    let a0 = hw-crc32c-u64 c0 (raw-load-u64 p0) in
+    let b0 = hw-crc32c-u64 c1 (raw-load-u64 p1) in
+    let d0 = hw-crc32c-u64 c2 (raw-load-u64 p2) in
+    let a1 = hw-crc32c-u64 a0 (raw-load-u64 (wrapping-add-i64 p0 8)) in
+    let b1 = hw-crc32c-u64 b0 (raw-load-u64 (wrapping-add-i64 p1 8)) in
+    let d1 = hw-crc32c-u64 d0 (raw-load-u64 (wrapping-add-i64 p2 8)) in
+    let a2 = hw-crc32c-u64 a1 (raw-load-u64 (wrapping-add-i64 p0 16)) in
+    let b2 = hw-crc32c-u64 b1 (raw-load-u64 (wrapping-add-i64 p1 16)) in
+    let d2 = hw-crc32c-u64 d1 (raw-load-u64 (wrapping-add-i64 p2 16)) in
+    let a3 = hw-crc32c-u64 a2 (raw-load-u64 (wrapping-add-i64 p0 24)) in
+    let b3 = hw-crc32c-u64 b2 (raw-load-u64 (wrapping-add-i64 p1 24)) in
+    let d3 = hw-crc32c-u64 d2 (raw-load-u64 (wrapping-add-i64 p2 24)) in
+    crc32c-dma-tri64-loop a3 b3 d3 (wrapping-add-i64 p0 32) (wrapping-sub-u32 rem32 1)
+
+#[no-alloc]
+#[multiversion]
+crc32c-dma-tri64: U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-tri64 crc addr rem =
+  if ge-u32 rem 192 then
+    let next = crc32c-dma-tri64-loop crc 0 0 addr 2 in
+    let rem1 = wrapping-sub-u32 rem 192 in
+    if eq-u32 rem1 0 then next
+    else crc32c-dma-tri64 next (wrapping-add-i64 addr 192) rem1
+  else crc32c-dma-loop32 crc addr rem
+
+#[no-alloc]
+#[multiversion]
+crc32c-dma-tri256: U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-tri256 crc addr rem =
+  if ge-u32 rem 768 then
+    let next = crc32c-dma-tri256-loop crc 0 0 addr 8 in
+    let rem1 = wrapping-sub-u32 rem 768 in
+    if eq-u32 rem1 0 then next
+    else crc32c-dma-tri256 next (wrapping-add-i64 addr 768) rem1
+  else crc32c-dma-tri64 crc addr rem
+
+#[no-alloc]
+#[multiversion]
+crc32c-dma-tri1024: U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-tri1024 crc addr rem =
+  if ge-u32 rem 3072 then
+    let next = crc32c-dma-tri1024-loop crc 0 0 addr 32 in
+    let rem1 = wrapping-sub-u32 rem 3072 in
+    if eq-u32 rem1 0 then next
+    else crc32c-dma-tri1024 next (wrapping-add-i64 addr 3072) rem1
+  else crc32c-dma-tri256 crc addr rem
+
+#[no-alloc]
+#[multiversion]
+crc32c-dma-quad1024: U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-quad1024 crc addr rem =
+  if ge-u32 rem 4096 then
+    let next = crc32c-dma-quad1024-loop crc 0 0 0 addr 32 in
+    let rem1 = wrapping-sub-u32 rem 4096 in
+    if eq-u32 rem1 0 then next
+    else crc32c-dma-quad1024 next (wrapping-add-i64 addr 4096) rem1
+  else if ge-u32 rem 3072 then crc32c-dma-tri1024 crc addr rem
+  else crc32c-dma-tri256 crc addr rem
+
+-- | Fold one 128-bit lane by `(k-lo, k-hi)` using hardware `clmul-u64`.
+#[inline(always)]
+#[no-alloc]
+crc32c-clmul-fold128: U128 -> U64 -> U64 -> U128
+crc32c-clmul-fold128 lane k-lo k-hi =
+  let lo = wrapping-u128-to-u64 lane in
+  let hi = wrapping-u128-to-u64 (wrapping-shr-u128 lane 64) in
+  bit-xor-u128 (clmul-u64 lo k-lo) (clmul-u64 hi k-hi)
+
+-- | Hybrid 4096B (3 x 1024B `hw-crc32c-u64` + 1 x 1024B 2-lane `clmul-u64`)
+-- inner loop: runs 12 `crc32cx` instructions on the integer CRC pipe
+-- simultaneously with 4 `pmull` instructions on the NEON crypto pipes!
+#[no-alloc]
+#[multiversion]
+crc32c-dma-hybrid4096-loop: U32 -> U32 -> U32 -> U128 -> U128 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-hybrid4096-loop c0 c1 c2 x0 x1 p0 rem32 =
+  let p1 = wrapping-add-i64 p0 1024 in
+  let p2 = wrapping-add-i64 p0 2048 in
+  let a0 = hw-crc32c-u64 c0 (raw-load-u64 p0) in
+  let b0 = hw-crc32c-u64 c1 (raw-load-u64 p1) in
+  let d0 = hw-crc32c-u64 c2 (raw-load-u64 p2) in
+  let a1 = hw-crc32c-u64 a0 (raw-load-u64 (wrapping-add-i64 p0 8)) in
+  let b1 = hw-crc32c-u64 b0 (raw-load-u64 (wrapping-add-i64 p1 8)) in
+  let d1 = hw-crc32c-u64 d0 (raw-load-u64 (wrapping-add-i64 p2 8)) in
+  let a2 = hw-crc32c-u64 a1 (raw-load-u64 (wrapping-add-i64 p0 16)) in
+  let b2 = hw-crc32c-u64 b1 (raw-load-u64 (wrapping-add-i64 p1 16)) in
+  let d2 = hw-crc32c-u64 d1 (raw-load-u64 (wrapping-add-i64 p2 16)) in
+  let a3 = hw-crc32c-u64 a2 (raw-load-u64 (wrapping-add-i64 p0 24)) in
+  let b3 = hw-crc32c-u64 b2 (raw-load-u64 (wrapping-add-i64 p1 24)) in
+  let d3 = hw-crc32c-u64 d2 (raw-load-u64 (wrapping-add-i64 p2 24)) in
+  if eq-u32 rem32 0 then
+    let f = bit-xor-u128 x1 (crc32c-clmul-fold128 x0 0xF20C0DFE 0x14CD00BD6) in
+    let flo = wrapping-u128-to-u64 f in
+    let fhi = wrapping-u128-to-u64 (wrapping-shr-u128 f 64) in
+    let c3 = hw-crc32c-u64 (hw-crc32c-u64 0 flo) fhi in
+    crc32c-combine4 a3 b3 d3 c3 0x359674F7 0xA51B6135 0x170076FA 0x5F60970F 0x0D65762A 0xE4172B16
+  else
+    let y0 = bit-xor-u128 (crc32c-clmul-fold128 x0 0x1384AA63A 0xBA4FC28E) (raw-load-u128 (wrapping-add-i64 p0 3104)) in
+    let y1 = bit-xor-u128 (crc32c-clmul-fold128 x1 0x1384AA63A 0xBA4FC28E) (raw-load-u128 (wrapping-add-i64 p0 3120)) in
+    crc32c-dma-hybrid4096-loop a3 b3 d3 y0 y1 (wrapping-add-i64 p0 32) (wrapping-sub-u32 rem32 1)
+
+#[no-alloc]
+#[multiversion]
+crc32c-dma-hybrid4096: U32 -> I64 -> U32 -> [MVar] U32
+crc32c-dma-hybrid4096 crc addr rem =
+  if ge-u32 rem 4096 then
+    let x0 = raw-load-u128 (wrapping-add-i64 addr 3072) in
+    let x1 = raw-load-u128 (wrapping-add-i64 addr 3088) in
+    let next = crc32c-dma-hybrid4096-loop crc 0 0 x0 x1 addr 31 in
+    let rem1 = wrapping-sub-u32 rem 4096 in
+    if eq-u32 rem1 0 then next
+    else crc32c-dma-hybrid4096 next (wrapping-add-i64 addr 4096) rem1
+  else if ge-u32 rem 3072 then crc32c-dma-tri1024 crc addr rem
+  else crc32c-dma-tri256 crc addr rem
+
+-- | Update a running Castagnoli CRC32C accumulator over `len` raw DMA bytes at `addr`
+-- using hybrid 3-way `hw-crc32c-u64` + 2-lane `clmul-u64` (4096B) / 4-way & 3-way
+-- interleaved `hw-crc32c-u64` + O(1) GF(2) combine.
+#[no-alloc]
+#[multiversion]
+crc32c-update-dma: U32 -> I64 -> U32 -> [MVar] U32
+crc32c-update-dma crc addr len =
+  if eq-u32 len 0 then crc
+  else if ge-u32 len 4096 then
+    if ne-u32 (cpu-has-clmul 0) 0 then crc32c-dma-hybrid4096 crc addr len
+    else crc32c-dma-quad1024 crc addr len
+  else if ge-u32 len 3072 then crc32c-dma-tri1024 crc addr len
+  else if ge-u32 len 768 then crc32c-dma-tri256 crc addr len
+  else if ge-u32 len 192 then crc32c-dma-tri64 crc addr len
+  else crc32c-dma-loop32 crc addr len
+
+-- =========================================================================
+-- 4. Fused Copy + Interleaved DMA CRC32C (single-pass load -> store + CRC)
+-- =========================================================================
+
+#[no-alloc]
+crc32c-copy-tail1: U32 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-tail1 crc dst src rem =
+  if eq-u32 rem 0 then crc
+  else
+    let b = raw-load-u8 src in
+    let _ = raw-store-u8 dst b in
+    crc32c-copy-tail1 (hw-crc32c-u8 crc b) (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-u32 rem 1)
+
+#[no-alloc]
+crc32c-copy-tail4: U32 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-tail4 crc dst src rem =
+  if ge-u32 rem 4 then
+    let w = raw-load-u32 src in
+    let _ = raw-store-u32 dst w in
+    crc32c-copy-tail1 (hw-crc32c-u32 crc w) (wrapping-add-i64 dst 4) (wrapping-add-i64 src 4) (wrapping-sub-u32 rem 4)
+  else crc32c-copy-tail1 crc dst src rem
+
+#[no-alloc]
+crc32c-copy-loop8: U32 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-loop8 crc dst src rem =
+  if ge-u32 rem 8 then
+    let q = raw-load-u64 src in
+    let _ = raw-store-u64 dst q in
+    crc32c-copy-loop8 (hw-crc32c-u64 crc q) (wrapping-add-i64 dst 8) (wrapping-add-i64 src 8) (wrapping-sub-u32 rem 8)
+  else crc32c-copy-tail4 crc dst src rem
+
+#[no-alloc]
+crc32c-copy-loop32: U32 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-loop32 crc dst src rem =
+  if ge-u32 rem 32 then
+    let q0 = raw-load-u64 src in
+    let q1 = raw-load-u64 (wrapping-add-i64 src 8) in
+    let q2 = raw-load-u64 (wrapping-add-i64 src 16) in
+    let q3 = raw-load-u64 (wrapping-add-i64 src 24) in
+    let _0 = raw-store-u64 dst q0 in
+    let _1 = raw-store-u64 (wrapping-add-i64 dst 8) q1 in
+    let _2 = raw-store-u64 (wrapping-add-i64 dst 16) q2 in
+    let _3 = raw-store-u64 (wrapping-add-i64 dst 24) q3 in
+    let c0 = hw-crc32c-u64 crc q0 in
+    let c1 = hw-crc32c-u64 c0 q1 in
+    let c2 = hw-crc32c-u64 c1 q2 in
+    let c3 = hw-crc32c-u64 c2 q3 in
+    crc32c-copy-loop32 c3 (wrapping-add-i64 dst 32) (wrapping-add-i64 src 32) (wrapping-sub-u32 rem 32)
+  else crc32c-copy-loop8 crc dst src rem
+
+-- | Fused 3-way copy + CRC32C over 3072B (3 x 1024B), 6 register args.
+#[no-alloc]
+#[multiversion]
+crc32c-copy-tri1024-loop: U32 -> U32 -> U32 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-tri1024-loop c0 c1 c2 d0 s0 rem32 =
+  if eq-u32 rem32 0 then
+    crc32c-combine3 c0 c1 c2 0xA51B6135 0x170076FA 0x0D65762A 0xE4172B16
+  else
+    let s1 = wrapping-add-i64 s0 1024 in
+    let s2 = wrapping-add-i64 s0 2048 in
+    let d1 = wrapping-add-i64 d0 1024 in
+    let d2 = wrapping-add-i64 d0 2048 in
+    let q00 = raw-load-u64 s0 in
+    let q10 = raw-load-u64 s1 in
+    let q20 = raw-load-u64 s2 in
+    let _00 = raw-store-u64 d0 q00 in
+    let _10 = raw-store-u64 d1 q10 in
+    let _20 = raw-store-u64 d2 q20 in
+    let a0 = hw-crc32c-u64 c0 q00 in
+    let b0 = hw-crc32c-u64 c1 q10 in
+    let e0 = hw-crc32c-u64 c2 q20 in
+    let q01 = raw-load-u64 (wrapping-add-i64 s0 8) in
+    let q11 = raw-load-u64 (wrapping-add-i64 s1 8) in
+    let q21 = raw-load-u64 (wrapping-add-i64 s2 8) in
+    let _01 = raw-store-u64 (wrapping-add-i64 d0 8) q01 in
+    let _11 = raw-store-u64 (wrapping-add-i64 d1 8) q11 in
+    let _21 = raw-store-u64 (wrapping-add-i64 d2 8) q21 in
+    let a1 = hw-crc32c-u64 a0 q01 in
+    let b1 = hw-crc32c-u64 b0 q11 in
+    let e1 = hw-crc32c-u64 e0 q21 in
+    let q02 = raw-load-u64 (wrapping-add-i64 s0 16) in
+    let q12 = raw-load-u64 (wrapping-add-i64 s1 16) in
+    let q22 = raw-load-u64 (wrapping-add-i64 s2 16) in
+    let _02 = raw-store-u64 (wrapping-add-i64 d0 16) q02 in
+    let _12 = raw-store-u64 (wrapping-add-i64 d1 16) q12 in
+    let _22 = raw-store-u64 (wrapping-add-i64 d2 16) q22 in
+    let a2 = hw-crc32c-u64 a1 q02 in
+    let b2 = hw-crc32c-u64 b1 q12 in
+    let e2 = hw-crc32c-u64 e1 q22 in
+    let q03 = raw-load-u64 (wrapping-add-i64 s0 24) in
+    let q13 = raw-load-u64 (wrapping-add-i64 s1 24) in
+    let q23 = raw-load-u64 (wrapping-add-i64 s2 24) in
+    let _03 = raw-store-u64 (wrapping-add-i64 d0 24) q03 in
+    let _13 = raw-store-u64 (wrapping-add-i64 d1 24) q13 in
+    let _23 = raw-store-u64 (wrapping-add-i64 d2 24) q23 in
+    let a3 = hw-crc32c-u64 a2 q03 in
+    let b3 = hw-crc32c-u64 b2 q13 in
+    let e3 = hw-crc32c-u64 e2 q23 in
+    crc32c-copy-tri1024-loop a3 b3 e3 (wrapping-add-i64 d0 32) (wrapping-add-i64 s0 32) (wrapping-sub-u32 rem32 1)
+
+-- | Fused 3-way copy + CRC32C over 768B (3 x 256B), 6 register args.
+#[no-alloc]
+#[multiversion]
+crc32c-copy-tri256-loop: U32 -> U32 -> U32 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-tri256-loop c0 c1 c2 d0 s0 rem32 =
+  if eq-u32 rem32 0 then
+    crc32c-combine3 c0 c1 c2 0xDD7E3B0C 0xB9E02B86 0x74C360A4 0x88E56F72
+  else
+    let s1 = wrapping-add-i64 s0 256 in
+    let s2 = wrapping-add-i64 s0 512 in
+    let d1 = wrapping-add-i64 d0 256 in
+    let d2 = wrapping-add-i64 d0 512 in
+    let q00 = raw-load-u64 s0 in
+    let q10 = raw-load-u64 s1 in
+    let q20 = raw-load-u64 s2 in
+    let _00 = raw-store-u64 d0 q00 in
+    let _10 = raw-store-u64 d1 q10 in
+    let _20 = raw-store-u64 d2 q20 in
+    let a0 = hw-crc32c-u64 c0 q00 in
+    let b0 = hw-crc32c-u64 c1 q10 in
+    let e0 = hw-crc32c-u64 c2 q20 in
+    let q01 = raw-load-u64 (wrapping-add-i64 s0 8) in
+    let q11 = raw-load-u64 (wrapping-add-i64 s1 8) in
+    let q21 = raw-load-u64 (wrapping-add-i64 s2 8) in
+    let _01 = raw-store-u64 (wrapping-add-i64 d0 8) q01 in
+    let _11 = raw-store-u64 (wrapping-add-i64 d1 8) q11 in
+    let _21 = raw-store-u64 (wrapping-add-i64 d2 8) q21 in
+    let a1 = hw-crc32c-u64 a0 q01 in
+    let b1 = hw-crc32c-u64 b0 q11 in
+    let e1 = hw-crc32c-u64 e0 q21 in
+    let q02 = raw-load-u64 (wrapping-add-i64 s0 16) in
+    let q12 = raw-load-u64 (wrapping-add-i64 s1 16) in
+    let q22 = raw-load-u64 (wrapping-add-i64 s2 16) in
+    let _02 = raw-store-u64 (wrapping-add-i64 d0 16) q02 in
+    let _12 = raw-store-u64 (wrapping-add-i64 d1 16) q12 in
+    let _22 = raw-store-u64 (wrapping-add-i64 d2 16) q22 in
+    let a2 = hw-crc32c-u64 a1 q02 in
+    let b2 = hw-crc32c-u64 b1 q12 in
+    let e2 = hw-crc32c-u64 e1 q22 in
+    let q03 = raw-load-u64 (wrapping-add-i64 s0 24) in
+    let q13 = raw-load-u64 (wrapping-add-i64 s1 24) in
+    let q23 = raw-load-u64 (wrapping-add-i64 s2 24) in
+    let _03 = raw-store-u64 (wrapping-add-i64 d0 24) q03 in
+    let _13 = raw-store-u64 (wrapping-add-i64 d1 24) q13 in
+    let _23 = raw-store-u64 (wrapping-add-i64 d2 24) q23 in
+    let a3 = hw-crc32c-u64 a2 q03 in
+    let b3 = hw-crc32c-u64 b2 q13 in
+    let e3 = hw-crc32c-u64 e2 q23 in
+    crc32c-copy-tri256-loop a3 b3 e3 (wrapping-add-i64 d0 32) (wrapping-add-i64 s0 32) (wrapping-sub-u32 rem32 1)
+
+-- | Fused 3-way copy + CRC32C over 192B (3 x 64B), 6 register args.
+#[no-alloc]
+#[multiversion]
+crc32c-copy-tri64-loop: U32 -> U32 -> U32 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-tri64-loop c0 c1 c2 d0 s0 rem32 =
+  if eq-u32 rem32 0 then
+    crc32c-combine3 c0 c1 c2 0x0D3B6092 0x9E4ADDF8 0xB8FDB1E7 0xB82BE955
+  else
+    let s1 = wrapping-add-i64 s0 64 in
+    let s2 = wrapping-add-i64 s0 128 in
+    let d1 = wrapping-add-i64 d0 64 in
+    let d2 = wrapping-add-i64 d0 128 in
+    let q00 = raw-load-u64 s0 in
+    let q10 = raw-load-u64 s1 in
+    let q20 = raw-load-u64 s2 in
+    let _00 = raw-store-u64 d0 q00 in
+    let _10 = raw-store-u64 d1 q10 in
+    let _20 = raw-store-u64 d2 q20 in
+    let a0 = hw-crc32c-u64 c0 q00 in
+    let b0 = hw-crc32c-u64 c1 q10 in
+    let e0 = hw-crc32c-u64 c2 q20 in
+    let q01 = raw-load-u64 (wrapping-add-i64 s0 8) in
+    let q11 = raw-load-u64 (wrapping-add-i64 s1 8) in
+    let q21 = raw-load-u64 (wrapping-add-i64 s2 8) in
+    let _01 = raw-store-u64 (wrapping-add-i64 d0 8) q01 in
+    let _11 = raw-store-u64 (wrapping-add-i64 d1 8) q11 in
+    let _21 = raw-store-u64 (wrapping-add-i64 d2 8) q21 in
+    let a1 = hw-crc32c-u64 a0 q01 in
+    let b1 = hw-crc32c-u64 b0 q11 in
+    let e1 = hw-crc32c-u64 e0 q21 in
+    let q02 = raw-load-u64 (wrapping-add-i64 s0 16) in
+    let q12 = raw-load-u64 (wrapping-add-i64 s1 16) in
+    let q22 = raw-load-u64 (wrapping-add-i64 s2 16) in
+    let _02 = raw-store-u64 (wrapping-add-i64 d0 16) q02 in
+    let _12 = raw-store-u64 (wrapping-add-i64 d1 16) q12 in
+    let _22 = raw-store-u64 (wrapping-add-i64 d2 16) q22 in
+    let a2 = hw-crc32c-u64 a1 q02 in
+    let b2 = hw-crc32c-u64 b1 q12 in
+    let e2 = hw-crc32c-u64 e1 q22 in
+    let q03 = raw-load-u64 (wrapping-add-i64 s0 24) in
+    let q13 = raw-load-u64 (wrapping-add-i64 s1 24) in
+    let q23 = raw-load-u64 (wrapping-add-i64 s2 24) in
+    let _03 = raw-store-u64 (wrapping-add-i64 d0 24) q03 in
+    let _13 = raw-store-u64 (wrapping-add-i64 d1 24) q13 in
+    let _23 = raw-store-u64 (wrapping-add-i64 d2 24) q23 in
+    let a3 = hw-crc32c-u64 a2 q03 in
+    let b3 = hw-crc32c-u64 b2 q13 in
+    let e3 = hw-crc32c-u64 e2 q23 in
+    crc32c-copy-tri64-loop a3 b3 e3 (wrapping-add-i64 d0 32) (wrapping-add-i64 s0 32) (wrapping-sub-u32 rem32 1)
+
+#[no-alloc]
+#[multiversion]
+crc32c-copy-tri64: U32 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-tri64 crc dst src rem =
+  if ge-u32 rem 192 then
+    let next = crc32c-copy-tri64-loop crc 0 0 dst src 2 in
+    let rem1 = wrapping-sub-u32 rem 192 in
+    if eq-u32 rem1 0 then next
+    else crc32c-copy-tri64 next (wrapping-add-i64 dst 192) (wrapping-add-i64 src 192) rem1
+  else crc32c-copy-loop32 crc dst src rem
+
+#[no-alloc]
+#[multiversion]
+crc32c-copy-tri256: U32 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-tri256 crc dst src rem =
+  if ge-u32 rem 768 then
+    let next = crc32c-copy-tri256-loop crc 0 0 dst src 8 in
+    let rem1 = wrapping-sub-u32 rem 768 in
+    if eq-u32 rem1 0 then next
+    else crc32c-copy-tri256 next (wrapping-add-i64 dst 768) (wrapping-add-i64 src 768) rem1
+  else crc32c-copy-tri64 crc dst src rem
+
+#[no-alloc]
+#[multiversion]
+crc32c-copy-tri1024: U32 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-tri1024 crc dst src rem =
+  if ge-u32 rem 3072 then
+    let next = crc32c-copy-tri1024-loop crc 0 0 dst src 32 in
+    let rem1 = wrapping-sub-u32 rem 3072 in
+    if eq-u32 rem1 0 then next
+    else crc32c-copy-tri1024 next (wrapping-add-i64 dst 3072) (wrapping-add-i64 src 3072) rem1
+  else crc32c-copy-tri256 crc dst src rem
+
+-- | Fused hybrid 3072B (3 x 768B `hw-crc32c-u64` + 1 x 768B 2-lane `clmul-u64`)
+-- copy + CRC32C loop: runs 12 `crc32cx` + 4 `pmull` + 128B stores per iteration.
+#[no-alloc]
+#[multiversion]
+crc32c-copy-hybrid3072-loop: U32 -> U32 -> U32 -> U128 -> U128 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-hybrid3072-loop c0 c1 c2 x0 x1 d0 s0 rem32 =
+  let s1 = wrapping-add-i64 s0 768 in
+  let s2 = wrapping-add-i64 s0 1536 in
+  let d1 = wrapping-add-i64 d0 768 in
+  let d2 = wrapping-add-i64 d0 1536 in
+  let q00 = raw-load-u64 s0 in
+  let q10 = raw-load-u64 s1 in
+  let q20 = raw-load-u64 s2 in
+  let _00 = raw-store-u64 d0 q00 in
+  let _10 = raw-store-u64 d1 q10 in
+  let _20 = raw-store-u64 d2 q20 in
+  let a0 = hw-crc32c-u64 c0 q00 in
+  let b0 = hw-crc32c-u64 c1 q10 in
+  let e0 = hw-crc32c-u64 c2 q20 in
+  let q01 = raw-load-u64 (wrapping-add-i64 s0 8) in
+  let q11 = raw-load-u64 (wrapping-add-i64 s1 8) in
+  let q21 = raw-load-u64 (wrapping-add-i64 s2 8) in
+  let _01 = raw-store-u64 (wrapping-add-i64 d0 8) q01 in
+  let _11 = raw-store-u64 (wrapping-add-i64 d1 8) q11 in
+  let _21 = raw-store-u64 (wrapping-add-i64 d2 8) q21 in
+  let a1 = hw-crc32c-u64 a0 q01 in
+  let b1 = hw-crc32c-u64 b0 q11 in
+  let e1 = hw-crc32c-u64 e0 q21 in
+  let q02 = raw-load-u64 (wrapping-add-i64 s0 16) in
+  let q12 = raw-load-u64 (wrapping-add-i64 s1 16) in
+  let q22 = raw-load-u64 (wrapping-add-i64 s2 16) in
+  let _02 = raw-store-u64 (wrapping-add-i64 d0 16) q02 in
+  let _12 = raw-store-u64 (wrapping-add-i64 d1 16) q12 in
+  let _22 = raw-store-u64 (wrapping-add-i64 d2 16) q22 in
+  let a2 = hw-crc32c-u64 a1 q02 in
+  let b2 = hw-crc32c-u64 b1 q12 in
+  let e2 = hw-crc32c-u64 e1 q22 in
+  let q03 = raw-load-u64 (wrapping-add-i64 s0 24) in
+  let q13 = raw-load-u64 (wrapping-add-i64 s1 24) in
+  let q23 = raw-load-u64 (wrapping-add-i64 s2 24) in
+  let _03 = raw-store-u64 (wrapping-add-i64 d0 24) q03 in
+  let _13 = raw-store-u64 (wrapping-add-i64 d1 24) q13 in
+  let _23 = raw-store-u64 (wrapping-add-i64 d2 24) q23 in
+  let a3 = hw-crc32c-u64 a2 q03 in
+  let b3 = hw-crc32c-u64 b2 q13 in
+  let e3 = hw-crc32c-u64 e2 q23 in
+  if eq-u32 rem32 0 then
+    let f = bit-xor-u128 x1 (crc32c-clmul-fold128 x0 0xF20C0DFE 0x14CD00BD6) in
+    let flo = wrapping-u128-to-u64 f in
+    let fhi = wrapping-u128-to-u64 (wrapping-shr-u128 f 64) in
+    let c3 = hw-crc32c-u64 (hw-crc32c-u64 0 flo) fhi in
+    crc32c-combine4 a3 b3 e3 c3 0xBEDC6BA1 0x9EF68D35 0xD7A4825C 0xAFC81338 0x835305C9 0x631BB273
+  else
+    let v0 = raw-load-u128 (wrapping-add-i64 s0 2336) in
+    let v1 = raw-load-u128 (wrapping-add-i64 s0 2352) in
+    let _v0 = raw-store-u128 (wrapping-add-i64 d0 2336) v0 in
+    let _v1 = raw-store-u128 (wrapping-add-i64 d0 2352) v1 in
+    let y0 = bit-xor-u128 (crc32c-clmul-fold128 x0 0x1384AA63A 0xBA4FC28E) v0 in
+    let y1 = bit-xor-u128 (crc32c-clmul-fold128 x1 0x1384AA63A 0xBA4FC28E) v1 in
+    crc32c-copy-hybrid3072-loop a3 b3 e3 y0 y1 (wrapping-add-i64 d0 32) (wrapping-add-i64 s0 32) (wrapping-sub-u32 rem32 1)
+
+#[no-alloc]
+#[multiversion]
+crc32c-copy-hybrid3072: U32 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-hybrid3072 crc dst src rem =
+  if ge-u32 rem 3072 then
+    let v0 = raw-load-u128 (wrapping-add-i64 src 2304) in
+    let v1 = raw-load-u128 (wrapping-add-i64 src 2320) in
+    let _v0 = raw-store-u128 (wrapping-add-i64 dst 2304) v0 in
+    let _v1 = raw-store-u128 (wrapping-add-i64 dst 2320) v1 in
+    let next = crc32c-copy-hybrid3072-loop crc 0 0 v0 v1 dst src 23 in
+    let rem1 = wrapping-sub-u32 rem 3072 in
+    if eq-u32 rem1 0 then next
+    else crc32c-copy-hybrid3072 next (wrapping-add-i64 dst 3072) (wrapping-add-i64 src 3072) rem1
+  else crc32c-copy-tri256 crc dst src rem
+
+-- | Fused single-pass DMA copy (`src[0..len) -> dst[0..len)`) and Castagnoli
+-- CRC32C update for non-overlapping buffers (falls back to `crc32c-update-dma`
+-- when `dst == src`). Stores execute in parallel with hybrid `hw-crc32c-u64` +
+-- `clmul-u64` (or 3-way `hw-crc32c-u64` in baseline mode), eliminating the
+-- second L1 cache read pass in WAL framing.
+#[no-alloc]
+#[multiversion]
+crc32c-copy-update-dma: U32 -> I64 -> I64 -> U32 -> [MVar] U32
+crc32c-copy-update-dma crc dst src len =
+  if eq-u32 len 0 then crc
+  else if eq-i64 dst src then crc32c-update-dma crc src len
+  else if ge-u32 len 3072 then
+    if ne-u32 (cpu-has-clmul 0) 0 then crc32c-copy-hybrid3072 crc dst src len
+    else crc32c-copy-tri1024 crc dst src len
+  else if ge-u32 len 768 then crc32c-copy-tri256 crc dst src len
+  else if ge-u32 len 192 then crc32c-copy-tri64 crc dst src len
+  else crc32c-copy-loop32 crc dst src len

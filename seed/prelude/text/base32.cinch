@@ -1,0 +1,931 @@
+-- | RFC 4648 Base32 with fixed or custom byte alphabets and optional byte padding.
+-- Fixed-alphabet text conveniences accept uppercase symbols and return atomic
+-- errors. Configurable byte APIs preserve complete output before a later error,
+-- count positions in original bytes and provide persistent encoder/decoder state.
+-- CR and LF are ignored. Final lengths, padding and trailing data are validated;
+-- unused low symbol bits are discarded. Complete quanta use portable 128-bit
+-- SIMD and SWAR; custom lookup tables are private, immutable copies of caller bytes.
+
+import data/bool
+import data/bytes
+import data/machine
+import data/wide
+import data/char
+import data/list
+import data/nat
+import data/option
+import data/result
+import data/string
+
+export Base32Alphabet, Base32Standard, Base32Hex
+export Base32Error, InvalidBase32Character, InvalidBase32Length, InvalidBase32Padding
+export base32-encode, base32-decode, base32-raw-encode, base32-raw-decode
+export Base32Encoding, base32-standard-encoding, base32-hex-encoding, base32-encoding, base32-with-padding
+export Base32ConfigError, Base32AlphabetLength, Base32AlphabetNewline, Base32AlphabetDuplicate, Base32PaddingValue, Base32PaddingCollision, base32-config-error-message
+export base32-encoding-alphabet, base32-encoding-padding, base32-encoded-length, base32-decoded-length
+export Base32InputError, InvalidBase32Byte, TruncatedBase32Quantum, Base32ShortDestination, base32-input-error-offset, base32-input-error-message
+export base32-encode-bytes, base32-encode-text, base32-encode-append, base32-encode-into
+export base32-decode-bytes, base32-decode-text, base32-decode-prefix, base32-decode-append, base32-decode-into
+export Base32Encoder, base32-encoder, base32-encoder-feed, base32-encoder-finish
+export Base32Decoder, base32-decoder, base32-decoder-feed, base32-decoder-finish, base32-decoder-error
+
+-- | The fixed 32-symbol alphabet for a Base32 encoding.
+data Base32Alphabet
+  -- | The RFC 4648 alphabet A through Z followed by 2 through 7.
+  | Base32Standard: Base32Alphabet
+  -- | The RFC 4648 extended-hex alphabet 0 through 9 followed by A through V.
+  | Base32Hex: Base32Alphabet
+
+-- | Malformed input for the fixed-alphabet text conveniences; errors carry no partial output.
+data Base32Error
+  -- | A scalar outside the selected uppercase alphabet; CR and LF are ignored separately.
+  | InvalidBase32Character: Char -> Base32Error
+  -- | The number of alphabet symbols does not form a complete padded or raw final quantum.
+  | InvalidBase32Length: Nat -> Base32Error
+  -- | Padding is forbidden, misplaced, incomplete, excessive, or followed by more data.
+  | InvalidBase32Padding: Base32Error
+
+-- | Convert a private scalar-fringe bit count, bounded by twelve, to a machine shift count.
+scalar-shift: Nat -> U32
+scalar-shift n = if n <= 12 then wrapping-i64-to-u32 (nat-to-i64 n) else 0
+
+-- | Retain only the low carried bits after emitting one symbol or byte.
+scalar-low-bits: U64 -> U32 -> U64
+scalar-low-bits word count = bit-and-u64 word (wrapping-sub-u64 (wrapping-shl-u64 1 count) 1)
+
+-- | Render the low five bits in the selected fixed alphabet.
+alphabet-char: Base32Alphabet -> Nat -> Char
+alphabet-char alphabet n =
+  let table = case alphabet of
+                Base32Standard -> "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+                Base32Hex -> "0123456789ABCDEFGHIJKLMNOPQRSTUV" in
+  case string-char-at table (nat-rem n 32) of
+    Some c -> c
+    None -> 'A'
+
+-- | Look up an uppercase alphabet scalar, returning None for punctuation, padding, lowercase or an unknown symbol.
+alphabet-value: Base32Alphabet -> Char -> Option Nat
+alphabet-value alphabet c =
+  let n = char-code c in
+  case alphabet of
+    Base32Standard ->
+      if n >= 65 && n <= 90 then Some (n - 65)
+      else if n >= 50 && n <= 55 then Some (n - 24)
+      else None
+    Base32Hex ->
+      if n >= 48 && n <= 57 then Some (n - 48)
+      else if n >= 65 && n <= 86 then Some (n - 55)
+      else None
+
+-- | Encode scalar fringe bytes with a bounded machine accumulator and at most twelve live bits.
+encode-from: Base32Alphabet -> Bytes -> Nat -> U64 -> Nat -> List Char -> List Char
+encode-from alphabet b i acc bits out =
+  if bits >= 5 && bits <= 12 then
+    let remaining = bits - 5 in
+    let shift = scalar-shift remaining in
+    let value = u8-to-nat (wrapping-u64-to-u8 (wrapping-shr-u64 acc shift)) in
+    let carried = scalar-low-bits acc shift in
+    let next = Cons (alphabet-char alphabet value) out in
+    encode-from alphabet b i carried remaining next
+  else if bits < 5 && i < bytes-len b then
+    let byte = wrapping-i64-to-u64 (nat-to-i64 (bytes-get b i)) in
+    let carried = bit-or-u64 (wrapping-shl-u64 acc 8) byte in
+    let following = i + 1 in let count = bits + 8 in
+    encode-from alphabet b following carried count out
+  else if bits > 0 && bits < 5 then
+    let value = u8-to-nat (wrapping-u64-to-u8 (wrapping-shl-u64 acc (scalar-shift (5 - bits)))) in
+    reverse (Cons (alphabet-char alphabet value) out)
+  else reverse out
+
+-- | Encode with the selected alphabet and no padding. The output length is ceil(8 * byte-count / 5).
+base32-raw-encode: Base32Alphabet -> Bytes -> String
+base32-raw-encode alphabet b =
+  let out = bytes-new (nat-div (bytes-len b * 8 + 4) 5) in
+  let filled = encode-into alphabet b 0 out 0 in
+  case string-from-bytes out of
+    Some text -> text
+    None -> empty-string
+
+-- | Encode with the selected alphabet and enough equals signs to complete an eight-character quantum. Empty input stays empty.
+base32-encode: Base32Alphabet -> Bytes -> String
+base32-encode alphabet b =
+  let tail = nat-rem (bytes-len b) 5 in
+  let padding = if tail == 0 then (0: Nat) else if tail == 1 then 6 else if tail == 2 then 4 else if tail == 3 then 3 else 1 in
+  let raw = base32-raw-encode alphabet b in
+  string-concat raw (string-repeat padding "=")
+
+-- | Read scalar symbols from a known UTF-8 boundary, discarding only CR
+-- and LF. The already decoded ASCII prefix is never traversed again.
+tail-symbols: Bytes -> Nat -> List Char
+tail-symbols b i = reverse (tail-symbols-from b i Nil)
+
+-- | Collect the scalar suffix with one tail-recursive traversal and a bounded call stack.
+tail-symbols-from: Bytes -> Nat -> List Char -> List Char
+tail-symbols-from b i out = case utf8-at b i of
+  None -> out
+  Some pair -> case pair of
+    (c, width) ->
+      let following = i + width in
+      if char-code c == 10 || char-code c == 13 then tail-symbols-from b following out
+      else let next = Cons c out in tail-symbols-from b following next
+
+-- | Validate exactly the required equals signs without traversing an arbitrarily long invalid suffix.
+exact-pads: List Char -> Nat -> Bool
+exact-pads cs remaining = if remaining == 0 then case cs of Nil -> True; Cons c rest -> False
+  else case cs of
+    Nil -> False
+    Cons c rest -> if char-code c == 61 then
+      let next = remaining - 1 in exact-pads rest next
+      else False
+
+-- | Recognize the only possible raw final-quantum lengths: 0, 2, 4, 5 and 7 symbols.
+valid-tail: Nat -> Bool
+valid-tail n = n == 0 || n == 2 || n == 4 || n == 5 || n == 7
+
+-- | Count the private reversed output with a bounded-stack accumulator.
+scalar-output-length: List (InRange 0 255 Nat) -> Nat -> Nat
+scalar-output-length values n = case values of
+  Nil -> n
+  Cons byte rest -> let next = n + 1 in scalar-output-length rest next
+
+-- | Fill descending output positions from the reversed byte list without recursive allocation/unwinding.
+scalar-output-write: Bytes -> Nat -> List (InRange 0 255 Nat) -> Unit
+scalar-output-write out remaining values = case values of
+  Nil -> ()
+  Cons byte rest -> if remaining > 0 && remaining <= bytes-len out then
+    let at = remaining - 1 in let written = bytes-set out at byte in
+    scalar-output-write out at rest
+    else ()
+
+-- | Allocate one complete result buffer and write its reversed scalar prefix with bounded stack usage.
+scalar-output: List (InRange 0 255 Nat) -> Bytes
+scalar-output values =
+  let n = scalar-output-length values 0 in let out = bytes-new n in
+  let written = scalar-output-write out n values in out
+
+-- | Decode scalar quanta with a bounded machine accumulator, validating padding before returning output.
+decode-from: Base32Alphabet -> Bool -> List Char -> Nat -> U64 -> Nat -> List (InRange 0 255 Nat) -> Result Base32Error Bytes
+decode-from alphabet padded cs count acc bits out =
+  if bits >= 8 && bits <= 12 then
+    let remaining = bits - 8 in
+    let shift = scalar-shift remaining in
+    let byte = u8-to-nat (wrapping-u64-to-u8 (wrapping-shr-u64 acc shift)) in
+    let carried = scalar-low-bits acc shift in
+    decode-from alphabet padded cs count carried remaining (Cons byte out)
+  else if bits < 8 then case cs of
+    Nil ->
+      let tail = nat-rem count 8 in
+      if padded then
+        (if tail == 0 then Ok (scalar-output out) else Err (InvalidBase32Length count))
+      else if valid-tail tail then Ok (scalar-output out) else Err (InvalidBase32Length count)
+    Cons c rest ->
+      if char-code c == 61 then
+        let tail = nat-rem count 8 in
+        if padded && tail > 0 && valid-tail tail && tail < 8 && exact-pads cs (8 - tail) then Ok (scalar-output out)
+        else Err InvalidBase32Padding
+      else case alphabet-value alphabet c of
+        None -> Err (InvalidBase32Character c)
+        Some v -> if v < 32 then
+          let value = wrapping-i64-to-u64 (nat-to-i64 v) in
+          let carried = bit-or-u64 (wrapping-shl-u64 acc 5) value in
+          let following = count + 1 in let more = bits + 5 in
+          decode-from alphabet padded rest following carried more out
+          else Err (InvalidBase32Character c)
+  else Err (InvalidBase32Length count)
+
+-- | Decode padded Base32, ignoring CR/LF. Incomplete quanta, misplaced padding, lowercase and unknown symbols return named errors.
+base32-decode: Base32Alphabet -> String -> Result Base32Error Bytes
+base32-decode alphabet s = decode-blocks alphabet True (string-to-bytes s) 0 Nil
+
+-- | Decode unpadded Base32, ignoring CR/LF. Padding and impossible final-quantum lengths are errors.
+base32-raw-decode: Base32Alphabet -> String -> Result Base32Error Bytes
+base32-raw-decode alphabet s = decode-blocks alphabet False (string-to-bytes s) 0 Nil
+
+-- | Map sixteen packed five-bit lanes to ASCII symbols in the selected fixed alphabet.
+map-fixed16: U128 -> U8 -> U128
+map-fixed16 values mode =
+  if eq-u8 mode 0 then
+    let digit = simd-u8x16-cmpgt values (simd-u8x16-splat 25) in
+    let base = simd-bitselect digit (simd-u8x16-splat 24) (simd-u8x16-splat 65) in
+    simd-u8x16-add values base
+  else
+    let letter = simd-u8x16-cmpgt values (simd-u8x16-splat 9) in
+    let base = simd-bitselect letter (simd-u8x16-splat 55) (simd-u8x16-splat 48) in
+    simd-u8x16-add values base
+
+-- | Encode ten packed little-endian bytes into sixteen fixed-alphabet ASCII bytes.
+encode10: U128 -> U8 -> U128
+encode10 chunk mode =
+  let lo = encode-value5 (wrapping-u128-to-u64 chunk) in
+  let hi = encode-value5 (wrapping-u128-to-u64 (wrapping-shr-u128 chunk 40)) in
+  map-fixed16 (simd-u64x2-pack lo hi) mode
+
+-- | Encode five packed bytes into eight alphabet bytes with portable SIMD; mode 0 is standard, mode 1 is extended hex.
+encode5: U64 -> U8 -> U64
+encode5 word mode = wrapping-u128-to-u64 (map-fixed16 (simd-u64x2-pack (encode-value5 word) 0) mode)
+
+-- | Validate eight fixed-alphabet lanes in portable SIMD and pack five bytes; bit 56 flags any bad lane.
+decode8: U64 -> U8 -> U64
+decode8 word mode =
+  let padded = simd-u64x2-pack word 4702111234474983745 in
+  if eq-u8 mode 0 then
+    let upper = simd-u8x16-sub padded (simd-u8x16-splat 65) in
+    let is-alpha = simd-u8x16-cmplt upper (simd-u8x16-splat 26) in
+    let digit = simd-u8x16-sub padded (simd-u8x16-splat 50) in
+    let is-digit = simd-u8x16-cmplt digit (simd-u8x16-splat 6) in
+    let valid = bit-or-u128 is-alpha is-digit in
+    if eq-u32 (simd-u8x16-movemask valid) 65535 then
+      let vals = simd-bitselect is-alpha upper (simd-u8x16-sub padded (simd-u8x16-splat 24)) in
+      pack-values5 (wrapping-u128-to-u64 vals)
+    else 72057594037927936
+  else
+    let digit = simd-u8x16-sub padded (simd-u8x16-splat 48) in
+    let is-digit = simd-u8x16-cmplt digit (simd-u8x16-splat 10) in
+    let upper = simd-u8x16-sub padded (simd-u8x16-splat 65) in
+    let is-alpha = simd-u8x16-cmplt upper (simd-u8x16-splat 22) in
+    let valid = bit-or-u128 is-digit is-alpha in
+    if eq-u32 (simd-u8x16-movemask valid) 65535 then
+      let vals = simd-bitselect is-digit digit (simd-u8x16-sub padded (simd-u8x16-splat 55)) in
+      pack-values5 (wrapping-u128-to-u64 vals)
+    else 72057594037927936
+
+-- | Store ten packed bytes from two 40-bit words into a checked output interval.
+store-ten-bytes: Bytes -> I64 -> U64 -> U64 -> Unit
+store-ten-bytes out oi p0 p1 =
+  let nout = bytes-len-i64 out in
+  if 10 <= nout && 0 <= oi then
+    let nnout = nat-from-i64 nout in
+    if 10 <= nnout then
+      let noi = nat-from-i64 oi in
+      if noi <= nnout - 10 then
+        let w0 = bit-or-u64 p0 (wrapping-shl-u64 p1 40) in
+        let s0 = bytes-store-le64-at out oi w0 in
+        let oi8 = wrapping-add-i64 oi 8 in
+        let oi9 = wrapping-add-i64 oi 9 in
+        let s1 = if 0 <= oi8 && oi8 < nout then bytes-set-u8-at out oi8 (wrapping-u64-to-u8 (wrapping-shr-u64 p1 24)) else () in
+        if 0 <= oi9 && oi9 < nout then bytes-set-u8-at out oi9 (wrapping-u64-to-u8 (wrapping-shr-u64 p1 32)) else ()
+      else ()
+    else ()
+  else ()
+
+-- | Encode ten-byte chunks into sixteen-byte SIMD stores using an unboxed I64 loop.
+encode-loop10-i64: Bytes -> I64 -> Bytes -> I64 -> U8 -> (Nat, Nat)
+encode-loop10-i64 input i out oi mode =
+  let n = bytes-len-i64 input in
+  let nout = bytes-len-i64 out in
+  if 16 <= n && 16 <= nout && 0 <= i && 0 <= oi then
+    let nn = nat-from-i64 n in
+    let nnout = nat-from-i64 nout in
+    if 16 <= nn && 16 <= nnout then
+      let ni = nat-from-i64 i in
+      let noi = nat-from-i64 oi in
+      if ni <= nn - 16 && noi <= nnout - 16 then
+        let chunk = bytes-load-u128-at input i in
+        let written = bytes-store-u128-at out oi (encode10 chunk mode) in
+        let next-i = wrapping-add-i64 i 10 in
+        let next-oi = wrapping-add-i64 oi 16 in
+        encode-loop10-i64 input next-i out next-oi mode
+      else (ni, noi)
+    else (if 0 <= i then nat-from-i64 i else 0, if 0 <= oi then nat-from-i64 oi else 0)
+  else (if 0 <= i then nat-from-i64 i else 0, if 0 <= oi then nat-from-i64 oi else 0)
+
+-- | Run the sixteen-byte SIMD encoder from Nat indices and return the next positions.
+encode-loop10: Bytes -> Nat -> Bytes -> Nat -> U8 -> (Nat, Nat)
+encode-loop10 input i out oi mode =
+  if i <= 9223372036854775807 && oi <= 9223372036854775807 then
+    encode-loop10-i64 input (nat-to-i64 i) out (nat-to-i64 oi) mode
+  else (i, oi)
+
+-- | Decode consecutive sixteen-byte standard-alphabet chunks into ten-byte output blocks.
+decode-fast16-std: Bytes -> I64 -> Bytes -> I64 -> (Nat, Nat)
+decode-fast16-std input i out oi =
+  let n = bytes-len-i64 input in
+  let nout = bytes-len-i64 out in
+  if 16 <= n && 10 <= nout && 0 <= i && 0 <= oi then
+    let nn = nat-from-i64 n in
+    let nnout = nat-from-i64 nout in
+    if 16 <= nn && 10 <= nnout then
+      let ni = nat-from-i64 i in
+      let noi = nat-from-i64 oi in
+      if ni <= nn - 16 && noi <= nnout - 10 then
+        let chunk = bytes-load-u128-at input i in
+        let upper = simd-u8x16-sub chunk (simd-u8x16-splat 65) in
+        let is-alpha = simd-u8x16-cmplt upper (simd-u8x16-splat 26) in
+        let digit = simd-u8x16-sub chunk (simd-u8x16-splat 50) in
+        let is-digit = simd-u8x16-cmplt digit (simd-u8x16-splat 6) in
+        let valid = bit-or-u128 is-alpha is-digit in
+        if eq-u32 (simd-u8x16-movemask valid) 65535 then
+          let vals = simd-bitselect is-alpha upper (simd-u8x16-sub chunk (simd-u8x16-splat 24)) in
+          let p0 = pack-values5 (wrapping-u128-to-u64 vals) in
+          let p1 = pack-values5 (wrapping-u128-to-u64 (wrapping-shr-u128 vals 64)) in
+          let written = store-ten-bytes out oi p0 p1 in
+          let next-i = wrapping-add-i64 i 16 in
+          let next-oi = wrapping-add-i64 oi 10 in
+          decode-fast16-std input next-i out next-oi
+        else (ni, noi)
+      else (ni, noi)
+    else (if 0 <= i then nat-from-i64 i else 0, if 0 <= oi then nat-from-i64 oi else 0)
+  else (if 0 <= i then nat-from-i64 i else 0, if 0 <= oi then nat-from-i64 oi else 0)
+
+-- | Decode consecutive sixteen-byte extended-hex chunks into ten-byte output blocks.
+decode-fast16-hex: Bytes -> I64 -> Bytes -> I64 -> (Nat, Nat)
+decode-fast16-hex input i out oi =
+  let n = bytes-len-i64 input in
+  let nout = bytes-len-i64 out in
+  if 16 <= n && 10 <= nout && 0 <= i && 0 <= oi then
+    let nn = nat-from-i64 n in
+    let nnout = nat-from-i64 nout in
+    if 16 <= nn && 10 <= nnout then
+      let ni = nat-from-i64 i in
+      let noi = nat-from-i64 oi in
+      if ni <= nn - 16 && noi <= nnout - 10 then
+        let chunk = bytes-load-u128-at input i in
+        let digit = simd-u8x16-sub chunk (simd-u8x16-splat 48) in
+        let is-digit = simd-u8x16-cmplt digit (simd-u8x16-splat 10) in
+        let upper = simd-u8x16-sub chunk (simd-u8x16-splat 65) in
+        let is-alpha = simd-u8x16-cmplt upper (simd-u8x16-splat 22) in
+        let valid = bit-or-u128 is-digit is-alpha in
+        if eq-u32 (simd-u8x16-movemask valid) 65535 then
+          let vals = simd-bitselect is-digit digit (simd-u8x16-sub chunk (simd-u8x16-splat 55)) in
+          let p0 = pack-values5 (wrapping-u128-to-u64 vals) in
+          let p1 = pack-values5 (wrapping-u128-to-u64 (wrapping-shr-u128 vals 64)) in
+          let written = store-ten-bytes out oi p0 p1 in
+          let next-i = wrapping-add-i64 i 16 in
+          let next-oi = wrapping-add-i64 oi 10 in
+          decode-fast16-hex input next-i out next-oi
+        else (ni, noi)
+      else (ni, noi)
+    else (if 0 <= i then nat-from-i64 i else 0, if 0 <= oi then nat-from-i64 oi else 0)
+  else (if 0 <= i then nat-from-i64 i else 0, if 0 <= oi then nat-from-i64 oi else 0)
+
+-- | Select the machine alphabet flag without changing the public sum type.
+alphabet-mode: Base32Alphabet -> U8
+alphabet-mode alphabet = case alphabet of
+  Base32Standard -> 0
+  Base32Hex -> 1
+
+-- | Encode remaining five-byte quanta and the at-most-seven character scalar tail.
+encode-tail5: Base32Alphabet -> Bytes -> Nat -> Bytes -> Nat -> Unit
+encode-tail5 alphabet b i out oi =
+  if i + 5 <= bytes-len b && oi + 8 <= bytes-len out then
+    let lo = u32-to-u64 (bytes-load-le32 b i) in
+    let hi = wrapping-i64-to-u64 (nat-to-i64 (bytes-get b (i + 4))) in
+    let word = bit-or-u64 lo (wrapping-shl-u64 hi 32) in
+    let stored = bytes-store-le64 out oi (encode5 word (alphabet-mode alphabet)) in
+    encode-tail5 alphabet b (i + 5) out (oi + 8)
+  else
+    let tail = string-to-bytes (pack (encode-from alphabet b i 0 0 Nil)) in
+    if oi + bytes-len tail <= bytes-len out then bytes-copy-range out tail oi 0 (bytes-len tail) else ()
+
+-- | Encode complete quanta with portable 128-bit SIMD and copy the scalar tail.
+encode-into: Base32Alphabet -> Bytes -> Nat -> Bytes -> Nat -> Unit
+encode-into alphabet b i out oi =
+  case encode-loop10 b i out oi (alphabet-mode alphabet) of
+    (ni, noi) -> encode-tail5 alphabet b ni out noi
+
+-- | Decode complete ASCII quanta in SIMD lanes. Padding, newlines, Unicode
+-- errors and short tails use the scalar decoder from the first such block,
+-- preserving the already decoded prefix and the full error contract.
+decode-blocks: Base32Alphabet -> Bool -> Bytes -> Nat -> List (InRange 0 255 Nat) -> Result Base32Error Bytes
+decode-blocks alphabet padded b i out =
+  if i + 8 <= bytes-len b then
+    let word = decode8 (bytes-load-le64 b i) (alphabet-mode alphabet) in
+    if eq-u64 (wrapping-shr-u64 word 56) 0 then
+      let b0 = u8-to-nat (wrapping-u64-to-u8 word) in
+      let b1 = u8-to-nat (wrapping-u64-to-u8 (wrapping-shr-u64 word 8)) in
+      let b2 = u8-to-nat (wrapping-u64-to-u8 (wrapping-shr-u64 word 16)) in
+      let b3 = u8-to-nat (wrapping-u64-to-u8 (wrapping-shr-u64 word 24)) in
+      let b4 = u8-to-nat (wrapping-u64-to-u8 (wrapping-shr-u64 word 32)) in
+      decode-blocks alphabet padded b (i + 8) (Cons b4 (Cons b3 (Cons b2 (Cons b1 (Cons b0 out)))))
+    else decode-from alphabet padded (tail-symbols b i) i 0 0 out
+  else decode-from alphabet padded (tail-symbols b i) i 0 0 out
+
+-- | An immutable byte alphabet, inverse lookup and optional one-byte padding policy.
+-- Custom alphabets are copied. Fixed configurations use the existing SIMD classifiers.
+data Base32Encoding
+  -- | Private mode 0/1 selects a fixed alphabet; mode 2 owns exact 32/256-byte lookup tables.
+  | Encoding: U8 -> Bytes -> Bytes -> Option Nat -> Base32Encoding
+
+-- | Invalid alphabet or padding configuration; construction never changes caller storage.
+data Base32ConfigError
+  -- | The supplied alphabet byte count differs from the required 32.
+  | Base32AlphabetLength: Nat -> Base32ConfigError
+  -- | An alphabet contains CR or LF at the given byte offset.
+  | Base32AlphabetNewline: Nat -> Base32ConfigError
+  -- | An alphabet byte at the given offset duplicates an earlier symbol.
+  | Base32AlphabetDuplicate: Nat -> Base32ConfigError
+  -- | A padding value exceeds 255 or is CR or LF.
+  | Base32PaddingValue: Nat -> Base32ConfigError
+  -- | A padding byte is already a symbol in the selected alphabet.
+  | Base32PaddingCollision: Nat -> Base32ConfigError
+
+-- | Describe the precise alphabet offset or rejected padding value.
+base32-config-error-message: Base32ConfigError -> String
+base32-config-error-message error = case error of
+  Base32AlphabetLength n -> string-concat "Base32 alphabet requires 32 bytes; received " (nat-to-string n)
+  Base32AlphabetNewline at -> string-concat "Base32 alphabet contains a newline at byte " (nat-to-string at)
+  Base32AlphabetDuplicate at -> string-concat "Base32 alphabet repeats a symbol at byte " (nat-to-string at)
+  Base32PaddingValue n -> string-concat "invalid Base32 padding byte " (nat-to-string n)
+  Base32PaddingCollision n -> string-concat "Base32 padding is an alphabet symbol: " (nat-to-string n)
+
+-- | The standard uppercase byte alphabet with equals-sign padding.
+base32-standard-encoding: Base32Encoding
+base32-standard-encoding = Encoding 0 (bytes-new 0) (bytes-new 0) (Some 61)
+
+-- | The extended-hex uppercase byte alphabet with equals-sign padding.
+base32-hex-encoding: Base32Encoding
+base32-hex-encoding = Encoding 1 (bytes-new 0) (bytes-new 0) (Some 61)
+
+-- | Snapshot a complete checked interval without retaining a mutable alias.
+config-part: Bytes -> Nat -> Nat -> Bytes
+config-part input start n = if start + n <= bytes-len input then
+  let out = bytes-new n in let copied = bytes-copy-range out input 0 start n in out
+  else bytes-new 0
+
+-- | Concatenate independent byte intervals into fresh storage.
+config-join: Bytes -> Bytes -> Bytes
+config-join first last =
+  let n = bytes-len first in let out = bytes-new (n + bytes-len last) in
+  let a = bytes-copy-range out first 0 0 n in
+  let b = bytes-copy-range out last n 0 (bytes-len last) in out
+
+-- | Validate 32 distinct non-newline bytes and create an independent padded encoding.
+-- Bytes above 127 retain their exact values. An equals-sign symbol is allowed;
+-- select another padding byte or no padding before requiring an invertible tail.
+base32-encoding: Bytes -> Result Base32ConfigError Base32Encoding
+base32-encoding alphabet = if bytes-len alphabet == 32 then
+  let inverse = bytes-new 256 in
+  validate-alphabet alphabet inverse 0
+  else Err (Base32AlphabetLength (bytes-len alphabet))
+
+-- | Store symbol indices plus one in a zero-initialized private inverse table, preserving first-error precedence.
+validate-alphabet: Bytes -> Bytes -> Nat -> Result Base32ConfigError Base32Encoding
+validate-alphabet alphabet inverse i =
+  if i < 32 && i < bytes-len alphabet then
+    let value = bytes-get alphabet i in
+    if value == 10 || value == 13 then Err (Base32AlphabetNewline i)
+    else if value < bytes-len inverse then
+      if 0 < bytes-get inverse value then Err (Base32AlphabetDuplicate i)
+      else let written = bytes-set inverse value (u8-to-nat (wrapping-i64-to-u8 (nat-to-i64 (i + 1)))) in
+        validate-alphabet alphabet inverse (i + 1)
+    else Err (Base32AlphabetLength (bytes-len alphabet))
+  else Ok (Encoding 2 (config-part alphabet 0 32) inverse (Some 61))
+
+-- | Return a fresh complete alphabet buffer, including for custom non-UTF-8 alphabets.
+base32-encoding-alphabet: Base32Encoding -> Bytes
+base32-encoding-alphabet encoding = case encoding of
+  Encoding mode alphabet inverse padding ->
+    if eq-u8 mode 0 then string-to-bytes "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    else if eq-u8 mode 1 then string-to-bytes "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+    else config-part alphabet 0 (bytes-len alphabet)
+
+-- | Observe the optional padding byte; None selects an unpadded encoding.
+base32-encoding-padding: Base32Encoding -> Option Nat
+base32-encoding-padding encoding = case encoding of Encoding mode alphabet inverse padding -> padding
+
+-- | Look up one byte without exposing either mutable lookup table.
+config-value: Base32Encoding -> Nat -> Option (InRange 0 31 Nat)
+config-value encoding byte = case encoding of
+  Encoding mode alphabet inverse padding ->
+    if eq-u8 mode 0 then
+      if byte >= 65 && byte <= 90 then Some (byte - 65)
+      else if byte >= 50 && byte <= 55 then Some (byte - 24) else None
+    else if eq-u8 mode 1 then
+      if byte >= 48 && byte <= 57 then Some (byte - 48)
+      else if byte >= 65 && byte <= 86 then Some (byte - 55) else None
+    else if byte < bytes-len inverse then
+      let value = bytes-get inverse byte in if value >= 1 && value <= 32 then Some (value - 1) else None
+    else None
+
+-- | Copy an encoding with validated one-byte padding, or disable padding with None.
+-- Newline values, values above 255 and alphabet collisions return named errors.
+base32-with-padding: Base32Encoding -> Option Nat -> Result Base32ConfigError Base32Encoding
+base32-with-padding encoding selected = case selected of
+  None -> Ok (raw-config encoding)
+  Some byte ->
+    if byte > 255 || byte == 10 || byte == 13 then Err (Base32PaddingValue byte)
+    else case config-value encoding byte of
+      Some value -> Err (Base32PaddingCollision byte)
+      None -> case encoding of Encoding mode alphabet inverse padding -> Ok (Encoding mode alphabet inverse selected)
+
+-- | Preserve both immutable lookup tables while disabling padding.
+raw-config: Base32Encoding -> Base32Encoding
+raw-config encoding = case encoding of Encoding mode alphabet inverse padding -> Encoding mode alphabet inverse None
+
+-- | Exact encoded byte count for an input length, including the selected padding policy.
+base32-encoded-length: Base32Encoding -> Nat -> Nat
+base32-encoded-length encoding n = case base32-encoding-padding encoding of
+  None -> nat-div n 5 * 8 + nat-div (nat-rem n 5 * 8 + 4) 5
+  Some padding -> nat-div (n + 4) 5 * 8
+
+-- | Maximum decoded byte count from an encoded byte count; this does not validate input.
+-- Newlines and padding can make the actual result shorter than this capacity bound.
+base32-decoded-length: Base32Encoding -> Nat -> Nat
+base32-decoded-length encoding n = case base32-encoding-padding encoding of
+  None -> nat-div n 8 * 5 + nat-div (nat-rem n 8 * 5) 8
+  Some padding -> nat-div n 8 * 5
+
+-- | Encode a complete packed five-byte word using fixed SIMD mapping or private custom lookup.
+encode-config-word: Base32Encoding -> U64 -> U64
+encode-config-word encoding word = case encoding of
+  Encoding mode alphabet inverse padding ->
+    if eq-u8 mode 0 then encode5 word 0
+    else if eq-u8 mode 1 then encode5 word 1
+    else lookup-config32 alphabet (encode-value5 word)
+
+-- | Decode fixed SIMD lanes or unbias a custom table word before SWAR compaction.
+-- A zero table entry subtracts to an invalid lane; its first borrow always sets an error flag.
+decode-config-word: Base32Encoding -> U64 -> U64
+decode-config-word encoding word = case encoding of
+  Encoding mode alphabet inverse padding ->
+    if eq-u8 mode 0 then decode8 word 0
+    else if eq-u8 mode 1 then decode8 word 1
+    else
+      let mapped = lookup-config256 inverse word in
+      let values = wrapping-sub-u64 mapped 72340172838076673 in
+      decode-value8 values
+
+-- | Snapshot up to five tail bytes into a little-endian packed word without overreading.
+collect-config-tail: Bytes -> Nat -> Nat -> U64 -> Nat -> U64
+collect-config-tail input at remaining word shift =
+  if remaining > 0 && at < bytes-len input && shift < 40 then
+    let byte = wrapping-i64-to-u64 (nat-to-i64 (bytes-get input at)) in
+    collect-config-tail input (at + 1) (remaining - 1) (bit-or-u64 word (wrapping-shl-u64 byte (wrapping-i64-to-u32 (nat-to-i64 shift)))) (shift + 8)
+  else word
+
+-- | Store only the requested low bytes of a packed word in a complete checked interval.
+store-config-prefix: Bytes -> Nat -> U64 -> Nat -> Unit
+store-config-prefix out at word n =
+  if n == 5 && at + 5 <= bytes-len out then
+    let first = bytes-store-le32 out at (wrapping-u64-to-u32 word) in
+    bytes-set out (at + 4) (u8-to-nat (wrapping-u64-to-u8 (wrapping-shr-u64 word 32)))
+  else if n > 0 && at < bytes-len out then
+    let written = bytes-set out at (u8-to-nat (wrapping-u64-to-u8 word)) in
+    store-config-prefix out (at + 1) (wrapping-shr-u64 word 8) (n - 1)
+  else ()
+
+-- | Fill the checked final interval with the selected exact byte padding value.
+pad-config-output: Bytes -> Nat -> Nat -> Nat -> Unit
+pad-config-output out at end byte = if at < end && at < bytes-len out && byte <= 255 then
+  let written = bytes-set out at byte in pad-config-output out (at + 1) end byte
+  else ()
+
+-- | Write remaining five-byte quanta and one exact scalar fringe into an already sized output interval.
+encode-config-tail: Base32Encoding -> Bytes -> Nat -> Bytes -> Nat -> Unit
+encode-config-tail encoding input at out oi =
+  if at + 5 <= bytes-len input && oi + 8 <= bytes-len out then
+    let low = u32-to-u64 (bytes-load-le32 input at) in
+    let high = wrapping-i64-to-u64 (nat-to-i64 (bytes-get input (at + 4))) in
+    let word = bit-or-u64 low (wrapping-shl-u64 high 32) in
+    let written = bytes-store-le64 out oi (encode-config-word encoding word) in
+    encode-config-tail encoding input (at + 5) out (oi + 8)
+  else if at < bytes-len input then
+    let n = bytes-len input - at in
+    let count = nat-div (n * 8 + 4) 5 in
+    let word = encode-config-word encoding (collect-config-tail input at n 0 0) in
+    let written = store-config-prefix out oi word count in
+    case base32-encoding-padding encoding of
+      None -> ()
+      Some byte -> pad-config-output out (oi + count) (oi + 8) byte
+  else ()
+
+-- | Write full SIMD quanta and one exact scalar fringe into an already sized output interval.
+encode-config-buffer: Base32Encoding -> Bytes -> Nat -> Bytes -> Nat -> Unit
+encode-config-buffer encoding input at out oi = case encoding of
+  Encoding mode alphabet inverse padding ->
+    if eq-u8 mode 0 || eq-u8 mode 1 then
+      case encode-loop10 input at out oi mode of
+        (nat-i, nat-oi) -> encode-config-tail encoding input nat-i out nat-oi
+    else encode-config-tail encoding input at out oi
+
+-- | Encode directly into fresh byte storage; arbitrary alphabet and padding bytes are preserved.
+base32-encode-bytes: Base32Encoding -> Bytes -> Bytes
+base32-encode-bytes encoding input =
+  let out = bytes-new (base32-encoded-length encoding (bytes-len input)) in
+  let written = encode-config-buffer encoding input 0 out 0 in out
+
+-- | Encode as text only when the exact encoded bytes form valid UTF-8.
+base32-encode-text: Base32Encoding -> Bytes -> Option String
+base32-encode-text encoding input = string-from-bytes (base32-encode-bytes encoding input)
+
+-- | Append encoded bytes to a copied prefix without mutating or retaining either caller buffer.
+base32-encode-append: Base32Encoding -> Bytes -> Bytes -> Bytes
+base32-encode-append encoding prefix input =
+  let start = bytes-len prefix in let out = bytes-new (start + base32-encoded-length encoding (bytes-len input)) in
+  if start <= bytes-len out then
+    let copied = bytes-copy-range out prefix 0 0 start in
+    let written = encode-config-buffer encoding input 0 out start in out
+  else out
+
+-- | Invalid encoded bytes, an incomplete final quantum, or insufficient destination capacity.
+-- Input positions count original bytes, including ignored CR and LF.
+data Base32InputError
+  -- | Original zero-based byte offset followed by the invalid byte value.
+  | InvalidBase32Byte: Nat -> Nat -> Base32InputError
+  -- | Original byte offset of the first unfinished symbol and its non-newline quantum length.
+  | TruncatedBase32Quantum: Nat -> Nat -> Base32InputError
+  -- | Required capacity and available capacity; no destination bytes were changed.
+  | Base32ShortDestination: Nat -> Nat -> Base32InputError
+
+-- | Original input position associated with a malformed quantum; capacity errors return zero.
+base32-input-error-offset: Base32InputError -> Nat
+base32-input-error-offset error = case error of
+  InvalidBase32Byte at byte -> at
+  TruncatedBase32Quantum at count -> at
+  Base32ShortDestination required available -> 0
+
+-- | Describe original-byte decoding failures or the complete required destination capacity.
+base32-input-error-message: Base32InputError -> String
+base32-input-error-message error = case error of
+  InvalidBase32Byte at byte -> string-concat "invalid Base32 byte " (string-concat (nat-to-string byte) (string-concat " at byte " (nat-to-string at)))
+  TruncatedBase32Quantum at count -> string-concat "incomplete Base32 quantum at byte " (string-concat (nat-to-string at) (string-concat "; symbols received " (nat-to-string count)))
+  Base32ShortDestination required available -> string-concat "Base32 output requires " (string-concat (nat-to-string required) (string-concat " bytes; available " (nat-to-string available)))
+
+-- | Encode into a complete checked destination interval, returning the written byte count.
+-- Capacity is checked before mutation; a source snapshot makes overlap safe.
+base32-encode-into: Base32Encoding -> Bytes -> Nat -> Bytes -> Result Base32InputError Nat
+base32-encode-into encoding destination start input =
+  let n = base32-encoded-length encoding (bytes-len input) in
+  if start + n <= bytes-len destination then
+    let source = config-part input 0 (bytes-len input) in
+    let written = encode-config-buffer encoding source 0 destination start in Ok n
+  else Err (Base32ShortDestination n (saturating-sub (bytes-len destination) start))
+
+-- | Persistent encoding continuation owning fewer than five pending input bytes.
+data Base32Encoder
+  -- | Private configuration and a copied unfinished input quantum.
+  | ConfigEncoder: Base32Encoding -> Bytes -> Base32Encoder
+
+-- | Begin an independent encoding; finish explicitly to emit its final short quantum.
+base32-encoder: Base32Encoding -> Base32Encoder
+base32-encoder encoding = ConfigEncoder encoding (bytes-new 0)
+
+-- | Emit all complete five-byte quanta, retaining only a copied tail of at most four bytes.
+base32-encoder-feed: Base32Encoder -> Bytes -> (Bytes, Base32Encoder)
+base32-encoder-feed state input = case state of
+  ConfigEncoder encoding pending ->
+    let combined = if bytes-len pending == 0 then input else config-join pending input in
+    let n = bytes-len combined in let tail = nat-rem n 5 in
+    if tail <= n then
+      let complete = n - tail in let raw = config-part combined 0 complete in
+      (base32-encode-bytes (raw-config encoding) raw, ConfigEncoder encoding (config-part combined complete tail))
+    else (bytes-new 0, state)
+
+-- | Render the final short quantum and selected padding without changing the retained state.
+base32-encoder-finish: Base32Encoder -> Bytes
+base32-encoder-finish state = case state of ConfigEncoder encoding pending -> base32-encode-bytes encoding pending
+
+-- | Persistent decoding continuation with a packed unfinished quantum and sticky failure.
+data Base32Decoder
+  -- | Private configuration, packed values, digit count, original position/start, expected padding and terminal status.
+  | ConfigDecoder: Base32Encoding -> U64 -> Nat -> Nat -> Nat -> Nat -> Bool -> Option Base32InputError -> Base32Decoder
+
+-- | Begin a strict byte decoder. CR/LF are ignored; padding and final lengths are validated.
+base32-decoder: Base32Encoding -> Base32Decoder
+base32-decoder encoding = ConfigDecoder encoding 0 0 0 0 0 False None
+
+-- | Observe a sticky feed failure while retaining any output returned with that feed.
+base32-decoder-error: Base32Decoder -> Option Base32InputError
+base32-decoder-error state = case state of ConfigDecoder encoding word digits position start pads ended error -> error
+
+-- | Emit complete quanta, preserving their output alongside a later sticky decoding failure.
+-- An incomplete padded quantum is held until every required pad is validated.
+base32-decoder-feed: Base32Decoder -> Bytes -> (Bytes, Base32Decoder)
+base32-decoder-feed state input = case state of
+  ConfigDecoder encoding word digits position start pads ended error ->
+    let out = bytes-new (nat-div (bytes-len input + digits) 8 * 5 + 5) in
+    case decode-config-buffer input 0 out 0 state of
+      (n, next) -> (config-part out 0 n, next)
+
+-- | Extract immutable decoder fields once before the allocation-free block traversal.
+decode-config-buffer: Bytes -> Nat -> Bytes -> Nat -> Base32Decoder -> (Nat, Base32Decoder)
+decode-config-buffer input i out oi state = case state of
+  ConfigDecoder encoding word digits position start pads ended error ->
+    decode-config-fields input i out oi encoding word digits position start pads ended error
+
+-- | Attempt a bulk sixteen-byte SIMD decode run when aligned on a fixed-alphabet quantum boundary.
+try-decode-fast16: Bytes -> Nat -> Bytes -> Nat -> Base32Encoding -> Nat -> Nat -> Bool -> Option (Nat, Nat)
+try-decode-fast16 input i out oi encoding digits pads ended =
+  if digits == 0 && pads == 0 && not ended && i <= 9223372036854775807 && oi <= 9223372036854775807 && i + 16 <= bytes-len input && oi + 10 <= bytes-len out then
+    case encoding of
+      Encoding mode alphabet inverse padding ->
+        if eq-u8 mode 0 then
+          case decode-fast16-std input (nat-to-i64 i) out (nat-to-i64 oi) of
+            (ni, noi) -> if ni > i then Some (ni, noi) else None
+        else if eq-u8 mode 1 then
+          case decode-fast16-hex input (nat-to-i64 i) out (nat-to-i64 oi) of
+            (ni, noi) -> if ni > i then Some (ni, noi) else None
+        else None
+  else None
+
+-- | Carry scalar fields through one direct tail loop and construct persistent state only on return.
+-- Every recursive arithmetic result is named before the call, preserving bounded native tail lowering.
+decode-config-fields: Bytes -> Nat -> Bytes -> Nat -> Base32Encoding -> U64 -> Nat -> Nat -> Nat -> Nat -> Bool -> Option Base32InputError -> (Nat, Base32Decoder)
+decode-config-fields input i out oi encoding word digits position start pads ended error = case error of
+  Some failure -> (oi, ConfigDecoder encoding word digits position start pads ended error)
+  None ->
+    if i >= bytes-len input then (oi, ConfigDecoder encoding word digits position start pads ended None)
+    else case try-decode-fast16 input i out oi encoding digits pads ended of
+      Some pair -> case pair of
+        (ni, noi) ->
+          let advanced = position + saturating-sub ni i in
+          decode-config-fields input ni out noi encoding 0 0 advanced advanced 0 False None
+      None ->
+        let decoded = if digits == 0 && pads == 0 && not ended && i + 8 <= bytes-len input && oi + 5 <= bytes-len out then
+              decode-config-word encoding (bytes-load-le64 input i)
+              else 72057594037927936 in
+        if eq-u64 (wrapping-shr-u64 decoded 56) 0 then
+          let written = store-config-prefix out oi decoded 5 in
+          let following = i + 8 in let output = oi + 5 in let advanced = position + 8 in
+          decode-config-fields input following out output encoding 0 0 advanced advanced 0 False None
+        else if i < bytes-len input && digits < 8 then
+          let byte = bytes-get input i in
+          let following = i + 1 in let advanced = position + 1 in
+          if byte == 10 || byte == 13 then
+            decode-config-fields input following out oi encoding word digits advanced start pads ended None
+          else if ended then
+            (oi, ConfigDecoder encoding word digits position start pads ended (Some (InvalidBase32Byte position byte)))
+          else if pads > 0 then
+            if config-is-padding encoding byte then
+              if pads == 1 then
+                let n = nat-div (digits * 5) 8 in
+                let written = store-config-prefix out oi (decode-value8 word) n in let output = oi + n in
+                decode-config-fields input following out output encoding 0 0 advanced start 0 True None
+              else
+                let left = pads - 1 in
+                decode-config-fields input following out oi encoding word digits advanced start left False None
+            else (oi, ConfigDecoder encoding word digits position start pads ended (Some (InvalidBase32Byte position byte)))
+          else case config-value encoding byte of
+            Some value ->
+              let lane = wrapping-i64-to-u64 (nat-to-i64 value) in
+              let shift = wrapping-i64-to-u32 (nat-to-i64 (digits * 8)) in
+              let next = bit-or-u64 word (wrapping-shl-u64 lane shift) in
+              if digits == 7 then
+                let written = store-config-prefix out oi (decode-value8 next) 5 in let output = oi + 5 in
+                decode-config-fields input following out output encoding 0 0 advanced advanced 0 False None
+              else
+                let count = digits + 1 in let beginning = if digits == 0 then position else start in
+                decode-config-fields input following out oi encoding next count advanced beginning 0 False None
+            None ->
+              if config-is-padding encoding byte && digits > 0 && valid-tail digits then
+                if digits == 7 then
+                  let written = store-config-prefix out oi (decode-value8 word) 4 in let output = oi + 4 in
+                  decode-config-fields input following out output encoding 0 0 advanced start 0 True None
+                else
+                  let left = 7 - digits in
+                  decode-config-fields input following out oi encoding word digits advanced start left False None
+              else (oi, ConfigDecoder encoding word digits position start pads ended (Some (InvalidBase32Byte position byte)))
+        else (oi, ConfigDecoder encoding word digits position start pads ended None)
+
+-- | Test an exact padding byte without conflating it with ignored newlines.
+config-is-padding: Base32Encoding -> Nat -> Bool
+config-is-padding encoding byte = case base32-encoding-padding encoding of None -> False; Some padding -> padding == byte
+
+-- | Validate EOF and render an allowed unpadded tail. Lengths 1, 3 and 6 are rejected.
+-- Padded input requires every final pad; any data after a padded final quantum is invalid.
+base32-decoder-finish: Base32Decoder -> (Bytes, Option Base32InputError)
+base32-decoder-finish state = case state of
+  ConfigDecoder encoding word digits position start pads ended error -> case error of
+    Some failure -> (bytes-new 0, error)
+    None ->
+      if digits == 0 && pads == 0 then (bytes-new 0, None)
+      else case base32-encoding-padding encoding of
+        Some padding -> (bytes-new 0, Some (TruncatedBase32Quantum start (if pads > 0 then saturating-sub 8 pads else digits)))
+        None -> if pads == 0 && valid-tail digits then
+          let n = nat-div (digits * 5) 8 in let out = bytes-new n in
+          let written = store-config-prefix out 0 (decode-value8 word) n in (out, None)
+          else (bytes-new 0, Some (TruncatedBase32Quantum start digits))
+
+-- | Decode bytes with precise original offsets and retain all preceding complete output on error.
+base32-decode-prefix: Base32Encoding -> Bytes -> (Bytes, Option Base32InputError)
+base32-decode-prefix encoding input = case base32-decoder-feed (base32-decoder encoding) input of
+  (out, next) -> case base32-decoder-finish next of
+    (tail, error) -> (config-join out tail, error)
+
+-- | Decode complete bytes atomically; use the prefix API when malformed-input progress is needed.
+base32-decode-bytes: Base32Encoding -> Bytes -> Result Base32InputError Bytes
+base32-decode-bytes encoding input = case base32-decode-prefix encoding input of
+  (out, None) -> Ok out
+  (out, Some error) -> Err error
+
+-- | Decode UTF-8 text while preserving complete output and counting original UTF-8 byte offsets.
+base32-decode-text: Base32Encoding -> String -> (Bytes, Option Base32InputError)
+base32-decode-text encoding text = base32-decode-prefix encoding (string-to-bytes text)
+
+-- | Append completed decoded bytes to a copied prefix, retaining a later malformed-input error.
+base32-decode-append: Base32Encoding -> Bytes -> Bytes -> (Bytes, Option Base32InputError)
+base32-decode-append encoding prefix input = case base32-decode-prefix encoding input of
+  (out, error) -> (config-join prefix out, error)
+
+-- | Decode into a checked destination and return progress plus a possible input error.
+-- The actual completed output must fit before mutation. Decoding completes before
+-- copying, so overlap is safe and valid padding never requires excess capacity.
+base32-decode-into: Base32Encoding -> Bytes -> Nat -> Bytes -> (Nat, Option Base32InputError)
+base32-decode-into encoding destination start input = case base32-decode-prefix encoding input of
+  (out, error) -> if start + bytes-len out <= bytes-len destination then
+    let copied = bytes-copy-range destination out start 0 (bytes-len out) in (bytes-len out, error)
+    else (0, Some (Base32ShortDestination (bytes-len out) (saturating-sub (bytes-len destination) start)))
+
+-- | Split five packed bytes into eight five-bit lanes without imposing an alphabet.
+encode-value5: U64 -> U64
+encode-value5 x =
+  let b03 = u32-to-u64 (swap-bytes-u32 (wrapping-u64-to-u32 x)) in
+  let b4 = bit-and-u64 (wrapping-shr-u64 x 32) 255 in
+  let w = bit-or-u64 (wrapping-shl-u64 b03 8) b4 in
+  let v0 = bit-and-u64 (wrapping-shr-u64 w 35) 31 in
+  let v1 = bit-and-u64 (wrapping-shr-u64 w 30) 31 in
+  let v2 = bit-and-u64 (wrapping-shr-u64 w 25) 31 in
+  let v3 = bit-and-u64 (wrapping-shr-u64 w 20) 31 in
+  let v4 = bit-and-u64 (wrapping-shr-u64 w 15) 31 in
+  let v5 = bit-and-u64 (wrapping-shr-u64 w 10) 31 in
+  let v6 = bit-and-u64 (wrapping-shr-u64 w 5) 31 in
+  let v7 = bit-and-u64 w 31 in
+  bit-or-u64
+    (bit-or-u64 v0 (wrapping-shl-u64 v1 8))
+    (bit-or-u64
+      (bit-or-u64 (wrapping-shl-u64 v2 16) (wrapping-shl-u64 v3 24))
+      (bit-or-u64
+        (bit-or-u64 (wrapping-shl-u64 v4 32) (wrapping-shl-u64 v5 40))
+        (bit-or-u64 (wrapping-shl-u64 v6 48) (wrapping-shl-u64 v7 56))))
+
+-- | Compact eight validated five-bit lanes into five little-endian bytes in the low 40 bits.
+pack-values5: U64 -> U64
+pack-values5 vals =
+  let v0 = bit-and-u64 vals 31 in
+  let v1 = bit-and-u64 (wrapping-shr-u64 vals 8) 31 in
+  let v2 = bit-and-u64 (wrapping-shr-u64 vals 16) 31 in
+  let v3 = bit-and-u64 (wrapping-shr-u64 vals 24) 31 in
+  let v4 = bit-and-u64 (wrapping-shr-u64 vals 32) 31 in
+  let v5 = bit-and-u64 (wrapping-shr-u64 vals 40) 31 in
+  let v6 = bit-and-u64 (wrapping-shr-u64 vals 48) 31 in
+  let v7 = bit-and-u64 (wrapping-shr-u64 vals 56) 31 in
+  let r = (
+    bit-or-u64
+      (bit-or-u64 (wrapping-shl-u64 v0 35) (wrapping-shl-u64 v1 30))
+      (bit-or-u64
+        (bit-or-u64 (wrapping-shl-u64 v2 25) (wrapping-shl-u64 v3 20))
+        (bit-or-u64
+          (bit-or-u64 (wrapping-shl-u64 v4 15) (wrapping-shl-u64 v5 10))
+          (bit-or-u64 (wrapping-shl-u64 v6 5) v7)))
+  ) in
+  let b03 = u32-to-u64 (swap-bytes-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 r 8))) in
+  let b4 = wrapping-shl-u64 (bit-and-u64 r 255) 32 in
+  bit-or-u64 b03 b4
+
+-- | Validate packed five-bit values and compact five bytes with SWAR; bit 56 flags any invalid lane.
+decode-value8: U64 -> U64
+decode-value8 vals =
+  let packed = pack-values5 vals in
+  if ne-u64 (bit-and-u64 vals 16204198715729174752) 0 then bit-or-u64 packed 72057594037927936
+  else packed
+
+-- | Extract one byte lane masked to a bounded I64 table index.
+mask-i64: U64 -> U32 -> U64 -> I64
+mask-i64 word shift bound = wrapping-u64-to-i64 (bit-and-u64 (wrapping-shr-u64 word shift) bound)
+
+-- | Load one byte from a checked lookup table as an unsigned 64-bit value.
+table-byte: Bytes -> I64 -> U64
+table-byte table idx =
+  if 0 <= idx && idx < bytes-len-i64 table then u8-to-u64 (bytes-get-u8-at table idx) else 0
+
+-- | Load eight independent entries from a 32-byte alphabet table and pack them in little-endian lanes.
+lookup-config32: Bytes -> U64 -> U64
+lookup-config32 table word =
+  if 32 <= bytes-len-i64 table then
+    let b0 = table-byte table (mask-i64 word 0 31) in
+    let b1 = table-byte table (mask-i64 word 8 31) in
+    let b2 = table-byte table (mask-i64 word 16 31) in
+    let b3 = table-byte table (mask-i64 word 24 31) in
+    let b4 = table-byte table (mask-i64 word 32 31) in
+    let b5 = table-byte table (mask-i64 word 40 31) in
+    let b6 = table-byte table (mask-i64 word 48 31) in
+    let b7 = table-byte table (mask-i64 word 56 31) in
+    bit-or-u64
+      (bit-or-u64 b0 (wrapping-shl-u64 b1 8))
+      (bit-or-u64
+        (bit-or-u64 (wrapping-shl-u64 b2 16) (wrapping-shl-u64 b3 24))
+        (bit-or-u64
+          (bit-or-u64 (wrapping-shl-u64 b4 32) (wrapping-shl-u64 b5 40))
+          (bit-or-u64 (wrapping-shl-u64 b6 48) (wrapping-shl-u64 b7 56))))
+  else 0
+
+-- | Load eight independent entries from a 256-byte inverse table and pack them in little-endian lanes.
+lookup-config256: Bytes -> U64 -> U64
+lookup-config256 table word =
+  if 256 <= bytes-len-i64 table then
+    let b0 = table-byte table (mask-i64 word 0 255) in
+    let b1 = table-byte table (mask-i64 word 8 255) in
+    let b2 = table-byte table (mask-i64 word 16 255) in
+    let b3 = table-byte table (mask-i64 word 24 255) in
+    let b4 = table-byte table (mask-i64 word 32 255) in
+    let b5 = table-byte table (mask-i64 word 40 255) in
+    let b6 = table-byte table (mask-i64 word 48 255) in
+    let b7 = table-byte table (mask-i64 word 56 255) in
+    bit-or-u64
+      (bit-or-u64 b0 (wrapping-shl-u64 b1 8))
+      (bit-or-u64
+        (bit-or-u64 (wrapping-shl-u64 b2 16) (wrapping-shl-u64 b3 24))
+        (bit-or-u64
+          (bit-or-u64 (wrapping-shl-u64 b4 32) (wrapping-shl-u64 b5 40))
+          (bit-or-u64 (wrapping-shl-u64 b6 48) (wrapping-shl-u64 b7 56))))
+  else 0

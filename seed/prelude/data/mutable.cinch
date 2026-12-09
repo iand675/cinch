@@ -1,0 +1,92 @@
+-- | A curated mutable-container facade with region-indexed operations.
+-- Import Data.Mutable.HeapView for callback-backed heaps and
+-- Data.Mutable.LinkedList for stable, independently retained list elements.
+--
+-- Every container is indexed by a region `r`, and every operation on it
+-- carries the `Mut r` label in its row:
+--
+--   word-counts :: forall r. List String ->{Mut r} HashTable r String Nat
+--   word-counts ws =
+--     let t = hash-table-new () in
+--     let counted = count-into t ws in
+--     t
+--
+-- `Mut r` is a capability exactly like `IO r`: a definition whose row
+-- lacks it cannot touch a container of region `r`, so a pure function
+-- stays pure and every function that mutates says so in its type. A
+-- program discharges the label at its entry point
+-- (`main :: Unit ->{Mut r} Int`). Labels need no declaration, so there is
+-- nothing to import for the row itself.
+--
+-- The family (each module's header gives its layout, costs and the
+-- invariant that keeps its reads sound):
+--
+--   Data.Mutable.Vec        growable vector, introsort      (std::vector)
+--   Data.Mutable.HashTable  SwissTable/F14 hash table       (absl::flat_hash_map, folly::F14ValueMap)
+--   Data.Mutable.HashSet    the table's set                 (absl::flat_hash_set)
+--   Data.Mutable.Deque      power-of-two ring buffer        (Rust VecDeque)
+--   Data.Mutable.Heap       4-ary priority queue            (boost::d_ary_heap)
+--   Data.Mutable.Array      fixed-length mutable array      (std::array by reference)
+--   Data.Mutable.Var        one mutable cell                (IORef, STRef)
+--   Data.Mutable.BTree      pooled degree-8 B-tree map      (absl::btree_map)
+--   Data.Mutable.BTreeSet   the B-tree's set                (absl::btree_set)
+--   Data.Mutable.IndexMap   insertion-ordered hash map      (folly::F14VectorMap, Rust indexmap)
+--   Data.Mutable.LruCache   bounded LRU cache               (folly::EvictingCacheMap)
+--   Data.Mutable.BitSet     word-wide dynamic bitset        (boost::dynamic_bitset)
+--   Data.Mutable.UnionFind  disjoint sets                   (union by size, path halving)
+--
+-- `run-mut` discharges a fresh Rank-2 region `r` into a pure value:
+--
+--   run-mut :: forall a. (forall (r :: Region). Unit ->{Mut r} a) -> a
+--
+-- Because `r` is universally quantified inside the callback argument, no
+-- container indexed by `r` can escape in the result type `a`, and the closed
+-- `{Mut r}` row prevents ambient `IO`/`Throw`/`Async` effects inside the
+-- region.
+--
+-- Named refusals (boundaries the family deliberately does not cross):
+--   cross-task sharing: a container is not synchronized, so it must stay
+--     with the task that made it (`Effect.Stm`'s `TVar` is the shared
+--     mutable cell);
+--   aliasing views: no container hands out an `Array` that aliases its
+--     storage; `vec-freeze` and `mut-array-freeze` copy (zero-copy scoped
+--     thaw/freeze is provided via `Data.ArrayList.arraylist-with-mut`).
+
+import data/mutable/vec
+import data/mutable/hash-table
+import data/mutable/hash-set
+import data/mutable/deque
+import data/mutable/heap
+import data/mutable/array
+import data/mutable/var
+import data/mutable/btree
+import data/mutable/btree-set
+import data/mutable/index-map
+import data/mutable/lru-cache
+import data/mutable/bit-set
+import data/mutable/union-find
+import data/mutable/bytes
+
+export run-mut
+export module data/mutable/vec
+export module data/mutable/hash-table
+export module data/mutable/hash-set
+export module data/mutable/deque
+export module data/mutable/heap
+export module data/mutable/array
+export module data/mutable/var
+export module data/mutable/btree
+export module data/mutable/btree-set
+export module data/mutable/index-map
+export module data/mutable/lru-cache
+export module data/mutable/bit-set
+export module data/mutable/union-find
+export module data/mutable/bytes
+
+foreign import ccall "cinch.runtime.runMut" prim-run-mut: forall (r: Region) a. ( [Mut r] a) -> a
+
+-- | Execute a locally mutable `{Mut r}` computation and return its pure
+-- result. Rank-2 quantification of `r` prevents any mutable container from
+-- escaping the scope.
+run-mut: forall a. (forall (r: Region). [Mut r] a) -> a
+run-mut body = prim-run-mut (\u -> body u)

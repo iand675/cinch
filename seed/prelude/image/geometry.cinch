@@ -1,0 +1,347 @@
+-- | Image geometry and bounded sub-image views: signed 2D points, half-open
+-- rectangles, sub-raster clipping, and alpha-mask helpers with standard 2D
+-- image geometry contracts. Every declaration is pure and immutable.
+
+import data/bool
+import data/bytes
+import data/int
+import data/machine
+import data/nat
+import data/option
+import data/string
+import image/raster
+import relation/eq
+import text/show
+
+export Point, pt, point-zero, point-x, point-y
+export point-add, point-sub, point-mul, point-div, point-in, point-mod, point-eq, point-string
+export Rectangle, rect, rect-zero, rect-min, rect-max, rect-dx, rect-dy, rect-size
+export rect-add, rect-sub, rect-inset, rect-intersect, rect-union
+export rect-empty, rect-eq, rect-overlaps, rect-in, rect-canon, rect-bounds, rect-string
+export SubRaster, raster-bounds, sub-raster, sub-raster-bounds, sub-raster-pixel, sub-raster-to-raster
+export alpha8-from-raster, alpha16-from-raster, raster-alpha-at
+
+-- | A 2D signed coordinate pair `(X, Y)`.
+data Point
+  -- | Construct a point from its x and y coordinates.
+  | Point: Int -> Int -> Point
+
+-- | Shorthand constructor for `Point`.
+pt: Int -> Int -> Point
+pt x y = Point x y
+
+-- | The origin point `(0, 0)`.
+point-zero: Point
+point-zero = Point 0 0
+
+-- | The horizontal coordinate of a point.
+point-x: Point -> Int
+point-x p = case p of Point x y -> x
+
+-- | The vertical coordinate of a point.
+point-y: Point -> Int
+point-y p = case p of Point x y -> y
+
+-- | Vector sum `p + q`.
+point-add: Point -> Point -> Point
+point-add p q = case (p, q) of (Point px py, Point qx qy) -> Point (int-add px qx) (int-add py qy)
+
+-- | Vector difference `p - q`.
+point-sub: Point -> Point -> Point
+point-sub p q = case (p, q) of (Point px py, Point qx qy) -> Point (int-sub px qx) (int-sub py qy)
+
+-- | Scale a point by an integer factor `k`.
+point-mul: Point -> Int -> Point
+point-mul p k = case p of Point x y -> Point (int-mul x k) (int-mul y k)
+
+-- | Divide a point's coordinates by `k` (truncating toward zero; dividing by 0 yields `(0, 0)`).
+point-div: Point -> Int -> Point
+point-div p k = if k == 0 then point-zero else case p of Point x y -> Point (trunc-div x k) (trunc-div y k)
+
+-- | Structural equality of points.
+point-eq: Point -> Point -> Bool
+point-eq p q = case (p, q) of (Point px py, Point qx qy) -> px == qx && py == qy
+
+-- | Eq instance for `Point`.
+instance Eq_Point: Eq Point
+  (==) a b = point-eq a b
+  (/=) a b = not (point-eq a b)
+
+-- | Render a point as `(x,y)` in canonical coordinate notation.
+point-string: Point -> String
+point-string p = case p of
+  Point x y -> string-concat "(" (string-concat (int-to-string x) (string-concat "," (string-concat (int-to-string y) ")")))
+
+-- | Whether `p` lies inside the half-open rectangle `r` (`Min.X <= X < Max.X` and `Min.Y <= Y < Max.Y`).
+point-in: Point -> Rectangle -> Bool
+point-in p r = case (p, r) of
+  (Point x y, Rectangle (Point x0 y0) (Point x1 y1)) -> x0 <= x && x < x1 && y0 <= y && y < y1
+
+-- | Wrap `p` into the non-empty rectangle `r` modulo its width and height (periodic wrapping).
+point-mod: Point -> Rectangle -> Point
+point-mod p r =
+  let w = rect-dx r in
+  let h = rect-dy r in
+  if w <= 0 || h <= 0 then point-zero
+  else case (p, r) of
+    (Point px py, Rectangle (Point x0 y0) _) ->
+      let rx = pos-mod (int-sub px x0) w in
+      let ry = pos-mod (int-sub py y0) h in
+      Point (int-add rx x0) (int-add ry y0)
+
+-- | A half-open 2D rectangle `[Min, Max)` with signed integer coordinates.
+data Rectangle
+  -- | Construct a rectangle from its minimum and maximum corners.
+  | Rectangle: Point -> Point -> Rectangle
+
+-- | Construct a canonical rectangle from `(x0, y0, x1, y1)`, swapping inverted axes.
+rect: Int -> Int -> Int -> Int -> Rectangle
+rect x0 y0 x1 y1 =
+  let lo-x = if x0 <= x1 then x0 else x1 in
+  let hi-x = if x0 <= x1 then x1 else x0 in
+  let lo-y = if y0 <= y1 then y0 else y1 in
+  let hi-y = if y0 <= y1 then y1 else y0 in
+  Rectangle (Point lo-x lo-y) (Point hi-x hi-y)
+
+-- | The empty rectangle `(0,0)-(0,0)`.
+rect-zero: Rectangle
+rect-zero = Rectangle point-zero point-zero
+
+-- | Minimum corner of a rectangle.
+rect-min: Rectangle -> Point
+rect-min r = case r of Rectangle lo hi -> lo
+
+-- | Maximum corner of a rectangle.
+rect-max: Rectangle -> Point
+rect-max r = case r of Rectangle lo hi -> hi
+
+-- | Width `Max.X - Min.X`.
+rect-dx: Rectangle -> Int
+rect-dx r = case r of Rectangle (Point x0 _) (Point x1 _) -> int-sub x1 x0
+
+-- | Height `Max.Y - Min.Y`.
+rect-dy: Rectangle -> Int
+rect-dy r = case r of Rectangle (Point _ y0) (Point _ y1) -> int-sub y1 y0
+
+-- | Size `(Dx, Dy)` as a `Point`.
+rect-size: Rectangle -> Point
+rect-size r = Point (rect-dx r) (rect-dy r)
+
+-- | Whether a rectangle contains no points (`Min.X >= Max.X || Min.Y >= Max.Y`).
+rect-empty: Rectangle -> Bool
+rect-empty r = case r of Rectangle (Point x0 y0) (Point x1 y1) -> x0 >= x1 || y0 >= y1
+
+-- | Translate a rectangle by point `p`.
+rect-add: Rectangle -> Point -> Rectangle
+rect-add r p = case r of Rectangle lo hi -> Rectangle (point-add lo p) (point-add hi p)
+
+-- | Translate a rectangle by `-p`.
+rect-sub: Rectangle -> Point -> Rectangle
+rect-sub r p = case r of Rectangle lo hi -> Rectangle (point-sub lo p) (point-sub hi p)
+
+-- | Inset a rectangle on all four sides by `n` (negative `n` expands). Collapses to midpoint when width/height < 2*n.
+rect-inset: Rectangle -> Int -> Rectangle
+rect-inset r n = case r of
+  Rectangle (Point x0 y0) (Point x1 y1) ->
+    let two-n = int-mul 2 n in
+    let xs = if int-sub x1 x0 < two-n then let m = trunc-div (int-add x0 x1) 2 in (m, m) else (int-add x0 n, int-sub x1 n) in
+    let ys = if int-sub y1 y0 < two-n then let m = trunc-div (int-add y0 y1) 2 in (m, m) else (int-add y0 n, int-sub y1 n) in
+    case (xs, ys) of ((nx0, nx1), (ny0, ny1)) -> Rectangle (Point nx0 ny0) (Point nx1 ny1)
+
+-- | Largest rectangle contained by both `r` and `s`, or `rect-zero` if disjoint.
+rect-intersect: Rectangle -> Rectangle -> Rectangle
+rect-intersect r s = case (r, s) of
+  (Rectangle (Point rx0 ry0) (Point rx1 ry1), Rectangle (Point sx0 sy0) (Point sx1 sy1)) ->
+    let x0 = max-int rx0 sx0 in
+    let y0 = max-int ry0 sy0 in
+    let x1 = min-int rx1 sx1 in
+    let y1 = min-int ry1 sy1 in
+    if x0 >= x1 || y0 >= y1 then rect-zero else Rectangle (Point x0 y0) (Point x1 y1)
+
+-- | Smallest rectangle containing both `r` and `s` (empty inputs are ignored).
+rect-union: Rectangle -> Rectangle -> Rectangle
+rect-union r s =
+  if rect-empty r then s
+  else if rect-empty s then r
+  else case (r, s) of
+    (Rectangle (Point rx0 ry0) (Point rx1 ry1), Rectangle (Point sx0 sy0) (Point sx1 sy1)) ->
+      Rectangle (Point (min-int rx0 sx0) (min-int ry0 sy0)) (Point (max-int rx1 sx1) (max-int ry1 sy1))
+
+-- | Whether `r` and `s` represent the same point set (all empty rectangles are equal).
+rect-eq: Rectangle -> Rectangle -> Bool
+rect-eq r s =
+  if rect-empty r && rect-empty s then True
+  else case (r, s) of
+    (Rectangle rlo rhi, Rectangle slo shi) -> point-eq rlo slo && point-eq rhi shi
+
+-- | Eq instance for `Rectangle`.
+instance Eq_Rectangle: Eq Rectangle
+  (==) a b = rect-eq a b
+  (/=) a b = not (rect-eq a b)
+
+-- | Whether `r` and `s` share a non-empty intersection.
+rect-overlaps: Rectangle -> Rectangle -> Bool
+rect-overlaps r s =
+  if rect-empty r || rect-empty s then False
+  else case (r, s) of
+    (Rectangle (Point rx0 ry0) (Point rx1 ry1), Rectangle (Point sx0 sy0) (Point sx1 sy1)) ->
+      rx0 < sx1 && sx0 < rx1 && ry0 < sy1 && sy0 < ry1
+
+-- | Whether every point of `r` is also in `s` (an empty `r` is in every `s`).
+rect-in: Rectangle -> Rectangle -> Bool
+rect-in r s =
+  if rect-empty r then True
+  else case (r, s) of
+    (Rectangle (Point rx0 ry0) (Point rx1 ry1), Rectangle (Point sx0 sy0) (Point sx1 sy1)) ->
+      sx0 <= rx0 && rx1 <= sx1 && sy0 <= ry0 && ry1 <= sy1
+
+-- | Canonical version of `r` with `Min <= Max` on both axes.
+rect-canon: Rectangle -> Rectangle
+rect-canon r = case r of Rectangle (Point x0 y0) (Point x1 y1) -> rect x0 y0 x1 y1
+
+-- | Identity bounds helper for `Rectangle`.
+rect-bounds: Rectangle -> Rectangle
+rect-bounds r = r
+
+-- | Render a rectangle as `(x0,y0)-(x1,y1)`.
+rect-string: Rectangle -> String
+rect-string r = case r of
+  Rectangle lo hi -> string-concat (point-string lo) (string-concat "-" (point-string hi))
+
+-- | The bounding rectangle `[0, width) x [0, height)` of a `Raster`.
+raster-bounds: Raster -> Rectangle
+raster-bounds r = Rectangle point-zero (Point (nat-to-int (raster-width r)) (nat-to-int (raster-height r)))
+
+-- | A bounded sub-image view sharing an underlying `Raster` without copying pixels.
+data SubRaster
+  -- | Backing raster and clipped bounds rectangle.
+  | SubRaster: Raster -> Rectangle -> SubRaster
+
+-- | Create a sub-image view of `r` clipped to `bounds` (sharing pixel storage).
+sub-raster: Raster -> Rectangle -> SubRaster
+sub-raster r bounds = SubRaster r (rect-intersect (raster-bounds r) bounds)
+
+-- | Bounding rectangle of a `SubRaster`.
+sub-raster-bounds: SubRaster -> Rectangle
+sub-raster-bounds sr = case sr of SubRaster _ b -> b
+
+-- | Sample the 16-bit RGBA pixel at `(x, y)` in sub-image coordinates; `None` outside bounds.
+sub-raster-pixel: SubRaster -> Int -> Int -> Option (Nat, Nat, Nat, Nat)
+sub-raster-pixel sr x y = case sr of
+  SubRaster r b ->
+    if point-in (Point x y) b && x >= 0 && y >= 0 then raster-pixel r (nat-from-int x) (nat-from-int y)
+    else None
+
+-- | Materialize a `SubRaster` into an independent tight `Raster` of the same pixel format.
+sub-raster-to-raster: SubRaster -> Raster
+sub-raster-to-raster sr = case sr of
+  SubRaster r b ->
+    if rect-empty b then raster-new (raster-format r) 0 0
+    else case b of
+      Rectangle (Point x0 y0) (Point x1 y1) ->
+        let w = safe-nat (int-sub x1 x0) in
+        let h = safe-nat (int-sub y1 y0) in
+        let fmt = raster-format r in
+        let bpp = pixel-bytes fmt in
+        let dst-stride = w * bpp in
+        let src-stride = raster-stride r in
+        let out = bytes-new (dst-stride * h) in
+        let copied = copy-sub-rows out (raster-pixels r) dst-stride src-stride (safe-nat x0 * bpp) (safe-nat y0) 0 h in
+        case raster fmt w h out (raster-palette r) of
+          Some res -> res
+          None -> raster-new fmt 0 0
+
+-- | Copy each row of a sub-raster into tightly packed storage.
+copy-sub-rows: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Unit
+copy-sub-rows out src dst-stride src-stride x-byte-off y0 row h =
+  if row >= h then ()
+  else
+    let src-off = (y0 + row) * src-stride + x-byte-off in
+    let dst-off = row * dst-stride in
+    let done = if dst-off + dst-stride <= bytes-len out && src-off + dst-stride <= bytes-len src then bytes-copy-range out src dst-off src-off dst-stride else () in
+    copy-sub-rows out src dst-stride src-stride x-byte-off y0 (row + 1) h
+
+-- | Extract an 8-bit alpha mask (`Gray8` raster holding each pixel's 8-bit alpha channel).
+alpha8-from-raster: Raster -> Raster
+alpha8-from-raster r =
+  let w = raster-width r in
+  let h = raster-height r in
+  let out = bytes-new (w * h) in
+  let done = fill-alpha8 r out 0 0 w h in
+  case raster Gray8 w h out (bytes-new 0) of
+    Some res -> res
+    None -> raster-new Gray8 0 0
+
+-- | Fill 8-bit alpha bytes for every pixel.
+fill-alpha8: Raster -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
+fill-alpha8 r out x y w h =
+  if y >= h then ()
+  else if x >= w then fill-alpha8 r out 0 (y + 1) w h
+  else
+    let a = case raster-pixel r x y of Some (_, _, _, alpha16) -> nat-div alpha16 256; None -> 0 in
+    let idx = y * w + x in
+    let written = if idx < bytes-len out && a < 256 then bytes-set out idx a else () in
+    fill-alpha8 r out (x + 1) y w h
+
+-- | Extract a 16-bit alpha mask (`Gray16` raster holding each pixel's big-endian 16-bit alpha).
+alpha16-from-raster: Raster -> Raster
+alpha16-from-raster r =
+  let w = raster-width r in
+  let h = raster-height r in
+  let out = bytes-new (w * h * 2) in
+  let done = fill-alpha16 r out 0 0 w h in
+  case raster Gray16 w h out (bytes-new 0) of
+    Some res -> res
+    None -> raster-new Gray16 0 0
+
+-- | Fill big-endian 16-bit alpha bytes for every pixel.
+fill-alpha16: Raster -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
+fill-alpha16 r out x y w h =
+  if y >= h then ()
+  else if x >= w then fill-alpha16 r out 0 (y + 1) w h
+  else
+    let a = case raster-pixel r x y of Some (_, _, _, alpha16) -> alpha16; None -> 0 in
+    let idx = (y * w + x) * 2 in
+    let hi = nat-div a 256 in
+    let lo = nat-rem a 256 in
+    let w0 = if idx + 1 < bytes-len out && hi < 256 && lo < 256 then let u = bytes-set out idx hi in bytes-set out (idx + 1) lo else () in
+    fill-alpha16 r out (x + 1) y w h
+
+-- | Query the 16-bit alpha value at `(x, y)` (0 outside bounds).
+raster-alpha-at: Raster -> Nat -> Nat -> Nat
+raster-alpha-at r x y = case raster-pixel r x y of
+  Some (_, _, _, a) -> a
+  None -> 0
+
+-- | Larger of two signed integers.
+max-int: Int -> Int -> Int
+max-int a b = if a >= b then a else b
+
+-- | Smaller of two signed integers.
+min-int: Int -> Int -> Int
+min-int a b = if a <= b then a else b
+
+-- | Convert a non-negative `Int` to `Nat`, clamping negatives to zero.
+safe-nat: Int -> Nat
+safe-nat x = if x >= 0 then nat-from-int x else 0
+
+-- | Total natural division returning 0 when divisor is 0.
+safe-nat-div: Nat -> Nat -> Nat
+safe-nat-div a b = if b > 0 then nat-div a b else 0
+
+-- | Signed integer division truncating toward zero (truncated integer division).
+trunc-div: Int -> Int -> Int
+trunc-div a b =
+  let neg-a = a < 0 in
+  let neg-b = b < 0 in
+  let ua = safe-nat (if neg-a then int-neg a else a) in
+  let ub = safe-nat (if neg-b then int-neg b else b) in
+  let q = nat-to-int (safe-nat-div ua ub) in
+  if neg-a /= neg-b then int-neg q else q
+
+-- | Non-negative modulo in `[0, m)` for `m > 0`.
+pos-mod: Int -> Int -> Int
+pos-mod a m =
+  let q = trunc-div a m in
+  let r = int-sub a (int-mul q m) in
+  if r < 0 then int-add r m else r

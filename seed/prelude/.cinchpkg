@@ -4,2347 +4,2036 @@
   "version": "0.1.0",
   "modules": [
     {
-      "name": "Data.Core",
-      "path": "Data/Core.cinch"
+      "path": "data/core.cinch"
     },
     {
-      "name": "Data.Ordering",
-      "path": "Data/Ordering.cinch"
+      "path": "data/ordering.cinch"
     },
     {
-      "name": "Relation.Eq",
-      "path": "Relation/Eq.cinch"
+      "path": "relation/eq.cinch"
     },
     {
-      "name": "Relation.Ord",
-      "path": "Relation/Ord.cinch"
+      "path": "relation/ord.cinch"
     },
     {
-      "name": "Algebra.Arithmetic",
-      "path": "Algebra/Arithmetic.cinch"
+      "path": "algebra/arithmetic.cinch"
     },
     {
-      "name": "Algebra.Bits",
-      "path": "Algebra/Bits.cinch"
+      "path": "algebra/bits.cinch"
     },
     {
-      "name": "Function.Combinators",
-      "path": "Function/Combinators.cinch"
+      "path": "function/combinators.cinch"
     },
     {
-      "name": "Data.Nat",
-      "path": "Data/Nat.cinch"
+      "path": "data/nat.cinch"
     },
     {
-      "name": "Data.Int",
-      "path": "Data/Int.cinch"
+      "path": "data/int.cinch"
     },
     {
-      "name": "Effect.Sequencing",
-      "path": "Effect/Sequencing.cinch"
+      "path": "effect/sequencing.cinch"
     },
     {
-      "name": "Data.Option",
-      "path": "Data/Option.cinch"
+      "path": "data/option.cinch"
     },
     {
-      "name": "Data.Result",
-      "path": "Data/Result.cinch"
+      "path": "data/result.cinch"
     },
     {
-      "name": "Data.List",
-      "path": "Data/List.cinch"
+      "path": "data/list.cinch"
     },
     {
-      "name": "Data.Enum",
-      "path": "Data/Enum.cinch"
+      "path": "data/enum.cinch"
     },
     {
-      "name": "Prim.Machine",
-      "path": "Prim/Machine.cinch"
+      "path": "prim/machine.cinch"
     },
     {
-      "name": "Data.Char",
-      "path": "Data/Char.cinch"
+      "path": "data/char.cinch"
     },
     {
-      "name": "Data.Bool",
-      "path": "Data/Bool.cinch"
+      "path": "data/bool.cinch"
     },
     {
-      "name": "Data.Machine",
-      "path": "Data/Machine.cinch"
+      "path": "data/machine.cinch"
     },
     {
-      "name": "Data.Bytes",
-      "path": "Data/Bytes.cinch"
+      "path": "data/bytes.cinch"
     },
     {
-      "name": "Data.Map",
-      "path": "Data/Map.cinch"
+      "path": "data/map.cinch"
     },
     {
-      "name": "Prim.Wide",
-      "path": "Prim/Wide.cinch"
+      "path": "prim/wide.cinch"
     },
     {
-      "name": "Data.String",
-      "path": "Data/String.cinch"
+      "path": "data/string.cinch"
     },
     {
-      "name": "Data.Json",
-      "path": "Data/Json.cinch"
+      "path": "data/json.cinch"
     },
     {
-      "name": "Data.Producer",
-      "path": "Data/Producer.cinch"
+      "path": "data/producer.cinch"
     },
     {
-      "name": "Data.Target",
-      "path": "Data/Target.cinch"
+      "path": "data/target.cinch"
     },
     {
-      "name": "Data.Path",
-      "path": "Data/Path.cinch"
+      "path": "data/path.cinch"
     },
     {
-      "name": "Effect.Concurrent",
-      "path": "Effect/Concurrent.cinch"
+      "path": "effect/concurrent.cinch"
     },
     {
-      "name": "Effect.Concurrent.MVar",
-      "path": "Effect/Concurrent/MVar.cinch"
+      "path": "effect/concurrent/mvar.cinch"
     },
     {
-      "name": "Effect.Channel",
-      "path": "Effect/Channel.cinch"
+      "path": "effect/channel.cinch"
     },
     {
-      "name": "Effect.Clock",
-      "path": "Effect/Clock.cinch"
+      "path": "effect/clock.cinch"
     },
     {
-      "name": "Prim.Sys.Darwin",
-      "path": "Prim/Sys/Darwin.cinch"
+      "path": "prim/sys/darwin.cinch"
     },
     {
-      "name": "Prim.Sys.Linux",
-      "path": "Prim/Sys/Linux.cinch"
+      "path": "prim/sys/linux.cinch"
     },
     {
-      "name": "Prim.Sys.Portable",
-      "path": "Prim/Sys/Portable.cinch"
+      "path": "prim/sys/portable.cinch"
     },
     {
-      "name": "Prim.Sys",
-      "path": "Prim/Sys.cinch"
+      "path": "prim/sys.cinch"
     },
     {
-      "name": "Effect.Fs",
-      "path": "Effect/Fs.cinch"
+      "path": "effect/fs.cinch"
     },
     {
-      "name": "Effect.Process",
-      "path": "Effect/Process.cinch"
+      "path": "effect/process.cinch"
     },
     {
-      "name": "Effect.Io",
-      "path": "Effect/Io.cinch"
+      "path": "effect/io.cinch"
     },
     {
-      "name": "Effect.Reader",
-      "path": "Effect/Reader.cinch"
+      "path": "effect/reader.cinch"
     },
     {
-      "name": "Effect.Arena",
-      "path": "Effect/Arena.cinch"
+      "path": "effect/arena.cinch"
     },
     {
-      "name": "Effect.Throw",
-      "path": "Effect/Throw.cinch"
+      "path": "effect/throw.cinch"
     },
     {
-      "name": "Data.FromList",
-      "path": "Data/FromList.cinch"
+      "path": "data/from-list.cinch"
     },
     {
-      "name": "Data.FromMap",
-      "path": "Data/FromMap.cinch"
+      "path": "data/from-map.cinch"
     },
     {
-      "name": "Text.Show",
-      "path": "Text/Show.cinch"
+      "path": "text/show.cinch"
     },
     {
-      "name": "Data.Sym",
-      "path": "Data/Sym.cinch"
+      "path": "data/sym.cinch"
     },
     {
-      "name": "Prelude",
-      "path": "Prelude.cinch",
+      "name": "prelude",
+      "path": "prelude.cinch",
       "facade": true
     },
     {
-      "name": "Algebra.Semigroup",
-      "path": "Algebra/Semigroup.cinch"
+      "path": "algebra/semigroup.cinch"
     },
     {
-      "name": "Algebra.Commutative",
-      "path": "Algebra/Commutative.cinch"
+      "path": "algebra/commutative.cinch"
     },
     {
-      "name": "Algebra.Group",
-      "path": "Algebra/Group.cinch"
+      "path": "algebra/group.cinch"
     },
     {
-      "name": "Algebra.Semiring",
-      "path": "Algebra/Semiring.cinch"
+      "path": "algebra/semiring.cinch"
     },
     {
-      "name": "Algebra.Monoid",
-      "path": "Algebra/Monoid.cinch"
+      "path": "algebra/monoid.cinch"
     },
     {
-      "name": "Category.Functor",
-      "path": "Category/Functor.cinch"
+      "path": "category/functor.cinch"
     },
     {
-      "name": "Category.Applicative",
-      "path": "Category/Applicative.cinch"
+      "path": "category/applicative.cinch"
     },
     {
-      "name": "Category.Monad",
-      "path": "Category/Monad.cinch"
+      "path": "category/monad.cinch"
     },
     {
-      "name": "Category.Alternative",
-      "path": "Category/Alternative.cinch"
+      "path": "category/alternative.cinch"
     },
     {
-      "name": "Category.Foldable",
-      "path": "Category/Foldable.cinch"
+      "path": "category/foldable.cinch"
     },
     {
-      "name": "Category.Traversable",
-      "path": "Category/Traversable.cinch"
+      "path": "category/traversable.cinch"
     },
     {
-      "name": "Data.Identity",
-      "path": "Data/Identity.cinch"
+      "path": "data/identity.cinch"
     },
     {
-      "name": "Data.Const",
-      "path": "Data/Const.cinch"
+      "path": "data/const.cinch"
     },
     {
-      "name": "Data.Compose",
-      "path": "Data/Compose.cinch"
+      "path": "data/compose.cinch"
     },
     {
-      "name": "Data.NonEmpty",
-      "path": "Data/NonEmpty.cinch"
+      "path": "data/non-empty.cinch"
     },
     {
-      "name": "Data.Sorted",
-      "path": "Data/Sorted.cinch"
+      "path": "data/sorted.cinch"
     },
     {
-      "name": "Data.NonZero",
-      "path": "Data/NonZero.cinch"
+      "path": "data/non-zero.cinch"
     },
     {
-      "name": "Data.Ascii",
-      "path": "Data/Ascii.cinch"
+      "path": "data/ascii.cinch"
     },
     {
-      "name": "Data.Set",
-      "path": "Data/Set.cinch"
+      "path": "data/set.cinch"
     },
     {
-      "name": "Data.Wide",
-      "path": "Data/Wide.cinch"
+      "path": "data/wide.cinch"
     },
     {
-      "name": "Data.Hash",
-      "path": "Data/Hash.cinch"
+      "path": "data/hash.cinch"
     },
     {
-      "name": "Text.Codec",
-      "path": "Text/Codec.cinch"
+      "path": "text/codec.cinch"
     },
     {
-      "name": "Data.HashMap",
-      "path": "Data/HashMap.cinch"
+      "path": "data/hash-map.cinch"
     },
     {
-      "name": "Effect.Stm",
-      "path": "Effect/Stm.cinch"
+      "path": "effect/stm.cinch"
     },
     {
-      "name": "Effect.Stm.TMVar",
-      "path": "Effect/Stm/TMVar.cinch"
+      "path": "effect/stm/tmvar.cinch"
     },
     {
-      "name": "Effect.Stm.TQueue",
-      "path": "Effect/Stm/TQueue.cinch"
+      "path": "effect/stm/tqueue.cinch"
     },
     {
-      "name": "Effect.Stm.TBQueue",
-      "path": "Effect/Stm/TBQueue.cinch"
+      "path": "effect/stm/tbqueue.cinch"
     },
     {
-      "name": "Effect.Stm.TSem",
-      "path": "Effect/Stm/TSem.cinch"
+      "path": "effect/stm/tsem.cinch"
     },
     {
-      "name": "Data.Bytes.Word",
-      "path": "Data/Bytes/Word.cinch"
+      "path": "data/bytes/word.cinch"
     },
     {
-      "name": "Crypto.Cipher",
-      "path": "Crypto/Cipher.cinch"
+      "path": "crypto/cipher.cinch"
     },
     {
-      "name": "Crypto.Aes",
-      "path": "Crypto/Aes.cinch"
+      "path": "crypto/aes.cinch"
     },
     {
-      "name": "Crypto.ConstantTime",
-      "path": "Crypto/ConstantTime.cinch"
+      "path": "crypto/constant-time.cinch"
     },
     {
-      "name": "Crypto.ChaCha20Poly1305",
-      "path": "Crypto/ChaCha20Poly1305.cinch"
+      "path": "crypto/chacha20-poly1305.cinch"
     },
     {
-      "name": "Text.Hex",
-      "path": "Text/Hex.cinch"
+      "path": "text/hex.cinch"
     },
     {
-      "name": "Crypto.Des",
-      "path": "Crypto/Des.cinch"
+      "path": "crypto/des.cinch"
     },
     {
-      "name": "Data.Bytes.Build",
-      "path": "Data/Bytes/Build.cinch"
+      "path": "data/bytes/build.cinch"
     },
     {
-      "name": "Text.Digest",
-      "path": "Text/Digest.cinch"
+      "path": "text/digest.cinch"
     },
     {
-      "name": "Crypto.Hmac",
-      "path": "Crypto/Hmac.cinch"
+      "path": "crypto/hmac.cinch"
     },
     {
-      "name": "Text.Binary",
-      "path": "Text/Binary.cinch"
+      "path": "text/binary.cinch"
     },
     {
-      "name": "Text.Sha512",
-      "path": "Text/Sha512.cinch"
+      "path": "text/sha512.cinch"
     },
     {
-      "name": "Crypto.P256",
-      "path": "Crypto/P256.cinch"
+      "path": "crypto/p256.cinch"
     },
     {
-      "name": "Crypto.P384",
-      "path": "Crypto/P384.cinch"
+      "path": "crypto/p384.cinch"
     },
     {
-      "name": "Crypto.Ecdsa",
-      "path": "Crypto/Ecdsa.cinch"
+      "path": "crypto/ecdsa.cinch"
     },
     {
-      "name": "Crypto.Field25519",
-      "path": "Crypto/Field25519.cinch"
+      "path": "crypto/field25519.cinch"
     },
     {
-      "name": "Crypto.Ed25519",
-      "path": "Crypto/Ed25519.cinch"
+      "path": "crypto/ed25519.cinch"
     },
     {
-      "name": "Crypto.Kdf",
-      "path": "Crypto/Kdf.cinch"
+      "path": "crypto/kdf.cinch"
     },
     {
-      "name": "Crypto.X25519",
-      "path": "Crypto/X25519.cinch"
+      "path": "crypto/x25519.cinch"
     },
     {
-      "name": "Text.Sha3",
-      "path": "Text/Sha3.cinch"
+      "path": "text/sha3.cinch"
     },
     {
-      "name": "Crypto.MlKem",
-      "path": "Crypto/MlKem.cinch"
+      "path": "crypto/ml-kem.cinch"
     },
     {
-      "name": "Crypto.Hpke",
-      "path": "Crypto/Hpke.cinch"
+      "path": "crypto/hpke.cinch"
     },
     {
-      "name": "Crypto.Rc4",
-      "path": "Crypto/Rc4.cinch"
+      "path": "crypto/rc4.cinch"
     },
     {
-      "name": "Data.Array",
-      "path": "Data/Array.cinch"
+      "path": "data/array.cinch"
     },
     {
-      "name": "Data.Array.Edit",
-      "path": "Data/Array/Edit.cinch"
+      "path": "data/array/edit.cinch"
     },
     {
-      "name": "Data.Array.Packed",
-      "path": "Data/Array/Packed.cinch"
+      "path": "data/array/packed.cinch"
     },
     {
-      "name": "Data.Compare",
-      "path": "Data/Compare.cinch"
+      "path": "data/compare.cinch"
     },
     {
-      "name": "Data.Search",
-      "path": "Data/Search.cinch"
+      "path": "data/search.cinch"
     },
     {
-      "name": "Data.Array.Search",
-      "path": "Data/Array/Search.cinch"
+      "path": "data/array/search.cinch"
     },
     {
-      "name": "Data.BigDecimal",
-      "path": "Data/BigDecimal.cinch"
+      "path": "data/big-decimal.cinch"
     },
     {
-      "name": "Data.Bytes.Utf8",
-      "path": "Data/Bytes/Utf8.cinch"
+      "path": "data/bytes/utf8.cinch"
     },
     {
-      "name": "Data.Bytes.View",
-      "path": "Data/Bytes/View.cinch"
+      "path": "data/bytes/view.cinch"
     },
     {
-      "name": "Data.Unicode.Tables",
-      "path": "Data/Unicode/Tables.cinch"
+      "path": "data/unicode/tables.cinch"
     },
     {
-      "name": "Data.Unicode.Kernel",
-      "path": "Data/Unicode/Kernel.cinch"
+      "path": "data/unicode/kernel.cinch"
     },
     {
-      "name": "Data.Bytes.Fields",
-      "path": "Data/Bytes/Fields.cinch"
+      "path": "data/bytes/fields.cinch"
     },
     {
-      "name": "Data.Bytes.Search",
-      "path": "Data/Bytes/Search.cinch"
+      "path": "data/bytes/search.cinch"
     },
     {
-      "name": "Data.Bytes.Split",
-      "path": "Data/Bytes/Split.cinch"
+      "path": "data/bytes/split.cinch"
     },
     {
-      "name": "Data.ChaCha8",
-      "path": "Data/ChaCha8.cinch"
+      "path": "data/chacha8.cinch"
     },
     {
-      "name": "Data.Columnar",
-      "path": "Data/Columnar.cinch"
+      "path": "data/columnar.cinch"
     },
     {
-      "name": "Text.Cookie",
-      "path": "Text/Cookie.cinch"
+      "path": "text/cookie.cinch"
     },
     {
-      "name": "Text.Punycode",
-      "path": "Text/Punycode.cinch"
+      "path": "text/punycode.cinch"
     },
     {
-      "name": "Text.Url.Error",
-      "path": "Text/Url/Error.cinch"
+      "path": "text/url/error.cinch"
     },
     {
-      "name": "Text.Url.Codec",
-      "path": "Text/Url/Codec.cinch"
+      "path": "text/url/codec.cinch"
     },
     {
-      "name": "Text.Url.Scan",
-      "path": "Text/Url/Scan.cinch"
+      "path": "text/url/scan.cinch"
     },
     {
-      "name": "Text.Url.Query",
-      "path": "Text/Url/Query.cinch"
+      "path": "text/url/query.cinch"
     },
     {
-      "name": "Text.Url.Userinfo",
-      "path": "Text/Url/Userinfo.cinch"
+      "path": "text/url/userinfo.cinch"
     },
     {
-      "name": "Text.Url.Model",
-      "path": "Text/Url/Model.cinch"
+      "path": "text/url/model.cinch"
     },
     {
-      "name": "Text.Url.Ip",
-      "path": "Text/Url/Ip.cinch"
+      "path": "text/url/ip.cinch"
     },
     {
-      "name": "Text.Url.Parser",
-      "path": "Text/Url/Parser.cinch"
+      "path": "text/url/parser.cinch"
     },
     {
-      "name": "Text.Url.Resolve",
-      "path": "Text/Url/Resolve.cinch"
+      "path": "text/url/resolve.cinch"
     },
     {
-      "name": "Text.Url",
-      "path": "Text/Url.cinch"
+      "path": "text/url.cinch"
     },
     {
-      "name": "Data.CookieJar",
-      "path": "Data/CookieJar.cinch"
+      "path": "data/cookie-jar.cinch"
     },
     {
-      "name": "Data.Float",
-      "path": "Data/Float.cinch"
+      "path": "data/float.cinch"
     },
     {
-      "name": "Data.Complex",
-      "path": "Data/Complex.cinch"
+      "path": "data/complex.cinch"
     },
     {
-      "name": "Data.IpAddr",
-      "path": "Data/IpAddr.cinch"
+      "path": "data/ip-addr.cinch"
     },
     {
-      "name": "Data.Matrix",
-      "path": "Data/Matrix.cinch"
+      "path": "data/matrix.cinch"
     },
     {
-      "name": "Data.Mutable.Array",
-      "path": "Data/Mutable/Array.cinch"
+      "path": "data/mutable/array.cinch"
     },
     {
-      "name": "Data.Mutable.BTree",
-      "path": "Data/Mutable/BTree.cinch"
+      "path": "data/mutable/btree.cinch"
     },
     {
-      "name": "Data.Mutable.BTreeSet",
-      "path": "Data/Mutable/BTreeSet.cinch"
+      "path": "data/mutable/btree-set.cinch"
     },
     {
-      "name": "Data.Mutable.BitSet",
-      "path": "Data/Mutable/BitSet.cinch"
+      "path": "data/mutable/bit-set.cinch"
     },
     {
-      "name": "Data.Mutable.Deque",
-      "path": "Data/Mutable/Deque.cinch"
+      "path": "data/mutable/deque.cinch"
     },
     {
-      "name": "Data.Mutable.HashTable",
-      "path": "Data/Mutable/HashTable.cinch"
+      "path": "data/mutable/hash-table.cinch"
     },
     {
-      "name": "Data.Mutable.HashSet",
-      "path": "Data/Mutable/HashSet.cinch"
+      "path": "data/mutable/hash-set.cinch"
     },
     {
-      "name": "Data.Mutable.Heap",
-      "path": "Data/Mutable/Heap.cinch"
+      "path": "data/mutable/heap.cinch"
     },
     {
-      "name": "Data.Mutable.IndexMap",
-      "path": "Data/Mutable/IndexMap.cinch"
+      "path": "data/mutable/index-map.cinch"
     },
     {
-      "name": "Data.Mutable.LruCache",
-      "path": "Data/Mutable/LruCache.cinch"
+      "path": "data/mutable/lru-cache.cinch"
     },
     {
-      "name": "Data.Mutable.UnionFind",
-      "path": "Data/Mutable/UnionFind.cinch"
+      "path": "data/mutable/union-find.cinch"
     },
     {
-      "name": "Data.Mutable.Var",
-      "path": "Data/Mutable/Var.cinch"
+      "path": "data/mutable/var.cinch"
     },
     {
-      "name": "Data.Mutable.Internal.Vec",
-      "path": "Data/Mutable/Internal/Vec.cinch"
+      "path": "data/mutable/internal/vec.cinch"
     },
     {
-      "name": "Data.Mutable.Vec",
-      "path": "Data/Mutable/Vec.cinch"
+      "path": "data/mutable/vec.cinch"
     },
     {
-      "name": "Data.Mutable.Bytes",
-      "path": "Data/Mutable/Bytes.cinch"
+      "path": "data/mutable/bytes.cinch"
     },
     {
-      "name": "Data.Mutable",
-      "path": "Data/Mutable.cinch"
+      "path": "data/mutable.cinch"
     },
     {
-      "name": "Data.ArrayList",
-      "path": "Data/ArrayList.cinch"
+      "path": "data/array-list.cinch"
     },
     {
-      "name": "Data.Vector.Kernel",
-      "path": "Data/Vector/Kernel.cinch"
+      "path": "data/vector/kernel.cinch"
     },
     {
-      "name": "Data.Vector",
-      "path": "Data/Vector.cinch"
+      "path": "data/vector.cinch"
     },
     {
-      "name": "Data.Mutable.HeapView",
-      "path": "Data/Mutable/HeapView.cinch"
+      "path": "data/mutable/heap-view.cinch"
     },
     {
-      "name": "Data.Mutable.LinkedList",
-      "path": "Data/Mutable/LinkedList.cinch"
+      "path": "data/mutable/linked-list.cinch"
     },
     {
-      "name": "Data.Mutable.Map",
-      "path": "Data/Mutable/Map.cinch"
+      "path": "data/mutable/map.cinch"
     },
     {
-      "name": "Data.Mutable.Map.Float",
-      "path": "Data/Mutable/Map/Float.cinch"
+      "path": "data/mutable/map/float.cinch"
     },
     {
-      "name": "Data.Mutable.Map.Optional",
-      "path": "Data/Mutable/Map/Optional.cinch"
+      "path": "data/mutable/map/optional.cinch"
     },
     {
-      "name": "Data.Mutable.Ring",
-      "path": "Data/Mutable/Ring.cinch"
+      "path": "data/mutable/ring.cinch"
     },
     {
-      "name": "Data.Rand",
-      "path": "Data/Rand.cinch"
+      "path": "data/rand.cinch"
     },
     {
-      "name": "Data.Rational",
-      "path": "Data/Rational.cinch"
+      "path": "data/rational.cinch"
     },
     {
-      "name": "Data.StringIo",
-      "path": "Data/StringIo.cinch"
+      "path": "data/string-io.cinch"
     },
     {
-      "name": "Data.Tensor",
-      "path": "Data/Tensor.cinch"
+      "path": "data/tensor.cinch"
     },
     {
-      "name": "Data.Time.Weekday",
-      "path": "Data/Time/Weekday.cinch"
+      "path": "data/time/weekday.cinch"
     },
     {
-      "name": "Data.Time.Date",
-      "path": "Data/Time/Date.cinch"
+      "path": "data/time/date.cinch"
     },
     {
-      "name": "Data.Time.TimeOfDay",
-      "path": "Data/Time/TimeOfDay.cinch"
+      "path": "data/time/time-of-day.cinch"
     },
     {
-      "name": "Data.Time.DateTime",
-      "path": "Data/Time/DateTime.cinch"
+      "path": "data/time/date-time.cinch"
     },
     {
-      "name": "Data.Time.Duration",
-      "path": "Data/Time/Duration.cinch"
+      "path": "data/time/duration.cinch"
     },
     {
-      "name": "Data.Time.Unit",
-      "path": "Data/Time/Unit.cinch"
+      "path": "data/time/unit.cinch"
     },
     {
-      "name": "Data.Time.Span",
-      "path": "Data/Time/Span.cinch"
+      "path": "data/time/span.cinch"
     },
     {
-      "name": "Data.Time.Timestamp",
-      "path": "Data/Time/Timestamp.cinch"
+      "path": "data/time/timestamp.cinch"
     },
     {
-      "name": "Data.Time.Arithmetic",
-      "path": "Data/Time/Arithmetic.cinch"
+      "path": "data/time/arithmetic.cinch"
     },
     {
-      "name": "Data.Time.Monotonic",
-      "path": "Data/Time/Monotonic.cinch"
+      "path": "data/time/monotonic.cinch"
     },
     {
-      "name": "Data.Time.Offset",
-      "path": "Data/Time/Offset.cinch"
+      "path": "data/time/offset.cinch"
     },
     {
-      "name": "Data.Time.Zone.Types",
-      "path": "Data/Time/Zone/Types.cinch"
+      "path": "data/time/zone/types.cinch"
     },
     {
-      "name": "Data.Time.Zone.Posix",
-      "path": "Data/Time/Zone/Posix.cinch"
+      "path": "data/time/zone/posix.cinch"
     },
     {
-      "name": "Data.Time.Zone",
-      "path": "Data/Time/Zone.cinch"
+      "path": "data/time/zone.cinch"
     },
     {
-      "name": "Data.Time.Zone.Tzif",
-      "path": "Data/Time/Zone/Tzif.cinch"
+      "path": "data/time/zone/tzif.cinch"
     },
     {
-      "name": "Data.Time.Zoned",
-      "path": "Data/Time/Zoned.cinch"
+      "path": "data/time/zoned.cinch"
     },
     {
-      "name": "Data.Time.Zoned.Arithmetic",
-      "path": "Data/Time/Zoned/Arithmetic.cinch"
+      "path": "data/time/zoned/arithmetic.cinch"
     },
     {
-      "name": "Data.Unicode.Range",
-      "path": "Data/Unicode/Range.cinch"
+      "path": "data/unicode/range.cinch"
     },
     {
-      "name": "Data.Unicode.Names",
-      "path": "Data/Unicode/Names.cinch"
+      "path": "data/unicode/names.cinch"
     },
     {
-      "name": "Data.Unicode",
-      "path": "Data/Unicode.cinch"
+      "path": "data/unicode.cinch"
     },
     {
-      "name": "Data.Uuid",
-      "path": "Data/Uuid.cinch"
+      "path": "data/uuid.cinch"
     },
     {
-      "name": "Data.Word",
-      "path": "Data/Word.cinch"
+      "path": "data/word.cinch"
     },
     {
-      "name": "Effect.Stream",
-      "path": "Effect/Stream.cinch"
+      "path": "effect/stream.cinch"
     },
     {
-      "name": "Text.Adler32",
-      "path": "Text/Adler32.cinch"
+      "path": "text/adler32.cinch"
     },
     {
-      "name": "Effect.Adler32",
-      "path": "Effect/Adler32.cinch"
+      "path": "effect/adler32.cinch"
     },
     {
-      "name": "Text.Ascii85",
-      "path": "Text/Ascii85.cinch"
+      "path": "text/ascii85.cinch"
     },
     {
-      "name": "Effect.Ascii85",
-      "path": "Effect/Ascii85.cinch"
+      "path": "effect/ascii85.cinch"
     },
     {
-      "name": "Text.Base32",
-      "path": "Text/Base32.cinch"
+      "path": "text/base32.cinch"
     },
     {
-      "name": "Effect.Base32",
-      "path": "Effect/Base32.cinch"
+      "path": "effect/base32.cinch"
     },
     {
-      "name": "Text.Base64.Encoding",
-      "path": "Text/Base64/Encoding.cinch"
+      "path": "text/base64/encoding.cinch"
     },
     {
-      "name": "Effect.Base64",
-      "path": "Effect/Base64.cinch"
+      "path": "effect/base64.cinch"
     },
     {
-      "name": "Effect.Benchmark",
-      "path": "Effect/Benchmark.cinch"
+      "path": "effect/benchmark.cinch"
     },
     {
-      "name": "Text.Binary.Layout",
-      "path": "Text/Binary/Layout.cinch"
+      "path": "text/binary/layout.cinch"
     },
     {
-      "name": "Effect.Binary",
-      "path": "Effect/Binary.cinch"
+      "path": "effect/binary.cinch"
     },
     {
-      "name": "Effect.Buffered.Internal.Cell",
-      "path": "Effect/Buffered/Internal/Cell.cinch"
+      "path": "effect/buffered/internal/cell.cinch"
     },
     {
-      "name": "Effect.Buffered.Core",
-      "path": "Effect/Buffered/Core.cinch"
+      "path": "effect/buffered/core.cinch"
     },
     {
-      "name": "Effect.Buffered.Internal.Scan",
-      "path": "Effect/Buffered/Internal/Scan.cinch"
+      "path": "effect/buffered/internal/scan.cinch"
     },
     {
-      "name": "Effect.Buffered.Reader",
-      "path": "Effect/Buffered/Reader.cinch"
+      "path": "effect/buffered/reader.cinch"
     },
     {
-      "name": "Effect.Buffered.Writer",
-      "path": "Effect/Buffered/Writer.cinch"
+      "path": "effect/buffered/writer.cinch"
     },
     {
-      "name": "Effect.Buffered",
-      "path": "Effect/Buffered.cinch"
+      "path": "effect/buffered.cinch"
     },
     {
-      "name": "Effect.Coverage",
-      "path": "Effect/Coverage.cinch"
+      "path": "effect/coverage.cinch"
     },
     {
-      "name": "Text.Crc32",
-      "path": "Text/Crc32.cinch"
+      "path": "text/crc32.cinch"
     },
     {
-      "name": "Effect.Crc32",
-      "path": "Effect/Crc32.cinch"
+      "path": "effect/crc32.cinch"
     },
     {
-      "name": "Text.Crc64",
-      "path": "Text/Crc64.cinch"
+      "path": "text/crc64.cinch"
     },
     {
-      "name": "Effect.Crc64",
-      "path": "Effect/Crc64.cinch"
+      "path": "effect/crc64.cinch"
     },
     {
-      "name": "Effect.Random",
-      "path": "Effect/Random.cinch"
+      "path": "effect/random.cinch"
     },
     {
-      "name": "Effect.Crypto",
-      "path": "Effect/Crypto.cinch"
+      "path": "effect/crypto.cinch"
     },
     {
-      "name": "Text.Csv.Record",
-      "path": "Text/Csv/Record.cinch"
+      "path": "text/csv/record.cinch"
     },
     {
-      "name": "Effect.Csv",
-      "path": "Effect/Csv.cinch"
+      "path": "effect/csv.cinch"
     },
     {
-      "name": "Effect.FileUtils",
-      "path": "Effect/FileUtils.cinch"
+      "path": "effect/file-utils.cinch"
     },
     {
-      "name": "Effect.Find",
-      "path": "Effect/Find.cinch"
+      "path": "effect/find.cinch"
     },
     {
-      "name": "Text.Fnv",
-      "path": "Text/Fnv.cinch"
+      "path": "text/fnv.cinch"
     },
     {
-      "name": "Text.Fnv.State",
-      "path": "Text/Fnv/State.cinch"
+      "path": "text/fnv/state.cinch"
     },
     {
-      "name": "Effect.Fnv",
-      "path": "Effect/Fnv.cinch"
+      "path": "effect/fnv.cinch"
     },
     {
-      "name": "Effect.Hex",
-      "path": "Effect/Hex.cinch"
+      "path": "effect/hex.cinch"
     },
     {
-      "name": "Effect.Net",
-      "path": "Effect/Net.cinch"
+      "path": "effect/net.cinch"
     },
     {
-      "name": "Text.Uri",
-      "path": "Text/Uri.cinch"
+      "path": "text/uri.cinch"
     },
     {
-      "name": "Effect.Log",
-      "path": "Effect/Log.cinch"
+      "path": "effect/log.cinch"
     },
     {
-      "name": "Text.Md5",
-      "path": "Text/Md5.cinch"
+      "path": "text/md5.cinch"
     },
     {
-      "name": "Effect.Md5",
-      "path": "Effect/Md5.cinch"
+      "path": "effect/md5.cinch"
     },
     {
-      "name": "Text.Mime",
-      "path": "Text/Mime.cinch"
+      "path": "text/mime.cinch"
     },
     {
-      "name": "Effect.Mime",
-      "path": "Effect/Mime.cinch"
+      "path": "effect/mime.cinch"
     },
     {
-      "name": "Text.Multipart",
-      "path": "Text/Multipart.cinch"
+      "path": "text/multipart.cinch"
     },
     {
-      "name": "Text.QuotedPrintable",
-      "path": "Text/QuotedPrintable.cinch"
+      "path": "text/quoted-printable.cinch"
     },
     {
-      "name": "Effect.Multipart",
-      "path": "Effect/Multipart.cinch"
+      "path": "effect/multipart.cinch"
     },
     {
-      "name": "Text.Pem",
-      "path": "Text/Pem.cinch"
+      "path": "text/pem.cinch"
     },
     {
-      "name": "Effect.Pem",
-      "path": "Effect/Pem.cinch"
+      "path": "effect/pem.cinch"
     },
     {
-      "name": "Effect.Pty",
-      "path": "Effect/Pty.cinch"
+      "path": "effect/pty.cinch"
     },
     {
-      "name": "Effect.QuotedPrintable",
-      "path": "Effect/QuotedPrintable.cinch"
+      "path": "effect/quoted-printable.cinch"
     },
     {
-      "name": "Effect.Rand",
-      "path": "Effect/Rand.cinch"
+      "path": "effect/rand.cinch"
     },
     {
-      "name": "Text.Scan",
-      "path": "Text/Scan.cinch"
+      "path": "text/scan.cinch"
     },
     {
-      "name": "Effect.Resolv",
-      "path": "Effect/Resolv.cinch"
+      "path": "effect/resolv.cinch"
     },
     {
-      "name": "Effect.Scanner.Split",
-      "path": "Effect/Scanner/Split.cinch"
+      "path": "effect/scanner/split.cinch"
     },
     {
-      "name": "Effect.Scanner",
-      "path": "Effect/Scanner.cinch"
+      "path": "effect/scanner.cinch"
     },
     {
-      "name": "Text.Sha1",
-      "path": "Text/Sha1.cinch"
+      "path": "text/sha1.cinch"
     },
     {
-      "name": "Effect.Sha1",
-      "path": "Effect/Sha1.cinch"
+      "path": "effect/sha1.cinch"
     },
     {
-      "name": "Text.Sha256",
-      "path": "Text/Sha256.cinch"
+      "path": "text/sha256.cinch"
     },
     {
-      "name": "Effect.Sha256",
-      "path": "Effect/Sha256.cinch"
+      "path": "effect/sha256.cinch"
     },
     {
-      "name": "Effect.Sha3",
-      "path": "Effect/Sha3.cinch"
+      "path": "effect/sha3.cinch"
     },
     {
-      "name": "Effect.Sha512",
-      "path": "Effect/Sha512.cinch"
+      "path": "effect/sha512.cinch"
     },
     {
-      "name": "Effect.Evolution",
-      "path": "Effect/Evolution.cinch"
+      "path": "effect/evolution.cinch"
     },
     {
-      "name": "Effect.Watch",
-      "path": "Effect/Watch.cinch"
+      "path": "effect/watch.cinch"
     },
     {
-      "name": "Effect.Signal",
-      "path": "Effect/Signal.cinch"
+      "path": "effect/signal.cinch"
     },
     {
-      "name": "Text.Base64",
-      "path": "Text/Base64.cinch"
+      "path": "text/base64.cinch"
     },
     {
-      "name": "Text.Smtp",
-      "path": "Text/Smtp.cinch"
+      "path": "text/smtp.cinch"
     },
     {
-      "name": "Effect.Stream.Offset",
-      "path": "Effect/Stream/Offset.cinch"
+      "path": "effect/stream/offset.cinch"
     },
     {
-      "name": "Effect.Stream.Section",
-      "path": "Effect/Stream/Section.cinch"
+      "path": "effect/stream/section.cinch"
     },
     {
-      "name": "Effect.Test",
-      "path": "Effect/Test.cinch"
+      "path": "effect/test.cinch"
     },
     {
-      "name": "Effect.Time",
-      "path": "Effect/Time.cinch"
+      "path": "effect/time.cinch"
     },
     {
-      "name": "Effect.Time.Zone",
-      "path": "Effect/Time/Zone.cinch"
+      "path": "effect/time/zone.cinch"
     },
     {
-      "name": "Effect.Trace",
-      "path": "Effect/Trace.cinch"
+      "path": "effect/trace.cinch"
     },
     {
-      "name": "Effect.Uuid",
-      "path": "Effect/Uuid.cinch"
+      "path": "effect/uuid.cinch"
     },
     {
-      "name": "Image.Color",
-      "path": "Image/Color.cinch"
+      "path": "image/color.cinch"
     },
     {
-      "name": "Image.Color.Palette",
-      "path": "Image/Color/Palette.cinch"
+      "path": "image/color/palette.cinch"
     },
     {
-      "name": "Image.Raster",
-      "path": "Image/Raster.cinch"
+      "path": "image/raster.cinch"
     },
     {
-      "name": "Image.Draw",
-      "path": "Image/Draw.cinch"
+      "path": "image/draw.cinch"
     },
     {
-      "name": "Text.Lzw",
-      "path": "Text/Lzw.cinch"
+      "path": "text/lzw.cinch"
     },
     {
-      "name": "Image.Gif",
-      "path": "Image/Gif.cinch"
+      "path": "image/gif.cinch"
     },
     {
-      "name": "Image.Jpeg",
-      "path": "Image/Jpeg.cinch"
+      "path": "image/jpeg.cinch"
     },
     {
-      "name": "Text.Checksum",
-      "path": "Text/Checksum.cinch"
+      "path": "text/checksum.cinch"
     },
     {
-      "name": "Text.Args",
-      "path": "Text/Args.cinch"
+      "path": "text/args.cinch"
     },
     {
-      "name": "Text.Asn1",
-      "path": "Text/Asn1.cinch"
+      "path": "text/asn1.cinch"
     },
     {
-      "name": "Text.Builder",
-      "path": "Text/Builder.cinch"
+      "path": "text/builder.cinch"
     },
     {
-      "name": "Text.Bzip2",
-      "path": "Text/Bzip2.cinch"
+      "path": "text/bzip2.cinch"
     },
     {
-      "name": "Text.Lex",
-      "path": "Text/Lex.cinch"
+      "path": "text/lex.cinch"
     },
     {
-      "name": "Text.Parse",
-      "path": "Text/Parse.cinch"
+      "path": "text/parse.cinch"
     },
     {
-      "name": "Text.Csv",
-      "path": "Text/Csv.cinch"
+      "path": "text/csv.cinch"
     },
     {
-      "name": "Text.Path",
-      "path": "Text/Path.cinch"
+      "path": "text/path.cinch"
     },
     {
-      "name": "Text.FilePath",
-      "path": "Text/FilePath.cinch"
+      "path": "text/file-path.cinch"
     },
     {
-      "name": "Text.Html",
-      "path": "Text/Html.cinch"
+      "path": "text/html.cinch"
     },
     {
-      "name": "Text.Html.Tokenizer",
-      "path": "Text/Html/Tokenizer.cinch"
+      "path": "text/html/tokenizer.cinch"
     },
     {
-      "name": "Text.Html.Document",
-      "path": "Text/Html/Document.cinch"
+      "path": "text/html/document.cinch"
     },
     {
-      "name": "Text.Html.Selector",
-      "path": "Text/Html/Selector.cinch"
+      "path": "text/html/selector.cinch"
     },
     {
-      "name": "Text.Html.Rewriter",
-      "path": "Text/Html/Rewriter.cinch"
+      "path": "text/html/rewriter.cinch"
     },
     {
-      "name": "Data.Generic",
-      "path": "Data/Generic.cinch"
+      "path": "data/generic.cinch"
     },
     {
-      "name": "Data.Scientific",
-      "path": "Data/Scientific.cinch"
+      "path": "data/scientific.cinch"
     },
     {
-      "name": "Text.Json.Types",
-      "path": "Text/Json/Types.cinch"
+      "path": "text/json/types.cinch"
     },
     {
-      "name": "Text.Json.Generic",
-      "path": "Text/Json/Generic.cinch"
+      "path": "text/json/generic.cinch"
     },
     {
-      "name": "Text.Json.Aeson",
-      "path": "Text/Json/Aeson.cinch"
+      "path": "text/json/aeson.cinch"
     },
     {
-      "name": "Text.Json",
-      "path": "Text/Json.cinch"
+      "path": "text/json.cinch"
     },
     {
-      "name": "Text.Json.Binary32",
-      "path": "Text/Json/Binary32.cinch"
+      "path": "text/json/binary32.cinch"
     },
     {
-      "name": "Text.Json.Value",
-      "path": "Text/Json/Value.cinch"
+      "path": "text/json/value.cinch"
     },
     {
-      "name": "Text.Json.Codec",
-      "path": "Text/Json/Codec.cinch"
+      "path": "text/json/codec.cinch"
     },
     {
-      "name": "Text.Json.Dynamic",
-      "path": "Text/Json/Dynamic.cinch"
+      "path": "text/json/dynamic.cinch"
     },
     {
-      "name": "Text.Json.Legacy",
-      "path": "Text/Json/Legacy.cinch"
+      "path": "text/json/legacy.cinch"
     },
     {
-      "name": "Text.TextProto",
-      "path": "Text/TextProto.cinch"
+      "path": "text/text-proto.cinch"
     },
     {
-      "name": "Text.Time.Scan",
-      "path": "Text/Time/Scan.cinch"
+      "path": "text/time/scan.cinch"
     },
     {
-      "name": "Text.Time.Rfc2822",
-      "path": "Text/Time/Rfc2822.cinch"
+      "path": "text/time/rfc2822.cinch"
     },
     {
-      "name": "Text.Mail",
-      "path": "Text/Mail.cinch"
+      "path": "text/mail.cinch"
     },
     {
-      "name": "Text.OptionParser",
-      "path": "Text/OptionParser.cinch"
+      "path": "text/option-parser.cinch"
     },
     {
-      "name": "Text.Otlp",
-      "path": "Text/Otlp.cinch"
+      "path": "text/otlp.cinch"
     },
     {
-      "name": "Text.Regex",
-      "path": "Text/Regex.cinch"
+      "path": "text/regex.cinch"
     },
     {
-      "name": "Text.Shellwords",
-      "path": "Text/Shellwords.cinch"
+      "path": "text/shellwords.cinch"
     },
     {
-      "name": "Text.TabWriter",
-      "path": "Text/TabWriter.cinch"
+      "path": "text/tab-writer.cinch"
     },
     {
-      "name": "Text.Tar",
-      "path": "Text/Tar.cinch"
+      "path": "text/tar.cinch"
     },
     {
-      "name": "Text.Template",
-      "path": "Text/Template.cinch"
+      "path": "text/template.cinch"
     },
     {
-      "name": "Text.Time.Duration",
-      "path": "Text/Time/Duration.cinch"
+      "path": "text/time/duration.cinch"
     },
     {
-      "name": "Text.Time.Iso",
-      "path": "Text/Time/Iso.cinch"
+      "path": "text/time/iso.cinch"
     },
     {
-      "name": "Text.Time.Rfc9557",
-      "path": "Text/Time/Rfc9557.cinch"
+      "path": "text/time/rfc9557.cinch"
     },
     {
-      "name": "Text.Time.Strtime",
-      "path": "Text/Time/Strtime.cinch"
+      "path": "text/time/strtime.cinch"
     },
     {
-      "name": "Text.Time.Zoned",
-      "path": "Text/Time/Zoned.cinch"
+      "path": "text/time/zoned.cinch"
     },
     {
-      "name": "Text.Toml",
-      "path": "Text/Toml.cinch"
+      "path": "text/toml.cinch"
     },
     {
-      "name": "Text.Utf16",
-      "path": "Text/Utf16.cinch"
+      "path": "text/utf16.cinch"
     },
     {
-      "name": "Text.Utf8",
-      "path": "Text/Utf8.cinch"
+      "path": "text/utf8.cinch"
     },
     {
-      "name": "Text.Xml",
-      "path": "Text/Xml.cinch"
+      "path": "text/xml.cinch"
     },
     {
-      "name": "Text.Xml.Value",
-      "path": "Text/Xml/Value.cinch"
+      "path": "text/xml/value.cinch"
     },
     {
-      "name": "Text.Xml.Path",
-      "path": "Text/Xml/Path.cinch"
+      "path": "text/xml/path.cinch"
     },
     {
-      "name": "Text.Xml.FastDOM",
-      "path": "Text/Xml/FastDOM.cinch"
+      "path": "text/xml/fast-dom.cinch"
     },
     {
-      "name": "Text.Xml.DSL",
-      "path": "Text/Xml/DSL.cinch"
+      "path": "text/xml/dsl.cinch"
     },
     {
-      "name": "Text.Xml.XSLT",
-      "path": "Text/Xml/XSLT.cinch"
+      "path": "text/xml/xslt.cinch"
     },
     {
-      "name": "Text.Xml.Schema",
-      "path": "Text/Xml/Schema.cinch"
+      "path": "text/xml/schema.cinch"
     },
     {
-      "name": "Text.Xml.Codec",
-      "path": "Text/Xml/Codec.cinch"
+      "path": "text/xml/codec.cinch"
     },
     {
-      "name": "Text.Xml.Binary",
-      "path": "Text/Xml/Binary.cinch"
+      "path": "text/xml/binary.cinch"
     },
     {
-      "name": "Text.Xml.CodeGen",
-      "path": "Text/Xml/CodeGen.cinch"
+      "path": "text/xml/code-gen.cinch"
     },
     {
-      "name": "Text.Xml.Derive",
-      "path": "Text/Xml/Derive.cinch"
+      "path": "text/xml/derive.cinch"
     },
     {
-      "name": "Text.Xml.Literal",
-      "path": "Text/Xml/Literal.cinch"
+      "path": "text/xml/literal.cinch"
     },
     {
-      "name": "Text.Xml.Stream",
-      "path": "Text/Xml/Stream.cinch"
+      "path": "text/xml/stream.cinch"
     },
     {
-      "name": "Text.Yaml",
-      "path": "Text/Yaml.cinch"
+      "path": "text/yaml.cinch"
     },
     {
-      "name": "Crypto.MlDsa",
-      "path": "Crypto/MlDsa.cinch"
+      "path": "crypto/ml-dsa.cinch"
     },
     {
-      "name": "Crypto.Pkix",
-      "path": "Crypto/Pkix.cinch"
+      "path": "crypto/pkix.cinch"
     },
     {
-      "name": "Crypto.Rsa",
-      "path": "Crypto/Rsa.cinch"
+      "path": "crypto/rsa.cinch"
     },
     {
-      "name": "Data.MachO",
-      "path": "Data/MachO.cinch"
+      "path": "data/mach-o.cinch"
     },
     {
-      "name": "Data.MapHash",
-      "path": "Data/MapHash.cinch"
+      "path": "data/map-hash.cinch"
     },
     {
-      "name": "Data.NetIp",
-      "path": "Data/NetIp.cinch"
+      "path": "data/net-ip.cinch"
     },
     {
-      "name": "Crypto.X509",
-      "path": "Crypto/X509.cinch"
+      "path": "crypto/x509.cinch"
     },
     {
-      "name": "Crypto.Tls.Kernel",
-      "path": "Crypto/Tls/Kernel.cinch"
+      "path": "crypto/tls/kernel.cinch"
     },
     {
-      "name": "Crypto.Tls",
-      "path": "Crypto/Tls.cinch"
+      "path": "crypto/tls.cinch"
     },
     {
-      "name": "Data.Pe",
-      "path": "Data/Pe.cinch"
+      "path": "data/pe.cinch"
     },
     {
-      "name": "Data.Sql",
-      "path": "Data/Sql.cinch"
+      "path": "data/sql.cinch"
     },
     {
-      "name": "Data.SuffixArray",
-      "path": "Data/SuffixArray.cinch"
+      "path": "data/suffix-array.cinch"
     },
     {
-      "name": "Effect.MapHash",
-      "path": "Effect/MapHash.cinch"
+      "path": "effect/map-hash.cinch"
     },
     {
-      "name": "Effect.Sql",
-      "path": "Effect/Sql.cinch"
+      "path": "effect/sql.cinch"
     },
     {
-      "name": "Effect.Syslog",
-      "path": "Effect/Syslog.cinch"
+      "path": "effect/syslog.cinch"
     },
     {
-      "name": "Effect.Test.Fs",
-      "path": "Effect/Test/Fs.cinch"
+      "path": "effect/test/fs.cinch"
     },
     {
-      "name": "Effect.Test.Io",
-      "path": "Effect/Test/Io.cinch"
+      "path": "effect/test/io.cinch"
     },
     {
-      "name": "Effect.Test.Quick",
-      "path": "Effect/Test/Quick.cinch"
+      "path": "effect/test/quick.cinch"
     },
     {
-      "name": "Data.Finite",
-      "path": "Data/Finite.cinch"
+      "path": "data/finite.cinch"
     },
     {
-      "name": "Effect.Test.Property",
-      "path": "Effect/Test/Property.cinch"
+      "path": "effect/test/property.cinch"
     },
     {
-      "name": "Effect.Test.Mutate",
-      "path": "Effect/Test/Mutate.cinch"
+      "path": "effect/test/mutate.cinch"
     },
     {
-      "name": "Effect.Tls",
-      "path": "Effect/Tls.cinch"
+      "path": "effect/tls.cinch"
     },
     {
-      "name": "Effect.Http",
-      "path": "Effect/Http.cinch"
+      "path": "effect/http.cinch"
     },
     {
-      "name": "Effect.Smtp",
-      "path": "Effect/Smtp.cinch"
+      "path": "effect/smtp.cinch"
     },
     {
-      "name": "Text.Flate",
-      "path": "Text/Flate.cinch"
+      "path": "text/flate.cinch"
     },
     {
-      "name": "Text.Zlib",
-      "path": "Text/Zlib.cinch"
+      "path": "text/zlib.cinch"
     },
     {
-      "name": "Image.Png",
-      "path": "Image/Png.cinch"
+      "path": "image/png.cinch"
     },
     {
-      "name": "Text.Gzip",
-      "path": "Text/Gzip.cinch"
+      "path": "text/gzip.cinch"
     },
     {
-      "name": "Text.Zip",
-      "path": "Text/Zip.cinch"
+      "path": "text/zip.cinch"
     },
     {
-      "name": "Data.Elf",
-      "path": "Data/Elf.cinch"
+      "path": "data/elf.cinch"
     },
     {
-      "name": "Effect.Flate",
-      "path": "Effect/Flate.cinch"
+      "path": "effect/flate.cinch"
     },
     {
-      "name": "Text.Gob",
-      "path": "Text/Gob.cinch"
+      "path": "text/gob.cinch"
     },
     {
-      "name": "Effect.Gob",
-      "path": "Effect/Gob.cinch"
+      "path": "effect/gob.cinch"
     },
     {
-      "name": "Text.HtmlTemplate",
-      "path": "Text/HtmlTemplate.cinch"
+      "path": "text/html-template.cinch"
     },
     {
-      "name": "Text.Http",
-      "path": "Text/Http.cinch"
+      "path": "text/http.cinch"
     },
     {
-      "name": "Effect.Expvar",
-      "path": "Effect/Expvar.cinch"
+      "path": "effect/expvar.cinch"
     },
     {
-      "name": "Effect.Http.Server",
-      "path": "Effect/Http/Server.cinch"
+      "path": "effect/http/server.cinch"
     },
     {
-      "name": "Effect.Http.Util",
-      "path": "Effect/Http/Util.cinch"
+      "path": "effect/http/util.cinch"
     },
     {
-      "name": "Effect.HttpTest",
-      "path": "Effect/HttpTest.cinch"
+      "path": "effect/http-test.cinch"
     },
     {
-      "name": "Text.Rpc",
-      "path": "Text/Rpc.cinch"
+      "path": "text/rpc.cinch"
     },
     {
-      "name": "Effect.Rpc",
-      "path": "Effect/Rpc.cinch"
+      "path": "effect/rpc.cinch"
     },
     {
-      "name": "Text.Strconv",
-      "path": "Text/Strconv.cinch"
+      "path": "text/strconv.cinch"
     },
     {
-      "name": "Text.User",
-      "path": "Text/User.cinch"
+      "path": "text/user.cinch"
     },
     {
-      "name": "Effect.User",
-      "path": "Effect/User.cinch"
+      "path": "effect/user.cinch"
     },
     {
-      "name": "Prim.SimdExt",
-      "path": "Prim/SimdExt.cinch"
+      "path": "prim/simd-ext.cinch"
     },
     {
-      "name": "Prim.Atomic",
-      "path": "Prim/Atomic.cinch"
+      "path": "prim/atomic.cinch"
     },
     {
-      "name": "Prim.Sys.Io.Darwin",
-      "path": "Prim/Sys/Io/Darwin.cinch"
+      "path": "prim/sys/io/darwin.cinch"
     },
     {
-      "name": "Prim.Sys.Io.Linux",
-      "path": "Prim/Sys/Io/Linux.cinch"
+      "path": "prim/sys/io/linux.cinch"
     },
     {
-      "name": "Prim.Sys.Io.Portable",
-      "path": "Prim/Sys/Io/Portable.cinch"
+      "path": "prim/sys/io/portable.cinch"
     },
     {
-      "name": "Prim.Sys.Io",
-      "path": "Prim/Sys/Io.cinch"
+      "path": "prim/sys/io.cinch"
     },
     {
-      "name": "Engine.Types",
-      "path": "Engine/Types.cinch"
+      "path": "engine/types.cinch"
     },
     {
-      "name": "Engine.Mem.Slab",
-      "path": "Engine/Mem/Slab.cinch"
+      "path": "engine/mem/slab.cinch"
     },
     {
-      "name": "Engine.Mem.Arena",
-      "path": "Engine/Mem/Arena.cinch"
+      "path": "engine/mem/arena.cinch"
     },
     {
-      "name": "Engine.Mem.Slab.Spec",
-      "path": "Engine/Mem/Slab/Spec.cinch"
+      "path": "engine/mem/slab/spec.cinch"
     },
     {
-      "name": "Engine.Mem.DmaPool",
-      "path": "Engine/Mem/DmaPool.cinch"
+      "path": "engine/mem/dma-pool.cinch"
     },
     {
-      "name": "Engine.Ring.Spsc",
-      "path": "Engine/Ring/Spsc.cinch"
+      "path": "engine/ring/spsc.cinch"
     },
     {
-      "name": "Engine.Ring.Disruptor",
-      "path": "Engine/Ring/Disruptor.cinch"
+      "path": "engine/ring/disruptor.cinch"
     },
     {
-      "name": "Engine.Ring.Shm",
-      "path": "Engine/Ring/Shm.cinch"
+      "path": "engine/ring/shm.cinch"
     },
     {
-      "name": "Engine.Ring.Spec",
-      "path": "Engine/Ring/Spec.cinch"
+      "path": "engine/ring/spec.cinch"
     },
     {
-      "name": "Engine.Timer",
-      "path": "Engine/Timer.cinch"
+      "path": "engine/timer.cinch"
     },
     {
-      "name": "Engine.Timer.Spec",
-      "path": "Engine/Timer/Spec.cinch"
+      "path": "engine/timer/spec.cinch"
     },
     {
-      "name": "Engine.Simd.Scan",
-      "path": "Engine/Simd/Scan.cinch"
+      "path": "engine/simd/scan.cinch"
     },
     {
-      "name": "Engine.Simd.Crc32c",
-      "path": "Engine/Simd/Crc32c.cinch"
+      "path": "engine/simd/crc32c.cinch"
     },
     {
-      "name": "Engine.Simd.Mask",
-      "path": "Engine/Simd/Mask.cinch"
+      "path": "engine/simd/mask.cinch"
     },
     {
-      "name": "Engine.Sim.Faults",
-      "path": "Engine/Sim/Faults.cinch"
+      "path": "engine/sim/faults.cinch"
     },
     {
-      "name": "Engine.Sim",
-      "path": "Engine/Sim.cinch"
+      "path": "engine/sim.cinch"
     },
     {
-      "name": "Engine.Reactor.Linux",
-      "path": "Engine/Reactor/Linux.cinch"
+      "path": "engine/reactor/linux.cinch"
     },
     {
-      "name": "Engine.Reactor.Spec",
-      "path": "Engine/Reactor/Spec.cinch"
+      "path": "engine/reactor/spec.cinch"
     },
     {
-      "name": "Net.Http.Types",
-      "path": "Net/Http/Types.cinch"
+      "path": "net/http/types.cinch"
     },
     {
-      "name": "Engine.Reactor.Darwin",
-      "path": "Engine/Reactor/Darwin.cinch"
+      "path": "engine/reactor/darwin.cinch"
     },
     {
-      "name": "Engine.Reactor",
-      "path": "Engine/Reactor.cinch"
+      "path": "engine/reactor.cinch"
     },
     {
-      "name": "Engine.Runtime",
-      "path": "Engine/Runtime.cinch"
+      "path": "engine/runtime.cinch"
     },
     {
-      "name": "Engine.Security.Dos",
-      "path": "Engine/Security/Dos.cinch"
+      "path": "engine/security/dos.cinch"
     },
     {
-      "name": "Net.Http.Priority",
-      "path": "Net/Http/Priority.cinch"
+      "path": "net/http/priority.cinch"
     },
     {
-      "name": "Net.Http.Router",
-      "path": "Net/Http/Router.cinch"
+      "path": "net/http/router.cinch"
     },
     {
-      "name": "Net.Http.Hpack.StaticTable",
-      "path": "Net/Http/Hpack/StaticTable.cinch"
+      "path": "net/http/hpack/static-table.cinch"
     },
     {
-      "name": "Net.Http.Hpack.Huffman",
-      "path": "Net/Http/Hpack/Huffman.cinch"
+      "path": "net/http/hpack/huffman.cinch"
     },
     {
-      "name": "Net.Http.Hpack.Codec",
-      "path": "Net/Http/Hpack/Codec.cinch"
+      "path": "net/http/hpack/codec.cinch"
     },
     {
-      "name": "Net.Tls.Fast",
-      "path": "Net/Tls/Fast.cinch"
+      "path": "net/tls/fast.cinch"
     },
     {
-      "name": "Net.Tls.Ktls",
-      "path": "Net/Tls/Ktls.cinch"
+      "path": "net/tls/ktls.cinch"
     },
     {
-      "name": "Net.Tls.QuicBridge",
-      "path": "Net/Tls/QuicBridge.cinch"
+      "path": "net/tls/quic-bridge.cinch"
     },
     {
-      "name": "Net.Tls.Fast.Spec",
-      "path": "Net/Tls/Fast/Spec.cinch"
+      "path": "net/tls/fast/spec.cinch"
     },
     {
-      "name": "Net.Http.V1.Parser",
-      "path": "Net/Http/V1/Parser.cinch"
+      "path": "net/http/v1/parser.cinch"
     },
     {
-      "name": "Net.Http.V1.Conn",
-      "path": "Net/Http/V1/Conn.cinch"
+      "path": "net/http/v1/conn.cinch"
     },
     {
-      "name": "Net.Http.V1.Spec",
-      "path": "Net/Http/V1/Spec.cinch"
+      "path": "net/http/v1/spec.cinch"
     },
     {
-      "name": "Net.Http.Qpack.StaticTable",
-      "path": "Net/Http/Qpack/StaticTable.cinch"
+      "path": "net/http/qpack/static-table.cinch"
     },
     {
-      "name": "Net.Http.Qpack.Codec",
-      "path": "Net/Http/Qpack/Codec.cinch"
+      "path": "net/http/qpack/codec.cinch"
     },
     {
-      "name": "Net.Quic.Types",
-      "path": "Net/Quic/Types.cinch"
+      "path": "net/quic/types.cinch"
     },
     {
-      "name": "Net.Quic.Varint",
-      "path": "Net/Quic/Varint.cinch"
+      "path": "net/quic/varint.cinch"
     },
     {
-      "name": "Net.Quic.Frame",
-      "path": "Net/Quic/Frame.cinch"
+      "path": "net/quic/frame.cinch"
     },
     {
-      "name": "Net.Quic.Packet",
-      "path": "Net/Quic/Packet.cinch"
+      "path": "net/quic/packet.cinch"
     },
     {
-      "name": "Net.Quic.AckMap",
-      "path": "Net/Quic/AckMap.cinch"
+      "path": "net/quic/ack-map.cinch"
     },
     {
-      "name": "Net.Quic.Recovery",
-      "path": "Net/Quic/Recovery.cinch"
+      "path": "net/quic/recovery.cinch"
     },
     {
-      "name": "Net.Quic.Bbr",
-      "path": "Net/Quic/Bbr.cinch"
+      "path": "net/quic/bbr.cinch"
     },
     {
-      "name": "Net.Quic.Pacer",
-      "path": "Net/Quic/Pacer.cinch"
+      "path": "net/quic/pacer.cinch"
     },
     {
-      "name": "Net.Http.V2.Frame",
-      "path": "Net/Http/V2/Frame.cinch"
+      "path": "net/http/v2/frame.cinch"
     },
     {
-      "name": "Net.Http.V2.Stream",
-      "path": "Net/Http/V2/Stream.cinch"
+      "path": "net/http/v2/stream.cinch"
     },
     {
-      "name": "Net.Http.V2.Conn",
-      "path": "Net/Http/V2/Conn.cinch"
+      "path": "net/http/v2/conn.cinch"
     },
     {
-      "name": "Net.Http.V2.Spec",
-      "path": "Net/Http/V2/Spec.cinch"
+      "path": "net/http/v2/spec.cinch"
     },
     {
-      "name": "Net.Quic.Stream",
-      "path": "Net/Quic/Stream.cinch"
+      "path": "net/quic/stream.cinch"
     },
     {
-      "name": "Net.Quic.Conn",
-      "path": "Net/Quic/Conn.cinch"
+      "path": "net/quic/conn.cinch"
     },
     {
-      "name": "Net.Quic.Endpoint",
-      "path": "Net/Quic/Endpoint.cinch"
+      "path": "net/quic/endpoint.cinch"
     },
     {
-      "name": "Net.Quic.Spec",
-      "path": "Net/Quic/Spec.cinch"
+      "path": "net/quic/spec.cinch"
     },
     {
-      "name": "Net.Http.Static",
-      "path": "Net/Http/Static.cinch"
+      "path": "net/http/static.cinch"
     },
     {
-      "name": "Net.Http.WebSocket.Frame",
-      "path": "Net/Http/WebSocket/Frame.cinch"
+      "path": "net/http/web-socket/frame.cinch"
     },
     {
-      "name": "Net.Http.WebSocket.Hub",
-      "path": "Net/Http/WebSocket/Hub.cinch"
+      "path": "net/http/web-socket/hub.cinch"
     },
     {
-      "name": "Net.Http.WebSocket.Spec",
-      "path": "Net/Http/WebSocket/Spec.cinch"
+      "path": "net/http/web-socket/spec.cinch"
     },
     {
-      "name": "Store.Wal.Format",
-      "path": "Store/Wal/Format.cinch"
+      "path": "store/wal/format.cinch"
     },
     {
-      "name": "Store.Wal.Engine",
-      "path": "Store/Wal/Engine.cinch"
+      "path": "store/wal/engine.cinch"
     },
     {
-      "name": "Store.Wal.Spec",
-      "path": "Store/Wal/Spec.cinch"
+      "path": "store/wal/spec.cinch"
     },
     {
-      "name": "Store.Kv.Resp",
-      "path": "Store/Kv/Resp.cinch"
+      "path": "store/kv/resp.cinch"
     },
     {
-      "name": "Net.Http.V3.Frame",
-      "path": "Net/Http/V3/Frame.cinch"
+      "path": "net/http/v3/frame.cinch"
     },
     {
-      "name": "Net.Http.V3.Conn",
-      "path": "Net/Http/V3/Conn.cinch"
+      "path": "net/http/v3/conn.cinch"
     },
     {
-      "name": "Net.Http.V3.Spec",
-      "path": "Net/Http/V3/Spec.cinch"
+      "path": "net/http/v3/spec.cinch"
     },
     {
-      "name": "Net.Http.Proxy.Maglev",
-      "path": "Net/Http/Proxy/Maglev.cinch"
+      "path": "net/http/proxy/maglev.cinch"
     },
     {
-      "name": "Net.Http.Proxy.Pool",
-      "path": "Net/Http/Proxy/Pool.cinch"
+      "path": "net/http/proxy/pool.cinch"
     },
     {
-      "name": "Net.Http.Proxy.Forward",
-      "path": "Net/Http/Proxy/Forward.cinch"
+      "path": "net/http/proxy/forward.cinch"
     },
     {
-      "name": "Net.Http.Proxy.Spec",
-      "path": "Net/Http/Proxy/Spec.cinch"
+      "path": "net/http/proxy/spec.cinch"
     },
     {
-      "name": "Net.Http.Client.Spec",
-      "path": "Net/Http/Client/Spec.cinch"
+      "path": "net/http/client/spec.cinch"
     },
     {
-      "name": "Net.Http.Grpc",
-      "path": "Net/Http/Grpc.cinch"
+      "path": "net/http/grpc.cinch"
     },
     {
-      "name": "Store.Kv.Engine",
-      "path": "Store/Kv/Engine.cinch"
+      "path": "store/kv/engine.cinch"
     },
     {
-      "name": "Store.Kv.Server",
-      "path": "Store/Kv/Server.cinch"
+      "path": "store/kv/server.cinch"
     },
     {
-      "name": "Store.Kv.Spec",
-      "path": "Store/Kv/Spec.cinch"
+      "path": "store/kv/spec.cinch"
     },
     {
-      "name": "Store.Lsm.Bloom",
-      "path": "Store/Lsm/Bloom.cinch"
+      "path": "store/lsm/bloom.cinch"
     },
     {
-      "name": "Store.Lsm.BufferPool",
-      "path": "Store/Lsm/BufferPool.cinch"
+      "path": "store/lsm/buffer-pool.cinch"
     },
     {
-      "name": "Store.Lsm.MemTable",
-      "path": "Store/Lsm/MemTable.cinch"
+      "path": "store/lsm/mem-table.cinch"
     },
     {
-      "name": "Store.Lsm.Compaction",
-      "path": "Store/Lsm/Compaction.cinch"
+      "path": "store/lsm/compaction.cinch"
     },
     {
-      "name": "Store.Lsm.Engine",
-      "path": "Store/Lsm/Engine.cinch"
+      "path": "store/lsm/engine.cinch"
     },
     {
-      "name": "Net.Aeron.Protocol",
-      "path": "Net/Aeron/Protocol.cinch"
+      "path": "net/aeron/protocol.cinch"
     },
     {
-      "name": "Net.Aeron.Transport",
-      "path": "Net/Aeron/Transport.cinch"
+      "path": "net/aeron/transport.cinch"
     },
     {
-      "name": "Net.Aeron.Spec",
-      "path": "Net/Aeron/Spec.cinch"
+      "path": "net/aeron/spec.cinch"
     },
     {
-      "name": "Net.Http.Server",
-      "path": "Net/Http/Server.cinch"
+      "path": "net/http/server.cinch"
     },
     {
-      "name": "Net.Http.Client.Policy",
-      "path": "Net/Http/Client/Policy.cinch"
+      "path": "net/http/client/policy.cinch"
     },
     {
-      "name": "Net.Http.Client",
-      "path": "Net/Http/Client.cinch"
+      "path": "net/http/client.cinch"
     },
     {
-      "name": "Net.Http.Compat",
-      "path": "Net/Http/Compat.cinch"
+      "path": "net/http/compat.cinch"
     },
     {
-      "name": "Net.Http.Client.Compat",
-      "path": "Net/Http/Client/Compat.cinch"
+      "path": "net/http/client/compat.cinch"
     },
     {
-      "name": "Stream.Log.Partition",
-      "path": "Stream/Log/Partition.cinch"
+      "path": "stream/log/partition.cinch"
     },
     {
-      "name": "Stream.Log.Broker",
-      "path": "Stream/Log/Broker.cinch"
+      "path": "stream/log/broker.cinch"
     },
     {
-      "name": "Consensus.Vsr.Protocol",
-      "path": "Consensus/Vsr/Protocol.cinch"
+      "path": "consensus/vsr/protocol.cinch"
     },
     {
-      "name": "Consensus.Vsr.Replica",
-      "path": "Consensus/Vsr/Replica.cinch"
+      "path": "consensus/vsr/replica.cinch"
     },
     {
-      "name": "Consensus.Vsr.Spec",
-      "path": "Consensus/Vsr/Spec.cinch"
+      "path": "consensus/vsr/spec.cinch"
     },
     {
-      "name": "Engine.Audit",
-      "path": "Engine/Audit.cinch"
+      "path": "engine/audit.cinch"
     },
     {
-      "name": "Text.XxHash",
-      "path": "Text/XxHash.cinch"
+      "path": "text/xx-hash.cinch"
     },
     {
-      "name": "Text.Murmur",
-      "path": "Text/Murmur.cinch"
+      "path": "text/murmur.cinch"
     },
     {
-      "name": "Text.Snappy",
-      "path": "Text/Snappy.cinch"
+      "path": "text/snappy.cinch"
     },
     {
-      "name": "Text.Lz4",
-      "path": "Text/Lz4.cinch"
+      "path": "text/lz4.cinch"
     },
     {
-      "name": "Text.Zstd",
-      "path": "Text/Zstd.cinch"
+      "path": "text/zstd.cinch"
     },
     {
-      "name": "Crypto.SigV4",
-      "path": "Crypto/SigV4.cinch"
+      "path": "crypto/sig-v4.cinch"
     },
     {
-      "name": "Crypto.Sasl.Plain",
-      "path": "Crypto/Sasl/Plain.cinch"
+      "path": "crypto/sasl/plain.cinch"
     },
     {
-      "name": "Crypto.Sasl.Scram",
-      "path": "Crypto/Sasl/Scram.cinch"
+      "path": "crypto/sasl/scram.cinch"
     },
     {
-      "name": "Crypto.Sasl.OAuthBearer",
-      "path": "Crypto/Sasl/OAuthBearer.cinch"
+      "path": "crypto/sasl/oauth-bearer.cinch"
     },
     {
-      "name": "Crypto.Sasl",
-      "path": "Crypto/Sasl.cinch"
+      "path": "crypto/sasl.cinch"
+    },
+    {
+      "path": "algebra/semilattice.cinch"
+    },
+    {
+      "path": "data/bytes-builder.cinch"
+    },
+    {
+      "path": "data/concurrent/hash-map.cinch"
+    },
+    {
+      "path": "data/concurrent/interner.cinch"
+    },
+    {
+      "path": "data/concurrent/lru.cinch"
+    },
+    {
+      "path": "data/concurrent/once-cell.cinch"
+    },
+    {
+      "path": "data/concurrent/once-cell/kernel.cinch"
+    },
+    {
+      "path": "data/det/grow-counter.cinch"
+    },
+    {
+      "path": "data/det/grow-map.cinch"
+    },
+    {
+      "path": "data/det/grow-set.cinch"
+    },
+    {
+      "path": "data/det/lattice-cell.cinch"
+    },
+    {
+      "path": "data/det/memo-map.cinch"
+    },
+    {
+      "path": "data/det/promise.cinch"
+    },
+    {
+      "path": "effect/allocator.cinch"
+    },
+    {
+      "path": "effect/concurrent/atomic.cinch"
+    },
+    {
+      "path": "effect/concurrent/rwlock.cinch"
+    },
+    {
+      "path": "effect/det.cinch"
+    },
+    {
+      "path": "effect/stm/tmap.cinch"
+    },
+    {
+      "path": "prim/sys/bsd.cinch"
+    },
+    {
+      "path": "prim/sys/posix.cinch"
+    },
+    {
+      "path": "prim/sys/windows.cinch"
+    },
+    {
+      "path": "data/ad.cinch"
+    },
+    {
+      "path": "data/array/compute.cinch"
+    },
+    {
+      "path": "data/array/nd.cinch"
+    },
+    {
+      "path": "data/device.cinch"
+    },
+    {
+      "path": "data/sing.cinch"
+    },
+    {
+      "path": "effect/env.cinch"
+    },
+    {
+      "path": "effect/file.cinch"
+    },
+    {
+      "path": "effect/file-path.cinch"
+    },
+    {
+      "path": "effect/json.cinch"
+    },
+    {
+      "path": "effect/log/slog.cinch"
+    },
+    {
+      "path": "effect/tar.cinch"
+    },
+    {
+      "path": "effect/text-proto.cinch"
+    },
+    {
+      "path": "effect/zip.cinch"
+    },
+    {
+      "path": "image/decode.cinch"
+    },
+    {
+      "path": "image/geometry.cinch"
+    },
+    {
+      "path": "prim/sys/io/posix.cinch"
+    },
+    {
+      "path": "text/log/slog.cinch"
+    },
+    {
+      "path": "text/string-builder.cinch"
     }
   ],
   "order": [
-    "Data.Core",
-    "Data.Ordering",
-    "Relation.Eq",
-    "Relation.Ord",
-    "Algebra.Arithmetic",
-    "Algebra.Bits",
-    "Function.Combinators",
-    "Data.Nat",
-    "Data.Int",
-    "Effect.Sequencing",
-    "Data.Option",
-    "Data.Result",
-    "Data.List",
-    "Data.Enum",
-    "Prim.Machine",
-    "Data.Char",
-    "Data.Bool",
-    "Data.Machine",
-    "Data.Bytes",
-    "Data.Map",
-    "Prim.Wide",
-    "Data.String",
-    "Data.Json",
-    "Data.Producer",
-    "Data.Target",
-    "Data.Path",
-    "Effect.Concurrent",
-    "Effect.Concurrent.MVar",
-    "Effect.Channel",
-    "Effect.Clock",
-    "Prim.Sys.Darwin",
-    "Prim.Sys.Linux",
-    "Prim.Sys.Portable",
-    "Prim.Sys",
-    "Effect.Fs",
-    "Effect.Process",
-    "Effect.Io",
-    "Effect.Reader",
-    "Effect.Arena",
-    "Effect.Throw",
-    "Data.FromList",
-    "Data.FromMap",
-    "Text.Show",
-    "Data.Sym",
-    "Prelude",
-    "Algebra.Semigroup",
-    "Algebra.Commutative",
-    "Algebra.Group",
-    "Algebra.Semiring",
-    "Algebra.Monoid",
-    "Category.Functor",
-    "Category.Applicative",
-    "Category.Monad",
-    "Category.Alternative",
-    "Category.Foldable",
-    "Category.Traversable",
-    "Data.Identity",
-    "Data.Const",
-    "Data.Compose",
-    "Data.NonEmpty",
-    "Data.Sorted",
-    "Data.NonZero",
-    "Data.Ascii",
-    "Data.Set",
-    "Data.Wide",
-    "Data.Hash",
-    "Text.Codec",
-    "Data.HashMap",
-    "Effect.Stm",
-    "Effect.Stm.TMVar",
-    "Effect.Stm.TQueue",
-    "Effect.Stm.TBQueue",
-    "Effect.Stm.TSem",
-    "Data.Bytes.Word",
-    "Crypto.Cipher",
-    "Crypto.Aes",
-    "Crypto.ConstantTime",
-    "Crypto.ChaCha20Poly1305",
-    "Text.Hex",
-    "Crypto.Des",
-    "Data.Bytes.Build",
-    "Text.Digest",
-    "Crypto.Hmac",
-    "Text.Binary",
-    "Text.Sha512",
-    "Crypto.P256",
-    "Crypto.P384",
-    "Crypto.Ecdsa",
-    "Crypto.Field25519",
-    "Crypto.Ed25519",
-    "Crypto.Kdf",
-    "Crypto.X25519",
-    "Text.Sha3",
-    "Crypto.MlKem",
-    "Crypto.Hpke",
-    "Crypto.Rc4",
-    "Data.Array",
-    "Data.Array.Edit",
-    "Data.Array.Packed",
-    "Data.Compare",
-    "Data.Search",
-    "Data.Array.Search",
-    "Data.BigDecimal",
-    "Data.Bytes.Utf8",
-    "Data.Bytes.View",
-    "Data.Unicode.Tables",
-    "Data.Unicode.Kernel",
-    "Data.Bytes.Fields",
-    "Data.Bytes.Search",
-    "Data.Bytes.Split",
-    "Data.ChaCha8",
-    "Data.Columnar",
-    "Text.Cookie",
-    "Text.Punycode",
-    "Text.Url.Error",
-    "Text.Url.Codec",
-    "Text.Url.Scan",
-    "Text.Url.Query",
-    "Text.Url.Userinfo",
-    "Text.Url.Model",
-    "Text.Url.Ip",
-    "Text.Url.Parser",
-    "Text.Url.Resolve",
-    "Text.Url",
-    "Data.CookieJar",
-    "Data.Float",
-    "Data.Complex",
-    "Data.IpAddr",
-    "Data.Matrix",
-    "Data.Mutable.Array",
-    "Data.Mutable.BTree",
-    "Data.Mutable.BTreeSet",
-    "Data.Mutable.BitSet",
-    "Data.Mutable.Deque",
-    "Data.Mutable.HashTable",
-    "Data.Mutable.HashSet",
-    "Data.Mutable.Heap",
-    "Data.Mutable.IndexMap",
-    "Data.Mutable.LruCache",
-    "Data.Mutable.UnionFind",
-    "Data.Mutable.Var",
-    "Data.Mutable.Internal.Vec",
-    "Data.Mutable.Vec",
-    "Data.Mutable.Bytes",
-    "Data.Mutable",
-    "Data.ArrayList",
-    "Data.Vector.Kernel",
-    "Data.Vector",
-    "Data.Mutable.HeapView",
-    "Data.Mutable.LinkedList",
-    "Data.Mutable.Map",
-    "Data.Mutable.Map.Float",
-    "Data.Mutable.Map.Optional",
-    "Data.Mutable.Ring",
-    "Data.Rand",
-    "Data.Rational",
-    "Data.StringIo",
-    "Data.Tensor",
-    "Data.Time.Weekday",
-    "Data.Time.Date",
-    "Data.Time.TimeOfDay",
-    "Data.Time.DateTime",
-    "Data.Time.Duration",
-    "Data.Time.Unit",
-    "Data.Time.Span",
-    "Data.Time.Timestamp",
-    "Data.Time.Arithmetic",
-    "Data.Time.Monotonic",
-    "Data.Time.Offset",
-    "Data.Time.Zone.Types",
-    "Data.Time.Zone.Posix",
-    "Data.Time.Zone",
-    "Data.Time.Zone.Tzif",
-    "Data.Time.Zoned",
-    "Data.Time.Zoned.Arithmetic",
-    "Data.Unicode.Range",
-    "Data.Unicode.Names",
-    "Data.Unicode",
-    "Data.Uuid",
-    "Data.Word",
-    "Effect.Stream",
-    "Text.Adler32",
-    "Effect.Adler32",
-    "Text.Ascii85",
-    "Effect.Ascii85",
-    "Text.Base32",
-    "Effect.Base32",
-    "Text.Base64.Encoding",
-    "Effect.Base64",
-    "Effect.Benchmark",
-    "Text.Binary.Layout",
-    "Effect.Binary",
-    "Effect.Buffered.Internal.Cell",
-    "Effect.Buffered.Core",
-    "Effect.Buffered.Internal.Scan",
-    "Effect.Buffered.Reader",
-    "Effect.Buffered.Writer",
-    "Effect.Buffered",
-    "Effect.Coverage",
-    "Text.Crc32",
-    "Effect.Crc32",
-    "Text.Crc64",
-    "Effect.Crc64",
-    "Effect.Random",
-    "Effect.Crypto",
-    "Text.Csv.Record",
-    "Effect.Csv",
-    "Effect.FileUtils",
-    "Effect.Find",
-    "Text.Fnv",
-    "Text.Fnv.State",
-    "Effect.Fnv",
-    "Effect.Hex",
-    "Effect.Net",
-    "Text.Uri",
-    "Effect.Log",
-    "Text.Md5",
-    "Effect.Md5",
-    "Text.Mime",
-    "Effect.Mime",
-    "Text.Multipart",
-    "Text.QuotedPrintable",
-    "Effect.Multipart",
-    "Text.Pem",
-    "Effect.Pem",
-    "Effect.Pty",
-    "Effect.QuotedPrintable",
-    "Effect.Rand",
-    "Text.Scan",
-    "Effect.Resolv",
-    "Effect.Scanner.Split",
-    "Effect.Scanner",
-    "Text.Sha1",
-    "Effect.Sha1",
-    "Text.Sha256",
-    "Effect.Sha256",
-    "Effect.Sha3",
-    "Effect.Sha512",
-    "Effect.Evolution",
-    "Effect.Watch",
-    "Effect.Signal",
-    "Text.Base64",
-    "Text.Smtp",
-    "Effect.Stream.Offset",
-    "Effect.Stream.Section",
-    "Effect.Test",
-    "Effect.Time",
-    "Effect.Time.Zone",
-    "Effect.Trace",
-    "Effect.Uuid",
-    "Image.Color",
-    "Image.Color.Palette",
-    "Image.Raster",
-    "Image.Draw",
-    "Text.Lzw",
-    "Image.Gif",
-    "Image.Jpeg",
-    "Text.Checksum",
-    "Text.Args",
-    "Text.Asn1",
-    "Text.Builder",
-    "Text.Bzip2",
-    "Text.Lex",
-    "Text.Parse",
-    "Text.Csv",
-    "Text.Path",
-    "Text.FilePath",
-    "Text.Html",
-    "Text.Html.Tokenizer",
-    "Text.Html.Document",
-    "Text.Html.Selector",
-    "Text.Html.Rewriter",
-    "Data.Generic",
-    "Data.Scientific",
-    "Text.Json.Types",
-    "Text.Json.Generic",
-    "Text.Json.Aeson",
-    "Text.Json",
-    "Text.Json.Binary32",
-    "Text.Json.Value",
-    "Text.Json.Codec",
-    "Text.Json.Dynamic",
-    "Text.Json.Legacy",
-    "Text.TextProto",
-    "Text.Time.Scan",
-    "Text.Time.Rfc2822",
-    "Text.Mail",
-    "Text.OptionParser",
-    "Text.Otlp",
-    "Text.Regex",
-    "Text.Shellwords",
-    "Text.TabWriter",
-    "Text.Tar",
-    "Text.Template",
-    "Text.Time.Duration",
-    "Text.Time.Iso",
-    "Text.Time.Rfc9557",
-    "Text.Time.Strtime",
-    "Text.Time.Zoned",
-    "Text.Toml",
-    "Text.Utf16",
-    "Text.Utf8",
-    "Text.Xml",
-    "Text.Xml.Value",
-    "Text.Xml.Path",
-    "Text.Xml.FastDOM",
-    "Text.Xml.DSL",
-    "Text.Xml.XSLT",
-    "Text.Xml.Schema",
-    "Text.Xml.Codec",
-    "Text.Xml.Binary",
-    "Text.Xml.CodeGen",
-    "Text.Xml.Derive",
-    "Text.Xml.Literal",
-    "Text.Xml.Stream",
-    "Text.Yaml",
-    "Crypto.MlDsa",
-    "Crypto.Pkix",
-    "Crypto.Rsa",
-    "Data.MachO",
-    "Data.MapHash",
-    "Data.NetIp",
-    "Crypto.X509",
-    "Crypto.Tls.Kernel",
-    "Crypto.Tls",
-    "Data.Pe",
-    "Data.Sql",
-    "Data.SuffixArray",
-    "Effect.MapHash",
-    "Effect.Sql",
-    "Effect.Syslog",
-    "Effect.Test.Fs",
-    "Effect.Test.Io",
-    "Effect.Test.Quick",
-    "Data.Finite",
-    "Effect.Test.Property",
-    "Effect.Test.Mutate",
-    "Effect.Tls",
-    "Effect.Smtp",
-    "Text.Flate",
-    "Text.Zlib",
-    "Image.Png",
-    "Text.Gzip",
-    "Text.Zip",
-    "Data.Elf",
-    "Effect.Flate",
-    "Text.Gob",
-    "Effect.Gob",
-    "Text.HtmlTemplate",
-    "Text.Http",
-    "Effect.Expvar",
-    "Text.Rpc",
-    "Text.Strconv",
-    "Text.User",
-    "Effect.User",
-    "Prim.SimdExt",
-    "Prim.Atomic",
-    "Prim.Sys.Io.Darwin",
-    "Prim.Sys.Io.Linux",
-    "Prim.Sys.Io.Portable",
-    "Prim.Sys.Io",
-    "Engine.Types",
-    "Engine.Mem.Slab",
-    "Engine.Mem.Arena",
-    "Engine.Mem.Slab.Spec",
-    "Engine.Mem.DmaPool",
-    "Engine.Ring.Spsc",
-    "Engine.Ring.Disruptor",
-    "Engine.Ring.Shm",
-    "Engine.Ring.Spec",
-    "Engine.Timer",
-    "Engine.Timer.Spec",
-    "Engine.Simd.Scan",
-    "Engine.Simd.Crc32c",
-    "Engine.Simd.Mask",
-    "Engine.Sim.Faults",
-    "Engine.Sim",
-    "Engine.Reactor.Linux",
-    "Engine.Reactor.Spec",
-    "Engine.Reactor.Darwin",
-    "Engine.Reactor",
-    "Engine.Runtime",
-    "Engine.Security.Dos",
-    "Net.Http.Types",
-    "Net.Http.Priority",
-    "Net.Http.Router",
-    "Net.Http.Hpack.StaticTable",
-    "Net.Http.Hpack.Huffman",
-    "Net.Http.Hpack.Codec",
-    "Net.Tls.Fast",
-    "Net.Tls.Ktls",
-    "Net.Tls.QuicBridge",
-    "Net.Tls.Fast.Spec",
-    "Net.Http.V1.Parser",
-    "Net.Http.V1.Conn",
-    "Net.Http.V1.Spec",
-    "Net.Http.Qpack.StaticTable",
-    "Net.Http.Qpack.Codec",
-    "Net.Quic.Types",
-    "Net.Quic.Varint",
-    "Net.Quic.Frame",
-    "Net.Quic.Packet",
-    "Net.Quic.AckMap",
-    "Net.Quic.Recovery",
-    "Net.Quic.Bbr",
-    "Net.Quic.Pacer",
-    "Net.Http.V2.Frame",
-    "Net.Http.V2.Stream",
-    "Net.Http.V2.Conn",
-    "Net.Http.V2.Spec",
-    "Net.Quic.Stream",
-    "Net.Quic.Conn",
-    "Net.Quic.Endpoint",
-    "Net.Quic.Spec",
-    "Net.Http.Static",
-    "Net.Http.WebSocket.Frame",
-    "Net.Http.WebSocket.Hub",
-    "Net.Http.WebSocket.Spec",
-    "Store.Wal.Format",
-    "Store.Wal.Engine",
-    "Store.Wal.Spec",
-    "Store.Kv.Resp",
-    "Net.Http.V3.Frame",
-    "Net.Http.V3.Conn",
-    "Net.Http.V3.Spec",
-    "Net.Http.Proxy.Maglev",
-    "Net.Http.Proxy.Pool",
-    "Net.Http.Proxy.Forward",
-    "Net.Http.Proxy.Spec",
-    "Net.Http.Client.Spec",
-    "Net.Http.Grpc",
-    "Store.Kv.Engine",
-    "Store.Kv.Server",
-    "Store.Kv.Spec",
-    "Store.Lsm.Bloom",
-    "Store.Lsm.BufferPool",
-    "Store.Lsm.MemTable",
-    "Store.Lsm.Compaction",
-    "Store.Lsm.Engine",
-    "Net.Aeron.Protocol",
-    "Net.Aeron.Transport",
-    "Net.Aeron.Spec",
-    "Net.Http.Server",
-    "Net.Http.Client.Policy",
-    "Net.Http.Client",
-    "Effect.Http",
-    "Effect.Http.Server",
-    "Effect.Http.Util",
-    "Effect.HttpTest",
-    "Effect.Rpc",
-    "Net.Http.Compat",
-    "Net.Http.Client.Compat",
-    "Stream.Log.Partition",
-    "Stream.Log.Broker",
-    "Consensus.Vsr.Protocol",
-    "Consensus.Vsr.Replica",
-    "Consensus.Vsr.Spec",
-    "Engine.Audit",
-    "Text.XxHash",
-    "Text.Murmur",
-    "Text.Snappy",
-    "Text.Lz4",
-    "Text.Zstd",
-    "Crypto.SigV4",
-    "Crypto.Sasl.Plain",
-    "Crypto.Sasl.Scram",
-    "Crypto.Sasl.OAuthBearer",
-    "Crypto.Sasl"
+    "data/core",
+    "data/ordering",
+    "relation/eq",
+    "relation/ord",
+    "algebra/arithmetic",
+    "algebra/bits",
+    "function/combinators",
+    "data/nat",
+    "data/int",
+    "effect/sequencing",
+    "data/option",
+    "data/result",
+    "data/list",
+    "data/enum",
+    "prim/machine",
+    "data/char",
+    "data/bool",
+    "data/machine",
+    "data/bytes",
+    "data/map",
+    "prim/wide",
+    "data/string",
+    "data/json",
+    "data/producer",
+    "data/target",
+    "data/path",
+    "effect/concurrent",
+    "effect/concurrent/mvar",
+    "effect/channel",
+    "effect/clock",
+    "prim/sys/darwin",
+    "prim/sys/linux",
+    "prim/sys/portable",
+    "prim/sys",
+    "effect/fs",
+    "effect/process",
+    "effect/io",
+    "effect/reader",
+    "effect/arena",
+    "effect/throw",
+    "data/from-list",
+    "data/from-map",
+    "text/show",
+    "data/sym",
+    "prelude",
+    "algebra/semigroup",
+    "algebra/commutative",
+    "algebra/group",
+    "algebra/semiring",
+    "algebra/monoid",
+    "category/functor",
+    "category/applicative",
+    "category/monad",
+    "category/alternative",
+    "category/foldable",
+    "category/traversable",
+    "data/identity",
+    "data/const",
+    "data/compose",
+    "data/non-empty",
+    "data/sorted",
+    "data/non-zero",
+    "data/ascii",
+    "data/set",
+    "data/wide",
+    "data/hash",
+    "text/codec",
+    "data/hash-map",
+    "effect/stm",
+    "effect/stm/tmvar",
+    "effect/stm/tqueue",
+    "effect/stm/tbqueue",
+    "effect/stm/tsem",
+    "data/bytes/word",
+    "crypto/cipher",
+    "crypto/aes",
+    "crypto/constant-time",
+    "crypto/chacha20-poly1305",
+    "text/hex",
+    "crypto/des",
+    "data/bytes/build",
+    "text/digest",
+    "crypto/hmac",
+    "text/binary",
+    "text/sha512",
+    "crypto/p256",
+    "crypto/p384",
+    "crypto/ecdsa",
+    "crypto/field25519",
+    "crypto/ed25519",
+    "crypto/kdf",
+    "crypto/x25519",
+    "text/sha3",
+    "crypto/ml-kem",
+    "crypto/hpke",
+    "crypto/rc4",
+    "data/array",
+    "data/array/edit",
+    "data/array/packed",
+    "data/compare",
+    "data/search",
+    "data/array/search",
+    "data/big-decimal",
+    "data/bytes/utf8",
+    "data/bytes/view",
+    "data/unicode/tables",
+    "data/unicode/kernel",
+    "data/bytes/fields",
+    "data/bytes/search",
+    "data/bytes/split",
+    "data/chacha8",
+    "data/columnar",
+    "text/cookie",
+    "text/punycode",
+    "text/url/error",
+    "text/url/codec",
+    "text/url/scan",
+    "text/url/query",
+    "text/url/userinfo",
+    "text/url/model",
+    "text/url/ip",
+    "text/url/parser",
+    "text/url/resolve",
+    "text/url",
+    "data/cookie-jar",
+    "data/float",
+    "data/complex",
+    "data/ip-addr",
+    "data/matrix",
+    "data/mutable/array",
+    "data/mutable/btree",
+    "data/mutable/btree-set",
+    "data/mutable/bit-set",
+    "data/mutable/deque",
+    "data/mutable/hash-table",
+    "data/mutable/hash-set",
+    "data/mutable/heap",
+    "data/mutable/index-map",
+    "data/mutable/lru-cache",
+    "data/mutable/union-find",
+    "data/mutable/var",
+    "data/mutable/internal/vec",
+    "data/mutable/vec",
+    "data/mutable/bytes",
+    "data/mutable",
+    "data/array-list",
+    "data/vector/kernel",
+    "data/vector",
+    "data/mutable/heap-view",
+    "data/mutable/linked-list",
+    "data/mutable/map",
+    "data/mutable/map/float",
+    "data/mutable/map/optional",
+    "data/mutable/ring",
+    "data/rand",
+    "data/rational",
+    "data/string-io",
+    "data/tensor",
+    "data/time/weekday",
+    "data/time/date",
+    "data/time/time-of-day",
+    "data/time/date-time",
+    "data/time/duration",
+    "data/time/unit",
+    "data/time/span",
+    "data/time/timestamp",
+    "data/time/arithmetic",
+    "data/time/monotonic",
+    "data/time/offset",
+    "data/time/zone/types",
+    "data/time/zone/posix",
+    "data/time/zone",
+    "data/time/zone/tzif",
+    "data/time/zoned",
+    "data/time/zoned/arithmetic",
+    "data/unicode/range",
+    "data/unicode/names",
+    "data/unicode",
+    "data/uuid",
+    "data/word",
+    "effect/stream",
+    "text/adler32",
+    "effect/adler32",
+    "text/ascii85",
+    "effect/ascii85",
+    "text/base32",
+    "effect/base32",
+    "text/base64/encoding",
+    "effect/base64",
+    "effect/benchmark",
+    "text/binary/layout",
+    "effect/binary",
+    "effect/buffered/internal/cell",
+    "effect/buffered/core",
+    "effect/buffered/internal/scan",
+    "effect/buffered/reader",
+    "effect/buffered/writer",
+    "effect/buffered",
+    "effect/coverage",
+    "text/crc32",
+    "effect/crc32",
+    "text/crc64",
+    "effect/crc64",
+    "effect/random",
+    "effect/crypto",
+    "text/csv/record",
+    "effect/csv",
+    "effect/file-utils",
+    "effect/find",
+    "text/fnv",
+    "text/fnv/state",
+    "effect/fnv",
+    "effect/hex",
+    "effect/net",
+    "text/uri",
+    "effect/log",
+    "text/md5",
+    "effect/md5",
+    "text/mime",
+    "effect/mime",
+    "text/multipart",
+    "text/quoted-printable",
+    "effect/multipart",
+    "text/pem",
+    "effect/pem",
+    "effect/pty",
+    "effect/quoted-printable",
+    "effect/rand",
+    "text/scan",
+    "effect/resolv",
+    "effect/scanner/split",
+    "effect/scanner",
+    "text/sha1",
+    "effect/sha1",
+    "text/sha256",
+    "effect/sha256",
+    "effect/sha3",
+    "effect/sha512",
+    "effect/evolution",
+    "effect/watch",
+    "effect/signal",
+    "text/base64",
+    "text/smtp",
+    "effect/stream/offset",
+    "effect/stream/section",
+    "effect/test",
+    "effect/time",
+    "effect/time/zone",
+    "effect/trace",
+    "effect/uuid",
+    "image/color",
+    "image/color/palette",
+    "image/raster",
+    "image/draw",
+    "text/lzw",
+    "image/gif",
+    "image/jpeg",
+    "text/checksum",
+    "text/args",
+    "text/asn1",
+    "text/builder",
+    "text/bzip2",
+    "text/lex",
+    "text/parse",
+    "text/csv",
+    "text/path",
+    "text/file-path",
+    "text/html",
+    "text/html/tokenizer",
+    "text/html/document",
+    "text/html/selector",
+    "text/html/rewriter",
+    "data/generic",
+    "data/scientific",
+    "text/json/types",
+    "text/json/generic",
+    "text/json/aeson",
+    "text/json",
+    "text/json/binary32",
+    "text/json/value",
+    "text/json/codec",
+    "text/json/dynamic",
+    "text/json/legacy",
+    "text/text-proto",
+    "text/time/scan",
+    "text/time/rfc2822",
+    "text/mail",
+    "text/option-parser",
+    "text/otlp",
+    "text/regex",
+    "text/shellwords",
+    "text/tab-writer",
+    "text/tar",
+    "text/template",
+    "text/time/duration",
+    "text/time/iso",
+    "text/time/rfc9557",
+    "text/time/strtime",
+    "text/time/zoned",
+    "text/toml",
+    "text/utf16",
+    "text/utf8",
+    "text/xml",
+    "text/xml/value",
+    "text/xml/path",
+    "text/xml/fast-dom",
+    "text/xml/dsl",
+    "text/xml/xslt",
+    "text/xml/schema",
+    "text/xml/codec",
+    "text/xml/binary",
+    "text/xml/code-gen",
+    "text/xml/derive",
+    "text/xml/literal",
+    "text/xml/stream",
+    "text/yaml",
+    "crypto/ml-dsa",
+    "crypto/pkix",
+    "crypto/rsa",
+    "data/mach-o",
+    "data/map-hash",
+    "data/net-ip",
+    "crypto/x509",
+    "crypto/tls/kernel",
+    "crypto/tls",
+    "data/pe",
+    "data/sql",
+    "data/suffix-array",
+    "effect/map-hash",
+    "effect/sql",
+    "effect/syslog",
+    "effect/test/fs",
+    "effect/test/io",
+    "effect/test/quick",
+    "data/finite",
+    "effect/test/property",
+    "effect/test/mutate",
+    "effect/tls",
+    "effect/http",
+    "effect/smtp",
+    "text/flate",
+    "text/zlib",
+    "image/png",
+    "text/gzip",
+    "text/zip",
+    "data/elf",
+    "effect/flate",
+    "text/gob",
+    "effect/gob",
+    "text/html-template",
+    "text/http",
+    "effect/expvar",
+    "effect/http/server",
+    "effect/http/util",
+    "effect/http-test",
+    "text/rpc",
+    "effect/rpc",
+    "text/strconv",
+    "text/user",
+    "effect/user",
+    "prim/simd-ext",
+    "prim/atomic",
+    "prim/sys/io/darwin",
+    "prim/sys/io/linux",
+    "prim/sys/io/portable",
+    "prim/sys/io",
+    "engine/types",
+    "engine/mem/slab",
+    "engine/mem/arena",
+    "engine/mem/slab/spec",
+    "engine/mem/dma-pool",
+    "engine/ring/spsc",
+    "engine/ring/disruptor",
+    "engine/ring/shm",
+    "engine/ring/spec",
+    "engine/timer",
+    "engine/timer/spec",
+    "engine/simd/scan",
+    "engine/simd/crc32c",
+    "engine/simd/mask",
+    "engine/sim/faults",
+    "engine/sim",
+    "engine/reactor/linux",
+    "engine/reactor/spec",
+    "net/http/types",
+    "engine/reactor/darwin",
+    "engine/reactor",
+    "engine/runtime",
+    "engine/security/dos",
+    "net/http/priority",
+    "net/http/router",
+    "net/http/hpack/static-table",
+    "net/http/hpack/huffman",
+    "net/http/hpack/codec",
+    "net/tls/fast",
+    "net/tls/ktls",
+    "net/tls/quic-bridge",
+    "net/tls/fast/spec",
+    "net/http/v1/parser",
+    "net/http/v1/conn",
+    "net/http/v1/spec",
+    "net/http/qpack/static-table",
+    "net/http/qpack/codec",
+    "net/quic/types",
+    "net/quic/varint",
+    "net/quic/frame",
+    "net/quic/packet",
+    "net/quic/ack-map",
+    "net/quic/recovery",
+    "net/quic/bbr",
+    "net/quic/pacer",
+    "net/http/v2/frame",
+    "net/http/v2/stream",
+    "net/http/v2/conn",
+    "net/http/v2/spec",
+    "net/quic/stream",
+    "net/quic/conn",
+    "net/quic/endpoint",
+    "net/quic/spec",
+    "net/http/static",
+    "net/http/web-socket/frame",
+    "net/http/web-socket/hub",
+    "net/http/web-socket/spec",
+    "store/wal/format",
+    "store/wal/engine",
+    "store/wal/spec",
+    "store/kv/resp",
+    "net/http/v3/frame",
+    "net/http/v3/conn",
+    "net/http/v3/spec",
+    "net/http/proxy/maglev",
+    "net/http/proxy/pool",
+    "net/http/proxy/forward",
+    "net/http/proxy/spec",
+    "net/http/client/spec",
+    "net/http/grpc",
+    "store/kv/engine",
+    "store/kv/server",
+    "store/kv/spec",
+    "store/lsm/bloom",
+    "store/lsm/buffer-pool",
+    "store/lsm/mem-table",
+    "store/lsm/compaction",
+    "store/lsm/engine",
+    "net/aeron/protocol",
+    "net/aeron/transport",
+    "net/aeron/spec",
+    "net/http/server",
+    "net/http/client/policy",
+    "net/http/client",
+    "net/http/compat",
+    "net/http/client/compat",
+    "stream/log/partition",
+    "stream/log/broker",
+    "consensus/vsr/protocol",
+    "consensus/vsr/replica",
+    "consensus/vsr/spec",
+    "engine/audit",
+    "text/xx-hash",
+    "text/murmur",
+    "text/snappy",
+    "text/lz4",
+    "text/zstd",
+    "crypto/sig-v4",
+    "crypto/sasl/plain",
+    "crypto/sasl/scram",
+    "crypto/sasl/oauth-bearer",
+    "crypto/sasl",
+    "algebra/semilattice",
+    "data/bytes-builder",
+    "data/concurrent/hash-map",
+    "data/concurrent/interner",
+    "data/concurrent/lru",
+    "data/concurrent/once-cell",
+    "data/concurrent/once-cell/kernel",
+    "data/det/grow-counter",
+    "data/det/grow-map",
+    "data/det/grow-set",
+    "data/det/lattice-cell",
+    "data/det/memo-map",
+    "data/det/promise",
+    "effect/allocator",
+    "effect/concurrent/atomic",
+    "effect/concurrent/rwlock",
+    "effect/det",
+    "effect/stm/tmap",
+    "prim/sys/bsd",
+    "prim/sys/posix",
+    "prim/sys/windows",
+    "data/ad",
+    "data/array/compute",
+    "data/array/nd",
+    "data/device",
+    "data/sing",
+    "effect/env",
+    "effect/file",
+    "effect/file-path",
+    "effect/json",
+    "effect/log/slog",
+    "effect/tar",
+    "effect/text-proto",
+    "effect/zip",
+    "image/decode",
+    "image/geometry",
+    "prim/sys/io/posix",
+    "text/log/slog",
+    "text/string-builder"
   ]
 }

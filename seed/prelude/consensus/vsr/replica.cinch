@@ -1,0 +1,1601 @@
+-- | Zero-allocation (`#[no-alloc]` hot-path) Deterministic Viewstamped
+-- Replication Revisited (Liskov & Cowling 2012) Replica State Machine
+-- (`Consensus.Vsr.Replica`).
+--
+-- Designed for strict JPL / TigerBeetle-style static memory determinism:
+--   * Backed by a single pre-allocated 4 KiB-aligned DMA slab (`engine-dma-alloc`)
+--     partitioned into a 4 KiB state header, a flat power-of-two DMA log ring,
+--     a `DoViewChange` candidate log staging ring, a 32-slot DMA outbound wire
+--     ring, and an 8 KiB serialization scratch buffer.
+--   * Zero heap allocations and zero atomic reference-counting traffic across
+--     all hot-path transitions (`vsr-replica-on-client-op`, `vsr-replica-on-msg`,
+--     `vsr-replica-on-tick`, `vsr-replica-poll-outbox`).
+--   * Full VSR protocol fidelity:
+--       - Normal replication (`Prepare` -> `PrepareOk` quorum -> `Commit`)
+--       - Gap repair (`RequestPrepare` -> targeted `Prepare` retransmission)
+--       - View Change (`StartViewChange` -> `DoViewChange` selecting highest
+--         `(normal-view, op-num)` + `max(commit-num)` -> `StartView`)
+--       - Durable `Store.Wal.Engine` persistence & crash recovery
+--         (`vsr-replica-persist-op`, `vsr-replica-recover-from-wal`, `Recovery`)
+--   * Transport-agnostic step API so the exact same `VsrReplica` runs unmodified
+--     inside `Engine.Sim` deterministic chaos clusters and over live
+--     `Engine.Reactor` UDP/TCP sockets.
+
+import consensus/vsr/protocol
+import data/bool
+import data/core
+import data/machine
+import data/option
+import data/result
+import data/mutable/var
+import engine/types
+import prim/atomic
+import store/wal/engine
+import store/wal/format
+
+-- Constants & step result codes
+export vsr-max-op-payload, vsr-log-slot-stride, vsr-outbox-slots, vsr-outbox-slot-bytes
+export vsr-step-ok, vsr-step-ignored, vsr-step-bad-msg, vsr-step-not-primary, vsr-step-view-changed
+
+-- Unboxed POD handles & result records
+export VsrReplica, VsrOutMsg, VsrLogEntryMeta
+
+-- Lifecycle, configuration & in-place reset
+export vsr-replica-new, vsr-replica-destroy, vsr-replica-is-valid
+export vsr-replica-reset, vsr-replica-crash-and-reset
+export vsr-replica-set-timeouts, vsr-replica-enter-recovering
+
+-- Zero-alloc state inspection & log readers
+export vsr-replica-id, vsr-replica-cluster-size, vsr-replica-cluster-id
+export vsr-replica-status, vsr-replica-view, vsr-replica-normal-view
+export vsr-replica-op-num, vsr-replica-commit-num, vsr-replica-is-primary
+export vsr-replica-outbox-count, vsr-replica-msgs-rx, vsr-replica-msgs-tx
+export vsr-replica-vc-count, vsr-replica-repair-reqs, vsr-replica-bad-crc-count
+export vsr-replica-log-entry-meta, vsr-replica-log-entry-hash
+export vsr-replica-log-entry-view, vsr-replica-log-entry-len, vsr-replica-read-log-payload
+
+-- Zero-alloc core VSR state-machine step API
+export vsr-replica-on-client-op, vsr-replica-on-msg, vsr-replica-on-tick, vsr-replica-poll-outbox
+
+-- Store.Wal.Engine durability & crash recovery bridge
+export vsr-replica-persist-op, vsr-replica-recover-from-wal
+
+-- =========================================================================
+-- 0. Internal #[no-alloc] boolean helpers, geometry & DMA header offsets
+-- =========================================================================
+
+-- | Internal `#[no-alloc]` boolean true avoiding heap constructor allocation.
+#[inline(always)]
+#[no-alloc]
+na-true: Bool
+na-true = eq-u32 0 0
+
+-- | Internal `#[no-alloc]` boolean false avoiding heap constructor allocation.
+#[inline(always)]
+#[no-alloc]
+na-false: Bool
+na-false = eq-u32 0 1
+
+-- | Internal `#[no-alloc]` boolean negation.
+#[inline(always)]
+#[no-alloc]
+na-not: Bool -> Bool
+na-not a = if a then na-false else na-true
+
+-- | Internal `#[no-alloc]` short-circuiting boolean conjunction.
+#[inline(always)]
+#[no-alloc]
+na-and: Bool -> Bool -> Bool
+na-and a b = if a then b else na-false
+
+-- | Internal `#[no-alloc]` short-circuiting boolean disjunction.
+#[inline(always)]
+#[no-alloc]
+na-or: Bool -> Bool -> Bool
+na-or a b = if a then na-true else b
+
+-- | Maximum client command payload size per VSR log entry (`96` bytes).
+#[inline(always)]
+#[no-alloc]
+vsr-max-op-payload: U32
+vsr-max-op-payload = 96
+
+-- | Fixed DMA byte stride per log ring entry (`128` bytes = 32B meta + 96B payload).
+#[inline(always)]
+#[no-alloc]
+vsr-log-slot-stride: U32
+vsr-log-slot-stride = 128
+
+-- | Number of slots in each replica's flat DMA outbox ring (`32`, power of two).
+#[inline(always)]
+#[no-alloc]
+vsr-outbox-slots: U32
+vsr-outbox-slots = 32
+
+-- | Fixed byte stride per outbox ring slot (`8192` bytes = 16B meta + 8176B wire frame).
+#[inline(always)]
+#[no-alloc]
+vsr-outbox-slot-bytes: U32
+vsr-outbox-slot-bytes = 8192
+
+-- | Max wire bytes storable in a single outbox slot (`8176` bytes).
+#[inline(always)]
+#[no-alloc]
+outbox-max-wire: U32
+outbox-max-wire = 8176
+
+-- | Max suffix payload bytes in `DoViewChange` / `StartView` (`8096` bytes).
+#[inline(always)]
+#[no-alloc]
+suffix-max-bytes: U32
+suffix-max-bytes = 8096
+
+-- | Step status: event processed normally (`0`).
+#[inline(always)]
+#[no-alloc]
+vsr-step-ok: U32
+vsr-step-ok = 0
+
+-- | Step status: stale or non-applicable message ignored (`1`).
+#[inline(always)]
+#[no-alloc]
+vsr-step-ignored: U32
+vsr-step-ignored = 1
+
+-- | Step status: incoming frame failed magic/version/kind/CRC32C validation (`2`).
+#[inline(always)]
+#[no-alloc]
+vsr-step-bad-msg: U32
+vsr-step-bad-msg = 2
+
+-- | Step status: rejected client op because replica is not `Normal` primary (`3`).
+#[inline(always)]
+#[no-alloc]
+vsr-step-not-primary: U32
+vsr-step-not-primary = 3
+
+-- | Step status: replica transitioned view or view-change status (`4`).
+#[inline(always)]
+#[no-alloc]
+vsr-step-view-changed: U32
+vsr-step-view-changed = 4
+
+-- Header slab byte offsets:
+--   +0   : replica-id          :: U32
+--   +4   : cluster-size        :: U32
+--   +8   : cluster-id          :: U32
+--   +12  : status              :: U32  (0=Normal, 1=ViewChange, 2=Recovering)
+--   +16  : view                :: U64
+--   +24  : normal-view         :: U64
+--   +32  : op-num              :: U64
+--   +40  : commit-num          :: U64
+--   +48  : log-cap             :: U32
+--   +52  : destroyed           :: U32
+--   +56  : svc-mask            :: U32
+--   +60  : dvc-sent            :: U32
+--   +64  : dvc-mask            :: U32
+--   +68  : dvc-best-from       :: U32
+--   +72  : dvc-best-nv         :: U64
+--   +80  : dvc-best-op         :: U64
+--   +88  : dvc-best-commit     :: U64
+--   +96  : cur-tick            :: U64
+--   +104 : last-primary-tick   :: U64
+--   +112 : last-heartbeat-tick :: U64
+--   +120 : vc-start-tick       :: U64
+--   +128 : heartbeat-interval  :: U64
+--   +136 : election-timeout    :: U64
+--   +144 : vc-timeout          :: U64
+--   +152 : out-head            :: U32
+--   +156 : out-tail            :: U32
+--   +160 : out-count           :: U32
+--   +164 : out-drops           :: U32
+--   +168 : msgs-rx             :: U64
+--   +176 : msgs-tx             :: U64
+--   +184 : vc-count            :: U64
+--   +192 : repair-reqs         :: U64
+--   +200 : bad-crc-count       :: U64
+
+-- | Header offset for `replica-id`.
+#[inline(always)]
+#[no-alloc]
+rh-replica-id: I64
+rh-replica-id = 0
+
+-- | Header offset for `cluster-size`.
+#[inline(always)]
+#[no-alloc]
+rh-cluster-size: I64
+rh-cluster-size = 4
+
+-- | Header offset for `cluster-id`.
+#[inline(always)]
+#[no-alloc]
+rh-cluster-id: I64
+rh-cluster-id = 8
+
+-- | Header offset for `status`.
+#[inline(always)]
+#[no-alloc]
+rh-status: I64
+rh-status = 12
+
+-- | Header offset for `view`.
+#[inline(always)]
+#[no-alloc]
+rh-view: I64
+rh-view = 16
+
+-- | Header offset for `normal-view`.
+#[inline(always)]
+#[no-alloc]
+rh-normal-view: I64
+rh-normal-view = 24
+
+-- | Header offset for `op-num`.
+#[inline(always)]
+#[no-alloc]
+rh-op-num: I64
+rh-op-num = 32
+
+-- | Header offset for `commit-num`.
+#[inline(always)]
+#[no-alloc]
+rh-commit-num: I64
+rh-commit-num = 40
+
+-- | Header offset for `log-cap`.
+#[inline(always)]
+#[no-alloc]
+rh-log-cap: I64
+rh-log-cap = 48
+
+-- | Header offset for `destroyed`.
+#[inline(always)]
+#[no-alloc]
+rh-destroyed: I64
+rh-destroyed = 52
+
+-- | Header offset for `svc-mask`.
+#[inline(always)]
+#[no-alloc]
+rh-svc-mask: I64
+rh-svc-mask = 56
+
+-- | Header offset for `dvc-sent`.
+#[inline(always)]
+#[no-alloc]
+rh-dvc-sent: I64
+rh-dvc-sent = 60
+
+-- | Header offset for `dvc-mask`.
+#[inline(always)]
+#[no-alloc]
+rh-dvc-mask: I64
+rh-dvc-mask = 64
+
+-- | Header offset for `dvc-best-from`.
+#[inline(always)]
+#[no-alloc]
+rh-dvc-best-from: I64
+rh-dvc-best-from = 68
+
+-- | Header offset for `dvc-best-nv`.
+#[inline(always)]
+#[no-alloc]
+rh-dvc-best-nv: I64
+rh-dvc-best-nv = 72
+
+-- | Header offset for `dvc-best-op`.
+#[inline(always)]
+#[no-alloc]
+rh-dvc-best-op: I64
+rh-dvc-best-op = 80
+
+-- | Header offset for `dvc-best-commit`.
+#[inline(always)]
+#[no-alloc]
+rh-dvc-best-commit: I64
+rh-dvc-best-commit = 88
+
+-- | Header offset for `cur-tick`.
+#[inline(always)]
+#[no-alloc]
+rh-cur-tick: I64
+rh-cur-tick = 96
+
+-- | Header offset for `last-primary-tick`.
+#[inline(always)]
+#[no-alloc]
+rh-last-primary-tick: I64
+rh-last-primary-tick = 104
+
+-- | Header offset for `last-heartbeat-tick`.
+#[inline(always)]
+#[no-alloc]
+rh-last-hb-tick: I64
+rh-last-hb-tick = 112
+
+-- | Header offset for `vc-start-tick`.
+#[inline(always)]
+#[no-alloc]
+rh-vc-start-tick: I64
+rh-vc-start-tick = 120
+
+-- | Header offset for `heartbeat-interval`.
+#[inline(always)]
+#[no-alloc]
+rh-hb-interval: I64
+rh-hb-interval = 128
+
+-- | Header offset for `election-timeout`.
+#[inline(always)]
+#[no-alloc]
+rh-election-timeout: I64
+rh-election-timeout = 136
+
+-- | Header offset for `vc-timeout`.
+#[inline(always)]
+#[no-alloc]
+rh-vc-timeout: I64
+rh-vc-timeout = 144
+
+-- | Header offset for `out-head`.
+#[inline(always)]
+#[no-alloc]
+rh-out-head: I64
+rh-out-head = 152
+
+-- | Header offset for `out-tail`.
+#[inline(always)]
+#[no-alloc]
+rh-out-tail: I64
+rh-out-tail = 156
+
+-- | Header offset for `out-count`.
+#[inline(always)]
+#[no-alloc]
+rh-out-count: I64
+rh-out-count = 160
+
+-- | Header offset for `out-drops`.
+#[inline(always)]
+#[no-alloc]
+rh-out-drops: I64
+rh-out-drops = 164
+
+-- | Header offset for `msgs-rx`.
+#[inline(always)]
+#[no-alloc]
+rh-msgs-rx: I64
+rh-msgs-rx = 168
+
+-- | Header offset for `msgs-tx`.
+#[inline(always)]
+#[no-alloc]
+rh-msgs-tx: I64
+rh-msgs-tx = 176
+
+-- | Header offset for `vc-count`.
+#[inline(always)]
+#[no-alloc]
+rh-vc-count: I64
+rh-vc-count = 184
+
+-- | Header offset for `repair-reqs`.
+#[inline(always)]
+#[no-alloc]
+rh-repair-reqs: I64
+rh-repair-reqs = 192
+
+-- | Header offset for `bad-crc-count`.
+#[inline(always)]
+#[no-alloc]
+rh-bad-crc: I64
+rh-bad-crc = 200
+
+-- | Round a 32-bit byte length up to an 8-byte alignment boundary.
+#[inline(always)]
+#[no-alloc]
+align8-u32: U32 -> U32
+align8-u32 n = bit-and-u32 (wrapping-add-u32 n 7) (bit-not-u32 7)
+
+-- | Return `True` iff `n` is a power of two `>= 16`.
+#[inline(always)]
+#[no-alloc]
+is-valid-log-cap: U32 -> Bool
+is-valid-log-cap n =
+  na-and (ge-u32 n 16) (eq-u32 (bit-and-u32 n (wrapping-sub-u32 n 1)) 0)
+
+-- | Non-inlined `Result` ABI barrier for WAL bridge functions.
+#[inline(never)]
+id-res: forall e a. Result e a -> Result e a
+id-res r = r
+
+-- =========================================================================
+-- 1. Unboxed POD Handle & Result Records (`#[repr(C, value)]`)
+-- =========================================================================
+
+-- | Unboxed handle to a flat DMA-backed deterministic VSR replica.
+#[repr(C, value)]
+data VsrReplica = {
+  -- | Base address of the 4 KiB DMA state header slab.
+  rep-hdr-addr: I64,
+  -- | Base address of the flat DMA log ring (`rep-log-cap * 128` bytes).
+  rep-log-addr: I64,
+  -- | Base address of the `DoViewChange` candidate log staging ring.
+  rep-dvc-log-addr: I64,
+  -- | Base address of the 32-slot DMA outbound wire ring (`32 * 8192` bytes).
+  rep-outbox-addr: I64,
+  -- | Base address of the 8 KiB serialization / WAL scratch buffer.
+  rep-scratch-addr: I64,
+  -- | Total allocated contiguous DMA slab size in bytes (for `engine-dma-free`).
+  rep-slab-bytes: U64,
+  -- | Power-of-two capacity of the flat log ring (`>= 16`).
+  rep-log-cap: U32,
+  -- | Reserved zero padding for 8-byte alignment.
+  rep-pad: U32,
+
+}
+-- | Unboxed result returned by `vsr-replica-poll-outbox`.
+#[repr(C, value)]
+data VsrOutMsg = {
+  -- | Destination replica identifier (`0..cluster-size-1`).
+  out-dest: U32,
+  -- | Encoded wire message length in bytes (`0` if outbox empty).
+  out-len: U32,
+  -- | VSR message kind (`1..10`, or `0` if empty).
+  out-kind: U8,
+  -- | `1` if an outbound message was popped, `0` if outbox was empty.
+  out-ok: U8,
+  -- | Reserved zero padding.
+  out-pad: U16,
+
+}
+-- | Unboxed metadata for one log entry slot in `VsrReplica`.
+#[repr(C, value)]
+data VsrLogEntryMeta = {
+  -- | Operation index (`0` if slot empty or mismatched).
+  ent-op: U64,
+  -- | View in which this log entry was prepared.
+  ent-view: U64,
+  -- | Deterministic 64-bit payload digest (`vsr-payload-hash-raw`).
+  ent-hash: U64,
+  -- | Payload length in bytes (`<= 96`).
+  ent-payload-len: U32,
+  -- | Bitmask of replicas that have acknowledged `PrepareOk` for this op.
+  ent-ok-mask: U32,
+
+}
+-- =========================================================================
+-- 2. Lifecycle, Configuration & In-Place Reset
+-- =========================================================================
+
+-- | Return an invalid zeroed sentinel `VsrReplica`.
+#[inline(always)]
+#[no-alloc]
+vsr-replica-invalid: Unit -> VsrReplica
+vsr-replica-invalid _ = VsrReplica 0 0 0 0 0 0 0 0
+
+-- | Return `True` iff `rep` points to a live, non-destroyed DMA replica slab.
+#[inline(always)]
+#[no-alloc]
+vsr-replica-is-valid: VsrReplica -> [MVar] Bool
+vsr-replica-is-valid rep =
+  if eq-i64 rep.rep-hdr-addr 0 then na-false
+  else eq-u32 (raw-load-u32 (wrapping-add-i64 rep.rep-hdr-addr rh-destroyed)) 0
+
+-- | Initialize or reset replica header fields in-place (preserving identity
+-- and timeout settings) with zero allocations (`#[no-alloc]`).
+#[no-alloc]
+reset-volatile-state: VsrReplica -> U32 -> U32 -> U32 -> [MVar] Unit
+reset-volatile-state rep rid csize cid =
+  let hdr = rep.rep-hdr-addr in
+  let _0 = raw-store-u32 (wrapping-add-i64 hdr rh-replica-id) rid in
+  let _1 = raw-store-u32 (wrapping-add-i64 hdr rh-cluster-size) csize in
+  let _2 = raw-store-u32 (wrapping-add-i64 hdr rh-cluster-id) cid in
+  let _3 = raw-store-u32 (wrapping-add-i64 hdr rh-status) 0 in
+  let _4 = raw-store-u64 (wrapping-add-i64 hdr rh-view) 0 in
+  let _5 = raw-store-u64 (wrapping-add-i64 hdr rh-normal-view) 0 in
+  let _6 = raw-store-u64 (wrapping-add-i64 hdr rh-op-num) 0 in
+  let _7 = raw-store-u64 (wrapping-add-i64 hdr rh-commit-num) 0 in
+  let _8 = raw-store-u32 (wrapping-add-i64 hdr rh-log-cap) rep.rep-log-cap in
+  let _9 = raw-store-u32 (wrapping-add-i64 hdr rh-destroyed) 0 in
+  let _10 = raw-store-u32 (wrapping-add-i64 hdr rh-svc-mask) 0 in
+  let _11 = raw-store-u32 (wrapping-add-i64 hdr rh-dvc-sent) 0 in
+  let _12 = raw-store-u32 (wrapping-add-i64 hdr rh-dvc-mask) 0 in
+  let _13 = raw-store-u32 (wrapping-add-i64 hdr rh-dvc-best-from) 0 in
+  let _14 = raw-store-u64 (wrapping-add-i64 hdr rh-dvc-best-nv) 0 in
+  let _15 = raw-store-u64 (wrapping-add-i64 hdr rh-dvc-best-op) 0 in
+  let _16 = raw-store-u64 (wrapping-add-i64 hdr rh-dvc-best-commit) 0 in
+  let _17 = raw-store-u64 (wrapping-add-i64 hdr rh-cur-tick) 0 in
+  let _18 = raw-store-u64 (wrapping-add-i64 hdr rh-last-primary-tick) 0 in
+  let _19 = raw-store-u64 (wrapping-add-i64 hdr rh-last-hb-tick) 0 in
+  let _20 = raw-store-u64 (wrapping-add-i64 hdr rh-vc-start-tick) 0 in
+  let _21 = raw-store-u32 (wrapping-add-i64 hdr rh-out-head) 0 in
+  let _22 = raw-store-u32 (wrapping-add-i64 hdr rh-out-tail) 0 in
+  let _23 = raw-store-u32 (wrapping-add-i64 hdr rh-out-count) 0 in
+  let _24 = raw-store-u32 (wrapping-add-i64 hdr rh-out-drops) 0 in
+  let _25 = raw-store-u64 (wrapping-add-i64 hdr rh-msgs-rx) 0 in
+  let _26 = raw-store-u64 (wrapping-add-i64 hdr rh-msgs-tx) 0 in
+  let _27 = raw-store-u64 (wrapping-add-i64 hdr rh-vc-count) 0 in
+  let _28 = raw-store-u64 (wrapping-add-i64 hdr rh-repair-reqs) 0 in
+  raw-store-u64 (wrapping-add-i64 hdr rh-bad-crc) 0
+
+-- | Clear the `slot-op` tag of every slot in a log ring (`0 .. cap - 1`).
+#[no-alloc]
+clear-log-ring-ops: I64 -> U32 -> U32 -> [MVar] Unit
+clear-log-ring-ops ring-addr i cap =
+  if ge-u32 i cap then ()
+  else
+    let slot = wrapping-add-i64 ring-addr (wrapping-shl-i64 (u32-to-i64 i) 7) in
+    let _ = raw-store-u64 slot 0 in
+    clear-log-ring-ops ring-addr (wrapping-add-u32 i 1) cap
+
+-- | Allocate and initialize a deterministic flat-DMA `VsrReplica` for
+-- `replica-id` in a cluster of `cluster-size` (`1..32`, typically `3` or `5`),
+-- `cluster-id`, and power-of-two `log-cap` (`>= 16`, e.g. `256` or `512`).
+-- Returns an invalid sentinel (`vsr-replica-is-valid == False`) on bad arguments
+-- or DMA allocation failure.
+vsr-replica-new: U32 -> U32 -> U32 -> U32 -> [IO, MVar] VsrReplica
+vsr-replica-new replica-id cluster-size cluster-id log-cap =
+  if eq-u32 cluster-size 0 || gt-u32 cluster-size 32 || ge-u32 replica-id cluster-size then
+    vsr-replica-invalid ()
+  else if not (is-valid-log-cap log-cap) then
+    vsr-replica-invalid ()
+  else
+    let log-bytes = wrapping-mul-u64 (u32-to-u64 log-cap) (u32-to-u64 vsr-log-slot-stride) in
+    let outbox-bytes = wrapping-mul-u64 (u32-to-u64 vsr-outbox-slots) (u32-to-u64 vsr-outbox-slot-bytes) in
+    let scratch-bytes = (8192: U64) in
+    let raw-total = wrapping-add-u64 (wrapping-add-u64 4096 (wrapping-mul-u64 log-bytes 2)) (wrapping-add-u64 outbox-bytes scratch-bytes) in
+    let total-bytes = wal-align4k raw-total in
+    let base-u64 = engine-dma-alloc total-bytes 4096 in
+    if eq-u64 base-u64 0 then vsr-replica-invalid ()
+    else
+      let hdr = wrapping-u64-to-i64 base-u64 in
+      let log-addr = wrapping-add-i64 hdr 4096 in
+      let dvc-addr = wrapping-add-i64 log-addr (wrapping-u64-to-i64 log-bytes) in
+      let out-addr = wrapping-add-i64 dvc-addr (wrapping-u64-to-i64 log-bytes) in
+      let scr-addr = wrapping-add-i64 out-addr (wrapping-u64-to-i64 outbox-bytes) in
+      let rep = VsrReplica hdr log-addr dvc-addr out-addr scr-addr total-bytes log-cap 0 in
+      let _r = reset-volatile-state rep replica-id cluster-size cluster-id in
+      let _t0 = raw-store-u64 (wrapping-add-i64 hdr rh-hb-interval) 4 in
+      let _t1 = raw-store-u64 (wrapping-add-i64 hdr rh-election-timeout) 16 in
+      let _t2 = raw-store-u64 (wrapping-add-i64 hdr rh-vc-timeout) 14 in
+      rep
+
+-- | Unmap the replica's contiguous DMA slab. Idempotent.
+vsr-replica-destroy: VsrReplica -> [IO, MVar] Unit
+vsr-replica-destroy rep =
+  let hdr = rep.rep-hdr-addr in
+  if eq-i64 hdr 0 then ()
+  else
+    let dead = raw-load-u32 (wrapping-add-i64 hdr rh-destroyed) in
+    if ne-u32 dead 0 then ()
+    else
+      let _0 = raw-store-u32 (wrapping-add-i64 hdr rh-destroyed) 1 in
+      let _1 = engine-dma-free (wrapping-i64-to-u64 hdr) rep.rep-slab-bytes in
+      ()
+
+-- | Reset a live replica to initial `Normal` view-0 empty-log state in-place
+-- with zero heap allocations (`#[no-alloc]`), ideal for multi-seed DST reuse.
+#[no-alloc]
+vsr-replica-reset: VsrReplica -> [MVar] Unit
+vsr-replica-reset rep =
+  if na-not (vsr-replica-is-valid rep) then ()
+  else
+    let hdr = rep.rep-hdr-addr in
+    let rid = raw-load-u32 (wrapping-add-i64 hdr rh-replica-id) in
+    let csize = raw-load-u32 (wrapping-add-i64 hdr rh-cluster-size) in
+    let cid = raw-load-u32 (wrapping-add-i64 hdr rh-cluster-id) in
+    let _0 = reset-volatile-state rep rid csize cid in
+    let _1 = clear-log-ring-ops rep.rep-log-addr 0 rep.rep-log-cap in
+    clear-log-ring-ops rep.rep-dvc-log-addr 0 rep.rep-log-cap
+
+-- | Wipe volatile replica state to simulate an abrupt process crash before
+-- WAL recovery (`#[no-alloc]`).
+#[no-alloc]
+vsr-replica-crash-and-reset: VsrReplica -> [MVar] Unit
+vsr-replica-crash-and-reset rep = vsr-replica-reset rep
+
+-- | Configure heartbeat interval, primary election timeout, and view-change
+-- escalation timeout in simulation/clock ticks (`#[no-alloc]`).
+#[inline(always)]
+#[no-alloc]
+vsr-replica-set-timeouts: VsrReplica -> U64 -> U64 -> U64 -> [MVar] Unit
+vsr-replica-set-timeouts rep hb-int elec-to vc-to =
+  let hdr = rep.rep-hdr-addr in
+  let _0 = raw-store-u64 (wrapping-add-i64 hdr rh-hb-interval) hb-int in
+  let _1 = raw-store-u64 (wrapping-add-i64 hdr rh-election-timeout) elec-to in
+  raw-store-u64 (wrapping-add-i64 hdr rh-vc-timeout) vc-to
+
+-- =========================================================================
+-- 3. Zero-Alloc Telemetry Getters & Log Slot Helpers
+-- =========================================================================
+
+-- | Return this replica's identifier (`0..cluster-size-1`).
+#[inline(always)]
+#[no-alloc]
+vsr-replica-id: VsrReplica -> [MVar] U32
+vsr-replica-id rep = raw-load-u32 (wrapping-add-i64 rep.rep-hdr-addr rh-replica-id)
+
+-- | Return the configured cluster size (`3`, `5`, etc.).
+#[inline(always)]
+#[no-alloc]
+vsr-replica-cluster-size: VsrReplica -> [MVar] U32
+vsr-replica-cluster-size rep = raw-load-u32 (wrapping-add-i64 rep.rep-hdr-addr rh-cluster-size)
+
+-- | Return the logical cluster identifier.
+#[inline(always)]
+#[no-alloc]
+vsr-replica-cluster-id: VsrReplica -> [MVar] U32
+vsr-replica-cluster-id rep = raw-load-u32 (wrapping-add-i64 rep.rep-hdr-addr rh-cluster-id)
+
+-- | Return replica status code (`0=Normal`, `1=ViewChange`, `2=Recovering`).
+#[inline(always)]
+#[no-alloc]
+vsr-replica-status: VsrReplica -> [MVar] U8
+vsr-replica-status rep = wrapping-u32-to-u8 (raw-load-u32 (wrapping-add-i64 rep.rep-hdr-addr rh-status))
+
+-- | Return current view number (monotonically non-decreasing).
+#[inline(always)]
+#[no-alloc]
+vsr-replica-view: VsrReplica -> [MVar] U64
+vsr-replica-view rep = raw-load-u64 (wrapping-add-i64 rep.rep-hdr-addr rh-view)
+
+-- | Return highest view in which this replica operated in `VsrNormal` status.
+#[inline(always)]
+#[no-alloc]
+vsr-replica-normal-view: VsrReplica -> [MVar] U64
+vsr-replica-normal-view rep = raw-load-u64 (wrapping-add-i64 rep.rep-hdr-addr rh-normal-view)
+
+-- | Return highest log operation index currently stored on this replica.
+#[inline(always)]
+#[no-alloc]
+vsr-replica-op-num: VsrReplica -> [MVar] U64
+vsr-replica-op-num rep = raw-load-u64 (wrapping-add-i64 rep.rep-hdr-addr rh-op-num)
+
+-- | Return highest committed log operation index (`<= op-num`).
+#[inline(always)]
+#[no-alloc]
+vsr-replica-commit-num: VsrReplica -> [MVar] U64
+vsr-replica-commit-num rep = raw-load-u64 (wrapping-add-i64 rep.rep-hdr-addr rh-commit-num)
+
+-- | Return `True` iff this replica is the designated primary for its current view.
+#[inline(always)]
+#[no-alloc]
+vsr-replica-is-primary: VsrReplica -> [MVar] Bool
+vsr-replica-is-primary rep =
+  let rid = vsr-replica-id rep in
+  let csize = vsr-replica-cluster-size rep in
+  let v = vsr-replica-view rep in
+  eq-u32 rid (vsr-primary-for-view v csize)
+
+-- | Return number of queued outbound wire messages awaiting poll.
+#[inline(always)]
+#[no-alloc]
+vsr-replica-outbox-count: VsrReplica -> [MVar] U32
+vsr-replica-outbox-count rep = raw-load-u32 (wrapping-add-i64 rep.rep-hdr-addr rh-out-count)
+
+-- | Return cumulative valid inbound wire messages processed.
+#[inline(always)]
+#[no-alloc]
+vsr-replica-msgs-rx: VsrReplica -> [MVar] U64
+vsr-replica-msgs-rx rep = raw-load-u64 (wrapping-add-i64 rep.rep-hdr-addr rh-msgs-rx)
+
+-- | Return cumulative outbound wire messages enqueued.
+#[inline(always)]
+#[no-alloc]
+vsr-replica-msgs-tx: VsrReplica -> [MVar] U64
+vsr-replica-msgs-tx rep = raw-load-u64 (wrapping-add-i64 rep.rep-hdr-addr rh-msgs-tx)
+
+-- | Return cumulative view-change transitions initiated or joined.
+#[inline(always)]
+#[no-alloc]
+vsr-replica-vc-count: VsrReplica -> [MVar] U64
+vsr-replica-vc-count rep = raw-load-u64 (wrapping-add-i64 rep.rep-hdr-addr rh-vc-count)
+
+-- | Return cumulative `RequestPrepare` gap-repair requests emitted.
+#[inline(always)]
+#[no-alloc]
+vsr-replica-repair-reqs: VsrReplica -> [MVar] U64
+vsr-replica-repair-reqs rep = raw-load-u64 (wrapping-add-i64 rep.rep-hdr-addr rh-repair-reqs)
+
+-- | Return cumulative malformed or CRC32C-tampered inbound frames rejected.
+#[inline(always)]
+#[no-alloc]
+vsr-replica-bad-crc-count: VsrReplica -> [MVar] U64
+vsr-replica-bad-crc-count rep = raw-load-u64 (wrapping-add-i64 rep.rep-hdr-addr rh-bad-crc)
+
+-- | Compute DMA address of log slot for 1-based `op` in ring `ring-addr`.
+#[inline(always)]
+#[no-alloc]
+log-slot-addr: I64 -> U32 -> U64 -> I64
+log-slot-addr ring-addr cap op =
+  let idx = bit-and-u32 (wrapping-u64-to-u32 (wrapping-sub-u64 op 1)) (wrapping-sub-u32 cap 1) in
+  wrapping-add-i64 ring-addr (wrapping-shl-i64 (u32-to-i64 idx) 7)
+
+-- | Write one log entry into a 128-byte ring slot.
+#[inline(always)]
+#[no-alloc]
+write-log-slot: I64 -> U32 -> U64 -> U64 -> U64 -> U32 -> U32 -> I64 -> [MVar] Unit
+write-log-slot ring-addr cap op view hash plen ok-mask payload-addr =
+  let slot = log-slot-addr ring-addr cap op in
+  let clamped = if gt-u32 plen vsr-max-op-payload then vsr-max-op-payload else plen in
+  let _0 = raw-store-u64 slot op in
+  let _1 = raw-store-u64 (wrapping-add-i64 slot 8) view in
+  let _2 = raw-store-u64 (wrapping-add-i64 slot 16) hash in
+  let _3 = raw-store-u32 (wrapping-add-i64 slot 24) clamped in
+  let _4 = raw-store-u32 (wrapping-add-i64 slot 28) ok-mask in
+  if gt-u32 clamped 0 then vsr-copy-dma (wrapping-add-i64 slot 32) payload-addr clamped else ()
+
+-- | Return metadata for log entry `op` (with `ent-op == 0` if missing or overwritten).
+#[no-alloc]
+vsr-replica-log-entry-meta: VsrReplica -> U64 -> [MVar] VsrLogEntryMeta
+vsr-replica-log-entry-meta rep op =
+  if eq-u64 op 0 then VsrLogEntryMeta 0 0 0 0 0
+  else
+    let slot = log-slot-addr rep.rep-log-addr rep.rep-log-cap op in
+    let stored-op = raw-load-u64 slot in
+    if ne-u64 stored-op op then VsrLogEntryMeta 0 0 0 0 0
+    else
+      let ev = raw-load-u64 (wrapping-add-i64 slot 8) in
+      let eh = raw-load-u64 (wrapping-add-i64 slot 16) in
+      let elen = raw-load-u32 (wrapping-add-i64 slot 24) in
+      let emask = raw-load-u32 (wrapping-add-i64 slot 28) in
+      VsrLogEntryMeta stored-op ev eh elen emask
+
+-- | Return 64-bit payload digest stored at log index `op` (`0` if absent).
+#[inline(always)]
+#[no-alloc]
+vsr-replica-log-entry-hash: VsrReplica -> U64 -> [MVar] U64
+vsr-replica-log-entry-hash rep op =
+  let m = vsr-replica-log-entry-meta rep op in
+  if eq-u64 m.ent-op op then m.ent-hash else 0
+
+-- | Return prepare view stored at log index `op` (`0` if absent).
+#[inline(always)]
+#[no-alloc]
+vsr-replica-log-entry-view: VsrReplica -> U64 -> [MVar] U64
+vsr-replica-log-entry-view rep op =
+  let m = vsr-replica-log-entry-meta rep op in
+  if eq-u64 m.ent-op op then m.ent-view else 0
+
+-- | Return payload byte length stored at log index `op` (`0` if absent).
+#[inline(always)]
+#[no-alloc]
+vsr-replica-log-entry-len: VsrReplica -> U64 -> [MVar] U32
+vsr-replica-log-entry-len rep op =
+  let m = vsr-replica-log-entry-meta rep op in
+  if eq-u64 m.ent-op op then m.ent-payload-len else 0
+
+-- | Copy stored payload bytes of log entry `op` into `dst` (up to `dst-cap`),
+-- returning copied byte count (`0` if absent).
+#[no-alloc]
+vsr-replica-read-log-payload: VsrReplica -> U64 -> I64 -> U32 -> [MVar] U32
+vsr-replica-read-log-payload rep op dst dst-cap =
+  if eq-u64 op 0 then 0
+  else
+    let slot = log-slot-addr rep.rep-log-addr rep.rep-log-cap op in
+    let stored-op = raw-load-u64 slot in
+    if ne-u64 stored-op op then 0
+    else
+      let plen = raw-load-u32 (wrapping-add-i64 slot 24) in
+      let n = if lt-u32 plen dst-cap then plen else dst-cap in
+      let _cp = if gt-u32 n 0 then vsr-copy-dma dst (wrapping-add-i64 slot 32) n else () in
+      n
+
+-- =========================================================================
+-- 4. Zero-Alloc Outbox Queue & Log-Suffix Serialization
+-- =========================================================================
+
+-- | Compute DMA address of outbox slot `idx & 31`.
+#[inline(always)]
+#[no-alloc]
+outbox-slot-addr: VsrReplica -> U32 -> I64
+outbox-slot-addr rep idx =
+  let masked = bit-and-u32 idx 31 in
+  wrapping-add-i64 rep.rep-outbox-addr (wrapping-mul-i64 (u32-to-i64 masked) (u32-to-i64 vsr-outbox-slot-bytes))
+
+-- | Enqueue one CRC32C-authenticated VSR wire message destined for `dest` into
+-- the replica's flat DMA outbox ring (`#[no-alloc]`).
+#[no-alloc]
+enqueue-msg: VsrReplica -> U32 -> U8 -> U64 -> U64 -> U64 -> U64 -> I64 -> U32 -> U64 -> [MVar] Unit
+enqueue-msg rep dest kind view op commit nview payload-addr payload-len aux =
+  let hdr = rep.rep-hdr-addr in
+  let cnt = raw-load-u32 (wrapping-add-i64 hdr rh-out-count) in
+  if ge-u32 cnt vsr-outbox-slots then
+    let drops = raw-load-u32 (wrapping-add-i64 hdr rh-out-drops) in
+    raw-store-u32 (wrapping-add-i64 hdr rh-out-drops) (wrapping-add-u32 drops 1)
+  else
+    let tail = raw-load-u32 (wrapping-add-i64 hdr rh-out-tail) in
+    let slot = outbox-slot-addr rep tail in
+    let wire-dst = wrapping-add-i64 slot 16 in
+    let cid = vsr-replica-cluster-id rep in
+    let rid = vsr-replica-id rep in
+    let vh = vsr-header-make kind cid rid view op commit nview payload-len aux in
+    let wlen = vsr-encode-msg-raw wire-dst outbox-max-wire vh payload-addr payload-len in
+    if eq-u32 wlen 0 then ()
+    else
+      let _0 = raw-store-u32 slot dest in
+      let _1 = raw-store-u32 (wrapping-add-i64 slot 4) wlen in
+      let _2 = raw-store-u8 (wrapping-add-i64 slot 8) kind in
+      let _3 = raw-store-u32 (wrapping-add-i64 hdr rh-out-tail) (bit-and-u32 (wrapping-add-u32 tail 1) 31) in
+      let _4 = raw-store-u32 (wrapping-add-i64 hdr rh-out-count) (wrapping-add-u32 cnt 1) in
+      let tx = raw-load-u64 (wrapping-add-i64 hdr rh-msgs-tx) in
+      raw-store-u64 (wrapping-add-i64 hdr rh-msgs-tx) (wrapping-add-u64 tx 1)
+
+-- | Broadcast helper looping over peer replica IDs `0 .. csize - 1`, skipping self.
+#[no-alloc]
+broadcast-loop: VsrReplica -> U32 -> U32 -> U32 -> U8 -> U64 -> U64 -> U64 -> U64 -> I64 -> U32 -> U64 -> [MVar] Unit
+broadcast-loop rep self-id peer csize kind view op commit nview payload-addr payload-len aux =
+  if ge-u32 peer csize then ()
+  else
+    let _s = if ne-u32 peer self-id then enqueue-msg rep peer kind view op commit nview payload-addr payload-len aux else () in
+    broadcast-loop rep self-id (wrapping-add-u32 peer 1) csize kind view op commit nview payload-addr payload-len aux
+
+-- | Broadcast one VSR message to every peer replica `j != replica-id`.
+#[inline(always)]
+#[no-alloc]
+broadcast-peers: VsrReplica -> U8 -> U64 -> U64 -> U64 -> U64 -> I64 -> U32 -> U64 -> [MVar] Unit
+broadcast-peers rep kind view op commit nview payload-addr payload-len aux =
+  broadcast-loop rep (vsr-replica-id rep) 0 (vsr-replica-cluster-size rep) kind view op commit nview payload-addr payload-len aux
+
+-- | Pop the next queued outbound VSR wire frame from `rep` into `dst` (`dst-cap`
+-- bytes), returning `VsrOutMsg` with `out-ok == 1` on success or `0` if empty.
+#[no-alloc]
+vsr-replica-poll-outbox: VsrReplica -> I64 -> U32 -> [MVar] VsrOutMsg
+vsr-replica-poll-outbox rep dst dst-cap =
+  let hdr = rep.rep-hdr-addr in
+  let cnt = raw-load-u32 (wrapping-add-i64 hdr rh-out-count) in
+  if eq-u32 cnt 0 then VsrOutMsg 0 0 0 0 0
+  else
+    let head = raw-load-u32 (wrapping-add-i64 hdr rh-out-head) in
+    let slot = outbox-slot-addr rep head in
+    let dest = raw-load-u32 slot in
+    let wlen = raw-load-u32 (wrapping-add-i64 slot 4) in
+    let kind = raw-load-u8 (wrapping-add-i64 slot 8) in
+    if gt-u32 wlen dst-cap then VsrOutMsg 0 0 0 0 0
+    else
+      let _cp = vsr-copy-dma dst (wrapping-add-i64 slot 16) wlen in
+      let _h = raw-store-u32 (wrapping-add-i64 hdr rh-out-head) (bit-and-u32 (wrapping-add-u32 head 1) 31) in
+      let _c = raw-store-u32 (wrapping-add-i64 hdr rh-out-count) (wrapping-sub-u32 cnt 1) in
+      VsrOutMsg dest wlen kind 1 0
+
+-- | Find earliest `start-op` in `[min-op .. end-op]` whose packed suffix fits
+-- inside `suffix-max-bytes - 16` (`8080` bytes).
+#[no-alloc]
+find-suffix-start: I64 -> U32 -> U64 -> U64 -> U32 -> U64 -> [MVar] U64
+find-suffix-start ring-addr cap cur-op min-op used best-start =
+  if lt-u64 cur-op min-op then best-start
+  else
+    let slot = log-slot-addr ring-addr cap cur-op in
+    let sop = raw-load-u64 slot in
+    if ne-u64 sop cur-op then best-start
+    else
+      let plen = raw-load-u32 (wrapping-add-i64 slot 24) in
+      let need = wrapping-add-u32 32 (align8-u32 plen) in
+      let next-used = wrapping-add-u32 used need in
+      if gt-u32 next-used (wrapping-sub-u32 suffix-max-bytes 16) then best-start
+      else if eq-u64 cur-op min-op then cur-op
+      else find-suffix-start ring-addr cap (wrapping-sub-u64 cur-op 1) min-op next-used cur-op
+
+-- | Pack log entries `[cur .. end-op]` into `dst` starting at `off`.
+#[no-alloc]
+pack-suffix-entries: I64 -> U32 -> U64 -> U64 -> I64 -> U32 -> U32 -> [MVar] U32
+pack-suffix-entries ring-addr cap cur end-op dst off count =
+  if gt-u64 cur end-op then
+    let _0 = raw-store-u32 (wrapping-add-i64 dst 8) count in
+    off
+  else
+    let slot = log-slot-addr ring-addr cap cur in
+    let sop = raw-load-u64 slot in
+    if ne-u64 sop cur then
+      let _0 = raw-store-u32 (wrapping-add-i64 dst 8) count in
+      off
+    else
+      let ev = raw-load-u64 (wrapping-add-i64 slot 8) in
+      let eh = raw-load-u64 (wrapping-add-i64 slot 16) in
+      let plen = raw-load-u32 (wrapping-add-i64 slot 24) in
+      let step = wrapping-add-u32 32 (align8-u32 plen) in
+      if gt-u32 (wrapping-add-u32 off step) suffix-max-bytes then
+        let _0 = raw-store-u32 (wrapping-add-i64 dst 8) count in
+        off
+      else
+        let out = wrapping-add-i64 dst (u32-to-i64 off) in
+        let _0 = raw-store-u64 out sop in
+        let _1 = raw-store-u64 (wrapping-add-i64 out 8) ev in
+        let _2 = raw-store-u64 (wrapping-add-i64 out 16) eh in
+        let _3 = raw-store-u32 (wrapping-add-i64 out 24) plen in
+        let _4 = raw-store-u32 (wrapping-add-i64 out 28) 0 in
+        let _5 = if gt-u32 plen 0 then vsr-copy-dma (wrapping-add-i64 out 32) (wrapping-add-i64 slot 32) plen else () in
+        let pad-len = wrapping-sub-u32 (align8-u32 plen) plen in
+        let _6 = if gt-u32 pad-len 0 then vsr-zero-dma (wrapping-add-i64 out (u32-to-i64 (wrapping-add-u32 32 plen))) pad-len else () in
+        pack-suffix-entries ring-addr cap (wrapping-add-u64 cur 1) end-op dst (wrapping-add-u32 off step) (wrapping-add-u32 count 1)
+
+-- | Serialize the replica's log suffix up to `op-num` into `rep.rep-scratch-addr`.
+-- Returns serialized payload byte length (`>= 16`).
+#[no-alloc]
+encode-log-suffix: I64 -> U32 -> U64 -> I64 -> [MVar] U32
+encode-log-suffix ring-addr cap op-num dst =
+  if eq-u64 op-num 0 then
+    let _0 = raw-store-u64 dst 0 in
+    let _1 = raw-store-u32 (wrapping-add-i64 dst 8) 0 in
+    let _2 = raw-store-u32 (wrapping-add-i64 dst 12) 0 in
+    16
+  else
+    let cap64 = u32-to-u64 cap in
+    let min-op = if gt-u64 op-num cap64 then wrapping-add-u64 (wrapping-sub-u64 op-num cap64) 1 else 1 in
+    let start-op = find-suffix-start ring-addr cap op-num min-op 0 (wrapping-add-u64 op-num 1) in
+    if gt-u64 start-op op-num then
+      let _0 = raw-store-u64 dst 0 in
+      let _1 = raw-store-u32 (wrapping-add-i64 dst 8) 0 in
+      let _2 = raw-store-u32 (wrapping-add-i64 dst 12) 0 in
+      16
+    else
+      let _0 = raw-store-u64 dst start-op in
+      let _1 = raw-store-u32 (wrapping-add-i64 dst 8) 0 in
+      let _2 = raw-store-u32 (wrapping-add-i64 dst 12) 0 in
+      pack-suffix-entries ring-addr cap start-op op-num dst 16 0
+
+-- | Unpack `rem` packed entries from a wire suffix payload into `dst-ring`.
+#[no-alloc]
+unpack-suffix-entries: I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
+unpack-suffix-entries dst-ring cap payload-addr payload-len off rem ok-mask =
+  if eq-u32 rem 0 then 1
+  else if gt-u32 (wrapping-add-u32 off 32) payload-len then 0
+  else
+    let cur = wrapping-add-i64 payload-addr (u32-to-i64 off) in
+    let eop = raw-load-u64 cur in
+    let ev = raw-load-u64 (wrapping-add-i64 cur 8) in
+    let eh = raw-load-u64 (wrapping-add-i64 cur 16) in
+    let plen = raw-load-u32 (wrapping-add-i64 cur 24) in
+    if na-or (eq-u64 eop 0) (gt-u32 plen vsr-max-op-payload) then 0
+    else
+      let step = wrapping-add-u32 32 (align8-u32 plen) in
+      if gt-u32 (wrapping-add-u32 off step) payload-len then 0
+      else
+        let _w = write-log-slot dst-ring cap eop ev eh plen ok-mask (wrapping-add-i64 cur 32) in
+        unpack-suffix-entries dst-ring cap payload-addr payload-len (wrapping-add-u32 off step) (wrapping-sub-u32 rem 1) ok-mask
+
+-- | Copy active log entries `cur .. end-op` between two flat log rings,
+-- assigning `new-ok-mask` to every copied slot.
+#[no-alloc]
+copy-log-range: I64 -> I64 -> U32 -> U64 -> U64 -> U32 -> [MVar] Unit
+copy-log-range dst-ring src-ring cap cur end-op new-ok-mask =
+  if gt-u64 cur end-op then ()
+  else
+    let s = log-slot-addr src-ring cap cur in
+    let sop = raw-load-u64 s in
+    let _w = (
+      if eq-u64 sop cur then
+        let ev = raw-load-u64 (wrapping-add-i64 s 8) in
+        let eh = raw-load-u64 (wrapping-add-i64 s 16) in
+        let plen = raw-load-u32 (wrapping-add-i64 s 24) in
+        write-log-slot dst-ring cap sop ev eh plen new-ok-mask (wrapping-add-i64 s 32)
+      else ()) in
+    copy-log-range dst-ring src-ring cap (wrapping-add-u64 cur 1) end-op new-ok-mask
+
+-- | Clear stale uncommitted log slots in `(new-op .. old-op]`.
+#[no-alloc]
+truncate-log-above: I64 -> U32 -> U64 -> U64 -> [MVar] Unit
+truncate-log-above ring-addr cap cur old-op =
+  if gt-u64 cur old-op then ()
+  else
+    let slot = log-slot-addr ring-addr cap cur in
+    let _ = raw-store-u64 slot 0 in
+    truncate-log-above ring-addr cap (wrapping-add-u64 cur 1) old-op
+
+-- =========================================================================
+-- 5. Core VSR Protocol Transitions (`#[no-alloc]` Hot Path)
+-- =========================================================================
+
+-- | Return `True` iff `(cand-nv, cand-op)` strictly outranks `(best-nv, best-op)`.
+#[inline(always)]
+#[no-alloc]
+dvc-is-better: U64 -> U64 -> U64 -> U64 -> Bool
+dvc-is-better cand-nv cand-op best-nv best-op =
+  na-or (gt-u64 cand-nv best-nv) (na-and (eq-u64 cand-nv best-nv) (gt-u64 cand-op best-op))
+
+-- | Record this replica's own log as initial `DoViewChange` candidate when
+-- becoming primary candidate for `new-view`.
+#[no-alloc]
+record-self-dvc: VsrReplica -> [MVar] Unit
+record-self-dvc rep =
+  let hdr = rep.rep-hdr-addr in
+  let self-id = vsr-replica-id rep in
+  let self-nv = vsr-replica-normal-view rep in
+  let self-op = vsr-replica-op-num rep in
+  let self-c = vsr-replica-commit-num rep in
+  let cap64 = u32-to-u64 rep.rep-log-cap in
+  let start = if gt-u64 self-op cap64 then wrapping-add-u64 (wrapping-sub-u64 self-op cap64) 1 else 1 in
+  let _cl = clear-log-ring-ops rep.rep-dvc-log-addr 0 rep.rep-log-cap in
+  let _cp = if gt-u64 self-op 0 then copy-log-range rep.rep-dvc-log-addr rep.rep-log-addr rep.rep-log-cap start self-op (vsr-replica-bit self-id) else () in
+  let _0 = raw-store-u32 (wrapping-add-i64 hdr rh-dvc-mask) (vsr-replica-bit self-id) in
+  let _1 = raw-store-u32 (wrapping-add-i64 hdr rh-dvc-best-from) self-id in
+  let _2 = raw-store-u64 (wrapping-add-i64 hdr rh-dvc-best-nv) self-nv in
+  let _3 = raw-store-u64 (wrapping-add-i64 hdr rh-dvc-best-op) self-op in
+  raw-store-u64 (wrapping-add-i64 hdr rh-dvc-best-commit) self-c
+
+-- | Send `StartView` carrying this primary's authoritative log to `dest` (or broadcast if `dest == 0xFFFFFFFF`).
+#[no-alloc]
+emit-start-view: VsrReplica -> U32 -> [MVar] Unit
+emit-start-view rep dest =
+  let v = vsr-replica-view rep in
+  let op = vsr-replica-op-num rep in
+  let c = vsr-replica-commit-num rep in
+  let nv = vsr-replica-normal-view rep in
+  let slen = encode-log-suffix rep.rep-log-addr rep.rep-log-cap op rep.rep-scratch-addr in
+  if eq-u32 dest 0xFFFFFFFF then
+    broadcast-peers rep vsr-kind-start-view v op c nv rep.rep-scratch-addr slen 0
+  else
+    enqueue-msg rep dest vsr-kind-start-view v op c nv rep.rep-scratch-addr slen 0
+
+-- | Send `DoViewChange` carrying this backup's `(normal-view, op-num, commit-num, log)` to `primary(view)`.
+#[no-alloc]
+emit-do-view-change: VsrReplica -> [MVar] Unit
+emit-do-view-change rep =
+  let v = vsr-replica-view rep in
+  let csize = vsr-replica-cluster-size rep in
+  let p = vsr-primary-for-view v csize in
+  let self-id = vsr-replica-id rep in
+  if eq-u32 p self-id then ()
+  else
+    let op = vsr-replica-op-num rep in
+    let c = vsr-replica-commit-num rep in
+    let nv = vsr-replica-normal-view rep in
+    let slen = encode-log-suffix rep.rep-log-addr rep.rep-log-cap op rep.rep-scratch-addr in
+    enqueue-msg rep p vsr-kind-do-view-change v op c nv rep.rep-scratch-addr slen 0
+
+-- | Complete view change on new primary once `popcount(dvc-mask) >= quorum`.
+#[no-alloc]
+maybe-complete-view-change: VsrReplica -> U64 -> [MVar] U32
+maybe-complete-view-change rep now-tick =
+  let hdr = rep.rep-hdr-addr in
+  let st = vsr-replica-status rep in
+  if ne-u8 st vsr-status-view-change then vsr-step-ok
+  else if na-not (vsr-replica-is-primary rep) then vsr-step-ok
+  else
+    let dvc-mask = raw-load-u32 (wrapping-add-i64 hdr rh-dvc-mask) in
+    let quorum = vsr-quorum-size (vsr-replica-cluster-size rep) in
+    if lt-u32 (vsr-popcount-u32 dvc-mask) quorum then vsr-step-ok
+    else
+      let old-op = vsr-replica-op-num rep in
+      let best-op = raw-load-u64 (wrapping-add-i64 hdr rh-dvc-best-op) in
+      let best-c = raw-load-u64 (wrapping-add-i64 hdr rh-dvc-best-commit) in
+      let self-c = vsr-replica-commit-num rep in
+      let max-c = if gt-u64 best-c self-c then best-c else self-c in
+      let final-c = if gt-u64 max-c best-op then best-op else max-c in
+      let self-bit = vsr-replica-bit (vsr-replica-id rep) in
+      let cap64 = u32-to-u64 rep.rep-log-cap in
+      let start = if gt-u64 best-op cap64 then wrapping-add-u64 (wrapping-sub-u64 best-op cap64) 1 else 1 in
+      let _tr = if gt-u64 old-op best-op then truncate-log-above rep.rep-log-addr rep.rep-log-cap (wrapping-add-u64 best-op 1) old-op else () in
+      let _cp = if gt-u64 best-op 0 then copy-log-range rep.rep-log-addr rep.rep-dvc-log-addr rep.rep-log-cap start best-op self-bit else () in
+      let cur-v = vsr-replica-view rep in
+      let _0 = raw-store-u64 (wrapping-add-i64 hdr rh-op-num) best-op in
+      let _1 = raw-store-u64 (wrapping-add-i64 hdr rh-commit-num) final-c in
+      let _2 = raw-store-u64 (wrapping-add-i64 hdr rh-normal-view) cur-v in
+      let _3 = raw-store-u32 (wrapping-add-i64 hdr rh-status) 0 in
+      let _4 = raw-store-u64 (wrapping-add-i64 hdr rh-last-primary-tick) now-tick in
+      let _5 = raw-store-u64 (wrapping-add-i64 hdr rh-last-hb-tick) now-tick in
+      let _sv = emit-start-view rep 0xFFFFFFFF in
+      vsr-step-view-changed
+
+-- | Transition replica into `VsrViewChange` for `new-view` (`> current view`),
+-- preserving `normal-view`, broadcasting `StartViewChange(new-view)`, and
+-- initializing self DVC state if this replica is `primary(new-view)`.
+#[no-alloc]
+enter-view-change: VsrReplica -> U64 -> U32 -> U64 -> [MVar] U32
+enter-view-change rep new-view init-svc-mask now-tick =
+  let hdr = rep.rep-hdr-addr in
+  let self-id = vsr-replica-id rep in
+  let self-bit = vsr-replica-bit self-id in
+  let svc = bit-or-u32 self-bit init-svc-mask in
+  let vc-cnt = raw-load-u64 (wrapping-add-i64 hdr rh-vc-count) in
+  let _0 = raw-store-u32 (wrapping-add-i64 hdr rh-status) 1 in
+  let _1 = raw-store-u64 (wrapping-add-i64 hdr rh-view) new-view in
+  let _2 = raw-store-u32 (wrapping-add-i64 hdr rh-svc-mask) svc in
+  let _3 = raw-store-u32 (wrapping-add-i64 hdr rh-dvc-sent) 0 in
+  let _4 = raw-store-u32 (wrapping-add-i64 hdr rh-dvc-mask) 0 in
+  let _5 = raw-store-u64 (wrapping-add-i64 hdr rh-vc-start-tick) now-tick in
+  let _6 = raw-store-u64 (wrapping-add-i64 hdr rh-last-hb-tick) now-tick in
+  let _7 = raw-store-u64 (wrapping-add-i64 hdr rh-last-primary-tick) now-tick in
+  let _8 = raw-store-u64 (wrapping-add-i64 hdr rh-vc-count) (wrapping-add-u64 vc-cnt 1) in
+  let _dvc = if vsr-replica-is-primary rep then record-self-dvc rep else () in
+  let nv = vsr-replica-normal-view rep in
+  let op = vsr-replica-op-num rep in
+  let c = vsr-replica-commit-num rep in
+  let _bc = broadcast-peers rep vsr-kind-start-view-change new-view op c nv 0 0 0 in
+  let quorum = vsr-quorum-size (vsr-replica-cluster-size rep) in
+  if ge-u32 (vsr-popcount-u32 svc) quorum then
+    let _s = raw-store-u32 (wrapping-add-i64 hdr rh-dvc-sent) 1 in
+    let _e = emit-do-view-change rep in
+    maybe-complete-view-change rep now-tick
+  else vsr-step-view-changed
+
+-- | Submit a client command (`payload-len <= 96` bytes at `payload-addr`) to
+-- this replica (`#[no-alloc]`).
+-- If this replica is `Normal` primary, assigns `op-num + 1`, writes the entry
+-- into the DMA log ring, broadcasts `Prepare` to all peers, and returns the
+-- assigned `op` (`> 0`). Otherwise returns `0`.
+#[no-alloc]
+vsr-replica-on-client-op: VsrReplica -> I64 -> U32 -> [MVar] U64
+vsr-replica-on-client-op rep payload-addr payload-len =
+  if na-not (vsr-replica-is-valid rep) then 0
+  else if ne-u8 (vsr-replica-status rep) vsr-status-normal then 0
+  else if na-not (vsr-replica-is-primary rep) then 0
+  else if gt-u32 payload-len vsr-max-op-payload then 0
+  else
+    let hdr = rep.rep-hdr-addr in
+    let self-id = vsr-replica-id rep in
+    let csize = vsr-replica-cluster-size rep in
+    let v = vsr-replica-view rep in
+    let nv = vsr-replica-normal-view rep in
+    let new-op = wrapping-add-u64 (vsr-replica-op-num rep) 1 in
+    let cur-c = vsr-replica-commit-num rep in
+    let h = vsr-payload-hash-raw payload-addr payload-len in
+    let _w = write-log-slot rep.rep-log-addr rep.rep-log-cap new-op v h payload-len (vsr-replica-bit self-id) payload-addr in
+    let _o = raw-store-u64 (wrapping-add-i64 hdr rh-op-num) new-op in
+    if eq-u32 csize 1 then
+      let _c = raw-store-u64 (wrapping-add-i64 hdr rh-commit-num) new-op in
+      new-op
+    else
+      let _bc = broadcast-peers rep vsr-kind-prepare v new-op cur-c nv payload-addr payload-len h in
+      new-op
+
+-- | Advance `commit-num` monotonically up to `min(target-c, op-num)`.
+#[inline(always)]
+#[no-alloc]
+advance-commit-clamped: VsrReplica -> U64 -> [MVar] Unit
+advance-commit-clamped rep target-c =
+  let hdr = rep.rep-hdr-addr in
+  let cur-c = vsr-replica-commit-num rep in
+  let op = vsr-replica-op-num rep in
+  let clamped = if gt-u64 target-c op then op else target-c in
+  if gt-u64 clamped cur-c then raw-store-u64 (wrapping-add-i64 hdr rh-commit-num) clamped
+  else ()
+
+-- | Emit a `RequestPrepare(view, missing-op)` gap-repair request to `primary`.
+#[inline(always)]
+#[no-alloc]
+emit-request-prepare: VsrReplica -> U32 -> U64 -> U64 -> [MVar] Unit
+emit-request-prepare rep dest v missing-op =
+  let hdr = rep.rep-hdr-addr in
+  let rc = raw-load-u64 (wrapping-add-i64 hdr rh-repair-reqs) in
+  let _0 = raw-store-u64 (wrapping-add-i64 hdr rh-repair-reqs) (wrapping-add-u64 rc 1) in
+  enqueue-msg rep dest vsr-kind-request-prepare v missing-op (vsr-replica-commit-num rep) (vsr-replica-normal-view rep) 0 0 0
+
+-- | Emit a `Recovery` catch-up request to `dest` (so primary responds with `StartView`).
+#[inline(always)]
+#[no-alloc]
+emit-recovery-to: VsrReplica -> U32 -> U64 -> [MVar] Unit
+emit-recovery-to rep dest target-view =
+  enqueue-msg rep dest vsr-kind-recovery (vsr-replica-view rep) (vsr-replica-op-num rep) (vsr-replica-commit-num rep) (vsr-replica-normal-view rep) 0 0 target-view
+
+-- | Put replica into `VsrRecovering` status and broadcast `Recovery` to all peers (`#[no-alloc]`).
+#[no-alloc]
+vsr-replica-enter-recovering: VsrReplica -> U64 -> [MVar] Unit
+vsr-replica-enter-recovering rep now-tick =
+  let hdr = rep.rep-hdr-addr in
+  let _0 = raw-store-u32 (wrapping-add-i64 hdr rh-status) 2 in
+  let _1 = raw-store-u64 (wrapping-add-i64 hdr rh-last-hb-tick) now-tick in
+  broadcast-peers rep vsr-kind-recovery (vsr-replica-view rep) (vsr-replica-op-num rep) (vsr-replica-commit-num rep) (vsr-replica-normal-view rep) 0 0 0
+
+-- | Handle inbound `Prepare` on a backup.
+#[no-alloc]
+handle-prepare: VsrReplica -> VsrHeader -> I64 -> U64 -> [MVar] U32
+handle-prepare rep mh payload-addr now-tick =
+  let hdr = rep.rep-hdr-addr in
+  let self-id = vsr-replica-id rep in
+  let csize = vsr-replica-cluster-size rep in
+  let src = mh.vsr-replica-id in
+  let expected-p = vsr-primary-for-view mh.vsr-view csize in
+  if na-or (eq-u32 src self-id) (ne-u32 src expected-p) then vsr-step-ignored
+  else
+    let cur-v = vsr-replica-view rep in
+    if lt-u64 mh.vsr-view cur-v then vsr-step-ignored
+    else if na-or (gt-u64 mh.vsr-view cur-v) (ne-u8 (vsr-replica-status rep) vsr-status-normal) then
+      let _r = emit-recovery-to rep src mh.vsr-view in
+      vsr-step-ok
+    else if gt-u32 mh.vsr-payload-len vsr-max-op-payload then vsr-step-bad-msg
+    else
+      let _t = raw-store-u64 (wrapping-add-i64 hdr rh-last-primary-tick) now-tick in
+      let _ac0 = advance-commit-clamped rep mh.vsr-commit in
+      let cur-op = vsr-replica-op-num rep in
+      let expect-op = wrapping-add-u64 cur-op 1 in
+      if eq-u64 mh.vsr-op expect-op then
+        let h = vsr-payload-hash-raw payload-addr mh.vsr-payload-len in
+        let _w = write-log-slot rep.rep-log-addr rep.rep-log-cap mh.vsr-op mh.vsr-view h mh.vsr-payload-len 0 payload-addr in
+        let _o = raw-store-u64 (wrapping-add-i64 hdr rh-op-num) mh.vsr-op in
+        let _ac1 = advance-commit-clamped rep mh.vsr-commit in
+        let _ok = enqueue-msg rep src vsr-kind-prepare-ok cur-v mh.vsr-op (vsr-replica-commit-num rep) (vsr-replica-normal-view rep) 0 0 0 in
+        vsr-step-ok
+      else if le-u64 mh.vsr-op cur-op then
+        let _ok = enqueue-msg rep src vsr-kind-prepare-ok cur-v cur-op (vsr-replica-commit-num rep) (vsr-replica-normal-view rep) 0 0 0 in
+        vsr-step-ok
+      else
+        let _rp = emit-request-prepare rep src cur-v expect-op in
+        vsr-step-ok
+
+-- | Mark `PrepareOk` from `src-bit` across `[cur .. end-op]` and return highest
+-- contiguous op reaching `quorum`.
+#[no-alloc]
+mark-prepare-ok-loop: VsrReplica -> U64 -> U64 -> U32 -> U32 -> U64 -> [MVar] U64
+mark-prepare-ok-loop rep cur end-op src-bit quorum best-commit =
+  if gt-u64 cur end-op then best-commit
+  else
+    let slot = log-slot-addr rep.rep-log-addr rep.rep-log-cap cur in
+    let sop = raw-load-u64 slot in
+    if ne-u64 sop cur then best-commit
+    else
+      let old-m = raw-load-u32 (wrapping-add-i64 slot 28) in
+      let new-m = bit-or-u32 old-m src-bit in
+      let _u = raw-store-u32 (wrapping-add-i64 slot 28) new-m in
+      let next-best = if ge-u32 (vsr-popcount-u32 new-m) quorum then cur else best-commit in
+      mark-prepare-ok-loop rep (wrapping-add-u64 cur 1) end-op src-bit quorum next-best
+
+-- | Handle inbound `PrepareOk` on primary, advancing `commit-num` on quorum.
+#[no-alloc]
+handle-prepare-ok: VsrReplica -> VsrHeader -> [MVar] U32
+handle-prepare-ok rep mh =
+  let hdr = rep.rep-hdr-addr in
+  let csize = vsr-replica-cluster-size rep in
+  if ne-u8 (vsr-replica-status rep) vsr-status-normal then vsr-step-ignored
+  else if na-not (vsr-replica-is-primary rep) then vsr-step-ignored
+  else if ne-u64 mh.vsr-view (vsr-replica-view rep) then vsr-step-ignored
+  else if ge-u32 mh.vsr-replica-id csize then vsr-step-ignored
+  else
+    let cur-c = vsr-replica-commit-num rep in
+    let cur-op = vsr-replica-op-num rep in
+    let lim = if gt-u64 mh.vsr-op cur-op then cur-op else mh.vsr-op in
+    if le-u64 lim cur-c then vsr-step-ok
+    else
+      let quorum = vsr-quorum-size csize in
+      let new-c = mark-prepare-ok-loop rep (wrapping-add-u64 cur-c 1) lim (vsr-replica-bit mh.vsr-replica-id) quorum cur-c in
+      if gt-u64 new-c cur-c then
+        let _c = raw-store-u64 (wrapping-add-i64 hdr rh-commit-num) new-c in
+        let _bc = broadcast-peers rep vsr-kind-commit (vsr-replica-view rep) cur-op new-c (vsr-replica-normal-view rep) 0 0 0 in
+        vsr-step-ok
+      else vsr-step-ok
+
+-- | Handle inbound `Commit` heartbeat/watermark from primary.
+#[no-alloc]
+handle-commit: VsrReplica -> VsrHeader -> U64 -> [MVar] U32
+handle-commit rep mh now-tick =
+  let hdr = rep.rep-hdr-addr in
+  let csize = vsr-replica-cluster-size rep in
+  let src = mh.vsr-replica-id in
+  if na-or (eq-u32 src (vsr-replica-id rep)) (ne-u32 src (vsr-primary-for-view mh.vsr-view csize)) then vsr-step-ignored
+  else
+    let cur-v = vsr-replica-view rep in
+    if lt-u64 mh.vsr-view cur-v then vsr-step-ignored
+    else if na-or (gt-u64 mh.vsr-view cur-v) (ne-u8 (vsr-replica-status rep) vsr-status-normal) then
+      let _r = emit-recovery-to rep src mh.vsr-view in
+      vsr-step-ok
+    else
+      let _t = raw-store-u64 (wrapping-add-i64 hdr rh-last-primary-tick) now-tick in
+      let _ac = advance-commit-clamped rep mh.vsr-commit in
+      let cur-op = vsr-replica-op-num rep in
+      let need-repair = na-or (gt-u64 mh.vsr-commit cur-op) (gt-u64 mh.vsr-op cur-op) in
+      let _rp = if need-repair then emit-request-prepare rep src cur-v (wrapping-add-u64 cur-op 1) else () in
+      vsr-step-ok
+
+-- | Handle inbound `RequestPrepare` gap-repair request on primary.
+#[no-alloc]
+handle-request-prepare: VsrReplica -> VsrHeader -> [MVar] U32
+handle-request-prepare rep mh =
+  if ne-u8 (vsr-replica-status rep) vsr-status-normal then vsr-step-ignored
+  else if na-not (vsr-replica-is-primary rep) then vsr-step-ignored
+  else if ne-u64 mh.vsr-view (vsr-replica-view rep) then vsr-step-ignored
+  else if na-or (eq-u64 mh.vsr-op 0) (gt-u64 mh.vsr-op (vsr-replica-op-num rep)) then vsr-step-ignored
+  else
+    let slot = log-slot-addr rep.rep-log-addr rep.rep-log-cap mh.vsr-op in
+    let sop = raw-load-u64 slot in
+    if ne-u64 sop mh.vsr-op then vsr-step-ignored
+    else
+      let eh = raw-load-u64 (wrapping-add-i64 slot 16) in
+      let plen = raw-load-u32 (wrapping-add-i64 slot 24) in
+      let _s = enqueue-msg rep mh.vsr-replica-id vsr-kind-prepare (vsr-replica-view rep) sop (vsr-replica-commit-num rep) (vsr-replica-normal-view rep) (wrapping-add-i64 slot 32) plen eh in
+      vsr-step-ok
+
+-- | Handle inbound `StartViewChange(v)`.
+#[no-alloc]
+handle-start-view-change: VsrReplica -> VsrHeader -> U64 -> [MVar] U32
+handle-start-view-change rep mh now-tick =
+  let hdr = rep.rep-hdr-addr in
+  let csize = vsr-replica-cluster-size rep in
+  let src = mh.vsr-replica-id in
+  if ge-u32 src csize then vsr-step-ignored
+  else
+    let cur-v = vsr-replica-view rep in
+    let st = vsr-replica-status rep in
+    if lt-u64 mh.vsr-view cur-v then
+      let _sv = if na-and (eq-u8 st vsr-status-normal) (vsr-replica-is-primary rep) then emit-start-view rep src else () in
+      vsr-step-ignored
+    else if gt-u64 mh.vsr-view cur-v then
+      enter-view-change rep mh.vsr-view (vsr-replica-bit src) now-tick
+    else if na-and (eq-u8 st vsr-status-normal) (vsr-replica-is-primary rep) then
+      let _sv = emit-start-view rep src in
+      vsr-step-ok
+    else if ne-u8 st vsr-status-view-change then vsr-step-ignored
+    else
+      let old-svc = raw-load-u32 (wrapping-add-i64 hdr rh-svc-mask) in
+      let new-svc = bit-or-u32 old-svc (vsr-replica-bit src) in
+      let _u = raw-store-u32 (wrapping-add-i64 hdr rh-svc-mask) new-svc in
+      let sent = raw-load-u32 (wrapping-add-i64 hdr rh-dvc-sent) in
+      let quorum = vsr-quorum-size csize in
+      if na-and (eq-u32 sent 0) (ge-u32 (vsr-popcount-u32 new-svc) quorum) then
+        let _s = raw-store-u32 (wrapping-add-i64 hdr rh-dvc-sent) 1 in
+        let _e = emit-do-view-change rep in
+        maybe-complete-view-change rep now-tick
+      else vsr-step-ok
+
+-- | Handle inbound `DoViewChange(v, op, commit, normal-view, suffix)` on new primary.
+#[no-alloc]
+handle-do-view-change: VsrReplica -> VsrHeader -> I64 -> U64 -> [MVar] U32
+handle-do-view-change rep mh payload-addr now-tick =
+  let hdr = rep.rep-hdr-addr in
+  let csize = vsr-replica-cluster-size rep in
+  let src = mh.vsr-replica-id in
+  if na-or (ge-u32 src csize) (lt-u32 mh.vsr-payload-len 16) then vsr-step-bad-msg
+  else
+    let cur-v = vsr-replica-view rep in
+    if lt-u64 mh.vsr-view cur-v then
+      let _sv = if na-and (eq-u8 (vsr-replica-status rep) vsr-status-normal) (vsr-replica-is-primary rep) then emit-start-view rep src else () in
+      vsr-step-ignored
+    else
+      let _adv = if gt-u64 mh.vsr-view cur-v then enter-view-change rep mh.vsr-view (vsr-replica-bit src) now-tick else vsr-step-ok in
+      let st = vsr-replica-status rep in
+      if na-and (eq-u8 st vsr-status-normal) (vsr-replica-is-primary rep) then
+        let _sv = emit-start-view rep src in
+        vsr-step-ok
+      else if na-or (ne-u8 st vsr-status-view-change) (na-not (vsr-replica-is-primary rep)) then vsr-step-ignored
+      else
+        let old-mask = raw-load-u32 (wrapping-add-i64 hdr rh-dvc-mask) in
+        let new-mask = bit-or-u32 old-mask (vsr-replica-bit src) in
+        let _m = raw-store-u32 (wrapping-add-i64 hdr rh-dvc-mask) new-mask in
+        let best-c = raw-load-u64 (wrapping-add-i64 hdr rh-dvc-best-commit) in
+        let _bc = if gt-u64 mh.vsr-commit best-c then raw-store-u64 (wrapping-add-i64 hdr rh-dvc-best-commit) mh.vsr-commit else () in
+        let best-nv = raw-load-u64 (wrapping-add-i64 hdr rh-dvc-best-nv) in
+        let best-op = raw-load-u64 (wrapping-add-i64 hdr rh-dvc-best-op) in
+        let better = na-or (eq-u32 old-mask 0) (dvc-is-better mh.vsr-normal-view mh.vsr-op best-nv best-op) in
+        let _win = (
+          if better then
+            let s-start = raw-load-u64 payload-addr in
+            let s-cnt = raw-load-u32 (wrapping-add-i64 payload-addr 8) in
+            let self-bit = vsr-replica-bit (vsr-replica-id rep) in
+            let _cl = if le-u64 s-start 1 then clear-log-ring-ops rep.rep-dvc-log-addr 0 rep.rep-log-cap else () in
+            let _unp = if gt-u32 s-cnt 0 then unpack-suffix-entries rep.rep-dvc-log-addr rep.rep-log-cap payload-addr mh.vsr-payload-len 16 s-cnt self-bit else 1 in
+            let _0 = raw-store-u64 (wrapping-add-i64 hdr rh-dvc-best-nv) mh.vsr-normal-view in
+            let _1 = raw-store-u64 (wrapping-add-i64 hdr rh-dvc-best-op) mh.vsr-op in
+            raw-store-u32 (wrapping-add-i64 hdr rh-dvc-best-from) src
+          else ()) in
+        maybe-complete-view-change rep now-tick
+
+-- | Handle inbound `StartView(v, op, commit, normal-view, suffix)` on backups.
+#[no-alloc]
+handle-start-view: VsrReplica -> VsrHeader -> I64 -> U64 -> [MVar] U32
+handle-start-view rep mh payload-addr now-tick =
+  let hdr = rep.rep-hdr-addr in
+  let self-id = vsr-replica-id rep in
+  let csize = vsr-replica-cluster-size rep in
+  let src = mh.vsr-replica-id in
+  if na-or (eq-u32 src self-id) (ne-u32 src (vsr-primary-for-view mh.vsr-view csize)) then vsr-step-ignored
+  else if lt-u32 mh.vsr-payload-len 16 then vsr-step-bad-msg
+  else
+    let cur-v = vsr-replica-view rep in
+    let st = vsr-replica-status rep in
+    if lt-u64 mh.vsr-view cur-v then vsr-step-ignored
+    else if na-and (eq-u64 mh.vsr-view cur-v) (eq-u8 st vsr-status-normal) then vsr-step-ignored
+    else
+      let old-op = vsr-replica-op-num rep in
+      let old-c = vsr-replica-commit-num rep in
+      let s-start = raw-load-u64 payload-addr in
+      let s-cnt = raw-load-u32 (wrapping-add-i64 payload-addr 8) in
+      let new-op = (
+        if eq-u64 mh.vsr-op 0 then
+          let _tr = if gt-u64 old-op 0 then truncate-log-above rep.rep-log-addr rep.rep-log-cap 1 old-op else () in
+          0
+        else if na-and (gt-u32 s-cnt 0) (le-u64 s-start (wrapping-add-u64 old-op 1)) then
+          let _tr = if gt-u64 old-op mh.vsr-op then truncate-log-above rep.rep-log-addr rep.rep-log-cap (wrapping-add-u64 mh.vsr-op 1) old-op else () in
+          let _unp = unpack-suffix-entries rep.rep-log-addr rep.rep-log-cap payload-addr mh.vsr-payload-len 16 s-cnt 0 in
+          mh.vsr-op
+        else
+          -- Suffix starts past our local prefix: truncate divergent uncommitted tail and repair!
+          let safe-op = if gt-u64 old-op old-c then old-c else old-op in
+          let _tr = if gt-u64 old-op safe-op then truncate-log-above rep.rep-log-addr rep.rep-log-cap (wrapping-add-u64 safe-op 1) old-op else () in
+          safe-op) in
+      let _0 = raw-store-u64 (wrapping-add-i64 hdr rh-view) mh.vsr-view in
+      let _1 = raw-store-u64 (wrapping-add-i64 hdr rh-normal-view) mh.vsr-view in
+      let _2 = raw-store-u32 (wrapping-add-i64 hdr rh-status) 0 in
+      let _3 = raw-store-u64 (wrapping-add-i64 hdr rh-op-num) new-op in
+      let _4 = raw-store-u64 (wrapping-add-i64 hdr rh-last-primary-tick) now-tick in
+      let _5 = raw-store-u32 (wrapping-add-i64 hdr rh-svc-mask) 0 in
+      let _6 = raw-store-u32 (wrapping-add-i64 hdr rh-dvc-sent) 0 in
+      let _7 = raw-store-u32 (wrapping-add-i64 hdr rh-dvc-mask) 0 in
+      let _ac = advance-commit-clamped rep mh.vsr-commit in
+      let _reply = (
+        if lt-u64 new-op mh.vsr-op then
+          emit-request-prepare rep src mh.vsr-view (wrapping-add-u64 new-op 1)
+        else if gt-u64 new-op 0 then
+          enqueue-msg rep src vsr-kind-prepare-ok mh.vsr-view new-op (vsr-replica-commit-num rep) mh.vsr-view 0 0 0
+        else ()) in
+      vsr-step-view-changed
+
+-- | Handle inbound `Recovery` catch-up request: if `Normal` primary, send `StartView`.
+#[no-alloc]
+handle-recovery: VsrReplica -> VsrHeader -> [MVar] U32
+handle-recovery rep mh =
+  let src = mh.vsr-replica-id in
+  if ge-u32 src (vsr-replica-cluster-size rep) then vsr-step-ignored
+  else if na-and (eq-u8 (vsr-replica-status rep) vsr-status-normal) (vsr-replica-is-primary rep) then
+    let _sv = emit-start-view rep src in
+    vsr-step-ok
+  else vsr-step-ignored
+
+-- | Handle inbound `Ping` from current primary to refresh liveness timer.
+#[no-alloc]
+handle-ping: VsrReplica -> VsrHeader -> U64 -> [MVar] U32
+handle-ping rep mh now-tick =
+  let hdr = rep.rep-hdr-addr in
+  let csize = vsr-replica-cluster-size rep in
+  if na-and (eq-u8 (vsr-replica-status rep) vsr-status-normal)
+     (na-and (eq-u64 mh.vsr-view (vsr-replica-view rep)) (eq-u32 mh.vsr-replica-id (vsr-primary-for-view mh.vsr-view csize))) then
+    let _t = raw-store-u64 (wrapping-add-i64 hdr rh-last-primary-tick) now-tick in
+    vsr-step-ok
+  else vsr-step-ignored
+
+-- | Process one inbound CRC32C-authenticated VSR wire frame at `msg-addr`
+-- (`msg-len` bytes) at logical clock `now-tick` (`#[no-alloc]`).
+-- Rejects truncated, bad-magic, bad-version, bad-kind, or CRC32C-tampered
+-- packets with `vsr-step-bad-msg`.
+#[no-alloc]
+vsr-replica-on-msg: VsrReplica -> I64 -> U32 -> U64 -> [MVar] U32
+vsr-replica-on-msg rep msg-addr msg-len now-tick =
+  if na-not (vsr-replica-is-valid rep) then vsr-step-bad-msg
+  else
+    let hdr = rep.rep-hdr-addr in
+    let _ct = raw-store-u64 (wrapping-add-i64 hdr rh-cur-tick) now-tick in
+    let st = vsr-validate-msg-raw msg-addr msg-len in
+    if ne-u32 st vsr-decode-ok then
+      let bc = raw-load-u64 (wrapping-add-i64 hdr rh-bad-crc) in
+      let _u = raw-store-u64 (wrapping-add-i64 hdr rh-bad-crc) (wrapping-add-u64 bc 1) in
+      vsr-step-bad-msg
+    else
+      let mh = vsr-decode-header-raw msg-addr in
+      if ne-u32 mh.vsr-cluster-id (vsr-replica-cluster-id rep) then vsr-step-ignored
+      else
+        let rx = raw-load-u64 (wrapping-add-i64 hdr rh-msgs-rx) in
+        let _ur = raw-store-u64 (wrapping-add-i64 hdr rh-msgs-rx) (wrapping-add-u64 rx 1) in
+        let paddr = wrapping-add-i64 msg-addr 64 in
+        let k = mh.vsr-kind in
+        if eq-u8 k vsr-kind-prepare then handle-prepare rep mh paddr now-tick
+        else if eq-u8 k vsr-kind-prepare-ok then handle-prepare-ok rep mh
+        else if eq-u8 k vsr-kind-commit then handle-commit rep mh now-tick
+        else if eq-u8 k vsr-kind-start-view-change then handle-start-view-change rep mh now-tick
+        else if eq-u8 k vsr-kind-do-view-change then handle-do-view-change rep mh paddr now-tick
+        else if eq-u8 k vsr-kind-start-view then handle-start-view rep mh paddr now-tick
+        else if eq-u8 k vsr-kind-request-prepare then handle-request-prepare rep mh
+        else if eq-u8 k vsr-kind-recovery then handle-recovery rep mh
+        else if eq-u8 k vsr-kind-ping then handle-ping rep mh now-tick
+        else vsr-step-ignored
+
+-- | Retransmit up to `lim` uncommitted `Prepare` entries `(cur .. end-op]` to peers.
+#[no-alloc]
+retransmit-uncommitted: VsrReplica -> U64 -> U64 -> U32 -> [MVar] Unit
+retransmit-uncommitted rep cur end-op lim =
+  if na-or (gt-u64 cur end-op) (eq-u32 lim 0) then ()
+  else
+    let slot = log-slot-addr rep.rep-log-addr rep.rep-log-cap cur in
+    let sop = raw-load-u64 slot in
+    let _s = (
+      if eq-u64 sop cur then
+        let eh = raw-load-u64 (wrapping-add-i64 slot 16) in
+        let plen = raw-load-u32 (wrapping-add-i64 slot 24) in
+        broadcast-peers rep vsr-kind-prepare (vsr-replica-view rep) sop (vsr-replica-commit-num rep) (vsr-replica-normal-view rep) (wrapping-add-i64 slot 32) plen eh
+      else ()) in
+    retransmit-uncommitted rep (wrapping-add-u64 cur 1) end-op (wrapping-sub-u32 lim 1)
+
+-- | Advance replica timers at logical clock `now-tick` (`#[no-alloc]`):
+--   * `Normal` primary: emits periodic `Commit` heartbeats or retransmits
+--     uncommitted `Prepare` entries.
+--   * `Normal` backup: initiates `StartViewChange(view + 1)` if primary
+--     silence reaches `election-timeout`.
+--   * `ViewChange`: escalates to `view + 1` after `vc-timeout`, or rebroadcasts
+--     `StartViewChange` / `DoViewChange` every `heartbeat-interval`.
+--   * `Recovering`: rebroadcasts `Recovery` every `heartbeat-interval`.
+#[no-alloc]
+vsr-replica-on-tick: VsrReplica -> U64 -> [MVar] U32
+vsr-replica-on-tick rep now-tick =
+  if na-not (vsr-replica-is-valid rep) then vsr-step-bad-msg
+  else
+    let hdr = rep.rep-hdr-addr in
+    let _ct = raw-store-u64 (wrapping-add-i64 hdr rh-cur-tick) now-tick in
+    let st = vsr-replica-status rep in
+    let hb-int = raw-load-u64 (wrapping-add-i64 hdr rh-hb-interval) in
+    let last-hb = raw-load-u64 (wrapping-add-i64 hdr rh-last-hb-tick) in
+    if eq-u8 st vsr-status-normal then
+      if vsr-replica-is-primary rep then
+        if ge-u64 (saturating-sub-u64 now-tick last-hb) hb-int then
+          let _u = raw-store-u64 (wrapping-add-i64 hdr rh-last-hb-tick) now-tick in
+          let op = vsr-replica-op-num rep in
+          let c = vsr-replica-commit-num rep in
+          let _tx = (
+            if gt-u64 op c then retransmit-uncommitted rep (wrapping-add-u64 c 1) op 4
+            else broadcast-peers rep vsr-kind-commit (vsr-replica-view rep) op c (vsr-replica-normal-view rep) 0 0 0) in
+          vsr-step-ok
+        else vsr-step-ok
+      else
+        let last-p = raw-load-u64 (wrapping-add-i64 hdr rh-last-primary-tick) in
+        let elec-to = raw-load-u64 (wrapping-add-i64 hdr rh-election-timeout) in
+        if ge-u64 (saturating-sub-u64 now-tick last-p) elec-to then
+          enter-view-change rep (wrapping-add-u64 (vsr-replica-view rep) 1) 0 now-tick
+        else vsr-step-ok
+    else if eq-u8 st vsr-status-view-change then
+      let vc-start = raw-load-u64 (wrapping-add-i64 hdr rh-vc-start-tick) in
+      let vc-to = raw-load-u64 (wrapping-add-i64 hdr rh-vc-timeout) in
+      if ge-u64 (saturating-sub-u64 now-tick vc-start) vc-to then
+        enter-view-change rep (wrapping-add-u64 (vsr-replica-view rep) 1) 0 now-tick
+      else if ge-u64 (saturating-sub-u64 now-tick last-hb) hb-int then
+        let _u = raw-store-u64 (wrapping-add-i64 hdr rh-last-hb-tick) now-tick in
+        let v = vsr-replica-view rep in
+        let _svc = broadcast-peers rep vsr-kind-start-view-change v (vsr-replica-op-num rep) (vsr-replica-commit-num rep) (vsr-replica-normal-view rep) 0 0 0 in
+        let _dvc = if eq-u32 (raw-load-u32 (wrapping-add-i64 hdr rh-dvc-sent)) 1 then emit-do-view-change rep else () in
+        vsr-step-ok
+      else vsr-step-ok
+    else
+      if ge-u64 (saturating-sub-u64 now-tick last-hb) hb-int then
+        let _u = raw-store-u64 (wrapping-add-i64 hdr rh-last-hb-tick) now-tick in
+        let _rec = broadcast-peers rep vsr-kind-recovery (vsr-replica-view rep) (vsr-replica-op-num rep) (vsr-replica-commit-num rep) (vsr-replica-normal-view rep) 0 0 0 in
+        vsr-step-ok
+      else vsr-step-ok
+
+-- =========================================================================
+-- 6. Store.Wal.Engine Durability & Crash Recovery Bridge
+-- =========================================================================
+
+-- | Persist log entry `op` from `rep` into a 4 KiB-aligned `Store.Wal.Engine`
+-- (`wal-append-dma` + `wal-group-commit`) so it survives power-loss crashes.
+-- Returns `Ok durable-lsn` on success.
+vsr-replica-persist-op: forall (r: Region). WalDiskOps r -> WalEngine -> VsrReplica -> U64 -> [IO, IO r, MVar, Mut r] Result IoError U64
+vsr-replica-persist-op ops wal-eng rep op =
+  if eq-u64 op 0 || not (vsr-replica-is-valid rep) then id-res (Err IoOther)
+  else
+    let slot = log-slot-addr rep.rep-log-addr rep.rep-log-cap op in
+    let sop = raw-load-u64 slot in
+    if ne-u64 sop op then id-res (Err IoOther)
+    else
+      let ev = raw-load-u64 (wrapping-add-i64 slot 8) in
+      let eh = raw-load-u64 (wrapping-add-i64 slot 16) in
+      let plen = raw-load-u32 (wrapping-add-i64 slot 24) in
+      let scr = rep.rep-scratch-addr in
+      let _0 = raw-store-u64 scr ev in
+      let _1 = raw-store-u64 (wrapping-add-i64 scr 8) sop in
+      let _2 = raw-store-u64 (wrapping-add-i64 scr 16) (vsr-replica-commit-num rep) in
+      let _3 = raw-store-u64 (wrapping-add-i64 scr 24) eh in
+      let _4 = if gt-u32 plen 0 then vsr-copy-dma (wrapping-add-i64 scr 32) (wrapping-add-i64 slot 32) plen else () in
+      let lsn = wal-append-dma wal-eng wal-flag-data scr (wrapping-add-u32 32 plen) in
+      if eq-u64 lsn 0 then id-res (Err IoNoMem)
+      else wal-group-commit ops wal-eng
+
+-- | Recover a crashed `VsrReplica`'s durable log entries, view, `normal-view`,
+-- `op-num`, and `commit-num` from `Store.Wal.Engine` segment `fd`, discarding
+-- any torn tail blocks via CRC32C hash-chain validation.
+vsr-replica-recover-from-wal: forall (r: Region). WalDiskOps r -> WalEngine -> Fd -> VsrReplica -> [IO, IO r, MVar, Mut r] Result IoError WalRecoveryReport
+vsr-replica-recover-from-wal ops wal-eng fd rep =
+  let _reset = vsr-replica-reset rep in
+  let hdr = rep.rep-hdr-addr in
+  wal-recover-with ops wal-eng fd (\wh paddr ->
+    if ge-u32 wh.wal-payload-len 32 then
+      let ev = raw-load-u64 paddr in
+      let eop = raw-load-u64 (wrapping-add-i64 paddr 8) in
+      let ec = raw-load-u64 (wrapping-add-i64 paddr 16) in
+      let eh = raw-load-u64 (wrapping-add-i64 paddr 24) in
+      let plen = wrapping-sub-u32 wh.wal-payload-len 32 in
+      if gt-u64 eop 0 && le-u32 plen vsr-max-op-payload then
+        let _w = write-log-slot rep.rep-log-addr rep.rep-log-cap eop ev eh plen 0 (wrapping-add-i64 paddr 32) in
+        let _u0 = if gt-u64 eop (vsr-replica-op-num rep) then raw-store-u64 (wrapping-add-i64 hdr rh-op-num) eop else () in
+        let _u1 = if gt-u64 ev (vsr-replica-view rep) then raw-store-u64 (wrapping-add-i64 hdr rh-view) ev else () in
+        let _u2 = if gt-u64 ev (vsr-replica-normal-view rep) then raw-store-u64 (wrapping-add-i64 hdr rh-normal-view) ev else () in
+        advance-commit-clamped rep ec
+      else ()
+    else ())

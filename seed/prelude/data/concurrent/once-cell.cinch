@@ -1,0 +1,73 @@
+-- | Data.Concurrent.OnceCell: a thread-safe, write-once cell with single-compute
+-- deduplication across concurrent tasks.
+--
+-- State transitions (`Empty -> Computing -> Ready`) are governed by
+-- `Data.Concurrent.OnceCell.Kernel` (proved via `by bv_decide`). When multiple
+-- tasks race on `once-cell-get-or-init`, exactly one wins the atomic CAS from
+-- `once-empty` to `once-computing`, evaluates the initializer, and publishes
+-- the value into the backing `MVar` (waking every parked waiter via `park.rs`).
+
+import data/bool
+import data/option
+import data/concurrent/once-cell/kernel
+import effect/concurrent/atomic (AtomicU64, MemoryOrder, Acquire, Release, AcqRel, atomic-u64-new, atomic-u64-load, atomic-u64-store, atomic-u64-cas)
+import effect/concurrent/mvar (MVar, mvar-new, mvar-new-empty, mvar-put, mvar-read, mvar-try-read)
+
+export OnceCell
+export once-cell-new, once-cell-new-full
+export once-cell-is-initialized, once-cell-get, once-cell-set, once-cell-get-or-init
+
+-- | A shared write-once cell. Constructors are private; sharing across tasks
+-- requires `a` to be `Share`.
+data OnceCell a
+  | MkOnceCell: AtomicU64 -> MVar a -> OnceCell a
+
+-- | Allocate an empty `OnceCell`.
+once-cell-new: forall a. [MVar] OnceCell a
+once-cell-new u =
+  let st = atomic-u64-new once-empty in
+  let slot = mvar-new-empty () in
+  MkOnceCell st slot
+
+-- | Allocate an already-initialized `OnceCell` holding `value`.
+once-cell-new-full: forall a. a -> [MVar] OnceCell a
+once-cell-new-full value =
+  let st = atomic-u64-new once-ready in
+  let slot = mvar-new value in
+  MkOnceCell st slot
+
+-- | Non-blocking check whether the cell has finished initializing.
+once-cell-is-initialized: forall a. OnceCell a -> [MVar] Bool
+once-cell-is-initialized (MkOnceCell st slot) =
+  once-kernel-is-ready (atomic-u64-load st Acquire)
+
+-- | Non-blocking read: returns `Some value` if initialized, else `None`.
+once-cell-get: forall a. OnceCell a -> [MVar] Option a
+once-cell-get (MkOnceCell st slot) =
+  if once-kernel-is-ready (atomic-u64-load st Acquire) then mvar-try-read slot
+  else None
+
+-- | Attempt to initialize the cell with `value`. Returns `True` if this call
+-- won initialization, or `False` if another task already claimed or filled it.
+once-cell-set: forall a. OnceCell a -> a -> [MVar, Diverge] Bool
+once-cell-set (MkOnceCell st slot) value =
+  let claimed = atomic-u64-cas st once-empty once-computing AcqRel Acquire in
+  if claimed then
+    case mvar-put slot value of
+      _ -> case atomic-u64-store st once-ready Release of
+        _ -> True
+  else False
+
+-- | Return the initialized value, computing `init ()` at most once across all
+-- concurrent callers. Racing callers park via `MVar` until initialization
+-- completes and receive the same shared value.
+once-cell-get-or-init: forall a. OnceCell a -> ( [MVar, Diverge] a) -> [MVar, Diverge] a
+once-cell-get-or-init (MkOnceCell st slot) init =
+  let cur = atomic-u64-load st Acquire in
+  if once-kernel-is-ready cur then mvar-read slot
+  else if atomic-u64-cas st once-empty once-computing AcqRel Acquire then
+    let value = init () in
+    case mvar-put slot value of
+      _ -> case atomic-u64-store st once-ready Release of
+        _ -> value
+  else mvar-read slot

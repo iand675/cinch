@@ -1,0 +1,48 @@
+-- | Inspectable CRC-64 hashing sinks and bounded reader-to-checksum copying.
+-- The immutable table and checksum state is the sink handle. Writes accept every byte and
+-- never retain input buffers. Copying returns the advanced reader and the last
+-- valid checksum on failure, and never closes a borrowed source.
+
+import effect/stream
+import text/crc64
+import data/bytes
+import data/machine (max-bound-u64, wrapping-add-u64, wrapping-i64-to-u64)
+import data/nat
+import data/option
+import data/result
+
+export crc64-write, crc64-hashing-writer, crc64-copy
+
+-- | Convert a Nat to U64, clamping above max-bound-u64.
+nat-to-u64-clamped: Nat -> U64
+nat-to-u64-clamped n = case checked-nat-to-i64 n of
+  Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+  None ->
+    let trimmed = saturating-sub n 9223372036854775808 in
+    case checked-nat-to-i64 trimmed of
+      Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+      None -> max-bound-u64
+
+-- | Hash a whole chunk, returning its accepted count and the advanced immutable state.
+crc64-write: forall r. (io: Io r) => Crc64State -> Bytes -> [IO r] (Nat, Crc64State)
+crc64-write state input = (bytes-len input, crc64-state-update state input)
+
+-- | Adapt a checksum state to the generic byte-writer protocol.
+-- Use the explicit state or crc64-copy when the advanced checksum must be inspected.
+crc64-hashing-writer: forall r. (io: Io r) => Crc64State -> ByteWriter r
+crc64-hashing-writer state = stream-writer (\input -> case crc64-write state input of
+  (count, next) -> (Ok (nat-to-u64-clamped count), crc64-hashing-writer next))
+
+-- | Hash successful reader chunks through EOF, preserving both advanced handles on errors.
+-- A zero chunk size is rejected before reading. Invalid source counts do not enter the checksum.
+crc64-copy: forall r. (io: Io r) => Nat -> ByteReader r -> Crc64State -> [IO r] (Result StreamError Nat, (ByteReader r, Crc64State))
+crc64-copy chunk source state =
+  if chunk == 0 then (Err StreamInvalidChunkSize, (source, state))
+  else copy-from chunk source state 0
+
+-- | Carry only the table and checksum state and accepted byte count through the bounded copying loop.
+copy-from: forall r. (io: Io r) => Nat -> ByteReader r -> Crc64State -> Nat -> [IO r] (Result StreamError Nat, (ByteReader r, Crc64State))
+copy-from chunk source state count = case stream-read source (nat-to-u64-clamped chunk) of
+  (Err error, next) -> (Err error, (next, state))
+  (Ok input, next) -> if bytes-len input == 0 then (Ok count, (next, state))
+    else copy-from chunk next (crc64-state-update state input) (count + bytes-len input)

@@ -1,0 +1,39 @@
+-- | Effect.Det: deterministic shared parallelism (monotonic / LVar model).
+--
+-- Writes to `Data.Det.*` cells (`Promise`, `MemoMap`, `GrowMap`, `GrowSet`,
+-- `GrowCounter`, `LatticeCell`) only add information and never overwrite it.
+-- Because every update is monotonic (and semilattice combines are associative,
+-- commutative, and idempotent), parallel tasks running under `det-par-both`
+-- or `det-par-map` converge to the exact same final state regardless of
+-- thread scheduling or worker count (the LVar / LVish model, POPL '14).
+--
+-- Conflicting writes (e.g., fulfilling a `Promise` twice with distinct values)
+-- are reported explicitly as `DetConflict` rather than racing silently.
+
+import data/list (List)
+import data/result (Result, Ok, Err)
+import effect/concurrent (par-both-scope, par-map-scope, par-for-each)
+
+export DetError, DetConflict, DetFreezeConflict
+export det-par-both, det-par-map, det-for-each
+
+-- | Explicit deterministic conflict errors.
+data DetError
+  -- | Two tasks attempted to write incompatible values to the same cell/key.
+  | DetConflict: String -> DetError
+  -- | A task attempted to write to a cell after it was frozen.
+  | DetFreezeConflict: String -> DetError
+
+-- | Run two deterministic shared-state computations in parallel, cancelling
+-- the sibling on `DetConflict` / `DetFreezeConflict`.
+det-par-both: forall r a b e. (io: Io r) => ( [..e] Result DetError a) %1 -> ( [..e] Result DetError b) %1 -> [Async r, Cancel r, Diverge, ..e] Result DetError (a, b)
+det-par-both f g = par-both-scope f g
+
+-- | Run a list of deterministic shared-state tasks in parallel across
+-- work-stealing fibers, preserving exact input order.
+det-par-map: forall r a e. (io: Io r) => List ( [..e] Result DetError a) -> [Async r, Cancel r, Diverge, ..e] Result DetError (List a)
+det-par-map tasks = par-map-scope tasks
+
+-- | Execute a list of deterministic shared-state actions in parallel.
+det-for-each: forall r e. (io: Io r) => List ( [..e] Result DetError Unit) -> [Async r, Cancel r, Diverge, ..e] Result DetError Unit
+det-for-each tasks = par-for-each tasks

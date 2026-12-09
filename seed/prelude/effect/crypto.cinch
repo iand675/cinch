@@ -1,0 +1,163 @@
+-- | Key generation and randomized encryption over the operating system's cryptographic random source.
+-- The pure modules Crypto.Ed25519, Crypto.X25519, Crypto.P256, Crypto.P384, Crypto.Ecdsa, Crypto.MlKem, Crypto.MlDsa, Crypto.Hpke, Crypto.Aes and Crypto.Cipher take
+-- their secret material as arguments; this module draws it from Effect.Random so
+-- callers never construct keys or nonces from predictable values. Random-nonce
+-- GCM prepends a fresh nonce to every sealed message, which makes nonce reuse
+-- under one key statistically negligible for up to about 2^32 messages.
+
+import effect/random
+import crypto/aes
+import crypto/cipher
+import crypto/ed25519
+import crypto/ml-dsa
+import crypto/ml-kem
+import crypto/p256
+import crypto/p384
+import crypto/ecdsa
+import crypto/x25519
+import crypto/hpke
+import data/bytes
+import data/bytes/build
+import data/machine
+import data/nat
+import data/option
+import data/result
+
+export ed25519-generate, x25519-generate, p256-generate, p384-generate, ecdsa-sign-random, ecdsa-p384-sign-random, hpke-generate, hpke-setup-sender-random, hpke-seal-random, mlkem-generate, mlkem-encapsulate, mldsa-generate, mldsa-sign, aes-generate-key, gcm-seal-random, gcm-open-random
+
+-- | Exact private conversion from `U64` to `Nat` for unmigrated M4 `Crypto.*` error constructors.
+u64-to-nat: U64 -> Nat
+u64-to-nat w = case checked-u64-to-i64 w of
+  Some i -> if 0 <= i then nat-from-i64 i else 0
+  None ->
+    let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+    let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+    nat-add (nat-mul hi 4294967296) lo
+
+-- | Guarded private conversion from `Nat` to `U64` for unmigrated M4 `Crypto.Cipher` sizes.
+nat-to-u64: Nat -> U64
+nat-to-u64 n = case checked-nat-to-i64 n of
+  Some i -> if lt-i64 i 0 then 0 else wrapping-i64-to-u64 i
+  None ->
+    let hi = nat-div n 4294967296 in
+    let lo = nat-rem n 4294967296 in
+    case (checked-nat-to-i64 hi, checked-nat-to-i64 lo) of
+      (Some h, Some l) ->
+        if lt-i64 h 0 || gt-i64 h 4294967295 || lt-i64 l 0 then max-bound-u64
+        else bit-or-u64 (wrapping-shl-u64 (wrapping-i64-to-u64 h) 32) (wrapping-i64-to-u64 l)
+      _ -> max-bound-u64
+
+-- | A new Ed25519 private key from a fresh 32-byte random seed.
+ed25519-generate: forall r. (io: Io r) => [IO r] Ed25519PrivateKey
+ed25519-generate unit = case ed25519-private-key (random-bytes 32) of
+  Ok key -> key
+  Err error -> ed25519-generate ()
+
+-- | A new X25519 private key from 32 fresh random bytes.
+x25519-generate: forall r. (io: Io r) => [IO r] X25519PrivateKey
+x25519-generate unit = case x25519-private-key (random-bytes 32) of
+  Ok key -> key
+  Err error -> x25519-generate ()
+
+-- | A new P-256 private key: 32 random bytes, drawn again until they encode a value in [1, n - 1].
+p256-generate: forall r. (io: Io r) => [IO r] P256PrivateKey
+p256-generate unit = case p256-private-key (random-bytes 32) of
+  Ok key -> key
+  Err error -> p256-generate ()
+
+-- | A new P-384 private key: 48 random bytes, drawn again until they encode a value in [1, n - 1].
+p384-generate: forall r. (io: Io r) => [IO r] P384PrivateKey
+p384-generate unit = case p384-private-key (random-bytes 48) of
+  Ok key -> key
+  Err error -> p384-generate ()
+
+-- | Sign a digest with an RFC 6979 nonce hedged by 32 fresh random bytes (DER encoding).
+ecdsa-sign-random: forall r. (io: Io r) => P256PrivateKey -> Bytes -> [IO r] Result EcdsaError Bytes
+ecdsa-sign-random key digest = ecdsa-sign-der-hedged key digest (random-bytes 32)
+
+-- | Sign a digest with P-384 ECDSA and an RFC 6979 HMAC-SHA-384 nonce hedged by 48 fresh random bytes (DER encoding).
+ecdsa-p384-sign-random: forall r. (io: Io r) => P384PrivateKey -> Bytes -> [IO r] Result EcdsaError Bytes
+ecdsa-p384-sign-random key digest = ecdsa-p384-sign-der-hedged key digest (random-bytes 48)
+
+-- | Seed length in bytes for `hpke-generate` per KEM.
+hpke-seed-len: HpkeKem -> U64
+hpke-seed-len kem = case kem of
+  HpkeDhkemP384 -> 48
+  HpkeMlKem768 -> 64
+  HpkeMlKem1024 -> 64
+  other -> 32
+
+-- | A new HPKE key pair for a KEM, derived from fresh random bytes sized to the KEM's security level.
+hpke-generate: forall r. (io: Io r) => HpkeKem -> [IO r] HpkePrivateKey
+hpke-generate kem = case hpke-derive-key-pair kem (random-bytes (hpke-seed-len kem)) of
+  Ok key -> key
+  Err error -> hpke-generate kem
+
+-- | Set up an HPKE sender context with a fresh ephemeral key: the encapsulated key and the context.
+hpke-setup-sender-random: forall r. (io: Io r) => HpkeSuite -> HpkePublicKey -> Bytes -> Option HpkePrivateKey -> Option (Bytes, Bytes) -> [IO r] Result HpkeError (Bytes, HpkeContext)
+hpke-setup-sender-random s recipient info sender psk = hpke-setup-sender s recipient info sender psk (hpke-generate (hpke-suite-kem s))
+
+-- | Single-shot HPKE sealing with a fresh ephemeral key: the encapsulated key and the ciphertext.
+hpke-seal-random: forall r. (io: Io r) => HpkeSuite -> HpkePublicKey -> Bytes -> Bytes -> Bytes -> [IO r] Result HpkeError (Bytes, Bytes)
+hpke-seal-random s recipient info aad plaintext = hpke-seal-once s recipient info aad plaintext None None (hpke-generate (hpke-suite-kem s))
+
+-- | A new ML-KEM decapsulation key from a fresh 64-byte random seed.
+mlkem-generate: forall r. (io: Io r) => MlKemParameters -> [IO r] MlKemDecapsulationKey
+mlkem-generate p = case mlkem-decapsulation-key p (random-bytes 64) of
+  Ok key -> key
+  Err error -> mlkem-generate p
+
+-- | Encapsulate to a key with 32 fresh random bytes: the shared key and the ciphertext.
+mlkem-encapsulate: forall r. (io: Io r) => MlKemEncapsulationKey -> [IO r] (Bytes, Bytes)
+mlkem-encapsulate ek = case mlkem-encapsulate-with ek (random-bytes 32) of
+  Ok result -> result
+  Err error -> mlkem-encapsulate ek
+
+-- | A new ML-DSA private key from a fresh 32-byte random seed (FIPS 204).
+mldsa-generate: forall r. (io: Io r) => MlDsaParameters -> [IO r] MlDsaPrivateKey
+mldsa-generate p = case mldsa-key-from-seed p (random-bytes 32) of
+  Ok key -> key
+  Err error -> mldsa-generate p
+
+-- | Sign a message and context string with ML-DSA hedged by 32 fresh random bytes (FIPS 204).
+mldsa-sign: forall r. (io: Io r) => MlDsaPrivateKey -> Bytes -> Bytes -> [IO r] Result MlDsaError Bytes
+mldsa-sign key message context = mldsa-sign-with key message context (random-bytes 32)
+
+-- | A new AES key of 16, 24 or 32 random bytes; other sizes are rejected.
+aes-generate-key: forall r. (io: Io r) => U64 -> [IO r] Result AesKeyError AesKey
+aes-generate-key size =
+  if eq-u64 size 16 || eq-u64 size 24 || eq-u64 size 32 then aes-key (random-bytes size)
+  else Err (InvalidAesKeySize (u64-to-nat size))
+
+-- | Seal with a fresh random nonce of the instance's nonce size, returning nonce, ciphertext and tag.
+gcm-seal-random: forall r. (io: Io r) => Gcm -> Bytes -> Bytes -> [IO r] Result CipherError Bytes
+gcm-seal-random g plaintext aad =
+  let nonce = random-bytes (nat-to-u64 (gcm-nonce-size g)) in
+  case gcm-seal g nonce plaintext aad of
+    Ok sealed -> Ok (bytes-concat [nonce, sealed])
+    Err error -> Err error
+
+-- | Open a message produced by gcm-seal-random: split off the leading nonce, then verify and decrypt.
+gcm-open-random: Gcm -> Bytes -> Bytes -> Result CipherError Bytes
+gcm-open-random g message aad =
+  let n = nat-to-u64 (gcm-nonce-size g) in
+  let tag = nat-to-u64 (gcm-tag-size g) in
+  let msg-len = wrapping-i64-to-u64 (bytes-len-i64 message) in
+  if lt-u64 msg-len (saturating-add-u64 n tag) then Err AuthenticationFailed
+  else gcm-open g (part message 0 n) (part message n (wrapping-sub-u64 msg-len n)) aad
+
+-- | Copy an interval `[start, start + count)` into a fresh byte buffer.
+part: Bytes -> U64 -> U64 -> Bytes
+part input start count =
+  case (checked-u64-to-i64 start, checked-u64-to-i64 count) of
+    (Some s, Some c) ->
+      if 0 <= s && 0 <= c then
+        let ns = nat-from-i64 s in
+        let nc = nat-from-i64 c in
+        if ns + nc <= bytes-len input then
+          let out = bytes-new nc in
+          let copied = bytes-copy-range out input 0 ns nc in
+          out
+        else bytes-new 0
+      else bytes-new 0
+    _ -> bytes-new 0

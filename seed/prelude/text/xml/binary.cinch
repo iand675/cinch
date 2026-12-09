@@ -1,0 +1,19 @@
+-- | The xs:base64Binary instances, using the prelude's Base64 codec.
+
+import data/bytes
+import data/result
+import data/string
+import text/base64/encoding
+import text/scan (string-words)
+import text/xml/codec
+import text/xml/value
+
+export ToXml_Bytes, FromXml_Bytes
+
+instance ToXml_Bytes: ToXml Bytes
+  to-xml value = XmlText (base64-encode-bytes base64-standard-encoding value)
+
+instance FromXml_Bytes: FromXml Bytes
+  from-xml value = case base64-decode-text (base64-strict base64-standard-encoding) (string-concat-all (string-words (xml-value-text value))) of
+    (_, Some _) -> Err "invalid XML base64 data"
+    (decoded, None) -> Ok decoded

@@ -1,0 +1,182 @@
+-- | Effect.Stm.TMap: a 64-shard transactional hash map over `Effect.Stm`.
+--
+-- Every operation is a composable `STM` transaction backed by a 2-level 8-way
+-- tree of 64 `TVar (HashMap k v)` shards (zero `Data.Array` dependency, O(1)
+-- direct shard dispatch). Callers can atomically transfer entries between
+-- keys/maps, wait for a key via `tmap-await-key` (`retry`), or combine lookups
+-- with `or-else` and `TQueue`/`TMVar` operations without deadlocks.
+
+import data/bool
+import data/hash (Hash, hash)
+import data/hash-map (HashMap, hash-map-empty, hash-map-lookup, hash-map-insert, hash-map-delete, hash-map-size, hash-map-to-list)
+import data/list (List, Nil, Cons, reverse)
+import data/nat (nat-rem)
+import data/option (Option, Some, None)
+import effect/stm
+import relation/eq (Eq)
+
+export TMap
+export tmap-new, tmap-new-io, tmap-lookup, tmap-member, tmap-insert, tmap-delete
+export tmap-modify, tmap-await-key, tmap-size, tmap-to-list
+
+data TShard8 a
+  | MkTShard8: a -> a -> a -> a -> a -> a -> a -> a -> TShard8 a
+
+data TShard64 a
+  | MkTShard64: TShard8 a -> TShard8 a -> TShard8 a -> TShard8 a -> TShard8 a -> TShard8 a -> TShard8 a -> TShard8 a -> TShard64 a
+
+-- | A 64-shard transactional map. Constructors are private.
+data TMap k v
+  | MkTMap: TShard64 (TVar (HashMap k v)) -> TMap k v
+
+new-shard8-stm: forall k v. STM (TShard8 (TVar (HashMap k v)))
+new-shard8-stm =
+  stm-bind (tvar-new hash-map-empty) (\s0 ->
+  stm-bind (tvar-new hash-map-empty) (\s1 ->
+  stm-bind (tvar-new hash-map-empty) (\s2 ->
+  stm-bind (tvar-new hash-map-empty) (\s3 ->
+  stm-bind (tvar-new hash-map-empty) (\s4 ->
+  stm-bind (tvar-new hash-map-empty) (\s5 ->
+  stm-bind (tvar-new hash-map-empty) (\s6 ->
+  stm-map (\s7 -> MkTShard8 s0 s1 s2 s3 s4 s5 s6 s7) (tvar-new hash-map-empty))))))))
+
+new-shard8-io: forall k v. [STM] TShard8 (TVar (HashMap k v))
+new-shard8-io u =
+  let s0 = tvar-new-io hash-map-empty in
+  let s1 = tvar-new-io hash-map-empty in
+  let s2 = tvar-new-io hash-map-empty in
+  let s3 = tvar-new-io hash-map-empty in
+  let s4 = tvar-new-io hash-map-empty in
+  let s5 = tvar-new-io hash-map-empty in
+  let s6 = tvar-new-io hash-map-empty in
+  let s7 = tvar-new-io hash-map-empty in
+  MkTShard8 s0 s1 s2 s3 s4 s5 s6 s7
+
+-- | Allocate an empty `TMap` inside a transaction.
+tmap-new: forall k v. STM (TMap k v)
+tmap-new =
+  stm-bind new-shard8-stm (\g0 ->
+  stm-bind new-shard8-stm (\g1 ->
+  stm-bind new-shard8-stm (\g2 ->
+  stm-bind new-shard8-stm (\g3 ->
+  stm-bind new-shard8-stm (\g4 ->
+  stm-bind new-shard8-stm (\g5 ->
+  stm-bind new-shard8-stm (\g6 ->
+  stm-map (\g7 -> MkTMap (MkTShard64 g0 g1 g2 g3 g4 g5 g6 g7)) new-shard8-stm)))))))
+
+-- | Allocate an empty `TMap` directly in `{STM}`.
+tmap-new-io: forall k v. [STM] TMap k v
+tmap-new-io u =
+  let g0 = new-shard8-io () in
+  let g1 = new-shard8-io () in
+  let g2 = new-shard8-io () in
+  let g3 = new-shard8-io () in
+  let g4 = new-shard8-io () in
+  let g5 = new-shard8-io () in
+  let g6 = new-shard8-io () in
+  let g7 = new-shard8-io () in
+  MkTMap (MkTShard64 g0 g1 g2 g3 g4 g5 g6 g7)
+
+pick8: forall a. TShard8 a -> Nat -> a
+pick8 (MkTShard8 s0 s1 s2 s3 s4 s5 s6 s7) idx = case idx of
+  0 -> s0
+  1 -> s1
+  2 -> s2
+  3 -> s3
+  4 -> s4
+  5 -> s5
+  6 -> s6
+  _ -> s7
+
+pick64: forall a. TShard64 a -> Nat -> a
+pick64 (MkTShard64 g0 g1 g2 g3 g4 g5 g6 g7) h =
+  let hi = case checked-div (nat-rem h 64) 8 of Some q -> q; None -> 0 in
+  let lo = nat-rem h 8 in
+  let group = case hi of
+        0 -> g0
+        1 -> g1
+        2 -> g2
+        3 -> g3
+        4 -> g4
+        5 -> g5
+        6 -> g6
+        _ -> g7 in
+  pick8 group lo
+
+shard-for: forall k v. (h: Hash k) => TMap k v -> k -> TVar (HashMap k v)
+shard-for (MkTMap shards) key =
+  pick64 shards (hash key)
+
+-- | Transactionally look up `key`.
+tmap-lookup: forall k v. (h: Hash k, eq: Eq k) => TMap k v -> k -> STM (Option v)
+tmap-lookup m key =
+  stm-map (\hm -> hash-map-lookup key hm) (tvar-read (shard-for m key))
+
+-- | Transactionally check whether `key` is present.
+tmap-member: forall k v. (h: Hash k, eq: Eq k) => TMap k v -> k -> STM Bool
+tmap-member m key = stm-map (\o -> case o of Some _ -> True; None -> False) (tmap-lookup m key)
+
+-- | Transactionally insert or overwrite `key -> value`, returning the previous value.
+tmap-insert: forall k v. (h: Hash k, eq: Eq k) => TMap k v -> k -> v -> STM (Option v)
+tmap-insert m key value =
+  let tv = shard-for m key in
+  stm-bind (tvar-read tv) (\hm ->
+    let prev = hash-map-lookup key hm in
+    stm-map (\_ -> prev) (tvar-write tv (hash-map-insert key value hm)))
+
+-- | Transactionally delete `key`, returning the removed value if present.
+tmap-delete: forall k v. (h: Hash k, eq: Eq k) => TMap k v -> k -> STM (Option v)
+tmap-delete m key =
+  let tv = shard-for m key in
+  stm-bind (tvar-read tv) (\hm ->
+    case hash-map-lookup key hm of
+      None -> stm-pure None
+      Some v -> stm-map (\_ -> Some v) (tvar-write tv (hash-map-delete key hm)))
+
+-- | Transactionally update `key` with `f`, returning the new `Option v`.
+tmap-modify: forall k v. (h: Hash k, eq: Eq k) => TMap k v -> k -> (Option v -> Option v) -> STM (Option v)
+tmap-modify m key f =
+  let tv = shard-for m key in
+  stm-bind (tvar-read tv) (\hm ->
+    let next = f (hash-map-lookup key hm) in
+    let updated = case next of
+          None -> hash-map-delete key hm
+          Some v -> hash-map-insert key v hm in
+    stm-map (\_ -> next) (tvar-write tv updated))
+
+-- | Block via `retry` until `key` is present in the map, then return its value.
+tmap-await-key: forall k v. (h: Hash k, eq: Eq k) => TMap k v -> k -> STM v
+tmap-await-key m key = stm-bind (tmap-lookup m key) (\o -> case o of
+  None -> retry
+  Some v -> stm-pure v)
+
+shards8-list: forall a. TShard8 a -> List a -> List a
+shards8-list (MkTShard8 s0 s1 s2 s3 s4 s5 s6 s7) acc =
+  Cons s0 (Cons s1 (Cons s2 (Cons s3 (Cons s4 (Cons s5 (Cons s6 (Cons s7 acc)))))))
+
+all-shards: forall a. TShard64 a -> List a
+all-shards (MkTShard64 g0 g1 g2 g3 g4 g5 g6 g7) =
+  shards8-list g0 (shards8-list g1 (shards8-list g2 (shards8-list g3 (shards8-list g4 (shards8-list g5 (shards8-list g6 (shards8-list g7 Nil)))))))
+
+sum-tvars: forall k v. List (TVar (HashMap k v)) -> Nat -> STM Nat
+sum-tvars tvs acc = case tvs of
+  Nil -> stm-pure acc
+  Cons tv rest -> stm-bind (tvar-read tv) (\hm -> sum-tvars rest (acc + hash-map-size hm))
+
+-- | Transactionally compute the exact total size across all shards.
+tmap-size: forall k v. TMap k v -> STM Nat
+tmap-size (MkTMap shards) = sum-tvars (all-shards shards) 0
+
+prepend-pairs: forall k v. List (k, v) -> List (k, v) -> List (k, v)
+prepend-pairs xs acc = case xs of
+  Nil -> acc
+  Cons p rest -> prepend-pairs rest (Cons p acc)
+
+collect-tvars: forall k v. List (TVar (HashMap k v)) -> List (k, v) -> STM (List (k, v))
+collect-tvars tvs acc = case tvs of
+  Nil -> stm-pure (reverse acc)
+  Cons tv rest -> stm-bind (tvar-read tv) (\hm -> collect-tvars rest (prepend-pairs (hash-map-to-list hm) acc))
+
+-- | Transactionally snapshot all `(key, value)` pairs across all shards.
+tmap-to-list: forall k v. TMap k v -> STM (List (k, v))
+tmap-to-list (MkTMap shards) = collect-tvars (all-shards shards) Nil

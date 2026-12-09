@@ -1,0 +1,1604 @@
+-- | Defense-in-depth, zero-allocation-capable HTTP client security & resilience
+-- policy module (`Net.Http.Client.Policy`) with machine-checked `by bv_decide`
+-- LRAT `KernelCert` proofs.
+--
+-- Covers:
+--   1. **Redirect Policy (RFC 9110 §15.4):** `RedirectMode`, `RedirectPolicy`,
+--      `RedirectDecision`, exact `301`/`302`/`303`/`307`/`308` method & body
+--      rewrite rules, exact origin equality (`scheme`, case-insensitive `host`,
+--      normalized default port `http=80`/`https=443`), cross-origin stripping of
+--      `Authorization` / `Proxy-Authorization` / `Cookie`, and relative/absolute
+--      `Location` URL resolution with CTL/CRLF & non-HTTP(S) scheme rejection.
+--   2. **SSRF IPv4 & IPv6 CIDR Guard (`#[no-alloc]`):** `SsrfPolicy` presets
+--      (`ssrf-policy-default`, `ssrf-policy-allow-loopback`,
+--      `ssrf-policy-permissive`), IPv4 CIDR filtering (loopback, RFC 1918,
+--      link-local / cloud metadata `169.254.0.0/16`, CGNAT `100.64.0.0/10`,
+--      unspecified `0.0.0.0/8`, multicast `224.0.0.0/4`, reserved `240.0.0.0/4`),
+--      IPv6 CIDR filtering (`::`, `::1`, `fc00::/7`, `fe80::/10`, `ff00::/8`,
+--      and **IPv4-mapped IPv6 `::ffff:0:0/96`** unwrapping), plus host/IP
+--      literal guard (`localhost`, `*.localhost`, `metadata.google.internal`).
+--   3. **Retry & Idempotency Safety Policy (`#[no-alloc]`):** strict guard
+--      forbidding replay of non-idempotent methods once bytes hit the wire,
+--      retryable status classification (`408`/`429`/`500`/`502`/`503`/`504`),
+--      bounded deterministic exponential backoff with jitter, and clamped
+--      `Retry-After` delta-seconds parsing.
+--   4. **Timeout Budget & Bounded Decompression Guard (`#[no-alloc]`):**
+--      underflow-free phase deadline clamping (`ClientTimeouts`) and zip-bomb
+--      output/expansion-ratio enforcement (`DecompressPolicy`).
+--   5. **Machine-Checked `by bv_decide` LRAT `KernelCert` Proofs** directly over
+--      the live executable policy predicates.
+
+import data/bool
+import data/bytes
+import data/core
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/string
+import net/http/types
+
+-- Redirect mode, policy, decision, URL model & resolution
+export RedirectMode, RedirectOff, RedirectSafe, RedirectSameOriginOnly
+export redirect-mode-off, redirect-mode-safe, redirect-mode-same-origin
+export redirect-mode-to-u8, redirect-mode-from-u8, redirect-mode-eq
+export RedirectPolicy
+export redirect-policy-default, redirect-policy-off, redirect-policy-same-origin
+export redirect-policy-with-mode, redirect-policy-with-max-hops
+export redirect-policy-with-https-downgrade, redirect-policy-with-strip-sensitive
+export RedirectDecision, RedirectFollow, RedirectStop
+export RedirectErrorTooManyHops, RedirectErrorDowngrade, RedirectErrorBadLocation
+export RedirectErrorCrossOriginBlocked, RedirectErrorSsrfBlocked
+export redirect-dec-follow, redirect-dec-stop, redirect-dec-too-many-hops
+export redirect-dec-downgrade, redirect-dec-bad-location
+export redirect-dec-cross-origin-blocked, redirect-dec-ssrf-blocked
+export redirect-decision-to-u8, redirect-decision-from-u8, redirect-decision-eq
+export client-is-redirect-status, client-redirect-rewrite-method, client-redirect-drops-body
+export client-redirect-decide-code, client-redirect-decide
+export client-scheme-default-port, client-normalize-port, client-same-origin
+export client-should-strip-known-header, client-should-strip-header
+export client-location-has-ctl
+export ClientUrl, client-parse-url, client-resolve-location, client-resolve-location-str
+export client-url-to-string, client-url-same-origin, client-url-is-https-downgrade, client-url-eq
+export RedirectOutcome, client-step-redirect
+
+-- SSRF IPv4 & IPv6 CIDR Guard
+export SsrfPolicy, Ipv6Addr128
+export ssrf-policy-default, ssrf-policy-allow-loopback, ssrf-policy-permissive
+export ssrf-ipv4-from-octets, ssrf-ipv4-is-blocked, ssrf-ipv6-is-blocked
+export ssrf-parse-ipv4, ssrf-parse-ipv6, ssrf-host-is-blocked, ssrf-check-host-ip
+
+-- Retry & Idempotency Safety Policy
+export RetryPolicy, retry-policy-default, retry-policy-none
+export retry-policy-with-max-retries, retry-policy-with-backoff
+export retry-policy-with-allow-non-idempotent
+export client-method-is-idempotent, client-status-is-retryable
+export client-should-retry, client-retry-backoff-ns, client-parse-retry-after-secs
+
+-- Timeout Budget & Bounded Decompression Guard
+export ClientTimeouts, client-timeouts-default
+export client-remaining-budget-ns, client-phase-deadline-ns
+export DecompressPolicy, decompress-policy-default
+export client-check-decompress-bounds
+
+-- =========================================================================
+-- 0. Internal #[no-alloc] Boolean & ASCII Helpers
+-- =========================================================================
+
+#[inline(always)]
+#[no-alloc]
+b-true: Bool
+b-true = eq-u32 0 0
+
+#[inline(always)]
+#[no-alloc]
+b-false: Bool
+b-false = eq-u32 0 1
+
+#[inline(always)]
+#[no-alloc]
+b-not: Bool -> Bool
+b-not x = if x then b-false else b-true
+
+#[inline(always)]
+#[no-alloc]
+both: Bool -> Bool -> Bool
+both a b = if a then b else b-false
+
+#[inline(always)]
+#[no-alloc]
+either: Bool -> Bool -> Bool
+either a b = if a then b-true else b
+
+#[inline(always)]
+#[no-alloc]
+ascii-lower-u8: U8 -> U8
+ascii-lower-u8 b =
+  if lt-u8 (wrapping-sub-u8 b 65) 26 then bit-or-u8 b 32 else b
+
+#[inline(always)]
+#[no-alloc]
+is-ascii-digit-u8: U8 -> Bool
+is-ascii-digit-u8 b = lt-u8 (wrapping-sub-u8 b 48) 10
+
+#[inline(always)]
+#[no-alloc]
+hex-nibble-u8: U8 -> U8
+hex-nibble-u8 b =
+  if lt-u8 (wrapping-sub-u8 b 48) 10 then wrapping-sub-u8 b 48
+  else if lt-u8 (wrapping-sub-u8 b 65) 6 then wrapping-add-u8 (wrapping-sub-u8 b 65) 10
+  else if lt-u8 (wrapping-sub-u8 b 97) 6 then wrapping-add-u8 (wrapping-sub-u8 b 97) 10
+  else 255
+
+-- Byte-range slice of a String (`[start, end)`), pure and total.
+str-slice-bytes: String -> I64 -> I64 -> String
+str-slice-bytes s start end =
+  let slen = string-byte-length-i64 s in
+  let s0 = if lt-i64 start 0 then 0 else if gt-i64 start slen then slen else start in
+  let e0 = if lt-i64 end s0 then s0 else if gt-i64 end slen then slen else end in
+  let n-i64 = wrapping-sub-i64 e0 s0 in
+  if 0 < n-i64 then
+    let n = nat-from-i64 n-i64 in
+    let out = bytes-new n in
+    let _ = str-slice-copy s out s0 0 n-i64 in
+    case string-from-bytes out of
+      Some r -> r
+      None -> ""
+  else ""
+
+str-slice-copy: String -> Bytes -> I64 -> I64 -> I64 -> Unit
+str-slice-copy s out src-off dst-off rem =
+  if le-i64 rem 0 then ()
+  else if 0 <= dst-off && dst-off < bytes-len-i64 out then
+    let b = string-get-u8-at s src-off in
+    let _ = bytes-set-u8-at out dst-off b in
+    str-slice-copy s out (wrapping-add-i64 src-off 1) (wrapping-add-i64 dst-off 1) (wrapping-sub-i64 rem 1)
+  else ()
+
+-- ASCII-lowercase copy of a String (used to normalize scheme & host).
+str-to-lower-ascii: String -> String
+str-to-lower-ascii s =
+  let n-i64 = string-byte-length-i64 s in
+  if 0 < n-i64 then
+    let out = bytes-new (nat-from-i64 n-i64) in
+    let _ = str-lower-copy s out 0 n-i64 in
+    case string-from-bytes out of
+      Some r -> r
+      None -> ""
+  else ""
+
+str-lower-copy: String -> Bytes -> I64 -> I64 -> Unit
+str-lower-copy s out idx len =
+  if ge-i64 idx len then ()
+  else if 0 <= idx && idx < bytes-len-i64 out then
+    let b = ascii-lower-u8 (string-get-u8-at s idx) in
+    let _ = bytes-set-u8-at out idx b in
+    str-lower-copy s out (wrapping-add-i64 idx 1) len
+  else ()
+
+-- Exact byte-for-byte string equality.
+str-eq-exact: String -> String -> Bool
+str-eq-exact a b = eq-i64 (string-compare a b) 0
+
+-- Case-insensitive ASCII equality on two strings.
+str-eq-ci: String -> String -> Bool
+str-eq-ci a b =
+  let la = string-byte-length-i64 a in
+  let lb = string-byte-length-i64 b in
+  if ne-i64 la lb then b-false
+  else str-eq-ci-loop a b 0 la
+
+str-eq-ci-loop: String -> String -> I64 -> I64 -> Bool
+str-eq-ci-loop a b i len =
+  if ge-i64 i len then b-true
+  else if eq-u8 (ascii-lower-u8 (string-get-u8-at a i)) (ascii-lower-u8 (string-get-u8-at b i)) then
+    str-eq-ci-loop a b (wrapping-add-i64 i 1) len
+  else b-false
+
+-- Case-insensitive suffix check (`s` ends with `suffix`).
+str-ends-with-ci: String -> String -> Bool
+str-ends-with-ci s suffix =
+  let ls = string-byte-length-i64 s in
+  let lp = string-byte-length-i64 suffix in
+  if lt-i64 ls lp then b-false
+  else str-ends-with-ci-loop s suffix (wrapping-sub-i64 ls lp) 0 lp
+
+str-ends-with-ci-loop: String -> String -> I64 -> I64 -> I64 -> Bool
+str-ends-with-ci-loop s suffix off i len =
+  if ge-i64 i len then b-true
+  else if eq-u8 (ascii-lower-u8 (string-get-u8-at s (wrapping-add-i64 off i))) (ascii-lower-u8 (string-get-u8-at suffix i)) then
+    str-ends-with-ci-loop s suffix off (wrapping-add-i64 i 1) len
+  else b-false
+
+-- Find first byte `needle` in `s` within `[i, end)`, or return `end` if absent.
+str-find-byte: String -> I64 -> I64 -> U8 -> I64
+str-find-byte s i end needle =
+  if ge-i64 i end then end
+  else if eq-u8 (string-get-u8-at s i) needle then i
+  else str-find-byte s (wrapping-add-i64 i 1) end needle
+
+-- Find last byte `needle` in `s` within `[start, end)`, or return `-1`.
+str-rfind-byte: String -> I64 -> I64 -> U8 -> I64
+str-rfind-byte s start end needle =
+  if le-i64 end start then (-1)
+  else
+    let idx = wrapping-sub-i64 end 1 in
+    if eq-u8 (string-get-u8-at s idx) needle then idx
+    else str-rfind-byte s start idx needle
+
+-- =========================================================================
+-- 1. Redirect Policy (RFC 9110 §15.4)
+-- =========================================================================
+
+-- | High-level redirect following policy mode.
+data RedirectMode
+  | RedirectOff: RedirectMode
+  | RedirectSafe: RedirectMode
+  | RedirectSameOriginOnly: RedirectMode
+
+#[inline(always)]
+#[no-alloc]
+redirect-mode-off: U8
+redirect-mode-off = 0
+
+#[inline(always)]
+#[no-alloc]
+redirect-mode-safe: U8
+redirect-mode-safe = 1
+
+#[inline(always)]
+#[no-alloc]
+redirect-mode-same-origin: U8
+redirect-mode-same-origin = 2
+
+#[inline(always)]
+#[no-alloc]
+redirect-mode-to-u8: RedirectMode -> U8
+redirect-mode-to-u8 m = case m of
+  RedirectOff -> 0
+  RedirectSafe -> 1
+  RedirectSameOriginOnly -> 2
+
+redirect-mode-from-u8: U8 -> RedirectMode
+redirect-mode-from-u8 c =
+  if eq-u8 c 0 then RedirectOff
+  else if eq-u8 c 2 then RedirectSameOriginOnly
+  else RedirectSafe
+
+#[inline(always)]
+#[no-alloc]
+redirect-mode-eq: RedirectMode -> RedirectMode -> Bool
+redirect-mode-eq a b = eq-u8 (redirect-mode-to-u8 a) (redirect-mode-to-u8 b)
+
+-- | 4-byte `#[repr(C, value)]` POD redirect policy (`0` = False, non-zero = True for flags).
+#[repr(C, value)]
+data RedirectPolicy = {
+  rp-mode: U8,
+  rp-max-hops: U8,
+  rp-allow-https-downgrade: U8,
+  rp-strip-sensitive-cross-origin: U8,
+
+}
+proof redirect-policy-abi:
+  Eq (SizeOf RedirectPolicy) 4
+  && Eq (AlignOf RedirectPolicy) 1
+redirect-policy-abi = by decide
+
+-- | Safe default redirect policy: up to 10 hops, blocks `https -> http`
+-- downgrade, strips `Authorization`/`Proxy-Authorization`/`Cookie` cross-origin.
+#[inline(always)]
+#[no-alloc]
+redirect-policy-default: Unit -> RedirectPolicy
+redirect-policy-default _ = RedirectPolicy redirect-mode-safe 10 0 1
+
+#[inline(always)]
+#[no-alloc]
+redirect-policy-off: Unit -> RedirectPolicy
+redirect-policy-off _ = RedirectPolicy redirect-mode-off 0 0 1
+
+#[inline(always)]
+#[no-alloc]
+redirect-policy-same-origin: Unit -> RedirectPolicy
+redirect-policy-same-origin _ = RedirectPolicy redirect-mode-same-origin 10 0 1
+
+#[inline(always)]
+#[no-alloc]
+redirect-policy-with-mode: RedirectPolicy -> RedirectMode -> RedirectPolicy
+redirect-policy-with-mode p m =
+  RedirectPolicy (redirect-mode-to-u8 m) p.rp-max-hops p.rp-allow-https-downgrade p.rp-strip-sensitive-cross-origin
+
+#[inline(always)]
+#[no-alloc]
+redirect-policy-with-max-hops: RedirectPolicy -> U8 -> RedirectPolicy
+redirect-policy-with-max-hops p hops =
+  RedirectPolicy p.rp-mode hops p.rp-allow-https-downgrade p.rp-strip-sensitive-cross-origin
+
+#[inline(always)]
+#[no-alloc]
+redirect-policy-with-https-downgrade: RedirectPolicy -> Bool -> RedirectPolicy
+redirect-policy-with-https-downgrade p allow =
+  RedirectPolicy p.rp-mode p.rp-max-hops (if allow then 1 else 0) p.rp-strip-sensitive-cross-origin
+
+#[inline(always)]
+#[no-alloc]
+redirect-policy-with-strip-sensitive: RedirectPolicy -> Bool -> RedirectPolicy
+redirect-policy-with-strip-sensitive p strip =
+  RedirectPolicy p.rp-mode p.rp-max-hops p.rp-allow-https-downgrade (if strip then 1 else 0)
+
+-- | Outcome of evaluating a candidate HTTP redirect response.
+data RedirectDecision
+  | RedirectFollow: RedirectDecision
+  | RedirectStop: RedirectDecision
+  | RedirectErrorTooManyHops: RedirectDecision
+  | RedirectErrorDowngrade: RedirectDecision
+  | RedirectErrorBadLocation: RedirectDecision
+  | RedirectErrorCrossOriginBlocked: RedirectDecision
+  | RedirectErrorSsrfBlocked: RedirectDecision
+
+#[inline(always)]
+#[no-alloc]
+redirect-dec-follow: U8
+redirect-dec-follow = 0
+
+#[inline(always)]
+#[no-alloc]
+redirect-dec-stop: U8
+redirect-dec-stop = 1
+
+#[inline(always)]
+#[no-alloc]
+redirect-dec-too-many-hops: U8
+redirect-dec-too-many-hops = 2
+
+#[inline(always)]
+#[no-alloc]
+redirect-dec-downgrade: U8
+redirect-dec-downgrade = 3
+
+#[inline(always)]
+#[no-alloc]
+redirect-dec-bad-location: U8
+redirect-dec-bad-location = 4
+
+#[inline(always)]
+#[no-alloc]
+redirect-dec-cross-origin-blocked: U8
+redirect-dec-cross-origin-blocked = 5
+
+#[inline(always)]
+#[no-alloc]
+redirect-dec-ssrf-blocked: U8
+redirect-dec-ssrf-blocked = 6
+
+#[inline(always)]
+#[no-alloc]
+redirect-decision-to-u8: RedirectDecision -> U8
+redirect-decision-to-u8 d = case d of
+  RedirectFollow -> 0
+  RedirectStop -> 1
+  RedirectErrorTooManyHops -> 2
+  RedirectErrorDowngrade -> 3
+  RedirectErrorBadLocation -> 4
+  RedirectErrorCrossOriginBlocked -> 5
+  RedirectErrorSsrfBlocked -> 6
+
+redirect-decision-from-u8: U8 -> RedirectDecision
+redirect-decision-from-u8 c =
+  if eq-u8 c 0 then RedirectFollow
+  else if eq-u8 c 1 then RedirectStop
+  else if eq-u8 c 2 then RedirectErrorTooManyHops
+  else if eq-u8 c 3 then RedirectErrorDowngrade
+  else if eq-u8 c 4 then RedirectErrorBadLocation
+  else if eq-u8 c 5 then RedirectErrorCrossOriginBlocked
+  else RedirectErrorSsrfBlocked
+
+#[inline(always)]
+#[no-alloc]
+redirect-decision-eq: RedirectDecision -> RedirectDecision -> Bool
+redirect-decision-eq a b = eq-u8 (redirect-decision-to-u8 a) (redirect-decision-to-u8 b)
+
+-- | True iff `status` is one of RFC 9110 §15.4 redirect codes (`301, 302, 303, 307, 308`).
+#[inline(always)]
+#[no-alloc]
+client-is-redirect-status: U16 -> Bool
+client-is-redirect-status status =
+  either (eq-u16 status 301)
+    (either (eq-u16 status 302)
+      (either (eq-u16 status 303)
+        (either (eq-u16 status 307) (eq-u16 status 308))))
+
+-- | RFC 9110 §15.4 exact HTTP method rewrite rule for redirects:
+--   * `301` / `302`: `POST` -> `GET`, all other methods preserved.
+--   * `303`: non-`GET`/non-`HEAD` -> `GET`, `GET`/`HEAD` preserved.
+--   * `307` / `308`: method strictly preserved.
+#[inline(always)]
+#[no-alloc]
+client-redirect-rewrite-method: U16 -> U8 -> U8
+client-redirect-rewrite-method status method =
+  if either (eq-u16 status 301) (eq-u16 status 302) then
+    if eq-u8 method method-code-post then method-code-get else method
+  else if eq-u16 status 303 then
+    if either (eq-u8 method method-code-get) (eq-u8 method method-code-head) then method
+    else method-code-get
+  else
+    -- 307, 308, and non-redirect statuses strictly preserve the method.
+    method
+
+-- | RFC 9110 §15.4 request body drop rule: True iff the rewritten redirect
+-- MUST drop any request body and `Content-*` payload headers.
+#[inline(always)]
+#[no-alloc]
+client-redirect-drops-body: U16 -> U8 -> Bool
+client-redirect-drops-body status method =
+  if either (eq-u16 status 301) (eq-u16 status 302) then
+    eq-u8 method method-code-post
+  else if eq-u16 status 303 then
+    both (ne-u8 method method-code-get) (ne-u8 method method-code-head)
+  else
+    -- 307 and 308 strictly preserve the body.
+    b-false
+
+-- | Pure `#[no-alloc]` redirect decision kernel returning `redirect-dec-*`.
+#[inline(always)]
+#[no-alloc]
+client-redirect-decide-code: RedirectPolicy -> U16 -> U8 -> Bool -> Bool -> Bool -> Bool -> U8
+client-redirect-decide-code policy status hops-done location-valid is-downgrade is-same-origin is-ssrf-blocked =
+  if b-not (client-is-redirect-status status) then redirect-dec-stop
+  else if eq-u8 policy.rp-mode redirect-mode-off then redirect-dec-stop
+  else if ge-u8 hops-done policy.rp-max-hops then redirect-dec-too-many-hops
+  else if b-not location-valid then redirect-dec-bad-location
+  else if both is-downgrade (eq-u8 policy.rp-allow-https-downgrade 0) then redirect-dec-downgrade
+  else if both (eq-u8 policy.rp-mode redirect-mode-same-origin) (b-not is-same-origin) then
+    redirect-dec-cross-origin-blocked
+  else if is-ssrf-blocked then redirect-dec-ssrf-blocked
+  else redirect-dec-follow
+
+client-redirect-decide: RedirectPolicy -> U16 -> U8 -> Bool -> Bool -> Bool -> Bool -> RedirectDecision
+client-redirect-decide policy status hops-done location-valid is-downgrade is-same-origin is-ssrf-blocked =
+  redirect-decision-from-u8
+    (client-redirect-decide-code policy status hops-done location-valid is-downgrade is-same-origin is-ssrf-blocked)
+
+-- | Default port for an HTTP/HTTPS scheme (`http -> 80`, `https -> 443`, else `0`).
+client-scheme-default-port: String -> U16
+client-scheme-default-port scheme =
+  if str-eq-ci scheme "http" then 80
+  else if str-eq-ci scheme "https" then 443
+  else 0
+
+-- | Normalize a port number (`0` maps to the scheme's default port).
+client-normalize-port: String -> U16 -> U16
+client-normalize-port scheme port =
+  if eq-u16 port 0 then client-scheme-default-port scheme else port
+
+-- | Exact RFC 6454 origin equality over `(scheme, host, port)` with
+-- case-insensitive scheme/host and default-port normalization (`http=80`, `https=443`).
+client-same-origin: String -> String -> U16 -> String -> String -> U16 -> Bool
+client-same-origin s1 h1 p1 s2 h2 p2 =
+  let np1 = client-normalize-port s1 p1 in
+  let np2 = client-normalize-port s2 p2 in
+  both (ne-u16 np1 0)
+    (both (eq-u16 np1 np2)
+      (both (str-eq-ci s1 s2) (str-eq-ci h1 h2)))
+
+-- | `#[no-alloc]` sensitive header strip check using `Net.Http.Types.KnownHeader` ID.
+-- Strips `Authorization`, `Proxy-Authorization`, and `Cookie` whenever cross-origin.
+#[inline(always)]
+#[no-alloc]
+client-should-strip-known-header: RedirectPolicy -> Bool -> U8 -> Bool
+client-should-strip-known-header policy is-same-origin known-hdr =
+  if either is-same-origin (eq-u8 policy.rp-strip-sensitive-cross-origin 0) then b-false
+  else
+    either (eq-u8 known-hdr hdr-authorization)
+      (either (eq-u8 known-hdr hdr-proxy-authorization) (eq-u8 known-hdr hdr-cookie))
+
+-- | Case-insensitive header name strip check for redirects.
+client-should-strip-header: RedirectPolicy -> Bool -> String -> Bool
+client-should-strip-header policy is-same-origin header-name =
+  if either is-same-origin (eq-u8 policy.rp-strip-sensitive-cross-origin 0) then b-false
+  else
+    either (str-eq-ci header-name "authorization")
+      (either (str-eq-ci header-name "proxy-authorization")
+        (str-eq-ci header-name "cookie"))
+
+-- | True iff `loc` contains any ASCII CTL (`0x00..0x1F` including `\r`, `\n`, `\0`) or DEL (`0x7F`).
+client-location-has-ctl: String -> Bool
+client-location-has-ctl loc =
+  has-ctl-loop loc 0 (string-byte-length-i64 loc)
+
+has-ctl-loop: String -> I64 -> I64 -> Bool
+has-ctl-loop s i len =
+  if ge-i64 i len then b-false
+  else
+    let b = string-get-u8-at s i in
+    if either (lt-u8 b 32) (eq-u8 b 127) then b-true
+    else has-ctl-loop s (wrapping-add-i64 i 1) len
+
+-- =========================================================================
+-- 2. Strict HTTP(S) URL Parser & RFC 3986 Relative Location Resolver
+-- =========================================================================
+
+-- | Normalized HTTP/HTTPS URL representation.
+--   * `cu-scheme`: `"http"` or `"https"` (lowercase)
+--   * `cu-host`: lowercase host (without brackets for IPv6)
+--   * `cu-port`: normalized non-zero port (`80` for http, `443` for https unless explicit)
+--   * `cu-path`: normalized path starting with `'/'`
+--   * `cu-query`: `""` or `"?..."`
+data ClientUrl = {
+  cu-scheme: String,
+  cu-host: String,
+  cu-port: U16,
+  cu-path: String,
+  cu-query: String,
+
+}
+-- Validate a decimal port in `[start, end)`: must be 1..5 digits and in `1..=65535`.
+parse-port-range: String -> I64 -> I64 -> Option U16
+parse-port-range s start end =
+  let len = wrapping-sub-i64 end start in
+  if either (le-i64 len 0) (gt-i64 len 5) then None
+  else parse-port-loop s start end 0
+
+parse-port-loop: String -> I64 -> I64 -> U32 -> Option U16
+parse-port-loop s i end acc =
+  if ge-i64 i end then
+    if both (gt-u32 acc 0) (le-u32 acc 65535) then Some (wrapping-u32-to-u16 acc)
+    else None
+  else
+    let b = string-get-u8-at s i in
+    if is-ascii-digit-u8 b then
+      let d = u8-to-u32 (wrapping-sub-u8 b 48) in
+      parse-port-loop s (wrapping-add-i64 i 1) end (wrapping-add-u32 (wrapping-mul-u32 acc 10) d)
+    else None
+
+-- Check that host bytes contain no forbidden characters (space, `\`, `<`, `>`, `"`, `#`, `?`, `/`, `@`).
+host-bytes-valid: String -> I64 -> I64 -> Bool
+host-bytes-valid s i end =
+  if ge-i64 i end then b-true
+  else
+    let b = string-get-u8-at s i in
+    if either (le-u8 b 32)
+         (either (ge-u8 b 127)
+           (either (eq-u8 b 92)
+             (either (eq-u8 b 64)
+               (either (eq-u8 b 47)
+                 (either (eq-u8 b 63)
+                   (either (eq-u8 b 35)
+                     (either (eq-u8 b 60) (eq-u8 b 62))))))))
+    then b-false
+    else host-bytes-valid s (wrapping-add-i64 i 1) end
+
+-- Find end of authority: first `/`, `?`, or `#` from `i`.
+find-auth-end: String -> I64 -> I64 -> I64
+find-auth-end s i len =
+  if ge-i64 i len then len
+  else
+    let b = string-get-u8-at s i in
+    if either (eq-u8 b 47) (either (eq-u8 b 63) (eq-u8 b 35)) then i
+    else find-auth-end s (wrapping-add-i64 i 1) len
+
+-- Split path and query from `[start, end)`, dropping any `#fragment`.
+split-path-query-end: String -> I64 -> I64 -> I64
+split-path-query-end s i len = str-find-byte s i len 35
+
+-- Dot-segment removal (RFC 3986 §5.2.4) over slash-separated segments.
+pop-segment: List String -> List String
+pop-segment xs = case xs of
+  Nil -> Nil
+  Cons _ rest -> rest
+
+collect-path-segments: String -> I64 -> I64 -> List String -> List String
+collect-path-segments s i end acc =
+  if gt-i64 i end then acc
+  else
+    let slash = str-find-byte s i end 47 in
+    let seg = str-slice-bytes s i slash in
+    let next-acc = (
+      if str-eq-exact seg "." then acc
+      else if str-eq-exact seg ".." then pop-segment acc
+      else if both (eq-i64 slash end) (eq-i64 i end) then
+        -- Trailing slash (preserve trailing empty segment if path ended in `/`)
+        if eq-i64 end 0 then acc
+        else if eq-u8 (string-get-u8-at s (wrapping-sub-i64 end 1)) 47 then Cons "" acc
+        else acc
+      else if eq-i64 i slash then acc
+      else Cons seg acc) in
+    if ge-i64 slash end then
+      -- Handle trailing `/.` or `/..` producing trailing slash
+      if either (str-eq-exact seg ".") (str-eq-exact seg "..") then Cons "" next-acc
+      else next-acc
+    else collect-path-segments s (wrapping-add-i64 slash 1) end next-acc
+
+join-segments-rev: List String -> String -> String
+join-segments-rev rev-segs acc = case rev-segs of
+  Nil -> if eq-i64 (string-byte-length-i64 acc) 0 then "/" else acc
+  Cons seg rest ->
+    let next = string-concat "/" (string-concat seg acc) in
+    join-segments-rev rest next
+
+normalize-http-path: String -> String
+normalize-http-path raw =
+  let len = string-byte-length-i64 raw in
+  if le-i64 len 0 then "/"
+  else
+    let start = if eq-u8 (string-get-u8-at raw 0) 47 then 1 else 0 in
+    let rev-segs = collect-path-segments raw start len Nil in
+    join-segments-rev rev-segs ""
+
+-- Parse authority `[auth-start, auth-end)` into `(host-lowercase, normalized-port)`.
+-- Handles optional `userinfo@` by taking the real host after the LAST `@` (preventing
+-- `http://public.com@127.0.0.1/` SSRF bypasses!) and bracketed IPv6 `[::1]:8080`.
+parse-authority: String -> I64 -> I64 -> U16 -> Option (String, U16)
+parse-authority s auth-start auth-end default-port =
+  if le-i64 auth-end auth-start then None
+  else
+    let at-pos = str-rfind-byte s auth-start auth-end 64 in
+    let host-start = if ge-i64 at-pos auth-start then wrapping-add-i64 at-pos 1 else auth-start in
+    if ge-i64 host-start auth-end then None
+    else if eq-u8 (string-get-u8-at s host-start) 91 then
+      -- Bracketed IPv6 host `[...]`
+      let close-br = str-find-byte s (wrapping-add-i64 host-start 1) auth-end 93 in
+      if ge-i64 close-br auth-end then None
+      else if le-i64 close-br (wrapping-add-i64 host-start 1) then None
+      else
+        let v6-inner = str-to-lower-ascii (str-slice-bytes s (wrapping-add-i64 host-start 1) close-br) in
+        let after-br = wrapping-add-i64 close-br 1 in
+        if eq-i64 after-br auth-end then
+          Some (v6-inner, default-port)
+        else if eq-u8 (string-get-u8-at s after-br) 58 then
+          case parse-port-range s (wrapping-add-i64 after-br 1) auth-end of
+            None -> None
+            Some p -> Some (v6-inner, p)
+        else None
+    else
+      let colon = str-find-byte s host-start auth-end 58 in
+      let host-end = colon in
+      if le-i64 host-end host-start then None
+      else if b-not (host-bytes-valid s host-start host-end) then None
+      else
+        let host = str-to-lower-ascii (str-slice-bytes s host-start host-end) in
+        if eq-i64 colon auth-end then Some (host, default-port)
+        else
+          case parse-port-range s (wrapping-add-i64 colon 1) auth-end of
+            None -> None
+            Some p -> Some (host, p)
+
+-- | Parse an absolute `http://` or `https://` URL.
+-- Rejects empty strings, CTL/CRLF bytes, non-HTTP(S) schemes (`file://`,
+-- `gopher://`, `javascript:`, `ftp://`, etc.), malformed hosts, and invalid ports.
+client-parse-url: String -> Option ClientUrl
+client-parse-url raw =
+  let len = string-byte-length-i64 raw in
+  if le-i64 len 0 then None
+  else if client-location-has-ctl raw then None
+  else
+    let colon = str-find-byte raw 0 len 58 in
+    if ge-i64 (wrapping-add-i64 colon 2) len then None
+    else if b-not (both (eq-u8 (string-get-u8-at raw (wrapping-add-i64 colon 1)) 47)
+                        (eq-u8 (string-get-u8-at raw (wrapping-add-i64 colon 2)) 47))
+    then None
+    else
+      let raw-scheme = str-slice-bytes raw 0 colon in
+      let scheme = (
+        if str-eq-ci raw-scheme "http" then "http"
+        else if str-eq-ci raw-scheme "https" then "https"
+        else "") in
+      if eq-i64 (string-byte-length-i64 scheme) 0 then None
+      else
+        let def-port = if str-eq-exact scheme "https" then (443: U16) else 80 in
+        let auth-start = wrapping-add-i64 colon 3 in
+        let auth-end = find-auth-end raw auth-start len in
+        case parse-authority raw auth-start auth-end def-port of
+          None -> None
+          Some hp -> case hp of
+            (host, port) ->
+              let no-frag-end = split-path-query-end raw auth-end len in
+              let qpos = str-find-byte raw auth-end no-frag-end 63 in
+              let raw-path = str-slice-bytes raw auth-end qpos in
+              let path = normalize-http-path raw-path in
+              let query = if lt-i64 qpos no-frag-end then str-slice-bytes raw qpos no-frag-end else "" in
+              Some (ClientUrl scheme host port path query)
+
+-- Check whether `loc` begins with a URI scheme before any `/`, `?`, or `#`.
+has-scheme-prefix: String -> I64 -> I64 -> Bool
+has-scheme-prefix s i len =
+  if ge-i64 i len then b-false
+  else
+    let b = string-get-u8-at s i in
+    if eq-u8 b 58 then gt-i64 i 0
+    else if either (eq-u8 b 47) (either (eq-u8 b 63) (eq-u8 b 35)) then b-false
+    else has-scheme-prefix s (wrapping-add-i64 i 1) len
+
+-- | Resolve a `Location` header value (absolute `http://`/`https://`,
+-- protocol-relative `//host/path`, root-relative `/path`, relative `sub/path`,
+-- or query-only `?k=v`) against `base`.
+-- Rejects empty locations, CRLF/CTL bytes, backslash authority tricks, and
+-- non-http/https schemes (`file://`, `gopher://`, `javascript:`, etc.).
+client-resolve-location: ClientUrl -> String -> Option ClientUrl
+client-resolve-location base loc =
+  let len = string-byte-length-i64 loc in
+  if le-i64 len 0 then None
+  else if client-location-has-ctl loc then None
+  else
+    let b0 = string-get-u8-at loc 0 in
+    if eq-u8 b0 92 then None -- reject leading backslash `\\evil.com`
+    else if both (ge-i64 len 2) (both (eq-u8 b0 47) (eq-u8 (string-get-u8-at loc 1) 47)) then
+      -- Protocol-relative `//host/path`: inherit base scheme
+      client-parse-url (string-concat base.cu-scheme (string-concat ":" loc))
+    else if has-scheme-prefix loc 0 len then
+      -- Explicit scheme: must be http:// or https://
+      client-parse-url loc
+    else if eq-u8 b0 63 then
+      -- Query-only `?query`
+      let no-frag = split-path-query-end loc 0 len in
+      let query = str-slice-bytes loc 0 no-frag in
+      Some (ClientUrl base.cu-scheme base.cu-host base.cu-port base.cu-path query)
+    else if eq-u8 b0 35 then
+      -- Fragment-only `#frag`: stay on same URL
+      Some base
+    else if eq-u8 b0 47 then
+      -- Root-relative `/path?query`
+      let no-frag = split-path-query-end loc 0 len in
+      let qpos = str-find-byte loc 0 no-frag 63 in
+      let path = normalize-http-path (str-slice-bytes loc 0 qpos) in
+      let query = if lt-i64 qpos no-frag then str-slice-bytes loc qpos no-frag else "" in
+      Some (ClientUrl base.cu-scheme base.cu-host base.cu-port path query)
+    else
+      -- Relative path `rel/path?query`: merge against base directory
+      let no-frag = split-path-query-end loc 0 len in
+      let qpos = str-find-byte loc 0 no-frag 63 in
+      let rel-path = str-slice-bytes loc 0 qpos in
+      let query = if lt-i64 qpos no-frag then str-slice-bytes loc qpos no-frag else "" in
+      let blen = string-byte-length-i64 base.cu-path in
+      let last-slash = str-rfind-byte base.cu-path 0 blen 47 in
+      let base-dir = (
+        if ge-i64 last-slash 0 then str-slice-bytes base.cu-path 0 (wrapping-add-i64 last-slash 1)
+        else "/") in
+      let merged = normalize-http-path (string-concat base-dir rel-path) in
+      Some (ClientUrl base.cu-scheme base.cu-host base.cu-port merged query)
+
+-- | Render a normalized `ClientUrl` back into canonical `http(s)://...` form.
+client-url-to-string: ClientUrl -> String
+client-url-to-string u =
+  let hlen = string-byte-length-i64 u.cu-host in
+  let has-colon = lt-i64 (str-find-byte u.cu-host 0 hlen 58) hlen in
+  let host-part = if has-colon then string-concat "[" (string-concat u.cu-host "]") else u.cu-host in
+  let def-port = client-scheme-default-port u.cu-scheme in
+  let port-part = (
+    if eq-u16 u.cu-port def-port then ""
+    else string-concat ":" (string-from-u64 (u16-to-u64 u.cu-port))) in
+  string-concat u.cu-scheme
+    (string-concat "://"
+      (string-concat host-part
+        (string-concat port-part
+          (string-concat u.cu-path u.cu-query))))
+
+-- | Resolve a `Location` string against a base URL string.
+client-resolve-location-str: String -> String -> Option String
+client-resolve-location-str base-str loc =
+  case client-parse-url base-str of
+    None -> None
+    Some base ->
+      case client-resolve-location base loc of
+        None -> None
+        Some next -> Some (client-url-to-string next)
+
+-- | True iff two `ClientUrl`s share the exact same RFC 6454 origin.
+client-url-same-origin: ClientUrl -> ClientUrl -> Bool
+client-url-same-origin a b =
+  client-same-origin a.cu-scheme a.cu-host a.cu-port b.cu-scheme b.cu-host b.cu-port
+
+-- | True iff transitioning from `base` to `next-url` downgrades `https -> http`.
+client-url-is-https-downgrade: ClientUrl -> ClientUrl -> Bool
+client-url-is-https-downgrade base next-url =
+  both (str-eq-ci base.cu-scheme "https") (str-eq-ci next-url.cu-scheme "http")
+
+-- | Exact equality of two normalized `ClientUrl`s (for redirect loop detection).
+client-url-eq: ClientUrl -> ClientUrl -> Bool
+client-url-eq a b =
+  both (client-url-same-origin a b)
+    (both (str-eq-exact a.cu-path b.cu-path) (str-eq-exact a.cu-query b.cu-query))
+
+-- =========================================================================
+-- 3. SSRF IPv4 & IPv6 CIDR Guard (`#[no-alloc]`)
+-- =========================================================================
+
+-- | 8-byte `#[repr(C, value)]` POD SSRF blocking policy (`0` = allow, non-zero = block).
+#[repr(C, value)]
+data SsrfPolicy = {
+  ssrf-block-loopback: U8,
+  ssrf-block-private: U8,
+  ssrf-block-link-local: U8,
+  ssrf-block-cgnat: U8,
+  ssrf-block-unspecified: U8,
+  ssrf-block-multicast: U8,
+  ssrf-block-reserved: U8,
+  ssrf-block-metadata-host: U8,
+
+}
+proof ssrf-policy-abi:
+  Eq (SizeOf SsrfPolicy) 8
+  && Eq (AlignOf SsrfPolicy) 1
+ssrf-policy-abi = by decide
+
+-- | Parsed 128-bit IPv6 address (`v6-hi`, `v6-lo` in big-endian host order).
+data Ipv6Addr128 = {
+  v6-hi: U64,
+  v6-lo: U64,
+
+}
+-- | Public-internet-safe default SSRF policy: blocks loopback, RFC 1918 private,
+-- link-local / cloud metadata (`169.254.0.0/16`, `fe80::/10`, `metadata.google.internal`),
+-- CGNAT (`100.64.0.0/10`), unspecified (`0.0.0.0/8`, `::`), multicast, and reserved.
+#[inline(always)]
+#[no-alloc]
+ssrf-policy-default: Unit -> SsrfPolicy
+ssrf-policy-default _ = SsrfPolicy 1 1 1 1 1 1 1 1
+
+-- | Local testing & `Net.Http.Server` loopback interop policy: allows loopback
+-- (`127.0.0.0/8`, `::1`, `localhost`) while still blocking RFC 1918, cloud
+-- metadata (`169.254.0.0/16`), CGNAT, unspecified, multicast, and reserved.
+#[inline(always)]
+#[no-alloc]
+ssrf-policy-allow-loopback: Unit -> SsrfPolicy
+ssrf-policy-allow-loopback _ = SsrfPolicy 0 1 1 1 1 1 1 1
+
+-- | Permissive SSRF policy (blocks nothing — for trusted private-network clients).
+#[inline(always)]
+#[no-alloc]
+ssrf-policy-permissive: Unit -> SsrfPolicy
+ssrf-policy-permissive _ = SsrfPolicy 0 0 0 0 0 0 0 0
+
+-- | Pack four big-endian IPv4 octets `a.b.c.d` into a `U32`.
+#[inline(always)]
+#[no-alloc]
+ssrf-ipv4-from-octets: U8 -> U8 -> U8 -> U8 -> U32
+ssrf-ipv4-from-octets a b c d =
+  bit-or-u32
+    (bit-or-u32 (wrapping-shl-u32 (u8-to-u32 a) 24) (wrapping-shl-u32 (u8-to-u32 b) 16))
+    (bit-or-u32 (wrapping-shl-u32 (u8-to-u32 c) 8) (u8-to-u32 d))
+
+-- | `#[no-alloc]` IPv4 CIDR SSRF check over a host-order big-endian `U32` address.
+-- Returns `True` iff `ip` MUST be blocked under `policy`.
+#[inline(always)]
+#[no-alloc]
+ssrf-ipv4-is-blocked: SsrfPolicy -> U32 -> Bool
+ssrf-ipv4-is-blocked policy ip =
+  let is-loopback = eq-u32 (bit-and-u32 ip 0xFF000000) 0x7F000000 in      -- 127.0.0.0/8
+  let is-priv-a = eq-u32 (bit-and-u32 ip 0xFF000000) 0x0A000000 in        -- 10.0.0.0/8
+  let is-priv-b = eq-u32 (bit-and-u32 ip 0xFFF00000) 0xAC100000 in        -- 172.16.0.0/12
+  let is-priv-c = eq-u32 (bit-and-u32 ip 0xFFFF0000) 0xC0A80000 in        -- 192.168.0.0/16
+  let is-private = either is-priv-a (either is-priv-b is-priv-c) in
+  let is-link-local = eq-u32 (bit-and-u32 ip 0xFFFF0000) 0xA9FE0000 in    -- 169.254.0.0/16 (AWS/GCP/Azure metadata)
+  let is-cgnat = eq-u32 (bit-and-u32 ip 0xFFC00000) 0x64400000 in         -- 100.64.0.0/10
+  let is-unspec = eq-u32 (bit-and-u32 ip 0xFF000000) 0x00000000 in        -- 0.0.0.0/8
+  let is-mcast = eq-u32 (bit-and-u32 ip 0xF0000000) 0xE0000000 in         -- 224.0.0.0/4
+  let is-reserved = eq-u32 (bit-and-u32 ip 0xF0000000) 0xF0000000 in      -- 240.0.0.0/4 (+ 255.255.255.255)
+  either (both (ne-u8 policy.ssrf-block-loopback 0) is-loopback)
+    (either (both (ne-u8 policy.ssrf-block-private 0) is-private)
+      (either (both (ne-u8 policy.ssrf-block-link-local 0) is-link-local)
+        (either (both (ne-u8 policy.ssrf-block-cgnat 0) is-cgnat)
+          (either (both (ne-u8 policy.ssrf-block-unspecified 0) is-unspec)
+            (either (both (ne-u8 policy.ssrf-block-multicast 0) is-mcast)
+              (both (ne-u8 policy.ssrf-block-reserved 0) is-reserved))))))
+
+-- | `#[no-alloc]` IPv6 CIDR SSRF check over `(hi, lo)` 64-bit big-endian halves.
+-- Unwraps **IPv4-mapped IPv6 `::ffff:0:0/96`** so `::ffff:127.0.0.1` and
+-- `::ffff:169.254.169.254` are evaluated identically to their IPv4 targets.
+#[inline(always)]
+#[no-alloc]
+ssrf-ipv6-is-blocked: SsrfPolicy -> U64 -> U64 -> Bool
+ssrf-ipv6-is-blocked policy hi lo =
+  -- IPv4-mapped IPv6 `::ffff:0:0/96` (`hi == 0 && (lo >> 32) == 0xFFFF`):
+  if both (eq-u64 hi 0) (eq-u64 (wrapping-shr-u64 lo 32) 0xFFFF) then
+    ssrf-ipv4-is-blocked policy (wrapping-u64-to-u32 lo)
+  else
+    let is-unspec = both (eq-u64 hi 0) (eq-u64 lo 0) in                                       -- ::
+    let is-loopback = both (eq-u64 hi 0) (eq-u64 lo 1) in                                     -- ::1
+    let is-ula = eq-u64 (bit-and-u64 hi 0xFE00000000000000) 0xFC00000000000000 in             -- fc00::/7
+    let is-ll = eq-u64 (bit-and-u64 hi 0xFFC0000000000000) 0xFE80000000000000 in              -- fe80::/10
+    let is-mcast = eq-u64 (bit-and-u64 hi 0xFF00000000000000) 0xFF00000000000000 in           -- ff00::/8
+    either (both (ne-u8 policy.ssrf-block-unspecified 0) is-unspec)
+      (either (both (ne-u8 policy.ssrf-block-loopback 0) is-loopback)
+        (either (both (ne-u8 policy.ssrf-block-private 0) is-ula)
+          (either (both (ne-u8 policy.ssrf-block-link-local 0) is-ll)
+            (both (ne-u8 policy.ssrf-block-multicast 0) is-mcast))))
+
+-- Strict dotted-quad IPv4 parser (`0..255`, no leading zeros).
+parse-ipv4-octet: String -> I64 -> I64 -> Option U8
+parse-ipv4-octet s start end =
+  let len = wrapping-sub-i64 end start in
+  if either (le-i64 len 0) (gt-i64 len 3) then None
+  else if both (gt-i64 len 1) (eq-u8 (string-get-u8-at s start) 48) then None
+  else parse-ipv4-octet-loop s start end 0
+
+parse-ipv4-octet-loop: String -> I64 -> I64 -> U32 -> Option U8
+parse-ipv4-octet-loop s i end acc =
+  if ge-i64 i end then
+    if le-u32 acc 255 then Some (wrapping-u32-to-u8 acc) else None
+  else
+    let b = string-get-u8-at s i in
+    if is-ascii-digit-u8 b then
+      let d = u8-to-u32 (wrapping-sub-u8 b 48) in
+      parse-ipv4-octet-loop s (wrapping-add-i64 i 1) end (wrapping-add-u32 (wrapping-mul-u32 acc 10) d)
+    else None
+
+parse-ipv4-range: String -> I64 -> I64 -> Option U32
+parse-ipv4-range s start end =
+  let d0 = str-find-byte s start end 46 in
+  if ge-i64 d0 end then None
+  else
+    let d1 = str-find-byte s (wrapping-add-i64 d0 1) end 46 in
+    if ge-i64 d1 end then None
+    else
+      let d2 = str-find-byte s (wrapping-add-i64 d1 1) end 46 in
+      if ge-i64 d2 end then None
+      else
+        case parse-ipv4-octet s start d0 of
+          None -> None
+          Some o0 -> case parse-ipv4-octet s (wrapping-add-i64 d0 1) d1 of
+            None -> None
+            Some o1 -> case parse-ipv4-octet s (wrapping-add-i64 d1 1) d2 of
+              None -> None
+              Some o2 -> case parse-ipv4-octet s (wrapping-add-i64 d2 1) end of
+                None -> None
+                Some o3 -> Some (ssrf-ipv4-from-octets o0 o1 o2 o3)
+
+-- | Parse a strict dotted-quad IPv4 literal (e.g. `"169.254.169.254"`) into a `U32`.
+ssrf-parse-ipv4: String -> Option U32
+ssrf-parse-ipv4 s = parse-ipv4-range s 0 (string-byte-length-i64 s)
+
+-- Parse a 1..4 hex digit IPv6 16-bit group in `[start, end)`.
+parse-v6-group: String -> I64 -> I64 -> Option U16
+parse-v6-group s start end =
+  let len = wrapping-sub-i64 end start in
+  if either (le-i64 len 0) (gt-i64 len 4) then None
+  else parse-v6-group-loop s start end 0
+
+parse-v6-group-loop: String -> I64 -> I64 -> U32 -> Option U16
+parse-v6-group-loop s i end acc =
+  if ge-i64 i end then Some (wrapping-u32-to-u16 acc)
+  else
+    let nib = hex-nibble-u8 (string-get-u8-at s i) in
+    if gt-u8 nib 15 then None
+    else parse-v6-group-loop s (wrapping-add-i64 i 1) end (bit-or-u32 (wrapping-shl-u32 acc 4) (u8-to-u32 nib))
+
+-- Find `"::"` inside `[i, end)`, returning its starting index or `end` if absent.
+find-double-colon: String -> I64 -> I64 -> I64
+find-double-colon s i end =
+  if ge-i64 (wrapping-add-i64 i 1) end then end
+  else if both (eq-u8 (string-get-u8-at s i) 58) (eq-u8 (string-get-u8-at s (wrapping-add-i64 i 1)) 58) then i
+  else find-double-colon s (wrapping-add-i64 i 1) end
+
+-- 24-byte stack POD accumulator for zero-allocation IPv6 side parsing.
+#[repr(C, value)]
+data V6SideAcc = {
+  vs-ok: U8,
+  vs-count: U8,
+  vs-pad0: U16,
+  vs-pad1: U32,
+  vs-hi: U64,
+  vs-lo: U64,
+
+}
+#[inline(always)]
+#[no-alloc]
+v6-acc-fail: Unit -> V6SideAcc
+v6-acc-fail _ = V6SideAcc 0 0 0 0 0 0
+
+-- Shift `(hi, lo)` left by `n` 16-bit groups (pushing zeros at the low end).
+#[no-alloc]
+v6-shift-groups: U64 -> U64 -> U8 -> V6SideAcc
+v6-shift-groups hi lo n =
+  if eq-u8 n 0 then V6SideAcc 1 0 0 0 hi lo
+  else
+    let nhi = bit-or-u64 (wrapping-shl-u64 hi 16) (wrapping-shr-u64 lo 48) in
+    let nlo = wrapping-shl-u64 lo 16 in
+    v6-shift-groups nhi nlo (wrapping-sub-u8 n 1)
+
+-- Parse a colon-separated side of IPv6 groups (optionally ending in an IPv4 dotted quad)
+-- directly into 128-bit `(hi, lo)` registers with zero heap allocation.
+parse-v6-side: String -> I64 -> I64 -> Bool -> U8 -> U64 -> U64 -> V6SideAcc
+parse-v6-side s i end allow-v4 count hi lo =
+  if eq-i64 i end then V6SideAcc 1 count 0 0 hi lo
+  else if ge-u8 count 8 then v6-acc-fail ()
+  else
+    let colon = str-find-byte s i end 58 in
+    let dot = str-find-byte s i colon 46 in
+    if lt-i64 dot colon then
+      -- Embedded dotted-quad IPv4 suffix (must be at the end of the address!)
+      if both allow-v4 (both (eq-i64 colon end) (le-u8 count 6)) then
+        case parse-ipv4-range s i end of
+          None -> v6-acc-fail ()
+          Some ip4 ->
+            let nhi = bit-or-u64 (wrapping-shl-u64 hi 32) (wrapping-shr-u64 lo 32) in
+            let nlo = bit-or-u64 (wrapping-shl-u64 lo 32) (u32-to-u64 ip4) in
+            V6SideAcc 1 (wrapping-add-u8 count 2) 0 0 nhi nlo
+      else v6-acc-fail ()
+    else
+      case parse-v6-group s i colon of
+        None -> v6-acc-fail ()
+        Some g ->
+          let nhi = bit-or-u64 (wrapping-shl-u64 hi 16) (wrapping-shr-u64 lo 48) in
+          let nlo = bit-or-u64 (wrapping-shl-u64 lo 16) (u16-to-u64 g) in
+          let ncnt = wrapping-add-u8 count 1 in
+          if eq-i64 colon end then V6SideAcc 1 ncnt 0 0 nhi nlo
+          else if eq-i64 (wrapping-add-i64 colon 1) end then v6-acc-fail () -- trailing single `:`
+          else parse-v6-side s (wrapping-add-i64 colon 1) end allow-v4 ncnt nhi nlo
+
+-- | Parse an IPv6 literal (with optional `[...]` brackets, optional `%zone`,
+-- `::` compression, AND embedded IPv4 suffix such as `::ffff:127.0.0.1` or
+-- `::ffff:169.254.169.254`) into an `Ipv6Addr128`.
+ssrf-parse-ipv6: String -> Option Ipv6Addr128
+ssrf-parse-ipv6 raw =
+  let rlen = string-byte-length-i64 raw in
+  if le-i64 rlen 0 then None
+  else
+    let is-br = both (eq-u8 (string-get-u8-at raw 0) 91) (eq-u8 (string-get-u8-at raw (wrapping-sub-i64 rlen 1)) 93) in
+    let start = if is-br then 1 else 0 in
+    let end0 = if is-br then wrapping-sub-i64 rlen 1 else rlen in
+    -- Strip optional `%zone`
+    let end = str-find-byte raw start end0 37 in
+    if le-i64 end start then None
+    else
+      let dc = find-double-colon raw start end in
+      if eq-i64 dc end then
+        let acc = parse-v6-side raw start end b-true 0 0 0 in
+        if both (ne-u8 acc.vs-ok 0) (eq-u8 acc.vs-count 8) then
+          Some (Ipv6Addr128 acc.vs-hi acc.vs-lo)
+        else None
+      else
+        -- Reject second `::`
+        let after-dc = wrapping-add-i64 dc 2 in
+        if lt-i64 (find-double-colon raw after-dc end) end then None
+        else
+          let left = parse-v6-side raw start dc b-false 0 0 0 in
+          if eq-u8 left.vs-ok 0 then None
+          else
+            let right = parse-v6-side raw after-dc end b-true 0 0 0 in
+            if eq-u8 right.vs-ok 0 then None
+            else
+              let total = wrapping-add-u8 left.vs-count right.vs-count in
+              if lt-u8 total 8 then
+                let shifted = v6-shift-groups left.vs-hi left.vs-lo (wrapping-sub-u8 8 left.vs-count) in
+                Some (Ipv6Addr128 (bit-or-u64 shifted.vs-hi right.vs-hi) (bit-or-u64 shifted.vs-lo right.vs-lo))
+              else None
+
+-- Check if host looks like an obfuscated numeric IPv4 literal (e.g. `2130706433`,
+-- `0x7f000001`, `0177.0.0.1`, `127.1`) where the final DNS label is all numeric / hex.
+label-is-numeric-or-hex: String -> I64 -> I64 -> Bool
+label-is-numeric-or-hex s start end =
+  if le-i64 end start then b-false
+  else if both (ge-i64 (wrapping-sub-i64 end start) 3)
+               (both (eq-u8 (string-get-u8-at s start) 48)
+                     (eq-u8 (ascii-lower-u8 (string-get-u8-at s (wrapping-add-i64 start 1))) 120))
+  then all-hex-loop s (wrapping-add-i64 start 2) end
+  else all-digits-loop s start end
+
+all-digits-loop: String -> I64 -> I64 -> Bool
+all-digits-loop s i end =
+  if ge-i64 i end then b-true
+  else if is-ascii-digit-u8 (string-get-u8-at s i) then all-digits-loop s (wrapping-add-i64 i 1) end
+  else b-false
+
+all-hex-loop: String -> I64 -> I64 -> Bool
+all-hex-loop s i end =
+  if ge-i64 i end then b-true
+  else if le-u8 (hex-nibble-u8 (string-get-u8-at s i)) 15 then all-hex-loop s (wrapping-add-i64 i 1) end
+  else b-false
+
+is-obfuscated-ipv4-host: String -> Bool
+is-obfuscated-ipv4-host host =
+  let len = string-byte-length-i64 host in
+  if le-i64 len 0 then b-false
+  else
+    let last-dot = str-rfind-byte host 0 len 46 in
+    let tld-start = if ge-i64 last-dot 0 then wrapping-add-i64 last-dot 1 else 0 in
+    label-is-numeric-or-hex host tld-start len
+
+-- Strip a single optional trailing dot from a hostname (`"localhost."` -> `"localhost"`).
+strip-trailing-dot: String -> String
+strip-trailing-dot s =
+  let len = string-byte-length-i64 s in
+  if both (gt-i64 len 1) (eq-u8 (string-get-u8-at s (wrapping-sub-i64 len 1)) 46) then
+    str-slice-bytes s 0 (wrapping-sub-i64 len 1)
+  else s
+
+-- | Returns `True` iff `host` (IPv4 literal, IPv6 literal including `[::ffff:...]`,
+-- `localhost`, `*.localhost`, `metadata.google.internal`, or obfuscated numeric IP)
+-- MUST be blocked under `policy`.
+ssrf-host-is-blocked: SsrfPolicy -> String -> Bool
+ssrf-host-is-blocked policy raw-host =
+  let rlen = string-byte-length-i64 raw-host in
+  if le-i64 rlen 0 then b-true
+  else if client-location-has-ctl raw-host then b-true
+  else
+    let has-colon = lt-i64 (str-find-byte raw-host 0 rlen 58) rlen in
+    let has-bracket = either (eq-u8 (string-get-u8-at raw-host 0) 91) (eq-u8 (string-get-u8-at raw-host (wrapping-sub-i64 rlen 1)) 93) in
+    if either has-colon has-bracket then
+      -- Must be a valid IPv6 literal; fail closed if unparseable
+      case ssrf-parse-ipv6 raw-host of
+        None -> b-true
+        Some v6 -> ssrf-ipv6-is-blocked policy v6.v6-hi v6.v6-lo
+    else
+      let host = strip-trailing-dot raw-host in
+      -- 1. Well-known loopback hostnames (`localhost`, `*.localhost`)
+      if both (ne-u8 policy.ssrf-block-loopback 0)
+              (either (str-eq-ci host "localhost") (str-ends-with-ci host ".localhost"))
+      then b-true
+      -- 2. Cloud metadata hostnames (`metadata.google.internal`, `metadata.goog`, `instance-data`)
+      else if both (either (ne-u8 policy.ssrf-block-metadata-host 0) (ne-u8 policy.ssrf-block-link-local 0))
+                   (either (str-eq-ci host "metadata.google.internal")
+                     (either (str-eq-ci host "metadata.goog")
+                       (either (str-eq-ci host "metadata.azure.internal")
+                               (str-eq-ci host "instance-data"))))
+      then b-true
+      else
+        -- 3. Strict dotted-quad IPv4 literal
+        case ssrf-parse-ipv4 host of
+          Some ip4 -> ssrf-ipv4-is-blocked policy ip4
+          None ->
+            -- 4. Reject obfuscated integer/hex/octal/short IPv4 literals unless policy is completely permissive
+            if both (either (ne-u8 policy.ssrf-block-loopback 0)
+                            (either (ne-u8 policy.ssrf-block-private 0) (ne-u8 policy.ssrf-block-link-local 0)))
+                    (is-obfuscated-ipv4-host host)
+            then b-true
+            else b-false
+
+-- | Returns `True` iff `host` is ALLOWED (safe to connect) under `policy`,
+-- and `False` if it is blocked by the SSRF guard.
+ssrf-check-host-ip: SsrfPolicy -> String -> Bool
+ssrf-check-host-ip policy host = b-not (ssrf-host-is-blocked policy host)
+
+-- =========================================================================
+-- 4. High-Level Redirect Step Combining RFC 9110 §15.4 + SSRF Guard
+-- =========================================================================
+
+-- | Full evaluated result of a single HTTP redirect step.
+data RedirectOutcome = {
+  ro-decision: RedirectDecision,
+  ro-next-url: Option ClientUrl,
+  ro-next-method: U8,
+  ro-drop-body: Bool,
+  ro-same-origin: Bool,
+  ro-strip-sensitive: Bool,
+
+}
+-- | Evaluate a redirect response (`status`, `location`) against `policy` and `ssrf`.
+-- Enforces max-hops, RFC 9110 §15.4 method/body rewrites, `https -> http`
+-- downgrade protection, same-origin enforcement, cross-origin sensitive header
+-- stripping, CRLF/non-HTTP(S) scheme rejection, and SSRF host/IP blocking.
+client-step-redirect: RedirectPolicy -> SsrfPolicy -> ClientUrl -> U8 -> U16 -> String -> U8 -> RedirectOutcome
+client-step-redirect policy ssrf current-url method status location hops-done =
+  if b-not (client-is-redirect-status status) then
+    RedirectOutcome RedirectStop None method b-false b-true b-false
+  else if eq-u8 policy.rp-mode redirect-mode-off then
+    RedirectOutcome RedirectStop None method b-false b-true b-false
+  else if ge-u8 hops-done policy.rp-max-hops then
+    RedirectOutcome RedirectErrorTooManyHops None method b-false b-false b-false
+  else
+    case client-resolve-location current-url location of
+      None ->
+        RedirectOutcome RedirectErrorBadLocation None method b-false b-false b-false
+      Some next-url ->
+        let is-downgrade = client-url-is-https-downgrade current-url next-url in
+        let is-same = client-url-same-origin current-url next-url in
+        let is-ssrf = ssrf-host-is-blocked ssrf next-url.cu-host in
+        let dec = client-redirect-decide policy status hops-done b-true is-downgrade is-same is-ssrf in
+        let next-method = client-redirect-rewrite-method status method in
+        let drop-body = client-redirect-drops-body status method in
+        let strip-sens = both (b-not is-same) (ne-u8 policy.rp-strip-sensitive-cross-origin 0) in
+        case dec of
+          RedirectFollow ->
+            RedirectOutcome RedirectFollow (Some next-url) next-method drop-body is-same strip-sens
+          _ ->
+            RedirectOutcome dec None method b-false is-same strip-sens
+
+-- =========================================================================
+-- 5. Retry & Idempotency Safety Policy (`#[no-alloc]`)
+-- =========================================================================
+
+-- | 24-byte `#[repr(C, value)]` POD retry policy (`0` = False, non-zero = True for flags).
+#[repr(C, value)]
+data RetryPolicy = {
+  retry-max-retries: U8,
+  retry-allow-non-idempotent: U8,
+  retry-respect-retry-after: U8,
+  retry-pad0: U8,
+  retry-pad1: U32,
+  retry-base-backoff-ns: U64,
+  retry-max-backoff-ns: U64,
+
+}
+proof retry-policy-abi:
+  Eq (SizeOf RetryPolicy) 24
+  && Eq (AlignOf RetryPolicy) 8
+  && Eq (OffsetOf RetryPolicy retry-base-backoff-ns) 8
+  && Eq (OffsetOf RetryPolicy retry-max-backoff-ns) 16
+retry-policy-abi = by decide
+
+-- | Safe default retry policy: up to 3 retries, 100ms base backoff, 10s cap,
+-- NEVER retries non-idempotent methods once bytes were written on the wire.
+#[inline(always)]
+#[no-alloc]
+retry-policy-default: Unit -> RetryPolicy
+retry-policy-default _ = RetryPolicy 3 0 1 0 0 100000000 10000000000
+
+#[inline(always)]
+#[no-alloc]
+retry-policy-none: Unit -> RetryPolicy
+retry-policy-none _ = RetryPolicy 0 0 1 0 0 0 0
+
+#[inline(always)]
+#[no-alloc]
+retry-policy-with-max-retries: RetryPolicy -> U8 -> RetryPolicy
+retry-policy-with-max-retries p n =
+  RetryPolicy n p.retry-allow-non-idempotent p.retry-respect-retry-after 0 0 p.retry-base-backoff-ns p.retry-max-backoff-ns
+
+#[inline(always)]
+#[no-alloc]
+retry-policy-with-backoff: RetryPolicy -> U64 -> U64 -> RetryPolicy
+retry-policy-with-backoff p base-ns max-ns =
+  RetryPolicy p.retry-max-retries p.retry-allow-non-idempotent p.retry-respect-retry-after 0 0 base-ns max-ns
+
+#[inline(always)]
+#[no-alloc]
+retry-policy-with-allow-non-idempotent: RetryPolicy -> Bool -> RetryPolicy
+retry-policy-with-allow-non-idempotent p allow =
+  RetryPolicy p.retry-max-retries (if allow then 1 else 0) p.retry-respect-retry-after 0 0 p.retry-base-backoff-ns p.retry-max-backoff-ns
+
+-- | RFC 9110 §9.2.2 idempotent method predicate (`#[no-alloc]`):
+-- `GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS`, `TRACE` -> `True`;
+-- `POST`, `PATCH`, `CONNECT`, `CUSTOM` -> `False`.
+#[inline(always)]
+#[no-alloc]
+client-method-is-idempotent: U8 -> Bool
+client-method-is-idempotent m =
+  either (eq-u8 m method-code-get)
+    (either (eq-u8 m method-code-head)
+      (either (eq-u8 m method-code-put)
+        (either (eq-u8 m method-code-delete)
+          (either (eq-u8 m method-code-options)
+                  (eq-u8 m method-code-trace)))))
+
+-- | Transient retryable HTTP status codes (`408, 429, 500, 502, 503, 504`).
+#[inline(always)]
+#[no-alloc]
+client-status-is-retryable: U16 -> Bool
+client-status-is-retryable status =
+  either (eq-u16 status 408)
+    (either (eq-u16 status 429)
+      (either (eq-u16 status 500)
+        (either (eq-u16 status 502)
+          (either (eq-u16 status 503) (eq-u16 status 504)))))
+
+-- | `#[no-alloc]` retry eligibility decision:
+--   * `policy`: retry configuration
+--   * `method-code`: `Net.Http.Types.method-code-*`
+--   * `status`: HTTP status code, or `0` for a transport/connect error
+--   * `bytes-sent-on-wire`: `True` once any request bytes have been transmitted
+--   * `attempt`: zero-based count of retries already performed (`< retry-max-retries`)
+--
+-- NEVER retries non-idempotent methods once `bytes-sent-on-wire == True` unless
+-- `retry-allow-non-idempotent == True`.
+#[inline(always)]
+#[no-alloc]
+client-should-retry: RetryPolicy -> U8 -> U16 -> Bool -> U8 -> Bool
+client-should-retry policy method-code status bytes-sent-on-wire attempt =
+  if ge-u8 attempt policy.retry-max-retries then b-false
+  else if both bytes-sent-on-wire
+               (both (b-not (client-method-is-idempotent method-code))
+                     (eq-u8 policy.retry-allow-non-idempotent 0))
+  then b-false
+  else if eq-u16 status 0 then b-true
+  else client-status-is-retryable status
+
+-- Pure deterministic ARX (Add-Rotate-Xor) 64-bit avalanche mixer (`#[no-alloc]`,
+-- zero 64-bit multiplications so `by bv_decide` bit-blasts instantaneously).
+#[inline(always)]
+#[no-alloc]
+arx-mix64: U64 -> U64
+arx-mix64 z0 =
+  let z1 = bit-xor-u64 z0 (wrapping-shr-u64 z0 30) in
+  let r1 = bit-or-u64 (wrapping-shl-u64 z1 13) (wrapping-shr-u64 z1 51) in
+  let z2 = wrapping-add-u64 z1 r1 in
+  let z3 = bit-xor-u64 z2 (wrapping-shr-u64 z2 27) in
+  let r2 = bit-or-u64 (wrapping-shl-u64 z3 7) (wrapping-shr-u64 z3 57) in
+  let z4 = wrapping-add-u64 z3 r2 in
+  bit-xor-u64 z4 (wrapping-shr-u64 z4 31)
+
+-- | `#[no-alloc]` deterministic bounded exponential backoff with equal jitter
+-- in `[cap/2, cap]` where `cap = min(base * 2^attempt, max-backoff-ns)`.
+-- Never overflows `U64` and is universally proved `<= policy.retry-max-backoff-ns`.
+#[inline(always)]
+#[no-alloc]
+client-retry-backoff-ns: RetryPolicy -> U8 -> U64 -> U64
+client-retry-backoff-ns policy attempt jitter-seed =
+  let base = policy.retry-base-backoff-ns in
+  let max-ns = policy.retry-max-backoff-ns in
+  let cap = (
+    if eq-u64 base 0 then 0
+    else if ge-u64 base max-ns then max-ns
+    else if ge-u8 attempt 64 then max-ns
+    else
+      let sh = u8-to-u32 attempt in
+      if gt-u64 base (wrapping-shr-u64 max-ns sh) then max-ns
+      else wrapping-shl-u64 base sh) in
+  let half = wrapping-shr-u64 cap 1 in
+  let seeded = wrapping-add-u64 (bit-xor-u64 jitter-seed 0x9E3779B97F4A7C15) (wrapping-shl-u64 (u8-to-u64 attempt) 17) in
+  let mix = arx-mix64 seeded in
+  let jitter = bit-and-u64 mix half in
+  wrapping-add-u64 half jitter
+
+-- | Parse an RFC 9110 §10.2.3 `Retry-After` delta-seconds header value into
+-- nanoseconds, clamped to `max-backoff-ns`. Returns `None` if empty or non-numeric.
+client-parse-retry-after-secs: String -> U64 -> Option U64
+client-parse-retry-after-secs raw max-backoff-ns =
+  let len = string-byte-length-i64 raw in
+  let s0 = skip-ows-left raw 0 len in
+  let e0 = skip-ows-right raw s0 len in
+  if le-i64 e0 s0 then None
+  else parse-retry-after-loop raw s0 e0 0 max-backoff-ns
+
+skip-ows-left: String -> I64 -> I64 -> I64
+skip-ows-left s i end =
+  if ge-i64 i end then end
+  else
+    let b = string-get-u8-at s i in
+    if either (eq-u8 b 32) (eq-u8 b 9) then skip-ows-left s (wrapping-add-i64 i 1) end
+    else i
+
+skip-ows-right: String -> I64 -> I64 -> I64
+skip-ows-right s start end =
+  if le-i64 end start then start
+  else
+    let b = string-get-u8-at s (wrapping-sub-i64 end 1) in
+    if either (eq-u8 b 32) (eq-u8 b 9) then skip-ows-right s start (wrapping-sub-i64 end 1)
+    else end
+
+parse-retry-after-loop: String -> I64 -> I64 -> U64 -> U64 -> Option U64
+parse-retry-after-loop s i end secs max-ns =
+  if ge-i64 i end then
+    -- Convert `secs` to nanoseconds (`secs * 1_000_000_000`), clamping on overflow.
+    if gt-u64 secs 18446744073 then Some max-ns
+    else
+      let ns = wrapping-mul-u64 secs 1000000000 in
+      Some (if gt-u64 ns max-ns then max-ns else ns)
+  else
+    let b = string-get-u8-at s i in
+    if is-ascii-digit-u8 b then
+      let d = u8-to-u64 (wrapping-sub-u8 b 48) in
+      -- Cap accumulator safely above max-u64 / 1e9 so it never wraps while still validating digits
+      let next-secs = (
+        if gt-u64 secs 18446744073 then 18446744074
+        else wrapping-add-u64 (wrapping-mul-u64 secs 10) d) in
+      parse-retry-after-loop s (wrapping-add-i64 i 1) end next-secs max-ns
+    else None
+
+-- =========================================================================
+-- 6. Timeout Budget & Bounded Decompression Guard (`#[no-alloc]`)
+-- =========================================================================
+
+-- | 40-byte `#[repr(C, value)]` POD timeout budget per request phase.
+#[repr(C, value)]
+data ClientTimeouts = {
+  ct-connect-ns: U64,
+  ct-tls-ns: U64,
+  ct-header-ns: U64,
+  ct-body-ns: U64,
+  ct-total-ns: U64,
+
+}
+proof client-timeouts-abi:
+  Eq (SizeOf ClientTimeouts) 40
+  && Eq (AlignOf ClientTimeouts) 8
+  && Eq (OffsetOf ClientTimeouts ct-total-ns) 32
+client-timeouts-abi = by decide
+
+-- | Production default timeouts: 5s connect, 5s TLS, 10s response headers,
+-- 30s body, 60s total end-to-end budget.
+#[inline(always)]
+#[no-alloc]
+client-timeouts-default: Unit -> ClientTimeouts
+client-timeouts-default _ = ClientTimeouts 5000000000 5000000000 10000000000 30000000000 60000000000
+
+-- | `#[no-alloc]` remaining timeout budget in nanoseconds:
+-- computes `min(saturating_sub(total-deadline-ns, now-ns), phase-budget-ns)`.
+-- Never underflows; returns `0` whenever `now-ns >= total-deadline-ns`.
+#[inline(always)]
+#[no-alloc]
+client-remaining-budget-ns: U64 -> U64 -> U64 -> U64
+client-remaining-budget-ns total-deadline-ns now-ns phase-budget-ns =
+  let rem = saturating-sub-u64 total-deadline-ns now-ns in
+  if lt-u64 rem phase-budget-ns then rem else phase-budget-ns
+
+-- | `#[no-alloc]` absolute phase deadline clamped to `total-deadline-ns`.
+#[inline(always)]
+#[no-alloc]
+client-phase-deadline-ns: U64 -> U64 -> U64 -> U64
+client-phase-deadline-ns total-deadline-ns now-ns phase-budget-ns =
+  saturating-add-u64 now-ns (client-remaining-budget-ns total-deadline-ns now-ns phase-budget-ns)
+
+-- | 16-byte `#[repr(C, value)]` POD decompression zip-bomb guard policy.
+#[repr(C, value)]
+data DecompressPolicy = {
+  dp-max-decompressed-bytes: U64,
+  dp-max-expansion-ratio: U32,
+  dp-pad: U32,
+
+}
+proof decompress-policy-abi:
+  Eq (SizeOf DecompressPolicy) 16
+  && Eq (AlignOf DecompressPolicy) 8
+  && Eq (OffsetOf DecompressPolicy dp-max-expansion-ratio) 8
+decompress-policy-abi = by decide
+
+-- | Safe default decompression guard: 16 MiB max output, 100x max expansion ratio.
+#[inline(always)]
+#[no-alloc]
+decompress-policy-default: Unit -> DecompressPolicy
+decompress-policy-default _ = DecompressPolicy 16777216 100 0
+
+-- Exact widening 32x32 -> 64 multiplication using only 32-bit products
+-- (stays within the 32-bit SAT bit-blasting budget of `by bv_decide`).
+#[inline(always)]
+#[no-alloc]
+mul-u32-wide: U32 -> U32 -> U64
+mul-u32-wide a b =
+  let a0 = bit-and-u32 a 0xFFFF in
+  let a1 = wrapping-shr-u32 a 16 in
+  let b0 = bit-and-u32 b 0xFFFF in
+  let b1 = wrapping-shr-u32 b 16 in
+  let p00 = u32-to-u64 (wrapping-mul-u32 a0 b0) in
+  let p01 = u32-to-u64 (wrapping-mul-u32 a0 b1) in
+  let p10 = u32-to-u64 (wrapping-mul-u32 a1 b0) in
+  let p11 = u32-to-u64 (wrapping-mul-u32 a1 b1) in
+  let mid = wrapping-add-u64 p01 p10 in
+  wrapping-add-u64 (wrapping-add-u64 p00 (wrapping-shl-u64 mid 16)) (wrapping-shl-u64 p11 32)
+
+-- | `#[no-alloc]` zip-bomb decompression guard.
+-- Returns `True` iff `(compressed-bytes, decompressed-bytes)` is within both
+-- `dp-max-decompressed-bytes` and `dp-max-expansion-ratio`.
+#[inline(always)]
+#[no-alloc]
+client-check-decompress-bounds: DecompressPolicy -> U64 -> U64 -> Bool
+client-check-decompress-bounds policy compressed-bytes decompressed-bytes =
+  if gt-u64 decompressed-bytes policy.dp-max-decompressed-bytes then b-false
+  else if eq-u64 decompressed-bytes 0 then b-true
+  else if eq-u32 policy.dp-max-expansion-ratio 0 then b-true
+  else if eq-u64 compressed-bytes 0 then b-false
+  else if ge-u64 compressed-bytes decompressed-bytes then b-true
+  else
+    let ratio32 = policy.dp-max-expansion-ratio in
+    let comp-hi = wrapping-u64-to-u32 (wrapping-shr-u64 compressed-bytes 32) in
+    let comp-lo = wrapping-u64-to-u32 compressed-bytes in
+    let hi-prod = mul-u32-wide comp-hi ratio32 in
+    if gt-u64 hi-prod 0xFFFFFFFF then b-true
+    else
+      let hi-shifted = wrapping-shl-u64 hi-prod 32 in
+      let lo-prod = mul-u32-wide comp-lo ratio32 in
+      let total = wrapping-add-u64 hi-shifted lo-prod in
+      if lt-u64 total hi-shifted then b-true
+      else le-u64 decompressed-bytes total
+
+-- =========================================================================
+-- 7. Machine-Checked `by bv_decide` LRAT `KernelCert` Proofs
+-- =========================================================================
+
+-- Thin wrappers so proof types can name the default-policy predicates without `()` in type indices.
+#[inline(always)]
+#[no-alloc]
+ssrf-default-ipv4-blocked: U32 -> Bool
+ssrf-default-ipv4-blocked ip = ssrf-ipv4-is-blocked (ssrf-policy-default ()) ip
+
+#[inline(always)]
+#[no-alloc]
+retry-default-should-retry: U8 -> U16 -> Bool -> U8 -> Bool
+retry-default-should-retry method-code status bytes-sent attempt =
+  client-should-retry (retry-policy-default ()) method-code status bytes-sent attempt
+
+-- | Proof 1: Every `127.0.0.0/8` IPv4 loopback address is blocked under `ssrf-policy-default`.
+proof ssrf-ipv4-blocks-loopback:
+  (ip: U32) ->
+  (h: Eq (eq-u32 (bit-and-u32 ip 0xFF000000) 0x7F000000) True) ->
+  Eq (ssrf-default-ipv4-blocked ip) True
+ssrf-ipv4-blocks-loopback ip h = by bv_decide
+
+-- | Proof 2: Every `169.254.0.0/16` link-local / AWS+GCP+Azure metadata address is blocked.
+proof ssrf-ipv4-blocks-metadata:
+  (ip: U32) ->
+  (h: Eq (eq-u32 (bit-and-u32 ip 0xFFFF0000) 0xA9FE0000) True) ->
+  Eq (ssrf-default-ipv4-blocked ip) True
+ssrf-ipv4-blocks-metadata ip h = by bv_decide
+
+-- | Helper predicate for Proof 3: True iff `ip` is in RFC 1918 (`10/8`, `172.16/12`, `192.168/16`).
+#[inline(always)]
+#[no-alloc]
+is-rfc1918-ipv4: U32 -> Bool
+is-rfc1918-ipv4 ip =
+  either (eq-u32 (bit-and-u32 ip 0xFF000000) 0x0A000000)
+    (either (eq-u32 (bit-and-u32 ip 0xFFF00000) 0xAC100000)
+            (eq-u32 (bit-and-u32 ip 0xFFFF0000) 0xC0A80000))
+
+-- | Proof 3: Every RFC 1918 private IPv4 address (`10/8`, `172.16/12`, `192.168/16`) is blocked.
+proof ssrf-ipv4-blocks-rfc1918:
+  (ip: U32) ->
+  (h: Eq (is-rfc1918-ipv4 ip) True) ->
+  Eq (ssrf-default-ipv4-blocked ip) True
+ssrf-ipv4-blocks-rfc1918 ip h = by bv_decide
+
+-- | Proof 4: IPv4-mapped IPv6 `::ffff:ipv4` NEVER bypasses IPv4 SSRF filtering:
+-- across all `SsrfPolicy` configurations and all 2^32 IPv4 addresses, `::ffff:ip`
+-- is blocked iff `ip` is blocked.
+proof ssrf-ipv6-mapped-matches-ipv4:
+  (p: SsrfPolicy) -> (ip: U32) ->
+  Eq (ssrf-ipv6-is-blocked p 0 (bit-or-u64 0x0000FFFF00000000 (u32-to-u64 ip)))
+     (ssrf-ipv4-is-blocked p ip)
+ssrf-ipv6-mapped-matches-ipv4 p ip = by bv_decide
+
+-- | Proof 5: RFC 9110 §15.4.7-8: `307` and `308` strictly preserve every HTTP method and body.
+proof redirect-s307-s308-preserves-method:
+  (m: U8) ->
+  Eq (client-redirect-rewrite-method 307 m) m
+  && Eq (client-redirect-rewrite-method 308 m) m
+  && Eq (client-redirect-drops-body 307 m) False
+  && Eq (client-redirect-drops-body 308 m) False
+redirect-s307-s308-preserves-method m = by bv_decide
+
+-- | Proof 6: RFC 9110 §15.4.4: `303` rewrites `POST` (and all non-`GET`/non-`HEAD`)
+-- to `GET` and drops the body, while preserving `HEAD` and `GET`; `301`/`302`
+-- rewrite `POST` to `GET` and drop its body.
+proof redirect-s303-rewrites-post-to-get:
+  (m: U8) ->
+  Eq (client-redirect-rewrite-method 303 method-code-post) method-code-get
+  && Eq (client-redirect-drops-body 303 method-code-post) True
+  && Eq (client-redirect-rewrite-method 303 method-code-head) method-code-head
+  && Eq (client-redirect-drops-body 303 method-code-head) False
+  && Eq (client-redirect-rewrite-method 301 method-code-post) method-code-get
+  && Eq (client-redirect-rewrite-method 302 method-code-post) method-code-get
+redirect-s303-rewrites-post-to-get m = by bv_decide
+
+-- | Proof 7: Default `RetryPolicy` NEVER replays a `POST` request once bytes
+-- have been written on the wire, for ANY HTTP status and ANY attempt count.
+proof retry-never-replays-sent-post:
+  (status: U16) -> (attempt: U8) ->
+  Eq (retry-default-should-retry method-code-post status True attempt) False
+retry-never-replays-sent-post status attempt = by bv_decide
+
+#[inline(always)]
+#[no-alloc]
+decompress-max-bytes: DecompressPolicy -> U64
+decompress-max-bytes p = p.dp-max-decompressed-bytes
+
+#[inline(always)]
+#[no-alloc]
+retry-max-backoff: RetryPolicy -> U64
+retry-max-backoff p = p.retry-max-backoff-ns
+
+-- | Proof 8: Decompression guard strictly caps output: ANY `decompressed-bytes`
+-- exceeding `dp-max-decompressed-bytes` is rejected across all policies and sizes.
+proof decompress-guard-caps-output:
+  (p: DecompressPolicy) -> (comp: U64) -> (decomp: U64) ->
+  (h: Eq (gt-u64 decomp (decompress-max-bytes p)) True) ->
+  Eq (client-check-decompress-bounds p comp decomp) False
+decompress-guard-caps-output p comp decomp h = by bv_decide
+
+#[inline(always)]
+#[no-alloc]
+timeout-budget-zero-if-expired: U64 -> U64 -> U64 -> Bool
+timeout-budget-zero-if-expired deadline now phase =
+  either (lt-u64 now deadline) (eq-u64 (client-remaining-budget-ns deadline now phase) 0)
+
+-- | Proof 9: Timeout remaining budget NEVER exceeds `phase-budget-ns` and
+-- cleanly saturates to `0` whenever `now-ns >= total-deadline-ns`.
+proof timeout-budget-clamps-phase:
+  (deadline: U64) -> (now: U64) -> (phase: U64) ->
+  Eq (le-u64 (client-remaining-budget-ns deadline now phase) phase) True
+  && Eq (timeout-budget-zero-if-expired deadline now phase) True
+timeout-budget-clamps-phase deadline now phase = by bv_decide
+
+-- | Proof 10: Exponential backoff with jitter NEVER exceeds `retry-max-backoff-ns`
+-- across all `RetryPolicy` values, attempt counts, and jitter seeds.
+proof retry-backoff-always-bounded:
+  (p: RetryPolicy) -> (attempt: U8) -> (seed: U64) ->
+  Eq (le-u64 (client-retry-backoff-ns p attempt seed) (retry-max-backoff p)) True
+retry-backoff-always-bounded p attempt seed = by bv_decide

@@ -1,0 +1,43 @@
+-- | Data.Det.MemoMap: deterministic concurrent memoization table (`MemoMap k v`).
+--
+-- A monotonic write-once map keyed by `k` where each key's value is computed
+-- at most once by a deterministic producer (`memo-map-get-or-compute`).
+-- Because every key maps to a single immutable `OnceCell v`, concurrent callers
+-- racing on the same key deduplicate work and always observe the exact same
+-- value regardless of scheduling order (an `IMap` LVar).
+
+import data/concurrent/hash-map (ConcurrentHashMap, cmap-new, cmap-get, cmap-get-or-insert, cmap-size)
+import data/concurrent/once-cell (OnceCell, once-cell-new, once-cell-get, once-cell-get-or-init)
+import data/hash (Hash)
+import data/option (Option, Some, None)
+import relation/eq (Eq)
+
+export MemoMap
+export memo-map-new, memo-map-get-or-compute, memo-map-lookup, memo-map-size
+
+-- | A deterministic concurrent memo table. Constructors are private.
+data MemoMap k v
+  | MkMemoMap: ConcurrentHashMap k (OnceCell v) -> MemoMap k v
+
+-- | Allocate an empty `MemoMap`.
+memo-map-new: forall k v. [MVar] MemoMap k v
+memo-map-new u = MkMemoMap (cmap-new ())
+
+-- | Return the memoized value for `key`, or compute it once via `compute`
+-- outside the shard lock (so sibling keys in the same shard never stall and
+-- nested/recursive queries cannot deadlock on the shard lock).
+memo-map-get-or-compute: forall k v. (h: Hash k, eq: Eq k) => MemoMap k v -> k -> (Unit -> v) -> [MVar, Diverge] v
+memo-map-get-or-compute (MkMemoMap tbl) key compute =
+  let cell = cmap-get-or-insert tbl key (\() -> once-cell-new ()) in
+  once-cell-get-or-init cell (\() -> compute ())
+
+-- | Non-blocking lookup of an already-computed entry.
+memo-map-lookup: forall k v. (h: Hash k, eq: Eq k) => MemoMap k v -> k -> [MVar, Diverge] Option v
+memo-map-lookup (MkMemoMap tbl) key =
+  case cmap-get tbl key of
+    None -> None
+    Some cell -> once-cell-get cell
+
+-- | Number of keys registered in the memo table.
+memo-map-size: forall k v. MemoMap k v -> [MVar, Diverge] Nat
+memo-map-size (MkMemoMap tbl) = cmap-size tbl

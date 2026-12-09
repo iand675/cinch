@@ -1,0 +1,1029 @@
+-- | High-speed non-cryptographic xxHash family: XXH32, XXH64, XXH3-64, and
+-- XXH3-128 (xxHash v0.8.2 specification).
+--
+-- Performance architecture:
+--   * XXH32 processes 16-byte stripes in a single 128-bit SIMD register
+--     (`simd-u32x4-mul`, `simd-u32x4-add`, `simd-u32x4-rotl`) over unboxed `I64`
+--     cursors with pre-hoisted loop bounds.
+--   * XXH64 processes 32-byte stripes across four independent `U64` accumulators
+--     with `bytes-load-le64-at` and zero heap allocation.
+--   * XXH3-64 and XXH3-128 implement the complete official algorithm (0, 1..3,
+--     4..8, 9..16, 17..128, 129..240, and >240 byte paths) with eight parallel
+--     64-bit accumulators and 64x64->128 widening multiplies (`U128`).
+--   * Streaming `Xxh32State` and `Xxh64State` agree identically with one-shot
+--     digests across arbitrary chunk boundaries.
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/wide
+
+export xxh32, xxh32-seeded
+export Xxh32State, xxh32-state-new, xxh32-state-update, xxh32-state-digest, xxh32-state-reset
+export xxh64, xxh64-seeded
+export Xxh64State, xxh64-state-new, xxh64-state-update, xxh64-state-digest, xxh64-state-reset
+export xxh3-u64, xxh3-u64-seeded
+export xxh3-u128, xxh3-u128-seeded, xxh3-u128-pair
+
+-- ===========================================================================
+-- XXH32
+-- ===========================================================================
+
+xxh32-p1: U32
+xxh32-p1 = 2654435761
+
+xxh32-p2: U32
+xxh32-p2 = 2246822519
+
+xxh32-p3: U32
+xxh32-p3 = 3266489917
+
+xxh32-p4: U32
+xxh32-p4 = 668265263
+
+xxh32-p5: U32
+xxh32-p5 = 374761393
+
+#[inline(always)]
+xxh32-round: U32 -> U32 -> U32
+xxh32-round acc lane =
+  wrapping-mul-u32 (rotate-left-u32 (wrapping-add-u32 acc (wrapping-mul-u32 lane xxh32-p2)) 13) xxh32-p1
+
+#[inline(always)]
+xxh32-avalanche: U32 -> U32
+xxh32-avalanche h0 =
+  let h1 = wrapping-mul-u32 (bit-xor-u32 h0 (wrapping-shr-u32 h0 15)) xxh32-p2 in
+  let h2 = wrapping-mul-u32 (bit-xor-u32 h1 (wrapping-shr-u32 h1 13)) xxh32-p3 in
+  bit-xor-u32 h2 (wrapping-shr-u32 h2 16)
+
+#[inline(always)]
+xxh32-finalize: Bytes -> I64 -> I64 -> U32 -> U32
+xxh32-finalize buf pos n h0 =
+  let h1 = xxh32-tail4 buf pos n h0 in
+  let p4 = wrapping-add-i64 pos (wrapping-mul-i64 (wrapping-shr-i64 (wrapping-sub-i64 n pos) 2) 4) in
+  let h2 = xxh32-tail1 buf p4 n h1 in
+  xxh32-avalanche h2
+
+xxh32-tail4: Bytes -> I64 -> I64 -> U32 -> U32
+xxh32-tail4 buf pos n h =
+  let blen = bytes-len buf in
+  if 0 <= pos && 4 <= blen then
+    let lim-n = blen - 4 in
+    let lim = nat-to-i64 lim-n in
+    if pos <= lim && le-i64 (wrapping-add-i64 pos 4) n then
+      let k = bytes-load-le32-at buf pos in
+      let h1 = wrapping-mul-u32 (rotate-left-u32 (wrapping-add-u32 h (wrapping-mul-u32 k xxh32-p3)) 17) xxh32-p4 in
+      xxh32-tail4 buf (wrapping-add-i64 pos 4) n h1
+    else h
+  else h
+
+xxh32-tail1: Bytes -> I64 -> I64 -> U32 -> U32
+xxh32-tail1 buf pos n h =
+  if 0 <= pos && pos < bytes-len-i64 buf && lt-i64 pos n then
+    let b = u8-to-u32 (bytes-get-u8-at buf pos) in
+    let h1 = wrapping-mul-u32 (rotate-left-u32 (wrapping-add-u32 h (wrapping-mul-u32 b xxh32-p5)) 11) xxh32-p1 in
+    xxh32-tail1 buf (wrapping-add-i64 pos 1) n h1
+  else h
+
+-- | 4-lane SIMD XXH32 stripe loop (16 bytes per iteration, zero lane unpacking).
+xxh32-simd-loop: (lim16-n + 16 <= bytes-len buf) => (buf: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> (U128, I64)
+xxh32-simd-loop buf lim16-n lim16 pos acc vp1 vp2 =
+  if 0 <= pos && pos <= lim16 then
+    let lanes = bytes-load-u128-at buf pos in
+    let prod = simd-u32x4-mul lanes vp2 in
+    let sum = simd-u32x4-add acc prod in
+    let rot = simd-u32x4-rotl sum 13 in
+    let next = simd-u32x4-mul rot vp1 in
+    xxh32-simd-loop buf lim16-n lim16 (wrapping-add-i64 pos 16) next vp1 vp2
+  else (acc, pos)
+
+#[inline(always)]
+xxh32-merge-simd: U128 -> U32
+xxh32-merge-simd acc =
+  let v1 = wrapping-u128-to-u32 acc in
+  let v2 = wrapping-u128-to-u32 (wrapping-shr-u128 acc 32) in
+  let v3 = wrapping-u128-to-u32 (wrapping-shr-u128 acc 64) in
+  let v4 = wrapping-u128-to-u32 (wrapping-shr-u128 acc 96) in
+  wrapping-add-u32
+    (wrapping-add-u32 (rotate-left-u32 v1 1) (rotate-left-u32 v2 7))
+    (wrapping-add-u32 (rotate-left-u32 v3 12) (rotate-left-u32 v4 18))
+
+-- | Compute XXH32 with seed 0.
+xxh32: Bytes -> U32
+xxh32 buf = xxh32-seeded 0 buf
+
+-- | Compute XXH32 with an explicit 32-bit seed.
+xxh32-seeded: U32 -> Bytes -> U32
+xxh32-seeded seed buf =
+  let n-nat = bytes-len buf in
+  let n = bytes-len-i64 buf in
+  if 16 <= n-nat then
+    let lim16-n = n-nat - 16 in
+    let lim16 = nat-to-i64 lim16-n in
+    let v1 = wrapping-add-u32 (wrapping-add-u32 seed xxh32-p1) xxh32-p2 in
+    let v2 = wrapping-add-u32 seed xxh32-p2 in
+    let v3 = seed in
+    let v4 = wrapping-sub-u32 seed xxh32-p1 in
+    let acc0 = simd-u32x4-pack v1 v2 v3 v4 in
+    let vp1 = simd-u32x4-splat xxh32-p1 in
+    let vp2 = simd-u32x4-splat xxh32-p2 in
+    case xxh32-simd-loop buf lim16-n lim16 0 acc0 vp1 vp2 of
+      (acc-end, pos-end) ->
+        let h0 = wrapping-add-u32 (xxh32-merge-simd acc-end) (wrapping-i64-to-u32 n) in
+        xxh32-finalize buf pos-end n h0
+  else
+    let h0 = wrapping-add-u32 (wrapping-add-u32 seed xxh32-p5) (wrapping-i64-to-u32 n) in
+    xxh32-finalize buf 0 n h0
+
+-- | Immutable streaming XXH32 state.
+data Xxh32State = {
+  seed: U32,
+  total-len: U64,
+  acc: U128,
+  buf: Bytes,
+  buf-len: I64,
+
+}
+-- | Create a new streaming XXH32 state with `seed`.
+xxh32-state-new: U32 -> Xxh32State
+xxh32-state-new seed =
+  let v1 = wrapping-add-u32 (wrapping-add-u32 seed xxh32-p1) xxh32-p2 in
+  let v2 = wrapping-add-u32 seed xxh32-p2 in
+  let v3 = seed in
+  let v4 = wrapping-sub-u32 seed xxh32-p1 in
+  Xxh32State {
+    seed = seed,
+    total-len = 0,
+    acc = simd-u32x4-pack v1 v2 v3 v4,
+    buf = bytes-new 16,
+    buf-len = 0
+  }
+
+-- | Reset a streaming XXH32 state with a new seed.
+xxh32-state-reset: U32 -> Xxh32State
+xxh32-state-reset seed = xxh32-state-new seed
+
+#[inline(always)]
+xxh32-step-one-stripe: U128 -> Bytes -> U128
+xxh32-step-one-stripe acc block =
+  if 16 <= bytes-len block then
+    let lanes = bytes-load-u128-at block 0 in
+    let vp1 = simd-u32x4-splat xxh32-p1 in
+    let vp2 = simd-u32x4-splat xxh32-p2 in
+    simd-u32x4-mul (simd-u32x4-rotl (simd-u32x4-add acc (simd-u32x4-mul lanes vp2)) 13) vp1
+  else acc
+
+copy-slice-into: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
+copy-slice-into dst di src si cnt =
+  if 0 <= di && 0 <= si && 0 <= cnt then
+    let din = nat-from-i64 di in
+    let sin = nat-from-i64 si in
+    let cn = nat-from-i64 cnt in
+    if din + cn <= bytes-len dst && sin + cn <= bytes-len src then
+      bytes-copy-range dst src din sin cn
+    else ()
+  else ()
+
+-- | Feed a chunk of bytes into an `Xxh32State`.
+xxh32-state-update: Xxh32State -> Bytes -> Xxh32State
+xxh32-state-update st chunk =
+  let clen = bytes-len-i64 chunk in
+  if eq-i64 clen 0 then st
+  else
+    let new-total = wrapping-add-u64 st.total-len (wrapping-i64-to-u64 clen) in
+    let blen = st.buf-len in
+    let combined = wrapping-add-i64 blen clen in
+    if lt-i64 combined 16 then
+      let nb = bytes-new 16 in
+      let _ = copy-slice-into nb 0 st.buf 0 blen in
+      let _ = copy-slice-into nb blen chunk 0 clen in
+      Xxh32State { seed = st.seed, total-len = new-total, acc = st.acc, buf = nb, buf-len = combined }
+    else
+      let (acc1, start-pos) = (
+        if gt-i64 blen 0 then
+          let need = wrapping-sub-i64 16 blen in
+          let tmp = bytes-new 16 in
+          let _ = copy-slice-into tmp 0 st.buf 0 blen in
+          let _ = copy-slice-into tmp blen chunk 0 need in
+          (xxh32-step-one-stripe st.acc tmp, need)
+        else (st.acc, 0)
+      ) in
+      let cnat = bytes-len chunk in
+      let (acc2, pos-after) = (
+        if 16 <= cnat then
+          let lim16-n = cnat - 16 in
+          let lim16 = nat-to-i64 lim16-n in
+          xxh32-simd-loop chunk lim16-n lim16 start-pos acc1 (simd-u32x4-splat xxh32-p1) (simd-u32x4-splat xxh32-p2)
+        else (acc1, start-pos)
+      ) in
+      let rem = wrapping-sub-i64 clen pos-after in
+      let nb = bytes-new 16 in
+      let _ = copy-slice-into nb 0 chunk pos-after rem in
+      Xxh32State { seed = st.seed, total-len = new-total, acc = acc2, buf = nb, buf-len = rem }
+
+-- | Finalize a streaming `Xxh32State` without mutating it.
+xxh32-state-digest: Xxh32State -> U32
+xxh32-state-digest st =
+  let h0 = (
+    if ge-u64 st.total-len 16 then
+      wrapping-add-u32 (xxh32-merge-simd st.acc) (wrapping-u64-to-u32 st.total-len)
+    else
+      wrapping-add-u32 (wrapping-add-u32 st.seed xxh32-p5) (wrapping-u64-to-u32 st.total-len)
+  ) in
+  xxh32-finalize st.buf 0 st.buf-len h0
+
+-- ===========================================================================
+-- XXH64
+-- ===========================================================================
+
+xxh64-p1: U64
+xxh64-p1 = 11400714785074694791
+
+xxh64-p2: U64
+xxh64-p2 = 14029467366897019727
+
+xxh64-p3: U64
+xxh64-p3 = 1609587929392839161
+
+xxh64-p4: U64
+xxh64-p4 = 9650029242287828579
+
+xxh64-p5: U64
+xxh64-p5 = 2870177450012600261
+
+#[inline(always)]
+xxh64-round: U64 -> U64 -> U64
+xxh64-round acc lane =
+  wrapping-mul-u64 (rotate-left-u64 (wrapping-add-u64 acc (wrapping-mul-u64 lane xxh64-p2)) 31) xxh64-p1
+
+#[inline(always)]
+xxh64-merge-round: U64 -> U64 -> U64
+xxh64-merge-round acc val =
+  let v1 = xxh64-round 0 val in
+  wrapping-add-u64 (wrapping-mul-u64 (bit-xor-u64 acc v1) xxh64-p1) xxh64-p4
+
+#[inline(always)]
+xxh64-avalanche: U64 -> U64
+xxh64-avalanche h0 =
+  let h1 = wrapping-mul-u64 (bit-xor-u64 h0 (wrapping-shr-u64 h0 33)) xxh64-p2 in
+  let h2 = wrapping-mul-u64 (bit-xor-u64 h1 (wrapping-shr-u64 h1 29)) xxh64-p3 in
+  bit-xor-u64 h2 (wrapping-shr-u64 h2 32)
+
+-- | 4-lane parallel XXH64 stripe loop (32 bytes per iteration via two U128 loads).
+xxh64-stripe-loop: (lim16-n + 16 <= bytes-len buf) => (buf: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U64 -> U64 -> U64 -> U64 -> (U64, U64, U64, U64, I64)
+xxh64-stripe-loop buf lim16-n lim16 pos v1 v2 v3 v4 =
+  let p16 = wrapping-add-i64 pos 16 in
+  if 0 <= pos && pos <= lim16 && 0 <= p16 && p16 <= lim16 then
+    let w01 = bytes-load-u128-at buf pos in
+    let w23 = bytes-load-u128-at buf p16 in
+    let nv1 = xxh64-round v1 (wrapping-u128-to-u64 w01) in
+    let nv2 = xxh64-round v2 (wrapping-u128-to-u64 (wrapping-shr-u128 w01 64)) in
+    let nv3 = xxh64-round v3 (wrapping-u128-to-u64 w23) in
+    let nv4 = xxh64-round v4 (wrapping-u128-to-u64 (wrapping-shr-u128 w23 64)) in
+    xxh64-stripe-loop buf lim16-n lim16 (wrapping-add-i64 pos 32) nv1 nv2 nv3 nv4
+  else (v1, v2, v3, v4, pos)
+
+#[inline(always)]
+xxh64-merge4: U64 -> U64 -> U64 -> U64 -> U64
+xxh64-merge4 v1 v2 v3 v4 =
+  let h0 = (wrapping-add-u64
+    (wrapping-add-u64 (rotate-left-u64 v1 1) (rotate-left-u64 v2 7))
+    (wrapping-add-u64 (rotate-left-u64 v3 12) (rotate-left-u64 v4 18))) in
+  xxh64-merge-round (xxh64-merge-round (xxh64-merge-round (xxh64-merge-round h0 v1) v2) v3) v4
+
+xxh64-tail8: Bytes -> I64 -> I64 -> U64 -> (U64, I64)
+xxh64-tail8 buf pos n h =
+  let blen = bytes-len buf in
+  if 0 <= pos && 8 <= blen then
+    let lim-n = blen - 8 in
+    let lim = nat-to-i64 lim-n in
+    if pos <= lim && le-i64 (wrapping-add-i64 pos 8) n then
+      let k = xxh64-round 0 (bytes-load-le64-at buf pos) in
+      let h1 = wrapping-add-u64 (wrapping-mul-u64 (rotate-left-u64 (bit-xor-u64 h k) 27) xxh64-p1) xxh64-p4 in
+      xxh64-tail8 buf (wrapping-add-i64 pos 8) n h1
+    else (h, pos)
+  else (h, pos)
+
+xxh64-tail1: Bytes -> I64 -> I64 -> U64 -> U64
+xxh64-tail1 buf pos n h =
+  if 0 <= pos && pos < bytes-len-i64 buf && lt-i64 pos n then
+    let b = u8-to-u64 (bytes-get-u8-at buf pos) in
+    let h1 = wrapping-mul-u64 (rotate-left-u64 (bit-xor-u64 h (wrapping-mul-u64 b xxh64-p5)) 11) xxh64-p1 in
+    xxh64-tail1 buf (wrapping-add-i64 pos 1) n h1
+  else h
+
+#[inline(always)]
+xxh64-finalize: Bytes -> I64 -> I64 -> U64 -> U64
+xxh64-finalize buf pos n h0 =
+  case xxh64-tail8 buf pos n h0 of
+    (h1, p1) ->
+      let blen = bytes-len buf in
+      let (h2, p2) = (
+        if 0 <= p1 && 4 <= blen then
+          let lim4-n = blen - 4 in
+          let lim4 = nat-to-i64 lim4-n in
+          if p1 <= lim4 && le-i64 (wrapping-add-i64 p1 4) n then
+            let k4 = u32-to-u64 (bytes-load-le32-at buf p1) in
+            let hn = wrapping-add-u64 (wrapping-mul-u64 (rotate-left-u64 (bit-xor-u64 h1 (wrapping-mul-u64 k4 xxh64-p1)) 23) xxh64-p2) xxh64-p3 in
+            (hn, wrapping-add-i64 p1 4)
+          else (h1, p1)
+        else (h1, p1)
+      ) in
+      xxh64-avalanche (xxh64-tail1 buf p2 n h2)
+
+-- | Compute XXH64 with seed 0.
+xxh64: Bytes -> U64
+xxh64 buf = xxh64-seeded 0 buf
+
+-- | Compute XXH64 with an explicit 64-bit seed.
+xxh64-seeded: U64 -> Bytes -> U64
+xxh64-seeded seed buf =
+  let n-nat = bytes-len buf in
+  let n = bytes-len-i64 buf in
+  if 32 <= n-nat then
+    let lim16-n = n-nat - 16 in
+    let lim16 = nat-to-i64 lim16-n in
+    let v1 = wrapping-add-u64 (wrapping-add-u64 seed xxh64-p1) xxh64-p2 in
+    let v2 = wrapping-add-u64 seed xxh64-p2 in
+    let v3 = seed in
+    let v4 = wrapping-sub-u64 seed xxh64-p1 in
+    case xxh64-stripe-loop buf lim16-n lim16 0 v1 v2 v3 v4 of
+      (ev1, ev2, ev3, ev4, pos-end) ->
+        let h0 = wrapping-add-u64 (xxh64-merge4 ev1 ev2 ev3 ev4) (wrapping-i64-to-u64 n) in
+        xxh64-finalize buf pos-end n h0
+  else
+    let h0 = wrapping-add-u64 (wrapping-add-u64 seed xxh64-p5) (wrapping-i64-to-u64 n) in
+    xxh64-finalize buf 0 n h0
+
+-- | Immutable streaming XXH64 state.
+data Xxh64State = {
+  seed: U64,
+  total-len: U64,
+  v1: U64,
+  v2: U64,
+  v3: U64,
+  v4: U64,
+  buf: Bytes,
+  buf-len: I64,
+
+}
+-- | Create a new streaming XXH64 state with `seed`.
+xxh64-state-new: U64 -> Xxh64State
+xxh64-state-new seed =
+  Xxh64State {
+    seed = seed,
+    total-len = 0,
+    v1 = wrapping-add-u64 (wrapping-add-u64 seed xxh64-p1) xxh64-p2,
+    v2 = wrapping-add-u64 seed xxh64-p2,
+    v3 = seed,
+    v4 = wrapping-sub-u64 seed xxh64-p1,
+    buf = bytes-new 32,
+    buf-len = 0
+  }
+
+-- | Reset a streaming XXH64 state with a new seed.
+xxh64-state-reset: U64 -> Xxh64State
+xxh64-state-reset seed = xxh64-state-new seed
+
+-- | Feed a chunk of bytes into an `Xxh64State`.
+xxh64-state-update: Xxh64State -> Bytes -> Xxh64State
+xxh64-state-update st chunk =
+  let clen = bytes-len-i64 chunk in
+  if eq-i64 clen 0 then st
+  else
+    let new-total = wrapping-add-u64 st.total-len (wrapping-i64-to-u64 clen) in
+    let blen = st.buf-len in
+    let combined = wrapping-add-i64 blen clen in
+    if lt-i64 combined 32 then
+      let nb = bytes-new 32 in
+      let _ = copy-slice-into nb 0 st.buf 0 blen in
+      let _ = copy-slice-into nb blen chunk 0 clen in
+      Xxh64State {
+        seed = st.seed, total-len = new-total,
+        v1 = st.v1, v2 = st.v2, v3 = st.v3, v4 = st.v4,
+        buf = nb, buf-len = combined
+      }
+    else
+      let (a1, a2, a3, a4, start-pos) = (
+        if gt-i64 blen 0 then
+          let need = wrapping-sub-i64 32 blen in
+          let tmp = bytes-new 32 in
+          let _ = copy-slice-into tmp 0 st.buf 0 blen in
+          let _ = copy-slice-into tmp blen chunk 0 need in
+          if 32 <= bytes-len tmp then
+            (xxh64-round st.v1 (bytes-load-le64-at tmp 0),
+             xxh64-round st.v2 (bytes-load-le64-at tmp 8),
+             xxh64-round st.v3 (bytes-load-le64-at tmp 16),
+             xxh64-round st.v4 (bytes-load-le64-at tmp 24),
+             need)
+          else (st.v1, st.v2, st.v3, st.v4, need)
+        else (st.v1, st.v2, st.v3, st.v4, 0)
+      ) in
+      let cnat = bytes-len chunk in
+      let (b1, b2, b3, b4, pos-after) = (
+        if 32 <= cnat then
+          let lim16-n = cnat - 16 in
+          let lim16 = nat-to-i64 lim16-n in
+          xxh64-stripe-loop chunk lim16-n lim16 start-pos a1 a2 a3 a4
+        else (a1, a2, a3, a4, start-pos)
+      ) in
+      let rem = wrapping-sub-i64 clen pos-after in
+      let nb = bytes-new 32 in
+      let _ = copy-slice-into nb 0 chunk pos-after rem in
+      Xxh64State {
+        seed = st.seed, total-len = new-total,
+        v1 = b1, v2 = b2, v3 = b3, v4 = b4,
+        buf = nb, buf-len = rem
+      }
+
+-- | Finalize a streaming `Xxh64State` without mutating it.
+xxh64-state-digest: Xxh64State -> U64
+xxh64-state-digest st =
+  let h0 = (
+    if ge-u64 st.total-len 32 then
+      wrapping-add-u64 (xxh64-merge4 st.v1 st.v2 st.v3 st.v4) st.total-len
+    else
+      wrapping-add-u64 (wrapping-add-u64 st.seed xxh64-p5) st.total-len
+  ) in
+  xxh64-finalize st.buf 0 st.buf-len h0
+
+-- ===========================================================================
+-- XXH3 (64-bit & 128-bit, official xxHash v0.8.2 spec)
+-- ===========================================================================
+
+xxh3-prime-mx1: U64
+xxh3-prime-mx1 = 0x165667919E3779F9
+
+xxh3-prime-mx2: U64
+xxh3-prime-mx2 = 0x9FB21C651E98DF25
+
+-- | Official 192-byte XXH3 default secret (`kSecret`).
+xxh3-default-secret: Bytes
+xxh3-default-secret = bytes-from-u8s [
+  0xb8, 0xfe, 0x6c, 0x39, 0x23, 0xa4, 0x4b, 0xbe, 0x7c, 0x01, 0x81, 0x2c, 0xf7, 0x21, 0xad, 0x1c,
+  0xde, 0xd4, 0x6d, 0xe9, 0x83, 0x90, 0x97, 0xdb, 0x72, 0x40, 0xa4, 0xa4, 0xb7, 0xb3, 0x67, 0x1f,
+  0xcb, 0x79, 0xe6, 0x4e, 0xcc, 0xc0, 0xe5, 0x78, 0x82, 0x5a, 0xd0, 0x7d, 0xcc, 0xff, 0x72, 0x21,
+  0xb8, 0x08, 0x46, 0x74, 0xf7, 0x43, 0x24, 0x8e, 0xe0, 0x35, 0x90, 0xe6, 0x81, 0x3a, 0x26, 0x4c,
+  0x3c, 0x28, 0x52, 0xbb, 0x91, 0xc3, 0x00, 0xcb, 0x88, 0xd0, 0x65, 0x8b, 0x1b, 0x53, 0x2e, 0xa3,
+  0x71, 0x64, 0x48, 0x97, 0xa2, 0x0d, 0xf9, 0x4e, 0x38, 0x19, 0xef, 0x46, 0xa9, 0xde, 0xac, 0xd8,
+  0xa8, 0xfa, 0x76, 0x3f, 0xe3, 0x9c, 0x34, 0x3f, 0xf9, 0xdc, 0xbb, 0xc7, 0xc7, 0x0b, 0x4f, 0x1d,
+  0x8a, 0x51, 0xe0, 0x4b, 0xcd, 0xb4, 0x59, 0x31, 0xc8, 0x9f, 0x7e, 0xc9, 0xd9, 0x78, 0x73, 0x64,
+  0xea, 0xc5, 0xac, 0x83, 0x34, 0xd3, 0xeb, 0xc3, 0xc5, 0x81, 0xa0, 0xff, 0xfa, 0x13, 0x63, 0xeb,
+  0x17, 0x0d, 0xdd, 0x51, 0xb7, 0xf0, 0xda, 0x49, 0xd3, 0x16, 0x55, 0x26, 0x29, 0xd4, 0x68, 0x9e,
+  0x2b, 0x16, 0xbe, 0x58, 0x7d, 0x47, 0xa1, 0xfc, 0x8f, 0xf8, 0xb8, 0xd1, 0x7a, 0xd0, 0x31, 0xce,
+  0x45, 0xcb, 0x3a, 0x8f, 0x95, 0x16, 0x04, 0x28, 0xaf, 0xd7, 0xfb, 0xca, 0xbb, 0x4b, 0x40, 0x7e
+]
+
+#[inline(always)]
+mul128: U64 -> U64 -> U128
+mul128 a b = wrapping-mul-u128 (u64-to-u128 a) (u64-to-u128 b)
+
+#[inline(always)]
+mul128-fold64: U64 -> U64 -> U64
+mul128-fold64 a b =
+  let p = mul128 a b in
+  bit-xor-u64 (wrapping-u128-to-u64 p) (wrapping-u128-to-u64 (wrapping-shr-u128 p 64))
+
+#[inline(always)]
+xxh3-rrmxmx: U64 -> U64 -> U64
+xxh3-rrmxmx h0 len =
+  let h1 = bit-xor-u64 h0 (bit-xor-u64 (rotate-left-u64 h0 49) (rotate-left-u64 h0 24)) in
+  let h2 = wrapping-mul-u64 h1 xxh3-prime-mx2 in
+  let h3 = bit-xor-u64 h2 (wrapping-add-u64 (wrapping-shr-u64 h2 35) len) in
+  let h4 = wrapping-mul-u64 h3 xxh3-prime-mx2 in
+  bit-xor-u64 h4 (wrapping-shr-u64 h4 28)
+
+#[inline(always)]
+xxh3-avalanche: U64 -> U64
+xxh3-avalanche h0 =
+  let h1 = bit-xor-u64 h0 (wrapping-shr-u64 h0 37) in
+  let h2 = wrapping-mul-u64 h1 xxh3-prime-mx1 in
+  bit-xor-u64 h2 (wrapping-shr-u64 h2 32)
+
+#[inline(always)]
+read-le32-safe: Bytes -> I64 -> U32
+read-le32-safe buf pos =
+  let n = bytes-len buf in
+  if 0 <= pos && 4 <= n then
+    let lim-n = n - 4 in
+    let lim = nat-to-i64 lim-n in
+    if pos <= lim then bytes-load-le32-at buf pos else 0
+  else 0
+
+#[inline(always)]
+read-le64-safe: Bytes -> I64 -> U64
+read-le64-safe buf pos =
+  let n = bytes-len buf in
+  if 0 <= pos && 8 <= n then
+    let lim-n = n - 8 in
+    let lim = nat-to-i64 lim-n in
+    if pos <= lim then bytes-load-le64-at buf pos else 0
+  else 0
+
+#[inline(always)]
+read-u8-safe: Bytes -> I64 -> U8
+read-u8-safe buf pos =
+  if 0 <= pos && pos < bytes-len-i64 buf then bytes-get-u8-at buf pos else 0
+
+-- | Derive a 192-byte seeded secret from `kSecret` and `seed`.
+xxh3-derive-secret: U64 -> Bytes
+xxh3-derive-secret seed =
+  if eq-u64 seed 0 then xxh3-default-secret
+  else
+    let base = xxh3-default-secret in
+    let out = bytes-new 192 in
+    let _ = derive-secret-loop base out seed 0 in
+    out
+
+derive-secret-loop: Bytes -> Bytes -> U64 -> I64 -> Unit
+derive-secret-loop base out seed i =
+  let bn = bytes-len base in
+  let on = bytes-len out in
+  if 0 <= i && 16 <= bn && 16 <= on then
+    let blim-n = bn - 16 in
+    let olim-n = on - 16 in
+    let blim = nat-to-i64 blim-n in
+    let olim = nat-to-i64 olim-n in
+    if i <= blim && i <= olim then
+      let w = bytes-load-u128-at base i in
+      let lo = wrapping-add-u64 (wrapping-u128-to-u64 w) seed in
+      let hi = wrapping-sub-u64 (wrapping-u128-to-u64 (wrapping-shr-u128 w 64)) seed in
+      let packed = bit-or-u128 (u64-to-u128 lo) (wrapping-shl-u128 (u64-to-u128 hi) 64) in
+      let _ = bytes-store-u128-at out i packed in
+      derive-secret-loop base out seed (wrapping-add-i64 i 16)
+    else ()
+  else ()
+
+#[inline(always)]
+xxh3-mix16b: Bytes -> I64 -> Bytes -> I64 -> U64 -> U64
+xxh3-mix16b buf pos sec spos seed =
+  let lo = read-le64-safe buf pos in
+  let hi = read-le64-safe buf (wrapping-add-i64 pos 8) in
+  let s0 = wrapping-add-u64 (read-le64-safe sec spos) seed in
+  let s1 = wrapping-sub-u64 (read-le64-safe sec (wrapping-add-i64 spos 8)) seed in
+  mul128-fold64 (bit-xor-u64 lo s0) (bit-xor-u64 hi s1)
+
+#[inline(always)]
+xxh3-mix2accs: U64 -> U64 -> Bytes -> I64 -> U64
+xxh3-mix2accs a0 a1 sec spos =
+  mul128-fold64
+    (bit-xor-u64 a0 (read-le64-safe sec spos))
+    (bit-xor-u64 a1 (read-le64-safe sec (wrapping-add-i64 spos 8)))
+
+#[inline(always)]
+xxh3-merge-accs: U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> Bytes -> I64 -> U64 -> U64
+xxh3-merge-accs a0 a1 a2 a3 a4 a5 a6 a7 sec spos start =
+  let r0 = wrapping-add-u64 start (xxh3-mix2accs a0 a1 sec spos) in
+  let r1 = wrapping-add-u64 r0 (xxh3-mix2accs a2 a3 sec (wrapping-add-i64 spos 16)) in
+  let r2 = wrapping-add-u64 r1 (xxh3-mix2accs a4 a5 sec (wrapping-add-i64 spos 32)) in
+  let r3 = wrapping-add-u64 r2 (xxh3-mix2accs a6 a7 sec (wrapping-add-i64 spos 48)) in
+  xxh3-avalanche r3
+
+#[inline(always)]
+xxh3-acc-lane: U64 -> U64 -> U64 -> U64 -> U64
+xxh3-acc-lane acc data-val swap-val sec-val =
+  let dk = bit-xor-u64 data-val sec-val in
+  let prod = wrapping-mul-u64 (bit-and-u64 dk 4294967295) (wrapping-shr-u64 dk 32) in
+  wrapping-add-u64 (wrapping-add-u64 acc swap-val) prod
+
+#[inline(always)]
+sec-load16: (slim-n + 16 <= bytes-len sec) => (sec: Bytes) -> (slim-n: Nat) -> (slim: { r: I64 | r == slim-n }) -> I64 -> U128
+sec-load16 sec slim-n slim i =
+  if 0 <= i && i <= slim then bytes-load-u128-at sec i else 0
+
+-- | Accumulate one 64-byte stripe into the 8 parallel 64-bit accumulators with hoisted U128 bounds.
+#[inline(always)]
+xxh3-accumulate-stripe-fast: (blim-n + 16 <= bytes-len buf, slim-n + 16 <= bytes-len sec) => (buf: Bytes) -> (blim-n: Nat) -> (blim: { r: I64 | r == blim-n }) -> (sec: Bytes) -> (slim-n: Nat) -> (slim: { r: I64 | r == slim-n }) -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> (U64, U64, U64, U64, U64, U64, U64, U64)
+xxh3-accumulate-stripe-fast buf blim-n blim sec slim-n slim pos spos a0 a1 a2 a3 a4 a5 a6 a7 =
+  let p1 = wrapping-add-i64 pos 16 in
+  let p2 = wrapping-add-i64 pos 32 in
+  let p3 = wrapping-add-i64 pos 48 in
+  let s1 = wrapping-add-i64 spos 16 in
+  let s2 = wrapping-add-i64 spos 32 in
+  let s3 = wrapping-add-i64 spos 48 in
+  if 0 <= pos && pos <= blim && 0 <= p1 && p1 <= blim then
+    if 0 <= p2 && p2 <= blim && 0 <= p3 && p3 <= blim then
+      let dw0 = bytes-load-u128-at buf pos in
+      let dw1 = bytes-load-u128-at buf p1 in
+      let dw2 = bytes-load-u128-at buf p2 in
+      let dw3 = bytes-load-u128-at buf p3 in
+      let sw0 = sec-load16 sec slim-n slim spos in
+      let sw1 = sec-load16 sec slim-n slim s1 in
+      let sw2 = sec-load16 sec slim-n slim s2 in
+      let sw3 = sec-load16 sec slim-n slim s3 in
+      let d0 = wrapping-u128-to-u64 dw0 in
+      let d1 = wrapping-u128-to-u64 (wrapping-shr-u128 dw0 64) in
+      let d2 = wrapping-u128-to-u64 dw1 in
+      let d3 = wrapping-u128-to-u64 (wrapping-shr-u128 dw1 64) in
+      let d4 = wrapping-u128-to-u64 dw2 in
+      let d5 = wrapping-u128-to-u64 (wrapping-shr-u128 dw2 64) in
+      let d6 = wrapping-u128-to-u64 dw3 in
+      let d7 = wrapping-u128-to-u64 (wrapping-shr-u128 dw3 64) in
+      let na0 = xxh3-acc-lane a0 d0 d1 (wrapping-u128-to-u64 sw0) in
+      let na1 = xxh3-acc-lane a1 d1 d0 (wrapping-u128-to-u64 (wrapping-shr-u128 sw0 64)) in
+      let na2 = xxh3-acc-lane a2 d2 d3 (wrapping-u128-to-u64 sw1) in
+      let na3 = xxh3-acc-lane a3 d3 d2 (wrapping-u128-to-u64 (wrapping-shr-u128 sw1 64)) in
+      let na4 = xxh3-acc-lane a4 d4 d5 (wrapping-u128-to-u64 sw2) in
+      let na5 = xxh3-acc-lane a5 d5 d4 (wrapping-u128-to-u64 (wrapping-shr-u128 sw2 64)) in
+      let na6 = xxh3-acc-lane a6 d6 d7 (wrapping-u128-to-u64 sw3) in
+      let na7 = xxh3-acc-lane a7 d7 d6 (wrapping-u128-to-u64 (wrapping-shr-u128 sw3 64)) in
+      (na0, na1, na2, na3, na4, na5, na6, na7)
+    else (a0, a1, a2, a3, a4, a5, a6, a7)
+  else (a0, a1, a2, a3, a4, a5, a6, a7)
+
+#[inline(always)]
+xxh3-scramble-lane: U64 -> U64 -> U64
+xxh3-scramble-lane acc sec-val =
+  wrapping-mul-u64 (bit-xor-u64 (bit-xor-u64 acc (wrapping-shr-u64 acc 47)) sec-val) (u32-to-u64 xxh32-p1)
+
+#[inline(always)]
+xxh3-scramble: Bytes -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> (U64, U64, U64, U64, U64, U64, U64, U64)
+xxh3-scramble sec a0 a1 a2 a3 a4 a5 a6 a7 =
+  (xxh3-scramble-lane a0 (read-le64-safe sec 128),
+   xxh3-scramble-lane a1 (read-le64-safe sec 136),
+   xxh3-scramble-lane a2 (read-le64-safe sec 144),
+   xxh3-scramble-lane a3 (read-le64-safe sec 152),
+   xxh3-scramble-lane a4 (read-le64-safe sec 160),
+   xxh3-scramble-lane a5 (read-le64-safe sec 168),
+   xxh3-scramble-lane a6 (read-le64-safe sec 176),
+   xxh3-scramble-lane a7 (read-le64-safe sec 184))
+
+-- | Run `count` stripes starting at `buf[pos]` with secret offset `s * 8` (zero heap allocation).
+xxh3-run-stripes: (blim-n + 16 <= bytes-len buf, slim-n + 16 <= bytes-len sec) => (buf: Bytes) -> (blim-n: Nat) -> (blim: { r: I64 | r == blim-n }) -> (sec: Bytes) -> (slim-n: Nat) -> (slim: { r: I64 | r == slim-n }) -> I64 -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> (U64, U64, U64, U64, U64, U64, U64, U64)
+xxh3-run-stripes buf blim-n blim sec slim-n slim pos s count a0 a1 a2 a3 a4 a5 a6 a7 =
+  if lt-i64 s count then
+    let p0 = wrapping-add-i64 pos (wrapping-mul-i64 s 64) in
+    let p1 = wrapping-add-i64 p0 16 in
+    let p2 = wrapping-add-i64 p0 32 in
+    let p3 = wrapping-add-i64 p0 48 in
+    let s0 = wrapping-mul-i64 s 8 in
+    let s1 = wrapping-add-i64 s0 16 in
+    let s2 = wrapping-add-i64 s0 32 in
+    let s3 = wrapping-add-i64 s0 48 in
+    if 0 <= p0 && p0 <= blim && 0 <= p1 && p1 <= blim then
+      if 0 <= p2 && p2 <= blim && 0 <= p3 && p3 <= blim then
+        let dw0 = bytes-load-u128-at buf p0 in
+        let dw1 = bytes-load-u128-at buf p1 in
+        let dw2 = bytes-load-u128-at buf p2 in
+        let dw3 = bytes-load-u128-at buf p3 in
+        let sw0 = sec-load16 sec slim-n slim s0 in
+        let sw1 = sec-load16 sec slim-n slim s1 in
+        let sw2 = sec-load16 sec slim-n slim s2 in
+        let sw3 = sec-load16 sec slim-n slim s3 in
+        let d0 = wrapping-u128-to-u64 dw0 in
+        let d1 = wrapping-u128-to-u64 (wrapping-shr-u128 dw0 64) in
+        let d2 = wrapping-u128-to-u64 dw1 in
+        let d3 = wrapping-u128-to-u64 (wrapping-shr-u128 dw1 64) in
+        let d4 = wrapping-u128-to-u64 dw2 in
+        let d5 = wrapping-u128-to-u64 (wrapping-shr-u128 dw2 64) in
+        let d6 = wrapping-u128-to-u64 dw3 in
+        let d7 = wrapping-u128-to-u64 (wrapping-shr-u128 dw3 64) in
+        let na0 = xxh3-acc-lane a0 d0 d1 (wrapping-u128-to-u64 sw0) in
+        let na1 = xxh3-acc-lane a1 d1 d0 (wrapping-u128-to-u64 (wrapping-shr-u128 sw0 64)) in
+        let na2 = xxh3-acc-lane a2 d2 d3 (wrapping-u128-to-u64 sw1) in
+        let na3 = xxh3-acc-lane a3 d3 d2 (wrapping-u128-to-u64 (wrapping-shr-u128 sw1 64)) in
+        let na4 = xxh3-acc-lane a4 d4 d5 (wrapping-u128-to-u64 sw2) in
+        let na5 = xxh3-acc-lane a5 d5 d4 (wrapping-u128-to-u64 (wrapping-shr-u128 sw2 64)) in
+        let na6 = xxh3-acc-lane a6 d6 d7 (wrapping-u128-to-u64 sw3) in
+        let na7 = xxh3-acc-lane a7 d7 d6 (wrapping-u128-to-u64 (wrapping-shr-u128 sw3 64)) in
+        xxh3-run-stripes buf blim-n blim sec slim-n slim pos (wrapping-add-i64 s 1) count na0 na1 na2 na3 na4 na5 na6 na7
+      else (a0, a1, a2, a3, a4, a5, a6, a7)
+    else (a0, a1, a2, a3, a4, a5, a6, a7)
+  else (a0, a1, a2, a3, a4, a5, a6, a7)
+
+-- | Fused single-loop 1024-byte block + 16-stripe + scramble runner (zero heap allocation across entire input).
+xxh3-run-blocks-fused: (blim-n + 16 <= bytes-len buf, slim-n + 16 <= bytes-len sec) => (buf: Bytes) -> (blim-n: Nat) -> (blim: { r: I64 | r == blim-n }) -> (sec: Bytes) -> (slim-n: Nat) -> (slim: { r: I64 | r == slim-n }) -> I64 -> I64 -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> (U64, U64, U64, U64, U64, U64, U64, U64)
+xxh3-run-blocks-fused buf blim-n blim sec slim-n slim blk nb-blocks s p0 a0 a1 a2 a3 a4 a5 a6 a7 =
+  if lt-i64 blk nb-blocks then
+    if lt-i64 s 16 then
+      let p1 = wrapping-add-i64 p0 16 in
+      let p2 = wrapping-add-i64 p0 32 in
+      let p3 = wrapping-add-i64 p0 48 in
+      let s0 = wrapping-shl-i64 s 3 in
+      let s1 = wrapping-add-i64 s0 16 in
+      let s2 = wrapping-add-i64 s0 32 in
+      let s3 = wrapping-add-i64 s0 48 in
+      if 0 <= p0 && p0 <= blim && 0 <= p1 && p1 <= blim then
+        if 0 <= p2 && p2 <= blim && 0 <= p3 && p3 <= blim then
+          let dw0 = bytes-load-u128-at buf p0 in
+          let dw1 = bytes-load-u128-at buf p1 in
+          let dw2 = bytes-load-u128-at buf p2 in
+          let dw3 = bytes-load-u128-at buf p3 in
+          let sw0 = sec-load16 sec slim-n slim s0 in
+          let sw1 = sec-load16 sec slim-n slim s1 in
+          let sw2 = sec-load16 sec slim-n slim s2 in
+          let sw3 = sec-load16 sec slim-n slim s3 in
+          let d0 = wrapping-u128-to-u64 dw0 in
+          let d1 = wrapping-u128-to-u64 (wrapping-shr-u128 dw0 64) in
+          let d2 = wrapping-u128-to-u64 dw1 in
+          let d3 = wrapping-u128-to-u64 (wrapping-shr-u128 dw1 64) in
+          let d4 = wrapping-u128-to-u64 dw2 in
+          let d5 = wrapping-u128-to-u64 (wrapping-shr-u128 dw2 64) in
+          let d6 = wrapping-u128-to-u64 dw3 in
+          let d7 = wrapping-u128-to-u64 (wrapping-shr-u128 dw3 64) in
+          let na0 = xxh3-acc-lane a0 d0 d1 (wrapping-u128-to-u64 sw0) in
+          let na1 = xxh3-acc-lane a1 d1 d0 (wrapping-u128-to-u64 (wrapping-shr-u128 sw0 64)) in
+          let na2 = xxh3-acc-lane a2 d2 d3 (wrapping-u128-to-u64 sw1) in
+          let na3 = xxh3-acc-lane a3 d3 d2 (wrapping-u128-to-u64 (wrapping-shr-u128 sw1 64)) in
+          let na4 = xxh3-acc-lane a4 d4 d5 (wrapping-u128-to-u64 sw2) in
+          let na5 = xxh3-acc-lane a5 d5 d4 (wrapping-u128-to-u64 (wrapping-shr-u128 sw2 64)) in
+          let na6 = xxh3-acc-lane a6 d6 d7 (wrapping-u128-to-u64 sw3) in
+          let na7 = xxh3-acc-lane a7 d7 d6 (wrapping-u128-to-u64 (wrapping-shr-u128 sw3 64)) in
+          xxh3-run-blocks-fused buf blim-n blim sec slim-n slim blk nb-blocks (wrapping-add-i64 s 1) (wrapping-add-i64 p0 64) na0 na1 na2 na3 na4 na5 na6 na7
+        else (a0, a1, a2, a3, a4, a5, a6, a7)
+      else (a0, a1, a2, a3, a4, a5, a6, a7)
+    else
+      let sw0 = sec-load16 sec slim-n slim 128 in
+      let sw1 = sec-load16 sec slim-n slim 144 in
+      let sw2 = sec-load16 sec slim-n slim 160 in
+      let sw3 = sec-load16 sec slim-n slim 176 in
+      let c0 = xxh3-scramble-lane a0 (wrapping-u128-to-u64 sw0) in
+      let c1 = xxh3-scramble-lane a1 (wrapping-u128-to-u64 (wrapping-shr-u128 sw0 64)) in
+      let c2 = xxh3-scramble-lane a2 (wrapping-u128-to-u64 sw1) in
+      let c3 = xxh3-scramble-lane a3 (wrapping-u128-to-u64 (wrapping-shr-u128 sw1 64)) in
+      let c4 = xxh3-scramble-lane a4 (wrapping-u128-to-u64 sw2) in
+      let c5 = xxh3-scramble-lane a5 (wrapping-u128-to-u64 (wrapping-shr-u128 sw2 64)) in
+      let c6 = xxh3-scramble-lane a6 (wrapping-u128-to-u64 sw3) in
+      let c7 = xxh3-scramble-lane a7 (wrapping-u128-to-u64 (wrapping-shr-u128 sw3 64)) in
+      xxh3-run-blocks-fused buf blim-n blim sec slim-n slim (wrapping-add-i64 blk 1) nb-blocks 0 p0 c0 c1 c2 c3 c4 c5 c6 c7
+  else (a0, a1, a2, a3, a4, a5, a6, a7)
+
+-- | Run full 1024-byte blocks (16 stripes each + scramble).
+xxh3-run-blocks: (blim-n + 16 <= bytes-len buf, slim-n + 16 <= bytes-len sec) => (buf: Bytes) -> (blim-n: Nat) -> (blim: { r: I64 | r == blim-n }) -> (sec: Bytes) -> (slim-n: Nat) -> (slim: { r: I64 | r == slim-n }) -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> (U64, U64, U64, U64, U64, U64, U64, U64)
+xxh3-run-blocks buf blim-n blim sec slim-n slim blk nb-blocks a0 a1 a2 a3 a4 a5 a6 a7 =
+  xxh3-run-blocks-fused buf blim-n blim sec slim-n slim blk nb-blocks 0 (wrapping-mul-i64 blk 1024) a0 a1 a2 a3 a4 a5 a6 a7
+
+-- | Core XXH3 long-input (>240 bytes) accumulator computation shared by 64- and 128-bit variants.
+xxh3-hash-long-accs: Bytes -> Bytes -> (U64, U64, U64, U64, U64, U64, U64, U64)
+xxh3-hash-long-accs buf sec =
+  let bn = bytes-len buf in
+  let sn = bytes-len sec in
+  let n = bytes-len-i64 buf in
+  let a0 = u32-to-u64 xxh32-p3 in
+  let a1 = xxh64-p1 in
+  let a2 = xxh64-p2 in
+  let a3 = xxh64-p3 in
+  let a4 = xxh64-p4 in
+  let a5 = u32-to-u64 xxh32-p2 in
+  let a6 = xxh64-p5 in
+  let a7 = u32-to-u64 xxh32-p1 in
+  if 64 <= bn && 192 <= sn then
+    let blim-n = bn - 16 in
+    let blim = nat-to-i64 blim-n in
+    let slim-n = sn - 16 in
+    let slim = nat-to-i64 slim-n in
+    let nb-blocks = wrapping-shr-i64 (wrapping-sub-i64 n 1) 10 in
+    case xxh3-run-blocks buf blim-n blim sec slim-n slim 0 nb-blocks a0 a1 a2 a3 a4 a5 a6 a7 of
+      (b0, b1, b2, b3, b4, b5, b6, b7) ->
+        let tail-start = wrapping-mul-i64 nb-blocks 1024 in
+        let rem = wrapping-sub-i64 n tail-start in
+        let nb-stripes = wrapping-shr-i64 (wrapping-sub-i64 rem 1) 6 in
+        case xxh3-run-stripes buf blim-n blim sec slim-n slim tail-start 0 nb-stripes b0 b1 b2 b3 b4 b5 b6 b7 of
+          (c0, c1, c2, c3, c4, c5, c6, c7) ->
+            xxh3-accumulate-stripe-fast buf blim-n blim sec slim-n slim (wrapping-sub-i64 n 64) 121 c0 c1 c2 c3 c4 c5 c6 c7
+  else (a0, a1, a2, a3, a4, a5, a6, a7)
+
+-- | XXH3-64 for 17..128 bytes.
+xxh3-u64-mid128: Bytes -> Bytes -> U64 -> U64
+xxh3-u64-mid128 buf sec seed =
+  let n = bytes-len-i64 buf in
+  let acc0 = wrapping-mul-u64 (wrapping-i64-to-u64 n) xxh64-p1 in
+  let acc1 = (
+    if gt-i64 n 32 then
+      let acc-a = (
+        if gt-i64 n 64 then
+          let acc-b = (
+            if gt-i64 n 96 then
+              wrapping-add-u64
+                (wrapping-add-u64 acc0 (xxh3-mix16b buf 48 sec 96 seed))
+                (xxh3-mix16b buf (wrapping-sub-i64 n 64) sec 112 seed)
+            else acc0
+          ) in
+          wrapping-add-u64
+            (wrapping-add-u64 acc-b (xxh3-mix16b buf 32 sec 64 seed))
+            (xxh3-mix16b buf (wrapping-sub-i64 n 48) sec 80 seed)
+        else acc0
+      ) in
+      wrapping-add-u64
+        (wrapping-add-u64 acc-a (xxh3-mix16b buf 16 sec 32 seed))
+        (xxh3-mix16b buf (wrapping-sub-i64 n 32) sec 48 seed)
+    else acc0
+  ) in
+  let acc2 = (wrapping-add-u64
+    (wrapping-add-u64 acc1 (xxh3-mix16b buf 0 sec 0 seed))
+    (xxh3-mix16b buf (wrapping-sub-i64 n 16) sec 16 seed)) in
+  xxh3-avalanche acc2
+
+-- | XXH3-64 for 129..240 bytes.
+xxh3-u64-mid240-loop: Bytes -> Bytes -> U64 -> I64 -> I64 -> U64 -> U64
+xxh3-u64-mid240-loop buf sec seed i nb-rounds acc =
+  if lt-i64 i nb-rounds then
+    let acc1 = wrapping-add-u64 acc (xxh3-mix16b buf (wrapping-mul-i64 i 16) sec (wrapping-add-i64 (wrapping-mul-i64 (wrapping-sub-i64 i 8) 16) 3) seed) in
+    xxh3-u64-mid240-loop buf sec seed (wrapping-add-i64 i 1) nb-rounds acc1
+  else acc
+
+xxh3-u64-mid240: Bytes -> Bytes -> U64 -> U64
+xxh3-u64-mid240 buf sec seed =
+  let n = bytes-len-i64 buf in
+  let nb-rounds = wrapping-shr-i64 n 4 in
+  let acc0 = wrapping-mul-u64 (wrapping-i64-to-u64 n) xxh64-p1 in
+  let acc1 = wrapping-add-u64 acc0 (xxh3-mix16b buf 0 sec 0 seed) in
+  let acc2 = wrapping-add-u64 acc1 (xxh3-mix16b buf 16 sec 16 seed) in
+  let acc3 = wrapping-add-u64 acc2 (xxh3-mix16b buf 32 sec 32 seed) in
+  let acc4 = wrapping-add-u64 acc3 (xxh3-mix16b buf 48 sec 48 seed) in
+  let acc5 = wrapping-add-u64 acc4 (xxh3-mix16b buf 64 sec 64 seed) in
+  let acc6 = wrapping-add-u64 acc5 (xxh3-mix16b buf 80 sec 80 seed) in
+  let acc7 = wrapping-add-u64 acc6 (xxh3-mix16b buf 96 sec 96 seed) in
+  let acc8 = xxh3-avalanche (wrapping-add-u64 acc7 (xxh3-mix16b buf 112 sec 112 seed)) in
+  let acc9 = xxh3-u64-mid240-loop buf sec seed 8 nb-rounds acc8 in
+  let acc10 = wrapping-add-u64 acc9 (xxh3-mix16b buf (wrapping-sub-i64 n 16) sec 119 seed) in
+  xxh3-avalanche acc10
+
+-- | Compute XXH3-64 with seed 0.
+xxh3-u64: Bytes -> U64
+xxh3-u64 buf = xxh3-u64-seeded 0 buf
+
+-- | Compute XXH3-64 with an explicit 64-bit seed.
+xxh3-u64-seeded: U64 -> Bytes -> U64
+xxh3-u64-seeded seed buf =
+  let n = bytes-len-i64 buf in
+  let sec = xxh3-default-secret in
+  if eq-i64 n 0 then
+    xxh64-avalanche (bit-xor-u64 seed (bit-xor-u64 (read-le64-safe sec 56) (read-le64-safe sec 64)))
+  else if le-i64 n 3 then
+    let c1 = u8-to-u32 (read-u8-safe buf 0) in
+    let c2 = u8-to-u32 (read-u8-safe buf (wrapping-shr-i64 n 1)) in
+    let c3 = u8-to-u32 (read-u8-safe buf (wrapping-sub-i64 n 1)) in
+    let combined = bit-or-u32 (bit-or-u32 (wrapping-shl-u32 c1 16) (wrapping-shl-u32 c2 24)) (bit-or-u32 c3 (wrapping-shl-u32 (wrapping-i64-to-u32 n) 8)) in
+    let bitflip = wrapping-add-u64 (u32-to-u64 (bit-xor-u32 (read-le32-safe sec 0) (read-le32-safe sec 4))) seed in
+    xxh64-avalanche (bit-xor-u64 (u32-to-u64 combined) bitflip)
+  else if le-i64 n 8 then
+    let seed1 = bit-xor-u64 seed (wrapping-shl-u64 (u32-to-u64 (swap-bytes-u32 (wrapping-u64-to-u32 seed))) 32) in
+    let in1 = u32-to-u64 (read-le32-safe buf (wrapping-sub-i64 n 4)) in
+    let in2 = u32-to-u64 (read-le32-safe buf 0) in
+    let bitflip = wrapping-sub-u64 (bit-xor-u64 (read-le64-safe sec 8) (read-le64-safe sec 16)) seed1 in
+    let keyed = bit-xor-u64 (bit-or-u64 in2 (wrapping-shl-u64 in1 32)) bitflip in
+    xxh3-rrmxmx keyed (wrapping-i64-to-u64 n)
+  else if le-i64 n 16 then
+    let bitflip1 = wrapping-add-u64 (bit-xor-u64 (read-le64-safe sec 24) (read-le64-safe sec 32)) seed in
+    let bitflip2 = wrapping-sub-u64 (bit-xor-u64 (read-le64-safe sec 40) (read-le64-safe sec 48)) seed in
+    let in-lo = bit-xor-u64 (read-le64-safe buf 0) bitflip1 in
+    let in-hi = bit-xor-u64 (read-le64-safe buf (wrapping-sub-i64 n 8)) bitflip2 in
+    let acc = (wrapping-add-u64
+      (wrapping-add-u64 (wrapping-i64-to-u64 n) (swap-bytes-u64 in-lo))
+      (wrapping-add-u64 in-hi (mul128-fold64 in-lo in-hi))) in
+    xxh3-avalanche acc
+  else if le-i64 n 128 then
+    xxh3-u64-mid128 buf sec seed
+  else if le-i64 n 240 then
+    xxh3-u64-mid240 buf sec seed
+  else
+    let dsec = xxh3-derive-secret seed in
+    case xxh3-hash-long-accs buf dsec of
+      (a0, a1, a2, a3, a4, a5, a6, a7) ->
+        xxh3-merge-accs a0 a1 a2 a3 a4 a5 a6 a7 dsec 11 (wrapping-mul-u64 (wrapping-i64-to-u64 n) xxh64-p1)
+
+-- | XXH3-128 helper: mix 32 bytes into `(lo, hi)`.
+#[inline(always)]
+xxh3-mix32b: U64 -> U64 -> Bytes -> I64 -> Bytes -> I64 -> Bytes -> I64 -> U64 -> (U64, U64)
+xxh3-mix32b lo0 hi0 buf p1 buf2 p2 sec spos seed =
+  let lo1 = wrapping-add-u64 lo0 (xxh3-mix16b buf p1 sec spos seed) in
+  let lo2 = bit-xor-u64 lo1 (wrapping-add-u64 (read-le64-safe buf2 p2) (read-le64-safe buf2 (wrapping-add-i64 p2 8))) in
+  let hi1 = wrapping-add-u64 hi0 (xxh3-mix16b buf2 p2 sec (wrapping-add-i64 spos 16) seed) in
+  let hi2 = bit-xor-u64 hi1 (wrapping-add-u64 (read-le64-safe buf p1) (read-le64-safe buf (wrapping-add-i64 p1 8))) in
+  (lo2, hi2)
+
+xxh3-u128-mid128: Bytes -> Bytes -> U64 -> (U64, U64)
+xxh3-u128-mid128 buf sec seed =
+  let n = bytes-len-i64 buf in
+  let lo0 = wrapping-mul-u64 (wrapping-i64-to-u64 n) xxh64-p1 in
+  let hi0 = (0: U64) in
+  let (lo1, hi1) = (
+    if gt-i64 n 32 then
+      let (la, ha) = (
+        if gt-i64 n 64 then
+          let (lb, hb) = (
+            if gt-i64 n 96 then
+              xxh3-mix32b lo0 hi0 buf 48 buf (wrapping-sub-i64 n 64) sec 96 seed
+            else (lo0, hi0)
+          ) in
+          xxh3-mix32b lb hb buf 32 buf (wrapping-sub-i64 n 48) sec 64 seed
+        else (lo0, hi0)
+      ) in
+      xxh3-mix32b la ha buf 16 buf (wrapping-sub-i64 n 32) sec 32 seed
+    else (lo0, hi0)
+  ) in
+  case xxh3-mix32b lo1 hi1 buf 0 buf (wrapping-sub-i64 n 16) sec 0 seed of
+    (lo2, hi2) ->
+      let out-lo = xxh3-avalanche (wrapping-add-u64 lo2 hi2) in
+      let out-hi = (wrapping-neg-u64 (xxh3-avalanche
+        (wrapping-add-u64 (wrapping-add-u64 (wrapping-mul-u64 lo2 xxh64-p1) (wrapping-mul-u64 hi2 xxh64-p4))
+          (wrapping-mul-u64 (wrapping-sub-u64 (wrapping-i64-to-u64 n) seed) xxh64-p2)))) in
+      (out-lo, out-hi)
+
+xxh3-u128-mid240-loop: Bytes -> Bytes -> U64 -> I64 -> I64 -> U64 -> U64 -> (U64, U64)
+xxh3-u128-mid240-loop buf sec seed i nb-rounds lo hi =
+  if lt-i64 i nb-rounds then
+    case xxh3-mix32b lo hi buf (wrapping-mul-i64 i 32) buf (wrapping-add-i64 (wrapping-mul-i64 i 32) 16) sec (wrapping-add-i64 (wrapping-mul-i64 (wrapping-sub-i64 i 4) 32) 3) seed of
+      (lo1, hi1) -> xxh3-u128-mid240-loop buf sec seed (wrapping-add-i64 i 1) nb-rounds lo1 hi1
+  else (lo, hi)
+
+xxh3-u128-mid240: Bytes -> Bytes -> U64 -> (U64, U64)
+xxh3-u128-mid240 buf sec seed =
+  let n = bytes-len-i64 buf in
+  let nb-rounds = wrapping-shr-i64 n 5 in
+  let lo0 = wrapping-mul-u64 (wrapping-i64-to-u64 n) xxh64-p1 in
+  let hi0 = (0: U64) in
+  case xxh3-mix32b lo0 hi0 buf 0 buf 16 sec 0 seed of
+    (l1, h1) ->
+      case xxh3-mix32b l1 h1 buf 32 buf 48 sec 32 seed of
+        (l2, h2) ->
+          case xxh3-mix32b l2 h2 buf 64 buf 80 sec 64 seed of
+            (l3, h3) ->
+              case xxh3-mix32b l3 h3 buf 96 buf 112 sec 96 seed of
+                (l4, h4) ->
+                  let l5 = xxh3-avalanche l4 in
+                  let h5 = xxh3-avalanche h4 in
+                  case xxh3-u128-mid240-loop buf sec seed 4 nb-rounds l5 h5 of
+                    (l6, h6) ->
+                      let neg-seed = wrapping-neg-u64 seed in
+                      case xxh3-mix32b l6 h6 buf (wrapping-sub-i64 n 16) buf (wrapping-sub-i64 n 32) sec 103 neg-seed of
+                        (l7, h7) ->
+                          let out-lo = xxh3-avalanche (wrapping-add-u64 l7 h7) in
+                          let out-hi = (wrapping-neg-u64 (xxh3-avalanche
+                            (wrapping-add-u64 (wrapping-add-u64 (wrapping-mul-u64 l7 xxh64-p1) (wrapping-mul-u64 h7 xxh64-p4))
+                              (wrapping-mul-u64 (wrapping-sub-u64 (wrapping-i64-to-u64 n) seed) xxh64-p2)))) in
+                          (out-lo, out-hi)
+
+-- | Compute XXH3-128 returning `(low64, high64)`.
+xxh3-u128-pair: U64 -> Bytes -> (U64, U64)
+xxh3-u128-pair seed buf =
+  let n = bytes-len-i64 buf in
+  let sec = xxh3-default-secret in
+  if eq-i64 n 0 then
+    let lo = xxh64-avalanche (bit-xor-u64 seed (bit-xor-u64 (read-le64-safe sec 64) (read-le64-safe sec 72))) in
+    let hi = xxh64-avalanche (bit-xor-u64 seed (bit-xor-u64 (read-le64-safe sec 80) (read-le64-safe sec 88))) in
+    (lo, hi)
+  else if le-i64 n 3 then
+    let c1 = u8-to-u32 (read-u8-safe buf 0) in
+    let c2 = u8-to-u32 (read-u8-safe buf (wrapping-shr-i64 n 1)) in
+    let c3 = u8-to-u32 (read-u8-safe buf (wrapping-sub-i64 n 1)) in
+    let combinedl = bit-or-u32 (bit-or-u32 (wrapping-shl-u32 c1 16) (wrapping-shl-u32 c2 24)) (bit-or-u32 c3 (wrapping-shl-u32 (wrapping-i64-to-u32 n) 8)) in
+    let combinedh = rotate-left-u32 (swap-bytes-u32 combinedl) 13 in
+    let bitflipl = wrapping-add-u64 (u32-to-u64 (bit-xor-u32 (read-le32-safe sec 0) (read-le32-safe sec 4))) seed in
+    let bitfliph = wrapping-sub-u64 (u32-to-u64 (bit-xor-u32 (read-le32-safe sec 8) (read-le32-safe sec 12))) seed in
+    (xxh64-avalanche (bit-xor-u64 (u32-to-u64 combinedl) bitflipl),
+     xxh64-avalanche (bit-xor-u64 (u32-to-u64 combinedh) bitfliph))
+  else if le-i64 n 8 then
+    let seed1 = bit-xor-u64 seed (wrapping-shl-u64 (u32-to-u64 (swap-bytes-u32 (wrapping-u64-to-u32 seed))) 32) in
+    let in-lo = u32-to-u64 (read-le32-safe buf 0) in
+    let in-hi = u32-to-u64 (read-le32-safe buf (wrapping-sub-i64 n 4)) in
+    let in64 = bit-or-u64 in-lo (wrapping-shl-u64 in-hi 32) in
+    let bitflip = wrapping-add-u64 (bit-xor-u64 (read-le64-safe sec 16) (read-le64-safe sec 24)) seed1 in
+    let keyed = bit-xor-u64 in64 bitflip in
+    let m = mul128 keyed (wrapping-add-u64 xxh64-p1 (wrapping-shl-u64 (wrapping-i64-to-u64 n) 2)) in
+    let m-lo = wrapping-u128-to-u64 m in
+    let m-hi = wrapping-add-u64 (wrapping-u128-to-u64 (wrapping-shr-u128 m 64)) (wrapping-shl-u64 m-lo 1) in
+    let m-lo2 = bit-xor-u64 m-lo (wrapping-shr-u64 m-hi 3) in
+    let m-lo3 = bit-xor-u64 m-lo2 (wrapping-shr-u64 m-lo2 35) in
+    let m-lo4 = wrapping-mul-u64 m-lo3 xxh3-prime-mx2 in
+    let m-lo5 = bit-xor-u64 m-lo4 (wrapping-shr-u64 m-lo4 28) in
+    (m-lo5, xxh3-avalanche m-hi)
+  else if le-i64 n 16 then
+    let bitflipl = wrapping-sub-u64 (bit-xor-u64 (read-le64-safe sec 32) (read-le64-safe sec 40)) seed in
+    let bitfliph = wrapping-add-u64 (bit-xor-u64 (read-le64-safe sec 48) (read-le64-safe sec 56)) seed in
+    let in-lo = read-le64-safe buf 0 in
+    let in-hi = read-le64-safe buf (wrapping-sub-i64 n 8) in
+    let m128 = mul128 (bit-xor-u64 (bit-xor-u64 in-lo in-hi) bitflipl) xxh64-p1 in
+    let lo1 = wrapping-add-u64 (wrapping-u128-to-u64 m128) (wrapping-shl-u64 (wrapping-sub-u64 (wrapping-i64-to-u64 n) 1) 54) in
+    let hi1 = (wrapping-add-u64
+      (wrapping-u128-to-u64 (wrapping-shr-u128 m128 64))
+      (wrapping-add-u64 (wrapping-shl-u64 (bit-xor-u64 in-hi bitfliph) 32)
+        (wrapping-mul-u64 (bit-and-u64 (bit-xor-u64 in-hi bitfliph) 4294967295) (wrapping-sub-u64 (u32-to-u64 xxh32-p2) 1)))) in
+    let lo2 = bit-xor-u64 lo1 (swap-bytes-u64 hi1) in
+    let h128 = mul128 lo2 xxh64-p2 in
+    let out-lo = xxh3-avalanche (wrapping-u128-to-u64 h128) in
+    let out-hi = xxh3-avalanche (wrapping-add-u64 (wrapping-u128-to-u64 (wrapping-shr-u128 h128 64)) (wrapping-mul-u64 hi1 xxh64-p2)) in
+    (out-lo, out-hi)
+  else if le-i64 n 128 then
+    xxh3-u128-mid128 buf sec seed
+  else if le-i64 n 240 then
+    xxh3-u128-mid240 buf sec seed
+  else
+    let dsec = xxh3-derive-secret seed in
+    case xxh3-hash-long-accs buf dsec of
+      (a0, a1, a2, a3, a4, a5, a6, a7) ->
+        let lo = xxh3-merge-accs a0 a1 a2 a3 a4 a5 a6 a7 dsec 11 (wrapping-mul-u64 (wrapping-i64-to-u64 n) xxh64-p1) in
+        let hi = xxh3-merge-accs a0 a1 a2 a3 a4 a5 a6 a7 dsec 117 (bit-not-u64 (wrapping-mul-u64 (wrapping-i64-to-u64 n) xxh64-p2)) in
+        (lo, hi)
+
+-- | Compute XXH3-128 with seed 0 (`low64 | (high64 << 64)`).
+xxh3-u128: Bytes -> U128
+xxh3-u128 buf = xxh3-u128-seeded 0 buf
+
+-- | Compute XXH3-128 with an explicit 64-bit seed (`low64 | (high64 << 64)`).
+xxh3-u128-seeded: U64 -> Bytes -> U128
+xxh3-u128-seeded seed buf =
+  case xxh3-u128-pair seed buf of
+    (lo, hi) -> bit-or-u128 (u64-to-u128 lo) (wrapping-shl-u128 (u64-to-u128 hi) 64)

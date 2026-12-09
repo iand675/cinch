@@ -1,0 +1,30 @@
+-- | Explicit IEEE floating key policies without global equality or hashing instances.
+-- Signed zeros share a digest and compare equally. NaNs remain non-reflexive:
+-- they can be stored and enumerated but cannot be found or deleted by key.
+import data/machine
+import data/mutable/map (MapKeyPolicy, map-key-policy)
+
+export map-f32-ieee-policy, map-f64-ieee-policy
+
+-- | Hash binary32 keys with both zeros normalized and all other bit patterns retained.
+hash-f32: F32 -> U64
+hash-f32 value =
+  let bits = f32-bits value in
+  let normalized = if eq-u32 (bit-and-u32 bits 2147483647) 0 then (0: U32) else bits in
+  wrapping-u32-to-u64 normalized
+
+-- | Fold binary64 sign into a 64-bit digest after normalizing both zero representations.
+-- Distinct bit patterns may collide; key comparison always decides membership.
+hash-f64: F64 -> U64
+hash-f64 value =
+  let bits = f64-bits value in
+  let normalized = if eq-u64 (bit-and-u64 bits 9223372036854775807) 0 then (0: U64) else bits in
+  bit-xor-u64 normalized (wrapping-shr-u64 normalized 63)
+
+-- | Select binary32 IEEE equality explicitly, including non-reflexive NaN keys.
+map-f32-ieee-policy: MapKeyPolicy F32
+map-f32-ieee-policy = map-key-policy hash-f32 feq-f32
+
+-- | Select binary64 IEEE equality explicitly, including equivalent signed zeros.
+map-f64-ieee-policy: MapKeyPolicy F64
+map-f64-ieee-policy = map-key-policy hash-f64 feq-f64

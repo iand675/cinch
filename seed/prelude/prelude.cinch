@@ -1,0 +1,103 @@
+-- Prelude: the curated re-export facade (decision D107's export
+-- machinery, D143's surface rule, D146's re-export forms).
+--
+-- The prelude is no longer one big module: every type, class and
+-- function family lives in its scheme home (design/base-library.md:
+-- `Category.*`, `Algebra.*`, `Relation.*`, `Data.*`, `Function.*`,
+-- `Text.*`, `Effect.*`), and this module is the implicit base layer
+-- every program sees. Its surface is EXACTLY the names the old
+-- single-module prelude declared (the compatibility rule is absolute:
+-- every program that checked before the split checks unchanged), by
+-- `export module X` re-exports of the homes' own curated surfaces and
+-- `export A.b` items for the `Text.Show` conversions. Curation
+-- trimming is deliberately NOT done here; a trim proposal is a
+-- separate step. One addition is deliberate: `Data.Sym`'s `intern` and
+-- `sym-name` (interned symbols, primitive types specification section
+-- 9) extend the surface, since that specification puts both in the
+-- prelude.
+--
+-- The negative space is real: a name this list does not name is
+-- unreachable through `Prelude` (reach it with an explicit `import`
+-- of its home). That covers the new base-library families
+-- (Algebra.Group, Algebra.Semiring, Data.Set, Data.Hash,
+-- Data.HashMap, Text.Show's class, Text.Codec) and every home's
+-- private helpers.
+--
+-- `Prelude.Generated` is the WIT adapter vocabulary module: the
+-- generated vocabulary types (WebAssembly and WASI specification
+-- section 3) are declared there and re-exported here, so they stay
+-- part of the implicit surface exactly as when they appended to the
+-- old single module.
+--
+-- The operator table (decision D90's order) is inherited through these
+-- exports from the defining homes. Only an operator's declaring module
+-- may declare its fixity; this facade carries those facts without
+-- redeclaring them (user direction, 2026-10-30).
+
+import data/option
+import data/result
+import data/list
+import data/enum
+import data/ordering
+import data/nat
+import data/int
+import data/char
+import data/bool
+import data/machine
+import data/bytes
+import data/map
+import data/json
+import data/string
+import data/from-list
+import data/from-map
+import relation/eq
+import relation/ord
+import algebra/arithmetic
+import algebra/bits
+import function/combinators
+import effect/sequencing
+import effect/concurrent
+import effect/io
+import data/producer
+import data/target
+import text/show
+import data/sym
+import prelude/generated
+
+
+-- Operator fixities are inherited from their defining modules, with
+-- the exported bindings. The facade does not redeclare them.
+
+export module data/option
+export module data/result
+export module data/list
+export module data/enum
+export module data/ordering
+export module data/nat
+export module data/int
+export module data/char
+export module data/bool
+export module data/machine
+export module data/bytes
+export module data/map
+export module data/json
+export module data/string
+export module data/from-list
+export module data/from-map
+export module relation/eq
+export module relation/ord
+export module algebra/arithmetic
+export module algebra/bits
+export module function/combinators
+export module effect/sequencing
+export module effect/concurrent
+export module effect/io
+export module data/producer
+export module data/target
+export module data/sym
+export module prelude/generated
+
+-- The `Text.Show` surface is curated per name: the old surface's
+-- formatting family, NOT the new `Show` class (that one is reached
+-- with `import Text.Show`).
+export char-string, nat-digits-into, pow10, nat-digit-count, nat-to-string, int-to-string

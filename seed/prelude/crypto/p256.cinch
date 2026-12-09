@@ -1,0 +1,919 @@
+-- | The NIST P-256 curve (secp256r1): constant-time field, scalar and point arithmetic, keys and ECDH.
+-- Field elements and scalars are fixed 256-bit values in Montgomery form, held as
+-- two U128 halves and operated on by straight-line pure-Cinch limb arithmetic
+-- over Data.Wide and Data.Machine, so no arithmetic branches on secret data and
+-- field and scalar operations return unboxed pairs without heap allocation. Points
+-- use projective coordinates and the complete addition and doubling formulas for
+-- a = -3 (Renes, Costello and Batina), which have no exceptional cases; scalar
+-- multiplication is a fixed 4-bit window whose table entry is chosen by scanning
+-- every entry. Public keys are SEC 1 points (uncompressed, or compressed on
+-- input), checked to lie on the curve; private keys are scalars in [1, n - 1].
+-- ECDH yields the shared point's x-coordinate. Crypto.Ecdsa signs and verifies
+-- over this module.
+
+import algebra/arithmetic
+import algebra/bits
+import data/bytes
+import data/bytes/word
+import data/machine
+import data/nat
+import data/result
+import data/string
+import data/wide
+
+export P256Error, P256InvalidPrivateKey, P256InvalidPublicKey, P256InvalidScalar, p256-error-message
+export P256PrivateKey, P256PublicKey, p256-private-key, p256-private-key-bytes, p256-public-key-of
+export p256-public-key, p256-public-key-bytes, p256-public-key-compressed, p256-public-key-coordinates, p256-ecdh
+export P256Scalar, p256-scalar, p256-scalar-reduce, p256-scalar-bytes, p256-scalar-is-zero, p256-scalar-mul, p256-scalar-add, p256-scalar-inverse
+export p256-private-scalar, P256Point, p256-public-point, p256-base-mult, p256-point-mult, p256-point-add, p256-point-is-identity, p256-point-x-scalar
+
+-- ---------------------------------------------------------------------
+-- Errors and keys.
+-- ---------------------------------------------------------------------
+
+-- | A rejected key or scalar.
+data P256Error
+  -- | A private key must be 32 bytes encoding a value in [1, n - 1].
+  | P256InvalidPrivateKey: P256Error
+  -- | A public key must be a SEC 1 encoding of a point on the curve.
+  | P256InvalidPublicKey: P256Error
+  -- | A scalar must be 32 bytes encoding a value below n.
+  | P256InvalidScalar: P256Error
+
+-- | Render an error.
+p256-error-message: P256Error -> String
+p256-error-message e = case e of
+  P256InvalidPrivateKey -> "p256: invalid private key"
+  P256InvalidPublicKey -> "p256: invalid public key"
+  P256InvalidScalar -> "p256: invalid scalar"
+
+-- | A private key: its scalar and 32-byte encoding.
+data P256PrivateKey
+  -- | Scalar, then bytes.
+  | P256PrivateKey: Sc -> Bytes -> P256PrivateKey
+
+-- | A public key: an affine point (x and y in Montgomery form).
+data P256PublicKey
+  -- | x, then y.
+  | P256PublicKey: Fe -> Fe -> P256PublicKey
+
+-- | Parse a 32-byte big-endian private key in [1, n - 1].
+p256-private-key: Bytes -> Result P256Error P256PrivateKey
+p256-private-key b =
+  if not (bytes-len b == 32) then Err P256InvalidPrivateKey
+  else case raw-pair b 0 of
+    (lo, hi) -> if n-below lo hi && not (is-zero lo hi) then Ok (P256PrivateKey (sc-to-mont (Sc lo hi)) (copy b)) else Err P256InvalidPrivateKey
+
+-- | The private key's 32 bytes.
+p256-private-key-bytes: P256PrivateKey -> Bytes
+p256-private-key-bytes k = case k of P256PrivateKey s b -> copy b
+
+-- | The private key's scalar.
+p256-private-scalar: P256PrivateKey -> P256Scalar
+p256-private-scalar k = case k of P256PrivateKey s b -> P256Scalar s
+
+-- | The public key d * G.
+p256-public-key-of: P256PrivateKey -> P256PublicKey
+p256-public-key-of k = case k of
+  P256PrivateKey s b -> case affine (base-mult (sc-to-bytes s)) of
+    Some (x, y) -> P256PublicKey x y
+    None -> P256PublicKey fe-zero fe-zero
+
+-- | Parse a SEC 1 public key: 0x04 || x || y (65 bytes) or 0x02/0x03 || x (33 bytes); the point must be on the curve.
+p256-public-key: Bytes -> Result P256Error P256PublicKey
+p256-public-key b =
+  if bytes-len b == 65 && at b 0 == 4 then
+    (case (field-element b 1, field-element b 33) of
+      (Some x, Some y) -> if on-curve x y then Ok (P256PublicKey x y) else Err P256InvalidPublicKey
+      other -> Err P256InvalidPublicKey)
+  else if bytes-len b == 33 && (at b 0 == 2 || at b 0 == 3) then
+    (case field-element b 1 of
+      None -> Err P256InvalidPublicKey
+      Some x -> case decompress x (at b 0 == 3) of Some y -> Ok (P256PublicKey x y); None -> Err P256InvalidPublicKey)
+  else Err P256InvalidPublicKey
+
+-- | The uncompressed encoding (65 bytes).
+p256-public-key-bytes: P256PublicKey -> Bytes
+p256-public-key-bytes k = case k of P256PublicKey x y -> concat3 (one 4) (fe-to-bytes x) (fe-to-bytes y)
+
+-- | The compressed encoding (33 bytes).
+p256-public-key-compressed: P256PublicKey -> Bytes
+p256-public-key-compressed k = case k of
+  P256PublicKey x y -> let yb = fe-to-bytes y in concat3 (one (if nat-rem (at yb 31) 2 == 1 then (3: Nat) else 2)) (fe-to-bytes x) (bytes-new 0)
+
+-- | The affine coordinates as 32-byte big-endian values.
+p256-public-key-coordinates: P256PublicKey -> (Bytes, Bytes)
+p256-public-key-coordinates k = case k of P256PublicKey x y -> (fe-to-bytes x, fe-to-bytes y)
+
+-- | ECDH: the x-coordinate (32 bytes) of the private scalar times the peer's point.
+p256-ecdh: P256PrivateKey -> P256PublicKey -> Result P256Error Bytes
+p256-ecdh k peer = case k of
+  P256PrivateKey s b -> case peer of
+    P256PublicKey x y -> case affine (point-mult (sc-to-bytes s) (Point x y fe-one)) of
+      Some (sx, sy) -> Ok (fe-to-bytes sx)
+      None -> Err P256InvalidPublicKey
+
+-- | Whether (x, y) satisfies y^2 = x^3 - 3x + b.
+on-curve: Fe -> Fe -> Bool
+on-curve x y = fe-sq y == curve-rhs x
+
+-- | x^3 - 3x + b.
+curve-rhs: Fe -> Fe
+curve-rhs x =
+  let x3 = fe-sq x * x in
+  x3 - (x + (x + x)) + fe-b
+
+-- | The y with the given parity for x, when x is on the curve.
+decompress: Fe -> Bool -> Option Fe
+decompress x odd =
+  let rhs = curve-rhs x
+      y = fe-pow rhs p-sqrt-exponent
+  in if not (fe-sq y == rhs) then None
+  else
+    let parity = nat-rem (at (fe-to-bytes y) 31) 2 == 1 in
+    Some (if parity == odd then y else fe-zero - y)
+
+-- ---------------------------------------------------------------------
+-- Scalars (public interface for signatures).
+-- ---------------------------------------------------------------------
+
+-- | A scalar modulo n.
+data P256Scalar
+  -- | The Montgomery-form value.
+  | P256Scalar: Sc -> P256Scalar
+
+-- | Parse a 32-byte big-endian scalar below n.
+p256-scalar: Bytes -> Result P256Error P256Scalar
+p256-scalar b = if not (bytes-len b == 32) then Err P256InvalidScalar else case raw-pair b 0 of
+  (lo, hi) -> if n-below lo hi then Ok (P256Scalar (sc-to-mont (Sc lo hi))) else Err P256InvalidScalar
+
+-- | Interpret up to the first 32 bytes as a big-endian integer and reduce it modulo n (shorter inputs are left-padded).
+p256-scalar-reduce: Bytes -> P256Scalar
+p256-scalar-reduce b =
+  let padded = left-pad (if bytes-len b > 32 then slice b 0 32 else b) 32 in
+  case raw-pair padded 0 of (lo, hi) -> P256Scalar (sc-to-mont (n-reduce lo hi))
+
+-- | The scalar's 32-byte big-endian encoding.
+p256-scalar-bytes: P256Scalar -> Bytes
+p256-scalar-bytes s = case s of P256Scalar v -> sc-to-bytes v
+
+-- | Whether the scalar is zero.
+p256-scalar-is-zero: P256Scalar -> Bool
+p256-scalar-is-zero s = case s of P256Scalar v -> case v of Sc lo hi -> is-zero lo hi
+
+-- | Product modulo n.
+p256-scalar-mul: P256Scalar -> P256Scalar -> P256Scalar
+p256-scalar-mul a b = case a of P256Scalar x -> case b of P256Scalar y -> P256Scalar (x * y)
+
+-- | Sum modulo n.
+p256-scalar-add: P256Scalar -> P256Scalar -> P256Scalar
+p256-scalar-add a b = case a of P256Scalar x -> case b of P256Scalar y -> P256Scalar (x + y)
+
+-- | Inverse modulo n (zero maps to zero).
+p256-scalar-inverse: P256Scalar -> P256Scalar
+p256-scalar-inverse a = case a of P256Scalar x -> P256Scalar (sc-pow x n-minus-two)
+
+-- | A curve point (projective).
+data P256Point
+  -- | The point.
+  | P256Point: Point -> P256Point
+
+-- | A public key's point.
+p256-public-point: P256PublicKey -> P256Point
+p256-public-point k = case k of P256PublicKey x y -> P256Point (Point x y fe-one)
+
+-- | s * G.
+p256-base-mult: P256Scalar -> P256Point
+p256-base-mult s = case s of P256Scalar v -> P256Point (base-mult (sc-to-bytes v))
+
+-- | s * P.
+p256-point-mult: P256Scalar -> P256Point -> P256Point
+p256-point-mult s p = case s of P256Scalar v -> case p of P256Point q -> P256Point (point-mult (sc-to-bytes v) q)
+
+-- | P + Q.
+p256-point-add: P256Point -> P256Point -> P256Point
+p256-point-add a b = case a of P256Point p -> case b of P256Point q -> P256Point (point-add p q)
+
+-- | Whether a point is the identity.
+p256-point-is-identity: P256Point -> Bool
+p256-point-is-identity p = case p of P256Point q -> case q of Point _ _ z -> fe-is-zero z
+
+-- | The affine x-coordinate reduced modulo n (None for the identity).
+p256-point-x-scalar: P256Point -> Option P256Scalar
+p256-point-x-scalar p = case p of
+  P256Point q -> case affine q of
+    Some (x, _) -> (case fe-from-mont x of Fe lo hi -> Some (P256Scalar (sc-to-mont (n-reduce lo hi))))
+    None -> None
+
+-- ---------------------------------------------------------------------
+-- Field elements modulo p.
+-- ---------------------------------------------------------------------
+
+-- | A field element in Montgomery form: low and high halves.
+data Fe
+  -- | Low half, then high half.
+  | Fe: U128 -> U128 -> Fe
+
+-- | Field addition modulo p.
+instance FeAdd: Add Fe
+  (+) = fe-add
+
+-- | Field subtraction modulo p.
+instance FeSub: Sub Fe
+  (-) = fe-sub
+
+-- | Field multiplication modulo p.
+instance FeMul: Mul Fe
+  (*) = fe-mul
+
+-- | Constant-time field equality modulo p.
+instance FeEq: Eq Fe
+  (==) = fe-eq
+  (/=) a b = not (fe-eq a b)
+
+-- | Zero.
+fe-zero: Fe
+fe-zero = Fe 0 0
+
+-- | Product modulo p via CIOS Montgomery multiplication (a * b / 2^256 mod p).
+fe-mul: Fe -> Fe -> Fe
+fe-mul a b = case a of
+  Fe alo ahi -> case b of
+    Fe blo bhi ->
+      with (add128 = WrappingAddU128) in
+      with (add64 = WrappingAddU64) in
+      let a0 = low64 alo
+          a1 = high64 alo
+          a2 = low64 ahi
+          a3 = high64 ahi
+          b0 = low64 blo
+          b1 = high64 blo
+          b2 = low64 bhi
+          b3 = high64 bhi
+          -- Round 0 (initial accumulator is zero; -p^-1 mod 2^64 = 1, p0 = 2^64 - 1, p2 = 0).
+          m00 = mul64 a0 b0
+          m01 = mul64 a1 b0 + carry64 m00
+          m02 = mul64 a2 b0 + carry64 m01
+          m03 = mul64 a3 b0 + carry64 m02
+          q0 = low64 m00
+          r00 = mac64 (low64 m01) q0 p1 (u64-to-u128 q0)
+          r01 = adc64 (low64 m02) 0 (carry64 r00)
+          r02 = mac64 (low64 m03) q0 p3 (carry64 r01)
+          r03 = adc64 (low64 (carry64 m03)) 0 (carry64 r02)
+          t00 = low64 r00
+          t01 = low64 r01
+          t02 = low64 r02
+          t03 = low64 r03
+          t04 = low64 (carry64 r03)
+          -- Round 1.
+          m10 = mac64 t00 a0 b1 0
+          m11 = mac64 t01 a1 b1 (carry64 m10)
+          m12 = mac64 t02 a2 b1 (carry64 m11)
+          m13 = mac64 t03 a3 b1 (carry64 m12)
+          m14 = adc64 t04 0 (carry64 m13)
+          q1 = low64 m10
+          r10 = mac64 (low64 m11) q1 p1 (u64-to-u128 q1)
+          r11 = adc64 (low64 m12) 0 (carry64 r10)
+          r12 = mac64 (low64 m13) q1 p3 (carry64 r11)
+          r13 = adc64 (low64 m14) 0 (carry64 r12)
+          t10 = low64 r10
+          t11 = low64 r11
+          t12 = low64 r12
+          t13 = low64 r13
+          t14 = low64 (carry64 m14) + low64 (carry64 r13)
+          -- Round 2.
+          m20 = mac64 t10 a0 b2 0
+          m21 = mac64 t11 a1 b2 (carry64 m20)
+          m22 = mac64 t12 a2 b2 (carry64 m21)
+          m23 = mac64 t13 a3 b2 (carry64 m22)
+          m24 = adc64 t14 0 (carry64 m23)
+          q2 = low64 m20
+          r20 = mac64 (low64 m21) q2 p1 (u64-to-u128 q2)
+          r21 = adc64 (low64 m22) 0 (carry64 r20)
+          r22 = mac64 (low64 m23) q2 p3 (carry64 r21)
+          r23 = adc64 (low64 m24) 0 (carry64 r22)
+          t20 = low64 r20
+          t21 = low64 r21
+          t22 = low64 r22
+          t23 = low64 r23
+          t24 = low64 (carry64 m24) + low64 (carry64 r23)
+          -- Round 3.
+          m30 = mac64 t20 a0 b3 0
+          m31 = mac64 t21 a1 b3 (carry64 m30)
+          m32 = mac64 t22 a2 b3 (carry64 m31)
+          m33 = mac64 t23 a3 b3 (carry64 m32)
+          m34 = adc64 t24 0 (carry64 m33)
+          q3 = low64 m30
+          r30 = mac64 (low64 m31) q3 p1 (u64-to-u128 q3)
+          r31 = adc64 (low64 m32) 0 (carry64 r30)
+          r32 = mac64 (low64 m33) q3 p3 (carry64 r31)
+          r33 = adc64 (low64 m34) 0 (carry64 r32)
+      in finish-p (low64 r30) (low64 r31) (low64 r32) (low64 r33) (low64 (carry64 m34) + low64 (carry64 r33))
+
+-- | Square.
+fe-sq: Fe -> Fe
+fe-sq a = a * a
+
+-- | Sum modulo p of two reduced field elements.
+fe-add: Fe -> Fe -> Fe
+fe-add a b = case a of
+  Fe alo ahi -> case b of
+    Fe blo bhi ->
+      let s0 = adc64 (low64 alo) (low64 blo) 0
+          s1 = adc64 (high64 alo) (high64 blo) (carry64 s0)
+          s2 = adc64 (low64 ahi) (low64 bhi) (carry64 s1)
+          s3 = adc64 (high64 ahi) (high64 bhi) (carry64 s2)
+      in finish-p (low64 s0) (low64 s1) (low64 s2) (low64 s3) (low64 (carry64 s3))
+
+-- | Difference modulo p of two reduced field elements: add p back when the difference borrows.
+fe-sub: Fe -> Fe -> Fe
+fe-sub a b = case a of
+  Fe alo ahi -> case b of
+    Fe blo bhi ->
+      with (sub = WrappingSubU64) in
+      let d0 = sbb64 (low64 alo) (low64 blo) 0
+          d1 = sbb64 (high64 alo) (high64 blo) (borrow64 d0)
+          d2 = sbb64 (low64 ahi) (low64 bhi) (borrow64 d1)
+          d3 = sbb64 (high64 ahi) (high64 bhi) (borrow64 d2)
+          mask = (0: U64) - low64 (borrow64 d3)
+          s0 = adc64 (low64 d0) (mask & p0) 0
+          s1 = adc64 (low64 d1) (mask & p1) (carry64 s0)
+          s2 = adc64 (low64 d2) 0 (carry64 s1)
+          s3 = adc64 (low64 d3) (mask & p3) (carry64 s2)
+      in Fe (join64 (low64 s0) (low64 s1)) (join64 (low64 s2) (low64 s3))
+
+-- | Subtract p once when the five-limb value is at least p, returning a reduced field element.
+finish-p: U64 -> U64 -> U64 -> U64 -> U64 -> Fe
+finish-p t0 t1 t2 t3 t4 =
+  with (sub = WrappingSubU128) in
+  let d0 = sbb64 t0 p0 0
+      d1 = sbb64 t1 p1 (borrow64 d0)
+      d2 = sbb64 t2 p2 (borrow64 d1)
+      d3 = sbb64 t3 p3 (borrow64 d2)
+      d4 = sbb64 t4 0 (borrow64 d3)
+      mask = (0: U128) - borrow64 d4
+      tlo = join64 t0 t1
+      thi = join64 t2 t3
+      dlo = join64 (low64 d0) (low64 d1)
+      dhi = join64 (low64 d2) (low64 d3)
+  in Fe (simd-bitselect mask tlo dlo) (simd-bitselect mask thi dhi)
+
+-- | Whether a 256-bit value is strictly below the field prime p.
+p-below: U128 -> U128 -> Bool
+p-below lo hi =
+  let d0 = sbb64 (low64 lo) p0 0
+      d1 = sbb64 (high64 lo) p1 (borrow64 d0)
+      d2 = sbb64 (low64 hi) p2 (borrow64 d1)
+      d3 = sbb64 (high64 hi) p3 (borrow64 d2)
+  in borrow64 d3 == 1
+
+-- | Whether an element is zero.
+fe-is-zero: Fe -> Bool
+fe-is-zero a = case a of Fe lo hi -> is-zero lo hi
+
+-- | Equality.
+fe-eq: Fe -> Fe -> Bool
+fe-eq a b = fe-is-zero (fe-sub a b)
+
+-- | a^e for a public exponent (square and multiply over its 256 bits, most significant first).
+fe-pow: Fe -> Fe -> Fe
+fe-pow a e = case e of Fe lo hi -> fe-pow-from a lo hi 255 fe-one
+
+-- | Exponentiation from bit i down.
+fe-pow-from: Fe -> U128 -> U128 -> Nat -> Fe -> Fe
+fe-pow-from a lo hi i acc =
+  let squared = fe-sq acc
+      next = if bit-at lo hi i then squared * a else squared
+  in if i == 0 then next else fe-pow-from a lo hi (i - 1) next
+
+-- | Leave Montgomery form.
+fe-from-mont: Fe -> Fe
+fe-from-mont a = a * fe-raw-one
+
+-- | The canonical 32-byte big-endian encoding.
+fe-to-bytes: Fe -> Bytes
+fe-to-bytes a = case fe-from-mont a of Fe lo hi -> pair-bytes lo hi
+
+-- | Parse 32 big-endian bytes at an offset as a field element below p.
+field-element: Bytes -> Nat -> Option Fe
+field-element b off = case raw-pair b off of
+  (lo, hi) -> if p-below lo hi then Some (Fe lo hi * fe-r2) else None
+
+-- | Choose a when the flag is one, else b, without branching.
+fe-select: I64 -> Fe -> Fe -> Fe
+fe-select flag a b = case a of
+  Fe a0 a1 -> case b of
+    Fe b0 b1 ->
+      with (sub = WrappingSubU128) in
+      let mask = (0: U128) - u64-to-u128 (wrapping-i64-to-u64 flag & 1) in
+      Fe (simd-bitselect mask a0 b0) (simd-bitselect mask a1 b1)
+
+-- ---------------------------------------------------------------------
+-- Scalars modulo n.
+-- ---------------------------------------------------------------------
+
+-- | A scalar in Montgomery form modulo n.
+data Sc
+  -- | Low half, then high half.
+  | Sc: U128 -> U128 -> Sc
+
+-- | Scalar addition modulo n.
+instance ScAdd: Add Sc
+  (+) = sc-add
+
+-- | Scalar multiplication modulo n.
+instance ScMul: Mul Sc
+  (*) = sc-mul
+
+-- | Product modulo n via CIOS Montgomery multiplication (a * b / 2^256 mod n).
+sc-mul: Sc -> Sc -> Sc
+sc-mul a b = case a of
+  Sc alo ahi -> case b of
+    Sc blo bhi ->
+      with (add128 = WrappingAddU128) in
+      with (add64 = WrappingAddU64) in
+      with (mul64w = WrappingMulU64) in
+      let a0 = low64 alo
+          a1 = high64 alo
+          a2 = low64 ahi
+          a3 = high64 ahi
+          b0 = low64 blo
+          b1 = high64 blo
+          b2 = low64 bhi
+          b3 = high64 bhi
+          -- Round 0 (initial accumulator is zero).
+          m00 = mul64 a0 b0
+          m01 = mul64 a1 b0 + carry64 m00
+          m02 = mul64 a2 b0 + carry64 m01
+          m03 = mul64 a3 b0 + carry64 m02
+          q0 = low64 m00 * np
+          c00 = carry64 (mac64 (low64 m00) q0 n0 0)
+          r00 = mac64 (low64 m01) q0 n1 c00
+          r01 = mac64 (low64 m02) q0 n2 (carry64 r00)
+          r02 = mac64 (low64 m03) q0 n3 (carry64 r01)
+          r03 = adc64 (low64 (carry64 m03)) 0 (carry64 r02)
+          t00 = low64 r00
+          t01 = low64 r01
+          t02 = low64 r02
+          t03 = low64 r03
+          t04 = low64 (carry64 r03)
+          -- Round 1.
+          m10 = mac64 t00 a0 b1 0
+          m11 = mac64 t01 a1 b1 (carry64 m10)
+          m12 = mac64 t02 a2 b1 (carry64 m11)
+          m13 = mac64 t03 a3 b1 (carry64 m12)
+          m14 = adc64 t04 0 (carry64 m13)
+          q1 = low64 m10 * np
+          c10 = carry64 (mac64 (low64 m10) q1 n0 0)
+          r10 = mac64 (low64 m11) q1 n1 c10
+          r11 = mac64 (low64 m12) q1 n2 (carry64 r10)
+          r12 = mac64 (low64 m13) q1 n3 (carry64 r11)
+          r13 = adc64 (low64 m14) 0 (carry64 r12)
+          t10 = low64 r10
+          t11 = low64 r11
+          t12 = low64 r12
+          t13 = low64 r13
+          t14 = low64 (carry64 m14) + low64 (carry64 r13)
+          -- Round 2.
+          m20 = mac64 t10 a0 b2 0
+          m21 = mac64 t11 a1 b2 (carry64 m20)
+          m22 = mac64 t12 a2 b2 (carry64 m21)
+          m23 = mac64 t13 a3 b2 (carry64 m22)
+          m24 = adc64 t14 0 (carry64 m23)
+          q2 = low64 m20 * np
+          c20 = carry64 (mac64 (low64 m20) q2 n0 0)
+          r20 = mac64 (low64 m21) q2 n1 c20
+          r21 = mac64 (low64 m22) q2 n2 (carry64 r20)
+          r22 = mac64 (low64 m23) q2 n3 (carry64 r21)
+          r23 = adc64 (low64 m24) 0 (carry64 r22)
+          t20 = low64 r20
+          t21 = low64 r21
+          t22 = low64 r22
+          t23 = low64 r23
+          t24 = low64 (carry64 m24) + low64 (carry64 r23)
+          -- Round 3.
+          m30 = mac64 t20 a0 b3 0
+          m31 = mac64 t21 a1 b3 (carry64 m30)
+          m32 = mac64 t22 a2 b3 (carry64 m31)
+          m33 = mac64 t23 a3 b3 (carry64 m32)
+          m34 = adc64 t24 0 (carry64 m33)
+          q3 = low64 m30 * np
+          c30 = carry64 (mac64 (low64 m30) q3 n0 0)
+          r30 = mac64 (low64 m31) q3 n1 c30
+          r31 = mac64 (low64 m32) q3 n2 (carry64 r30)
+          r32 = mac64 (low64 m33) q3 n3 (carry64 r31)
+          r33 = adc64 (low64 m34) 0 (carry64 r32)
+      in finish-n (low64 r30) (low64 r31) (low64 r32) (low64 r33) (low64 (carry64 m34) + low64 (carry64 r33))
+
+-- | Sum modulo n of two reduced scalars.
+sc-add: Sc -> Sc -> Sc
+sc-add a b = case a of
+  Sc alo ahi -> case b of
+    Sc blo bhi ->
+      let s0 = adc64 (low64 alo) (low64 blo) 0
+          s1 = adc64 (high64 alo) (high64 blo) (carry64 s0)
+          s2 = adc64 (low64 ahi) (low64 bhi) (carry64 s1)
+          s3 = adc64 (high64 ahi) (high64 bhi) (carry64 s2)
+      in finish-n (low64 s0) (low64 s1) (low64 s2) (low64 s3) (low64 (carry64 s3))
+
+-- | Subtract n once when the five-limb value is at least n, returning a reduced scalar.
+finish-n: U64 -> U64 -> U64 -> U64 -> U64 -> Sc
+finish-n t0 t1 t2 t3 t4 =
+  with (sub = WrappingSubU128) in
+  let d0 = sbb64 t0 n0 0
+      d1 = sbb64 t1 n1 (borrow64 d0)
+      d2 = sbb64 t2 n2 (borrow64 d1)
+      d3 = sbb64 t3 n3 (borrow64 d2)
+      d4 = sbb64 t4 0 (borrow64 d3)
+      mask = (0: U128) - borrow64 d4
+      tlo = join64 t0 t1
+      thi = join64 t2 t3
+      dlo = join64 (low64 d0) (low64 d1)
+      dhi = join64 (low64 d2) (low64 d3)
+  in Sc (simd-bitselect mask tlo dlo) (simd-bitselect mask thi dhi)
+
+-- | Reduce a 256-bit value below twice n once modulo n.
+n-reduce: U128 -> U128 -> Sc
+n-reduce lo hi =
+  with (sub = WrappingSubU128) in
+  let d0 = sbb64 (low64 lo) n0 0
+      d1 = sbb64 (high64 lo) n1 (borrow64 d0)
+      d2 = sbb64 (low64 hi) n2 (borrow64 d1)
+      d3 = sbb64 (high64 hi) n3 (borrow64 d2)
+      mask = (0: U128) - borrow64 d3
+      dlo = join64 (low64 d0) (low64 d1)
+      dhi = join64 (low64 d2) (low64 d3)
+  in Sc (simd-bitselect mask lo dlo) (simd-bitselect mask hi dhi)
+
+-- | Whether a 256-bit value is strictly below the group order n.
+n-below: U128 -> U128 -> Bool
+n-below lo hi =
+  let d0 = sbb64 (low64 lo) n0 0
+      d1 = sbb64 (high64 lo) n1 (borrow64 d0)
+      d2 = sbb64 (low64 hi) n2 (borrow64 d1)
+      d3 = sbb64 (high64 hi) n3 (borrow64 d2)
+  in borrow64 d3 == 1
+
+-- | Enter Montgomery form.
+sc-to-mont: Sc -> Sc
+sc-to-mont a = a * sc-r2
+
+-- | The canonical 32-byte encoding.
+sc-to-bytes: Sc -> Bytes
+sc-to-bytes a = case a * sc-raw-one of Sc lo hi -> pair-bytes lo hi
+
+-- | a^e for a public exponent.
+sc-pow: Sc -> Sc -> Sc
+sc-pow a e = case e of Sc lo hi -> sc-pow-from a lo hi 255 sc-one
+
+-- | Exponentiation from bit i down.
+sc-pow-from: Sc -> U128 -> U128 -> Nat -> Sc -> Sc
+sc-pow-from a lo hi i acc =
+  let squared = acc * acc
+      next = if bit-at lo hi i then squared * a else squared
+  in if i == 0 then next else sc-pow-from a lo hi (i - 1) next
+
+-- ---------------------------------------------------------------------
+-- Points.
+-- ---------------------------------------------------------------------
+
+-- | A projective point (X : Y : Z); the identity is (0 : 1 : 0).
+data Point
+  -- | X, Y, Z in Montgomery form.
+  | Point: Fe -> Fe -> Fe -> Point
+
+-- | The identity.
+identity: Point
+identity = Point fe-zero fe-one fe-zero
+
+-- | The base point.
+generator: Point
+generator = Point fe-gx fe-gy fe-one
+
+-- | Complete addition for a = -3 (Renes, Costello and Batina, Algorithm 4).
+point-add: Point -> Point -> Point
+point-add p q = case p of
+  Point x1 y1 z1 -> case q of
+    Point x2 y2 z2 ->
+      let t0 = x1 * x2
+          t1 = y1 * y2
+          t2 = z1 * z2
+          t3 = (x1 + y1) * (x2 + y2)
+          t3b = t3 - (t0 + t1)
+          t4 = (y1 + z1) * (y2 + z2)
+          t4b = t4 - (t1 + t2)
+          xa = (x1 + z1) * (x2 + z2)
+          ya = xa - (t0 + t2)
+          za = fe-b * t2
+          xb = ya - za
+          xc = xb + (xb + xb)
+          zb = t1 - xc
+          xd = t1 + xc
+          yb = fe-b * ya
+          t2b = t2 + (t2 + t2)
+          yc = yb - t2b - t0
+          yd = yc + (yc + yc)
+          t0b = (t0 + (t0 + t0)) - t2b
+          t1b = t4b * yd
+          t2c = t0b * yd
+          ye = xd * zb + t2c
+          xe = t3b * xd - t1b
+          ze = t4b * zb + t3b * t0b
+      in Point xe ye ze
+
+-- | Doubling for a = -3 (Renes, Costello and Batina, Algorithm 6).
+point-double: Point -> Point
+point-double p = case p of
+  Point x y z ->
+    let t0 = fe-sq x
+        t1 = fe-sq y
+        t2 = fe-sq z
+        t3 = let m = x * y in m + m
+        z3 = let m = x * z in m + m
+        y3 = fe-b * t2 - z3
+        x3 = y3 + (y3 + y3)
+        xa = t1 - x3
+        ya = (t1 + x3) * xa
+        xb = xa * t3
+        t2b = t2 + (t2 + t2)
+        zb = fe-b * z3 - t2b - t0
+        zc = zb + (zb + zb)
+        t0b = (t0 + (t0 + t0)) - t2b
+        yb = ya + t0b * zc
+        t0c = let m = y * z in m + m
+        xc = xb - t0c * zc
+        zd = let m = t0c * t1
+                 d = m + m
+             in d + d
+    in Point xc yb zd
+
+-- | The affine coordinates, None for the identity.
+affine: Point -> Option (Fe, Fe)
+affine p = case p of
+  Point x y z -> if fe-is-zero z then None else let zi = fe-pow z p-minus-two in Some (x * zi, y * zi)
+
+-- | k * G for a 32-byte big-endian scalar.
+base-mult: Bytes -> Point
+base-mult k = point-mult k generator
+
+-- | Store a projective point into slot `idx` (0..15) of a 1536-byte flat window table.
+store-table-point: Bytes -> Nat -> Point -> Unit
+store-table-point tbl idx pt =
+  let off = idx * 96 in
+  if off + 96 <= bytes-len tbl then case pt of
+    Point (Fe x0 x1) (Fe y0 y1) (Fe z0 z1) -> do
+      bytes-store-u128 tbl off x0
+      bytes-store-u128 tbl (off + 16) x1
+      bytes-store-u128 tbl (off + 32) y0
+      bytes-store-u128 tbl (off + 48) y1
+      bytes-store-u128 tbl (off + 64) z0
+      bytes-store-u128 tbl (off + 80) z1
+  else ()
+
+-- | Load a projective point from slot `idx` (0..15) of a 1536-byte flat window table.
+load-table-point: Bytes -> Nat -> Point
+load-table-point tbl idx =
+  let off = idx * 96 in
+  if off + 96 <= bytes-len tbl then
+    Point
+      (Fe (bytes-load-u128 tbl off) (bytes-load-u128 tbl (off + 16)))
+      (Fe (bytes-load-u128 tbl (off + 32)) (bytes-load-u128 tbl (off + 48)))
+      (Fe (bytes-load-u128 tbl (off + 64)) (bytes-load-u128 tbl (off + 80)))
+  else identity
+
+-- | Populate slots 0..15 of the flat window table with 0P .. 15P.
+fill-multiples: Bytes -> Point -> Nat -> Point -> Unit
+fill-multiples tbl p i cur =
+  if i >= 16 then ()
+  else do
+    store-table-point tbl i cur
+    fill-multiples tbl p (i + 1) (point-add cur p)
+
+-- | k * P: a fixed 4-bit window from the most significant nibble; each step doubles four times and adds the table
+-- entry chosen by scanning all sixteen flat-buffer slots.
+point-mult: Bytes -> Point -> Point
+point-mult k p = do
+  let table = bytes-new 1536
+  fill-multiples table p 0 identity
+  windows k table 0 identity
+
+-- | Process nibbles from index i (0 is the most significant).
+windows: Bytes -> Bytes -> Nat -> Point -> Point
+windows k table i acc =
+  if i >= 64 then acc
+  else
+    let byte = at k (nat-div i 2)
+        nibble = if nat-rem i 2 == 0 then nat-div byte 16 else nat-rem byte 16
+        shifted = point-double (point-double (point-double (point-double acc)))
+    in windows k table (i + 1) (point-add shifted (lookup-point table nibble 0 identity))
+
+-- | The table entry at an index, scanning every slot in constant time.
+lookup-point: Bytes -> Nat -> Nat -> Point -> Point
+lookup-point table index i acc =
+  if i >= 16 then acc
+  else
+    let q = load-table-point table i in
+    lookup-point table index (i + 1) (point-select (if i == index then 1 else 0) q acc)
+
+-- | Choose a point by a flag without branching on coordinates.
+point-select: I64 -> Point -> Point -> Point
+point-select flag a b = case a of
+  Point ax ay az -> case b of
+    Point bx by bz -> Point (fe-select flag ax bx) (fe-select flag ay by) (fe-select flag az bz)
+
+-- ---------------------------------------------------------------------
+-- Bytes and words.
+-- ---------------------------------------------------------------------
+
+-- | A byte or zero past the end.
+at: Bytes -> Nat -> Nat
+at b i = if i < bytes-len b then bytes-get b i else 0
+
+-- | One byte.
+one: Nat -> Bytes
+one v = do
+  let out = bytes-new 1
+  if v < 256 then bytes-set out 0 v else ()
+  out
+
+-- | A fresh copy of b[x, y).
+slice: Bytes -> Nat -> Nat -> Bytes
+slice b x y = do
+  let n = if x <= y then y - x else 0
+      out = bytes-new n
+  if x + n <= bytes-len b then bytes-copy-range out b 0 x n else ()
+  out
+
+-- | A fresh copy.
+copy: Bytes -> Bytes
+copy b = slice b 0 (bytes-len b)
+
+-- | Three buffers joined.
+concat3: Bytes -> Bytes -> Bytes -> Bytes
+concat3 a b c = do
+  let out = bytes-new (bytes-len a + bytes-len b + bytes-len c)
+  if bytes-len a <= bytes-len out then bytes-copy-range out a 0 0 (bytes-len a) else ()
+  if bytes-len a + bytes-len b <= bytes-len out then bytes-copy-range out b (bytes-len a) 0 (bytes-len b) else ()
+  if bytes-len a + bytes-len b + bytes-len c <= bytes-len out then bytes-copy-range out c (bytes-len a + bytes-len b) 0 (bytes-len c) else ()
+  out
+
+-- | Left-pad with zeros to n bytes.
+left-pad: Bytes -> Nat -> Bytes
+left-pad b n = if bytes-len b >= n then b else concat3 (bytes-new (n - bytes-len b)) b (bytes-new 0)
+
+-- | A big-endian 64-bit word.
+be64: Bytes -> Nat -> U64
+be64 b o = if o + 8 <= bytes-len b then swap-bytes-u64 (bytes-read-le64 b (nat-to-i64 o)) else 0
+
+-- | 32 big-endian bytes at an offset as low and high halves.
+raw-pair: Bytes -> Nat -> (U128, U128)
+raw-pair b o = (join64 (be64 b (o + 24)) (be64 b (o + 16)), join64 (be64 b (o + 8)) (be64 b o))
+
+-- | Low and high halves as 32 big-endian bytes.
+pair-bytes: U128 -> U128 -> Bytes
+pair-bytes lo hi = do
+  let out = bytes-new 32
+  bytes-write-le64 out 0 (swap-bytes-u64 (high64 hi))
+  bytes-write-le64 out 8 (swap-bytes-u64 (low64 hi))
+  bytes-write-le64 out 16 (swap-bytes-u64 (high64 lo))
+  bytes-write-le64 out 24 (swap-bytes-u64 (low64 lo))
+  out
+
+-- | Whether both halves are zero.
+is-zero: U128 -> U128 -> Bool
+is-zero lo hi = (lo | hi) == 0
+
+-- | Bit i (0 is least significant) of a 256-bit value.
+bit-at: U128 -> U128 -> Nat -> Bool
+bit-at lo hi i =
+  if i < 128 then ((lo >> wrapping-i64-to-u32 (nat-to-i64 i)) & 1) /= 0
+  else if i < 256 then ((hi >> wrapping-i64-to-u32 (nat-to-i64 (i - 128))) & 1) /= 0
+  else False
+
+-- ---------------------------------------------------------------------
+-- Limb arithmetic primitives (pure Cinch over Data.Wide / Data.Machine).
+-- ---------------------------------------------------------------------
+
+-- | A U128 from unsigned 64-bit halves (low first).
+join64: U64 -> U64 -> U128
+join64 lo hi = u64-to-u128 lo | (u64-to-u128 hi << 64)
+
+-- | The low 64-bit half of a U128.
+low64: U128 -> U64
+low64 x = wrapping-u128-to-u64 x
+
+-- | The high 64-bit half of a U128.
+high64: U128 -> U64
+high64 x = wrapping-u128-to-u64 (x >> 64)
+
+-- | The high 64 bits of a U128 kept as a U128 carry.
+carry64: U128 -> U128
+carry64 x = x >> 64
+
+-- | The borrow bit (0 or 1 as U128) from a 128-bit limb difference.
+borrow64: U128 -> U128
+borrow64 x = x >> 127
+
+-- | Widening 64x64-bit product in U128.
+mul64: U64 -> U64 -> U128
+mul64 a b = with (mul = WrappingMulU128) in u64-to-u128 a * u64-to-u128 b
+
+-- | Multiply-accumulate with carry: acc + a * b + c in U128.
+mac64: U64 -> U64 -> U64 -> U128 -> U128
+mac64 acc a b c = with (add = WrappingAddU128) in u64-to-u128 acc + mul64 a b + c
+
+-- | Add two 64-bit limbs and a carry in U128.
+adc64: U64 -> U64 -> U128 -> U128
+adc64 a b c = with (add = WrappingAddU128) in u64-to-u128 a + u64-to-u128 b + c
+
+-- | Subtract two 64-bit limbs and a borrow in U128.
+sbb64: U64 -> U64 -> U128 -> U128
+sbb64 a b c = with (sub = WrappingSubU128) in u64-to-u128 a - u64-to-u128 b - c
+
+-- ---------------------------------------------------------------------
+-- Curve, modulus and Montgomery constants.
+-- ---------------------------------------------------------------------
+
+-- | Limb 0 of the field prime p = 2^256 - 2^224 + 2^192 + 2^96 - 1.
+p0: U64
+p0 = 18446744073709551615
+
+-- | Limb 1 of the field prime p.
+p1: U64
+p1 = 4294967295
+
+-- | Limb 2 of the field prime p.
+p2: U64
+p2 = 0
+
+-- | Limb 3 of the field prime p.
+p3: U64
+p3 = 18446744069414584321
+
+-- | Limb 0 of the group order n.
+n0: U64
+n0 = 17562291160714782033
+
+-- | Limb 1 of the group order n.
+n1: U64
+n1 = 13611842547513532036
+
+-- | Limb 2 of the group order n.
+n2: U64
+n2 = 18446744073709551615
+
+-- | Limb 3 of the group order n.
+n3: U64
+n3 = 18446744069414584320
+
+-- | Montgomery factor -n^-1 mod 2^64.
+np: U64
+np = 14758798090332847183
+
+-- | One in Montgomery form (R mod p).
+fe-one: Fe
+fe-one = Fe 340282366841710300949110269838224261121 79228162495817593519834398719
+
+-- | R^2 mod p, which moves a value into Montgomery form.
+fe-r2: Fe
+fe-r2 = Fe 340282366604025813387870512983882858499 396140812534428199820300648446
+
+-- | The plain value one, which moves a value out of Montgomery form.
+fe-raw-one: Fe
+fe-raw-one = Fe 1 0
+
+-- | The curve coefficient b in Montgomery form.
+fe-b: Fe
+fe-b = Fe 229873484212173231185124919576438816223 292679513315366984599792988546467442390
+
+-- | The base point's x in Montgomery form.
+fe-gx: Fe
+fe-gx = Fe 156488484796738983612365458361664738364 32651098875434442323078729131993736464
+
+-- | The base point's y in Montgomery form.
+fe-gy: Fe
+fe-gy = Fe 185150671466618522122679450165491095050 177379226911948879060087264552518021925
+
+-- | The exponent p - 2 (inversion by Fermat's little theorem).
+p-minus-two: Fe
+p-minus-two = Fe 79228162514264337593543950333 340282366841710300967557013911933812736
+
+-- | The exponent (p + 1) / 4 (square roots, as p is 3 mod 4).
+p-sqrt-exponent: Fe
+p-sqrt-exponent = Fe 19807040628566084398385987584 85070591710427575241889253477983453184
+
+-- | One in Montgomery form modulo n.
+sc-one: Sc
+sc-one = Sc 89188191075325690597107910205041859247 79228162495817593519834398720
+
+-- | R^2 mod n.
+sc-r2: Sc
+sc-r2 = Sc 93842847678276753758943854189749071522 136750446872899572695057208166230781017
+
+-- | The plain value one modulo n.
+sc-raw-one: Sc
+sc-raw-one = Sc 1 0
+
+-- | The exponent n - 2.
+n-minus-two: Sc
+n-minus-two = Sc 251094175845612772866266697226726352207 340282366841710300967557013911933812735

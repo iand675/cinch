@@ -1,0 +1,1735 @@
+-- | Hardened, SIMD-accelerated HTTP/1.1 client over `Effect.Net` and `Effect.Tls`
+-- with RFC 9112 §6.3 anti-smuggling enforcement, CRLF/NUL/CTL injection defense,
+-- incremental framing-aware reading (keep-alive safe), RFC 9110 §15.4 redirect
+-- policy, SSRF IPv4/IPv6 CIDR protection, idempotency-safe retries, and bounded
+-- gzip/deflate decompression.
+--
+-- Backwards-compatible drop-in upgrade for all `Effect.Http` consumers:
+--   * Preserves every existing exported type, constructor, error name, diagnostic
+--     text, and `{IO r}` signature (`http-request`, `http-request-max`, `http-get`,
+--     `http-request-tls`, `http-request-tls-max`, `http-get-tls`, `max-response-bytes`).
+--   * Eliminates all O(N) linked-list byte / char processing in favor of contiguous
+--     `Bytes`, `Data.BytesBuilder`, `bytes-copy-range` (`memmove`), and 16-byte SIMD
+--     (`bytes-load-u128-at` + `Prim.Wide`) header/CRLF scanning.
+--   * Rejects request injection (CRLF/NUL/CTL/whitespace in method, target, host,
+--     header names, or header values) BEFORE opening a socket or sending any bytes.
+--   * Enforces RFC 9112 §6.3 anti-smuggling: rejects `Transfer-Encoding` +
+--     `Content-Length`, duplicate or malformed `Content-Length`, `obs-fold`,
+--     whitespace before `:`, bare CR/LF, invalid status codes, and malformed chunk
+--     CRLF/trailers; handles `1xx` interim responses, `HEAD`, `204`, and `304`.
+--   * Adds policy-driven `HttpClientOptions` + `http-send`, `http-send-url`,
+--     `http-get-with`, `http-post`, `http-put`, `http-delete`, and `http-head`
+--     backed by the machine-checked `Net.Http.Client.Policy` module.
+
+import crypto/tls
+import data/bool
+import data/bytes
+import data/bytes/build (bytes-concat)
+import data/bytes-builder
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/clock (clock-monotonic-ns)
+import effect/net
+import effect/tls
+import net/http/client/policy
+import net/http/types (method-code-get, method-code-head, method-code-post, method-code-put, method-code-delete, method-code-connect, method-code-options, method-code-trace, method-code-patch, method-code-custom, http-method-from-u8, http-method-name)
+import prim/wide (simd-u8x16-splat, simd-u8x16-cmpeq, simd-u8x16-cmplt, simd-u8x16-cmpgt, simd-u8x16-movemask)
+import text/gzip (gzip-decode)
+import text/show (nat-to-string)
+import text/uri
+import text/zlib (inflate)
+
+export HttpError, HttpBadStatusLine, HttpBadHeaderLine, HttpUnsupportedTransferEncoding
+export HttpBodyTooLarge, HttpTruncatedBody, HttpBadUrl, HttpNoTls, HttpUnsupportedScheme
+export HttpNetworkError, HttpTlsError
+export HttpInvalidRequest, HttpTooManyRedirects, HttpSsrfBlocked, HttpRedirectDowngrade
+export HttpRedirectCrossOriginBlocked, HttpBadRedirectLocation, HttpDecompressError, HttpTooManyInterim
+export render-http-error
+export HttpRequest, MkHttpRequest, http-request-method, http-request-host, http-request-port
+export http-request-path, http-request-headers, http-request-body
+export HttpResponse, MkHttpResponse, http-status, http-reason, http-headers
+export http-header, http-header-all, http-body
+export http-validate-request
+export http-request, http-request-max, http-get
+export http-request-tls, http-request-tls-max, http-get-tls, max-response-bytes
+export HttpClientOptions, http-options-default
+export http-options-with-max-bytes, http-options-with-redirect, http-options-with-ssrf
+export http-options-with-retry, http-options-with-tls, http-options-with-alpn
+export http-options-with-decompress, http-options-with-auto-decompress, http-options-with-timeouts
+export http-send, http-send-url, http-get-with, http-post, http-put, http-delete, http-head
+
+
+-- -------------------------------------------------------------------
+-- Errors.
+-- -------------------------------------------------------------------
+
+-- | Named errors returned by `Effect.Http` operations.
+data HttpError
+  -- | The response status line was not `HTTP/1.[01] <ddd>[ <reason>]\r\n`.
+  | HttpBadStatusLine: HttpError
+  -- | A header line, framing header, anti-smuggling rule, or chunk framing was invalid.
+  | HttpBadHeaderLine: HttpError
+  -- | A `Transfer-Encoding` header was not a single valid `chunked` coding.
+  | HttpUnsupportedTransferEncoding: HttpError
+  -- | The received response or decompressed body exceeded the configured maximum size.
+  | HttpBodyTooLarge: HttpError
+  -- | The peer closed before the framed body (`Content-Length` or `chunked`) completed.
+  | HttpTruncatedBody: HttpError
+  -- | The URL failed to parse or lacked a host.
+  | HttpBadUrl: HttpError
+  -- | An `https://` target was requested without TLS configuration.
+  | HttpNoTls: HttpError
+  -- | A URL scheme other than `http` (or `https` when TLS is configured) was used.
+  | HttpUnsupportedScheme: HttpError
+  -- | The underlying TCP socket layer failed.
+  | HttpNetworkError: NetError -> HttpError
+  -- | The TLS 1.3 transport failed during handshake or record transfer.
+  | HttpTlsError: TlsIoError -> HttpError
+  -- | Outbound request validation failed (CRLF/NUL/CTL/token injection defense).
+  | HttpInvalidRequest: HttpError
+  -- | The redirect chain exceeded the configured maximum hop limit.
+  | HttpTooManyRedirects: HttpError
+  -- | Target host or IP address was blocked by the configured `SsrfPolicy`.
+  | HttpSsrfBlocked: HttpError
+  -- | An `https -> http` redirect downgrade was blocked by `RedirectPolicy`.
+  | HttpRedirectDowngrade: HttpError
+  -- | A cross-origin redirect was blocked by `RedirectSameOriginOnly`.
+  | HttpRedirectCrossOriginBlocked: HttpError
+  -- | A redirect carried a malformed, CTL-tainted, or non-HTTP(S) `Location`.
+  | HttpBadRedirectLocation: HttpError
+  -- | Content decompression (`gzip`/`deflate`) failed or violated `DecompressPolicy`.
+  | HttpDecompressError: HttpError
+  -- | The server sent too many consecutive `1xx` interim responses.
+  | HttpTooManyInterim: HttpError
+
+-- | Render a readable diagnostic message for an `HttpError`.
+render-http-error: HttpError -> String
+render-http-error e = case e of
+  HttpBadStatusLine -> "malformed HTTP status line"
+  HttpBadHeaderLine -> "malformed HTTP header line"
+  HttpUnsupportedTransferEncoding -> "unsupported transfer encoding (only chunked is decoded)"
+  HttpBodyTooLarge -> "response body exceeded the maximum size"
+  HttpTruncatedBody -> "the peer closed before the framed body was complete"
+  HttpBadUrl -> "malformed URL, or a URL with no host"
+  HttpNoTls -> "https requires TLS, which this plaintext-only client does not provide"
+  HttpUnsupportedScheme -> "unsupported URL scheme (only http is sent)"
+  HttpNetworkError _ -> "socket error"
+  HttpTlsError te -> tls-io-error-message te
+  HttpInvalidRequest -> "invalid HTTP request (illegal method, target, host, or header bytes)"
+  HttpTooManyRedirects -> "exceeded maximum redirect hops"
+  HttpSsrfBlocked -> "target host or IP address blocked by SSRF policy"
+  HttpRedirectDowngrade -> "blocked https-to-http redirect downgrade"
+  HttpRedirectCrossOriginBlocked -> "blocked cross-origin redirect"
+  HttpBadRedirectLocation -> "malformed or unsafe redirect Location header"
+  HttpDecompressError -> "failed to decompress response body"
+  HttpTooManyInterim -> "too many 1xx interim responses"
+
+-- | Default bound on a received response, in bytes (1 MiB).
+max-response-bytes: Nat
+max-response-bytes = 1048576
+
+-- | Maximum consecutive `1xx` interim responses skipped before failing.
+max-interim-responses: Nat
+max-interim-responses = 8
+
+-- | Maximum headers accepted in a single HTTP/1.1 response head.
+max-response-headers: Nat
+max-response-headers = 128
+
+-- | Maximum trailers accepted in a single chunked response.
+max-chunk-trailers: Nat
+max-chunk-trailers = 32
+
+
+-- -------------------------------------------------------------------
+-- Request and response values.
+-- -------------------------------------------------------------------
+
+-- | An outbound HTTP/1.1 request: method, host, port, request-target path,
+-- headers, and optional body.
+data HttpRequest
+  -- | Construct an `HttpRequest` from method, host, port, path, headers, and optional body.
+  | MkHttpRequest: String -> String -> Nat -> String -> List (String, String) -> Option Bytes -> HttpRequest
+
+-- | Return the HTTP method of a request.
+http-request-method: HttpRequest -> String
+http-request-method q = case q of
+  MkHttpRequest method _ _ _ _ _ -> method
+
+-- | Return the target host of a request.
+http-request-host: HttpRequest -> String
+http-request-host q = case q of
+  MkHttpRequest _ host _ _ _ _ -> host
+
+-- | Return the target TCP port of a request.
+http-request-port: HttpRequest -> Nat
+http-request-port q = case q of
+  MkHttpRequest _ _ port _ _ _ -> port
+
+-- | Return the request-target path (and optional query) of a request.
+http-request-path: HttpRequest -> String
+http-request-path q = case q of
+  MkHttpRequest _ _ _ path _ _ -> path
+
+-- | Return the caller-supplied header pairs of a request.
+http-request-headers: HttpRequest -> List (String, String)
+http-request-headers q = case q of
+  MkHttpRequest _ _ _ _ headers _ -> headers
+
+-- | Return the optional body bytes of a request.
+http-request-body: HttpRequest -> Option Bytes
+http-request-body q = case q of
+  MkHttpRequest _ _ _ _ _ body -> body
+
+-- | A parsed HTTP/1.1 response: status code, reason phrase, header list
+-- (duplicates preserved in arrival order), and decoded body bytes.
+data HttpResponse
+  -- | Construct an `HttpResponse` from status code, reason phrase, headers, and body bytes.
+  | MkHttpResponse: Nat -> String -> List (String, String) -> Bytes -> HttpResponse
+
+-- | Return the numeric HTTP status code of a response.
+http-status: HttpResponse -> Nat
+http-status r = case r of
+  MkHttpResponse code _ _ _ -> code
+
+-- | Return the HTTP reason phrase of a response.
+http-reason: HttpResponse -> String
+http-reason r = case r of
+  MkHttpResponse _ reason _ _ -> reason
+
+-- | Return all response headers in arrival order.
+http-headers: HttpResponse -> List (String, String)
+http-headers r = case r of
+  MkHttpResponse _ _ headers _ -> headers
+
+-- | Return the response body bytes.
+http-body: HttpResponse -> Bytes
+http-body r = case r of
+  MkHttpResponse _ _ _ body -> body
+
+-- | Return the first header value matching `name` case-insensitively (ASCII), or `None`.
+http-header: HttpResponse -> String -> Option String
+http-header r name = header-lookup (http-headers r) name
+
+-- | Return every header value matching `name` case-insensitively (ASCII), in arrival order.
+http-header-all: HttpResponse -> String -> List String
+http-header-all r name = header-lookup-all (http-headers r) name
+
+
+-- -------------------------------------------------------------------
+-- High-level client options (policy-driven safe defaults).
+-- -------------------------------------------------------------------
+
+-- | Policy-driven configuration for `http-send` and URL helpers.
+data HttpClientOptions = {
+  -- | Maximum received response size in bytes.
+  opt-max-response-bytes: Nat,
+  -- | RFC 9110 §15.4 redirect policy.
+  opt-redirect: RedirectPolicy,
+  -- | SSRF IPv4/IPv6 CIDR and hostname policy.
+  opt-ssrf: SsrfPolicy,
+  -- | Idempotency-safe retry and backoff policy.
+  opt-retry: RetryPolicy,
+  -- | Optional TLS 1.3 client configuration.
+  opt-tls: Option TlsConfig,
+  -- | Default ALPN protocol list when `TlsConfig` ALPN is empty.
+  opt-alpn: List String,
+  -- | Zip-bomb bounds for automatic decompression.
+  opt-decompress: DecompressPolicy,
+  -- | Whether `gzip` / `deflate` responses are automatically decoded.
+  opt-auto-decompress: Bool,
+  -- | Per-phase and total timeout budgets.
+  opt-timeouts: ClientTimeouts,
+
+}
+-- | Safe default options for `http-send`: 1 MiB response cap, safe redirects
+-- (up to 10 hops, blocks `https -> http` downgrade, strips credentials cross-origin),
+-- strict public-internet SSRF guard, idempotency-safe retry policy, bounded
+-- gzip/deflate auto-decompression, and production timeout budgets.
+http-options-default: HttpClientOptions
+http-options-default =
+  HttpClientOptions
+    max-response-bytes
+    (redirect-policy-default ())
+    (ssrf-policy-default ())
+    (retry-policy-default ())
+    None
+    ["http/1.1"]
+    (decompress-policy-default ())
+    True
+    (client-timeouts-default ())
+
+-- | Override the maximum response size bound in bytes.
+http-options-with-max-bytes: Nat -> HttpClientOptions -> HttpClientOptions
+http-options-with-max-bytes max-b opts =
+  HttpClientOptions
+    max-b opts.opt-redirect opts.opt-ssrf opts.opt-retry
+    opts.opt-tls opts.opt-alpn opts.opt-decompress opts.opt-auto-decompress opts.opt-timeouts
+
+-- | Override the redirect policy.
+http-options-with-redirect: RedirectPolicy -> HttpClientOptions -> HttpClientOptions
+http-options-with-redirect rp opts =
+  HttpClientOptions
+    opts.opt-max-response-bytes rp opts.opt-ssrf opts.opt-retry
+    opts.opt-tls opts.opt-alpn opts.opt-decompress opts.opt-auto-decompress opts.opt-timeouts
+
+-- | Override the SSRF CIDR/hostname policy.
+http-options-with-ssrf: SsrfPolicy -> HttpClientOptions -> HttpClientOptions
+http-options-with-ssrf sp opts =
+  HttpClientOptions
+    opts.opt-max-response-bytes opts.opt-redirect sp opts.opt-retry
+    opts.opt-tls opts.opt-alpn opts.opt-decompress opts.opt-auto-decompress opts.opt-timeouts
+
+-- | Override the retry & idempotency safety policy.
+http-options-with-retry: RetryPolicy -> HttpClientOptions -> HttpClientOptions
+http-options-with-retry rt opts =
+  HttpClientOptions
+    opts.opt-max-response-bytes opts.opt-redirect opts.opt-ssrf rt
+    opts.opt-tls opts.opt-alpn opts.opt-decompress opts.opt-auto-decompress opts.opt-timeouts
+
+-- | Attach a TLS 1.3 configuration (enabling `https://` requests and upgrades).
+http-options-with-tls: TlsConfig -> HttpClientOptions -> HttpClientOptions
+http-options-with-tls cfg opts =
+  HttpClientOptions
+    opts.opt-max-response-bytes opts.opt-redirect opts.opt-ssrf opts.opt-retry
+    (Some cfg) opts.opt-alpn opts.opt-decompress opts.opt-auto-decompress opts.opt-timeouts
+
+-- | Override the default ALPN protocol list (used when `TlsConfig` ALPN is empty).
+http-options-with-alpn: List String -> HttpClientOptions -> HttpClientOptions
+http-options-with-alpn alpn opts =
+  HttpClientOptions
+    opts.opt-max-response-bytes opts.opt-redirect opts.opt-ssrf opts.opt-retry
+    opts.opt-tls alpn opts.opt-decompress opts.opt-auto-decompress opts.opt-timeouts
+
+-- | Override the bounded decompression policy (max output bytes and expansion ratio).
+http-options-with-decompress: DecompressPolicy -> HttpClientOptions -> HttpClientOptions
+http-options-with-decompress dp opts =
+  HttpClientOptions
+    opts.opt-max-response-bytes opts.opt-redirect opts.opt-ssrf opts.opt-retry
+    opts.opt-tls opts.opt-alpn dp opts.opt-auto-decompress opts.opt-timeouts
+
+-- | Enable or disable automatic `gzip` / `deflate` response body decompression.
+http-options-with-auto-decompress: Bool -> HttpClientOptions -> HttpClientOptions
+http-options-with-auto-decompress auto opts =
+  HttpClientOptions
+    opts.opt-max-response-bytes opts.opt-redirect opts.opt-ssrf opts.opt-retry
+    opts.opt-tls opts.opt-alpn opts.opt-decompress auto opts.opt-timeouts
+
+-- | Override the timeout budgets.
+http-options-with-timeouts: ClientTimeouts -> HttpClientOptions -> HttpClientOptions
+http-options-with-timeouts tm opts =
+  HttpClientOptions
+    opts.opt-max-response-bytes opts.opt-redirect opts.opt-ssrf opts.opt-retry
+    opts.opt-tls opts.opt-alpn opts.opt-decompress opts.opt-auto-decompress tm
+
+
+-- -------------------------------------------------------------------
+-- Private contiguous byte, SIMD scanning, and ASCII helpers.
+-- -------------------------------------------------------------------
+
+-- | Total clamping conversion `I64 -> Nat` (negative maps to 0).
+i64-to-nat-clamped: I64 -> Nat
+i64-to-nat-clamped x = if 0 <= x then nat-from-i64 x else 0
+
+-- | Total clamping conversion `Nat -> I64` (saturating at `I64::MAX`).
+nat-to-i64-clamped: Nat -> I64
+nat-to-i64-clamped n =
+  if n <= 9223372036854775807 then nat-to-i64 n else 9223372036854775807
+
+-- | Total clamping conversion `Nat -> U64` (saturating at `max-bound-u64`).
+nat-to-u64-clamped: Nat -> U64
+nat-to-u64-clamped n = case checked-nat-to-i64 n of
+  Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+  None -> max-bound-u64
+
+-- | Checked conversion `U64 -> Option Nat` (values fitting in non-negative `I64`).
+u64-to-nat-opt: U64 -> Option Nat
+u64-to-nat-opt x =
+  let s = wrapping-u64-to-i64 x in
+  if 0 <= s then Some (nat-from-i64 s) else None
+
+-- | Safe `I64`-indexed byte load (returns 0 out of bounds).
+byte-u8-at: Bytes -> I64 -> U8
+byte-u8-at b i =
+  if 0 <= i && i < bytes-len-i64 b then bytes-get-u8-at b i else 0
+
+-- | Safe `I64`-indexed byte range copy (`memmove`).
+copy-slice-i64: Bytes -> Bytes -> I64 -> I64 -> I64 -> Unit
+copy-slice-i64 dst src di si n =
+  if 0 < n && 0 <= di && 0 <= si then
+    let ndi = nat-from-i64 di in
+    let nsi = nat-from-i64 si in
+    let nn = nat-from-i64 n in
+    if ndi + nn <= bytes-len dst && nsi + nn <= bytes-len src then
+      bytes-copy-range dst src ndi nsi nn
+    else ()
+  else ()
+
+-- | Slice `[start, end)` of `b` into a fresh contiguous `Bytes` buffer via `memmove`.
+bytes-slice-i64: Bytes -> I64 -> I64 -> Bytes
+bytes-slice-i64 b start end =
+  let blen = bytes-len-i64 b in
+  let s0 = if lt-i64 start 0 then 0 else if gt-i64 start blen then blen else start in
+  let e0 = if lt-i64 end s0 then s0 else if gt-i64 end blen then blen else end in
+  let n = wrapping-sub-i64 e0 s0 in
+  if 0 < n then
+    let out = bytes-new (nat-from-i64 n) in
+    let _ = copy-slice-i64 out b 0 s0 n in
+    out
+  else bytes-new 0
+
+-- | Convert slice `[start, end)` of `b` into a `String` (UTF-8 validated).
+slice-to-string: Bytes -> I64 -> I64 -> Option String
+slice-to-string b start end = string-from-bytes (bytes-slice-i64 b start end)
+
+-- | Lowercase an ASCII byte (`'A'..'Z'` -> `'a'..'z'`).
+ascii-lower-u8: U8 -> U8
+ascii-lower-u8 c =
+  if lt-u8 (wrapping-sub-u8 c 65) 26 then bit-or-u8 c 32 else c
+
+-- | Branchless RFC 9110 `tchar` check via exact two-word 128-bit bitmask.
+is-tchar-u8: U8 -> Bool
+is-tchar-u8 b =
+  if ge-u8 b 128 then False
+  else if lt-u8 b 64 then
+    ne-u64 (bit-and-u64 (wrapping-shr-u64 0x03FF6CFA00000000 (u8-to-u32 b)) 1) 0
+  else
+    ne-u64 (bit-and-u64 (wrapping-shr-u64 0x57FFFFFFC7FFFFFE (u8-to-u32 (wrapping-sub-u8 b 64))) 1) 0
+
+-- | True iff `b` is RFC 9112 VCHAR (`0x21..0x7E`, no spaces, CTLs, or DEL).
+is-vchar-u8: U8 -> Bool
+is-vchar-u8 b = ge-u8 b 33 && le-u8 b 126
+
+-- | True iff `b` is OWS (SP `0x20` or HTAB `0x09`).
+is-ows-u8: U8 -> Bool
+is-ows-u8 b = eq-u8 b 32 || eq-u8 b 9
+
+-- | True iff `b` is allowed inside an HTTP `Host` authority value.
+is-host-byte: U8 -> Bool
+is-host-byte b =
+  if lt-u8 (wrapping-sub-u8 b 97) 26 then True
+  else if lt-u8 (wrapping-sub-u8 b 65) 26 then True
+  else if lt-u8 (wrapping-sub-u8 b 48) 10 then True
+  else eq-u8 b 45 || eq-u8 b 46 || eq-u8 b 58 || eq-u8 b 91 || eq-u8 b 93 || eq-u8 b 95
+
+-- | True iff `b` is a forbidden control character in a header field value / reason phrase.
+is-forbidden-ctl-u8: U8 -> Bool
+is-forbidden-ctl-u8 b =
+  (lt-u8 b 32 && ne-u8 b 9) || eq-u8 b 127
+
+-- | ASCII case-folded equality on two `String`s without `unpack` allocation.
+name-eq: String -> String -> Bool
+name-eq a b =
+  let la = string-byte-length-i64 a in
+  let lb = string-byte-length-i64 b in
+  if ne-i64 la lb then False
+  else name-eq-loop a b 0 la
+
+-- | Byte-by-byte case-insensitive string equality loop.
+name-eq-loop: String -> String -> I64 -> I64 -> Bool
+name-eq-loop a b i len =
+  if ge-i64 i len then True
+  else if eq-u8 (ascii-lower-u8 (string-get-u8-at a i)) (ascii-lower-u8 (string-get-u8-at b i)) then
+    name-eq-loop a b (wrapping-add-i64 i 1) len
+  else False
+
+-- | Case-insensitive equality between a `Bytes` slice `[start, end)` and an ASCII `String`.
+slice-eq-ci: Bytes -> I64 -> I64 -> String -> Bool
+slice-eq-ci b start end s =
+  let slen = string-byte-length-i64 s in
+  if ne-i64 (wrapping-sub-i64 end start) slen then False
+  else slice-eq-ci-loop b start s 0 slen
+
+-- | Byte-by-byte case-insensitive `Bytes`-slice vs `String` equality loop.
+slice-eq-ci-loop: Bytes -> I64 -> String -> I64 -> I64 -> Bool
+slice-eq-ci-loop b start s i len =
+  if ge-i64 i len then True
+  else if eq-u8 (ascii-lower-u8 (byte-u8-at b (wrapping-add-i64 start i))) (ascii-lower-u8 (string-get-u8-at s i)) then
+    slice-eq-ci-loop b start s (wrapping-add-i64 i 1) len
+  else False
+
+-- | First header value matching `name` case-insensitively, or `None`.
+header-lookup: List (String, String) -> String -> Option String
+header-lookup headers name = case headers of
+  Nil -> None
+  Cons kv rest -> case kv of
+    (k, v) -> if name-eq k name then Some v else header-lookup rest name
+
+-- | Every header value matching `name` case-insensitively, in arrival order.
+header-lookup-all: List (String, String) -> String -> List String
+header-lookup-all headers name = case headers of
+  Nil -> Nil
+  Cons kv rest -> case kv of
+    (k, v) ->
+      if name-eq k name then Cons v (header-lookup-all rest name)
+      else header-lookup-all rest name
+
+-- | Hex digit value (`0..15`), or `255` if not an ASCII hex digit.
+hex-nibble-u8: U8 -> U8
+hex-nibble-u8 b =
+  if lt-u8 (wrapping-sub-u8 b 48) 10 then wrapping-sub-u8 b 48
+  else if lt-u8 (wrapping-sub-u8 b 65) 6 then wrapping-add-u8 (wrapping-sub-u8 b 65) 10
+  else if lt-u8 (wrapping-sub-u8 b 97) 6 then wrapping-add-u8 (wrapping-sub-u8 b 97) 10
+  else 255
+
+-- | 16-byte SIMD scan finding the first byte in `[pos, end)` that is `< 32` or `== 127`.
+-- Used to simultaneously validate field values and locate `\r` / `\n` / CTLs in one pass.
+simd-scan-lt32-or-del: Bytes -> I64 -> I64 -> I64
+simd-scan-lt32-or-del b pos end =
+  let n = bytes-len b in
+  if 16 <= n && 0 <= pos && nat-from-i64 pos <= n - 16 && le-i64 (wrapping-add-i64 pos 16) end then
+    let v = bytes-load-u128-at b pos in
+    let lt32 = simd-u8x16-cmplt v (simd-u8x16-splat 32) in
+    let eq127 = simd-u8x16-cmpeq v (simd-u8x16-splat 127) in
+    let m = bit-or-u32 (simd-u8x16-movemask lt32) (simd-u8x16-movemask eq127) in
+    if eq-u32 m 0 then simd-scan-lt32-or-del b (wrapping-add-i64 pos 16) end
+    else wrapping-add-i64 pos (u32-to-i64 (trailing-zeros-u32 m))
+  else scan-lt32-or-del-tail b pos end
+
+-- | Scalar tail loop for `simd-scan-lt32-or-del`.
+scan-lt32-or-del-tail: Bytes -> I64 -> I64 -> I64
+scan-lt32-or-del-tail b pos end =
+  if ge-i64 pos end then end
+  else
+    let c = byte-u8-at b pos in
+    if lt-u8 c 32 || eq-u8 c 127 then pos
+    else scan-lt32-or-del-tail b (wrapping-add-i64 pos 1) end
+
+-- | Scan an HTTP field value (or reason phrase) starting at `pos` up to `end`,
+-- allowing HTAB (`0x09`) and printable/obs-text bytes while stopping at `\r`.
+-- Returns:
+--   `>= 0`: index of `\r` (caller verifies following `\n` or needs more);
+--   `-1`: need more bytes (reached `end` with valid bytes so far);
+--   `-2`: forbidden CTL / DEL / bare LF encountered.
+scan-field-value-to-cr: Bytes -> I64 -> I64 -> I64
+scan-field-value-to-cr b pos end =
+  let idx = simd-scan-lt32-or-del b pos end in
+  if ge-i64 idx end then (-1)
+  else
+    let c = byte-u8-at b idx in
+    if eq-u8 c 13 then idx
+    else if eq-u8 c 9 then scan-field-value-to-cr b (wrapping-add-i64 idx 1) end
+    else (-2)
+
+-- | Advance past leading OWS (`SP` / `HTAB`) in `[pos, end)`.
+skip-ows-fwd: Bytes -> I64 -> I64 -> I64
+skip-ows-fwd b pos end =
+  if ge-i64 pos end then end
+  else if is-ows-u8 (byte-u8-at b pos) then skip-ows-fwd b (wrapping-add-i64 pos 1) end
+  else pos
+
+-- | Trim trailing OWS (`SP` / `HTAB`) in `[start, end)`.
+trim-ows-back: Bytes -> I64 -> I64 -> I64
+trim-ows-back b start end =
+  if le-i64 end start then start
+  else if is-ows-u8 (byte-u8-at b (wrapping-sub-i64 end 1)) then
+    trim-ows-back b start (wrapping-sub-i64 end 1)
+  else end
+
+-- | Scan a header field-name starting at `pos` up to `':'`.
+-- Returns:
+--   `>= 0`: index of `':'` (with `name-len > 0` and all `tchar` bytes);
+--   `-1`: need more bytes;
+--   `-2`: malformed header name, whitespace before colon, empty name, or bare CR/LF.
+scan-header-name: Bytes -> I64 -> I64 -> I64 -> I64
+scan-header-name b start pos end =
+  if ge-i64 pos end then (-1)
+  else
+    let c = byte-u8-at b pos in
+    if eq-u8 c 58 then
+      if gt-i64 pos start then pos else (-2)
+    else if is-tchar-u8 c then
+      scan-header-name b start (wrapping-add-i64 pos 1) end
+    else (-2)
+
+-- | Parse a strict non-empty decimal `Content-Length` in `[start, end)` without overflow.
+-- Rejects empty values, leading/trailing garbage, signs, commas, or values > `I64::MAX`.
+parse-content-length-strict: Bytes -> I64 -> I64 -> Option Nat
+parse-content-length-strict b start end =
+  if le-i64 end start then None
+  else parse-cl-loop b start end 0
+
+-- | Overflow-checked decimal accumulation loop for `Content-Length`.
+parse-cl-loop: Bytes -> I64 -> I64 -> U64 -> Option Nat
+parse-cl-loop b i end acc =
+  if ge-i64 i end then u64-to-nat-opt acc
+  else
+    let c = byte-u8-at b i in
+    let d = wrapping-sub-u8 c 48 in
+    if gt-u8 d 9 then None
+    else
+      -- Guard against U64 / I64 overflow (`acc * 10 + d <= 0x7FFFFFFFFFFFFFFF`)
+      if gt-u64 acc 922337203685477580 then None
+      else
+        let next = wrapping-add-u64 (wrapping-mul-u64 acc 10) (u8-to-u64 d) in
+        if gt-u64 next 0x7FFFFFFFFFFFFFFF then None
+        else parse-cl-loop b (wrapping-add-i64 i 1) end next
+
+
+-- -------------------------------------------------------------------
+-- Request validation (CRLF / NUL / CTL / token injection defense).
+-- -------------------------------------------------------------------
+
+-- | Normalize request-target path (empty or bare path gets leading `'/'`).
+target-of: String -> String
+target-of path =
+  let len = string-byte-length-i64 path in
+  if le-i64 len 0 then "/"
+  else if eq-u8 (string-get-u8-at path 0) 47 then path
+  else string-concat "/" path
+
+-- | Validate that every byte of `s` is an RFC 9110 `tchar`.
+validate-tchar-str: String -> I64 -> I64 -> Bool
+validate-tchar-str s i len =
+  if ge-i64 i len then True
+  else if is-tchar-u8 (string-get-u8-at s i) then
+    validate-tchar-str s (wrapping-add-i64 i 1) len
+  else False
+
+-- | Validate that every byte of `s` is an RFC 9112 VCHAR (`0x21..0x7E`).
+validate-target-str: String -> I64 -> I64 -> Bool
+validate-target-str s i len =
+  if ge-i64 i len then True
+  else if is-vchar-u8 (string-get-u8-at s i) then
+    validate-target-str s (wrapping-add-i64 i 1) len
+  else False
+
+-- | Validate that every byte of `s` is permitted in an HTTP `Host` authority.
+validate-host-str: String -> I64 -> I64 -> Bool
+validate-host-str s i len =
+  if ge-i64 i len then True
+  else if is-host-byte (string-get-u8-at s i) then
+    validate-host-str s (wrapping-add-i64 i 1) len
+  else False
+
+-- | Validate that `s` contains no CR, LF, NUL, DEL, or other forbidden CTLs.
+validate-header-val-str: String -> I64 -> I64 -> Bool
+validate-header-val-str s i len =
+  if ge-i64 i len then True
+  else
+    let c = string-get-u8-at s i in
+    if is-forbidden-ctl-u8 c then False
+    else validate-header-val-str s (wrapping-add-i64 i 1) len
+
+-- | Validate every `(name, value)` header pair in a list against injection.
+validate-headers-list: List (String, String) -> Bool
+validate-headers-list hs = case hs of
+  Nil -> True
+  Cons kv rest -> case kv of
+    (k, v) ->
+      let klen = string-byte-length-i64 k in
+      let vlen = string-byte-length-i64 v in
+      if le-i64 klen 0 then False
+      else if not (validate-tchar-str k 0 klen) then False
+      else if not (validate-header-val-str v 0 vlen) then False
+      else validate-headers-list rest
+
+-- | Validate an `HttpRequest` for CRLF, NUL, CTL, whitespace, and token injection
+-- in its method, request-target, host, and every header name and value.
+http-validate-request: HttpRequest -> Result HttpError Unit
+http-validate-request q = case q of
+  MkHttpRequest method host _ path headers _ ->
+    let mlen = string-byte-length-i64 method in
+    let hlen = string-byte-length-i64 host in
+    let req-target = target-of path in
+    let tlen = string-byte-length-i64 req-target in
+    if le-i64 mlen 0 || gt-i64 mlen 32 || not (validate-tchar-str method 0 mlen) then
+      Err HttpInvalidRequest
+    else if le-i64 tlen 0 || gt-i64 tlen 65536 || not (validate-target-str req-target 0 tlen) then
+      Err HttpInvalidRequest
+    else if le-i64 hlen 0 || not (validate-host-str host 0 hlen) then
+      Err HttpInvalidRequest
+    else if not (validate-headers-list headers) then
+      Err HttpInvalidRequest
+    else Ok ()
+
+
+-- -------------------------------------------------------------------
+-- Contiguous request rendering via `Data.BytesBuilder`.
+-- -------------------------------------------------------------------
+
+-- | Check whether `host` contains a `':'` (IPv6 literal) and is not yet bracketed.
+str-has-byte: String -> I64 -> I64 -> U8 -> Bool
+str-has-byte s i len needle =
+  if ge-i64 i len then False
+  else if eq-u8 (string-get-u8-at s i) needle then True
+  else str-has-byte s (wrapping-add-i64 i 1) len needle
+
+-- | Format `Host` authority per RFC 9110 §7.2: include `:<port>` when non-default,
+-- and bracket raw IPv6 literals.
+format-host-authority: String -> Nat -> Nat -> String
+format-host-authority host port default-port =
+  let hlen = string-byte-length-i64 host in
+  let already-bracketed = gt-i64 hlen 0 && eq-u8 (string-get-u8-at host 0) 91 in
+  let has-colon = str-has-byte host 0 hlen 58 in
+  let host-part = (
+    if has-colon && not already-bracketed then
+      string-concat-all ["[", host, "]"]
+    else host) in
+  if port == default-port || port == 0 then host-part
+  else string-concat-all [host-part, ":", nat-to-string port]
+
+-- | Append a UTF-8 `String` into a `BytesBuilder`.
+push-str: BytesBuilder %1 -> String -> BytesBuilder
+push-str bb s = bb-push-bytes bb (string-to-bytes s)
+
+-- | Append one `"Name: value\r\n"` header line into a `BytesBuilder`.
+push-header-line: BytesBuilder %1 -> String -> String -> BytesBuilder
+push-header-line bb k v =
+  let bb1 = push-str bb k in
+  let bb2 = bb-push-u8 (bb-push-u8 bb1 58) 32 in
+  let bb3 = push-str bb2 v in
+  bb-push-u8 (bb-push-u8 bb3 13) 10
+
+-- | Append caller-supplied headers, omitting duplicate `Content-Length` when a body is present.
+push-caller-headers: BytesBuilder %1 -> List (String, String) -> Bool -> BytesBuilder
+push-caller-headers bb hs has-body = case hs of
+  Nil -> bb
+  Cons kv rest -> case kv of
+    (k, v) ->
+      if has-body && name-eq k "content-length" then
+        push-caller-headers bb rest has-body
+      else
+        push-caller-headers (push-header-line bb k v) rest has-body
+
+-- | Render a validated `HttpRequest` into a single contiguous `Bytes` buffer.
+render-request-with-default-port: HttpRequest -> Nat -> Bytes
+render-request-with-default-port q default-port = case q of
+  MkHttpRequest method host port path headers body ->
+    let body-len = case body of
+          None -> 0
+          Some b -> bytes-len-i64 b in
+    let bb0 = bb-with-capacity (wrapping-add-i64 256 body-len) in
+    let bb1 = push-str bb0 method in
+    let bb2 = bb-push-u8 bb1 32 in
+    let bb3 = push-str bb2 (target-of path) in
+    let bb4 = push-str bb3 " HTTP/1.1\r\n" in
+    let bb5 = case header-lookup headers "host" of
+          Some _ -> bb4
+          None -> push-header-line bb4 "Host" (format-host-authority host port default-port) in
+    let bb6 = push-header-line bb5 "Connection" "close" in
+    let has-body = case body of Some _ -> True; None -> False in
+    let bb7 = push-caller-headers bb6 headers has-body in
+    let bb8 = case body of
+          None -> bb7
+          Some b ->
+            let bb7a = push-str bb7 "Content-Length: " in
+            let bb7b = bb-push-u64-dec bb7a (wrapping-i64-to-u64 (bytes-len-i64 b)) in
+            bb-push-u8 (bb-push-u8 bb7b 13) 10 in
+    let bb9 = bb-push-u8 (bb-push-u8 bb8 13) 10 in
+    let bb10 = case body of
+          None -> bb9
+          Some b -> bb-push-bytes bb9 b in
+    bb-finish bb10
+
+
+-- -------------------------------------------------------------------
+-- Incremental SIMD HTTP/1.1 response head & framing parser.
+-- -------------------------------------------------------------------
+
+-- | Response body framing determined by RFC 9112 §6.3.
+data Framing
+  -- | Bodyless response (`HEAD`, `1xx`, `204`, `304`).
+  | FramedNone: Framing
+  -- | Fixed-length body delimited by `Content-Length`.
+  | FramedByLength: Nat -> Framing
+  -- | Chunked transfer-coded body (`Transfer-Encoding: chunked`).
+  | FramedByChunks: Framing
+  -- | Close-delimited body read until peer EOF.
+  | FramedByEof: Framing
+
+-- | Incremental status-line parse outcome.
+data StatusParseResult
+  -- | More bytes are required to complete the status line.
+  | StatusNeedMore: StatusParseResult
+  -- | The status line violated HTTP/1.x grammar.
+  | StatusError: HttpError -> StatusParseResult
+  -- | Parsed status line: `(is-http11, status-code, reason, next-offset)`.
+  | StatusOk: Bool -> Nat -> String -> I64 -> StatusParseResult
+
+-- | Incremental response head parse outcome.
+data HeadParseResult
+  -- | More bytes are required to complete the response head.
+  | HeadNeedMore: HeadParseResult
+  -- | The response head violated HTTP/1.1 syntax or anti-smuggling rules.
+  | HeadError: HttpError -> HeadParseResult
+  -- | Parsed response head: `(status, reason, headers, framing, body-start)`.
+  | HeadOk: Nat -> String -> List (String, String) -> Framing -> I64 -> HeadParseResult
+
+-- | Validate partial prefix of `"HTTP/1.[01] "` byte-by-byte so malformed
+-- status lines fail immediately without waiting for more data.
+check-http-prefix: Bytes -> I64 -> I64 -> I64 -> StatusParseResult
+check-http-prefix b start end idx =
+  let off = wrapping-add-i64 start idx in
+  if ge-i64 off end then StatusNeedMore
+  else
+    let c = byte-u8-at b off in
+    if eq-i64 idx 0 then (if eq-u8 c 72 then check-http-prefix b start end 1 else StatusError HttpBadStatusLine)
+    else if eq-i64 idx 1 then (if eq-u8 c 84 then check-http-prefix b start end 2 else StatusError HttpBadStatusLine)
+    else if eq-i64 idx 2 then (if eq-u8 c 84 then check-http-prefix b start end 3 else StatusError HttpBadStatusLine)
+    else if eq-i64 idx 3 then (if eq-u8 c 80 then check-http-prefix b start end 4 else StatusError HttpBadStatusLine)
+    else if eq-i64 idx 4 then (if eq-u8 c 47 then check-http-prefix b start end 5 else StatusError HttpBadStatusLine)
+    else if eq-i64 idx 5 then (if eq-u8 c 49 then check-http-prefix b start end 6 else StatusError HttpBadStatusLine)
+    else if eq-i64 idx 6 then (if eq-u8 c 46 then check-http-prefix b start end 7 else StatusError HttpBadStatusLine)
+    else if eq-i64 idx 7 then
+      if eq-u8 c 49 || eq-u8 c 48 then check-http-prefix b start end 8
+      else StatusError HttpBadStatusLine
+    else
+      if eq-u8 c 32 then StatusNeedMore
+      else StatusError HttpBadStatusLine
+
+-- | Parse an RFC 9112 §4 status line (`HTTP/1.[01] NNN[ reason]\r\n`) at `[start, end)`.
+-- Returns `StatusOk is-http11 code reason next-pos`.
+parse-status-line-inc: Bytes -> I64 -> I64 -> StatusParseResult
+parse-status-line-inc b start end =
+  let avail = wrapping-sub-i64 end start in
+  if lt-i64 avail 9 then check-http-prefix b start end 0
+  else
+    let b0 = byte-u8-at b start in
+    let b1 = byte-u8-at b (wrapping-add-i64 start 1) in
+    let b2 = byte-u8-at b (wrapping-add-i64 start 2) in
+    let b3 = byte-u8-at b (wrapping-add-i64 start 3) in
+    let b4 = byte-u8-at b (wrapping-add-i64 start 4) in
+    let b5 = byte-u8-at b (wrapping-add-i64 start 5) in
+    let b6 = byte-u8-at b (wrapping-add-i64 start 6) in
+    let b7 = byte-u8-at b (wrapping-add-i64 start 7) in
+    let b8 = byte-u8-at b (wrapping-add-i64 start 8) in
+    let valid-ver = (
+      eq-u8 b0 72 && eq-u8 b1 84 && eq-u8 b2 84 && eq-u8 b3 80
+      && eq-u8 b4 47 && eq-u8 b5 49 && eq-u8 b6 46
+      && (eq-u8 b7 49 || eq-u8 b7 48) && eq-u8 b8 32) in
+    if not valid-ver then StatusError HttpBadStatusLine
+    else if lt-i64 avail 13 then
+      -- Validate any already-arrived status digits so bogus codes fail fast
+      let ok0 = lt-i64 avail 10 || le-u8 (wrapping-sub-u8 (byte-u8-at b (wrapping-add-i64 start 9)) 48) 9 in
+      let ok1 = lt-i64 avail 11 || le-u8 (wrapping-sub-u8 (byte-u8-at b (wrapping-add-i64 start 10)) 48) 9 in
+      let ok2 = lt-i64 avail 12 || le-u8 (wrapping-sub-u8 (byte-u8-at b (wrapping-add-i64 start 11)) 48) 9 in
+      if ok0 && ok1 && ok2 then StatusNeedMore else StatusError HttpBadStatusLine
+    else
+      let is-h11 = eq-u8 b7 49 in
+      let d0 = wrapping-sub-u8 (byte-u8-at b (wrapping-add-i64 start 9)) 48 in
+      let d1 = wrapping-sub-u8 (byte-u8-at b (wrapping-add-i64 start 10)) 48 in
+      let d2 = wrapping-sub-u8 (byte-u8-at b (wrapping-add-i64 start 11)) 48 in
+      if gt-u8 d0 9 || gt-u8 d1 9 || gt-u8 d2 9 then StatusError HttpBadStatusLine
+      else
+        let code = u8-to-nat d0 * 100 + u8-to-nat d1 * 10 + u8-to-nat d2 in
+        if code < 100 || code > 599 then StatusError HttpBadStatusLine
+        else
+          let b12 = byte-u8-at b (wrapping-add-i64 start 12) in
+          if eq-u8 b12 13 then
+            if lt-i64 avail 14 then StatusNeedMore
+            else if eq-u8 (byte-u8-at b (wrapping-add-i64 start 13)) 10 then
+              StatusOk is-h11 code "" (wrapping-add-i64 start 14)
+            else StatusError HttpBadStatusLine
+          else if eq-u8 b12 32 then
+            let rstart = wrapping-add-i64 start 13 in
+            let cr = scan-field-value-to-cr b rstart end in
+            if eq-i64 cr (-1) then StatusNeedMore
+            else if lt-i64 cr 0 then StatusError HttpBadStatusLine
+            else
+              let lf = wrapping-add-i64 cr 1 in
+              if ge-i64 lf end then StatusNeedMore
+              else if ne-u8 (byte-u8-at b lf) 10 then StatusError HttpBadStatusLine
+              else case slice-to-string b rstart cr of
+                None -> StatusError HttpBadStatusLine
+                Some reason -> StatusOk is-h11 code reason (wrapping-add-i64 cr 2)
+          else StatusError HttpBadStatusLine
+
+-- | Header-block accumulator tracking anti-smuggling flags (`has-te`, `has-cl`, `cl-val`).
+data HeaderLoopState
+  -- | Accumulated reversed headers, count, `has-te`, `has-cl`, and parsed `Content-Length`.
+  | MkHeaderLoopState: List (String, String) -> Nat -> Bool -> Bool -> Nat -> HeaderLoopState
+
+-- | Validate and record one parsed header `(pos..colon, val-start..val-end)` into `HeaderLoopState`,
+-- enforcing RFC 9112 §6.3 anti-smuggling (`TE+CL`, duplicate `CL`, malformed `CL`, bad `TE`).
+record-one-header: Bytes -> I64 -> I64 -> I64 -> I64 -> Bool -> HeaderLoopState -> Result HttpError HeaderLoopState
+record-one-header b pos colon val-start val-end is-h11 st =
+  case st of
+    MkHeaderLoopState acc count has-te has-cl cl-val ->
+      if count >= max-response-headers then Err HttpBadHeaderLine
+      else case slice-to-string b pos colon of
+        None -> Err HttpBadHeaderLine
+        Some k -> case slice-to-string b val-start val-end of
+          None -> Err HttpBadHeaderLine
+          Some v ->
+            let is-te = slice-eq-ci b pos colon "transfer-encoding" in
+            let is-cl = slice-eq-ci b pos colon "content-length" in
+            if is-te then
+              if has-cl then Err HttpBadHeaderLine
+              else if not is-h11 then Err HttpUnsupportedTransferEncoding
+              else if has-te then Err HttpUnsupportedTransferEncoding
+              else if not (slice-eq-ci b val-start val-end "chunked") then
+                Err HttpUnsupportedTransferEncoding
+              else Ok (MkHeaderLoopState (Cons (k, v) acc) (count + 1) True has-cl cl-val)
+            else if is-cl then
+              if has-te then Err HttpBadHeaderLine
+              else if has-cl then Err HttpBadHeaderLine
+              else case parse-content-length-strict b val-start val-end of
+                None -> Err HttpBadHeaderLine
+                Some n -> Ok (MkHeaderLoopState (Cons (k, v) acc) (count + 1) has-te True n)
+            else Ok (MkHeaderLoopState (Cons (k, v) acc) (count + 1) has-te has-cl cl-val)
+
+-- | Incrementally parse response header lines until terminating `\r\n`,
+-- enforcing RFC 9112 §6.3 anti-smuggling rules in a single SIMD-accelerated pass.
+parse-headers-inc: Bytes -> I64 -> I64 -> Bool -> Bool -> Nat -> String -> HeaderLoopState -> HeadParseResult
+parse-headers-inc b pos end is-h11 is-head status reason st =
+  if ge-i64 pos end then HeadNeedMore
+  else
+    let c0 = byte-u8-at b pos in
+    if eq-u8 c0 13 then
+      let lf = wrapping-add-i64 pos 1 in
+      if ge-i64 lf end then HeadNeedMore
+      else if ne-u8 (byte-u8-at b lf) 10 then HeadError HttpBadHeaderLine
+      else
+        case st of
+          MkHeaderLoopState acc _ has-te has-cl cl-val ->
+            let body-start = wrapping-add-i64 pos 2 in
+            let is-bodyless = (
+              is-head || (status >= 100 && status <= 199) || status == 204 || status == 304) in
+            let framing = (
+              if is-bodyless then FramedNone
+              else if has-te then FramedByChunks
+              else if has-cl then FramedByLength cl-val
+              else FramedByEof) in
+            HeadOk status reason (reverse acc) framing body-start
+    else if eq-u8 c0 10 || is-ows-u8 c0 then
+      -- Bare LF or obs-fold continuation line -> reject!
+      HeadError HttpBadHeaderLine
+    else
+      let colon = scan-header-name b pos pos end in
+      if eq-i64 colon (-1) then HeadNeedMore
+      else if lt-i64 colon 0 then HeadError HttpBadHeaderLine
+      else
+        let after-colon = wrapping-add-i64 colon 1 in
+        if ge-i64 after-colon end then HeadNeedMore
+        else
+          let val-start = skip-ows-fwd b after-colon end in
+          if ge-i64 val-start end then HeadNeedMore
+          else
+            let cr = scan-field-value-to-cr b val-start end in
+            if eq-i64 cr (-1) then HeadNeedMore
+            else if lt-i64 cr 0 then HeadError HttpBadHeaderLine
+            else
+              let lf = wrapping-add-i64 cr 1 in
+              if ge-i64 lf end then HeadNeedMore
+              else if ne-u8 (byte-u8-at b lf) 10 then HeadError HttpBadHeaderLine
+              else
+                let val-end = trim-ows-back b val-start cr in
+                let next-pos = wrapping-add-i64 cr 2 in
+                case record-one-header b pos colon val-start val-end is-h11 st of
+                  Err e -> HeadError e
+                  Ok st1 -> parse-headers-inc b next-pos end is-h11 is-head status reason st1
+
+-- | Incrementally parse one HTTP/1.1 response head from `[start, end)`.
+parse-head-inc: Bytes -> I64 -> I64 -> Bool -> HeadParseResult
+parse-head-inc b start end is-head =
+  case parse-status-line-inc b start end of
+    StatusNeedMore -> HeadNeedMore
+    StatusError e -> HeadError e
+    StatusOk is-h11 code reason hdr-start ->
+      parse-headers-inc b hdr-start end is-h11 is-head code reason (MkHeaderLoopState Nil 0 False False 0)
+
+
+-- -------------------------------------------------------------------
+-- Incremental chunked transfer-coding parser (strict RFC 9112 §7.1).
+-- -------------------------------------------------------------------
+
+-- | Outcome of parsing one chunk-size line (`<hex>[;ext]\r\n`).
+data ChunkLineRes
+  -- | More bytes are needed to finish the chunk-size line.
+  | ChunkLineNeedMore: ChunkLineRes
+  -- | Malformed chunk-size line.
+  | ChunkLineErr: HttpError -> ChunkLineRes
+  -- | Parsed chunk payload size and byte offset after `\r\n`.
+  | ChunkLineOk: Nat -> I64 -> ChunkLineRes
+
+-- | Parse hex digits of a chunk-size line, stopping at `';'`, OWS, or `'\r'`.
+parse-chunk-hex-loop: Bytes -> I64 -> I64 -> U64 -> Nat -> ChunkLineRes
+parse-chunk-hex-loop b pos end acc digits =
+  if ge-i64 pos end then ChunkLineNeedMore
+  else
+    let c = byte-u8-at b pos in
+    let nib = hex-nibble-u8 c in
+    if le-u8 nib 15 then
+      if digits >= 16 then ChunkLineErr HttpBadHeaderLine
+      else
+        let next = bit-or-u64 (wrapping-shl-u64 acc 4) (u8-to-u64 nib) in
+        if gt-u64 next 0x7FFFFFFFFFFFFFFF then ChunkLineErr HttpBadHeaderLine
+        else parse-chunk-hex-loop b (wrapping-add-i64 pos 1) end next (digits + 1)
+    else if digits == 0 then
+      ChunkLineErr HttpBadHeaderLine
+    else if eq-u8 c 13 then
+      let lf = wrapping-add-i64 pos 1 in
+      if ge-i64 lf end then ChunkLineNeedMore
+      else if ne-u8 (byte-u8-at b lf) 10 then ChunkLineErr HttpBadHeaderLine
+      else case u64-to-nat-opt acc of
+        None -> ChunkLineErr HttpBadHeaderLine
+        Some sz -> ChunkLineOk sz (wrapping-add-i64 pos 2)
+    else if eq-u8 c 59 || is-ows-u8 c then
+      -- Skip optional BWS + chunk extension until `\r\n`, rejecting bare CR/LF & CTLs
+      let after-ows = skip-ows-fwd b pos end in
+      if ge-i64 after-ows end then ChunkLineNeedMore
+      else if ne-u8 (byte-u8-at b after-ows) 59 then ChunkLineErr HttpBadHeaderLine
+      else
+        let cr = scan-field-value-to-cr b (wrapping-add-i64 after-ows 1) end in
+        if eq-i64 cr (-1) then ChunkLineNeedMore
+        else if lt-i64 cr 0 then ChunkLineErr HttpBadHeaderLine
+        else
+          let lf = wrapping-add-i64 cr 1 in
+          if ge-i64 lf end then ChunkLineNeedMore
+          else if ne-u8 (byte-u8-at b lf) 10 then ChunkLineErr HttpBadHeaderLine
+          else case u64-to-nat-opt acc of
+            None -> ChunkLineErr HttpBadHeaderLine
+            Some sz -> ChunkLineOk sz (wrapping-add-i64 cr 2)
+    else ChunkLineErr HttpBadHeaderLine
+
+-- | Incremental chunk trailer block parser result.
+data TrailerParseRes
+  -- | More bytes are needed to complete the trailer block.
+  | TrailerNeedMore: TrailerParseRes
+  -- | Malformed trailer header line or bare CR/LF.
+  | TrailerErr: HttpError -> TrailerParseRes
+  -- | Completed trailer block with byte offset after terminating `\r\n`.
+  | TrailerOk: I64 -> TrailerParseRes
+
+-- | Parse optional chunk trailers until empty `\r\n`, enforcing strict CRLF & header syntax.
+parse-trailers-inc: Bytes -> I64 -> I64 -> Nat -> TrailerParseRes
+parse-trailers-inc b pos end count =
+  if ge-i64 pos end then TrailerNeedMore
+  else
+    let c0 = byte-u8-at b pos in
+    if eq-u8 c0 13 then
+      let lf = wrapping-add-i64 pos 1 in
+      if ge-i64 lf end then TrailerNeedMore
+      else if ne-u8 (byte-u8-at b lf) 10 then TrailerErr HttpBadHeaderLine
+      else TrailerOk (wrapping-add-i64 pos 2)
+    else if eq-u8 c0 10 || is-ows-u8 c0 then
+      TrailerErr HttpBadHeaderLine
+    else if count >= max-chunk-trailers then
+      TrailerErr HttpBadHeaderLine
+    else
+      let colon = scan-header-name b pos pos end in
+      if eq-i64 colon (-1) then TrailerNeedMore
+      else if lt-i64 colon 0 then TrailerErr HttpBadHeaderLine
+      else
+        let after-colon = wrapping-add-i64 colon 1 in
+        if ge-i64 after-colon end then TrailerNeedMore
+        else
+          let val-start = skip-ows-fwd b after-colon end in
+          if ge-i64 val-start end then TrailerNeedMore
+          else
+            let cr = scan-field-value-to-cr b val-start end in
+            if eq-i64 cr (-1) then TrailerNeedMore
+            else if lt-i64 cr 0 then TrailerErr HttpBadHeaderLine
+            else
+              let lf = wrapping-add-i64 cr 1 in
+              if ge-i64 lf end then TrailerNeedMore
+              else if ne-u8 (byte-u8-at b lf) 10 then TrailerErr HttpBadHeaderLine
+              else parse-trailers-inc b (wrapping-add-i64 cr 2) end (count + 1)
+
+-- | Incremental chunk decoder state across socket reads.
+data ChunkDecodeState
+  -- | Waiting for next chunk-size line (`<hex>\r\n`).
+  | ChunkReadSize: ChunkDecodeState
+  -- | Reading `rem` remaining bytes of the current chunk payload.
+  | ChunkReadData: Nat -> ChunkDecodeState
+  -- | Expecting exact `\r\n` immediately after chunk payload bytes.
+  | ChunkReadCrlf: ChunkDecodeState
+  -- | Reading optional trailer lines after the terminating `0\r\n` chunk.
+  | ChunkReadTrailers: ChunkDecodeState
+
+-- | Result of draining available chunked bytes from `ReadBuf`.
+data ChunkStepRes
+  -- | Decoder needs another transport read to make progress.
+  | ChunkNeedMore: ReadBuf -> ChunkDecodeState -> List Bytes -> Nat -> ChunkStepRes
+  -- | Terminating `0\r\n...\r\n` received; carries the assembled body bytes.
+  | ChunkDone: Bytes -> ChunkStepRes
+  -- | Chunk framing error or size limit exceeded.
+  | ChunkFail: HttpError -> ChunkStepRes
+
+
+-- -------------------------------------------------------------------
+-- Contiguous growable read buffer (`ReadBuf`) and transport abstraction.
+-- -------------------------------------------------------------------
+
+-- | Contiguous growable receive buffer with parser cursor and total wire byte counter.
+data ReadBuf = {
+  -- | Owned contiguous byte backing buffer.
+  rb-buf: Bytes,
+  -- | Exclusive end of valid received bytes in `rb-buf`.
+  rb-len: I64,
+  -- | Current parser read offset inside `rb-buf`.
+  rb-pos: I64,
+  -- | Cumulative wire bytes read across all socket/TLS reads.
+  rb-total-wire: Nat,
+
+}
+-- | Construct an empty `ReadBuf`.
+read-buf-empty: ReadBuf
+read-buf-empty = ReadBuf (bytes-new 0) 0 0 0
+
+-- | Advance `rb-pos` to `new-pos` (resetting cursors to 0 when fully drained).
+read-buf-advance: ReadBuf -> I64 -> ReadBuf
+read-buf-advance rb new-pos =
+  if ge-i64 new-pos rb.rb-len then
+    ReadBuf rb.rb-buf 0 0 rb.rb-total-wire
+  else
+    ReadBuf rb.rb-buf rb.rb-len new-pos rb.rb-total-wire
+
+-- | Append a freshly read `chunk` into `rb`, doubling backing capacity on growth
+-- and compacting already-consumed prefix bytes when beneficial.
+read-buf-append: ReadBuf -> Bytes -> ReadBuf
+read-buf-append rb chunk =
+  let clen = bytes-len-i64 chunk in
+  let new-total = rb.rb-total-wire + bytes-len chunk in
+  if le-i64 clen 0 then rb
+  else
+    let avail = wrapping-sub-i64 rb.rb-len rb.rb-pos in
+    let cap = bytes-len-i64 rb.rb-buf in
+    if eq-i64 avail 0 && eq-i64 cap 0 then
+      -- Zero-copy fast path for the first chunk!
+      ReadBuf chunk clen 0 new-total
+    else if le-i64 (wrapping-add-i64 rb.rb-len clen) cap then
+      let _ = copy-slice-i64 rb.rb-buf chunk rb.rb-len 0 clen in
+      ReadBuf rb.rb-buf (wrapping-add-i64 rb.rb-len clen) rb.rb-pos new-total
+    else if gt-i64 rb.rb-pos 0 && le-i64 (wrapping-add-i64 avail clen) cap then
+      -- Compact unread bytes to offset 0 in place, then append chunk
+      let _ = copy-slice-i64 rb.rb-buf rb.rb-buf 0 rb.rb-pos avail in
+      let _ = copy-slice-i64 rb.rb-buf chunk avail 0 clen in
+      ReadBuf rb.rb-buf (wrapping-add-i64 avail clen) 0 new-total
+    else
+      let need = wrapping-add-i64 avail clen in
+      let doubled = if lt-i64 cap 4096 then 4096 else wrapping-mul-i64 cap 2 in
+      let new-cap = if lt-i64 doubled need then need else doubled in
+      let next = bytes-new (i64-to-nat-clamped new-cap) in
+      let _ = copy-slice-i64 next rb.rb-buf 0 rb.rb-pos avail in
+      let _ = copy-slice-i64 next chunk avail 0 clen in
+      ReadBuf next need 0 new-total
+
+-- | Unified transport handle for plaintext TCP and TLS 1.3 so one framing-aware
+-- reader serves both paths identically.
+data HttpTransport (r: Region)
+  -- | Plaintext TCP socket transport.
+  | TransTcp: Socket -> HttpTransport r
+  -- | TLS 1.3 encrypted stream transport.
+  | TransTls: TlsConn r -> HttpTransport r
+
+-- | Close either a TCP or TLS transport.
+transport-close: forall r. (io: Io r) => HttpTransport r -> [IO r] Unit
+transport-close tr = case tr of
+  TransTcp s -> case net-close s of _ -> ()
+  TransTls c -> case tls-close c of _ -> ()
+
+-- | Write the entire request buffer over TCP, looping on short writes.
+tcp-write-all: forall r. (io: Io r) => Socket -> Bytes -> I64 -> [IO r] Result HttpError Unit
+tcp-write-all s buf pos =
+  let total = bytes-len-i64 buf in
+  if ge-i64 pos total then Ok ()
+  else
+    let chunk = if eq-i64 pos 0 then buf else bytes-slice-i64 buf pos total in
+    case net-write s chunk of
+      Err ne -> Err (HttpNetworkError ne)
+      Ok n ->
+        if eq-u64 n 0 then Err (HttpNetworkError NetIoError)
+        else case checked-u64-to-i64 n of
+          Some ni -> tcp-write-all s buf (wrapping-add-i64 pos ni)
+          None -> Err (HttpNetworkError NetIoError)
+
+-- | Read one chunk (up to 16 KiB) from TCP or TLS transport.
+transport-read: forall r. (io: Io r) => HttpTransport r -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
+transport-read tr = case tr of
+  TransTcp s -> case net-read s 16384 of
+    Err ne -> Err (HttpNetworkError ne, TransTcp s)
+    Ok chunk -> Ok (chunk, TransTcp s)
+  TransTls c -> case tls-read c 16384 of
+    Err te -> Err (HttpTlsError te, TransTls c)
+    Ok (chunk, c2) -> Ok (chunk, TransTls c2)
+
+
+-- -------------------------------------------------------------------
+-- Framing-aware incremental response reader (keep-alive safe!).
+-- -------------------------------------------------------------------
+
+-- | Drain as many chunked-encoding states as possible from buffered bytes in `rb`.
+drain-chunks: ReadBuf -> ChunkDecodeState -> List Bytes -> Nat -> Nat -> ChunkStepRes
+drain-chunks rb st pieces decoded-len bound =
+  case st of
+    ChunkReadSize ->
+      case parse-chunk-hex-loop rb.rb-buf rb.rb-pos rb.rb-len 0 0 of
+        ChunkLineNeedMore -> ChunkNeedMore rb ChunkReadSize pieces decoded-len
+        ChunkLineErr e -> ChunkFail e
+        ChunkLineOk sz next-pos ->
+          let rb1 = read-buf-advance rb next-pos in
+          if sz == 0 then
+            drain-chunks rb1 ChunkReadTrailers pieces decoded-len bound
+          else if decoded-len + sz > bound then
+            ChunkFail HttpBodyTooLarge
+          else
+            drain-chunks rb1 (ChunkReadData sz) pieces decoded-len bound
+    ChunkReadData rem ->
+      let avail-i64 = wrapping-sub-i64 rb.rb-len rb.rb-pos in
+      if le-i64 avail-i64 0 then
+        ChunkNeedMore rb (ChunkReadData rem) pieces decoded-len
+      else
+        let avail = i64-to-nat-clamped avail-i64 in
+        let take = if avail < rem then avail else rem in
+        let take-i64 = nat-to-i64-clamped take in
+        let slice = bytes-slice-i64 rb.rb-buf rb.rb-pos (wrapping-add-i64 rb.rb-pos take-i64) in
+        let rb1 = read-buf-advance rb (wrapping-add-i64 rb.rb-pos take-i64) in
+        let next-pieces = Cons slice pieces in
+        let next-dec = decoded-len + take in
+        if take == rem then
+          drain-chunks rb1 ChunkReadCrlf next-pieces next-dec bound
+        else
+          ChunkNeedMore rb1 (ChunkReadData (saturating-sub rem take)) next-pieces next-dec
+    ChunkReadCrlf ->
+      let avail-i64 = wrapping-sub-i64 rb.rb-len rb.rb-pos in
+      if lt-i64 avail-i64 2 then
+        ChunkNeedMore rb ChunkReadCrlf pieces decoded-len
+      else
+        let b0 = byte-u8-at rb.rb-buf rb.rb-pos in
+        let b1 = byte-u8-at rb.rb-buf (wrapping-add-i64 rb.rb-pos 1) in
+        if eq-u8 b0 13 && eq-u8 b1 10 then
+          let rb1 = read-buf-advance rb (wrapping-add-i64 rb.rb-pos 2) in
+          drain-chunks rb1 ChunkReadSize pieces decoded-len bound
+        else ChunkFail HttpBadHeaderLine
+    ChunkReadTrailers ->
+      case parse-trailers-inc rb.rb-buf rb.rb-pos rb.rb-len 0 of
+        TrailerNeedMore -> ChunkNeedMore rb ChunkReadTrailers pieces decoded-len
+        TrailerErr e -> ChunkFail e
+        TrailerOk _ -> ChunkDone (bytes-concat (reverse pieces))
+
+-- | Read a `Transfer-Encoding: chunked` body incrementally, stopping the instant
+-- the terminating `0\r\n...\r\n` arrives.
+read-chunked-body: forall r. (io: Io r) => HttpTransport r -> ReadBuf -> ChunkDecodeState -> List Bytes -> Nat -> Nat -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
+read-chunked-body tr rb st pieces decoded-len bound =
+  case drain-chunks rb st pieces decoded-len bound of
+    ChunkDone body -> Ok (body, tr)
+    ChunkFail e -> Err (e, tr)
+    ChunkNeedMore rb1 st1 pieces1 dec1 ->
+      case transport-read tr of
+        Err (e, tr2) -> Err (e, tr2)
+        Ok (chunk, tr2) ->
+          if bytes-len chunk == 0 then Err (HttpTruncatedBody, tr2)
+          else
+            let rb2 = read-buf-append rb1 chunk in
+            if rb2.rb-total-wire > bound then Err (HttpBodyTooLarge, tr2)
+            else read-chunked-body tr2 rb2 st1 pieces1 dec1 bound
+
+-- | Read an exact `Content-Length` body incrementally, stopping immediately once
+-- `need` bytes have arrived (never waiting for peer EOF).
+read-fixed-body: forall r. (io: Io r) => HttpTransport r -> ReadBuf -> Nat -> List Bytes -> Nat -> Nat -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
+read-fixed-body tr rb rem pieces acc-len bound =
+  let avail-i64 = wrapping-sub-i64 rb.rb-len rb.rb-pos in
+  if gt-i64 avail-i64 0 then
+    let avail = i64-to-nat-clamped avail-i64 in
+    let take = if avail < rem then avail else rem in
+    let take-i64 = nat-to-i64-clamped take in
+    let slice = bytes-slice-i64 rb.rb-buf rb.rb-pos (wrapping-add-i64 rb.rb-pos take-i64) in
+    let rb1 = read-buf-advance rb (wrapping-add-i64 rb.rb-pos take-i64) in
+    let next-pieces = Cons slice pieces in
+    if take == rem then
+      case pieces of
+        Nil -> Ok (slice, tr)
+        Cons _ _ -> Ok (bytes-concat (reverse next-pieces), tr)
+    else
+      read-fixed-body tr rb1 (saturating-sub rem take) next-pieces (acc-len + take) bound
+  else if rem == 0 then
+    Ok (bytes-concat (reverse pieces), tr)
+  else
+    case transport-read tr of
+      Err (e, tr2) -> Err (e, tr2)
+      Ok (chunk, tr2) ->
+        if bytes-len chunk == 0 then Err (HttpTruncatedBody, tr2)
+        else
+          let rb2 = read-buf-append rb chunk in
+          if rb2.rb-total-wire > bound then Err (HttpBodyTooLarge, tr2)
+          else read-fixed-body tr2 rb2 rem pieces acc-len bound
+
+-- | Read a close-delimited (no `Content-Length` / no `Transfer-Encoding`) body
+-- until peer EOF, bounded by `bound`.
+read-eof-body: forall r. (io: Io r) => HttpTransport r -> ReadBuf -> List Bytes -> Nat -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
+read-eof-body tr rb pieces bound =
+  let avail-i64 = wrapping-sub-i64 rb.rb-len rb.rb-pos in
+  let rb1 = if gt-i64 avail-i64 0 then read-buf-advance rb rb.rb-len else rb in
+  let pieces1 = (
+    if gt-i64 avail-i64 0 then
+      Cons (bytes-slice-i64 rb.rb-buf rb.rb-pos rb.rb-len) pieces
+    else pieces) in
+  case transport-read tr of
+    Err (e, tr2) -> Err (e, tr2)
+    Ok (chunk, tr2) ->
+      if bytes-len chunk == 0 then
+        case pieces1 of
+          Nil -> Ok (bytes-new 0, tr2)
+          Cons single Nil -> Ok (single, tr2)
+          _ -> Ok (bytes-concat (reverse pieces1), tr2)
+      else
+        let next-total = rb1.rb-total-wire + bytes-len chunk in
+        if next-total > bound then Err (HttpBodyTooLarge, tr2)
+        else
+          let rb2 = ReadBuf rb1.rb-buf rb1.rb-len rb1.rb-pos next-total in
+          read-eof-body tr2 rb2 (Cons chunk pieces1) bound
+
+-- | Read response head(s) (skipping up to `max-interim-responses` `1xx` interims
+-- except `101 Switching Protocols`) and then read the framed body.
+read-response-framed: forall r. (io: Io r) => HttpTransport r -> ReadBuf -> Nat -> Bool -> Nat -> [IO r] Result (HttpError, HttpTransport r) (HttpResponse, HttpTransport r)
+read-response-framed tr rb bound is-head interim-count =
+  case parse-head-inc rb.rb-buf rb.rb-pos rb.rb-len is-head of
+    HeadError e -> Err (e, tr)
+    HeadNeedMore ->
+      case transport-read tr of
+        Err (e, tr2) -> Err (e, tr2)
+        Ok (chunk, tr2) ->
+          if bytes-len chunk == 0 then
+            if eq-i64 rb.rb-pos rb.rb-len then Err (HttpBadStatusLine, tr2)
+            else Err (HttpBadHeaderLine, tr2)
+          else
+            let rb2 = read-buf-append rb chunk in
+            if rb2.rb-total-wire > bound then Err (HttpBodyTooLarge, tr2)
+            else read-response-framed tr2 rb2 bound is-head interim-count
+    HeadOk status reason headers framing body-start ->
+      let rb1 = read-buf-advance rb body-start in
+      if status >= 100 && status <= 199 && status /= 101 then
+        if interim-count >= max-interim-responses then
+          Err (HttpTooManyInterim, tr)
+        else
+          read-response-framed tr rb1 bound is-head (interim-count + 1)
+      else case framing of
+        FramedNone ->
+          Ok (MkHttpResponse status reason headers (bytes-new 0), tr)
+        FramedByLength cl ->
+          let head-wire = saturating-sub rb1.rb-total-wire (i64-to-nat-clamped (wrapping-sub-i64 rb1.rb-len rb1.rb-pos)) in
+          if cl > bound || head-wire + cl > bound then
+            Err (HttpBodyTooLarge, tr)
+          else if cl == 0 then
+            Ok (MkHttpResponse status reason headers (bytes-new 0), tr)
+          else case read-fixed-body tr rb1 cl Nil 0 bound of
+            Err (e, tr2) -> Err (e, tr2)
+            Ok (body, tr2) -> Ok (MkHttpResponse status reason headers body, tr2)
+        FramedByChunks ->
+          case read-chunked-body tr rb1 ChunkReadSize Nil 0 bound of
+            Err (e, tr2) -> Err (e, tr2)
+            Ok (body, tr2) -> Ok (MkHttpResponse status reason headers body, tr2)
+        FramedByEof ->
+          case read-eof-body tr rb1 Nil bound of
+            Err (e, tr2) -> Err (e, tr2)
+            Ok (body, tr2) -> Ok (MkHttpResponse status reason headers body, tr2)
+
+
+-- -------------------------------------------------------------------
+-- Core single-hop transport execution (with wire-sent tracking).
+-- -------------------------------------------------------------------
+
+-- | Single-hop outcome tracking whether any request bytes were sent on the wire
+-- (so retry logic never replays a non-idempotent request after bytes hit the wire).
+data HopOutcome
+  -- | The hop completed with a parsed HTTP response.
+  | HopOk: HttpResponse -> HopOutcome
+  -- | The hop failed with `err` and flag indicating whether request bytes hit the wire.
+  | HopErr: HttpError -> Bool -> HopOutcome
+
+-- | Execute one plaintext HTTP/1.1 hop, returning `HopOk` or `HopErr err bytes-sent`.
+execute-tcp-hop: forall r. (io: Io r) => Nat -> HttpRequest -> [IO r] HopOutcome
+execute-tcp-hop bound q =
+  case http-validate-request q of
+    Err e -> HopErr e False
+    Ok _ -> case q of
+      MkHttpRequest method host port _ _ _ ->
+        let is-head = method == "HEAD" in
+        let wire = render-request-with-default-port q 80 in
+        case net-connect host (nat-to-u64-clamped port) of
+          Err ne -> HopErr (HttpNetworkError ne) False
+          Ok sock -> case tcp-write-all sock wire 0 of
+            Err e -> case net-close sock of
+              _ -> HopErr e True
+            Ok _ -> case read-response-framed (TransTcp sock) read-buf-empty bound is-head 0 of
+              Err (e, tr2) ->
+                let _ = transport-close tr2 in
+                HopErr e True
+              Ok (resp, tr2) ->
+                let _ = transport-close tr2 in
+                HopOk resp
+
+-- | Execute one TLS 1.3 HTTPS/1.1 hop, returning `HopOk` or `HopErr err bytes-sent`.
+execute-tls-hop: forall r. (io: Io r) => Nat -> TlsConfig -> HttpRequest -> [IO r] HopOutcome
+execute-tls-hop bound cfg q =
+  case http-validate-request q of
+    Err e -> HopErr e False
+    Ok _ -> case q of
+      MkHttpRequest method host port _ _ _ ->
+        let is-head = method == "HEAD" in
+        let wire = render-request-with-default-port q 443 in
+        case tls-dial host (nat-to-u64-clamped port) cfg of
+          Err te -> HopErr (HttpTlsError te) False
+          Ok conn -> case tls-write conn wire of
+            Err te -> case tls-close conn of
+              _ -> HopErr (HttpTlsError te) True
+            Ok (_, conn1) -> case read-response-framed (TransTls conn1) read-buf-empty bound is-head 0 of
+              Err (e, tr2) ->
+                let _ = transport-close tr2 in
+                HopErr e True
+              Ok (resp, tr2) ->
+                let _ = transport-close tr2 in
+                HopOk resp
+
+
+-- -------------------------------------------------------------------
+-- Public backwards-compatible single-request entry points.
+-- -------------------------------------------------------------------
+
+-- | Send `q` on a fresh TCP connection and read the framed reply (default 1 MiB cap).
+http-request: forall r. (io: Io r) => HttpRequest -> [IO r] Result HttpError HttpResponse
+http-request q = http-request-max max-response-bytes q
+
+-- | Send `q` on a fresh TCP connection with an explicit bound on received bytes.
+http-request-max: forall r. (io: Io r) => Nat -> HttpRequest -> [IO r] Result HttpError HttpResponse
+http-request-max bound q = case execute-tcp-hop bound q of
+  HopOk resp -> Ok resp
+  HopErr e _ -> Err e
+
+-- | Send `q` over a fresh TLS 1.3 connection using `cfg` (default 1 MiB cap).
+http-request-tls: forall r. (io: Io r) => TlsConfig -> HttpRequest -> [IO r] Result HttpError HttpResponse
+http-request-tls cfg q = http-request-tls-max max-response-bytes cfg q
+
+-- | Send `q` over a fresh TLS 1.3 connection using `cfg` with an explicit byte bound.
+http-request-tls-max: forall r. (io: Io r) => Nat -> TlsConfig -> HttpRequest -> [IO r] Result HttpError HttpResponse
+http-request-tls-max bound cfg q = case execute-tls-hop bound cfg q of
+  HopOk resp -> Ok resp
+  HopErr e _ -> Err e
+
+
+-- -------------------------------------------------------------------
+-- Backwards-compatible URL conveniences (`http-get`, `http-get-tls`).
+-- -------------------------------------------------------------------
+
+-- | Request-target of a parsed `Text.Uri.Uri`: normalized path plus optional `?query`.
+get-target: Uri -> String
+get-target u = string-concat (target-of (uri-path u)) (query-part u)
+
+-- | Format optional `?query` suffix of a `Text.Uri.Uri`.
+query-part: Uri -> String
+query-part u = case uri-query u of
+  None -> ""
+  Some q -> string-concat "?" q
+
+-- | GET `url` over plaintext HTTP/1.1. Refuses `https://` with `HttpNoTls`
+-- and any other non-`http` scheme with `HttpUnsupportedScheme`.
+http-get: forall r. (io: Io r) => String -> [IO r] Result HttpError HttpResponse
+http-get url = case uri-parse url of
+  Err _ -> Err HttpBadUrl
+  Ok u -> case uri-scheme u of
+    None -> Err HttpUnsupportedScheme
+    Some scheme ->
+      if name-eq scheme "http" then
+        case uri-host u of
+          None -> Err HttpBadUrl
+          Some host -> case uri-port u of
+            Some p -> http-request (MkHttpRequest "GET" host p (get-target u) Nil None)
+            None -> http-request (MkHttpRequest "GET" host 80 (get-target u) Nil None)
+      else if name-eq scheme "https" then Err HttpNoTls
+      else Err HttpUnsupportedScheme
+
+-- | GET `url` over HTTP or HTTPS using `cfg` for TLS 1.3 connections.
+http-get-tls: forall r. (io: Io r) => TlsConfig -> String -> [IO r] Result HttpError HttpResponse
+http-get-tls cfg url = case uri-parse url of
+  Err _ -> Err HttpBadUrl
+  Ok u -> case uri-scheme u of
+    None -> Err HttpUnsupportedScheme
+    Some scheme ->
+      if name-eq scheme "https" then
+        case uri-host u of
+          None -> Err HttpBadUrl
+          Some host -> case uri-port u of
+            Some p -> http-request-tls cfg (MkHttpRequest "GET" host p (get-target u) Nil None)
+            None -> http-request-tls cfg (MkHttpRequest "GET" host 443 (get-target u) Nil None)
+      else if name-eq scheme "http" then
+        case uri-host u of
+          None -> Err HttpBadUrl
+          Some host -> case uri-port u of
+            Some p -> http-request (MkHttpRequest "GET" host p (get-target u) Nil None)
+            None -> http-request (MkHttpRequest "GET" host 80 (get-target u) Nil None)
+      else Err HttpUnsupportedScheme
+
+
+-- -------------------------------------------------------------------
+-- Policy-driven high-level client (`http-send`, `http-send-url`, helpers).
+-- -------------------------------------------------------------------
+
+-- | Map an HTTP method string to its `Net.Http.Types` `U8` method code.
+method-str-to-code: String -> U8
+method-str-to-code m =
+  if m == "GET" then method-code-get
+  else if m == "HEAD" then method-code-head
+  else if m == "POST" then method-code-post
+  else if m == "PUT" then method-code-put
+  else if m == "DELETE" then method-code-delete
+  else if m == "CONNECT" then method-code-connect
+  else if m == "OPTIONS" then method-code-options
+  else if m == "TRACE" then method-code-trace
+  else if m == "PATCH" then method-code-patch
+  else method-code-custom
+
+-- | Prepare per-hop `TlsConfig` with auto-populated SNI (always matching target host
+-- on redirects) and default ALPN when unset.
+prepare-hop-tls: TlsConfig -> String -> List String -> Bool -> TlsConfig
+prepare-hop-tls cfg host default-alpn force-sni =
+  let cfg1 = (
+    if force-sni || eq-i64 (string-byte-length-i64 (tls-config-server-name cfg)) 0 then
+      tls-config-with-server-name host cfg
+    else cfg) in
+  case tls-config-alpn cfg1 of
+    Nil -> case default-alpn of
+      Nil -> cfg1
+      _ -> tls-config-with-alpn default-alpn cfg1
+    _ -> cfg1
+
+-- | Apply bounded `gzip` / `deflate` auto-decompression when enabled in `opts`,
+-- strictly enforcing `DecompressPolicy` against zip bombs.
+maybe-decompress-response: HttpClientOptions -> HttpResponse -> Result HttpError HttpResponse
+maybe-decompress-response opts resp =
+  if not opts.opt-auto-decompress then Ok resp
+  else
+    let raw-body = http-body resp in
+    let raw-len = bytes-len raw-body in
+    if raw-len == 0 then Ok resp
+    else case http-header resp "content-encoding" of
+      None -> Ok resp
+      Some enc ->
+        if name-eq enc "gzip" || name-eq enc "x-gzip" then
+          case gzip-decode raw-body of
+            Err _ -> Err HttpDecompressError
+            Ok decoded ->
+              let comp64 = wrapping-i64-to-u64 (nat-to-i64-clamped raw-len) in
+              let dec64 = wrapping-i64-to-u64 (nat-to-i64-clamped (bytes-len decoded)) in
+              if client-check-decompress-bounds opts.opt-decompress comp64 dec64 then
+                Ok (MkHttpResponse (http-status resp) (http-reason resp) (http-headers resp) decoded)
+              else Err HttpBodyTooLarge
+        else if name-eq enc "deflate" then
+          case inflate raw-body of
+            Err _ -> Err HttpDecompressError
+            Ok decoded ->
+              let comp64 = wrapping-i64-to-u64 (nat-to-i64-clamped raw-len) in
+              let dec64 = wrapping-i64-to-u64 (nat-to-i64-clamped (bytes-len decoded)) in
+              if client-check-decompress-bounds opts.opt-decompress comp64 dec64 then
+                Ok (MkHttpResponse (http-status resp) (http-reason resp) (http-headers resp) decoded)
+              else Err HttpBodyTooLarge
+        else Ok resp
+
+-- | Filter headers on a redirect hop: always strip stale `Host` when cross-origin,
+-- strip `Authorization`/`Proxy-Authorization`/`Cookie` when `strip-sensitive` is True,
+-- and strip payload headers (`Content-*`, `Transfer-Encoding`) when `drop-body` is True.
+filter-redirect-headers: RedirectPolicy -> Bool -> Bool -> Bool -> List (String, String) -> List (String, String) -> List (String, String)
+filter-redirect-headers rpol same-origin strip-sens drop-body hs acc = case hs of
+  Nil -> reverse acc
+  Cons kv rest -> case kv of
+    (k, _) ->
+      let drop-host = not same-origin && name-eq k "host" in
+      let drop-auth = strip-sens && client-should-strip-header rpol same-origin k in
+      let drop-payload = drop-body && (
+        name-eq k "content-length" || name-eq k "content-type"
+        || name-eq k "content-encoding" || name-eq k "content-language"
+        || name-eq k "content-location" || name-eq k "transfer-encoding") in
+      if drop-host || drop-auth || drop-payload then
+        filter-redirect-headers rpol same-origin strip-sens drop-body rest acc
+      else
+        filter-redirect-headers rpol same-origin strip-sens drop-body rest (Cons kv acc)
+
+-- | Split `path` (e.g. `"/a/b?k=v"`) into `(clean-path, query-with-qmark)` for `ClientUrl`.
+split-target-path-query: String -> (String, String)
+split-target-path-query raw =
+  let norm = target-of raw in
+  let len = string-byte-length-i64 norm in
+  let qpos = find-qmark norm 0 len in
+  if lt-i64 qpos len then
+    let p = slice-str-range norm 0 qpos in
+    let q = slice-str-range norm qpos len in
+    (p, q)
+  else (norm, "")
+
+-- | Locate first `'?'` byte in `s`, or return `len`.
+find-qmark: String -> I64 -> I64 -> I64
+find-qmark s i len =
+  if ge-i64 i len then len
+  else if eq-u8 (string-get-u8-at s i) 63 then i
+  else find-qmark s (wrapping-add-i64 i 1) len
+
+-- | Slice byte range `[start, end)` from a `String`.
+slice-str-range: String -> I64 -> I64 -> String
+slice-str-range s start end =
+  let b = string-to-bytes s in
+  case slice-to-string b start end of
+    Some out -> out
+    None -> ""
+
+-- | Whether an `HttpError` represents a transient transport failure eligible for retry.
+is-retryable-error: HttpError -> Bool
+is-retryable-error e = case e of
+  HttpNetworkError _ -> True
+  HttpTlsError _ -> True
+  HttpTruncatedBody -> True
+  _ -> False
+
+-- | Execute one hop with `RetryPolicy` enforcement (never replaying non-idempotent
+-- methods once bytes hit the wire, and honoring total deadline budget).
+send-hop-with-retry: forall r. (io: Io r) => HttpClientOptions -> Bool -> Bool -> HttpRequest -> U8 -> U64 -> U8 -> [IO r] Result HttpError HttpResponse
+send-hop-with-retry opts is-https force-sni req method-code total-deadline-ns attempt =
+  let outcome = (
+    if is-https then
+      case opts.opt-tls of
+        None -> HopErr HttpNoTls False
+        Some cfg ->
+          let hop-cfg = prepare-hop-tls cfg (http-request-host req) opts.opt-alpn force-sni in
+          execute-tls-hop opts.opt-max-response-bytes hop-cfg req
+    else
+      execute-tcp-hop opts.opt-max-response-bytes req) in
+  case outcome of
+    HopOk resp ->
+      let st-nat = http-status resp in
+      let st-u16 = if st-nat <= 65535 then wrapping-i64-to-u16 (nat-to-i64 st-nat) else 0 in
+      if client-should-retry opts.opt-retry method-code st-u16 True attempt then
+        let now-ns = clock-monotonic-ns () in
+        let backoff-ns = (
+          case (ne-u8 opts.opt-retry.retry-respect-retry-after 0, http-header resp "retry-after") of
+            (True, Some ra) ->
+              case client-parse-retry-after-secs ra opts.opt-retry.retry-max-backoff-ns of
+                Some ra-ns -> ra-ns
+                None -> client-retry-backoff-ns opts.opt-retry attempt now-ns
+            _ -> client-retry-backoff-ns opts.opt-retry attempt now-ns) in
+        let rem = client-remaining-budget-ns total-deadline-ns now-ns opts.opt-timeouts.ct-total-ns in
+        if gt-u64 rem 0 && ge-u64 rem backoff-ns then
+          send-hop-with-retry opts is-https force-sni req method-code total-deadline-ns (wrapping-add-u8 attempt 1)
+        else Ok resp
+      else Ok resp
+    HopErr err bytes-sent ->
+      if is-retryable-error err && client-should-retry opts.opt-retry method-code 0 bytes-sent attempt then
+        let now-ns = clock-monotonic-ns () in
+        let backoff-ns = client-retry-backoff-ns opts.opt-retry attempt now-ns in
+        let rem = client-remaining-budget-ns total-deadline-ns now-ns opts.opt-timeouts.ct-total-ns in
+        if gt-u64 rem 0 && ge-u64 rem backoff-ns then
+          send-hop-with-retry opts is-https force-sni req method-code total-deadline-ns (wrapping-add-u8 attempt 1)
+        else Err err
+      else Err err
+
+-- | Policy-driven redirect + SSRF + retry + decompression execution loop.
+send-policy-loop: forall r. (io: Io r) => HttpClientOptions -> ClientUrl -> Bool -> HttpRequest -> U8 -> U64 -> [IO r] Result HttpError HttpResponse
+send-policy-loop opts cur-url force-sni req hops-done total-deadline-ns =
+  if not (ssrf-check-host-ip opts.opt-ssrf cur-url.cu-host) then
+    Err HttpSsrfBlocked
+  else
+    let is-https = name-eq cur-url.cu-scheme "https" in
+    let method-str = http-request-method req in
+    let method-code = method-str-to-code method-str in
+    case send-hop-with-retry opts is-https force-sni req method-code total-deadline-ns 0 of
+      Err e -> Err e
+      Ok resp ->
+        let st-nat = http-status resp in
+        let st-u16 = if st-nat <= 65535 then wrapping-i64-to-u16 (nat-to-i64 st-nat) else 0 in
+        if not (client-is-redirect-status st-u16) || eq-u8 opts.opt-redirect.rp-mode redirect-mode-off then
+          maybe-decompress-response opts resp
+        else case http-header resp "location" of
+          None -> maybe-decompress-response opts resp
+          Some loc ->
+            let ro = client-step-redirect opts.opt-redirect opts.opt-ssrf cur-url method-code st-u16 loc hops-done in
+            case ro.ro-decision of
+              RedirectStop -> maybe-decompress-response opts resp
+              RedirectErrorTooManyHops -> Err HttpTooManyRedirects
+              RedirectErrorDowngrade -> Err HttpRedirectDowngrade
+              RedirectErrorBadLocation -> Err HttpBadRedirectLocation
+              RedirectErrorCrossOriginBlocked -> Err HttpRedirectCrossOriginBlocked
+              RedirectErrorSsrfBlocked -> Err HttpSsrfBlocked
+              RedirectFollow -> case ro.ro-next-url of
+                None -> Err HttpBadRedirectLocation
+                Some next-url ->
+                  let next-method = (
+                    if eq-u8 ro.ro-next-method method-code then method-str
+                    else http-method-name (http-method-from-u8 ro.ro-next-method)) in
+                  let next-headers = (
+                    filter-redirect-headers opts.opt-redirect ro.ro-same-origin ro.ro-strip-sensitive ro.ro-drop-body
+                      (http-request-headers req) Nil) in
+                  let next-body = (
+                    if ro.ro-drop-body then None else http-request-body req) in
+                  let next-target = string-concat next-url.cu-path next-url.cu-query in
+                  let next-port = u16-to-nat next-url.cu-port in
+                  let next-req = MkHttpRequest next-method next-url.cu-host next-port next-target next-headers next-body in
+                  let next-force-sni = force-sni || not ro.ro-same-origin in
+                  send-policy-loop opts next-url next-force-sni next-req (wrapping-add-u8 hops-done 1) total-deadline-ns
+
+-- | Send an `HttpRequest` with full `HttpClientOptions` enforcement:
+-- SSRF blocking, injection validation, idempotent retries, RFC 9110 §15.4
+-- redirects (with cross-origin credential stripping & downgrade blocking),
+-- TLS auto-SNI/ALPN, and bounded gzip/deflate decompression.
+-- Uses HTTPS when `opts.opt-tls` is `Some _`, else plaintext HTTP.
+http-send: forall r. (io: Io r) => HttpClientOptions -> HttpRequest -> [IO r] Result HttpError HttpResponse
+http-send opts req =
+  case http-validate-request req of
+    Err e -> Err e
+    Ok _ ->
+      let is-https = case opts.opt-tls of Some _ -> True; None -> False in
+      let scheme = if is-https then "https" else "http" in
+      let host = http-request-host req in
+      let port-nat = http-request-port req in
+      let port-u16 = (
+        if port-nat == 0 then (if is-https then (443: U16) else 80)
+        else if port-nat <= 65535 then wrapping-i64-to-u16 (nat-to-i64 port-nat)
+        else 0) in
+      case split-target-path-query (http-request-path req) of
+        (path, query) ->
+          let cur-url = ClientUrl scheme host port-u16 path query in
+          let now-ns = clock-monotonic-ns () in
+          let total-deadline-ns = saturating-add-u64 now-ns opts.opt-timeouts.ct-total-ns in
+          send-policy-loop opts cur-url False req 0 total-deadline-ns
+
+-- | Send an HTTP or HTTPS request to `url` with `HttpClientOptions`, custom method,
+-- headers, and optional body. Seamlessly selects plaintext TCP for `http://` and
+-- TLS 1.3 for `https://` (returning `Err HttpNoTls` if `opts.opt-tls` is `None`).
+http-send-url: forall r. (io: Io r) => HttpClientOptions -> String -> String -> List (String, String) -> Option Bytes -> [IO r] Result HttpError HttpResponse
+http-send-url opts method url headers body =
+  case client-parse-url url of
+    None ->
+      case uri-parse url of
+        Err _ -> Err HttpBadUrl
+        Ok u -> case uri-scheme u of
+          None -> Err HttpUnsupportedScheme
+          Some scheme ->
+            if name-eq scheme "http" || name-eq scheme "https" then Err HttpBadUrl
+            else Err HttpUnsupportedScheme
+    Some parsed ->
+      let is-https = name-eq parsed.cu-scheme "https" in
+      if is-https && (case opts.opt-tls of None -> True; Some _ -> False) then
+        Err HttpNoTls
+      else
+        let req-target = string-concat parsed.cu-path parsed.cu-query in
+        let req = MkHttpRequest method parsed.cu-host (u16-to-nat parsed.cu-port) req-target headers body in
+        case http-validate-request req of
+          Err e -> Err e
+          Ok _ ->
+            let now-ns = clock-monotonic-ns () in
+            let total-deadline-ns = saturating-add-u64 now-ns opts.opt-timeouts.ct-total-ns in
+            send-policy-loop opts parsed False req 0 total-deadline-ns
+
+-- | Perform a policy-driven `GET` request to `url`.
+http-get-with: forall r. (io: Io r) => HttpClientOptions -> String -> [IO r] Result HttpError HttpResponse
+http-get-with opts url = http-send-url opts "GET" url Nil None
+
+-- | Perform a policy-driven `POST` request to `url` with `content-type` and `body`.
+http-post: forall r. (io: Io r) => HttpClientOptions -> String -> String -> Bytes -> [IO r] Result HttpError HttpResponse
+http-post opts url content-type body =
+  http-send-url opts "POST" url [("Content-Type", content-type)] (Some body)
+
+-- | Perform a policy-driven `PUT` request to `url` with `content-type` and `body`.
+http-put: forall r. (io: Io r) => HttpClientOptions -> String -> String -> Bytes -> [IO r] Result HttpError HttpResponse
+http-put opts url content-type body =
+  http-send-url opts "PUT" url [("Content-Type", content-type)] (Some body)
+
+-- | Perform a policy-driven `DELETE` request to `url`.
+http-delete: forall r. (io: Io r) => HttpClientOptions -> String -> [IO r] Result HttpError HttpResponse
+http-delete opts url = http-send-url opts "DELETE" url Nil None
+
+-- | Perform a policy-driven `HEAD` request to `url` (bodyless response).
+http-head: forall r. (io: Io r) => HttpClientOptions -> String -> [IO r] Result HttpError HttpResponse
+http-head opts url = http-send-url opts "HEAD" url Nil None

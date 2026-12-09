@@ -1,0 +1,17 @@
+-- Prim.Sys.Io: target-selected OS I/O syscall facade.
+--
+-- Mirrors `Prim.Sys`: selects `Prim.Sys.Io.Darwin` (`kqueue` / `libSystem`) on
+-- Darwin targets, `Prim.Sys.Io.Linux` (`io_uring` / `epoll` / inline `syscall`)
+-- on Linux targets, and `Prim.Sys.Io.Portable` (`-ENOSYS` fallback) everywhere
+-- else. Selection is fixed at compile time against the compile target triple,
+-- never the build host.
+
+import prim/sys/io/darwin
+import prim/sys/io/linux
+import prim/sys/io/posix
+import prim/sys/io/portable
+
+export module prim/sys/io/darwin
+export module prim/sys/io/linux
+export module prim/sys/io/posix
+export module prim/sys/io/portable

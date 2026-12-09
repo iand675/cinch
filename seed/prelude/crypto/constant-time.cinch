@@ -1,0 +1,232 @@
+-- | Branch-free scalar selection and byte operations with public-length traversal.
+-- Byte equality returns early only for unequal lengths. Conditional copies visit
+-- every destination byte for either selection value. Buffers must not be mutated
+-- concurrently. Whole Bytes handles may alias exactly; partial raw-pointer aliases
+-- are outside this interface. Data-independent instruction timing is a separate
+-- processor/runtime capability and is not enabled by these operations.
+import algebra/arithmetic
+import algebra/bits
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/wide
+
+export ConstantTimeError, ConstantTimeLengthMismatch, ConstantTimeShortDestination
+export constant-byte-equal, constant-i32-equal, constant-less-or-equal, constant-select, constant-select-mask
+export constant-bytes-equal, constant-copy, xor-bytes
+export select-word-all-ones, select-word-zero, select-word-same, select-byte-all-ones, select-byte-zero, select-byte-same
+
+-- | Public buffer dimensions cannot satisfy a complete operation.
+data ConstantTimeError
+  -- | Conditional copying requires equal destination and source lengths.
+  | ConstantTimeLengthMismatch: Nat -> Nat -> ConstantTimeError
+  -- | XOR must fit the complete shorter input before writing anything.
+  | ConstantTimeShortDestination: Nat -> Nat -> ConstantTimeError
+
+-- | Compare two bytes without branching on their contents.
+constant-byte-equal: U8 -> U8 -> Bool
+constant-byte-equal left right = left == right
+
+-- | Compare signed 32-bit words without a content-dependent branch.
+constant-i32-equal: I32 -> I32 -> Bool
+constant-i32-equal left right = left == right
+
+-- | Compare nonnegative 31-bit values; invalid mathematical inputs are excluded by their types.
+constant-less-or-equal: InRange 0 2147483647 I64 -> InRange 0 2147483647 I64 -> Bool
+constant-less-or-equal left right = left <= right
+
+-- | Expand a Boolean selection flag into an all-ones or all-zeros signed 64-bit mask.
+bool-mask-i64: Bool -> I64
+bool-mask-i64 selected = if selected then (-1: I64) else (0: I64)
+
+-- | Expand a Boolean selection flag into an all-ones or all-zeros 128-bit mask.
+bool-mask-u128: Bool -> U128
+bool-mask-u128 selected = if selected then max-bound-u128 else (0: U128)
+
+-- | Expand a Boolean selection flag into an all-ones or all-zeros 64-bit mask.
+bool-mask-u64: Bool -> U64
+bool-mask-u64 selected = if selected then max-bound-u64 else (0: U64)
+
+-- | Expand a Boolean selection flag into an all-ones or all-zeros byte mask.
+bool-mask-u8: Bool -> U8
+bool-mask-u8 selected = if selected then max-bound-u8 else (0: U8)
+
+-- | Select a signed 64-bit word with an all-ones or all-zeros bitmask.
+constant-select-mask: I64 -> I64 -> I64 -> I64
+constant-select-mask mask left right =
+  bit-or-i64 (bit-and-i64 left mask) (bit-and-i64 right (bit-not-i64 mask))
+
+-- | Select the first word for True and the second for False without branching on the flag.
+constant-select: Bool -> I64 -> I64 -> I64
+constant-select selected left right =
+  constant-select-mask (bool-mask-i64 selected) left right
+
+-- | Compare equal-length buffers using complete 16-byte blocks and an exact scalar tail.
+-- Every byte is read even when an earlier byte differs; lengths are public.
+constant-bytes-equal: Bytes -> Bytes -> Bool
+constant-bytes-equal left right =
+  let size = bytes-len left in
+  if size /= bytes-len right then False
+  else compare-blocks left right size 0 (0: U128) == (0: U128)
+
+-- | Conditionally copy a complete source, preserving the destination for False.
+-- A length mismatch is returned before any byte is written.
+constant-copy: Bool -> Bytes -> Bytes -> Result ConstantTimeError Unit
+constant-copy selected destination source =
+  let size = bytes-len destination in
+  if size /= bytes-len source then
+    Err (ConstantTimeLengthMismatch size (bytes-len source))
+  else
+    let
+      mask128 = bool-mask-u128 selected
+      mask64 = bool-mask-u64 selected
+      mask8 = bool-mask-u8 selected
+    in
+    Ok (copy-blocks mask128 mask64 mask8 destination source size 0)
+
+-- | XOR the shorter input into the destination, returning the complete written length.
+-- A short destination is returned before any write; untouched trailing bytes remain unchanged.
+xor-bytes: Bytes -> Bytes -> Bytes -> Result ConstantTimeError Nat
+xor-bytes destination left right =
+  if bytes-len left <= bytes-len right then
+    let count = bytes-len left in
+    if bytes-len destination < count then Err (ConstantTimeShortDestination count (bytes-len destination))
+    else do
+      xor-blocks destination left right count 0
+      Ok count
+  else
+    let count = bytes-len right in
+    if bytes-len destination < count then Err (ConstantTimeShortDestination count (bytes-len destination))
+    else do
+      xor-blocks destination left right count 0
+      Ok count
+
+-- | Select a full packed word with a bitmask, independent of the selected contents.
+select-word: U64 -> U64 -> U64 -> U64
+select-word mask left right =
+  bit-or-u64 (bit-and-u64 left mask) (bit-and-u64 right (bit-xor-u64 mask (wrapping-sub-u64 0 1)))
+
+-- | Select one final byte with a bitmask, independent of the selected contents.
+select-byte: U8 -> U8 -> U8 -> U8
+select-byte mask left right =
+  bit-or-u8 (bit-and-u8 left mask) (bit-and-u8 right (bit-xor-u8 mask (wrapping-sub-u8 0 1)))
+
+-- | Accumulate XOR differences across all complete 16-byte blocks without inspecting contents.
+compare-blocks: (size <= bytes-len left, size <= bytes-len right) => (left: Bytes) -> (right: Bytes) -> (size: Nat) -> Nat -> U128 -> U128
+compare-blocks left right size position acc =
+  let next = position + 16 in
+  if next <= size then
+    let
+      a = bytes-load-u128 left position
+      b = bytes-load-u128 right position
+    in
+    compare-blocks left right size next (acc | (a ^ b))
+  else if position <= size then compare-tail left right (nat-to-i64 position) acc else acc
+
+-- | Accumulate XOR differences across each remaining byte after the final complete 16-byte block.
+compare-tail: Bytes -> Bytes -> I64 -> U128 -> U128
+compare-tail left right position acc =
+  with (add = WrappingAddI64) in
+  if 0 <= position && position < bytes-len-i64 left && position < bytes-len-i64 right then
+    let
+      a = bytes-get-u8-at left position
+      b = bytes-get-u8-at right position
+    in
+    compare-tail left right (position + 1) (acc | u8-to-u128 (a ^ b))
+  else acc
+
+-- | Conditionally copy complete 16-byte blocks with a precomputed wide selection mask.
+copy-blocks: (size <= bytes-len destination, size <= bytes-len source) => U128 -> U64 -> U8 -> (destination: Bytes) -> (source: Bytes) -> (size: Nat) -> Nat -> Unit
+copy-blocks mask128 mask64 mask8 destination source size position =
+  let next = position + 16 in
+  if next <= size then do
+    let
+      old = bytes-load-u128 destination position
+      incoming = bytes-load-u128 source position
+    bytes-store-u128 destination position (simd-bitselect mask128 incoming old)
+    copy-blocks mask128 mask64 mask8 destination source size next
+  else copy-words mask64 mask8 destination source size position
+
+-- | Conditionally copy one trailing 8-byte word when present, then finish the byte tail.
+copy-words: (size <= bytes-len destination, size <= bytes-len source) => U64 -> U8 -> (destination: Bytes) -> (source: Bytes) -> (size: Nat) -> Nat -> Unit
+copy-words mask64 mask8 destination source size position =
+  let next = position + 8 in
+  if next <= size then do
+    let
+      old = bytes-load-le64 destination position
+      incoming = bytes-load-le64 source position
+    bytes-store-le64 destination position (select-word mask64 incoming old)
+    copy-tail mask8 destination source (nat-to-i64 next)
+  else if position <= size then copy-tail mask8 destination source (nat-to-i64 position) else ()
+
+-- | Conditionally copy each remaining tail byte with a precomputed byte selection mask.
+copy-tail: U8 -> Bytes -> Bytes -> I64 -> Unit
+copy-tail mask8 destination source position =
+  with (add = WrappingAddI64) in
+  if 0 <= position && position < bytes-len-i64 destination && position < bytes-len-i64 source then do
+    let
+      old = bytes-get-u8-at destination position
+      incoming = bytes-get-u8-at source position
+    bytes-set-u8-at destination position (select-byte mask8 incoming old)
+    copy-tail mask8 destination source (position + 1)
+  else ()
+
+-- | Read both 16-byte source blocks before writing, preserving exact in-place aliases.
+xor-blocks: (count <= bytes-len destination, count <= bytes-len left, count <= bytes-len right) => (destination: Bytes) -> (left: Bytes) -> (right: Bytes) -> (count: Nat) -> Nat -> Unit
+xor-blocks destination left right count position =
+  let next = position + 16 in
+  if next <= count then do
+    let
+      a = bytes-load-u128 left position
+      b = bytes-load-u128 right position
+    bytes-store-u128 destination position (a ^ b)
+    xor-blocks destination left right count next
+  else xor-words destination left right count position
+
+-- | Read one trailing 8-byte word from both sources before writing, then finish the byte tail.
+xor-words: (count <= bytes-len destination, count <= bytes-len left, count <= bytes-len right) => (destination: Bytes) -> (left: Bytes) -> (right: Bytes) -> (count: Nat) -> Nat -> Unit
+xor-words destination left right count position =
+  let next = position + 8 in
+  if next <= count then do
+    let
+      a = bytes-load-le64 left position
+      b = bytes-load-le64 right position
+    bytes-store-le64 destination position (a ^ b)
+    xor-tail destination left right (nat-to-i64 count) (nat-to-i64 next)
+  else if position <= count then xor-tail destination left right (nat-to-i64 count) (nat-to-i64 position) else ()
+
+-- | Read each remaining tail byte from both sources before writing into the destination.
+xor-tail: (limit <= bytes-len-i64 destination, limit <= bytes-len-i64 left, limit <= bytes-len-i64 right) => (destination: Bytes) -> (left: Bytes) -> (right: Bytes) -> (limit: I64) -> I64 -> Unit
+xor-tail destination left right limit position =
+  with (add = WrappingAddI64) in
+  if 0 <= position && position < limit then do
+    let
+      a = bytes-get-u8-at left position
+      b = bytes-get-u8-at right position
+    bytes-set-u8-at destination position (a ^ b)
+    xor-tail destination left right limit (position + 1)
+  else ()
+
+-- ---------------------------------------------------------------------
+-- Machine-checked bit-level correctness proofs directly over the
+-- shipped constant-time selection primitives (`by bv_decide`).
+-- ---------------------------------------------------------------------
+
+proof select-word-all-ones: (l: U64) -> (r: U64) -> select-word (wrapping-sub-u64 0 1) l r == l
+select-word-all-ones l r = by bv_decide
+
+proof select-word-zero: (l: U64) -> (r: U64) -> select-word 0 l r == r
+select-word-zero l r = by bv_decide
+
+proof select-word-same: (m: U64) -> (x: U64) -> select-word m x x == x
+select-word-same m x = by bv_decide
+
+proof select-byte-all-ones: (l: U8) -> (r: U8) -> select-byte (wrapping-sub-u8 0 1) l r == l
+select-byte-all-ones l r = by bv_decide
+
+proof select-byte-zero: (l: U8) -> (r: U8) -> select-byte 0 l r == r
+select-byte-zero l r = by bv_decide
+
+proof select-byte-same: (m: U8) -> (x: U8) -> select-byte m x x == x
+select-byte-same m x = by bv_decide

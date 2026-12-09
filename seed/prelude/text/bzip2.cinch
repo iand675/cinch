@@ -1,0 +1,1086 @@
+-- | Bzip2 decompression: concatenated streams of Burrows-Wheeler blocks with Huffman and move-to-front coding.
+-- Bits are read from a 64-bit big-endian register refilled in 64-bit words, canonical Huffman symbols
+-- use a 1024-entry direct table with unboxed run accumulators, the Burrows-Wheeler inverse transform
+-- packs each byte and its 24-bit successor link into one merged 32-bit Seward vector word, and block
+-- CRCs use a precomputed Slice-by-8 MSB-first table. Every in-place buffer mutation is threaded
+-- strictly through linear `%1` ownership.
+
+import algebra/arithmetic
+import algebra/bits
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import text/show (nat-to-string)
+
+export Bzip2Error, Bzip2BadHeader, Bzip2BadBlock, Bzip2Truncated, Bzip2ChecksumMismatch, bzip2-error-message, bzip2-decompress
+
+-- | A malformed or corrupted bzip2 stream.
+data Bzip2Error
+  -- | A stream does not begin with "BZh" and a block size digit from 1 to 9.
+  | Bzip2BadHeader: Bzip2Error
+  -- | A block's structure is invalid at this bit offset.
+  | Bzip2BadBlock: Nat -> Bzip2Error
+  -- | The input ends inside a block or before an end-of-stream marker.
+  | Bzip2Truncated: Bzip2Error
+  -- | A block or stream CRC does not match the decoded data.
+  | Bzip2ChecksumMismatch: Bzip2Error
+
+-- | Render a bzip2 error.
+bzip2-error-message: Bzip2Error -> String
+bzip2-error-message error = case error of
+  Bzip2BadHeader -> "bzip2: invalid stream header"
+  Bzip2BadBlock offset -> string-concat "bzip2: invalid block at bit " (nat-to-string offset)
+  Bzip2Truncated -> "bzip2: truncated stream"
+  Bzip2ChecksumMismatch -> "bzip2: checksum mismatch"
+
+-- ---------------------------------------------------------------------
+-- Private `%1`-linear buffer mutation primitives.
+-- ---------------------------------------------------------------------
+
+-- | Private raw single-byte store returning its buffer.
+put-u8-raw: Bytes -> I64 -> U8 -> Bytes
+put-u8-raw b pos v =
+  if 0 <= pos && pos < bytes-len-i64 b then do
+    bytes-set-u8-at b pos v
+    b
+  else b
+
+-- | Linearly store one byte into a uniquely owned buffer.
+put-u8-lin: Bytes %1 -> I64 -> U8 -> Bytes
+put-u8-lin b pos v = put-u8-raw b pos v
+
+-- | Private raw 32-bit little-endian store returning its buffer.
+put-le32-raw: Bytes -> I64 -> U32 -> Bytes
+put-le32-raw b pos v =
+  let n = bytes-len-i64 b in
+  if 4 <= n && 0 <= pos then
+    let nn = nat-from-i64 n in
+    if 4 <= nn && nat-from-i64 pos <= nn - 4 then do
+      bytes-store-le32-at b pos v
+      b
+    else b
+  else b
+
+-- | Linearly store a 32-bit little-endian word into a uniquely owned buffer.
+put-le32-lin: Bytes %1 -> I64 -> U32 -> Bytes
+put-le32-lin b pos v = put-le32-raw b pos v
+
+-- | Checked 32-bit little-endian load at an I64 byte offset.
+load-le32-safe: Bytes -> I64 -> U32
+load-le32-safe b off =
+  let n = bytes-len-i64 b in
+  if 4 <= n && 0 <= off then
+    let nn = nat-from-i64 n in
+    if 4 <= nn && nat-from-i64 off <= nn - 4 then bytes-load-le32-at b off else 0
+  else 0
+
+-- | Checked 64-bit little-endian load at an I64 byte offset.
+load-le64-safe: Bytes -> I64 -> U64
+load-le64-safe b off =
+  let n = bytes-len-i64 b in
+  if 8 <= n && 0 <= off then
+    let nn = nat-from-i64 n in
+    if 8 <= nn && nat-from-i64 off <= nn - 8 then bytes-load-le64-at b off else 0
+  else 0
+
+-- | Private raw byte-range copy returning its destination buffer.
+copy-range-raw: Bytes -> Bytes -> Nat -> Nat -> Nat -> Bytes
+copy-range-raw dst src di si n =
+  if di + n <= bytes-len dst && si + n <= bytes-len src then do
+    bytes-copy-range dst src di si n
+    dst
+  else dst
+
+-- | Linearly copy `n` bytes from `src` into a uniquely owned destination buffer.
+copy-range-lin: Bytes %1 -> Bytes -> Nat -> Nat -> Nat -> Bytes
+copy-range-lin dst src di si n = copy-range-raw dst src di si n
+
+-- | Private raw self-copy (memmove) returning its buffer.
+copy-self-raw: Bytes -> Nat -> Nat -> Nat -> Bytes
+copy-self-raw b di si n =
+  if di + n <= bytes-len b && si + n <= bytes-len b then do
+    bytes-copy-range b b di si n
+    b
+  else b
+
+-- | Linearly memmove `n` bytes within a uniquely owned buffer.
+copy-self-lin: Bytes %1 -> Nat -> Nat -> Nat -> Bytes
+copy-self-lin b di si n = copy-self-raw b di si n
+
+-- | Private raw move-to-front step returning `(value, buffer)`.
+-- Fast-paths indices 1..3 with direct byte swaps to avoid FFI memmove calls on common BWT indices.
+mtf-step-raw: Bytes -> I64 -> (U8, Bytes)
+mtf-step-raw order idx =
+  let n-len = bytes-len-i64 order in
+  if 0 <= idx && idx < n-len then
+    let val = bytes-get-u8-at order idx in
+    if idx == 0 then (val, order)
+    else if idx == 1 && 1 < n-len then do
+      let b0 = bytes-get-u8-at order 0
+      bytes-set-u8-at order 1 b0
+      bytes-set-u8-at order 0 val
+      (val, order)
+    else if idx == 2 && 2 < n-len then do
+      let
+        b0 = bytes-get-u8-at order 0
+        b1 = bytes-get-u8-at order 1
+      bytes-set-u8-at order 2 b1
+      bytes-set-u8-at order 1 b0
+      bytes-set-u8-at order 0 val
+      (val, order)
+    else if idx == 3 && 3 < n-len then do
+      let
+        b0 = bytes-get-u8-at order 0
+        b1 = bytes-get-u8-at order 1
+        b2 = bytes-get-u8-at order 2
+      bytes-set-u8-at order 3 b2
+      bytes-set-u8-at order 2 b1
+      bytes-set-u8-at order 1 b0
+      bytes-set-u8-at order 0 val
+      (val, order)
+    else do
+      let n = nat-from-i64 idx
+      if n + 1 <= bytes-len order then bytes-copy-range order order 1 0 n else ()
+      bytes-set-u8-at order 0 val
+      (val, order)
+  else (0, order)
+
+-- | Linearly perform one move-to-front lookup and shift on a uniquely owned table.
+mtf-step-lin: Bytes %1 -> I64 -> (U8, Bytes)
+mtf-step-lin order idx = mtf-step-raw order idx
+
+-- | Private raw read of the front byte of an MTF buffer without consuming ownership.
+mtf-front-raw: Bytes -> (U8, Bytes)
+mtf-front-raw mtf =
+  let v = if 0 < bytes-len-i64 mtf then bytes-get-u8-at mtf 0 else 0 in (v, mtf)
+
+-- | Linearly inspect byte 0 of a uniquely owned MTF buffer.
+mtf-front-lin: Bytes %1 -> (U8, Bytes)
+mtf-front-lin mtf = mtf-front-raw mtf
+
+-- | Private raw counter increment on a 32-bit little-endian counter table.
+add-count-raw: Bytes -> I64 -> U32 -> Bytes
+add-count-raw counts byte-idx delta = with (add = WrappingAddU32) in
+  let
+    off = byte-idx << 2
+    cur = load-le32-safe counts off
+  in put-le32-raw counts off (cur + delta)
+
+-- | Linearly add `delta` to counter `byte-idx` in a uniquely owned 256-entry U32 table.
+add-count-lin: Bytes %1 -> I64 -> U32 -> Bytes
+add-count-lin counts byte-idx delta = add-count-raw counts byte-idx delta
+
+-- | Private raw read-and-increment of a 32-bit table entry.
+fetch-inc32-raw: Bytes -> I64 -> (I64, Bytes)
+fetch-inc32-raw tbl idx = with (add = WrappingAddU32) in
+  let
+    off = idx << 2
+    cur = load-le32-safe tbl off
+    tbl1 = put-le32-raw tbl off (cur + 1)
+  in (u32-to-i64 cur, tbl1)
+
+-- | Linearly fetch and increment entry `idx` in a uniquely owned U32 table.
+fetch-inc32-lin: Bytes %1 -> I64 -> (I64, Bytes)
+fetch-inc32-lin tbl idx = fetch-inc32-raw tbl idx
+
+-- | Private raw prefix-sum step replacing `counts[c]` with `sum` and returning `(sum + old, counts)`.
+prefix-step-raw: Bytes -> I64 -> U32 -> (U32, Bytes)
+prefix-step-raw counts c sum = with (add = WrappingAddU32) in
+  let
+    off = c << 2
+    n = load-le32-safe counts off
+    counts1 = put-le32-raw counts off sum
+  in (sum + n, counts1)
+
+-- | Linearly convert entry `c` of a counter table into an exclusive prefix sum.
+prefix-step-lin: Bytes %1 -> I64 -> U32 -> (U32, Bytes)
+prefix-step-lin counts c sum = prefix-step-raw counts c sum
+
+-- | Private raw read of the low byte stored in merged `tt` slot `i`.
+tt-byte-raw: Bytes -> I64 -> (I64, Bytes)
+tt-byte-raw tt i =
+  let
+    off = i << 2
+    b = if 0 <= off && off < bytes-len-i64 tt then u8-to-i64 (bytes-get-u8-at tt off) else 0
+  in (b, tt)
+
+-- | Linearly read the transformed byte at position `i` of the merged Seward `tt` vector.
+tt-byte-lin: Bytes %1 -> I64 -> (I64, Bytes)
+tt-byte-lin tt i = tt-byte-raw tt i
+
+-- | Private raw Seward link write: preserve low byte at `pos`, set upper 24 bits to `succ`.
+tt-set-link-raw: Bytes -> I64 -> U32 -> Bytes
+tt-set-link-raw tt pos succ =
+  let
+    off = pos << 2
+    cur = load-le32-safe tt off
+    merged = (cur & 255) | (succ << 8)
+  in put-le32-raw tt off merged
+
+-- | Linearly attach 24-bit successor link `succ` onto merged `tt` entry `pos`.
+tt-set-link-lin: Bytes %1 -> I64 -> U32 -> Bytes
+tt-set-link-lin tt pos succ = tt-set-link-raw tt pos succ
+
+-- | Private raw read of a 32-bit word from `tt` (merged byte + successor link).
+tt-word-raw: Bytes -> I64 -> (U32, Bytes)
+tt-word-raw tt pos = (load-le32-safe tt (pos << 2), tt)
+
+-- | Linearly read one merged `(succ << 8) | byte` word from `tt`.
+tt-word-lin: Bytes %1 -> I64 -> (U32, Bytes)
+tt-word-lin tt pos = tt-word-raw tt pos
+
+-- | Private raw slice-by-8 CRC table derivation step.
+crc-slice-step-raw: Bytes -> I64 -> Bytes
+crc-slice-step-raw tab off = with (sub = WrappingSubI64) in
+  if 1024 <= off then
+    let
+      prev = load-le32-safe tab (off - 1024)
+      idx = u32-to-i64 (prev >> 24) << 2
+      t0 = load-le32-safe tab idx
+      val = t0 ^ (prev << 8)
+    in put-le32-raw tab off val
+  else tab
+
+-- | Linearly derive one MSB-first Slice-by-8 CRC-32 entry.
+crc-slice-step-lin: Bytes %1 -> I64 -> Bytes
+crc-slice-step-lin tab off = crc-slice-step-raw tab off
+
+-- | Convert a non-negative I64 to Nat, clamping negatives to 0.
+i64-to-nat: I64 -> Nat
+i64-to-nat x = if 0 <= x then nat-from-i64 x else 0
+
+-- | Private raw buffer growth preserving the first `len` bytes.
+grow-raw: Bytes -> I64 -> I64 -> (Bytes, I64)
+grow-raw out len need = with (add = WrappingAddI64) in do
+  let
+    cur = bytes-len-i64 out
+    new-cap = ((cur << 1) + need) + 4096
+    nc-nat = i64-to-nat new-cap
+    bigger = bytes-new nc-nat
+    len-nat = i64-to-nat len
+  if len-nat <= bytes-len out && len-nat <= bytes-len bigger then bytes-copy-range bigger out 0 0 len-nat else ()
+  (bigger, bytes-len-i64 bigger)
+
+-- | Linearly grow a uniquely owned output buffer to hold at least `need` bytes.
+grow-lin: Bytes %1 -> I64 -> I64 -> (Bytes, I64)
+grow-lin out len need = grow-raw out len need
+
+-- | Private raw trim returning the first `len` bytes as an exact buffer.
+trim-raw: Bytes -> I64 -> Bytes
+trim-raw out len =
+  if 0 <= len then
+    if len == bytes-len-i64 out then out
+    else
+      let
+        ln = nat-from-i64 len
+        exact = bytes-new ln
+      in if ln <= bytes-len out && ln <= bytes-len exact then do
+        bytes-copy-range exact out 0 0 ln
+        exact
+      else exact
+  else bytes-new 0
+
+-- | Linearly trim a uniquely owned output buffer to its exact written length.
+trim-lin: Bytes %1 -> I64 -> Bytes
+trim-lin out len = trim-raw out len
+
+-- | Private raw read of a 32-bit word from a Huffman table buffer while keeping ownership.
+tabs-read32-raw: Bytes -> I64 -> (U32, Bytes)
+tabs-read32-raw tabs off = (load-le32-safe tabs off, tabs)
+
+-- | Linearly read a 32-bit word from a uniquely owned Huffman table buffer.
+tabs-read32-lin: Bytes %1 -> I64 -> (U32, Bytes)
+tabs-read32-lin tabs off = tabs-read32-raw tabs off
+
+-- | Private raw copy from `tabs` into a fresh `next` code array without aliasing `tabs`.
+copy-first-codes-raw: Bytes -> I64 -> (Bytes, Bytes)
+copy-first-codes-raw tabs base = with (add = WrappingAddI64) in do
+  let
+    nxt = bytes-new 84
+    si = i64-to-nat (base + 4180)
+  if si + 84 <= bytes-len tabs then bytes-copy-range nxt tabs 0 si 84 else ()
+  (nxt, tabs)
+
+-- | Linearly snapshot the per-length first-code table from `tabs` into a fresh linear buffer.
+copy-first-codes-lin: Bytes %1 -> I64 -> (Bytes, Bytes)
+copy-first-codes-lin tabs base = copy-first-codes-raw tabs base
+
+-- | Private raw discard of a linear buffer.
+drop-bytes-raw: Bytes -> Unit
+drop-bytes-raw b = ()
+
+-- | Linearly consume and release a uniquely owned buffer.
+drop-bytes-lin: Bytes %1 -> Unit
+drop-bytes-lin b = drop-bytes-raw b
+
+-- | Linearly compute the Slice-by-8 block CRC of `out[start, end)` while keeping unique ownership of `out`.
+block-crc-lin: Bytes -> Bytes %1 -> I64 -> I64 -> (U32, Bytes)
+block-crc-lin crc-tab out start end = block-crc-raw crc-tab out start end
+
+-- | Private raw wrapper computing Slice-by-8 CRC over `out[start, end)` and returning `(crc, out)`.
+block-crc-raw: Bytes -> Bytes -> I64 -> I64 -> (U32, Bytes)
+block-crc-raw crc-tab out start end =
+  (block-crc-s8 crc-tab out start end, out)
+
+-- ---------------------------------------------------------------------
+-- Words, bits, and Slice-by-8 MSB-first CRC-32 (0x04C11DB7).
+-- ---------------------------------------------------------------------
+
+-- | Read a byte from an immutable buffer at an I64 offset, or 0 past the end.
+at-i64: Bytes -> I64 -> I64
+at-i64 b i = if 0 <= i && i < bytes-len-i64 b then u8-to-i64 (bytes-get-u8-at b i) else 0
+
+-- | Read a 32-bit word from an immutable buffer at an I64 byte offset, or 0 past the end.
+get32-i64: Bytes -> I64 -> U32
+get32-i64 b off = load-le32-safe b off
+
+-- | Load a big-endian 64-bit bit window starting at bit offset `pos` from 8-byte-padded `src`.
+bit-field: U64 -> U32 -> U32 -> U32
+bit-field raw shift n = with (sub = WrappingSubU32) in
+  let
+    w = swap-bytes-u64 raw
+    s = w << shift
+    k = 64 - n
+  in wrapping-u64-to-u32 (s >> k)
+
+-- | Peek `n` bits (1..32) starting at bit offset `pos` from 8-byte-padded `src`.
+peek-i64: Bytes -> I64 -> U32 -> U32
+peek-i64 src pos n =
+  let byte = pos >> 3 in
+  bit-field (load-le64-safe src byte) (wrapping-i64-to-u32 (pos & 7)) n
+
+-- | Read `n` bits if all `n` bits lie within `total` bits.
+take-bits: Bytes -> I64 -> I64 -> I64 -> Option U32
+take-bits src total pos n = with (add = WrappingAddI64) in
+  if pos + n <= total then Some (peek-i64 src pos (wrapping-i64-to-u32 n)) else None
+
+-- | Build the 8192-byte (8 x 256 x U32) Slice-by-8 MSB-first CRC-32 table linearly.
+build-crc-table: Unit -> Bytes
+build-crc-table u =
+  let
+    t0 = bytes-new 8192
+    t1 = crc-fill-base t0 0
+  in crc-fill-slices t1 1024
+
+-- | Linearly populate slice 0 (256 base entries) of the MSB-first CRC-32 table.
+crc-fill-base: Bytes %1 -> I64 -> Bytes
+crc-fill-base tab i = with (add = WrappingAddI64) in
+  if i < 256 then
+    let
+      c = crc-step8 (wrapping-i64-to-u32 i << 24)
+      tab1 = put-le32-lin tab (i << 2) c
+    in crc-fill-base tab1 (i + 1)
+  else tab
+
+-- | Linearly derive slices 1..7 of the MSB-first CRC-32 table.
+crc-fill-slices: Bytes %1 -> I64 -> Bytes
+crc-fill-slices tab off = with (add = WrappingAddI64) in
+  if off < 8192 then
+    let tab1 = crc-slice-step-lin tab off in
+    crc-fill-slices tab1 (off + 4)
+  else tab
+
+-- | One branch-free shift step of the MSB-first CRC-32 register (polynomial 0x04C11DB7).
+crc-step1: U32 -> U32
+crc-step1 c =
+  let s = wrapping-i32-to-u32 (wrapping-u32-to-i32 c >> 31) in
+  (c << 1) ^ (s & 79764919)
+
+-- | Eight shift steps of the MSB-first CRC-32 register.
+crc-step8: U32 -> U32
+crc-step8 c =
+  let
+    c1 = crc-step1 c
+    c2 = crc-step1 c1
+    c3 = crc-step1 c2
+    c4 = crc-step1 c3
+    c5 = crc-step1 c4
+    c6 = crc-step1 c5
+    c7 = crc-step1 c6
+  in crc-step1 c7
+
+-- | Load one entry from the 8192-byte Slice-by-8 CRC table at `slice-base + byte * 4`.
+crc-tab-load: Bytes -> I64 -> U32 -> U32
+crc-tab-load tab base idx = with (add = WrappingAddI64) in
+  let off = base + (u32-to-i64 (idx & 255) << 2) in
+  load-le32-safe tab off
+
+-- | Compute the MSB-first CRC-32 of `out[start, end)` using Slice-by-8 with `swap-bytes-u32`.
+block-crc-s8: Bytes -> Bytes -> I64 -> I64 -> U32
+block-crc-s8 tab out start end =
+  bit-not (crc-loop8 tab out start end (bit-not 0))
+
+-- | Process eight bytes per step through the Slice-by-8 table, then finish the tail.
+crc-loop8: Bytes -> Bytes -> I64 -> I64 -> U32 -> U32
+crc-loop8 tab out i end crc = with (add = WrappingAddI64) in
+  if 0 <= i && i + 8 <= end then
+    let
+      w0 = swap-bytes-u32 (load-le32-safe out i)
+      w1 = swap-bytes-u32 (load-le32-safe out (i + 4))
+      c0 = crc ^ w0
+      a = crc-tab-load tab 7168 (c0 >> 24) ^ crc-tab-load tab 6144 (c0 >> 16)
+      b = crc-tab-load tab 5120 (c0 >> 8)  ^ crc-tab-load tab 4096 c0
+      c = crc-tab-load tab 3072 (w1 >> 24) ^ crc-tab-load tab 2048 (w1 >> 16)
+      d = crc-tab-load tab 1024 (w1 >> 8)  ^ crc-tab-load tab 0 w1
+      next-crc = (a ^ b) ^ (c ^ d)
+    in crc-loop8 tab out (i + 8) end next-crc
+  else crc-loop1 tab out i end crc
+
+-- | Process remaining 0..7 tail bytes through slice 0.
+crc-loop1: Bytes -> Bytes -> I64 -> I64 -> U32 -> U32
+crc-loop1 tab out i end crc = with (add = WrappingAddI64) in
+  if 0 <= i && i < end && i < bytes-len-i64 out then
+    let
+      b = u8-to-u32 (bytes-get-u8-at out i)
+      idx = (crc >> 24) ^ b
+      next-crc = crc-tab-load tab 0 idx ^ (crc << 8)
+    in crc-loop1 tab out (i + 1) end next-crc
+  else crc
+
+-- ---------------------------------------------------------------------
+-- Streams and blocks.
+-- ---------------------------------------------------------------------
+
+-- | Decompress a complete input of one or more concatenated bzip2 streams.
+bzip2-decompress: Bytes -> Result Bzip2Error Bytes
+bzip2-decompress input =
+  let in-len = bytes-len input in
+  if in-len == 0 then Err Bzip2Truncated
+  else
+    let
+      src0 = bytes-new (in-len + 8)
+      src = copy-range-lin src0 input 0 0 in-len
+      crc-tab = build-crc-table ()
+      init-cap = 4 * in-len + 64
+      out0 = bytes-new init-cap
+      out-cap = bytes-len-i64 out0
+      size-i64 = bytes-len-i64 input
+    in streams crc-tab src size-i64 0 out0 out-cap 0
+
+-- | Decode the stream at a byte offset, then any concatenated stream following it.
+streams: Bytes -> Bytes -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> Result Bzip2Error Bytes
+streams crc-tab src size byte out out-cap out-len =
+  with (add = WrappingAddI64) in with (sub = WrappingSubI64) in with (mul = WrappingMulI64) in
+  if byte >= size then Ok (trim-lin out out-len)
+  else if not (at-i64 src byte == 66 && at-i64 src (byte + 1) == 90 && at-i64 src (byte + 2) == 104) then do
+    drop-bytes-lin out
+    Err Bzip2BadHeader
+  else
+    let level = at-i64 src (byte + 3) in
+    if level < 49 || level > 57 then do
+      drop-bytes-lin out
+      Err Bzip2BadHeader
+    else
+      let
+        blk-mult = level - 48
+        limit = 100000 * blk-mult
+        tt-bytes = i64-to-nat (limit << 2)
+        tt0 = bytes-new tt-bytes
+        total = size << 3
+        start-pos = (byte + 4) << 3
+      in blocks crc-tab src total start-pos limit tt0 0 out out-cap out-len
+
+-- | A decoded block result preserving linear ownership of both `tt` and `out`.
+data Decoded
+  -- | Unique `tt`, unique `out`, `out-cap`, `out-len`, next bit position, and block CRC.
+  | Decoded: Bytes -> Bytes -> I64 -> I64 -> I64 -> U32 -> Decoded
+
+-- | Decode blocks until the end-of-stream marker, folding each block CRC into the stream CRC.
+blocks: Bytes -> Bytes -> I64 -> I64 -> I64 -> Bytes %1 -> U32 -> Bytes %1 -> I64 -> I64 -> Result Bzip2Error Bytes
+blocks crc-tab src total pos limit tt combined out out-cap out-len = with (add = WrappingAddI64) in
+  case (take-bits src total pos 24, take-bits src total (pos + 24) 24) of
+    (Some hi, Some lo) ->
+      if hi == 1536581 && lo == 3690640 then
+        case take-bits src total (pos + 48) 32 of
+          None -> do
+            drop-bytes-lin tt
+            drop-bytes-lin out
+            Err Bzip2Truncated
+          Some crc -> do
+            drop-bytes-lin tt
+            if crc == combined then
+              let next-byte = (pos + 87) >> 3 in
+              streams crc-tab src (total >> 3) next-byte out out-cap out-len
+              else do
+                drop-bytes-lin out
+                Err Bzip2ChecksumMismatch
+      else if hi == 3227993 && lo == 2511705 then
+        case decode-block crc-tab src total (pos + 48) limit tt out out-cap out-len of
+          Err error -> Err error
+          Ok (Decoded tt1 out1 cap1 len1 after crc) ->
+            let next-comb = rotate-left combined 1 ^ crc in
+            blocks crc-tab src total after limit tt1 next-comb out1 cap1 len1
+      else do
+        drop-bytes-lin tt
+        drop-bytes-lin out
+        Err (Bzip2BadBlock (i64-to-nat pos))
+    other -> do
+      drop-bytes-lin tt
+      drop-bytes-lin out
+      Err Bzip2Truncated
+
+-- | Decode one block after its 48-bit magic: CRC, randomized flag, origin pointer, symbol map, tables and data.
+decode-block: Bytes -> Bytes -> I64 -> I64 -> I64 -> Bytes %1 -> Bytes %1 -> I64 -> I64 -> Result Bzip2Error Decoded
+decode-block crc-tab src total pos limit tt out out-cap out-len = with (add = WrappingAddI64) in
+  case (take-bits src total pos 32, take-bits src total (pos + 32) 1, take-bits src total (pos + 33) 24) of
+    (Some crc, Some randomized, Some origin) ->
+      if randomized == 1 then do
+        drop-bytes-lin tt
+        drop-bytes-lin out
+        Err (Bzip2BadBlock (i64-to-nat (pos + 32)))
+      else case take-bits src total (pos + 57) 16 of
+        None -> do
+          drop-bytes-lin tt
+          drop-bytes-lin out
+          Err Bzip2Truncated
+        Some ranges ->
+          let mtf0 = bytes-new 256 in
+          case symbol-map src total ranges 0 (pos + 73) mtf0 0 of
+            Err error -> do
+              drop-bytes-lin tt
+              drop-bytes-lin out
+              Err error
+            Ok (mtf1, used, after) ->
+              if used == 0 then do
+                drop-bytes-lin mtf1
+                drop-bytes-lin tt
+                drop-bytes-lin out
+                Err (Bzip2BadBlock (i64-to-nat (pos + 57)))
+              else tables crc-tab src total after mtf1 used (u32-to-i64 origin) crc limit tt out out-cap out-len
+    other -> do
+      drop-bytes-lin tt
+      drop-bytes-lin out
+      Err Bzip2Truncated
+
+-- | Collect the bytes in use into the linear MTF table (16 range bits + 16 member bits each).
+symbol-map: Bytes -> I64 -> U32 -> I64 -> I64 -> Bytes %1 -> I64 -> Result Bzip2Error (Bytes, I64, I64)
+symbol-map src total ranges r pos mtf used =
+  with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  if r >= 16 then Ok (mtf, used, pos)
+  else
+    let shift = wrapping-i64-to-u32 (15 - r) in
+    if ((ranges >> shift) & 1) == 1 then
+      case take-bits src total pos 16 of
+        None -> do
+          drop-bytes-lin mtf
+          Err Bzip2Truncated
+        Some mask ->
+          case members mask r 0 mtf used of
+            (mtf1, used1) -> symbol-map src total ranges (r + 1) (pos + 16) mtf1 used1
+    else symbol-map src total ranges (r + 1) pos mtf used
+
+-- | Append present symbols in range `r` linearly into `mtf`.
+members: U32 -> I64 -> I64 -> Bytes %1 -> I64 -> (Bytes, I64)
+members mask r b mtf used =
+  with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  if b >= 16 then (mtf, used)
+  else
+    let shift = wrapping-i64-to-u32 (15 - b) in
+    if ((mask >> shift) & 1) == 1 then
+      let
+        sym = wrapping-i64-to-u8 ((r << 4) + b)
+        mtf1 = put-u8-lin mtf used sym
+      in members mask r (b + 1) mtf1 (used + 1)
+    else members mask r (b + 1) mtf used
+
+-- ---------------------------------------------------------------------
+-- Canonical Huffman table construction (all buffers `%1` linear).
+-- ---------------------------------------------------------------------
+
+-- | Byte size of one Huffman table region: 1024-entry fast table (4096B) + limits/first/offset (252B) + perm (1032B).
+table-size: I64
+table-size = 5380
+
+-- | Read table count, selectors, and canonical code tables, then decode block symbols and invert BWT.
+tables: Bytes -> Bytes -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> U32 -> I64 -> Bytes %1 -> Bytes %1 -> I64 -> I64 -> Result Bzip2Error Decoded
+tables crc-tab src total pos mtf used origin crc limit tt out out-cap out-len =
+  with (add = WrappingAddI64) in with (mul = WrappingMulI64) in
+  case (take-bits src total pos 3, take-bits src total (pos + 3) 15) of
+    (Some groups-u, Some count-u) ->
+      let
+        groups = u32-to-i64 groups-u
+        count = u32-to-i64 count-u
+      in if groups < 2 || groups > 6 || count == 0 then do
+        drop-bytes-lin mtf
+        drop-bytes-lin tt
+        drop-bytes-lin out
+        Err (Bzip2BadBlock (i64-to-nat pos))
+      else
+        let
+          order0 = bytes-from-u8s [0, 1, 2, 3, 4, 5]
+          sels0 = bytes-new (i64-to-nat count)
+        in case selectors src total (pos + 18) groups sels0 count order0 0 of
+          Err error -> do
+            drop-bytes-lin mtf
+            drop-bytes-lin tt
+            drop-bytes-lin out
+            Err error
+          Ok (sels, after) ->
+            let
+              tabs-bytes = i64-to-nat (groups * table-size)
+              tabs0 = bytes-new tabs-bytes
+            in case code-tables src total after (used + 2) tabs0 0 groups of
+              Err error -> do
+                drop-bytes-lin mtf
+                drop-bytes-lin tt
+                drop-bytes-lin out
+                Err error
+              Ok (tabs, start) ->
+                let
+                  counts0 = bytes-new 1024
+                  first-base = table-size * at-i64 sels 0
+                in case symbols src total tabs sels count mtf tt counts0 (used + 1) limit start 0 0 0 50 first-base 0 0 0 of
+                  Err error -> do
+                    drop-bytes-lin out
+                    Err error
+                  Ok (tt1, counts1, size, next) ->
+                    if origin >= size then do
+                      drop-bytes-lin tt1
+                      drop-bytes-lin counts1
+                      drop-bytes-lin out
+                      Err (Bzip2BadBlock (i64-to-nat pos))
+                    else finish crc-tab tt1 counts1 size origin crc next out out-cap out-len
+    other -> do
+      drop-bytes-lin mtf
+      drop-bytes-lin tt
+      drop-bytes-lin out
+      Err Bzip2Truncated
+
+-- | Read move-to-front coded unary selectors linearly into `sels`.
+selectors: Bytes -> I64 -> I64 -> I64 -> Bytes %1 -> I64 -> Bytes %1 -> I64 -> Result Bzip2Error (Bytes, I64)
+selectors src total pos groups sels sels-len order i = with (add = WrappingAddI64) in
+  if i >= sels-len then do
+    drop-bytes-lin order
+    Ok (sels, pos)
+  else case unary src total pos 0 groups of
+    None -> do
+      drop-bytes-lin sels
+      drop-bytes-lin order
+      Err (Bzip2BadBlock (i64-to-nat pos))
+    Some (idx, next) ->
+      case mtf-step-lin order idx of
+        (val, order1) ->
+          let sels1 = put-u8-lin sels i val in
+          selectors src total next groups sels1 sels-len order1 (i + 1)
+
+-- | Count consecutive 1-bits before a 0-bit up to `limit`.
+unary: Bytes -> I64 -> I64 -> I64 -> I64 -> Option (I64, I64)
+unary src total pos n limit = with (add = WrappingAddI64) in
+  if n >= limit || pos >= total then None
+  else if peek-i64 src pos 1 == 0 then Some (n, pos + 1)
+  else unary src total (pos + 1) (n + 1) limit
+
+-- | Read and index all Huffman code tables linearly into `tabs`.
+code-tables: Bytes -> I64 -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> Result Bzip2Error (Bytes, I64)
+code-tables src total pos alphabet tabs g groups =
+  with (add = WrappingAddI64) in with (mul = WrappingMulI64) in
+  if g >= groups then Ok (tabs, pos)
+  else case take-bits src total pos 5 of
+    None -> do
+      drop-bytes-lin tabs
+      Err Bzip2Truncated
+    Some start ->
+      let lengths0 = bytes-new (i64-to-nat alphabet) in
+      case code-lengths src total (pos + 5) (u32-to-i64 start) lengths0 alphabet 0 of
+        Err error -> do
+          drop-bytes-lin tabs
+          Err error
+        Ok (lengths, next) ->
+          case build-table tabs (g * table-size) lengths alphabet of
+            (ok, tabs1) ->
+              if ok then code-tables src total next alphabet tabs1 (g + 1) groups
+              else do
+                drop-bytes-lin tabs1
+                Err (Bzip2BadBlock (i64-to-nat pos))
+
+-- | Delta-decode one table's code lengths linearly into `lengths`.
+code-lengths: Bytes -> I64 -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> Result Bzip2Error (Bytes, I64)
+code-lengths src total pos current lengths alpha i =
+  with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  if i >= alpha then Ok (lengths, pos)
+  else if current < 1 || current > 20 then do
+    drop-bytes-lin lengths
+    Err (Bzip2BadBlock (i64-to-nat pos))
+  else if pos + 2 > total then do
+    drop-bytes-lin lengths
+    Err Bzip2Truncated
+  else
+    let pair = peek-i64 src pos 2 in
+    if pair < 2 then
+      let lengths1 = put-u8-lin lengths i (wrapping-i64-to-u8 current) in
+      code-lengths src total (pos + 1) current lengths1 alpha (i + 1)
+    else
+      let next-cur = if pair == 2 then current + 1 else (if current > 0 then current - 1 else 0) in
+      code-lengths src total (pos + 2) next-cur lengths alpha i
+
+-- | Build one canonical Huffman table and 1024-entry direct table linearly inside `tabs`.
+build-table: Bytes %1 -> I64 -> Bytes -> I64 -> (Bool, Bytes)
+build-table tabs base lengths alpha =
+  let
+    counts0 = bytes-new 84
+    counts = count-lengths lengths alpha counts0 0
+  in case assign-ranges tabs base counts 1 0 0 of
+    (ok, tabs1) ->
+      if not ok then (False, tabs1)
+      else
+        case copy-first-codes-lin tabs1 base of
+          (next0, tabs2) ->
+            let tabs3 = place-symbols tabs2 base lengths alpha next0 0 in
+            (True, tabs3)
+
+-- | Count occurrences of each code length linearly.
+count-lengths: Bytes -> I64 -> Bytes %1 -> I64 -> Bytes
+count-lengths lengths alpha counts i = with (add = WrappingAddI64) in
+  if i >= alpha then counts
+  else
+    let
+      l = at-i64 lengths i
+      counts1 = add-count-lin counts l 1
+    in count-lengths lengths alpha counts1 (i + 1)
+
+-- | Assign canonical first codes, exclusive limits, and permutation offsets linearly.
+assign-ranges: Bytes %1 -> I64 -> Bytes -> I64 -> U32 -> U32 -> (Bool, Bytes)
+assign-ranges tabs base counts l code offset =
+  with (add64 = WrappingAddI64) in with (addu = WrappingAddU32) in
+  if l > 20 then (True, tabs)
+  else
+    let
+      n = get32-i64 counts (l << 2)
+      lim = code + n
+      max-codes = 1 << wrapping-i64-to-u32 l
+    in if lim > max-codes then (False, tabs)
+    else
+      let
+        l4 = l << 2
+        tabs1 = put-le32-lin tabs ((base + 4180) + l4) code
+        tabs2 = put-le32-lin tabs1 ((base + 4096) + l4) lim
+        tabs3 = put-le32-lin tabs2 ((base + 4264) + l4) offset
+      in assign-ranges tabs3 base counts (l + 1) (lim << 1) (offset + n)
+
+-- | Place every symbol into the permutation table and 1024-entry direct table linearly.
+place-symbols: Bytes %1 -> I64 -> Bytes -> I64 -> Bytes %1 -> I64 -> Bytes
+place-symbols tabs base lengths alpha next s =
+  with (add64 = WrappingAddI64) in with (sub64 = WrappingSubI64) in with (addu = WrappingAddU32) in with (subu = WrappingSubU32) in
+  if s >= alpha then do
+    drop-bytes-lin next
+    tabs
+  else
+    let l = at-i64 lengths s in
+    case fetch-inc32-lin next l of
+      (code-i, next1) ->
+        let l4 = l << 2 in
+        case tabs-read32-lin tabs ((base + 4264) + l4) of
+          (off-u, tabs1) ->
+            case tabs-read32-lin tabs1 ((base + 4180) + l4) of
+              (first-u, tabs2) ->
+                let
+                  code-u = wrapping-i64-to-u32 code-i
+                  slot = off-u + (code-u - first-u)
+                  tabs3 = put-le32-lin tabs2 ((base + 4348) + (u32-to-i64 slot << 2)) (wrapping-i64-to-u32 s)
+                  tabs4 = if l <= 10 then
+                            let
+                              sh = wrapping-i64-to-u32 (10 - l)
+                              cnt = u32-to-i64 (1 << sh)
+                              start-idx = u32-to-i64 (code-u << sh)
+                              packed = (wrapping-i64-to-u32 s << 5) | wrapping-i64-to-u32 l
+                            in fill-fast tabs3 base start-idx cnt packed
+                          else tabs3
+                in place-symbols tabs4 base lengths alpha next1 (s + 1)
+
+-- | Fill `n` direct-table slots linearly with `v`.
+fill-fast: Bytes %1 -> I64 -> I64 -> I64 -> U32 -> Bytes
+fill-fast tabs base i n v =
+  with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  if n <= 0 then tabs
+  else
+    let tabs1 = put-le32-lin tabs (base + (i << 2)) v in
+    fill-fast tabs1 base (i + 1) (n - 1) v
+
+-- ---------------------------------------------------------------------
+-- Hot Huffman + zero-run + MTF symbol decoder (64-bit MSB bit-buffer).
+-- ---------------------------------------------------------------------
+
+-- | Decode a long canonical code (11..20 bits) from a 20-bit right-aligned window.
+long-code: Bytes -> I64 -> U32 -> I64 -> U32
+long-code tabs base window l =
+  with (add64 = WrappingAddI64) in with (sub64 = WrappingSubI64) in with (addu = WrappingAddU32) in with (subu = WrappingSubU32) in
+  if l > 20 then 0
+  else
+    let
+      sh = wrapping-i64-to-u32 (20 - l)
+      code = window >> sh
+      l4 = l << 2
+      lim = get32-i64 tabs ((base + 4096) + l4)
+    in if code < lim then
+      let
+        off = get32-i64 tabs ((base + 4264) + l4)
+        first = get32-i64 tabs ((base + 4180) + l4)
+        slot = off + (code - first)
+        sym = get32-i64 tabs ((base + 4348) + (u32-to-i64 slot << 2))
+      in (sym << 5) | wrapping-i64-to-u32 l
+    else long-code tabs base window (l + 1)
+
+-- | Decode one symbol from the top 20 bits of the 64-bit MSB register `buf`.
+decode-symbol-buf: Bytes -> I64 -> U64 -> U32
+decode-symbol-buf tabs base buf = with (add = WrappingAddI64) in
+  let
+    top10 = u64-to-i64-masked (buf >> 54)
+    direct = get32-i64 tabs (base + (top10 << 2))
+  in if direct /= 0 then direct
+  else long-code tabs base (wrapping-u64-to-u32 (buf >> 44)) 11
+
+-- | Convert a small U64 (< 2^63) to I64 without overflow.
+u64-to-i64-masked: U64 -> I64
+u64-to-i64-masked w = wrapping-u64-to-i64 w
+
+-- | Refill the 64-bit MSB bit-buffer from `src` at bit offset `pos`, yielding 57..64 valid bits.
+refill-msb: Bytes -> I64 -> (U64, I64)
+refill-msb src pos = with (sub = WrappingSubI64) in
+  let
+    bidx = pos >> 3
+    boff = pos & 7
+    raw = swap-bytes-u64 (load-le64-safe src bidx)
+  in (raw << wrapping-i64-to-u32 boff, 64 - boff)
+
+-- | Linearly write `n` copies of 32-bit word `w` into `tt` starting at element `start` using doubling memmoves.
+fill-tt-run-lin: Bytes %1 -> I64 -> I64 -> U32 -> Bytes
+fill-tt-run-lin tt start n w =
+  if n <= 0 then tt
+  else
+    let
+      byte-start = start << 2
+      tt1 = put-le32-lin tt byte-start w
+    in double-bytes-lin tt1 byte-start 4 (n << 2)
+
+-- | Linearly double a filled byte span `[i, i + done)` until `total-bytes` are filled.
+double-bytes-lin: Bytes %1 -> I64 -> I64 -> I64 -> Bytes
+double-bytes-lin b i done total-bytes =
+  with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  if done >= total-bytes then b
+  else
+    let
+      rem = total-bytes - done
+      step = if done <= rem then done else rem
+      di = i64-to-nat (i + done)
+      si = i64-to-nat i
+      sn = i64-to-nat step
+      b1 = copy-self-lin b di si sn
+    in double-bytes-lin b1 i (done + step) total-bytes
+
+-- | Hot symbol decoding loop: 64-bit MSB bit-buffer, unboxed zero-run accumulators, linear `mtf`/`tt`/`counts`.
+symbols: Bytes -> I64 -> Bytes -> Bytes -> I64 -> Bytes %1 -> Bytes %1 -> Bytes %1 -> I64 -> I64 -> I64 -> U64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Result Bzip2Error (Bytes, Bytes, I64, I64)
+symbols src total tabs sels sels-len mtf tt counts eob limit pos buf nbits group left base size run-len run-weight =
+  with (add = WrappingAddI64) in with (mul = WrappingMulI64) in
+  if left == 0 then
+    let ng = group + 1 in
+    if ng >= sels-len then do
+      drop-bytes-lin mtf
+      drop-bytes-lin tt
+      drop-bytes-lin counts
+      Err (Bzip2BadBlock (i64-to-nat pos))
+    else
+      let next-base = table-size * at-i64 sels ng in
+      symbols src total tabs sels sels-len mtf tt counts eob limit pos buf nbits ng 50 next-base size run-len run-weight
+  else if nbits < 20 then
+    case refill-msb src pos of
+      (buf1, nbits1) ->
+        symbols-step src total tabs sels sels-len mtf tt counts eob limit pos buf1 nbits1 group left base size run-len run-weight
+  else
+    symbols-step src total tabs sels sels-len mtf tt counts eob limit pos buf nbits group left base size run-len run-weight
+
+-- | Decode one symbol from the refilled 64-bit register `buf` and update zero-runs / MTF / `tt` / `counts`.
+symbols-step: Bytes -> I64 -> Bytes -> Bytes -> I64 -> Bytes %1 -> Bytes %1 -> Bytes %1 -> I64 -> I64 -> I64 -> U64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Result Bzip2Error (Bytes, Bytes, I64, I64)
+symbols-step src total tabs sels sels-len mtf tt counts eob limit pos buf nbits group left base size run-len run-weight =
+  with (add = WrappingAddI64) in with (sub = WrappingSubI64) in with (mul = WrappingMulI64) in
+  let
+    code = decode-symbol-buf tabs base buf
+    l = u32-to-i64 (code & 31)
+  in if l == 0 then do
+    drop-bytes-lin mtf
+    drop-bytes-lin tt
+    drop-bytes-lin counts
+    Err (Bzip2BadBlock (i64-to-nat pos))
+  else if pos + l > total then do
+    drop-bytes-lin mtf
+    drop-bytes-lin tt
+    drop-bytes-lin counts
+    Err Bzip2Truncated
+  else
+    let
+      sym = u32-to-i64 (code >> 5)
+      next-pos = pos + l
+      next-buf = buf << wrapping-i64-to-u32 l
+      next-nbits = nbits - l
+      next-left = left - 1
+    in if sym <= 1 then
+      if run-weight == 0 then
+        symbols src total tabs sels sels-len mtf tt counts eob limit next-pos next-buf next-nbits group next-left base size (sym + 1) 2
+      else if run-len > limit then do
+        drop-bytes-lin mtf
+        drop-bytes-lin tt
+        drop-bytes-lin counts
+        Err (Bzip2BadBlock (i64-to-nat pos))
+      else
+        let add-len = (sym + 1) * run-weight in
+        symbols src total tabs sels sels-len mtf tt counts eob limit next-pos next-buf next-nbits group next-left base size (run-len + add-len) (run-weight << 1)
+    else if run-len > 0 then
+      let new-size = size + run-len in
+      if new-size > limit then do
+        drop-bytes-lin mtf
+        drop-bytes-lin tt
+        drop-bytes-lin counts
+        Err (Bzip2BadBlock (i64-to-nat pos))
+      else
+        case mtf-front-lin mtf of
+          (front-b, mtf1) ->
+            let
+              counts1 = add-count-lin counts (u8-to-i64 front-b) (wrapping-i64-to-u32 run-len)
+              tt1 = fill-tt-run-lin tt size run-len (u8-to-u32 front-b)
+            in if sym >= eob then do
+              drop-bytes-lin mtf1
+              Ok (tt1, counts1, new-size, next-pos)
+            else if new-size >= limit then do
+              drop-bytes-lin mtf1
+              drop-bytes-lin tt1
+              drop-bytes-lin counts1
+              Err (Bzip2BadBlock (i64-to-nat pos))
+            else
+              case mtf-step-lin mtf1 (sym - 1) of
+                (val, mtf2) ->
+                  let
+                    tt2 = put-le32-lin tt1 (new-size << 2) (u8-to-u32 val)
+                    counts2 = add-count-lin counts1 (u8-to-i64 val) 1
+                  in symbols src total tabs sels sels-len mtf2 tt2 counts2 eob limit next-pos next-buf next-nbits group next-left base (new-size + 1) 0 0
+    else if sym >= eob then do
+      drop-bytes-lin mtf
+      Ok (tt, counts, size, next-pos)
+    else if size >= limit then do
+      drop-bytes-lin mtf
+      drop-bytes-lin tt
+      drop-bytes-lin counts
+      Err (Bzip2BadBlock (i64-to-nat pos))
+    else
+      case mtf-step-lin mtf (sym - 1) of
+        (val, mtf1) ->
+          let
+            tt1 = put-le32-lin tt (size << 2) (u8-to-u32 val)
+            counts1 = add-count-lin counts (u8-to-i64 val) 1
+          in symbols src total tabs sels sels-len mtf1 tt1 counts1 eob limit next-pos next-buf next-nbits group next-left base (size + 1) 0 0
+
+-- ---------------------------------------------------------------------
+-- Merged Seward BWT inverse transform and RLE1 decoding (`%1` linear).
+-- ---------------------------------------------------------------------
+
+-- | Compute prefix sums, build merged Seward `tt` links, run RLE1 into `out`, and verify block CRC.
+finish: Bytes -> Bytes %1 -> Bytes %1 -> I64 -> I64 -> U32 -> I64 -> Bytes %1 -> I64 -> I64 -> Result Bzip2Error Decoded
+finish crc-tab tt counts size origin crc next out out-cap out-len =
+  let
+    starts = prefix-sums counts 0 0
+    tt1 = link-seward tt starts size 0
+  in case tt-word-lin tt1 origin of
+    (origin-word, tt2) ->
+      let t0 = u32-to-i64 (origin-word >> 8) in
+      case rle-fresh tt2 t0 size out out-cap out-len of
+        (tt3, out1, cap1, end1) ->
+          case block-crc-lin crc-tab out1 out-len end1 of
+            (actual-crc, out2) ->
+              if actual-crc == crc then Ok (Decoded tt3 out2 cap1 end1 next crc)
+              else do
+                drop-bytes-lin tt3
+                drop-bytes-lin out2
+                Err Bzip2ChecksumMismatch
+
+-- | Linearly convert 256 byte counts into exclusive prefix sums.
+prefix-sums: Bytes %1 -> I64 -> U32 -> Bytes
+prefix-sums counts c sum = with (add = WrappingAddI64) in
+  if c >= 256 then counts
+  else case prefix-step-lin counts c sum of
+    (next-sum, counts1) -> prefix-sums counts1 (c + 1) next-sum
+
+-- | Linearly populate merged Seward links: `tt[starts[c]++] |= (i << 8)` for `i = 0..size-1`.
+link-seward: Bytes %1 -> Bytes %1 -> I64 -> I64 -> Bytes
+link-seward tt starts size i = with (add = WrappingAddI64) in
+  if i >= size then do
+    drop-bytes-lin starts
+    tt
+  else
+    case tt-byte-lin tt i of
+      (c, tt1) ->
+        case fetch-inc32-lin starts c of
+          (pos, starts1) ->
+            let tt2 = tt-set-link-lin tt1 pos (wrapping-i64-to-u32 i) in
+            link-seward tt2 starts1 size (i + 1)
+
+-- | RLE1 state: no preceding run byte; one single `tt` read fetches both byte and successor link.
+rle-fresh: Bytes %1 -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> (Bytes, Bytes, I64, I64)
+rle-fresh tt t left out cap len =
+  with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  if left <= 0 then (tt, out, cap, len)
+  else
+    case tt-word-lin tt t of
+      (w, tt1) ->
+        let
+          b = wrapping-u32-to-u8 w
+          after = u32-to-i64 (w >> 8)
+        in case emit-lin out cap len b of
+          (out1, cap1) -> rle-same tt1 after (left - 1) out1 cap1 (len + 1) b 1
+
+-- | RLE1 state: last `k` bytes (1..3) equaled `prev`; a fourth switches to `rle-count`.
+rle-same: Bytes %1 -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> U8 -> I64 -> (Bytes, Bytes, I64, I64)
+rle-same tt t left out cap len prev k =
+  with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  if left <= 0 then (tt, out, cap, len)
+  else
+    case tt-word-lin tt t of
+      (w, tt1) ->
+        let
+          b = wrapping-u32-to-u8 w
+          after = u32-to-i64 (w >> 8)
+        in case emit-lin out cap len b of
+          (out1, cap1) ->
+            let
+              len1 = len + 1
+              left1 = left - 1
+            in if b /= prev then rle-same tt1 after left1 out1 cap1 len1 b 1
+            else if k == 3 then rle-count tt1 after left1 out1 cap1 len1 b
+            else rle-same tt1 after left1 out1 cap1 len1 b (k + 1)
+
+-- | RLE1 state: four equal bytes seen; this byte repeats `prev` that many additional times.
+rle-count: Bytes %1 -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> U8 -> (Bytes, Bytes, I64, I64)
+rle-count tt t left out cap len prev =
+  with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+  if left <= 0 then (tt, out, cap, len)
+  else
+    case tt-word-lin tt t of
+      (w, tt1) ->
+        let
+          n = u8-to-i64 (wrapping-u32-to-u8 w)
+          after = u32-to-i64 (w >> 8)
+        in case emit-run-lin out cap len prev n of
+          (out1, cap1) -> rle-fresh tt1 after (left - 1) out1 cap1 (len + n)
+
+-- | Linearly append one byte to `out`, growing the buffer when full.
+emit-lin: Bytes %1 -> I64 -> I64 -> U8 -> (Bytes, I64)
+emit-lin out cap len v = with (add = WrappingAddI64) in
+  if len < cap then (put-u8-lin out len v, cap)
+  else case grow-lin out len (len + 1) of
+    (out1, cap1) -> (put-u8-lin out1 len v, cap1)
+
+-- | Linearly append `n` copies of byte `v` to `out`, growing once if needed and filling by doubling memmoves.
+emit-run-lin: Bytes %1 -> I64 -> I64 -> U8 -> I64 -> (Bytes, I64)
+emit-run-lin out cap len v n = with (add = WrappingAddI64) in
+  if n <= 0 then (out, cap)
+  else
+    let need = len + n in
+    if need > cap then
+      case grow-lin out len need of
+        (out1, cap1) ->
+          let out2 = put-u8-lin out1 len v in
+          (double-bytes-lin out2 len 1 n, cap1)
+    else
+      let out1 = put-u8-lin out len v in
+      (double-bytes-lin out1 len 1 n, cap)

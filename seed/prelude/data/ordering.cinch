@@ -1,0 +1,28 @@
+-- Data.Ordering: the three-way comparison result.
+--
+-- Module scheme (design/base-library.md): the type's home carries its
+-- instance family (the parked-instance deviation of D159 is over).
+
+import algebra/semigroup
+import algebra/monoid
+
+export Ordering, LT, EQ, GT
+
+
+data Ordering
+  | LT: Ordering
+  | EQ: Ordering
+  | GT: Ordering
+
+-- Lexicographic composition of comparisons: `compare x y <> compare
+-- y z` gives `compare x z` when the first is not EQ (moved from
+-- Algebra.Semigroup at the prelude split).
+instance Semigroup_Ordering: Semigroup Ordering
+  (<>) x y = case x of
+    LT -> LT
+    EQ -> y
+    GT -> GT
+
+-- `EQ` is the identity (moved from Algebra.Monoid).
+instance Monoid_Ordering: Monoid Ordering
+  mempty = EQ

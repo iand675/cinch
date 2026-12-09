@@ -1,0 +1,33 @@
+-- | Pseudorandom sources seeded from the operating system: the effectful entry to Data.Rand.
+--
+-- Each call draws fresh seed material from Effect.Random's entropy source (128 bits for PCG, 256 for ChaCha8),
+-- so two sources made this way are independent and unpredictable; drawing from them is then pure and
+-- replayable (keep the source, or its encoding, to replay). Use a ChaCha8 source when outputs must also be
+-- hard to predict from earlier outputs.
+
+import data/bytes
+import data/bytes/word
+import data/chacha8
+import data/machine
+import data/rand
+import data/result
+import effect/random
+
+export random-pcg, random-chacha8
+
+-- | Read the first little-endian 64-bit word (bytes 0..7) from a buffer, or zero if shorter.
+word0: Bytes -> U64
+word0 b = if 8 <= bytes-len-i64 b then bytes-read-le64 b 0 else 0
+
+-- | Read the second little-endian 64-bit word (bytes 8..15) from a buffer, or zero if shorter.
+word1: Bytes -> U64
+word1 b = if 16 <= bytes-len-i64 b then bytes-read-le64 b 8 else 0
+
+-- | A PCG generator seeded with 128 bits of operating-system entropy.
+random-pcg: forall r. (io: Io r) => [IO r] Pcg
+random-pcg u = let b = random-bytes 16 in pcg-new (word0 b) (word1 b)
+
+-- | A ChaCha8 generator seeded with 256 bits of operating-system entropy (the seed always has the required
+-- 32 bytes, so the result is Ok whenever the entropy source answers).
+random-chacha8: forall r. (io: Io r) => [IO r] Result ChaCha8Error ChaCha8
+random-chacha8 u = chacha8-new (random-bytes 32)

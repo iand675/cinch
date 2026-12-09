@@ -1,0 +1,53 @@
+-- | Inspectable SHA-3 and SHAKE hashing sinks and bounded reader-to-digest copying.
+-- The immutable digest state is the sink handle. Writes accept every byte and
+-- never retain input buffers. Copying returns the advanced reader and the last
+-- valid digest on failure, and never closes a borrowed source. Extendable-output
+-- readers adapt to the generic reader protocol as unbounded sources.
+
+import effect/stream
+import text/sha3
+import data/bytes
+import data/machine (checked-add-u64, eq-u64, max-bound-u64, wrapping-i64-to-u64)
+import data/option
+import data/result
+
+export sha3-write, sha3-hashing-writer, sha3-copy, shake-byte-reader
+
+-- | Byte buffer length as an unsigned 64-bit word.
+bytes-len-u64: Bytes -> U64
+bytes-len-u64 b = wrapping-i64-to-u64 (bytes-len-i64 b)
+
+-- | Hash a whole chunk, returning its accepted count and the advanced immutable state.
+sha3-write: forall r. (io: Io r) => Sha3State -> Bytes -> [IO r] (U64, Sha3State)
+sha3-write state input = (bytes-len-u64 input, sha3-state-update state input)
+
+-- | Adapt a digest state to the generic byte-writer protocol.
+-- Use the explicit state or sha3-copy when the advanced digest must be inspected.
+sha3-hashing-writer: forall r. (io: Io r) => Sha3State -> ByteWriter r
+sha3-hashing-writer state = stream-writer (\input -> case sha3-write state input of
+  (count, next) -> (Ok count, sha3-hashing-writer next))
+
+-- | Hash successful reader chunks through EOF, preserving both advanced handles on errors.
+-- A zero chunk size is rejected before reading. Invalid source counts do not enter the digest.
+sha3-copy: forall r. (io: Io r) => U64 -> ByteReader r -> Sha3State -> [IO r] (Result StreamError U64, (ByteReader r, Sha3State))
+sha3-copy chunk source state =
+  if eq-u64 chunk 0 then (Err StreamInvalidChunkSize, (source, state))
+  else copy-from chunk source state 0
+
+-- | Carry only the opaque digest state and accepted byte count through the bounded copying loop.
+copy-from: forall r. (io: Io r) => U64 -> ByteReader r -> Sha3State -> U64 -> [IO r] (Result StreamError U64, (ByteReader r, Sha3State))
+copy-from chunk source state count = case stream-read source chunk of
+  (Err error, next) -> (Err error, (next, state))
+  (Ok input, next) ->
+    let n = bytes-len-u64 input in
+    if eq-u64 n 0 then (Ok count, (next, state))
+    else case checked-add-u64 count n of
+      None -> (Err (StreamInvalidCount max-bound-u64 count), (next, state))
+      Some next-count -> copy-from chunk next (sha3-state-update state input) next-count
+
+-- | Adapt a squeezing sponge to the generic reader protocol: every read returns exactly the
+-- requested number of output bytes, so the source never reaches end of input. Bound it with
+-- reader-limit when a finite stream is required.
+shake-byte-reader: forall r. (io: Io r) => ShakeReader -> ByteReader r
+shake-byte-reader reader = stream-reader (\count -> case shake-reader-read reader count of
+  (out, next) -> (Ok out, shake-byte-reader next))

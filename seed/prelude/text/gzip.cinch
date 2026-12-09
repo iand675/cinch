@@ -1,0 +1,161 @@
+-- | Whole-buffer gzip members (RFC 1952). Decoding accepts stored, fixed and
+-- dynamic DEFLATE blocks and checks each member's header, CRC-32 and ISIZE.
+-- Encoders use a zero timestamp and unknown OS. Choose default DEFLATE
+-- compression, an explicit compression level, stored blocks, or a
+-- fixed-Huffman run encoder with stored fallback.
+import algebra/bits
+import data/bytes
+import data/bytes/build
+import data/bytes/word
+import data/list
+import data/machine
+import data/nat
+import data/result
+import text/flate
+import text/zlib
+
+export GzipError, GzipInvalidHeader, GzipTruncated, GzipInvalidDeflate, GzipChecksumMismatch, GzipSizeMismatch
+export gzip-encode, gzip-encode-level, gzip-encode-stored, gzip-encode-rle, gzip-decode, gzip-decode-member
+
+-- | Errors distinguish malformed framing, truncation, compressed data and trailer mismatches.
+data GzipError
+  | GzipInvalidHeader: GzipError
+  | GzipTruncated: GzipError
+  | GzipInvalidDeflate: GzipError
+  | GzipChecksumMismatch: GzipError
+  | GzipSizeMismatch: GzipError
+
+-- | Advisory XFL header byte for a gzip member (2 for best compression, 4 for fastest, 0 otherwise).
+gzip-xfl: FlateCompression -> U8
+gzip-xfl level = case level of
+  FlateBestCompression -> 2
+  FlateLevel n -> if n == 9 then 2 else if n == 1 then 4 else 0
+  FlateBestSpeed -> 4
+  FlateNoCompression -> 4
+  FlateHuffmanOnly -> 4
+  FlateDefaultCompression -> 0
+
+-- | Encode one member using default DEFLATE compression with no optional header fields.
+gzip-encode: Bytes -> Bytes
+gzip-encode input = gzip-encode-level FlateDefaultCompression input
+
+-- | Encode one member at the given DEFLATE compression level, falling back
+-- to stored blocks if the level is invalid.
+gzip-encode-level: FlateCompression -> Bytes -> Bytes
+gzip-encode-level level input = case level of
+  FlateNoCompression -> frame-with-xfl 4 input (deflate-raw-stored input)
+  _ -> case flate-compress level input of
+    Ok compressed -> frame-with-xfl (gzip-xfl level) input compressed
+    Err _ -> frame input (deflate-raw-stored input)
+
+-- | Encode one member using uncompressed stored DEFLATE blocks.
+gzip-encode-stored: Bytes -> Bytes
+gzip-encode-stored input = frame input (deflate-raw-stored input)
+
+-- | Encode runs using distance-one matches, falling back to stored blocks
+-- for data that would expand beyond the stored representation.
+gzip-encode-rle: Bytes -> Bytes
+gzip-encode-rle input = frame input (deflate-raw-rle input)
+
+-- | Wrap the encoded block stream in a deterministic header and trailer with XFL 0.
+frame: Bytes -> Bytes -> Bytes
+frame input compressed = frame-with-xfl 0 input compressed
+
+-- | Wrap the encoded block stream in a deterministic header (carrying XFL) and trailer.
+frame-with-xfl: U8 -> Bytes -> Bytes -> Bytes
+frame-with-xfl xfl input compressed = do
+  let
+    header = bytes-from-u8s [31,139,8,0,0,0,0,0,xfl,255]
+    trailer = bytes-new 8
+  bytes-write-le32 trailer 0 (crc32 input)
+  bytes-write-le32 trailer 4 (size-word input)
+  bytes-concat [header, compressed, trailer]
+
+-- | The uncompressed length modulo 2^32.
+size-word: Bytes -> U32
+size-word bytes = wrapping-i64-to-u32 (nat-to-i64 (nat-rem (bytes-len bytes) 4294967296))
+
+-- | Decode one member at an absolute byte position and return the next position.
+gzip-decode-member: Bytes -> Nat -> Result GzipError (Bytes, Nat)
+gzip-decode-member src start =
+  if start + 10 <= bytes-len src then
+    let flags = bytes-get src (start + 3) in
+    if bytes-get src start == 31 && bytes-get src (start + 1) == 139 &&
+       bytes-get src (start + 2) == 8 && flags < 32 then
+      decode-header-fields src start flags
+    else Err GzipInvalidHeader
+  else Err GzipTruncated
+
+-- | Sequence optional gzip header fields and verify the header checksum before inflating.
+decode-header-fields: (seq: ResultSequencing GzipError) => Bytes -> Nat -> Nat -> Result GzipError (Bytes, Nat)
+decode-header-fields src start flags = do
+  at <- skip-extra src (start + 10) flags
+  name-end <- skip-string src at (has-flag flags 8)
+  header-end <- skip-string src name-end (has-flag flags 16)
+  verify-header src start header-end (has-flag flags 2)
+
+-- | Test an individual header bit using its power-of-two place.
+has-flag: Nat -> NonZero Nat -> Bool
+has-flag flags place = nat-rem (nat-div flags place) 2 == 1
+
+-- | Skip the counted optional extra field, including its length word.
+skip-extra: Bytes -> Nat -> Nat -> Result GzipError Nat
+skip-extra src at flags =
+  if has-flag flags 4 then
+    if at + 2 <= bytes-len src then
+      let end = at + 2 + bytes-get src at + 256 * bytes-get src (at + 1) in
+      if end <= bytes-len src then Ok end else Err GzipTruncated
+    else Err GzipTruncated
+  else Ok at
+
+-- | Consume a zero-terminated optional name or comment as arbitrary Latin-1 bytes.
+skip-string: Bytes -> Nat -> Bool -> Result GzipError Nat
+skip-string src at present =
+  if present then
+    if at < bytes-len src then
+      if bytes-get src at == 0 then Ok (at + 1) else skip-string src (at + 1) True
+    else Err GzipTruncated
+  else Ok at
+
+-- | FHCRC covers the complete header from the first magic byte through all optional fields.
+verify-header: Bytes -> Nat -> Nat -> Bool -> Result GzipError (Bytes, Nat)
+verify-header src start end checked =
+  if checked then
+    if start <= end && end + 2 <= bytes-len src then do
+      let
+        n = end - start
+        header = bytes-new n
+      bytes-copy-range header src 0 start n
+      let expected = bytes-get src end + 256 * bytes-get src (end + 1)
+      if u32-to-nat (crc32 header & 65535) == expected then decode-body src (end + 2)
+        else Err GzipInvalidHeader
+    else Err GzipTruncated
+  else decode-body src end
+
+-- | Inflate a member and verify its little-endian checksum and length.
+decode-body: Bytes -> Nat -> Result GzipError (Bytes, Nat)
+decode-body src at = case inflate-raw-at src at of
+  Err TruncatedStream -> Err GzipTruncated
+  Err _ -> Err GzipInvalidDeflate
+  Ok (bytes, end) ->
+    if end + 8 <= bytes-len src then
+      let end4 = end + 4 in let p0 = nat-to-i64 end in let p4 = nat-to-i64 end4 in
+      if bytes-read-le32 src p0 /= crc32 bytes then Err GzipChecksumMismatch
+      else if bytes-read-le32 src p4 /= size-word bytes then Err GzipSizeMismatch
+      else Ok (bytes, end + 8)
+    else Err GzipTruncated
+
+-- | Decode a complete sequence of one or more members in order.
+gzip-decode: Bytes -> Result GzipError Bytes
+gzip-decode src = members src 0 Nil
+
+-- | Accumulate each member once before joining the decoded chunks.
+members: (seq: ResultSequencing GzipError) => Bytes -> Nat -> List Bytes -> Result GzipError Bytes
+members src at earlier = do
+  decoded <- gzip-decode-member src at
+  case decoded of
+    (bytes, next) ->
+      if next < bytes-len src then members src next (Cons bytes earlier)
+      else case earlier of
+        Nil -> Ok bytes
+        Cons _ _ -> Ok (bytes-concat (reverse (Cons bytes earlier)))

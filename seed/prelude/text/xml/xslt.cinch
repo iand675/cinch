@@ -1,0 +1,244 @@
+-- | Wireform's XSLT subset over XML value trees.
+
+import algebra/semigroup
+import data/bytes
+import data/nat
+import data/result
+import data/string
+import text/scan (string-strip)
+import text/xml
+import text/xml/path
+import text/xml/value
+
+export XmlStylesheet, XmlOutputMethod, XmlOutput, HtmlOutput, TextOutput
+export xml-parse-stylesheet, xml-transform, xml-transform-bytes
+
+data XmlOutputMethod
+  | XmlOutput: XmlOutputMethod
+  | HtmlOutput: XmlOutputMethod
+  | TextOutput: XmlOutputMethod
+
+-- | Templates in stylesheet order, with the output method.
+data XmlStylesheet
+  | Stylesheet: List XmlTemplate -> XmlOutputMethod -> XmlStylesheet
+
+data XmlTemplate
+  | Template: Option String -> Option String -> List XmlValueNode -> XmlTemplate
+
+data OutputItem
+  | OutputNode: XmlValueNode -> OutputItem
+  | OutputAttribute: XmlSaxAttribute -> OutputItem
+
+-- | Read the template rules from an XSLT stylesheet element.
+xml-parse-stylesheet: XmlValueNode -> Result String XmlStylesheet
+xml-parse-stylesheet root =
+  if xml-value-local root == "stylesheet" || xml-value-local root == "transform" then
+    let children = xml-value-children root in
+    Ok (Stylesheet (templates children) (output-method children))
+  else Err "XSLT root must be a stylesheet or transform"
+
+xsl-instruction: XmlValueNode -> Bool
+xsl-instruction node = case xml-value-name node of
+  Some (XmlQualified _ _ (Some "http://www.w3.org/1999/XSL/Transform")) -> True
+  Some (XmlQualified _ (Some "xsl") None) -> True
+  _ -> False
+
+templates: List XmlValueNode -> List XmlTemplate
+templates nodes = case nodes of
+  Nil -> Nil
+  Cons node rest ->
+    if xsl-instruction node && xml-value-local node == "template" then
+      Cons (Template (xml-value-attribute "match" node) (xml-value-attribute "name" node) (xml-value-children node)) (templates rest)
+    else templates rest
+
+output-method: List XmlValueNode -> XmlOutputMethod
+output-method nodes = case nodes of
+  Nil -> XmlOutput
+  Cons node rest ->
+    if xsl-instruction node && xml-value-local node == "output" then
+      case xml-value-attribute "method" node of
+        Some "text" -> TextOutput
+        Some "html" -> HtmlOutput
+        _ -> XmlOutput
+    else output-method rest
+
+-- | Apply the first matching template, or the standard built-in rule.
+xml-transform: XmlStylesheet -> XmlValueDocument -> Result String XmlValueDocument
+xml-transform stylesheet source =
+  case apply-template stylesheet (xml-value-root source) True 256 of
+    Err error -> Err error
+    Ok items -> case nodes-only items of
+      Cons first _ -> Ok (XmlValueDoc None first)
+      Nil -> Err "XSLT transform produced no output"
+
+-- | Serialize all output nodes using the output method.
+xml-transform-bytes: XmlStylesheet -> XmlValueDocument -> Result String Bytes
+xml-transform-bytes stylesheet source =
+  case apply-template stylesheet (xml-value-root source) True 256 of
+    Err error -> Err error
+    Ok items -> case stylesheet of
+      Stylesheet _ TextOutput -> Ok (string-to-bytes (xml-value-text (xml-value-from-children (nodes-only items))))
+      Stylesheet _ HtmlOutput -> Ok (xml-value-encode-html (xml-value-from-children (nodes-only items)))
+      _ -> Ok (xml-value-encode-node (xml-value-from-children (nodes-only items)))
+
+nodes-only: List OutputItem -> List XmlValueNode
+nodes-only items = case items of
+  Nil -> Nil
+  Cons (OutputNode node) rest -> Cons node (nodes-only rest)
+  Cons _ rest -> nodes-only rest
+
+attrs-only: List OutputItem -> List XmlSaxAttribute
+attrs-only items = case items of
+  Nil -> Nil
+  Cons (OutputAttribute attr) rest -> Cons attr (attrs-only rest)
+  Cons _ rest -> attrs-only rest
+
+apply-template: XmlStylesheet -> XmlValueNode -> Bool -> Nat -> Result String (List OutputItem)
+apply-template stylesheet node root fuel =
+  if fuel > 0 then
+    case stylesheet of
+      Stylesheet rules _ -> case matching rules node root of
+        Some (Template _ _ body) -> run-body stylesheet node body (fuel - 1)
+        None -> case node of
+          XmlElement _ _ _ -> apply-templates stylesheet (xml-value-children node) (fuel - 1)
+          XmlText _ -> Ok [OutputNode node]
+          XmlCdataValue _ -> Ok [OutputNode node]
+          _ -> Ok Nil
+  else Err "XSLT template recursion limit exceeded"
+
+apply-templates: XmlStylesheet -> List XmlValueNode -> Nat -> Result String (List OutputItem)
+apply-templates stylesheet nodes fuel =
+  flat-output (\node -> apply-template stylesheet node False fuel) nodes
+
+matching: List XmlTemplate -> XmlValueNode -> Bool -> Option XmlTemplate
+matching rules node root = case rules of
+  Nil -> None
+  Cons (Template test name body) rest ->
+    let rule = Template test name body in
+    case test of
+      Some value -> if matches value node root then Some rule else matching rest node root
+      None -> matching rest node root
+
+matches: String -> XmlValueNode -> Bool -> Bool
+matches value node root = case value of
+  "/" -> root
+  "text()" -> case node of XmlText _ -> True; XmlCdataValue _ -> True; _ -> False
+  "*" -> case xml-value-name node of Some _ -> True; None -> False
+  _ -> xml-value-local node == value
+
+run-body: XmlStylesheet -> XmlValueNode -> List XmlValueNode -> Nat -> Result String (List OutputItem)
+run-body stylesheet context body fuel = flat-output (\node -> run-instruction stylesheet context node fuel) body
+
+flat-output: (XmlValueNode -> Result String (List OutputItem)) -> List XmlValueNode -> Result String (List OutputItem)
+flat-output f nodes = case nodes of
+  Nil -> Ok Nil
+  Cons node rest -> case f node of
+    Err error -> Err error
+    Ok first -> case flat-output f rest of
+      Err error -> Err error
+      Ok tail -> Ok (first <> tail)
+
+run-instruction: XmlStylesheet -> XmlValueNode -> XmlValueNode -> Nat -> Result String (List OutputItem)
+run-instruction stylesheet context node fuel =
+  case node of
+    XmlText _ -> if string-strip (xml-value-text node) == "" then Ok Nil else Ok [OutputNode node]
+    XmlCdataValue _ -> Ok [OutputNode node]
+    XmlElement name attrs _ ->
+      if xsl-instruction node then run-xsl stylesheet context node fuel
+      else literal-element stylesheet context node name attrs fuel
+    _ -> Ok Nil
+
+run-xsl: XmlStylesheet -> XmlValueNode -> XmlValueNode -> Nat -> Result String (List OutputItem)
+run-xsl stylesheet context node fuel =
+  let body = xml-value-children node in
+  let selection = attribute-or node "select" "." in
+  case xml-value-local node of
+    "value-of" ->
+      let text = xml-value-text (xml-value-from-children (select-nodes selection context)) in
+      if text == "" then Ok Nil else Ok [OutputNode (XmlText (string-to-bytes text))]
+    "for-each" -> flat-output (\item -> run-body stylesheet item body fuel) (select-nodes selection context)
+    "if" ->
+      if test-nodes (attribute-or node "test" "") context then run-body stylesheet context body fuel else Ok Nil
+    "choose" -> choose stylesheet context body fuel
+    "apply-templates" ->
+      case xml-value-attribute "select" node of
+        Some select -> apply-templates stylesheet (select-nodes select context) fuel
+        None -> apply-templates stylesheet (xml-value-children context) fuel
+    "call-template" ->
+      if fuel > 0 then
+        case stylesheet of
+          Stylesheet rules _ ->
+            case named rules (attribute-or node "name" "") of
+              None -> Err "XSLT named template was not found"
+              Some (Template _ _ instructions) -> run-body stylesheet context instructions (fuel - 1)
+      else Err "XSLT template recursion limit exceeded"
+    "copy-of" -> Ok (as-output (select-nodes selection context))
+    "element" -> literal-element stylesheet context node (simple-name (attribute-or node "name" "unknown")) Nil fuel
+    "attribute" -> case run-body stylesheet context body fuel of
+      Err error -> Err error
+      Ok result ->
+        let value = xml-value-text (xml-value-from-children (nodes-only result)) in
+        Ok [OutputAttribute (XmlSaxAttr (simple-name (attribute-or node "name" "unknown")) value)]
+    "text" -> Ok [OutputNode (XmlText (string-to-bytes (xml-value-text node)))]
+    "comment" -> case run-body stylesheet context body fuel of
+      Err error -> Err error
+      Ok result ->
+        let value = xml-value-text (xml-value-from-children (nodes-only result)) in
+        Ok [OutputNode (XmlCommentValue (string-to-bytes value))]
+    _ -> Err (string-concat "unsupported XSLT instruction: " (xml-value-local node))
+
+literal-element: XmlStylesheet -> XmlValueNode -> XmlValueNode -> XmlQualifiedName -> List XmlSaxAttribute -> Nat -> Result String (List OutputItem)
+literal-element stylesheet context node name attrs fuel =
+  case run-body stylesheet context (xml-value-children node) fuel of
+    Err error -> Err error
+    Ok result ->
+      let children = xml-value-from-children (nodes-only result) in
+      Ok [OutputNode (XmlElement name (attrs <> attrs-only result) children)]
+
+choose: XmlStylesheet -> XmlValueNode -> List XmlValueNode -> Nat -> Result String (List OutputItem)
+choose stylesheet context branches fuel = case branches of
+  Nil -> Ok Nil
+  Cons branch rest -> case xml-value-local branch of
+    "when" ->
+      if test-nodes (attribute-or branch "test" "") context then
+        run-body stylesheet context (xml-value-children branch) fuel
+      else choose stylesheet context rest fuel
+    "otherwise" -> run-body stylesheet context (xml-value-children branch) fuel
+    _ -> choose stylesheet context rest fuel
+
+simple-name: String -> XmlQualifiedName
+simple-name name = XmlQualified name None None
+
+named: List XmlTemplate -> String -> Option XmlTemplate
+named rules name = case rules of
+  Nil -> None
+  Cons (Template test entry body) rest -> case entry of
+    Some value -> if value == name then Some (Template test entry body) else named rest name
+    None -> named rest name
+
+attribute-or: XmlValueNode -> String -> String -> String
+attribute-or node key fallback =
+  case xml-value-attribute key node of Some value -> value; None -> fallback
+
+select-nodes: String -> XmlValueNode -> List XmlValueNode
+select-nodes path node = case path of
+  "/" -> [node]
+  "node()" -> xml-value-children node
+  "text()" -> text-children (xml-value-children node)
+  _ -> case xml-query-path path node of Ok nodes -> nodes; Err _ -> Nil
+
+text-children: List XmlValueNode -> List XmlValueNode
+text-children nodes = case nodes of
+  Cons (XmlText text) rest -> Cons (XmlText text) (text-children rest)
+  Cons (XmlCdataValue text) rest -> Cons (XmlCdataValue text) (text-children rest)
+  Cons _ rest -> text-children rest
+  Nil -> Nil
+
+test-nodes: String -> XmlValueNode -> Bool
+test-nodes expression node = case expression of
+  "true()" -> True
+  "false()" -> False
+  _ -> case select-nodes expression node of Nil -> False; _ -> True
+
+as-output: List XmlValueNode -> List OutputItem
+as-output nodes = case nodes of Nil -> Nil; Cons node rest -> Cons (OutputNode node) (as-output rest)

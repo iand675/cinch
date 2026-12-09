@@ -1,0 +1,2840 @@
+-- | JPEG images: baseline, extended-sequential and progressive Huffman decoding, and baseline encoding.
+-- Decoding yields the image in its coded colour space: one component as a Gray8 raster, YCbCr as planes
+-- with their chroma subsampling (4:4:4, 4:2:2, 4:2:0, 4:4:0, 4:1:1 or 4:1:0), RGB (an Adobe marker with
+-- transform 0, or components named R, G and B without a JFIF marker) as an Rgb8 raster, and four
+-- components (Adobe CMYK or YCCK) as CMYK samples; jpeg-to-raster converts any of them to a raster.
+-- Restart intervals, non-interleaved scans, spectral selection and successive approximation are
+-- supported; arithmetic coding, the lossless and hierarchical processes and 12-bit samples are refused.
+-- jpeg-decode-config reads the size and colour model without decoding pixels.
+--
+-- Entropy-coded segments are destuffed sixteen bytes at a time and then read by bit offset. Huffman
+-- codes resolve through an eight-bit lookup table, with a portable SIMD search over all sixteen code
+-- lengths for longer codes, extending the magnitude bits in the same pass. Dequantization and the
+-- two-pass integer inverse DCT (after the MPEG Software Simulation Group's) run in portable 32-bit
+-- vector lanes with the scalar definition's wrapping arithmetic, so any input decodes to the same
+-- samples on every target; colour conversion runs four pixels per step.
+--
+-- The encoder writes baseline streams with the standard Annex K tables scaled by a quality from 1 to
+-- 100 (75 by default): Gray8 rasters as one component and everything else as YCbCr 4:2:0, replicating
+-- edge pixels into partial blocks. Pixels with alpha are premultiplied first, as sixteen-bit colour
+-- readers do. The forward DCT follows the Independent JPEG Group's integer jfdctint; its row pass, its
+-- column pass with rounding quantization, colour conversion and chroma averaging run in portable SIMD lanes.
+
+import data/bytes
+import data/bytes/build
+import data/bytes/word
+import data/list
+import data/machine
+import data/nat
+import data/result
+import data/string
+import data/wide (wrapping-u128-to-u64, wrapping-u128-to-u32, wrapping-shr-u128, u64-to-u128, wrapping-shl-u128, bit-or-u128, bit-and-u128, eq-u128, ne-u128, trailing-zeros-u128, simd-u8x16-splat, simd-u8x16-cmpeq, simd-u8x16-movemask, simd-u16x8-splat, simd-u16x8-add, simd-u16x8-shr, simd-u32x4-splat, simd-u32x4-add, simd-u32x4-sub, simd-u32x4-mul, simd-u32x4-shl, simd-u32x4-shr, simd-i32x4-ashr, simd-i32x4-smin, simd-i32x4-smax, simd-u32x4-cmplt, simd-u32x4-pack)
+import image/raster
+
+export JpegError, JpegFormatError, JpegUnsupported, JpegTruncated, JpegTooLarge, jpeg-error-message
+export ChromaRatio, Chroma444, Chroma422, Chroma420, Chroma440, Chroma411, Chroma410, chroma-width, chroma-height
+export YcbcrImage, ycbcr-image, ycbcr-from-planes, ycbcr-ratio, ycbcr-width, ycbcr-height, ycbcr-y-stride, ycbcr-c-stride
+export ycbcr-y, ycbcr-cb, ycbcr-cr, ycbcr-y-offset, ycbcr-c-offset, ycbcr-to-raster
+export CmykImage, cmyk-image, cmyk-width, cmyk-height, cmyk-pixels, cmyk-to-raster
+export JpegImage, JpegGray, JpegYcbcr, JpegRgb, JpegCmyk, jpeg-to-raster
+export JpegColorModel, JpegGrayModel, JpegYcbcrModel, JpegRgbModel, JpegCmykModel
+export JpegConfig, jpeg-config-model, jpeg-config-width, jpeg-config-height
+export jpeg-decode, jpeg-decode-config, jpeg-default-quality, jpeg-encode, jpeg-encode-ycbcr
+
+-- ---------------------------------------------------------------------
+-- Vocabulary.
+-- ---------------------------------------------------------------------
+
+-- | Why a JPEG could not be decoded or encoded.
+data JpegError
+  -- | The data breaks a rule of the format; the message names it.
+  | JpegFormatError: String -> JpegError
+  -- | The data uses a feature this codec does not implement; the message names it.
+  | JpegUnsupported: String -> JpegError
+  -- | The data ended before the end-of-image marker.
+  | JpegTruncated: JpegError
+  -- | An image to encode has a side of 65536 pixels or more.
+  | JpegTooLarge: JpegError
+
+-- | A readable description of an error.
+jpeg-error-message: JpegError -> String
+jpeg-error-message e = case e of
+  JpegFormatError m -> string-concat "invalid JPEG format: " m
+  JpegUnsupported m -> string-concat "unsupported JPEG feature: " m
+  JpegTruncated -> "unexpected end of JPEG data"
+  JpegTooLarge -> "image is too large to encode"
+
+-- | How chroma planes are subsampled against the luma plane (horizontal then vertical factors).
+data ChromaRatio
+  -- | Full resolution.
+  | Chroma444: ChromaRatio
+  -- | Half horizontal resolution.
+  | Chroma422: ChromaRatio
+  -- | Half horizontal and half vertical resolution.
+  | Chroma420: ChromaRatio
+  -- | Half vertical resolution.
+  | Chroma440: ChromaRatio
+  -- | Quarter horizontal resolution.
+  | Chroma411: ChromaRatio
+  -- | Quarter horizontal and half vertical resolution.
+  | Chroma410: ChromaRatio
+
+-- | The horizontal chroma divisor of a ratio.
+chroma-x-div: ChromaRatio -> Nat
+chroma-x-div r = case r of
+  Chroma444 -> 1
+  Chroma440 -> 1
+  Chroma422 -> 2
+  Chroma420 -> 2
+  Chroma411 -> 4
+  Chroma410 -> 4
+
+-- | The vertical chroma divisor of a ratio.
+chroma-y-div: ChromaRatio -> Nat
+chroma-y-div r = case r of
+  Chroma444 -> 1
+  Chroma422 -> 1
+  Chroma411 -> 1
+  Chroma420 -> 2
+  Chroma440 -> 2
+  Chroma410 -> 2
+
+-- | The width of a chroma plane for a luma width (rounded up).
+chroma-width: ChromaRatio -> Nat -> Nat
+chroma-width r w = let d = chroma-x-div r in div0 (minus (w + d) 1) d
+
+-- | The height of a chroma plane for a luma height (rounded up).
+chroma-height: ChromaRatio -> Nat -> Nat
+chroma-height r h = let d = chroma-y-div r in div0 (minus (h + d) 1) d
+
+-- | A YCbCr image as planes: ratio, width, height, luma stride, chroma stride, then the Y, Cb and Cr planes.
+-- Sample (x, y) has luma at ycbcr-y-offset and chroma at ycbcr-c-offset.
+data YcbcrImage
+  -- | Fields in the order listed above.
+  | YcbcrImage: ChromaRatio -> Nat -> Nat -> Nat -> Nat -> Bytes -> Bytes -> Bytes -> YcbcrImage
+
+-- | A zeroed YCbCr image with tight strides.
+ycbcr-image: ChromaRatio -> Nat -> Nat -> YcbcrImage
+ycbcr-image r w h =
+  let cw = chroma-width r w in
+  let ch = chroma-height r h in
+  YcbcrImage r w h w cw (bytes-new (w * h)) (bytes-new (cw * ch)) (bytes-new (cw * ch))
+
+-- | A YCbCr image over existing planes; None when a stride is narrower than its plane or a plane is too short.
+ycbcr-from-planes: ChromaRatio -> Nat -> Nat -> Nat -> Nat -> Bytes -> Bytes -> Bytes -> Option YcbcrImage
+ycbcr-from-planes r w h ys cs y cb cr =
+  let cw = chroma-width r w in
+  let ch = chroma-height r h in
+  if ys < w || cs < cw then None
+  else if bytes-len y < ys * h || bytes-len cb < cs * ch || bytes-len cr < cs * ch then None
+  else Some (YcbcrImage r w h ys cs y cb cr)
+
+-- | The chroma ratio.
+ycbcr-ratio: YcbcrImage -> ChromaRatio
+ycbcr-ratio m = case m of YcbcrImage r w h ys cs y cb cr -> r
+
+-- | The width in pixels.
+ycbcr-width: YcbcrImage -> Nat
+ycbcr-width m = case m of YcbcrImage r w h ys cs y cb cr -> w
+
+-- | The height in pixels.
+ycbcr-height: YcbcrImage -> Nat
+ycbcr-height m = case m of YcbcrImage r w h ys cs y cb cr -> h
+
+-- | Bytes between vertically adjacent luma samples.
+ycbcr-y-stride: YcbcrImage -> Nat
+ycbcr-y-stride m = case m of YcbcrImage r w h ys cs y cb cr -> ys
+
+-- | Bytes between vertically adjacent chroma samples.
+ycbcr-c-stride: YcbcrImage -> Nat
+ycbcr-c-stride m = case m of YcbcrImage r w h ys cs y cb cr -> cs
+
+-- | The luma plane.
+ycbcr-y: YcbcrImage -> Bytes
+ycbcr-y m = case m of YcbcrImage r w h ys cs y cb cr -> y
+
+-- | The blue-difference chroma plane.
+ycbcr-cb: YcbcrImage -> Bytes
+ycbcr-cb m = case m of YcbcrImage r w h ys cs y cb cr -> cb
+
+-- | The red-difference chroma plane.
+ycbcr-cr: YcbcrImage -> Bytes
+ycbcr-cr m = case m of YcbcrImage r w h ys cs y cb cr -> cr
+
+-- | The luma offset of pixel (x, y).
+ycbcr-y-offset: YcbcrImage -> Nat -> Nat -> Nat
+ycbcr-y-offset m x y = case m of YcbcrImage r w h ys cs py pb pr -> y * ys + x
+
+-- | The chroma offset of pixel (x, y).
+ycbcr-c-offset: YcbcrImage -> Nat -> Nat -> Nat
+ycbcr-c-offset m x y = case m of YcbcrImage r w h ys cs py pb pr -> div0 y (chroma-y-div r) * cs + div0 x (chroma-x-div r)
+
+-- | Convert to an Rgb8 raster with the 8-bit YCbCr to RGB conversion, taking each pixel's chroma from the
+-- sample covering it; four pixels per kernel step.
+ycbcr-to-raster: YcbcrImage -> Raster
+ycbcr-to-raster m =
+  let out = raster-new Rgb8 (ycbcr-width m) (ycbcr-height m) in
+  let done = ycc-rows m (raster-pixels out) 0 in
+  out
+
+-- | Convert rows from y onwards.
+ycc-rows: YcbcrImage -> Bytes -> Nat -> Unit
+ycc-rows m out y = if y >= ycbcr-height m then ()
+  else
+    let yo = y * ycbcr-y-stride m in
+    let co = div0 y (chroma-y-div (ycbcr-ratio m)) * ycbcr-c-stride m in
+    let row = ycc-row m out yo co (3 * y * ycbcr-width m) 0 in
+    ycc-rows m out (y + 1)
+
+-- | Convert one row from pixel x (luma at yo + x, this row's chroma from co, output at o + 3x): whole groups of
+-- four through the kernel, the tail pixel by pixel.
+ycc-row: YcbcrImage -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
+ycc-row m out yo co o x = if x >= ycbcr-width m then ()
+  else
+    let xd = chroma-x-div (ycbcr-ratio m) in
+    if x + 4 <= ycbcr-width m then
+      let w = ycc-rgb4 (get32 (ycbcr-y m) (yo + x)) (chroma-word (ycbcr-cb m) co x xd) (chroma-word (ycbcr-cr m) co x xd) in
+      let stored = put96 out (o + 3 * x) w in
+      ycc-row m out yo co o (x + 4)
+    else
+      let c = co + div0 x xd in
+      let w = ycc-rgb4 (word (at (ycbcr-y m) (yo + x))) (word (at (ycbcr-cb m) c)) (word (at (ycbcr-cr m) c)) in
+      let stored = put-low out (o + 3 * x) w in
+      ycc-row m out yo co o (x + 1)
+
+-- | The first three bytes of a kernel result stored at an offset.
+put-low: Bytes -> Nat -> U128 -> Unit
+put-low out o w =
+  let lo = wrapping-u128-to-u64 w in
+  let a = put out o (u64-byte lo 0) in
+  let b = put out (o + 1) (u64-byte lo 8) in
+  put out (o + 2) (u64-byte lo 16)
+
+-- | The chroma samples covering four pixels from x (a multiple of four) in a row starting at co, first in the low
+-- byte, for a horizontal divisor of 1, 2 or 4.
+chroma-word: Bytes -> Nat -> Nat -> Nat -> U32
+chroma-word plane co x xd =
+  if xd == 1 then get32 plane (co + x)
+  else if xd == 2 then
+    let c = co + nat-div x 2 in
+    let a = word (at plane c) in
+    let b = word (at plane (c + 1)) in
+    bit-or-u32 (wrapping-mul-u32 a 257) (wrapping-shl-u32 (wrapping-mul-u32 b 257) 16)
+  else wrapping-mul-u32 (word (at plane (co + nat-div x 4))) 16843009
+
+-- | CMYK samples: width, height and four bytes per pixel (cyan, magenta, yellow, black), rows packed.
+data CmykImage
+  -- | Fields in the order listed above.
+  | CmykImage: Nat -> Nat -> Bytes -> CmykImage
+
+-- | A CMYK image over existing samples; None when they are too short.
+cmyk-image: Nat -> Nat -> Bytes -> Option CmykImage
+cmyk-image w h px = if bytes-len px < 4 * w * h then None else Some (CmykImage w h px)
+
+-- | The width in pixels.
+cmyk-width: CmykImage -> Nat
+cmyk-width m = case m of CmykImage w h px -> w
+
+-- | The height in pixels.
+cmyk-height: CmykImage -> Nat
+cmyk-height m = case m of CmykImage w h px -> h
+
+-- | The samples, four bytes per pixel.
+cmyk-pixels: CmykImage -> Bytes
+cmyk-pixels m = case m of CmykImage w h px -> px
+
+-- | Convert to an Rgb8 raster: each channel is (65535 - 257c) * (65535 - 257k) / 65535, high byte.
+cmyk-to-raster: CmykImage -> Raster
+cmyk-to-raster m =
+  let out = raster-new Rgb8 (cmyk-width m) (cmyk-height m) in
+  let done = cmyk-pixels-from (cmyk-pixels m) (raster-pixels out) 0 (cmyk-width m * cmyk-height m) in
+  out
+
+-- | Convert pixels i onwards.
+cmyk-pixels-from: Bytes -> Bytes -> Nat -> Nat -> Unit
+cmyk-pixels-from src out i n = if i >= n then ()
+  else
+    let w = minus 65535 (257 * at src (4 * i + 3)) in
+    let r = put out (3 * i) (nat-div (nat-div (minus 65535 (257 * at src (4 * i)) * w) 65535) 256) in
+    let g = put out (3 * i + 1) (nat-div (nat-div (minus 65535 (257 * at src (4 * i + 1)) * w) 65535) 256) in
+    let b = put out (3 * i + 2) (nat-div (nat-div (minus 65535 (257 * at src (4 * i + 2)) * w) 65535) 256) in
+    cmyk-pixels-from src out (i + 1) n
+
+-- | A decoded image in its coded colour space.
+data JpegImage
+  -- | One component, as a Gray8 raster.
+  | JpegGray: Raster -> JpegImage
+  -- | Luma and chroma planes.
+  | JpegYcbcr: YcbcrImage -> JpegImage
+  -- | Red, green and blue components, as an Rgb8 raster.
+  | JpegRgb: Raster -> JpegImage
+  -- | Cyan, magenta, yellow and black samples.
+  | JpegCmyk: CmykImage -> JpegImage
+
+-- | The image as a raster: Gray8 for grayscale, Rgb8 otherwise.
+jpeg-to-raster: JpegImage -> Raster
+jpeg-to-raster m = case m of
+  JpegGray r -> r
+  JpegYcbcr y -> ycbcr-to-raster y
+  JpegRgb r -> r
+  JpegCmyk c -> cmyk-to-raster c
+
+-- | The colour model a JPEG decodes to.
+data JpegColorModel
+  -- | One gray component.
+  | JpegGrayModel: JpegColorModel
+  -- | Luma and chroma.
+  | JpegYcbcrModel: JpegColorModel
+  -- | Red, green and blue.
+  | JpegRgbModel: JpegColorModel
+  -- | Cyan, magenta, yellow and black.
+  | JpegCmykModel: JpegColorModel
+
+-- | Header facts: colour model, width and height.
+data JpegConfig
+  -- | Fields in the order listed above.
+  | JpegConfig: JpegColorModel -> Nat -> Nat -> JpegConfig
+
+-- | The colour model.
+jpeg-config-model: JpegConfig -> JpegColorModel
+jpeg-config-model c = case c of JpegConfig m w h -> m
+
+-- | The width in pixels.
+jpeg-config-width: JpegConfig -> Nat
+jpeg-config-width c = case c of JpegConfig m w h -> w
+
+-- | The height in pixels.
+jpeg-config-height: JpegConfig -> Nat
+jpeg-config-height c = case c of JpegConfig m w h -> h
+
+-- ---------------------------------------------------------------------
+-- Small helpers.
+-- ---------------------------------------------------------------------
+
+-- | The byte at an offset, zero outside the buffer.
+at: Bytes -> Nat -> Nat
+at b i = if i < bytes-len b then bytes-get b i else 0
+
+-- | Store a byte when it fits.
+put: Bytes -> Nat -> Nat -> Unit
+put b i v = if i < bytes-len b && v < 256 then bytes-set b i v else ()
+
+-- | Division that answers zero for a zero divisor.
+div0: Nat -> Nat -> Nat
+div0 a b = if b > 0 then nat-div a b else 0
+
+-- | Remainder that answers zero for a zero divisor.
+rem0: Nat -> Nat -> Nat
+rem0 a b = if b > 0 then nat-rem a b else 0
+
+-- | Saturating subtraction.
+minus: Nat -> Nat -> Nat
+minus a b = if b <= a then a - b else 0
+
+-- | A big-endian 16-bit field.
+be16: Bytes -> Nat -> Nat
+be16 b i = 256 * at b i + at b (i + 1)
+
+-- | A value below 2^32 as a 32-bit word.
+word: Nat -> U32
+word n = if n < 4294967296 then wrapping-i64-to-u32 (nat-to-i64 n) else 0
+
+-- | A value below 2^62 as a machine integer.
+small-i64: Nat -> I64
+small-i64 n = if n < 4611686018427387904 then nat-to-i64 n else 0
+
+-- | A non-negative machine integer as a natural number.
+i64-to-nat: I64 -> Nat
+i64-to-nat k = if 0 <= k then nat-from-i64 k else 0
+
+-- | Byte k (a bit offset) of a 64-bit word.
+u64-byte: U64 -> Nat -> Nat
+u64-byte w k = u8-to-nat (wrapping-u64-to-u8 (wrapping-shr-u64 w (word k)))
+
+-- | A zeroed buffer of n bytes.
+alloc: Nat -> Bytes
+alloc n = bytes-new n
+
+-- | An empty buffer.
+no-bytes: Unit -> Bytes
+no-bytes u = bytes-new 0
+
+-- | Store sixteen bytes of a kernel result at an offset when they fit.
+put128: Bytes -> Nat -> U128 -> Unit
+put128 b o w = if o + 16 <= bytes-len b then bytes-store-u128 b o w else ()
+
+-- | Store the low twelve bytes of a kernel result at an offset (byte by byte at the end of the buffer).
+put96: Bytes -> Nat -> U128 -> Unit
+put96 b o w =
+  let lo = wrapping-u128-to-u64 w in
+  let hi = wrapping-u128-to-u64 (wrapping-shr-u128 w 64) in
+  if o + 12 <= bytes-len b then
+    let o8 = o + 8 in let p0 = nat-to-i64 o in let p8 = nat-to-i64 o8 in
+    let a = bytes-write-le64 b p0 lo in
+    bytes-write-le32 b p8 (wrapping-u64-to-u32 hi)
+  else ()
+
+-- | Store eight bytes when they fit.
+put64: Bytes -> Nat -> U64 -> Unit
+put64 b o w = if o + 8 <= bytes-len b then bytes-write-le64 b (nat-to-i64 o) w else ()
+
+-- | A little-endian 32-bit field, zero outside the buffer.
+get32: Bytes -> Nat -> U32
+get32 b o = if o + 4 <= bytes-len b then bytes-read-le32 b (nat-to-i64 o) else 0
+
+-- | Store a little-endian 32-bit field when it fits.
+set32: Bytes -> Nat -> U32 -> Unit
+set32 b o v = if o + 4 <= bytes-len b then bytes-write-le32 b (nat-to-i64 o) v else ()
+
+-- | Eight bytes as a little-endian word, zero outside the buffer.
+get64: Bytes -> Nat -> U64
+get64 b o = if o + 8 <= bytes-len b then bytes-read-le64 b (nat-to-i64 o) else 0
+
+-- | 2^n for n below 32.
+pow2: Nat -> Nat
+pow2 n = u32-to-nat (wrapping-shl-u32 1 (word n))
+
+-- | The zig-zag scan order: the natural index of each zig-zag position.
+unzig-order: Unit -> Bytes
+unzig-order u = bytes-from-list [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+  35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+
+-- ---------------------------------------------------------------------
+-- Decoder state.
+-- ---------------------------------------------------------------------
+
+-- | A frame component: identifier, horizontal and vertical sampling factors and quantization table.
+data Comp
+  -- | Fields in the order listed above.
+  | Comp: Nat -> Nat -> Nat -> Nat -> Comp
+
+-- | A frame header: process (0 baseline, 1 extended sequential, 2 progressive), width, height and components.
+data Frame
+  -- | Fields in the order listed above.
+  | Frame: Nat -> Nat -> Nat -> List Comp -> Frame
+
+-- | Sample storage made by the first scan: MCUs across and down, component planes, their strides, and
+-- coefficient buffers for progressive scans (empty until a scan names the component).
+data Store
+  -- | Fields in the order listed above.
+  | Store: Nat -> Nat -> List Bytes -> List Nat -> List Bytes -> Store
+
+-- | Everything the marker loop carries: the frame, the restart interval, whether a JFIF marker was seen,
+-- the Adobe transform (0 when no Adobe marker was seen, otherwise 1 + transform), the Huffman tables, the
+-- natural-order quantization tables, the scan scratch (DC predictors at 0, the end-of-band run at 16, the
+-- expected restart marker at 20 and the zig-zag order at 32) and the sample storage.
+data Decoder
+  -- | Fields in the order listed above.
+  | Decoder: Option Frame -> Nat -> Bool -> Nat -> Bytes -> Bytes -> Bytes -> Option Store -> Decoder
+
+-- | What the marker loop is asked for.
+data Goal
+  -- | Every scan, then the image.
+  | WantImage: Goal
+  -- | Only the header facts.
+  | WantConfig: Goal
+
+-- | Where the marker loop stopped.
+data Stop
+  -- | At the end-of-image marker.
+  | AtEnd: Decoder -> Stop
+  -- | Early, with enough for the configuration.
+  | AtConfig: Decoder -> Stop
+
+-- | A fresh decoder: Huffman tables with no codes (every limit zero), zero quantization tables.
+fresh: Unit -> Decoder
+fresh u =
+  let huff = bytes-new 8192 in
+  let st = bytes-new 96 in
+  let order = unzig-order () in
+  let copied = if bytes-len order == 64 then bytes-copy-range st order 32 0 64 else () in
+  let orders = copy-orders huff order 0 in
+  Decoder None 0 False 0 huff (bytes-new 1024) st None
+
+-- | Copy the zig-zag order to offset 960 of table slots i onwards.
+copy-orders: Bytes -> Bytes -> Nat -> Unit
+copy-orders huff order i = if i >= 8 then ()
+  else
+    let c = if 1024 * i + 1024 <= bytes-len huff && bytes-len order == 64 then bytes-copy-range huff order (1024 * i + 960) 0 64 else () in
+    copy-orders huff order (i + 1)
+
+-- | Decode a whole image.
+jpeg-decode: Bytes -> Result JpegError JpegImage
+jpeg-decode input =
+  if bytes-len input < 2 then Err JpegTruncated
+  else if not (at input 0 == 255) || not (at input 1 == 216) then Err (JpegFormatError "missing SOI marker")
+  else case markers input WantImage (fresh ()) 2 of
+    Err e -> Err e
+    Ok stop -> case stop of
+      AtEnd d -> finish d
+      AtConfig d -> finish d
+
+-- | Read the colour model and size: stops at the frame header after a JFIF marker, otherwise at the first scan.
+jpeg-decode-config: Bytes -> Result JpegError JpegConfig
+jpeg-decode-config input =
+  if bytes-len input < 2 then Err JpegTruncated
+  else if not (at input 0 == 255) || not (at input 1 == 216) then Err (JpegFormatError "missing SOI marker")
+  else case markers input WantConfig (fresh ()) 2 of
+    Err e -> Err e
+    Ok stop -> case stop of
+      AtEnd d -> Err (JpegFormatError "missing SOS marker")
+      AtConfig d -> config-of d
+
+-- | The configuration from a decoder that has seen a frame header.
+config-of: Decoder -> Result JpegError JpegConfig
+config-of d = case d of
+  Decoder frame ri jfif adobe huff quant st store -> case frame of
+    None -> Err (JpegFormatError "missing SOF marker")
+    Some f -> case f of
+      Frame process w h comps ->
+        let n = list-length comps in
+        if n == 1 then Ok (JpegConfig JpegGrayModel w h)
+        else if n == 3 then Ok (JpegConfig (if is-rgb d then JpegRgbModel else JpegYcbcrModel) w h)
+        else Ok (JpegConfig JpegCmykModel w h)
+
+-- | Whether a three-component image holds RGB: never after a JFIF marker; yes with Adobe transform 0 or
+-- components named R, G and B.
+is-rgb: Decoder -> Bool
+is-rgb d = case d of
+  Decoder frame ri jfif adobe huff quant st store ->
+    if jfif then False
+    else if adobe == 1 then True
+    else case frame of
+      None -> False
+      Some f -> case f of
+        Frame process w h comps -> case comps of
+          Cons a r1 -> (case r1 of
+            Cons b r2 -> (case r2 of
+              Cons c r3 -> comp-id a == 82 && comp-id b == 71 && comp-id c == 66
+              Nil -> False)
+            Nil -> False)
+          Nil -> False
+
+-- | A component's identifier.
+comp-id: Comp -> Nat
+comp-id c = case c of Comp i h v q -> i
+
+-- | A component's horizontal sampling factor.
+comp-h: Comp -> Nat
+comp-h c = case c of Comp i h v q -> h
+
+-- | A component's vertical sampling factor.
+comp-v: Comp -> Nat
+comp-v c = case c of Comp i h v q -> v
+
+-- | A component's quantization table.
+comp-tq: Comp -> Nat
+comp-tq c = case c of Comp i h v q -> q
+
+-- | The component at an index (a 1x1 placeholder past the end).
+comp-at: List Comp -> Nat -> Comp
+comp-at comps i = case nth i comps of
+  Some c -> c
+  None -> Comp 0 1 1 0
+
+-- | The buffer at an index (empty past the end).
+buffer-at: List Bytes -> Nat -> Bytes
+buffer-at bs i = case nth i bs of
+  Some b -> b
+  None -> no-bytes ()
+
+-- | The number at an index (zero past the end).
+nat-at: List Nat -> Nat -> Nat
+nat-at ns i = case nth i ns of
+  Some n -> n
+  None -> 0
+
+-- ---------------------------------------------------------------------
+-- Markers.
+-- ---------------------------------------------------------------------
+
+-- | The marker loop: find the next marker after pos and dispatch on it.
+markers: Bytes -> Goal -> Decoder -> Nat -> Result JpegError Stop
+markers input goal d pos = case find-marker input pos of
+  Err e -> Err e
+  Ok found -> case found of
+    (marker, after) ->
+      if marker == 217 then Ok (AtEnd d)
+      else if marker >= 208 && marker <= 215 then markers input goal d after
+      else if after + 2 > bytes-len input then Err JpegTruncated
+      else
+        let size = be16 input after in
+        if size < 2 then Err (JpegFormatError "short segment length")
+        else segment input goal d marker (after + 2) (minus size 2)
+
+-- | The next marker at or after pos (skipping bytes until a 0xFF, stuffed zeros and fill bytes), and the
+-- position after it.
+find-marker: Bytes -> Nat -> Result JpegError (Nat, Nat)
+find-marker input pos = if pos + 2 > bytes-len input then Err JpegTruncated else seek-ff input (at input pos) (pos + 1)
+
+-- | Shift bytes through a two-byte window until its first byte is 0xFF; i is the window's second byte.
+seek-ff: Bytes -> Nat -> Nat -> Result JpegError (Nat, Nat)
+seek-ff input a i =
+  if i >= bytes-len input then Err JpegTruncated
+  else if a == 255 then
+    (let m = at input i in
+    if m == 0 then find-marker input (i + 1) else skip-fill input m (i + 1))
+  else seek-ff input (at input i) (i + 1)
+
+-- | Skip 0xFF fill bytes before a marker code.
+skip-fill: Bytes -> Nat -> Nat -> Result JpegError (Nat, Nat)
+skip-fill input m i =
+  if not (m == 255) then Ok (m, i)
+  else if i >= bytes-len input then Err JpegTruncated
+  else skip-fill input (at input i) (i + 1)
+
+-- | Dispatch one marker segment of n payload bytes at pos.
+segment: Bytes -> Goal -> Decoder -> Nat -> Nat -> Nat -> Result JpegError Stop
+segment input goal d marker pos n =
+  if marker == 192 || marker == 193 || marker == 194 then sof input goal d marker pos n
+  else if marker == 196 then (case goal of
+    WantConfig -> skip input goal d pos n
+    WantImage -> (case dht input d pos n of
+      Err e -> Err e
+      Ok u -> markers input goal d (pos + n)))
+  else if marker == 219 then (case goal of
+    WantConfig -> skip input goal d pos n
+    WantImage -> (case dqt input d pos n of
+      Err e -> Err e
+      Ok u -> markers input goal d (pos + n)))
+  else if marker == 218 then (case goal of
+    WantConfig -> Ok (AtConfig d)
+    WantImage -> sos input d pos n)
+  else if marker == 221 then (case goal of
+    WantConfig -> skip input goal d pos n
+    WantImage -> dri input goal d pos n)
+  else if marker == 224 then app0 input goal d pos n
+  else if marker == 238 then app14 input goal d pos n
+  else if (marker >= 224 && marker <= 239) || marker == 254 then skip input goal d pos n
+  else if marker < 192 then Err (JpegFormatError "unknown marker")
+  else Err (JpegUnsupported "unknown marker")
+
+-- | Skip a segment's payload.
+skip: Bytes -> Goal -> Decoder -> Nat -> Nat -> Result JpegError Stop
+skip input goal d pos n = if pos + n > bytes-len input then Err JpegTruncated else markers input goal d (pos + n)
+
+-- | The restart interval.
+dri: Bytes -> Goal -> Decoder -> Nat -> Nat -> Result JpegError Stop
+dri input goal d pos n =
+  if not (n == 2) then Err (JpegFormatError "DRI has wrong length")
+  else if pos + 2 > bytes-len input then Err JpegTruncated
+  else case d of
+    Decoder frame ri jfif adobe huff quant st store -> markers input goal (Decoder frame (be16 input pos) jfif adobe huff quant st store) (pos + 2)
+
+-- | APP0: whether it starts with the JFIF identifier.
+app0: Bytes -> Goal -> Decoder -> Nat -> Nat -> Result JpegError Stop
+app0 input goal d pos n =
+  if n < 5 then skip input goal d pos n
+  else if pos + n > bytes-len input then Err JpegTruncated
+  else case d of
+    Decoder frame ri jfif adobe huff quant st store ->
+      let named = at input pos == 74 && at input (pos + 1) == 70 && at input (pos + 2) == 73 && at input (pos + 3) == 70 && at input (pos + 4) == 0 in
+      markers input goal (Decoder frame ri named adobe huff quant st store) (pos + n)
+
+-- | APP14: the Adobe colour transform.
+app14: Bytes -> Goal -> Decoder -> Nat -> Nat -> Result JpegError Stop
+app14 input goal d pos n =
+  if n < 12 then skip input goal d pos n
+  else if pos + n > bytes-len input then Err JpegTruncated
+  else case d of
+    Decoder frame ri jfif adobe huff quant st store ->
+      let named = at input pos == 65 && at input (pos + 1) == 100 && at input (pos + 2) == 111 && at input (pos + 3) == 98 && at input (pos + 4) == 101 in
+      markers input goal (Decoder frame ri jfif (if named then 1 + at input (pos + 11) else adobe) huff quant st store) (pos + n)
+
+-- | A frame header.
+sof: Bytes -> Goal -> Decoder -> Nat -> Nat -> Nat -> Result JpegError Stop
+sof input goal d marker pos n = case d of
+  Decoder frame ri jfif adobe huff quant st store -> case frame of
+    Some f -> Err (JpegFormatError "multiple SOF markers")
+    None ->
+      let count = if n == 9 then (1: Nat) else if n == 15 then (3: Nat) else if n == 18 then (4: Nat) else (0: Nat) in
+      if count == 0 then Err (JpegUnsupported "number of components")
+      else if pos + n > bytes-len input then Err JpegTruncated
+      else if not (at input pos == 8) then Err (JpegUnsupported "precision")
+      else if not (at input (pos + 5) == count) then Err (JpegFormatError "SOF has wrong length")
+      else case components input (pos + 6) count 0 Nil of
+        Err e -> Err e
+        Ok comps ->
+          let next = Decoder (Some (Frame (minus marker 192) (be16 input (pos + 3)) (be16 input (pos + 1)) comps)) ri jfif adobe huff quant st store in
+          (case goal of
+            WantConfig -> if jfif then Ok (AtConfig next) else markers input goal next (pos + n)
+            WantImage -> markers input goal next (pos + n))
+
+-- | Component specifications i onwards (done holds the earlier ones, latest first).
+components: Bytes -> Nat -> Nat -> Nat -> List Comp -> Result JpegError (List Comp)
+components input pos count i done =
+  if i >= count then Ok (reverse done)
+  else
+    let o = pos + 3 * i in
+    let id = at input o in
+    let hv = at input (o + 1) in
+    let tq = at input (o + 2) in
+    let h = nat-div hv 16 in
+    let v = nat-rem hv 16 in
+    if has-id done id then Err (JpegFormatError "repeated component identifier")
+    else if tq > 3 then Err (JpegFormatError "bad Tq value")
+    else if h < 1 || h > 4 || v < 1 || v > 4 then Err (JpegFormatError "luma/chroma subsampling ratio")
+    else if h == 3 || v == 3 then Err (JpegUnsupported "luma/chroma subsampling ratio")
+    else case sampling-check (reverse done) count i h v hv of
+      Err e -> Err e
+      Ok u ->
+        let c = if count == 1 then Comp id 1 1 tq else Comp id h v tq in
+        components input pos count (i + 1) (Cons c done)
+
+-- | Whether an identifier is already used.
+has-id: List Comp -> Nat -> Bool
+has-id cs id = case cs of
+  Nil -> False
+  Cons c rest -> comp-id c == id || has-id rest id
+
+-- | The supported sampling layouts: for three components luma below four rows, Cb dividing luma and Cr
+-- matching Cb; for four, luma 1x1 or 2x2, Cb and Cr 1x1 and black matching luma.
+sampling-check: List Comp -> Nat -> Nat -> Nat -> Nat -> Nat -> Result JpegError Unit
+sampling-check earlier count i h v hv =
+  let bad = Err (JpegUnsupported "luma/chroma subsampling ratio") in
+  let c0 = comp-at earlier 0 in
+  let c1 = comp-at earlier 1 in
+  if count == 3 then
+    (if i == 0 then (if v == 4 then bad else Ok ())
+    else if i == 1 then (if not (rem0 (comp-h c0) h == 0) || not (rem0 (comp-v c0) v == 0) then bad else Ok ())
+    else if not (comp-h c1 == h) || not (comp-v c1 == v) then bad else Ok ())
+  else if count == 4 then
+    (if i == 0 then (if not (hv == 17) && not (hv == 34) then bad else Ok ())
+    else if i == 1 || i == 2 then (if not (hv == 17) then bad else Ok ())
+    else if not (comp-h c0 == h) || not (comp-v c0 == v) then bad else Ok ())
+  else Ok ()
+
+-- | Quantization tables, stored in natural order as 32-bit values (table t at 256 t).
+dqt: Bytes -> Decoder -> Nat -> Nat -> Result JpegError Unit
+dqt input d pos n =
+  if n == 0 then Ok ()
+  else if pos >= bytes-len input then Err JpegTruncated
+  else case d of
+    Decoder frame ri jfif adobe huff quant st store ->
+      let x = at input pos in
+      let tq = nat-rem x 16 in
+      let pq = nat-div x 16 in
+      let left = minus n 1 in
+      if tq > 3 then Err (JpegFormatError "bad Tq value")
+      else if pq == 0 then
+        (if left < 64 then (if left == 0 then Ok () else Err (JpegFormatError "DQT has wrong length"))
+        else if pos + 65 > bytes-len input then Err JpegTruncated
+        else
+          let stored = quant-entries input quant st (pos + 1) tq 0 in
+          dqt input d (pos + 65) (minus left 64))
+      else if pq == 1 then
+        (if left < 128 then (if left == 0 then Ok () else Err (JpegFormatError "DQT has wrong length"))
+        else if pos + 129 > bytes-len input then Err JpegTruncated
+        else
+          let stored = quant-entries input quant st (pos + 1) (4 + tq) 0 in
+          dqt input d (pos + 129) (minus left 128))
+      else Err (JpegFormatError "bad Pq value")
+
+-- | Store table entries zig onwards at their natural positions; table t below 4 has byte entries, t + 4 names
+-- table t with big-endian 16-bit entries.
+quant-entries: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
+quant-entries input quant st pos t zig = if zig >= 64 then ()
+  else
+    let v = if t < 4 then at input (pos + zig) else be16 input (pos + 2 * zig) in
+    let s = set32 quant (256 * nat-rem t 4 + 4 * at st (32 + zig)) (word v) in
+    quant-entries input quant st pos t (zig + 1)
+
+-- | Huffman tables. Table (class, destination) lives at 1024 (4 class + destination): an eight-bit prefix
+-- lookup at 0 (value * 256 + length + 1 per entry, zero for longer codes), the values at 512, the sixteen
+-- code limits at 768 (zero when a length has none), the sixteen value-index offsets at 832, the code count at
+-- 896 and a copy of the zig-zag order at 960.
+dht: Bytes -> Decoder -> Nat -> Nat -> Result JpegError Unit
+dht input d pos n =
+  if n == 0 then Ok ()
+  else if n < 17 then Err (JpegFormatError "DHT has wrong length")
+  else if pos + 17 > bytes-len input then Err JpegTruncated
+  else case d of
+    Decoder frame ri jfif adobe huff quant st store ->
+      let tc = nat-div (at input pos) 16 in
+      let th = nat-rem (at input pos) 16 in
+      let codes = count-codes input (pos + 1) 0 0 in
+      if tc > 1 then Err (JpegFormatError "bad Tc value")
+      else if th > 3 || (is-baseline frame && th > 1) then Err (JpegFormatError "bad Th value")
+      else if codes == 0 then Err (JpegFormatError "Huffman table has zero length")
+      else if codes > 256 then Err (JpegFormatError "Huffman table has excessive length")
+      else if n < codes + 17 then Err (JpegFormatError "DHT has wrong length")
+      else if pos + 17 + codes > bytes-len input then Err JpegTruncated
+      else
+        let base = 1024 * (4 * tc + th) in
+        let built = build-table input huff base (pos + 1) (pos + 17) codes in
+        dht input d (pos + 17 + codes) (minus n (codes + 17))
+
+-- | Whether the frame is baseline.
+is-baseline: Option Frame -> Bool
+is-baseline frame = case frame of
+  None -> False
+  Some f -> (case f of Frame process w h comps -> process == 0)
+
+-- | The sum of the sixteen code counts from i onwards.
+count-codes: Bytes -> Nat -> Nat -> Nat -> Nat
+count-codes input pos i total = if i >= 16 then total else count-codes input pos (i + 1) (total + at input (pos + i))
+
+-- | Build one table from its counts (at counts) and values (at vals).
+build-table: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
+build-table input huff base counts vals codes =
+  let cleared = zero-range huff base 512 in
+  let copied = if vals + codes <= bytes-len input && base + 512 + codes <= bytes-len huff then bytes-copy-range huff input (base + 512) vals codes else () in
+  let lut = lut-levels huff base input counts 0 0 in
+  let ranges = code-ranges huff base input counts 0 0 in
+  set32 huff (base + 896) (word codes)
+
+-- | Zero n bytes at an offset.
+zero-range: Bytes -> Nat -> Nat -> Unit
+zero-range b o n = if n == 0 then ()
+  else
+    let z = put b o 0 in
+    zero-range b (o + 1) (minus n 1)
+
+-- | Lookup entries for codes of length i + 1 (i below 8) onwards, with ix = 512 i + the next value index; code is
+-- the next code before this length's doubling. Prefix bases wrap to eight bits as the table index does.
+lut-levels: Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> Unit
+lut-levels huff base input counts ix code =
+  let i = nat-div ix 512 in
+  let x = nat-rem ix 512 in
+  if i >= 8 then ()
+  else
+    let c = 2 * code in
+    let n = at input (counts + i) in
+    let filled = lut-codes huff base i n c x in
+    lut-levels huff base input counts (512 * (i + 1) + x + n) (c + n)
+
+-- | The n codes of length i + 1 starting at code, with values from index x.
+lut-codes: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Unit
+lut-codes huff base i n code x = if n == 0 then ()
+  else
+    let reach = pow2 (minus 7 i) in
+    let first = nat-rem (code * reach) 256 in
+    let value = 256 * at huff (base + 512 + x) + 2 + i in
+    let filled = lut-span huff base first value reach 0 in
+    lut-codes huff base i (minus n 1) (code + 1) (x + 1)
+
+-- | Fill reach entries from first with a value.
+lut-span: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Unit
+lut-span huff base first value reach k = if k >= reach then ()
+  else
+    let e = nat-rem (first + k) 256 in
+    let lo = put huff (base + 2 * e) (nat-rem value 256) in
+    let hi = put huff (base + 2 * e + 1) (nat-div value 256) in
+    lut-span huff base first value reach (k + 1)
+
+-- | A code limit capped at 2^16.
+min-limit: Nat -> Nat
+min-limit v = if v > 65536 then 65536 else v
+
+-- | Code limits and value-index offsets for lengths i + 1 onwards, with ii = 512 i + the first value index of the
+-- length and c its first code. A length's limit is one past its largest code, left-justified to sixteen bits
+-- and capped at 2^16, so a window's leading i + 1 bits are at most the largest code exactly when the window is
+-- below the limit; a length without codes has limit zero.
+code-ranges: Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> Unit
+code-ranges huff base input counts ii c =
+  let i = nat-div ii 512 in
+  let index = nat-rem ii 512 in
+  if i >= 16 then ()
+  else
+    let n = at input (counts + i) in
+    if n == 0 then
+      let m = set32 huff (base + 768 + 4 * i) 0 in
+      let o = set32 huff (base + 832 + 4 * i) 0 in
+      code-ranges huff base input counts (512 * (i + 1) + index) (2 * c)
+    else
+      let m = set32 huff (base + 768 + 4 * i) (word (min-limit ((c + n) * pow2 (minus 15 i)))) in
+      let o = set32 huff (base + 832 + 4 * i) (wrapping-sub-u32 (word index) (word c)) in
+      code-ranges huff base input counts (512 * (i + 1) + index + n) (2 * (c + n))
+
+-- | A start of scan: check the header, make storage on the first scan, decode the entropy-coded data and
+-- continue after it.
+sos: Bytes -> Decoder -> Nat -> Nat -> Result JpegError Stop
+sos input d pos n = case d of
+  Decoder frame ri jfif adobe huff quant st store -> case frame of
+    None -> Err (JpegFormatError "missing SOF marker")
+    Some f -> case f of
+      Frame process width height comps ->
+        let count = list-length comps in
+        if n < 6 || 4 + 2 * count < n || not (nat-rem n 2 == 0) then Err (JpegFormatError "SOS has wrong length")
+        else if pos + n > bytes-len input then Err JpegTruncated
+        else
+          let ns = at input pos in
+          if not (n == 4 + 2 * ns) then Err (JpegFormatError "SOS length inconsistent with number of components")
+          else case scan-selectors input pos comps (4 * ns + process) 0 Nil of
+            Err e -> Err e
+            Ok chosen -> case chosen of
+              (sel, total-hv) ->
+                if count > 1 && total-hv > 10 then Err (JpegFormatError "total sampling factors too large")
+                else case band-of input pos ns process of
+                  Err e -> Err e
+                  Ok band ->
+                    let c0 = comp-at comps 0 in
+                    let mxx = div0 (minus (width + 8 * comp-h c0) 1) (8 * comp-h c0) in
+                    let myy = div0 (minus (height + 8 * comp-v c0) 1) (8 * comp-v c0) in
+                    let s = store-or store comps mxx myy in
+                    let s2 = if process == 2 then add-coeffs s comps sel else s in
+                    let d2 = Decoder frame ri jfif adobe huff quant st (Some s2) in
+                    (case run-scan input d2 f s2 sel band (pos + n) of
+                      Err e -> Err e
+                      Ok end -> markers input WantImage d2 end)
+
+-- | Scan component selectors i onwards (np = 4 * count + process, it = 1024 i + the running total of their
+-- sampling-factor products): (component index, DC table, AC table), latest first, and the total.
+scan-selectors: Bytes -> Nat -> List Comp -> Nat -> Nat -> List (Nat, Nat, Nat) -> Result JpegError (List (Nat, Nat, Nat), Nat)
+scan-selectors input pos comps np it done =
+  let ns = nat-div np 4 in
+  let process = nat-rem np 4 in
+  let i = nat-div it 1024 in
+  let total = nat-rem it 1024 in
+  if i >= ns then Ok (reverse done, total)
+  else
+    let cs = at input (pos + 1 + 2 * i) in
+    let tables = at input (pos + 2 + 2 * i) in
+    let td = nat-div tables 16 in
+    let ta = nat-rem tables 16 in
+    case comp-index comps cs 0 None of
+      None -> Err (JpegFormatError "unknown component selector")
+      Some k ->
+        let c = comp-at comps k in
+        if selected done k then Err (JpegFormatError "repeated component selector")
+        else if td > 3 || (process == 0 && td > 1) then Err (JpegFormatError "bad Td value")
+        else if ta > 3 || (process == 0 && ta > 1) then Err (JpegFormatError "bad Ta value")
+        else scan-selectors input pos comps np (1024 * (i + 1) + total + comp-h c * comp-v c) (Cons (k, td, ta) done)
+
+-- | The last component index with an identifier.
+comp-index: List Comp -> Nat -> Nat -> Option Nat -> Option Nat
+comp-index comps id i found = case comps of
+  Nil -> found
+  Cons c rest -> comp-index rest id (i + 1) (if comp-id c == id then Some i else found)
+
+-- | Whether a component index is already selected.
+selected: List (Nat, Nat, Nat) -> Nat -> Bool
+selected done k = case done of
+  Nil -> False
+  Cons s rest -> (case s of (j, td, ta) -> j == k || selected rest k)
+
+-- | Spectral selection and successive approximation: (start, end, high, low); the whole band for sequential scans.
+band-of: Bytes -> Nat -> Nat -> Nat -> Result JpegError (Nat, Nat, Nat, Nat)
+band-of input pos ns process =
+  if not (process == 2) then Ok (0, 63, 0, 0)
+  else
+    let zs = at input (pos + 1 + 2 * ns) in
+    let ze = at input (pos + 2 + 2 * ns) in
+    let ah = nat-div (at input (pos + 3 + 2 * ns)) 16 in
+    let al = nat-rem (at input (pos + 3 + 2 * ns)) 16 in
+    if (zs == 0 && not (ze == 0)) || zs > ze || ze >= 64 then Err (JpegFormatError "bad spectral selection bounds")
+    else if not (zs == 0) && not (ns == 1) then Err (JpegFormatError "progressive AC coefficients for more than one component")
+    else if not (ah == 0) && not (ah == al + 1) then Err (JpegFormatError "bad successive approximation values")
+    else Ok (zs, ze, ah, al)
+
+-- | Storage for a frame: one gray plane, or luma, two chroma planes sized by the ratio, and black.
+make-store: List Comp -> Nat -> Nat -> Store
+make-store comps mxx myy =
+  let count = list-length comps in
+  if count == 1 then Store mxx myy [alloc (64 * mxx * myy)] [8 * mxx] [no-bytes ()]
+  else
+    let c0 = comp-at comps 0 in
+    let c1 = comp-at comps 1 in
+    let w = 8 * comp-h c0 * mxx in
+    let h = 8 * comp-v c0 * myy in
+    let r = ratio-of (div0 (comp-h c0) (comp-h c1)) (div0 (comp-v c0) (comp-v c1)) in
+    let cw = chroma-width r w in
+    let ch = chroma-height r h in
+    let colour = [alloc (w * h), alloc (cw * ch), alloc (cw * ch)] in
+    if count == 4 then
+      let c3 = comp-at comps 3 in
+      let kw = 8 * comp-h c3 * mxx in
+      Store mxx myy (append-bytes colour (alloc (kw * 8 * comp-v c3 * myy))) [w, cw, cw, kw] [no-bytes (), no-bytes (), no-bytes (), no-bytes ()]
+    else Store mxx myy colour [w, cw, cw] [no-bytes (), no-bytes (), no-bytes ()]
+
+-- | The existing storage, or new storage for the frame.
+store-or: Option Store -> List Comp -> Nat -> Nat -> Store
+store-or store comps mxx myy = case store of
+  Some existing -> existing
+  None -> make-store comps mxx myy
+
+-- | A list of buffers with one more at the end.
+append-bytes: List Bytes -> Bytes -> List Bytes
+append-bytes bs b = case bs of
+  Nil -> [b]
+  Cons x rest -> Cons x (append-bytes rest b)
+
+-- | The chroma ratio for luma-to-chroma factor ratios (4:4:4 for unexpected ones).
+ratio-of: Nat -> Nat -> ChromaRatio
+ratio-of h v =
+  if h == 1 && v == 2 then Chroma440
+  else if h == 2 && v == 1 then Chroma422
+  else if h == 2 && v == 2 then Chroma420
+  else if h == 4 && v == 1 then Chroma411
+  else if h == 4 && v == 2 then Chroma410
+  else Chroma444
+
+-- | Allocate coefficient buffers for the selected components that have none.
+add-coeffs: Store -> List Comp -> List (Nat, Nat, Nat) -> Store
+add-coeffs s comps sel = case s of
+  Store mxx myy planes strides coeffs -> Store mxx myy planes strides (coeff-buffers coeffs comps sel mxx myy 0)
+
+-- | The coefficient buffers from index i onwards.
+coeff-buffers: List Bytes -> List Comp -> List (Nat, Nat, Nat) -> Nat -> Nat -> Nat -> List Bytes
+coeff-buffers coeffs comps sel mxx myy i = case coeffs of
+  Nil -> Nil
+  Cons b rest ->
+    let c = comp-at comps i in
+    let fresh-buffer = if bytes-len b == 0 && selected sel i then alloc (256 * mxx * myy * comp-h c * comp-v c) else b in
+    Cons fresh-buffer (coeff-buffers rest comps sel mxx myy (i + 1))
+
+-- ---------------------------------------------------------------------
+-- Scans.
+-- ---------------------------------------------------------------------
+
+-- | One scan's fixed facts: Huffman tables, quantization tables, scan scratch, block scratch (a block then
+-- 256 zero bytes), width, height, MCUs across and down, spectral start and end, successive-approximation high
+-- and low bits, restart interval, whether the frame is progressive and whether the scan has one component.
+data Ctx
+  -- | Fields in the order listed above.
+  | Ctx: Bytes -> Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bool -> Bool -> Ctx
+
+-- | The Huffman tables.
+ctx-huff: Ctx -> Bytes
+ctx-huff c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> hf
+
+-- | The quantization tables.
+ctx-quant: Ctx -> Bytes
+ctx-quant c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> q
+
+-- | The scan scratch.
+ctx-st: Ctx -> Bytes
+ctx-st c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> st
+
+-- | The block scratch.
+ctx-block: Ctx -> Bytes
+ctx-block c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> b
+
+-- | The image width.
+ctx-width: Ctx -> Nat
+ctx-width c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> w
+
+-- | The image height.
+ctx-height: Ctx -> Nat
+ctx-height c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> h
+
+-- | MCUs across.
+ctx-mxx: Ctx -> Nat
+ctx-mxx c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> mx
+
+-- | MCUs down.
+ctx-myy: Ctx -> Nat
+ctx-myy c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> my
+
+-- | The first zig-zag index coded.
+ctx-zs: Ctx -> Nat
+ctx-zs c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> zs
+
+-- | The last zig-zag index coded.
+ctx-ze: Ctx -> Nat
+ctx-ze c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> ze
+
+-- | The successive-approximation high bit (zero for a first scan).
+ctx-ah: Ctx -> Nat
+ctx-ah c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> ah
+
+-- | The successive-approximation low bit (the point transform).
+ctx-al: Ctx -> Nat
+ctx-al c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> al
+
+-- | The restart interval in MCUs (zero for none).
+ctx-ri: Ctx -> Nat
+ctx-ri c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> ri
+
+-- | Whether the frame is progressive.
+ctx-progressive: Ctx -> Bool
+ctx-progressive c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> pr
+
+-- | Whether the scan has one component (blocks in raster order).
+ctx-single: Ctx -> Bool
+ctx-single c = case c of Ctx hf q st b w h mx my zs ze ah al ri pr si -> si
+
+-- | One scan component: component index, sampling factors, DC and AC table slots, quantization table,
+-- destination plane and stride, and coefficient buffer.
+data Part
+  -- | Fields in the order listed above.
+  | Part: Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Bytes -> Nat -> Bytes -> Part
+
+-- | An entropy-coded segment: its destuffed bytes followed by eight zero bytes, the position of the byte that
+-- ended it, and whether a marker (rather than the end of the input) ended it.
+data Seg
+  -- | Fields in the order listed above.
+  | Seg: Bytes -> Nat -> Bool -> Seg
+
+-- | The destuffed bytes.
+seg-bytes: Seg -> Bytes
+seg-bytes s = case s of Seg b e m -> b
+
+-- | Where the segment ended.
+seg-end: Seg -> Nat
+seg-end s = case s of Seg b e m -> e
+
+-- | Results at or above this mark are failures; the remainder is 8 * table slot + kind (1 short data, 2 no
+-- matching code, 3 excessive DC size, 4 unexpected refinement code, 5 too many coefficients, 6 no matching
+-- code before the data ran out).
+fail-base: Nat
+fail-base = 1152921504606846976
+
+-- | The unit that carries an end-of-band run above a bit position.
+pos-unit: Nat
+pos-unit = 1099511627776
+
+-- | The bits available in a destuffed segment.
+avail: Bytes -> Nat
+avail buf = 8 * minus (bytes-len buf) 8
+
+-- | Decode one scan from pos and return the position where its last segment ended.
+run-scan: Bytes -> Decoder -> Frame -> Store -> List (Nat, Nat, Nat) -> (Nat, Nat, Nat, Nat) -> Nat -> Result JpegError Nat
+run-scan input d f s sel band pos = case d of
+  Decoder frame ri jfif adobe huff quant st store -> case f of
+    Frame process width height comps -> case s of
+      Store mxx myy planes strides coeffs -> case band of
+        (zs, ze, ah, al) ->
+          let ctx = Ctx huff quant st (bytes-new 512) width height mxx myy zs ze ah al ri (process == 2) (list-length sel == 1) in
+          let parts = make-parts comps planes strides coeffs sel in
+          let cleared = zero-range st 0 16 in
+          let expected = put st 20 208 in
+          let seg = destuff input pos in
+          mcus input ctx parts seg 0 0
+
+-- | The scan components with their destinations.
+make-parts: List Comp -> List Bytes -> List Nat -> List Bytes -> List (Nat, Nat, Nat) -> List Part
+make-parts comps planes strides coeffs sel = case sel of
+  Nil -> Nil
+  Cons s rest -> (case s of
+    (k, td, ta) ->
+      let c = comp-at comps k in
+      let p = if list-length comps == 1 then (0: Nat) else k in
+      Cons (Part k (comp-h c) (comp-v c) td (4 + ta) (comp-tq c) (buffer-at planes p) (nat-at strides p) (buffer-at coeffs k)) (make-parts comps planes strides coeffs rest))
+
+-- | MCUs from mcu onwards at bit position p, handling restart markers.
+mcus: Bytes -> Ctx -> List Part -> Seg -> Nat -> Nat -> Result JpegError Nat
+mcus input ctx parts seg mcu p =
+  let total = ctx-mxx ctx * ctx-myy ctx in
+  if mcu >= total then Ok (seg-end seg)
+  else
+    let r = mcu-parts ctx parts seg mcu p in
+    if r >= fail-base then Err (failure ctx seg (minus r fail-base))
+    else
+      let next = mcu + 1 in
+      let ri = ctx-ri ctx in
+      if ri > 0 && rem0 next ri == 0 && next < total then
+        (case restart input ctx seg of
+          Err e -> Err e
+          Ok fresh-seg -> mcus input ctx parts fresh-seg next 0)
+      else mcus input ctx parts seg next r
+
+-- | The error for a failure code.
+failure: Ctx -> Seg -> Nat -> JpegError
+failure ctx seg code =
+  let kind = nat-rem code 8 in
+  let slot = nat-div code 8 in
+  let undefined = u32-to-nat (get32 (ctx-huff ctx) (1024 * slot + 896)) == 0 in
+  let short = (case seg of Seg b e marker -> JpegFormatError (if marker then "missing 0xff00 sequence" else "short Huffman data")) in
+  if kind == 1 then short
+  else if kind == 2 || kind == 6 then (if undefined then JpegFormatError "uninitialized Huffman table" else if kind == 6 then short else JpegFormatError "bad Huffman code")
+  else if kind == 3 then JpegUnsupported "excessive DC component"
+  else if kind == 4 then JpegFormatError "unexpected Huffman code"
+  else JpegFormatError "too many coefficients"
+
+-- | Find the expected restart marker after a segment, reset the predictors and start the next segment.
+restart: Bytes -> Ctx -> Seg -> Result JpegError Seg
+restart input ctx seg =
+  let st = ctx-st ctx in
+  let expected = at st 20 in
+  case find-rst input (seg-end seg) expected of
+    Err e -> Err e
+    Ok after ->
+      let cleared = zero-range st 0 20 in
+      let bumped = put st 20 (if expected == 215 then (208: Nat) else expected + 1) in
+      Ok (destuff input after)
+
+-- | Look for the expected restart marker from e: stuffed zeros and fill bytes are skipped, another marker is an error.
+find-rst: Bytes -> Nat -> Nat -> Result JpegError Nat
+find-rst input e expected = if e + 2 > bytes-len input then Err JpegTruncated else rst-window input (at input e) (at input (e + 1)) (e + 2) expected
+
+-- | The restart search over a two-byte window; i is the next unread byte.
+rst-window: Bytes -> Nat -> Nat -> Nat -> Nat -> Result JpegError Nat
+rst-window input t0 t1 i expected =
+  if t0 == 255 && t1 == expected then Ok i
+  else if t0 == 255 && not (t1 == 255) && not (t1 == 0) then Err (JpegFormatError "bad RST marker")
+  else if t1 == 255 then (if i >= bytes-len input then Err JpegTruncated else rst-window input 255 (at input i) (i + 1) expected)
+  else if i + 2 > bytes-len input then Err JpegTruncated
+  else rst-window input (at input i) (at input (i + 1)) (i + 2) expected
+
+-- | The entropy-coded segment starting at pos, destuffed.
+destuff: Bytes -> Nat -> Seg
+destuff input pos = case seg-extent input pos 0 of
+  (end, stuffed) ->
+    let out = bytes-new (minus (minus end pos) stuffed + 8) in
+    let copied = copy-runs input out pos end 0 in
+    Seg out end (end + 1 < bytes-len input)
+
+-- | Where the segment from i ends (the first 0xFF not followed by zero, or the input length) and how many
+-- stuffed zeros it holds; whole sixteen-byte windows without 0xFF are skipped at once.
+seg-extent: Bytes -> Nat -> Nat -> (Nat, Nat)
+seg-extent input i stuffed =
+  if i >= bytes-len input then (bytes-len input, stuffed)
+  else if i + 16 <= bytes-len input then
+    (let k = ff-span-at input i in
+    if k == 16 then seg-extent input (i + 16) stuffed else ff-at input (i + k) stuffed)
+  else if at input i == 255 then ff-at input i stuffed
+  else seg-extent input (i + 1) stuffed
+
+-- | A 0xFF at j: stuffing when a zero follows, otherwise the segment's end.
+ff-at: Bytes -> Nat -> Nat -> (Nat, Nat)
+ff-at input j stuffed = if j + 1 < bytes-len input && at input (j + 1) == 0 then seg-extent input (j + 2) (stuffed + 1) else (j, stuffed)
+
+-- | Copy the segment's bytes from i (below end) to o, dropping the zero after each 0xFF.
+copy-runs: Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
+copy-runs input out i end o = if i >= end then ()
+  else
+    let j = next-ff input i end in
+    let n = minus j i in
+    let copied = if o + n <= bytes-len out && i + n <= bytes-len input then bytes-copy-range out input o i n else () in
+    if j >= end then ()
+    else
+      let ff = put out (o + n) 255 in
+      copy-runs input out (j + 2) end (o + n + 1)
+
+-- | The first 0xFF in [i, end), or end.
+next-ff: Bytes -> Nat -> Nat -> Nat
+next-ff input i end =
+  if i >= end then end
+  else if i + 16 <= end && i + 16 <= bytes-len input then
+    (let k = ff-span-at input i in
+    if k == 16 then next-ff input (i + 16) end else i + k)
+  else if at input i == 255 then i
+  else next-ff input (i + 1) end
+
+-- | Every block of one MCU, component by component.
+mcu-parts: Ctx -> List Part -> Seg -> Nat -> Nat -> Nat
+mcu-parts ctx parts seg mcu p = case parts of
+  Nil -> p
+  Cons part rest ->
+    let r = part-blocks ctx part seg mcu 0 p in
+    if r >= fail-base then r else mcu-parts ctx rest seg mcu r
+
+-- | Blocks j onwards of one component in an MCU. A one-component scan walks the component's blocks in raster
+-- order, skipping those wholly outside the image.
+part-blocks: Ctx -> Part -> Seg -> Nat -> Nat -> Nat -> Nat
+part-blocks ctx part seg mcu j p = case part of
+  Part k h v dc ac tq plane stride coeffs ->
+    if j >= h * v then p
+    else
+      let mxx = ctx-mxx ctx in
+      if ctx-single ctx then
+        let bc = mcu * h * v + j in
+        let bx = rem0 bc (mxx * h) in
+        let by = div0 bc (mxx * h) in
+        if 8 * bx >= ctx-width ctx || 8 * by >= ctx-height ctx then part-blocks ctx part seg mcu (j + 1) p
+        else
+          let r = one-block ctx part seg bx by p in
+          if r >= fail-base then r else part-blocks ctx part seg mcu (j + 1) r
+      else
+        let bx = h * rem0 mcu mxx + rem0 j h in
+        let by = v * div0 mcu mxx + div0 j h in
+        let r = one-block ctx part seg bx by p in
+        if r >= fail-base then r else part-blocks ctx part seg mcu (j + 1) r
+
+-- | Decode one block: into the component's coefficients (progressive), or into the block scratch and then
+-- onto the plane.
+one-block: Ctx -> Part -> Seg -> Nat -> Nat -> Nat -> Nat
+one-block ctx part seg bx by p = case part of
+  Part k h v dc ac tq plane stride coeffs ->
+    if ctx-progressive ctx then
+      let base = 256 * (by * ctx-mxx ctx * h + bx) in
+      if base + 256 > bytes-len coeffs then p else decode-into ctx part seg coeffs base p
+    else
+      let blk = ctx-block ctx in
+      let zeroed = if bytes-len blk == 512 then bytes-copy-range blk blk 0 256 256 else () in
+      let r = decode-into ctx part seg blk 0 p in
+      if r >= fail-base then r
+      else
+        let drawn = reconstruct blk 0 (ctx-quant ctx) tq plane stride bx by in
+        r
+
+-- | A first scan or a refinement scan of one block.
+decode-into: Ctx -> Part -> Seg -> Bytes -> Nat -> Nat -> Nat
+decode-into ctx part seg cb base p = if not (ctx-ah ctx == 0) then refine-block ctx part seg cb base p else first-block ctx part seg cb base p
+
+-- | Pack a kernel mode: magnitude kind, shift, last zig-zag index and table slot.
+mode-of: Nat -> Nat -> Nat -> Nat -> I64
+mode-of kind shift ze slot = small-i64 (kind + 4 * shift + 64 * ze + 4096 * slot)
+
+-- | The last zig-zag index of a mode.
+mode-ze: I64 -> Nat
+mode-ze mode = i64-to-nat (bit-and-i64 (wrapping-shr-i64 mode (word 6)) 63)
+
+-- | The shift of a mode.
+mode-al: I64 -> Nat
+mode-al mode = i64-to-nat (bit-and-i64 (wrapping-shr-i64 mode (word 2)) 15)
+
+-- | The current zig-zag index of a refinement mode (bits 16-22).
+mode-zig: I64 -> Nat
+mode-zig mode = i64-to-nat (bit-and-i64 (wrapping-shr-i64 mode (word 16)) 127)
+
+-- | The zero count of a refinement mode (bits 23-33).
+mode-nz: I64 -> Nat
+mode-nz mode = i64-to-nat (bit-and-i64 (wrapping-shr-i64 mode (word 23)) 2047)
+
+-- | The block offset of a refinement mode (bits 34 and up).
+mode-base: I64 -> Nat
+mode-base mode = i64-to-nat (wrapping-shr-i64 mode (word 34))
+
+-- | A mode with another zig-zag index.
+set-zig: I64 -> Nat -> I64
+set-zig mode z = wrapping-add-i64 (wrapping-sub-i64 mode (wrapping-shl-i64 (small-i64 (mode-zig mode)) (word 16))) (wrapping-shl-i64 (small-i64 z) (word 16))
+
+-- | A mode with another zero count.
+set-nz: I64 -> Nat -> I64
+set-nz mode n = wrapping-add-i64 (wrapping-sub-i64 mode (wrapping-shl-i64 (small-i64 (mode-nz mode)) (word 23))) (wrapping-shl-i64 (small-i64 n) (word 23))
+
+-- | The table slot of a mode.
+mode-slot: I64 -> Nat
+mode-slot mode = i64-to-nat (bit-and-i64 (wrapping-shr-i64 mode (word 12)) 7)
+
+-- | Resolve the code at bit position p (zero when none matches).
+decode-sym: Bytes -> Bytes -> I64 -> I64 -> Nat -> I64
+decode-sym buf huff tab-off mode p =
+  let byte = nat-div p 8 in
+  if byte + 8 <= bytes-len buf then huff-decode huff tab-off (bytes-read-le64 buf (nat-to-i64 byte)) (small-i64 (nat-rem p 8)) mode else 0
+
+-- | The failure when no code matches at p: short data when fewer than sixteen bits remain (the code could not
+-- be finished), otherwise a bad code; either is reported as an undefined table when the slot has no codes.
+no-code: Bytes -> Nat -> Nat -> Nat
+no-code buf p slot = if p + 16 > avail buf then fail-base + 6 + 8 * slot else fail-base + 2 + 8 * slot
+
+-- | A decode result's code length.
+r-len: I64 -> Nat
+r-len r = i64-to-nat (bit-and-i64 r 31)
+
+-- | A decode result's code value.
+r-sym: I64 -> Nat
+r-sym r = i64-to-nat (bit-and-i64 (wrapping-shr-i64 r (word 8)) 255)
+
+-- | A decode result's shifted magnitude as a 32-bit pattern.
+r-value: I64 -> U32
+r-value r = wrapping-i64-to-u32 (wrapping-shr-i64 r (word 16))
+
+-- | The k bits (at most 32) at a bit position, most significant first.
+peek-bits: Bytes -> Nat -> Nat -> Nat
+peek-bits buf pos k = if k == 0 then 0
+  else
+    let w = swap-bytes-u64 (get64 buf (nat-div pos 8)) in
+    let shifted = wrapping-shl-u64 w (word (nat-rem pos 8)) in
+    u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 shifted (word (minus 64 k))))
+
+-- | The bit at a position.
+bit-at: Bytes -> Nat -> Bool
+bit-at buf pos = peek-bits buf pos 1 == 1
+
+-- | A first scan of one block: the DC difference when the band starts at zero, then AC coefficients unless an
+-- end-of-band run covers the block.
+first-block: Ctx -> Part -> Seg -> Bytes -> Nat -> Nat -> Nat
+first-block ctx part seg cb base p = case part of
+  Part k h v dc ac tq plane stride coeffs ->
+    let zs = ctx-zs ctx in
+    let ze = ctx-ze ctx in
+    let st = ctx-st ctx in
+    let r1 = if zs == 0 then dc-step ctx part seg cb base p else p in
+    if r1 >= fail-base then r1
+    else
+      let zig = if zs == 0 then (1: Nat) else zs in
+      let eob = u32-to-nat (get32 st 16) in
+      if zig <= ze && eob > 0 then
+        let counted = set32 st 16 (word (minus eob 1)) in
+        r1
+      else if zig > ze then r1
+      else
+        let buf = seg-bytes seg in
+        let r = ac-run buf (ctx-huff ctx) (small-i64 (1024 * ac)) cb (small-i64 base) (small-i64 (ctx-al ctx + 16 * ze + 1024 * zig + 131072 * avail buf)) (small-i64 r1) in
+        if lt-i64 r 0 then ac-failure buf (i64-to-nat (wrapping-sub-i64 (wrapping-sub-i64 0 r) 1)) ac
+        else if ge-i64 r 1099511627776 then
+          let run = set32 st 16 (word (minus (i64-to-nat (wrapping-shr-i64 r (word 40))) 1)) in
+          i64-to-nat (bit-and-i64 r 1099511627775)
+        else i64-to-nat r
+
+-- | The failure for a first-scan AC result: short data, or no code at a bit position.
+ac-failure: Bytes -> Nat -> Nat -> Nat
+ac-failure buf code slot = if code == 0 then fail-base + 1 else no-code buf (minus code 1) slot
+
+-- | The DC difference: add it to the component's predictor and store the predictor shifted by the point transform.
+dc-step: Ctx -> Part -> Seg -> Bytes -> Nat -> Nat -> Nat
+dc-step ctx part seg cb base p = case part of
+  Part k h v dc ac tq plane stride coeffs ->
+    let buf = seg-bytes seg in
+    let r = decode-sym buf (ctx-huff ctx) (small-i64 (1024 * dc)) (mode-of 1 0 0 dc) p in
+    if eq-i64 r 0 then no-code buf p dc
+    else
+      let n = r-len r in
+      let size = r-sym r in
+      if size > 16 then fail-base + 3
+      else if p + n + size > avail buf then fail-base + 1
+      else
+        let st = ctx-st ctx in
+        let pred = wrapping-add-i32 (wrapping-u32-to-i32 (get32 st (4 * k))) (wrapping-u32-to-i32 (r-value r)) in
+        let saved = set32 st (4 * k) (wrapping-i32-to-u32 pred) in
+        let stored = set32 cb base (wrapping-i32-to-u32 (wrapping-shl-i32 pred (word (ctx-al ctx)))) in
+        p + n + size
+
+-- | AC coefficients of a first scan, in machine arithmetic: each step resolves one code and says whether
+-- it places a coefficient, skips, ends the band with an end-of-band run, or finds the band finished. The control
+-- word holds the decoder fields with the segment's bit count above bit 17. Returns the bit position (with the
+-- run times 2^40 above it after an end-of-band code), -1 for short data, or -2 - p when no code matches at p.
+ac-run: Bytes -> Bytes -> I64 -> Bytes -> I64 -> I64 -> I64 -> I64
+ac-run buf huff tab-off cb base ctl p =
+  let r = ac-decode huff tab-off buf p ctl in
+  if eq-i64 r 0 then wrapping-sub-i64 (-2) p
+  else
+    let kind = bit-and-i64 (wrapping-shr-i64 r (word 13)) 3 in
+    if eq-i64 kind 3 then p
+    else
+      let q = wrapping-add-i64 p (bit-and-i64 r 63) in
+      let zig = bit-and-i64 (wrapping-shr-i64 ctl (word 10)) 127 in
+      let fresh = bit-and-i64 (wrapping-shr-i64 r (word 6)) 127 in
+      let next = wrapping-add-i64 (wrapping-sub-i64 ctl (wrapping-shl-i64 zig (word 10))) (wrapping-shl-i64 fresh (word 10)) in
+      if lt-i64 (wrapping-shr-i64 ctl (word 17)) q then -1
+      else if eq-i64 kind 0 then
+        let o = wrapping-add-i64 base (wrapping-shl-i64 (bit-and-i64 (wrapping-shr-i64 r (word 16)) 63) (word 2)) in
+        let placed = store32 cb o (wrapping-i64-to-u32 (wrapping-shr-i64 r (word 32))) in
+        ac-run buf huff tab-off cb base next q
+      else if eq-i64 kind 1 then ac-run buf huff tab-off cb base next q
+      else bit-or-i64 q (wrapping-shl-i64 (bit-and-i64 (wrapping-shr-i64 r (word 16)) 65535) (word 40))
+
+-- | Store a 32-bit little-endian field at a machine offset when it fits.
+store32: Bytes -> I64 -> U32 -> Unit
+store32 b o v = let i = i64-to-nat o in if i + 4 <= bytes-len b then bytes-write-le32 b (nat-to-i64 i) v else ()
+
+-- | A refinement scan of one block: one more bit of the DC coefficient, or the next bit of AC magnitudes with
+-- newly significant coefficients placed among them.
+refine-block: Ctx -> Part -> Seg -> Bytes -> Nat -> Nat -> Nat
+refine-block ctx part seg cb base p = case part of
+  Part k h v dc ac tq plane stride coeffs ->
+    let buf = seg-bytes seg in
+    let al = ctx-al ctx in
+    let st = ctx-st ctx in
+    if ctx-zs ctx == 0 then
+      (if p + 1 > avail buf then fail-base + 1
+      else
+        let set-bit = if bit-at buf p then set32 cb base (bit-or-u32 (get32 cb base) (wrapping-shl-u32 1 (word al))) else () in
+        p + 1)
+    else
+      let mode = set-zig (bit-or-i64 (mode-of 0 al (ctx-ze ctx) ac) (wrapping-shl-i64 (small-i64 base) (word 34))) (ctx-zs ctx) in
+      let huff = ctx-huff ctx in
+      let av = small-i64 (avail buf) in
+      let eob = u32-to-nat (get32 st 16) in
+      if eob == 0 then
+        let r = refine-loop buf huff cb mode av (small-i64 p) in
+        if lt-i64 r 0 then refine-failure buf r ac
+        else if ge-i64 r 1099511627776 then
+          let run = set32 st 16 (word (minus (i64-to-nat (wrapping-shr-i64 r (word 40))) 1)) in
+          i64-to-nat (bit-and-i64 r 1099511627775)
+        else i64-to-nat r
+      else
+        let counted = set32 st 16 (word (eob - 1)) in
+        let r = nonzeroes buf huff cb (set-nz mode 1000) av (small-i64 p) in
+        if lt-i64 r 0 then refine-failure buf r ac else i64-to-nat (wrapping-shr-i64 r (word 7))
+
+-- | The failure for a refinement result: -1 short data, -2 an unexpected code, -3 too many coefficients, and
+-- -16 - p no code at bit position p.
+refine-failure: Bytes -> I64 -> Nat -> Nat
+refine-failure buf r slot =
+  if eq-i64 r (-1) then fail-base + 1
+  else if eq-i64 r (-2) then fail-base + 4
+  else if eq-i64 r (-3) then fail-base + 5
+  else no-code buf (i64-to-nat (wrapping-sub-i64 (-16) r)) slot
+
+-- | Refinement codes from the mode's zig-zag index, in machine arithmetic: each names a zero run and possibly a new
+-- coefficient of plus or minus one step; correction bits for already significant coefficients are interleaved.
+-- The mode carries the band, slot, index, zero count and block offset; av is the segment's bit count. Returns
+-- the bit position (with an end-of-band run times 2^40 above it) or a failure as refine-failure reads it.
+refine-loop: Bytes -> Bytes -> Bytes -> I64 -> I64 -> I64 -> I64
+refine-loop buf huff cb mode av p =
+  let ze = bit-and-i64 (wrapping-shr-i64 mode (word 6)) 63 in
+  let zig = bit-and-i64 (wrapping-shr-i64 mode (word 16)) 127 in
+  if lt-i64 ze zig then p
+  else
+    let tab-off = wrapping-shl-i64 (bit-and-i64 (wrapping-shr-i64 mode (word 12)) 7) (word 10) in
+    let r = sym-at huff tab-off buf p mode in
+    if eq-i64 r 0 then wrapping-sub-i64 (-16) p
+    else
+      let sym = bit-and-i64 (wrapping-shr-i64 r (word 8)) 255 in
+      let run = wrapping-shr-i64 sym (word 4) in
+      let size = bit-and-i64 sym 15 in
+      let q = wrapping-add-i64 p (bit-and-i64 r 31) in
+      if lt-i64 av q then -1
+      else if eq-i64 size 0 && not (eq-i64 run 15) then
+        (if lt-i64 av (wrapping-add-i64 q run) then -1
+        else
+          let eob = wrapping-add-i64 (wrapping-shl-i64 1 (wrapping-i64-to-u32 run)) (seg-bits buf q run) in
+          let t = nonzeroes buf huff cb (with-field mode 23 2047 1000) av (wrapping-add-i64 q run) in
+          if lt-i64 t 0 then t else bit-or-i64 (wrapping-shr-i64 t (word 7)) (wrapping-shl-i64 eob (word 40)))
+      else if eq-i64 size 0 then
+        (let t = nonzeroes buf huff cb (with-field mode 23 2047 run) av q in
+        if lt-i64 t 0 then t
+        else if lt-i64 ze (bit-and-i64 t 127) then -3
+        else refine-loop buf huff cb (with-field mode 16 127 (wrapping-add-i64 (bit-and-i64 t 127) 1)) av (wrapping-shr-i64 t (word 7)))
+      else if eq-i64 size 1 then
+        (if lt-i64 av (wrapping-add-i64 q 1) then -1
+        else
+          let positive = eq-i64 (seg-bits buf q 1) 1 in
+          let t = nonzeroes buf huff cb (with-field mode 23 2047 run) av (wrapping-add-i64 q 1) in
+          if lt-i64 t 0 then t
+          else
+            let z = bit-and-i64 t 127 in
+            if lt-i64 ze z then -3
+            else
+              let base = wrapping-shr-i64 mode (word 34) in
+              let n = u8-to-i64 (unzig-at (wrapping-i64-to-u8 (bit-and-i64 z 63))) in
+              let step = wrapping-shl-u32 1 (wrapping-i64-to-u32 (bit-and-i64 (wrapping-shr-i64 mode (word 2)) 15)) in
+              let placed = store32 cb (wrapping-add-i64 base (wrapping-shl-i64 n (word 2))) (if positive then step else wrapping-sub-u32 0 step) in
+              refine-loop buf huff cb (with-field mode 16 127 (wrapping-add-i64 z 1)) av (wrapping-shr-i64 t (word 7)))
+      else -2
+
+-- | Walk coefficients from the mode's zig-zag index, reading a correction bit for each nonzero one and stopping
+-- at the zero after the mode's zero count has been passed (1000 walks to the band's end). Returns 128 * position
+-- + index, or -1 for short data.
+nonzeroes: Bytes -> Bytes -> Bytes -> I64 -> I64 -> I64 -> I64
+nonzeroes buf huff cb mode av p =
+  let zig = bit-and-i64 (wrapping-shr-i64 mode (word 16)) 127 in
+  if lt-i64 (bit-and-i64 (wrapping-shr-i64 mode (word 6)) 63) zig then bit-or-i64 (wrapping-shl-i64 p (word 7)) zig
+  else
+    let r = coef-at cb (wrapping-shr-i64 mode (word 34)) zig in
+    if eq-i64 (wrapping-shr-i64 r (word 8)) 0 then zero-coef buf huff cb mode av p
+    else if lt-i64 av (wrapping-add-i64 p 1) then -1
+    else if eq-i64 (seg-bits buf p 1) 0 then nonzeroes buf huff cb (wrapping-add-i64 mode 65536) av (wrapping-add-i64 p 1)
+    else correct buf huff cb mode av p
+
+-- | A zero coefficient during the walk: the stopping point when no zeros remain to be passed, otherwise one
+-- fewer to pass.
+zero-coef: Bytes -> Bytes -> Bytes -> I64 -> I64 -> I64 -> I64
+zero-coef buf huff cb mode av p =
+  if eq-i64 (bit-and-i64 (wrapping-shr-i64 mode (word 23)) 2047) 0 then bit-or-i64 (wrapping-shl-i64 p (word 7)) (bit-and-i64 (wrapping-shr-i64 mode (word 16)) 127)
+  else nonzeroes buf huff cb (wrapping-sub-i64 (wrapping-add-i64 mode 65536) 8388608) av p
+
+-- | Move the nonzero coefficient at the mode's index one step away from zero and continue the walk.
+correct: Bytes -> Bytes -> Bytes -> I64 -> I64 -> I64 -> I64
+correct buf huff cb mode av p =
+  let r = coef-at cb (wrapping-shr-i64 mode (word 34)) (bit-and-i64 (wrapping-shr-i64 mode (word 16)) 127) in
+  let c = wrapping-shr-i64 r (word 8) in
+  let step = wrapping-shl-i64 1 (wrapping-i64-to-u32 (bit-and-i64 (wrapping-shr-i64 mode (word 2)) 15)) in
+  let moved = if lt-i64 c 0 then wrapping-sub-i64 c step else wrapping-add-i64 c step in
+  let stored = store32 cb (wrapping-add-i64 (wrapping-shr-i64 mode (word 34)) (wrapping-shl-i64 (bit-and-i64 r 255) (word 2))) (wrapping-i64-to-u32 moved) in
+  nonzeroes buf huff cb (wrapping-add-i64 mode 65536) av (wrapping-add-i64 p 1)
+
+-- | A mode with the field at shift (of the given mask) replaced.
+with-field: I64 -> Nat -> I64 -> I64 -> I64
+with-field mode shift mask v =
+  let old = bit-and-i64 (wrapping-shr-i64 mode (word shift)) mask in
+  wrapping-add-i64 (wrapping-sub-i64 mode (wrapping-shl-i64 old (word shift))) (wrapping-shl-i64 v (word shift))
+
+-- | Dequantize and inverse-transform the block at base (in place) and draw it at block (bx, by) of a plane.
+reconstruct: Bytes -> Nat -> Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> Unit
+reconstruct cb base quant tq plane stride bx by =
+  let qbase = 256 * tq in
+  if base + 256 <= bytes-len cb && qbase + 256 <= bytes-len quant then
+    let h = idct-horiz-rows cb base quant qbase in
+    let dst = 8 * (by * stride + bx) in
+    let left = idct-col4 cb base plane stride dst in
+    idct-col4 cb (base + 16) plane stride (dst + 4)
+  else ()
+
+-- ---------------------------------------------------------------------
+-- Assembling the image.
+-- ---------------------------------------------------------------------
+
+-- | After the end-of-image marker: reconstruct progressive coefficients, then present the planes.
+finish: Decoder -> Result JpegError JpegImage
+finish d = case d of
+  Decoder frame ri jfif adobe huff quant st store -> case store of
+    None -> Err (JpegFormatError "missing SOS marker")
+    Some s -> case frame of
+      None -> Err (JpegFormatError "missing SOF marker")
+      Some f -> case f of
+        Frame process w h comps -> case s of
+          Store mxx myy planes strides coeffs ->
+            let rebuilt = if process == 2 then rebuild-all quant f s 0 else () in
+            let count = list-length comps in
+            let y = buffer-at planes 0 in
+            if count == 1 then Ok (JpegGray (gray-raster y (nat-at strides 0) w h))
+            else
+              let c0 = comp-at comps 0 in
+              let c1 = comp-at comps 1 in
+              let ratio = ratio-of (div0 (comp-h c0) (comp-h c1)) (div0 (comp-v c0) (comp-v c1)) in
+              let m = YcbcrImage ratio w h (nat-at strides 0) (nat-at strides 1) y (buffer-at planes 1) (buffer-at planes 2) in
+              if count == 3 then (if is-rgb d then Ok (JpegRgb (rgb-raster m)) else Ok (JpegYcbcr m))
+              else if adobe == 0 then Err (JpegUnsupported "unknown color model: 4-component JPEG doesn't have Adobe APP14 metadata")
+              else if not (adobe == 1) then Ok (JpegCmyk (ycck-image m (buffer-at planes 3) (nat-at strides 3)))
+              else Ok (JpegCmyk (cmyk-planes comps planes strides w h))
+
+-- | Reconstruct every block covering the image of components i onwards that have coefficients.
+rebuild-all: Bytes -> Frame -> Store -> Nat -> Unit
+rebuild-all quant f s i = case f of
+  Frame process w h comps -> case s of
+    Store mxx myy planes strides coeffs ->
+      if i >= list-length comps then ()
+      else
+        let cb = buffer-at coeffs i in
+        let c = comp-at comps i in
+        let c0 = comp-at comps 0 in
+        let p = if list-length comps == 1 then (0: Nat) else i in
+        let part = Part i (comp-h c) (comp-v c) 0 0 (comp-tq c) (buffer-at planes p) (nat-at strides p) cb in
+        let steps = 256 * div0 (8 * comp-h c0) (comp-h c) + div0 (8 * comp-v c0) (comp-v c) in
+        let rows = if bytes-len cb == 0 then () else rebuild-rows quant part mxx (65536 * w + h) steps 0 in
+        rebuild-all quant f s (i + 1)
+
+-- | Block rows by onwards while they start inside the image (wh = 65536 width + height, steps = 256 * pixels
+-- per block across + pixels per block down).
+rebuild-rows: Bytes -> Part -> Nat -> Nat -> Nat -> Nat -> Unit
+rebuild-rows quant part mxx wh steps by =
+  if by * nat-rem steps 256 >= nat-rem wh 65536 then ()
+  else
+    let row = rebuild-cols quant part mxx (256 * nat-div wh 65536 + nat-div steps 256) by 0 in
+    rebuild-rows quant part mxx wh steps (by + 1)
+
+-- | Blocks bx onwards of one block row (ws = 256 width + pixels per block across).
+rebuild-cols: Bytes -> Part -> Nat -> Nat -> Nat -> Nat -> Unit
+rebuild-cols quant part mxx ws by bx =
+  if bx * nat-rem ws 256 >= nat-div ws 256 then ()
+  else case part of
+    Part k ph pv dc ac tq plane stride cb ->
+      let drawn = reconstruct cb (256 * (by * mxx * ph + bx)) quant tq plane stride bx by in
+      rebuild-cols quant part mxx ws by (bx + 1)
+
+-- | The visible rows of a padded gray plane.
+gray-raster: Bytes -> Nat -> Nat -> Nat -> Raster
+gray-raster plane stride w h =
+  let out = raster-new Gray8 w h in
+  let copied = copy-rows (raster-pixels out) plane w stride 0 h in
+  out
+
+-- | Copy rows y onwards of width bytes between strides.
+copy-rows: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
+copy-rows out plane w stride y h = if y >= h then ()
+  else
+    let c = if y * w + w <= bytes-len out && y * stride + w <= bytes-len plane then bytes-copy-range out plane (y * w) (y * stride) w else () in
+    copy-rows out plane w stride (y + 1) h
+
+-- | Planes holding red, green and blue: each pixel takes red from luma and green and blue from the chroma
+-- samples covering it.
+rgb-raster: YcbcrImage -> Raster
+rgb-raster m =
+  let out = raster-new Rgb8 (ycbcr-width m) (ycbcr-height m) in
+  let done = rgb-pixels m (raster-pixels out) 0 (ycbcr-width m * ycbcr-height m) in
+  out
+
+-- | Pixels i onwards of an RGB-coded image.
+rgb-pixels: YcbcrImage -> Bytes -> Nat -> Nat -> Unit
+rgb-pixels m out i n = if i >= n then ()
+  else
+    let x = rem0 i (ycbcr-width m) in
+    let y = div0 i (ycbcr-width m) in
+    let r = put out (3 * i) (at (ycbcr-y m) (ycbcr-y-offset m x y)) in
+    let g = put out (3 * i + 1) (at (ycbcr-cb m) (ycbcr-c-offset m x y)) in
+    let b = put out (3 * i + 2) (at (ycbcr-cr m) (ycbcr-c-offset m x y)) in
+    rgb-pixels m out (i + 1) n
+
+-- | YCCK: the YCbCr planes converted to RGB stand for cyan, magenta and yellow, and black is inverted.
+ycck-image: YcbcrImage -> Bytes -> Nat -> CmykImage
+ycck-image m k kstride =
+  let rgb = raster-pixels (ycbcr-to-raster m) in
+  let w = ycbcr-width m in
+  let n = w * ycbcr-height m in
+  let out = bytes-new (4 * n) in
+  let done = ycck-pixels rgb k kstride w out 0 in
+  CmykImage w (ycbcr-height m) out
+
+-- | Pixels i onwards of a YCCK image.
+ycck-pixels: Bytes -> Bytes -> Nat -> Nat -> Bytes -> Nat -> Unit
+ycck-pixels rgb k kstride w out i = if 4 * i >= bytes-len out then ()
+  else
+    let a = put out (4 * i) (at rgb (3 * i)) in
+    let b = put out (4 * i + 1) (at rgb (3 * i + 1)) in
+    let c = put out (4 * i + 2) (at rgb (3 * i + 2)) in
+    let d = put out (4 * i + 3) (minus 255 (at k (div0 i w * kstride + rem0 i w))) in
+    ycck-pixels rgb k kstride w out (i + 1)
+
+-- | Adobe CMYK: every plane holds an inverted ink; planes sampled more coarsely than the first are read at
+-- half resolution.
+cmyk-planes: List Comp -> List Bytes -> List Nat -> Nat -> Nat -> CmykImage
+cmyk-planes comps planes strides w h =
+  let out = bytes-new (4 * w * h) in
+  let a = cmyk-channel comps planes strides w out 0 in
+  let b = cmyk-channel comps planes strides w out 1 in
+  let c = cmyk-channel comps planes strides w out 2 in
+  let d = cmyk-channel comps planes strides w out 3 in
+  CmykImage w h out
+
+-- | Channel t of pixels i onwards (ti = 4 i + t).
+cmyk-channel: List Comp -> List Bytes -> List Nat -> Nat -> Bytes -> Nat -> Unit
+cmyk-channel comps planes strides w out ti = if ti >= bytes-len out then ()
+  else
+    let t = nat-rem ti 4 in
+    let i = nat-div ti 4 in
+    let ct = comp-at comps t in
+    let c0 = comp-at comps 0 in
+    let half = not (comp-h ct == comp-h c0) || not (comp-v ct == comp-v c0) in
+    let x = rem0 i w in
+    let y = div0 i w in
+    let sx = if half then nat-div x 2 else x in
+    let sy = if half then nat-div y 2 else y in
+    let v = put out ti (minus 255 (at (buffer-at planes t) (sy * nat-at strides t + sx))) in
+    cmyk-channel comps planes strides w out (ti + 4)
+-- ---------------------------------------------------------------------
+-- Encoding.
+-- ---------------------------------------------------------------------
+
+-- | The quality used when none is chosen.
+jpeg-default-quality: Nat
+jpeg-default-quality = 75
+
+-- | Encode a raster at a quality (clamped to 1..100): Gray8 as one component, every other format as YCbCr
+-- 4:2:0 after premultiplying alpha.
+jpeg-encode: Nat -> Raster -> Result JpegError Bytes
+jpeg-encode quality r =
+  let w = raster-width r in
+  let h = raster-height r in
+  if w >= 65536 || h >= 65536 then Err JpegTooLarge
+  else case raster-format r of
+    Gray8 -> Ok (encode-planes quality w h True (gray-plane r))
+    other -> Ok (encode-planes quality w h False (colour-planes r))
+
+-- | Encode YCbCr planes at a quality as YCbCr 4:2:0; each pixel takes the chroma sample covering it, and
+-- each 2x2 neighbourhood is averaged.
+jpeg-encode-ycbcr: Nat -> YcbcrImage -> Result JpegError Bytes
+jpeg-encode-ycbcr quality m =
+  let w = ycbcr-width m in
+  let h = ycbcr-height m in
+  if w >= 65536 || h >= 65536 then Err JpegTooLarge
+  else Ok (encode-planes quality w h False (ycbcr-planes m))
+
+-- | Full-resolution planes padded to whole MCUs by edge replication, with their stride: luma alone for
+-- grayscale, or luma, Cb and Cr.
+data Planes
+  -- | Stride, then the planes.
+  | Planes: Nat -> List Bytes -> Planes
+
+-- | Round up to a multiple of m (positive).
+round-up: Nat -> Nat -> Nat
+round-up n m = m * div0 (minus (n + m) 1) m
+
+-- | A Gray8 raster's luma plane padded to whole blocks.
+gray-plane: Raster -> Planes
+gray-plane r =
+  let w = raster-width r in
+  let h = raster-height r in
+  let pw = round-up w 8 in
+  let ph = round-up h 8 in
+  let plane = bytes-new (pw * ph) in
+  let rows = gray-rows r plane pw ph 0 in
+  Planes pw [plane]
+
+-- | Padded rows y onwards of a gray plane: each source row copied and its last pixel repeated, then the last
+-- row repeated.
+gray-rows: Raster -> Bytes -> Nat -> Nat -> Nat -> Unit
+gray-rows r plane pw ph y = if y >= ph then ()
+  else
+    let w = raster-width r in
+    let sy = min-nat y (minus (raster-height r) 1) in
+    let src = raster-pixels r in
+    let o = sy * raster-stride r in
+    let copied = if y * pw + w <= bytes-len plane && o + w <= bytes-len src then bytes-copy-range plane src (y * pw) o w else () in
+    let edge = repeat-byte plane (y * pw + w) (minus pw w) (at src (o + minus w 1)) in
+    gray-rows r plane pw ph (y + 1)
+
+-- | The smaller of two numbers.
+min-nat: Nat -> Nat -> Nat
+min-nat a b = if a <= b then a else b
+
+-- | Store a byte n times from an offset.
+repeat-byte: Bytes -> Nat -> Nat -> Nat -> Unit
+repeat-byte b o n v = if n == 0 then ()
+  else
+    let s = put b o v in
+    repeat-byte b (o + 1) (minus n 1) v
+
+-- | Luma and chroma planes of a colour raster padded to whole MCUs.
+colour-planes: Raster -> Planes
+colour-planes r =
+  let w = raster-width r in
+  let h = raster-height r in
+  let pw = round-up w 16 in
+  let ph = round-up h 16 in
+  let y = bytes-new (pw * ph) in
+  let cb = bytes-new (pw * ph) in
+  let cr = bytes-new (pw * ph) in
+  let row = bytes-new (4 * (w + 4) + 16) in
+  let filled = colour-rows r row y cb cr 0 in
+  let bottom = repeat-rows y cb cr pw h ph in
+  Planes pw [y, cb, cr]
+
+-- | Converted rows y onwards of the source, each padded to the plane width.
+colour-rows: Raster -> Bytes -> Bytes -> Bytes -> Bytes -> Nat -> Unit
+colour-rows r row y cb cr sy = if sy >= raster-height r then ()
+  else
+    let w = raster-width r in
+    let pw = round-up w 16 in
+    let rgba = is-rgba8 r in
+    let staged = stage-row r row sy rgba in
+    let groups = convert-groups row y cb cr (2 * sy * pw + (if rgba then (1: Nat) else (0: Nat))) w in
+    let o = sy * pw in
+    let ey = repeat-byte y (o + w) (minus pw w) (at y (o + minus w 1)) in
+    let eb = repeat-byte cb (o + w) (minus pw w) (at cb (o + minus w 1)) in
+    let er = repeat-byte cr (o + w) (minus pw w) (at cr (o + minus w 1)) in
+    colour-rows r row y cb cr (sy + 1)
+
+-- | Stage source row sy in the row buffer with its last pixel repeated four more times: non-premultiplied
+-- RGBA for Rgba8 rasters, otherwise premultiplied RGB (Rgb8 rows are copied as they are).
+stage-row: Raster -> Bytes -> Nat -> Bool -> Unit
+stage-row r row sy rgba =
+  let w = raster-width r in
+  let src = raster-pixels r in
+  let o = sy * raster-stride r in
+  case raster-format r of
+    Rgba8 ->
+      let copied = if 4 * w <= bytes-len row && o + 4 * w <= bytes-len src then bytes-copy-range row src 0 o (4 * w) else () in
+      repeat-pixel row (4 * w) 4 4 (minus w 1)
+    Rgb8 ->
+      let copied = if 3 * w <= bytes-len row && o + 3 * w <= bytes-len src then bytes-copy-range row src 0 o (3 * w) else () in
+      repeat-pixel row (3 * w) 3 4 (minus w 1)
+    other ->
+      let pixels = premultiplied-row r row sy 0 in
+      repeat-pixel row (3 * w) 3 4 (minus w 1)
+
+-- | Copy pixel last (of size bytes) n times from offset o.
+repeat-pixel: Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
+repeat-pixel row o size n last = if n == 0 then ()
+  else
+    let c = if o + size <= bytes-len row && size * last + size <= bytes-len row then bytes-copy-range row row o (size * last) size else () in
+    repeat-pixel row (o + size) size (minus n 1) last
+
+-- | Premultiplied 8-bit RGB of pixels x onwards of a row (the high bytes of sixteen-bit premultiplied colour).
+premultiplied-row: Raster -> Bytes -> Nat -> Nat -> Unit
+premultiplied-row r row sy x = if x >= raster-width r then ()
+  else
+    let stored = premultiply-pixel row x (raster-pixel r x sy) in
+    premultiplied-row r row sy (x + 1)
+
+-- | Whether a raster holds non-premultiplied 8-bit RGBA.
+is-rgba8: Raster -> Bool
+is-rgba8 r = case raster-format r of
+  Rgba8 -> True
+  other -> False
+
+-- | Store one pixel's premultiplied RGB high bytes at pixel x of the row buffer.
+premultiply-pixel: Bytes -> Nat -> Option (Nat, Nat, Nat, Nat) -> Unit
+premultiply-pixel row x pixel = case pixel of
+  None -> ()
+  Some px -> (case px of
+    (cr, cg, cbl, a) ->
+      let p = put row (3 * x) (nat-div (nat-div (cr * a) 65535) 256) in
+      let q = put row (3 * x + 1) (nat-div (nat-div (cg * a) 65535) 256) in
+      put row (3 * x + 2) (nat-div (nat-div (cbl * a) 65535) 256))
+
+-- | Convert groups of four staged pixels into the planes: ro = 2 * row offset + 1 for RGBA staging (0 for RGB),
+-- xw = 65536 x + w for the group at x (below w).
+convert-groups: Bytes -> Bytes -> Bytes -> Bytes -> Nat -> Nat -> Unit
+convert-groups row y cb cr ro xw =
+  let x = nat-div xw 65536 in
+  if x >= nat-rem xw 65536 then ()
+  else
+    let rgba = nat-rem ro 2 == 1 in
+    let o = nat-div ro 2 + x in
+    let px = get128 row (if rgba then 4 * x else 3 * x) in
+    let v = if rgba then rgba-ycc4 px else rgb-ycc4 px in
+    let lo = wrapping-u128-to-u64 v in
+    let a = set32 y o (wrapping-u64-to-u32 lo) in
+    let b = set32 cb o (wrapping-u64-to-u32 (wrapping-shr-u64 lo (word 32))) in
+    let c = set32 cr o (wrapping-u64-to-u32 (wrapping-u128-to-u64 (wrapping-shr-u128 v 64))) in
+    convert-groups row y cb cr ro (xw + 262144)
+
+-- | Sixteen bytes as a little-endian U128, zero outside the buffer.
+get128: Bytes -> Nat -> U128
+get128 b o = if o + 16 <= bytes-len b then bytes-load-u128 b o else u64-to-u128 0
+
+-- | Repeat plane row h - 1 into rows h onwards of three planes.
+repeat-rows: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
+repeat-rows y cb cr pw h ph = if h == 0 then () else repeat-from y cb cr pw (65536 * minus h 1 + ph) h
+
+-- | Copy row src into rows i onwards below ph (sp = 65536 src + ph).
+repeat-from: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
+repeat-from y cb cr pw sp i = if i >= nat-rem sp 65536 then ()
+  else
+    let src = nat-div sp 65536 in
+    let a = copy-plane-row y (i * pw) (src * pw) pw in
+    let b = copy-plane-row cb (i * pw) (src * pw) pw in
+    let c = copy-plane-row cr (i * pw) (src * pw) pw in
+    repeat-from y cb cr pw sp (i + 1)
+
+-- | Copy n bytes within a plane when both ranges fit.
+copy-plane-row: Bytes -> Nat -> Nat -> Nat -> Unit
+copy-plane-row plane dst src n = if dst + n <= bytes-len plane && src + n <= bytes-len plane then bytes-copy-range plane plane dst src n else ()
+
+-- | Full-resolution padded planes from YCbCr planes: every position takes the samples of the nearest pixel
+-- inside the image, chroma spread over the pixels it covers.
+ycbcr-planes: YcbcrImage -> Planes
+ycbcr-planes m =
+  let pw = round-up (ycbcr-width m) 16 in
+  let ph = round-up (ycbcr-height m) 16 in
+  let y = bytes-new (pw * ph) in
+  let cb = bytes-new (pw * ph) in
+  let cr = bytes-new (pw * ph) in
+  let filled = ycbcr-rows m y cb cr pw 0 in
+  let bottom = repeat-rows y cb cr pw (ycbcr-height m) ph in
+  Planes pw [y, cb, cr]
+
+-- | Source rows sy onwards, each padded to the plane width.
+ycbcr-rows: YcbcrImage -> Bytes -> Bytes -> Bytes -> Nat -> Nat -> Unit
+ycbcr-rows m y cb cr pw sy = if sy >= ycbcr-height m then ()
+  else
+    let w = ycbcr-width m in
+    let o = sy * pw in
+    let src = sy * ycbcr-y-stride m in
+    let copied = if o + w <= bytes-len y && src + w <= bytes-len (ycbcr-y m) then bytes-copy-range y (ycbcr-y m) o src w else () in
+    let co = div0 sy (chroma-y-div (ycbcr-ratio m)) * ycbcr-c-stride m in
+    let xd = chroma-x-div (ycbcr-ratio m) in
+    let b = spread cb (ycbcr-cb m) o co (8 * w + xd) 0 in
+    let r = spread cr (ycbcr-cr m) o co (8 * w + xd) 0 in
+    let ey = repeat-byte y (o + w) (minus pw w) (at y (o + minus w 1)) in
+    let eb = repeat-byte cb (o + w) (minus pw w) (at cb (o + minus w 1)) in
+    let er = repeat-byte cr (o + w) (minus pw w) (at cr (o + minus w 1)) in
+    ycbcr-rows m y cb cr pw (sy + 1)
+
+-- | Chroma samples from offset co onwards, each repeated over the xd pixels it covers, from pixel x below w
+-- (wx = 8 w + xd).
+spread: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
+spread plane src o co wx x =
+  let w = nat-div wx 8 in
+  let xd = nat-rem wx 8 in
+  if x >= w || xd == 0 then ()
+  else if xd == 1 then (if o + w <= bytes-len plane && co + w <= bytes-len src then bytes-copy-range plane src o co w else ())
+  else
+    let n = min-nat xd (minus w x) in
+    let s = repeat-byte plane (o + x) n (at src co) in
+    spread plane src o (co + 1) wx (x + xd)
+
+-- | The standard luminance and chrominance quantization tables (zig-zag order) scaled for a quality.
+quant-tables: Nat -> Bytes
+quant-tables quality =
+  let q = if quality < 1 then (1: Nat) else if quality > 100 then (100: Nat) else quality in
+  let s = if q < 50 then div0 5000 q else minus 200 (2 * q) in
+  let base = bytes-concat [luminance-quant (), chrominance-quant ()] in
+  let out = bytes-new 128 in
+  let scaled = scale-quant base out s 0 in
+  out
+
+-- | Entries i onwards: (x * scale + 50) / 100 clamped to 1..255.
+scale-quant: Bytes -> Bytes -> Nat -> Nat -> Unit
+scale-quant base out s i = if i >= 128 then ()
+  else
+    let x = nat-div (at base i * s + 50) 100 in
+    let v = put out i (if x < 1 then (1: Nat) else if x > 255 then (255: Nat) else x) in
+    scale-quant base out s (i + 1)
+
+-- | The standard luminance table in zig-zag order.
+luminance-quant: Unit -> Bytes
+luminance-quant u = bytes-from-list [16, 11, 12, 14, 12, 10, 16, 14, 13, 14, 18, 17, 16, 19, 24, 40, 26, 24, 22, 22, 24, 49, 35, 37,
+  29, 40, 58, 51, 61, 60, 57, 51, 56, 55, 64, 72, 92, 78, 64, 68, 87, 69, 55, 56, 80, 109, 81, 87, 95, 98, 103, 104, 103, 62, 77,
+  113, 121, 112, 100, 120, 92, 101, 103, 99]
+
+-- | The standard chrominance table in zig-zag order.
+chrominance-quant: Unit -> Bytes
+chrominance-quant u = bytes-from-list [17, 18, 18, 24, 21, 24, 47, 26, 26, 47, 99, 66, 56, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+  99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+  99, 99, 99, 99, 99, 99, 99, 99]
+
+-- | The four standard Huffman specifications (luminance DC and AC, chrominance DC and AC), each as sixteen
+-- code counts followed by the values.
+huffman-specs: Unit -> List Bytes
+huffman-specs u = [
+  bytes-from-list [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+  bytes-from-list [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125,
+    1, 2, 3, 0, 4, 17, 5, 18, 33, 49, 65, 6, 19, 81, 97, 7, 34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177, 193, 21, 82, 209, 240,
+    36, 51, 98, 114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40, 41, 42, 52, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73,
+    74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 131, 132, 133,
+    134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180,
+    181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 225, 226,
+    227, 228, 229, 230, 231, 232, 233, 234, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250],
+  bytes-from-list [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+  bytes-from-list [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119,
+    0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97, 113, 19, 34, 50, 129, 8, 20, 66, 145, 161, 177, 193, 9, 35, 51, 82, 240,
+    21, 98, 114, 209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26, 38, 39, 40, 41, 42, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72,
+    73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 130, 131,
+    132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178,
+    179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218,
+    226, 227, 228, 229, 230, 231, 232, 233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250]]
+
+-- | Canonical codes for all four specifications: entry 256 t + value holds length * 2^24 + code.
+code-tables: List Bytes -> Bytes
+code-tables specs =
+  let out = bytes-new 4096 in
+  let a = assign-codes (buffer-at specs 0) out 0 0 0 0 in
+  let b = assign-codes (buffer-at specs 1) out 256 0 0 0 in
+  let c = assign-codes (buffer-at specs 2) out 512 0 0 0 in
+  let d = assign-codes (buffer-at specs 3) out 768 0 0 0 in
+  out
+
+-- | Codes of length i + 1 onwards: code is the next code and k the next value index.
+assign-codes: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
+assign-codes sheet out base i code k = if i >= 16 then ()
+  else
+    let n = at sheet i in
+    let given = assign-run sheet out base (256 * (i + 1) + n) code k in
+    assign-codes sheet out base (i + 1) (2 * (code + n)) (k + n)
+
+-- | n consecutive codes of one length (ln = 256 length + n).
+assign-run: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
+assign-run sheet out base ln code k = if nat-rem ln 256 == 0 then ()
+  else
+    let s = set32 out (4 * (base + at sheet (16 + k))) (word (nat-div ln 256 * 16777216 + code)) in
+    assign-run sheet out base (minus ln 1) (code + 1) (k + 1)
+
+-- | The whole file: headers, the entropy-coded scan and the end marker.
+encode-planes: Nat -> Nat -> Nat -> Bool -> Planes -> Bytes
+encode-planes quality w h gray planes =
+  let quant = quant-tables quality in
+  let specs = huffman-specs () in
+  let header = headers quant specs w h gray in
+  let scan = entropy quant (code-tables specs) w h gray planes in
+  bytes-concat [header, scan, bytes-from-list [255, 217]]
+
+-- | Start of image, quantization tables, frame header, Huffman tables and scan header.
+headers: Bytes -> List Bytes -> Nat -> Nat -> Bool -> Bytes
+headers quant specs w h gray =
+  let n = if gray then (1: Nat) else (3: Nat) in
+  let used = if gray then take 2 specs else specs in
+  let dht-size = 2 + sum-sheet-sizes used in
+  let frame-size = 8 + 3 * n in
+  let parts = [bytes-from-list [255, 216, 255, 219, 0, 132, 0], part-of quant 0 64, bytes-from-list [1], part-of quant 64 64,
+    bytes-of [255, 192, nat-div frame-size 256, nat-rem frame-size 256, 8, nat-rem (nat-div h 256) 256, nat-rem h 256, nat-rem (nat-div w 256) 256, nat-rem w 256, n],
+    (if gray then bytes-from-list [1, 17, 0] else bytes-from-list [1, 34, 0, 2, 17, 1, 3, 17, 1]),
+    bytes-of [255, 196, nat-rem (nat-div dht-size 256) 256, nat-rem dht-size 256],
+    bytes-concat (sheet-blocks used 0),
+    (if gray then bytes-from-list [255, 218, 0, 8, 1, 1, 0, 0, 63, 0] else bytes-from-list [255, 218, 0, 12, 3, 1, 0, 2, 17, 3, 17, 0, 63, 0])] in
+  bytes-concat parts
+
+-- | Bytes from computed values (values above 255 are stored as zero).
+bytes-of: List Nat -> Bytes
+bytes-of values =
+  let out = bytes-new (list-length values) in
+  let stored = store-values out 0 values in
+  out
+
+-- | Store values from offset i.
+store-values: Bytes -> Nat -> List Nat -> Unit
+store-values out i values = case values of
+  Nil -> ()
+  Cons v rest ->
+    let s = put out i v in
+    store-values out (i + 1) rest
+
+-- | n bytes of a buffer from an offset.
+part-of: Bytes -> Nat -> Nat -> Bytes
+part-of b o n =
+  let out = bytes-new n in
+  let c = if o + n <= bytes-len b then bytes-copy-range out b 0 o n else () in
+  out
+
+-- | The DHT bytes of the specifications: class and destination, counts and values each.
+sum-sheet-sizes: List Bytes -> Nat
+sum-sheet-sizes specs = case specs of
+  Nil -> 0
+  Cons s rest -> 1 + bytes-len s + sum-sheet-sizes rest
+
+-- | Each specification with its class and destination byte (0, 16, 1, 17 in order).
+sheet-blocks: List Bytes -> Nat -> List Bytes
+sheet-blocks specs i = case specs of
+  Nil -> Nil
+  Cons s rest ->
+    let id = if i == 0 then (0: Nat) else if i == 1 then (16: Nat) else if i == 2 then (1: Nat) else (17: Nat) in
+    Cons (bytes-of [id]) (Cons s (sheet-blocks rest (i + 1)))
+
+-- | Per-encoding fixed facts: quantization divisors (eight 16-bit lanes of 8 * entry per output row, natural
+-- order, luminance rows then chrominance rows), canonical codes, the block scratch (sixty-four quantized 16-bit
+-- coefficients at 0..127, and sixty-four intermediate row-pass 16-bit values at 128..255), the DC predictors
+-- (32-bit values at 0, 4 and 8), the output chunk for one MCU row and the shape
+-- (2 * (65536 MCUs across + MCUs down) + 1 for grayscale).
+data Enc
+  -- | Fields in the order listed above.
+  | Enc: Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> Nat -> Enc
+
+-- | The entropy-coded scan, one buffer per MCU row, ending with the one-bit padding.
+entropy: Bytes -> Bytes -> Nat -> Nat -> Bool -> Planes -> Bytes
+entropy quant codes w h gray planes =
+  let order = unzig-order () in
+  let divisors = bytes-new 256 in
+  let d = fill-divisors quant order divisors 0 in
+  let dc = bytes-new 12 in
+  let scratch = bytes-new 256 in
+  let step = if gray then (8: Nat) else (16: Nat) in
+  let across = div0 (minus (w + step) 1) step in
+  let down = div0 (minus (h + step) 1) step in
+  let chunk = bytes-new (512 * across * (if gray then (1: Nat) else (6: Nat)) + 64) in
+  let enc = Enc divisors codes scratch dc chunk (2 * (65536 * across + down) + (if gray then (1: Nat) else (0: Nat))) in
+  case mcu-rows enc planes 0 (state-of 0 0 0) Nil of
+    (st, chunks) ->
+      let last = emit-packed chunk (state-rewind st) (wrapping-add-i64 (wrapping-shl-i64 127 (word 6)) 7) in
+      bytes-concat (reverse (Cons (part-of chunk 0 (state-pos last)) chunks))
+
+-- | Divisor lanes for table t = i / 64 and natural position i % 64 onwards.
+fill-divisors: Bytes -> Bytes -> Bytes -> Nat -> Unit
+fill-divisors quant order out i = if i >= 128 then ()
+  else
+    let t = nat-div i 64 in
+    let zig = nat-rem i 64 in
+    let n = at order zig in
+    let v = 8 * at quant (64 * t + zig) in
+    let lo = put out (128 * t + 2 * n) (nat-rem v 256) in
+    let hi = put out (128 * t + 2 * n + 1) (nat-div v 256) in
+    fill-divisors quant order out (i + 1)
+
+-- | The bit writer's state as one machine word: output position (bits 16 and up), pending bit count (8-15)
+-- and pending bits (0-7).
+state-of: I64 -> I64 -> I64 -> I64
+state-of pos bits acc = bit-or-i64 (bit-or-i64 (wrapping-shl-i64 pos (word 16)) (wrapping-shl-i64 bits (word 8))) acc
+
+-- | The output position.
+state-pos: I64 -> Nat
+state-pos st = i64-to-nat (wrapping-shr-i64 st (word 16))
+
+-- | The state with the output position reset to zero (pending bits kept).
+state-rewind: I64 -> I64
+state-rewind st = bit-and-i64 st 65535
+
+-- | Append a packed code ((bits << 6) | length, at most 57 bits) to the writer.
+emit-packed: Bytes -> I64 -> I64 -> I64
+emit-packed out st packed =
+  let len = bit-and-i64 packed 63 in
+  let total = wrapping-add-i64 (bit-and-i64 (wrapping-shr-i64 st (word 8)) 255) len in
+  let v = bit-or-i64 (wrapping-shl-i64 (bit-and-i64 st 255) (wrapping-i64-to-u32 len)) (wrapping-shr-i64 packed (word 6)) in
+  drain out (wrapping-shr-i64 st (word 16)) v total
+
+-- | Write the complete bytes of v's total bits from pos, a zero after each 0xFF, keeping the rest pending.
+drain: Bytes -> I64 -> I64 -> I64 -> I64
+drain out pos v total =
+  if lt-i64 total 8 then state-of pos total v
+  else
+    let rest = wrapping-sub-i64 total 8 in
+    let byte = bit-and-i64 (wrapping-shr-i64 v (wrapping-i64-to-u32 rest)) 255 in
+    let low = bit-and-i64 v (wrapping-sub-i64 (wrapping-shl-i64 1 (wrapping-i64-to-u32 rest)) 1) in
+    let w = put out (i64-to-nat pos) (i64-to-nat byte) in
+    if eq-i64 byte 255 then
+      let z = put out (i64-to-nat (wrapping-add-i64 pos 1)) 0 in
+      drain out (wrapping-add-i64 pos 2) low rest
+    else drain out (wrapping-add-i64 pos 1) low rest
+
+-- | MCU rows my onwards: each row is written into the chunk, copied out exactly, and the bit state carried on.
+mcu-rows: Enc -> Planes -> Nat -> I64 -> List Bytes -> (I64, List Bytes)
+mcu-rows enc planes my st chunks = case enc of
+  Enc divisors codes coef dc chunk shape ->
+    if my >= nat-rem (nat-div shape 2) 65536 then (st, chunks)
+    else
+      let after = mcu-row enc planes my 0 (state-rewind st) in
+      mcu-rows enc planes (my + 1) after (Cons (part-of chunk 0 (state-pos after)) chunks)
+
+-- | MCUs mx onwards of one row.
+mcu-row: Enc -> Planes -> Nat -> Nat -> I64 -> I64
+mcu-row enc planes my mx st = case enc of
+  Enc divisors codes coef dc chunk shape ->
+    if mx >= nat-div shape 131072 then st else mcu-row enc planes my (mx + 1) (one-mcu enc planes my mx st)
+
+-- | One MCU: a gray block, or four luma blocks and the two averaged chroma blocks.
+one-mcu: Enc -> Planes -> Nat -> Nat -> I64 -> I64
+one-mcu enc planes my mx st = case enc of
+  Enc divisors codes coef dc chunk shape -> case planes of
+    Planes pw ps ->
+      let y = buffer-at ps 0 in
+      if nat-rem shape 2 == 1 then luma-block enc chunk y pw (8 * mx) (8 * my) st
+      else
+        let x0 = 16 * mx in
+        let y0 = 16 * my in
+        let a = luma-block enc chunk y pw x0 y0 st in
+        let b = luma-block enc chunk y pw (x0 + 8) y0 a in
+        let c = luma-block enc chunk y pw x0 (y0 + 8) b in
+        let d = luma-block enc chunk y pw (x0 + 8) (y0 + 8) c in
+        let e = chroma-block enc chunk (buffer-at ps 1) pw x0 y0 1 d in
+        chroma-block enc chunk (buffer-at ps 2) pw x0 y0 2 e
+
+-- | Encode the luma block at (x, y) of a plane.
+luma-block: Enc -> Bytes -> Bytes -> Nat -> Nat -> Nat -> I64 -> I64
+luma-block enc out plane pw x y st = case enc of
+  Enc divisors codes coef dc chunk shape ->
+    let o = y * pw + x in
+    let s0 = put128 coef 128 (fdct-row (get64 plane o)) in
+    let s1 = put128 coef 144 (fdct-row (get64 plane (o + pw))) in
+    let s2 = put128 coef 160 (fdct-row (get64 plane (o + 2 * pw))) in
+    let s3 = put128 coef 176 (fdct-row (get64 plane (o + 3 * pw))) in
+    let s4 = put128 coef 192 (fdct-row (get64 plane (o + 4 * pw))) in
+    let s5 = put128 coef 208 (fdct-row (get64 plane (o + 5 * pw))) in
+    let s6 = put128 coef 224 (fdct-row (get64 plane (o + 6 * pw))) in
+    let s7 = put128 coef 240 (fdct-row (get64 plane (o + 7 * pw))) in
+    let q = fdct-quant-block enc 0 in
+    encode-block enc out 0 0 st
+
+-- | Encode the 2x2-averaged chroma block of the MCU at (x, y) of a full-resolution plane; component c (1 or 2).
+chroma-block: Enc -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> I64 -> I64
+chroma-block enc out plane pw x y c st = case enc of
+  Enc divisors codes coef dc chunk shape ->
+    let o = y * pw + x in
+    let s0 = put128 coef 128 (fdct-row (chroma-down (get128 plane o) (get128 plane (o + pw)))) in
+    let s1 = put128 coef 144 (fdct-row (chroma-down (get128 plane (o + 2 * pw)) (get128 plane (o + 3 * pw)))) in
+    let s2 = put128 coef 160 (fdct-row (chroma-down (get128 plane (o + 4 * pw)) (get128 plane (o + 5 * pw)))) in
+    let s3 = put128 coef 176 (fdct-row (chroma-down (get128 plane (o + 6 * pw)) (get128 plane (o + 7 * pw)))) in
+    let s4 = put128 coef 192 (fdct-row (chroma-down (get128 plane (o + 8 * pw)) (get128 plane (o + 9 * pw)))) in
+    let s5 = put128 coef 208 (fdct-row (chroma-down (get128 plane (o + 10 * pw)) (get128 plane (o + 11 * pw)))) in
+    let s6 = put128 coef 224 (fdct-row (chroma-down (get128 plane (o + 12 * pw)) (get128 plane (o + 13 * pw)))) in
+    let s7 = put128 coef 240 (fdct-row (chroma-down (get128 plane (o + 14 * pw)) (get128 plane (o + 15 * pw)))) in
+    let q = fdct-quant-block enc 1 in
+    encode-block enc out 1 c st
+
+-- | Finish the forward DCT column pass and quantize the scratch block with table t.
+fdct-quant-block: Enc -> Nat -> Unit
+fdct-quant-block enc t = case enc of
+  Enc divisors codes coef dc chunk shape ->
+    let dbase = 128 * t in
+    if 256 <= bytes-len coef && dbase + 128 <= bytes-len divisors then
+      let e0 = fdct-col4-even-into coef divisors dbase 0 in
+      let o0 = fdct-col4-odd-into coef divisors dbase 0 in
+      let e1 = fdct-col4-even-into coef divisors dbase 8 in
+      fdct-col4-odd-into coef divisors dbase 8
+    else ()
+
+-- | Encode the scratch block with table t (0 luminance, 1 chrominance) for component c: the DC difference from
+-- the component's predictor, then the nonzero AC coefficients in zig-zag order with their zero runs.
+encode-block: Enc -> Bytes -> Nat -> Nat -> I64 -> I64
+encode-block enc out t c st = case enc of
+  Enc divisors codes coef dc chunk shape ->
+    let dc-off = small-i64 (2048 * t) in
+    let v = zz-coef coef 0 in
+    let prev = i32-to-i64 (wrapping-u32-to-i32 (get32 dc (4 * c))) in
+    let saved = set32 dc (4 * c) (wrapping-i64-to-u32 v) in
+    let s1 = emit-packed out st (rle-bits codes dc-off 0 (wrapping-sub-i64 v prev)) in
+    let mask = bit-and-i64 (zz-mask coef) (-2) in
+    ac-bits out codes (wrapping-add-i64 dc-off 1024) coef mask 0 s1
+
+-- | The remaining nonzero AC positions (a mask in zig-zag order) after position z of the scratch block:
+-- sixteen-zero codes for long runs, the run and value code of each coefficient, and an end-of-block code
+-- unless position 63 was coded.
+ac-bits: Bytes -> Bytes -> I64 -> Bytes -> I64 -> I64 -> I64 -> I64
+ac-bits out codes tab-off coef mask z st =
+  if eq-i64 mask 0 then (if lt-i64 z 63 then emit-packed out st (rle-bits codes tab-off 0 0) else st)
+  else
+    let next = u32-to-i64 (trailing-zeros-i64 mask) in
+    let run = wrapping-sub-i64 (wrapping-sub-i64 next z) 1 in
+    let s1 = zero-runs out codes tab-off run st in
+    let s2 = emit-packed out s1 (rle-bits codes tab-off (bit-and-i64 run 15) (zz-coef coef next)) in
+    ac-bits out codes tab-off coef (bit-and-i64 mask (wrapping-sub-i64 mask 1)) next s2
+
+-- | A sixteen-zero code for each whole sixteen in a run.
+zero-runs: Bytes -> Bytes -> I64 -> I64 -> I64 -> I64
+zero-runs out codes tab-off run st = if lt-i64 run 16 then st else zero-runs out codes tab-off (wrapping-sub-i64 run 16) (emit-packed out st (rle-bits codes tab-off 15 0))
+
+-- ---------------------------------------------------------------------
+-- Portable SIMD transforms, colour conversion, entropy scanning and Huffman lookup.
+-- ---------------------------------------------------------------------
+
+-- | Zig-zag position (0..63) to natural 8x8 block index (0..63); lowers to a read-only lookup table.
+unzig-at: U8 -> U8
+unzig-at z = case z of
+  0 -> 0; 1 -> 1; 2 -> 8; 3 -> 16; 4 -> 9; 5 -> 2; 6 -> 3; 7 -> 10
+  8 -> 17; 9 -> 24; 10 -> 32; 11 -> 25; 12 -> 18; 13 -> 11; 14 -> 4; 15 -> 5
+  16 -> 12; 17 -> 19; 18 -> 26; 19 -> 33; 20 -> 40; 21 -> 48; 22 -> 41; 23 -> 34
+  24 -> 27; 25 -> 20; 26 -> 13; 27 -> 6; 28 -> 7; 29 -> 14; 30 -> 21; 31 -> 28
+  32 -> 35; 33 -> 42; 34 -> 49; 35 -> 56; 36 -> 57; 37 -> 50; 38 -> 43; 39 -> 36
+  40 -> 29; 41 -> 22; 42 -> 15; 43 -> 23; 44 -> 30; 45 -> 37; 46 -> 44; 47 -> 51
+  48 -> 58; 49 -> 59; 50 -> 52; 51 -> 45; 52 -> 38; 53 -> 31; 54 -> 39; 55 -> 46
+  56 -> 53; 57 -> 60; 58 -> 61; 59 -> 54; 60 -> 47; 61 -> 55; 62 -> 62; 63 -> 63
+  _ -> 0
+
+-- | Natural 8x8 block index (0..63) to zig-zag position (0..63); lowers to a read-only lookup table.
+zig-pos: U8 -> U8
+zig-pos n = case n of
+  0 -> 0; 1 -> 1; 2 -> 5; 3 -> 6; 4 -> 14; 5 -> 15; 6 -> 27; 7 -> 28
+  8 -> 2; 9 -> 4; 10 -> 7; 11 -> 13; 12 -> 16; 13 -> 26; 14 -> 29; 15 -> 42
+  16 -> 3; 17 -> 8; 18 -> 12; 19 -> 17; 20 -> 25; 21 -> 30; 22 -> 41; 23 -> 43
+  24 -> 9; 25 -> 11; 26 -> 18; 27 -> 24; 28 -> 31; 29 -> 40; 30 -> 44; 31 -> 53
+  32 -> 10; 33 -> 19; 34 -> 23; 35 -> 32; 36 -> 39; 37 -> 45; 38 -> 52; 39 -> 54
+  40 -> 20; 41 -> 22; 42 -> 33; 43 -> 38; 44 -> 46; 45 -> 51; 46 -> 55; 47 -> 60
+  48 -> 21; 49 -> 34; 50 -> 37; 51 -> 47; 52 -> 50; 53 -> 56; 54 -> 59; 55 -> 61
+  56 -> 35; 57 -> 36; 58 -> 48; 59 -> 49; 60 -> 57; 61 -> 58; 62 -> 62; 63 -> 63
+  _ -> 0
+
+-- | Read a byte at a machine offset, zero outside the buffer.
+get8-i64: Bytes -> I64 -> U8
+get8-i64 b o = if 0 <= o && o < bytes-len-i64 b then bytes-get-u8-at b o else 0
+
+-- | Read a little-endian 32-bit word at a machine offset, zero outside the buffer.
+get32-i64: Bytes -> I64 -> U32
+get32-i64 b o =
+  let i = i64-to-nat o in
+  if i + 4 <= bytes-len b then bytes-load-le32 b i else 0
+
+-- | Read a little-endian 64-bit word at a machine offset, zero outside the buffer.
+get64-i64: Bytes -> I64 -> U64
+get64-i64 b o =
+  let i = i64-to-nat o in
+  if i + 8 <= bytes-len b then bytes-load-le64 b i else 0
+
+-- | Read a little-endian 128-bit word at a machine offset, zero outside the buffer.
+get128-i64: Bytes -> I64 -> U128
+get128-i64 b o =
+  let i = i64-to-nat o in
+  if i + 16 <= bytes-len b then bytes-load-u128 b i else u64-to-u128 0
+
+-- | Pack the low byte of each of four 32-bit SIMD lanes into one little-endian 32-bit word.
+pack-v4-bytes: U128 -> U32
+pack-v4-bytes v =
+  let lo = wrapping-u128-to-u64 v in
+  let hi = wrapping-u128-to-u64 (wrapping-shr-u128 v 64) in
+  let b0 = bit-and-u32 (wrapping-u64-to-u32 lo) 255 in
+  let b1 = wrapping-shl-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 lo 32)) 255) 8 in
+  let b2 = wrapping-shl-u32 (bit-and-u32 (wrapping-u64-to-u32 hi) 255) 16 in
+  let b3 = wrapping-shl-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 hi 32)) 255) 24 in
+  bit-or-u32 (bit-or-u32 b0 b1) (bit-or-u32 b2 b3)
+
+-- | Clamp four signed 16.16 fixed-point lanes to [0, 0xFFFFFF] and shift right by 16 into 0..255.
+clamp24-v4: U128 -> U128
+clamp24-v4 v =
+  simd-u32x4-shr (simd-i32x4-smax (simd-i32x4-smin v (simd-u32x4-splat 16777215)) (simd-u32x4-splat 0)) 16
+
+-- | High byte of sixteen-bit premultiplied channel for four 8-bit lanes: ((c * 257 * a) / 255) >> 8.
+premul-high8-v4: U128 -> U128 -> U128
+premul-high8-v4 c a =
+  let p = simd-u32x4-mul c a in
+  let p2 = simd-u32x4-shl p 1 in
+  let corr = simd-u32x4-shr (simd-u32x4-add (simd-u32x4-mul p2 (simd-u32x4-splat 257)) (simd-u32x4-splat 257)) 16 in
+  simd-u32x4-shr (simd-u32x4-add p corr) 8
+
+-- | Dequantize and run the horizontal 1-D IDCT on all eight rows of a block in place.
+idct-horiz-rows: (base + 256 <= bytes-len cb, qbase + 256 <= bytes-len quant) => (cb: Bytes) -> (base: Nat) -> (quant: Bytes) -> (qbase: Nat) -> Unit
+idct-horiz-rows cb base quant qbase =
+  let r0 = idct-horiz-row cb base quant qbase in
+  let r1 = idct-horiz-row cb (base + 32) quant (qbase + 32) in
+  let r2 = idct-horiz-row cb (base + 64) quant (qbase + 64) in
+  let r3 = idct-horiz-row cb (base + 96) quant (qbase + 96) in
+  let r4 = idct-horiz-row cb (base + 128) quant (qbase + 128) in
+  let r5 = idct-horiz-row cb (base + 160) quant (qbase + 160) in
+  let r6 = idct-horiz-row cb (base + 192) quant (qbase + 192) in
+  idct-horiz-row cb (base + 224) quant (qbase + 224)
+
+-- | Even butterfly half of the horizontal 1-D integer IDCT: returns (x7, x3, x0, x8) packed in four 32-bit lanes.
+idct-h-even: I32 -> I32 -> I32 -> I32 -> U128
+idct-h-even s0 s2 s4 s6 =
+  let x0a = wrapping-add-i32 (wrapping-shl-i32 s0 11) 128 in
+  let x1a = wrapping-shl-i32 s4 11 in
+  let x8 = wrapping-add-i32 x0a x1a in
+  let x0 = wrapping-sub-i32 x0a x1a in
+  let x1 = wrapping-mul-i32 1108 (wrapping-add-i32 s2 s6) in
+  let x2 = wrapping-sub-i32 x1 (wrapping-mul-i32 3784 s6) in
+  let x3 = wrapping-add-i32 x1 (wrapping-mul-i32 1568 s2) in
+  simd-u32x4-pack
+    (wrapping-i32-to-u32 (wrapping-add-i32 x8 x3))
+    (wrapping-i32-to-u32 (wrapping-add-i32 x0 x2))
+    (wrapping-i32-to-u32 (wrapping-sub-i32 x0 x2))
+    (wrapping-i32-to-u32 (wrapping-sub-i32 x8 x3))
+
+-- | Odd butterfly half of the horizontal 1-D integer IDCT: returns (x1, x2, x4, x6) packed in four 32-bit lanes.
+idct-h-odd: I32 -> I32 -> I32 -> I32 -> U128
+idct-h-odd s1 s3 s5 s7 =
+  let x8a = wrapping-mul-i32 565 (wrapping-add-i32 s1 s7) in
+  let x4a = wrapping-add-i32 x8a (wrapping-mul-i32 2276 s1) in
+  let x5a = wrapping-sub-i32 x8a (wrapping-mul-i32 3406 s7) in
+  let x8b = wrapping-mul-i32 2408 (wrapping-add-i32 s5 s3) in
+  let x6a = wrapping-sub-i32 x8b (wrapping-mul-i32 799 s5) in
+  let x7a = wrapping-sub-i32 x8b (wrapping-mul-i32 4017 s3) in
+  let x4b = wrapping-sub-i32 x4a x6a in
+  let x5b = wrapping-sub-i32 x5a x7a in
+  simd-u32x4-pack
+    (wrapping-i32-to-u32 (wrapping-add-i32 x4a x6a))
+    (wrapping-i32-to-u32 (wrapping-shr-i32 (wrapping-add-i32 (wrapping-mul-i32 181 (wrapping-add-i32 x4b x5b)) 128) 8))
+    (wrapping-i32-to-u32 (wrapping-shr-i32 (wrapping-add-i32 (wrapping-mul-i32 181 (wrapping-sub-i32 x4b x5b)) 128) 8))
+    (wrapping-i32-to-u32 (wrapping-add-i32 x5a x7a))
+
+-- | Reverse the four 32-bit lanes of a U128.
+rev-u32x4: U128 -> U128
+rev-u32x4 v =
+  simd-u32x4-pack
+    (wrapping-u128-to-u32 (wrapping-shr-u128 v 96))
+    (wrapping-u128-to-u32 (wrapping-shr-u128 v 64))
+    (wrapping-u128-to-u32 (wrapping-shr-u128 v 32))
+    (wrapping-u128-to-u32 v)
+
+-- | Dequantize and run the MPEG-SSG horizontal 1-D integer IDCT on one row of 8 coefficients in place.
+idct-horiz-row: (ro + 32 <= bytes-len cb, qo + 32 <= bytes-len quant) => (cb: Bytes) -> (ro: Nat) -> (quant: Bytes) -> (qo: Nat) -> Unit
+idct-horiz-row cb ro quant qo =
+  let v0 = simd-u32x4-mul (bytes-load-u128 cb ro) (bytes-load-u128 quant qo) in
+  let v1 = simd-u32x4-mul (bytes-load-u128 cb (ro + 16)) (bytes-load-u128 quant (qo + 16)) in
+  let zero = u64-to-u128 0 in
+  let s0 = wrapping-u32-to-i32 (wrapping-u128-to-u32 v0) in
+  if eq-u128 (wrapping-shr-u128 v0 32) zero && eq-u128 v1 zero then
+    let dc = simd-u32x4-splat (wrapping-i32-to-u32 (wrapping-shl-i32 s0 3)) in
+    let a = bytes-store-u128 cb ro dc in
+    bytes-store-u128 cb (ro + 16) dc
+  else
+    let s1 = wrapping-u32-to-i32 (wrapping-u128-to-u32 (wrapping-shr-u128 v0 32)) in
+    let s2 = wrapping-u32-to-i32 (wrapping-u128-to-u32 (wrapping-shr-u128 v0 64)) in
+    let s3 = wrapping-u32-to-i32 (wrapping-u128-to-u32 (wrapping-shr-u128 v0 96)) in
+    let s4 = wrapping-u32-to-i32 (wrapping-u128-to-u32 v1) in
+    let s5 = wrapping-u32-to-i32 (wrapping-u128-to-u32 (wrapping-shr-u128 v1 32)) in
+    let s6 = wrapping-u32-to-i32 (wrapping-u128-to-u32 (wrapping-shr-u128 v1 64)) in
+    let s7 = wrapping-u32-to-i32 (wrapping-u128-to-u32 (wrapping-shr-u128 v1 96)) in
+    let ev = idct-h-even s0 s2 s4 s6 in
+    let od = idct-h-odd s1 s3 s5 s7 in
+    let a = bytes-store-u128 cb ro (simd-i32x4-ashr (simd-u32x4-add ev od) 8) in
+    bytes-store-u128 cb (ro + 16) (rev-u32x4 (simd-i32x4-ashr (simd-u32x4-sub ev od) 8))
+
+-- | Shift four vertical IDCT outputs right by 14, clamp to [-128, 127], bias by +128, and pack into four bytes.
+idct-clamp4: U128 -> U32
+idct-clamp4 v =
+  let s = simd-i32x4-ashr v 14 in
+  let c = simd-u32x4-add (simd-i32x4-smax (simd-i32x4-smin s (simd-u32x4-splat 127)) (simd-u32x4-splat 4294967168)) (simd-u32x4-splat 128) in
+  pack-v4-bytes c
+
+-- | Store two symmetric vertical IDCT output rows (r and 7 - r) from even/odd vectors into plane.
+idct-put-pair: Bytes -> Nat -> Nat -> Nat -> U128 -> U128 -> Unit
+idct-put-pair plane stride dst r ev od =
+  let a = set32 plane (dst + r * stride) (idct-clamp4 (simd-u32x4-add ev od)) in
+  set32 plane (dst + (minus 7 r) * stride) (idct-clamp4 (simd-u32x4-sub ev od))
+
+-- | Vertical 1-D integer IDCT on four adjacent columns in portable 32-bit SIMD lanes, writing 8 rows of 4 bytes into plane.
+idct-col4: (col-base + 240 <= bytes-len cb) => (cb: Bytes) -> (col-base: Nat) -> Bytes -> Nat -> Nat -> Unit
+idct-col4 cb col-base plane stride dst =
+  let s0 = bytes-load-u128 cb col-base in
+  let s1 = bytes-load-u128 cb (col-base + 32) in
+  let s2 = bytes-load-u128 cb (col-base + 64) in
+  let s3 = bytes-load-u128 cb (col-base + 96) in
+  let s4 = bytes-load-u128 cb (col-base + 128) in
+  let s5 = bytes-load-u128 cb (col-base + 160) in
+  let s6 = bytes-load-u128 cb (col-base + 192) in
+  let s7 = bytes-load-u128 cb (col-base + 224) in
+  let k4 = simd-u32x4-splat 4 in
+  let y0a = simd-u32x4-add (simd-u32x4-shl s0 8) (simd-u32x4-splat 8192) in
+  let y1a = simd-u32x4-shl s4 8 in
+  let y8a = simd-u32x4-add (simd-u32x4-mul (simd-u32x4-splat 565) (simd-u32x4-add s1 s7)) k4 in
+  let y4a = simd-i32x4-ashr (simd-u32x4-add y8a (simd-u32x4-mul (simd-u32x4-splat 2276) s1)) 3 in
+  let y5a = simd-i32x4-ashr (simd-u32x4-sub y8a (simd-u32x4-mul (simd-u32x4-splat 3406) s7)) 3 in
+  let y8b = simd-u32x4-add (simd-u32x4-mul (simd-u32x4-splat 2408) (simd-u32x4-add s5 s3)) k4 in
+  let y6a = simd-i32x4-ashr (simd-u32x4-sub y8b (simd-u32x4-mul (simd-u32x4-splat 799) s5)) 3 in
+  let y7a = simd-i32x4-ashr (simd-u32x4-sub y8b (simd-u32x4-mul (simd-u32x4-splat 4017) s3)) 3 in
+  let y8c = simd-u32x4-add y0a y1a in
+  let y0b = simd-u32x4-sub y0a y1a in
+  let y1b = simd-u32x4-add (simd-u32x4-mul (simd-u32x4-splat 1108) (simd-u32x4-add s2 s6)) k4 in
+  let y2a = simd-i32x4-ashr (simd-u32x4-sub y1b (simd-u32x4-mul (simd-u32x4-splat 3784) s6)) 3 in
+  let y3a = simd-i32x4-ashr (simd-u32x4-add y1b (simd-u32x4-mul (simd-u32x4-splat 1568) s2)) 3 in
+  let y4b = simd-u32x4-sub y4a y6a in
+  let y5b = simd-u32x4-sub y5a y7a in
+  let k128 = simd-u32x4-splat 128 in
+  let p0 = idct-put-pair plane stride dst 0 (simd-u32x4-add y8c y3a) (simd-u32x4-add y4a y6a) in
+  let p1 = idct-put-pair plane stride dst 1 (simd-u32x4-add y0b y2a) (simd-i32x4-ashr (simd-u32x4-add (simd-u32x4-mul (simd-u32x4-splat 181) (simd-u32x4-add y4b y5b)) k128) 8) in
+  let p2 = idct-put-pair plane stride dst 2 (simd-u32x4-sub y0b y2a) (simd-i32x4-ashr (simd-u32x4-add (simd-u32x4-mul (simd-u32x4-splat 181) (simd-u32x4-sub y4b y5b)) k128) 8) in
+  idct-put-pair plane stride dst 3 (simd-u32x4-sub y8c y3a) (simd-u32x4-add y5a y7a)
+
+-- | Unpack four bytes of a little-endian 32-bit word into four 32-bit SIMD lanes.
+unpack-u8x4-to-v4: U32 -> U128
+unpack-u8x4-to-v4 w =
+  simd-u32x4-pack (bit-and-u32 w 255) (bit-and-u32 (wrapping-shr-u32 w 8) 255) (bit-and-u32 (wrapping-shr-u32 w 16) 255) (wrapping-shr-u32 w 24)
+
+-- | Interleave four R, G and B bytes from three U32 words into twelve RGB bytes in a U128.
+interleave-rgb4: U32 -> U32 -> U32 -> U128
+interleave-rgb4 r g b =
+  let w0 = bit-or-u32 (bit-or-u32 (bit-and-u32 r 255) (wrapping-shl-u32 (bit-and-u32 g 255) 8)) (bit-or-u32 (wrapping-shl-u32 (bit-and-u32 b 255) 16) (wrapping-shl-u32 (bit-and-u32 (wrapping-shr-u32 r 8) 255) 24)) in
+  let w1 = bit-or-u32 (bit-or-u32 (bit-and-u32 (wrapping-shr-u32 g 8) 255) (wrapping-shl-u32 (bit-and-u32 (wrapping-shr-u32 b 8) 255) 8)) (bit-or-u32 (wrapping-shl-u32 (bit-and-u32 (wrapping-shr-u32 r 16) 255) 16) (wrapping-shl-u32 (bit-and-u32 (wrapping-shr-u32 g 16) 255) 24)) in
+  let w2 = bit-or-u32 (bit-or-u32 (bit-and-u32 (wrapping-shr-u32 b 16) 255) (wrapping-shl-u32 (wrapping-shr-u32 r 24) 8)) (bit-or-u32 (wrapping-shl-u32 (wrapping-shr-u32 g 24) 16) (wrapping-shl-u32 (wrapping-shr-u32 b 24) 24)) in
+  simd-u32x4-pack w0 w1 w2 0
+
+-- | Four Y, Cb and Cr samples (one per byte of each word) as twelve interleaved RGB bytes in portable SIMD lanes.
+ycc-rgb4: U32 -> U32 -> U32 -> U128
+ycc-rgb4 y cb cr =
+  let yy = simd-u32x4-mul (unpack-u8x4-to-v4 y) (simd-u32x4-splat 65793) in
+  let cb1 = simd-u32x4-sub (unpack-u8x4-to-v4 cb) (simd-u32x4-splat 128) in
+  let cr1 = simd-u32x4-sub (unpack-u8x4-to-v4 cr) (simd-u32x4-splat 128) in
+  let rv = clamp24-v4 (simd-u32x4-add yy (simd-u32x4-mul (simd-u32x4-splat 91881) cr1)) in
+  let gv = clamp24-v4 (simd-u32x4-sub (simd-u32x4-sub yy (simd-u32x4-mul (simd-u32x4-splat 22554) cb1)) (simd-u32x4-mul (simd-u32x4-splat 46802) cr1)) in
+  let bv = clamp24-v4 (simd-u32x4-add yy (simd-u32x4-mul (simd-u32x4-splat 116130) cb1)) in
+  interleave-rgb4 (pack-v4-bytes rv) (pack-v4-bytes gv) (pack-v4-bytes bv)
+
+-- | Convert four R, G and B channel vectors (32-bit lanes) into planar Y0..3, Cb0..3, Cr0..3 (twelve bytes).
+rgb-v4-to-ycc4: U128 -> U128 -> U128 -> U128
+rgb-v4-to-ycc4 rv gv bv =
+  let yy = simd-i32x4-ashr (simd-u32x4-add (simd-u32x4-add (simd-u32x4-add (simd-u32x4-mul (simd-u32x4-splat 19595) rv) (simd-u32x4-mul (simd-u32x4-splat 38470) gv)) (simd-u32x4-mul (simd-u32x4-splat 7471) bv)) (simd-u32x4-splat 32768)) 16 in
+  let cb = clamp24-v4 (simd-u32x4-add (simd-u32x4-add (simd-u32x4-add (simd-u32x4-mul (simd-u32x4-splat 4294956240) rv) (simd-u32x4-mul (simd-u32x4-splat 4294945584) gv)) (simd-u32x4-mul (simd-u32x4-splat 32768) bv)) (simd-u32x4-splat 8421376)) in
+  let cr = clamp24-v4 (simd-u32x4-add (simd-u32x4-add (simd-u32x4-add (simd-u32x4-mul (simd-u32x4-splat 32768) rv) (simd-u32x4-mul (simd-u32x4-splat 4294939856) gv)) (simd-u32x4-mul (simd-u32x4-splat 4294961968) bv)) (simd-u32x4-splat 8421376)) in
+  simd-u32x4-pack (pack-v4-bytes yy) (pack-v4-bytes cb) (pack-v4-bytes cr) 0
+
+-- | Four non-premultiplied RGBA pixels as their Y, Cb and Cr bytes (twelve bytes, Y first), after premultiplying alpha.
+rgba-ycc4: U128 -> U128
+rgba-ycc4 px =
+  let p0 = wrapping-u128-to-u32 px in
+  let p1 = wrapping-u128-to-u32 (wrapping-shr-u128 px 32) in
+  let p2 = wrapping-u128-to-u32 (wrapping-shr-u128 px 64) in
+  let p3 = wrapping-u128-to-u32 (wrapping-shr-u128 px 96) in
+  let rv = simd-u32x4-pack (bit-and-u32 p0 255) (bit-and-u32 p1 255) (bit-and-u32 p2 255) (bit-and-u32 p3 255) in
+  let gv = simd-u32x4-pack (bit-and-u32 (wrapping-shr-u32 p0 8) 255) (bit-and-u32 (wrapping-shr-u32 p1 8) 255) (bit-and-u32 (wrapping-shr-u32 p2 8) 255) (bit-and-u32 (wrapping-shr-u32 p3 8) 255) in
+  let bv = simd-u32x4-pack (bit-and-u32 (wrapping-shr-u32 p0 16) 255) (bit-and-u32 (wrapping-shr-u32 p1 16) 255) (bit-and-u32 (wrapping-shr-u32 p2 16) 255) (bit-and-u32 (wrapping-shr-u32 p3 16) 255) in
+  let av = simd-u32x4-pack (wrapping-shr-u32 p0 24) (wrapping-shr-u32 p1 24) (wrapping-shr-u32 p2 24) (wrapping-shr-u32 p3 24) in
+  rgb-v4-to-ycc4 (premul-high8-v4 rv av) (premul-high8-v4 gv av) (premul-high8-v4 bv av)
+
+-- | Four RGB pixels (the low twelve bytes) as their Y, Cb and Cr bytes (twelve bytes, Y first).
+rgb-ycc4: U128 -> U128
+rgb-ycc4 px =
+  let w0 = wrapping-u128-to-u32 px in
+  let w1 = wrapping-u128-to-u32 (wrapping-shr-u128 px 32) in
+  let w2 = wrapping-u128-to-u32 (wrapping-shr-u128 px 64) in
+  let rv = simd-u32x4-pack (bit-and-u32 w0 255) (wrapping-shr-u32 w0 24) (bit-and-u32 (wrapping-shr-u32 w1 16) 255) (bit-and-u32 (wrapping-shr-u32 w2 8) 255) in
+  let gv = simd-u32x4-pack (bit-and-u32 (wrapping-shr-u32 w0 8) 255) (bit-and-u32 w1 255) (wrapping-shr-u32 w1 24) (bit-and-u32 (wrapping-shr-u32 w2 16) 255) in
+  let bv = simd-u32x4-pack (bit-and-u32 (wrapping-shr-u32 w0 16) 255) (bit-and-u32 (wrapping-shr-u32 w1 8) 255) (bit-and-u32 w2 255) (wrapping-shr-u32 w2 24) in
+  rgb-v4-to-ycc4 rv gv bv
+
+-- | Pack the low byte of each of four 16-bit lanes in a U64 into a U32.
+pack-u16x4-bytes: U64 -> U32
+pack-u16x4-bytes w =
+  let b0 = bit-and-u32 (wrapping-u64-to-u32 w) 255 in
+  let b1 = wrapping-shl-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 w 16)) 255) 8 in
+  let b2 = wrapping-shl-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) 255) 16 in
+  let b3 = wrapping-shl-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 w 48)) 255) 24 in
+  bit-or-u32 (bit-or-u32 b0 b1) (bit-or-u32 b2 b3)
+
+-- | Rounded means of the eight 2x2 neighbourhoods spanned by two rows of sixteen chroma samples.
+chroma-down: U128 -> U128 -> U64
+chroma-down top bot =
+  let mask = simd-u16x8-splat 255 in
+  let tev = bit-and-u128 top mask in
+  let tod = simd-u16x8-shr top 8 in
+  let bev = bit-and-u128 bot mask in
+  let bod = simd-u16x8-shr bot 8 in
+  let sum = simd-u16x8-add (simd-u16x8-add tev tod) (simd-u16x8-add bev bod) in
+  let avg = simd-u16x8-shr (simd-u16x8-add sum (simd-u16x8-splat 2)) 2 in
+  let lo = pack-u16x4-bytes (wrapping-u128-to-u64 avg) in
+  let hi = pack-u16x4-bytes (wrapping-u128-to-u64 (wrapping-shr-u128 avg 64)) in
+  bit-or-u64 (u32-to-u64 lo) (wrapping-shl-u64 (u32-to-u64 hi) 32)
+
+-- | Pack two signed 32-bit values truncated to 16-bit lanes into one U32.
+pack-i16x2: I32 -> I32 -> U32
+pack-i16x2 a b =
+  bit-or-u32 (bit-and-u32 (wrapping-i32-to-u32 a) 65535) (wrapping-shl-u32 (wrapping-i32-to-u32 b) 16)
+
+-- | Even frequencies (s0, s2, s4, s6) of the IJG forward DCT row pass, packed as four 16-bit lanes in U64.
+fdct-row-even: I32 -> I32 -> I32 -> I32 -> U64
+fdct-row-even t0 t1 t2 t3 =
+  let t10 = wrapping-add-i32 t0 t3 in
+  let t12 = wrapping-sub-i32 t0 t3 in
+  let t11 = wrapping-add-i32 t1 t2 in
+  let t13 = wrapping-sub-i32 t1 t2 in
+  let z1 = wrapping-add-i32 (wrapping-mul-i32 (wrapping-add-i32 t12 t13) 4433) 1024 in
+  let s0 = wrapping-shl-i32 (wrapping-sub-i32 (wrapping-add-i32 t10 t11) 1024) 2 in
+  let s2 = wrapping-shr-i32 (wrapping-add-i32 z1 (wrapping-mul-i32 t12 6270)) 11 in
+  let s4 = wrapping-shl-i32 (wrapping-sub-i32 t10 t11) 2 in
+  let s6 = wrapping-shr-i32 (wrapping-sub-i32 z1 (wrapping-mul-i32 t13 15137)) 11 in
+  bit-or-u64 (u32-to-u64 (pack-i16x2 s0 s2)) (wrapping-shl-u64 (u32-to-u64 (pack-i16x2 s4 s6)) 32)
+
+-- | Odd frequencies (s1, s3, s5, s7) of the IJG forward DCT row pass, packed as four 16-bit lanes in U64.
+fdct-row-odd: I32 -> I32 -> I32 -> I32 -> U64
+fdct-row-odd d0 d1 d2 d3 =
+  let u10 = wrapping-add-i32 d0 d3 in
+  let u11 = wrapping-add-i32 d1 d2 in
+  let u12 = wrapping-add-i32 d0 d2 in
+  let u13 = wrapping-add-i32 d1 d3 in
+  let z2 = wrapping-add-i32 (wrapping-mul-i32 (wrapping-add-i32 u12 u13) 9633) 1024 in
+  let q10 = wrapping-mul-i32 u10 (-7373) in
+  let q11 = wrapping-mul-i32 u11 (-20995) in
+  let q12 = wrapping-add-i32 (wrapping-mul-i32 u12 (-3196)) z2 in
+  let q13 = wrapping-add-i32 (wrapping-mul-i32 u13 (-16069)) z2 in
+  let s1 = wrapping-shr-i32 (wrapping-add-i32 (wrapping-add-i32 (wrapping-mul-i32 d0 12299) q10) q12) 11 in
+  let s3 = wrapping-shr-i32 (wrapping-add-i32 (wrapping-add-i32 (wrapping-mul-i32 d1 25172) q11) q13) 11 in
+  let s5 = wrapping-shr-i32 (wrapping-add-i32 (wrapping-add-i32 (wrapping-mul-i32 d2 16819) q11) q12) 11 in
+  let s7 = wrapping-shr-i32 (wrapping-add-i32 (wrapping-add-i32 (wrapping-mul-i32 d3 2446) q10) q13) 11 in
+  bit-or-u64 (u32-to-u64 (pack-i16x2 s1 s3)) (wrapping-shl-u64 (u32-to-u64 (pack-i16x2 s5 s7)) 32)
+
+-- | Interleave four even (0,2,4,6) and four odd (1,3,5,7) 16-bit lanes into one U128.
+zip-i16x4: U64 -> U64 -> U128
+zip-i16x4 ev od =
+  let w0 = bit-or-u32 (bit-and-u32 (wrapping-u64-to-u32 ev) 65535) (wrapping-shl-u32 (wrapping-u64-to-u32 od) 16) in
+  let w1 = bit-or-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 ev 16)) 65535) (wrapping-shl-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 od 16)) 16) in
+  let w2 = bit-or-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 ev 32)) 65535) (wrapping-shl-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 od 32)) 16) in
+  let w3 = bit-or-u32 (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 ev 48)) 65535) (wrapping-shl-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 od 48)) 16) in
+  simd-u32x4-pack w0 w1 w2 w3
+
+-- | The forward transform's row pass (IJG integer jfdctint) over eight samples, as eight signed 16-bit lanes.
+fdct-row: U64 -> U128
+fdct-row samples =
+  let x0 = u8-to-i32 (wrapping-u64-to-u8 samples) in
+  let x1 = u8-to-i32 (wrapping-u64-to-u8 (wrapping-shr-u64 samples 8)) in
+  let x2 = u8-to-i32 (wrapping-u64-to-u8 (wrapping-shr-u64 samples 16)) in
+  let x3 = u8-to-i32 (wrapping-u64-to-u8 (wrapping-shr-u64 samples 24)) in
+  let x4 = u8-to-i32 (wrapping-u64-to-u8 (wrapping-shr-u64 samples 32)) in
+  let x5 = u8-to-i32 (wrapping-u64-to-u8 (wrapping-shr-u64 samples 40)) in
+  let x6 = u8-to-i32 (wrapping-u64-to-u8 (wrapping-shr-u64 samples 48)) in
+  let x7 = u8-to-i32 (wrapping-u64-to-u8 (wrapping-shr-u64 samples 56)) in
+  let ev = fdct-row-even (wrapping-add-i32 x0 x7) (wrapping-add-i32 x1 x6) (wrapping-add-i32 x2 x5) (wrapping-add-i32 x3 x4) in
+  let od = fdct-row-odd (wrapping-sub-i32 x0 x7) (wrapping-sub-i32 x1 x6) (wrapping-sub-i32 x2 x5) (wrapping-sub-i32 x3 x4) in
+  zip-i16x4 ev od
+
+-- | Sign-extend four packed little-endian 16-bit signed integers into four 32-bit SIMD lanes.
+unpack-i16x4-to-v4: U64 -> U128
+unpack-i16x4-to-v4 w =
+  let x0 = wrapping-i32-to-u32 (i16-to-i32 (wrapping-u64-to-i16 w)) in
+  let x1 = wrapping-i32-to-u32 (i16-to-i32 (wrapping-u64-to-i16 (wrapping-shr-u64 w 16))) in
+  let x2 = wrapping-i32-to-u32 (i16-to-i32 (wrapping-u64-to-i16 (wrapping-shr-u64 w 32))) in
+  let x3 = wrapping-i32-to-u32 (i16-to-i32 (wrapping-u64-to-i16 (wrapping-shr-u64 w 48))) in
+  simd-u32x4-pack x0 x1 x2 x3
+
+-- | Quantize one signed 32-bit coefficient by a positive 16-bit divisor, rounding halves away from zero.
+quant-one: I32 -> U32 -> U16
+quant-one a d =
+  case decide (d /= 0) of
+    Yes _ ->
+      let neg = lt-i32 a 0 in
+      let mag = wrapping-i32-to-u32 (if neg then wrapping-sub-i32 0 a else a) in
+      let q = div-u32 (wrapping-add-u32 mag (wrapping-shr-u32 d 1)) d in
+      wrapping-u32-to-u16 (if neg then wrapping-sub-u32 0 q else q)
+    No _ -> 0
+
+-- | Quantize four 32-bit column-pass outputs against four packed 16-bit divisors and pack into U64.
+quant-four: U128 -> U64 -> U64
+quant-four v divs =
+  let q0 = quant-one (wrapping-u32-to-i32 (wrapping-u128-to-u32 v)) (bit-and-u32 (wrapping-u64-to-u32 divs) 65535) in
+  let q1 = quant-one (wrapping-u32-to-i32 (wrapping-u128-to-u32 (wrapping-shr-u128 v 32))) (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 divs 16)) 65535) in
+  let q2 = quant-one (wrapping-u32-to-i32 (wrapping-u128-to-u32 (wrapping-shr-u128 v 64))) (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 divs 32)) 65535) in
+  let q3 = quant-one (wrapping-u32-to-i32 (wrapping-u128-to-u32 (wrapping-shr-u128 v 96))) (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 divs 48)) 65535) in
+  bit-or-u64 (u16-to-u64 q0) (bit-or-u64 (wrapping-shl-u64 (u16-to-u64 q1) 16) (bit-or-u64 (wrapping-shl-u64 (u16-to-u64 q2) 32) (wrapping-shl-u64 (u16-to-u64 q3) 48)))
+
+-- | Even output rows (0, 2, 4, 6) of the forward DCT column pass and quantization for four columns.
+-- Reads row-pass intermediates from coef[128..255] and writes quantized coefficients to coef[0..127].
+fdct-col4-even-into: (256 <= bytes-len coef, dbase + 128 <= bytes-len divisors, col-off <= 8) => (coef: Bytes) -> (divisors: Bytes) -> (dbase: Nat) -> (col-off: Nat) -> Unit
+fdct-col4-even-into coef divisors dbase col-off =
+  let t0 = simd-u32x4-add (unpack-i16x4-to-v4 (bytes-load-le64 coef (128 + col-off))) (unpack-i16x4-to-v4 (bytes-load-le64 coef (240 + col-off))) in
+  let t1 = simd-u32x4-add (unpack-i16x4-to-v4 (bytes-load-le64 coef (144 + col-off))) (unpack-i16x4-to-v4 (bytes-load-le64 coef (224 + col-off))) in
+  let t2 = simd-u32x4-add (unpack-i16x4-to-v4 (bytes-load-le64 coef (160 + col-off))) (unpack-i16x4-to-v4 (bytes-load-le64 coef (208 + col-off))) in
+  let t3 = simd-u32x4-add (unpack-i16x4-to-v4 (bytes-load-le64 coef (176 + col-off))) (unpack-i16x4-to-v4 (bytes-load-le64 coef (192 + col-off))) in
+  let t10 = simd-u32x4-add (simd-u32x4-add t0 t3) (simd-u32x4-splat 2) in
+  let t12 = simd-u32x4-sub t0 t3 in
+  let t11 = simd-u32x4-add t1 t2 in
+  let t13 = simd-u32x4-sub t1 t2 in
+  let z1 = simd-u32x4-add (simd-u32x4-mul (simd-u32x4-add t12 t13) (simd-u32x4-splat 4433)) (simd-u32x4-splat 16384) in
+  let w0 = bytes-store-le64 coef col-off (quant-four (simd-i32x4-ashr (simd-u32x4-add t10 t11) 2) (bytes-load-le64 divisors (dbase + col-off))) in
+  let w2 = bytes-store-le64 coef (32 + col-off) (quant-four (simd-i32x4-ashr (simd-u32x4-add z1 (simd-u32x4-mul t12 (simd-u32x4-splat 6270))) 15) (bytes-load-le64 divisors (dbase + 32 + col-off))) in
+  let w4 = bytes-store-le64 coef (64 + col-off) (quant-four (simd-i32x4-ashr (simd-u32x4-sub t10 t11) 2) (bytes-load-le64 divisors (dbase + 64 + col-off))) in
+  bytes-store-le64 coef (96 + col-off) (quant-four (simd-i32x4-ashr (simd-u32x4-sub z1 (simd-u32x4-mul t13 (simd-u32x4-splat 15137))) 15) (bytes-load-le64 divisors (dbase + 96 + col-off)))
+
+-- | Odd output rows (1, 3, 5, 7) of the forward DCT column pass and quantization for four columns.
+-- Reads row-pass intermediates from coef[128..255] and writes quantized coefficients to coef[0..127].
+fdct-col4-odd-into: (256 <= bytes-len coef, dbase + 128 <= bytes-len divisors, col-off <= 8) => (coef: Bytes) -> (divisors: Bytes) -> (dbase: Nat) -> (col-off: Nat) -> Unit
+fdct-col4-odd-into coef divisors dbase col-off =
+  let d0 = simd-u32x4-sub (unpack-i16x4-to-v4 (bytes-load-le64 coef (128 + col-off))) (unpack-i16x4-to-v4 (bytes-load-le64 coef (240 + col-off))) in
+  let d1 = simd-u32x4-sub (unpack-i16x4-to-v4 (bytes-load-le64 coef (144 + col-off))) (unpack-i16x4-to-v4 (bytes-load-le64 coef (224 + col-off))) in
+  let d2 = simd-u32x4-sub (unpack-i16x4-to-v4 (bytes-load-le64 coef (160 + col-off))) (unpack-i16x4-to-v4 (bytes-load-le64 coef (208 + col-off))) in
+  let d3 = simd-u32x4-sub (unpack-i16x4-to-v4 (bytes-load-le64 coef (176 + col-off))) (unpack-i16x4-to-v4 (bytes-load-le64 coef (192 + col-off))) in
+  let u10 = simd-u32x4-add d0 d3 in
+  let u11 = simd-u32x4-add d1 d2 in
+  let u12 = simd-u32x4-add d0 d2 in
+  let u13 = simd-u32x4-add d1 d3 in
+  let z2 = simd-u32x4-add (simd-u32x4-mul (simd-u32x4-add u12 u13) (simd-u32x4-splat 9633)) (simd-u32x4-splat 16384) in
+  let q10 = simd-u32x4-mul u10 (simd-u32x4-splat 4294959923) in
+  let q11 = simd-u32x4-mul u11 (simd-u32x4-splat 4294946301) in
+  let q12 = simd-u32x4-add (simd-u32x4-mul u12 (simd-u32x4-splat 4294964100)) z2 in
+  let q13 = simd-u32x4-add (simd-u32x4-mul u13 (simd-u32x4-splat 4294951227)) z2 in
+  let w1 = bytes-store-le64 coef (16 + col-off) (quant-four (simd-i32x4-ashr (simd-u32x4-add (simd-u32x4-add (simd-u32x4-mul d0 (simd-u32x4-splat 12299)) q10) q12) 15) (bytes-load-le64 divisors (dbase + 16 + col-off))) in
+  let w3 = bytes-store-le64 coef (48 + col-off) (quant-four (simd-i32x4-ashr (simd-u32x4-add (simd-u32x4-add (simd-u32x4-mul d1 (simd-u32x4-splat 25172)) q11) q13) 15) (bytes-load-le64 divisors (dbase + 48 + col-off))) in
+  let w5 = bytes-store-le64 coef (80 + col-off) (quant-four (simd-i32x4-ashr (simd-u32x4-add (simd-u32x4-add (simd-u32x4-mul d2 (simd-u32x4-splat 16819)) q11) q12) 15) (bytes-load-le64 divisors (dbase + 80 + col-off))) in
+  bytes-store-le64 coef (112 + col-off) (quant-four (simd-i32x4-ashr (simd-u32x4-add (simd-u32x4-add (simd-u32x4-mul d3 (simd-u32x4-splat 2446)) q10) q13) 15) (bytes-load-le64 divisors (dbase + 112 + col-off)))
+
+-- | Index of the first 0xFF among the sixteen bytes at offset i, or 16 when none is present.
+ff-span-at: (i + 16 <= bytes-len b) => (b: Bytes) -> (i: Nat) -> Nat
+ff-span-at b i =
+  let mask = simd-u8x16-movemask (simd-u8x16-cmpeq (bytes-load-u128 b i) (simd-u8x16-splat 255)) in
+  if eq-u32 mask 0 then 16 else u32-to-nat (trailing-zeros-u32 mask)
+
+-- | Load a big-endian 64-bit bit window starting at bit offset p of a destuffed segment.
+seg-window: Bytes -> I64 -> U64
+seg-window buf p =
+  let byte = wrapping-shr-i64 p 3 in
+  let sh = wrapping-i64-to-u32 (bit-and-i64 p 7) in
+  wrapping-shl-u64 (swap-bytes-u64 (get64-i64 buf byte)) sh
+
+-- | Find the first code length index 0..15 whose limit exceeds w16 using 4-wide SIMD comparisons, or 16 if none.
+find-huff-len: Bytes -> I64 -> U32 -> I64
+find-huff-len huff lim-off w16 =
+  let wv = simd-u32x4-splat w16 in
+  let zero = u64-to-u128 0 in
+  let m0 = simd-u32x4-cmplt wv (get128-i64 huff lim-off) in
+  if ne-u128 m0 zero then u32-to-i64 (wrapping-shr-u32 (trailing-zeros-u128 m0) 5)
+  else
+    let m1 = simd-u32x4-cmplt wv (get128-i64 huff (wrapping-add-i64 lim-off 16)) in
+    if ne-u128 m1 zero then wrapping-add-i64 4 (u32-to-i64 (wrapping-shr-u32 (trailing-zeros-u128 m1) 5))
+    else
+      let m2 = simd-u32x4-cmplt wv (get128-i64 huff (wrapping-add-i64 lim-off 32)) in
+      if ne-u128 m2 zero then wrapping-add-i64 8 (u32-to-i64 (wrapping-shr-u32 (trailing-zeros-u128 m2) 5))
+      else
+        let m3 = simd-u32x4-cmplt wv (get128-i64 huff (wrapping-add-i64 lim-off 48)) in
+        if ne-u128 m3 zero then wrapping-add-i64 12 (u32-to-i64 (wrapping-shr-u32 (trailing-zeros-u128 m3) 5))
+        else 16
+
+-- | Resolve the Huffman code at the top of a big-endian 64-bit window against the table at tab-off.
+-- Returns (value << 8) | length, or 0 when no code of at most sixteen bits matches.
+resolve-huff: Bytes -> I64 -> U64 -> I64
+resolve-huff huff tab-off win =
+  let top = wrapping-u64-to-i64 (wrapping-shr-u64 win 56) in
+  let lut-off = wrapping-add-i64 tab-off (wrapping-shl-i64 top 1) in
+  let lo = get8-i64 huff lut-off in
+  let hi = get8-i64 huff (wrapping-add-i64 lut-off 1) in
+  if ne-u8 lo 0 || ne-u8 hi 0 then
+    bit-or-i64 (wrapping-shl-i64 (u8-to-i64 hi) 8) (wrapping-sub-i64 (u8-to-i64 lo) 1)
+  else
+    let w16 = wrapping-u64-to-u32 (wrapping-shr-u64 win 48) in
+    let li = find-huff-len huff (wrapping-add-i64 tab-off 768) w16 in
+    if lt-i64 li 16 then
+      let cs = wrapping-i64-to-u32 (wrapping-sub-i64 15 li) in
+      let code = wrapping-shr-u32 w16 cs in
+      let off = get32-i64 huff (wrapping-add-i64 (wrapping-add-i64 tab-off 832) (wrapping-shl-i64 li 2)) in
+      let vi = u32-to-i64 (bit-and-u32 (wrapping-add-u32 code off) 255) in
+      let sval = u8-to-i64 (get8-i64 huff (wrapping-add-i64 (wrapping-add-i64 tab-off 512) vi)) in
+      bit-or-i64 (wrapping-shl-i64 sval 8) (wrapping-add-i64 li 1)
+    else 0
+
+-- | Extend magnitude bits and pack length + 256 * value + 65536 * shifted magnitude for huff-decode and sym-at.
+huff-tail: U64 -> I64 -> I64 -> I64
+huff-tail win resolved mode =
+  let n = bit-and-i64 resolved 255 in
+  if eq-i64 n 0 then 0
+  else
+    let val = wrapping-shr-i64 resolved 8 in
+    let kind = bit-and-i64 mode 3 in
+    let al = wrapping-i64-to-u32 (bit-and-i64 (wrapping-shr-i64 mode 2) 15) in
+    let t0 = if eq-i64 kind 2 then bit-and-i64 val 15 else if eq-i64 kind 1 then val else (0: I64) in
+    let t = if gt-i64 t0 16 then (0: I64) else t0 in
+    let ext = (if eq-i64 t 0 then (0: I64) else
+      (let after = wrapping-shl-u64 win (wrapping-i64-to-u32 n) in
+      let raw = wrapping-u64-to-i64 (wrapping-shr-u64 after (wrapping-i64-to-u32 (wrapping-sub-i64 64 t))) in
+      let half = wrapping-shl-i64 1 (wrapping-i64-to-u32 (wrapping-sub-i64 t 1)) in
+      if lt-i64 raw half then wrapping-add-i64 (wrapping-sub-i64 raw (wrapping-shl-i64 1 (wrapping-i64-to-u32 t))) 1 else raw)) in
+    let ext32 = bit-and-i64 (wrapping-shl-i64 ext al) 4294967295 in
+    bit-or-i64 (bit-or-i64 n (wrapping-shl-i64 val 8)) (wrapping-shl-i64 ext32 16)
+
+-- | Resolve one Huffman code from a table slot and little-endian 64-bit word at bit offset sh, extending magnitude bits.
+huff-decode: Bytes -> I64 -> U64 -> I64 -> I64 -> I64
+huff-decode huff tab-off raw sh mode =
+  let win = wrapping-shl-u64 (swap-bytes-u64 raw) (wrapping-i64-to-u32 sh) in
+  huff-tail win (resolve-huff huff tab-off win) mode
+
+-- | Resolve one Huffman code directly at bit position p of a destuffed segment, extending magnitude bits.
+sym-at: Bytes -> I64 -> Bytes -> I64 -> I64 -> I64
+sym-at huff tab-off buf p mode =
+  let win = seg-window buf p in
+  huff-tail win (resolve-huff huff tab-off win) mode
+
+-- | One step of a first-scan AC band at bit position p of a destuffed segment.
+ac-decode: Bytes -> I64 -> Bytes -> I64 -> I64 -> I64
+ac-decode huff tab-off buf p ctl =
+  let al = wrapping-i64-to-u32 (bit-and-i64 ctl 15) in
+  let ze = bit-and-i64 (wrapping-shr-i64 ctl 4) 63 in
+  let zig = bit-and-i64 (wrapping-shr-i64 ctl 10) 127 in
+  if gt-i64 zig ze then 24576
+  else
+    let win = seg-window buf p in
+    let resolved = resolve-huff huff tab-off win in
+    let n = bit-and-i64 resolved 255 in
+    if eq-i64 n 0 then 0
+    else
+      let val = wrapping-shr-i64 resolved 8 in
+      let size = bit-and-i64 val 15 in
+      let run = wrapping-shr-i64 val 4 in
+      let z = wrapping-add-i64 zig run in
+      let after = wrapping-shl-u64 win (wrapping-i64-to-u32 n) in
+      if ne-i64 size 0 then
+        if gt-i64 z ze then
+          bit-or-i64 (bit-or-i64 n (wrapping-shl-i64 (wrapping-add-i64 ze 1) 6)) 8192
+        else
+          let raw = wrapping-u64-to-i64 (wrapping-shr-u64 after (wrapping-i64-to-u32 (wrapping-sub-i64 64 size))) in
+          let half = wrapping-shl-i64 1 (wrapping-i64-to-u32 (wrapping-sub-i64 size 1)) in
+          let ext = if lt-i64 raw half then wrapping-add-i64 (wrapping-sub-i64 raw (wrapping-shl-i64 1 (wrapping-i64-to-u32 size))) 1 else raw in
+          let valf = bit-and-i64 (wrapping-shl-i64 ext al) 4294967295 in
+          let nat-pos = u8-to-i64 (unzig-at (wrapping-i64-to-u8 (bit-and-i64 z 63))) in
+          let cons = wrapping-add-i64 n size in
+          let next = wrapping-add-i64 z 1 in
+          bit-or-i64 (bit-or-i64 cons (wrapping-shl-i64 next 6)) (bit-or-i64 (wrapping-shl-i64 nat-pos 16) (wrapping-shl-i64 valf 32))
+      else if eq-i64 run 15 then
+        bit-or-i64 (bit-or-i64 n (wrapping-shl-i64 (wrapping-add-i64 zig 16) 6)) 8192
+      else
+        let raw = if eq-i64 run 0 then (0: I64) else wrapping-u64-to-i64 (wrapping-shr-u64 after (wrapping-i64-to-u32 (wrapping-sub-i64 64 run))) in
+        let eob = wrapping-add-i64 (wrapping-shl-i64 1 (wrapping-i64-to-u32 run)) raw in
+        let cons = wrapping-add-i64 n run in
+        bit-or-i64 (bit-or-i64 cons 16384) (wrapping-shl-i64 eob 16)
+
+-- | The k bits (0 to 32) at bit position p of a destuffed segment, most significant first.
+seg-bits: Bytes -> I64 -> I64 -> I64
+seg-bits buf p k =
+  if eq-i64 k 0 then 0
+  else wrapping-u64-to-i64 (wrapping-shr-u64 (seg-window buf p) (wrapping-i64-to-u32 (wrapping-sub-i64 64 k)))
+
+-- | The 32-bit little-endian coefficient at zig-zag position z of a natural-order block at base: (sign-extended value << 8) | natural index.
+coef-at: Bytes -> I64 -> I64 -> I64
+coef-at cb base z =
+  let n = u8-to-i64 (unzig-at (wrapping-i64-to-u8 (bit-and-i64 z 63))) in
+  let raw = get32-i64 cb (wrapping-add-i64 base (wrapping-shl-i64 n 2)) in
+  bit-or-i64 (wrapping-shl-i64 (i32-to-i64 (wrapping-u32-to-i32 raw)) 8) n
+
+-- | Nonzero mask contribution of one 8-coefficient row of 16-bit natural-order values, mapped to zig-zag bits.
+zz-mask-row: (off + 16 <= bytes-len coef) => (coef: Bytes) -> (off: Nat) -> U8 -> I64
+zz-mask-row coef off row-base =
+  let v = bytes-load-u128 coef off in
+  if eq-u128 v (u64-to-u128 0) then 0
+  else
+    let lo = wrapping-u128-to-u64 v in
+    let hi = wrapping-u128-to-u64 (wrapping-shr-u128 v 64) in
+    let m0 = if ne-u64 (bit-and-u64 lo 65535) 0 then wrapping-shl-i64 1 (u8-to-u32 (zig-pos row-base)) else (0: I64) in
+    let m1 = if ne-u64 (bit-and-u64 (wrapping-shr-u64 lo 16) 65535) 0 then wrapping-shl-i64 1 (u8-to-u32 (zig-pos (wrapping-add-u8 row-base 1))) else (0: I64) in
+    let m2 = if ne-u64 (bit-and-u64 (wrapping-shr-u64 lo 32) 65535) 0 then wrapping-shl-i64 1 (u8-to-u32 (zig-pos (wrapping-add-u8 row-base 2))) else (0: I64) in
+    let m3 = if ne-u64 (wrapping-shr-u64 lo 48) 0 then wrapping-shl-i64 1 (u8-to-u32 (zig-pos (wrapping-add-u8 row-base 3))) else (0: I64) in
+    let m4 = if ne-u64 (bit-and-u64 hi 65535) 0 then wrapping-shl-i64 1 (u8-to-u32 (zig-pos (wrapping-add-u8 row-base 4))) else (0: I64) in
+    let m5 = if ne-u64 (bit-and-u64 (wrapping-shr-u64 hi 16) 65535) 0 then wrapping-shl-i64 1 (u8-to-u32 (zig-pos (wrapping-add-u8 row-base 5))) else (0: I64) in
+    let m6 = if ne-u64 (bit-and-u64 (wrapping-shr-u64 hi 32) 65535) 0 then wrapping-shl-i64 1 (u8-to-u32 (zig-pos (wrapping-add-u8 row-base 6))) else (0: I64) in
+    let m7 = if ne-u64 (wrapping-shr-u64 hi 48) 0 then wrapping-shl-i64 1 (u8-to-u32 (zig-pos (wrapping-add-u8 row-base 7))) else (0: I64) in
+    bit-or-i64 (bit-or-i64 (bit-or-i64 m0 m1) (bit-or-i64 m2 m3)) (bit-or-i64 (bit-or-i64 m4 m5) (bit-or-i64 m6 m7))
+
+-- | Bit z set when the coefficient at zig-zag position z of the natural-order block of sixty-four little-endian i16 values is nonzero.
+zz-mask: Bytes -> I64
+zz-mask coef =
+  if 128 <= bytes-len coef then
+    let m0 = zz-mask-row coef 0 0 in
+    let m1 = zz-mask-row coef 16 8 in
+    let m2 = zz-mask-row coef 32 16 in
+    let m3 = zz-mask-row coef 48 24 in
+    let m4 = zz-mask-row coef 64 32 in
+    let m5 = zz-mask-row coef 80 40 in
+    let m6 = zz-mask-row coef 96 48 in
+    let m7 = zz-mask-row coef 112 56 in
+    bit-or-i64 (bit-or-i64 (bit-or-i64 m0 m1) (bit-or-i64 m2 m3)) (bit-or-i64 (bit-or-i64 m4 m5) (bit-or-i64 m6 m7))
+  else 0
+
+-- | The coefficient at zig-zag position z of the natural-order 16-bit block, sign-extended.
+zz-coef: Bytes -> I64 -> I64
+zz-coef coef z =
+  let n = u8-to-i64 (unzig-at (wrapping-i64-to-u8 (bit-and-i64 z 63))) in
+  let off = wrapping-shl-i64 n 1 in
+  let lo = u8-to-u16 (get8-i64 coef off) in
+  let hi = u8-to-u16 (get8-i64 coef (wrapping-add-i64 off 1)) in
+  i16-to-i64 (wrapping-u16-to-i16 (bit-or-u16 lo (wrapping-shl-u16 hi 8)))
+
+-- | The Huffman code for a zero run and the size of a signed value, from the 256-entry table at tab-off,
+-- followed by the value's magnitude bits (one's complement when negative): (bits << 6) | total length.
+rle-bits: Bytes -> I64 -> I64 -> I64 -> I64
+rle-bits codes tab-off run val =
+  let neg = lt-i64 val 0 in
+  let a = if neg then wrapping-sub-i64 0 val else val in
+  let nb = u32-to-i64 (wrapping-sub-u32 32 (leading-zeros-u32 (wrapping-i64-to-u32 a))) in
+  let sym = bit-and-i64 (bit-or-i64 (wrapping-shl-i64 run 4) nb) 255 in
+  let e32 = get32-i64 codes (wrapping-add-i64 tab-off (wrapping-shl-i64 sym 2)) in
+  let clen = u32-to-i64 (wrapping-shr-u32 e32 24) in
+  let code = u32-to-i64 (bit-and-u32 e32 16777215) in
+  let nbu = wrapping-i64-to-u32 nb in
+  let mask = wrapping-sub-i64 (wrapping-shl-i64 1 nbu) 1 in
+  let mag = bit-and-i64 (if neg then wrapping-sub-i64 val 1 else val) mask in
+  let bits = bit-or-i64 (wrapping-shl-i64 code nbu) mag in
+  let len = wrapping-add-i64 clen nb in
+  bit-or-i64 (wrapping-shl-i64 bits 6) len

@@ -1,0 +1,13 @@
+-- Data.Mutable.Internal.Vec: internal storage header shared between
+-- `Data.Mutable.Vec` and `Data.ArrayList`'s zero-copy scoped `with-mut`.
+-- External callers should import `Data.Mutable.Vec`, which exports `Vec`
+-- abstractly without exposing `MkVec`.
+
+import data/machine
+
+export Vec, MkVec
+
+-- The header: one raw word (the length) and one cell holding the
+-- current storage, replaced when the vector reallocates.
+data Vec (r: Region) a
+  | MkVec: Array U64 -> Array (Array a) -> Vec r a

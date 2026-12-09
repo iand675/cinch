@@ -1,0 +1,3549 @@
+-- | Portable 128-bit SIMD lane primitives and hardware AES/CLMUL leaf instructions over U128.
+-- Every lane operation treats a U128 as a packed vector with lane 0 in the
+-- least-significant bits. Target-guarded hardware bodies (AES-NI, ARMv8 AES,
+-- PCLMULQDQ, PMULL) carry explicit `when` guards and portable fallbacks, and
+-- are re-exported through Data.Wide.
+
+import prim/machine
+
+export ArmAes, ArmPmull, ArmCrc32, ArmSha2, ArmSha3, ArmDotProd, ArmI8mm, ArmSve, ArmSve2, ArmSme, ArmSme2, ArmSmeFa64
+export ArmSha512, ArmSm3, ArmSm4, ArmLse, ArmLse2, ArmRcpc, ArmRcpc2, ArmRcpc3, ArmFp16, ArmFhm, ArmBf16, ArmFcma, ArmJscvt, ArmFrintts
+export ArmFlagm, ArmFlagm2, ArmRdm, ArmDit, ArmSb, ArmRand, ArmBti, ArmPaca, ArmMte, ArmMops, ArmCssc, ArmDgh
+export ArmSve2Aes, ArmSve2Pmull, ArmSve2BitPerm, ArmSve2Sha3, ArmSve2Sm4, ArmSmeI16i64, ArmSmeF64f64, ArmSme2p1, ArmSve2p1
+export Sse3, Ssse3, Sse41, Sse42, Popcnt, AesNi, Clmul, Avx, Avx2, Fma, F16c, Bmi1, Bmi2, Lzcnt, Movbe, Adx, Rdrand, Rdseed, Fsgsbase
+export ShaNi, Gfni, Vaes, Vpclmulqdq, Avx512F, Avx512Dq, Avx512Ifma, Avx512Cd, Avx512Bw, Avx512Vl
+export Avx512Vbmi, Avx512Vbmi2, Avx512Vnni, Avx512Bitalg, Avx512Vpopcntdq, Avx512Bf16, Avx512Fp16
+export AvxVnni, AvxIfma, AvxNeConvert, AvxVnniInt8, AvxVnniInt16, Sha512Ni, Sm3Ni, Sm4Ni, AmxTile, AmxInt8, AmxBf16, Avx10_1
+export bit-and-u128
+export simd-bitselect, simd-eor3-u128, simd-xar-u64x2
+export simd-u8x16-splat, simd-u8x16-add, simd-u8x16-sub, simd-u8x16-cmpeq, simd-u8x16-cmplt, simd-u8x16-cmpgt, simd-u8x16-movemask
+export simd-u16x8-splat, simd-u16x8-add, simd-u16x8-sub, simd-u16x8-mul, simd-u16x8-shl, simd-u16x8-shr, simd-i16x8-ashr, simd-u16x8-cmpeq, simd-u16x8-cmplt, simd-i16x8-cmplt, simd-i16x8-smin, simd-i16x8-smax
+export simd-u32x4-splat, simd-u32x4-add, simd-u32x4-sub, simd-u32x4-mul, simd-u32x4-shl, simd-u32x4-shr, simd-i32x4-ashr, simd-u32x4-rotl, simd-u32x4-rotr, simd-i32x4-smin, simd-i32x4-smax, simd-u32x4-cmpeq, simd-u32x4-cmplt, simd-u32x4-pack
+export simd-u64x2-splat, simd-u64x2-add, simd-u64x2-sub, simd-u64x2-shl, simd-u64x2-shr, simd-u64x2-rotl, simd-u64x2-rotr, simd-u64x2-pack
+export aes-enc-round, aes-enc-last, aes-dec-round, aes-dec-last
+export clmul-u64, clmul-u64-hi, clmul-u64-lo-hi
+export sha256-h-u128, sha256-h2-u128, sha256-su0-u128, sha256-su1-u128, sha256-rnds2-u128
+export sha512-h-u128, sha512-h2-u128, sha512-su0-u128, sha512-su1-u128
+export cpu-has-aes, cpu-has-clmul, cpu-has-sha2, cpu-has-sha3, cpu-has-sha512, cpu-has-sve, cpu-has-sve2, cpu-has-sme, cpu-has-sme2, cpu-has-sme-fa64
+export cpu-has-avx2, cpu-has-avx512, cpu-has-vaes, cpu-has-vpclmul, cpu-has-shani
+export wide-xor-mask-dma, wide-find-byte-dma, wide-chacha20-xor-blocks-dma, wide-vaes4x-round, wide-vpclmul4x
+
+-- | Target-profile evidence that the ARMv8 AES instructions may execute.
+-- Only profiles that guarantee the cryptography extension should name this capability.
+signature ArmAes
+  -- | Marker carried by target evidence; callers need no dictionary.
+  arm-aes-evidence: Unit -> Unit
+
+signature ArmPmull
+  arm-pmull-evidence: Unit -> Unit
+
+signature ArmCrc32
+  arm-crc32-evidence: Unit -> Unit
+
+signature ArmSha2
+  arm-sha2-evidence: Unit -> Unit
+
+signature ArmSha3
+  arm-sha3-evidence: Unit -> Unit
+
+signature ArmDotProd
+  arm-dotprod-evidence: Unit -> Unit
+
+signature ArmI8mm
+  arm-i8mm-evidence: Unit -> Unit
+
+signature ArmSve
+  arm-sve-evidence: Unit -> Unit
+
+signature ArmSve2
+  arm-sve2-evidence: Unit -> Unit
+
+signature ArmSme
+  arm-sme-evidence: Unit -> Unit
+
+signature ArmSme2
+  arm-sme2-evidence: Unit -> Unit
+
+-- | FEAT_SME_FA64: the full A64 instruction set (including Advanced SIMD / NEON)
+-- is legal inside streaming mode (`smstart sm`). Required by any SME kernel that
+-- mixes NEON `v`/`q` instructions with streaming SVE; without it those trap (SIGILL).
+signature ArmSmeFa64
+  arm-sme-fa64-evidence: Unit -> Unit
+
+signature ArmSha512
+  arm-sha512-evidence: Unit -> Unit
+
+signature ArmSm3
+  arm-sm3-evidence: Unit -> Unit
+
+signature ArmSm4
+  arm-sm4-evidence: Unit -> Unit
+
+signature ArmLse
+  arm-lse-evidence: Unit -> Unit
+
+signature ArmLse2
+  arm-lse2-evidence: Unit -> Unit
+
+signature ArmRcpc
+  arm-rcpc-evidence: Unit -> Unit
+
+signature ArmRcpc2
+  arm-rcpc2-evidence: Unit -> Unit
+
+signature ArmRcpc3
+  arm-rcpc3-evidence: Unit -> Unit
+
+signature ArmFp16
+  arm-fp16-evidence: Unit -> Unit
+
+signature ArmFhm
+  arm-fhm-evidence: Unit -> Unit
+
+signature ArmBf16
+  arm-bf16-evidence: Unit -> Unit
+
+signature ArmFcma
+  arm-fcma-evidence: Unit -> Unit
+
+signature ArmJscvt
+  arm-jscvt-evidence: Unit -> Unit
+
+signature ArmFrintts
+  arm-frintts-evidence: Unit -> Unit
+
+signature ArmFlagm
+  arm-flagm-evidence: Unit -> Unit
+
+signature ArmFlagm2
+  arm-flagm2-evidence: Unit -> Unit
+
+signature ArmRdm
+  arm-rdm-evidence: Unit -> Unit
+
+signature ArmDit
+  arm-dit-evidence: Unit -> Unit
+
+signature ArmSb
+  arm-sb-evidence: Unit -> Unit
+
+signature ArmRand
+  arm-rand-evidence: Unit -> Unit
+
+signature ArmBti
+  arm-bti-evidence: Unit -> Unit
+
+signature ArmPaca
+  arm-paca-evidence: Unit -> Unit
+
+signature ArmMte
+  arm-mte-evidence: Unit -> Unit
+
+signature ArmMops
+  arm-mops-evidence: Unit -> Unit
+
+signature ArmCssc
+  arm-cssc-evidence: Unit -> Unit
+
+signature ArmDgh
+  arm-dgh-evidence: Unit -> Unit
+
+signature ArmSve2Aes
+  arm-sve2-aes-evidence: Unit -> Unit
+
+signature ArmSve2Pmull
+  arm-sve2-pmull-evidence: Unit -> Unit
+
+signature ArmSve2BitPerm
+  arm-sve2-bitperm-evidence: Unit -> Unit
+
+signature ArmSve2Sha3
+  arm-sve2-sha3-evidence: Unit -> Unit
+
+signature ArmSve2Sm4
+  arm-sve2-sm4-evidence: Unit -> Unit
+
+signature ArmSmeI16i64
+  arm-sme-i16i64-evidence: Unit -> Unit
+
+signature ArmSmeF64f64
+  arm-sme-f64f64-evidence: Unit -> Unit
+
+signature ArmSme2p1
+  arm-sme2p1-evidence: Unit -> Unit
+
+signature ArmSve2p1
+  arm-sve2p1-evidence: Unit -> Unit
+
+signature Sse3
+  sse3-evidence: Unit -> Unit
+
+signature Ssse3
+  ssse3-evidence: Unit -> Unit
+
+signature Sse41
+  sse41-evidence: Unit -> Unit
+
+signature Sse42
+  sse42-evidence: Unit -> Unit
+
+signature Popcnt
+  popcnt-evidence: Unit -> Unit
+
+signature AesNi
+  aes-ni-evidence: Unit -> Unit
+
+signature Clmul
+  clmul-evidence: Unit -> Unit
+
+signature Avx
+  avx-evidence: Unit -> Unit
+
+signature Avx2
+  avx2-evidence: Unit -> Unit
+
+signature Fma
+  fma-evidence: Unit -> Unit
+
+signature F16c
+  f16c-evidence: Unit -> Unit
+
+signature Bmi1
+  bmi1-evidence: Unit -> Unit
+
+signature Bmi2
+  bmi2-evidence: Unit -> Unit
+
+signature Lzcnt
+  lzcnt-evidence: Unit -> Unit
+
+signature Movbe
+  movbe-evidence: Unit -> Unit
+
+signature Adx
+  adx-evidence: Unit -> Unit
+
+signature Rdrand
+  rdrand-evidence: Unit -> Unit
+
+signature Rdseed
+  rdseed-evidence: Unit -> Unit
+
+signature Fsgsbase
+  fsgsbase-evidence: Unit -> Unit
+
+signature ShaNi
+  sha-ni-evidence: Unit -> Unit
+
+signature Gfni
+  gfni-evidence: Unit -> Unit
+
+signature Vaes
+  vaes-evidence: Unit -> Unit
+
+signature Vpclmulqdq
+  vpclmulqdq-evidence: Unit -> Unit
+
+signature Avx512F
+  avx512f-evidence: Unit -> Unit
+
+signature Avx512Dq
+  avx512dq-evidence: Unit -> Unit
+
+signature Avx512Ifma
+  avx512ifma-evidence: Unit -> Unit
+
+signature Avx512Cd
+  avx512cd-evidence: Unit -> Unit
+
+signature Avx512Bw
+  avx512bw-evidence: Unit -> Unit
+
+signature Avx512Vl
+  avx512vl-evidence: Unit -> Unit
+
+signature Avx512Vbmi
+  avx512vbmi-evidence: Unit -> Unit
+
+signature Avx512Vbmi2
+  avx512vbmi2-evidence: Unit -> Unit
+
+signature Avx512Vnni
+  avx512vnni-evidence: Unit -> Unit
+
+signature Avx512Bitalg
+  avx512bitalg-evidence: Unit -> Unit
+
+signature Avx512Vpopcntdq
+  avx512vpopcntdq-evidence: Unit -> Unit
+
+signature Avx512Bf16
+  avx512bf16-evidence: Unit -> Unit
+
+signature Avx512Fp16
+  avx512fp16-evidence: Unit -> Unit
+
+signature AvxVnni
+  avx-vnni-evidence: Unit -> Unit
+
+signature AvxIfma
+  avx-ifma-evidence: Unit -> Unit
+
+signature AvxNeConvert
+  avx-ne-convert-evidence: Unit -> Unit
+
+signature AvxVnniInt8
+  avx-vnni-int8-evidence: Unit -> Unit
+
+signature AvxVnniInt16
+  avx-vnni-int16-evidence: Unit -> Unit
+
+signature Sha512Ni
+  sha512-ni-evidence: Unit -> Unit
+
+signature Sm3Ni
+  sm3-ni-evidence: Unit -> Unit
+
+signature Sm4Ni
+  sm4-ni-evidence: Unit -> Unit
+
+signature AmxTile
+  amx-tile-evidence: Unit -> Unit
+
+signature AmxInt8
+  amx-int8-evidence: Unit -> Unit
+
+signature AmxBf16
+  amx-bf16-evidence: Unit -> Unit
+
+signature Avx10_1
+  avx10v1-evidence: Unit -> Unit
+
+-- | Bitwise AND over two U128 values.
+prim bit-and-u128: U128 -> U128 -> U128
+  llvm {
+    %r = and i128 %0, %1
+    ret i128 %r
+  } justify verify
+
+#[rewrite]
+proof bit-and-u128-zero: forall (x: U128). (bit-and-u128 x 0) == 0
+bit-and-u128-zero = by bv_decide
+
+-- | Bitwise select across 128 bits: (mask & when-one) | (~mask & when-zero).
+prim simd-bitselect: U128 -> U128 -> U128 -> U128
+  llvm {
+    %notm = xor i128 %0, -1
+    %a = and i128 %0, %1
+    %c = and i128 %notm, %2
+    %r = or i128 %a, %c
+    ret i128 %r
+  } justify verify
+
+-- | Broadcast one U8 into all 16 byte lanes of a U128.
+prim simd-u8x16-splat: U8 -> U128
+  llvm {
+    %v0 = insertelement <16 x i8> poison, i8 %0, i64 0
+    %v = shufflevector <16 x i8> %v0, <16 x i8> poison, <16 x i32> zeroinitializer
+    %r = bitcast <16 x i8> %v to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise wrapping addition on 16 U8 lanes.
+prim simd-u8x16-add: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <16 x i8>
+    %vb = bitcast i128 %1 to <16 x i8>
+    %vr = add <16 x i8> %va, %vb
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise wrapping subtraction on 16 U8 lanes.
+prim simd-u8x16-sub: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <16 x i8>
+    %vb = bitcast i128 %1 to <16 x i8>
+    %vr = sub <16 x i8> %va, %vb
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise equality mask (0xFF per matching lane, 0x00 otherwise) on 16 U8 lanes.
+prim simd-u8x16-cmpeq: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <16 x i8>
+    %vb = bitcast i128 %1 to <16 x i8>
+    %vc = icmp eq <16 x i8> %va, %vb
+    %vm = sext <16 x i1> %vc to <16 x i8>
+    %r = bitcast <16 x i8> %vm to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise unsigned less-than mask on 16 U8 lanes.
+prim simd-u8x16-cmplt: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <16 x i8>
+    %vb = bitcast i128 %1 to <16 x i8>
+    %vc = icmp ult <16 x i8> %va, %vb
+    %vm = sext <16 x i1> %vc to <16 x i8>
+    %r = bitcast <16 x i8> %vm to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise unsigned greater-than mask on 16 U8 lanes.
+prim simd-u8x16-cmpgt: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <16 x i8>
+    %vb = bitcast i128 %1 to <16 x i8>
+    %vc = icmp ugt <16 x i8> %va, %vb
+    %vm = sext <16 x i1> %vc to <16 x i8>
+    %r = bitcast <16 x i8> %vm to i128
+    ret i128 %r
+  } justify verify
+
+-- | Extract the sign bit of each of the 16 byte lanes into the low 16 bits of a U32.
+prim simd-u8x16-movemask: U128 -> { r: U32 | 0 <= r && r <= 65535 }
+  llvm {
+    %v = bitcast i128 %0 to <16 x i8>
+    %m = icmp slt <16 x i8> %v, zeroinitializer
+    %b16 = bitcast <16 x i1> %m to i16
+    %r = zext i16 %b16 to i32
+    ret i32 %r
+  } justify verify
+
+-- | Broadcast one U16 into all 8 16-bit lanes of a U128.
+prim simd-u16x8-splat: U16 -> U128
+  llvm {
+    %v0 = insertelement <8 x i16> poison, i16 %0, i64 0
+    %v = shufflevector <8 x i16> %v0, <8 x i16> poison, <8 x i32> zeroinitializer
+    %r = bitcast <8 x i16> %v to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise wrapping addition on 8 U16 lanes.
+prim simd-u16x8-add: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <8 x i16>
+    %vb = bitcast i128 %1 to <8 x i16>
+    %vr = add <8 x i16> %va, %vb
+    %r = bitcast <8 x i16> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise wrapping subtraction on 8 U16 lanes.
+prim simd-u16x8-sub: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <8 x i16>
+    %vb = bitcast i128 %1 to <8 x i16>
+    %vr = sub <8 x i16> %va, %vb
+    %r = bitcast <8 x i16> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise wrapping multiplication on 8 U16 lanes.
+prim simd-u16x8-mul: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <8 x i16>
+    %vb = bitcast i128 %1 to <8 x i16>
+    %vr = mul <8 x i16> %va, %vb
+    %r = bitcast <8 x i16> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise left shift (masked modulo 16) on 8 U16 lanes.
+prim simd-u16x8-shl: U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <8 x i16>
+    %m = and i32 %1, 15
+    %sh = trunc i32 %m to i16
+    %s0 = insertelement <8 x i16> poison, i16 %sh, i64 0
+    %sv = shufflevector <8 x i16> %s0, <8 x i16> poison, <8 x i32> zeroinitializer
+    %vr = shl <8 x i16> %va, %sv
+    %r = bitcast <8 x i16> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise logical right shift (masked modulo 16) on 8 U16 lanes.
+prim simd-u16x8-shr: U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <8 x i16>
+    %m = and i32 %1, 15
+    %sh = trunc i32 %m to i16
+    %s0 = insertelement <8 x i16> poison, i16 %sh, i64 0
+    %sv = shufflevector <8 x i16> %s0, <8 x i16> poison, <8 x i32> zeroinitializer
+    %vr = lshr <8 x i16> %va, %sv
+    %r = bitcast <8 x i16> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise arithmetic right shift (masked modulo 16) on 8 signed I16 lanes.
+prim simd-i16x8-ashr: U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <8 x i16>
+    %m = and i32 %1, 15
+    %sh = trunc i32 %m to i16
+    %s0 = insertelement <8 x i16> poison, i16 %sh, i64 0
+    %sv = shufflevector <8 x i16> %s0, <8 x i16> poison, <8 x i32> zeroinitializer
+    %vr = ashr <8 x i16> %va, %sv
+    %r = bitcast <8 x i16> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise equality mask on 8 U16 lanes.
+prim simd-u16x8-cmpeq: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <8 x i16>
+    %vb = bitcast i128 %1 to <8 x i16>
+    %vc = icmp eq <8 x i16> %va, %vb
+    %vm = sext <8 x i1> %vc to <8 x i16>
+    %r = bitcast <8 x i16> %vm to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise unsigned less-than mask on 8 U16 lanes.
+prim simd-u16x8-cmplt: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <8 x i16>
+    %vb = bitcast i128 %1 to <8 x i16>
+    %vc = icmp ult <8 x i16> %va, %vb
+    %vm = sext <8 x i1> %vc to <8 x i16>
+    %r = bitcast <8 x i16> %vm to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise signed less-than mask on 8 I16 lanes.
+prim simd-i16x8-cmplt: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <8 x i16>
+    %vb = bitcast i128 %1 to <8 x i16>
+    %vc = icmp slt <8 x i16> %va, %vb
+    %vm = sext <8 x i1> %vc to <8 x i16>
+    %r = bitcast <8 x i16> %vm to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise signed minimum on 8 I16 lanes.
+prim simd-i16x8-smin: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <8 x i16>
+    %vb = bitcast i128 %1 to <8 x i16>
+    %vr = call <8 x i16> @llvm.smin.v8i16(<8 x i16> %va, <8 x i16> %vb)
+    %r = bitcast <8 x i16> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise signed maximum on 8 I16 lanes.
+prim simd-i16x8-smax: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <8 x i16>
+    %vb = bitcast i128 %1 to <8 x i16>
+    %vr = call <8 x i16> @llvm.smax.v8i16(<8 x i16> %va, <8 x i16> %vb)
+    %r = bitcast <8 x i16> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Broadcast one U32 into all 4 32-bit lanes of a U128.
+prim simd-u32x4-splat: U32 -> U128
+  llvm {
+    %v0 = insertelement <4 x i32> poison, i32 %0, i64 0
+    %v = shufflevector <4 x i32> %v0, <4 x i32> poison, <4 x i32> zeroinitializer
+    %r = bitcast <4 x i32> %v to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise wrapping addition on 4 U32 lanes.
+prim simd-u32x4-add: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vr = add <4 x i32> %va, %vb
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise wrapping subtraction on 4 U32 lanes.
+prim simd-u32x4-sub: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vr = sub <4 x i32> %va, %vb
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise wrapping multiplication on 4 U32 lanes.
+prim simd-u32x4-mul: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vr = mul <4 x i32> %va, %vb
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise left shift (masked modulo 32) on 4 U32 lanes.
+prim simd-u32x4-shl: U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %sh = and i32 %1, 31
+    %s0 = insertelement <4 x i32> poison, i32 %sh, i64 0
+    %sv = shufflevector <4 x i32> %s0, <4 x i32> poison, <4 x i32> zeroinitializer
+    %vr = shl <4 x i32> %va, %sv
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise logical right shift (masked modulo 32) on 4 U32 lanes.
+prim simd-u32x4-shr: U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %sh = and i32 %1, 31
+    %s0 = insertelement <4 x i32> poison, i32 %sh, i64 0
+    %sv = shufflevector <4 x i32> %s0, <4 x i32> poison, <4 x i32> zeroinitializer
+    %vr = lshr <4 x i32> %va, %sv
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise arithmetic right shift (masked modulo 32) on 4 signed I32 lanes.
+prim simd-i32x4-ashr: U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %sh = and i32 %1, 31
+    %s0 = insertelement <4 x i32> poison, i32 %sh, i64 0
+    %sv = shufflevector <4 x i32> %s0, <4 x i32> poison, <4 x i32> zeroinitializer
+    %vr = ashr <4 x i32> %va, %sv
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise left rotation on 4 U32 lanes.
+prim simd-u32x4-rotl: U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %s0 = insertelement <4 x i32> poison, i32 %1, i64 0
+    %sv = shufflevector <4 x i32> %s0, <4 x i32> poison, <4 x i32> zeroinitializer
+    %vr = call <4 x i32> @llvm.fshl.v4i32(<4 x i32> %va, <4 x i32> %va, <4 x i32> %sv)
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise right rotation on 4 U32 lanes.
+prim simd-u32x4-rotr: U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %s0 = insertelement <4 x i32> poison, i32 %1, i64 0
+    %sv = shufflevector <4 x i32> %s0, <4 x i32> poison, <4 x i32> zeroinitializer
+    %vr = call <4 x i32> @llvm.fshr.v4i32(<4 x i32> %va, <4 x i32> %va, <4 x i32> %sv)
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise signed minimum on 4 I32 lanes.
+prim simd-i32x4-smin: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vr = call <4 x i32> @llvm.smin.v4i32(<4 x i32> %va, <4 x i32> %vb)
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise signed maximum on 4 I32 lanes.
+prim simd-i32x4-smax: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vr = call <4 x i32> @llvm.smax.v4i32(<4 x i32> %va, <4 x i32> %vb)
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise equality mask on 4 U32 lanes.
+prim simd-u32x4-cmpeq: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vc = icmp eq <4 x i32> %va, %vb
+    %vm = sext <4 x i1> %vc to <4 x i32>
+    %r = bitcast <4 x i32> %vm to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise unsigned less-than mask on 4 U32 lanes.
+prim simd-u32x4-cmplt: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vc = icmp ult <4 x i32> %va, %vb
+    %vm = sext <4 x i1> %vc to <4 x i32>
+    %r = bitcast <4 x i32> %vm to i128
+    ret i128 %r
+  } justify verify
+
+-- | Pack four U32 lanes into a U128 with lane 0 in the least-significant 32 bits.
+prim simd-u32x4-pack: U32 -> U32 -> U32 -> U32 -> U128
+  llvm {
+    %v0 = insertelement <4 x i32> poison, i32 %0, i64 3
+    %v1 = insertelement <4 x i32> %v0, i32 %1, i64 2
+    %v2 = insertelement <4 x i32> %v1, i32 %2, i64 1
+    %v3 = insertelement <4 x i32> %v2, i32 %3, i64 0
+    %r = bitcast <4 x i32> %v3 to i128
+    ret i128 %r
+  } when endian big justify verify
+  llvm {
+    %v0 = insertelement <4 x i32> poison, i32 %0, i64 0
+    %v1 = insertelement <4 x i32> %v0, i32 %1, i64 1
+    %v2 = insertelement <4 x i32> %v1, i32 %2, i64 2
+    %v3 = insertelement <4 x i32> %v2, i32 %3, i64 3
+    %r = bitcast <4 x i32> %v3 to i128
+    ret i128 %r
+  } justify verify
+
+-- | Broadcast one U64 into both 64-bit lanes of a U128.
+prim simd-u64x2-splat: U64 -> U128
+  llvm {
+    %v0 = insertelement <2 x i64> poison, i64 %0, i64 0
+    %v = shufflevector <2 x i64> %v0, <2 x i64> poison, <2 x i32> zeroinitializer
+    %r = bitcast <2 x i64> %v to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise wrapping addition on 2 U64 lanes.
+prim simd-u64x2-add: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %vb = bitcast i128 %1 to <2 x i64>
+    %vr = add <2 x i64> %va, %vb
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise wrapping subtraction on 2 U64 lanes.
+prim simd-u64x2-sub: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %vb = bitcast i128 %1 to <2 x i64>
+    %vr = sub <2 x i64> %va, %vb
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise left shift (masked modulo 64) on 2 U64 lanes.
+prim simd-u64x2-shl: U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %m = and i32 %1, 63
+    %sh = zext i32 %m to i64
+    %s0 = insertelement <2 x i64> poison, i64 %sh, i64 0
+    %sv = shufflevector <2 x i64> %s0, <2 x i64> poison, <2 x i32> zeroinitializer
+    %vr = shl <2 x i64> %va, %sv
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise logical right shift (masked modulo 64) on 2 U64 lanes.
+prim simd-u64x2-shr: U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %m = and i32 %1, 63
+    %sh = zext i32 %m to i64
+    %s0 = insertelement <2 x i64> poison, i64 %sh, i64 0
+    %sv = shufflevector <2 x i64> %s0, <2 x i64> poison, <2 x i32> zeroinitializer
+    %vr = lshr <2 x i64> %va, %sv
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise left rotation on 2 U64 lanes.
+prim simd-u64x2-rotl: U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %sh = zext i32 %1 to i64
+    %s0 = insertelement <2 x i64> poison, i64 %sh, i64 0
+    %sv = shufflevector <2 x i64> %s0, <2 x i64> poison, <2 x i32> zeroinitializer
+    %vr = call <2 x i64> @llvm.fshl.v2i64(<2 x i64> %va, <2 x i64> %va, <2 x i64> %sv)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Lane-wise right rotation on 2 U64 lanes.
+prim simd-u64x2-rotr: U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %sh = zext i32 %1 to i64
+    %s0 = insertelement <2 x i64> poison, i64 %sh, i64 0
+    %sv = shufflevector <2 x i64> %s0, <2 x i64> poison, <2 x i32> zeroinitializer
+    %vr = call <2 x i64> @llvm.fshr.v2i64(<2 x i64> %va, <2 x i64> %va, <2 x i64> %sv)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Pack two U64 lanes into a U128 with lane 0 in the least-significant 64 bits.
+prim simd-u64x2-pack: U64 -> U64 -> U128
+  llvm {
+    %v0 = insertelement <2 x i64> poison, i64 %0, i64 1
+    %v1 = insertelement <2 x i64> %v0, i64 %1, i64 0
+    %r = bitcast <2 x i64> %v1 to i128
+    ret i128 %r
+  } when endian big justify verify
+  llvm {
+    %v0 = insertelement <2 x i64> poison, i64 %0, i64 0
+    %v1 = insertelement <2 x i64> %v0, i64 %1, i64 1
+    %r = bitcast <2 x i64> %v1 to i128
+    ret i128 %r
+  } justify verify
+
+-- | One hardware AES encryption round (SubBytes, ShiftRows, MixColumns, AddRoundKey); callers must guard with cpu-has-aes.
+-- Hardware x86_64 AES-NI and aarch64 ARMv8 AES arms are LRAT-verified bit-exact equivalent (`justify verify`).
+prim aes-enc-round: U128 -> U128 -> U128
+  llvm {
+    %vs = bitcast i128 %0 to <2 x i64>
+    %vk = bitcast i128 %1 to <2 x i64>
+    %vr = call <2 x i64> asm "aesenc $2, $0", "=x,0,x"(<2 x i64> %vs, <2 x i64> %vk)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } when arch x86_64 when Available AesNi justify verify
+  llvm {
+    %vs = bitcast i128 %0 to <16 x i8>
+    %vk = bitcast i128 %1 to <16 x i8>
+    %s0 = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %vs, <16 x i8> zeroinitializer)
+    %s1 = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %s0)
+    %vr = xor <16 x i8> %s1, %vk
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmAes justify verify
+  unsafe llvm {
+    ret i128 %0
+  }
+
+-- | Final hardware AES encryption round (SubBytes, ShiftRows, AddRoundKey); callers must guard with cpu-has-aes.
+-- Hardware x86_64 AES-NI and aarch64 ARMv8 AES arms are LRAT-verified bit-exact equivalent (`justify verify`).
+prim aes-enc-last: U128 -> U128 -> U128
+  llvm {
+    %vs = bitcast i128 %0 to <2 x i64>
+    %vk = bitcast i128 %1 to <2 x i64>
+    %vr = call <2 x i64> asm "aesenclast $2, $0", "=x,0,x"(<2 x i64> %vs, <2 x i64> %vk)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } when arch x86_64 when Available AesNi justify verify
+  llvm {
+    %vs = bitcast i128 %0 to <16 x i8>
+    %vk = bitcast i128 %1 to <16 x i8>
+    %s1 = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %vs, <16 x i8> zeroinitializer)
+    %vr = xor <16 x i8> %s1, %vk
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmAes justify verify
+  unsafe llvm {
+    ret i128 %0
+  }
+
+-- | One hardware AES equivalent-inverse decryption round (InvShiftRows, InvSubBytes, InvMixColumns, AddRoundKey); callers must guard with cpu-has-aes.
+-- Hardware x86_64 AES-NI and aarch64 ARMv8 AES arms are LRAT-verified bit-exact equivalent (`justify verify`).
+prim aes-dec-round: U128 -> U128 -> U128
+  llvm {
+    %vs = bitcast i128 %0 to <2 x i64>
+    %vk = bitcast i128 %1 to <2 x i64>
+    %vr = call <2 x i64> asm "aesdec $2, $0", "=x,0,x"(<2 x i64> %vs, <2 x i64> %vk)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } when arch x86_64 when Available AesNi justify verify
+  llvm {
+    %vs = bitcast i128 %0 to <16 x i8>
+    %vk = bitcast i128 %1 to <16 x i8>
+    %s1 = call <16 x i8> asm ".arch_extension aes\0Aaesd $0.16b, $2.16b\0Aaesimc $0.16b, $0.16b", "=w,0,w"(<16 x i8> %vs, <16 x i8> zeroinitializer)
+    %vr = xor <16 x i8> %s1, %vk
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmAes justify verify
+  unsafe llvm {
+    ret i128 %0
+  }
+
+-- | Final hardware AES equivalent-inverse decryption round (InvShiftRows, InvSubBytes, AddRoundKey); callers must guard with cpu-has-aes.
+-- Hardware x86_64 AES-NI and aarch64 ARMv8 AES arms are LRAT-verified bit-exact equivalent (`justify verify`).
+prim aes-dec-last: U128 -> U128 -> U128
+  llvm {
+    %vs = bitcast i128 %0 to <2 x i64>
+    %vk = bitcast i128 %1 to <2 x i64>
+    %vr = call <2 x i64> asm "aesdeclast $2, $0", "=x,0,x"(<2 x i64> %vs, <2 x i64> %vk)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } when arch x86_64 when Available AesNi justify verify
+  llvm {
+    %vs = bitcast i128 %0 to <16 x i8>
+    %vk = bitcast i128 %1 to <16 x i8>
+    %s1 = call <16 x i8> asm ".arch_extension aes\0Aaesd $0.16b, $2.16b", "=w,0,w"(<16 x i8> %vs, <16 x i8> zeroinitializer)
+    %vr = xor <16 x i8> %s1, %vk
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmAes justify verify
+  unsafe llvm {
+    ret i128 %0
+  }
+
+-- | 64x64-bit carry-less multiplication into U128 (`GF(2)[x]` polynomial product).
+-- All three arms (`x86_64` PCLMULQDQ, `aarch64` PMULL, and portable LLVM) are LRAT-verified bit-exact equivalent (`TrustTier::KernelCert`).
+prim clmul-u64: U64 -> U64 -> U128
+  llvm {
+    %va = insertelement <2 x i64> zeroinitializer, i64 %0, i64 0
+    %vb = insertelement <2 x i64> zeroinitializer, i64 %1, i64 0
+    %vr = call <2 x i64> asm "pclmulqdq $$0, $2, $0", "=x,0,x"(<2 x i64> %va, <2 x i64> %vb)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } when arch x86_64 when Available Clmul justify verify
+  llvm {
+    %va = insertelement <1 x i64> poison, i64 %0, i64 0
+    %vb = insertelement <1 x i64> poison, i64 %1, i64 0
+    %vr = call <16 x i8> asm ".arch_extension aes\0Apmull $0.1q, $1.1d, $2.1d", "=w,w,w"(<1 x i64> %va, <1 x i64> %vb)
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmPmull justify verify
+  llvm {
+    %a = zext i64 %0 to i128
+    %b = zext i64 %1 to i128
+    %k0 = trunc i128 %a to i1
+    %m0 = sext i1 %k0 to i128
+    %r0 = and i128 %m0, %b
+    %s1 = lshr i128 %a, 1
+    %k1 = trunc i128 %s1 to i1
+    %m1 = sext i1 %k1 to i128
+    %b1 = shl i128 %b, 1
+    %p1 = and i128 %m1, %b1
+    %r1 = xor i128 %r0, %p1
+    %s2 = lshr i128 %a, 2
+    %k2 = trunc i128 %s2 to i1
+    %m2 = sext i1 %k2 to i128
+    %b2 = shl i128 %b, 2
+    %p2 = and i128 %m2, %b2
+    %r2 = xor i128 %r1, %p2
+    %s3 = lshr i128 %a, 3
+    %k3 = trunc i128 %s3 to i1
+    %m3 = sext i1 %k3 to i128
+    %b3 = shl i128 %b, 3
+    %p3 = and i128 %m3, %b3
+    %r3 = xor i128 %r2, %p3
+    %s4 = lshr i128 %a, 4
+    %k4 = trunc i128 %s4 to i1
+    %m4 = sext i1 %k4 to i128
+    %b4 = shl i128 %b, 4
+    %p4 = and i128 %m4, %b4
+    %r4 = xor i128 %r3, %p4
+    %s5 = lshr i128 %a, 5
+    %k5 = trunc i128 %s5 to i1
+    %m5 = sext i1 %k5 to i128
+    %b5 = shl i128 %b, 5
+    %p5 = and i128 %m5, %b5
+    %r5 = xor i128 %r4, %p5
+    %s6 = lshr i128 %a, 6
+    %k6 = trunc i128 %s6 to i1
+    %m6 = sext i1 %k6 to i128
+    %b6 = shl i128 %b, 6
+    %p6 = and i128 %m6, %b6
+    %r6 = xor i128 %r5, %p6
+    %s7 = lshr i128 %a, 7
+    %k7 = trunc i128 %s7 to i1
+    %m7 = sext i1 %k7 to i128
+    %b7 = shl i128 %b, 7
+    %p7 = and i128 %m7, %b7
+    %r7 = xor i128 %r6, %p7
+    %s8 = lshr i128 %a, 8
+    %k8 = trunc i128 %s8 to i1
+    %m8 = sext i1 %k8 to i128
+    %b8 = shl i128 %b, 8
+    %p8 = and i128 %m8, %b8
+    %r8 = xor i128 %r7, %p8
+    %s9 = lshr i128 %a, 9
+    %k9 = trunc i128 %s9 to i1
+    %m9 = sext i1 %k9 to i128
+    %b9 = shl i128 %b, 9
+    %p9 = and i128 %m9, %b9
+    %r9 = xor i128 %r8, %p9
+    %s10 = lshr i128 %a, 10
+    %k10 = trunc i128 %s10 to i1
+    %m10 = sext i1 %k10 to i128
+    %b10 = shl i128 %b, 10
+    %p10 = and i128 %m10, %b10
+    %r10 = xor i128 %r9, %p10
+    %s11 = lshr i128 %a, 11
+    %k11 = trunc i128 %s11 to i1
+    %m11 = sext i1 %k11 to i128
+    %b11 = shl i128 %b, 11
+    %p11 = and i128 %m11, %b11
+    %r11 = xor i128 %r10, %p11
+    %s12 = lshr i128 %a, 12
+    %k12 = trunc i128 %s12 to i1
+    %m12 = sext i1 %k12 to i128
+    %b12 = shl i128 %b, 12
+    %p12 = and i128 %m12, %b12
+    %r12 = xor i128 %r11, %p12
+    %s13 = lshr i128 %a, 13
+    %k13 = trunc i128 %s13 to i1
+    %m13 = sext i1 %k13 to i128
+    %b13 = shl i128 %b, 13
+    %p13 = and i128 %m13, %b13
+    %r13 = xor i128 %r12, %p13
+    %s14 = lshr i128 %a, 14
+    %k14 = trunc i128 %s14 to i1
+    %m14 = sext i1 %k14 to i128
+    %b14 = shl i128 %b, 14
+    %p14 = and i128 %m14, %b14
+    %r14 = xor i128 %r13, %p14
+    %s15 = lshr i128 %a, 15
+    %k15 = trunc i128 %s15 to i1
+    %m15 = sext i1 %k15 to i128
+    %b15 = shl i128 %b, 15
+    %p15 = and i128 %m15, %b15
+    %r15 = xor i128 %r14, %p15
+    %s16 = lshr i128 %a, 16
+    %k16 = trunc i128 %s16 to i1
+    %m16 = sext i1 %k16 to i128
+    %b16 = shl i128 %b, 16
+    %p16 = and i128 %m16, %b16
+    %r16 = xor i128 %r15, %p16
+    %s17 = lshr i128 %a, 17
+    %k17 = trunc i128 %s17 to i1
+    %m17 = sext i1 %k17 to i128
+    %b17 = shl i128 %b, 17
+    %p17 = and i128 %m17, %b17
+    %r17 = xor i128 %r16, %p17
+    %s18 = lshr i128 %a, 18
+    %k18 = trunc i128 %s18 to i1
+    %m18 = sext i1 %k18 to i128
+    %b18 = shl i128 %b, 18
+    %p18 = and i128 %m18, %b18
+    %r18 = xor i128 %r17, %p18
+    %s19 = lshr i128 %a, 19
+    %k19 = trunc i128 %s19 to i1
+    %m19 = sext i1 %k19 to i128
+    %b19 = shl i128 %b, 19
+    %p19 = and i128 %m19, %b19
+    %r19 = xor i128 %r18, %p19
+    %s20 = lshr i128 %a, 20
+    %k20 = trunc i128 %s20 to i1
+    %m20 = sext i1 %k20 to i128
+    %b20 = shl i128 %b, 20
+    %p20 = and i128 %m20, %b20
+    %r20 = xor i128 %r19, %p20
+    %s21 = lshr i128 %a, 21
+    %k21 = trunc i128 %s21 to i1
+    %m21 = sext i1 %k21 to i128
+    %b21 = shl i128 %b, 21
+    %p21 = and i128 %m21, %b21
+    %r21 = xor i128 %r20, %p21
+    %s22 = lshr i128 %a, 22
+    %k22 = trunc i128 %s22 to i1
+    %m22 = sext i1 %k22 to i128
+    %b22 = shl i128 %b, 22
+    %p22 = and i128 %m22, %b22
+    %r22 = xor i128 %r21, %p22
+    %s23 = lshr i128 %a, 23
+    %k23 = trunc i128 %s23 to i1
+    %m23 = sext i1 %k23 to i128
+    %b23 = shl i128 %b, 23
+    %p23 = and i128 %m23, %b23
+    %r23 = xor i128 %r22, %p23
+    %s24 = lshr i128 %a, 24
+    %k24 = trunc i128 %s24 to i1
+    %m24 = sext i1 %k24 to i128
+    %b24 = shl i128 %b, 24
+    %p24 = and i128 %m24, %b24
+    %r24 = xor i128 %r23, %p24
+    %s25 = lshr i128 %a, 25
+    %k25 = trunc i128 %s25 to i1
+    %m25 = sext i1 %k25 to i128
+    %b25 = shl i128 %b, 25
+    %p25 = and i128 %m25, %b25
+    %r25 = xor i128 %r24, %p25
+    %s26 = lshr i128 %a, 26
+    %k26 = trunc i128 %s26 to i1
+    %m26 = sext i1 %k26 to i128
+    %b26 = shl i128 %b, 26
+    %p26 = and i128 %m26, %b26
+    %r26 = xor i128 %r25, %p26
+    %s27 = lshr i128 %a, 27
+    %k27 = trunc i128 %s27 to i1
+    %m27 = sext i1 %k27 to i128
+    %b27 = shl i128 %b, 27
+    %p27 = and i128 %m27, %b27
+    %r27 = xor i128 %r26, %p27
+    %s28 = lshr i128 %a, 28
+    %k28 = trunc i128 %s28 to i1
+    %m28 = sext i1 %k28 to i128
+    %b28 = shl i128 %b, 28
+    %p28 = and i128 %m28, %b28
+    %r28 = xor i128 %r27, %p28
+    %s29 = lshr i128 %a, 29
+    %k29 = trunc i128 %s29 to i1
+    %m29 = sext i1 %k29 to i128
+    %b29 = shl i128 %b, 29
+    %p29 = and i128 %m29, %b29
+    %r29 = xor i128 %r28, %p29
+    %s30 = lshr i128 %a, 30
+    %k30 = trunc i128 %s30 to i1
+    %m30 = sext i1 %k30 to i128
+    %b30 = shl i128 %b, 30
+    %p30 = and i128 %m30, %b30
+    %r30 = xor i128 %r29, %p30
+    %s31 = lshr i128 %a, 31
+    %k31 = trunc i128 %s31 to i1
+    %m31 = sext i1 %k31 to i128
+    %b31 = shl i128 %b, 31
+    %p31 = and i128 %m31, %b31
+    %r31 = xor i128 %r30, %p31
+    %s32 = lshr i128 %a, 32
+    %k32 = trunc i128 %s32 to i1
+    %m32 = sext i1 %k32 to i128
+    %b32 = shl i128 %b, 32
+    %p32 = and i128 %m32, %b32
+    %r32 = xor i128 %r31, %p32
+    %s33 = lshr i128 %a, 33
+    %k33 = trunc i128 %s33 to i1
+    %m33 = sext i1 %k33 to i128
+    %b33 = shl i128 %b, 33
+    %p33 = and i128 %m33, %b33
+    %r33 = xor i128 %r32, %p33
+    %s34 = lshr i128 %a, 34
+    %k34 = trunc i128 %s34 to i1
+    %m34 = sext i1 %k34 to i128
+    %b34 = shl i128 %b, 34
+    %p34 = and i128 %m34, %b34
+    %r34 = xor i128 %r33, %p34
+    %s35 = lshr i128 %a, 35
+    %k35 = trunc i128 %s35 to i1
+    %m35 = sext i1 %k35 to i128
+    %b35 = shl i128 %b, 35
+    %p35 = and i128 %m35, %b35
+    %r35 = xor i128 %r34, %p35
+    %s36 = lshr i128 %a, 36
+    %k36 = trunc i128 %s36 to i1
+    %m36 = sext i1 %k36 to i128
+    %b36 = shl i128 %b, 36
+    %p36 = and i128 %m36, %b36
+    %r36 = xor i128 %r35, %p36
+    %s37 = lshr i128 %a, 37
+    %k37 = trunc i128 %s37 to i1
+    %m37 = sext i1 %k37 to i128
+    %b37 = shl i128 %b, 37
+    %p37 = and i128 %m37, %b37
+    %r37 = xor i128 %r36, %p37
+    %s38 = lshr i128 %a, 38
+    %k38 = trunc i128 %s38 to i1
+    %m38 = sext i1 %k38 to i128
+    %b38 = shl i128 %b, 38
+    %p38 = and i128 %m38, %b38
+    %r38 = xor i128 %r37, %p38
+    %s39 = lshr i128 %a, 39
+    %k39 = trunc i128 %s39 to i1
+    %m39 = sext i1 %k39 to i128
+    %b39 = shl i128 %b, 39
+    %p39 = and i128 %m39, %b39
+    %r39 = xor i128 %r38, %p39
+    %s40 = lshr i128 %a, 40
+    %k40 = trunc i128 %s40 to i1
+    %m40 = sext i1 %k40 to i128
+    %b40 = shl i128 %b, 40
+    %p40 = and i128 %m40, %b40
+    %r40 = xor i128 %r39, %p40
+    %s41 = lshr i128 %a, 41
+    %k41 = trunc i128 %s41 to i1
+    %m41 = sext i1 %k41 to i128
+    %b41 = shl i128 %b, 41
+    %p41 = and i128 %m41, %b41
+    %r41 = xor i128 %r40, %p41
+    %s42 = lshr i128 %a, 42
+    %k42 = trunc i128 %s42 to i1
+    %m42 = sext i1 %k42 to i128
+    %b42 = shl i128 %b, 42
+    %p42 = and i128 %m42, %b42
+    %r42 = xor i128 %r41, %p42
+    %s43 = lshr i128 %a, 43
+    %k43 = trunc i128 %s43 to i1
+    %m43 = sext i1 %k43 to i128
+    %b43 = shl i128 %b, 43
+    %p43 = and i128 %m43, %b43
+    %r43 = xor i128 %r42, %p43
+    %s44 = lshr i128 %a, 44
+    %k44 = trunc i128 %s44 to i1
+    %m44 = sext i1 %k44 to i128
+    %b44 = shl i128 %b, 44
+    %p44 = and i128 %m44, %b44
+    %r44 = xor i128 %r43, %p44
+    %s45 = lshr i128 %a, 45
+    %k45 = trunc i128 %s45 to i1
+    %m45 = sext i1 %k45 to i128
+    %b45 = shl i128 %b, 45
+    %p45 = and i128 %m45, %b45
+    %r45 = xor i128 %r44, %p45
+    %s46 = lshr i128 %a, 46
+    %k46 = trunc i128 %s46 to i1
+    %m46 = sext i1 %k46 to i128
+    %b46 = shl i128 %b, 46
+    %p46 = and i128 %m46, %b46
+    %r46 = xor i128 %r45, %p46
+    %s47 = lshr i128 %a, 47
+    %k47 = trunc i128 %s47 to i1
+    %m47 = sext i1 %k47 to i128
+    %b47 = shl i128 %b, 47
+    %p47 = and i128 %m47, %b47
+    %r47 = xor i128 %r46, %p47
+    %s48 = lshr i128 %a, 48
+    %k48 = trunc i128 %s48 to i1
+    %m48 = sext i1 %k48 to i128
+    %b48 = shl i128 %b, 48
+    %p48 = and i128 %m48, %b48
+    %r48 = xor i128 %r47, %p48
+    %s49 = lshr i128 %a, 49
+    %k49 = trunc i128 %s49 to i1
+    %m49 = sext i1 %k49 to i128
+    %b49 = shl i128 %b, 49
+    %p49 = and i128 %m49, %b49
+    %r49 = xor i128 %r48, %p49
+    %s50 = lshr i128 %a, 50
+    %k50 = trunc i128 %s50 to i1
+    %m50 = sext i1 %k50 to i128
+    %b50 = shl i128 %b, 50
+    %p50 = and i128 %m50, %b50
+    %r50 = xor i128 %r49, %p50
+    %s51 = lshr i128 %a, 51
+    %k51 = trunc i128 %s51 to i1
+    %m51 = sext i1 %k51 to i128
+    %b51 = shl i128 %b, 51
+    %p51 = and i128 %m51, %b51
+    %r51 = xor i128 %r50, %p51
+    %s52 = lshr i128 %a, 52
+    %k52 = trunc i128 %s52 to i1
+    %m52 = sext i1 %k52 to i128
+    %b52 = shl i128 %b, 52
+    %p52 = and i128 %m52, %b52
+    %r52 = xor i128 %r51, %p52
+    %s53 = lshr i128 %a, 53
+    %k53 = trunc i128 %s53 to i1
+    %m53 = sext i1 %k53 to i128
+    %b53 = shl i128 %b, 53
+    %p53 = and i128 %m53, %b53
+    %r53 = xor i128 %r52, %p53
+    %s54 = lshr i128 %a, 54
+    %k54 = trunc i128 %s54 to i1
+    %m54 = sext i1 %k54 to i128
+    %b54 = shl i128 %b, 54
+    %p54 = and i128 %m54, %b54
+    %r54 = xor i128 %r53, %p54
+    %s55 = lshr i128 %a, 55
+    %k55 = trunc i128 %s55 to i1
+    %m55 = sext i1 %k55 to i128
+    %b55 = shl i128 %b, 55
+    %p55 = and i128 %m55, %b55
+    %r55 = xor i128 %r54, %p55
+    %s56 = lshr i128 %a, 56
+    %k56 = trunc i128 %s56 to i1
+    %m56 = sext i1 %k56 to i128
+    %b56 = shl i128 %b, 56
+    %p56 = and i128 %m56, %b56
+    %r56 = xor i128 %r55, %p56
+    %s57 = lshr i128 %a, 57
+    %k57 = trunc i128 %s57 to i1
+    %m57 = sext i1 %k57 to i128
+    %b57 = shl i128 %b, 57
+    %p57 = and i128 %m57, %b57
+    %r57 = xor i128 %r56, %p57
+    %s58 = lshr i128 %a, 58
+    %k58 = trunc i128 %s58 to i1
+    %m58 = sext i1 %k58 to i128
+    %b58 = shl i128 %b, 58
+    %p58 = and i128 %m58, %b58
+    %r58 = xor i128 %r57, %p58
+    %s59 = lshr i128 %a, 59
+    %k59 = trunc i128 %s59 to i1
+    %m59 = sext i1 %k59 to i128
+    %b59 = shl i128 %b, 59
+    %p59 = and i128 %m59, %b59
+    %r59 = xor i128 %r58, %p59
+    %s60 = lshr i128 %a, 60
+    %k60 = trunc i128 %s60 to i1
+    %m60 = sext i1 %k60 to i128
+    %b60 = shl i128 %b, 60
+    %p60 = and i128 %m60, %b60
+    %r60 = xor i128 %r59, %p60
+    %s61 = lshr i128 %a, 61
+    %k61 = trunc i128 %s61 to i1
+    %m61 = sext i1 %k61 to i128
+    %b61 = shl i128 %b, 61
+    %p61 = and i128 %m61, %b61
+    %r61 = xor i128 %r60, %p61
+    %s62 = lshr i128 %a, 62
+    %k62 = trunc i128 %s62 to i1
+    %m62 = sext i1 %k62 to i128
+    %b62 = shl i128 %b, 62
+    %p62 = and i128 %m62, %b62
+    %r62 = xor i128 %r61, %p62
+    %s63 = lshr i128 %a, 63
+    %k63 = trunc i128 %s63 to i1
+    %m63 = sext i1 %k63 to i128
+    %b63 = shl i128 %b, 63
+    %p63 = and i128 %m63, %b63
+    %r63 = xor i128 %r62, %p63
+    ret i128 %r63
+  } justify verify
+
+-- | 64x64-bit carry-less multiplication of the high 64-bit lanes of two U128 values.
+-- All three arms (`x86_64` PCLMULQDQ, `aarch64` PMULL, and portable LLVM) are LRAT-verified bit-exact equivalent.
+prim clmul-u64-hi: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %vb = bitcast i128 %1 to <2 x i64>
+    %vr = call <2 x i64> asm "pclmulqdq $$17, $2, $0", "=x,0,x"(<2 x i64> %va, <2 x i64> %vb)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } when arch x86_64 when Available Clmul justify verify
+  llvm {
+    %va2 = bitcast i128 %0 to <2 x i64>
+    %vb2 = bitcast i128 %1 to <2 x i64>
+    %ah = extractelement <2 x i64> %va2, i64 1
+    %bh = extractelement <2 x i64> %vb2, i64 1
+    %va = insertelement <1 x i64> poison, i64 %ah, i64 0
+    %vb = insertelement <1 x i64> poison, i64 %bh, i64 0
+    %vr = call <16 x i8> asm ".arch_extension aes\0Apmull $0.1q, $1.1d, $2.1d", "=w,w,w"(<1 x i64> %va, <1 x i64> %vb)
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmPmull justify verify
+  llvm {
+    %a = lshr i128 %0, 64
+    %b = lshr i128 %1, 64
+    %k0 = trunc i128 %a to i1
+    %m0 = sext i1 %k0 to i128
+    %r0 = and i128 %m0, %b
+    %s1 = lshr i128 %a, 1
+    %k1 = trunc i128 %s1 to i1
+    %m1 = sext i1 %k1 to i128
+    %b1 = shl i128 %b, 1
+    %p1 = and i128 %m1, %b1
+    %r1 = xor i128 %r0, %p1
+    %s2 = lshr i128 %a, 2
+    %k2 = trunc i128 %s2 to i1
+    %m2 = sext i1 %k2 to i128
+    %b2 = shl i128 %b, 2
+    %p2 = and i128 %m2, %b2
+    %r2 = xor i128 %r1, %p2
+    %s3 = lshr i128 %a, 3
+    %k3 = trunc i128 %s3 to i1
+    %m3 = sext i1 %k3 to i128
+    %b3 = shl i128 %b, 3
+    %p3 = and i128 %m3, %b3
+    %r3 = xor i128 %r2, %p3
+    %s4 = lshr i128 %a, 4
+    %k4 = trunc i128 %s4 to i1
+    %m4 = sext i1 %k4 to i128
+    %b4 = shl i128 %b, 4
+    %p4 = and i128 %m4, %b4
+    %r4 = xor i128 %r3, %p4
+    %s5 = lshr i128 %a, 5
+    %k5 = trunc i128 %s5 to i1
+    %m5 = sext i1 %k5 to i128
+    %b5 = shl i128 %b, 5
+    %p5 = and i128 %m5, %b5
+    %r5 = xor i128 %r4, %p5
+    %s6 = lshr i128 %a, 6
+    %k6 = trunc i128 %s6 to i1
+    %m6 = sext i1 %k6 to i128
+    %b6 = shl i128 %b, 6
+    %p6 = and i128 %m6, %b6
+    %r6 = xor i128 %r5, %p6
+    %s7 = lshr i128 %a, 7
+    %k7 = trunc i128 %s7 to i1
+    %m7 = sext i1 %k7 to i128
+    %b7 = shl i128 %b, 7
+    %p7 = and i128 %m7, %b7
+    %r7 = xor i128 %r6, %p7
+    %s8 = lshr i128 %a, 8
+    %k8 = trunc i128 %s8 to i1
+    %m8 = sext i1 %k8 to i128
+    %b8 = shl i128 %b, 8
+    %p8 = and i128 %m8, %b8
+    %r8 = xor i128 %r7, %p8
+    %s9 = lshr i128 %a, 9
+    %k9 = trunc i128 %s9 to i1
+    %m9 = sext i1 %k9 to i128
+    %b9 = shl i128 %b, 9
+    %p9 = and i128 %m9, %b9
+    %r9 = xor i128 %r8, %p9
+    %s10 = lshr i128 %a, 10
+    %k10 = trunc i128 %s10 to i1
+    %m10 = sext i1 %k10 to i128
+    %b10 = shl i128 %b, 10
+    %p10 = and i128 %m10, %b10
+    %r10 = xor i128 %r9, %p10
+    %s11 = lshr i128 %a, 11
+    %k11 = trunc i128 %s11 to i1
+    %m11 = sext i1 %k11 to i128
+    %b11 = shl i128 %b, 11
+    %p11 = and i128 %m11, %b11
+    %r11 = xor i128 %r10, %p11
+    %s12 = lshr i128 %a, 12
+    %k12 = trunc i128 %s12 to i1
+    %m12 = sext i1 %k12 to i128
+    %b12 = shl i128 %b, 12
+    %p12 = and i128 %m12, %b12
+    %r12 = xor i128 %r11, %p12
+    %s13 = lshr i128 %a, 13
+    %k13 = trunc i128 %s13 to i1
+    %m13 = sext i1 %k13 to i128
+    %b13 = shl i128 %b, 13
+    %p13 = and i128 %m13, %b13
+    %r13 = xor i128 %r12, %p13
+    %s14 = lshr i128 %a, 14
+    %k14 = trunc i128 %s14 to i1
+    %m14 = sext i1 %k14 to i128
+    %b14 = shl i128 %b, 14
+    %p14 = and i128 %m14, %b14
+    %r14 = xor i128 %r13, %p14
+    %s15 = lshr i128 %a, 15
+    %k15 = trunc i128 %s15 to i1
+    %m15 = sext i1 %k15 to i128
+    %b15 = shl i128 %b, 15
+    %p15 = and i128 %m15, %b15
+    %r15 = xor i128 %r14, %p15
+    %s16 = lshr i128 %a, 16
+    %k16 = trunc i128 %s16 to i1
+    %m16 = sext i1 %k16 to i128
+    %b16 = shl i128 %b, 16
+    %p16 = and i128 %m16, %b16
+    %r16 = xor i128 %r15, %p16
+    %s17 = lshr i128 %a, 17
+    %k17 = trunc i128 %s17 to i1
+    %m17 = sext i1 %k17 to i128
+    %b17 = shl i128 %b, 17
+    %p17 = and i128 %m17, %b17
+    %r17 = xor i128 %r16, %p17
+    %s18 = lshr i128 %a, 18
+    %k18 = trunc i128 %s18 to i1
+    %m18 = sext i1 %k18 to i128
+    %b18 = shl i128 %b, 18
+    %p18 = and i128 %m18, %b18
+    %r18 = xor i128 %r17, %p18
+    %s19 = lshr i128 %a, 19
+    %k19 = trunc i128 %s19 to i1
+    %m19 = sext i1 %k19 to i128
+    %b19 = shl i128 %b, 19
+    %p19 = and i128 %m19, %b19
+    %r19 = xor i128 %r18, %p19
+    %s20 = lshr i128 %a, 20
+    %k20 = trunc i128 %s20 to i1
+    %m20 = sext i1 %k20 to i128
+    %b20 = shl i128 %b, 20
+    %p20 = and i128 %m20, %b20
+    %r20 = xor i128 %r19, %p20
+    %s21 = lshr i128 %a, 21
+    %k21 = trunc i128 %s21 to i1
+    %m21 = sext i1 %k21 to i128
+    %b21 = shl i128 %b, 21
+    %p21 = and i128 %m21, %b21
+    %r21 = xor i128 %r20, %p21
+    %s22 = lshr i128 %a, 22
+    %k22 = trunc i128 %s22 to i1
+    %m22 = sext i1 %k22 to i128
+    %b22 = shl i128 %b, 22
+    %p22 = and i128 %m22, %b22
+    %r22 = xor i128 %r21, %p22
+    %s23 = lshr i128 %a, 23
+    %k23 = trunc i128 %s23 to i1
+    %m23 = sext i1 %k23 to i128
+    %b23 = shl i128 %b, 23
+    %p23 = and i128 %m23, %b23
+    %r23 = xor i128 %r22, %p23
+    %s24 = lshr i128 %a, 24
+    %k24 = trunc i128 %s24 to i1
+    %m24 = sext i1 %k24 to i128
+    %b24 = shl i128 %b, 24
+    %p24 = and i128 %m24, %b24
+    %r24 = xor i128 %r23, %p24
+    %s25 = lshr i128 %a, 25
+    %k25 = trunc i128 %s25 to i1
+    %m25 = sext i1 %k25 to i128
+    %b25 = shl i128 %b, 25
+    %p25 = and i128 %m25, %b25
+    %r25 = xor i128 %r24, %p25
+    %s26 = lshr i128 %a, 26
+    %k26 = trunc i128 %s26 to i1
+    %m26 = sext i1 %k26 to i128
+    %b26 = shl i128 %b, 26
+    %p26 = and i128 %m26, %b26
+    %r26 = xor i128 %r25, %p26
+    %s27 = lshr i128 %a, 27
+    %k27 = trunc i128 %s27 to i1
+    %m27 = sext i1 %k27 to i128
+    %b27 = shl i128 %b, 27
+    %p27 = and i128 %m27, %b27
+    %r27 = xor i128 %r26, %p27
+    %s28 = lshr i128 %a, 28
+    %k28 = trunc i128 %s28 to i1
+    %m28 = sext i1 %k28 to i128
+    %b28 = shl i128 %b, 28
+    %p28 = and i128 %m28, %b28
+    %r28 = xor i128 %r27, %p28
+    %s29 = lshr i128 %a, 29
+    %k29 = trunc i128 %s29 to i1
+    %m29 = sext i1 %k29 to i128
+    %b29 = shl i128 %b, 29
+    %p29 = and i128 %m29, %b29
+    %r29 = xor i128 %r28, %p29
+    %s30 = lshr i128 %a, 30
+    %k30 = trunc i128 %s30 to i1
+    %m30 = sext i1 %k30 to i128
+    %b30 = shl i128 %b, 30
+    %p30 = and i128 %m30, %b30
+    %r30 = xor i128 %r29, %p30
+    %s31 = lshr i128 %a, 31
+    %k31 = trunc i128 %s31 to i1
+    %m31 = sext i1 %k31 to i128
+    %b31 = shl i128 %b, 31
+    %p31 = and i128 %m31, %b31
+    %r31 = xor i128 %r30, %p31
+    %s32 = lshr i128 %a, 32
+    %k32 = trunc i128 %s32 to i1
+    %m32 = sext i1 %k32 to i128
+    %b32 = shl i128 %b, 32
+    %p32 = and i128 %m32, %b32
+    %r32 = xor i128 %r31, %p32
+    %s33 = lshr i128 %a, 33
+    %k33 = trunc i128 %s33 to i1
+    %m33 = sext i1 %k33 to i128
+    %b33 = shl i128 %b, 33
+    %p33 = and i128 %m33, %b33
+    %r33 = xor i128 %r32, %p33
+    %s34 = lshr i128 %a, 34
+    %k34 = trunc i128 %s34 to i1
+    %m34 = sext i1 %k34 to i128
+    %b34 = shl i128 %b, 34
+    %p34 = and i128 %m34, %b34
+    %r34 = xor i128 %r33, %p34
+    %s35 = lshr i128 %a, 35
+    %k35 = trunc i128 %s35 to i1
+    %m35 = sext i1 %k35 to i128
+    %b35 = shl i128 %b, 35
+    %p35 = and i128 %m35, %b35
+    %r35 = xor i128 %r34, %p35
+    %s36 = lshr i128 %a, 36
+    %k36 = trunc i128 %s36 to i1
+    %m36 = sext i1 %k36 to i128
+    %b36 = shl i128 %b, 36
+    %p36 = and i128 %m36, %b36
+    %r36 = xor i128 %r35, %p36
+    %s37 = lshr i128 %a, 37
+    %k37 = trunc i128 %s37 to i1
+    %m37 = sext i1 %k37 to i128
+    %b37 = shl i128 %b, 37
+    %p37 = and i128 %m37, %b37
+    %r37 = xor i128 %r36, %p37
+    %s38 = lshr i128 %a, 38
+    %k38 = trunc i128 %s38 to i1
+    %m38 = sext i1 %k38 to i128
+    %b38 = shl i128 %b, 38
+    %p38 = and i128 %m38, %b38
+    %r38 = xor i128 %r37, %p38
+    %s39 = lshr i128 %a, 39
+    %k39 = trunc i128 %s39 to i1
+    %m39 = sext i1 %k39 to i128
+    %b39 = shl i128 %b, 39
+    %p39 = and i128 %m39, %b39
+    %r39 = xor i128 %r38, %p39
+    %s40 = lshr i128 %a, 40
+    %k40 = trunc i128 %s40 to i1
+    %m40 = sext i1 %k40 to i128
+    %b40 = shl i128 %b, 40
+    %p40 = and i128 %m40, %b40
+    %r40 = xor i128 %r39, %p40
+    %s41 = lshr i128 %a, 41
+    %k41 = trunc i128 %s41 to i1
+    %m41 = sext i1 %k41 to i128
+    %b41 = shl i128 %b, 41
+    %p41 = and i128 %m41, %b41
+    %r41 = xor i128 %r40, %p41
+    %s42 = lshr i128 %a, 42
+    %k42 = trunc i128 %s42 to i1
+    %m42 = sext i1 %k42 to i128
+    %b42 = shl i128 %b, 42
+    %p42 = and i128 %m42, %b42
+    %r42 = xor i128 %r41, %p42
+    %s43 = lshr i128 %a, 43
+    %k43 = trunc i128 %s43 to i1
+    %m43 = sext i1 %k43 to i128
+    %b43 = shl i128 %b, 43
+    %p43 = and i128 %m43, %b43
+    %r43 = xor i128 %r42, %p43
+    %s44 = lshr i128 %a, 44
+    %k44 = trunc i128 %s44 to i1
+    %m44 = sext i1 %k44 to i128
+    %b44 = shl i128 %b, 44
+    %p44 = and i128 %m44, %b44
+    %r44 = xor i128 %r43, %p44
+    %s45 = lshr i128 %a, 45
+    %k45 = trunc i128 %s45 to i1
+    %m45 = sext i1 %k45 to i128
+    %b45 = shl i128 %b, 45
+    %p45 = and i128 %m45, %b45
+    %r45 = xor i128 %r44, %p45
+    %s46 = lshr i128 %a, 46
+    %k46 = trunc i128 %s46 to i1
+    %m46 = sext i1 %k46 to i128
+    %b46 = shl i128 %b, 46
+    %p46 = and i128 %m46, %b46
+    %r46 = xor i128 %r45, %p46
+    %s47 = lshr i128 %a, 47
+    %k47 = trunc i128 %s47 to i1
+    %m47 = sext i1 %k47 to i128
+    %b47 = shl i128 %b, 47
+    %p47 = and i128 %m47, %b47
+    %r47 = xor i128 %r46, %p47
+    %s48 = lshr i128 %a, 48
+    %k48 = trunc i128 %s48 to i1
+    %m48 = sext i1 %k48 to i128
+    %b48 = shl i128 %b, 48
+    %p48 = and i128 %m48, %b48
+    %r48 = xor i128 %r47, %p48
+    %s49 = lshr i128 %a, 49
+    %k49 = trunc i128 %s49 to i1
+    %m49 = sext i1 %k49 to i128
+    %b49 = shl i128 %b, 49
+    %p49 = and i128 %m49, %b49
+    %r49 = xor i128 %r48, %p49
+    %s50 = lshr i128 %a, 50
+    %k50 = trunc i128 %s50 to i1
+    %m50 = sext i1 %k50 to i128
+    %b50 = shl i128 %b, 50
+    %p50 = and i128 %m50, %b50
+    %r50 = xor i128 %r49, %p50
+    %s51 = lshr i128 %a, 51
+    %k51 = trunc i128 %s51 to i1
+    %m51 = sext i1 %k51 to i128
+    %b51 = shl i128 %b, 51
+    %p51 = and i128 %m51, %b51
+    %r51 = xor i128 %r50, %p51
+    %s52 = lshr i128 %a, 52
+    %k52 = trunc i128 %s52 to i1
+    %m52 = sext i1 %k52 to i128
+    %b52 = shl i128 %b, 52
+    %p52 = and i128 %m52, %b52
+    %r52 = xor i128 %r51, %p52
+    %s53 = lshr i128 %a, 53
+    %k53 = trunc i128 %s53 to i1
+    %m53 = sext i1 %k53 to i128
+    %b53 = shl i128 %b, 53
+    %p53 = and i128 %m53, %b53
+    %r53 = xor i128 %r52, %p53
+    %s54 = lshr i128 %a, 54
+    %k54 = trunc i128 %s54 to i1
+    %m54 = sext i1 %k54 to i128
+    %b54 = shl i128 %b, 54
+    %p54 = and i128 %m54, %b54
+    %r54 = xor i128 %r53, %p54
+    %s55 = lshr i128 %a, 55
+    %k55 = trunc i128 %s55 to i1
+    %m55 = sext i1 %k55 to i128
+    %b55 = shl i128 %b, 55
+    %p55 = and i128 %m55, %b55
+    %r55 = xor i128 %r54, %p55
+    %s56 = lshr i128 %a, 56
+    %k56 = trunc i128 %s56 to i1
+    %m56 = sext i1 %k56 to i128
+    %b56 = shl i128 %b, 56
+    %p56 = and i128 %m56, %b56
+    %r56 = xor i128 %r55, %p56
+    %s57 = lshr i128 %a, 57
+    %k57 = trunc i128 %s57 to i1
+    %m57 = sext i1 %k57 to i128
+    %b57 = shl i128 %b, 57
+    %p57 = and i128 %m57, %b57
+    %r57 = xor i128 %r56, %p57
+    %s58 = lshr i128 %a, 58
+    %k58 = trunc i128 %s58 to i1
+    %m58 = sext i1 %k58 to i128
+    %b58 = shl i128 %b, 58
+    %p58 = and i128 %m58, %b58
+    %r58 = xor i128 %r57, %p58
+    %s59 = lshr i128 %a, 59
+    %k59 = trunc i128 %s59 to i1
+    %m59 = sext i1 %k59 to i128
+    %b59 = shl i128 %b, 59
+    %p59 = and i128 %m59, %b59
+    %r59 = xor i128 %r58, %p59
+    %s60 = lshr i128 %a, 60
+    %k60 = trunc i128 %s60 to i1
+    %m60 = sext i1 %k60 to i128
+    %b60 = shl i128 %b, 60
+    %p60 = and i128 %m60, %b60
+    %r60 = xor i128 %r59, %p60
+    %s61 = lshr i128 %a, 61
+    %k61 = trunc i128 %s61 to i1
+    %m61 = sext i1 %k61 to i128
+    %b61 = shl i128 %b, 61
+    %p61 = and i128 %m61, %b61
+    %r61 = xor i128 %r60, %p61
+    %s62 = lshr i128 %a, 62
+    %k62 = trunc i128 %s62 to i1
+    %m62 = sext i1 %k62 to i128
+    %b62 = shl i128 %b, 62
+    %p62 = and i128 %m62, %b62
+    %r62 = xor i128 %r61, %p62
+    %s63 = lshr i128 %a, 63
+    %k63 = trunc i128 %s63 to i1
+    %m63 = sext i1 %k63 to i128
+    %b63 = shl i128 %b, 63
+    %p63 = and i128 %m63, %b63
+    %r63 = xor i128 %r62, %p63
+    ret i128 %r63
+  } justify verify
+
+-- | 64x64-bit carry-less multiplication of the low 64-bit lane of arg 0 and high 64-bit lane of arg 1.
+-- All three arms (`x86_64` PCLMULQDQ, `aarch64` PMULL, and portable LLVM) are LRAT-verified bit-exact equivalent.
+prim clmul-u64-lo-hi: U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %vb = bitcast i128 %1 to <2 x i64>
+    %vr = call <2 x i64> asm "pclmulqdq $$16, $2, $0", "=x,0,x"(<2 x i64> %va, <2 x i64> %vb)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } when arch x86_64 when Available Clmul justify verify
+  llvm {
+    %va2 = bitcast i128 %0 to <2 x i64>
+    %vb2 = bitcast i128 %1 to <2 x i64>
+    %al = extractelement <2 x i64> %va2, i64 0
+    %bh = extractelement <2 x i64> %vb2, i64 1
+    %va = insertelement <1 x i64> poison, i64 %al, i64 0
+    %vb = insertelement <1 x i64> poison, i64 %bh, i64 0
+    %vr = call <16 x i8> asm ".arch_extension aes\0Apmull $0.1q, $1.1d, $2.1d", "=w,w,w"(<1 x i64> %va, <1 x i64> %vb)
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmPmull justify verify
+  llvm {
+    %a = and i128 %0, 18446744073709551615
+    %b = lshr i128 %1, 64
+    %k0 = trunc i128 %a to i1
+    %m0 = sext i1 %k0 to i128
+    %r0 = and i128 %m0, %b
+    %s1 = lshr i128 %a, 1
+    %k1 = trunc i128 %s1 to i1
+    %m1 = sext i1 %k1 to i128
+    %b1 = shl i128 %b, 1
+    %p1 = and i128 %m1, %b1
+    %r1 = xor i128 %r0, %p1
+    %s2 = lshr i128 %a, 2
+    %k2 = trunc i128 %s2 to i1
+    %m2 = sext i1 %k2 to i128
+    %b2 = shl i128 %b, 2
+    %p2 = and i128 %m2, %b2
+    %r2 = xor i128 %r1, %p2
+    %s3 = lshr i128 %a, 3
+    %k3 = trunc i128 %s3 to i1
+    %m3 = sext i1 %k3 to i128
+    %b3 = shl i128 %b, 3
+    %p3 = and i128 %m3, %b3
+    %r3 = xor i128 %r2, %p3
+    %s4 = lshr i128 %a, 4
+    %k4 = trunc i128 %s4 to i1
+    %m4 = sext i1 %k4 to i128
+    %b4 = shl i128 %b, 4
+    %p4 = and i128 %m4, %b4
+    %r4 = xor i128 %r3, %p4
+    %s5 = lshr i128 %a, 5
+    %k5 = trunc i128 %s5 to i1
+    %m5 = sext i1 %k5 to i128
+    %b5 = shl i128 %b, 5
+    %p5 = and i128 %m5, %b5
+    %r5 = xor i128 %r4, %p5
+    %s6 = lshr i128 %a, 6
+    %k6 = trunc i128 %s6 to i1
+    %m6 = sext i1 %k6 to i128
+    %b6 = shl i128 %b, 6
+    %p6 = and i128 %m6, %b6
+    %r6 = xor i128 %r5, %p6
+    %s7 = lshr i128 %a, 7
+    %k7 = trunc i128 %s7 to i1
+    %m7 = sext i1 %k7 to i128
+    %b7 = shl i128 %b, 7
+    %p7 = and i128 %m7, %b7
+    %r7 = xor i128 %r6, %p7
+    %s8 = lshr i128 %a, 8
+    %k8 = trunc i128 %s8 to i1
+    %m8 = sext i1 %k8 to i128
+    %b8 = shl i128 %b, 8
+    %p8 = and i128 %m8, %b8
+    %r8 = xor i128 %r7, %p8
+    %s9 = lshr i128 %a, 9
+    %k9 = trunc i128 %s9 to i1
+    %m9 = sext i1 %k9 to i128
+    %b9 = shl i128 %b, 9
+    %p9 = and i128 %m9, %b9
+    %r9 = xor i128 %r8, %p9
+    %s10 = lshr i128 %a, 10
+    %k10 = trunc i128 %s10 to i1
+    %m10 = sext i1 %k10 to i128
+    %b10 = shl i128 %b, 10
+    %p10 = and i128 %m10, %b10
+    %r10 = xor i128 %r9, %p10
+    %s11 = lshr i128 %a, 11
+    %k11 = trunc i128 %s11 to i1
+    %m11 = sext i1 %k11 to i128
+    %b11 = shl i128 %b, 11
+    %p11 = and i128 %m11, %b11
+    %r11 = xor i128 %r10, %p11
+    %s12 = lshr i128 %a, 12
+    %k12 = trunc i128 %s12 to i1
+    %m12 = sext i1 %k12 to i128
+    %b12 = shl i128 %b, 12
+    %p12 = and i128 %m12, %b12
+    %r12 = xor i128 %r11, %p12
+    %s13 = lshr i128 %a, 13
+    %k13 = trunc i128 %s13 to i1
+    %m13 = sext i1 %k13 to i128
+    %b13 = shl i128 %b, 13
+    %p13 = and i128 %m13, %b13
+    %r13 = xor i128 %r12, %p13
+    %s14 = lshr i128 %a, 14
+    %k14 = trunc i128 %s14 to i1
+    %m14 = sext i1 %k14 to i128
+    %b14 = shl i128 %b, 14
+    %p14 = and i128 %m14, %b14
+    %r14 = xor i128 %r13, %p14
+    %s15 = lshr i128 %a, 15
+    %k15 = trunc i128 %s15 to i1
+    %m15 = sext i1 %k15 to i128
+    %b15 = shl i128 %b, 15
+    %p15 = and i128 %m15, %b15
+    %r15 = xor i128 %r14, %p15
+    %s16 = lshr i128 %a, 16
+    %k16 = trunc i128 %s16 to i1
+    %m16 = sext i1 %k16 to i128
+    %b16 = shl i128 %b, 16
+    %p16 = and i128 %m16, %b16
+    %r16 = xor i128 %r15, %p16
+    %s17 = lshr i128 %a, 17
+    %k17 = trunc i128 %s17 to i1
+    %m17 = sext i1 %k17 to i128
+    %b17 = shl i128 %b, 17
+    %p17 = and i128 %m17, %b17
+    %r17 = xor i128 %r16, %p17
+    %s18 = lshr i128 %a, 18
+    %k18 = trunc i128 %s18 to i1
+    %m18 = sext i1 %k18 to i128
+    %b18 = shl i128 %b, 18
+    %p18 = and i128 %m18, %b18
+    %r18 = xor i128 %r17, %p18
+    %s19 = lshr i128 %a, 19
+    %k19 = trunc i128 %s19 to i1
+    %m19 = sext i1 %k19 to i128
+    %b19 = shl i128 %b, 19
+    %p19 = and i128 %m19, %b19
+    %r19 = xor i128 %r18, %p19
+    %s20 = lshr i128 %a, 20
+    %k20 = trunc i128 %s20 to i1
+    %m20 = sext i1 %k20 to i128
+    %b20 = shl i128 %b, 20
+    %p20 = and i128 %m20, %b20
+    %r20 = xor i128 %r19, %p20
+    %s21 = lshr i128 %a, 21
+    %k21 = trunc i128 %s21 to i1
+    %m21 = sext i1 %k21 to i128
+    %b21 = shl i128 %b, 21
+    %p21 = and i128 %m21, %b21
+    %r21 = xor i128 %r20, %p21
+    %s22 = lshr i128 %a, 22
+    %k22 = trunc i128 %s22 to i1
+    %m22 = sext i1 %k22 to i128
+    %b22 = shl i128 %b, 22
+    %p22 = and i128 %m22, %b22
+    %r22 = xor i128 %r21, %p22
+    %s23 = lshr i128 %a, 23
+    %k23 = trunc i128 %s23 to i1
+    %m23 = sext i1 %k23 to i128
+    %b23 = shl i128 %b, 23
+    %p23 = and i128 %m23, %b23
+    %r23 = xor i128 %r22, %p23
+    %s24 = lshr i128 %a, 24
+    %k24 = trunc i128 %s24 to i1
+    %m24 = sext i1 %k24 to i128
+    %b24 = shl i128 %b, 24
+    %p24 = and i128 %m24, %b24
+    %r24 = xor i128 %r23, %p24
+    %s25 = lshr i128 %a, 25
+    %k25 = trunc i128 %s25 to i1
+    %m25 = sext i1 %k25 to i128
+    %b25 = shl i128 %b, 25
+    %p25 = and i128 %m25, %b25
+    %r25 = xor i128 %r24, %p25
+    %s26 = lshr i128 %a, 26
+    %k26 = trunc i128 %s26 to i1
+    %m26 = sext i1 %k26 to i128
+    %b26 = shl i128 %b, 26
+    %p26 = and i128 %m26, %b26
+    %r26 = xor i128 %r25, %p26
+    %s27 = lshr i128 %a, 27
+    %k27 = trunc i128 %s27 to i1
+    %m27 = sext i1 %k27 to i128
+    %b27 = shl i128 %b, 27
+    %p27 = and i128 %m27, %b27
+    %r27 = xor i128 %r26, %p27
+    %s28 = lshr i128 %a, 28
+    %k28 = trunc i128 %s28 to i1
+    %m28 = sext i1 %k28 to i128
+    %b28 = shl i128 %b, 28
+    %p28 = and i128 %m28, %b28
+    %r28 = xor i128 %r27, %p28
+    %s29 = lshr i128 %a, 29
+    %k29 = trunc i128 %s29 to i1
+    %m29 = sext i1 %k29 to i128
+    %b29 = shl i128 %b, 29
+    %p29 = and i128 %m29, %b29
+    %r29 = xor i128 %r28, %p29
+    %s30 = lshr i128 %a, 30
+    %k30 = trunc i128 %s30 to i1
+    %m30 = sext i1 %k30 to i128
+    %b30 = shl i128 %b, 30
+    %p30 = and i128 %m30, %b30
+    %r30 = xor i128 %r29, %p30
+    %s31 = lshr i128 %a, 31
+    %k31 = trunc i128 %s31 to i1
+    %m31 = sext i1 %k31 to i128
+    %b31 = shl i128 %b, 31
+    %p31 = and i128 %m31, %b31
+    %r31 = xor i128 %r30, %p31
+    %s32 = lshr i128 %a, 32
+    %k32 = trunc i128 %s32 to i1
+    %m32 = sext i1 %k32 to i128
+    %b32 = shl i128 %b, 32
+    %p32 = and i128 %m32, %b32
+    %r32 = xor i128 %r31, %p32
+    %s33 = lshr i128 %a, 33
+    %k33 = trunc i128 %s33 to i1
+    %m33 = sext i1 %k33 to i128
+    %b33 = shl i128 %b, 33
+    %p33 = and i128 %m33, %b33
+    %r33 = xor i128 %r32, %p33
+    %s34 = lshr i128 %a, 34
+    %k34 = trunc i128 %s34 to i1
+    %m34 = sext i1 %k34 to i128
+    %b34 = shl i128 %b, 34
+    %p34 = and i128 %m34, %b34
+    %r34 = xor i128 %r33, %p34
+    %s35 = lshr i128 %a, 35
+    %k35 = trunc i128 %s35 to i1
+    %m35 = sext i1 %k35 to i128
+    %b35 = shl i128 %b, 35
+    %p35 = and i128 %m35, %b35
+    %r35 = xor i128 %r34, %p35
+    %s36 = lshr i128 %a, 36
+    %k36 = trunc i128 %s36 to i1
+    %m36 = sext i1 %k36 to i128
+    %b36 = shl i128 %b, 36
+    %p36 = and i128 %m36, %b36
+    %r36 = xor i128 %r35, %p36
+    %s37 = lshr i128 %a, 37
+    %k37 = trunc i128 %s37 to i1
+    %m37 = sext i1 %k37 to i128
+    %b37 = shl i128 %b, 37
+    %p37 = and i128 %m37, %b37
+    %r37 = xor i128 %r36, %p37
+    %s38 = lshr i128 %a, 38
+    %k38 = trunc i128 %s38 to i1
+    %m38 = sext i1 %k38 to i128
+    %b38 = shl i128 %b, 38
+    %p38 = and i128 %m38, %b38
+    %r38 = xor i128 %r37, %p38
+    %s39 = lshr i128 %a, 39
+    %k39 = trunc i128 %s39 to i1
+    %m39 = sext i1 %k39 to i128
+    %b39 = shl i128 %b, 39
+    %p39 = and i128 %m39, %b39
+    %r39 = xor i128 %r38, %p39
+    %s40 = lshr i128 %a, 40
+    %k40 = trunc i128 %s40 to i1
+    %m40 = sext i1 %k40 to i128
+    %b40 = shl i128 %b, 40
+    %p40 = and i128 %m40, %b40
+    %r40 = xor i128 %r39, %p40
+    %s41 = lshr i128 %a, 41
+    %k41 = trunc i128 %s41 to i1
+    %m41 = sext i1 %k41 to i128
+    %b41 = shl i128 %b, 41
+    %p41 = and i128 %m41, %b41
+    %r41 = xor i128 %r40, %p41
+    %s42 = lshr i128 %a, 42
+    %k42 = trunc i128 %s42 to i1
+    %m42 = sext i1 %k42 to i128
+    %b42 = shl i128 %b, 42
+    %p42 = and i128 %m42, %b42
+    %r42 = xor i128 %r41, %p42
+    %s43 = lshr i128 %a, 43
+    %k43 = trunc i128 %s43 to i1
+    %m43 = sext i1 %k43 to i128
+    %b43 = shl i128 %b, 43
+    %p43 = and i128 %m43, %b43
+    %r43 = xor i128 %r42, %p43
+    %s44 = lshr i128 %a, 44
+    %k44 = trunc i128 %s44 to i1
+    %m44 = sext i1 %k44 to i128
+    %b44 = shl i128 %b, 44
+    %p44 = and i128 %m44, %b44
+    %r44 = xor i128 %r43, %p44
+    %s45 = lshr i128 %a, 45
+    %k45 = trunc i128 %s45 to i1
+    %m45 = sext i1 %k45 to i128
+    %b45 = shl i128 %b, 45
+    %p45 = and i128 %m45, %b45
+    %r45 = xor i128 %r44, %p45
+    %s46 = lshr i128 %a, 46
+    %k46 = trunc i128 %s46 to i1
+    %m46 = sext i1 %k46 to i128
+    %b46 = shl i128 %b, 46
+    %p46 = and i128 %m46, %b46
+    %r46 = xor i128 %r45, %p46
+    %s47 = lshr i128 %a, 47
+    %k47 = trunc i128 %s47 to i1
+    %m47 = sext i1 %k47 to i128
+    %b47 = shl i128 %b, 47
+    %p47 = and i128 %m47, %b47
+    %r47 = xor i128 %r46, %p47
+    %s48 = lshr i128 %a, 48
+    %k48 = trunc i128 %s48 to i1
+    %m48 = sext i1 %k48 to i128
+    %b48 = shl i128 %b, 48
+    %p48 = and i128 %m48, %b48
+    %r48 = xor i128 %r47, %p48
+    %s49 = lshr i128 %a, 49
+    %k49 = trunc i128 %s49 to i1
+    %m49 = sext i1 %k49 to i128
+    %b49 = shl i128 %b, 49
+    %p49 = and i128 %m49, %b49
+    %r49 = xor i128 %r48, %p49
+    %s50 = lshr i128 %a, 50
+    %k50 = trunc i128 %s50 to i1
+    %m50 = sext i1 %k50 to i128
+    %b50 = shl i128 %b, 50
+    %p50 = and i128 %m50, %b50
+    %r50 = xor i128 %r49, %p50
+    %s51 = lshr i128 %a, 51
+    %k51 = trunc i128 %s51 to i1
+    %m51 = sext i1 %k51 to i128
+    %b51 = shl i128 %b, 51
+    %p51 = and i128 %m51, %b51
+    %r51 = xor i128 %r50, %p51
+    %s52 = lshr i128 %a, 52
+    %k52 = trunc i128 %s52 to i1
+    %m52 = sext i1 %k52 to i128
+    %b52 = shl i128 %b, 52
+    %p52 = and i128 %m52, %b52
+    %r52 = xor i128 %r51, %p52
+    %s53 = lshr i128 %a, 53
+    %k53 = trunc i128 %s53 to i1
+    %m53 = sext i1 %k53 to i128
+    %b53 = shl i128 %b, 53
+    %p53 = and i128 %m53, %b53
+    %r53 = xor i128 %r52, %p53
+    %s54 = lshr i128 %a, 54
+    %k54 = trunc i128 %s54 to i1
+    %m54 = sext i1 %k54 to i128
+    %b54 = shl i128 %b, 54
+    %p54 = and i128 %m54, %b54
+    %r54 = xor i128 %r53, %p54
+    %s55 = lshr i128 %a, 55
+    %k55 = trunc i128 %s55 to i1
+    %m55 = sext i1 %k55 to i128
+    %b55 = shl i128 %b, 55
+    %p55 = and i128 %m55, %b55
+    %r55 = xor i128 %r54, %p55
+    %s56 = lshr i128 %a, 56
+    %k56 = trunc i128 %s56 to i1
+    %m56 = sext i1 %k56 to i128
+    %b56 = shl i128 %b, 56
+    %p56 = and i128 %m56, %b56
+    %r56 = xor i128 %r55, %p56
+    %s57 = lshr i128 %a, 57
+    %k57 = trunc i128 %s57 to i1
+    %m57 = sext i1 %k57 to i128
+    %b57 = shl i128 %b, 57
+    %p57 = and i128 %m57, %b57
+    %r57 = xor i128 %r56, %p57
+    %s58 = lshr i128 %a, 58
+    %k58 = trunc i128 %s58 to i1
+    %m58 = sext i1 %k58 to i128
+    %b58 = shl i128 %b, 58
+    %p58 = and i128 %m58, %b58
+    %r58 = xor i128 %r57, %p58
+    %s59 = lshr i128 %a, 59
+    %k59 = trunc i128 %s59 to i1
+    %m59 = sext i1 %k59 to i128
+    %b59 = shl i128 %b, 59
+    %p59 = and i128 %m59, %b59
+    %r59 = xor i128 %r58, %p59
+    %s60 = lshr i128 %a, 60
+    %k60 = trunc i128 %s60 to i1
+    %m60 = sext i1 %k60 to i128
+    %b60 = shl i128 %b, 60
+    %p60 = and i128 %m60, %b60
+    %r60 = xor i128 %r59, %p60
+    %s61 = lshr i128 %a, 61
+    %k61 = trunc i128 %s61 to i1
+    %m61 = sext i1 %k61 to i128
+    %b61 = shl i128 %b, 61
+    %p61 = and i128 %m61, %b61
+    %r61 = xor i128 %r60, %p61
+    %s62 = lshr i128 %a, 62
+    %k62 = trunc i128 %s62 to i1
+    %m62 = sext i1 %k62 to i128
+    %b62 = shl i128 %b, 62
+    %p62 = and i128 %m62, %b62
+    %r62 = xor i128 %r61, %p62
+    %s63 = lshr i128 %a, 63
+    %k63 = trunc i128 %s63 to i1
+    %m63 = sext i1 %k63 to i128
+    %b63 = shl i128 %b, 63
+    %p63 = and i128 %m63, %b63
+    %r63 = xor i128 %r62, %p63
+    ret i128 %r63
+  } justify verify
+
+-- | 3-input 128-bit XOR: lowers to `eor3.16b` on ARMv8.2-SHA3 (`+sha3`) and `vpternlogd` on AVX-512VL (`+avx512f,+avx512vl`).
+-- All three arms are LRAT-verified bit-exact equivalent (`justify verify`).
+prim simd-eor3-u128: U128 -> U128 -> U128 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <16 x i8>
+    %vb = bitcast i128 %1 to <16 x i8>
+    %vc = bitcast i128 %2 to <16 x i8>
+    %t = xor <16 x i8> %va, %vb
+    %vr = xor <16 x i8> %t, %vc
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmSha3 justify verify
+  llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vc = bitcast i128 %2 to <4 x i32>
+    %t = xor <4 x i32> %va, %vb
+    %vr = xor <4 x i32> %t, %vc
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } when arch x86_64 when Available Avx512F when Available Avx512Vl justify verify
+  llvm {
+    %t = xor i128 %0, %1
+    %r = xor i128 %t, %2
+    ret i128 %r
+  } justify verify
+
+-- | Fused 2x64-bit XOR + rotate-right: lowers to `xar.2d` on ARMv8.2-SHA3 (`+sha3`) when rotate count is constant.
+prim simd-xar-u64x2: U128 -> U128 -> U32 -> U128
+  llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %vb = bitcast i128 %1 to <2 x i64>
+    %vx = xor <2 x i64> %va, %vb
+    %sh = zext i32 %2 to i64
+    %s0 = insertelement <2 x i64> poison, i64 %sh, i64 0
+    %sv = shufflevector <2 x i64> %s0, <2 x i64> poison, <2 x i32> zeroinitializer
+    %vr = call <2 x i64> @llvm.fshr.v2i64(<2 x i64> %vx, <2 x i64> %vx, <2 x i64> %sv)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmSha3 justify verify
+  llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %vb = bitcast i128 %1 to <2 x i64>
+    %vx = xor <2 x i64> %va, %vb
+    %sh = zext i32 %2 to i64
+    %s0 = insertelement <2 x i64> poison, i64 %sh, i64 0
+    %sv = shufflevector <2 x i64> %s0, <2 x i64> poison, <2 x i32> zeroinitializer
+    %vr = call <2 x i64> @llvm.fshr.v2i64(<2 x i64> %vx, <2 x i64> %vx, <2 x i64> %sv)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } justify verify
+
+-- | Hardware SHA-256 4-round update (upper state `abcd`), with bit-exact portable fallback.
+prim sha256-h-u128: U128 -> U128 -> U128 -> U128
+  unsafe llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vc = bitcast i128 %2 to <4 x i32>
+    %vr = call <4 x i32> asm ".arch_extension sha2\0Asha256h ${0:q}, ${2:q}, $3.4s", "=w,0,w,w"(<4 x i32> %va, <4 x i32> %vb, <4 x i32> %vc)
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmSha2
+  unsafe llvm {
+    %vab = bitcast i128 %0 to <4 x i32>
+    %vef = bitcast i128 %1 to <4 x i32>
+    %vwk = bitcast i128 %2 to <4 x i32>
+    %a0 = extractelement <4 x i32> %vab, i64 0
+    %b0 = extractelement <4 x i32> %vab, i64 1
+    %c0 = extractelement <4 x i32> %vab, i64 2
+    %d0 = extractelement <4 x i32> %vab, i64 3
+    %e0 = extractelement <4 x i32> %vef, i64 0
+    %f0 = extractelement <4 x i32> %vef, i64 1
+    %g0 = extractelement <4 x i32> %vef, i64 2
+    %h0 = extractelement <4 x i32> %vef, i64 3
+    %w0 = extractelement <4 x i32> %vwk, i64 0
+    %e0r6 = call i32 @llvm.fshr.i32(i32 %e0, i32 %e0, i32 6)
+    %e0r11 = call i32 @llvm.fshr.i32(i32 %e0, i32 %e0, i32 11)
+    %e0r25 = call i32 @llvm.fshr.i32(i32 %e0, i32 %e0, i32 25)
+    %s1_0a = xor i32 %e0r6, %e0r11
+    %s1_0 = xor i32 %s1_0a, %e0r25
+    %ef_0 = and i32 %e0, %f0
+    %ne_0 = xor i32 %e0, -1
+    %neg_0 = and i32 %ne_0, %g0
+    %ch_0 = xor i32 %ef_0, %neg_0
+    %t1_0a = add i32 %h0, %s1_0
+    %t1_0b = add i32 %t1_0a, %ch_0
+    %t1_0 = add i32 %t1_0b, %w0
+    %a0r2 = call i32 @llvm.fshr.i32(i32 %a0, i32 %a0, i32 2)
+    %a0r13 = call i32 @llvm.fshr.i32(i32 %a0, i32 %a0, i32 13)
+    %a0r22 = call i32 @llvm.fshr.i32(i32 %a0, i32 %a0, i32 22)
+    %s0_0a = xor i32 %a0r2, %a0r13
+    %s0_0 = xor i32 %s0_0a, %a0r22
+    %ab_0 = and i32 %a0, %b0
+    %ac_0 = and i32 %a0, %c0
+    %bc_0 = and i32 %b0, %c0
+    %mj_0a = xor i32 %ab_0, %ac_0
+    %mj_0 = xor i32 %mj_0a, %bc_0
+    %t2_0 = add i32 %s0_0, %mj_0
+    %a1 = add i32 %t1_0, %t2_0
+    %b1 = add i32 %a0, 0
+    %c1 = add i32 %b0, 0
+    %d1 = add i32 %c0, 0
+    %e1 = add i32 %d0, %t1_0
+    %f1 = add i32 %e0, 0
+    %g1 = add i32 %f0, 0
+    %h1 = add i32 %g0, 0
+    %w1 = extractelement <4 x i32> %vwk, i64 1
+    %e1r6 = call i32 @llvm.fshr.i32(i32 %e1, i32 %e1, i32 6)
+    %e1r11 = call i32 @llvm.fshr.i32(i32 %e1, i32 %e1, i32 11)
+    %e1r25 = call i32 @llvm.fshr.i32(i32 %e1, i32 %e1, i32 25)
+    %s1_1a = xor i32 %e1r6, %e1r11
+    %s1_1 = xor i32 %s1_1a, %e1r25
+    %ef_1 = and i32 %e1, %f1
+    %ne_1 = xor i32 %e1, -1
+    %neg_1 = and i32 %ne_1, %g1
+    %ch_1 = xor i32 %ef_1, %neg_1
+    %t1_1a = add i32 %h1, %s1_1
+    %t1_1b = add i32 %t1_1a, %ch_1
+    %t1_1 = add i32 %t1_1b, %w1
+    %a1r2 = call i32 @llvm.fshr.i32(i32 %a1, i32 %a1, i32 2)
+    %a1r13 = call i32 @llvm.fshr.i32(i32 %a1, i32 %a1, i32 13)
+    %a1r22 = call i32 @llvm.fshr.i32(i32 %a1, i32 %a1, i32 22)
+    %s0_1a = xor i32 %a1r2, %a1r13
+    %s0_1 = xor i32 %s0_1a, %a1r22
+    %ab_1 = and i32 %a1, %b1
+    %ac_1 = and i32 %a1, %c1
+    %bc_1 = and i32 %b1, %c1
+    %mj_1a = xor i32 %ab_1, %ac_1
+    %mj_1 = xor i32 %mj_1a, %bc_1
+    %t2_1 = add i32 %s0_1, %mj_1
+    %a2 = add i32 %t1_1, %t2_1
+    %b2 = add i32 %a1, 0
+    %c2 = add i32 %b1, 0
+    %d2 = add i32 %c1, 0
+    %e2 = add i32 %d1, %t1_1
+    %f2 = add i32 %e1, 0
+    %g2 = add i32 %f1, 0
+    %h2 = add i32 %g1, 0
+    %w2 = extractelement <4 x i32> %vwk, i64 2
+    %e2r6 = call i32 @llvm.fshr.i32(i32 %e2, i32 %e2, i32 6)
+    %e2r11 = call i32 @llvm.fshr.i32(i32 %e2, i32 %e2, i32 11)
+    %e2r25 = call i32 @llvm.fshr.i32(i32 %e2, i32 %e2, i32 25)
+    %s1_2a = xor i32 %e2r6, %e2r11
+    %s1_2 = xor i32 %s1_2a, %e2r25
+    %ef_2 = and i32 %e2, %f2
+    %ne_2 = xor i32 %e2, -1
+    %neg_2 = and i32 %ne_2, %g2
+    %ch_2 = xor i32 %ef_2, %neg_2
+    %t1_2a = add i32 %h2, %s1_2
+    %t1_2b = add i32 %t1_2a, %ch_2
+    %t1_2 = add i32 %t1_2b, %w2
+    %a2r2 = call i32 @llvm.fshr.i32(i32 %a2, i32 %a2, i32 2)
+    %a2r13 = call i32 @llvm.fshr.i32(i32 %a2, i32 %a2, i32 13)
+    %a2r22 = call i32 @llvm.fshr.i32(i32 %a2, i32 %a2, i32 22)
+    %s0_2a = xor i32 %a2r2, %a2r13
+    %s0_2 = xor i32 %s0_2a, %a2r22
+    %ab_2 = and i32 %a2, %b2
+    %ac_2 = and i32 %a2, %c2
+    %bc_2 = and i32 %b2, %c2
+    %mj_2a = xor i32 %ab_2, %ac_2
+    %mj_2 = xor i32 %mj_2a, %bc_2
+    %t2_2 = add i32 %s0_2, %mj_2
+    %a3 = add i32 %t1_2, %t2_2
+    %b3 = add i32 %a2, 0
+    %c3 = add i32 %b2, 0
+    %d3 = add i32 %c2, 0
+    %e3 = add i32 %d2, %t1_2
+    %f3 = add i32 %e2, 0
+    %g3 = add i32 %f2, 0
+    %h3 = add i32 %g2, 0
+    %w3 = extractelement <4 x i32> %vwk, i64 3
+    %e3r6 = call i32 @llvm.fshr.i32(i32 %e3, i32 %e3, i32 6)
+    %e3r11 = call i32 @llvm.fshr.i32(i32 %e3, i32 %e3, i32 11)
+    %e3r25 = call i32 @llvm.fshr.i32(i32 %e3, i32 %e3, i32 25)
+    %s1_3a = xor i32 %e3r6, %e3r11
+    %s1_3 = xor i32 %s1_3a, %e3r25
+    %ef_3 = and i32 %e3, %f3
+    %ne_3 = xor i32 %e3, -1
+    %neg_3 = and i32 %ne_3, %g3
+    %ch_3 = xor i32 %ef_3, %neg_3
+    %t1_3a = add i32 %h3, %s1_3
+    %t1_3b = add i32 %t1_3a, %ch_3
+    %t1_3 = add i32 %t1_3b, %w3
+    %a3r2 = call i32 @llvm.fshr.i32(i32 %a3, i32 %a3, i32 2)
+    %a3r13 = call i32 @llvm.fshr.i32(i32 %a3, i32 %a3, i32 13)
+    %a3r22 = call i32 @llvm.fshr.i32(i32 %a3, i32 %a3, i32 22)
+    %s0_3a = xor i32 %a3r2, %a3r13
+    %s0_3 = xor i32 %s0_3a, %a3r22
+    %ab_3 = and i32 %a3, %b3
+    %ac_3 = and i32 %a3, %c3
+    %bc_3 = and i32 %b3, %c3
+    %mj_3a = xor i32 %ab_3, %ac_3
+    %mj_3 = xor i32 %mj_3a, %bc_3
+    %t2_3 = add i32 %s0_3, %mj_3
+    %a4 = add i32 %t1_3, %t2_3
+    %b4 = add i32 %a3, 0
+    %c4 = add i32 %b3, 0
+    %d4 = add i32 %c3, 0
+    %e4 = add i32 %d3, %t1_3
+    %f4 = add i32 %e3, 0
+    %g4 = add i32 %f3, 0
+    %h4 = add i32 %g3, 0
+    %o0 = insertelement <4 x i32> poison, i32 %a4, i64 0
+    %o1 = insertelement <4 x i32> %o0, i32 %b4, i64 1
+    %o2 = insertelement <4 x i32> %o1, i32 %c4, i64 2
+    %o3 = insertelement <4 x i32> %o2, i32 %d4, i64 3
+    %r = bitcast <4 x i32> %o3 to i128
+    ret i128 %r
+  }
+
+-- | Hardware SHA-256 4-round update (lower state `efgh`), with bit-exact portable fallback.
+prim sha256-h2-u128: U128 -> U128 -> U128 -> U128
+  unsafe llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vc = bitcast i128 %2 to <4 x i32>
+    %vr = call <4 x i32> asm ".arch_extension sha2\0Asha256h2 ${0:q}, ${2:q}, $3.4s", "=w,0,w,w"(<4 x i32> %va, <4 x i32> %vb, <4 x i32> %vc)
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmSha2
+  unsafe llvm {
+    %vab = bitcast i128 %1 to <4 x i32>
+    %vef = bitcast i128 %0 to <4 x i32>
+    %vwk = bitcast i128 %2 to <4 x i32>
+    %a0 = extractelement <4 x i32> %vab, i64 0
+    %b0 = extractelement <4 x i32> %vab, i64 1
+    %c0 = extractelement <4 x i32> %vab, i64 2
+    %d0 = extractelement <4 x i32> %vab, i64 3
+    %e0 = extractelement <4 x i32> %vef, i64 0
+    %f0 = extractelement <4 x i32> %vef, i64 1
+    %g0 = extractelement <4 x i32> %vef, i64 2
+    %h0 = extractelement <4 x i32> %vef, i64 3
+    %w0 = extractelement <4 x i32> %vwk, i64 0
+    %e0r6 = call i32 @llvm.fshr.i32(i32 %e0, i32 %e0, i32 6)
+    %e0r11 = call i32 @llvm.fshr.i32(i32 %e0, i32 %e0, i32 11)
+    %e0r25 = call i32 @llvm.fshr.i32(i32 %e0, i32 %e0, i32 25)
+    %s1_0a = xor i32 %e0r6, %e0r11
+    %s1_0 = xor i32 %s1_0a, %e0r25
+    %ef_0 = and i32 %e0, %f0
+    %ne_0 = xor i32 %e0, -1
+    %neg_0 = and i32 %ne_0, %g0
+    %ch_0 = xor i32 %ef_0, %neg_0
+    %t1_0a = add i32 %h0, %s1_0
+    %t1_0b = add i32 %t1_0a, %ch_0
+    %t1_0 = add i32 %t1_0b, %w0
+    %a0r2 = call i32 @llvm.fshr.i32(i32 %a0, i32 %a0, i32 2)
+    %a0r13 = call i32 @llvm.fshr.i32(i32 %a0, i32 %a0, i32 13)
+    %a0r22 = call i32 @llvm.fshr.i32(i32 %a0, i32 %a0, i32 22)
+    %s0_0a = xor i32 %a0r2, %a0r13
+    %s0_0 = xor i32 %s0_0a, %a0r22
+    %ab_0 = and i32 %a0, %b0
+    %ac_0 = and i32 %a0, %c0
+    %bc_0 = and i32 %b0, %c0
+    %mj_0a = xor i32 %ab_0, %ac_0
+    %mj_0 = xor i32 %mj_0a, %bc_0
+    %t2_0 = add i32 %s0_0, %mj_0
+    %a1 = add i32 %t1_0, %t2_0
+    %b1 = add i32 %a0, 0
+    %c1 = add i32 %b0, 0
+    %d1 = add i32 %c0, 0
+    %e1 = add i32 %d0, %t1_0
+    %f1 = add i32 %e0, 0
+    %g1 = add i32 %f0, 0
+    %h1 = add i32 %g0, 0
+    %w1 = extractelement <4 x i32> %vwk, i64 1
+    %e1r6 = call i32 @llvm.fshr.i32(i32 %e1, i32 %e1, i32 6)
+    %e1r11 = call i32 @llvm.fshr.i32(i32 %e1, i32 %e1, i32 11)
+    %e1r25 = call i32 @llvm.fshr.i32(i32 %e1, i32 %e1, i32 25)
+    %s1_1a = xor i32 %e1r6, %e1r11
+    %s1_1 = xor i32 %s1_1a, %e1r25
+    %ef_1 = and i32 %e1, %f1
+    %ne_1 = xor i32 %e1, -1
+    %neg_1 = and i32 %ne_1, %g1
+    %ch_1 = xor i32 %ef_1, %neg_1
+    %t1_1a = add i32 %h1, %s1_1
+    %t1_1b = add i32 %t1_1a, %ch_1
+    %t1_1 = add i32 %t1_1b, %w1
+    %a1r2 = call i32 @llvm.fshr.i32(i32 %a1, i32 %a1, i32 2)
+    %a1r13 = call i32 @llvm.fshr.i32(i32 %a1, i32 %a1, i32 13)
+    %a1r22 = call i32 @llvm.fshr.i32(i32 %a1, i32 %a1, i32 22)
+    %s0_1a = xor i32 %a1r2, %a1r13
+    %s0_1 = xor i32 %s0_1a, %a1r22
+    %ab_1 = and i32 %a1, %b1
+    %ac_1 = and i32 %a1, %c1
+    %bc_1 = and i32 %b1, %c1
+    %mj_1a = xor i32 %ab_1, %ac_1
+    %mj_1 = xor i32 %mj_1a, %bc_1
+    %t2_1 = add i32 %s0_1, %mj_1
+    %a2 = add i32 %t1_1, %t2_1
+    %b2 = add i32 %a1, 0
+    %c2 = add i32 %b1, 0
+    %d2 = add i32 %c1, 0
+    %e2 = add i32 %d1, %t1_1
+    %f2 = add i32 %e1, 0
+    %g2 = add i32 %f1, 0
+    %h2 = add i32 %g1, 0
+    %w2 = extractelement <4 x i32> %vwk, i64 2
+    %e2r6 = call i32 @llvm.fshr.i32(i32 %e2, i32 %e2, i32 6)
+    %e2r11 = call i32 @llvm.fshr.i32(i32 %e2, i32 %e2, i32 11)
+    %e2r25 = call i32 @llvm.fshr.i32(i32 %e2, i32 %e2, i32 25)
+    %s1_2a = xor i32 %e2r6, %e2r11
+    %s1_2 = xor i32 %s1_2a, %e2r25
+    %ef_2 = and i32 %e2, %f2
+    %ne_2 = xor i32 %e2, -1
+    %neg_2 = and i32 %ne_2, %g2
+    %ch_2 = xor i32 %ef_2, %neg_2
+    %t1_2a = add i32 %h2, %s1_2
+    %t1_2b = add i32 %t1_2a, %ch_2
+    %t1_2 = add i32 %t1_2b, %w2
+    %a2r2 = call i32 @llvm.fshr.i32(i32 %a2, i32 %a2, i32 2)
+    %a2r13 = call i32 @llvm.fshr.i32(i32 %a2, i32 %a2, i32 13)
+    %a2r22 = call i32 @llvm.fshr.i32(i32 %a2, i32 %a2, i32 22)
+    %s0_2a = xor i32 %a2r2, %a2r13
+    %s0_2 = xor i32 %s0_2a, %a2r22
+    %ab_2 = and i32 %a2, %b2
+    %ac_2 = and i32 %a2, %c2
+    %bc_2 = and i32 %b2, %c2
+    %mj_2a = xor i32 %ab_2, %ac_2
+    %mj_2 = xor i32 %mj_2a, %bc_2
+    %t2_2 = add i32 %s0_2, %mj_2
+    %a3 = add i32 %t1_2, %t2_2
+    %b3 = add i32 %a2, 0
+    %c3 = add i32 %b2, 0
+    %d3 = add i32 %c2, 0
+    %e3 = add i32 %d2, %t1_2
+    %f3 = add i32 %e2, 0
+    %g3 = add i32 %f2, 0
+    %h3 = add i32 %g2, 0
+    %w3 = extractelement <4 x i32> %vwk, i64 3
+    %e3r6 = call i32 @llvm.fshr.i32(i32 %e3, i32 %e3, i32 6)
+    %e3r11 = call i32 @llvm.fshr.i32(i32 %e3, i32 %e3, i32 11)
+    %e3r25 = call i32 @llvm.fshr.i32(i32 %e3, i32 %e3, i32 25)
+    %s1_3a = xor i32 %e3r6, %e3r11
+    %s1_3 = xor i32 %s1_3a, %e3r25
+    %ef_3 = and i32 %e3, %f3
+    %ne_3 = xor i32 %e3, -1
+    %neg_3 = and i32 %ne_3, %g3
+    %ch_3 = xor i32 %ef_3, %neg_3
+    %t1_3a = add i32 %h3, %s1_3
+    %t1_3b = add i32 %t1_3a, %ch_3
+    %t1_3 = add i32 %t1_3b, %w3
+    %a3r2 = call i32 @llvm.fshr.i32(i32 %a3, i32 %a3, i32 2)
+    %a3r13 = call i32 @llvm.fshr.i32(i32 %a3, i32 %a3, i32 13)
+    %a3r22 = call i32 @llvm.fshr.i32(i32 %a3, i32 %a3, i32 22)
+    %s0_3a = xor i32 %a3r2, %a3r13
+    %s0_3 = xor i32 %s0_3a, %a3r22
+    %ab_3 = and i32 %a3, %b3
+    %ac_3 = and i32 %a3, %c3
+    %bc_3 = and i32 %b3, %c3
+    %mj_3a = xor i32 %ab_3, %ac_3
+    %mj_3 = xor i32 %mj_3a, %bc_3
+    %t2_3 = add i32 %s0_3, %mj_3
+    %a4 = add i32 %t1_3, %t2_3
+    %b4 = add i32 %a3, 0
+    %c4 = add i32 %b3, 0
+    %d4 = add i32 %c3, 0
+    %e4 = add i32 %d3, %t1_3
+    %f4 = add i32 %e3, 0
+    %g4 = add i32 %f3, 0
+    %h4 = add i32 %g3, 0
+    %o0 = insertelement <4 x i32> poison, i32 %e4, i64 0
+    %o1 = insertelement <4 x i32> %o0, i32 %f4, i64 1
+    %o2 = insertelement <4 x i32> %o1, i32 %g4, i64 2
+    %o3 = insertelement <4 x i32> %o2, i32 %h4, i64 3
+    %r = bitcast <4 x i32> %o3 to i128
+    ret i128 %r
+  }
+
+-- | Hardware SHA-256 schedule update 0 (`w[0..3] + sigma0(w[1..4])`), with bit-exact portable fallback.
+prim sha256-su0-u128: U128 -> U128 -> U128
+  unsafe llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vr = call <4 x i32> asm ".arch_extension sha2\0Asha256su0 $0.4s, $2.4s", "=w,0,w"(<4 x i32> %va, <4 x i32> %vb)
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmSha2
+  unsafe llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %w0 = extractelement <4 x i32> %va, i64 0
+    %w1 = extractelement <4 x i32> %va, i64 1
+    %w2 = extractelement <4 x i32> %va, i64 2
+    %w3 = extractelement <4 x i32> %va, i64 3
+    %w4 = extractelement <4 x i32> %vb, i64 0
+    %t0 = insertelement <4 x i32> poison, i32 %w1, i64 0
+    %t1 = insertelement <4 x i32> %t0, i32 %w2, i64 1
+    %t2 = insertelement <4 x i32> %t1, i32 %w3, i64 2
+    %t3 = insertelement <4 x i32> %t2, i32 %w4, i64 3
+    %r7 = call <4 x i32> @llvm.fshr.v4i32(<4 x i32> %t3, <4 x i32> %t3, <4 x i32> <i32 7, i32 7, i32 7, i32 7>)
+    %r18 = call <4 x i32> @llvm.fshr.v4i32(<4 x i32> %t3, <4 x i32> %t3, <4 x i32> <i32 18, i32 18, i32 18, i32 18>)
+    %s3 = lshr <4 x i32> %t3, <i32 3, i32 3, i32 3, i32 3>
+    %x0 = xor <4 x i32> %r7, %r18
+    %sig = xor <4 x i32> %x0, %s3
+    %vr = add <4 x i32> %va, %sig
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  }
+
+-- | Hardware SHA-256 schedule update 1 (`t[0..3] + w[9..12] + sigma1(w[14,15,d0,d1])`), with bit-exact portable fallback.
+prim sha256-su1-u128: U128 -> U128 -> U128 -> U128
+  unsafe llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vc = bitcast i128 %2 to <4 x i32>
+    %vr = call <4 x i32> asm ".arch_extension sha2\0Asha256su1 $0.4s, $2.4s, $3.4s", "=w,0,w,w"(<4 x i32> %va, <4 x i32> %vb, <4 x i32> %vc)
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmSha2
+  unsafe llvm {
+    %vt = bitcast i128 %0 to <4 x i32>
+    %vw8 = bitcast i128 %1 to <4 x i32>
+    %vw12 = bitcast i128 %2 to <4 x i32>
+    %t0 = extractelement <4 x i32> %vt, i64 0
+    %t1 = extractelement <4 x i32> %vt, i64 1
+    %t2 = extractelement <4 x i32> %vt, i64 2
+    %t3 = extractelement <4 x i32> %vt, i64 3
+    %w9 = extractelement <4 x i32> %vw8, i64 1
+    %w10 = extractelement <4 x i32> %vw8, i64 2
+    %w11 = extractelement <4 x i32> %vw8, i64 3
+    %w12 = extractelement <4 x i32> %vw12, i64 0
+    %w14 = extractelement <4 x i32> %vw12, i64 2
+    %w15 = extractelement <4 x i32> %vw12, i64 3
+    %a0 = call i32 @llvm.fshr.i32(i32 %w14, i32 %w14, i32 17)
+    %b0 = call i32 @llvm.fshr.i32(i32 %w14, i32 %w14, i32 19)
+    %c0 = lshr i32 %w14, 10
+    %x0 = xor i32 %a0, %b0
+    %s0 = xor i32 %x0, %c0
+    %p0 = add i32 %t0, %w9
+    %d0 = add i32 %p0, %s0
+    %a1 = call i32 @llvm.fshr.i32(i32 %w15, i32 %w15, i32 17)
+    %b1 = call i32 @llvm.fshr.i32(i32 %w15, i32 %w15, i32 19)
+    %c1 = lshr i32 %w15, 10
+    %x1 = xor i32 %a1, %b1
+    %s1 = xor i32 %x1, %c1
+    %p1 = add i32 %t1, %w10
+    %d1 = add i32 %p1, %s1
+    %a2 = call i32 @llvm.fshr.i32(i32 %d0, i32 %d0, i32 17)
+    %b2 = call i32 @llvm.fshr.i32(i32 %d0, i32 %d0, i32 19)
+    %c2 = lshr i32 %d0, 10
+    %x2 = xor i32 %a2, %b2
+    %s2 = xor i32 %x2, %c2
+    %p2 = add i32 %t2, %w11
+    %d2 = add i32 %p2, %s2
+    %a3 = call i32 @llvm.fshr.i32(i32 %d1, i32 %d1, i32 17)
+    %b3 = call i32 @llvm.fshr.i32(i32 %d1, i32 %d1, i32 19)
+    %c3 = lshr i32 %d1, 10
+    %x3 = xor i32 %a3, %b3
+    %s3 = xor i32 %x3, %c3
+    %p3 = add i32 %t3, %w12
+    %d3 = add i32 %p3, %s3
+    %o0 = insertelement <4 x i32> poison, i32 %d0, i64 0
+    %o1 = insertelement <4 x i32> %o0, i32 %d1, i64 1
+    %o2 = insertelement <4 x i32> %o1, i32 %d2, i64 2
+    %o3 = insertelement <4 x i32> %o2, i32 %d3, i64 3
+    %r = bitcast <4 x i32> %o3 to i128
+    ret i128 %r
+  }
+
+-- | Hardware x86_64 SHA-NI 2-round SHA-256 update (`sha256rnds2`), with bit-exact portable fallback.
+prim sha256-rnds2-u128: U128 -> U128 -> U128 -> U128
+  unsafe llvm {
+    %va = bitcast i128 %0 to <4 x i32>
+    %vb = bitcast i128 %1 to <4 x i32>
+    %vc = bitcast i128 %2 to <4 x i32>
+    %vr = call <4 x i32> asm "sha256rnds2 $2, $0", "=x,0,x,{xmm0}"(<4 x i32> %va, <4 x i32> %vb, <4 x i32> %vc)
+    %r = bitcast <4 x i32> %vr to i128
+    ret i128 %r
+  } when arch x86_64 when Available ShaNi
+  unsafe llvm {
+    %vd = bitcast i128 %0 to <4 x i32>
+    %vs = bitcast i128 %1 to <4 x i32>
+    %vk = bitcast i128 %2 to <4 x i32>
+    %h0 = extractelement <4 x i32> %vd, i64 0
+    %g0 = extractelement <4 x i32> %vd, i64 1
+    %d0 = extractelement <4 x i32> %vd, i64 2
+    %c0 = extractelement <4 x i32> %vd, i64 3
+    %f0 = extractelement <4 x i32> %vs, i64 0
+    %e0 = extractelement <4 x i32> %vs, i64 1
+    %b0 = extractelement <4 x i32> %vs, i64 2
+    %a0 = extractelement <4 x i32> %vs, i64 3
+    %w0 = extractelement <4 x i32> %vk, i64 0
+    %e0r6 = call i32 @llvm.fshr.i32(i32 %e0, i32 %e0, i32 6)
+    %e0r11 = call i32 @llvm.fshr.i32(i32 %e0, i32 %e0, i32 11)
+    %e0r25 = call i32 @llvm.fshr.i32(i32 %e0, i32 %e0, i32 25)
+    %s1_0a = xor i32 %e0r6, %e0r11
+    %s1_0 = xor i32 %s1_0a, %e0r25
+    %ef_0 = and i32 %e0, %f0
+    %ne_0 = xor i32 %e0, -1
+    %neg_0 = and i32 %ne_0, %g0
+    %ch_0 = xor i32 %ef_0, %neg_0
+    %t1_0a = add i32 %h0, %s1_0
+    %t1_0b = add i32 %t1_0a, %ch_0
+    %t1_0 = add i32 %t1_0b, %w0
+    %a0r2 = call i32 @llvm.fshr.i32(i32 %a0, i32 %a0, i32 2)
+    %a0r13 = call i32 @llvm.fshr.i32(i32 %a0, i32 %a0, i32 13)
+    %a0r22 = call i32 @llvm.fshr.i32(i32 %a0, i32 %a0, i32 22)
+    %s0_0a = xor i32 %a0r2, %a0r13
+    %s0_0 = xor i32 %s0_0a, %a0r22
+    %ab_0 = and i32 %a0, %b0
+    %ac_0 = and i32 %a0, %c0
+    %bc_0 = and i32 %b0, %c0
+    %mj_0a = xor i32 %ab_0, %ac_0
+    %mj_0 = xor i32 %mj_0a, %bc_0
+    %t2_0 = add i32 %s0_0, %mj_0
+    %a1 = add i32 %t1_0, %t2_0
+    %b1 = add i32 %a0, 0
+    %c1 = add i32 %b0, 0
+    %d1 = add i32 %c0, 0
+    %e1 = add i32 %d0, %t1_0
+    %f1 = add i32 %e0, 0
+    %g1 = add i32 %f0, 0
+    %h1 = add i32 %g0, 0
+    %w1 = extractelement <4 x i32> %vk, i64 1
+    %e1r6 = call i32 @llvm.fshr.i32(i32 %e1, i32 %e1, i32 6)
+    %e1r11 = call i32 @llvm.fshr.i32(i32 %e1, i32 %e1, i32 11)
+    %e1r25 = call i32 @llvm.fshr.i32(i32 %e1, i32 %e1, i32 25)
+    %s1_1a = xor i32 %e1r6, %e1r11
+    %s1_1 = xor i32 %s1_1a, %e1r25
+    %ef_1 = and i32 %e1, %f1
+    %ne_1 = xor i32 %e1, -1
+    %neg_1 = and i32 %ne_1, %g1
+    %ch_1 = xor i32 %ef_1, %neg_1
+    %t1_1a = add i32 %h1, %s1_1
+    %t1_1b = add i32 %t1_1a, %ch_1
+    %t1_1 = add i32 %t1_1b, %w1
+    %a1r2 = call i32 @llvm.fshr.i32(i32 %a1, i32 %a1, i32 2)
+    %a1r13 = call i32 @llvm.fshr.i32(i32 %a1, i32 %a1, i32 13)
+    %a1r22 = call i32 @llvm.fshr.i32(i32 %a1, i32 %a1, i32 22)
+    %s0_1a = xor i32 %a1r2, %a1r13
+    %s0_1 = xor i32 %s0_1a, %a1r22
+    %ab_1 = and i32 %a1, %b1
+    %ac_1 = and i32 %a1, %c1
+    %bc_1 = and i32 %b1, %c1
+    %mj_1a = xor i32 %ab_1, %ac_1
+    %mj_1 = xor i32 %mj_1a, %bc_1
+    %t2_1 = add i32 %s0_1, %mj_1
+    %a2 = add i32 %t1_1, %t2_1
+    %b2 = add i32 %a1, 0
+    %c2 = add i32 %b1, 0
+    %d2 = add i32 %c1, 0
+    %e2 = add i32 %d1, %t1_1
+    %f2 = add i32 %e1, 0
+    %g2 = add i32 %f1, 0
+    %h2 = add i32 %g1, 0
+    %o0 = insertelement <4 x i32> poison, i32 %f2, i64 0
+    %o1 = insertelement <4 x i32> %o0, i32 %e2, i64 1
+    %o2 = insertelement <4 x i32> %o1, i32 %b2, i64 2
+    %o3 = insertelement <4 x i32> %o2, i32 %a2, i64 3
+    %r = bitcast <4 x i32> %o3 to i128
+    ret i128 %r
+  }
+
+-- | Report non-zero when hardware AES round instructions may execute on the target processor.
+prim cpu-has-aes: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch x86_64 when Available AesNi
+  llvm {
+    ret i32 1
+  } when arch aarch64 when Available ArmAes
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when hardware carry-less multiplication instructions may execute on the target processor.
+prim cpu-has-clmul: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch x86_64 when Available Clmul
+  llvm {
+    ret i32 1
+  } when arch aarch64 when Available ArmPmull
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when hardware ARMv8 SHA2 instructions may execute.
+prim cpu-has-sha2: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch aarch64 when Available ArmSha2
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when hardware ARMv8.2 SHA3 (`eor3`, `xar`) instructions may execute.
+prim cpu-has-sha3: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch aarch64 when Available ArmSha3
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when hardware ARMv8.2 SHA-512 (`sha512h`/`sha512h2`/`sha512su0`/`sha512su1`) instructions may execute.
+prim cpu-has-sha512: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch aarch64 when Available ArmSha512
+  llvm {
+    ret i32 0
+  }
+
+-- | Hardware ARMv8.2 SHA-512 first-half 2-round update (`sha512h`), with bit-exact portable fallback.
+-- Inputs: `qd = (g+W1+K1, h+W0+K0)`, `qn = (f, g)`, `vm = (d, e)`.
+-- Returns `(T1_1, T1_0)`.
+prim sha512-h-u128: U128 -> U128 -> U128 -> U128
+  unsafe llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %vb = bitcast i128 %1 to <2 x i64>
+    %vc = bitcast i128 %2 to <2 x i64>
+    %vr = call <2 x i64> asm ".arch_extension sha3\0Asha512h ${0:q}, ${2:q}, $3.2d", "=w,0,w,w"(<2 x i64> %va, <2 x i64> %vb, <2 x i64> %vc)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmSha512
+  unsafe llvm {
+    %vd = bitcast i128 %0 to <2 x i64>
+    %vn = bitcast i128 %1 to <2 x i64>
+    %vm = bitcast i128 %2 to <2 x i64>
+    %d0 = extractelement <2 x i64> %vd, i64 0
+    %d1 = extractelement <2 x i64> %vd, i64 1
+    %n0 = extractelement <2 x i64> %vn, i64 0
+    %n1 = extractelement <2 x i64> %vn, i64 1
+    %m0 = extractelement <2 x i64> %vm, i64 0
+    %m1 = extractelement <2 x i64> %vm, i64 1
+    %r14a = call i64 @llvm.fshr.i64(i64 %m1, i64 %m1, i64 14)
+    %r18a = call i64 @llvm.fshr.i64(i64 %m1, i64 %m1, i64 18)
+    %r41a = call i64 @llvm.fshr.i64(i64 %m1, i64 %m1, i64 41)
+    %s1a0 = xor i64 %r14a, %r18a
+    %s1a = xor i64 %s1a0, %r41a
+    %ch1x = xor i64 %n0, %n1
+    %ch1a = and i64 %ch1x, %m1
+    %ch1 = xor i64 %ch1a, %n1
+    %t1a = add i64 %d1, %s1a
+    %o1 = add i64 %t1a, %ch1
+    %e1 = add i64 %o1, %m0
+    %r14b = call i64 @llvm.fshr.i64(i64 %e1, i64 %e1, i64 14)
+    %r18b = call i64 @llvm.fshr.i64(i64 %e1, i64 %e1, i64 18)
+    %r41b = call i64 @llvm.fshr.i64(i64 %e1, i64 %e1, i64 41)
+    %s1b0 = xor i64 %r14b, %r18b
+    %s1b = xor i64 %s1b0, %r41b
+    %ch0x = xor i64 %m1, %n0
+    %ch0a = and i64 %ch0x, %e1
+    %ch0 = xor i64 %ch0a, %n0
+    %t0a = add i64 %d0, %s1b
+    %o0 = add i64 %t0a, %ch0
+    %v0 = insertelement <2 x i64> poison, i64 %o0, i64 0
+    %v1 = insertelement <2 x i64> %v0, i64 %o1, i64 1
+    %r = bitcast <2 x i64> %v1 to i128
+    ret i128 %r
+  }
+
+-- | Hardware ARMv8.2 SHA-512 second-half 2-round update (`sha512h2`), with bit-exact portable fallback.
+-- Inputs: `qd = (T1_1, T1_0)`, `qn = (c, b)`, `vm = (a, _)`.
+-- Returns `(a'', a')`.
+prim sha512-h2-u128: U128 -> U128 -> U128 -> U128
+  unsafe llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %vb = bitcast i128 %1 to <2 x i64>
+    %vc = bitcast i128 %2 to <2 x i64>
+    %vr = call <2 x i64> asm ".arch_extension sha3\0Asha512h2 ${0:q}, ${2:q}, $3.2d", "=w,0,w,w"(<2 x i64> %va, <2 x i64> %vb, <2 x i64> %vc)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmSha512
+  unsafe llvm {
+    %vd = bitcast i128 %0 to <2 x i64>
+    %vn = bitcast i128 %1 to <2 x i64>
+    %vm = bitcast i128 %2 to <2 x i64>
+    %d0 = extractelement <2 x i64> %vd, i64 0
+    %d1 = extractelement <2 x i64> %vd, i64 1
+    %n0 = extractelement <2 x i64> %vn, i64 0
+    %n1 = extractelement <2 x i64> %vn, i64 1
+    %m0 = extractelement <2 x i64> %vm, i64 0
+    %r28a = call i64 @llvm.fshr.i64(i64 %m0, i64 %m0, i64 28)
+    %r34a = call i64 @llvm.fshr.i64(i64 %m0, i64 %m0, i64 34)
+    %r39a = call i64 @llvm.fshr.i64(i64 %m0, i64 %m0, i64 39)
+    %s0a0 = xor i64 %r28a, %r34a
+    %s0a = xor i64 %s0a0, %r39a
+    %ma1 = and i64 %m0, %n1
+    %ma2 = and i64 %m0, %n0
+    %ma3 = and i64 %n1, %n0
+    %ma4 = xor i64 %ma1, %ma2
+    %mj1 = xor i64 %ma4, %ma3
+    %t1a = add i64 %d1, %s0a
+    %o1 = add i64 %t1a, %mj1
+    %r28b = call i64 @llvm.fshr.i64(i64 %o1, i64 %o1, i64 28)
+    %r34b = call i64 @llvm.fshr.i64(i64 %o1, i64 %o1, i64 34)
+    %r39b = call i64 @llvm.fshr.i64(i64 %o1, i64 %o1, i64 39)
+    %s0b0 = xor i64 %r28b, %r34b
+    %s0b = xor i64 %s0b0, %r39b
+    %mb1 = and i64 %o1, %m0
+    %mb2 = and i64 %o1, %n1
+    %mb3 = and i64 %m0, %n1
+    %mb4 = xor i64 %mb1, %mb2
+    %mj0 = xor i64 %mb4, %mb3
+    %t0a = add i64 %d0, %s0b
+    %o0 = add i64 %t0a, %mj0
+    %v0 = insertelement <2 x i64> poison, i64 %o0, i64 0
+    %v1 = insertelement <2 x i64> %v0, i64 %o1, i64 1
+    %r = bitcast <2 x i64> %v1 to i128
+    ret i128 %r
+  }
+
+-- | Hardware ARMv8.2 SHA-512 schedule update part 0 (`sha512su0`), with bit-exact portable fallback.
+prim sha512-su0-u128: U128 -> U128 -> U128
+  unsafe llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %vb = bitcast i128 %1 to <2 x i64>
+    %vr = call <2 x i64> asm ".arch_extension sha3\0Asha512su0 $0.2d, $2.2d", "=w,0,w"(<2 x i64> %va, <2 x i64> %vb)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmSha512
+  unsafe llvm {
+    %vd = bitcast i128 %0 to <2 x i64>
+    %vn = bitcast i128 %1 to <2 x i64>
+    %d0 = extractelement <2 x i64> %vd, i64 0
+    %d1 = extractelement <2 x i64> %vd, i64 1
+    %n0 = extractelement <2 x i64> %vn, i64 0
+    %a0 = call i64 @llvm.fshr.i64(i64 %d1, i64 %d1, i64 1)
+    %b0 = call i64 @llvm.fshr.i64(i64 %d1, i64 %d1, i64 8)
+    %c0 = lshr i64 %d1, 7
+    %x0 = xor i64 %a0, %b0
+    %s0 = xor i64 %x0, %c0
+    %o0 = add i64 %d0, %s0
+    %a1 = call i64 @llvm.fshr.i64(i64 %n0, i64 %n0, i64 1)
+    %b1 = call i64 @llvm.fshr.i64(i64 %n0, i64 %n0, i64 8)
+    %c1 = lshr i64 %n0, 7
+    %x1 = xor i64 %a1, %b1
+    %s1 = xor i64 %x1, %c1
+    %o1 = add i64 %d1, %s1
+    %v0 = insertelement <2 x i64> poison, i64 %o0, i64 0
+    %v1 = insertelement <2 x i64> %v0, i64 %o1, i64 1
+    %r = bitcast <2 x i64> %v1 to i128
+    ret i128 %r
+  }
+
+-- | Hardware ARMv8.2 SHA-512 schedule update part 1 (`sha512su1`), with bit-exact portable fallback.
+prim sha512-su1-u128: U128 -> U128 -> U128 -> U128
+  unsafe llvm {
+    %va = bitcast i128 %0 to <2 x i64>
+    %vb = bitcast i128 %1 to <2 x i64>
+    %vc = bitcast i128 %2 to <2 x i64>
+    %vr = call <2 x i64> asm ".arch_extension sha3\0Asha512su1 $0.2d, $2.2d, $3.2d", "=w,0,w,w"(<2 x i64> %va, <2 x i64> %vb, <2 x i64> %vc)
+    %r = bitcast <2 x i64> %vr to i128
+    ret i128 %r
+  } when arch aarch64 when Available ArmSha512
+  unsafe llvm {
+    %vd = bitcast i128 %0 to <2 x i64>
+    %vn = bitcast i128 %1 to <2 x i64>
+    %vm = bitcast i128 %2 to <2 x i64>
+    %d0 = extractelement <2 x i64> %vd, i64 0
+    %d1 = extractelement <2 x i64> %vd, i64 1
+    %n0 = extractelement <2 x i64> %vn, i64 0
+    %n1 = extractelement <2 x i64> %vn, i64 1
+    %m0 = extractelement <2 x i64> %vm, i64 0
+    %m1 = extractelement <2 x i64> %vm, i64 1
+    %a0 = call i64 @llvm.fshr.i64(i64 %n0, i64 %n0, i64 19)
+    %b0 = call i64 @llvm.fshr.i64(i64 %n0, i64 %n0, i64 61)
+    %c0 = lshr i64 %n0, 6
+    %x0 = xor i64 %a0, %b0
+    %s0 = xor i64 %x0, %c0
+    %p0 = add i64 %d0, %s0
+    %o0 = add i64 %p0, %m0
+    %a1 = call i64 @llvm.fshr.i64(i64 %n1, i64 %n1, i64 19)
+    %b1 = call i64 @llvm.fshr.i64(i64 %n1, i64 %n1, i64 61)
+    %c1 = lshr i64 %n1, 6
+    %x1 = xor i64 %a1, %b1
+    %s1 = xor i64 %x1, %c1
+    %p1 = add i64 %d1, %s1
+    %o1 = add i64 %p1, %m1
+    %v0 = insertelement <2 x i64> poison, i64 %o0, i64 0
+    %v1 = insertelement <2 x i64> %v0, i64 %o1, i64 1
+    %r = bitcast <2 x i64> %v1 to i128
+    ret i128 %r
+  }
+
+-- | Report non-zero when ARM SVE instructions may execute.
+prim cpu-has-sve: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch aarch64 when Available ArmSve
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when ARM SVE2 instructions may execute.
+prim cpu-has-sve2: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch aarch64 when Available ArmSve2
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when ARM SME Streaming SVE instructions may execute.
+prim cpu-has-sme: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch aarch64 when Available ArmSme
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when ARM SME2 instructions may execute.
+prim cpu-has-sme2: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch aarch64 when Available ArmSme2
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when ARM FEAT_SME_FA64 (full A64 ISA in streaming mode) is supported.
+prim cpu-has-sme-fa64: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch aarch64 when Available ArmSmeFa64
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when x86_64 AVX2 instructions may execute.
+prim cpu-has-avx2: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch x86_64 when Available Avx2
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when x86_64 AVX-512F instructions may execute.
+prim cpu-has-avx512: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch x86_64 when Available Avx512F
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when x86_64 VAES instructions may execute.
+prim cpu-has-vaes: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch x86_64 when Available Vaes
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when x86_64 VPCLMULQDQ instructions may execute.
+prim cpu-has-vpclmul: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch x86_64 when Available Vpclmulqdq
+  llvm {
+    ret i32 0
+  }
+
+-- | Report non-zero when x86_64 SHA-NI instructions may execute.
+prim cpu-has-shani: U32 -> U32
+  llvm {
+    ret i32 1
+  } when arch x86_64 when Available ShaNi
+  llvm {
+    ret i32 0
+  }
+
+-- ---------------------------------------------------------------------
+-- Internal straight-line U128 and raw DMA helpers (used by portable
+-- 128-bit NEON/SSE2 baseline loops of the multi-tier wide DMA kernels).
+-- ---------------------------------------------------------------------
+
+prim wide-xor-u128: U128 -> U128 -> U128
+  llvm {
+    %r = xor i128 %0, %1
+    ret i128 %r
+  } justify verify
+
+prim wide-or-u128: U128 -> U128 -> U128
+  llvm {
+    %r = or i128 %0, %1
+    ret i128 %r
+  } justify verify
+
+prim wide-shl-u128: U128 -> U32 -> U128
+  llvm {
+    %m = and i32 %1, 127
+    %s = zext i32 %m to i128
+    %r = shl i128 %0, %s
+    ret i128 %r
+  } justify verify
+
+prim wide-shr-u128: U128 -> U32 -> U128
+  llvm {
+    %m = and i32 %1, 127
+    %s = zext i32 %m to i128
+    %r = lshr i128 %0, %s
+    ret i128 %r
+  } justify verify
+
+prim wide-u128-to-u64: U128 -> U64
+  llvm {
+    %r = trunc i128 %0 to i64
+    ret i64 %r
+  } justify verify
+
+prim wide-raw-load-u8: I64 -> [MVar] U8
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load i8, ptr %p, align 1
+    ret i8 %v
+  }
+
+prim wide-raw-store-u8: I64 -> U8 -> [MVar] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store i8 %1, ptr %p, align 1
+    ret void
+  }
+
+prim wide-raw-load-u32: I64 -> [MVar] U32
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load i32, ptr %p, align 1
+    ret i32 %v
+  }
+
+prim wide-raw-store-u32: I64 -> U32 -> [MVar] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store i32 %1, ptr %p, align 1
+    ret void
+  }
+
+prim wide-raw-load-u128: I64 -> [MVar] U128
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load i128, ptr %p, align 1
+    ret i128 %v
+  }
+
+prim wide-raw-store-u128: I64 -> U128 -> [MVar] Unit
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store i128 %1, ptr %p, align 1
+    ret void
+  }
+
+-- ---------------------------------------------------------------------
+-- Multi-Tier Wide DMA Kernel 1: `wide-xor-mask-dma`
+--   Tier 1 (aarch64 + ArmSme):  512-bit Streaming SVE 4x unrolled (256B/iter)
+--   Tier 2 (aarch64 + ArmSve):  Scalable SVE 4x unrolled
+--   Tier 3 (x86_64 + Avx512F):  512-bit ZMM `vpxorq`
+--   Tier 4 (x86_64 + Avx2):     256-bit YMM `vpxor`
+--   Baseline:                   128-bit NEON/SSE2 portable loop
+-- ---------------------------------------------------------------------
+
+prim wide-xor-mask-dma-hw: I64 -> U64 -> U32 -> [MVar] U64
+  unsafe llvm {
+    %small = icmp ult i64 %1, 256
+    br i1 %small, label %ret0, label %go
+  ret0:
+    ret i64 0
+  go:
+    call void asm sideeffect ".arch_extension sme\0Asmstart sm\0Acntb x9\0Alsl x11, x9, #2\0Adup z4.s, ${2:w}\0Aptrue p0.b\0Amov x10, #0\0Aadd x12, x10, x11\0Acmp x12, $1\0Ab.hi 2f\0A1:\0Aadd x13, $0, x10\0Ald1b {z0.b}, p0/z, [x13]\0Ald1b {z1.b}, p0/z, [x13, #1, mul vl]\0Ald1b {z2.b}, p0/z, [x13, #2, mul vl]\0Ald1b {z3.b}, p0/z, [x13, #3, mul vl]\0Aeor z0.d, z0.d, z4.d\0Aeor z1.d, z1.d, z4.d\0Aeor z2.d, z2.d, z4.d\0Aeor z3.d, z3.d, z4.d\0Ast1b {z0.b}, p0, [x13]\0Ast1b {z1.b}, p0, [x13, #1, mul vl]\0Ast1b {z2.b}, p0, [x13, #2, mul vl]\0Ast1b {z3.b}, p0, [x13, #3, mul vl]\0Aadd x10, x10, x11\0Aadd x12, x10, x11\0Acmp x12, $1\0Ab.ls 1b\0A2:\0Awhilelo p1.b, x10, $1\0Ab.eq 3f\0Ald1b {z0.b}, p1/z, [$0, x10]\0Aeor z0.d, z0.d, z4.d\0Ast1b {z0.b}, p1, [$0, x10]\0Aadd x10, x10, x9\0Ab 2b\0A3:\0Asmstop sm", "r,r,r,~{x9},~{x10},~{x11},~{x12},~{x13},~{v0},~{v1},~{v2},~{v3},~{v4},~{v5},~{v6},~{v7},~{v8},~{v9},~{v10},~{v11},~{v12},~{v13},~{v14},~{v15},~{v16},~{v17},~{v18},~{v19},~{v20},~{v21},~{v22},~{v23},~{v24},~{v25},~{v26},~{v27},~{v28},~{v29},~{v30},~{v31},~{p0},~{p1},~{p2},~{p3},~{p4},~{p5},~{p6},~{p7},~{p8},~{p9},~{p10},~{p11},~{p12},~{p13},~{p14},~{p15},~{cc},~{memory}"(i64 %0, i64 %1, i32 %2)
+    ret i64 %1
+  } when arch aarch64 when Available ArmSme
+  unsafe llvm {
+    %small = icmp ult i64 %1, 64
+    br i1 %small, label %ret0, label %go
+  ret0:
+    ret i64 0
+  go:
+    call void asm sideeffect ".arch_extension sve\0Acntb x9\0Alsl x11, x9, #2\0Adup z4.s, ${2:w}\0Aptrue p0.b\0Amov x10, #0\0Aadd x12, x10, x11\0Acmp x12, $1\0Ab.hi 2f\0A1:\0Aadd x13, $0, x10\0Ald1b {z0.b}, p0/z, [x13]\0Ald1b {z1.b}, p0/z, [x13, #1, mul vl]\0Ald1b {z2.b}, p0/z, [x13, #2, mul vl]\0Ald1b {z3.b}, p0/z, [x13, #3, mul vl]\0Aeor z0.d, z0.d, z4.d\0Aeor z1.d, z1.d, z4.d\0Aeor z2.d, z2.d, z4.d\0Aeor z3.d, z3.d, z4.d\0Ast1b {z0.b}, p0, [x13]\0Ast1b {z1.b}, p0, [x13, #1, mul vl]\0Ast1b {z2.b}, p0, [x13, #2, mul vl]\0Ast1b {z3.b}, p0, [x13, #3, mul vl]\0Aadd x10, x10, x11\0Aadd x12, x10, x11\0Acmp x12, $1\0Ab.ls 1b\0A2:\0Awhilelo p1.b, x10, $1\0Ab.eq 3f\0Ald1b {z0.b}, p1/z, [$0, x10]\0Aeor z0.d, z0.d, z4.d\0Ast1b {z0.b}, p1, [$0, x10]\0Aadd x10, x10, x9\0Ab 2b\0A3:", "r,r,r,~{x9},~{x10},~{x11},~{x12},~{x13},~{z0},~{z1},~{z2},~{z3},~{z4},~{p0},~{p1},~{p2},~{cc},~{memory}"(i64 %0, i64 %1, i32 %2)
+    ret i64 %1
+  } when arch aarch64 when Available ArmSve when not (Available ArmSme)
+  unsafe llvm {
+    %small = icmp ult i64 %1, 64
+    br i1 %small, label %ret0, label %go
+  ret0:
+    ret i64 0
+  go:
+    call void asm sideeffect "vmovd $2, %xmm4\0Avpbroadcastd %xmm4, %zmm4\0Axorq %rcx, %rcx\0Amovq $1, %rdx\0Aandq $$-64, %rdx\0A1:\0Avmovdqu64 ($0,%rcx), %zmm0\0Avpxorq %zmm4, %zmm0, %zmm0\0Avmovdqu64 %zmm0, ($0,%rcx)\0Aaddq $$64, %rcx\0Acmpq %rdx, %rcx\0Ajb 1b\0Avzeroupper", "r,r,r,~{rcx},~{rdx},~{zmm0},~{zmm4},~{cc},~{memory}"(i64 %0, i64 %1, i32 %2)
+    %done = and i64 %1, -64
+    ret i64 %done
+  } when arch x86_64 when Available Avx512F
+  unsafe llvm {
+    %small = icmp ult i64 %1, 32
+    br i1 %small, label %ret0, label %go
+  ret0:
+    ret i64 0
+  go:
+    call void asm sideeffect "vmovd $2, %xmm4\0Avpbroadcastd %xmm4, %ymm4\0Axorq %rcx, %rcx\0Amovq $1, %rdx\0Aandq $$-32, %rdx\0A1:\0Avmovdqu ($0,%rcx), %ymm0\0Avpxor %ymm4, %ymm0, %ymm0\0Avmovdqu %ymm0, ($0,%rcx)\0Aaddq $$32, %rcx\0Acmpq %rdx, %rcx\0Ajb 1b\0Avzeroupper", "r,r,r,~{rcx},~{rdx},~{ymm0},~{ymm4},~{cc},~{memory}"(i64 %0, i64 %1, i32 %2)
+    %done = and i64 %1, -32
+    ret i64 %done
+  } when arch x86_64 when Available Avx2 when not (Available Avx512F)
+  unsafe llvm {
+    ret i64 0
+  }
+
+#[no-alloc]
+wide-xor-mask-tail-bytes: I64 -> U64 -> U64 -> U32 -> [MVar] Unit
+wide-xor-mask-tail-bytes addr idx len mask =
+  if ge-u64 idx len then ()
+  else
+    let p = wrapping-add-i64 addr (wrapping-u64-to-i64 idx) in
+    let b = wide-raw-load-u8 p in
+    let sh = wrapping-shl-u32 (bit-and-u32 (wrapping-u64-to-u32 idx) 3) 3 in
+    let mb = wrapping-u32-to-u8 (wrapping-shr-u32 mask sh) in
+    let _ = wide-raw-store-u8 p (bit-xor-u8 b mb) in
+    wide-xor-mask-tail-bytes addr (wrapping-add-u64 idx 1) len mask
+
+#[no-alloc]
+wide-xor-mask-vec16: I64 -> U64 -> U64 -> U128 -> U32 -> [MVar] Unit
+wide-xor-mask-vec16 addr idx len vmask mask =
+  let next = wrapping-add-u64 idx 16 in
+  if gt-u64 next len then wide-xor-mask-tail-bytes addr idx len mask
+  else
+    let p = wrapping-add-i64 addr (wrapping-u64-to-i64 idx) in
+    let v = wide-raw-load-u128 p in
+    let _ = wide-raw-store-u128 p (wide-xor-u128 v vmask) in
+    wide-xor-mask-vec16 addr next len vmask mask
+
+-- | XOR `[addr, addr + len)` in place with repeating little-endian 4-byte `mask`.
+-- Automatically dispatches across SME2 (512-bit), SVE, AVX-512F, AVX2, and 128-bit NEON/SSE2.
+#[multiversion]
+#[no-alloc]
+wide-xor-mask-dma: I64 -> U64 -> U32 -> [MVar] Unit
+wide-xor-mask-dma addr len mask =
+  let done = wide-xor-mask-dma-hw addr len mask in
+  if ge-u64 done len then ()
+  else
+    let vmask = simd-u32x4-splat mask in
+    wide-xor-mask-vec16 addr done len vmask mask
+
+-- ---------------------------------------------------------------------
+-- Multi-Tier Wide DMA Kernel 2: `wide-find-byte-dma`
+--   Tier 1 (aarch64 + ArmSme):   512-bit Streaming SVE 8x unrolled (512B/iter)
+--   Tier 2 (aarch64 + ArmSve):   Scalable SVE `cmpeq` + `brkb` + `cntp`
+--   Tier 3 (x86_64 + Avx512Bw):  64B `vpcmpeqb` + `kmovq` + `tzcnt`
+--   Tier 4 (x86_64 + Avx2):      32B `vpcmpeqb` + `vpmovmskb` + `tzcnt`
+--   Baseline:                    16B NEON/SSE2 `cmpeq` + `movemask`
+-- ---------------------------------------------------------------------
+
+prim wide-find-byte-dma-hw: I64 -> U64 -> U8 -> [MVar] U64
+  unsafe llvm {
+    %small = icmp ult i64 %1, 256
+    br i1 %small, label %fallback, label %go
+  fallback:
+    ret i64 -1
+  go:
+    %n32 = zext i8 %2 to i32
+    %pos = call i64 asm sideeffect ".arch_extension sme\0Asmstart sm\0Acntb x9\0Alsl x11, x9, #3\0Adup z16.b, ${3:w}\0Aptrue p0.b\0Amov $0, #0\0Aadd x12, $0, x11\0Acmp x12, $2\0Ab.hi 2f\0A1:\0Aadd x13, $1, $0\0Ald1b {z0.b}, p0/z, [x13]\0Ald1b {z1.b}, p0/z, [x13, #1, mul vl]\0Ald1b {z2.b}, p0/z, [x13, #2, mul vl]\0Ald1b {z3.b}, p0/z, [x13, #3, mul vl]\0Ald1b {z4.b}, p0/z, [x13, #4, mul vl]\0Ald1b {z5.b}, p0/z, [x13, #5, mul vl]\0Ald1b {z6.b}, p0/z, [x13, #6, mul vl]\0Ald1b {z7.b}, p0/z, [x13, #7, mul vl]\0Aeor z0.d, z0.d, z16.d\0Aeor z1.d, z1.d, z16.d\0Aeor z2.d, z2.d, z16.d\0Aeor z3.d, z3.d, z16.d\0Aeor z4.d, z4.d, z16.d\0Aeor z5.d, z5.d, z16.d\0Aeor z6.d, z6.d, z16.d\0Aeor z7.d, z7.d, z16.d\0Aumin z0.b, p0/m, z0.b, z1.b\0Aumin z2.b, p0/m, z2.b, z3.b\0Aumin z4.b, p0/m, z4.b, z5.b\0Aumin z6.b, p0/m, z6.b, z7.b\0Aumin z0.b, p0/m, z0.b, z2.b\0Aumin z4.b, p0/m, z4.b, z6.b\0Aumin z0.b, p0/m, z0.b, z4.b\0Acmpeq p1.b, p0/z, z0.b, #0\0Ab.ne 2f\0Aadd $0, $0, x11\0Aadd x12, $0, x11\0Acmp x12, $2\0Ab.ls 1b\0A2:\0Awhilelo p0.b, $0, $2\0Ab.eq 4f\0Ald1b {z0.b}, p0/z, [$1, $0]\0Acmpeq p1.b, p0/z, z0.b, z16.b\0Ab.ne 3f\0Aadd $0, $0, x9\0Ab 2b\0A3:\0Abrkb p2.b, p0/z, p1.b\0Acntp x10, p0, p2.b\0Aadd $0, $0, x10\0Ab 5f\0A4:\0Amov $0, $2\0A5:\0Asmstop sm", "=&r,r,r,r,~{x9},~{x10},~{x11},~{x12},~{x13},~{v0},~{v1},~{v2},~{v3},~{v4},~{v5},~{v6},~{v7},~{v8},~{v9},~{v10},~{v11},~{v12},~{v13},~{v14},~{v15},~{v16},~{v17},~{v18},~{v19},~{v20},~{v21},~{v22},~{v23},~{v24},~{v25},~{v26},~{v27},~{v28},~{v29},~{v30},~{v31},~{p0},~{p1},~{p2},~{p3},~{p4},~{p5},~{p6},~{p7},~{p8},~{p9},~{p10},~{p11},~{p12},~{p13},~{p14},~{p15},~{cc},~{memory}"(i64 %0, i64 %1, i32 %n32)
+    ret i64 %pos
+  } when arch aarch64 when Available ArmSme
+  unsafe llvm {
+    %small = icmp ult i64 %1, 64
+    br i1 %small, label %fallback, label %go
+  fallback:
+    ret i64 -1
+  go:
+    %n32 = zext i8 %2 to i32
+    %pos = call i64 asm sideeffect ".arch_extension sve\0Acntb x9\0Adup z4.b, ${3:w}\0Amov $0, #0\0A1:\0Awhilelo p0.b, $0, $2\0Ab.eq 3f\0Ald1b {z0.b}, p0/z, [$1, $0]\0Acmpeq p1.b, p0/z, z0.b, z4.b\0Ab.ne 2f\0Aadd $0, $0, x9\0Ab 1b\0A2:\0Abrkb p2.b, p0/z, p1.b\0Acntp x10, p0, p2.b\0Aadd $0, $0, x10\0Ab 4f\0A3:\0Amov $0, $2\0A4:", "=&r,r,r,r,~{x9},~{x10},~{x11},~{x12},~{x13},~{z0},~{z1},~{z2},~{z3},~{z4},~{p0},~{p1},~{p2},~{cc},~{memory}"(i64 %0, i64 %1, i32 %n32)
+    ret i64 %pos
+  } when arch aarch64 when Available ArmSve when not (Available ArmSme)
+  unsafe llvm {
+    %small = icmp ult i64 %1, 64
+    br i1 %small, label %fallback, label %go
+  fallback:
+    ret i64 -1
+  go:
+    %n32 = zext i8 %2 to i32
+    %pos = call i64 asm sideeffect "vmovd $3, %xmm4\0Avpbroadcastb %xmm4, %zmm4\0Axorq $0, $0\0Amovq $2, %rdx\0Aandq $$-64, %rdx\0A1:\0Avpcmpeqb ($1,$0), %zmm4, %k1\0Akmovq %k1, %rcx\0Atestq %rcx, %rcx\0Ajnz 2f\0Aaddq $$64, $0\0Acmpq %rdx, $0\0Ajb 1b\0Ajmp 3f\0A2:\0Atzcntq %rcx, %rcx\0Aaddq %rcx, $0\0Ajmp 5f\0A3:\0Acmpq $2, $0\0Ajae 5f\0Amovzbl ($1,$0), %ecx\0Acmpl $3, %ecx\0Aje 5f\0Aincq $0\0Ajmp 3b\0A5:\0Avzeroupper", "=&r,r,r,r,~{rcx},~{rdx},~{zmm4},~{k1},~{cc},~{memory}"(i64 %0, i64 %1, i32 %n32)
+    ret i64 %pos
+  } when arch x86_64 when Available Avx512F when Available Avx512Bw
+  unsafe llvm {
+    %small = icmp ult i64 %1, 32
+    br i1 %small, label %fallback, label %go
+  fallback:
+    ret i64 -1
+  go:
+    %n32 = zext i8 %2 to i32
+    %pos = call i64 asm sideeffect "vmovd $3, %xmm4\0Avpbroadcastb %xmm4, %ymm4\0Axorq $0, $0\0Amovq $2, %rdx\0Aandq $$-32, %rdx\0A1:\0Avpcmpeqb ($1,$0), %ymm4, %ymm0\0Avpmovmskb %ymm0, %ecx\0Atestl %ecx, %ecx\0Ajnz 2f\0Aaddq $$32, $0\0Acmpq %rdx, $0\0Ajb 1b\0Ajmp 3f\0A2:\0Absfl %ecx, %ecx\0Aaddq %rcx, $0\0Ajmp 5f\0A3:\0Acmpq $2, $0\0Ajae 5f\0Amovzbl ($1,$0), %ecx\0Acmpl $3, %ecx\0Aje 5f\0Aincq $0\0Ajmp 3b\0A5:\0Avzeroupper", "=&r,r,r,r,~{rcx},~{rdx},~{ymm0},~{ymm4},~{cc},~{memory}"(i64 %0, i64 %1, i32 %n32)
+    ret i64 %pos
+  } when arch x86_64 when Available Avx2 when not (Available Avx512Bw)
+  unsafe llvm {
+    ret i64 -1
+  }
+
+#[no-alloc]
+wide-find-byte-tail: I64 -> U64 -> U64 -> U8 -> [MVar] U64
+wide-find-byte-tail addr idx len needle =
+  if ge-u64 idx len then len
+  else
+    let b = wide-raw-load-u8 (wrapping-add-i64 addr (wrapping-u64-to-i64 idx)) in
+    if eq-u8 b needle then idx
+    else wide-find-byte-tail addr (wrapping-add-u64 idx 1) len needle
+
+#[no-alloc]
+wide-find-byte-vec16: I64 -> U64 -> U64 -> U128 -> U8 -> [MVar] U64
+wide-find-byte-vec16 addr idx len vneedle needle =
+  let next = wrapping-add-u64 idx 16 in
+  if gt-u64 next len then wide-find-byte-tail addr idx len needle
+  else
+    let v = wide-raw-load-u128 (wrapping-add-i64 addr (wrapping-u64-to-i64 idx)) in
+    let m = simd-u8x16-movemask (simd-u8x16-cmpeq v vneedle) in
+    if ne-u32 m 0 then wrapping-add-u64 idx (u32-to-u64 (trailing-zeros-u32 m))
+    else wide-find-byte-vec16 addr next len vneedle needle
+
+-- | Find the first byte equal to `needle` in `[addr, addr + len)`, returning `len` if absent.
+-- Automatically dispatches across SME2 (512-bit), SVE, AVX-512BW, AVX2, and 128-bit NEON/SSE2.
+#[multiversion]
+#[no-alloc]
+wide-find-byte-dma: I64 -> U64 -> U8 -> [MVar] U64
+wide-find-byte-dma addr len needle =
+  let hw = wide-find-byte-dma-hw addr len needle in
+  if ne-u64 hw 18446744073709551615 then hw
+  else
+    let vn = simd-u8x16-splat needle in
+    wide-find-byte-vec16 addr 0 len vn needle
+
+-- ---------------------------------------------------------------------
+-- Multi-Tier Wide DMA Kernel 3: `wide-chacha20-xor-blocks-dma`
+--   Tier 1 (aarch64 + ArmSme2): 16-block (1024B/iter) Streaming SVE2 + `xar`
+--   Tier 2 (aarch64 + ArmSme):  16-block Streaming SVE1
+--   Tier 3 (aarch64 + ArmSve):  Scalable SVE ChaCha20
+--   Tier 4 (x86_64 + Avx512F):  16-block (1024B/iter) ZMM + `vprold`
+--   Tier 5 (x86_64 + Avx2):     8-block (512B/iter) YMM
+--   Baseline:                   Pure Cinch `#[no-alloc]` RFC 8439 ChaCha20
+-- ---------------------------------------------------------------------
+
+prim wide-chacha20-xor-blocks-dma-hw: I64 -> I64 -> I64 -> U64 -> U32 -> [MVar] U64
+  unsafe llvm {
+    %small = icmp ult i64 %3, 1024
+    br i1 %small, label %ret0, label %go
+  ret0:
+    ret i64 0
+  go:
+    %c64 = zext i32 %4 to i64
+    %done = call i64 asm sideeffect ".arch_extension sme2\0Asmstart sm\0Acntw x9\0Acmp x9, #16\0Ab.hi 9f\0Alsl x10, x9, #6\0Acmp $4, x10\0Ab.lo 9f\0Asub sp, sp, #1024\0Aptrue p0.s\0Aindex z28.s, #0, #1\0Amov x11, $5\0Amov x12, $3\0Amov x13, $4\0Amov x15, #0\0Ald1rw {z16.s}, p0/z, [$1, #0]\0Ald1rw {z17.s}, p0/z, [$1, #4]\0Ald1rw {z18.s}, p0/z, [$1, #8]\0Ald1rw {z19.s}, p0/z, [$1, #12]\0Ald1rw {z20.s}, p0/z, [$1, #16]\0Ald1rw {z21.s}, p0/z, [$1, #20]\0Ald1rw {z22.s}, p0/z, [$1, #24]\0Ald1rw {z23.s}, p0/z, [$1, #28]\0Ald1rw {z24.s}, p0/z, [$2, #0]\0Ald1rw {z25.s}, p0/z, [$2, #4]\0Ald1rw {z26.s}, p0/z, [$2, #8]\0Amov w14, #0x7865\0Amovk w14, #0x6170, lsl #16\0Adup z29.s, w14\0Amov w14, #0x646e\0Amovk w14, #0x3320, lsl #16\0Adup z30.s, w14\0Amov w14, #0x2d32\0Amovk w14, #0x7962, lsl #16\0Adup z31.s, w14\0A1:\0Acmp x13, x10\0Ab.lo 8f\0Amov z0.d, z29.d\0Amov z1.d, z30.d\0Amov z2.d, z31.d\0Amov w14, #0x6574\0Amovk w14, #0x6b20, lsl #16\0Adup z3.s, w14\0Amov z4.d, z16.d\0Amov z5.d, z17.d\0Amov z6.d, z18.d\0Amov z7.d, z19.d\0Amov z8.d, z20.d\0Amov z9.d, z21.d\0Amov z10.d, z22.d\0Amov z11.d, z23.d\0Adup z27.s, w11\0Aadd z27.s, z27.s, z28.s\0Amov z12.d, z27.d\0Amov z13.d, z24.d\0Amov z14.d, z25.d\0Amov z15.d, z26.d\0Amov x14, #10\0A2:\0Aadd z0.s, z0.s, z4.s\0Aadd z1.s, z1.s, z5.s\0Aadd z2.s, z2.s, z6.s\0Aadd z3.s, z3.s, z7.s\0Axar z12.s, z12.s, z0.s, #16\0Axar z13.s, z13.s, z1.s, #16\0Axar z14.s, z14.s, z2.s, #16\0Axar z15.s, z15.s, z3.s, #16\0Aadd z8.s, z8.s, z12.s\0Aadd z9.s, z9.s, z13.s\0Aadd z10.s, z10.s, z14.s\0Aadd z11.s, z11.s, z15.s\0Axar z4.s, z4.s, z8.s, #20\0Axar z5.s, z5.s, z9.s, #20\0Axar z6.s, z6.s, z10.s, #20\0Axar z7.s, z7.s, z11.s, #20\0Aadd z0.s, z0.s, z4.s\0Aadd z1.s, z1.s, z5.s\0Aadd z2.s, z2.s, z6.s\0Aadd z3.s, z3.s, z7.s\0Axar z12.s, z12.s, z0.s, #24\0Axar z13.s, z13.s, z1.s, #24\0Axar z14.s, z14.s, z2.s, #24\0Axar z15.s, z15.s, z3.s, #24\0Aadd z8.s, z8.s, z12.s\0Aadd z9.s, z9.s, z13.s\0Aadd z10.s, z10.s, z14.s\0Aadd z11.s, z11.s, z15.s\0Axar z4.s, z4.s, z8.s, #25\0Axar z5.s, z5.s, z9.s, #25\0Axar z6.s, z6.s, z10.s, #25\0Axar z7.s, z7.s, z11.s, #25\0Aadd z0.s, z0.s, z5.s\0Aadd z1.s, z1.s, z6.s\0Aadd z2.s, z2.s, z7.s\0Aadd z3.s, z3.s, z4.s\0Axar z15.s, z15.s, z0.s, #16\0Axar z12.s, z12.s, z1.s, #16\0Axar z13.s, z13.s, z2.s, #16\0Axar z14.s, z14.s, z3.s, #16\0Aadd z10.s, z10.s, z15.s\0Aadd z11.s, z11.s, z12.s\0Aadd z8.s, z8.s, z13.s\0Aadd z9.s, z9.s, z14.s\0Axar z5.s, z5.s, z10.s, #20\0Axar z6.s, z6.s, z11.s, #20\0Axar z7.s, z7.s, z8.s, #20\0Axar z4.s, z4.s, z9.s, #20\0Aadd z0.s, z0.s, z5.s\0Aadd z1.s, z1.s, z6.s\0Aadd z2.s, z2.s, z7.s\0Aadd z3.s, z3.s, z4.s\0Axar z15.s, z15.s, z0.s, #24\0Axar z12.s, z12.s, z1.s, #24\0Axar z13.s, z13.s, z2.s, #24\0Axar z14.s, z14.s, z3.s, #24\0Aadd z10.s, z10.s, z15.s\0Aadd z11.s, z11.s, z12.s\0Aadd z8.s, z8.s, z13.s\0Aadd z9.s, z9.s, z14.s\0Axar z5.s, z5.s, z10.s, #25\0Axar z6.s, z6.s, z11.s, #25\0Axar z7.s, z7.s, z8.s, #25\0Axar z4.s, z4.s, z9.s, #25\0Asubs x14, x14, #1\0Ab.ne 2b\0Aadd z0.s, z0.s, z29.s\0Aadd z1.s, z1.s, z30.s\0Aadd z2.s, z2.s, z31.s\0Amov w14, #0x6574\0Amovk w14, #0x6b20, lsl #16\0Adup z29.s, w14\0Aadd z3.s, z3.s, z29.s\0Amov w14, #0x7865\0Amovk w14, #0x6170, lsl #16\0Adup z29.s, w14\0Aadd z4.s, z4.s, z16.s\0Aadd z5.s, z5.s, z17.s\0Aadd z6.s, z6.s, z18.s\0Aadd z7.s, z7.s, z19.s\0Aadd z8.s, z8.s, z20.s\0Aadd z9.s, z9.s, z21.s\0Aadd z10.s, z10.s, z22.s\0Aadd z11.s, z11.s, z23.s\0Aadd z12.s, z12.s, z27.s\0Aadd z13.s, z13.s, z24.s\0Aadd z14.s, z14.s, z25.s\0Aadd z15.s, z15.s, z26.s\0Amov x7, sp\0Ast4w {z0.s, z1.s, z2.s, z3.s}, p0, [x7]\0Aadd x7, x7, x9, lsl #4\0Ast4w {z4.s, z5.s, z6.s, z7.s}, p0, [x7]\0Aadd x7, x7, x9, lsl #4\0Ast4w {z8.s, z9.s, z10.s, z11.s}, p0, [x7]\0Aadd x7, x7, x9, lsl #4\0Ast4w {z12.s, z13.s, z14.s, z15.s}, p0, [x7]\0Amov x14, #0\0Alsl x8, x9, #4\0A4:\0Aadd x7, sp, x14, lsl #4\0Aldp x5, x6, [x7]\0Aldp x3, x4, [x12]\0Aeor x3, x3, x5\0Aeor x4, x4, x6\0Astp x3, x4, [x12]\0Aadd x7, x7, x8\0Aldp x5, x6, [x7]\0Aldp x3, x4, [x12, #16]\0Aeor x3, x3, x5\0Aeor x4, x4, x6\0Astp x3, x4, [x12, #16]\0Aadd x7, x7, x8\0Aldp x5, x6, [x7]\0Aldp x3, x4, [x12, #32]\0Aeor x3, x3, x5\0Aeor x4, x4, x6\0Astp x3, x4, [x12, #32]\0Aadd x7, x7, x8\0Aldp x5, x6, [x7]\0Aldp x3, x4, [x12, #48]\0Aeor x3, x3, x5\0Aeor x4, x4, x6\0Astp x3, x4, [x12, #48]\0Aadd x12, x12, #64\0Aadd x14, x14, #1\0Acmp x14, x9\0Ab.lo 4b\0Aadd x11, x11, x9\0Asub x13, x13, x10\0Aadd x15, x15, x10\0Ab 1b\0A8:\0Aadd sp, sp, #1024\0Amov $0, x15\0Ab 10f\0A9:\0Amov $0, #0\0A10:\0Asmstop sm", "=&r,r,r,r,r,r,~{x3},~{x4},~{x5},~{x6},~{x7},~{x8},~{x9},~{x10},~{x11},~{x12},~{x13},~{x14},~{x15},~{v0},~{v1},~{v2},~{v3},~{v4},~{v5},~{v6},~{v7},~{v8},~{v9},~{v10},~{v11},~{v12},~{v13},~{v14},~{v15},~{v16},~{v17},~{v18},~{v19},~{v20},~{v21},~{v22},~{v23},~{v24},~{v25},~{v26},~{v27},~{v28},~{v29},~{v30},~{v31},~{p0},~{p1},~{p2},~{p3},~{p4},~{p5},~{p6},~{p7},~{p8},~{p9},~{p10},~{p11},~{p12},~{p13},~{p14},~{p15},~{cc},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3, i64 %c64)
+    ret i64 %done
+  } when arch aarch64 when Available ArmSme2
+  unsafe llvm {
+    %small = icmp ult i64 %3, 1024
+    br i1 %small, label %ret0, label %go
+  ret0:
+    ret i64 0
+  go:
+    %c64 = zext i32 %4 to i64
+    %done = call i64 asm sideeffect ".arch_extension sme\0Asmstart sm\0Acntw x9\0Acmp x9, #16\0Ab.hi 9f\0Alsl x10, x9, #6\0Acmp $4, x10\0Ab.lo 9f\0Asub sp, sp, #1024\0Aptrue p0.s\0Aindex z28.s, #0, #1\0Amov x11, $5\0Amov x12, $3\0Amov x13, $4\0Amov x15, #0\0Ald1rw {z16.s}, p0/z, [$1, #0]\0Ald1rw {z17.s}, p0/z, [$1, #4]\0Ald1rw {z18.s}, p0/z, [$1, #8]\0Ald1rw {z19.s}, p0/z, [$1, #12]\0Ald1rw {z20.s}, p0/z, [$1, #16]\0Ald1rw {z21.s}, p0/z, [$1, #20]\0Ald1rw {z22.s}, p0/z, [$1, #24]\0Ald1rw {z23.s}, p0/z, [$1, #28]\0Ald1rw {z24.s}, p0/z, [$2, #0]\0Ald1rw {z25.s}, p0/z, [$2, #4]\0Ald1rw {z26.s}, p0/z, [$2, #8]\0A1:\0Acmp x13, x10\0Ab.lo 8f\0Amov w14, #0x7865\0Amovk w14, #0x6170, lsl #16\0Adup z0.s, w14\0Amov w14, #0x646e\0Amovk w14, #0x3320, lsl #16\0Adup z1.s, w14\0Amov w14, #0x2d32\0Amovk w14, #0x7962, lsl #16\0Adup z2.s, w14\0Amov w14, #0x6574\0Amovk w14, #0x6b20, lsl #16\0Adup z3.s, w14\0Amov z4.d, z16.d\0Amov z5.d, z17.d\0Amov z6.d, z18.d\0Amov z7.d, z19.d\0Amov z8.d, z20.d\0Amov z9.d, z21.d\0Amov z10.d, z22.d\0Amov z11.d, z23.d\0Adup z27.s, w11\0Aadd z27.s, z27.s, z28.s\0Amov z12.d, z27.d\0Amov z13.d, z24.d\0Amov z14.d, z25.d\0Amov z15.d, z26.d\0Amov x14, #10\0A2:\0Aadd z0.s, z0.s, z4.s\0Aadd z1.s, z1.s, z5.s\0Aadd z2.s, z2.s, z6.s\0Aadd z3.s, z3.s, z7.s\0Aeor z12.d, z12.d, z0.d\0Aeor z13.d, z13.d, z1.d\0Aeor z14.d, z14.d, z2.d\0Aeor z15.d, z15.d, z3.d\0Arevh z12.s, p0/m, z12.s\0Arevh z13.s, p0/m, z13.s\0Arevh z14.s, p0/m, z14.s\0Arevh z15.s, p0/m, z15.s\0Aadd z8.s, z8.s, z12.s\0Aadd z9.s, z9.s, z13.s\0Aadd z10.s, z10.s, z14.s\0Aadd z11.s, z11.s, z15.s\0Aeor z4.d, z4.d, z8.d\0Aeor z5.d, z5.d, z9.d\0Aeor z6.d, z6.d, z10.d\0Aeor z7.d, z7.d, z11.d\0Alsl z29.s, z4.s, #12\0Alsl z30.s, z5.s, #12\0Alsl z31.s, z6.s, #12\0Alsr z4.s, z4.s, #20\0Alsr z5.s, z5.s, #20\0Alsr z6.s, z6.s, #20\0Aorr z4.d, z4.d, z29.d\0Aorr z5.d, z5.d, z30.d\0Aorr z6.d, z6.d, z31.d\0Alsl z29.s, z7.s, #12\0Alsr z7.s, z7.s, #20\0Aorr z7.d, z7.d, z29.d\0Aadd z0.s, z0.s, z4.s\0Aadd z1.s, z1.s, z5.s\0Aadd z2.s, z2.s, z6.s\0Aadd z3.s, z3.s, z7.s\0Aeor z12.d, z12.d, z0.d\0Aeor z13.d, z13.d, z1.d\0Aeor z14.d, z14.d, z2.d\0Aeor z15.d, z15.d, z3.d\0Alsl z29.s, z12.s, #8\0Alsl z30.s, z13.s, #8\0Alsl z31.s, z14.s, #8\0Alsr z12.s, z12.s, #24\0Alsr z13.s, z13.s, #24\0Alsr z14.s, z14.s, #24\0Aorr z12.d, z12.d, z29.d\0Aorr z13.d, z13.d, z30.d\0Aorr z14.d, z14.d, z31.d\0Alsl z29.s, z15.s, #8\0Alsr z15.s, z15.s, #24\0Aorr z15.d, z15.d, z29.d\0Aadd z8.s, z8.s, z12.s\0Aadd z9.s, z9.s, z13.s\0Aadd z10.s, z10.s, z14.s\0Aadd z11.s, z11.s, z15.s\0Aeor z4.d, z4.d, z8.d\0Aeor z5.d, z5.d, z9.d\0Aeor z6.d, z6.d, z10.d\0Aeor z7.d, z7.d, z11.d\0Alsl z29.s, z4.s, #7\0Alsl z30.s, z5.s, #7\0Alsl z31.s, z6.s, #7\0Alsr z4.s, z4.s, #25\0Alsr z5.s, z5.s, #25\0Alsr z6.s, z6.s, #25\0Aorr z4.d, z4.d, z29.d\0Aorr z5.d, z5.d, z30.d\0Aorr z6.d, z6.d, z31.d\0Alsl z29.s, z7.s, #7\0Alsr z7.s, z7.s, #25\0Aorr z7.d, z7.d, z29.d\0Aadd z0.s, z0.s, z5.s\0Aadd z1.s, z1.s, z6.s\0Aadd z2.s, z2.s, z7.s\0Aadd z3.s, z3.s, z4.s\0Aeor z15.d, z15.d, z0.d\0Aeor z12.d, z12.d, z1.d\0Aeor z13.d, z13.d, z2.d\0Aeor z14.d, z14.d, z3.d\0Arevh z15.s, p0/m, z15.s\0Arevh z12.s, p0/m, z12.s\0Arevh z13.s, p0/m, z13.s\0Arevh z14.s, p0/m, z14.s\0Aadd z10.s, z10.s, z15.s\0Aadd z11.s, z11.s, z12.s\0Aadd z8.s, z8.s, z13.s\0Aadd z9.s, z9.s, z14.s\0Aeor z5.d, z5.d, z10.d\0Aeor z6.d, z6.d, z11.d\0Aeor z7.d, z7.d, z8.d\0Aeor z4.d, z4.d, z9.d\0Alsl z29.s, z5.s, #12\0Alsl z30.s, z6.s, #12\0Alsl z31.s, z7.s, #12\0Alsr z5.s, z5.s, #20\0Alsr z6.s, z6.s, #20\0Alsr z7.s, z7.s, #20\0Aorr z5.d, z5.d, z29.d\0Aorr z6.d, z6.d, z30.d\0Aorr z7.d, z7.d, z31.d\0Alsl z29.s, z4.s, #12\0Alsr z4.s, z4.s, #20\0Aorr z4.d, z4.d, z29.d\0Aadd z0.s, z0.s, z5.s\0Aadd z1.s, z1.s, z6.s\0Aadd z2.s, z2.s, z7.s\0Aadd z3.s, z3.s, z4.s\0Aeor z15.d, z15.d, z0.d\0Aeor z12.d, z12.d, z1.d\0Aeor z13.d, z13.d, z2.d\0Aeor z14.d, z14.d, z3.d\0Alsl z29.s, z15.s, #8\0Alsl z30.s, z12.s, #8\0Alsl z31.s, z13.s, #8\0Alsr z15.s, z15.s, #24\0Alsr z12.s, z12.s, #24\0Alsr z13.s, z13.s, #24\0Aorr z15.d, z15.d, z29.d\0Aorr z12.d, z12.d, z30.d\0Aorr z13.d, z13.d, z31.d\0Alsl z29.s, z14.s, #8\0Alsr z14.s, z14.s, #24\0Aorr z14.d, z14.d, z29.d\0Aadd z10.s, z10.s, z15.s\0Aadd z11.s, z11.s, z12.s\0Aadd z8.s, z8.s, z13.s\0Aadd z9.s, z9.s, z14.s\0Aeor z5.d, z5.d, z10.d\0Aeor z6.d, z6.d, z11.d\0Aeor z7.d, z7.d, z8.d\0Aeor z4.d, z4.d, z9.d\0Alsl z29.s, z5.s, #7\0Alsl z30.s, z6.s, #7\0Alsl z31.s, z7.s, #7\0Alsr z5.s, z5.s, #25\0Alsr z6.s, z6.s, #25\0Alsr z7.s, z7.s, #25\0Aorr z5.d, z5.d, z29.d\0Aorr z6.d, z6.d, z30.d\0Aorr z7.d, z7.d, z31.d\0Alsl z29.s, z4.s, #7\0Alsr z4.s, z4.s, #25\0Aorr z4.d, z4.d, z29.d\0Asubs x14, x14, #1\0Ab.ne 2b\0Amov w14, #0x7865\0Amovk w14, #0x6170, lsl #16\0Adup z29.s, w14\0Aadd z0.s, z0.s, z29.s\0Amov w14, #0x646e\0Amovk w14, #0x3320, lsl #16\0Adup z30.s, w14\0Aadd z1.s, z1.s, z30.s\0Amov w14, #0x2d32\0Amovk w14, #0x7962, lsl #16\0Adup z31.s, w14\0Aadd z2.s, z2.s, z31.s\0Amov w14, #0x6574\0Amovk w14, #0x6b20, lsl #16\0Adup z29.s, w14\0Aadd z3.s, z3.s, z29.s\0Aadd z4.s, z4.s, z16.s\0Aadd z5.s, z5.s, z17.s\0Aadd z6.s, z6.s, z18.s\0Aadd z7.s, z7.s, z19.s\0Aadd z8.s, z8.s, z20.s\0Aadd z9.s, z9.s, z21.s\0Aadd z10.s, z10.s, z22.s\0Aadd z11.s, z11.s, z23.s\0Aadd z12.s, z12.s, z27.s\0Aadd z13.s, z13.s, z24.s\0Aadd z14.s, z14.s, z25.s\0Aadd z15.s, z15.s, z26.s\0Amov x7, sp\0Ast4w {z0.s, z1.s, z2.s, z3.s}, p0, [x7]\0Aadd x7, x7, x9, lsl #4\0Ast4w {z4.s, z5.s, z6.s, z7.s}, p0, [x7]\0Aadd x7, x7, x9, lsl #4\0Ast4w {z8.s, z9.s, z10.s, z11.s}, p0, [x7]\0Aadd x7, x7, x9, lsl #4\0Ast4w {z12.s, z13.s, z14.s, z15.s}, p0, [x7]\0Amov x14, #0\0Alsl x8, x9, #4\0A4:\0Aadd x7, sp, x14, lsl #4\0Aldp x5, x6, [x7]\0Aldp x3, x4, [x12]\0Aeor x3, x3, x5\0Aeor x4, x4, x6\0Astp x3, x4, [x12]\0Aadd x7, x7, x8\0Aldp x5, x6, [x7]\0Aldp x3, x4, [x12, #16]\0Aeor x3, x3, x5\0Aeor x4, x4, x6\0Astp x3, x4, [x12, #16]\0Aadd x7, x7, x8\0Aldp x5, x6, [x7]\0Aldp x3, x4, [x12, #32]\0Aeor x3, x3, x5\0Aeor x4, x4, x6\0Astp x3, x4, [x12, #32]\0Aadd x7, x7, x8\0Aldp x5, x6, [x7]\0Aldp x3, x4, [x12, #48]\0Aeor x3, x3, x5\0Aeor x4, x4, x6\0Astp x3, x4, [x12, #48]\0Aadd x12, x12, #64\0Aadd x14, x14, #1\0Acmp x14, x9\0Ab.lo 4b\0Aadd x11, x11, x9\0Asub x13, x13, x10\0Aadd x15, x15, x10\0Ab 1b\0A8:\0Aadd sp, sp, #1024\0Amov $0, x15\0Ab 10f\0A9:\0Amov $0, #0\0A10:\0Asmstop sm", "=&r,r,r,r,r,r,~{x3},~{x4},~{x5},~{x6},~{x7},~{x8},~{x9},~{x10},~{x11},~{x12},~{x13},~{x14},~{x15},~{v0},~{v1},~{v2},~{v3},~{v4},~{v5},~{v6},~{v7},~{v8},~{v9},~{v10},~{v11},~{v12},~{v13},~{v14},~{v15},~{v16},~{v17},~{v18},~{v19},~{v20},~{v21},~{v22},~{v23},~{v24},~{v25},~{v26},~{v27},~{v28},~{v29},~{v30},~{v31},~{p0},~{p1},~{p2},~{p3},~{p4},~{p5},~{p6},~{p7},~{p8},~{p9},~{p10},~{p11},~{p12},~{p13},~{p14},~{p15},~{cc},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3, i64 %c64)
+    ret i64 %done
+  } when arch aarch64 when Available ArmSme when not (Available ArmSme2)
+  unsafe llvm {
+    %small = icmp ult i64 %3, 256
+    br i1 %small, label %ret0, label %go
+  ret0:
+    ret i64 0
+  go:
+    %c64 = zext i32 %4 to i64
+    %done = call i64 asm sideeffect ".arch_extension sve\0Acntw x9\0Acmp x9, #16\0Ab.hi 9f\0Alsl x10, x9, #6\0Acmp $4, x10\0Ab.lo 9f\0Asub sp, sp, #1024\0Aptrue p0.s\0Aindex z28.s, #0, #1\0Amov x11, $5\0Amov x12, $3\0Amov x13, $4\0Amov x15, #0\0Ald1rw {z16.s}, p0/z, [$1, #0]\0Ald1rw {z17.s}, p0/z, [$1, #4]\0Ald1rw {z18.s}, p0/z, [$1, #8]\0Ald1rw {z19.s}, p0/z, [$1, #12]\0Ald1rw {z20.s}, p0/z, [$1, #16]\0Ald1rw {z21.s}, p0/z, [$1, #20]\0Ald1rw {z22.s}, p0/z, [$1, #24]\0Ald1rw {z23.s}, p0/z, [$1, #28]\0Ald1rw {z24.s}, p0/z, [$2, #0]\0Ald1rw {z25.s}, p0/z, [$2, #4]\0Ald1rw {z26.s}, p0/z, [$2, #8]\0A1:\0Acmp x13, x10\0Ab.lo 8f\0Amov w14, #0x7865\0Amovk w14, #0x6170, lsl #16\0Adup z0.s, w14\0Amov w14, #0x646e\0Amovk w14, #0x3320, lsl #16\0Adup z1.s, w14\0Amov w14, #0x2d32\0Amovk w14, #0x7962, lsl #16\0Adup z2.s, w14\0Amov w14, #0x6574\0Amovk w14, #0x6b20, lsl #16\0Adup z3.s, w14\0Amov z4.d, z16.d\0Amov z5.d, z17.d\0Amov z6.d, z18.d\0Amov z7.d, z19.d\0Amov z8.d, z20.d\0Amov z9.d, z21.d\0Amov z10.d, z22.d\0Amov z11.d, z23.d\0Adup z27.s, w11\0Aadd z27.s, z27.s, z28.s\0Amov z12.d, z27.d\0Amov z13.d, z24.d\0Amov z14.d, z25.d\0Amov z15.d, z26.d\0Amov x14, #10\0A2:\0Aadd z0.s, z0.s, z4.s\0Aadd z1.s, z1.s, z5.s\0Aadd z2.s, z2.s, z6.s\0Aadd z3.s, z3.s, z7.s\0Aeor z12.d, z12.d, z0.d\0Aeor z13.d, z13.d, z1.d\0Aeor z14.d, z14.d, z2.d\0Aeor z15.d, z15.d, z3.d\0Arevh z12.s, p0/m, z12.s\0Arevh z13.s, p0/m, z13.s\0Arevh z14.s, p0/m, z14.s\0Arevh z15.s, p0/m, z15.s\0Aadd z8.s, z8.s, z12.s\0Aadd z9.s, z9.s, z13.s\0Aadd z10.s, z10.s, z14.s\0Aadd z11.s, z11.s, z15.s\0Aeor z4.d, z4.d, z8.d\0Aeor z5.d, z5.d, z9.d\0Aeor z6.d, z6.d, z10.d\0Aeor z7.d, z7.d, z11.d\0Alsl z29.s, z4.s, #12\0Alsl z30.s, z5.s, #12\0Alsl z31.s, z6.s, #12\0Alsr z4.s, z4.s, #20\0Alsr z5.s, z5.s, #20\0Alsr z6.s, z6.s, #20\0Aorr z4.d, z4.d, z29.d\0Aorr z5.d, z5.d, z30.d\0Aorr z6.d, z6.d, z31.d\0Alsl z29.s, z7.s, #12\0Alsr z7.s, z7.s, #20\0Aorr z7.d, z7.d, z29.d\0Aadd z0.s, z0.s, z4.s\0Aadd z1.s, z1.s, z5.s\0Aadd z2.s, z2.s, z6.s\0Aadd z3.s, z3.s, z7.s\0Aeor z12.d, z12.d, z0.d\0Aeor z13.d, z13.d, z1.d\0Aeor z14.d, z14.d, z2.d\0Aeor z15.d, z15.d, z3.d\0Alsl z29.s, z12.s, #8\0Alsl z30.s, z13.s, #8\0Alsl z31.s, z14.s, #8\0Alsr z12.s, z12.s, #24\0Alsr z13.s, z13.s, #24\0Alsr z14.s, z14.s, #24\0Aorr z12.d, z12.d, z29.d\0Aorr z13.d, z13.d, z30.d\0Aorr z14.d, z14.d, z31.d\0Alsl z29.s, z15.s, #8\0Alsr z15.s, z15.s, #24\0Aorr z15.d, z15.d, z29.d\0Aadd z8.s, z8.s, z12.s\0Aadd z9.s, z9.s, z13.s\0Aadd z10.s, z10.s, z14.s\0Aadd z11.s, z11.s, z15.s\0Aeor z4.d, z4.d, z8.d\0Aeor z5.d, z5.d, z9.d\0Aeor z6.d, z6.d, z10.d\0Aeor z7.d, z7.d, z11.d\0Alsl z29.s, z4.s, #7\0Alsl z30.s, z5.s, #7\0Alsl z31.s, z6.s, #7\0Alsr z4.s, z4.s, #25\0Alsr z5.s, z5.s, #25\0Alsr z6.s, z6.s, #25\0Aorr z4.d, z4.d, z29.d\0Aorr z5.d, z5.d, z30.d\0Aorr z6.d, z6.d, z31.d\0Alsl z29.s, z7.s, #7\0Alsr z7.s, z7.s, #25\0Aorr z7.d, z7.d, z29.d\0Aadd z0.s, z0.s, z5.s\0Aadd z1.s, z1.s, z6.s\0Aadd z2.s, z2.s, z7.s\0Aadd z3.s, z3.s, z4.s\0Aeor z15.d, z15.d, z0.d\0Aeor z12.d, z12.d, z1.d\0Aeor z13.d, z13.d, z2.d\0Aeor z14.d, z14.d, z3.d\0Arevh z15.s, p0/m, z15.s\0Arevh z12.s, p0/m, z12.s\0Arevh z13.s, p0/m, z13.s\0Arevh z14.s, p0/m, z14.s\0Aadd z10.s, z10.s, z15.s\0Aadd z11.s, z11.s, z12.s\0Aadd z8.s, z8.s, z13.s\0Aadd z9.s, z9.s, z14.s\0Aeor z5.d, z5.d, z10.d\0Aeor z6.d, z6.d, z11.d\0Aeor z7.d, z7.d, z8.d\0Aeor z4.d, z4.d, z9.d\0Alsl z29.s, z5.s, #12\0Alsl z30.s, z6.s, #12\0Alsl z31.s, z7.s, #12\0Alsr z5.s, z5.s, #20\0Alsr z6.s, z6.s, #20\0Alsr z7.s, z7.s, #20\0Aorr z5.d, z5.d, z29.d\0Aorr z6.d, z6.d, z30.d\0Aorr z7.d, z7.d, z31.d\0Alsl z29.s, z4.s, #12\0Alsr z4.s, z4.s, #20\0Aorr z4.d, z4.d, z29.d\0Aadd z0.s, z0.s, z5.s\0Aadd z1.s, z1.s, z6.s\0Aadd z2.s, z2.s, z7.s\0Aadd z3.s, z3.s, z4.s\0Aeor z15.d, z15.d, z0.d\0Aeor z12.d, z12.d, z1.d\0Aeor z13.d, z13.d, z2.d\0Aeor z14.d, z14.d, z3.d\0Alsl z29.s, z15.s, #8\0Alsl z30.s, z12.s, #8\0Alsl z31.s, z13.s, #8\0Alsr z15.s, z15.s, #24\0Alsr z12.s, z12.s, #24\0Alsr z13.s, z13.s, #24\0Aorr z15.d, z15.d, z29.d\0Aorr z12.d, z12.d, z30.d\0Aorr z13.d, z13.d, z31.d\0Alsl z29.s, z14.s, #8\0Alsr z14.s, z14.s, #24\0Aorr z14.d, z14.d, z29.d\0Aadd z10.s, z10.s, z15.s\0Aadd z11.s, z11.s, z12.s\0Aadd z8.s, z8.s, z13.s\0Aadd z9.s, z9.s, z14.s\0Aeor z5.d, z5.d, z10.d\0Aeor z6.d, z6.d, z11.d\0Aeor z7.d, z7.d, z8.d\0Aeor z4.d, z4.d, z9.d\0Alsl z29.s, z5.s, #7\0Alsl z30.s, z6.s, #7\0Alsl z31.s, z7.s, #7\0Alsr z5.s, z5.s, #25\0Alsr z6.s, z6.s, #25\0Alsr z7.s, z7.s, #25\0Aorr z5.d, z5.d, z29.d\0Aorr z6.d, z6.d, z30.d\0Aorr z7.d, z7.d, z31.d\0Alsl z29.s, z4.s, #7\0Alsr z4.s, z4.s, #25\0Aorr z4.d, z4.d, z29.d\0Asubs x14, x14, #1\0Ab.ne 2b\0Amov w14, #0x7865\0Amovk w14, #0x6170, lsl #16\0Adup z29.s, w14\0Aadd z0.s, z0.s, z29.s\0Amov w14, #0x646e\0Amovk w14, #0x3320, lsl #16\0Adup z30.s, w14\0Aadd z1.s, z1.s, z30.s\0Amov w14, #0x2d32\0Amovk w14, #0x7962, lsl #16\0Adup z31.s, w14\0Aadd z2.s, z2.s, z31.s\0Amov w14, #0x6574\0Amovk w14, #0x6b20, lsl #16\0Adup z29.s, w14\0Aadd z3.s, z3.s, z29.s\0Aadd z4.s, z4.s, z16.s\0Aadd z5.s, z5.s, z17.s\0Aadd z6.s, z6.s, z18.s\0Aadd z7.s, z7.s, z19.s\0Aadd z8.s, z8.s, z20.s\0Aadd z9.s, z9.s, z21.s\0Aadd z10.s, z10.s, z22.s\0Aadd z11.s, z11.s, z23.s\0Aadd z12.s, z12.s, z27.s\0Aadd z13.s, z13.s, z24.s\0Aadd z14.s, z14.s, z25.s\0Aadd z15.s, z15.s, z26.s\0Amov x7, sp\0Ast4w {z0.s, z1.s, z2.s, z3.s}, p0, [x7]\0Aadd x7, x7, x9, lsl #4\0Ast4w {z4.s, z5.s, z6.s, z7.s}, p0, [x7]\0Aadd x7, x7, x9, lsl #4\0Ast4w {z8.s, z9.s, z10.s, z11.s}, p0, [x7]\0Aadd x7, x7, x9, lsl #4\0Ast4w {z12.s, z13.s, z14.s, z15.s}, p0, [x7]\0Amov x14, #0\0Alsl x8, x9, #4\0A4:\0Aadd x7, sp, x14, lsl #4\0Aldp x5, x6, [x7]\0Aldp x3, x4, [x12]\0Aeor x3, x3, x5\0Aeor x4, x4, x6\0Astp x3, x4, [x12]\0Aadd x7, x7, x8\0Aldp x5, x6, [x7]\0Aldp x3, x4, [x12, #16]\0Aeor x3, x3, x5\0Aeor x4, x4, x6\0Astp x3, x4, [x12, #16]\0Aadd x7, x7, x8\0Aldp x5, x6, [x7]\0Aldp x3, x4, [x12, #32]\0Aeor x3, x3, x5\0Aeor x4, x4, x6\0Astp x3, x4, [x12, #32]\0Aadd x7, x7, x8\0Aldp x5, x6, [x7]\0Aldp x3, x4, [x12, #48]\0Aeor x3, x3, x5\0Aeor x4, x4, x6\0Astp x3, x4, [x12, #48]\0Aadd x12, x12, #64\0Aadd x14, x14, #1\0Acmp x14, x9\0Ab.lo 4b\0Aadd x11, x11, x9\0Asub x13, x13, x10\0Aadd x15, x15, x10\0Ab 1b\0A8:\0Aadd sp, sp, #1024\0Amov $0, x15\0Ab 10f\0A9:\0Amov $0, #0\0A10:", "=&r,r,r,r,r,r,~{x3},~{x4},~{x5},~{x6},~{x7},~{x8},~{x9},~{x10},~{x11},~{x12},~{x13},~{x14},~{x15},~{v0},~{v1},~{v2},~{v3},~{v4},~{v5},~{v6},~{v7},~{v8},~{v9},~{v10},~{v11},~{v12},~{v13},~{v14},~{v15},~{v16},~{v17},~{v18},~{v19},~{v20},~{v21},~{v22},~{v23},~{v24},~{v25},~{v26},~{v27},~{v28},~{v29},~{v30},~{v31},~{p0},~{p1},~{p2},~{p3},~{p4},~{p5},~{p6},~{p7},~{p8},~{p9},~{p10},~{p11},~{p12},~{p13},~{p14},~{p15},~{cc},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3, i64 %c64)
+    ret i64 %done
+  } when arch aarch64 when Available ArmSve when not (Available ArmSme) when not (Available ArmSme2)
+  unsafe llvm {
+    %small = icmp ult i64 %3, 1024
+    br i1 %small, label %ret0, label %go
+  ret0:
+    ret i64 0
+  go:
+    %done = call i64 asm sideeffect "subq $$1024, %rsp\0Amovq $$0, %r8\0Amovl $5, %r9d\0Avpbroadcastd ($1), %zmm16\0Avpbroadcastd 4($1), %zmm17\0Avpbroadcastd 8($1), %zmm18\0Avpbroadcastd 12($1), %zmm19\0Avpbroadcastd 16($1), %zmm20\0Avpbroadcastd 20($1), %zmm21\0Avpbroadcastd 24($1), %zmm22\0Avpbroadcastd 28($1), %zmm23\0Avpbroadcastd ($2), %zmm24\0Avpbroadcastd 4($2), %zmm25\0Avpbroadcastd 8($2), %zmm26\0Amovl $$0x61707865, %eax\0Avpbroadcastd %eax, %zmm28\0Amovl $$0x3320646e, %eax\0Avpbroadcastd %eax, %zmm29\0Amovl $$0x79622d32, %eax\0Avpbroadcastd %eax, %zmm30\0Amovl $$0x6b206574, %eax\0Avpbroadcastd %eax, %zmm31\0A1:\0Aleaq 1024(%r8), %r10\0Acmpq $4, %r10\0Aja 9f\0Avmovdqa32 %zmm28, %zmm0\0Avmovdqa32 %zmm29, %zmm1\0Avmovdqa32 %zmm30, %zmm2\0Avmovdqa32 %zmm31, %zmm3\0Avmovdqa32 %zmm16, %zmm4\0Avmovdqa32 %zmm17, %zmm5\0Avmovdqa32 %zmm18, %zmm6\0Avmovdqa32 %zmm19, %zmm7\0Avmovdqa32 %zmm20, %zmm8\0Avmovdqa32 %zmm21, %zmm9\0Avmovdqa32 %zmm22, %zmm10\0Avmovdqa32 %zmm23, %zmm11\0Axorq %rcx, %rcx\0A2:\0Aleal (%r9d,%ecx,1), %eax\0Amovl %eax, (%rsp,%rcx,4)\0Aincq %rcx\0Acmpq $$16, %rcx\0Ajb 2b\0Avmovdqu32 (%rsp), %zmm27\0Avmovdqa32 %zmm27, %zmm12\0Avmovdqa32 %zmm24, %zmm13\0Avmovdqa32 %zmm25, %zmm14\0Avmovdqa32 %zmm26, %zmm15\0Amovq $$10, %rcx\0A3:\0Avpaddd %zmm4, %zmm0, %zmm0\0Avpxord %zmm0, %zmm12, %zmm12\0Avprold $$16, %zmm12, %zmm12\0Avpaddd %zmm5, %zmm1, %zmm1\0Avpxord %zmm1, %zmm13, %zmm13\0Avprold $$16, %zmm13, %zmm13\0Avpaddd %zmm6, %zmm2, %zmm2\0Avpxord %zmm2, %zmm14, %zmm14\0Avprold $$16, %zmm14, %zmm14\0Avpaddd %zmm7, %zmm3, %zmm3\0Avpxord %zmm3, %zmm15, %zmm15\0Avprold $$16, %zmm15, %zmm15\0Avpaddd %zmm12, %zmm8, %zmm8\0Avpxord %zmm8, %zmm4, %zmm4\0Avprold $$12, %zmm4, %zmm4\0Avpaddd %zmm13, %zmm9, %zmm9\0Avpxord %zmm9, %zmm5, %zmm5\0Avprold $$12, %zmm5, %zmm5\0Avpaddd %zmm14, %zmm10, %zmm10\0Avpxord %zmm10, %zmm6, %zmm6\0Avprold $$12, %zmm6, %zmm6\0Avpaddd %zmm15, %zmm11, %zmm11\0Avpxord %zmm11, %zmm7, %zmm7\0Avprold $$12, %zmm7, %zmm7\0Avpaddd %zmm4, %zmm0, %zmm0\0Avpxord %zmm0, %zmm12, %zmm12\0Avprold $$8, %zmm12, %zmm12\0Avpaddd %zmm5, %zmm1, %zmm1\0Avpxord %zmm1, %zmm13, %zmm13\0Avprold $$8, %zmm13, %zmm13\0Avpaddd %zmm6, %zmm2, %zmm2\0Avpxord %zmm2, %zmm14, %zmm14\0Avprold $$8, %zmm14, %zmm14\0Avpaddd %zmm7, %zmm3, %zmm3\0Avpxord %zmm3, %zmm15, %zmm15\0Avprold $$8, %zmm15, %zmm15\0Avpaddd %zmm12, %zmm8, %zmm8\0Avpxord %zmm8, %zmm4, %zmm4\0Avprold $$7, %zmm4, %zmm4\0Avpaddd %zmm13, %zmm9, %zmm9\0Avpxord %zmm9, %zmm5, %zmm5\0Avprold $$7, %zmm5, %zmm5\0Avpaddd %zmm14, %zmm10, %zmm10\0Avpxord %zmm10, %zmm6, %zmm6\0Avprold $$7, %zmm6, %zmm6\0Avpaddd %zmm15, %zmm11, %zmm11\0Avpxord %zmm11, %zmm7, %zmm7\0Avprold $$7, %zmm7, %zmm7\0Avpaddd %zmm5, %zmm0, %zmm0\0Avpxord %zmm0, %zmm15, %zmm15\0Avprold $$16, %zmm15, %zmm15\0Avpaddd %zmm6, %zmm1, %zmm1\0Avpxord %zmm1, %zmm12, %zmm12\0Avprold $$16, %zmm12, %zmm12\0Avpaddd %zmm7, %zmm2, %zmm2\0Avpxord %zmm2, %zmm13, %zmm13\0Avprold $$16, %zmm13, %zmm13\0Avpaddd %zmm4, %zmm3, %zmm3\0Avpxord %zmm3, %zmm14, %zmm14\0Avprold $$16, %zmm14, %zmm14\0Avpaddd %zmm15, %zmm10, %zmm10\0Avpxord %zmm10, %zmm5, %zmm5\0Avprold $$12, %zmm5, %zmm5\0Avpaddd %zmm12, %zmm11, %zmm11\0Avpxord %zmm11, %zmm6, %zmm6\0Avprold $$12, %zmm6, %zmm6\0Avpaddd %zmm13, %zmm8, %zmm8\0Avpxord %zmm8, %zmm7, %zmm7\0Avprold $$12, %zmm7, %zmm7\0Avpaddd %zmm14, %zmm9, %zmm9\0Avpxord %zmm9, %zmm4, %zmm4\0Avprold $$12, %zmm4, %zmm4\0Avpaddd %zmm5, %zmm0, %zmm0\0Avpxord %zmm0, %zmm15, %zmm15\0Avprold $$8, %zmm15, %zmm15\0Avpaddd %zmm6, %zmm1, %zmm1\0Avpxord %zmm1, %zmm12, %zmm12\0Avprold $$8, %zmm12, %zmm12\0Avpaddd %zmm7, %zmm2, %zmm2\0Avpxord %zmm2, %zmm13, %zmm13\0Avprold $$8, %zmm13, %zmm13\0Avpaddd %zmm4, %zmm3, %zmm3\0Avpxord %zmm3, %zmm14, %zmm14\0Avprold $$8, %zmm14, %zmm14\0Avpaddd %zmm15, %zmm10, %zmm10\0Avpxord %zmm10, %zmm5, %zmm5\0Avprold $$7, %zmm5, %zmm5\0Avpaddd %zmm12, %zmm11, %zmm11\0Avpxord %zmm11, %zmm6, %zmm6\0Avprold $$7, %zmm6, %zmm6\0Avpaddd %zmm13, %zmm8, %zmm8\0Avpxord %zmm8, %zmm7, %zmm7\0Avprold $$7, %zmm7, %zmm7\0Avpaddd %zmm14, %zmm9, %zmm9\0Avpxord %zmm9, %zmm4, %zmm4\0Avprold $$7, %zmm4, %zmm4\0Adecq %rcx\0Ajnz 3b\0Avpaddd %zmm28, %zmm0, %zmm0\0Avpaddd %zmm29, %zmm1, %zmm1\0Avpaddd %zmm30, %zmm2, %zmm2\0Avpaddd %zmm31, %zmm3, %zmm3\0Avpaddd %zmm16, %zmm4, %zmm4\0Avpaddd %zmm17, %zmm5, %zmm5\0Avpaddd %zmm18, %zmm6, %zmm6\0Avpaddd %zmm19, %zmm7, %zmm7\0Avpaddd %zmm20, %zmm8, %zmm8\0Avpaddd %zmm21, %zmm9, %zmm9\0Avpaddd %zmm22, %zmm10, %zmm10\0Avpaddd %zmm23, %zmm11, %zmm11\0Avpaddd %zmm27, %zmm12, %zmm12\0Avpaddd %zmm24, %zmm13, %zmm13\0Avpaddd %zmm25, %zmm14, %zmm14\0Avpaddd %zmm26, %zmm15, %zmm15\0Avmovdqu32 %zmm0, 0(%rsp)\0Avmovdqu32 %zmm1, 64(%rsp)\0Avmovdqu32 %zmm2, 128(%rsp)\0Avmovdqu32 %zmm3, 192(%rsp)\0Avmovdqu32 %zmm4, 256(%rsp)\0Avmovdqu32 %zmm5, 320(%rsp)\0Avmovdqu32 %zmm6, 384(%rsp)\0Avmovdqu32 %zmm7, 448(%rsp)\0Avmovdqu32 %zmm8, 512(%rsp)\0Avmovdqu32 %zmm9, 576(%rsp)\0Avmovdqu32 %zmm10, 640(%rsp)\0Avmovdqu32 %zmm11, 704(%rsp)\0Avmovdqu32 %zmm12, 768(%rsp)\0Avmovdqu32 %zmm13, 832(%rsp)\0Avmovdqu32 %zmm14, 896(%rsp)\0Avmovdqu32 %zmm15, 960(%rsp)\0Axorq %rcx, %rcx\0A4:\0Aleaq ($3,%r8), %r11\0Amovq %rcx, %rax\0Ashlq $$6, %rax\0Aaddq %rax, %r11\0Axorq %rdx, %rdx\0A5:\0Amovq %rdx, %rax\0Ashlq $$6, %rax\0Aleaq (%rax,%rcx,4), %rax\0Amovl (%rsp,%rax,1), %r10d\0Axorl %r10d, (%r11,%rdx,4)\0Aincq %rdx\0Acmpq $$16, %rdx\0Ajb 5b\0Aincq %rcx\0Acmpq $$16, %rcx\0Ajb 4b\0Aaddq $$1024, %r8\0Aaddl $$16, %r9d\0Ajmp 1b\0A9:\0Amovq %r8, $0\0Aaddq $$1024, %rsp\0Avzeroupper", "=&r,r,r,r,r,r,~{rax},~{rcx},~{rdx},~{r8},~{r9},~{r10},~{r11},~{zmm0},~{zmm1},~{zmm2},~{zmm3},~{zmm4},~{zmm5},~{zmm6},~{zmm7},~{zmm8},~{zmm9},~{zmm10},~{zmm11},~{zmm12},~{zmm13},~{zmm14},~{zmm15},~{zmm16},~{zmm17},~{zmm18},~{zmm19},~{zmm20},~{zmm21},~{zmm22},~{zmm23},~{zmm24},~{zmm25},~{zmm26},~{zmm27},~{zmm28},~{zmm29},~{zmm30},~{zmm31},~{cc},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3, i32 %4)
+    ret i64 %done
+  } when arch x86_64 when Available Avx512F
+  unsafe llvm {
+    %small = icmp ult i64 %3, 512
+    br i1 %small, label %ret0, label %go
+  ret0:
+    ret i64 0
+  go:
+    %done = call i64 asm sideeffect "subq $$1024, %rsp\0Amovq $$0, %r8\0Amovl $5, %r9d\0Amovl $$0x61707865, %eax\0Avmovd %eax, %xmm0\0Avpbroadcastd %xmm0, %ymm0\0Avmovdqu %ymm0, 0(%rsp)\0Amovl $$0x3320646e, %eax\0Avmovd %eax, %xmm0\0Avpbroadcastd %xmm0, %ymm0\0Avmovdqu %ymm0, 32(%rsp)\0Amovl $$0x79622d32, %eax\0Avmovd %eax, %xmm0\0Avpbroadcastd %xmm0, %ymm0\0Avmovdqu %ymm0, 64(%rsp)\0Amovl $$0x6b206574, %eax\0Avmovd %eax, %xmm0\0Avpbroadcastd %xmm0, %ymm0\0Avmovdqu %ymm0, 96(%rsp)\0Avpbroadcastd 0($1), %ymm0\0Avmovdqu %ymm0, 128(%rsp)\0Avpbroadcastd 4($1), %ymm0\0Avmovdqu %ymm0, 160(%rsp)\0Avpbroadcastd 8($1), %ymm0\0Avmovdqu %ymm0, 192(%rsp)\0Avpbroadcastd 12($1), %ymm0\0Avmovdqu %ymm0, 224(%rsp)\0Avpbroadcastd 16($1), %ymm0\0Avmovdqu %ymm0, 256(%rsp)\0Avpbroadcastd 20($1), %ymm0\0Avmovdqu %ymm0, 288(%rsp)\0Avpbroadcastd 24($1), %ymm0\0Avmovdqu %ymm0, 320(%rsp)\0Avpbroadcastd 28($1), %ymm0\0Avmovdqu %ymm0, 352(%rsp)\0Avpbroadcastd 0($2), %ymm0\0Avmovdqu %ymm0, 416(%rsp)\0Avpbroadcastd 4($2), %ymm0\0Avmovdqu %ymm0, 448(%rsp)\0Avpbroadcastd 8($2), %ymm0\0Avmovdqu %ymm0, 480(%rsp)\0A1:\0Aleaq 512(%r8), %r10\0Acmpq $4, %r10\0Aja 9f\0Axorq %rcx, %rcx\0A2:\0Aleal (%r9d,%ecx,1), %eax\0Amovl %eax, 384(%rsp,%rcx,4)\0Aincq %rcx\0Acmpq $$8, %rcx\0Ajb 2b\0Avmovdqu 0(%rsp), %ymm0\0Avmovdqu 32(%rsp), %ymm1\0Avmovdqu 64(%rsp), %ymm2\0Avmovdqu 96(%rsp), %ymm3\0Avmovdqu 128(%rsp), %ymm4\0Avmovdqu 160(%rsp), %ymm5\0Avmovdqu 192(%rsp), %ymm6\0Avmovdqu 224(%rsp), %ymm7\0Avmovdqu 256(%rsp), %ymm8\0Avmovdqu 288(%rsp), %ymm9\0Avmovdqu 320(%rsp), %ymm10\0Avmovdqu 352(%rsp), %ymm11\0Avmovdqu 384(%rsp), %ymm12\0Avmovdqu 416(%rsp), %ymm13\0Avmovdqu 448(%rsp), %ymm14\0Avmovdqu 480(%rsp), %ymm15\0Avmovdqu %ymm15, 512(%rsp)\0Amovq $$10, %rcx\0A3:\0Avpaddd %ymm4, %ymm0, %ymm0\0Avpxor %ymm0, %ymm12, %ymm12\0Avpslld $$16, %ymm12, %ymm15\0Avpsrld $$16, %ymm12, %ymm12\0Avpor %ymm15, %ymm12, %ymm12\0Avpaddd %ymm12, %ymm8, %ymm8\0Avpxor %ymm8, %ymm4, %ymm4\0Avpslld $$12, %ymm4, %ymm15\0Avpsrld $$20, %ymm4, %ymm4\0Avpor %ymm15, %ymm4, %ymm4\0Avpaddd %ymm4, %ymm0, %ymm0\0Avpxor %ymm0, %ymm12, %ymm12\0Avpslld $$8, %ymm12, %ymm15\0Avpsrld $$24, %ymm12, %ymm12\0Avpor %ymm15, %ymm12, %ymm12\0Avpaddd %ymm12, %ymm8, %ymm8\0Avpxor %ymm8, %ymm4, %ymm4\0Avpslld $$7, %ymm4, %ymm15\0Avpsrld $$25, %ymm4, %ymm4\0Avpor %ymm15, %ymm4, %ymm4\0Avpaddd %ymm5, %ymm1, %ymm1\0Avpxor %ymm1, %ymm13, %ymm13\0Avpslld $$16, %ymm13, %ymm15\0Avpsrld $$16, %ymm13, %ymm13\0Avpor %ymm15, %ymm13, %ymm13\0Avpaddd %ymm13, %ymm9, %ymm9\0Avpxor %ymm9, %ymm5, %ymm5\0Avpslld $$12, %ymm5, %ymm15\0Avpsrld $$20, %ymm5, %ymm5\0Avpor %ymm15, %ymm5, %ymm5\0Avpaddd %ymm5, %ymm1, %ymm1\0Avpxor %ymm1, %ymm13, %ymm13\0Avpslld $$8, %ymm13, %ymm15\0Avpsrld $$24, %ymm13, %ymm13\0Avpor %ymm15, %ymm13, %ymm13\0Avpaddd %ymm13, %ymm9, %ymm9\0Avpxor %ymm9, %ymm5, %ymm5\0Avpslld $$7, %ymm5, %ymm15\0Avpsrld $$25, %ymm5, %ymm5\0Avpor %ymm15, %ymm5, %ymm5\0Avpaddd %ymm6, %ymm2, %ymm2\0Avpxor %ymm2, %ymm14, %ymm14\0Avpslld $$16, %ymm14, %ymm15\0Avpsrld $$16, %ymm14, %ymm14\0Avpor %ymm15, %ymm14, %ymm14\0Avpaddd %ymm14, %ymm10, %ymm10\0Avpxor %ymm10, %ymm6, %ymm6\0Avpslld $$12, %ymm6, %ymm15\0Avpsrld $$20, %ymm6, %ymm6\0Avpor %ymm15, %ymm6, %ymm6\0Avpaddd %ymm6, %ymm2, %ymm2\0Avpxor %ymm2, %ymm14, %ymm14\0Avpslld $$8, %ymm14, %ymm15\0Avpsrld $$24, %ymm14, %ymm14\0Avpor %ymm15, %ymm14, %ymm14\0Avpaddd %ymm14, %ymm10, %ymm10\0Avpxor %ymm10, %ymm6, %ymm6\0Avpslld $$7, %ymm6, %ymm15\0Avpsrld $$25, %ymm6, %ymm6\0Avpor %ymm15, %ymm6, %ymm6\0Avmovdqu %ymm0, 544(%rsp)\0Avmovdqu 512(%rsp), %ymm0\0Avpaddd %ymm7, %ymm3, %ymm3\0Avpxor %ymm3, %ymm0, %ymm0\0Avpslld $$16, %ymm0, %ymm15\0Avpsrld $$16, %ymm0, %ymm0\0Avpor %ymm15, %ymm0, %ymm0\0Avpaddd %ymm0, %ymm11, %ymm11\0Avpxor %ymm11, %ymm7, %ymm7\0Avpslld $$12, %ymm7, %ymm15\0Avpsrld $$20, %ymm7, %ymm7\0Avpor %ymm15, %ymm7, %ymm7\0Avpaddd %ymm7, %ymm3, %ymm3\0Avpxor %ymm3, %ymm0, %ymm0\0Avpslld $$8, %ymm0, %ymm15\0Avpsrld $$24, %ymm0, %ymm0\0Avpor %ymm15, %ymm0, %ymm0\0Avpaddd %ymm0, %ymm11, %ymm11\0Avpxor %ymm11, %ymm7, %ymm7\0Avpslld $$7, %ymm7, %ymm15\0Avpsrld $$25, %ymm7, %ymm7\0Avpor %ymm15, %ymm7, %ymm7\0Avmovdqu %ymm0, 512(%rsp)\0Avmovdqu 544(%rsp), %ymm0\0Avmovdqu %ymm1, 544(%rsp)\0Avmovdqu 512(%rsp), %ymm1\0Avpaddd %ymm5, %ymm0, %ymm0\0Avpxor %ymm0, %ymm1, %ymm1\0Avpslld $$16, %ymm1, %ymm15\0Avpsrld $$16, %ymm1, %ymm1\0Avpor %ymm15, %ymm1, %ymm1\0Avpaddd %ymm1, %ymm10, %ymm10\0Avpxor %ymm10, %ymm5, %ymm5\0Avpslld $$12, %ymm5, %ymm15\0Avpsrld $$20, %ymm5, %ymm5\0Avpor %ymm15, %ymm5, %ymm5\0Avpaddd %ymm5, %ymm0, %ymm0\0Avpxor %ymm0, %ymm1, %ymm1\0Avpslld $$8, %ymm1, %ymm15\0Avpsrld $$24, %ymm1, %ymm1\0Avpor %ymm15, %ymm1, %ymm1\0Avpaddd %ymm1, %ymm10, %ymm10\0Avpxor %ymm10, %ymm5, %ymm5\0Avpslld $$7, %ymm5, %ymm15\0Avpsrld $$25, %ymm5, %ymm5\0Avpor %ymm15, %ymm5, %ymm5\0Avmovdqu %ymm1, 512(%rsp)\0Avmovdqu 544(%rsp), %ymm1\0Avpaddd %ymm6, %ymm1, %ymm1\0Avpxor %ymm1, %ymm12, %ymm12\0Avpslld $$16, %ymm12, %ymm15\0Avpsrld $$16, %ymm12, %ymm12\0Avpor %ymm15, %ymm12, %ymm12\0Avpaddd %ymm12, %ymm11, %ymm11\0Avpxor %ymm11, %ymm6, %ymm6\0Avpslld $$12, %ymm6, %ymm15\0Avpsrld $$20, %ymm6, %ymm6\0Avpor %ymm15, %ymm6, %ymm6\0Avpaddd %ymm6, %ymm1, %ymm1\0Avpxor %ymm1, %ymm12, %ymm12\0Avpslld $$8, %ymm12, %ymm15\0Avpsrld $$24, %ymm12, %ymm12\0Avpor %ymm15, %ymm12, %ymm12\0Avpaddd %ymm12, %ymm11, %ymm11\0Avpxor %ymm11, %ymm6, %ymm6\0Avpslld $$7, %ymm6, %ymm15\0Avpsrld $$25, %ymm6, %ymm6\0Avpor %ymm15, %ymm6, %ymm6\0Avpaddd %ymm7, %ymm2, %ymm2\0Avpxor %ymm2, %ymm13, %ymm13\0Avpslld $$16, %ymm13, %ymm15\0Avpsrld $$16, %ymm13, %ymm13\0Avpor %ymm15, %ymm13, %ymm13\0Avpaddd %ymm13, %ymm8, %ymm8\0Avpxor %ymm8, %ymm7, %ymm7\0Avpslld $$12, %ymm7, %ymm15\0Avpsrld $$20, %ymm7, %ymm7\0Avpor %ymm15, %ymm7, %ymm7\0Avpaddd %ymm7, %ymm2, %ymm2\0Avpxor %ymm2, %ymm13, %ymm13\0Avpslld $$8, %ymm13, %ymm15\0Avpsrld $$24, %ymm13, %ymm13\0Avpor %ymm15, %ymm13, %ymm13\0Avpaddd %ymm13, %ymm8, %ymm8\0Avpxor %ymm8, %ymm7, %ymm7\0Avpslld $$7, %ymm7, %ymm15\0Avpsrld $$25, %ymm7, %ymm7\0Avpor %ymm15, %ymm7, %ymm7\0Avpaddd %ymm4, %ymm3, %ymm3\0Avpxor %ymm3, %ymm14, %ymm14\0Avpslld $$16, %ymm14, %ymm15\0Avpsrld $$16, %ymm14, %ymm14\0Avpor %ymm15, %ymm14, %ymm14\0Avpaddd %ymm14, %ymm9, %ymm9\0Avpxor %ymm9, %ymm4, %ymm4\0Avpslld $$12, %ymm4, %ymm15\0Avpsrld $$20, %ymm4, %ymm4\0Avpor %ymm15, %ymm4, %ymm4\0Avpaddd %ymm4, %ymm3, %ymm3\0Avpxor %ymm3, %ymm14, %ymm14\0Avpslld $$8, %ymm14, %ymm15\0Avpsrld $$24, %ymm14, %ymm14\0Avpor %ymm15, %ymm14, %ymm14\0Avpaddd %ymm14, %ymm9, %ymm9\0Avpxor %ymm9, %ymm4, %ymm4\0Avpslld $$7, %ymm4, %ymm15\0Avpsrld $$25, %ymm4, %ymm4\0Avpor %ymm15, %ymm4, %ymm4\0Adecq %rcx\0Ajnz 3b\0Avmovdqu 512(%rsp), %ymm15\0Avpaddd 480(%rsp), %ymm15, %ymm15\0Avmovdqu %ymm15, 992(%rsp)\0Avpaddd 0(%rsp), %ymm0, %ymm0\0Avmovdqu %ymm0, 512(%rsp)\0Avpaddd 32(%rsp), %ymm1, %ymm1\0Avmovdqu %ymm1, 544(%rsp)\0Avpaddd 64(%rsp), %ymm2, %ymm2\0Avmovdqu %ymm2, 576(%rsp)\0Avpaddd 96(%rsp), %ymm3, %ymm3\0Avmovdqu %ymm3, 608(%rsp)\0Avpaddd 128(%rsp), %ymm4, %ymm4\0Avmovdqu %ymm4, 640(%rsp)\0Avpaddd 160(%rsp), %ymm5, %ymm5\0Avmovdqu %ymm5, 672(%rsp)\0Avpaddd 192(%rsp), %ymm6, %ymm6\0Avmovdqu %ymm6, 704(%rsp)\0Avpaddd 224(%rsp), %ymm7, %ymm7\0Avmovdqu %ymm7, 736(%rsp)\0Avpaddd 256(%rsp), %ymm8, %ymm8\0Avmovdqu %ymm8, 768(%rsp)\0Avpaddd 288(%rsp), %ymm9, %ymm9\0Avmovdqu %ymm9, 800(%rsp)\0Avpaddd 320(%rsp), %ymm10, %ymm10\0Avmovdqu %ymm10, 832(%rsp)\0Avpaddd 352(%rsp), %ymm11, %ymm11\0Avmovdqu %ymm11, 864(%rsp)\0Avpaddd 384(%rsp), %ymm12, %ymm12\0Avmovdqu %ymm12, 896(%rsp)\0Avpaddd 416(%rsp), %ymm13, %ymm13\0Avmovdqu %ymm13, 928(%rsp)\0Avpaddd 448(%rsp), %ymm14, %ymm14\0Avmovdqu %ymm14, 960(%rsp)\0Axorq %rcx, %rcx\0A4:\0Aleaq ($3,%r8), %r11\0Amovq %rcx, %rax\0Ashlq $$6, %rax\0Aaddq %rax, %r11\0Axorq %rdx, %rdx\0A5:\0Amovq %rdx, %rax\0Ashlq $$5, %rax\0Aleaq 512(%rax,%rcx,4), %rax\0Amovl (%rsp,%rax,1), %r10d\0Axorl %r10d, (%r11,%rdx,4)\0Aincq %rdx\0Acmpq $$16, %rdx\0Ajb 5b\0Aincq %rcx\0Acmpq $$8, %rcx\0Ajb 4b\0Aaddq $$512, %r8\0Aaddl $$8, %r9d\0Ajmp 1b\0A9:\0Amovq %r8, $0\0Aaddq $$1024, %rsp\0Avzeroupper", "=&r,r,r,r,r,r,~{rax},~{rcx},~{rdx},~{r8},~{r9},~{r10},~{r11},~{ymm0},~{ymm1},~{ymm2},~{ymm3},~{ymm4},~{ymm5},~{ymm6},~{ymm7},~{ymm8},~{ymm9},~{ymm10},~{ymm11},~{ymm12},~{ymm13},~{ymm14},~{ymm15},~{cc},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3, i32 %4)
+    ret i64 %done
+  } when arch x86_64 when Available Avx2 when not (Available Avx512F)
+  unsafe llvm {
+    ret i64 0
+  }
+
+#[no-alloc]
+cc-u128-rotl32: U128 -> U32 -> U128
+cc-u128-rotl32 v n = simd-u32x4-rotl v n
+
+#[no-alloc]
+cc-u128-shuf1: U128 -> U128
+cc-u128-shuf1 v =
+  let lo = wide-shr-u128 v 32 in
+  let hi = wide-shl-u128 v 96 in
+  wide-or-u128 lo hi
+
+#[no-alloc]
+cc-u128-shuf2: U128 -> U128
+cc-u128-shuf2 v =
+  let lo = wide-shr-u128 v 64 in
+  let hi = wide-shl-u128 v 64 in
+  wide-or-u128 lo hi
+
+#[no-alloc]
+cc-u128-shuf3: U128 -> U128
+cc-u128-shuf3 v =
+  let lo = wide-shr-u128 v 96 in
+  let hi = wide-shl-u128 v 32 in
+  wide-or-u128 lo hi
+
+#[no-alloc]
+cc-xor-partial-word: I64 -> U64 -> U64 -> U32 -> [MVar] Unit
+cc-xor-partial-word ptr off rem word =
+  if ge-u64 off rem then ()
+  else
+    let p = wrapping-add-i64 ptr (wrapping-u64-to-i64 off) in
+    let b = wide-raw-load-u8 p in
+    let sh = wrapping-shl-u32 (wrapping-u64-to-u32 off) 3 in
+    let wb = wrapping-u32-to-u8 (wrapping-shr-u32 word sh) in
+    let _ = wide-raw-store-u8 p (bit-xor-u8 b wb) in
+    cc-xor-partial-word ptr (wrapping-add-u64 off 1) rem word
+
+#[no-alloc]
+cc-xor-row-partial: I64 -> U64 -> U128 -> [MVar] Unit
+cc-xor-row-partial ptr rem row =
+  if eq-u64 rem 0 then ()
+  else if ge-u64 rem 16 then
+    let v = wide-raw-load-u128 ptr in
+    wide-raw-store-u128 ptr (wide-xor-u128 v row)
+  else
+    let w0 = wrapping-u64-to-u32 (wide-u128-to-u64 row) in
+    let w1 = wrapping-u64-to-u32 (wrapping-shr-u64 (wide-u128-to-u64 row) 32) in
+    let hi = wide-u128-to-u64 (wide-shr-u128 row 64) in
+    let w2 = wrapping-u64-to-u32 hi in
+    let w3 = wrapping-u64-to-u32 (wrapping-shr-u64 hi 32) in
+    let _ = if ge-u64 rem 4 then wide-raw-store-u32 ptr (bit-xor-u32 (wide-raw-load-u32 ptr) w0) else cc-xor-partial-word ptr 0 rem w0 in
+    if le-u64 rem 4 then ()
+    else
+      let r1 = wrapping-sub-u64 rem 4 in
+      let p1 = wrapping-add-i64 ptr 4 in
+      let _ = if ge-u64 r1 4 then wide-raw-store-u32 p1 (bit-xor-u32 (wide-raw-load-u32 p1) w1) else cc-xor-partial-word p1 0 r1 w1 in
+      if le-u64 r1 4 then ()
+      else
+        let r2 = wrapping-sub-u64 r1 4 in
+        let p2 = wrapping-add-i64 ptr 8 in
+        let _ = if ge-u64 r2 4 then wide-raw-store-u32 p2 (bit-xor-u32 (wide-raw-load-u32 p2) w2) else cc-xor-partial-word p2 0 r2 w2 in
+        if le-u64 r2 4 then ()
+        else
+          let r3 = wrapping-sub-u64 r2 4 in
+          let p3 = wrapping-add-i64 ptr 12 in
+          cc-xor-partial-word p3 0 r3 w3
+
+#[no-alloc]
+cc-block-rounds: U32 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 -> U64 -> [MVar] Unit
+cc-block-rounds n r0 r1 r2 r3 s0 s1 s2 s3 out-ptr rem =
+  if eq-u32 n 0 then
+    let f0 = simd-u32x4-add r0 s0 in
+    let f1 = simd-u32x4-add r1 s1 in
+    let f2 = simd-u32x4-add r2 s2 in
+    let f3 = simd-u32x4-add r3 s3 in
+    if ge-u64 rem 64 then
+      let _ = wide-raw-store-u128 out-ptr (wide-xor-u128 (wide-raw-load-u128 out-ptr) f0) in
+      let p1 = wrapping-add-i64 out-ptr 16 in
+      let _ = wide-raw-store-u128 p1 (wide-xor-u128 (wide-raw-load-u128 p1) f1) in
+      let p2 = wrapping-add-i64 out-ptr 32 in
+      let _ = wide-raw-store-u128 p2 (wide-xor-u128 (wide-raw-load-u128 p2) f2) in
+      let p3 = wrapping-add-i64 out-ptr 48 in
+      wide-raw-store-u128 p3 (wide-xor-u128 (wide-raw-load-u128 p3) f3)
+    else
+      let _ = cc-xor-row-partial out-ptr rem f0 in
+      if le-u64 rem 16 then ()
+      else
+        let rem1 = wrapping-sub-u64 rem 16 in
+        let _ = cc-xor-row-partial (wrapping-add-i64 out-ptr 16) rem1 f1 in
+        if le-u64 rem1 16 then ()
+        else
+          let rem2 = wrapping-sub-u64 rem1 16 in
+          let _ = cc-xor-row-partial (wrapping-add-i64 out-ptr 32) rem2 f2 in
+          if le-u64 rem2 16 then ()
+          else cc-xor-row-partial (wrapping-add-i64 out-ptr 48) (wrapping-sub-u64 rem2 16) f3
+  else
+    -- Column round (4-lane SIMD U32x4!)
+    let a0 = simd-u32x4-add r0 r1 in
+    let d0 = cc-u128-rotl32 (wide-xor-u128 r3 a0) 16 in
+    let c0 = simd-u32x4-add r2 d0 in
+    let b0 = cc-u128-rotl32 (wide-xor-u128 r1 c0) 12 in
+    let a1 = simd-u32x4-add a0 b0 in
+    let d1 = cc-u128-rotl32 (wide-xor-u128 d0 a1) 8 in
+    let c1 = simd-u32x4-add c0 d1 in
+    let b1 = cc-u128-rotl32 (wide-xor-u128 b0 c1) 7 in
+    -- Diagonal align
+    let b1d = cc-u128-shuf1 b1 in
+    let c1d = cc-u128-shuf2 c1 in
+    let d1d = cc-u128-shuf3 d1 in
+    -- Diagonal round
+    let a2 = simd-u32x4-add a1 b1d in
+    let d2 = cc-u128-rotl32 (wide-xor-u128 d1d a2) 16 in
+    let c2 = simd-u32x4-add c1d d2 in
+    let b2 = cc-u128-rotl32 (wide-xor-u128 b1d c2) 12 in
+    let a3 = simd-u32x4-add a2 b2 in
+    let d3 = cc-u128-rotl32 (wide-xor-u128 d2 a3) 8 in
+    let c3 = simd-u32x4-add c2 d3 in
+    let b3 = cc-u128-rotl32 (wide-xor-u128 b2 c3) 7 in
+    -- Un-align back to column order
+    let b3u = cc-u128-shuf3 b3 in
+    let c3u = cc-u128-shuf2 c3 in
+    let d3u = cc-u128-shuf1 d3 in
+    cc-block-rounds (wrapping-sub-u32 n 1) a3 b3u c3u d3u s0 s1 s2 s3 out-ptr rem
+
+#[no-alloc]
+cc-baseline-loop: U128 -> U128 -> U128 -> U32 -> U32 -> U32 -> U32 -> I64 -> U64 -> [MVar] Unit
+cc-baseline-loop s0 s1 s2 ctr n0 n1 n2 buf rem =
+  if eq-u64 rem 0 then ()
+  else
+    let s3 = simd-u32x4-pack ctr n0 n1 n2 in
+    let _ = cc-block-rounds 10 s0 s1 s2 s3 s0 s1 s2 s3 buf rem in
+    if le-u64 rem 64 then ()
+    else cc-baseline-loop s0 s1 s2 (wrapping-add-u32 ctr 1) n0 n1 n2 (wrapping-add-i64 buf 64) (wrapping-sub-u64 rem 64)
+
+-- | XOR `[buf, buf + len)` in place with RFC 8439 ChaCha20 keystream using 32-byte key at `key-ptr`,
+-- 12-byte nonce at `nonce-ptr`, and starting 32-bit block counter `ctr0`.
+-- Automatically dispatches across SME2 (512-bit 16-block + `xar`), SME1, SVE, AVX-512F (16-block),
+-- AVX2 (8-block), and 128-bit NEON/SSE2 portable baseline.
+#[multiversion]
+#[no-alloc]
+wide-chacha20-xor-blocks-dma: I64 -> I64 -> I64 -> U64 -> U32 -> [MVar] Unit
+wide-chacha20-xor-blocks-dma key-ptr nonce-ptr buf-ptr len ctr0 =
+  let done = wide-chacha20-xor-blocks-dma-hw key-ptr nonce-ptr buf-ptr len ctr0 in
+  if ge-u64 done len then ()
+  else
+    let rem = wrapping-sub-u64 len done in
+    let next-buf = wrapping-add-i64 buf-ptr (wrapping-u64-to-i64 done) in
+    let next-ctr = wrapping-add-u32 ctr0 (wrapping-u64-to-u32 (wrapping-shr-u64 done 6)) in
+    let s0 = simd-u32x4-pack 1634760805 857760878 2036477234 1797285236 in
+    let s1 = wide-raw-load-u128 key-ptr in
+    let s2 = wide-raw-load-u128 (wrapping-add-i64 key-ptr 16) in
+    let n0 = wide-raw-load-u32 nonce-ptr in
+    let n1 = wide-raw-load-u32 (wrapping-add-i64 nonce-ptr 4) in
+    let n2 = wide-raw-load-u32 (wrapping-add-i64 nonce-ptr 8) in
+    cc-baseline-loop s0 s1 s2 next-ctr n0 n1 n2 next-buf rem
+
+-- ---------------------------------------------------------------------
+-- Multi-Tier Wide DMA Kernel 4: `wide-vaes4x-round`
+--   4 contiguous 16-byte AES encryption rounds (`out[0..3] = aes_enc_round(state[0..3], rk[0..3])`).
+--   Tier 1 (x86_64 + Avx512F + Vaes): single 512-bit ZMM `vaesenc`
+--   Tier 2 (x86_64 + Avx2 + Vaes):    2x 256-bit YMM `vaesenc`
+--   Tier 3 (x86_64 + AesNi):          4x 128-bit XMM `aesenc`
+--   Tier 4 (aarch64 + ArmAes):        4x 128-bit NEON `aese`+`aesmc`+`eor`
+--   Baseline:                         4x `aes-enc-round`
+-- ---------------------------------------------------------------------
+
+prim wide-vaes4x-round-hw: I64 -> I64 -> I64 -> [MVar] U32
+  unsafe llvm {
+    call void asm sideeffect "vmovdqu64 ($0), %zmm0\0Avmovdqu64 ($1), %zmm1\0Avaesenc %zmm1, %zmm0, %zmm0\0Avmovdqu64 %zmm0, ($2)\0Avzeroupper", "r,r,r,~{zmm0},~{zmm1},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i32 1
+  } when arch x86_64 when Available Avx512F when Available Vaes
+  unsafe llvm {
+    call void asm sideeffect "vmovdqu ($0), %ymm0\0Avmovdqu 32($0), %ymm1\0Avmovdqu ($1), %ymm2\0Avmovdqu 32($1), %ymm3\0Avaesenc %ymm2, %ymm0, %ymm0\0Avaesenc %ymm3, %ymm1, %ymm1\0Avmovdqu %ymm0, ($2)\0Avmovdqu %ymm1, 32($2)\0Avzeroupper", "r,r,r,~{ymm0},~{ymm1},~{ymm2},~{ymm3},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i32 1
+  } when arch x86_64 when Available Avx2 when Available Vaes when not (Available Avx512F)
+  unsafe llvm {
+    call void asm sideeffect "movdqu ($0), %xmm0\0Amovdqu 16($0), %xmm1\0Amovdqu 32($0), %xmm2\0Amovdqu 48($0), %xmm3\0Amovdqu ($1), %xmm4\0Amovdqu 16($1), %xmm5\0Amovdqu 32($1), %xmm6\0Amovdqu 48($1), %xmm7\0Aaesenc %xmm4, %xmm0\0Aaesenc %xmm5, %xmm1\0Aaesenc %xmm6, %xmm2\0Aaesenc %xmm7, %xmm3\0Amovdqu %xmm0, ($2)\0Amovdqu %xmm1, 16($2)\0Amovdqu %xmm2, 32($2)\0Amovdqu %xmm3, 48($2)", "r,r,r,~{xmm0},~{xmm1},~{xmm2},~{xmm3},~{xmm4},~{xmm5},~{xmm6},~{xmm7},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i32 1
+  } when arch x86_64 when Available AesNi when not (Available Vaes)
+  unsafe llvm {
+    call void asm sideeffect ".arch_extension aes\0Aldp q0, q1, [$0]\0Aldp q2, q3, [$0, #32]\0Aldp q4, q5, [$1]\0Aldp q6, q7, [$1, #32]\0Amovi v16.16b, #0\0Aaese v0.16b, v16.16b\0Aaesmc v0.16b, v0.16b\0Aeor v0.16b, v0.16b, v4.16b\0Aaese v1.16b, v16.16b\0Aaesmc v1.16b, v1.16b\0Aeor v1.16b, v1.16b, v5.16b\0Aaese v2.16b, v16.16b\0Aaesmc v2.16b, v2.16b\0Aeor v2.16b, v2.16b, v6.16b\0Aaese v3.16b, v16.16b\0Aaesmc v3.16b, v3.16b\0Aeor v3.16b, v3.16b, v7.16b\0Astp q0, q1, [$2]\0Astp q2, q3, [$2, #32]", "r,r,r,~{v0},~{v1},~{v2},~{v3},~{v4},~{v5},~{v6},~{v7},~{v16},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i32 1
+  } when arch aarch64 when Available ArmAes
+  unsafe llvm {
+    ret i32 0
+  }
+
+-- | Compute 4 parallel 128-bit AES encryption rounds from `state-ptr` and `rk-ptr` into `out-ptr` (64 bytes).
+#[multiversion]
+#[no-alloc]
+wide-vaes4x-round: I64 -> I64 -> I64 -> [MVar] Unit
+wide-vaes4x-round state-ptr rk-ptr out-ptr =
+  if ne-u32 (wide-vaes4x-round-hw state-ptr rk-ptr out-ptr) 0 then ()
+  else
+    let _ = wide-raw-store-u128 out-ptr (aes-enc-round (wide-raw-load-u128 state-ptr) (wide-raw-load-u128 rk-ptr)) in
+    let s1 = wrapping-add-i64 state-ptr 16 in
+    let k1 = wrapping-add-i64 rk-ptr 16 in
+    let o1 = wrapping-add-i64 out-ptr 16 in
+    let _ = wide-raw-store-u128 o1 (aes-enc-round (wide-raw-load-u128 s1) (wide-raw-load-u128 k1)) in
+    let s2 = wrapping-add-i64 state-ptr 32 in
+    let k2 = wrapping-add-i64 rk-ptr 32 in
+    let o2 = wrapping-add-i64 out-ptr 32 in
+    let _ = wide-raw-store-u128 o2 (aes-enc-round (wide-raw-load-u128 s2) (wide-raw-load-u128 k2)) in
+    let s3 = wrapping-add-i64 state-ptr 48 in
+    let k3 = wrapping-add-i64 rk-ptr 48 in
+    let o3 = wrapping-add-i64 out-ptr 48 in
+    wide-raw-store-u128 o3 (aes-enc-round (wide-raw-load-u128 s3) (wide-raw-load-u128 k3))
+
+-- ---------------------------------------------------------------------
+-- Multi-Tier Wide DMA Kernel 5: `wide-vpclmul4x`
+--   4 parallel 64x64->128 GF(2) carry-less multiplies of low 64-bit lanes of 4 U128 pairs.
+--   Tier 1 (x86_64 + Avx512F + Vpclmulqdq): single 512-bit ZMM `vpclmulqdq`
+--   Tier 2 (x86_64 + Avx2 + Vpclmulqdq):    2x 256-bit YMM `vpclmulqdq`
+--   Tier 3 (x86_64 + Clmul):                4x 128-bit XMM `pclmulqdq`
+--   Tier 4 (aarch64 + ArmAes):              4x 128-bit NEON `pmull`
+--   Baseline:                               4x `clmul-u64`
+-- ---------------------------------------------------------------------
+
+prim wide-vpclmul4x-hw: I64 -> I64 -> I64 -> [MVar] U32
+  unsafe llvm {
+    call void asm sideeffect "vmovdqu64 ($0), %zmm0\0Avmovdqu64 ($1), %zmm1\0Avpclmulqdq $$0, %zmm1, %zmm0, %zmm0\0Avmovdqu64 %zmm0, ($2)\0Avzeroupper", "r,r,r,~{zmm0},~{zmm1},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i32 1
+  } when arch x86_64 when Available Avx512F when Available Vpclmulqdq
+  unsafe llvm {
+    call void asm sideeffect "vmovdqu ($0), %ymm0\0Avmovdqu 32($0), %ymm1\0Avmovdqu ($1), %ymm2\0Avmovdqu 32($1), %ymm3\0Avpclmulqdq $$0, %ymm2, %ymm0, %ymm0\0Avpclmulqdq $$0, %ymm3, %ymm1, %ymm1\0Avmovdqu %ymm0, ($2)\0Avmovdqu %ymm1, 32($2)\0Avzeroupper", "r,r,r,~{ymm0},~{ymm1},~{ymm2},~{ymm3},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i32 1
+  } when arch x86_64 when Available Avx2 when Available Vpclmulqdq when not (Available Avx512F)
+  unsafe llvm {
+    call void asm sideeffect "movdqu ($0), %xmm0\0Amovdqu 16($0), %xmm1\0Amovdqu 32($0), %xmm2\0Amovdqu 48($0), %xmm3\0Amovdqu ($1), %xmm4\0Amovdqu 16($1), %xmm5\0Amovdqu 32($1), %xmm6\0Amovdqu 48($1), %xmm7\0Apclmulqdq $$0, %xmm4, %xmm0\0Apclmulqdq $$0, %xmm5, %xmm1\0Apclmulqdq $$0, %xmm6, %xmm2\0Apclmulqdq $$0, %xmm7, %xmm3\0Amovdqu %xmm0, ($2)\0Amovdqu %xmm1, 16($2)\0Amovdqu %xmm2, 32($2)\0Amovdqu %xmm3, 48($2)", "r,r,r,~{xmm0},~{xmm1},~{xmm2},~{xmm3},~{xmm4},~{xmm5},~{xmm6},~{xmm7},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i32 1
+  } when arch x86_64 when Available Clmul when not (Available Vpclmulqdq)
+  unsafe llvm {
+    call void asm sideeffect ".arch_extension aes\0Aldp q0, q1, [$0]\0Aldp q2, q3, [$0, #32]\0Aldp q4, q5, [$1]\0Aldp q6, q7, [$1, #32]\0Apmull v0.1q, v0.1d, v4.1d\0Apmull v1.1q, v1.1d, v5.1d\0Apmull v2.1q, v2.1d, v6.1d\0Apmull v3.1q, v3.1d, v7.1d\0Astp q0, q1, [$2]\0Astp q2, q3, [$2, #32]", "r,r,r,~{v0},~{v1},~{v2},~{v3},~{v4},~{v5},~{v6},~{v7},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i32 1
+  } when arch aarch64 when Available ArmAes
+  unsafe llvm {
+    ret i32 0
+  }
+
+-- | Compute 4 parallel 64x64->128 GF(2) carry-less products over low 64-bit lanes of 4 U128 pairs.
+#[multiversion]
+#[no-alloc]
+wide-vpclmul4x: I64 -> I64 -> I64 -> [MVar] Unit
+wide-vpclmul4x a-ptr b-ptr out-ptr =
+  if ne-u32 (wide-vpclmul4x-hw a-ptr b-ptr out-ptr) 0 then ()
+  else
+    let _ = wide-raw-store-u128 out-ptr (clmul-u64 (wide-u128-to-u64 (wide-raw-load-u128 a-ptr)) (wide-u128-to-u64 (wide-raw-load-u128 b-ptr))) in
+    let a1 = wrapping-add-i64 a-ptr 16 in
+    let b1 = wrapping-add-i64 b-ptr 16 in
+    let o1 = wrapping-add-i64 out-ptr 16 in
+    let _ = wide-raw-store-u128 o1 (clmul-u64 (wide-u128-to-u64 (wide-raw-load-u128 a1)) (wide-u128-to-u64 (wide-raw-load-u128 b1))) in
+    let a2 = wrapping-add-i64 a-ptr 32 in
+    let b2 = wrapping-add-i64 b-ptr 32 in
+    let o2 = wrapping-add-i64 out-ptr 32 in
+    let _ = wide-raw-store-u128 o2 (clmul-u64 (wide-u128-to-u64 (wide-raw-load-u128 a2)) (wide-u128-to-u64 (wide-raw-load-u128 b2))) in
+    let a3 = wrapping-add-i64 a-ptr 48 in
+    let b3 = wrapping-add-i64 b-ptr 48 in
+    let o3 = wrapping-add-i64 out-ptr 48 in
+    wide-raw-store-u128 o3 (clmul-u64 (wide-u128-to-u64 (wide-raw-load-u128 a3)) (wide-u128-to-u64 (wide-raw-load-u128 b3)))

@@ -5,589 +5,493 @@
   "source_manifest": "the embedded prelude family (compiler/prelude/Prelude.cinch is the facade)",
   "modules": [
     {
-      "name": "Data.Core",
-      "path": "Data/Core.cinch",
+      "path": "data/core.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Ordering",
-      "path": "Data/Ordering.cinch",
+      "path": "data/ordering.cinch",
       "embedded": true
     },
     {
-      "name": "Relation.Eq",
-      "path": "Relation/Eq.cinch",
+      "path": "relation/eq.cinch",
       "embedded": true
     },
     {
-      "name": "Relation.Ord",
-      "path": "Relation/Ord.cinch",
+      "path": "relation/ord.cinch",
       "embedded": true
     },
     {
-      "name": "Algebra.Arithmetic",
-      "path": "Algebra/Arithmetic.cinch",
+      "path": "algebra/arithmetic.cinch",
       "embedded": true
     },
     {
-      "name": "Algebra.Bits",
-      "path": "Algebra/Bits.cinch",
+      "path": "algebra/bits.cinch",
       "embedded": true
     },
     {
-      "name": "Function.Combinators",
-      "path": "Function/Combinators.cinch",
+      "path": "function/combinators.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Nat",
-      "path": "Data/Nat.cinch",
+      "path": "data/nat.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Int",
-      "path": "Data/Int.cinch",
+      "path": "data/int.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Option",
-      "path": "Data/Option.cinch",
+      "path": "data/option.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Result",
-      "path": "Data/Result.cinch",
+      "path": "data/result.cinch",
       "embedded": true
     },
     {
-      "name": "Data.List",
-      "path": "Data/List.cinch",
+      "path": "data/list.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Enum",
-      "path": "Data/Enum.cinch",
+      "path": "data/enum.cinch",
       "embedded": true
     },
     {
-      "name": "Prim.Machine",
-      "path": "Prim/Machine.cinch",
+      "path": "prim/machine.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Char",
-      "path": "Data/Char.cinch",
+      "path": "data/char.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Bool",
-      "path": "Data/Bool.cinch",
+      "path": "data/bool.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Machine",
-      "path": "Data/Machine.cinch",
+      "path": "data/machine.cinch",
       "embedded": true
     },
     {
-      "name": "Prim.Wide",
-      "path": "Prim/Wide.cinch",
+      "path": "prim/wide.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Bytes",
-      "path": "Data/Bytes.cinch",
+      "path": "data/bytes.cinch",
       "embedded": true
     },
     {
-      "name": "Data.BytesBuilder",
-      "path": "Data/BytesBuilder.cinch",
+      "path": "data/bytes-builder.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Map",
-      "path": "Data/Map.cinch",
+      "path": "data/map.cinch",
       "embedded": true
     },
     {
-      "name": "Data.String",
-      "path": "Data/String.cinch",
+      "path": "data/string.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Json",
-      "path": "Data/Json.cinch",
+      "path": "data/json.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Producer",
-      "path": "Data/Producer.cinch",
+      "path": "data/producer.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Target",
-      "path": "Data/Target.cinch",
+      "path": "data/target.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Path",
-      "path": "Data/Path.cinch",
+      "path": "data/path.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Sequencing",
-      "path": "Effect/Sequencing.cinch",
+      "path": "effect/sequencing.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Concurrent",
-      "path": "Effect/Concurrent.cinch",
+      "path": "effect/concurrent.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Concurrent.MVar",
-      "path": "Effect/Concurrent/MVar.cinch",
+      "path": "effect/concurrent/mvar.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Concurrent.Atomic",
-      "path": "Effect/Concurrent/Atomic.cinch",
+      "path": "effect/concurrent/atomic.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Concurrent.RwLock",
-      "path": "Effect/Concurrent/RwLock.cinch",
+      "path": "effect/concurrent/rwlock.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Clock",
-      "path": "Effect/Clock.cinch",
+      "path": "effect/clock.cinch",
       "embedded": true
     },
     {
-      "name": "Prim.Sys.Darwin",
-      "path": "Prim/Sys/Darwin.cinch",
+      "path": "prim/sys/darwin.cinch",
       "embedded": true
     },
     {
-      "name": "Prim.Sys.Linux",
-      "path": "Prim/Sys/Linux.cinch",
+      "path": "prim/sys/linux.cinch",
       "embedded": true
     },
     {
-      "name": "Prim.Sys.Posix",
-      "path": "Prim/Sys/Posix.cinch",
+      "path": "prim/sys/posix.cinch",
       "embedded": true
     },
     {
-      "name": "Prim.Sys.Windows",
-      "path": "Prim/Sys/Windows.cinch",
+      "path": "prim/sys/windows.cinch",
       "embedded": true
     },
     {
-      "name": "Prim.Sys.Bsd",
-      "path": "Prim/Sys/Bsd.cinch",
+      "path": "prim/sys/bsd.cinch",
       "embedded": true
     },
     {
-      "name": "Prim.Sys.Portable",
-      "path": "Prim/Sys/Portable.cinch",
+      "path": "prim/sys/portable.cinch",
       "embedded": true
     },
     {
-      "name": "Prim.Sys",
-      "path": "Prim/Sys.cinch",
+      "path": "prim/sys.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Fs",
-      "path": "Effect/Fs.cinch",
+      "path": "effect/fs.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Process",
-      "path": "Effect/Process.cinch",
+      "path": "effect/process.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Io",
-      "path": "Effect/Io.cinch",
+      "path": "effect/io.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Reader",
-      "path": "Effect/Reader.cinch",
+      "path": "effect/reader.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Arena",
-      "path": "Effect/Arena.cinch",
+      "path": "effect/arena.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Allocator",
-      "path": "Effect/Allocator.cinch",
+      "path": "effect/allocator.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Throw",
-      "path": "Effect/Throw.cinch",
+      "path": "effect/throw.cinch",
       "embedded": true
     },
     {
-      "name": "Data.FromList",
-      "path": "Data/FromList.cinch",
+      "path": "data/from-list.cinch",
       "embedded": true
     },
     {
-      "name": "Data.FromMap",
-      "path": "Data/FromMap.cinch",
+      "path": "data/from-map.cinch",
       "embedded": true
     },
     {
-      "name": "Text.Show",
-      "path": "Text/Show.cinch",
+      "path": "text/show.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Sym",
-      "path": "Data/Sym.cinch",
+      "path": "data/sym.cinch",
       "embedded": true
     },
     {
-      "name": "Prelude",
-      "path": "Prelude.cinch",
-      "embedded": true,
-      "facade": true
+      "name": "prelude",
+      "path": "prelude.cinch",
+      "facade": true,
+      "embedded": true
     },
     {
-      "name": "Algebra.Semigroup",
-      "path": "Algebra/Semigroup.cinch",
+      "path": "algebra/semigroup.cinch",
       "embedded": true
     },
     {
-      "name": "Algebra.Group",
-      "path": "Algebra/Group.cinch",
+      "path": "algebra/group.cinch",
       "embedded": true
     },
     {
-      "name": "Algebra.Semiring",
-      "path": "Algebra/Semiring.cinch",
+      "path": "algebra/semiring.cinch",
       "embedded": true
     },
     {
-      "name": "Algebra.Monoid",
-      "path": "Algebra/Monoid.cinch",
+      "path": "algebra/monoid.cinch",
       "embedded": true
     },
     {
-      "name": "Category.Functor",
-      "path": "Category/Functor.cinch",
+      "path": "category/functor.cinch",
       "embedded": true
     },
     {
-      "name": "Category.Applicative",
-      "path": "Category/Applicative.cinch",
+      "path": "category/applicative.cinch",
       "embedded": true
     },
     {
-      "name": "Category.Monad",
-      "path": "Category/Monad.cinch",
+      "path": "category/monad.cinch",
       "embedded": true
     },
     {
-      "name": "Category.Alternative",
-      "path": "Category/Alternative.cinch",
+      "path": "category/alternative.cinch",
       "embedded": true
     },
     {
-      "name": "Category.Foldable",
-      "path": "Category/Foldable.cinch",
+      "path": "category/foldable.cinch",
       "embedded": true
     },
     {
-      "name": "Category.Traversable",
-      "path": "Category/Traversable.cinch",
+      "path": "category/traversable.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Identity",
-      "path": "Data/Identity.cinch",
+      "path": "data/identity.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Const",
-      "path": "Data/Const.cinch",
+      "path": "data/const.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Compose",
-      "path": "Data/Compose.cinch",
+      "path": "data/compose.cinch",
       "embedded": true
     },
     {
-      "name": "Data.NonEmpty",
-      "path": "Data/NonEmpty.cinch",
+      "path": "data/non-empty.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Sorted",
-      "path": "Data/Sorted.cinch",
+      "path": "data/sorted.cinch",
       "embedded": true
     },
     {
-      "name": "Data.NonZero",
-      "path": "Data/NonZero.cinch",
+      "path": "data/non-zero.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Ascii",
-      "path": "Data/Ascii.cinch",
+      "path": "data/ascii.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Set",
-      "path": "Data/Set.cinch",
+      "path": "data/set.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Wide",
-      "path": "Data/Wide.cinch",
+      "path": "data/wide.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Hash",
-      "path": "Data/Hash.cinch",
+      "path": "data/hash.cinch",
       "embedded": true
     },
     {
-      "name": "Text.Codec",
-      "path": "Text/Codec.cinch",
+      "path": "text/codec.cinch",
       "embedded": true
     },
     {
-      "name": "Data.HashMap",
-      "path": "Data/HashMap.cinch",
+      "path": "data/hash-map.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Stm",
-      "path": "Effect/Stm.cinch",
+      "path": "effect/stm.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Stm.TMVar",
-      "path": "Effect/Stm/TMVar.cinch",
+      "path": "effect/stm/tmvar.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Stm.TQueue",
-      "path": "Effect/Stm/TQueue.cinch",
+      "path": "effect/stm/tqueue.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Stm.TBQueue",
-      "path": "Effect/Stm/TBQueue.cinch",
+      "path": "effect/stm/tbqueue.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Stm.TSem",
-      "path": "Effect/Stm/TSem.cinch",
+      "path": "effect/stm/tsem.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Channel",
-      "path": "Effect/Channel.cinch",
+      "path": "effect/channel.cinch",
       "embedded": true
     },
     {
-      "name": "Algebra.Commutative",
-      "path": "Algebra/Commutative.cinch",
+      "path": "algebra/commutative.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Finite",
-      "path": "Data/Finite.cinch",
+      "path": "data/finite.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Test.Property",
-      "path": "Effect/Test/Property.cinch",
+      "path": "effect/test/property.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Test.Mutate",
-      "path": "Effect/Test/Mutate.cinch",
+      "path": "effect/test/mutate.cinch",
       "embedded": true
     },
     {
-      "name": "Algebra.Semilattice",
-      "path": "Algebra/Semilattice.cinch",
+      "path": "algebra/semilattice.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Concurrent.OnceCell.Kernel",
-      "path": "Data/Concurrent/OnceCell/Kernel.cinch",
+      "path": "data/concurrent/once-cell/kernel.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Concurrent.OnceCell",
-      "path": "Data/Concurrent/OnceCell.cinch",
+      "path": "data/concurrent/once-cell.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Concurrent.HashMap",
-      "path": "Data/Concurrent/HashMap.cinch",
+      "path": "data/concurrent/hash-map.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Concurrent.Interner",
-      "path": "Data/Concurrent/Interner.cinch",
+      "path": "data/concurrent/interner.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Concurrent.Lru",
-      "path": "Data/Concurrent/Lru.cinch",
+      "path": "data/concurrent/lru.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Stm.TMap",
-      "path": "Effect/Stm/TMap.cinch",
+      "path": "effect/stm/tmap.cinch",
       "embedded": true
     },
     {
-      "name": "Effect.Det",
-      "path": "Effect/Det.cinch",
+      "path": "effect/det.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Det.Promise",
-      "path": "Data/Det/Promise.cinch",
+      "path": "data/det/promise.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Det.MemoMap",
-      "path": "Data/Det/MemoMap.cinch",
+      "path": "data/det/memo-map.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Det.GrowMap",
-      "path": "Data/Det/GrowMap.cinch",
+      "path": "data/det/grow-map.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Det.GrowSet",
-      "path": "Data/Det/GrowSet.cinch",
+      "path": "data/det/grow-set.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Det.GrowCounter",
-      "path": "Data/Det/GrowCounter.cinch",
+      "path": "data/det/grow-counter.cinch",
       "embedded": true
     },
     {
-      "name": "Data.Det.LatticeCell",
-      "path": "Data/Det/LatticeCell.cinch",
+      "path": "data/det/lattice-cell.cinch",
       "embedded": true
     }
   ],
   "order": [
-    "Data.Core",
-    "Data.Ordering",
-    "Relation.Eq",
-    "Relation.Ord",
-    "Algebra.Arithmetic",
-    "Algebra.Bits",
-    "Function.Combinators",
-    "Data.Nat",
-    "Data.Int",
-    "Effect.Sequencing",
-    "Data.Option",
-    "Data.Result",
-    "Data.List",
-    "Data.Enum",
-    "Prim.Machine",
-    "Data.Char",
-    "Data.Bool",
-    "Data.Machine",
-    "Prim.Wide",
-    "Data.Bytes",
-    "Data.BytesBuilder",
-    "Data.Map",
-    "Data.String",
-    "Data.Json",
-    "Data.Producer",
-    "Data.Target",
-    "Data.Path",
-    "Effect.Concurrent",
-    "Effect.Concurrent.MVar",
-    "Effect.Concurrent.Atomic",
-    "Effect.Concurrent.RwLock",
-    "Effect.Clock",
-    "Prim.Sys.Darwin",
-    "Prim.Sys.Linux",
-    "Prim.Sys.Posix",
-    "Prim.Sys.Windows",
-    "Prim.Sys.Bsd",
-    "Prim.Sys.Portable",
-    "Prim.Sys",
-    "Effect.Fs",
-    "Effect.Process",
-    "Effect.Io",
-    "Effect.Reader",
-    "Effect.Arena",
-    "Effect.Allocator",
-    "Effect.Throw",
-    "Data.FromList",
-    "Data.FromMap",
-    "Text.Show",
-    "Data.Sym",
-    "Prelude",
-    "Algebra.Semigroup",
-    "Algebra.Group",
-    "Algebra.Semiring",
-    "Algebra.Monoid",
-    "Category.Functor",
-    "Category.Applicative",
-    "Category.Monad",
-    "Category.Alternative",
-    "Category.Foldable",
-    "Category.Traversable",
-    "Data.Identity",
-    "Data.Const",
-    "Data.Compose",
-    "Data.NonEmpty",
-    "Data.Sorted",
-    "Data.NonZero",
-    "Data.Ascii",
-    "Data.Set",
-    "Data.Wide",
-    "Data.Hash",
-    "Text.Codec",
-    "Data.HashMap",
-    "Effect.Stm",
-    "Effect.Stm.TMVar",
-    "Effect.Stm.TQueue",
-    "Effect.Stm.TBQueue",
-    "Effect.Stm.TSem",
-    "Effect.Channel",
-    "Algebra.Commutative",
-    "Data.Finite",
-    "Effect.Test.Property",
-    "Effect.Test.Mutate",
-    "Algebra.Semilattice",
-    "Data.Concurrent.OnceCell.Kernel",
-    "Data.Concurrent.OnceCell",
-    "Data.Concurrent.HashMap",
-    "Data.Concurrent.Interner",
-    "Data.Concurrent.Lru",
-    "Effect.Stm.TMap",
-    "Effect.Det",
-    "Data.Det.Promise",
-    "Data.Det.MemoMap",
-    "Data.Det.GrowMap",
-    "Data.Det.GrowSet",
-    "Data.Det.GrowCounter",
-    "Data.Det.LatticeCell"
+    "data/core",
+    "data/ordering",
+    "relation/eq",
+    "relation/ord",
+    "algebra/arithmetic",
+    "algebra/bits",
+    "function/combinators",
+    "data/nat",
+    "data/int",
+    "data/option",
+    "data/result",
+    "data/list",
+    "data/enum",
+    "prim/machine",
+    "data/char",
+    "data/bool",
+    "data/machine",
+    "prim/wide",
+    "data/bytes",
+    "data/bytes-builder",
+    "data/map",
+    "data/string",
+    "data/json",
+    "data/producer",
+    "data/target",
+    "data/path",
+    "effect/sequencing",
+    "effect/concurrent",
+    "effect/concurrent/mvar",
+    "effect/concurrent/atomic",
+    "effect/concurrent/rwlock",
+    "effect/clock",
+    "prim/sys/darwin",
+    "prim/sys/linux",
+    "prim/sys/posix",
+    "prim/sys/windows",
+    "prim/sys/bsd",
+    "prim/sys/portable",
+    "prim/sys",
+    "effect/fs",
+    "effect/process",
+    "effect/io",
+    "effect/reader",
+    "effect/arena",
+    "effect/allocator",
+    "effect/throw",
+    "data/from-list",
+    "data/from-map",
+    "text/show",
+    "data/sym",
+    "prelude",
+    "algebra/semigroup",
+    "algebra/group",
+    "algebra/semiring",
+    "algebra/monoid",
+    "category/functor",
+    "category/applicative",
+    "category/monad",
+    "category/alternative",
+    "category/foldable",
+    "category/traversable",
+    "data/identity",
+    "data/const",
+    "data/compose",
+    "data/non-empty",
+    "data/sorted",
+    "data/non-zero",
+    "data/ascii",
+    "data/set",
+    "data/wide",
+    "data/hash",
+    "text/codec",
+    "data/hash-map",
+    "effect/stm",
+    "effect/stm/tmvar",
+    "effect/stm/tqueue",
+    "effect/stm/tbqueue",
+    "effect/stm/tsem",
+    "effect/channel",
+    "algebra/commutative",
+    "data/finite",
+    "effect/test/property",
+    "effect/test/mutate",
+    "algebra/semilattice",
+    "data/concurrent/once-cell/kernel",
+    "data/concurrent/once-cell",
+    "data/concurrent/hash-map",
+    "data/concurrent/interner",
+    "data/concurrent/lru",
+    "effect/stm/tmap",
+    "effect/det",
+    "data/det/promise",
+    "data/det/memo-map",
+    "data/det/grow-map",
+    "data/det/grow-set",
+    "data/det/grow-counter",
+    "data/det/lattice-cell"
   ]
 }

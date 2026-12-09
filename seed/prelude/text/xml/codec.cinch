@@ -1,0 +1,309 @@
+-- | Typed XML codecs, including the field operations used by generated codecs.
+
+import data/bytes
+import data/char
+import data/int
+import data/list (list-length)
+import data/machine
+import data/nat
+import data/result
+import data/string
+import text/scan (string-strip)
+import text/show (char-string, int-to-string, nat-to-string)
+import text/xml
+import text/xml/value
+
+export ToXml, to-xml, to-xml-encoding, FromXml, from-xml
+export xml-encode-typed, xml-encode-direct, xml-decode-typed
+export xml-make-element, xml-adapt-element, xml-is-element, xml-check-element
+export xml-write-child, xml-write-optional, xml-write-many, xml-write-attribute, xml-write-optional-attribute
+export xml-read-required, xml-read-optional, xml-read-many, xml-read-attribute, xml-read-optional-attribute
+
+signature ToXml a
+  to-xml: a -> XmlValueNode
+  to-xml-encoding: a -> XmlValueNode
+  to-xml-encoding value = to-xml value
+
+signature FromXml a
+  from-xml: XmlValueNode -> Result String a
+
+xml-encode-typed: forall a. (codec: ToXml a) => a -> Bytes
+xml-encode-typed value = xml-value-encode-node (to-xml value)
+
+xml-encode-direct: forall a. (codec: ToXml a) => a -> Bytes
+xml-encode-direct value = xml-value-encode-node (to-xml-encoding value)
+
+xml-decode-typed: forall a. (codec: FromXml a) => Bytes -> Result String a
+xml-decode-typed input = case xml-value-decode input of
+  Err error -> Err (xml-error-message error)
+  Ok doc -> from-xml (xml-value-root doc)
+
+instance ToXml_String: ToXml String
+  to-xml value = XmlText (string-to-bytes value)
+
+instance FromXml_String: FromXml String
+  from-xml value = Ok (xml-value-text value)
+
+instance ToXml_Bool: ToXml Bool
+  to-xml value = XmlText (string-to-bytes (if value then "true" else "false"))
+
+instance FromXml_Bool: FromXml Bool
+  from-xml value = case string-strip (xml-value-text value) of
+    "true" -> Ok True
+    "1" -> Ok True
+    "false" -> Ok False
+    "0" -> Ok False
+    _ -> Err "invalid XML boolean"
+
+instance ToXml_Int: ToXml Int
+  to-xml value = XmlText (string-to-bytes (int-to-string value))
+
+instance FromXml_Int: FromXml Int
+  from-xml value = case unpack (string-strip (xml-value-text value)) of
+    Nil -> Err "empty XML integer"
+    Cons c rest ->
+      if eq-char c '-' then signed rest True
+      else if eq-char c '+' then signed rest False
+      else signed (Cons c rest) False
+
+instance ToXml_Nat: ToXml Nat
+  to-xml value = XmlText (string-to-bytes (nat-to-string value))
+
+instance FromXml_Nat: FromXml Nat
+  from-xml value = unsigned (unpack (string-strip (xml-value-text value)))
+
+instance ToXml_F32: ToXml F32
+  to-xml value = XmlText (float-bytes (f32-to-f64 value))
+
+instance FromXml_F32: FromXml F32
+  from-xml value = case xml-float (xml-value-text value) of
+    Ok parsed -> Ok (f64-to-f32 parsed)
+    Err error -> Err error
+
+instance ToXml_F64: ToXml F64
+  to-xml value = XmlText (float-bytes value)
+
+instance FromXml_F64: FromXml F64
+  from-xml value = xml-float (xml-value-text value)
+
+instance ToXml_Char: ToXml Char
+  to-xml value = XmlText (string-to-bytes (char-string value))
+
+instance FromXml_Char: FromXml Char
+  from-xml node = case unpack (xml-value-text node) of
+    [value] -> Ok value
+    _ -> Err "expected one XML character"
+
+instance ToXml_Unit: ToXml Unit
+  to-xml _ = xml-make-element "unit" Nil Nil
+
+instance FromXml_Unit: FromXml Unit
+  from-xml _ = Ok ()
+
+instance ToXml_ValueNode: ToXml XmlValueNode
+  to-xml node = node
+
+instance FromXml_ValueNode: FromXml XmlValueNode
+  from-xml node = Ok node
+
+instance ToXml_Option a: (item: ToXml a) => ToXml (Option a)
+  to-xml value = case value of
+    Some present -> to-xml present
+    None -> xml-make-element "none" Nil Nil
+
+instance FromXml_Option a: (item: FromXml a) => FromXml (Option a)
+  from-xml node = case node of
+    XmlElement (XmlQualified "none" _ _) _ XmlValueEnd -> Ok None
+    _ -> case from-xml node of
+      Ok present -> Ok (Some present)
+      Err error -> Err error
+
+instance ToXml_List a: (item: ToXml a) => ToXml (List a)
+  to-xml values = xml-make-element "list" Nil (list-items values)
+
+instance FromXml_List a: (item: FromXml a) => FromXml (List a)
+  from-xml node = case node of
+    XmlElement _ _ _ -> parse-nodes (\child -> from-xml (list-item child)) (xml-value-children node)
+    _ -> Err "expected an XML list element"
+
+instance ToXml_Result e a: (failure: ToXml e, success: ToXml a) => ToXml (Result e a)
+  to-xml value = case value of
+    Err error -> xml-make-element "Left" Nil [to-xml error]
+    Ok item -> xml-make-element "Right" Nil [to-xml item]
+
+instance FromXml_Result e a: (failure: FromXml e, success: FromXml a) => FromXml (Result e a)
+  from-xml node = case (xml-value-local node, xml-value-children node) of
+    ("Left", [body]) -> case from-xml body of Err error -> Err error; Ok value -> Ok (Err value)
+    ("Right", [body]) -> case from-xml body of Err error -> Err error; Ok value -> Ok (Ok value)
+    _ -> Err "expected a Left or Right XML element"
+
+instance ToXml_Pair a b: (first: ToXml a, second: ToXml b) => ToXml (a, b)
+  to-xml (left, right) = xml-make-element "tuple" Nil
+    [xml-make-element "_1" Nil [to-xml left], xml-make-element "_2" Nil [to-xml right]]
+
+instance FromXml_Pair a b: (first: FromXml a, second: FromXml b) => FromXml (a, b)
+  from-xml node = case xml-value-children node of
+    [left, right] -> case from-xml (list-item left) of
+      Err error -> Err error
+      Ok a -> case from-xml (list-item right) of
+        Err error -> Err error
+        Ok b -> Ok (a, b)
+    _ -> Err "expected two XML tuple fields"
+
+-- | Keep each generic list item's original node inside its item wrapper.
+list-items: forall a. (item: ToXml a) => List a -> List XmlValueNode
+list-items values = case values of
+  Nil -> Nil
+  Cons first rest -> Cons (xml-make-element "item" Nil [to-xml first]) (list-items rest)
+
+-- | Unwrap collection fields, retaining child groups for compound values.
+list-item: XmlValueNode -> XmlValueNode
+list-item node = case node of
+  XmlElement _ _ XmlValueEnd -> XmlText (bytes-new 0)
+  XmlElement _ _ (XmlValueChild child XmlValueEnd) -> child
+  XmlElement _ _ children -> XmlElement (XmlQualified "wrapper" None None) Nil children
+  _ -> node
+
+float-bytes: F64 -> Bytes
+float-bytes value =
+  let bytes = f64-to-decimal value in
+  case string-from-bytes bytes of
+    Some "inf" -> string-to-bytes "INF"
+    Some "-inf" -> string-to-bytes "-INF"
+    _ -> bytes
+
+xml-float: String -> Result String F64
+xml-float input =
+  let text = string-strip input in
+  case text of
+    "INF" -> Ok (f64-from-decimal (string-to-bytes "inf"))
+    "-INF" -> Ok (f64-from-decimal (string-to-bytes "-inf"))
+    "NaN" -> Ok (f64-from-decimal (string-to-bytes "NaN"))
+    _ ->
+      if float-mantissa (float-sign (unpack text)) then Ok (f64-from-decimal (string-to-bytes text))
+      else Err "invalid XML floating-point value"
+
+float-sign: List Char -> List Char
+float-sign text = case text of
+  Nil -> Nil
+  Cons c rest -> if eq-char c '+' || eq-char c '-' then rest else text
+
+float-digits: List Char -> Bool -> (List Char, Bool)
+float-digits text seen = case text of
+  Nil -> (Nil, seen)
+  Cons c rest ->
+    let code = char-code c in
+    if code >= 48 && code <= 57 then float-digits rest True else (text, seen)
+
+float-mantissa: List Char -> Bool
+float-mantissa text = case float-digits text False of
+  (Nil, seen) -> seen
+  (Cons c rest, seen) ->
+    if eq-char c '.' then
+      case float-digits rest seen of (tail, has-digit) -> has-digit && float-exponent tail
+    else seen && float-exponent (Cons c rest)
+
+float-exponent: List Char -> Bool
+float-exponent text = case text of
+  Nil -> True
+  Cons marker rest ->
+    if eq-char marker 'e' || eq-char marker 'E' then
+      case float-digits (float-sign rest) False of (Nil, True) -> True; _ -> False
+    else False
+
+unsigned: List Char -> Result String Nat
+unsigned chars = case chars of Nil -> Err "empty XML integer"; _ -> digits chars 0
+
+signed: List Char -> Bool -> Result String Int
+signed chars negative = case unsigned chars of
+  Err error -> Err error
+  Ok value -> let integer = nat-to-int value in Ok (if negative then int-neg integer else integer)
+
+digits: List Char -> Nat -> Result String Nat
+digits chars acc = case chars of
+  Nil -> Ok acc
+  Cons c rest ->
+    let digit = char-code c in
+    if digit >= 48 && digit <= 57 then digits rest (acc * 10 + (digit - 48))
+    else Err "invalid XML integer"
+
+-- | Construct an unqualified XML element.
+xml-make-element: String -> List XmlSaxAttribute -> List XmlValueNode -> XmlValueNode
+xml-make-element name attrs children =
+  XmlElement (XmlQualified name None None) attrs (xml-value-from-children children)
+
+-- | Give a record field's value the field's element spelling.
+xml-adapt-element: String -> XmlValueNode -> XmlValueNode
+xml-adapt-element name value = case value of
+  XmlElement _ attrs children -> XmlElement (XmlQualified name None None) attrs children
+  _ -> xml-make-element name Nil [value]
+
+xml-is-element: String -> XmlValueNode -> Bool
+xml-is-element name node = xml-value-local node == name
+
+xml-check-element: String -> XmlValueNode -> Result String Unit
+xml-check-element name node =
+  if xml-is-element name node then Ok () else Err (string-concat "expected XML element " name)
+
+xml-write-child: forall a. (codec: ToXml a) => String -> a -> List XmlValueNode
+xml-write-child name value = [xml-adapt-element name (to-xml value)]
+
+xml-write-optional: forall a. (codec: ToXml a) => String -> Option a -> List XmlValueNode
+xml-write-optional name value = case value of None -> Nil; Some item -> xml-write-child name item
+
+xml-write-many: forall a. (codec: ToXml a) => String -> List a -> List XmlValueNode
+xml-write-many name values = case values of
+  Nil -> Nil
+  Cons value rest -> Cons (xml-adapt-element name (to-xml value)) (xml-write-many name rest)
+
+xml-write-attribute: forall a. (codec: ToXml a) => String -> a -> List XmlSaxAttribute
+xml-write-attribute name value =
+  [XmlSaxAttr (XmlQualified name None None) (xml-value-text (to-xml value))]
+
+xml-write-optional-attribute: forall a. (codec: ToXml a) => String -> Option a -> List XmlSaxAttribute
+xml-write-optional-attribute name value = case value of None -> Nil; Some item -> xml-write-attribute name item
+
+xml-read-required: forall a. (codec: FromXml a) => String -> XmlValueNode -> Result String a
+xml-read-required name node = case named-children name (xml-value-children node) of
+  [item] -> from-xml item
+  _ -> Err (string-concat "expected exactly one XML child named " name)
+
+xml-read-optional: forall a. (codec: FromXml a) => String -> XmlValueNode -> Result String (Option a)
+xml-read-optional name node =
+  case named-children name (xml-value-children node) of
+    Nil -> Ok None
+    [item] -> case from-xml item of Err error -> Err error; Ok value -> Ok (Some value)
+    _ -> Err (string-concat "duplicate optional XML child " name)
+
+xml-read-many: forall a. (codec: FromXml a) => String -> Nat -> Option Nat -> XmlValueNode -> Result String (List a)
+xml-read-many name minimum maximum node =
+  let children = named-children name (xml-value-children node) in
+  let count = list-length children in
+  let exceeds = case maximum of Some limit -> count > limit; None -> False in
+  if count < minimum || exceeds then Err (string-concat "invalid occurrence count for XML child " name)
+  else parse-nodes from-xml children
+
+parse-nodes: forall a. (XmlValueNode -> Result String a) -> List XmlValueNode -> Result String (List a)
+parse-nodes parse children = case children of
+  Nil -> Ok Nil
+  Cons node rest -> case parse node of
+    Err error -> Err error
+    Ok value -> case parse-nodes parse rest of
+      Err error -> Err error
+      Ok values -> Ok (Cons value values)
+
+xml-read-attribute: forall a. (codec: FromXml a) => String -> XmlValueNode -> Result String a
+xml-read-attribute name node = case xml-value-attribute name node of
+  Some value -> from-xml (XmlText (string-to-bytes value))
+  None -> Err (string-concat "missing XML attribute " name)
+
+xml-read-optional-attribute: forall a. (codec: FromXml a) => String -> XmlValueNode -> Result String (Option a)
+xml-read-optional-attribute name node = case xml-value-attribute name node of
+  Some value -> case from-xml (XmlText (string-to-bytes value)) of Err error -> Err error; Ok got -> Ok (Some got)
+  None -> Ok None
+
+named-children: String -> List XmlValueNode -> List XmlValueNode
+named-children name nodes = case nodes of
+  Nil -> Nil
+  Cons node rest ->
+    if xml-is-element name node then Cons node (named-children name rest) else named-children name rest
