@@ -7203,6 +7203,26 @@ struct Checker {
     /// P20: the safety assertion set recorded per definition (attribute
     /// annotations specification section 10).
     safety_attrs: HashMap<String, SafetySet>,
+    /// `#[no-instrument]` units (function or module scope): excluded from
+    /// `Observe`/`Around` pointcuts (relational AOP proposal section 5).
+    wrap_no_instrument: HashSet<String>,
+    /// `#[allow-wrap]` units: `Around` wrapping permitted on a verified
+    /// kernel action or rewrite lemma.
+    wrap_allow: HashSet<String>,
+    /// `#[wrappable]` units: their exported body stays interceptable
+    /// across separate compilation.
+    wrap_wrappable: HashSet<String>,
+    /// `#[constant-time]` units: no `Observe` telemetry wrapper.
+    wrap_constant_time: HashSet<String>,
+    /// Modules carrying `#![test-only]`, so a `MockReplace` row written in
+    /// one is confined to a test build.
+    test_only_modules: HashSet<String>,
+    /// Validated `compiler/WrapFn` rows awaiting the package-scope
+    /// lowering (design/relational-aop-and-instrumentation-proposal.md).
+    pending_wrap_rows: Vec<crate::wrap_fn::WrapRow>,
+    /// Whether this compilation is a test target: `cinch test` or a module
+    /// carrying `#![test-only]` (relational AOP proposal section 3).
+    wrap_test_build: bool,
     /// P20: module-scope safety state (`#[profile "jpl"]`,
     /// `#[deny-warnings]`, `#[global-allocator(...)]` on the module header).
     module_safety: HashMap<String, ModuleSafety>,
@@ -8030,6 +8050,13 @@ impl Checker {
             pending_statics: Vec::new(),
             static_names: HashSet::new(),
             safety_attrs: HashMap::new(),
+            wrap_no_instrument: HashSet::new(),
+            wrap_allow: HashSet::new(),
+            wrap_wrappable: HashSet::new(),
+            wrap_constant_time: HashSet::new(),
+            test_only_modules: HashSet::new(),
+            pending_wrap_rows: Vec::new(),
+            wrap_test_build: false,
             module_safety: HashMap::new(),
             global_alloc_hooks: Vec::new(),
             safety_records: Vec::new(),

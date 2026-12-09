@@ -50,6 +50,7 @@ pub mod model_cli;
 pub mod hotpatch_cli;
 pub mod watch_cli;
 pub mod watch_engine;
+pub mod wrap_fn;
 pub mod mutate;
 pub mod mutation_harness;
 mod mutation_runtime;

@@ -4689,6 +4689,7 @@ impl Checker {
         // the safety assertions of section 10.
         let set = self.validate_attr_site(decl_attrs, AttrSite::FnDecl)?;
         let fn_key = fn_id(&module, &name.text).0;
+        self.record_wrap_attrs(&fn_key, &set);
         self.record_fn_hints(
             &fn_key,
             set.inline,
@@ -6256,6 +6257,12 @@ impl Checker {
         // `#[deny-warnings]` scope the whole module.
         let all_mod_attrs: Vec<_> = m.inner_attrs.iter().chain(&m.attrs).cloned().collect();
         let (safety, mod_hotpatch) = validate_module_attrs(&all_mod_attrs)?;
+        if safety.no_instrument {
+            self.wrap_no_instrument.insert(format!("{module}.*"));
+        }
+        if safety.test_only {
+            self.test_only_modules.insert(module.clone());
+        }
         self.module_safety.entry(module.clone()).or_insert(safety);
         if let Some(hp) = mod_hotpatch {
             self.record_hotpatch_entry(&module, "module", &module, hp);
@@ -6916,6 +6923,7 @@ impl Checker {
                     // (section 2).
                     let set = self.validate_attr_site(decl_attrs, AttrSite::FnDecl)?;
                     let fn_key = fn_id(&module, &eq.name.text).0;
+                    self.record_wrap_attrs(&fn_key, &set);
                     self.record_fn_hints(
                         &fn_key,
                         set.inline,
@@ -7484,6 +7492,7 @@ impl Checker {
                     // (primitive operations and inline target IR
                     // specification section 7).
                     let unit = fn_id(&module, &p.name.text).0;
+                    self.record_wrap_attrs(&unit, &set);
                     self.record_fn_hints(&unit, set.inline, set.unroll, set.fn_cold, set.multiversion, set.specialize, p.span)?;
                     if unit.starts_with("cinch.prim.") || unit.starts_with("cinch.runtime.") {
                         return Err(Error::at(
@@ -9902,6 +9911,34 @@ impl Checker {
                         return Err(Error::at(a.span, site.placement_error(&name)));
                     }
                     crate::mutate::validate_mutator_attr(a)?;
+                }
+                "no-instrument" | "no_instrument" => {
+                    if !matches!(site, AttrSite::FnDecl | AttrSite::Decl) {
+                        return Err(Error::at(a.span, site.placement_error(&name)));
+                    }
+                    no_arg(a)?;
+                    out.no_instrument = true;
+                }
+                "allow-wrap" | "allow_wrap" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(a.span, site.placement_error(&name)));
+                    }
+                    no_arg(a)?;
+                    out.allow_wrap = true;
+                }
+                "wrappable" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(a.span, site.placement_error(&name)));
+                    }
+                    no_arg(a)?;
+                    out.wrappable = true;
+                }
+                "constant-time" | "constant_time" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(a.span, site.placement_error(&name)));
+                    }
+                    no_arg(a)?;
+                    out.constant_time = true;
                 }
                 "test_only" | "bench_only" => {
                     if !matches!(site, AttrSite::FnDecl | AttrSite::TypeDecl) {
@@ -20100,6 +20137,9 @@ impl Checker {
             });
             main_exit = Some(exit_id);
         }
+        // The `compiler/WrapFn` package-scope lowering runs on the
+        // assembled unit set, so it sees every checked scheme and body.
+        self.lower_wrap_rows()?;
         let total_bodies = self.interface_checked_bodies.clone().unwrap_or_else(|| self.checked_total_bodies());
         let (plans, foreigns) = self.build_abi_maps();
         let global_allocator = self.resolve_global_allocator()?;
@@ -22059,6 +22099,17 @@ pub(crate) struct AttrSet {
     /// `#[direct]` on an `effect` declaration: guarantees all handlers of this
     /// effect are tail-resumptive (`resume` in tail position at most once).
     pub direct: bool,
+    /// `#[no-instrument]`: excluded from `Observe`/`Around` pointcuts
+    /// (relational AOP proposal section 5 rule 2).
+    pub no_instrument: bool,
+    /// `#[allow-wrap]`: permits behavioral `Around` wrapping even on a
+    /// verified kernel action or rewrite lemma (section 3 Tier 2).
+    pub allow_wrap: bool,
+    /// `#[wrappable]`: keeps an exported body interceptable across
+    /// separate compilation (section 6 Case B).
+    pub wrappable: bool,
+    /// `#[constant-time]`: no `Observe` telemetry wrapper (section 3).
+    pub constant_time: bool,
 }
 
 /// The raw argument text of one attribute: the parenthesized list, or
@@ -22681,6 +22732,12 @@ pub(crate) struct ModuleSafety {
     pub profile_jpl: bool,
     pub deny_warnings: bool,
     pub global_alloc: Option<(ModuleGlobalAlloc, ast::Span)>,
+    /// `#[no-instrument]` on the module header (relational AOP proposal
+    /// section 5 rule 2): every unit of the module is excluded.
+    pub no_instrument: bool,
+    /// `#![test-only]` on the module header: a `MockReplace` row written
+    /// here is confined to a test build (section 3 Tier 3).
+    pub test_only: bool,
 }
 
 /// Parse a pool byte size such as `"65536"`, `"64K"`, `"4M"`, `"1G"`.
@@ -23008,6 +23065,14 @@ fn validate_module_attrs(
                     ));
                 }
                 out.profile_jpl = true;
+            }
+            "no-instrument" | "no_instrument" => {
+                no_arg(a)?;
+                out.no_instrument = true;
+            }
+            "test-only" | "test_only" => {
+                no_arg(a)?;
+                out.test_only = true;
             }
             "deny-warnings" => {
                 no_arg(a)?;
@@ -26364,6 +26429,171 @@ impl Checker {
     /// Record one definition's safety assertions (attribute annotations
     /// specification section 10): one definition carries one of each,
     /// merged across its signature and equations.
+    /// Validate and lower the collected `compiler/WrapFn` rows against the
+    /// assembled units (relational AOP proposal sections 3-6).
+    fn lower_wrap_rows(&mut self) -> Result<()> {
+        if self.pending_wrap_rows.is_empty() {
+            return Ok(());
+        }
+        let rows = std::mem::take(&mut self.pending_wrap_rows);
+        let mut program = Program::from_functions(std::mem::take(&mut self.fns));
+        let env = self.build_wrap_env(&program);
+        let empty: Vec<crate::pkg::MetaCapability> = Vec::new();
+        let ctx = crate::wrap_fn::WrapCtx { env: &env, granted: &empty };
+        let (ordered, diags, warnings) = crate::wrap_fn::validate(&rows, &ctx);
+        // `#[no-instrument]` and inline-cannot-intercept warnings are
+        // reported, never silent. The check's own diagnostic vector has already been drained into
+        // the report by the time the program is assembled, so a wrap
+        // advisory is printed here directly and also retained for LSP.
+        for (span, message) in &warnings {
+            eprintln!("warning: {message}");
+            self.diags.push(Diagnostic {
+                code: "meta-wrap",
+                message: message.clone(),
+                span: *span,
+                informational: true,
+            });
+        }
+        if let Some(first) = diags.first() {
+            self.fns = program.fns;
+            return Err(Error::at(first.span, first.render()));
+        }
+        let outcome = crate::wrap_fn::lower_package_wraps(&mut program, &ordered, &env);
+        // A world-scoped row targets a precompiled dependency, whose body
+        // lives in another object. Lowering it needs the driver's link
+        // wiring (the `__wrap_*` root units plus `--wrap` / the Mach-O
+        // `ld -r` alias rewrite), which this slice does not enable. The
+        // row is refused with a named diagnostic rather than accepted and
+        // silently dropped.
+        if let Some(row) = outcome.world_rows.first() {
+            self.fns = program.fns;
+            return Err(Error::at(
+                row.span,
+                format!(
+                    "E-META-WRAP-WORLD-LINK: `compiler/WrapFn` row `{}` on `{}` is `world`-scoped, and link-time wrapping of precompiled dependency objects is not enabled in this build; scope the row `Package` (the target must then be defined by this program) or wait for the world-link slice",
+                    row.wrapper, row.target
+                ),
+            ));
+        }
+        self.fns = program.fns;
+        self.rewrites = program.rewrites;
+        Ok(())
+    }
+
+    /// The structural facts the wrap consumer reads about the assembled
+    /// units.
+    fn build_wrap_env(&self, program: &Program) -> crate::wrap_fn::WrapEnv {
+        let defined: HashSet<String> = program.fns.iter().map(|f| f.id.0.to_string()).collect();
+        let imported: HashSet<String> = program.imported_units.keys().cloned().collect();
+        let dependency_exports: HashSet<String> = imported.clone();
+        let prim_units: HashSet<String> = program.fns.iter()
+            .filter(|f| f.prim.is_some() || f.meta.prim_body)
+            .map(|f| f.id.0.to_string())
+            .chain(self.prims.iter().map(|p| p.unit.clone()))
+            .collect();
+        let erased_units: HashSet<String> = self.logical.iter()
+            .map(|(m, n)| format!("{m}.{n}")).collect();
+        // The verified set: every unit a checked proof's equation names on
+        // its left, every unit a harvested rewrite rule's pattern names,
+        // and every `machine` kernel action (proposal section 3 Tier 2).
+        let mut verified: HashSet<String> = HashSet::new();
+        for (module, name) in &self.checked_proofs {
+            if let Some(scheme) = self.top_schemes.get(&(module.clone(), name.clone())) {
+                if let Some((lhs, _)) = Self::extract_law_eq_iterms(&scheme.ty) {
+                    let mut bound = HashSet::new();
+                    Self::collect_scheme_binders(&scheme.ty, &mut bound);
+                    let mut units = Vec::new();
+                    self.collect_iterm_unit_heads(lhs, module, &bound, &mut units);
+                    verified.extend(units);
+                }
+            }
+        }
+        for rule in program.rewrites.iter().chain(self.rewrites.iter()).chain(self.pending_law_rewrites.iter()) {
+            let mut named = Vec::new();
+            crate::simplify::units_mentioned(&rule.pattern, &mut named);
+            verified.extend(named);
+        }
+        verified.extend(self.machine_kernel_units());
+        let no_instrument: HashSet<String> = self.wrap_no_instrument.iter()
+            .flat_map(|u| {
+                if let Some(prefix) = u.strip_suffix(".*") {
+                    defined.iter().filter(|d| {
+                        d.rsplit_once('.').map(|(m, _)| m == prefix).unwrap_or(false)
+                    }).cloned().collect::<Vec<_>>()
+                } else {
+                    vec![u.clone()]
+                }
+            })
+            .collect();
+        let schemes: HashMap<(String, String), Scheme> = self.top_schemes.iter()
+            .map(|((m, n), s)| ((m.clone(), n.clone()), (**s).clone()))
+            .collect();
+        crate::wrap_fn::WrapEnv {
+            schemes,
+            defined,
+            imported,
+            dependency_exports,
+            verified,
+            prim_units,
+            erased_units,
+            no_instrument,
+            allow_wrap: self.wrap_allow.clone(),
+            wrappable: self.wrap_wrappable.clone(),
+            constant_time: self.wrap_constant_time.clone(),
+            calls: crate::wrap_fn::call_graph(program),
+            test_build: self.wrap_test_build || !self.test_only_modules.is_empty(),
+        }
+    }
+
+    /// The units a `machine` kernel action names. `machine_reports` is
+    /// moved into the report before the program is assembled, so the
+    /// verified set is read from the converged `meta/machine-actions`
+    /// table (column 2, `kernel_fn`), which is the same fact.
+    fn machine_kernel_units(&self) -> Vec<String> {
+        use crate::meta_tables::MetaValue;
+        let Some(rows) = self.meta_state.last_tables.get("meta/machine-actions") else {
+            return Vec::new();
+        };
+        rows.iter()
+            .filter_map(|row| row.get(2).and_then(|v| v.as_str_like()).map(str::to_string))
+            .filter(|id| !id.is_empty())
+            .collect()
+    }
+
+    /// Whether a rule in `rule_module` writes to a target in the same
+    /// package (a target unit's module is the part before its final dot).
+    fn wrap_rule_same_package(
+        &self,
+        scx: &StagingCx,
+        rule_module: &str,
+        target: &str,
+    ) -> bool {
+        let target_mod = target.rsplit_once('.').map(|(m, _)| m).unwrap_or(target);
+        let rule_owner = scx.module_owners.get(rule_module);
+        let target_owner = scx.module_owners.get(target_mod);
+        match (rule_owner, target_owner) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Record the AOP exclusion/opt-in attributes of one declaration.
+    fn record_wrap_attrs(&mut self, unit: &str, set: &AttrSet) {
+        if set.no_instrument {
+            self.wrap_no_instrument.insert(unit.to_string());
+        }
+        if set.allow_wrap {
+            self.wrap_allow.insert(unit.to_string());
+        }
+        if set.wrappable {
+            self.wrap_wrappable.insert(unit.to_string());
+        }
+        if set.constant_time {
+            self.wrap_constant_time.insert(unit.to_string());
+        }
+    }
+
     fn record_fn_safety(
         &mut self,
         key: &str,
@@ -30153,6 +30383,12 @@ fn higher_kinded_parameters(names: &[String], kinds: &[ParamKind]) -> Vec<(Strin
     }).collect()
 }
 
+/// [`render_scheme`] for other modules (the wrap consumer compares a
+/// replacement's rendered scheme with its target's).
+pub fn render_scheme_public(s: &Scheme) -> String {
+    render_scheme(s)
+}
+
 fn render_scheme(s: &Scheme) -> String {
     let mut out = String::new();
     let synced;
@@ -32331,7 +32567,7 @@ pub(crate) fn check_program_with_interface_hashes(
         module_preludes,
     )?;
     for d in &diags {
-        if d.code == "proof-todo" {
+        if d.code == "proof-todo" || (d.informational && d.code == "meta-wrap") {
             eprintln!("warning: {}", d.message);
         }
     }
@@ -32368,7 +32604,7 @@ pub(crate) fn check_program_with_interface_hashes_owned(
     finalize_global_allocator(&mut program, &safety_records, &mut report.safety)?;
     contract_facts(&safety_records, &mut program);
     for d in &diags {
-        if d.code == "proof-todo" {
+        if d.code == "proof-todo" || (d.informational && d.code == "meta-wrap") {
             eprintln!("warning: {}", d.message);
         }
     }
@@ -32940,6 +33176,7 @@ fn check_program_multi_full_prepared_core(
     let make_checker = || -> Result<Checker> {
         let mut c = Checker::new();
         c.entry_modules = scx.entry_modules.iter().cloned().collect();
+        c.wrap_test_build = scx.run_meta_tests;
         c.allow_world_root_scope = scx.is_root_target;
         c.record_instance_searches = RECORD_INSTANCE_SEARCHES.with(|f| f.get());
         c.retain_source_context = retain_source_context;
@@ -45317,6 +45554,92 @@ impl Checker {
             }
         }
 
+        // 9b. compiler/WrapFn -> the AOP / instrumentation consumer
+        //     (design/relational-aop-and-instrumentation-proposal.md).
+        //     The rows are validated here, where the provenance and the
+        //     `.cinchpkg` grants are in scope; the package-scope lowering
+        //     runs once the program is assembled.
+        if let Some(tid) = engine.registry.id_of("compiler/WrapFn") {
+            let rows = engine.table_rows_decoded(tid);
+            let owners: Vec<Option<(String, String)>> = (0..rows.len())
+                .map(|rid| {
+                    let (has, rmod, rname, _scoped, _span, _world) =
+                        resolve_row_owner(engine, tid, rid);
+                    if has {
+                        Some((rmod.to_string(), rname.to_string()))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let collected = crate::wrap_fn::collect_rows(rows, |rid| owners[rid].clone(), fallback_span);
+            if !collected.is_empty() {
+                // The capability each row needs comes from its writing
+                // rule's grants; a same-package rule is granted by default
+                // (`authorize_meta_write` section 7.1). The row owner's
+                // grants are looked up here, and a world-scope write also
+                // needs `"world"`.
+                let mut accepted_rows = Vec::new();
+                for row in collected {
+                    // The manifest grant is keyed by the plugin module the
+                    // rule lives in, exactly as `authorize_meta_write`
+                    // matches `g.module == ctx.rule_module`; a `use meta`
+                    // entry additionally activates a module's rules.
+                    let grants: Vec<crate::pkg::MetaCapability> = scx
+                        .meta_plugins
+                        .iter()
+                        .filter(|g| !row.rule_module.is_empty() && g.module == row.rule_module)
+                        .flat_map(|g| g.allow.iter().copied())
+                        .collect();
+                    // The row's target is a unit identity (`Module.name`);
+                    // the owner map is keyed by module. A rule written in
+                    // the target's own module is a same-package write.
+                    let target_mod = row
+                        .target
+                        .rsplit_once('.')
+                        .map(|(m, _)| m)
+                        .unwrap_or(row.target.as_str());
+                    let same_package = scx.module_owners.get(&row.rule_module)
+                        .zip(scx.module_owners.get(target_mod))
+                        .map(|(a, b)| a == b)
+                        .unwrap_or(true);
+                    if same_package && row.scope == crate::wrap_fn::WrapScope::Package {
+                        // Own-package writes are granted by default.
+                        accepted_rows.push(row);
+                        continue;
+                    }
+                    let needed = crate::wrap_fn::required_capability_for(row.mode);
+                    let world_ok = row.scope == crate::wrap_fn::WrapScope::Package
+                        || grants.iter().any(|c| c.satisfies(crate::pkg::MetaCapability::World));
+                    if !world_ok {
+                        return Err(Error::at(
+                            row.span,
+                            format!(
+                                "E-META-CAPABILITY: rule `{}` in `{}` writes a `world`-scoped `compiler/WrapFn` row without the `.cinchpkg` `\"world\"` capability",
+                                row.rule_name, row.rule_module
+                            ),
+                        ));
+                    }
+                    if grants.iter().any(|c| c.satisfies(needed)) {
+                        accepted_rows.push(row);
+                    } else {
+                        return Err(Error::at(
+                            row.span,
+                            format!(
+                                "E-META-CAPABILITY: rule `{}` in `{}` writes a `{}` `compiler/WrapFn` row for `{}` without the `.cinchpkg` `\"{}\"` capability",
+                                row.rule_name,
+                                row.rule_module,
+                                row.mode.sink_spelling(),
+                                row.target,
+                                needed.as_str()
+                            ),
+                        ));
+                    }
+                }
+                self.pending_wrap_rows.extend(accepted_rows);
+            }
+        }
+
         // 10. compiler/Test -> generated & guard-mutation test rows
         if let Some(tid) = engine.registry.id_of("compiler/Test") {
             let rows = engine.table_rows_decoded(tid);
@@ -45419,6 +45742,57 @@ impl Checker {
 
     /// Every module named by a global head inside a pattern term, qualified exactly as
     /// `iterm_to_core` will qualify it, so the authorized module is the rewritten one.
+    /// Every fully qualified unit head a pattern term names: the
+    /// proof-equation side's globals, qualified exactly as the optimizer's
+    /// own `iterm_to_core` qualifies them.
+    fn collect_iterm_unit_heads(
+        &self,
+        it: &ITerm,
+        default_module: &str,
+        bound: &HashSet<String>,
+        out: &mut Vec<String>,
+    ) {
+        match it {
+            ITerm::Fn(f) => out.push(self.qualify_rewrite_global(f.as_str(), default_module)),
+            ITerm::Var(v) => {
+                let n = v.as_str();
+                if !bound.contains(n) && n != "True" && n != "False" {
+                    out.push(self.qualify_rewrite_global(n, default_module));
+                }
+            }
+            ITerm::Inst(call) => {
+                if let crate::types::IndexHead::Function(s) | crate::types::IndexHead::Dictionary(s) = &call.head {
+                    out.push(self.qualify_rewrite_global(s.as_str(), default_module));
+                }
+                for a in &call.arguments {
+                    if let crate::types::IndexArgument::Value { value, runtime: true, .. } = a {
+                        self.collect_iterm_unit_heads(value, default_module, bound, out);
+                    }
+                }
+            }
+            ITerm::LocalValue(_) | ITerm::Evidence(_) | ITerm::Num(_) | ITerm::MVar(_)
+            | ITerm::TyFamily(_, _) => {}
+            ITerm::App(h, args) => {
+                self.collect_iterm_unit_heads(h, default_module, bound, out);
+                for a in args {
+                    self.collect_iterm_unit_heads(a, default_module, bound, out);
+                }
+            }
+            ITerm::Bin(_, a, b) => {
+                self.collect_iterm_unit_heads(a, default_module, bound, out);
+                self.collect_iterm_unit_heads(b, default_module, bound, out);
+            }
+            ITerm::Lam(_, b) | ITerm::Proj(b, _) | ITerm::Force(b) | ITerm::Delay(b) => {
+                self.collect_iterm_unit_heads(b, default_module, bound, out)
+            }
+            ITerm::Codata(_, fields) => {
+                for (_, v) in fields {
+                    self.collect_iterm_unit_heads(v, default_module, bound, out);
+                }
+            }
+        }
+    }
+
     fn collect_iterm_globals(
         &self,
         it: &ITerm,
