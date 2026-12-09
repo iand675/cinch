@@ -53,15 +53,15 @@ mod common;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const WEEKDAY: &str = include_str!("../prelude/Data/Time/Weekday.cinch");
-const DATE: &str = include_str!("../prelude/Data/Time/Date.cinch");
-const TIME_OF_DAY: &str = include_str!("../prelude/Data/Time/TimeOfDay.cinch");
-const DATE_TIME: &str = include_str!("../prelude/Data/Time/DateTime.cinch");
-const DURATION: &str = include_str!("../prelude/Data/Time/Duration.cinch");
-const TIMESTAMP: &str = include_str!("../prelude/Data/Time/Timestamp.cinch");
-const UNIT: &str = include_str!("../prelude/Data/Time/Unit.cinch");
-const SPAN: &str = include_str!("../prelude/Data/Time/Span.cinch");
-const ARITHMETIC: &str = include_str!("../prelude/Data/Time/Arithmetic.cinch");
+const WEEKDAY: &str = include_str!("../prelude/data/time/weekday.cinch");
+const DATE: &str = include_str!("../prelude/data/time/date.cinch");
+const TIME_OF_DAY: &str = include_str!("../prelude/data/time/time-of-day.cinch");
+const DATE_TIME: &str = include_str!("../prelude/data/time/date-time.cinch");
+const DURATION: &str = include_str!("../prelude/data/time/duration.cinch");
+const TIMESTAMP: &str = include_str!("../prelude/data/time/timestamp.cinch");
+const UNIT: &str = include_str!("../prelude/data/time/unit.cinch");
+const SPAN: &str = include_str!("../prelude/data/time/span.cinch");
+const ARITHMETIC: &str = include_str!("../prelude/data/time/arithmetic.cinch");
 
 const FIX_UNIT_ROUND: &str = include_str!("fixtures/time/d/unit_round.cinch");
 const FIX_SPAN_CORE: &str = include_str!("fixtures/time/d/span_core.cinch");

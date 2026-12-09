@@ -4,7 +4,7 @@ mod common;
 mod numeric_provider;
 
 fn checked_with_nat_method(source: &str, method_body: &str) -> cinch::core::Program {
-    let original = include_str!("../prelude/Data/Nat.cinch");
+    let original = include_str!("../prelude/data/nat.cinch");
     let method = "(<) x y = lt-i64 (nat-cmp x y) 0";
     assert_eq!(original.matches(method).count(), 1);
     let mut family = numeric_provider::family().unwrap();
@@ -126,7 +126,7 @@ fn compiled_cinch_method_facts_require_the_actual_selected_implementation() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.MethodBodyAuthority.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "method-body-authority").expect("compile selected-method authority checker");
-    let original = include_str!("../prelude/Data/Nat.cinch");
+    let original = include_str!("../prelude/data/nat.cinch");
     let method = "(<) x y = lt-i64 (nat-cmp x y) 0";
     assert_eq!(original.matches(method).count(), 1);
     for (body, wanted) in [(method, true), ("(<) x y = False", false)] {

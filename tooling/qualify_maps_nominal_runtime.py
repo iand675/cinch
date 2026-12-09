@@ -106,8 +106,8 @@ def main() -> int:
         'Data.Mutable.Map': ROOT / 'build/maps-nominal-region-static/candidate/Data.Mutable.Map.cinch',
         'Data.Mutable.HashTable': ROOT / 'build/maps-nominal-region-static/common/Data.Mutable.HashTable.cinch',
         'Data.Mutable.Var': ROOT / 'build/maps-nominal-region-static/common/Data.Mutable.Var.cinch',
-        'Data.Mutable.Map.Optional': ROOT / 'seed/prelude/Data/Mutable/Map/Optional.cinch',
-        'Data.Mutable.Map.Float': ROOT / 'seed/prelude/Data/Mutable/Map/Float.cinch',
+        'Data.Mutable.Map.Optional': ROOT / 'seed/prelude/data/mutable/map/optional.cinch',
+        'Data.Mutable.Map.Float': ROOT / 'seed/prelude/data/mutable/map/float.cinch',
     }
     report['sources'] = {}
     for module, path in modules.items():

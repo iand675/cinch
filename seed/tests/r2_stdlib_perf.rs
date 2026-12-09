@@ -134,7 +134,7 @@ fn r2_base64_large_stack_safety_and_edge_cases() {
     build_and_run_leak_checked(
         "r2_base64",
         &[
-            ("Text.Base64.cinch", include_str!("../prelude/Text/Base64.cinch")),
+            ("Text.Base64.cinch", include_str!("../prelude/text/base64.cinch")),
             ("Main.cinch", main),
         ],
         "4M",
@@ -217,10 +217,10 @@ fn r2_bzip2_all_48_reference_vectors_and_errors() {
         build_and_run_leak_checked(
             &format!("r2_bzip2_b{bi}"),
             &[
-                ("Text.Bzip2.cinch", include_str!("../prelude/Text/Bzip2.cinch")),
-                ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-                ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-                ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+                ("Text.Bzip2.cinch", include_str!("../prelude/text/bzip2.cinch")),
+                ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+                ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+                ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
                 ("Main.cinch", &main),
             ],
             "8M",
@@ -304,9 +304,9 @@ fn r2_crc64_clmul_iso_ecma_and_custom_parity() {
     build_and_run_leak_checked(
         "r2_crc64",
         &[
-            ("Text.Crc64.cinch", include_str!("../prelude/Text/Crc64.cinch")),
-            ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-            ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
+            ("Text.Crc64.cinch", include_str!("../prelude/text/crc64.cinch")),
+            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
             ("Main.cinch", main),
         ],
         "8M",
@@ -399,10 +399,10 @@ fn r2_lzw_all_270_reference_vectors_and_bounded() {
         build_and_run_leak_checked(
             &format!("r2_lzw_b{bi}"),
             &[
-                ("Text.Lzw.cinch", include_str!("../prelude/Text/Lzw.cinch")),
-                ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-                ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-                ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+                ("Text.Lzw.cinch", include_str!("../prelude/text/lzw.cinch")),
+                ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+                ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+                ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
                 ("Main.cinch", &main),
             ],
             "8M",
@@ -525,10 +525,10 @@ fn r2_array_search_eytzinger_and_stree_exhaustive_parity() {
     build_and_run_leak_checked(
         "r2_search",
         &[
-            ("Data.Search.cinch", include_str!("../prelude/Data/Search.cinch")),
-            ("Data.Array.cinch", include_str!("../prelude/Data/Array.cinch")),
-            ("Data.Array.Search.cinch", include_str!("../prelude/Data/Array/Search.cinch")),
-            ("Data.Compare.cinch", include_str!("../prelude/Data/Compare.cinch")),
+            ("Data.Search.cinch", include_str!("../prelude/data/search.cinch")),
+            ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
+            ("Data.Array.Search.cinch", include_str!("../prelude/data/array/search.cinch")),
+            ("Data.Compare.cinch", include_str!("../prelude/data/compare.cinch")),
             ("Main.cinch", main),
         ],
         "8M",
@@ -538,9 +538,9 @@ fn r2_array_search_eytzinger_and_stree_exhaustive_parity() {
 #[test]
 fn r2_linear_type_safety_static_rejection_and_docs() {
     // 1. Canonical docs on Bzip2, Crc64, Lzw
-    common::assert_documented("Text.Bzip2", include_str!("../prelude/Text/Bzip2.cinch"));
-    common::assert_documented("Text.Crc64", include_str!("../prelude/Text/Crc64.cinch"));
-    common::assert_documented("Text.Lzw", include_str!("../prelude/Text/Lzw.cinch"));
+    common::assert_documented("Text.Bzip2", include_str!("../prelude/text/bzip2.cinch"));
+    common::assert_documented("Text.Crc64", include_str!("../prelude/text/crc64.cinch"));
+    common::assert_documented("Text.Lzw", include_str!("../prelude/text/lzw.cinch"));
 
     // 2. Verify static `%1` linearity rejects duplicating a linearly-owned Bytes buffer
     let dup_dir = common::project(

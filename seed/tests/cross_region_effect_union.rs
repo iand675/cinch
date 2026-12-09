@@ -4,8 +4,8 @@ mod common;
 /// Use actual mutable library modules rather than a synthetic effect carrier.
 fn project(source: &str) -> std::path::PathBuf {
     common::project("cross_region_effect_union", &[
-        ("Data.Mutable.Var.cinch", include_str!("../prelude/Data/Mutable/Var.cinch")),
-        ("Data.Mutable.HashTable.cinch", include_str!("../prelude/Data/Mutable/HashTable.cinch")),
+        ("Data.Mutable.Var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
+        ("Data.Mutable.HashTable.cinch", include_str!("../prelude/data/mutable/hash-table.cinch")),
         ("Main.cinch", source),
     ])
 }

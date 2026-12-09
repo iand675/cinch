@@ -16,11 +16,11 @@ use cinch::driver::{Mode, Package};
 use std::process::Command;
 use std::time::Instant;
 
-const PRIM_ATOMIC: &str = include_str!("../prelude/Prim/Atomic.cinch");
-const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
-const NET_HTTP_TYPES: &str = include_str!("../prelude/Net/Http/Types.cinch");
-const NET_HTTP_QPACK_STATIC: &str = include_str!("../prelude/Net/Http/Qpack/StaticTable.cinch");
-const NET_HTTP_QPACK_CODEC: &str = include_str!("../prelude/Net/Http/Qpack/Codec.cinch");
+const PRIM_ATOMIC: &str = include_str!("../prelude/prim/atomic.cinch");
+const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
+const NET_HTTP_TYPES: &str = include_str!("../prelude/net/http/types.cinch");
+const NET_HTTP_QPACK_STATIC: &str = include_str!("../prelude/net/http/qpack/static-table.cinch");
+const NET_HTTP_QPACK_CODEC: &str = include_str!("../prelude/net/http/qpack/codec.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn project_with_qpack(tag: &str, main_src: &str) -> std::path::PathBuf {

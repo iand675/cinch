@@ -3,7 +3,7 @@ use cinch::driver::Mode;
 use serde_json::Value;
 
 /// The module owns private immutable UTF-8 backing and is embedded in the frontend.
-const STRING: &str = include_str!("../prelude/Data/String.cinch");
+const STRING: &str = include_str!("../prelude/data/string.cinch");
 /// Runtime inputs and byte observations are shared with the independently checked constructor fixtures.
 const HELPERS: &str = include_str!("fixtures/string-construction-consumer.cinchpart");
 /// Concrete join, clone and mutable-input boundary observations.
@@ -60,10 +60,10 @@ fn checks(rows: &[Value]) -> Vec<String> {
 fn run(checks: &[String], optimization: u8, override_source: bool, repetitions: usize) {
     let directory = tempfile::tempdir().unwrap();
     for (name, module) in [
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), module).unwrap();

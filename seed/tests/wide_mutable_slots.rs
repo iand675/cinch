@@ -12,9 +12,9 @@ fn wide_cells_and_vectors_preserve_both_limbs_and_ownership() {
         let directory = tempfile::tempdir().unwrap();
         for (name, source) in [
             ("Main.cinch", SOURCE),
-            ("Data.Wide.cinch", include_str!("../prelude/Data/Wide.cinch")),
-            ("Data.Mutable.Var.cinch", include_str!("../prelude/Data/Mutable/Var.cinch")),
-            ("Data.Mutable.Vec.cinch", include_str!("../prelude/Data/Mutable/Vec.cinch")),
+            ("Data.Wide.cinch", include_str!("../prelude/data/wide.cinch")),
+            ("Data.Mutable.Var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
+            ("Data.Mutable.Vec.cinch", include_str!("../prelude/data/mutable/vec.cinch")),
         ] {
             std::fs::write(directory.path().join(name), source).unwrap();
         }

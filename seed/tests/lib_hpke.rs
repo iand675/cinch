@@ -9,25 +9,25 @@ use serde_json::Value;
 /// Compile and run one batch of fixture rows; the exit status is the first failing row, 200 if none.
 fn run_batch(rows: &[String]) {
     let dir = common::project("hpke", &[
-        ("Crypto.Hpke.cinch", include_str!("../prelude/Crypto/Hpke.cinch")),
-        ("Crypto.ChaCha20Poly1305.cinch", include_str!("../prelude/Crypto/ChaCha20Poly1305.cinch")),
-        ("Crypto.Aes.cinch", include_str!("../prelude/Crypto/Aes.cinch")),
-        ("Crypto.Cipher.cinch", include_str!("../prelude/Crypto/Cipher.cinch")),
-        ("Crypto.ConstantTime.cinch", include_str!("../prelude/Crypto/ConstantTime.cinch")),
-        ("Crypto.Field25519.cinch", include_str!("../prelude/Crypto/Field25519.cinch")),
-        ("Crypto.Hmac.cinch", include_str!("../prelude/Crypto/Hmac.cinch")),
-        ("Crypto.Kdf.cinch", include_str!("../prelude/Crypto/Kdf.cinch")),
-        ("Crypto.MlKem.cinch", include_str!("../prelude/Crypto/MlKem.cinch")),
-        ("Crypto.P256.cinch", include_str!("../prelude/Crypto/P256.cinch")),
-        ("Crypto.P384.cinch", include_str!("../prelude/Crypto/P384.cinch")),
-        ("Crypto.X25519.cinch", include_str!("../prelude/Crypto/X25519.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-        ("Text.Digest.cinch", include_str!("../prelude/Text/Digest.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
-        ("Text.Sha3.cinch", include_str!("../prelude/Text/Sha3.cinch")),
-        ("Text.Sha512.cinch", include_str!("../prelude/Text/Sha512.cinch")),
+        ("Crypto.Hpke.cinch", include_str!("../prelude/crypto/hpke.cinch")),
+        ("Crypto.ChaCha20Poly1305.cinch", include_str!("../prelude/crypto/chacha20-poly1305.cinch")),
+        ("Crypto.Aes.cinch", include_str!("../prelude/crypto/aes.cinch")),
+        ("Crypto.Cipher.cinch", include_str!("../prelude/crypto/cipher.cinch")),
+        ("Crypto.ConstantTime.cinch", include_str!("../prelude/crypto/constant-time.cinch")),
+        ("Crypto.Field25519.cinch", include_str!("../prelude/crypto/field25519.cinch")),
+        ("Crypto.Hmac.cinch", include_str!("../prelude/crypto/hmac.cinch")),
+        ("Crypto.Kdf.cinch", include_str!("../prelude/crypto/kdf.cinch")),
+        ("Crypto.MlKem.cinch", include_str!("../prelude/crypto/ml-kem.cinch")),
+        ("Crypto.P256.cinch", include_str!("../prelude/crypto/p256.cinch")),
+        ("Crypto.P384.cinch", include_str!("../prelude/crypto/p384.cinch")),
+        ("Crypto.X25519.cinch", include_str!("../prelude/crypto/x25519.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("Text.Digest.cinch", include_str!("../prelude/text/digest.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("Text.Sha3.cinch", include_str!("../prelude/text/sha3.cinch")),
+        ("Text.Sha512.cinch", include_str!("../prelude/text/sha512.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
@@ -60,7 +60,7 @@ fn hpke_suites_and_modes_match_reference() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn hpke_declarations_have_canonical_documentation() {
-    common::assert_documented("Crypto.Hpke", include_str!("../prelude/Crypto/Hpke.cinch"));
+    common::assert_documented("Crypto.Hpke", include_str!("../prelude/crypto/hpke.cinch"));
 }
 
 /// Checked consumer helpers.

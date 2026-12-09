@@ -7,59 +7,59 @@ use cinch::driver::Mode;
 const SOURCES: [(&str, &str); 14] = [
     (
         "Effect.Buffered",
-        include_str!("../prelude/Effect/Buffered.cinch"),
+        include_str!("../prelude/effect/buffered.cinch"),
     ),
     (
         "Effect.Buffered.Core",
-        include_str!("../prelude/Effect/Buffered/Core.cinch"),
+        include_str!("../prelude/effect/buffered/core.cinch"),
     ),
     (
         "Effect.Buffered.Internal.Cell",
-        include_str!("../prelude/Effect/Buffered/Internal/Cell.cinch"),
+        include_str!("../prelude/effect/buffered/internal/cell.cinch"),
     ),
     (
         "Effect.Buffered.Internal.Scan",
-        include_str!("../prelude/Effect/Buffered/Internal/Scan.cinch"),
+        include_str!("../prelude/effect/buffered/internal/scan.cinch"),
     ),
     (
         "Effect.Buffered.Reader",
-        include_str!("../prelude/Effect/Buffered/Reader.cinch"),
+        include_str!("../prelude/effect/buffered/reader.cinch"),
     ),
     (
         "Effect.Buffered.Writer",
-        include_str!("../prelude/Effect/Buffered/Writer.cinch"),
+        include_str!("../prelude/effect/buffered/writer.cinch"),
     ),
     (
         "Effect.Scanner",
-        include_str!("../prelude/Effect/Scanner.cinch"),
+        include_str!("../prelude/effect/scanner.cinch"),
     ),
     (
         "Effect.Scanner.Split",
-        include_str!("../prelude/Effect/Scanner/Split.cinch"),
+        include_str!("../prelude/effect/scanner/split.cinch"),
     ),
     (
         "Effect.Stream",
-        include_str!("../prelude/Effect/Stream.cinch"),
+        include_str!("../prelude/effect/stream.cinch"),
     ),
     (
         "Data.Bytes.Build",
-        include_str!("../prelude/Data/Bytes/Build.cinch"),
+        include_str!("../prelude/data/bytes/build.cinch"),
     ),
     (
         "Data.Bytes.Utf8",
-        include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+        include_str!("../prelude/data/bytes/utf8.cinch"),
     ),
     (
         "Data.Bytes.Word",
-        include_str!("../prelude/Data/Bytes/Word.cinch"),
+        include_str!("../prelude/data/bytes/word.cinch"),
     ),
     (
         "Data.Unicode.Kernel",
-        include_str!("../prelude/Data/Unicode/Kernel.cinch"),
+        include_str!("../prelude/data/unicode/kernel.cinch"),
     ),
     (
         "Data.Unicode.Tables",
-        include_str!("../prelude/Data/Unicode/Tables.cinch"),
+        include_str!("../prelude/data/unicode/tables.cinch"),
     ),
 ];
 

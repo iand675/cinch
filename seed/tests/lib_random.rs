@@ -6,7 +6,7 @@
 //! hex renderers (`hex-of-bytes`, `random-hex`).
 //!
 //! Each test compiles a real project: the module under test
-//! (`prelude/Effect/Random.cinch`) is written beside `Main.cinch`, which
+//! (`prelude/effect/random.cinch`) is written beside `Main.cinch`, which
 //! drives it through the CLI pipeline like `modules.rs` does. The checks
 //! are top-level functions returning 0 or the check's weight; `main`
 //! sums the weights, so a nonzero exit code is a bitmask naming the
@@ -28,7 +28,7 @@ mod common;
 use cinch::driver::Mode;
 use std::path::PathBuf;
 
-const RANDOM: &str = include_str!("../prelude/Effect/Random.cinch");
+const RANDOM: &str = include_str!("../prelude/effect/random.cinch");
 
 /// The module under test, plus a `Main.cinch` that drives it.
 fn run_main(name: &str, main_src: &str) -> i32 {

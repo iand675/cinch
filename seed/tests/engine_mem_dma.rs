@@ -24,8 +24,8 @@ use cinch::core::TargetProfile;
 use cinch::driver::{Mode, Package};
 use std::process::Command;
 
-const DMA_POOL: &str = include_str!("../prelude/Engine/Mem/DmaPool.cinch");
-const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
+const DMA_POOL: &str = include_str!("../prelude/engine/mem/dma-pool.cinch");
+const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn project_with_dma_pool(tag: &str, main_src: &str) -> std::path::PathBuf {

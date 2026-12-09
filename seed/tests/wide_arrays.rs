@@ -12,10 +12,10 @@ use cinch::driver::{DriverOptions, Mode};
 #[test]
 fn wide_arrays_tensors_and_vector_copies_preserve_full_payloads() {
     let dir = common::project("wide_array_boundaries", &[
-        ("Data.Array.cinch", include_str!("../prelude/Data/Array.cinch")),
-        ("Data.Tensor.cinch", include_str!("../prelude/Data/Tensor.cinch")),
-        ("Data.Columnar.cinch", include_str!("../prelude/Data/Columnar.cinch")),
-        ("Data.Mutable.Vec.cinch", include_str!("../prelude/Data/Mutable/Vec.cinch")),
+        ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
+        ("Data.Tensor.cinch", include_str!("../prelude/data/tensor.cinch")),
+        ("Data.Columnar.cinch", include_str!("../prelude/data/columnar.cinch")),
+        ("Data.Mutable.Vec.cinch", include_str!("../prelude/data/mutable/vec.cinch")),
         ("Main.cinch", include_str!("fixtures/wide-array-boundaries.cinch")),
     ]);
     for level in [0, 2] {
@@ -62,8 +62,8 @@ fn columnar_zip_refuses_direct_wide_tuple_fields_by_name() {
     Some table -> if columnar-rows table == {count} then 0 else 2
 "#);
             let dir = common::project("wide_columnar_refusal", &[
-                ("Data.Array.cinch", include_str!("../prelude/Data/Array.cinch")),
-                ("Data.Columnar.cinch", include_str!("../prelude/Data/Columnar.cinch")),
+                ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
+                ("Data.Columnar.cinch", include_str!("../prelude/data/columnar.cinch")),
                 ("Main.cinch", &source),
             ]);
             let result = common::drive(Mode::EmitIr, &dir, "Main.cinch", Some(dir.join("refused.ll")));

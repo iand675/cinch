@@ -81,7 +81,7 @@ function infixNonassoc($, precedence, ops, operand) {
   );
 }
 
-// The documented fixity table (prelude/Prelude.cinch and the base library).
+// The documented fixity table (prelude/prelude.cinch and the base library).
 // Higher numbers bind tighter.
 const PREC = {
   mul: 90, // infixl 9 *, /, %

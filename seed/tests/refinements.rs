@@ -545,7 +545,7 @@ fn sorted_reverse_append_is_rejected_naming_the_preservation_law() {
     // preservation refutes it). The prelude's own `Semigroup Sorted`
     // (the merge) is shadowed out of the project so the reverse
     // instance is the only one over the carrier (the coherence rule).
-    let sorted = include_str!("../prelude/Data/Sorted.cinch");
+    let sorted = include_str!("../prelude/data/sorted.cinch");
     let sorted_no_instance: String = sorted
         .lines()
         .filter(|l| {

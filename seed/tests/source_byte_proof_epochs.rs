@@ -501,8 +501,8 @@ const HKDF_SOURCE_PROOFS: &str = r#"
 fn actual_whole_tls_source_hkdf_content_proofs_seal() {
     on_compiler_stack(|| {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("prelude/Crypto/Tls.cinch");
-        let original = include_str!("../prelude/Crypto/Tls.cinch");
+            .join("prelude/crypto/tls.cinch");
+        let original = include_str!("../prelude/crypto/tls.cinch");
         let whole_source = format!("{original}\n{HKDF_SOURCE_PROOFS}");
         let edits = std::collections::BTreeMap::from([(path.display().to_string(), whole_source)]);
         common::source_frontend::check_project_sources_profile(
@@ -515,8 +515,8 @@ fn actual_whole_tls_source_hkdf_content_proofs_seal() {
 fn actual_whole_tls_source_hkdf_body_mutant_is_disproved() {
     on_compiler_stack(|| {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("prelude/Crypto/Tls.cinch");
-        let original = include_str!("../prelude/Crypto/Tls.cinch");
+            .join("prelude/crypto/tls.cinch");
+        let original = include_str!("../prelude/crypto/tls.cinch");
         let changed = original.replacen(
             "let b0 = wrapping-u32-to-u8 (wrapping-shr-u32 hdr 24)",
             "let b0 = wrapping-u32-to-u8 (wrapping-shr-u32 hdr 16)", 1);

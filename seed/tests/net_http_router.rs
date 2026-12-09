@@ -15,9 +15,9 @@ use cinch::driver::{Mode, Package};
 use std::process::Command;
 use std::time::Instant;
 
-const PRIM_ATOMIC: &str = include_str!("../prelude/Prim/Atomic.cinch");
-const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
-const NET_HTTP_ROUTER: &str = include_str!("../prelude/Net/Http/Router.cinch");
+const PRIM_ATOMIC: &str = include_str!("../prelude/prim/atomic.cinch");
+const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
+const NET_HTTP_ROUTER: &str = include_str!("../prelude/net/http/router.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn project_with_router(tag: &str, main_src: &str) -> std::path::PathBuf {

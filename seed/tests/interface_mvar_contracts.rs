@@ -60,7 +60,7 @@ fn attempt(directory: &Path, label: &str) -> PathBuf {
 
 /// Check the real public wrapper plus the exact fourteen primitive declarations in a nonembedded owner.
 fn producer() -> (ProjectEvidence, Vec<Iface>) {
-    let public = include_str!("../prelude/Effect/Concurrent/MVar.cinch");
+    let public = include_str!("../prelude/effect/concurrent/mvar.cinch");
     let owner = public.replace(
         "module Effect.Concurrent.MVar where",
         "module MVarOwner where",

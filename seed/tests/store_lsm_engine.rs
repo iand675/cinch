@@ -33,9 +33,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-const STORE_LSM_MEMTABLE: &str = include_str!("../prelude/Store/Lsm/MemTable.cinch");
-const STORE_LSM_COMPACTION: &str = include_str!("../prelude/Store/Lsm/Compaction.cinch");
-const STORE_LSM_ENGINE: &str = include_str!("../prelude/Store/Lsm/Engine.cinch");
+const STORE_LSM_MEMTABLE: &str = include_str!("../prelude/store/lsm/mem-table.cinch");
+const STORE_LSM_COMPACTION: &str = include_str!("../prelude/store/lsm/compaction.cinch");
+const STORE_LSM_ENGINE: &str = include_str!("../prelude/store/lsm/engine.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn fresh_dir(tag: &str) -> PathBuf {

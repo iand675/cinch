@@ -36,13 +36,13 @@ fn run() -> Result<()> {
         "tables"=>{
             let database=model(&read_json(&path("--data","tooling/data/unicode17-tables.json"))?)?;
             let source=render::generated_tables(&database,true)?;let manifest=database.manifest.to_pretty()+"\n";
-            write_or_check(&path("--module","seed/prelude/Data/Unicode/Tables.cinch"),&source,check,"stale generated Unicode tables or layout manifest")?;
+            write_or_check(&path("--module","seed/prelude/data/unicode/tables.cinch"),&source,check,"stale generated Unicode tables or layout manifest")?;
             write_or_check(&path("--manifest","tooling/data/unicode17-layout.json"),&manifest,check,"stale generated Unicode tables or layout manifest")?;
             Some(database.manifest.get("counts").ok_or("missing counts")?.to_python_default()+"\n")
         },
         "names"=>{
             let source=render::generated_names(&read_json(&path("--data","tooling/data/unicode17-tables.json"))?,&read_json(&path("--layout","tooling/data/unicode17-layout.json"))?)?;
-            write_or_check(&path("--module","seed/prelude/Data/Unicode/Names.cinch"),&source,check,"stale Unicode catalog source")?;None
+            write_or_check(&path("--module","seed/prelude/data/unicode/names.cinch"),&source,check,"stale Unicode catalog source")?;None
         },
         "candidate"=>{
             let output=options.get("--output").ok_or("candidate requires --output")?;let output=Path::new(output);

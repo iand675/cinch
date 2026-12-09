@@ -3,7 +3,7 @@ use cinch::driver::Mode;
 use serde_json::Value;
 
 /// The exact implementation under test is an embedded base module, not an ordinary source-distributed extension.
-const STRING: &str = include_str!("../prelude/Data/String.cinch");
+const STRING: &str = include_str!("../prelude/data/string.cinch");
 /// Concrete consumers use independent byte digests and opaque runtime construction counts.
 const HELPERS: &str = include_str!("fixtures/string-construction-consumer.cinchpart");
 
@@ -68,10 +68,10 @@ fn checks(group: &str, rows: &[Value]) -> Vec<String> {
 fn run(checks: &[String], opt_level: u8, override_source: bool) {
     let directory = tempfile::tempdir().unwrap();
     for (name, module) in [
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), module).unwrap();

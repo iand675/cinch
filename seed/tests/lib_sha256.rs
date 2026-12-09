@@ -14,20 +14,20 @@ fn run(body: &str) {
 fn run_with_optimization(body: &str, optimized_rust: bool) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Text.Sha256", include_str!("../prelude/Text/Sha256.cinch")),
+        ("Text.Sha256", include_str!("../prelude/text/sha256.cinch")),
         (
             "Effect.Sha256",
-            include_str!("../prelude/Effect/Sha256.cinch"),
+            include_str!("../prelude/effect/sha256.cinch"),
         ),
-        ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Effect.Stream",
-            include_str!("../prelude/Effect/Stream.cinch"),
+            include_str!("../prelude/effect/stream.cinch"),
         ),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -250,8 +250,8 @@ fn sha256_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         for (name, text) in [
-            ("Text.Sha256", include_str!("../prelude/Text/Sha256.cinch")),
-            ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
+            ("Text.Sha256", include_str!("../prelude/text/sha256.cinch")),
+            ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
@@ -313,10 +313,10 @@ fn flag(row: &Value, name: &str) -> &'static str {
 #[test]
 fn sha256_declarations_have_canonical_documentation() {
     for (name, source) in [
-        ("Text.Sha256", include_str!("../prelude/Text/Sha256.cinch")),
+        ("Text.Sha256", include_str!("../prelude/text/sha256.cinch")),
         (
             "Effect.Sha256",
-            include_str!("../prelude/Effect/Sha256.cinch"),
+            include_str!("../prelude/effect/sha256.cinch"),
         ),
     ] {
         let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();

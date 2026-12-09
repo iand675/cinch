@@ -16,7 +16,7 @@ def digest(path: Path) -> str:
 
 def main() -> None:
     """Reject stale sources, consumers and memory results before recording the reviewed increment."""
-    source = ROOT / "seed/prelude/Text/Json/Codec.cinch"
+    source = ROOT / "seed/prelude/text/json/codec.cinch"
     source_hash = digest(source)
     receipts = ["numeric-binary-final-rust", "numeric-binary-final-rust-tail", "numeric-binary-final-native", "numeric-binary-final-native-tail", "binary-rust", "binary-control-rust", "binary-native", "numeric-binary-final-control-rust-o2", "numeric-binary-final-control-rust-o0", "numeric-binary-final-control-native"]
     matrix = []
@@ -71,7 +71,7 @@ def main() -> None:
     assert hashlib.sha256(word_consumer.encode()).hexdigest() == words["consumer_sha256"]
     report = {
         "status":"partial numeric/binary checkpoint; full JSON remains open",
-        "source_sha256":source_hash,"core_dependency_sha256":digest(ROOT / "seed/prelude/Text/Json/Value.cinch"),
+        "source_sha256":source_hash,"core_dependency_sha256":digest(ROOT / "seed/prelude/text/json/value.cinch"),
         "canonical_declarations":count,"documentation_diagnostics":0,"documentation_orphans":0,
         "independent_observations_per_frontend":{"typed":56,"float":163,"field":104,"integer":390,"binary":86},
         "additional_control_groups":{"codec":14,"binary":10},"full_codec_same_source_memory_runs":len(matrix)*2,

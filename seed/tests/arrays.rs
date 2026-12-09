@@ -1,10 +1,10 @@
 mod common;
 
 const SOURCES: &[(&str, &str)] = &[
-    ("Data.Array.cinch", include_str!("../prelude/Data/Array.cinch")),
-    ("Data.Array.Packed.cinch", include_str!("../prelude/Data/Array/Packed.cinch")),
-    ("Data.Tensor.cinch", include_str!("../prelude/Data/Tensor.cinch")),
-    ("Data.Columnar.cinch", include_str!("../prelude/Data/Columnar.cinch")),
+    ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
+    ("Data.Array.Packed.cinch", include_str!("../prelude/data/array/packed.cinch")),
+    ("Data.Tensor.cinch", include_str!("../prelude/data/tensor.cinch")),
+    ("Data.Columnar.cinch", include_str!("../prelude/data/columnar.cinch")),
 ];
 
 fn run(tag: &str, body: &str) {
@@ -318,13 +318,13 @@ fn cinch_array_runtime_matches_checked_kinds_bounds_formats_and_ownership() {
     ]);
     // Explicit Native fixture producer for the defining inductive contracts.
     // Every source program below is checked and lowered by the Cinch emitter.
-    array_test_interfaces(&dir, include_str!("../prelude/Data/Core.cinch"))
+    array_test_interfaces(&dir, include_str!("../prelude/data/core.cinch"))
         .expect("produce genuine defining Core contracts");
     let compiler = common::build(&dir, "Main.cinch", "array-emitter").expect("build actual Cinch array emitter");
     let runtime = common::host_runtime_archive();
     assert!(runtime.is_file(), "matching host runtime archive must exist");
     let mut declarations = String::from("module Main where\n  import Data.Core\n  missing :: forall a. Option a -> Bool\n  missing option = case option of None -> True; Some _ -> False\n  int-result :: Option Int -> Int\n  int-result option = case option of None -> -1; Some n -> n\n");
-    for module in [include_str!("../prelude/Data/Array.cinch"), include_str!("../prelude/Data/Tensor.cinch"), include_str!("../prelude/Data/Columnar.cinch"), include_str!("../prelude/Data/Array/Packed.cinch")] {
+    for module in [include_str!("../prelude/data/array.cinch"), include_str!("../prelude/data/tensor.cinch"), include_str!("../prelude/data/columnar.cinch"), include_str!("../prelude/data/array/packed.cinch")] {
         for line in module.lines().filter(|line| line.trim_start().starts_with("foreign import ccall")) {
             // Keep the source module's independent canonical scheme, changing only its local alias.
             let mut fields = line.trim().splitn(6, ' ');
@@ -404,7 +404,7 @@ fn cinch_array_runtime_matches_checked_kinds_bounds_formats_and_ownership() {
     // Rebuild checked interfaces with changed fields and never execute them.
     // Reordered mandatory tags are rejected by the source producer itself;
     // mutate an explicitly untrusted contract to exercise the Native boundary too.
-    let original_core = include_str!("../prelude/Data/Core.cinch");
+    let original_core = include_str!("../prelude/data/core.cinch");
     for (name, core_source, body) in [
         ("changed-list-fields", original_core.replace("Cons :: a -> List a -> List a", "Cons :: List a -> a -> List a"),
             "  main :: Int\n  main = case arrayget (arrayfromlist (Cons Nil (42 :: Int))) 0 of None -> 1; Some _ -> 42\n"),
@@ -526,14 +526,14 @@ fn array_test_reorder_option_nominals(value: &mut serde_json::Value) {
 #[test]
 fn array_interface_producer_refuses_reordered_mandatory_option_tags() {
     let directory = tempfile::tempdir().unwrap();
-    let source = include_str!("../prelude/Data/Core.cinch").replace(
+    let source = include_str!("../prelude/data/core.cinch").replace(
         "None :: Option a\n    Some :: a -> Option a",
         "Some :: a -> Option a\n    None :: Option a",
     );
     let error = array_test_interfaces(directory.path(), &source).unwrap_err();
     assert!(error.message.contains("constructor Data.Core.None at tag 0"), "{error}");
     assert!(!directory.path().join("interfaces.json").exists());
-    array_test_interfaces(directory.path(), include_str!("../prelude/Data/Core.cinch")).unwrap();
+    array_test_interfaces(directory.path(), include_str!("../prelude/data/core.cinch")).unwrap();
     array_test_untrusted_option_tags(directory.path());
     let document: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(directory.path().join("Data.Core.cinchif")).unwrap(),

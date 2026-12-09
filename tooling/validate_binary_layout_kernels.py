@@ -12,7 +12,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def source()->str:
     """Extract exact implementation fragments rather than reimplementing their behavior in tests."""
-    text=(ROOT/'seed/prelude/Text/Binary/Layout.cinch').read_text()
+    text=(ROOT/'seed/prelude/text/binary/layout.cinch').read_text()
     out='-- | Isolated binary-layout packed, bitcast and exact-load kernels.\nmodule Main where\n  import Data.Machine\n  import Data.Bool\n  import Data.Bytes\n  import Data.Nat\n'
     for begin,end in [
         ('  -- | Select target endianness at compilation','  -- | Resolve explicit or target-native'),

@@ -29,7 +29,7 @@ def main() -> None:
               "interfaces_sha256": digest(interfaces), "runner_sha256": digest(Path(__file__)),
               "runtime_consumer_executed": False, "linked": False, "cpu_affinity": [args.cpu],
               "cases": [], "status": "running"}
-    variable_module = ROOT / "seed/prelude/Data/Mutable/Var.cinch"
+    variable_module = ROOT / "seed/prelude/data/mutable/var.cinch"
     report["support_source_sha256"] = {"Data.Mutable.Var": digest(variable_module)}
     environment = {**os.environ, "CINCH_LEAK_CHECK": "1", "CINCH_RC_DEBUG": "0"}
     try:

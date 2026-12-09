@@ -2,7 +2,7 @@
 //! zero-signal probe, and the named delivery errors.
 //!
 //! Each test compiles a real project: the module under test
-//! (`seed/prelude/Effect/Signal.cinch`) written beside `Main.cinch`
+//! (`seed/prelude/effect/signal.cinch`) written beside `Main.cinch`
 //! and driven through the CLI pipeline like `runtime_prims.rs`. The
 //! checks are a bitmask: check k contributes 2^(k-1) and `main` sums
 //! them, so a nonzero exit code names the failed checks, and every
@@ -27,7 +27,7 @@ use cinch::driver::Mode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const SIGNAL: &str = include_str!("../prelude/Effect/Signal.cinch");
+const SIGNAL: &str = include_str!("../prelude/effect/signal.cinch");
 
 fn run_main(name: &str, main_src: &str) -> i32 {
     static N: AtomicUsize = AtomicUsize::new(0);

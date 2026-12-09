@@ -37,7 +37,7 @@ use cinch::driver::Mode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const COVERAGE: &str = include_str!("../prelude/Effect/Coverage.cinch");
+const COVERAGE: &str = include_str!("../prelude/effect/coverage.cinch");
 
 /// Helpers shared by the check programs: structural equality on
 /// `List (String, Nat)` (there is no tuple `Eq` instance, and the

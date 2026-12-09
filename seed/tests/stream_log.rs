@@ -33,8 +33,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const STREAM_LOG_PARTITION: &str = include_str!("../prelude/Stream/Log/Partition.cinch");
-const STREAM_LOG_BROKER: &str = include_str!("../prelude/Stream/Log/Broker.cinch");
+const STREAM_LOG_PARTITION: &str = include_str!("../prelude/stream/log/partition.cinch");
+const STREAM_LOG_BROKER: &str = include_str!("../prelude/stream/log/broker.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn fresh_dir(tag: &str) -> PathBuf {

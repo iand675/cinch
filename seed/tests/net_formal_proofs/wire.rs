@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-const QUIC: &str = include_str!("../../prelude/Net/Quic/Varint.cinch");
-const WS: &str = include_str!("../../prelude/Net/Http/WebSocket/Frame.cinch");
-const MASK: &str = include_str!("../../prelude/Engine/Simd/Mask.cinch");
+const QUIC: &str = include_str!("../../prelude/net/quic/varint.cinch");
+const WS: &str = include_str!("../../prelude/net/http/web-socket/frame.cinch");
+const MASK: &str = include_str!("../../prelude/engine/simd/mask.cinch");
 
 fn source_module(source: &str) -> &str {
     source.lines().find_map(|line| {

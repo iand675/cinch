@@ -8,29 +8,29 @@ mod common;
 #[test]
 fn generated_keys_and_random_nonces_work_end_to_end() {
     let dir = common::project("effect_crypto", &[
-        ("Effect.Crypto.cinch", include_str!("../prelude/Effect/Crypto.cinch")),
-        ("Effect.Random.cinch", include_str!("../prelude/Effect/Random.cinch")),
-        ("Crypto.Aes.cinch", include_str!("../prelude/Crypto/Aes.cinch")),
-        ("Crypto.Cipher.cinch", include_str!("../prelude/Crypto/Cipher.cinch")),
-        ("Crypto.Ed25519.cinch", include_str!("../prelude/Crypto/Ed25519.cinch")),
-        ("Crypto.X25519.cinch", include_str!("../prelude/Crypto/X25519.cinch")),
-        ("Crypto.Field25519.cinch", include_str!("../prelude/Crypto/Field25519.cinch")),
-        ("Text.Sha512.cinch", include_str!("../prelude/Text/Sha512.cinch")),
-        ("Crypto.MlKem.cinch", include_str!("../prelude/Crypto/MlKem.cinch")),
-        ("Crypto.MlDsa.cinch", include_str!("../prelude/Crypto/MlDsa.cinch")),
-        ("Crypto.P256.cinch", include_str!("../prelude/Crypto/P256.cinch")),
-        ("Crypto.P384.cinch", include_str!("../prelude/Crypto/P384.cinch")),
-        ("Crypto.Ecdsa.cinch", include_str!("../prelude/Crypto/Ecdsa.cinch")),
-        ("Crypto.Hmac.cinch", include_str!("../prelude/Crypto/Hmac.cinch")),
-        ("Crypto.Hpke.cinch", include_str!("../prelude/Crypto/Hpke.cinch")),
-        ("Crypto.ChaCha20Poly1305.cinch", include_str!("../prelude/Crypto/ChaCha20Poly1305.cinch")),
-        ("Crypto.Kdf.cinch", include_str!("../prelude/Crypto/Kdf.cinch")),
-        ("Text.Digest.cinch", include_str!("../prelude/Text/Digest.cinch")),
-        ("Crypto.ConstantTime.cinch", include_str!("../prelude/Crypto/ConstantTime.cinch")),
-        ("Text.Sha3.cinch", include_str!("../prelude/Text/Sha3.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
+        ("Effect.Crypto.cinch", include_str!("../prelude/effect/crypto.cinch")),
+        ("Effect.Random.cinch", include_str!("../prelude/effect/random.cinch")),
+        ("Crypto.Aes.cinch", include_str!("../prelude/crypto/aes.cinch")),
+        ("Crypto.Cipher.cinch", include_str!("../prelude/crypto/cipher.cinch")),
+        ("Crypto.Ed25519.cinch", include_str!("../prelude/crypto/ed25519.cinch")),
+        ("Crypto.X25519.cinch", include_str!("../prelude/crypto/x25519.cinch")),
+        ("Crypto.Field25519.cinch", include_str!("../prelude/crypto/field25519.cinch")),
+        ("Text.Sha512.cinch", include_str!("../prelude/text/sha512.cinch")),
+        ("Crypto.MlKem.cinch", include_str!("../prelude/crypto/ml-kem.cinch")),
+        ("Crypto.MlDsa.cinch", include_str!("../prelude/crypto/ml-dsa.cinch")),
+        ("Crypto.P256.cinch", include_str!("../prelude/crypto/p256.cinch")),
+        ("Crypto.P384.cinch", include_str!("../prelude/crypto/p384.cinch")),
+        ("Crypto.Ecdsa.cinch", include_str!("../prelude/crypto/ecdsa.cinch")),
+        ("Crypto.Hmac.cinch", include_str!("../prelude/crypto/hmac.cinch")),
+        ("Crypto.Hpke.cinch", include_str!("../prelude/crypto/hpke.cinch")),
+        ("Crypto.ChaCha20Poly1305.cinch", include_str!("../prelude/crypto/chacha20-poly1305.cinch")),
+        ("Crypto.Kdf.cinch", include_str!("../prelude/crypto/kdf.cinch")),
+        ("Text.Digest.cinch", include_str!("../prelude/text/digest.cinch")),
+        ("Crypto.ConstantTime.cinch", include_str!("../prelude/crypto/constant-time.cinch")),
+        ("Text.Sha3.cinch", include_str!("../prelude/text/sha3.cinch")),
+        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("Main.cinch", MAIN),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 0);
@@ -40,7 +40,7 @@ fn generated_keys_and_random_nonces_work_end_to_end() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn effect_crypto_declarations_have_canonical_documentation() {
-    common::assert_documented("Effect.Crypto", include_str!("../prelude/Effect/Crypto.cinch"));
+    common::assert_documented("Effect.Crypto", include_str!("../prelude/effect/crypto.cinch"));
 }
 
 const MAIN: &str = r#"-- | End-to-end randomized crypto checks.

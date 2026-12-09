@@ -22,9 +22,9 @@ mod common;
 use cinch::driver::Mode;
 use std::path::PathBuf;
 
-const LEX_SRC: &str = include_str!("../prelude/Text/Lex.cinch");
-const SCAN_SRC: &str = include_str!("../prelude/Text/Scan.cinch");
-const PARSE_SRC: &str = include_str!("../prelude/Text/Parse.cinch");
+const LEX_SRC: &str = include_str!("../prelude/text/lex.cinch");
+const SCAN_SRC: &str = include_str!("../prelude/text/scan.cinch");
+const PARSE_SRC: &str = include_str!("../prelude/text/parse.cinch");
 
 // ----------------------------------------------------------------
 // Shared helpers

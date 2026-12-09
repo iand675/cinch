@@ -14,12 +14,12 @@ use cinch::core::TargetProfile;
 use cinch::driver::{Mode, Package};
 use std::process::Command;
 
-const NET_QUIC_ACKMAP: &str = include_str!("../prelude/Net/Quic/AckMap.cinch");
-const NET_QUIC_RECOVERY: &str = include_str!("../prelude/Net/Quic/Recovery.cinch");
-const NET_QUIC_BBR: &str = include_str!("../prelude/Net/Quic/Bbr.cinch");
-const NET_QUIC_PACER: &str = include_str!("../prelude/Net/Quic/Pacer.cinch");
-const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
-const PRIM_ATOMIC: &str = include_str!("../prelude/Prim/Atomic.cinch");
+const NET_QUIC_ACKMAP: &str = include_str!("../prelude/net/quic/ack-map.cinch");
+const NET_QUIC_RECOVERY: &str = include_str!("../prelude/net/quic/recovery.cinch");
+const NET_QUIC_BBR: &str = include_str!("../prelude/net/quic/bbr.cinch");
+const NET_QUIC_PACER: &str = include_str!("../prelude/net/quic/pacer.cinch");
+const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
+const PRIM_ATOMIC: &str = include_str!("../prelude/prim/atomic.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn project_with_quic_recovery(tag: &str, main_src: &str) -> std::path::PathBuf {

@@ -104,7 +104,7 @@ def main() -> None:
     """Compile explicit source epochs and run bounded normal and poisoned ownership observations."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler',type=Path,required=True)
-    parser.add_argument('--module-source',type=Path,default=ROOT/'seed/prelude/Data/String.cinch')
+    parser.add_argument('--module-source',type=Path,default=ROOT/'seed/prelude/data/string.cinch')
     parser.add_argument('--epoch',choices=['source-override','fresh-embedded'],default='source-override')
     parser.add_argument('--artifacts',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)

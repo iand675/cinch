@@ -1,19 +1,19 @@
---- compiler/prelude/Data/Mutable/HashTable.cinch
+--- compiler/prelude/data/mutable/hash-table.cinch
 +++ build/maps-nominal-region-static/common/Data.Mutable.HashTable.cinch
 @@ -97 +97 @@
 -  data HashTable r k v where
 +  data HashTable (r :: Region) k v where
---- compiler/prelude/Data/Mutable/Var.cinch
+--- compiler/prelude/data/mutable/var.cinch
 +++ build/maps-nominal-region-static/common/Data.Mutable.Var.cinch
 @@ -21 +21 @@
 -  data Var r a where
 +  data Var (r :: Region) a where
---- compiler/prelude/Data/Mutable/Map.cinch
+--- compiler/prelude/data/mutable/map.cinch
 +++ build/maps-nominal-region-static/baseline/Data.Mutable.Map.cinch
 @@ -43 +43 @@
 -  data MutableMap r k v where
 +  data MutableMap (r :: Region) k v where
---- compiler/prelude/Data/Mutable/LinkedList.cinch
+--- compiler/prelude/data/mutable/linked-list.cinch
 +++ build/maps-nominal-region-static/baseline/Data.Mutable.LinkedList.cinch
 @@ -52 +52 @@
 -  data LinkedList r a where

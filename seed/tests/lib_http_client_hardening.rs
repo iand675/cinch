@@ -209,10 +209,10 @@ fn http_client_manifest_and_docs() {
     );
 
     for (name, src) in [
-        ("Effect.Http", include_str!("../prelude/Effect/Http.cinch")),
+        ("Effect.Http", include_str!("../prelude/effect/http.cinch")),
         (
             "Net.Http.Client.Compat",
-            include_str!("../prelude/Net/Http/Client/Compat.cinch"),
+            include_str!("../prelude/net/http/client/compat.cinch"),
         ),
     ] {
         let parsed = cinch::cinchdoc::parse_source(src, Some(name), name, None, false).unwrap();

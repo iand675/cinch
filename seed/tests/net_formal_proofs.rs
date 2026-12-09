@@ -965,11 +965,11 @@ fn implementation_declaration(source: &str, name: &str) -> String {
 
 #[test]
 fn live_crypto_and_wire_proof_declarations_reject_implementation_mutations() {
-    let tls = include_str!("../prelude/Net/Tls/Fast.cinch");
-    let poly = include_str!("../prelude/Crypto/ChaCha20Poly1305.cinch");
-    let quic = include_str!("../prelude/Net/Quic/Varint.cinch");
-    let ws = include_str!("../prelude/Net/Http/WebSocket/Frame.cinch");
-    let hkdf = include_str!("../prelude/Crypto/Tls.cinch");
+    let tls = include_str!("../prelude/net/tls/fast.cinch");
+    let poly = include_str!("../prelude/crypto/chacha20-poly1305.cinch");
+    let quic = include_str!("../prelude/net/quic/varint.cinch");
+    let ws = include_str!("../prelude/net/http/web-socket/frame.cinch");
+    let hkdf = include_str!("../prelude/crypto/tls.cinch");
     let cases: &[(&str, &str, &[&str], &str, &str)] = &[
         ("nonce", tls, &["tls-fast-nonce-xor-seq", "tls-fast-nonce-injective"],
             "bit-xor-u64 iv-hi (swap-bytes-u64 seq)", "bit-xor-u64 iv-hi 0"),

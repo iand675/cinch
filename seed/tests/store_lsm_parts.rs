@@ -37,8 +37,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-const STORE_LSM_BLOOM: &str = include_str!("../prelude/Store/Lsm/Bloom.cinch");
-const STORE_LSM_BUFFER_POOL: &str = include_str!("../prelude/Store/Lsm/BufferPool.cinch");
+const STORE_LSM_BLOOM: &str = include_str!("../prelude/store/lsm/bloom.cinch");
+const STORE_LSM_BUFFER_POOL: &str = include_str!("../prelude/store/lsm/buffer-pool.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn fresh_dir(tag: &str) -> PathBuf {

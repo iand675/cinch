@@ -20,10 +20,10 @@ fn chacha8_matches_reference() {
         format!("refused {data:?} {msg:?}")
     }));
     let dir = common::project("chacha8", &[
-        ("Data.ChaCha8.cinch", include_str!("../prelude/Data/ChaCha8.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+        ("Data.ChaCha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
@@ -50,9 +50,9 @@ fn chacha8_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         for (name, text) in [
-            ("Data.ChaCha8", include_str!("../prelude/Data/ChaCha8.cinch")),
-            ("Data.Bytes.Build", include_str!("../prelude/Data/Bytes/Build.cinch")),
-            ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+            ("Data.ChaCha8", include_str!("../prelude/data/chacha8.cinch")),
+            ("Data.Bytes.Build", include_str!("../prelude/data/bytes/build.cinch")),
+            ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
@@ -84,7 +84,7 @@ fn chacha8_kernels_compile_for_arm_wasm_and_big_endian_targets() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn chacha8_declarations_have_canonical_documentation() {
-    common::assert_documented("Data.ChaCha8", include_str!("../prelude/Data/ChaCha8.cinch"));
+    common::assert_documented("Data.ChaCha8", include_str!("../prelude/data/chacha8.cinch"));
 }
 
 /// Checked consumer helpers.

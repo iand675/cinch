@@ -13,12 +13,12 @@ use cinch::core::TargetProfile;
 use cinch::driver::{DriverOptions, Mode, Package};
 use std::process::Command;
 
-const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
-const PRIM_ATOMIC: &str = include_str!("../prelude/Prim/Atomic.cinch");
-const ENGINE_TIMER: &str = include_str!("../prelude/Engine/Timer.cinch");
-const ENGINE_TIMER_SPEC: &str = include_str!("../prelude/Engine/Timer/Spec.cinch");
-const DATA_FINITE: &str = include_str!("../prelude/Data/Finite.cinch");
-const EFFECT_TEST_PROPERTY: &str = include_str!("../prelude/Effect/Test/Property.cinch");
+const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
+const PRIM_ATOMIC: &str = include_str!("../prelude/prim/atomic.cinch");
+const ENGINE_TIMER: &str = include_str!("../prelude/engine/timer.cinch");
+const ENGINE_TIMER_SPEC: &str = include_str!("../prelude/engine/timer/spec.cinch");
+const DATA_FINITE: &str = include_str!("../prelude/data/finite.cinch");
+const EFFECT_TEST_PROPERTY: &str = include_str!("../prelude/effect/test/property.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn project_with_timer(tag: &str, main_src: &str) -> std::path::PathBuf {

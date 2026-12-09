@@ -8,17 +8,17 @@ use serde_json::Value;
 /// Compile and run checks; the exit status is the first failing check, 200 if none.
 fn run(checks: &[String]) {
     let dir = common::project("png", &[
-        ("Image.Png.cinch", include_str!("../prelude/Image/Png.cinch")),
-        ("Image.Raster.cinch", include_str!("../prelude/Image/Raster.cinch")),
-        ("Text.Flate.cinch", include_str!("../prelude/Text/Flate.cinch")),
-        ("Text.Zlib.cinch", include_str!("../prelude/Text/Zlib.cinch")),
-        ("Text.Checksum.cinch", include_str!("../prelude/Text/Checksum.cinch")),
-        ("Text.Adler32.cinch", include_str!("../prelude/Text/Adler32.cinch")),
-        ("Text.Crc64.cinch", include_str!("../prelude/Text/Crc64.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+        ("Image.Png.cinch", include_str!("../prelude/image/png.cinch")),
+        ("Image.Raster.cinch", include_str!("../prelude/image/raster.cinch")),
+        ("Text.Flate.cinch", include_str!("../prelude/text/flate.cinch")),
+        ("Text.Zlib.cinch", include_str!("../prelude/text/zlib.cinch")),
+        ("Text.Checksum.cinch", include_str!("../prelude/text/checksum.cinch")),
+        ("Text.Adler32.cinch", include_str!("../prelude/text/adler32.cinch")),
+        ("Text.Crc64.cinch", include_str!("../prelude/text/crc64.cinch")),
+        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every check.\n  main :: Int\n  main = first [{}] 0\n", checks.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing check; 200 means every check passed");
@@ -48,8 +48,8 @@ fn png_rejects_malformed_files() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn png_declarations_have_canonical_documentation() {
-    common::assert_documented("Image.Png", include_str!("../prelude/Image/Png.cinch"));
-    common::assert_documented("Image.Raster", include_str!("../prelude/Image/Raster.cinch"));
+    common::assert_documented("Image.Png", include_str!("../prelude/image/png.cinch"));
+    common::assert_documented("Image.Raster", include_str!("../prelude/image/raster.cinch"));
 }
 
 /// Checked consumer helpers.
@@ -112,16 +112,16 @@ fn png_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         for (name, text) in [
-            ("Image.Png", include_str!("../prelude/Image/Png.cinch")),
-            ("Image.Raster", include_str!("../prelude/Image/Raster.cinch")),
-            ("Text.Flate", include_str!("../prelude/Text/Flate.cinch")),
-            ("Text.Zlib", include_str!("../prelude/Text/Zlib.cinch")),
-            ("Text.Checksum", include_str!("../prelude/Text/Checksum.cinch")),
-            ("Text.Adler32", include_str!("../prelude/Text/Adler32.cinch")),
-            ("Text.Crc64", include_str!("../prelude/Text/Crc64.cinch")),
-            ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
-            ("Data.Bytes.Build", include_str!("../prelude/Data/Bytes/Build.cinch")),
-            ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+            ("Image.Png", include_str!("../prelude/image/png.cinch")),
+            ("Image.Raster", include_str!("../prelude/image/raster.cinch")),
+            ("Text.Flate", include_str!("../prelude/text/flate.cinch")),
+            ("Text.Zlib", include_str!("../prelude/text/zlib.cinch")),
+            ("Text.Checksum", include_str!("../prelude/text/checksum.cinch")),
+            ("Text.Adler32", include_str!("../prelude/text/adler32.cinch")),
+            ("Text.Crc64", include_str!("../prelude/text/crc64.cinch")),
+            ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
+            ("Data.Bytes.Build", include_str!("../prelude/data/bytes/build.cinch")),
+            ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }

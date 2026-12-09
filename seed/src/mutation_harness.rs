@@ -437,7 +437,7 @@ mod tests {
     fn generated_adapters_are_checked_with_the_original_test_effects() {
         let prelude = crate::driver::parse_prelude(&[]).unwrap();
         let mut source = crate::driver::parse_source(
-            include_str!("../prelude/Effect/Test.cinch"),
+            include_str!("../prelude/effect/test.cinch"),
             "<effect-test-library>", &prelude.base, &HashMap::new(),
         ).unwrap().modules;
         source.extend(crate::driver::parse_source(
@@ -473,7 +473,7 @@ mod tests {
         use std::time::Duration;
         let prelude = crate::driver::parse_prelude(&[]).unwrap();
         let mut modules = crate::driver::parse_source(
-            include_str!("../prelude/Effect/Test.cinch"),
+            include_str!("../prelude/effect/test.cinch"),
             "<test-library>", &prelude.base, &HashMap::new(),
         ).unwrap().modules;
         modules.extend(crate::driver::parse_source(r#"

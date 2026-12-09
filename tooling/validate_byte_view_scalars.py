@@ -82,7 +82,7 @@ def main() -> None:
     rows = fixture['rows'][:args.limit]
     if not args.skip_crosscheck:
         crosscheck(rows)
-    report = {'frontend_sha256': digest(args.compiler), 'source_sha256': digest(ROOT / 'seed/prelude/Data/Bytes/View.cinch'),
+    report = {'frontend_sha256': digest(args.compiler), 'source_sha256': digest(ROOT / 'seed/prelude/data/bytes/view.cinch'),
               'fixture_sha256': digest(FIXTURE), 'independent_rows': len(rows), 'source_distributed_only': True,
               'opt_level': args.opt_level, 'compiler_stack_bytes': 67108864, 'program_stack_bytes': 8388608,
               'runtime_sha256': digest(args.runtime_archive) if args.runtime_archive else None, 'results': []}

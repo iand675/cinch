@@ -7,11 +7,11 @@ use serde_json::Value;
 fn run(checks: Vec<String>) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Text.Fnv", include_str!("../prelude/Text/Fnv.cinch")),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Fnv", include_str!("../prelude/text/fnv.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -150,7 +150,7 @@ fn fnv128_kernels_compile_for_32_bit_arm_and_big_endian_targets() {
             profile.endian = endian.into();
             profile
         });
-        let source = format!("{}\n{}\nmodule Main where\n  import Text.Fnv\n  main :: Int\n  main = case fnv128a (bytes-new 17) of (high, low) -> if eq-u64 high low then 1 else 0\n", include_str!("../prelude/Data/Bytes/Word.cinch"), include_str!("../prelude/Text/Fnv.cinch"));
+        let source = format!("{}\n{}\nmodule Main where\n  import Text.Fnv\n  main :: Int\n  main = case fnv128a (bytes-new 17) of (high, low) -> if eq-u64 high low then 1 else 0\n", include_str!("../prelude/data/bytes/word.cinch"), include_str!("../prelude/text/fnv.cinch"));
         let (profile, program) = std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(move || {
@@ -186,7 +186,7 @@ fn fnv128_kernels_compile_for_32_bit_arm_and_big_endian_targets() {
 /// Documentation uses the library's own vocabulary and the canonical comment form.
 #[test]
 fn fnv128_declarations_have_canonical_documentation() {
-    let source = include_str!("../prelude/Text/Fnv.cinch");
+    let source = include_str!("../prelude/text/fnv.cinch");
     assert!(!source.to_lowercase().contains("golang"));
     let parsed =
         cinch::cinchdoc::parse_source(source, Some("Text.Fnv"), "Text.Fnv", None, false).unwrap();

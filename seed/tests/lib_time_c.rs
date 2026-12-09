@@ -56,23 +56,23 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 // Lane A (machine time) and lane B (civil time), which lane C builds on.
-const DURATION: &str = include_str!("../prelude/Data/Time/Duration.cinch");
-const MONOTONIC: &str = include_str!("../prelude/Data/Time/Monotonic.cinch");
-const TIMESTAMP: &str = include_str!("../prelude/Data/Time/Timestamp.cinch");
-const EFFECT_TIME: &str = include_str!("../prelude/Effect/Time.cinch");
-const WEEKDAY: &str = include_str!("../prelude/Data/Time/Weekday.cinch");
-const DATE: &str = include_str!("../prelude/Data/Time/Date.cinch");
-const TIME_OF_DAY: &str = include_str!("../prelude/Data/Time/TimeOfDay.cinch");
-const DATE_TIME: &str = include_str!("../prelude/Data/Time/DateTime.cinch");
+const DURATION: &str = include_str!("../prelude/data/time/duration.cinch");
+const MONOTONIC: &str = include_str!("../prelude/data/time/monotonic.cinch");
+const TIMESTAMP: &str = include_str!("../prelude/data/time/timestamp.cinch");
+const EFFECT_TIME: &str = include_str!("../prelude/effect/time.cinch");
+const WEEKDAY: &str = include_str!("../prelude/data/time/weekday.cinch");
+const DATE: &str = include_str!("../prelude/data/time/date.cinch");
+const TIME_OF_DAY: &str = include_str!("../prelude/data/time/time-of-day.cinch");
+const DATE_TIME: &str = include_str!("../prelude/data/time/date-time.cinch");
 
 // Lane C.
-const OFFSET: &str = include_str!("../prelude/Data/Time/Offset.cinch");
-const ZONE_TYPES: &str = include_str!("../prelude/Data/Time/Zone/Types.cinch");
-const ZONE_POSIX: &str = include_str!("../prelude/Data/Time/Zone/Posix.cinch");
-const ZONE: &str = include_str!("../prelude/Data/Time/Zone.cinch");
-const ZONE_TZIF: &str = include_str!("../prelude/Data/Time/Zone/Tzif.cinch");
-const ZONED: &str = include_str!("../prelude/Data/Time/Zoned.cinch");
-const EFFECT_TIME_ZONE: &str = include_str!("../prelude/Effect/Time/Zone.cinch");
+const OFFSET: &str = include_str!("../prelude/data/time/offset.cinch");
+const ZONE_TYPES: &str = include_str!("../prelude/data/time/zone/types.cinch");
+const ZONE_POSIX: &str = include_str!("../prelude/data/time/zone/posix.cinch");
+const ZONE: &str = include_str!("../prelude/data/time/zone.cinch");
+const ZONE_TZIF: &str = include_str!("../prelude/data/time/zone/tzif.cinch");
+const ZONED: &str = include_str!("../prelude/data/time/zoned.cinch");
+const EFFECT_TIME_ZONE: &str = include_str!("../prelude/effect/time/zone.cinch");
 
 const FIX_OFFSET: &str = include_str!("fixtures/time/c/offset.cinch");
 const FIX_POSIX_PARSE: &str = include_str!("fixtures/time/c/posix_parse.cinch");

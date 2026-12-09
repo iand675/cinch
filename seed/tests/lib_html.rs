@@ -44,12 +44,12 @@ fn consumer() -> String {
 fn run(source: &str) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Text.Html", include_str!("../prelude/Text/Html.cinch")),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
-        ("Text.Fnv", include_str!("../prelude/Text/Fnv.cinch")),
+        ("Text.Html", include_str!("../prelude/text/html.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
+        ("Text.Fnv", include_str!("../prelude/text/fnv.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -150,7 +150,7 @@ fn html_native_document_pipeline() {
 /// Every module-owned declaration has canonical documentation without borrowed language comparisons.
 #[test]
 fn html_declarations_have_canonical_documentation() {
-    let source = include_str!("../prelude/Text/Html.cinch");
+    let source = include_str!("../prelude/text/html.cinch");
     let parsed =
         cinch::cinchdoc::parse_source(source, Some("Text.Html"), "Text.Html", None, false).unwrap();
     assert!(parsed.doc.is_some());
@@ -195,7 +195,7 @@ fn html_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
             project.join("Text.Html.cinch"),
-            include_str!("../prelude/Text/Html.cinch"),
+            include_str!("../prelude/text/html.cinch"),
         )
         .unwrap();
         std::fs::write(

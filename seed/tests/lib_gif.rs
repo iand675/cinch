@@ -10,13 +10,13 @@ use serde_json::Value;
 /// Compile and run one batch of fixture rows; the exit status is the first failing row, 200 if none.
 fn run_batch(rows: &[String]) {
     let dir = common::project("gif", &[
-        ("Image.Gif.cinch", include_str!("../prelude/Image/Gif.cinch")),
-        ("Image.Raster.cinch", include_str!("../prelude/Image/Raster.cinch")),
-        ("Text.Lzw.cinch", include_str!("../prelude/Text/Lzw.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
+        ("Image.Gif.cinch", include_str!("../prelude/image/gif.cinch")),
+        ("Image.Raster.cinch", include_str!("../prelude/image/raster.cinch")),
+        ("Text.Lzw.cinch", include_str!("../prelude/text/lzw.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
@@ -83,11 +83,11 @@ fn gif_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         for (name, text) in [
-            ("Image.Gif", include_str!("../prelude/Image/Gif.cinch")),
-            ("Image.Raster", include_str!("../prelude/Image/Raster.cinch")),
-            ("Text.Lzw", include_str!("../prelude/Text/Lzw.cinch")),
-            ("Data.Bytes.Build", include_str!("../prelude/Data/Bytes/Build.cinch")),
-            ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+            ("Image.Gif", include_str!("../prelude/image/gif.cinch")),
+            ("Image.Raster", include_str!("../prelude/image/raster.cinch")),
+            ("Text.Lzw", include_str!("../prelude/text/lzw.cinch")),
+            ("Data.Bytes.Build", include_str!("../prelude/data/bytes/build.cinch")),
+            ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
@@ -119,7 +119,7 @@ fn gif_kernels_compile_for_arm_wasm_and_big_endian_targets() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn gif_declarations_have_canonical_documentation() {
-    common::assert_documented("Image.Gif", include_str!("../prelude/Image/Gif.cinch"));
+    common::assert_documented("Image.Gif", include_str!("../prelude/image/gif.cinch"));
 }
 
 /// Checked consumer helpers.

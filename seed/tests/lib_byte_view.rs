@@ -4,7 +4,7 @@ use cinch::driver::Mode;
 use serde_json::Value;
 
 /// Actual source modules are copied into isolated consumers rather than resolved from a repository cwd.
-const VIEW: &str = include_str!("../prelude/Data/Bytes/View.cinch");
+const VIEW: &str = include_str!("../prelude/data/bytes/view.cinch");
 /// Concrete assertions use checked runtime recipes and independent query results.
 const HELPERS: &str = include_str!("fixtures/byte-view-consumer.cinchpart");
 
@@ -81,13 +81,13 @@ fn run(checks: Vec<String>, width: usize, opt_level: Option<u8>) {
         ("Data.Bytes.View", VIEW),
         (
             "Data.Bytes.Utf8",
-            include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+            include_str!("../prelude/data/bytes/utf8.cinch"),
         ),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), text).unwrap();
     }
@@ -230,8 +230,8 @@ fn rust_byte_views_o2_preserve_nested_alias_and_compiled_pattern_owners() {
 fn byte_view_kernels_compile_for_wasm_arm_and_big_endian_targets() {
     let directory = tempfile::tempdir().unwrap();
     let kernels = [
-        include_str!("../prelude/Data/Bytes/Word.cinch"),
-        include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+        include_str!("../prelude/data/bytes/word.cinch"),
+        include_str!("../prelude/data/bytes/utf8.cinch"),
         VIEW,
         r#"-- | Root complete public byte-view search, count, equality and comparison kernels in portable objects.
 module Main where

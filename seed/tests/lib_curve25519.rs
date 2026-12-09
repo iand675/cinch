@@ -8,14 +8,14 @@ use serde_json::Value;
 /// Compile and run checks; the exit status is the first failing check, 200 if none.
 fn run(checks: &[String]) {
     let dir = common::project("curve25519", &[
-        ("Crypto.X25519.cinch", include_str!("../prelude/Crypto/X25519.cinch")),
-        ("Crypto.Ed25519.cinch", include_str!("../prelude/Crypto/Ed25519.cinch")),
-        ("Crypto.Field25519.cinch", include_str!("../prelude/Crypto/Field25519.cinch")),
-        ("Text.Sha512.cinch", include_str!("../prelude/Text/Sha512.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+        ("Crypto.X25519.cinch", include_str!("../prelude/crypto/x25519.cinch")),
+        ("Crypto.Ed25519.cinch", include_str!("../prelude/crypto/ed25519.cinch")),
+        ("Crypto.Field25519.cinch", include_str!("../prelude/crypto/field25519.cinch")),
+        ("Text.Sha512.cinch", include_str!("../prelude/text/sha512.cinch")),
+        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every check.\n  main :: Int\n  main = first [{}] 0\n", checks.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing check; 200 means every check passed");
@@ -59,9 +59,9 @@ fn ed25519_matches_rfc_and_independent_signatures_and_rejects_forgeries() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn curve25519_declarations_have_canonical_documentation() {
-    common::assert_documented("Crypto.Field25519", include_str!("../prelude/Crypto/Field25519.cinch"));
-    common::assert_documented("Crypto.X25519", include_str!("../prelude/Crypto/X25519.cinch"));
-    common::assert_documented("Crypto.Ed25519", include_str!("../prelude/Crypto/Ed25519.cinch"));
+    common::assert_documented("Crypto.Field25519", include_str!("../prelude/crypto/field25519.cinch"));
+    common::assert_documented("Crypto.X25519", include_str!("../prelude/crypto/x25519.cinch"));
+    common::assert_documented("Crypto.Ed25519", include_str!("../prelude/crypto/ed25519.cinch"));
 }
 
 /// Checked consumer helpers.

@@ -530,10 +530,10 @@ fn instances_are_declared_in_their_types_home() {
     // The ownership rule the class header states, read off the sources:
     // each instance is declared in its carrier's home, and the class
     // home declares none of them.
-    const BYTES: &str = include_str!("../prelude/Data/Bytes.cinch");
-    const STRING: &str = include_str!("../prelude/Data/String.cinch");
-    const SYM: &str = include_str!("../prelude/Data/Sym.cinch");
-    const HASH: &str = include_str!("../prelude/Data/Hash.cinch");
+    const BYTES: &str = include_str!("../prelude/data/bytes.cinch");
+    const STRING: &str = include_str!("../prelude/data/string.cinch");
+    const SYM: &str = include_str!("../prelude/data/sym.cinch");
+    const HASH: &str = include_str!("../prelude/data/hash.cinch");
 
     assert!(
         BYTES.contains("implicit instance Hash_Bytes :: Hash Bytes"),

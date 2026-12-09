@@ -1,5 +1,5 @@
 //! Integration, `mem_contract` audit, TCB allowlist, and multi-threaded pinned-worker
-//! stress tests for `Prim.Atomic` (`seed/prelude/Prim/Atomic.cinch`).
+//! stress tests for `Prim.Atomic` (`seed/prelude/prim/atomic.cinch`).
 
 mod common;
 
@@ -57,7 +57,7 @@ fn run_project(name: &str, src: &str, objects: &[PathBuf], expected: i32) {
 fn prim_atomic_mem_contract_audit_and_tcb_allowlist_pass() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir.parent().expect("repo root");
-    let atomic_path = manifest_dir.join("prelude/Prim/Atomic.cinch");
+    let atomic_path = manifest_dir.join("prelude/prim/atomic.cinch");
 
     // 1. Direct Rust `mem_contract` audit: 0 violations, covering all atomics/fences/raw ops/asm.
     let report = audit_file_contracts(&atomic_path).expect("audit Prim/Atomic.cinch");
@@ -82,7 +82,7 @@ fn prim_atomic_mem_contract_audit_and_tcb_allowlist_pass() {
         report.inline_asm_checked
     );
 
-    // 2. CLI `cinch verify-prims --audit-unsafe seed/prelude/Prim/Atomic.cinch` exits 0.
+    // 2. CLI `cinch verify-prims --audit-unsafe seed/prelude/prim/atomic.cinch` exits 0.
     let cinch_bin = env!("CARGO_BIN_EXE_cinch");
     let cli_out = Command::new(cinch_bin)
         .arg("verify-prims")

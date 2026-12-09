@@ -36,8 +36,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const NET_AERON_PROTOCOL: &str = include_str!("../prelude/Net/Aeron/Protocol.cinch");
-const NET_AERON_TRANSPORT: &str = include_str!("../prelude/Net/Aeron/Transport.cinch");
+const NET_AERON_PROTOCOL: &str = include_str!("../prelude/net/aeron/protocol.cinch");
+const NET_AERON_TRANSPORT: &str = include_str!("../prelude/net/aeron/transport.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn fresh_dir(tag: &str) -> PathBuf {

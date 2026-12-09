@@ -9,12 +9,12 @@ use serde_json::Value;
 /// Compile and run one batch of fixture rows; the exit status is the first failing row, 200 if none.
 fn run_batch(rows: &[String]) {
     let dir = common::project("des_rc4", &[
-        ("Crypto.Des.cinch", include_str!("../prelude/Crypto/Des.cinch")),
-        ("Crypto.Rc4.cinch", include_str!("../prelude/Crypto/Rc4.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
+        ("Crypto.Des.cinch", include_str!("../prelude/crypto/des.cinch")),
+        ("Crypto.Rc4.cinch", include_str!("../prelude/crypto/rc4.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
@@ -58,11 +58,11 @@ fn des_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         for (name, text) in [
-            ("Crypto.Des", include_str!("../prelude/Crypto/Des.cinch")),
-            ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
-            ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
-            ("Data.Bytes.Build", include_str!("../prelude/Data/Bytes/Build.cinch")),
-            ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+            ("Crypto.Des", include_str!("../prelude/crypto/des.cinch")),
+            ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
+            ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
+            ("Data.Bytes.Build", include_str!("../prelude/data/bytes/build.cinch")),
+            ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
@@ -93,8 +93,8 @@ fn des_kernels_compile_for_arm_wasm_and_big_endian_targets() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn des_rc4_declarations_have_canonical_documentation() {
-    common::assert_documented("Crypto.Des", include_str!("../prelude/Crypto/Des.cinch"));
-    common::assert_documented("Crypto.Rc4", include_str!("../prelude/Crypto/Rc4.cinch"));
+    common::assert_documented("Crypto.Des", include_str!("../prelude/crypto/des.cinch"));
+    common::assert_documented("Crypto.Rc4", include_str!("../prelude/crypto/rc4.cinch"));
 }
 
 /// Checked consumer helpers.

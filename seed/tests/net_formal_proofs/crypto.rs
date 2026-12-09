@@ -9,8 +9,8 @@ use cinch::prim_verify::{
     VerifierEngine,
 };
 
-const TLS: &str = include_str!("../../prelude/Net/Tls/Fast.cinch");
-const CHACHA: &str = include_str!("../../prelude/Crypto/ChaCha20Poly1305.cinch");
+const TLS: &str = include_str!("../../prelude/net/tls/fast.cinch");
+const CHACHA: &str = include_str!("../../prelude/crypto/chacha20-poly1305.cinch");
 const HEADER: &str = "module Main where\n  import Data.Machine\n  import Data.Wide\n";
 const MAIN: &str = "  main :: Int\n  main = 0\n";
 

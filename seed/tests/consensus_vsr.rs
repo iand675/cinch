@@ -41,9 +41,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-const VSR_PROTOCOL: &str = include_str!("../prelude/Consensus/Vsr/Protocol.cinch");
-const VSR_REPLICA: &str = include_str!("../prelude/Consensus/Vsr/Replica.cinch");
-const VSR_SPEC: &str = include_str!("../prelude/Consensus/Vsr/Spec.cinch");
+const VSR_PROTOCOL: &str = include_str!("../prelude/consensus/vsr/protocol.cinch");
+const VSR_REPLICA: &str = include_str!("../prelude/consensus/vsr/replica.cinch");
+const VSR_SPEC: &str = include_str!("../prelude/consensus/vsr/spec.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn fresh_dir(tag: &str) -> PathBuf {

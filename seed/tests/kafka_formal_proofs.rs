@@ -103,7 +103,7 @@ fn kafka_client_bv_decide_backoff_and_murmur2_proofs_verify() {
         &[
             (
                 "Text.Murmur.cinch",
-                include_str!("../prelude/Text/Murmur.cinch"),
+                include_str!("../prelude/text/murmur.cinch"),
             ),
             (
                 "Kafka.Errors.cinch",

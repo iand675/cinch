@@ -11,16 +11,16 @@ use serde_json::Value;
 /// Compile and run checks; the exit status is the first failing check, 200 if none.
 fn run(checks: &[String]) {
     let dir = common::project("zip", &[
-        ("Text.Zip.cinch", include_str!("../prelude/Text/Zip.cinch")),
-        ("Text.Zlib.cinch", include_str!("../prelude/Text/Zlib.cinch")),
-        ("Text.Flate.cinch", include_str!("../prelude/Text/Flate.cinch")),
-        ("Text.Checksum.cinch", include_str!("../prelude/Text/Checksum.cinch")),
-        ("Text.Adler32.cinch", include_str!("../prelude/Text/Adler32.cinch")),
-        ("Text.Crc64.cinch", include_str!("../prelude/Text/Crc64.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Zip.cinch", include_str!("../prelude/text/zip.cinch")),
+        ("Text.Zlib.cinch", include_str!("../prelude/text/zlib.cinch")),
+        ("Text.Flate.cinch", include_str!("../prelude/text/flate.cinch")),
+        ("Text.Checksum.cinch", include_str!("../prelude/text/checksum.cinch")),
+        ("Text.Adler32.cinch", include_str!("../prelude/text/adler32.cinch")),
+        ("Text.Crc64.cinch", include_str!("../prelude/text/crc64.cinch")),
+        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every check.\n  main :: Int\n  main = first [{}] 0\n", checks.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing check; 200 means every check passed");
@@ -102,15 +102,15 @@ module Main where
                   _ -> 6
 "#);
     let dir = common::project("zip_flate", &[
-        ("Text.Zip.cinch", include_str!("../prelude/Text/Zip.cinch")),
-        ("Text.Zlib.cinch", include_str!("../prelude/Text/Zlib.cinch")),
-        ("Text.Flate.cinch", include_str!("../prelude/Text/Flate.cinch")),
-        ("Text.Checksum.cinch", include_str!("../prelude/Text/Checksum.cinch")),
-        ("Text.Adler32.cinch", include_str!("../prelude/Text/Adler32.cinch")),
-        ("Text.Crc64.cinch", include_str!("../prelude/Text/Crc64.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
+        ("Text.Zip.cinch", include_str!("../prelude/text/zip.cinch")),
+        ("Text.Zlib.cinch", include_str!("../prelude/text/zlib.cinch")),
+        ("Text.Flate.cinch", include_str!("../prelude/text/flate.cinch")),
+        ("Text.Checksum.cinch", include_str!("../prelude/text/checksum.cinch")),
+        ("Text.Adler32.cinch", include_str!("../prelude/text/adler32.cinch")),
+        ("Text.Crc64.cinch", include_str!("../prelude/text/crc64.cinch")),
+        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
     ]);
     let prose_path = dir.join("prose.json");
     let archive_path = dir.join("out.zip");
@@ -150,7 +150,7 @@ module Main where
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn zip_declarations_have_canonical_documentation() {
-    common::assert_documented("Text.Zip", include_str!("../prelude/Text/Zip.cinch"));
+    common::assert_documented("Text.Zip", include_str!("../prelude/text/zip.cinch"));
 }
 
 /// Checked consumer helpers.

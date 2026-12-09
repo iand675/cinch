@@ -20,10 +20,10 @@ mod common;
 
 use std::path::PathBuf;
 
-const TOML_SRC: &str = include_str!("../prelude/Text/Toml.cinch");
+const TOML_SRC: &str = include_str!("../prelude/text/toml.cinch");
 // `Text.Toml` now joins its lines through `Text.Scan`'s `string-join`,
 // so the toolkit has to be beside it (its own imports are embedded).
-const SCAN_SRC: &str = include_str!("../prelude/Text/Scan.cinch");
+const SCAN_SRC: &str = include_str!("../prelude/text/scan.cinch");
 
 /// The `Main` header: the imports, structural `Json` equality (order
 /// sensitive; NaN equals NaN for the round-trip law), the `Json`

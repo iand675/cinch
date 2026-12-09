@@ -1,4 +1,4 @@
-//! The Minitest-shaped test runner (`seed/prelude/Effect/Test.cinch`):
+//! The Minitest-shaped test runner (`seed/prelude/effect/test.cinch`):
 //! the case/check/report vocabulary, the assertion set, the suite run
 //! and the rendered summary, exercised through the real compiler and a
 //! real program.
@@ -40,7 +40,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The module under test, written into every project beside the entry.
-const TEST_SRC: &str = include_str!("../prelude/Effect/Test.cinch");
+const TEST_SRC: &str = include_str!("../prelude/effect/test.cinch");
 
 /// A fresh project directory: the runner module plus the `Main`.
 fn write_project(name: &str, main: &str) -> PathBuf {

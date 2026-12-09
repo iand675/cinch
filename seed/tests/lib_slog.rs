@@ -3,8 +3,8 @@ mod common;
 
 #[test]
 fn slog_declarations_have_canonical_documentation() {
-    common::assert_documented("Text.Log.Slog", include_str!("../prelude/Text/Log/Slog.cinch"));
-    common::assert_documented("Effect.Log.Slog", include_str!("../prelude/Effect/Log/Slog.cinch"));
+    common::assert_documented("Text.Log.Slog", include_str!("../prelude/text/log/slog.cinch"));
+    common::assert_documented("Effect.Log.Slog", include_str!("../prelude/effect/log/slog.cinch"));
 }
 
 #[test]
@@ -12,11 +12,11 @@ fn slog_text_json_groups_levels_and_classic_log_work() {
     let dir = common::project(
         "slog",
         &[
-            ("Text.Builder.cinch", include_str!("../prelude/Text/Builder.cinch")),
-            ("Effect.Stream.cinch", include_str!("../prelude/Effect/Stream.cinch")),
-            ("Effect.Log.cinch", include_str!("../prelude/Effect/Log.cinch")),
-            ("Text.Log.Slog.cinch", include_str!("../prelude/Text/Log/Slog.cinch")),
-            ("Effect.Log.Slog.cinch", include_str!("../prelude/Effect/Log/Slog.cinch")),
+            ("Text.Builder.cinch", include_str!("../prelude/text/builder.cinch")),
+            ("Effect.Stream.cinch", include_str!("../prelude/effect/stream.cinch")),
+            ("Effect.Log.cinch", include_str!("../prelude/effect/log.cinch")),
+            ("Text.Log.Slog.cinch", include_str!("../prelude/text/log/slog.cinch")),
+            ("Effect.Log.Slog.cinch", include_str!("../prelude/effect/log/slog.cinch")),
             ("Main.cinch", MAIN_SRC),
         ],
     );

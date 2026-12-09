@@ -24,7 +24,7 @@ def main() -> None:
     args.artifacts.mkdir(parents=True, exist_ok=False)
     manifest, objects = provider['interface_package'], args.artifacts / 'objects.json'
     bootstrap.write_json(objects, provider['configuration'])
-    array = bootstrap.ROOT / 'seed/prelude/Data/Array.cinch'
+    array = bootstrap.ROOT / 'seed/prelude/data/array.cinch'
     fixture = bootstrap.ROOT / 'seed/tests/fixtures/nested-array-runtime-control.cinch'
     bundle, ir = args.artifacts / 'Bundle.cinch', args.artifacts / 'consumer.ll'
     bundle.write_bytes(array.read_bytes() + b'\n\n' + fixture.read_bytes())

@@ -6,11 +6,11 @@ use cinch::driver::Mode;
 fn prepared_crc32_checkpoint_and_stream() {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Text.Crc32", include_str!("../prelude/Text/Crc32.cinch")),
-        ("Effect.Crc32", include_str!("../prelude/Effect/Crc32.cinch")),
-        ("Effect.Stream", include_str!("../prelude/Effect/Stream.cinch")),
-        ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
-        ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+        ("Text.Crc32", include_str!("../prelude/text/crc32.cinch")),
+        ("Effect.Crc32", include_str!("../prelude/effect/crc32.cinch")),
+        ("Effect.Stream", include_str!("../prelude/effect/stream.cinch")),
+        ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
+        ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }

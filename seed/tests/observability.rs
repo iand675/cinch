@@ -8,7 +8,7 @@
 //! Every program is a real `Main` compiled and run through the same
 //! driver the CLI uses. The observability modules beside it are the
 //! checked in `seed/prelude/Effect/*.cinch` and
-//! `seed/prelude/Text/Otlp.cinch` sources (the driver does not
+//! `seed/prelude/text/otlp.cinch` sources (the driver does not
 //! embed them yet: the P30 note's shape; when Main folds them into the
 //! embedded prelude and the facade, an explicit source module still
 //! shadows the copy). The canonical printer beside them is the P31
@@ -28,14 +28,14 @@ mod common;
 use cinch::driver::Mode;
 use std::path::{Path, PathBuf};
 
-const LOG_SRC: &str = include_str!("../prelude/Effect/Log.cinch");
-const TRACE_SRC: &str = include_str!("../prelude/Effect/Trace.cinch");
-const OTLP_SRC: &str = include_str!("../prelude/Text/Otlp.cinch");
-const LEX_SRC: &str = include_str!("../prelude/Text/Lex.cinch");
-const SCAN_SRC: &str = include_str!("../prelude/Text/Scan.cinch");
-const PARSE_SRC: &str = include_str!("../prelude/Text/Parse.cinch");
-const JSON_SRC: &str = include_str!("../prelude/Text/Json.cinch");
-const BUILDER_SRC: &str = include_str!("../prelude/Text/Builder.cinch");
+const LOG_SRC: &str = include_str!("../prelude/effect/log.cinch");
+const TRACE_SRC: &str = include_str!("../prelude/effect/trace.cinch");
+const OTLP_SRC: &str = include_str!("../prelude/text/otlp.cinch");
+const LEX_SRC: &str = include_str!("../prelude/text/lex.cinch");
+const SCAN_SRC: &str = include_str!("../prelude/text/scan.cinch");
+const PARSE_SRC: &str = include_str!("../prelude/text/parse.cinch");
+const JSON_SRC: &str = include_str!("../prelude/text/json.cinch");
+const BUILDER_SRC: &str = include_str!("../prelude/text/builder.cinch");
 
 // ----------------------------------------------------------------
 // Shared harness

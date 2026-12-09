@@ -10,17 +10,17 @@ use serde_json::Value;
 /// Compile and run one batch of fixture rows; the exit status is the first failing row, 200 if none.
 fn run_batch(rows: &[String]) {
     let dir = common::project("p256", &[
-        ("Crypto.Ecdsa.cinch", include_str!("../prelude/Crypto/Ecdsa.cinch")),
-        ("Crypto.P256.cinch", include_str!("../prelude/Crypto/P256.cinch")),
-        ("Crypto.P384.cinch", include_str!("../prelude/Crypto/P384.cinch")),
-        ("Crypto.Hmac.cinch", include_str!("../prelude/Crypto/Hmac.cinch")),
-        ("Crypto.ConstantTime.cinch", include_str!("../prelude/Crypto/ConstantTime.cinch")),
-        ("Text.Digest.cinch", include_str!("../prelude/Text/Digest.cinch")),
-        ("Text.Sha512.cinch", include_str!("../prelude/Text/Sha512.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
+        ("Crypto.Ecdsa.cinch", include_str!("../prelude/crypto/ecdsa.cinch")),
+        ("Crypto.P256.cinch", include_str!("../prelude/crypto/p256.cinch")),
+        ("Crypto.P384.cinch", include_str!("../prelude/crypto/p384.cinch")),
+        ("Crypto.Hmac.cinch", include_str!("../prelude/crypto/hmac.cinch")),
+        ("Crypto.ConstantTime.cinch", include_str!("../prelude/crypto/constant-time.cinch")),
+        ("Text.Digest.cinch", include_str!("../prelude/text/digest.cinch")),
+        ("Text.Sha512.cinch", include_str!("../prelude/text/sha512.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
@@ -83,15 +83,15 @@ fn p256_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         for (name, text) in [
-            ("Crypto.Ecdsa", include_str!("../prelude/Crypto/Ecdsa.cinch")),
-            ("Crypto.P256", include_str!("../prelude/Crypto/P256.cinch")),
-            ("Crypto.P384", include_str!("../prelude/Crypto/P384.cinch")),
-            ("Crypto.Hmac", include_str!("../prelude/Crypto/Hmac.cinch")),
-            ("Crypto.ConstantTime", include_str!("../prelude/Crypto/ConstantTime.cinch")),
-            ("Text.Digest", include_str!("../prelude/Text/Digest.cinch")),
-            ("Text.Sha512", include_str!("../prelude/Text/Sha512.cinch")),
-            ("Data.Bytes.Build", include_str!("../prelude/Data/Bytes/Build.cinch")),
-            ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+            ("Crypto.Ecdsa", include_str!("../prelude/crypto/ecdsa.cinch")),
+            ("Crypto.P256", include_str!("../prelude/crypto/p256.cinch")),
+            ("Crypto.P384", include_str!("../prelude/crypto/p384.cinch")),
+            ("Crypto.Hmac", include_str!("../prelude/crypto/hmac.cinch")),
+            ("Crypto.ConstantTime", include_str!("../prelude/crypto/constant-time.cinch")),
+            ("Text.Digest", include_str!("../prelude/text/digest.cinch")),
+            ("Text.Sha512", include_str!("../prelude/text/sha512.cinch")),
+            ("Data.Bytes.Build", include_str!("../prelude/data/bytes/build.cinch")),
+            ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
@@ -123,8 +123,8 @@ fn p256_kernels_compile_for_arm_wasm_and_big_endian_targets() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn p256_declarations_have_canonical_documentation() {
-    common::assert_documented("Crypto.P256", include_str!("../prelude/Crypto/P256.cinch"));
-    common::assert_documented("Crypto.Ecdsa", include_str!("../prelude/Crypto/Ecdsa.cinch"));
+    common::assert_documented("Crypto.P256", include_str!("../prelude/crypto/p256.cinch"));
+    common::assert_documented("Crypto.Ecdsa", include_str!("../prelude/crypto/ecdsa.cinch"));
 }
 
 /// Checked consumer helpers.

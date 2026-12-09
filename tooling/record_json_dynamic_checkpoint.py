@@ -92,7 +92,7 @@ def main() -> None:
     report = {
         "status": "Dynamic values, explicit established-codec bridges and owned semantic context increment; full92 remains partial",
         "sources": {name: digest(ROOT / f"seed/prelude/Text/Json/{name}.cinch") for name in docs},
-        "utf8_dependency": {"source_sha256": digest(ROOT / "seed/prelude/Data/Bytes/Utf8.cinch"), "published_parent": "7e8575", "implementation_unchanged": True},
+        "utf8_dependency": {"source_sha256": digest(ROOT / "seed/prelude/data/bytes/utf8.cinch"), "published_parent": "7e8575", "implementation_unchanged": True},
         "compiler_epochs": COMPILERS, "runtime_epochs": RUNTIMES,
         "rust_embedded_sources": {"Data.String": "e5b79f9ddb1266a75a198096921b62e4fd6db172fc9111496f37bf7fa9cd04d6", "Data.Bytes": "1e1eba93c135f07ba6eb9245a75faf3d22312110677cf1b180e795a33c88a146"},
         "documentation": docs, "matrices": matrices, "same_selected_source_memory_processes": len(matrices) * 2,

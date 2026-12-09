@@ -820,7 +820,7 @@ pub fn decode_cpk_module_doc(cpk_path: &Path, target_module: &str) -> Result<Opt
 }
 
 fn gate_wave_cache_line_audit(cinch_bin: &str, repo_root: &Path) -> JsonValue {
-    let spsc_src = repo_root.join("seed/prelude/Engine/Ring/Spsc.cinch");
+    let spsc_src = repo_root.join("seed/prelude/engine/ring/spsc.cinch");
     if !spsc_src.is_file() {
         return JsonValue::object(vec![
             ("gate", JsonValue::from("wave_cache_line_audit")),
@@ -942,9 +942,9 @@ fn gate_wave_cache_line_audit(cinch_bin: &str, repo_root: &Path) -> JsonValue {
 
 fn gate_wave_prim_verify_jpl(cinch_bin: &str, repo_root: &Path) -> JsonValue {
     let targets = [
-        repo_root.join("seed/prelude/Prim/SimdExt.cinch"),
-        repo_root.join("seed/prelude/Prim/Wide.cinch"),
-        repo_root.join("seed/prelude/Text/Crc64.cinch"),
+        repo_root.join("seed/prelude/prim/simd-ext.cinch"),
+        repo_root.join("seed/prelude/prim/wide.cinch"),
+        repo_root.join("seed/prelude/text/crc64.cinch"),
     ];
     let mut checks: Vec<JsonValue> = Vec::new();
     let mut passed = true;
@@ -1020,9 +1020,9 @@ fn gate_wave_prim_verify_jpl(cinch_bin: &str, repo_root: &Path) -> JsonValue {
 
 fn gate_wave_audit_unsafe(cinch_bin: &str, repo_root: &Path) -> JsonValue {
     let targets = [
-        repo_root.join("seed/prelude/Prim/Atomic.cinch"),
-        repo_root.join("seed/prelude/Prim/Sys/Io/Linux.cinch"),
-        repo_root.join("seed/prelude/Prim/Sys/Io/Darwin.cinch"),
+        repo_root.join("seed/prelude/prim/atomic.cinch"),
+        repo_root.join("seed/prelude/prim/sys/io/linux.cinch"),
+        repo_root.join("seed/prelude/prim/sys/io/darwin.cinch"),
     ];
     let mut checks: Vec<JsonValue> = Vec::new();
     let mut passed = true;

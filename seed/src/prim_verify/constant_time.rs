@@ -1298,7 +1298,7 @@ mod tests {
 
     #[test]
     fn exact_actual_local_crypto_primitive_body_has_checked_dependency_derivation() {
-        let source = include_str!("../../prelude/Crypto/ChaCha20Poly1305.cinch");
+        let source = include_str!("../../prelude/crypto/chacha20-poly1305.cinch");
         let declaration = source.split_once("  prim chacha-xor-v4 ::").unwrap().1;
         let body = declaration.split_once("llvm {").unwrap().1.split_once('}').unwrap().0;
         let ir = format!("{PREFIX}define i128 @root(i128 %0, i128 %1) {{{body}}}\n");

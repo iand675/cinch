@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::LazyLock;
 
-const WIDE: &str = include_str!("../prelude/Prim/Wide.cinch");
+const WIDE: &str = include_str!("../prelude/prim/wide.cinch");
 
 fn bodies(source: &str, name: &str) -> Vec<String> {
     let header = format!("prim {name} ::");

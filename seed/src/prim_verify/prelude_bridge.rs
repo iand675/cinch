@@ -2,7 +2,7 @@
 //! backend-agnostic verification `Obligation`s.
 //!
 //! Uses Cinch's own lexer, layout pass, and parser so real prelude files
-//! (`seed/prelude/Prim/Machine.cinch`, `seed/prelude/Prim/Wide.cinch`, etc.)
+//! (`seed/prelude/prim/machine.cinch`, `seed/prelude/prim/wide.cinch`, etc.)
 //! and compiler-checked `prim ... spec <fn> where ... justify verify` declarations
 //! are verified directly against the shared `SemGraph`.
 

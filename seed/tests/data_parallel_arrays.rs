@@ -7,12 +7,12 @@ mod common;
 use std::process::Command;
 
 const SOURCES: &[(&str, &str)] = &[
-    ("Data.Array.cinch", include_str!("../prelude/Data/Array.cinch")),
-    ("Data.Array.Packed.cinch", include_str!("../prelude/Data/Array/Packed.cinch")),
-    ("Data.Tensor.cinch", include_str!("../prelude/Data/Tensor.cinch")),
-    ("Data.Columnar.cinch", include_str!("../prelude/Data/Columnar.cinch")),
-    ("Data.Array.Compute.cinch", include_str!("../prelude/Data/Array/Compute.cinch")),
-    ("Data.Device.cinch", include_str!("../prelude/Data/Device.cinch")),
+    ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
+    ("Data.Array.Packed.cinch", include_str!("../prelude/data/array/packed.cinch")),
+    ("Data.Tensor.cinch", include_str!("../prelude/data/tensor.cinch")),
+    ("Data.Columnar.cinch", include_str!("../prelude/data/columnar.cinch")),
+    ("Data.Array.Compute.cinch", include_str!("../prelude/data/array/compute.cinch")),
+    ("Data.Device.cinch", include_str!("../prelude/data/device.cinch")),
 ];
 
 fn run_cinch(tag: &str, extra_modules: &[(&str, &str)], main_src: &str) {
@@ -430,7 +430,7 @@ fn self_hosted_compiler_packed_execution_and_cross_module_fusion() {
     let fixities = cinch::parser::FixityTable::new();
     let tables = std::collections::HashMap::new();
     let prelude_source = "module Prelude where\n";
-    let core_source = include_str!("../prelude/Data/Core.cinch");
+    let core_source = include_str!("../prelude/data/core.cinch");
     let dummy_main = "module Main where\n  main :: Int\n  main = 0\n";
     let prelude = cinch::driver::parse_source(prelude_source, "Prelude.cinch", &fixities, &tables).unwrap();
     let core = cinch::driver::parse_source(core_source, "Data.Core.cinch", &fixities, &tables).unwrap();

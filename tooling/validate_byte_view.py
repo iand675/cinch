@@ -101,7 +101,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--crosscheck-only', action='store_true')
     parser.add_argument('--compiler', type=Path)
-    parser.add_argument('--module-source', type=Path, default=ROOT / 'seed/prelude/Data/Bytes/View.cinch')
+    parser.add_argument('--module-source', type=Path, default=ROOT / 'seed/prelude/data/bytes/view.cinch')
     parser.add_argument('--native-interfaces', type=Path)
     parser.add_argument('--artifacts', type=Path)
     parser.add_argument('--output', type=Path)

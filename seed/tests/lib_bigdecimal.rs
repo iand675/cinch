@@ -41,7 +41,7 @@ mod common;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const BIGDECIMAL: &str = include_str!("../prelude/Data/BigDecimal.cinch");
+const BIGDECIMAL: &str = include_str!("../prelude/data/big-decimal.cinch");
 
 /// The `Main` module's shared prologue: the module under test, the
 /// machine-scalar helpers `to-f64`'s checks need, the `Result`

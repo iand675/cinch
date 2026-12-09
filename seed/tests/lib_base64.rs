@@ -7,7 +7,7 @@ use cinch::driver::Mode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const BASE64: &str = include_str!("../prelude/Text/Base64.cinch");
+const BASE64: &str = include_str!("../prelude/text/base64.cinch");
 
 /// The shared helpers every `Main` uses: structural byte equality (there
 /// is no `Eq Bytes`), a bounded counter for the all-bytes buffer, the

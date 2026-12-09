@@ -23,10 +23,10 @@ fn bytes(hex: &str) -> String {
 fn run(checks: Vec<String>) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -224,7 +224,7 @@ fn hexadecimal_dump_kernels_compile_for_word_widths_and_byte_orders() {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
             project.join("Text.Hex.cinch"),
-            include_str!("../prelude/Text/Hex.cinch"),
+            include_str!("../prelude/text/hex.cinch"),
         )
         .unwrap();
         std::fs::write(
@@ -276,7 +276,7 @@ fn hexadecimal_dump_kernels_compile_for_word_widths_and_byte_orders() {
 /// Public operations, errors and private SIMD/buffer kernels have canonical library documentation.
 #[test]
 fn hexadecimal_declarations_have_canonical_documentation() {
-    let source = include_str!("../prelude/Text/Hex.cinch");
+    let source = include_str!("../prelude/text/hex.cinch");
     let parsed =
         cinch::cinchdoc::parse_source(source, Some("Text.Hex"), "Text.Hex", None, false).unwrap();
     assert!(parsed.diagnostics.is_empty());

@@ -136,7 +136,7 @@ module Main where
 
     // 2. CLI `cinch model inspect --model-fail-on-capped --json <Spec.cinch>`
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let spec_path = manifest_dir.join("prelude/Net/Http/Client/Spec.cinch");
+    let spec_path = manifest_dir.join("prelude/net/http/client/spec.cinch");
     let spec_str = spec_path.to_string_lossy().into_owned();
     let cinch_bin = env!("CARGO_BIN_EXE_cinch");
 

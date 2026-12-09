@@ -19,20 +19,20 @@ fn hex(s: &str) -> String {
 /// compile once; each batch exits 200 if every row passes, or the first failing row index.
 fn run_batches(batches: &[(&[String], &[String])]) {
     let dir = common::project("html_template", &[
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-        ("Data.Unicode.Kernel.cinch", include_str!("../prelude/Data/Unicode/Kernel.cinch")),
-        ("Data.Unicode.Tables.cinch", include_str!("../prelude/Data/Unicode/Tables.cinch")),
-        ("Text.Builder.cinch", include_str!("../prelude/Text/Builder.cinch")),
-        ("Text.Json.cinch", include_str!("../prelude/Text/Json.cinch")),
-        ("Text.Lex.cinch", include_str!("../prelude/Text/Lex.cinch")),
-        ("Text.Parse.cinch", include_str!("../prelude/Text/Parse.cinch")),
-        ("Text.Scan.cinch", include_str!("../prelude/Text/Scan.cinch")),
-        ("Text.Html.cinch", include_str!("../prelude/Text/Html.cinch")),
-        ("Text.Template.cinch", include_str!("../prelude/Text/Template.cinch")),
-        ("Text.HtmlTemplate.cinch", include_str!("../prelude/Text/HtmlTemplate.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("Data.Unicode.Kernel.cinch", include_str!("../prelude/data/unicode/kernel.cinch")),
+        ("Data.Unicode.Tables.cinch", include_str!("../prelude/data/unicode/tables.cinch")),
+        ("Text.Builder.cinch", include_str!("../prelude/text/builder.cinch")),
+        ("Text.Json.cinch", include_str!("../prelude/text/json.cinch")),
+        ("Text.Lex.cinch", include_str!("../prelude/text/lex.cinch")),
+        ("Text.Parse.cinch", include_str!("../prelude/text/parse.cinch")),
+        ("Text.Scan.cinch", include_str!("../prelude/text/scan.cinch")),
+        ("Text.Html.cinch", include_str!("../prelude/text/html.cinch")),
+        ("Text.Template.cinch", include_str!("../prelude/text/template.cinch")),
+        ("Text.HtmlTemplate.cinch", include_str!("../prelude/text/html-template.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
     ]);
     for (batch_idx, (rows, names)) in batches.iter().enumerate() {
         let main_src = format!(
@@ -76,7 +76,7 @@ fn html_template_sets_and_helpers_behave() {
 /// Every public and private declaration has canonical module-owned documentation and uses zero inline LLVM.
 #[test]
 fn html_template_documented_and_pure_cinch() {
-    let src = include_str!("../prelude/Text/HtmlTemplate.cinch");
+    let src = include_str!("../prelude/text/html-template.cinch");
     common::assert_documented("Text.HtmlTemplate", src);
     assert!(!src.contains("llvm {"), "Text.HtmlTemplate must not contain inline LLVM");
 }

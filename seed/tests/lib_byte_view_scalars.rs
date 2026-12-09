@@ -4,7 +4,7 @@ use cinch::driver::Mode;
 use serde_json::Value;
 
 /// The observed range stays opaque; consumers use no private backing or address accessors.
-const VIEW: &str = include_str!("../prelude/Data/Bytes/View.cinch");
+const VIEW: &str = include_str!("../prelude/data/bytes/view.cinch");
 /// Concrete complete fingerprints observe every relative scalar field and status.
 const HELPERS: &str = include_str!("fixtures/byte-view-scalar-consumer.cinchpart");
 
@@ -27,13 +27,13 @@ fn run(checks: Vec<String>, width: usize, optimized: bool) {
         ("Data.Bytes.View", VIEW),
         (
             "Data.Bytes.Utf8",
-            include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+            include_str!("../prelude/data/bytes/utf8.cinch"),
         ),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), text).unwrap();
     }

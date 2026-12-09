@@ -9,15 +9,15 @@ fn run(source: &str) {
     for (name, source) in [
         (
             "Data.Unicode.Kernel",
-            include_str!("../prelude/Data/Unicode/Kernel.cinch"),
+            include_str!("../prelude/data/unicode/kernel.cinch"),
         ),
         (
             "Data.Unicode.Tables",
-            include_str!("../prelude/Data/Unicode/Tables.cinch"),
+            include_str!("../prelude/data/unicode/tables.cinch"),
         ),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -103,11 +103,11 @@ fn unicode_kernel_declarations_have_canonical_documentation() {
     for (name, source) in [
         (
             "Data.Unicode.Kernel",
-            include_str!("../prelude/Data/Unicode/Kernel.cinch"),
+            include_str!("../prelude/data/unicode/kernel.cinch"),
         ),
         (
             "Data.Unicode.Tables",
-            include_str!("../prelude/Data/Unicode/Tables.cinch"),
+            include_str!("../prelude/data/unicode/tables.cinch"),
         ),
     ] {
         let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();
@@ -158,15 +158,15 @@ fn unicode_table_kernels_compile_for_foreign_targets() {
         for (name, source) in [
             (
                 "Data.Bytes.Word",
-                include_str!("../prelude/Data/Bytes/Word.cinch"),
+                include_str!("../prelude/data/bytes/word.cinch"),
             ),
             (
                 "Data.Unicode.Tables",
-                include_str!("../prelude/Data/Unicode/Tables.cinch"),
+                include_str!("../prelude/data/unicode/tables.cinch"),
             ),
             (
                 "Data.Unicode.Kernel",
-                include_str!("../prelude/Data/Unicode/Kernel.cinch"),
+                include_str!("../prelude/data/unicode/kernel.cinch"),
             ),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), source).unwrap();

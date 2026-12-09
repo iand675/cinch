@@ -246,7 +246,7 @@ impl Drop for ColorProject {
 /// Every public/private color, model, palette, constructor and kernel has canonical prose.
 #[test]
 fn image_color_declarations_have_canonical_documentation() {
-    let source = include_str!("../prelude/Image/Color.cinch");
+    let source = include_str!("../prelude/image/color.cinch");
     let parsed =
         cinch::cinchdoc::parse_source(source, Some("Image.Color"), "Image.Color", None, false)
             .unwrap();
@@ -280,7 +280,7 @@ fn rust_cli_executes_image_color_with_normal_and_poison_profiles() {
 
     let functional_dir = work.path().join("functional");
     std::fs::create_dir_all(&functional_dir).unwrap();
-    let color_src = include_str!("../prelude/Image/Color.cinch");
+    let color_src = include_str!("../prelude/image/color.cinch");
     let consumer_src =
         std::fs::read_to_string(repository.join("experiments/image-color-v1/consumer.cinch"))
             .unwrap();

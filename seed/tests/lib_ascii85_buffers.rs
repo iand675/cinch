@@ -19,12 +19,12 @@ fn run_observed(body: &str, extra: &str, allocation_budget: Option<u64>) {
     for (name, source) in [
         (
             "Text.Ascii85",
-            include_str!("../prelude/Text/Ascii85.cinch"),
+            include_str!("../prelude/text/ascii85.cinch"),
         ),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -206,7 +206,7 @@ fn ascii85_overlap_kernel_handles_empty_adjacent_and_high_addresses() {
 #[test]
 fn ascii85_buffer_declarations_have_canonical_documentation() {
     let parsed = cinch::cinchdoc::parse_source(
-        include_str!("../prelude/Text/Ascii85.cinch"),
+        include_str!("../prelude/text/ascii85.cinch"),
         Some("Text.Ascii85"),
         "Text.Ascii85",
         None,

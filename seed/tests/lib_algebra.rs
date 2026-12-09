@@ -14,12 +14,12 @@ mod common;
 use cinch::driver::Mode;
 use std::path::PathBuf;
 
-const SEMIGROUP: &str = include_str!("../prelude/Algebra/Semigroup.cinch");
-const MONOID: &str = include_str!("../prelude/Algebra/Monoid.cinch");
+const SEMIGROUP: &str = include_str!("../prelude/algebra/semigroup.cinch");
+const MONOID: &str = include_str!("../prelude/algebra/monoid.cinch");
 /// `Text.Regex` is not part of the embedded prelude, so its consumer
 /// test writes it beside the entry as a file project (the shape
 /// `lib_benchmark.rs` uses for `Text.Scan`).
-const REGEX: &str = include_str!("../prelude/Text/Regex.cinch");
+const REGEX: &str = include_str!("../prelude/text/regex.cinch");
 
 /// Helpers shared by the law programs: structural equality on the
 /// sample carriers (List and Option of Nat, Ordering), the newtype

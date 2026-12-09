@@ -1,6 +1,6 @@
 //! Data.Complex consumer semantics: the field operations over `F64`.
 //!
-//! The real `seed/prelude/Data/Complex.cinch` source sits beside a
+//! The real `seed/prelude/data/complex.cinch` source sits beside a
 //! `Main` module in a temp project, compiled and run through the same
 //! driver the CLI uses. Every check is a consumer-visible identity or
 //! boundary case: a top-level `c*` value returns 0 or its bit, and `main`
@@ -26,8 +26,8 @@ use cinch::driver::Mode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const COMPLEX: &str = include_str!("../prelude/Data/Complex.cinch");
-const FLOAT: &str = include_str!("../prelude/Data/Float.cinch");
+const COMPLEX: &str = include_str!("../prelude/data/complex.cinch");
+const FLOAT: &str = include_str!("../prelude/data/float.cinch");
 
 fn run_main(name: &str, main_src: &str) -> i32 {
     static N: AtomicUsize = AtomicUsize::new(0);

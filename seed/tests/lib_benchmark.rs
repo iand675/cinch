@@ -18,8 +18,8 @@ mod common;
 use cinch::driver::Mode;
 use std::path::{Path, PathBuf};
 
-const BENCHMARK: &str = include_str!("../prelude/Effect/Benchmark.cinch");
-const SCAN: &str = include_str!("../prelude/Text/Scan.cinch");
+const BENCHMARK: &str = include_str!("../prelude/effect/benchmark.cinch");
+const SCAN: &str = include_str!("../prelude/text/scan.cinch");
 
 /// A temp project: the module under test and the scan toolkit beside the
 /// entry, so `import Effect.Benchmark` / `import Text.Scan` resolve to

@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const ENGINE_REACTOR_DARWIN: &str = include_str!("../prelude/Engine/Reactor/Darwin.cinch");
+const ENGINE_REACTOR_DARWIN: &str = include_str!("../prelude/engine/reactor/darwin.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn fresh_dir(tag: &str) -> PathBuf {

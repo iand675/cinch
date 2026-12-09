@@ -191,7 +191,7 @@ module Main where
 #[test]
 fn formal_model_m9_http3_machine_verifies_uncapped_zero_violations() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let spec_path = manifest_dir.join("prelude/Net/Http/V3/Spec.cinch");
+    let spec_path = manifest_dir.join("prelude/net/http/v3/spec.cinch");
     let spec_str = spec_path.to_string_lossy().into_owned();
     let cinch_bin = env!("CARGO_BIN_EXE_cinch");
 

@@ -142,7 +142,7 @@ def main() -> None:
     """Build/preflight on a functional CPU and sample only during a separately coordinated timing window."""
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--compiler', type=Path, required=True)
-    p.add_argument('--module-source', type=Path, default=ROOT / 'seed/prelude/Data/Bytes/View.cinch')
+    p.add_argument('--module-source', type=Path, default=ROOT / 'seed/prelude/data/bytes/view.cinch')
     p.add_argument('--baseline-source', type=Path)
     p.add_argument('--before-source', type=Path)
     p.add_argument('--native-interfaces', type=Path)

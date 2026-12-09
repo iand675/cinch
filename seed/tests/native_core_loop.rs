@@ -167,7 +167,7 @@ fn actual_positional_result_preserves_checked_arithmetic_and_observation_epoch()
         let short = COPY.replace("bytes-new (bytes-len src + 1)", "bytes-new 0");
         let error = checked_with_edits(&short, &[]).err().expect("a too-short actual allocation cannot satisfy the copy bound");
         assert!(error.message.contains("needs `Dec` evidence"), "{error:?}");
-        let nat = include_str!("../prelude/Data/Nat.cinch");
+        let nat = include_str!("../prelude/data/nat.cinch");
         let arithmetic = "(+) x y = nat-add x y";
         assert_eq!(nat.matches(arithmetic).count(), 1);
         let false_arithmetic = nat.replacen(arithmetic, "(+) x y = 0", 1);

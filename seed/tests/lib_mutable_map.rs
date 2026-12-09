@@ -198,27 +198,27 @@ fn project(consumer: &str) -> tempfile::TempDir {
     for (name, contents) in [
         (
             "Data.Mutable.Map",
-            include_str!("../prelude/Data/Mutable/Map.cinch"),
+            include_str!("../prelude/data/mutable/map.cinch"),
         ),
         (
             "Data.Mutable.Map.Optional",
-            include_str!("../prelude/Data/Mutable/Map/Optional.cinch"),
+            include_str!("../prelude/data/mutable/map/optional.cinch"),
         ),
         (
             "Data.Mutable.Map.Float",
-            include_str!("../prelude/Data/Mutable/Map/Float.cinch"),
+            include_str!("../prelude/data/mutable/map/float.cinch"),
         ),
         (
             "Data.Mutable.HashTable",
-            include_str!("../prelude/Data/Mutable/HashTable.cinch"),
+            include_str!("../prelude/data/mutable/hash-table.cinch"),
         ),
         (
             "Data.Mutable.LinkedList",
-            include_str!("../prelude/Data/Mutable/LinkedList.cinch"),
+            include_str!("../prelude/data/mutable/linked-list.cinch"),
         ),
         (
             "Data.Mutable.Var",
-            include_str!("../prelude/Data/Mutable/Var.cinch"),
+            include_str!("../prelude/data/mutable/var.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), contents).unwrap();

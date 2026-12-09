@@ -1516,7 +1516,7 @@ module Main where
         cinch::prim_verify::Policy::jpl_strict(),
     );
     let sems = engine.semantics_refs();
-    for rel in ["prelude/Prim/Machine.cinch", "prelude/Data/Wide.cinch"] {
+    for rel in ["prelude/prim/machine.cinch", "prelude/data/wide.cinch"] {
         let bodies = cinch::prim_verify::prelude_bridge::extract_file_obligations(
             &root.join(rel),
             &sems,

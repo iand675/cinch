@@ -9,11 +9,11 @@ fn run(source: &str) {
     for (name, source) in [
         (
             "Data.Bytes.Utf8",
-            include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+            include_str!("../prelude/data/bytes/utf8.cinch"),
         ),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -128,7 +128,7 @@ fn utf8_validation_and_first_error_agree_with_rust() {
 /// Every byte-layer declaration, constructor and arithmetic helper has canonical documentation.
 #[test]
 fn utf8_declarations_have_canonical_documentation() {
-    let source = include_str!("../prelude/Data/Bytes/Utf8.cinch");
+    let source = include_str!("../prelude/data/bytes/utf8.cinch");
     let name = "Data.Bytes.Utf8";
     let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();
     assert!(parsed.doc.is_some());
@@ -151,7 +151,7 @@ fn utf8_declarations_have_canonical_documentation() {
 #[test]
 fn utf8_readonly_kernels_compile_for_foreign_targets() {
     let kernels = [
-        include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+        include_str!("../prelude/data/bytes/utf8.cinch"),
         r#"-- | Root complete public UTF-8 validation, decoding, counting, encoding and repair kernels.
 module Main where
   import Data.Bool

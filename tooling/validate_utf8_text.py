@@ -45,7 +45,7 @@ def main() -> None:
     parser.add_argument('--provider', type=Path, required=True)
     parser.add_argument('--interfaces', type=Path, required=True)
     parser.add_argument('--objects', type=Path, required=True)
-    parser.add_argument('--facade-source', type=Path, default=ROOT / 'seed/prelude/Text/Utf8.cinch')
+    parser.add_argument('--facade-source', type=Path, default=ROOT / 'seed/prelude/text/utf8.cinch')
     parser.add_argument('--consumer-source', type=Path, help='A standalone public control consumer instead of the reference corpus')
     parser.add_argument('--provisional', action='store_true', help='This consumer is part of the still-running combined artifact gate')
     parser.add_argument('--cpu', type=int, default=2)

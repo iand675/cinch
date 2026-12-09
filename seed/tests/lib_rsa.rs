@@ -8,17 +8,17 @@ use serde_json::Value;
 /// Compile and run one batch of fixture rows; exit code 200 means all rows passed, otherwise the failing row index.
 fn run_batch(rows: &[String]) {
     let dir = common::project("rsa", &[
-        ("Crypto.Rsa.cinch", include_str!("../prelude/Crypto/Rsa.cinch")),
-        ("Crypto.ConstantTime.cinch", include_str!("../prelude/Crypto/ConstantTime.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-        ("Text.Asn1.cinch", include_str!("../prelude/Text/Asn1.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-        ("Text.Md5.cinch", include_str!("../prelude/Text/Md5.cinch")),
-        ("Text.Sha1.cinch", include_str!("../prelude/Text/Sha1.cinch")),
-        ("Text.Sha256.cinch", include_str!("../prelude/Text/Sha256.cinch")),
-        ("Text.Sha512.cinch", include_str!("../prelude/Text/Sha512.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+        ("Crypto.Rsa.cinch", include_str!("../prelude/crypto/rsa.cinch")),
+        ("Crypto.ConstantTime.cinch", include_str!("../prelude/crypto/constant-time.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("Text.Asn1.cinch", include_str!("../prelude/text/asn1.cinch")),
+        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("Text.Md5.cinch", include_str!("../prelude/text/md5.cinch")),
+        ("Text.Sha1.cinch", include_str!("../prelude/text/sha1.cinch")),
+        ("Text.Sha256.cinch", include_str!("../prelude/text/sha256.cinch")),
+        ("Text.Sha512.cinch", include_str!("../prelude/text/sha512.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "exit status is the first failing row index in the batch; 200 means every row passed");
@@ -217,7 +217,7 @@ fn rsa_seeded_key_generation() {
 /// Every public and private declaration in Crypto.Rsa has canonical documentation.
 #[test]
 fn rsa_declarations_have_canonical_documentation() {
-    common::assert_documented("Crypto.Rsa", include_str!("../prelude/Crypto/Rsa.cinch"));
+    common::assert_documented("Crypto.Rsa", include_str!("../prelude/crypto/rsa.cinch"));
 }
 
 const HELPERS: &str = r#"-- | Reference RSA test consumers.

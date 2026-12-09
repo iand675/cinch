@@ -8,13 +8,13 @@ mod common;
 use std::process::Command;
 
 const SOURCES: &[(&str, &str)] = &[
-    ("Data.Array.cinch", include_str!("../prelude/Data/Array.cinch")),
-    ("Data.Array.Packed.cinch", include_str!("../prelude/Data/Array/Packed.cinch")),
-    ("Data.Tensor.cinch", include_str!("../prelude/Data/Tensor.cinch")),
-    ("Data.Columnar.cinch", include_str!("../prelude/Data/Columnar.cinch")),
-    ("Data.Array.Compute.cinch", include_str!("../prelude/Data/Array/Compute.cinch")),
-    ("Data.Array.ND.cinch", include_str!("../prelude/Data/Array/ND.cinch")),
-    ("Data.Sing.cinch", include_str!("../prelude/Data/Sing.cinch")),
+    ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
+    ("Data.Array.Packed.cinch", include_str!("../prelude/data/array/packed.cinch")),
+    ("Data.Tensor.cinch", include_str!("../prelude/data/tensor.cinch")),
+    ("Data.Columnar.cinch", include_str!("../prelude/data/columnar.cinch")),
+    ("Data.Array.Compute.cinch", include_str!("../prelude/data/array/compute.cinch")),
+    ("Data.Array.ND.cinch", include_str!("../prelude/data/array/nd.cinch")),
+    ("Data.Sing.cinch", include_str!("../prelude/data/sing.cinch")),
 ];
 
 fn run_cinch(tag: &str, extra_modules: &[(&str, &str)], main_src: &str) {

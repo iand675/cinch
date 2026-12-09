@@ -59,15 +59,15 @@ mod common;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const DURATION: &str = include_str!("../prelude/Data/Time/Duration.cinch");
-const TIMESTAMP: &str = include_str!("../prelude/Data/Time/Timestamp.cinch");
-const WEEKDAY: &str = include_str!("../prelude/Data/Time/Weekday.cinch");
-const DATE: &str = include_str!("../prelude/Data/Time/Date.cinch");
-const TIME_OF_DAY: &str = include_str!("../prelude/Data/Time/TimeOfDay.cinch");
-const DATE_TIME: &str = include_str!("../prelude/Data/Time/DateTime.cinch");
-const SCAN: &str = include_str!("../prelude/Text/Time/Scan.cinch");
-const ISO: &str = include_str!("../prelude/Text/Time/Iso.cinch");
-const STRTIME: &str = include_str!("../prelude/Text/Time/Strtime.cinch");
+const DURATION: &str = include_str!("../prelude/data/time/duration.cinch");
+const TIMESTAMP: &str = include_str!("../prelude/data/time/timestamp.cinch");
+const WEEKDAY: &str = include_str!("../prelude/data/time/weekday.cinch");
+const DATE: &str = include_str!("../prelude/data/time/date.cinch");
+const TIME_OF_DAY: &str = include_str!("../prelude/data/time/time-of-day.cinch");
+const DATE_TIME: &str = include_str!("../prelude/data/time/date-time.cinch");
+const SCAN: &str = include_str!("../prelude/text/time/scan.cinch");
+const ISO: &str = include_str!("../prelude/text/time/iso.cinch");
+const STRTIME: &str = include_str!("../prelude/text/time/strtime.cinch");
 
 const FIX_ISO_DATE: &str = include_str!("fixtures/time/e/iso_date.cinch");
 const FIX_ISO_TIME: &str = include_str!("fixtures/time/e/iso_time.cinch");

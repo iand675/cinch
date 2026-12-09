@@ -18,7 +18,7 @@ impl Fixture {
         let package = doc(r#"{"modules":[{"name":"Data.String","path":"Data/String.cinch"}]}"#);
         bootstrap::write_json(&root.join("seed/prelude/cinch-base.cinchpkg"), &package).unwrap();
         let source = b"-- | Retain the exact construction source identity.\nmodule Data.String where\n";
-        fs::write(root.join("seed/prelude/Data/String.cinch"), source).unwrap();
+        fs::write(root.join("seed/prelude/data/string.cinch"), source).unwrap();
         let lock = json::obj([("schema", Json::Int(1)), ("runtime_abi", Json::Int(10)), ("revision", text("a".repeat(40))), ("source_sha256", text("b".repeat(64)))]);
         bootstrap::write_json(&root.join("compiler/pins/library-provider.lock.json"), &lock).unwrap();
         fs::write(root.join("compiler/Cinch.RuntimeAbi.cinch"), bootstrap::runtime_abi_source(10).unwrap()).unwrap();
@@ -114,7 +114,7 @@ fn test_host_runtime_identity_and_boolean_receipt_schema_are_rejected() {
 #[test]
 fn test_resealed_object_cannot_disagree_with_its_metadata() { let mut f = Fixture::new(); fs::write(f.directory.join("library.o"), b"different code").unwrap(); f.seal(true); f.rejected("object differs"); }
 #[test]
-fn test_old_source_cannot_claim_the_current_base_epoch() { let f = Fixture::new(); fs::write(f.ctx.root.join("seed/prelude/Data/String.cinch"), b"new current implementation").unwrap(); f.rejected("differs from current sources"); }
+fn test_old_source_cannot_claim_the_current_base_epoch() { let f = Fixture::new(); fs::write(f.ctx.root.join("seed/prelude/data/string.cinch"), b"new current implementation").unwrap(); f.rejected("differs from current sources"); }
 #[test]
 fn test_missing_body_and_forged_interface_hash_are_rejected() {
     let mut f = Fixture::new(); set(&mut f.metadata, "units", Json::Array(vec![])); f.seal(true); f.rejected("bodies are absent");
@@ -215,7 +215,7 @@ fn test_builder_uses_fresh_embedded_producer_without_source_shadow() {
     assert_eq!(commands.lock().unwrap().len(), 2);
     assert_eq!(provider.identity.get("producer").unwrap().get_str("mode"), Some("fresh-embedded"));
     assert_eq!(provider.interface_package, output.join("library.cpk"));
-    assert_eq!(fs::read(output.join("base/Data/String.cinch")).unwrap(), fs::read(f.ctx.root.join("seed/prelude/Data/String.cinch")).unwrap());
+    assert_eq!(fs::read(output.join("base/Data/String.cinch")).unwrap(), fs::read(f.ctx.root.join("seed/prelude/data/string.cinch")).unwrap());
     let proof = bootstrap::read_json(&output.join("source-proof.json"));
     assert_eq!(proof.get_bool("source_shadow_used"), Some(false));
     assert_eq!(proof.get_str("provider_receipt_sha256"), Some(sha256::file_hash(&receipt).unwrap().as_str()));
@@ -321,7 +321,7 @@ fn selected_epoch_re_admits_retained_sources_without_rebinding_to_the_checkout()
     stage_family(&mut f);
     let stage = f.ctx.build.join("stage3");
     let original = f.admit().unwrap().identity;
-    fs::write(f.ctx.root.join("seed/prelude/Data/String.cinch"), b"a later source epoch").unwrap();
+    fs::write(f.ctx.root.join("seed/prelude/data/string.cinch"), b"a later source epoch").unwrap();
     fs::write(f.ctx.root.join("compiler/pins/library-object-roots.json"), b"later roots").unwrap();
     assert!(f.admit().is_err(), "current-source admission must still reject stale bytes");
     let selected = cinch_bootstrap::base_artifact::selected_provider(

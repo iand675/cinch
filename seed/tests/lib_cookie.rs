@@ -95,20 +95,20 @@ fn cookies_and_jar_match_reference() {
     let rows = rows();
     assert!(rows.len() < 200, "the exit status names the failing row, so rows must stay under 200");
     let dir = common::project("cookie", &[
-        ("Data.CookieJar.cinch", include_str!("../prelude/Data/CookieJar.cinch")),
-        ("Text.Cookie.cinch", include_str!("../prelude/Text/Cookie.cinch")),
-        ("Text.Punycode.cinch", include_str!("../prelude/Text/Punycode.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Text.Url.cinch", include_str!("../prelude/Text/Url.cinch")),
-        ("Text.Url.Codec.cinch", include_str!("../prelude/Text/Url/Codec.cinch")),
-        ("Text.Url.Error.cinch", include_str!("../prelude/Text/Url/Error.cinch")),
-        ("Text.Url.Ip.cinch", include_str!("../prelude/Text/Url/Ip.cinch")),
-        ("Text.Url.Model.cinch", include_str!("../prelude/Text/Url/Model.cinch")),
-        ("Text.Url.Parser.cinch", include_str!("../prelude/Text/Url/Parser.cinch")),
-        ("Text.Url.Query.cinch", include_str!("../prelude/Text/Url/Query.cinch")),
-        ("Text.Url.Resolve.cinch", include_str!("../prelude/Text/Url/Resolve.cinch")),
-        ("Text.Url.Scan.cinch", include_str!("../prelude/Text/Url/Scan.cinch")),
-        ("Text.Url.Userinfo.cinch", include_str!("../prelude/Text/Url/Userinfo.cinch")),
+        ("Data.CookieJar.cinch", include_str!("../prelude/data/cookie-jar.cinch")),
+        ("Text.Cookie.cinch", include_str!("../prelude/text/cookie.cinch")),
+        ("Text.Punycode.cinch", include_str!("../prelude/text/punycode.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Text.Url.cinch", include_str!("../prelude/text/url.cinch")),
+        ("Text.Url.Codec.cinch", include_str!("../prelude/text/url/codec.cinch")),
+        ("Text.Url.Error.cinch", include_str!("../prelude/text/url/error.cinch")),
+        ("Text.Url.Ip.cinch", include_str!("../prelude/text/url/ip.cinch")),
+        ("Text.Url.Model.cinch", include_str!("../prelude/text/url/model.cinch")),
+        ("Text.Url.Parser.cinch", include_str!("../prelude/text/url/parser.cinch")),
+        ("Text.Url.Query.cinch", include_str!("../prelude/text/url/query.cinch")),
+        ("Text.Url.Resolve.cinch", include_str!("../prelude/text/url/resolve.cinch")),
+        ("Text.Url.Scan.cinch", include_str!("../prelude/text/url/scan.cinch")),
+        ("Text.Url.Userinfo.cinch", include_str!("../prelude/text/url/userinfo.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
@@ -151,7 +151,7 @@ module Main where
   main :: Int
   main = first [{}] 0
 "#, rows.join(",\n    "));
-    let dir = common::project("punycode", &[("Text.Punycode.cinch", include_str!("../prelude/Text/Punycode.cinch")), ("Main.cinch", &main)]);
+    let dir = common::project("punycode", &[("Text.Punycode.cinch", include_str!("../prelude/text/punycode.cinch")), ("Main.cinch", &main)]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
     common::cleanup(&dir);
 }
@@ -159,9 +159,9 @@ module Main where
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn cookie_declarations_have_canonical_documentation() {
-    common::assert_documented("Text.Cookie", include_str!("../prelude/Text/Cookie.cinch"));
-    common::assert_documented("Data.CookieJar", include_str!("../prelude/Data/CookieJar.cinch"));
-    common::assert_documented("Text.Punycode", include_str!("../prelude/Text/Punycode.cinch"));
+    common::assert_documented("Text.Cookie", include_str!("../prelude/text/cookie.cinch"));
+    common::assert_documented("Data.CookieJar", include_str!("../prelude/data/cookie-jar.cinch"));
+    common::assert_documented("Text.Punycode", include_str!("../prelude/text/punycode.cinch"));
 }
 
 /// Checked consumer helpers.

@@ -39,13 +39,13 @@ fn rand_matches_reference() {
         rows.push(format!("zipf-refused {s} {v} {}", if zipf[i].as_bool().unwrap() { "True" } else { "False" }));
     }
     let dir = common::project("rand", &[
-        ("Data.Rand.cinch", include_str!("../prelude/Data/Rand.cinch")),
-        ("Data.ChaCha8.cinch", include_str!("../prelude/Data/ChaCha8.cinch")),
-        ("Data.Float.cinch", include_str!("../prelude/Data/Float.cinch")),
-        ("Data.Array.cinch", include_str!("../prelude/Data/Array.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+        ("Data.Rand.cinch", include_str!("../prelude/data/rand.cinch")),
+        ("Data.ChaCha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
+        ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
+        ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
@@ -72,12 +72,12 @@ fn rand_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         for (name, text) in [
-            ("Data.Rand", include_str!("../prelude/Data/Rand.cinch")),
-            ("Data.ChaCha8", include_str!("../prelude/Data/ChaCha8.cinch")),
-            ("Data.Float", include_str!("../prelude/Data/Float.cinch")),
-            ("Data.Array", include_str!("../prelude/Data/Array.cinch")),
-            ("Data.Bytes.Build", include_str!("../prelude/Data/Bytes/Build.cinch")),
-            ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+            ("Data.Rand", include_str!("../prelude/data/rand.cinch")),
+            ("Data.ChaCha8", include_str!("../prelude/data/chacha8.cinch")),
+            ("Data.Float", include_str!("../prelude/data/float.cinch")),
+            ("Data.Array", include_str!("../prelude/data/array.cinch")),
+            ("Data.Bytes.Build", include_str!("../prelude/data/bytes/build.cinch")),
+            ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
@@ -110,14 +110,14 @@ fn rand_kernels_compile_for_arm_wasm_and_big_endian_targets() {
 #[test]
 fn entropy_seeded_sources_differ() {
     let dir = common::project("rand-effect", &[
-        ("Effect.Rand.cinch", include_str!("../prelude/Effect/Rand.cinch")),
-        ("Effect.Random.cinch", include_str!("../prelude/Effect/Random.cinch")),
-        ("Data.Rand.cinch", include_str!("../prelude/Data/Rand.cinch")),
-        ("Data.ChaCha8.cinch", include_str!("../prelude/Data/ChaCha8.cinch")),
-        ("Data.Float.cinch", include_str!("../prelude/Data/Float.cinch")),
-        ("Data.Array.cinch", include_str!("../prelude/Data/Array.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
+        ("Effect.Rand.cinch", include_str!("../prelude/effect/rand.cinch")),
+        ("Effect.Random.cinch", include_str!("../prelude/effect/random.cinch")),
+        ("Data.Rand.cinch", include_str!("../prelude/data/rand.cinch")),
+        ("Data.ChaCha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
+        ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
+        ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("Main.cinch", r#"module Main where
   import Data.Rand
   import Data.ChaCha8
@@ -145,8 +145,8 @@ fn entropy_seeded_sources_differ() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn rand_declarations_have_canonical_documentation() {
-    common::assert_documented("Data.Rand", include_str!("../prelude/Data/Rand.cinch"));
-    common::assert_documented("Effect.Rand", include_str!("../prelude/Effect/Rand.cinch"));
+    common::assert_documented("Data.Rand", include_str!("../prelude/data/rand.cinch"));
+    common::assert_documented("Effect.Rand", include_str!("../prelude/effect/rand.cinch"));
 }
 
 /// Checked consumer helpers.

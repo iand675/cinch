@@ -14,20 +14,20 @@ fn run(body: &str) {
 fn run_with_optimization(body: &str, optimized_rust: bool) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Text.Crc64", include_str!("../prelude/Text/Crc64.cinch")),
+        ("Text.Crc64", include_str!("../prelude/text/crc64.cinch")),
         (
             "Effect.Crc64",
-            include_str!("../prelude/Effect/Crc64.cinch"),
+            include_str!("../prelude/effect/crc64.cinch"),
         ),
-        ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Effect.Stream",
-            include_str!("../prelude/Effect/Stream.cinch"),
+            include_str!("../prelude/effect/stream.cinch"),
         ),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -261,10 +261,10 @@ fn rust_crc64_optimized_raw_buffer_owners_survive_calls_and_tail_loops() {
 #[test]
 fn crc64_declarations_have_canonical_documentation() {
     for (name, source) in [
-        ("Text.Crc64", include_str!("../prelude/Text/Crc64.cinch")),
+        ("Text.Crc64", include_str!("../prelude/text/crc64.cinch")),
         (
             "Effect.Crc64",
-            include_str!("../prelude/Effect/Crc64.cinch"),
+            include_str!("../prelude/effect/crc64.cinch"),
         ),
     ] {
         let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();

@@ -29,15 +29,15 @@ use cinch::driver::{DriverOptions, Mode, Package};
 use cinch::lsp::{parse_json, Json};
 use std::process::Command;
 
-const PRIM_ATOMIC: &str = include_str!("../prelude/Prim/Atomic.cinch");
-const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
-const MUT_ARRAY: &str = include_str!("../prelude/Data/Mutable/Array.cinch");
-const MUT_VAR: &str = include_str!("../prelude/Data/Mutable/Var.cinch");
-const DATA_FINITE: &str = include_str!("../prelude/Data/Finite.cinch");
-const EFFECT_PROPERTY: &str = include_str!("../prelude/Effect/Test/Property.cinch");
-const ENGINE_MEM_SLAB: &str = include_str!("../prelude/Engine/Mem/Slab.cinch");
-const ENGINE_MEM_ARENA: &str = include_str!("../prelude/Engine/Mem/Arena.cinch");
-const ENGINE_MEM_SLAB_SPEC: &str = include_str!("../prelude/Engine/Mem/Slab/Spec.cinch");
+const PRIM_ATOMIC: &str = include_str!("../prelude/prim/atomic.cinch");
+const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
+const MUT_ARRAY: &str = include_str!("../prelude/data/mutable/array.cinch");
+const MUT_VAR: &str = include_str!("../prelude/data/mutable/var.cinch");
+const DATA_FINITE: &str = include_str!("../prelude/data/finite.cinch");
+const EFFECT_PROPERTY: &str = include_str!("../prelude/effect/test/property.cinch");
+const ENGINE_MEM_SLAB: &str = include_str!("../prelude/engine/mem/slab.cinch");
+const ENGINE_MEM_ARENA: &str = include_str!("../prelude/engine/mem/arena.cinch");
+const ENGINE_MEM_SLAB_SPEC: &str = include_str!("../prelude/engine/mem/slab/spec.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn project_with_mem_slab(tag: &str, main_src: &str) -> std::path::PathBuf {

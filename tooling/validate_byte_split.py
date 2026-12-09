@@ -37,8 +37,8 @@ def main() -> None:
     """Identify exact seed/provider/runtime epochs and retain every failed command's diagnostics."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler', type=Path, required=True)
-    parser.add_argument('--module-source', type=Path, default=ROOT / 'seed/prelude/Data/Bytes/Split.cinch')
-    parser.add_argument('--view-source', type=Path, default=ROOT / 'seed/prelude/Data/Bytes/View.cinch')
+    parser.add_argument('--module-source', type=Path, default=ROOT / 'seed/prelude/data/bytes/split.cinch')
+    parser.add_argument('--view-source', type=Path, default=ROOT / 'seed/prelude/data/bytes/view.cinch')
     parser.add_argument('--runtime-archive', type=Path, required=True)
     parser.add_argument('--native-interfaces', type=Path)
     parser.add_argument('--native-objects', type=Path)

@@ -68,12 +68,12 @@ fn run_source(source: &str, optimized_rust: bool) {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("Text.FilePath.cinch"),
-        include_str!("../prelude/Text/FilePath.cinch"),
+        include_str!("../prelude/text/file-path.cinch"),
     )
     .unwrap();
     std::fs::write(
         directory.path().join("Text.Path.cinch"),
-        include_str!("../prelude/Text/Path.cinch"),
+        include_str!("../prelude/text/path.cinch"),
     )
     .unwrap();
     let input = directory.path().join("Main.cinch");
@@ -233,7 +233,7 @@ fn slash_path_scan_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
             project.join("Text.Path.cinch"),
-            include_str!("../prelude/Text/Path.cinch"),
+            include_str!("../prelude/text/path.cinch"),
         )
         .unwrap();
         std::fs::write(
@@ -287,7 +287,7 @@ fn slash_path_scan_kernels_compile_for_wasm_arm_and_big_endian_targets() {
 /// Every new declaration has canonical module-owned documentation without reference-language prose.
 #[test]
 fn slash_path_declarations_have_canonical_documentation() {
-    let source = include_str!("../prelude/Text/Path.cinch");
+    let source = include_str!("../prelude/text/path.cinch");
     let parsed =
         cinch::cinchdoc::parse_source(source, Some("Text.Path"), "Text.Path", None, false).unwrap();
     assert!(parsed.doc.is_some());

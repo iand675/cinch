@@ -15,12 +15,12 @@ use cinch::driver::{Mode, Package};
 use std::process::Command;
 use std::time::Instant;
 
-const PRIM_ATOMIC: &str = include_str!("../prelude/Prim/Atomic.cinch");
-const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
-const NET_HTTP_TYPES: &str = include_str!("../prelude/Net/Http/Types.cinch");
-const HPACK_STATIC: &str = include_str!("../prelude/Net/Http/Hpack/StaticTable.cinch");
-const HPACK_HUFFMAN: &str = include_str!("../prelude/Net/Http/Hpack/Huffman.cinch");
-const HPACK_CODEC: &str = include_str!("../prelude/Net/Http/Hpack/Codec.cinch");
+const PRIM_ATOMIC: &str = include_str!("../prelude/prim/atomic.cinch");
+const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
+const NET_HTTP_TYPES: &str = include_str!("../prelude/net/http/types.cinch");
+const HPACK_STATIC: &str = include_str!("../prelude/net/http/hpack/static-table.cinch");
+const HPACK_HUFFMAN: &str = include_str!("../prelude/net/http/hpack/huffman.cinch");
+const HPACK_CODEC: &str = include_str!("../prelude/net/http/hpack/codec.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn project_with_hpack(tag: &str, main_src: &str) -> std::path::PathBuf {

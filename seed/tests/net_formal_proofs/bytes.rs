@@ -67,7 +67,7 @@ fn actual_variable_length_copy_observes_complete_prestate() {
 }
 
 fn hkdf_source() -> String {
-    let mut source = include_str!("../../prelude/Crypto/Tls.cinch").to_owned();
+    let mut source = include_str!("../../prelude/crypto/tls.cinch").to_owned();
     let parameters = "(out1 :: U16) -> (label1 :: Bytes) -> (context1 :: Bytes) -> (out2 :: U16) -> (label2 :: Bytes) -> (context2 :: Bytes) -> U32";
     for (name, conclusion) in [
         ("outInjective", "eq-u16 out1 out2"),
@@ -81,7 +81,7 @@ fn hkdf_source() -> String {
 
 fn check_hkdf(source: &str) -> cinch::source_carriers::CheckedSourceProgram {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("prelude/Crypto/Tls.cinch");
+        .join("prelude/crypto/tls.cinch");
     let edits = std::collections::BTreeMap::from([
         (path.display().to_string(), source.to_owned()),
     ]);

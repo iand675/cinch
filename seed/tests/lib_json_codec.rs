@@ -133,46 +133,46 @@ fn run(source: &str) {
     for (name, contents) in [
         (
             "Text.Json.Binary32",
-            include_str!("../prelude/Text/Json/Binary32.cinch"),
+            include_str!("../prelude/text/json/binary32.cinch"),
         ),
         (
             "Text.Base64.Encoding",
-            include_str!("../prelude/Text/Base64/Encoding.cinch"),
+            include_str!("../prelude/text/base64/encoding.cinch"),
         ),
         (
             "Text.Json.Codec",
-            include_str!("../prelude/Text/Json/Codec.cinch"),
+            include_str!("../prelude/text/json/codec.cinch"),
         ),
         (
             "Text.Json.Value",
-            include_str!("../prelude/Text/Json/Value.cinch"),
+            include_str!("../prelude/text/json/value.cinch"),
         ),
         (
             "Text.Json.Dynamic",
-            include_str!("../prelude/Text/Json/Dynamic.cinch"),
+            include_str!("../prelude/text/json/dynamic.cinch"),
         ),
         (
             "Text.Json.Legacy",
-            include_str!("../prelude/Text/Json/Legacy.cinch"),
+            include_str!("../prelude/text/json/legacy.cinch"),
         ),
         (
             "Data.Bytes.Utf8",
-            include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+            include_str!("../prelude/data/bytes/utf8.cinch"),
         ),
-        ("Data.Json", include_str!("../prelude/Data/Json.cinch")),
-        ("Text.Codec", include_str!("../prelude/Text/Codec.cinch")),
-        ("Data.Array", include_str!("../prelude/Data/Array.cinch")),
+        ("Data.Json", include_str!("../prelude/data/json.cinch")),
+        ("Text.Codec", include_str!("../prelude/text/codec.cinch")),
+        ("Data.Array", include_str!("../prelude/data/array.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
         (
             "Data.Unicode.Kernel",
-            include_str!("../prelude/Data/Unicode/Kernel.cinch"),
+            include_str!("../prelude/data/unicode/kernel.cinch"),
         ),
         (
             "Data.Unicode.Tables",
-            include_str!("../prelude/Data/Unicode/Tables.cinch"),
+            include_str!("../prelude/data/unicode/tables.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), contents).unwrap();
@@ -451,19 +451,19 @@ fn json_codec_declarations_have_canonical_documentation() {
     for (name, source) in [
         (
             "Text.Json.Dynamic",
-            include_str!("../prelude/Text/Json/Dynamic.cinch"),
+            include_str!("../prelude/text/json/dynamic.cinch"),
         ),
         (
             "Text.Json.Legacy",
-            include_str!("../prelude/Text/Json/Legacy.cinch"),
+            include_str!("../prelude/text/json/legacy.cinch"),
         ),
         (
             "Text.Json.Codec",
-            include_str!("../prelude/Text/Json/Codec.cinch"),
+            include_str!("../prelude/text/json/codec.cinch"),
         ),
         (
             "Text.Json.Binary32",
-            include_str!("../prelude/Text/Json/Binary32.cinch"),
+            include_str!("../prelude/text/json/binary32.cinch"),
         ),
     ] {
         let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();
@@ -514,32 +514,32 @@ fn rust_json_field_kernel_compiles_for_wasm_arm_and_big_endian_targets() {
         for (name, contents) in [
             (
                 "Text.Json.Binary32",
-                include_str!("../prelude/Text/Json/Binary32.cinch"),
+                include_str!("../prelude/text/json/binary32.cinch"),
             ),
             (
                 "Text.Base64.Encoding",
-                include_str!("../prelude/Text/Base64/Encoding.cinch"),
+                include_str!("../prelude/text/base64/encoding.cinch"),
             ),
             (
                 "Text.Json.Codec",
-                include_str!("../prelude/Text/Json/Codec.cinch"),
+                include_str!("../prelude/text/json/codec.cinch"),
             ),
             (
                 "Text.Json.Value",
-                include_str!("../prelude/Text/Json/Value.cinch"),
+                include_str!("../prelude/text/json/value.cinch"),
             ),
-            ("Data.Array", include_str!("../prelude/Data/Array.cinch")),
+            ("Data.Array", include_str!("../prelude/data/array.cinch")),
             (
                 "Data.Bytes.Word",
-                include_str!("../prelude/Data/Bytes/Word.cinch"),
+                include_str!("../prelude/data/bytes/word.cinch"),
             ),
             (
                 "Data.Unicode.Kernel",
-                include_str!("../prelude/Data/Unicode/Kernel.cinch"),
+                include_str!("../prelude/data/unicode/kernel.cinch"),
             ),
             (
                 "Data.Unicode.Tables",
-                include_str!("../prelude/Data/Unicode/Tables.cinch"),
+                include_str!("../prelude/data/unicode/tables.cinch"),
             ),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), contents).unwrap();

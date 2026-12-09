@@ -134,7 +134,7 @@ fn bytes_concat_of_self_calls_checks() {
         &[
             (
                 "Data.Bytes.Build.cinch",
-                include_str!("../prelude/Data/Bytes/Build.cinch"),
+                include_str!("../prelude/data/bytes/build.cinch"),
             ),
             (
                 "Main.cinch",

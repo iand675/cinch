@@ -8,7 +8,7 @@ use cinch::driver::Mode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const BUILDER: &str = include_str!("../prelude/Text/Builder.cinch");
+const BUILDER: &str = include_str!("../prelude/text/builder.cinch");
 
 fn run_main(name: &str, main_src: &str) -> i32 {
     static N: AtomicUsize = AtomicUsize::new(0);

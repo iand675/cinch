@@ -19,7 +19,7 @@ def main() -> None:
     parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args();os.sched_setaffinity(0,{args.cpu})
     artifacts=args.artifacts.resolve();artifacts.mkdir(parents=True,exist_ok=True)
-    maintained=args.module_override or Path(__file__).resolve().parents[1]/'seed/prelude/Text/Pem.cinch'
+    maintained=args.module_override or Path(__file__).resolve().parents[1]/'seed/prelude/text/pem.cinch'
     source=artifacts/'Main.cinch';source.write_text(subprocess.check_output([str(Path(__file__).resolve().parent/'render-pem-kernels.sh'),'--foreign','--source',str(maintained)],text=True));reports=[]
     for target in ['wasm32-unknown-unknown','aarch64-unknown-linux-gnu']:
         ir=artifacts/(target+'.ll');obj=ir.with_suffix('.o')

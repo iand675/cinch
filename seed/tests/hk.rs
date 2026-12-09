@@ -41,20 +41,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// (`Relation.Eq`, `Data.Ordering`, `Function.Combinators`) is
 /// registered before the shadow point and needs no copy.
 const SHIPPED: &str = concat!(
-    include_str!("../prelude/Algebra/Semigroup.cinch"),
-    include_str!("../prelude/Algebra/Group.cinch"),
-    include_str!("../prelude/Algebra/Semiring.cinch"),
-    include_str!("../prelude/Algebra/Monoid.cinch"),
-    include_str!("../prelude/Category/Functor.cinch"),
-    include_str!("../prelude/Category/Applicative.cinch"),
-    include_str!("../prelude/Category/Monad.cinch"),
-    include_str!("../prelude/Category/Alternative.cinch"),
-    include_str!("../prelude/Category/Foldable.cinch"),
-    include_str!("../prelude/Category/Traversable.cinch"),
-    include_str!("../prelude/Data/Identity.cinch"),
-    include_str!("../prelude/Data/Const.cinch"),
-    include_str!("../prelude/Data/Compose.cinch"),
-    include_str!("../prelude/Data/NonEmpty.cinch"),
+    include_str!("../prelude/algebra/semigroup.cinch"),
+    include_str!("../prelude/algebra/group.cinch"),
+    include_str!("../prelude/algebra/semiring.cinch"),
+    include_str!("../prelude/algebra/monoid.cinch"),
+    include_str!("../prelude/category/functor.cinch"),
+    include_str!("../prelude/category/applicative.cinch"),
+    include_str!("../prelude/category/monad.cinch"),
+    include_str!("../prelude/category/alternative.cinch"),
+    include_str!("../prelude/category/foldable.cinch"),
+    include_str!("../prelude/category/traversable.cinch"),
+    include_str!("../prelude/data/identity.cinch"),
+    include_str!("../prelude/data/const.cinch"),
+    include_str!("../prelude/data/compose.cinch"),
+    include_str!("../prelude/data/non-empty.cinch"),
 );
 const HK_SURFACE: &str = include_str!("fixtures/hk/hk_surface_fixture.cinch");
 const LIB_CATEGORY_CHECK: &str = include_str!("fixtures/hk/lib_category_check.cinch");
@@ -123,12 +123,12 @@ fn shipped_category_functor_imports_across_files() {
     std::fs::create_dir_all(&dir).expect("temp project dir");
     std::fs::write(
         dir.join("Functor.cinch"),
-        include_str!("../prelude/Category/Functor.cinch"),
+        include_str!("../prelude/category/functor.cinch"),
     )
     .expect("write Functor");
     std::fs::write(
         dir.join("Applicative.cinch"),
-        include_str!("../prelude/Category/Applicative.cinch"),
+        include_str!("../prelude/category/applicative.cinch"),
     )
     .expect("write Applicative");
     let main = "module Main where\n\

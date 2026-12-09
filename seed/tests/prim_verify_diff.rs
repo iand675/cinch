@@ -413,9 +413,9 @@ module Main where
 fn memory_and_atomic_boundary_contracts_audit_prelude_cleanly_and_catch_violations() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for rel in [
-        "prelude/Effect/Stm.cinch",
-        "prelude/Prim/Sys/Linux.cinch",
-        "prelude/Prim/Sys/Darwin.cinch",
+        "prelude/effect/stm.cinch",
+        "prelude/prim/sys/linux.cinch",
+        "prelude/prim/sys/darwin.cinch",
     ] {
         let rep = audit_file_contracts(&root.join(rel))
             .unwrap_or_else(|e| panic!("audit {rel} failed: {e}"));
@@ -1370,9 +1370,9 @@ fn hardware_crypto_inline_asm_and_stronger_atomic_contracts() {
     // 4. Stronger C11/LLVM atomic & memory boundary contracts: prelude files pass with 0 violations,
     //    and new violations (bad syncscope, bad atomicrmw op, misaligned cmpxchg, missing ~{memory}) are caught.
     for rel in [
-        "prelude/Effect/Stm.cinch",
-        "prelude/Prim/Sys/Linux.cinch",
-        "prelude/Prim/Sys/Darwin.cinch",
+        "prelude/effect/stm.cinch",
+        "prelude/prim/sys/linux.cinch",
+        "prelude/prim/sys/darwin.cinch",
     ] {
         let rep = audit_file_contracts(Path::new(rel))
             .unwrap_or_else(|e| panic!("audit {rel} failed: {e}"));

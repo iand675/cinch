@@ -16,14 +16,14 @@ use std::path::Path;
 use std::process::Command;
 
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
-const ENGINE_REACTOR_SPEC: &str = include_str!("../prelude/Engine/Reactor/Spec.cinch");
-const ENGINE_REACTOR_LINUX: &str = include_str!("../prelude/Engine/Reactor/Linux.cinch");
-const ENGINE_MEM_DMA: &str = include_str!("../prelude/Engine/Mem/DmaPool.cinch");
-const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
-const PRIM_ATOMIC: &str = include_str!("../prelude/Prim/Atomic.cinch");
-const PRIM_SYS_IO_LINUX: &str = include_str!("../prelude/Prim/Sys/Io/Linux.cinch");
-const DATA_FINITE: &str = include_str!("../prelude/Data/Finite.cinch");
-const EFFECT_TEST_PROPERTY: &str = include_str!("../prelude/Effect/Test/Property.cinch");
+const ENGINE_REACTOR_SPEC: &str = include_str!("../prelude/engine/reactor/spec.cinch");
+const ENGINE_REACTOR_LINUX: &str = include_str!("../prelude/engine/reactor/linux.cinch");
+const ENGINE_MEM_DMA: &str = include_str!("../prelude/engine/mem/dma-pool.cinch");
+const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
+const PRIM_ATOMIC: &str = include_str!("../prelude/prim/atomic.cinch");
+const PRIM_SYS_IO_LINUX: &str = include_str!("../prelude/prim/sys/io/linux.cinch");
+const DATA_FINITE: &str = include_str!("../prelude/data/finite.cinch");
+const EFFECT_TEST_PROPERTY: &str = include_str!("../prelude/effect/test/property.cinch");
 
 fn profile_for(triple: &str) -> TargetProfile {
     target_profile(&DriverOptions {
@@ -173,7 +173,7 @@ module Main where
 
     // 2. Direct CLI `cinch model inspect` with `CINCH_MODEL_FAIL_ON_CAPPED=1` on prelude Spec.
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let spec_path = manifest_dir.join("prelude/Engine/Reactor/Spec.cinch");
+    let spec_path = manifest_dir.join("prelude/engine/reactor/spec.cinch");
     let spec_str = spec_path.to_string_lossy().into_owned();
     let cinch_bin = env!("CARGO_BIN_EXE_cinch");
 

@@ -604,7 +604,7 @@ module Main where
     // The probe that both candidates exist: without the specialized
     // instance the generic candidate serves the point and its `Preserves`
     // obligation rejects (append does not preserve `Ordered xs`).
-    let sorted = include_str!("../prelude/Data/Sorted.cinch");
+    let sorted = include_str!("../prelude/data/sorted.cinch");
     let sorted_no_instance: String = sorted
         .lines()
         .filter(|l| {

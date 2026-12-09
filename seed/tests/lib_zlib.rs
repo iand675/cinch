@@ -45,13 +45,13 @@ use cinch::driver::Mode;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const ZLIB: &str = include_str!("../prelude/Text/Zlib.cinch");
-const FLATE: &str = include_str!("../prelude/Text/Flate.cinch");
-const BYTES_WORD: &str = include_str!("../prelude/Data/Bytes/Word.cinch");
-const CHECKSUM: &str = include_str!("../prelude/Text/Checksum.cinch");
-const ADLER32: &str = include_str!("../prelude/Text/Adler32.cinch");
-const CRC64: &str = include_str!("../prelude/Text/Crc64.cinch");
-const BINARY: &str = include_str!("../prelude/Text/Binary.cinch");
+const ZLIB: &str = include_str!("../prelude/text/zlib.cinch");
+const FLATE: &str = include_str!("../prelude/text/flate.cinch");
+const BYTES_WORD: &str = include_str!("../prelude/data/bytes/word.cinch");
+const CHECKSUM: &str = include_str!("../prelude/text/checksum.cinch");
+const ADLER32: &str = include_str!("../prelude/text/adler32.cinch");
+const CRC64: &str = include_str!("../prelude/text/crc64.cinch");
+const BINARY: &str = include_str!("../prelude/text/binary.cinch");
 
 // ---------------------------------------------------------------- fixtures
 
@@ -786,9 +786,9 @@ fn checksums_match_published_vectors_and_real_checksums() {
 
 fn gzip_sources(dir: &Path) {
     for (name, content) in [
-        ("Text.Gzip", include_str!("../prelude/Text/Gzip.cinch")),
-        ("Data.Bytes.Build", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+        ("Text.Gzip", include_str!("../prelude/text/gzip.cinch")),
+        ("Data.Bytes.Build", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
     ] {
         write_fixture(dir, &format!("{name}.cinch"), content.as_bytes());
     }

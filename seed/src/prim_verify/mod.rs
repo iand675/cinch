@@ -1565,10 +1565,10 @@ module SpecTest
     fn audits_real_prelude_with_zero_disproved_obligations() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let files = [
-            manifest_dir.join("prelude/Prim/Machine.cinch"),
-            manifest_dir.join("prelude/Prim/Wide.cinch"),
-            manifest_dir.join("prelude/Data/Machine.cinch"),
-            manifest_dir.join("prelude/Data/Wide.cinch"),
+            manifest_dir.join("prelude/prim/machine.cinch"),
+            manifest_dir.join("prelude/prim/wide.cinch"),
+            manifest_dir.join("prelude/data/machine.cinch"),
+            manifest_dir.join("prelude/data/wide.cinch"),
         ];
 
         let mut engine = VerifierEngine::default_engine(Policy::jpl_strict());

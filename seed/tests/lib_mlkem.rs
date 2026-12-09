@@ -11,13 +11,13 @@ use serde_json::Value;
 /// Compile and run one batch of fixture rows; the exit status is the first failing row, 200 if none.
 fn run_batch(rows: &[String]) {
     let dir = common::project("mlkem", &[
-        ("Crypto.MlKem.cinch", include_str!("../prelude/Crypto/MlKem.cinch")),
-        ("Crypto.ConstantTime.cinch", include_str!("../prelude/Crypto/ConstantTime.cinch")),
-        ("Text.Sha3.cinch", include_str!("../prelude/Text/Sha3.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+        ("Crypto.MlKem.cinch", include_str!("../prelude/crypto/ml-kem.cinch")),
+        ("Crypto.ConstantTime.cinch", include_str!("../prelude/crypto/constant-time.cinch")),
+        ("Text.Sha3.cinch", include_str!("../prelude/text/sha3.cinch")),
+        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
@@ -62,12 +62,12 @@ fn mlkem_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         for (name, text) in [
-            ("Crypto.MlKem", include_str!("../prelude/Crypto/MlKem.cinch")),
-            ("Crypto.ConstantTime", include_str!("../prelude/Crypto/ConstantTime.cinch")),
-            ("Text.Sha3", include_str!("../prelude/Text/Sha3.cinch")),
-            ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
-            ("Data.Bytes.Build", include_str!("../prelude/Data/Bytes/Build.cinch")),
-            ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+            ("Crypto.MlKem", include_str!("../prelude/crypto/ml-kem.cinch")),
+            ("Crypto.ConstantTime", include_str!("../prelude/crypto/constant-time.cinch")),
+            ("Text.Sha3", include_str!("../prelude/text/sha3.cinch")),
+            ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
+            ("Data.Bytes.Build", include_str!("../prelude/data/bytes/build.cinch")),
+            ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
@@ -99,7 +99,7 @@ fn mlkem_kernels_compile_for_arm_wasm_and_big_endian_targets() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn mlkem_declarations_have_canonical_documentation() {
-    common::assert_documented("Crypto.MlKem", include_str!("../prelude/Crypto/MlKem.cinch"));
+    common::assert_documented("Crypto.MlKem", include_str!("../prelude/crypto/ml-kem.cinch"));
 }
 
 /// Checked consumer helpers.

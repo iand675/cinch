@@ -8,12 +8,12 @@ fn net_wave_udp_unix_timeouts_syslog_and_textproto_dial_work() {
     let dir = common::project(
         "net_wave",
         &[
-            ("Effect.FileUtils.cinch", include_str!("../prelude/Effect/FileUtils.cinch")),
-            ("Effect.Stream.cinch", include_str!("../prelude/Effect/Stream.cinch")),
-            ("Effect.Net.cinch", include_str!("../prelude/Effect/Net.cinch")),
-            ("Effect.Syslog.cinch", include_str!("../prelude/Effect/Syslog.cinch")),
-            ("Text.TextProto.cinch", include_str!("../prelude/Text/TextProto.cinch")),
-            ("Effect.TextProto.cinch", include_str!("../prelude/Effect/TextProto.cinch")),
+            ("Effect.FileUtils.cinch", include_str!("../prelude/effect/file-utils.cinch")),
+            ("Effect.Stream.cinch", include_str!("../prelude/effect/stream.cinch")),
+            ("Effect.Net.cinch", include_str!("../prelude/effect/net.cinch")),
+            ("Effect.Syslog.cinch", include_str!("../prelude/effect/syslog.cinch")),
+            ("Text.TextProto.cinch", include_str!("../prelude/text/text-proto.cinch")),
+            ("Effect.TextProto.cinch", include_str!("../prelude/effect/text-proto.cinch")),
             ("Main.cinch", MAIN_SRC),
         ],
     );

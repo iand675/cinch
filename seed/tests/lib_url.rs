@@ -239,43 +239,43 @@ fn run(source: &str, groups: &[String]) {
     for (name, source) in [
         (
             "Text.Url.Codec",
-            include_str!("../prelude/Text/Url/Codec.cinch"),
+            include_str!("../prelude/text/url/codec.cinch"),
         ),
         (
             "Text.Url.Error",
-            include_str!("../prelude/Text/Url/Error.cinch"),
+            include_str!("../prelude/text/url/error.cinch"),
         ),
-        ("Text.Url", include_str!("../prelude/Text/Url.cinch")),
+        ("Text.Url", include_str!("../prelude/text/url.cinch")),
         (
             "Text.Url.Scan",
-            include_str!("../prelude/Text/Url/Scan.cinch"),
+            include_str!("../prelude/text/url/scan.cinch"),
         ),
-        ("Text.Url.Ip", include_str!("../prelude/Text/Url/Ip.cinch")),
+        ("Text.Url.Ip", include_str!("../prelude/text/url/ip.cinch")),
         (
             "Text.Url.Query",
-            include_str!("../prelude/Text/Url/Query.cinch"),
+            include_str!("../prelude/text/url/query.cinch"),
         ),
         (
             "Text.Url.Userinfo",
-            include_str!("../prelude/Text/Url/Userinfo.cinch"),
+            include_str!("../prelude/text/url/userinfo.cinch"),
         ),
         (
             "Text.Url.Model",
-            include_str!("../prelude/Text/Url/Model.cinch"),
+            include_str!("../prelude/text/url/model.cinch"),
         ),
         (
             "Text.Url.Parser",
-            include_str!("../prelude/Text/Url/Parser.cinch"),
+            include_str!("../prelude/text/url/parser.cinch"),
         ),
         (
             "Text.Url.Resolve",
-            include_str!("../prelude/Text/Url/Resolve.cinch"),
+            include_str!("../prelude/text/url/resolve.cinch"),
         ),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
-        ("Text.Fnv", include_str!("../prelude/Text/Fnv.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
+        ("Text.Fnv", include_str!("../prelude/text/fnv.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -387,39 +387,39 @@ module Main where
 #[test]
 fn url_declarations_have_canonical_documentation() {
     for (name, source) in [
-        ("Text.Url", include_str!("../prelude/Text/Url.cinch")),
+        ("Text.Url", include_str!("../prelude/text/url.cinch")),
         (
             "Text.Url.Codec",
-            include_str!("../prelude/Text/Url/Codec.cinch"),
+            include_str!("../prelude/text/url/codec.cinch"),
         ),
         (
             "Text.Url.Error",
-            include_str!("../prelude/Text/Url/Error.cinch"),
+            include_str!("../prelude/text/url/error.cinch"),
         ),
         (
             "Text.Url.Scan",
-            include_str!("../prelude/Text/Url/Scan.cinch"),
+            include_str!("../prelude/text/url/scan.cinch"),
         ),
-        ("Text.Url.Ip", include_str!("../prelude/Text/Url/Ip.cinch")),
+        ("Text.Url.Ip", include_str!("../prelude/text/url/ip.cinch")),
         (
             "Text.Url.Query",
-            include_str!("../prelude/Text/Url/Query.cinch"),
+            include_str!("../prelude/text/url/query.cinch"),
         ),
         (
             "Text.Url.Userinfo",
-            include_str!("../prelude/Text/Url/Userinfo.cinch"),
+            include_str!("../prelude/text/url/userinfo.cinch"),
         ),
         (
             "Text.Url.Model",
-            include_str!("../prelude/Text/Url/Model.cinch"),
+            include_str!("../prelude/text/url/model.cinch"),
         ),
         (
             "Text.Url.Parser",
-            include_str!("../prelude/Text/Url/Parser.cinch"),
+            include_str!("../prelude/text/url/parser.cinch"),
         ),
         (
             "Text.Url.Resolve",
-            include_str!("../prelude/Text/Url/Resolve.cinch"),
+            include_str!("../prelude/text/url/resolve.cinch"),
         ),
     ] {
         let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();
@@ -467,15 +467,15 @@ fn url_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         for (name, source) in [
             (
                 "Text.Url.Error",
-                include_str!("../prelude/Text/Url/Error.cinch"),
+                include_str!("../prelude/text/url/error.cinch"),
             ),
             (
                 "Text.Url.Codec",
-                include_str!("../prelude/Text/Url/Codec.cinch"),
+                include_str!("../prelude/text/url/codec.cinch"),
             ),
             (
                 "Text.Url.Scan",
-                include_str!("../prelude/Text/Url/Scan.cinch"),
+                include_str!("../prelude/text/url/scan.cinch"),
             ),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), source).unwrap();

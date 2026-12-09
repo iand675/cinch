@@ -23,19 +23,19 @@ use std::process::Command;
 const PRIM_SYS_IO_FILES: &[(&str, &str)] = &[
     (
         "Prim.Sys.Io.Darwin.cinch",
-        include_str!("../prelude/Prim/Sys/Io/Darwin.cinch"),
+        include_str!("../prelude/prim/sys/io/darwin.cinch"),
     ),
     (
         "Prim.Sys.Io.Linux.cinch",
-        include_str!("../prelude/Prim/Sys/Io/Linux.cinch"),
+        include_str!("../prelude/prim/sys/io/linux.cinch"),
     ),
     (
         "Prim.Sys.Io.Portable.cinch",
-        include_str!("../prelude/Prim/Sys/Io/Portable.cinch"),
+        include_str!("../prelude/prim/sys/io/portable.cinch"),
     ),
     (
         "Prim.Sys.Io.cinch",
-        include_str!("../prelude/Prim/Sys/Io.cinch"),
+        include_str!("../prelude/prim/sys/io.cinch"),
     ),
 ];
 
@@ -74,8 +74,8 @@ fn profile_for(triple: &str) -> TargetProfile {
 #[test]
 fn mem_contract_v2_audit_and_tcb_allowlist_pass_with_zero_violations() {
     let root = repo_root();
-    let linux_path = root.join("seed/prelude/Prim/Sys/Io/Linux.cinch");
-    let darwin_path = root.join("seed/prelude/Prim/Sys/Io/Darwin.cinch");
+    let linux_path = root.join("seed/prelude/prim/sys/io/linux.cinch");
+    let darwin_path = root.join("seed/prelude/prim/sys/io/darwin.cinch");
 
     let linux_rep = audit_file_contracts(&linux_path).expect("audit Prim.Sys.Io.Linux");
     assert!(

@@ -16,91 +16,91 @@ fn expvar_syslog_modules<'a>(main: &'a str) -> Vec<(&'a str, &'a str)> {
     vec![
         (
             "Data.Bytes.Build.cinch",
-            include_str!("../prelude/Data/Bytes/Build.cinch"),
+            include_str!("../prelude/data/bytes/build.cinch"),
         ),
         (
             "Data.IpAddr.cinch",
-            include_str!("../prelude/Data/IpAddr.cinch"),
+            include_str!("../prelude/data/ip-addr.cinch"),
         ),
         (
             "Text.Uri.cinch",
-            include_str!("../prelude/Text/Uri.cinch"),
+            include_str!("../prelude/text/uri.cinch"),
         ),
         (
             "Text.Punycode.cinch",
-            include_str!("../prelude/Text/Punycode.cinch"),
+            include_str!("../prelude/text/punycode.cinch"),
         ),
         (
             "Text.Cookie.cinch",
-            include_str!("../prelude/Text/Cookie.cinch"),
+            include_str!("../prelude/text/cookie.cinch"),
         ),
         (
             "Text.TextProto.cinch",
-            include_str!("../prelude/Text/TextProto.cinch"),
+            include_str!("../prelude/text/text-proto.cinch"),
         ),
         (
             "Text.Url.cinch",
-            include_str!("../prelude/Text/Url.cinch"),
+            include_str!("../prelude/text/url.cinch"),
         ),
         (
             "Text.Url.Codec.cinch",
-            include_str!("../prelude/Text/Url/Codec.cinch"),
+            include_str!("../prelude/text/url/codec.cinch"),
         ),
         (
             "Text.Url.Error.cinch",
-            include_str!("../prelude/Text/Url/Error.cinch"),
+            include_str!("../prelude/text/url/error.cinch"),
         ),
         (
             "Text.Url.Ip.cinch",
-            include_str!("../prelude/Text/Url/Ip.cinch"),
+            include_str!("../prelude/text/url/ip.cinch"),
         ),
         (
             "Text.Url.Model.cinch",
-            include_str!("../prelude/Text/Url/Model.cinch"),
+            include_str!("../prelude/text/url/model.cinch"),
         ),
         (
             "Text.Url.Parser.cinch",
-            include_str!("../prelude/Text/Url/Parser.cinch"),
+            include_str!("../prelude/text/url/parser.cinch"),
         ),
         (
             "Text.Url.Query.cinch",
-            include_str!("../prelude/Text/Url/Query.cinch"),
+            include_str!("../prelude/text/url/query.cinch"),
         ),
         (
             "Text.Url.Resolve.cinch",
-            include_str!("../prelude/Text/Url/Resolve.cinch"),
+            include_str!("../prelude/text/url/resolve.cinch"),
         ),
         (
             "Text.Url.Scan.cinch",
-            include_str!("../prelude/Text/Url/Scan.cinch"),
+            include_str!("../prelude/text/url/scan.cinch"),
         ),
         (
             "Text.Url.Userinfo.cinch",
-            include_str!("../prelude/Text/Url/Userinfo.cinch"),
+            include_str!("../prelude/text/url/userinfo.cinch"),
         ),
         (
             "Text.Http.cinch",
-            include_str!("../prelude/Text/Http.cinch"),
+            include_str!("../prelude/text/http.cinch"),
         ),
         (
             "Data.Mutable.Var.cinch",
-            include_str!("../prelude/Data/Mutable/Var.cinch"),
+            include_str!("../prelude/data/mutable/var.cinch"),
         ),
         (
             "Effect.Net.cinch",
-            include_str!("../prelude/Effect/Net.cinch"),
+            include_str!("../prelude/effect/net.cinch"),
         ),
         (
             "Effect.Log.cinch",
-            include_str!("../prelude/Effect/Log.cinch"),
+            include_str!("../prelude/effect/log.cinch"),
         ),
         (
             "Effect.Expvar.cinch",
-            include_str!("../prelude/Effect/Expvar.cinch"),
+            include_str!("../prelude/effect/expvar.cinch"),
         ),
         (
             "Effect.Syslog.cinch",
-            include_str!("../prelude/Effect/Syslog.cinch"),
+            include_str!("../prelude/effect/syslog.cinch"),
         ),
         ("Main.cinch", main),
     ]
@@ -155,11 +155,11 @@ fn run_leak_checked(exe: &std::path::Path, label: &str) {
 fn expvar_and_syslog_have_canonical_documentation() {
     common::assert_documented(
         "Effect.Expvar",
-        include_str!("../prelude/Effect/Expvar.cinch"),
+        include_str!("../prelude/effect/expvar.cinch"),
     );
     common::assert_documented(
         "Effect.Syslog",
-        include_str!("../prelude/Effect/Syslog.cinch"),
+        include_str!("../prelude/effect/syslog.cinch"),
     );
 }
 

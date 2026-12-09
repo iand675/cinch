@@ -26,7 +26,7 @@
 //! `#[ignore]` because it is not green yet: it runs the same assertions
 //! over every prelude module, both example trees, the toolkit and the
 //! synthetics, one bounded run per source, and the sweep stops at
-//! `prelude/Data/BigDecimal.cinch`, where the compiled program dies on
+//! `prelude/data/big-decimal.cinch`, where the compiled program dies on
 //! SIGSEGV with no diagnostic (a runtime crash, not a `LexedFail`). Run it
 //! with:
 //!
@@ -235,9 +235,9 @@ fn bounded_corpus(root: &Path) -> Vec<(String, String)> {
     for rel in [
         "tests/fixtures/prim/bodies.cinch",
         "tests/fixtures/prim/laws.cinch",
-        "prelude/Relation/Eq.cinch",
-        "prelude/Data/Compose.cinch",
-        "prelude/Data/Ordering.cinch",
+        "prelude/relation/eq.cinch",
+        "prelude/data/compose.cinch",
+        "prelude/data/ordering.cinch",
     ] {
         corpus.push(real(root, rel));
     }

@@ -46,7 +46,7 @@ def growth_checks(bits: int, suffix: str = "") -> str:
 
 def growth_source() -> str:
     """Project actual private pure helpers so boundary growth can be tested without enormous allocations."""
-    module = (ROOT / 'seed/prelude/Data/Mutable/LinkedList.cinch').read_text()
+    module = (ROOT / 'seed/prelude/data/mutable/linked-list.cinch').read_text()
     maximum_start = module.rfind('  -- |', 0, module.index('  maximum-slots :: U64'))
     maximum_end = module.index('  -- | Convert a bounded nonnegative slot count', maximum_start)
     growth_start = module.index('  -- | Grow geometrically without overflowing')

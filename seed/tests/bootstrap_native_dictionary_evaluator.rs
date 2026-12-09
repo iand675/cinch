@@ -7,10 +7,10 @@ use cinch::driver::{DriverOptions, Mode};
 use serde_json::Value;
 use std::{path::PathBuf, process::{Command, Output}};
 
-const FINITE: &str = include_str!("../prelude/Data/Finite.cinch");
-const COMMUTATIVE: &str = include_str!("../prelude/Algebra/Commutative.cinch");
-const PROPERTY: &str = include_str!("../prelude/Effect/Test/Property.cinch");
-const MUTATE: &str = include_str!("../prelude/Effect/Test/Mutate.cinch");
+const FINITE: &str = include_str!("../prelude/data/finite.cinch");
+const COMMUTATIVE: &str = include_str!("../prelude/algebra/commutative.cinch");
+const PROPERTY: &str = include_str!("../prelude/effect/test/property.cinch");
+const MUTATE: &str = include_str!("../prelude/effect/test/mutate.cinch");
 
 struct Frontends {
     seed: PathBuf,

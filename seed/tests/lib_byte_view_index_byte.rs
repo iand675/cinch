@@ -4,7 +4,7 @@ use cinch::driver::Mode;
 use serde_json::Value;
 
 /// The maintained public module owns its private backing and bounded packed traversal.
-const VIEW: &str = include_str!("../prelude/Data/Bytes/View.cinch");
+const VIEW: &str = include_str!("../prelude/data/bytes/view.cinch");
 /// Shared input recipes are independent of the new query's implementation.
 const INPUTS: &str = include_str!("fixtures/byte-view-consumer.cinchpart");
 /// Every result is mixed in ordered complete-field fingerprints.
@@ -98,13 +98,13 @@ fn run(checks: Vec<String>, optimized: bool) {
         ("Data.Bytes.View", VIEW),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
         (
             "Data.Bytes.Utf8",
-            include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+            include_str!("../prelude/data/bytes/utf8.cinch"),
         ),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), text).unwrap();
     }
@@ -199,8 +199,8 @@ fn byte_view_index_byte_preserves_owner_and_alias_semantics() {
 #[test]
 fn byte_view_index_byte_full_adapter_compiles_for_wasm_arm_and_big_endian() {
     let source = [
-        include_str!("../prelude/Data/Bytes/Word.cinch"),
-        include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+        include_str!("../prelude/data/bytes/word.cinch"),
+        include_str!("../prelude/data/bytes/utf8.cinch"),
         VIEW,
         PORTABLE,
     ]

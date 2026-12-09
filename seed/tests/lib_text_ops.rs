@@ -18,7 +18,7 @@ use cinch::driver::Mode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const SCAN: &str = include_str!("../prelude/Text/Scan.cinch");
+const SCAN: &str = include_str!("../prelude/text/scan.cinch");
 
 fn run_main(name: &str, main_src: &str) -> i32 {
     static N: AtomicUsize = AtomicUsize::new(0);

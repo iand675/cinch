@@ -20,12 +20,12 @@ fn gob_project(tag: &str, main: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
-            ("Data.Float.cinch", include_str!("../prelude/Data/Float.cinch")),
-            ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-            ("Effect.Stream.cinch", include_str!("../prelude/Effect/Stream.cinch")),
-            ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
-            ("Text.Gob.cinch", include_str!("../prelude/Text/Gob.cinch")),
-            ("Effect.Gob.cinch", include_str!("../prelude/Effect/Gob.cinch")),
+            ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
+            ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+            ("Effect.Stream.cinch", include_str!("../prelude/effect/stream.cinch")),
+            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+            ("Text.Gob.cinch", include_str!("../prelude/text/gob.cinch")),
+            ("Effect.Gob.cinch", include_str!("../prelude/effect/gob.cinch")),
             ("Main.cinch", main),
         ],
     )
@@ -990,6 +990,6 @@ module Main where
 /// 5. Every public and private declaration in Text.Gob and Effect.Gob has canonical documentation.
 #[test]
 fn gob_declarations_have_canonical_documentation() {
-    common::assert_documented("Text.Gob", include_str!("../prelude/Text/Gob.cinch"));
-    common::assert_documented("Effect.Gob", include_str!("../prelude/Effect/Gob.cinch"));
+    common::assert_documented("Text.Gob", include_str!("../prelude/text/gob.cinch"));
+    common::assert_documented("Effect.Gob", include_str!("../prelude/effect/gob.cinch"));
 }

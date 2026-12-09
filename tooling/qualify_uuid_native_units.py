@@ -35,7 +35,7 @@ def main() -> None:
         'new66_family_relabelled': False, 'io_or_mvar_requested': False, 'units': {}}
     assert ledger['pair_review_sha256'] == digest(ROOT / 'compiler/evidence/stdlib/stdlib-uuid-native-pair-review.json')
     assert ledger['source_sha256'] == digest(ROOT / 'experiments/uuid-candidate-v1/sources/Data.Uuid.cinch')
-    assert ledger['source_sha256'] == digest(ROOT / 'seed/prelude/Data/Uuid.cinch')
+    assert ledger['source_sha256'] == digest(ROOT / 'seed/prelude/data/uuid.cinch')
     first = ROOT / 'build/uuid-native-parse-0-a1-results.json'
     if first.exists() and 'parse-0000' not in ledger['units']:
         report = json.loads(first.read_text())

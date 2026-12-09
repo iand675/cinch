@@ -1,7 +1,7 @@
 //! `Data.Rational` consumer semantics: the exact rational over the
 //! bignum `Int`.
 //!
-//! Every program is the real `seed/prelude/Data/Rational.cinch`
+//! Every program is the real `seed/prelude/data/rational.cinch`
 //! source written beside a `Main.cinch` in a fresh temp project, then
 //! compiled and run through the same driver the CLI uses. A check
 //! returns 0 or its bit and `main` sums them, so a nonzero exit code is
@@ -26,7 +26,7 @@ use cinch::driver::Mode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const RATIONAL: &str = include_str!("../prelude/Data/Rational.cinch");
+const RATIONAL: &str = include_str!("../prelude/data/rational.cinch");
 
 fn run_project(name: &str, module_src: &str, main_src: &str) -> i32 {
     static N: AtomicUsize = AtomicUsize::new(0);

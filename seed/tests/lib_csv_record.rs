@@ -9,16 +9,16 @@ fn run(source: &str) {
     for (name, contents) in [
         (
             "Text.Csv.Record",
-            include_str!("../prelude/Text/Csv/Record.cinch"),
+            include_str!("../prelude/text/csv/record.cinch"),
         ),
-        ("Effect.Csv", include_str!("../prelude/Effect/Csv.cinch")),
+        ("Effect.Csv", include_str!("../prelude/effect/csv.cinch")),
         (
             "Effect.Stream",
-            include_str!("../prelude/Effect/Stream.cinch"),
+            include_str!("../prelude/effect/stream.cinch"),
         ),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), contents).unwrap();
@@ -100,9 +100,9 @@ fn csv_record_declarations_have_canonical_documentation() {
     for (name, source) in [
         (
             "Text.Csv.Record",
-            include_str!("../prelude/Text/Csv/Record.cinch"),
+            include_str!("../prelude/text/csv/record.cinch"),
         ),
-        ("Effect.Csv", include_str!("../prelude/Effect/Csv.cinch")),
+        ("Effect.Csv", include_str!("../prelude/effect/csv.cinch")),
     ] {
         let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();
         assert!(parsed.doc.is_some());
@@ -149,11 +149,11 @@ fn rust_csv_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         for (name, contents) in [
             (
                 "Text.Csv.Record",
-                include_str!("../prelude/Text/Csv/Record.cinch"),
+                include_str!("../prelude/text/csv/record.cinch"),
             ),
             (
                 "Data.Bytes.Word",
-                include_str!("../prelude/Data/Bytes/Word.cinch"),
+                include_str!("../prelude/data/bytes/word.cinch"),
             ),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), contents).unwrap();

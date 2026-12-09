@@ -46,7 +46,7 @@ def main() -> None:
     fixture_path = ROOT / 'seed/tests/fixtures/byte-build-vectors.json'
     fixture = json.loads(fixture_path.read_text())
     compiler = args.compiler.parent / 'cinch' if args.native_interfaces else args.compiler
-    report = {'compiler_sha256': digest(compiler), 'frontend_sha256': digest(args.compiler), 'source_sha256': digest(ROOT / 'seed/prelude/Data/Bytes/Build.cinch'), 'fixture_sha256': digest(fixture_path), 'opt_level': None if args.native_interfaces else args.opt_level, 'source_distributed_module': True, 'changed_embedded_constructor_validation_claimed': False, 'native_base_interfaces_sha256': digest(args.native_interfaces) if args.native_interfaces else None, 'results': []}
+    report = {'compiler_sha256': digest(compiler), 'frontend_sha256': digest(args.compiler), 'source_sha256': digest(ROOT / 'seed/prelude/data/bytes/build.cinch'), 'fixture_sha256': digest(fixture_path), 'opt_level': None if args.native_interfaces else args.opt_level, 'source_distributed_module': True, 'changed_embedded_constructor_validation_claimed': False, 'native_base_interfaces_sha256': digest(args.native_interfaces) if args.native_interfaces else None, 'results': []}
     for group in args.groups:
         project = args.artifacts / group
         project.mkdir(parents=True, exist_ok=True)

@@ -10,12 +10,12 @@ use serde_json::Value;
 fn run(body: &str) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Text.Sha512", include_str!("../prelude/Text/Sha512.cinch")),
-        ("Effect.Sha512", include_str!("../prelude/Effect/Sha512.cinch")),
-        ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
-        ("Effect.Stream", include_str!("../prelude/Effect/Stream.cinch")),
-        ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+        ("Text.Sha512", include_str!("../prelude/text/sha512.cinch")),
+        ("Effect.Sha512", include_str!("../prelude/effect/sha512.cinch")),
+        ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
+        ("Effect.Stream", include_str!("../prelude/effect/stream.cinch")),
+        ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
@@ -131,8 +131,8 @@ fn sha512_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         for (name, text) in [
-            ("Text.Sha512", include_str!("../prelude/Text/Sha512.cinch")),
-            ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
+            ("Text.Sha512", include_str!("../prelude/text/sha512.cinch")),
+            ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
@@ -172,8 +172,8 @@ fn sha512_kernels_compile_for_wasm_arm_and_big_endian_targets() {
 #[test]
 fn sha512_declarations_have_canonical_documentation() {
     for (name, source) in [
-        ("Text.Sha512", include_str!("../prelude/Text/Sha512.cinch")),
-        ("Effect.Sha512", include_str!("../prelude/Effect/Sha512.cinch")),
+        ("Text.Sha512", include_str!("../prelude/text/sha512.cinch")),
+        ("Effect.Sha512", include_str!("../prelude/effect/sha512.cinch")),
     ] {
         common::assert_documented(name, source);
     }

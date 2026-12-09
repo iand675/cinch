@@ -15,10 +15,10 @@ use cinch::core::TargetProfile;
 use cinch::driver::{Mode, Package};
 use std::process::Command;
 
-const NET_HTTP_TYPES: &str = include_str!("../prelude/Net/Http/Types.cinch");
-const NET_HTTP_PRIORITY: &str = include_str!("../prelude/Net/Http/Priority.cinch");
-const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
-const PRIM_ATOMIC: &str = include_str!("../prelude/Prim/Atomic.cinch");
+const NET_HTTP_TYPES: &str = include_str!("../prelude/net/http/types.cinch");
+const NET_HTTP_PRIORITY: &str = include_str!("../prelude/net/http/priority.cinch");
+const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
+const PRIM_ATOMIC: &str = include_str!("../prelude/prim/atomic.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn project_with_http_core(tag: &str, main_src: &str) -> std::path::PathBuf {

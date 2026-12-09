@@ -21,12 +21,12 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-const LEX_SRC: &str = include_str!("../prelude/Text/Lex.cinch");
-const SCAN_SRC: &str = include_str!("../prelude/Text/Scan.cinch");
-const PARSE_SRC: &str = include_str!("../prelude/Text/Parse.cinch");
-const JSON_SRC: &str = include_str!("../prelude/Text/Json.cinch");
-const BUILDER_SRC: &str = include_str!("../prelude/Text/Builder.cinch");
-const ARGS_SRC: &str = include_str!("../prelude/Text/Args.cinch");
+const LEX_SRC: &str = include_str!("../prelude/text/lex.cinch");
+const SCAN_SRC: &str = include_str!("../prelude/text/scan.cinch");
+const PARSE_SRC: &str = include_str!("../prelude/text/parse.cinch");
+const JSON_SRC: &str = include_str!("../prelude/text/json.cinch");
+const BUILDER_SRC: &str = include_str!("../prelude/text/builder.cinch");
+const ARGS_SRC: &str = include_str!("../prelude/text/args.cinch");
 
 // ----------------------------------------------------------------
 // Shared harness
@@ -48,7 +48,7 @@ fn write_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     std::fs::write(dir.join("Text.Scan.cinch"), SCAN_SRC).expect("write Text.Scan");
     std::fs::write(dir.join("Text.Parse.cinch"), PARSE_SRC).expect("write Text.Parse");
     std::fs::write(dir.join("Text.Json.cinch"), JSON_SRC).expect("write Text.Json");
-    std::fs::write(dir.join("Data.Bytes.Word.cinch"), include_str!("../prelude/Data/Bytes/Word.cinch"))
+    std::fs::write(dir.join("Data.Bytes.Word.cinch"), include_str!("../prelude/data/bytes/word.cinch"))
         .expect("write Data.Bytes.Word");
     std::fs::write(dir.join("Text.Builder.cinch"), BUILDER_SRC).expect("write Text.Builder");
     std::fs::write(dir.join("Text.Args.cinch"), ARGS_SRC).expect("write Text.Args");

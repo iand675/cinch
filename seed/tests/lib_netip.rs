@@ -55,8 +55,8 @@ fn run_netip(tag: &str, main_src: &str) -> i32 {
     let dir = common::project(
         tag,
         &[
-            ("Data.IpAddr.cinch", include_str!("../prelude/Data/IpAddr.cinch")),
-            ("Data.NetIp.cinch", include_str!("../prelude/Data/NetIp.cinch")),
+            ("Data.IpAddr.cinch", include_str!("../prelude/data/ip-addr.cinch")),
+            ("Data.NetIp.cinch", include_str!("../prelude/data/net-ip.cinch")),
             ("Main.cinch", main_src),
         ],
     );
@@ -68,7 +68,7 @@ fn run_netip(tag: &str, main_src: &str) -> i32 {
 /// Every declaration in `Data.NetIp` has canonical documentation.
 #[test]
 fn netip_declarations_have_canonical_documentation() {
-    common::assert_documented("Data.NetIp", include_str!("../prelude/Data/NetIp.cinch"));
+    common::assert_documented("Data.NetIp", include_str!("../prelude/data/net-ip.cinch"));
 }
 
 /// All 105 `Addr` parse, formatting, representation, stepping, zone, binary, and predicate vectors match Go 1.24.

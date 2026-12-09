@@ -54,7 +54,7 @@ def consumer(suite: str) -> str:
     """Render compact exact rows and shallow batches of large public-pipeline checks."""
     fixture = json.loads((ROOT / "seed/tests/fixtures/url-vectors.json").read_text())
     if suite == "pairs":
-        module = (ROOT / "seed/prelude/Text/Url/Codec.cinch").read_text()
+        module = (ROOT / "seed/prelude/text/url/codec.cinch").read_text()
         start = module.index("  prim hex-pair ::")
         end = module.index("\n  -- |", start)
         return (ROOT / "seed/tests/fixtures/url-pair-kernel.cinch.in").read_text().replace("__KERNEL__", module[start:end]).replace("__HASH__", str(fixture["hex_pair_hash"]))

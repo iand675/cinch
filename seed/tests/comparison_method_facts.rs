@@ -39,7 +39,7 @@ fn check_with_family(mut family: cinch::driver::PreludeSources, module: &str, or
     Ok(program)
 }
 
-const NAT: &str = include_str!("../prelude/Data/Nat.cinch");
+const NAT: &str = include_str!("../prelude/data/nat.cinch");
 const LESS: &str = "(<) x y = lt-i64 (nat-cmp x y) 0";
 const NAT_CLIENT: &str = "module Main where\n  keep :: (n :: Nat) -> refined (out == n) Nat\n  keep n = if n < 0 then 0 else n\n  main :: Int\n  main = if unrefine (keep 4) == 4 then 0 else 42\n";
 
@@ -67,7 +67,7 @@ fn changing_the_selected_nat_order_cannot_prove_a_false_result() {
 
 #[test]
 fn int_equality_requires_its_selected_body_too() {
-    let original = include_str!("../prelude/Data/Int.cinch");
+    let original = include_str!("../prelude/data/int.cinch");
     let equality = "(==) x y = eq-i64 (int-cmp x y) 0";
     let source = "module Main where\n  keep :: (n :: Int) -> refined (out == n) Int\n  keep n = if n == 0 then 0 else n\n  main :: Int\n  main = 0\n";
     check_with_method("Data.Int", original, equality, equality, source).unwrap();
@@ -76,7 +76,7 @@ fn int_equality_requires_its_selected_body_too() {
 
 #[test]
 fn machine_comparisons_retain_their_exact_carrier() {
-    let original = include_str!("../prelude/Data/Machine.cinch");
+    let original = include_str!("../prelude/data/machine.cinch");
     let less = "(<) x y = lt-u8 x y";
     let source = "module Main where\n  keep :: (n :: U8) -> refined (out == n) U8\n  keep n = if n < 0 then 0 else n\n  main :: Int\n  main = 0\n";
     check_with_method("Data.Machine", original, less, less, source).unwrap();
@@ -115,7 +115,7 @@ fn ordinary_lexical_dispatch_requires_no_numeric_certificate() {
 
 #[test]
 fn an_arbitrary_selected_method_can_still_drive_an_ordinary_runtime_branch() {
-    let original = include_str!("../prelude/Data/Char.cinch");
+    let original = include_str!("../prelude/data/char.cinch");
     let less = "(<) x y = lt-char x y";
     let source = "module Main where\n  main :: Int\n  main = if 'x' < 'a' then 0 else 42\n";
     assert_eq!(run(check_with_method("Data.Char", original, less, less, source).unwrap()), 42);
@@ -190,7 +190,7 @@ fn named_helpers_do_not_unfold_runtime_operators_as_mathematical_axioms() {
 
 #[test]
 fn contextual_integer_literals_retain_the_actual_runtime_carrier() {
-    let original = include_str!("../prelude/Data/Int.cinch");
+    let original = include_str!("../prelude/data/int.cinch");
     let addition = "(+) x y = int-add x y";
     let changed = "(+) x y = if lt-i64 (int-cmp x 100) 0 then int-add x y else x";
     let source = "module Main where\n  keep :: (n :: Int) -> refined (out == n) Int\n  keep n = if 100 + 1 == n then 101 else n\n  main :: Int\n  main = if unrefine (keep 100) == 100 then 0 else 42\n";

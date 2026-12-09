@@ -8,12 +8,12 @@ use cinch::prim_verify::{Policy, TrustTier, VerificationStatus, VerifierEngine};
 use std::path::Path;
 use std::process::Command;
 
-/// `cinch verify-prims --policy=jpl seed/prelude/Prim/SimdExt.cinch` must discharge
+/// `cinch verify-prims --policy=jpl seed/prelude/prim/simd-ext.cinch` must discharge
 /// 100% of obligations to LRAT-certified `TrustTier::KernelCert` with 0 Disproved and 0 Assumed.
 #[test]
 fn prim_simd_ext_verify_prims_jpl_100_percent_kernel_cert() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let simd_ext_path = manifest_dir.join("prelude/Prim/SimdExt.cinch");
+    let simd_ext_path = manifest_dir.join("prelude/prim/simd-ext.cinch");
 
     // 1. Run the `cinch verify-prims --policy=jpl --json` CLI and assert zero skips/failures.
     let output = Command::new(env!("CARGO_BIN_EXE_cinch"))
@@ -310,7 +310,7 @@ fn prim_simd_ext_compiles_for_x86_aarch64_and_wasm32() {
     let dir = tempfile::tempdir().unwrap();
     let src = format!(
         "{}\nmodule Main where\n  import Data.Machine\n  import Data.Wide\n  import Prim.SimdExt\n\n  main :: Int\n  main =\n    let s = simd-u8x16-shuffle 0x0F0E0D0C0B0A09080706050403020100 0x000102030405060708090A0B0C0D0E0F in\n    let x = simd-u8x16-not (simd-u8x16-or (simd-u8x16-xor s 1) 2) in\n    let c = hw-crc32c-u64 (hw-crc32c-u32 (hw-crc32c-u8 0xFFFFFFFF 49) 0x35343332) 0x3938373635343332 in\n    if eq-u128 x 0 && eq-u32 c 0 then 1 else 0\n",
-        include_str!("../prelude/Prim/SimdExt.cinch")
+        include_str!("../prelude/prim/simd-ext.cinch")
     );
     for (triple, arch) in [
         ("x86_64-unknown-linux-gnu", "x86_64"),

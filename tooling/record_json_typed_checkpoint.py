@@ -16,7 +16,7 @@ def digest(path: Path) -> str:
 
 def main() -> None:
     """Reject stale source, consumer, documentation or memory observations before recording a checkpoint."""
-    source = ROOT / "seed/prelude/Text/Json/Codec.cinch"
+    source = ROOT / "seed/prelude/text/json/codec.cinch"
     source_hash = digest(source)
     summaries = []
     for family in ["typed", "float", "field", "codec-control"]:
@@ -61,7 +61,7 @@ def main() -> None:
     assert len(kernel["targets"]) == 2
     report = {
         "status":"partial typed-codec checkpoint; full JSON package remains open",
-        "source_sha256":source_hash,"core_dependency_sha256":digest(ROOT / "seed/prelude/Text/Json/Value.cinch"),
+        "source_sha256":source_hash,"core_dependency_sha256":digest(ROOT / "seed/prelude/text/json/value.cinch"),
         "canonical_declarations":count,"documentation_diagnostics":0,"documentation_orphans":0,
         "independent_observations_per_frontend":{"typed_updates":56,"float64":163,"field_matching":104},
         "additional_controls":14,"same_source_memory_runs":len(summaries)*2,"matrices":summaries,

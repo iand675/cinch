@@ -19,7 +19,7 @@ fn format_ring_num(v: &Value) -> String {
 }
 
 fn kernel_source() -> String {
-    let ring = include_str!("../prelude/Data/Mutable/Ring.cinch");
+    let ring = include_str!("../prelude/data/mutable/ring.cinch");
     let start = ring
         .find("  -- | Offset independent previous/next links")
         .expect("offset-pair doc");
@@ -161,17 +161,17 @@ fn run(index: usize, mode: &str) {
     for (name, contents) in [
         (
             "Data.Mutable.Ring",
-            include_str!("../prelude/Data/Mutable/Ring.cinch"),
+            include_str!("../prelude/data/mutable/ring.cinch"),
         ),
         (
             "Data.Mutable.Vec",
-            include_str!("../prelude/Data/Mutable/Vec.cinch"),
+            include_str!("../prelude/data/mutable/vec.cinch"),
         ),
         (
             "Data.Mutable.Var",
-            include_str!("../prelude/Data/Mutable/Var.cinch"),
+            include_str!("../prelude/data/mutable/var.cinch"),
         ),
-        ("Data.Array", include_str!("../prelude/Data/Array.cinch")),
+        ("Data.Array", include_str!("../prelude/data/array.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), contents).unwrap();
     }

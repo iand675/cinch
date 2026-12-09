@@ -3683,8 +3683,8 @@ fn unit_param_classes(p: &Program, reg: &Registry) -> HashMap<String, Vec<Class>
 /// in hand: the `Option` results of primitives, the `Result` outcomes of
 /// the platform and task units, and the `Ordering` of comparisons. Each
 /// row is the data type and its constructor identities and runtime field
-/// counts in tag order, exactly the prelude's declarations (`prelude/Data/Core.cinch`,
-/// `prelude/Data/Ordering.cinch`). Those blocks take anonymous shapes
+/// counts in tag order, exactly the prelude's declarations (`prelude/data/core.cinch`,
+/// `prelude/data/ordering.cinch`). Those blocks take anonymous shapes
 /// (`Layouts::shape_desc`) with the same tags, so a program that declares
 /// the types otherwise is refused rather than miscompiled.
 /// A wide scalar remains one field even though it occupies two payload words.
@@ -10485,7 +10485,7 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                             b.line(&format!("{sum} = {o} i64 {av}, {bv}"));
                             // `nat-sub`'s scheme is
                             // `using (b <= a) => (a :: Nat) -> (b :: Nat)
-                            // -> Nat` (`prelude/Data/Nat.cinch`), so a
+                            // -> Nat` (`prelude/data/nat.cinch`), so a
                             // subtraction the checker produced cannot go
                             // negative. Hand-built Core can, and the runtime
                             // traps on it, so the borrow still takes the

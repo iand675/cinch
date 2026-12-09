@@ -761,7 +761,7 @@ module Main where
     let dir = common::project(
         "data_float_refinements",
         &[
-            ("Data.Float.cinch", include_str!("../prelude/Data/Float.cinch")),
+            ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
             ("Main.cinch", main_src),
         ],
     );
@@ -974,7 +974,7 @@ module Main where
       _ -> 1
 "#;
     let dir = common::project("finite_class_float_names", &[
-        ("Data.Finite.cinch", include_str!("../prelude/Data/Finite.cinch")),
+        ("Data.Finite.cinch", include_str!("../prelude/data/finite.cinch")),
         ("Main.cinch", main),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 0);

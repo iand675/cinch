@@ -7,12 +7,12 @@ use cinch::driver::Mode;
 fn run(source: &str) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Data.Unicode.Kernel", include_str!("../prelude/Data/Unicode/Kernel.cinch")),
-        ("Data.Unicode", include_str!("../prelude/Data/Unicode.cinch")),
-        ("Data.Unicode.Range", include_str!("../prelude/Data/Unicode/Range.cinch")),
-        ("Data.Unicode.Names", include_str!("../prelude/Data/Unicode/Names.cinch")),
-        ("Data.Unicode.Tables", include_str!("../prelude/Data/Unicode/Tables.cinch")),
-        ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+        ("Data.Unicode.Kernel", include_str!("../prelude/data/unicode/kernel.cinch")),
+        ("Data.Unicode", include_str!("../prelude/data/unicode.cinch")),
+        ("Data.Unicode.Range", include_str!("../prelude/data/unicode/range.cinch")),
+        ("Data.Unicode.Names", include_str!("../prelude/data/unicode/names.cinch")),
+        ("Data.Unicode.Tables", include_str!("../prelude/data/unicode/tables.cinch")),
+        ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
@@ -50,9 +50,9 @@ fn unicode_named_tables_and_checked_custom_ranges() {
 #[test]
 fn unicode_catalog_declarations_have_canonical_documentation() {
     for (name, source) in [
-        ("Data.Unicode", include_str!("../prelude/Data/Unicode.cinch")),
-        ("Data.Unicode.Range", include_str!("../prelude/Data/Unicode/Range.cinch")),
-        ("Data.Unicode.Names", include_str!("../prelude/Data/Unicode/Names.cinch")),
+        ("Data.Unicode", include_str!("../prelude/data/unicode.cinch")),
+        ("Data.Unicode.Range", include_str!("../prelude/data/unicode/range.cinch")),
+        ("Data.Unicode.Names", include_str!("../prelude/data/unicode/names.cinch")),
     ] {
         let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();
         assert!(parsed.doc.is_some());

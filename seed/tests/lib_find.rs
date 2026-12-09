@@ -30,7 +30,7 @@ use cinch::driver::Mode;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const FIND: &str = include_str!("../prelude/Effect/Find.cinch");
+const FIND: &str = include_str!("../prelude/effect/find.cinch");
 
 /// Compile and run a two-module project (the module under test beside
 /// `Main.cinch`) in a fresh temp directory, returning the exit code.

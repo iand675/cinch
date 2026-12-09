@@ -7,7 +7,7 @@ use cinch::driver::Mode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const DIGEST: &str = include_str!("../prelude/Text/Digest.cinch");
+const DIGEST: &str = include_str!("../prelude/text/digest.cinch");
 
 /// The shared helpers every `Main` uses: structural byte equality (there is no `Eq Bytes`), the lower-case hex predicate over the rendered text, and the scalar-code reader for it. Kept top-level so a `case` never sits in a `let` binder's right-hand side.
 const HELPERS: &str = r#"

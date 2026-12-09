@@ -5,9 +5,9 @@ mod common;
 
 #[test]
 fn os_wave_declarations_have_canonical_documentation() {
-    common::assert_documented("Effect.Env", include_str!("../prelude/Effect/Env.cinch"));
-    common::assert_documented("Effect.File", include_str!("../prelude/Effect/File.cinch"));
-    common::assert_documented("Effect.FilePath", include_str!("../prelude/Effect/FilePath.cinch"));
+    common::assert_documented("Effect.Env", include_str!("../prelude/effect/env.cinch"));
+    common::assert_documented("Effect.File", include_str!("../prelude/effect/file.cinch"));
+    common::assert_documented("Effect.FilePath", include_str!("../prelude/effect/file-path.cinch"));
 }
 
 #[test]
@@ -15,24 +15,24 @@ fn env_streaming_files_filepath_and_process_pid_kill_work() {
     let dir = common::project(
         "os_wave",
         &[
-            ("Effect.FileUtils.cinch", include_str!("../prelude/Effect/FileUtils.cinch")),
-            ("Effect.Stream.cinch", include_str!("../prelude/Effect/Stream.cinch")),
-            ("Effect.Stream.Section.cinch", include_str!("../prelude/Effect/Stream/Section.cinch")),
-            ("Text.Path.cinch", include_str!("../prelude/Text/Path.cinch")),
-            ("Text.Builder.cinch", include_str!("../prelude/Text/Builder.cinch")),
-            ("Effect.Env.cinch", include_str!("../prelude/Effect/Env.cinch")),
-            ("Effect.File.cinch", include_str!("../prelude/Effect/File.cinch")),
-            ("Effect.FilePath.cinch", include_str!("../prelude/Effect/FilePath.cinch")),
-            ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-            ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-            ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-            ("Text.Adler32.cinch", include_str!("../prelude/Text/Adler32.cinch")),
-            ("Text.Crc64.cinch", include_str!("../prelude/Text/Crc64.cinch")),
-            ("Text.Checksum.cinch", include_str!("../prelude/Text/Checksum.cinch")),
-            ("Text.Flate.cinch", include_str!("../prelude/Text/Flate.cinch")),
-            ("Text.Zlib.cinch", include_str!("../prelude/Text/Zlib.cinch")),
-            ("Text.Zip.cinch", include_str!("../prelude/Text/Zip.cinch")),
-            ("Effect.Zip.cinch", include_str!("../prelude/Effect/Zip.cinch")),
+            ("Effect.FileUtils.cinch", include_str!("../prelude/effect/file-utils.cinch")),
+            ("Effect.Stream.cinch", include_str!("../prelude/effect/stream.cinch")),
+            ("Effect.Stream.Section.cinch", include_str!("../prelude/effect/stream/section.cinch")),
+            ("Text.Path.cinch", include_str!("../prelude/text/path.cinch")),
+            ("Text.Builder.cinch", include_str!("../prelude/text/builder.cinch")),
+            ("Effect.Env.cinch", include_str!("../prelude/effect/env.cinch")),
+            ("Effect.File.cinch", include_str!("../prelude/effect/file.cinch")),
+            ("Effect.FilePath.cinch", include_str!("../prelude/effect/file-path.cinch")),
+            ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+            ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("Text.Adler32.cinch", include_str!("../prelude/text/adler32.cinch")),
+            ("Text.Crc64.cinch", include_str!("../prelude/text/crc64.cinch")),
+            ("Text.Checksum.cinch", include_str!("../prelude/text/checksum.cinch")),
+            ("Text.Flate.cinch", include_str!("../prelude/text/flate.cinch")),
+            ("Text.Zlib.cinch", include_str!("../prelude/text/zlib.cinch")),
+            ("Text.Zip.cinch", include_str!("../prelude/text/zip.cinch")),
+            ("Effect.Zip.cinch", include_str!("../prelude/effect/zip.cinch")),
             ("Main.cinch", MAIN_SRC),
         ],
     );

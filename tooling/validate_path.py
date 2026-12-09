@@ -82,7 +82,7 @@ def main() -> None:
     parser.add_argument("--native-interfaces", type=Path)
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--groups", nargs="+", choices=["lexical", "joins", "globs", "owners"], default=["lexical", "joins", "globs"])
-    parser.add_argument("--module-source", type=Path, default=ROOT / "seed/prelude/Text/Path.cinch")
+    parser.add_argument("--module-source", type=Path, default=ROOT / "seed/prelude/text/path.cinch")
     parser.add_argument("--first", type=int, default=0)
     parser.add_argument("--limit", type=int)
     parser.add_argument("--output", type=Path, required=True)
@@ -95,7 +95,7 @@ def main() -> None:
     for group in args.groups:
         work = args.artifacts / group
         work.mkdir(parents=True, exist_ok=True)
-        for name, path in [("Text.Path", args.module_source), ("Data.Bytes.Word", ROOT / "seed/prelude/Data/Bytes/Word.cinch")]:
+        for name, path in [("Text.Path", args.module_source), ("Data.Bytes.Word", ROOT / "seed/prelude/data/bytes/word.cinch")]:
             shutil.copyfile(path, work / f"{name}.cinch")
         rows = [None] if group == "owners" else fixture[group][args.first:]
         if args.limit is not None:
@@ -107,7 +107,7 @@ def main() -> None:
         exe = (work / "consumer").resolve()
         if args.native_interfaces:
             bundle = (work / "Bundle.cinch").resolve()
-            bundle.write_text((ROOT / "seed/prelude/Data/Bytes/Word.cinch").read_text() + "\n" + args.module_source.read_text() + "\n" + source)
+            bundle.write_text((ROOT / "seed/prelude/data/bytes/word.cinch").read_text() + "\n" + args.module_source.read_text() + "\n" + source)
             run([sys.executable, str(args.compiler.resolve()), "--rc-debug", "--compile-only", "--interfaces", str(args.native_interfaces.resolve()), str(bundle), str(exe.with_suffix('.ll')), str(exe), str(exe.with_suffix('.link.txt'))])
         else:
             run([str(args.compiler.resolve()), "build", str((work / "Main.cinch").resolve()), "-o", str(exe), "--opt-level", "2", "--rc-debug"])

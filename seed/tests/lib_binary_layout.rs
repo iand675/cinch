@@ -38,29 +38,29 @@ fn run(checks: Vec<String>, contracts: bool, optimized: bool) {
     for (name, source) in [
         (
             "Text.Binary.Layout",
-            include_str!("../prelude/Text/Binary/Layout.cinch"),
+            include_str!("../prelude/text/binary/layout.cinch"),
         ),
         (
             "Effect.Binary",
-            include_str!("../prelude/Effect/Binary.cinch"),
+            include_str!("../prelude/effect/binary.cinch"),
         ),
-        ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
+        ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
         (
             "Effect.Stream",
-            include_str!("../prelude/Effect/Stream.cinch"),
+            include_str!("../prelude/effect/stream.cinch"),
         ),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
         (
             "Data.Float",
-            include_str!("../prelude/Data/Float.cinch"),
+            include_str!("../prelude/data/float.cinch"),
         ),
         (
             "Data.Complex",
-            include_str!("../prelude/Data/Complex.cinch"),
+            include_str!("../prelude/data/complex.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -312,11 +312,11 @@ fn rust_binary_layout_optimized_ownership_contracts() {
 fn binary_layout_kernels_compile_for_wasm_arm_and_big_endian_targets() {
     let directory = tempfile::tempdir().unwrap();
     let kernels = [
-        include_str!("../prelude/Data/Bytes/Word.cinch"),
-        include_str!("../prelude/Text/Binary.cinch"),
-        include_str!("../prelude/Data/Float.cinch"),
-        include_str!("../prelude/Data/Complex.cinch"),
-        include_str!("../prelude/Text/Binary/Layout.cinch"),
+        include_str!("../prelude/data/bytes/word.cinch"),
+        include_str!("../prelude/text/binary.cinch"),
+        include_str!("../prelude/data/float.cinch"),
+        include_str!("../prelude/data/complex.cinch"),
+        include_str!("../prelude/text/binary/layout.cinch"),
         r#"-- | Root complete packed integer-array, scalar, endian and float binary layouts in portable objects.
 module Main where
   import Data.Bool
@@ -427,11 +427,11 @@ fn binary_layout_declarations_have_canonical_documentation() {
     for (name, source) in [
         (
             "Text.Binary.Layout",
-            include_str!("../prelude/Text/Binary/Layout.cinch"),
+            include_str!("../prelude/text/binary/layout.cinch"),
         ),
         (
             "Effect.Binary",
-            include_str!("../prelude/Effect/Binary.cinch"),
+            include_str!("../prelude/effect/binary.cinch"),
         ),
     ] {
         let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();

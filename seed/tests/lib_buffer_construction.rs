@@ -4,8 +4,8 @@ use serde_json::Value;
 
 /// Every embedded implementation changed by this checkpoint is overridden and receipted independently.
 const SOURCES: [(&str, &str); 2] = [
-    ("Data.String", include_str!("../prelude/Data/String.cinch")),
-    ("Data.Bytes", include_str!("../prelude/Data/Bytes.cinch")),
+    ("Data.String", include_str!("../prelude/data/string.cinch")),
+    ("Data.Bytes", include_str!("../prelude/data/bytes.cinch")),
 ];
 /// Shared consumers avoid reconstructing expected output with the constructor being tested.
 const HELPERS: &str = include_str!("fixtures/string-construction-consumer.cinchpart");
@@ -64,10 +64,10 @@ fn checks(group: &str, rows: &[Value]) -> Vec<String> {
 fn run(checks: &[String], opt_level: u8, overrides: bool) {
     let directory = tempfile::tempdir().unwrap();
     for (name, module) in [
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), module).unwrap();

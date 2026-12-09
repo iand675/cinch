@@ -183,20 +183,20 @@ fn run(name: &str) {
     for (module, source) in [
         (
             "Text.Base64.Encoding",
-            include_str!("../prelude/Text/Base64/Encoding.cinch"),
+            include_str!("../prelude/text/base64/encoding.cinch"),
         ),
         (
             "Effect.Base64",
-            include_str!("../prelude/Effect/Base64.cinch"),
+            include_str!("../prelude/effect/base64.cinch"),
         ),
         (
             "Effect.Stream",
-            include_str!("../prelude/Effect/Stream.cinch"),
+            include_str!("../prelude/effect/stream.cinch"),
         ),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{module}.cinch")), source).unwrap();
@@ -282,11 +282,11 @@ fn base64_encoding_declarations_have_canonical_documentation() {
     for (name, source) in [
         (
             "Text.Base64.Encoding",
-            include_str!("../prelude/Text/Base64/Encoding.cinch"),
+            include_str!("../prelude/text/base64/encoding.cinch"),
         ),
         (
             "Effect.Base64",
-            include_str!("../prelude/Effect/Base64.cinch"),
+            include_str!("../prelude/effect/base64.cinch"),
         ),
     ] {
         let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();
@@ -337,7 +337,7 @@ fn base64_encoding_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
             project.join("Text.Base64.Encoding.cinch"),
-            include_str!("../prelude/Text/Base64/Encoding.cinch"),
+            include_str!("../prelude/text/base64/encoding.cinch"),
         )
         .unwrap();
         std::fs::write(

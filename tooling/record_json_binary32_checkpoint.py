@@ -78,7 +78,7 @@ def main() -> None:
                         "extract_sha256": digest(path)}
     foreign_path = ROOT / "compiler/evidence/stdlib/stdlib-json-binary32-foreign-results.json"
     foreign = json.loads(foreign_path.read_text())
-    assert foreign["production_source_sha256"] == digest(ROOT / "seed/prelude/Text/Json/Binary32.cinch")
+    assert foreign["production_source_sha256"] == digest(ROOT / "seed/prelude/text/json/binary32.cinch")
     assert len(foreign["targets"]) == 2 and not foreign["foreign_execution_claimed"]
     assert {target["triple"] for target in foreign["targets"]} == {"wasm32-unknown-unknown", "aarch64-unknown-linux-gnu"}
     reference_path = ROOT / "seed/tests/fixtures/json-codec-float32-vectors.json"

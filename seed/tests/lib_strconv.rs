@@ -42,20 +42,20 @@ fn run_strconv_rows(tag: &str, rows: &[String]) {
     let dir = common::project(
         tag,
         &[
-            ("Data.Float.cinch", include_str!("../prelude/Data/Float.cinch")),
+            ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
             (
                 "Data.Unicode.Tables.cinch",
-                include_str!("../prelude/Data/Unicode/Tables.cinch"),
+                include_str!("../prelude/data/unicode/tables.cinch"),
             ),
             (
                 "Data.Unicode.Kernel.cinch",
-                include_str!("../prelude/Data/Unicode/Kernel.cinch"),
+                include_str!("../prelude/data/unicode/kernel.cinch"),
             ),
             (
                 "Text.Strconv.cinch",
-                include_str!("../prelude/Text/Strconv.cinch"),
+                include_str!("../prelude/text/strconv.cinch"),
             ),
-            ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
             ("Main.cinch", &main_src),
         ],
     );
@@ -75,7 +75,7 @@ fn fixtures() -> Value {
 /// Every public and private declaration in Text.Strconv has canonical documentation.
 #[test]
 fn strconv_declarations_have_canonical_documentation() {
-    common::assert_documented("Text.Strconv", include_str!("../prelude/Text/Strconv.cinch"));
+    common::assert_documented("Text.Strconv", include_str!("../prelude/text/strconv.cinch"));
 }
 
 /// Booleans and integers: parse-bool, format-bool, parse-int, parse-uint, atoi, format-int, format-uint, itoa.

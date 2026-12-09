@@ -3,7 +3,7 @@
 //! port curated in design/stdlib-parity-ruby.md), driven through the
 //! CLI pipeline like lib_foldable.rs.
 //!
-//! seed/prelude/Text/Shellwords.cinch is not embedded in the
+//! seed/prelude/text/shellwords.cinch is not embedded in the
 //! prelude, so each test writes the module beside a Main that imports
 //! it explicitly (the Text.*/Effect.* family pattern). The checks pin
 //! consumer-visible semantics only:
@@ -36,8 +36,8 @@ use cinch::driver::Mode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const SCAN: &str = include_str!("../prelude/Text/Scan.cinch");
-const SHELLWORDS: &str = include_str!("../prelude/Text/Shellwords.cinch");
+const SCAN: &str = include_str!("../prelude/text/scan.cinch");
+const SHELLWORDS: &str = include_str!("../prelude/text/shellwords.cinch");
 
 fn run_main(name: &str, main_src: &str) -> i32 {
     static N: AtomicUsize = AtomicUsize::new(0);

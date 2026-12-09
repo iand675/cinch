@@ -53,9 +53,9 @@ fn cinch_dir_entries(entries: &[(String, bool)]) -> String {
 /// Every declaration in all three testing utility modules has canonical module-owned documentation.
 #[test]
 fn testing_utils_declarations_have_canonical_documentation() {
-    common::assert_documented("Effect.Test.Io", include_str!("../prelude/Effect/Test/Io.cinch"));
-    common::assert_documented("Effect.Test.Fs", include_str!("../prelude/Effect/Test/Fs.cinch"));
-    common::assert_documented("Effect.Test.Quick", include_str!("../prelude/Effect/Test/Quick.cinch"));
+    common::assert_documented("Effect.Test.Io", include_str!("../prelude/effect/test/io.cinch"));
+    common::assert_documented("Effect.Test.Fs", include_str!("../prelude/effect/test/fs.cinch"));
+    common::assert_documented("Effect.Test.Quick", include_str!("../prelude/effect/test/quick.cinch"));
 }
 
 /// `Effect.Test.Io` matches every Go 1.24 `testing/iotest` vector plus logger and error checks.
@@ -146,8 +146,8 @@ fn io_test_matches_reference_vectors() {
     );
 
     let dir = common::project("testing-utils-io", &[
-        ("Effect.Stream.cinch", include_str!("../prelude/Effect/Stream.cinch")),
-        ("Effect.Test.Io.cinch", include_str!("../prelude/Effect/Test/Io.cinch")),
+        ("Effect.Stream.cinch", include_str!("../prelude/effect/stream.cinch")),
+        ("Effect.Test.Io.cinch", include_str!("../prelude/effect/test/io.cinch")),
         ("Main.cinch", &main_src),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "exit status is first failing Effect.Test.Io check index; 200 = all passed");
@@ -272,10 +272,10 @@ fn fs_test_matches_reference_vectors() {
     );
 
     let dir = common::project("testing-utils-fs", &[
-        ("Effect.Stream.cinch", include_str!("../prelude/Effect/Stream.cinch")),
-        ("Text.Path.cinch", include_str!("../prelude/Text/Path.cinch")),
-        ("Effect.Test.Io.cinch", include_str!("../prelude/Effect/Test/Io.cinch")),
-        ("Effect.Test.Fs.cinch", include_str!("../prelude/Effect/Test/Fs.cinch")),
+        ("Effect.Stream.cinch", include_str!("../prelude/effect/stream.cinch")),
+        ("Text.Path.cinch", include_str!("../prelude/text/path.cinch")),
+        ("Effect.Test.Io.cinch", include_str!("../prelude/effect/test/io.cinch")),
+        ("Effect.Test.Fs.cinch", include_str!("../prelude/effect/test/fs.cinch")),
         ("Main.cinch", &main_src),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "exit status is first failing Effect.Test.Fs check index; 200 = all passed");
@@ -313,12 +313,12 @@ fn quick_test_matches_reference_vectors() {
     );
 
     let dir = common::project("testing-utils-quick", &[
-        ("Data.Array.cinch", include_str!("../prelude/Data/Array.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-        ("Data.ChaCha8.cinch", include_str!("../prelude/Data/ChaCha8.cinch")),
-        ("Data.Float.cinch", include_str!("../prelude/Data/Float.cinch")),
-        ("Data.Rand.cinch", include_str!("../prelude/Data/Rand.cinch")),
-        ("Effect.Test.Quick.cinch", include_str!("../prelude/Effect/Test/Quick.cinch")),
+        ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
+        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("Data.ChaCha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
+        ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
+        ("Data.Rand.cinch", include_str!("../prelude/data/rand.cinch")),
+        ("Effect.Test.Quick.cinch", include_str!("../prelude/effect/test/quick.cinch")),
         ("Main.cinch", &main_src),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "exit status is first failing Effect.Test.Quick check index; 200 = all passed");

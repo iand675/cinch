@@ -153,7 +153,7 @@ fn recursive_array_runtime_owners_survive_persistent_aliases() {
         &[
             (
                 "Data.Array.cinch",
-                include_str!("../prelude/Data/Array.cinch"),
+                include_str!("../prelude/data/array.cinch"),
             ),
             (
                 "Main.cinch",

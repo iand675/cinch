@@ -249,10 +249,10 @@ fn alpha_tag(mut n: usize) -> String {
 /// Standard source modules needed to compile programs using Data.SuffixArray.
 fn modules_with_main(main: &str) -> Vec<(&str, &str)> {
     vec![
-        ("Text.Regex.cinch", include_str!("../prelude/Text/Regex.cinch")),
+        ("Text.Regex.cinch", include_str!("../prelude/text/regex.cinch")),
         (
             "Data.SuffixArray.cinch",
-            include_str!("../prelude/Data/SuffixArray.cinch"),
+            include_str!("../prelude/data/suffix-array.cinch"),
         ),
         ("Main.cinch", main),
     ]
@@ -621,6 +621,6 @@ module Main where
 fn suffix_array_declarations_have_canonical_documentation() {
     common::assert_documented(
         "Data.SuffixArray",
-        include_str!("../prelude/Data/SuffixArray.cinch"),
+        include_str!("../prelude/data/suffix-array.cinch"),
     );
 }

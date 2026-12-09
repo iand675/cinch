@@ -16,7 +16,7 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.ExportInterfaces.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "export-interfaces").expect("compile actual Cinch interface writer");
-    let core_source = include_str!("../prelude/Data/Core.cinch");
+    let core_source = include_str!("../prelude/data/core.cinch");
     let shadow_source = "module Shadow where\n  data List a where\n    Wrap :: a -> List a\n";
     // Exercise Ordering's data declaration in isolation. Its source instances
     // require the Algebra module closure, covered by the replacement suite.

@@ -384,11 +384,11 @@ fn stdlib_and_crypto_verified_laws() {
     // shipped code on both Rust seed and Stage 3 (renaming the module so Stage 3
     // checks the live working-tree definitions rather than the pinned `base.cpk`).
     let ct_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("prelude/Crypto/ConstantTime.cinch");
+        .join("prelude/crypto/constant-time.cinch");
     let ct_src = std::fs::read_to_string(&ct_path)
         .expect("read Crypto/ConstantTime.cinch")
         .replacen("module Crypto.ConstantTime where", "module Crypto.ConstantTimeCheck where", 1);
-    if let Err(e) = check_sources(&ct_src, "seed/prelude/Crypto/ConstantTime.cinch") {
+    if let Err(e) = check_sources(&ct_src, "seed/prelude/crypto/constant-time.cinch") {
         panic!("Crypto.ConstantTime failed verification:\n{e}");
     }
 

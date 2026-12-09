@@ -85,7 +85,7 @@ def main() -> None:
     assert sum(row["canonical_declarations"] for row in documentation.values()) == 652
     foreign_path = ROOT / "compiler/evidence/stdlib/stdlib-json-raw-number-foreign-results.json"
     foreign = json.loads(foreign_path.read_text())
-    assert foreign["production_source_sha256"] == digest(ROOT / "seed/prelude/Text/Json/Value.cinch")
+    assert foreign["production_source_sha256"] == digest(ROOT / "seed/prelude/text/json/value.cinch")
     assert foreign["compiler_sha256"] == COMPILERS["rust"]
     assert not foreign["foreign_execution_claimed"]
     assert {row["triple"] for row in foreign["targets"]} == {"wasm32-unknown-unknown", "aarch64-unknown-linux-gnu"}

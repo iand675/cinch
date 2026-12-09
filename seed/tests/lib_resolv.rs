@@ -4,9 +4,9 @@
 //! `Resolv`, the piece D363 leaves open: "a DNS home over
 //! `net-resolve`'s lines remain").
 //!
-//! Every program is the real module sources (`prelude/Effect/Net.cinch`,
+//! Every program is the real module sources (`prelude/effect/net.cinch`,
 //! its `Data.IpAddr` address home and its `Text.Scan` text home, plus
-//! `prelude/Effect/Resolv.cinch` under test) written beside a `Main` and
+//! `prelude/effect/resolv.cinch` under test) written beside a `Main` and
 //! driven through the CLI pipeline (`cinch::driver::{driver, Mode}`),
 //! the shape `runtime_net_prims.rs` uses for the socket slice. The
 //! resolution itself is the platform resolver (nothing here touches the
@@ -57,10 +57,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// binds the `cinch.runtime.net*` units; `Data.IpAddr` is the address
 /// home; `Text.Scan` is the text home `Effect.Resolv` rides; and
 /// `Effect.Resolv` is the DNS vocabulary itself.
-const NET: &str = include_str!("../prelude/Effect/Net.cinch");
-const IPADDR: &str = include_str!("../prelude/Data/IpAddr.cinch");
-const SCAN: &str = include_str!("../prelude/Text/Scan.cinch");
-const RESOLV: &str = include_str!("../prelude/Effect/Resolv.cinch");
+const NET: &str = include_str!("../prelude/effect/net.cinch");
+const IPADDR: &str = include_str!("../prelude/data/ip-addr.cinch");
+const SCAN: &str = include_str!("../prelude/text/scan.cinch");
+const RESOLV: &str = include_str!("../prelude/effect/resolv.cinch");
 
 /// The port every resolution check asks for (a fixed, unbound port: no
 /// socket is opened, the port only rides each resolved line).

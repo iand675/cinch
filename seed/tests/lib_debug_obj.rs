@@ -72,9 +72,9 @@ fn cbool(b: bool) -> &'static str {
 /// Every exported and internal declaration in Data.Elf, Data.MachO, and Data.Pe carries canonical documentation.
 #[test]
 fn documentation_is_complete() {
-    common::assert_documented("Data.Elf", include_str!("../prelude/Data/Elf.cinch"));
-    common::assert_documented("Data.MachO", include_str!("../prelude/Data/MachO.cinch"));
-    common::assert_documented("Data.Pe", include_str!("../prelude/Data/Pe.cinch"));
+    common::assert_documented("Data.Elf", include_str!("../prelude/data/elf.cinch"));
+    common::assert_documented("Data.MachO", include_str!("../prelude/data/mach-o.cinch"));
+    common::assert_documented("Data.Pe", include_str!("../prelude/data/pe.cinch"));
 }
 
 /// All ELF32/ELF64 little-endian and big-endian vectors, zlib SHF_COMPRESSED sections,
@@ -243,12 +243,12 @@ fn elf_vectors_match_reference() {
     let dir = common::project(
         "debug_elf",
         &[
-            ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-            ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
-            ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-            ("Text.Flate.cinch", include_str!("../prelude/Text/Flate.cinch")),
-            ("Text.Zlib.cinch", include_str!("../prelude/Text/Zlib.cinch")),
-            ("Data.Elf.cinch", include_str!("../prelude/Data/Elf.cinch")),
+            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+            ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+            ("Text.Flate.cinch", include_str!("../prelude/text/flate.cinch")),
+            ("Text.Zlib.cinch", include_str!("../prelude/text/zlib.cinch")),
+            ("Data.Elf.cinch", include_str!("../prelude/data/elf.cinch")),
             ("Main.cinch", &main_src),
         ],
     );
@@ -392,9 +392,9 @@ fn macho_vectors_match_reference() {
     let dir = common::project(
         "debug_macho",
         &[
-            ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-            ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
-            ("Data.MachO.cinch", include_str!("../prelude/Data/MachO.cinch")),
+            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+            ("Data.MachO.cinch", include_str!("../prelude/data/mach-o.cinch")),
             ("Main.cinch", &main_src),
         ],
     );
@@ -506,9 +506,9 @@ fn pe_vectors_match_reference() {
     let dir = common::project(
         "debug_pe",
         &[
-            ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-            ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
-            ("Data.Pe.cinch", include_str!("../prelude/Data/Pe.cinch")),
+            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+            ("Data.Pe.cinch", include_str!("../prelude/data/pe.cinch")),
             ("Main.cinch", &main_src),
         ],
     );

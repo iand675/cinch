@@ -10,10 +10,10 @@ use serde_json::Value;
 fn run(body: &str) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Crypto.Aes", include_str!("../prelude/Crypto/Aes.cinch")),
-        ("Crypto.Cipher", include_str!("../prelude/Crypto/Cipher.cinch")),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
-        ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+        ("Crypto.Aes", include_str!("../prelude/crypto/aes.cinch")),
+        ("Crypto.Cipher", include_str!("../prelude/crypto/cipher.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
+        ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
@@ -122,8 +122,8 @@ fn cipher_errors_are_precise_and_rendered() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn aes_and_cipher_declarations_have_canonical_documentation() {
-    common::assert_documented("Crypto.Aes", include_str!("../prelude/Crypto/Aes.cinch"));
-    common::assert_documented("Crypto.Cipher", include_str!("../prelude/Crypto/Cipher.cinch"));
+    common::assert_documented("Crypto.Aes", include_str!("../prelude/crypto/aes.cinch"));
+    common::assert_documented("Crypto.Cipher", include_str!("../prelude/crypto/cipher.cinch"));
 }
 
 /// The portable lanes, AES-NI, ARMv8 AES (with ArmAes evidence), PCLMULQDQ and detection bodies
@@ -154,9 +154,9 @@ fn aes_kernels_compile_for_x86_arm_wasm_and_big_endian_targets() {
         let project = directory.path().join(format!("{arch}-{}", features.len()));
         std::fs::create_dir_all(&project).unwrap();
         for (name, text) in [
-            ("Crypto.Aes", include_str!("../prelude/Crypto/Aes.cinch")),
-            ("Crypto.Cipher", include_str!("../prelude/Crypto/Cipher.cinch")),
-            ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+            ("Crypto.Aes", include_str!("../prelude/crypto/aes.cinch")),
+            ("Crypto.Cipher", include_str!("../prelude/crypto/cipher.cinch")),
+            ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }

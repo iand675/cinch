@@ -145,7 +145,7 @@ fn familiar_module_names_cannot_grant_new_types_intrinsic_identity() {
   keepToken :: Token -> Int
   keepToken LToken = 42
 "#,
-        include_str!("../prelude/Category/Functor.cinch")
+        include_str!("../prelude/category/functor.cinch")
     );
     let applicative = format!(
         r#"{}
@@ -155,7 +155,7 @@ fn familiar_module_names_cannot_grant_new_types_intrinsic_identity() {
   makeToken :: Token
   makeToken = OToken
 "#,
-        include_str!("../prelude/Category/Applicative.cinch")
+        include_str!("../prelude/category/applicative.cinch")
     );
     let dir = common::project("base_module_nominals", &[
         ("Functor.cinch", &functor), ("Applicative.cinch", &applicative),

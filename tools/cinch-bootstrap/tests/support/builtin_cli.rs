@@ -61,8 +61,8 @@ impl Suite {
         run(&mut command, self.temp.path(), Duration::from_secs(180))
     }
     pub fn raw(&self, flags: &[&str]) -> Run { let mut cmd = Command::new(&self.compiler); cmd.arg("--interfaces").arg(&self.interfaces).arg("--objects").arg(&self.objects).args(flags); run(&mut cmd, self.temp.path(), Duration::from_secs(180)) }
-    pub fn effect_test(&self) -> String { fs::read_to_string(self.root.join("seed/prelude/Effect/Test.cinch")).or_else(|_| fs::read_to_string(self.root.join("compiler/prelude/Effect/Test.cinch"))).unwrap() }
-    pub fn effect_benchmark(&self) -> String { fs::read_to_string(cinch_bootstrap::bootstrap::seed_source_root(&self.root).join("prelude/Effect/Benchmark.cinch")).unwrap() }
+    pub fn effect_test(&self) -> String { fs::read_to_string(self.root.join("seed/prelude/effect/test.cinch")).or_else(|_| fs::read_to_string(self.root.join("compiler/prelude/effect/test.cinch"))).unwrap() }
+    pub fn effect_benchmark(&self) -> String { fs::read_to_string(cinch_bootstrap::bootstrap::seed_source_root(&self.root).join("prelude/effect/benchmark.cinch")).unwrap() }
     pub fn report(&self, name: &str) -> Json { json::parse(&fs::read_to_string(self.path(name)).unwrap()).unwrap() }
     pub fn diagnostics(&self, prefix: &str, output: &Run) -> String { fs::read_to_string(self.path(&format!("{prefix}.ll.diagnostics"))).unwrap_or_else(|_| format!("{}{}", output.stdout, output.stderr)) }
 }

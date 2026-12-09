@@ -210,7 +210,7 @@ def defaults_source(data: dict) -> tuple[str,int]:
 def prepare(work: Path, vectors: Path) -> dict[str,int]:
     """Materialize sources before requesting any compile resources."""
     data=json.loads(vectors.read_text()); counts={}
-    shutil.copyfile(ROOT/'seed/prelude/Data/Compare.cinch',work/'Data.Compare.cinch')
+    shutil.copyfile(ROOT/'seed/prelude/data/compare.cinch',work/'Data.Compare.cinch')
     for kind,key in [('F32','f32'),('F64','f64'),('String','strings')]:
         rows=data[key]; (work/f'{kind}.source').write_text(scalar_source(kind,rows)); counts[kind]=len(rows)
     for kind in sorted({row['type'] for row in data['integers']}):

@@ -18,8 +18,8 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-const TEXT_USER: &str = include_str!("../prelude/Text/User.cinch");
-const EFFECT_USER: &str = include_str!("../prelude/Effect/User.cinch");
+const TEXT_USER: &str = include_str!("../prelude/text/user.cinch");
+const EFFECT_USER: &str = include_str!("../prelude/effect/user.cinch");
 
 fn run_user_program(tag: &str, main_src: &str) -> i32 {
     let dir = common::project(

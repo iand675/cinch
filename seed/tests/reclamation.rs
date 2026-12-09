@@ -411,7 +411,7 @@ fn a_million_cell_list_drops_without_stack_growth() {
 // bit per failed check, so a nonzero exit names the check and a leak or a
 // debug trap is a reclamation fault rather than a wrong answer.
 
-const BUILDER: &str = include_str!("../prelude/Text/Builder.cinch");
+const BUILDER: &str = include_str!("../prelude/text/builder.cinch");
 
 const STRINGS: &str = r#"
 module Main where

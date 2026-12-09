@@ -23,26 +23,26 @@ use cinch::core::TargetProfile;
 use cinch::driver::{Mode, Package};
 use std::process::Command;
 
-const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
-const ENGINE_SIM_FAULTS: &str = include_str!("../prelude/Engine/Sim/Faults.cinch");
-const ENGINE_SIM: &str = include_str!("../prelude/Engine/Sim.cinch");
+const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
+const ENGINE_SIM_FAULTS: &str = include_str!("../prelude/engine/sim/faults.cinch");
+const ENGINE_SIM: &str = include_str!("../prelude/engine/sim.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 /// Non-base stdlib source closure needed by `Engine.Sim` & `Engine.Sim.Faults`.
 const SIM_MODULES: &[(&str, &str)] = &[
-    ("Data.Hash.cinch", include_str!("../prelude/Data/Hash.cinch")),
-    ("Data.Wide.cinch", include_str!("../prelude/Data/Wide.cinch")),
-    ("Data.Float.cinch", include_str!("../prelude/Data/Float.cinch")),
-    ("Data.Array.cinch", include_str!("../prelude/Data/Array.cinch")),
-    ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-    ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-    ("Data.ChaCha8.cinch", include_str!("../prelude/Data/ChaCha8.cinch")),
-    ("Data.Rand.cinch", include_str!("../prelude/Data/Rand.cinch")),
-    ("Data.Mutable.Deque.cinch", include_str!("../prelude/Data/Mutable/Deque.cinch")),
-    ("Data.Mutable.HashTable.cinch", include_str!("../prelude/Data/Mutable/HashTable.cinch")),
-    ("Data.Mutable.Heap.cinch", include_str!("../prelude/Data/Mutable/Heap.cinch")),
-    ("Data.Mutable.Var.cinch", include_str!("../prelude/Data/Mutable/Var.cinch")),
-    ("Data.Mutable.Vec.cinch", include_str!("../prelude/Data/Mutable/Vec.cinch")),
+    ("Data.Hash.cinch", include_str!("../prelude/data/hash.cinch")),
+    ("Data.Wide.cinch", include_str!("../prelude/data/wide.cinch")),
+    ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
+    ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
+    ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+    ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+    ("Data.ChaCha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
+    ("Data.Rand.cinch", include_str!("../prelude/data/rand.cinch")),
+    ("Data.Mutable.Deque.cinch", include_str!("../prelude/data/mutable/deque.cinch")),
+    ("Data.Mutable.HashTable.cinch", include_str!("../prelude/data/mutable/hash-table.cinch")),
+    ("Data.Mutable.Heap.cinch", include_str!("../prelude/data/mutable/heap.cinch")),
+    ("Data.Mutable.Var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
+    ("Data.Mutable.Vec.cinch", include_str!("../prelude/data/mutable/vec.cinch")),
     ("Engine.Types.cinch", ENGINE_TYPES),
     ("Engine.Sim.Faults.cinch", ENGINE_SIM_FAULTS),
     ("Engine.Sim.cinch", ENGINE_SIM),

@@ -19,8 +19,8 @@ struct Algorithm {
 const SHA1: Algorithm = Algorithm {
     stem: "sha1",
     module: "Sha1",
-    text: include_str!("../prelude/Text/Sha1.cinch"),
-    effect: include_str!("../prelude/Effect/Sha1.cinch"),
+    text: include_str!("../prelude/text/sha1.cinch"),
+    effect: include_str!("../prelude/effect/sha1.cinch"),
     size: 20,
     checkpoint: 96,
 };
@@ -28,8 +28,8 @@ const SHA1: Algorithm = Algorithm {
 const MD5: Algorithm = Algorithm {
     stem: "md5",
     module: "Md5",
-    text: include_str!("../prelude/Text/Md5.cinch"),
-    effect: include_str!("../prelude/Effect/Md5.cinch"),
+    text: include_str!("../prelude/text/md5.cinch"),
+    effect: include_str!("../prelude/effect/md5.cinch"),
     size: 16,
     checkpoint: 92,
 };
@@ -40,10 +40,10 @@ fn run(algorithm: &Algorithm, body: &str) {
     for (name, source) in [
         (format!("Text.{}", algorithm.module), algorithm.text),
         (format!("Effect.{}", algorithm.module), algorithm.effect),
-        ("Text.Binary".into(), include_str!("../prelude/Text/Binary.cinch")),
-        ("Text.Hex".into(), include_str!("../prelude/Text/Hex.cinch")),
-        ("Effect.Stream".into(), include_str!("../prelude/Effect/Stream.cinch")),
-        ("Data.Bytes.Word".into(), include_str!("../prelude/Data/Bytes/Word.cinch")),
+        ("Text.Binary".into(), include_str!("../prelude/text/binary.cinch")),
+        ("Text.Hex".into(), include_str!("../prelude/text/hex.cinch")),
+        ("Effect.Stream".into(), include_str!("../prelude/effect/stream.cinch")),
+        ("Data.Bytes.Word".into(), include_str!("../prelude/data/bytes/word.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
@@ -155,7 +155,7 @@ fn sha1_and_md5_kernels_compile_for_wasm_arm_and_big_endian_targets() {
             std::fs::create_dir_all(&project).unwrap();
             for (name, text) in [
                 (format!("Text.{}", algorithm.module), algorithm.text),
-                ("Text.Binary".into(), include_str!("../prelude/Text/Binary.cinch")),
+                ("Text.Binary".into(), include_str!("../prelude/text/binary.cinch")),
             ] {
                 std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
             }

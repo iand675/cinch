@@ -4,7 +4,7 @@ use cinch::driver::Mode;
 use serde_json::Value;
 
 /// The owned module contains concrete state, effectful iteration and pure Producer adapters.
-const FIELDS: &str = include_str!("../prelude/Data/Bytes/Fields.cinch");
+const FIELDS: &str = include_str!("../prelude/data/bytes/fields.cinch");
 /// Consumers compare complete literal bytes and exact ordered callback observations.
 const HELPERS: &str = include_str!("fixtures/byte-fields-consumer.cinchpart");
 
@@ -123,29 +123,29 @@ fn project(main: &str) -> tempfile::TempDir {
         ("Data.Bytes.Fields", FIELDS),
         (
             "Data.Bytes.View",
-            include_str!("../prelude/Data/Bytes/View.cinch"),
+            include_str!("../prelude/data/bytes/view.cinch"),
         ),
         (
             "Data.Bytes.Utf8",
-            include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+            include_str!("../prelude/data/bytes/utf8.cinch"),
         ),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
         (
             "Data.Unicode.Kernel",
-            include_str!("../prelude/Data/Unicode/Kernel.cinch"),
+            include_str!("../prelude/data/unicode/kernel.cinch"),
         ),
         (
             "Data.Unicode.Tables",
-            include_str!("../prelude/Data/Unicode/Tables.cinch"),
+            include_str!("../prelude/data/unicode/tables.cinch"),
         ),
         (
             "Data.Mutable.Var",
-            include_str!("../prelude/Data/Mutable/Var.cinch"),
+            include_str!("../prelude/data/mutable/var.cinch"),
         ),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
@@ -390,12 +390,12 @@ fn reaches(functions: &std::collections::BTreeMap<&str, &str>, wanted: &str) -> 
 #[test]
 fn fields_complete_adapter_compiles_for_wasm_arm_and_big_endian() {
     let source = [
-        include_str!("../prelude/Data/Bytes/Word.cinch"),
-        include_str!("../prelude/Data/Bytes/Utf8.cinch"),
-        include_str!("../prelude/Data/Bytes/View.cinch"),
-        include_str!("../prelude/Data/Unicode/Tables.cinch"),
-        include_str!("../prelude/Data/Unicode/Kernel.cinch"),
-        include_str!("../prelude/Data/Mutable/Var.cinch"),
+        include_str!("../prelude/data/bytes/word.cinch"),
+        include_str!("../prelude/data/bytes/utf8.cinch"),
+        include_str!("../prelude/data/bytes/view.cinch"),
+        include_str!("../prelude/data/unicode/tables.cinch"),
+        include_str!("../prelude/data/unicode/kernel.cinch"),
+        include_str!("../prelude/data/mutable/var.cinch"),
         FIELDS,
         include_str!("fixtures/byte-fields-portable.cinch"),
     ]

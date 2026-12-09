@@ -7,14 +7,14 @@ fn source_family_homes_precede_embedded_consumers_with_checked_hashes() {
     let cases: &[(&str, &[(&str, &str)], &str, &str, &str)] = &[
         (
             "core",
-            &[("Data.Core.cinch", include_str!("../prelude/Data/Core.cinch"))],
+            &[("Data.Core.cinch", include_str!("../prelude/data/core.cinch"))],
             "Data.Core",
             "Data.Nat",
             "module Main where\n  import Data.Core\n  main :: Int\n  main = case Some (42 :: Int) of Some value -> value; None -> 1\n",
         ),
         (
             "ordering",
-            &[("Data.Ordering.cinch", include_str!("../prelude/Data/Ordering.cinch"))],
+            &[("Data.Ordering.cinch", include_str!("../prelude/data/ordering.cinch"))],
             "Data.Ordering",
             "Relation.Ord",
             "module Main where\n  import Data.Ordering\n  main :: Int\n  main = case LT of LT -> 42; _ -> 1\n",
@@ -22,8 +22,8 @@ fn source_family_homes_precede_embedded_consumers_with_checked_hashes() {
         (
             "category",
             &[
-                ("Functor.cinch", include_str!("../prelude/Category/Functor.cinch")),
-                ("Applicative.cinch", include_str!("../prelude/Category/Applicative.cinch")),
+                ("Functor.cinch", include_str!("../prelude/category/functor.cinch")),
+                ("Applicative.cinch", include_str!("../prelude/category/applicative.cinch")),
             ],
             "Category.Applicative",
             "Category.Traversable",
@@ -32,8 +32,8 @@ fn source_family_homes_precede_embedded_consumers_with_checked_hashes() {
         (
             "algebra",
             &[
-                ("Semigroup.cinch", include_str!("../prelude/Algebra/Semigroup.cinch")),
-                ("Monoid.cinch", include_str!("../prelude/Algebra/Monoid.cinch")),
+                ("Semigroup.cinch", include_str!("../prelude/algebra/semigroup.cinch")),
+                ("Monoid.cinch", include_str!("../prelude/algebra/monoid.cinch")),
             ],
             "Algebra.Monoid",
             "Category.Foldable",

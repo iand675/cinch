@@ -22,12 +22,12 @@ fn units(values: &Value) -> String {
 fn execute(source: &str) -> String {
     let dir = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Text.Utf16", include_str!("../prelude/Text/Utf16.cinch")),
-        ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Utf16", include_str!("../prelude/text/utf16.cinch")),
+        ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(dir.path().join(format!("{name}.cinch")), source).unwrap();
@@ -149,7 +149,7 @@ fn utf16_byte_codecs_match_text_and_reject_odd_lengths() {
 /// Every new declaration, including private SWAR helpers, has a canonical doc comment.
 #[test]
 fn utf16_declarations_have_canonical_documentation() {
-    let source = include_str!("../prelude/Text/Utf16.cinch");
+    let source = include_str!("../prelude/text/utf16.cinch");
     let parsed =
         cinch::cinchdoc::parse_source(source, Some("Text.Utf16"), "Text.Utf16", None, false)
             .unwrap();
@@ -194,11 +194,11 @@ fn utf16_swar_kernels_compile_for_arm_and_big_endian() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         for (name, source) in [
-            ("Text.Utf16", include_str!("../prelude/Text/Utf16.cinch")),
-            ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
+            ("Text.Utf16", include_str!("../prelude/text/utf16.cinch")),
+            ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
             (
                 "Data.Bytes.Word",
-                include_str!("../prelude/Data/Bytes/Word.cinch"),
+                include_str!("../prelude/data/bytes/word.cinch"),
             ),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), source).unwrap();

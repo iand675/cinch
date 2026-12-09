@@ -2,11 +2,11 @@
 mod common;
 
 /// Source-distributed operations retain exact bounds and public error dimensions.
-const LIBRARY: &str = include_str!("../prelude/Crypto/ConstantTime.cinch");
+const LIBRARY: &str = include_str!("../prelude/crypto/constant-time.cinch");
 /// Independent reference observations include every byte pair and complete output hashes.
 const CONSUMER: &str = include_str!("fixtures/constant-time-consumer.cinch");
 /// Packed read/write adapters preserve wire order on either host endianness.
-const WORD: &str = include_str!("../prelude/Data/Bytes/Word.cinch");
+const WORD: &str = include_str!("../prelude/data/bytes/word.cinch");
 
 /// Prepare the exact source closure without relying on installed package artifacts.
 fn prepare(directory: &std::path::Path, consumer: &str) {

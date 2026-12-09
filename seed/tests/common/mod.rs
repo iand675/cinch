@@ -76,31 +76,31 @@ fn inspect_package(path: &Path, projection: &str, argument: Option<&std::ffi::Os
 pub const TOOLKIT: &[(&str, &str)] = &[
     (
         "Text.Lex.cinch",
-        include_str!("../../prelude/Text/Lex.cinch"),
+        include_str!("../../prelude/text/lex.cinch"),
     ),
     (
         "Text.Scan.cinch",
-        include_str!("../../prelude/Text/Scan.cinch"),
+        include_str!("../../prelude/text/scan.cinch"),
     ),
     (
         "Text.Parse.cinch",
-        include_str!("../../prelude/Text/Parse.cinch"),
+        include_str!("../../prelude/text/parse.cinch"),
     ),
     (
         "Text.Json.cinch",
-        include_str!("../../prelude/Text/Json.cinch"),
+        include_str!("../../prelude/text/json.cinch"),
     ),
     (
         "Text.Builder.cinch",
-        include_str!("../../prelude/Text/Builder.cinch"),
+        include_str!("../../prelude/text/builder.cinch"),
     ),
     (
         "Data.Bytes.Word.cinch",
-        include_str!("../../prelude/Data/Bytes/Word.cinch"),
+        include_str!("../../prelude/data/bytes/word.cinch"),
     ),
     (
         "Text.Fnv.cinch",
-        include_str!("../../prelude/Text/Fnv.cinch"),
+        include_str!("../../prelude/text/fnv.cinch"),
     ),
 ];
 

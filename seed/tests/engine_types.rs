@@ -14,7 +14,7 @@ mod common;
 use cinch::driver::{Mode, Package};
 use std::process::Command;
 
-const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
+const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn project_with_engine_types(tag: &str, main_src: &str) -> std::path::PathBuf {

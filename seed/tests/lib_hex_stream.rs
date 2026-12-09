@@ -22,15 +22,15 @@ fn bytes(hex: &str) -> String {
 fn run(body: &str) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Effect.Hex", include_str!("../prelude/Effect/Hex.cinch")),
+        ("Effect.Hex", include_str!("../prelude/effect/hex.cinch")),
         (
             "Effect.Stream",
-            include_str!("../prelude/Effect/Stream.cinch"),
+            include_str!("../prelude/effect/stream.cinch"),
         ),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -144,7 +144,7 @@ fn hexadecimal_small_reads_keep_bounded_surplus_and_release_buffers() {
 #[test]
 fn hexadecimal_stream_declarations_have_canonical_documentation() {
     let parsed = cinch::cinchdoc::parse_source(
-        include_str!("../prelude/Effect/Hex.cinch"),
+        include_str!("../prelude/effect/hex.cinch"),
         Some("Effect.Hex"),
         "Effect.Hex",
         None,

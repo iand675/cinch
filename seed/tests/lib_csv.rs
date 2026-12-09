@@ -45,10 +45,10 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const CSV: &str = include_str!("../prelude/Text/Csv.cinch");
-const SCAN: &str = include_str!("../prelude/Text/Scan.cinch");
-const PARSE: &str = include_str!("../prelude/Text/Parse.cinch");
-const LEX: &str = include_str!("../prelude/Text/Lex.cinch");
+const CSV: &str = include_str!("../prelude/text/csv.cinch");
+const SCAN: &str = include_str!("../prelude/text/scan.cinch");
+const PARSE: &str = include_str!("../prelude/text/parse.cinch");
+const LEX: &str = include_str!("../prelude/text/lex.cinch");
 
 /// Helpers shared by the check programs: structural equality on rows of
 /// fields, the refusal classifier (each `CsvError` constructor as a

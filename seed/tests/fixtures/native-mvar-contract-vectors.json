@@ -202,7 +202,7 @@
       "name": "task-capture-Nat",
       "phase": "check",
       "required_source_modules": [
-        "compiler/prelude/Effect/Concurrent/MVar.cinch"
+        "compiler/prelude/effect/concurrent/mvar.cinch"
       ],
       "source": "-- | Check task transfer independently of local handle copyability.\nmodule Main where\n  import Effect.Concurrent.MVar\n  -- | Read the captured cell only after the task boundary.\n  size :: MVar Nat ->{MVar, Diverge} Nat\n  size cell = mvar-read cell\n  -- | Both tasks retain access to the same runtime slot.\n  work :: forall r. using (io :: Io r) => MVar Nat ->{Async r, Cancel r, Diverge, MVar} Result LoadError (Nat, Nat)\n  work cell = withScope $ \\scope -> do\n    first <- spawn scope (\\() -> Ok (size cell))\n    second <- spawn scope (\\() -> Ok (size cell))\n    joinAllOrCancel scope first second\n  -- | This source-only probe does not start workers.\n  main :: Int\n  main = 0\n"
     },
@@ -212,7 +212,7 @@
       "name": "task-capture-Bytes",
       "phase": "check",
       "required_source_modules": [
-        "compiler/prelude/Effect/Concurrent/MVar.cinch"
+        "compiler/prelude/effect/concurrent/mvar.cinch"
       ],
       "source": "-- | Check task transfer independently of local handle copyability.\nmodule Main where\n  import Effect.Concurrent.MVar\n  -- | Read the captured cell only after the task boundary.\n  size :: MVar Bytes ->{MVar, Diverge} Nat\n  size cell = bytes-len (mvar-read cell)\n  -- | Both tasks retain access to the same runtime slot.\n  work :: forall r. using (io :: Io r) => MVar Bytes ->{Async r, Cancel r, Diverge, MVar} Result LoadError (Nat, Nat)\n  work cell = withScope $ \\scope -> do\n    first <- spawn scope (\\() -> Ok (size cell))\n    second <- spawn scope (\\() -> Ok (size cell))\n    joinAllOrCancel scope first second\n  -- | This source-only probe does not start workers.\n  main :: Int\n  main = 0\n"
     },
@@ -248,7 +248,7 @@
     "path": "compiler/tests/fixtures/native-mvar-word-runtime.cinch",
     "profiles": "O0/O2, compiled checked-RC, ordinary32M and poison256M heap,8M stack",
     "required_source_modules": [
-      "compiler/prelude/Effect/Concurrent/MVar.cinch"
+      "compiler/prelude/effect/concurrent/mvar.cinch"
     ],
     "scope": "14 ready-state operations, raw0/all-one, boxedNat, ownedBytes/failure consumption and surviving aliases; blocking queues/cancellation races remain separate",
     "sha256": "2ddf1cc58a12a09c0c003647b9105fa31b233ccb73ca96008e0f23baf4e5943a",

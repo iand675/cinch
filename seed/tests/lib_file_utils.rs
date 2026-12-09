@@ -31,7 +31,7 @@ use cinch::driver::Mode;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const FILE_UTILS: &str = include_str!("../prelude/Effect/FileUtils.cinch");
+const FILE_UTILS: &str = include_str!("../prelude/effect/file-utils.cinch");
 
 /// A vendored `Effect.Random` used while the module is still landing in
 /// the prelude (its owner vendors the same copy beside `Main.cinch`); if
@@ -83,7 +83,7 @@ module Effect.Random where
 /// The prelude `Effect.Random` source when it is present, else the
 /// vendored stand-in (the module is landing in the prelude in parallel).
 fn random_source() -> String {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("prelude/Effect/Random.cinch");
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("prelude/effect/random.cinch");
     std::fs::read_to_string(&p).unwrap_or_else(|_| RANDOM_STANDIN.to_string())
 }
 

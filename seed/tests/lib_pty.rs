@@ -2,7 +2,7 @@
 //! through the real compiler pipeline.
 //!
 //! Each test compiles a real project: the module under test
-//! (`seed/prelude/Effect/Pty.cinch`) written beside `Main.cinch` and
+//! (`seed/prelude/effect/pty.cinch`) written beside `Main.cinch` and
 //! driven through the CLI pipeline like `runtime_net_prims.rs`. The
 //! checks are a bitmask: check k contributes 2^(k-1) and `main` sums
 //! them, so a nonzero exit code names the failed checks.
@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The module under test: the `Effect.Pty` home with its intrinsic
 /// declarations.
-const PTY: &str = include_str!("../prelude/Effect/Pty.cinch");
+const PTY: &str = include_str!("../prelude/effect/pty.cinch");
 
 /// Write the module under test beside `main_src` in a fresh scratch
 /// project (the resolution the driver documents: a source module beside

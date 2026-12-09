@@ -7,18 +7,18 @@ fn run_program(tag: &str, main_src: &str) {
     let dir = common::project(
         tag,
         &[
-            ("Data.Float.cinch", include_str!("../prelude/Data/Float.cinch")),
+            ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
             (
                 "Data.Unicode.Tables.cinch",
-                include_str!("../prelude/Data/Unicode/Tables.cinch"),
+                include_str!("../prelude/data/unicode/tables.cinch"),
             ),
             (
                 "Data.Unicode.Kernel.cinch",
-                include_str!("../prelude/Data/Unicode/Kernel.cinch"),
+                include_str!("../prelude/data/unicode/kernel.cinch"),
             ),
             (
                 "Text.Strconv.cinch",
-                include_str!("../prelude/Text/Strconv.cinch"),
+                include_str!("../prelude/text/strconv.cinch"),
             ),
             ("Main.cinch", main_src),
         ],

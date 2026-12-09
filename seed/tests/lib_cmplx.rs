@@ -52,10 +52,10 @@ fn cmplx_matches_reference() {
     let dir = common::project(
         "cmplx",
         &[
-            ("Data.Float.cinch", include_str!("../prelude/Data/Float.cinch")),
-            ("Data.Complex.cinch", include_str!("../prelude/Data/Complex.cinch")),
-            ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-            ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+            ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
+            ("Data.Complex.cinch", include_str!("../prelude/data/complex.cinch")),
+            ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
             (
                 "Main.cinch",
                 &format!(
@@ -76,7 +76,7 @@ fn cmplx_matches_reference() {
 /// Every public and private declaration in `Data.Complex` has canonical module-owned documentation.
 #[test]
 fn complex_declarations_have_canonical_documentation() {
-    common::assert_documented("Data.Complex", include_str!("../prelude/Data/Complex.cinch"));
+    common::assert_documented("Data.Complex", include_str!("../prelude/data/complex.cinch"));
 }
 
 /// Checked consumer helpers.

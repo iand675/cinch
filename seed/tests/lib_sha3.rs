@@ -10,12 +10,12 @@ use serde_json::Value;
 fn run(body: &str) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Text.Sha3", include_str!("../prelude/Text/Sha3.cinch")),
-        ("Effect.Sha3", include_str!("../prelude/Effect/Sha3.cinch")),
-        ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
-        ("Effect.Stream", include_str!("../prelude/Effect/Stream.cinch")),
-        ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+        ("Text.Sha3", include_str!("../prelude/text/sha3.cinch")),
+        ("Effect.Sha3", include_str!("../prelude/effect/sha3.cinch")),
+        ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
+        ("Effect.Stream", include_str!("../prelude/effect/stream.cinch")),
+        ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
@@ -128,8 +128,8 @@ fn sha3_streams_preserve_digests_counts_and_source_continuations() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn sha3_declarations_have_canonical_documentation() {
-    common::assert_documented("Text.Sha3", include_str!("../prelude/Text/Sha3.cinch"));
-    common::assert_documented("Effect.Sha3", include_str!("../prelude/Effect/Sha3.cinch"));
+    common::assert_documented("Text.Sha3", include_str!("../prelude/text/sha3.cinch"));
+    common::assert_documented("Effect.Sha3", include_str!("../prelude/effect/sha3.cinch"));
 }
 
 /// The Keccak-f[1600] permutation and sponge absorption kernels remain legal on 32-bit and non-x86 object targets.
@@ -152,8 +152,8 @@ fn sha3_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         for (name, text) in [
-            ("Text.Sha3", include_str!("../prelude/Text/Sha3.cinch")),
-            ("Text.Binary", include_str!("../prelude/Text/Binary.cinch")),
+            ("Text.Sha3", include_str!("../prelude/text/sha3.cinch")),
+            ("Text.Binary", include_str!("../prelude/text/binary.cinch")),
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }

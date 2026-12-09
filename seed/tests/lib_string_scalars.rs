@@ -3,7 +3,7 @@ use cinch::driver::Mode;
 use serde_json::Value;
 
 /// The source epoch owns private immutable backing and adds no base dependency.
-const STRING: &str = include_str!("../prelude/Data/String.cinch");
+const STRING: &str = include_str!("../prelude/data/string.cinch");
 /// Concrete byte/digest observations and opaque runtime construction counts.
 const HELPERS: &str = include_str!("fixtures/string-construction-consumer.cinchpart");
 /// Endpoint projections, all-scalar chunks, raw-prefix controls and owner pipelines.
@@ -106,10 +106,10 @@ fn consumer(checks: &[String]) -> String {
 fn run(checks: &[String], optimization: u8, overrides: bool, repetitions: usize) {
     let directory = tempfile::tempdir().unwrap();
     for (name, text) in [
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), text).unwrap();

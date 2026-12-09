@@ -377,7 +377,7 @@ fn cinch_cli_emits_a_closed_object_that_another_cinch_invocation_can_consume() {
     common::editable_object_fixture(&object, &provider.join("build"));
     let objects = dir.join("provider.objects.json"); configuration(&objects, &object, &manifest);
     let library = dir.join("library.source");
-    let source = format!("{}\n{}\n{}\n{}", include_str!("../prelude/Data/Array.cinch"), include_str!("../prelude/Data/Tensor.cinch"), include_str!("../prelude/Data/Columnar.cinch"), r#"module Library where
+    let source = format!("{}\n{}\n{}\n{}", include_str!("../prelude/data/array.cinch"), include_str!("../prelude/data/tensor.cinch"), include_str!("../prelude/data/columnar.cinch"), r#"module Library where
   import Data.Array
   import Data.Tensor
   import Data.Columnar

@@ -35,9 +35,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-const STORE_KV_ENGINE: &str = include_str!("../prelude/Store/Kv/Engine.cinch");
-const STORE_KV_SERVER: &str = include_str!("../prelude/Store/Kv/Server.cinch");
-const STORE_KV_SPEC: &str = include_str!("../prelude/Store/Kv/Spec.cinch");
+const STORE_KV_ENGINE: &str = include_str!("../prelude/store/kv/engine.cinch");
+const STORE_KV_SERVER: &str = include_str!("../prelude/store/kv/server.cinch");
+const STORE_KV_SPEC: &str = include_str!("../prelude/store/kv/spec.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn fresh_dir(tag: &str) -> PathBuf {

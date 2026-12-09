@@ -4,7 +4,7 @@ use cinch::driver::Mode;
 use serde_json::Value;
 
 /// Source-only operations preserve the existing embedded buffer representation.
-const BUILD: &str = include_str!("../prelude/Data/Bytes/Build.cinch");
+const BUILD: &str = include_str!("../prelude/data/bytes/build.cinch");
 /// Concrete consumers use opaque runtime counts and independent expected bytes.
 const HELPERS: &str = include_str!("fixtures/byte-build-consumer.cinchpart");
 
@@ -37,8 +37,8 @@ fn run(checks: &[String], opt_level: Option<u8>) {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("Data.Bytes.Build.cinch"), BUILD).unwrap();
     for (name, contents) in [
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
-        ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
+        ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), contents).unwrap();
     }

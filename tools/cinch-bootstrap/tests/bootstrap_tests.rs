@@ -599,7 +599,7 @@ fn test_compiler_sources_keep_main_verbatim_without_synthetic_imports() {
     assert!(!entry.contains(" as CompilerSource"));
 
     assert!(COMPILER_PRELUDE.contains(&"Data.Array"));
-    let array_src = fs::read(ctx.root.join("seed/prelude/Data/Array.cinch")).unwrap();
+    let array_src = fs::read(ctx.root.join("seed/prelude/data/array.cinch")).unwrap();
     assert_eq!(files["Data.Array.cinch"], array_src);
     let pkg = json::parse(
         &fs::read_to_string(ctx.root.join("seed/prelude/cinch-base.cinchpkg")).unwrap(),

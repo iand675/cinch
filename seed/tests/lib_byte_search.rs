@@ -6,7 +6,7 @@ use serde_json::Value;
 /// Runtime consumers compare actual public operations with independent exact offsets and counts.
 const HELPERS: &str = include_str!("fixtures/byte-search-consumer.cinchpart");
 /// The implementation is source-distributed and preserves the embedded buffer representation.
-const SEARCH: &str = include_str!("../prelude/Data/Bytes/Search.cinch");
+const SEARCH: &str = include_str!("../prelude/data/bytes/search.cinch");
 
 /// Read independently generated reference observations without requiring the SDK at test time.
 fn fixture() -> Value {

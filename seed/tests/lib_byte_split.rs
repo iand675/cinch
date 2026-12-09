@@ -4,7 +4,7 @@ use cinch::driver::Mode;
 use serde_json::Value;
 
 /// The actual source module supplies concrete state transitions and cursor storage.
-const SPLIT: &str = include_str!("../prelude/Data/Bytes/Split.cinch");
+const SPLIT: &str = include_str!("../prelude/data/bytes/split.cinch");
 /// Independent fingerprints consume every returned byte and fragment boundary.
 const HELPERS: &str = include_str!("fixtures/byte-split-consumer.cinchpart");
 
@@ -54,17 +54,17 @@ fn run_with_source(
         ("Data.Bytes.Split", split_source),
         (
             "Data.Bytes.View",
-            include_str!("../prelude/Data/Bytes/View.cinch"),
+            include_str!("../prelude/data/bytes/view.cinch"),
         ),
         (
             "Data.Bytes.Utf8",
-            include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+            include_str!("../prelude/data/bytes/utf8.cinch"),
         ),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
     ] {
         std::fs::write(directory.join(format!("{name}.cinch")), text).unwrap();
     }
@@ -361,9 +361,9 @@ fn split_call_path(ir: &str, start: &str, wanted: &str) -> Option<Vec<String>> {
 #[test]
 fn split_full_public_pipelines_compile_for_wasm_arm_and_big_endian() {
     let source = [
-        include_str!("../prelude/Data/Bytes/Word.cinch"),
-        include_str!("../prelude/Data/Bytes/Utf8.cinch"),
-        include_str!("../prelude/Data/Bytes/View.cinch"),
+        include_str!("../prelude/data/bytes/word.cinch"),
+        include_str!("../prelude/data/bytes/utf8.cinch"),
+        include_str!("../prelude/data/bytes/view.cinch"),
         SPLIT,
         include_str!("fixtures/byte-split-portable.cinch"),
     ]

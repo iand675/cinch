@@ -39,7 +39,7 @@ mod common;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const STRING_IO: &str = include_str!("../prelude/Data/StringIo.cinch");
+const STRING_IO: &str = include_str!("../prelude/data/string-io.cinch");
 
 /// Structural equality on `Bytes` (the prelude has no `Eq Bytes`
 /// instance) plus the byte constructors and the infallible seek the

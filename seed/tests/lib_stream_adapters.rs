@@ -4,10 +4,10 @@ mod common;
 
 #[test]
 fn stream_adapters_have_canonical_documentation() {
-    common::assert_documented("Effect.Tar", include_str!("../prelude/Effect/Tar.cinch"));
-    common::assert_documented("Effect.Zip", include_str!("../prelude/Effect/Zip.cinch"));
-    common::assert_documented("Effect.Json", include_str!("../prelude/Effect/Json.cinch"));
-    common::assert_documented("Effect.TextProto", include_str!("../prelude/Effect/TextProto.cinch"));
+    common::assert_documented("Effect.Tar", include_str!("../prelude/effect/tar.cinch"));
+    common::assert_documented("Effect.Zip", include_str!("../prelude/effect/zip.cinch"));
+    common::assert_documented("Effect.Json", include_str!("../prelude/effect/json.cinch"));
+    common::assert_documented("Effect.TextProto", include_str!("../prelude/effect/text-proto.cinch"));
 }
 
 #[test]
@@ -15,26 +15,26 @@ fn tar_zip_json_and_textproto_stream_adapters_work() {
     let dir = common::project(
         "stream_adapters",
         &[
-            ("Effect.Stream.cinch", include_str!("../prelude/Effect/Stream.cinch")),
-            ("Effect.Stream.Section.cinch", include_str!("../prelude/Effect/Stream/Section.cinch")),
-            ("Effect.Net.cinch", include_str!("../prelude/Effect/Net.cinch")),
-            ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-            ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-            ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-            ("Text.Adler32.cinch", include_str!("../prelude/Text/Adler32.cinch")),
-            ("Text.Crc64.cinch", include_str!("../prelude/Text/Crc64.cinch")),
-            ("Text.Checksum.cinch", include_str!("../prelude/Text/Checksum.cinch")),
-            ("Text.Flate.cinch", include_str!("../prelude/Text/Flate.cinch")),
-            ("Text.Zlib.cinch", include_str!("../prelude/Text/Zlib.cinch")),
-            ("Text.Tar.cinch", include_str!("../prelude/Text/Tar.cinch")),
-            ("Effect.Tar.cinch", include_str!("../prelude/Effect/Tar.cinch")),
-            ("Text.Zip.cinch", include_str!("../prelude/Text/Zip.cinch")),
-            ("Effect.Zip.cinch", include_str!("../prelude/Effect/Zip.cinch")),
-            ("Text.Json.Binary32.cinch", include_str!("../prelude/Text/Json/Binary32.cinch")),
-            ("Text.Json.Value.cinch", include_str!("../prelude/Text/Json/Value.cinch")),
-            ("Effect.Json.cinch", include_str!("../prelude/Effect/Json.cinch")),
-            ("Text.TextProto.cinch", include_str!("../prelude/Text/TextProto.cinch")),
-            ("Effect.TextProto.cinch", include_str!("../prelude/Effect/TextProto.cinch")),
+            ("Effect.Stream.cinch", include_str!("../prelude/effect/stream.cinch")),
+            ("Effect.Stream.Section.cinch", include_str!("../prelude/effect/stream/section.cinch")),
+            ("Effect.Net.cinch", include_str!("../prelude/effect/net.cinch")),
+            ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+            ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("Text.Adler32.cinch", include_str!("../prelude/text/adler32.cinch")),
+            ("Text.Crc64.cinch", include_str!("../prelude/text/crc64.cinch")),
+            ("Text.Checksum.cinch", include_str!("../prelude/text/checksum.cinch")),
+            ("Text.Flate.cinch", include_str!("../prelude/text/flate.cinch")),
+            ("Text.Zlib.cinch", include_str!("../prelude/text/zlib.cinch")),
+            ("Text.Tar.cinch", include_str!("../prelude/text/tar.cinch")),
+            ("Effect.Tar.cinch", include_str!("../prelude/effect/tar.cinch")),
+            ("Text.Zip.cinch", include_str!("../prelude/text/zip.cinch")),
+            ("Effect.Zip.cinch", include_str!("../prelude/effect/zip.cinch")),
+            ("Text.Json.Binary32.cinch", include_str!("../prelude/text/json/binary32.cinch")),
+            ("Text.Json.Value.cinch", include_str!("../prelude/text/json/value.cinch")),
+            ("Effect.Json.cinch", include_str!("../prelude/effect/json.cinch")),
+            ("Text.TextProto.cinch", include_str!("../prelude/text/text-proto.cinch")),
+            ("Effect.TextProto.cinch", include_str!("../prelude/effect/text-proto.cinch")),
             ("Main.cinch", MAIN_SRC),
         ],
     );

@@ -1,7 +1,7 @@
 //! Runtime networking and piped-process primitives (`seed/runtime/src/net.rs`
 //! and the piped section of `seed/runtime/src/platform.rs`), driven
 //! through the real compiler pipeline: the module under test
-//! (`prelude/Effect/Net.cinch`, joined with `Effect.Process`, whose
+//! (`prelude/effect/net.cinch`, joined with `Effect.Process`, whose
 //! `foreign import ccall` declarations bind the `cinch.runtime.net*` and
 //! `cinch.runtime.process*` units to the `cinch_net_*`/`cinch_process_*`
 //! externs) plus a `Main`, written into a fresh temp project directory
@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The module under test: the `Effect.Net` home (the socket and
 /// name-resolution capability) with its intrinsic declarations.
-const NET: &str = include_str!("../prelude/Effect/Net.cinch");
+const NET: &str = include_str!("../prelude/effect/net.cinch");
 
 fn write_project(name: &str, main_src: &str) -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);

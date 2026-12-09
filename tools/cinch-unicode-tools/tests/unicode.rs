@@ -52,13 +52,13 @@ fn bounded_pages(source:&str) {
 }
 #[test]
 fn generated_sources_are_fresh_and_every_case_page_is_shallow() {
-    let (_,db)=facts();let source=render::generated_tables(db,true).unwrap();assert_eq!(source,std::fs::read_to_string(root().join("seed/prelude/Data/Unicode/Tables.cinch")).unwrap());
+    let (_,db)=facts();let source=render::generated_tables(db,true).unwrap();assert_eq!(source,std::fs::read_to_string(root().join("seed/prelude/data/unicode/tables.cinch")).unwrap());
     assert!(!source.lines().any(|line|line.trim_start().starts_with("data ")));bounded_pages(&source);
     assert_eq!(db.manifest.to_pretty()+"\n",std::fs::read_to_string(root().join("tooling/data/unicode17-layout.json")).unwrap());
 }
 #[test]
 fn generated_catalog_is_fresh() {
-    let (data,db)=facts();assert_eq!(render::generated_names(data,&db.manifest).unwrap(),std::fs::read_to_string(root().join("seed/prelude/Data/Unicode/Names.cinch")).unwrap());
+    let (data,db)=facts();assert_eq!(render::generated_names(data,&db.manifest).unwrap(),std::fs::read_to_string(root().join("seed/prelude/data/unicode/names.cinch")).unwrap());
 }
 #[test]
 fn complete_scalar_and_pair_chunks() {

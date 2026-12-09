@@ -4,10 +4,10 @@ mod common;
 
 #[test]
 fn image_wave_declarations_have_canonical_documentation() {
-    common::assert_documented("Image.Geometry", include_str!("../prelude/Image/Geometry.cinch"));
-    common::assert_documented("Image.Decode", include_str!("../prelude/Image/Decode.cinch"));
-    common::assert_documented("Image.Png", include_str!("../prelude/Image/Png.cinch"));
-    common::assert_documented("Image.Gif", include_str!("../prelude/Image/Gif.cinch"));
+    common::assert_documented("Image.Geometry", include_str!("../prelude/image/geometry.cinch"));
+    common::assert_documented("Image.Decode", include_str!("../prelude/image/decode.cinch"));
+    common::assert_documented("Image.Png", include_str!("../prelude/image/png.cinch"));
+    common::assert_documented("Image.Gif", include_str!("../prelude/image/gif.cinch"));
 }
 
 #[test]
@@ -15,21 +15,21 @@ fn image_geometry_decode_png_meta_and_gif_quantize_work() {
     let dir = common::project(
         "image_wave",
         &[
-            ("Image.Raster.cinch", include_str!("../prelude/Image/Raster.cinch")),
-            ("Image.Geometry.cinch", include_str!("../prelude/Image/Geometry.cinch")),
-            ("Image.Png.cinch", include_str!("../prelude/Image/Png.cinch")),
-            ("Image.Gif.cinch", include_str!("../prelude/Image/Gif.cinch")),
-            ("Image.Jpeg.cinch", include_str!("../prelude/Image/Jpeg.cinch")),
-            ("Image.Decode.cinch", include_str!("../prelude/Image/Decode.cinch")),
-            ("Text.Flate.cinch", include_str!("../prelude/Text/Flate.cinch")),
-            ("Text.Zlib.cinch", include_str!("../prelude/Text/Zlib.cinch")),
-            ("Text.Lzw.cinch", include_str!("../prelude/Text/Lzw.cinch")),
-            ("Text.Checksum.cinch", include_str!("../prelude/Text/Checksum.cinch")),
-            ("Text.Adler32.cinch", include_str!("../prelude/Text/Adler32.cinch")),
-            ("Text.Crc64.cinch", include_str!("../prelude/Text/Crc64.cinch")),
-            ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
-            ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
-            ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
+            ("Image.Raster.cinch", include_str!("../prelude/image/raster.cinch")),
+            ("Image.Geometry.cinch", include_str!("../prelude/image/geometry.cinch")),
+            ("Image.Png.cinch", include_str!("../prelude/image/png.cinch")),
+            ("Image.Gif.cinch", include_str!("../prelude/image/gif.cinch")),
+            ("Image.Jpeg.cinch", include_str!("../prelude/image/jpeg.cinch")),
+            ("Image.Decode.cinch", include_str!("../prelude/image/decode.cinch")),
+            ("Text.Flate.cinch", include_str!("../prelude/text/flate.cinch")),
+            ("Text.Zlib.cinch", include_str!("../prelude/text/zlib.cinch")),
+            ("Text.Lzw.cinch", include_str!("../prelude/text/lzw.cinch")),
+            ("Text.Checksum.cinch", include_str!("../prelude/text/checksum.cinch")),
+            ("Text.Adler32.cinch", include_str!("../prelude/text/adler32.cinch")),
+            ("Text.Crc64.cinch", include_str!("../prelude/text/crc64.cinch")),
+            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+            ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
             ("Main.cinch", MAIN_SRC),
         ],
     );

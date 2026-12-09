@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// Prepare the actual public library source and one independent wide client.
 fn project() -> PathBuf {
     common::project("wide_array_followups", &[
-        ("Data.Array.cinch", include_str!("../prelude/Data/Array.cinch")),
+        ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
         ("Main.cinch", include_str!("fixtures/wide-array-dynamic.cinch")),
     ])
 }
@@ -97,7 +97,7 @@ fn boxed_wide_array_boundaries_assemble_for_wasm_arm_and_ppc() {
 #[test]
 fn wide_parallel_payloads_remain_a_named_refusal() {
     let dir = common::project("wide_parallel_refusal", &[
-        ("Data.Array.cinch", include_str!("../prelude/Data/Array.cinch")),
+        ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
         ("Main.cinch", include_str!("fixtures/wide-array-followups.cinch")),
     ]);
     let result = common::drive(Mode::EmitIr, &dir, "Main.cinch", Some(dir.join("refused.ll")));

@@ -13,19 +13,19 @@ fn run(body: &str) {
 fn run_with_optimization(body: &str, optimized_rust: bool) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Text.Base32", include_str!("../prelude/Text/Base32.cinch")),
+        ("Text.Base32", include_str!("../prelude/text/base32.cinch")),
         (
             "Effect.Base32",
-            include_str!("../prelude/Effect/Base32.cinch"),
+            include_str!("../prelude/effect/base32.cinch"),
         ),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         (
             "Effect.Stream",
-            include_str!("../prelude/Effect/Stream.cinch"),
+            include_str!("../prelude/effect/stream.cinch"),
         ),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -227,10 +227,10 @@ fn rust_base32_optimized_custom_table_and_buffer_owners_survive_tail_loops() {
 #[test]
 fn base32_all_declarations_have_canonical_documentation() {
     for (name, source) in [
-        ("Text.Base32", include_str!("../prelude/Text/Base32.cinch")),
+        ("Text.Base32", include_str!("../prelude/text/base32.cinch")),
         (
             "Effect.Base32",
-            include_str!("../prelude/Effect/Base32.cinch"),
+            include_str!("../prelude/effect/base32.cinch"),
         ),
     ] {
         let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();
@@ -275,7 +275,7 @@ fn base32_custom_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
             project.join("Text.Base32.cinch"),
-            include_str!("../prelude/Text/Base32.cinch"),
+            include_str!("../prelude/text/base32.cinch"),
         )
         .unwrap();
         std::fs::write(

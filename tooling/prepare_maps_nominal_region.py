@@ -54,10 +54,10 @@ def main() -> None:
     OUTPUT.mkdir(parents=True, exist_ok=True)
     specifications = [
         (ROOT / "build/maps-entry-candidate/sources/Data.Mutable.Map.cinch", ("MapEntry", "MutableMap"), "candidate/Data.Mutable.Map.cinch"),
-        (ROOT / "seed/prelude/Data/Mutable/HashTable.cinch", ("HashTable",), "common/Data.Mutable.HashTable.cinch"),
-        (ROOT / "seed/prelude/Data/Mutable/Var.cinch", ("Var",), "common/Data.Mutable.Var.cinch"),
-        (ROOT / "seed/prelude/Data/Mutable/Map.cinch", ("MutableMap",), "baseline/Data.Mutable.Map.cinch"),
-        (ROOT / "seed/prelude/Data/Mutable/LinkedList.cinch", ("LinkedList", "ListElement"), "baseline/Data.Mutable.LinkedList.cinch"),
+        (ROOT / "seed/prelude/data/mutable/hash-table.cinch", ("HashTable",), "common/Data.Mutable.HashTable.cinch"),
+        (ROOT / "seed/prelude/data/mutable/var.cinch", ("Var",), "common/Data.Mutable.Var.cinch"),
+        (ROOT / "seed/prelude/data/mutable/map.cinch", ("MutableMap",), "baseline/Data.Mutable.Map.cinch"),
+        (ROOT / "seed/prelude/data/mutable/linked-list.cinch", ("LinkedList", "ListElement"), "baseline/Data.Mutable.LinkedList.cinch"),
     ]
     proposals = [annotate(path, names, OUTPUT / target) for path, names, target in specifications]
     assert proposals[0]["original_sha256"] == "c839d9b0868aaddfc9914fe515eeb613ba23bd934cc07dc4fa58e44463c00078"

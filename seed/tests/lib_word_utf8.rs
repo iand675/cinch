@@ -37,12 +37,12 @@ fn swar_validation_matches_utf8_for_all_byte_values_and_block_boundaries() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("Text.Hex.cinch"),
-        include_str!("../prelude/Text/Hex.cinch"),
+        include_str!("../prelude/text/hex.cinch"),
     )
     .unwrap();
     std::fs::write(
         directory.path().join("Data.Bytes.Word.cinch"),
-        include_str!("../prelude/Data/Bytes/Word.cinch"),
+        include_str!("../prelude/data/bytes/word.cinch"),
     )
     .unwrap();
     // A line-oriented corpus is a runtime file, not compiler constant folding.
@@ -51,7 +51,7 @@ fn swar_validation_matches_utf8_for_all_byte_values_and_block_boundaries() {
     let quoted = serde_json::to_string(&corpus_path.to_string_lossy()).unwrap();
     std::fs::write(
         directory.path().join("Text.Scan.cinch"),
-        include_str!("../prelude/Text/Scan.cinch"),
+        include_str!("../prelude/text/scan.cinch"),
     )
     .unwrap();
     let source = format!(
@@ -91,7 +91,7 @@ fn bounded_word_loads_retain_ephemeral_buffers_and_release_them_afterwards() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("Data.Bytes.Word.cinch"),
-        include_str!("../prelude/Data/Bytes/Word.cinch"),
+        include_str!("../prelude/data/bytes/word.cinch"),
     )
     .unwrap();
     std::fs::write(directory.path().join("Main.cinch"), r#"module Main where

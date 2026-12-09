@@ -691,7 +691,7 @@ def build_checklist(root, cfg, previous=None):
         item('gap:function-constructor','Replay higher-kinded function instances','recheck' if arrow_receipt else 'running',
              'The structural function constructor passes all three complete development groups. The unchanged Category family and matching final Stage3 still require their own results.' if arrow_receipt else
              'The original Category.Functor source needs the partially applied (->) type constructor.',
-             'The original Category family and higher-kinded tests pass on matching Stage3.',link('compiler/evidence/current/current-structural-arrow-results.json' if arrow_receipt else 'seed/prelude/Category/Functor.cinch')),
+             'The original Category family and higher-kinded tests pass on matching Stage3.',link('compiler/evidence/current/current-structural-arrow-results.json' if arrow_receipt else 'seed/prelude/category/functor.cinch')),
         item('gap:final-audit','Complete the requirement-by-requirement final audit','pending','A green subset, source check or earlier fixed point cannot close the full goal.',
              'Every acceptance item, named artifact, invariant and complete matching suite has direct current evidence; all failures and unclassified coverage are closed.',link('design/self-hosting.md#acceptance'))]
 

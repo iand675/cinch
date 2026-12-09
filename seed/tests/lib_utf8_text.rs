@@ -7,14 +7,14 @@ use cinch::driver::Mode;
 fn run(source: &str, groups: &[&str]) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        ("Text.Utf8", include_str!("../prelude/Text/Utf8.cinch")),
+        ("Text.Utf8", include_str!("../prelude/text/utf8.cinch")),
         (
             "Data.Bytes.Utf8",
-            include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+            include_str!("../prelude/data/bytes/utf8.cinch"),
         ),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
@@ -95,7 +95,7 @@ fn utf8_text_matches_804_independent_observations_without_sdk() {
 /// Every new facade declaration has a canonical comment independent of any reference implementation.
 #[test]
 fn utf8_text_declarations_have_canonical_documentation() {
-    let source = include_str!("../prelude/Text/Utf8.cinch");
+    let source = include_str!("../prelude/text/utf8.cinch");
     let name = "Text.Utf8";
     let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();
     assert!(parsed.doc.is_some());

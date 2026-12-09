@@ -3,7 +3,7 @@ mod common;
 use cinch::driver::Mode;
 
 /// The complete module retains backing privately and holds its owner around each bounded traversal.
-const VIEW: &str = include_str!("../prelude/Data/Bytes/View.cinch");
+const VIEW: &str = include_str!("../prelude/data/bytes/view.cinch");
 /// Independent endpoint and alias observations use only the public sealed-view API.
 const HELPERS: &str = include_str!("fixtures/byte-view-ascii-run-consumer.cinchpart");
 /// A complete public consumer roots real packed and scalar code in every foreign object.
@@ -76,13 +76,13 @@ fn project(main: &str) -> tempfile::TempDir {
         ("Data.Bytes.View", VIEW),
         (
             "Data.Bytes.Word",
-            include_str!("../prelude/Data/Bytes/Word.cinch"),
+            include_str!("../prelude/data/bytes/word.cinch"),
         ),
         (
             "Data.Bytes.Utf8",
-            include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+            include_str!("../prelude/data/bytes/utf8.cinch"),
         ),
-        ("Text.Hex", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
@@ -211,8 +211,8 @@ fn reaches(ir: &str, start: &str, wanted: &str) -> bool {
 #[test]
 fn ascii_run_full_adapter_compiles_for_wasm_arm_and_big_endian() {
     let source = [
-        include_str!("../prelude/Data/Bytes/Word.cinch"),
-        include_str!("../prelude/Data/Bytes/Utf8.cinch"),
+        include_str!("../prelude/data/bytes/word.cinch"),
+        include_str!("../prelude/data/bytes/utf8.cinch"),
         VIEW,
         PORTABLE,
     ]

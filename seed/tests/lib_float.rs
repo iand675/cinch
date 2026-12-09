@@ -31,9 +31,9 @@ fn float_functions_match_reference() {
     let f: Value = serde_json::from_str(include_str!("fixtures/float-vectors.json")).unwrap();
     let rows = ROWS.iter().map(|(key, check)| format!("{check} {:?}", f[*key].as_str().unwrap())).collect::<Vec<_>>();
     let dir = common::project("float", &[
-        ("Data.Float.cinch", include_str!("../prelude/Data/Float.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+        ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
+        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
@@ -59,7 +59,7 @@ fn float_kernels_compile_for_arm_wasm_and_big_endian_targets() {
             });
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
-        std::fs::write(project.join("Data.Float.cinch"), include_str!("../prelude/Data/Float.cinch")).unwrap();
+        std::fs::write(project.join("Data.Float.cinch"), include_str!("../prelude/data/float.cinch")).unwrap();
         std::fs::write(project.join("Main.cinch"), "module Main where\n  import Data.Float\n  -- | Reach the kernels.\n  main :: Int\n  main = if flt-f64 (add-f64 (pow-f64 (sin-f64 (exp-f64 2)) (log-f64 3)) (add-f64 (mod-f64 7 (atan2-f64 1 2)) (add-f64 (tanh-f64 (cbrt-f64 5)) (add-f64 (gamma-f64 4) (add-f64 (jn-f64 3 2) (fma-f64 1 2 3)))))) 0 then 1 else 0\n").unwrap();
         let ir_path = project.join("program.ll");
         let source_project = project.clone();
@@ -89,7 +89,7 @@ fn float_kernels_compile_for_arm_wasm_and_big_endian_targets() {
 /// Every public and private declaration has canonical module-owned documentation.
 #[test]
 fn float_declarations_have_canonical_documentation() {
-    common::assert_documented("Data.Float", include_str!("../prelude/Data/Float.cinch"));
+    common::assert_documented("Data.Float", include_str!("../prelude/data/float.cinch"));
 }
 
 /// Checked consumer helpers.

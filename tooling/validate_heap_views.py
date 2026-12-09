@@ -14,12 +14,12 @@ from generate_heap_view_cases import consumer
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = {
-    "Text.Hex": ROOT / "seed/prelude/Text/Hex.cinch",
-    "Data.Bytes.Word": ROOT / "seed/prelude/Data/Bytes/Word.cinch",
-    "Data.Mutable.Vec": ROOT / "seed/prelude/Data/Mutable/Vec.cinch",
-    "Data.Mutable.Var": ROOT / "seed/prelude/Data/Mutable/Var.cinch",
-    "Data.Mutable.Heap": ROOT / "seed/prelude/Data/Mutable/Heap.cinch",
-    "Data.Mutable.HeapView": ROOT / "seed/prelude/Data/Mutable/HeapView.cinch",
+    "Text.Hex": ROOT / "seed/prelude/text/hex.cinch",
+    "Data.Bytes.Word": ROOT / "seed/prelude/data/bytes/word.cinch",
+    "Data.Mutable.Vec": ROOT / "seed/prelude/data/mutable/vec.cinch",
+    "Data.Mutable.Var": ROOT / "seed/prelude/data/mutable/var.cinch",
+    "Data.Mutable.Heap": ROOT / "seed/prelude/data/mutable/heap.cinch",
+    "Data.Mutable.HeapView": ROOT / "seed/prelude/data/mutable/heap-view.cinch",
 }
 
 

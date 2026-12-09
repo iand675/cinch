@@ -105,7 +105,7 @@ fn net_tls_fast_modules_registered_in_stdlib_package_manifest() {
 #[test]
 fn formal_model_m6_tls13_machine_verifies_uncapped_zero_violations() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let spec_path = manifest_dir.join("prelude/Net/Tls/Fast/Spec.cinch");
+    let spec_path = manifest_dir.join("prelude/net/tls/fast/spec.cinch");
     let spec_str = spec_path.to_string_lossy().into_owned();
     let cinch_bin = env!("CARGO_BIN_EXE_cinch");
 

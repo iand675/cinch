@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const ENGINE_RUNTIME: &str = include_str!("../prelude/Engine/Runtime.cinch");
+const ENGINE_RUNTIME: &str = include_str!("../prelude/engine/runtime.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn fresh_dir(tag: &str) -> PathBuf {

@@ -35,9 +35,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-const STORE_WAL_FORMAT: &str = include_str!("../prelude/Store/Wal/Format.cinch");
-const STORE_WAL_ENGINE: &str = include_str!("../prelude/Store/Wal/Engine.cinch");
-const STORE_WAL_SPEC: &str = include_str!("../prelude/Store/Wal/Spec.cinch");
+const STORE_WAL_FORMAT: &str = include_str!("../prelude/store/wal/format.cinch");
+const STORE_WAL_ENGINE: &str = include_str!("../prelude/store/wal/engine.cinch");
+const STORE_WAL_SPEC: &str = include_str!("../prelude/store/wal/spec.cinch");
 const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
 
 fn fresh_dir(tag: &str) -> PathBuf {
