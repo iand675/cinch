@@ -1,0 +1,1781 @@
+-- Representational instances (`Represent t c`): ADT subclassing for
+-- Cinch's self-hosted compiler.
+--
+-- Mirrors `seed/src/check_represent.rs` with full 3-tier lowering and
+-- mandatory `justify` verification:
+--   1. Pre-elaboration (`prepare-represent-decls`): validates `Represent`
+--      heads, checks `implicit` coherence, enforces mandatory builders,
+--      `view`, and `justify` clauses, and synthesizes `<inst>_view` ADT,
+--      builders, shallow `view`, `specialize` fast paths, and runtime
+--      helpers (`_proxy_step`, `_inject`, `_from_carrier`) as genuine
+--      declarations checked by `cinch/infer`.
+--   2. Justification checking (`verify-represent-justifications`): verifies
+--      every builder section (`justify <Ctor>`), `view` round-trip
+--      (`justify view`), and `specialize ... justify ...` clause via
+--      beta-iota reduction (`refl`) or cited signature laws (`Sig.law`),
+--      recording cited laws for `assumptions.declared`.
+--   3. Core lowering (`lower-represent-program`): emits inline ViewProxy
+--      primitives in `_from_carrier` and `_inject`, lowers Tier 1
+--      (monomorphic / scoped constructors, `case`, `specialize`), Tier 2
+--      (demand-driven polymorphic specialization with 0 ADT nodes), and
+--      Tier 3 (O(1) lazy 1-step ViewProxy at opaque/Rank-2 boundaries),
+--      recording fired fast paths for `specialization.sites`.
+
+import cinch/ast
+import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CDischarge, CErasedApply, CForget, CGuard, CIf, CLambda, CLet, CLocal, CMethod, CPAs, CPChar, CPConstructor, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRefine, CRefineProof, CRequire, CTuple, CUse, CWith, CorePattern, CoreTerm, core-type, map-evidences, map-givens)
+import cinch/core/ops (CoreClause, CoreDefinition, map-pattern-types, map-term-types)
+import cinch/type/syntax (KType, Quant, UApp, UArg, UCon, UError, UForall, UFun, UFunEff, UPi, UProofFun, UQual, URigid, USigma, UTuple, UType, UUsageArrow, UVia, map-uquals, mapped)
+import cinch/type/pretty (repr-type-key)
+import cinch/type/subst (substitute-rigid-types)
+import cinch/type (Scheme, map-requirements, map-scheme-types, qualified, scheme-body, scheme-params, scheme-requirements, strip-via, substitute-bound)
+import cinch/nominal (interface-global, qualify-resolved, resolved-text, decode-identity, global-data-core-list)
+import cinch/parse/type (parse-scheme)
+import cinch/report (Diagnostic)
+import cinch/document
+import text/lex (Span)
+import text/parse (ParseOutcome, Parsed, Failed)
+import text/scan (string-starts-with, string-ends-with, string-drop, string-take, string-index-of)
+import text/show (nat-to-string)
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import data/list (map, reverse)
+import data/machine (max-bound-u64, wrapping-i64-to-u64, wrapping-add-u64)
+import data/nat (checked-nat-to-i64)
+import data/string (string-to-bytes, string-length)
+import algebra/semigroup
+
+export ReprCtorSpec, ReprJustifySpec, ReprSpecializeSpec, ReprSpec
+export is-represent-instance-decl, prepare-represent-decls
+export verify-represent-justifications, lower-represent-program
+export readable-symbol-name, repr-spec-implicit-pairs
+
+-- ------------------------------------------------------------------ specs
+
+data ReprCtorSpec = {
+  ctor-short: String,
+  ctor-orig-id: String,
+  ctor-tag: Nat,
+  ctor-orig-fields: List TypeExpr,
+  ctor-carrier-fields: List TypeExpr,
+  ctor-rec-flags: List Bool,
+  ctor-builder-id: String,
+  ctor-view-id: String,
+  ctor-builder-pats: List Pat,
+  ctor-builder-rhs: Expr,
+
+}
+data ReprJustifySpec = {
+  j-span: Span,
+  j-target: String,
+  j-pats: List Pat,
+  j-proof: Expr,
+
+}
+data ReprSpecializeSpec = {
+  spec-span: Span,
+  spec-target-id: String,
+  spec-fast-id: String,
+  spec-pats: List Pat,
+  spec-rhs: Expr,
+  spec-justify: Expr,
+
+}
+data ReprSpec = {
+  repr-span: Span,
+  repr-id: String,
+  repr-implicit: Bool,
+  repr-target-ast: TypeExpr,
+  repr-target-head: String,
+  repr-target-args: List TypeExpr,
+  repr-target-key: String,
+  repr-carrier-ast: TypeExpr,
+  repr-view-adt-id: String,
+  repr-view-fn-id: String,
+  repr-proxy-step-id: String,
+  repr-inject-id: String,
+  repr-from-carrier-id: String,
+  repr-materialize-id: String,
+  repr-view-param: String,
+  repr-view-body: Expr,
+  repr-ctors: List ReprCtorSpec,
+  repr-justifies: List ReprJustifySpec,
+  repr-specializes: List ReprSpecializeSpec,
+
+}
+-- -------------------------------------------------------- general helpers
+
+zero-sp: Span
+zero-sp = Span 0 0 1 1
+
+repr-err: Span -> String -> Diagnostic
+repr-err sp msg = Diagnostic "bootstrap.represent" sp msg
+
+field: String -> Json -> Json
+field name doc = case doc of
+  JObj k v rest -> if k == name then v else field name rest
+  other -> JNull
+
+repr-nat-to-u64: Nat -> U64
+repr-nat-to-u64 n = case checked-nat-to-i64 n of
+  Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+  None -> max-bound-u64
+
+short-of: String -> String
+short-of s = short-of-loop s
+
+short-of-loop: String -> String
+short-of-loop s = case string-index-of "." s of
+  Some idx -> short-of-loop (string-drop (wrapping-add-u64 idx 1) s)
+  None -> s
+
+-- Decode internal `m.<mod>.<name>` or `i.<full>` into readable `Mod.name`.
+readable-symbol-name: String -> String
+readable-symbol-name s =
+  if string-starts-with "i." s then
+    case decode-identity (unpack (string-drop 2 s)) of
+      Some (decoded, _) -> decoded
+      None -> s
+  else if string-starts-with "m." s then
+    case decode-identity (unpack (string-drop 2 s)) of
+      Some (owner, dot : rest) | char-code dot == 46 ->
+        (case decode-identity rest of
+          Some (member, _) -> owner <> "." <> member
+          None -> owner)
+      other -> s
+  else s
+
+owner-module-of: String -> String
+owner-module-of s =
+  if string-starts-with "m." s then
+    case decode-identity (unpack (string-drop 2 s)) of
+      Some (owner, _) -> owner
+      None -> "Main"
+  else if string-starts-with "i." s then
+    let full = readable-symbol-name s in
+    strip-last-segment full ""
+  else "Main"
+
+strip-last-segment: String -> String -> String
+strip-last-segment rem acc = case string-index-of "." rem of
+  Some idx ->
+    let head = string-take idx rem in
+    let next = if string-length acc == 0 then head else acc <> "." <> head in
+    strip-last-segment (string-drop (wrapping-add-u64 idx 1) rem) next
+  None -> if string-length acc == 0 then rem else acc
+
+-- Synthetic internal symbol names: avoid raw `$` so `decode-identity`
+-- stays lossless, while keeping `$proxy_step` suffix for `cinch/borrow`
+-- (Wait: `cinch/borrow` checks `string-ends-with "$proxy_step"` and
+-- RuntimeIr only prints symbols quoted, never decoding them back to AST).
+mk-repr-sym: String -> String -> String
+mk-repr-sym inst suffix = inst <> suffix
+
+-- Canonical type key for AST types matching `cinch/type.repr-type-key`.
+repr-ast-type-key: TypeExpr -> String
+repr-ast-type-key ty = case ty of
+  TVia _ inner _ -> repr-ast-type-key inner
+  TName _ name -> name
+  TApp _ head args -> repr-ast-app-key (repr-ast-type-key head) (type-args-of args)
+  other -> ""
+
+repr-ast-app-key: String -> List TypeExpr -> String
+repr-ast-app-key acc args = case args of
+  [] -> acc
+  a : rest -> repr-ast-app-key ("(" <> acc <> " " <> repr-ast-type-key a <> ")") rest
+
+is-represent-instance-decl: Decl -> Bool
+is-represent-instance-decl d = case d of
+  DInstance _ _ _ _ head _ -> is-repr-head head
+  other -> False
+
+is-repr-head: TypeExpr -> Bool
+is-repr-head ty = case ty of
+  TForall _ _ body -> is-repr-head body
+  TUsing _ _ body -> is-repr-head body
+  TApp _ (TName _ name) _ -> name == "b.Represent" || name == "Represent"
+  other -> False
+
+extract-repr-head: TypeExpr -> Option (TypeExpr, TypeExpr)
+extract-repr-head ty = case ty of
+  TForall _ _ body -> extract-repr-head body
+  TUsing _ _ body -> extract-repr-head body
+  TApp _ (TName _ name) args | name == "b.Represent" || name == "Represent" ->
+    case type-args-of args of
+      [t, c] -> Some (t, c)
+      other -> None
+  other -> None
+
+split-type-head: TypeExpr -> Option (String, List TypeExpr)
+split-type-head ty = case ty of
+  TVia _ inner _ -> split-type-head inner
+  TName _ name -> Some (name, [])
+  TApp _ (TName _ name) args -> Some (name, type-args-of args)
+  TApp _ inner args -> case split-type-head inner of
+    Some (h, earlier) -> Some (h, earlier <> type-args-of args)
+    None -> None
+  other -> None
+
+-- Substitute type parameters in a `TypeExpr`.
+subst-type-ast: List (String, TypeExpr) -> TypeExpr -> TypeExpr
+subst-type-ast env ty = case ty of
+  TName sp name -> case lookup-pair name env of
+    Some rep -> rep
+    None -> ty
+  TApp sp h args -> TApp sp (subst-type-ast env h) (type-arg-spine sp (map (subst-type-ast env) (type-args-of args)))
+  TFun sp a b -> TFun sp (subst-type-ast env a) (subst-type-ast env b)
+  TFunEff sp a row b -> TFunEff sp (subst-type-ast env a) (subst-type-ast env row) (subst-type-ast env b)
+  TUsageArrow sp u a -> TUsageArrow sp u (subst-type-ast env a)
+  TTuple sp xs -> TTuple sp (type-arg-spine sp (map (subst-type-ast env) (type-args-of xs)))
+  TList sp x -> TList sp (subst-type-ast env x)
+  TVia sp b inst -> TVia sp (subst-type-ast env b) inst
+  TForall sp qs body -> TForall sp qs (subst-type-ast env body)
+  TUsing sp bs body -> TUsing sp bs (subst-type-ast env body)
+  other -> ty
+
+lookup-pair: forall a. String -> List (String, a) -> Option a
+lookup-pair k xs = case xs of
+  [] -> None
+  (a, b) : rest -> if a == k then Some b else lookup-pair k rest
+
+zip-param-args: List String -> List TypeExpr -> List (String, TypeExpr)
+zip-param-args ps args = case (ps, args) of
+  (p : ps-rest, a : args-rest) -> (p, a) : (zip-param-args ps-rest args-rest)
+  other -> []
+
+peel-ctor-fields: TypeExpr -> List TypeExpr
+peel-ctor-fields ty = case ty of
+  TForall _ _ body -> peel-ctor-fields body
+  TUsing _ _ body -> peel-ctor-fields body
+  TFun _ a b -> a : (peel-ctor-fields b)
+  TFunEff _ a _ b -> a : (peel-ctor-fields b)
+  TUsageArrow _ _ inner -> peel-ctor-fields inner
+  other -> []
+
+-- Extract parameter names + constructors `(short, orig-id, tag, fields-with-params)`
+-- for a local `DData`, an imported `DExternal "type"`, or an entry in `DInterface`.
+find-adt-info: String -> List Decl -> Option (List String, List (String, String, Nat, List TypeExpr))
+find-adt-info head ds = case ds of
+  [] -> None
+  (DData _ name params ctors) : rest | name == head ->
+    Some (map (\p -> (p: TypeParam).name) params, extract-local-ctors ctors 0)
+  (DExternal _ name "type" _ metadata) : rest | name == head ->
+    extract-meta-adt metadata
+  (DInterface _ _ _ doc) : rest ->
+    case find-iface-adt head (field "types" (field "exports" doc)) of
+      Some found -> Some found
+      None -> find-adt-info head rest
+  other : rest -> find-adt-info head rest
+
+extract-local-ctors: List (String, TypeExpr) -> Nat -> List (String, String, Nat, List TypeExpr)
+extract-local-ctors ctors idx = case ctors of
+  [] -> []
+  (cid, cty) : rest ->
+    let short = short-of (readable-symbol-name cid) in
+    (short, cid, idx, peel-ctor-fields cty) : (extract-local-ctors rest (idx + 1))
+
+find-iface-adt: String -> Json -> Option (List String, List (String, String, Nat, List TypeExpr))
+find-iface-adt head rows = case rows of
+  JArr row rest -> case field "identity" row of
+    JStr ident | interface-global ident == head -> extract-meta-adt row
+    other -> find-iface-adt head rest
+  other -> None
+
+extract-meta-adt: Json -> Option (List String, List (String, String, Nat, List TypeExpr))
+extract-meta-adt metadata =
+  let params = extract-meta-params (field "parameters" metadata) in
+  case extract-meta-ctors (field "ctors" metadata) 0 of
+    [] -> None
+    ctors -> Some (params, ctors)
+
+extract-meta-params: Json -> List String
+extract-meta-params rows = case rows of
+  JArr row rest -> case row of
+    JStr s -> s : (extract-meta-params rest)
+    JObj _ _ _ -> (case field "name" row of JStr s -> s : (extract-meta-params rest); other -> extract-meta-params rest)
+    other -> extract-meta-params rest
+  other -> []
+
+extract-meta-ctors: Json -> Nat -> List (String, String, Nat, List TypeExpr)
+extract-meta-ctors rows idx = case rows of
+  JArr row rest ->
+    case (field "symbol" row, resolved-text row) of
+      (JStr sym, Some text) ->
+        let short = case field "name" row of JStr s -> s; other -> short-of sym in
+        let cid = interface-global sym in
+        let fields = case parse-scheme short (string-to-bytes text) of
+              Parsed ty [] -> (case qualify-resolved row ty of (qty, _) -> peel-ctor-fields qty)
+              other -> [] in
+        (short, cid, idx, fields) : (extract-meta-ctors rest (idx + 1))
+      other -> extract-meta-ctors rest (idx + 1)
+  other -> []
+
+-- Replace occurrences of target type in a constructor field with carrier type.
+subst-target-with-carrier: String -> TypeExpr -> TypeExpr -> (TypeExpr, Bool)
+subst-target-with-carrier target-key carrier-ast field-ast =
+  if repr-ast-type-key field-ast == target-key then (carrier-ast, True)
+  else (field-ast, False)
+
+build-fun-type: Span -> List TypeExpr -> TypeExpr -> TypeExpr
+build-fun-type sp args ret = case args of
+  [] -> ret
+  a : rest -> TFun sp a (build-fun-type sp rest ret)
+
+-- -------------------------------------------------- Phase R1: prepare decls
+
+collect-builders: List Decl -> List (Span, String, List Pat, Expr)
+collect-builders ms = case ms of
+  [] -> []
+  (DReprBuilder sp c ps rhs) : rest -> (sp, c, ps, rhs) : (collect-builders rest)
+  _ : rest -> collect-builders rest
+
+collect-justifies: List Decl -> List ReprJustifySpec
+collect-justifies ms = case ms of
+  [] -> []
+  (DReprJustify sp tgt ps pf) : rest -> (ReprJustifySpec sp tgt ps pf) : (collect-justifies rest)
+  _ : rest -> collect-justifies rest
+
+collect-specializes: List Decl -> List (Span, String, List Pat, Expr, Option Expr)
+collect-specializes ms = case ms of
+  [] -> []
+  (DReprSpecialize sp tgt ps rhs jopt) : rest -> (sp, tgt, ps, rhs, jopt) : (collect-specializes rest)
+  _ : rest -> collect-specializes rest
+
+find-view-fn: List Decl -> Option (Span, List Pat, Expr)
+find-view-fn ms = case ms of
+  [] -> None
+  (DFun sp name ((pats, body) : _)) : rest | name == "view" -> Some (sp, pats, body)
+  _ : rest -> find-view-fn rest
+
+find-builder: String -> List (Span, String, List Pat, Expr) -> Option (Span, List Pat, Expr)
+find-builder ctor bs = case bs of
+  [] -> None
+  (sp, c, ps, rhs) : rest -> if c == ctor then Some (sp, ps, rhs) else find-builder ctor rest
+
+find-justify: String -> List ReprJustifySpec -> Option ReprJustifySpec
+find-justify tgt js = case js of
+  [] -> None
+  j : rest -> if j.j-target == tgt then Some j else find-justify tgt rest
+
+pat-var-name: Pat -> Option String
+pat-var-name p = case p of
+  PVar _ n -> Some n
+  PWild _ -> Some "_"
+  other -> None
+
+pat-var-names: List Pat -> Option (List String)
+pat-var-names ps = case ps of
+  [] -> Some []
+  p : rest -> case (pat-var-name p, pat-var-names rest) of
+    (Some n, Some ns) -> Some (n : ns)
+    other -> None
+
+-- Rewrite references to target ADT constructors inside the `view` body
+-- into the synthesized `<inst>_view_<ctor>` constructors.
+rewrite-view-expr: List ReprCtorSpec -> Expr -> Expr
+rewrite-view-expr ctors e = case e of
+  ECon sp name args ->
+    let mapped-args = expr-spine sp (map (rewrite-view-expr ctors) (exprs-of args)) in
+    case find-ctor-by-orig name ctors of
+      Some c -> ECon sp (c.ctor-view-id) mapped-args
+      None -> ECon sp name mapped-args
+  EFamilyCon sp fallback alt args ->
+    let mapped-args = expr-spine sp (map (rewrite-view-expr ctors) (exprs-of args)) in
+    case find-ctor-by-orig fallback ctors of
+      Some c -> ECon sp (c.ctor-view-id) mapped-args
+      None -> EFamilyCon sp fallback alt mapped-args
+  EVar sp name ->
+    case find-ctor-by-orig name ctors of
+      Some c -> ECon sp (c.ctor-view-id) (EArgsEnd sp)
+      None -> e
+  EApp sp f a -> EApp sp (rewrite-view-expr ctors f) (rewrite-view-expr ctors a)
+  EBin sp op l r -> EBin sp op (rewrite-view-expr ctors l) (rewrite-view-expr ctors r)
+  ENeg sp x -> ENeg sp (rewrite-view-expr ctors x)
+  ELam sp ps body -> ELam sp ps (rewrite-view-expr ctors body)
+  ELet sp bs body -> ELet sp (rewrite-view-bindings ctors bs) (rewrite-view-expr ctors body)
+  ELetScope sp body -> ELetScope sp (rewrite-view-expr ctors body)
+  EIf sp c t f -> EIf sp (rewrite-view-expr ctors c) (rewrite-view-expr ctors t) (rewrite-view-expr ctors f)
+  ECase sp scrut alts -> ECase sp (rewrite-view-expr ctors scrut) (rewrite-view-alts ctors alts)
+  EGuarded sp g b -> EGuarded sp (rewrite-view-expr ctors g) (rewrite-view-expr ctors b)
+  EAnn sp x t -> EAnn sp (rewrite-view-expr ctors x) t
+  ETuple sp xs -> ETuple sp (expr-spine sp (map (rewrite-view-expr ctors) (exprs-of xs)))
+  other -> e
+
+rewrite-view-bindings: List ReprCtorSpec -> Expr -> Expr
+rewrite-view-bindings ctors bs = case bs of
+  EBinding sp n rhs rest -> EBinding sp n (rewrite-view-expr ctors rhs) (rewrite-view-bindings ctors rest)
+  other -> bs
+
+rewrite-view-alts: List ReprCtorSpec -> Expr -> Expr
+rewrite-view-alts ctors alts = case alts of
+  EAlt sp pat body rest -> EAlt sp pat (rewrite-view-expr ctors body) (rewrite-view-alts ctors rest)
+  other -> alts
+
+find-ctor-by-orig: String -> List ReprCtorSpec -> Option ReprCtorSpec
+find-ctor-by-orig name ctors = case ctors of
+  [] -> None
+  c : rest -> if c.ctor-orig-id == name || c.ctor-short == name then Some c else find-ctor-by-orig name rest
+
+-- Build `DFun` bodies for `_proxy_step`, `_from_carrier`, and `_inject`.
+make-step-alts: Span -> String -> List ReprCtorSpec -> Expr
+make-step-alts sp from-id ctors = case ctors of
+  [] -> EAltsEnd sp
+  c : rest ->
+    let (pats, args) = make-step-fields sp from-id (c.ctor-rec-flags) 0 in
+    let pat = PCon sp (c.ctor-view-id) (pat-spine sp pats) in
+    let body = apply-exprs sp (ECon sp (c.ctor-orig-id) (EArgsEnd sp)) args in
+    EAlt sp pat body (make-step-alts sp from-id rest)
+
+make-step-fields: Span -> String -> List Bool -> Nat -> (List Pat, List Expr)
+make-step-fields sp from-id flags idx = case flags of
+  [] -> ([], [])
+  is-rec : rest ->
+    let vname = "f_" <> nat-to-string idx in
+    let p = PVar sp vname in
+    let arg = if is-rec then EApp sp (EVar sp from-id) (EVar sp vname) else EVar sp vname in
+    case make-step-fields sp from-id rest (idx + 1) of
+      (ps, args) -> (p : ps, arg : args)
+
+make-inject-alts: Span -> String -> List ReprCtorSpec -> Expr
+make-inject-alts sp inj-id ctors = case ctors of
+  [] -> EAltsEnd sp
+  c : rest ->
+    let (pats, args) = make-step-fields sp inj-id (c.ctor-rec-flags) 0 in
+    let pat = PCon sp (c.ctor-orig-id) (pat-spine sp pats) in
+    let body = apply-exprs sp (EVar sp (c.ctor-builder-id)) args in
+    EAlt sp pat body (make-inject-alts sp inj-id rest)
+
+apply-exprs: Span -> Expr -> List Expr -> Expr
+apply-exprs sp head args = case args of
+  [] -> head
+  a : rest -> apply-exprs sp (EApp sp head a) rest
+
+-- Main entry for Phase R1: transform `Represent` instances in `ds`.
+prepare-represent-decls: List Decl -> (List Decl, List ReprSpec, List Diagnostic)
+prepare-represent-decls ds = prepare-repr-loop ds ds [] [] [] []
+
+prepare-repr-loop: List Decl -> List Decl -> List (String, String) -> List Decl -> List ReprSpec -> List Diagnostic -> (List Decl, List ReprSpec, List Diagnostic)
+prepare-repr-loop all rem seen-impls out-ds specs errs = case rem of
+  [] -> (reverse out-ds, reverse specs, errs)
+  d : rest ->
+    if not (is-represent-instance-decl d) then
+      prepare-repr-loop all rest seen-impls (d : out-ds) specs errs
+    else case d of
+      DInstance sp is-impl inst-id params head members ->
+        case prepare-one-represent all seen-impls sp is-impl inst-id head (decls-of members) of
+          (synth-ds, spec-opt, next-impls, new-errs) ->
+            let next-specs = case spec-opt of Some s -> s : specs; None -> specs in
+            prepare-repr-loop all rest next-impls (reverse synth-ds <> out-ds) next-specs (errs <> new-errs)
+      other -> prepare-repr-loop all rest seen-impls (d : out-ds) specs errs
+
+prepare-one-represent: List Decl -> List (String, String) -> Span -> Bool -> String -> TypeExpr -> List Decl -> (List Decl, Option ReprSpec, List (String, String), List Diagnostic)
+prepare-one-represent all seen-impls sp is-impl inst-id head members =
+  case extract-repr-head head of
+    None -> ([], None, seen-impls, [repr-err sp ("`Represent` instance `" <> readable-symbol-name inst-id <> "` must have form `Represent Target Carrier`")])
+    Some (target-ast, carrier-ast) ->
+      let target-key = repr-ast-type-key target-ast in
+      let coh-errs =
+            if is-impl then
+              case lookup-pair target-key seen-impls of
+                Some existing -> [repr-err sp ("overlapping implicit `Represent` instance for `" <> readable-symbol-name target-key <> "`: `" <> readable-symbol-name inst-id <> "` conflicts with `" <> readable-symbol-name existing <> "`")]
+                None -> []
+            else [] in
+      let next-impls = if is-impl then (target-key, inst-id) : seen-impls else seen-impls in
+      case split-type-head target-ast of
+        None -> ([], None, next-impls, coh-errs <> [repr-err sp "Represent target must be a nominal data type"])
+        Some (target-head, target-args) ->
+          case find-adt-info target-head all of
+            None -> ([], None, next-impls, coh-errs <> [repr-err sp ("Represent target `" <> readable-symbol-name target-head <> "` is not a known data type")])
+            Some (adt-params, raw-ctors) ->
+              let param-env = zip-param-args adt-params target-args in
+              let builders = collect-builders members in
+              let justifies = collect-justifies members in
+              let raw-specs = collect-specializes members in
+              let view-adt-id = mk-repr-sym inst-id "_repr_view_t" in
+              let view-fn-id = mk-repr-sym inst-id "_repr_view" in
+              let proxy-step-id = mk-repr-sym inst-id "_repr_proxy_step" in
+              let inject-id = mk-repr-sym inst-id "_repr_inject" in
+              let from-id = mk-repr-sym inst-id "_repr_from" in
+              let mat-id = mk-repr-sym inst-id "_repr_materialize" in
+              let (ctors, ctor-errs) = build-ctor-specs sp inst-id target-key carrier-ast param-env raw-ctors builders justifies in
+              let (view-param, view-body, view-errs) = check-view-clause sp inst-id members justifies in
+              let (specs, spec-errs) = check-specialize-clauses sp inst-id raw-specs 0 in
+              let all-errs = coh-errs <> ctor-errs <> view-errs <> spec-errs in
+              case all-errs of
+                _ : _ -> ([], None, next-impls, all-errs)
+                [] ->
+                  let rspec = ReprSpec sp inst-id is-impl target-ast target-head target-args target-key carrier-ast view-adt-id view-fn-id proxy-step-id inject-id from-id mat-id view-param view-body ctors justifies specs in
+                  let synth = synthesize-repr-decls rspec in
+                  (synth, Some rspec, next-impls, [])
+
+extract-rec-flags: List (TypeExpr, Bool) -> List Bool
+extract-rec-flags xs = case xs of
+  [] -> []
+  (_, r) : rest -> r : (extract-rec-flags rest)
+
+build-ctor-specs: Span -> String -> String -> TypeExpr -> List (String, TypeExpr) -> List (String, String, Nat, List TypeExpr) -> List (Span, String, List Pat, Expr) -> List ReprJustifySpec -> (List ReprCtorSpec, List Diagnostic)
+build-ctor-specs sp inst-id target-key carrier-ast param-env raw-ctors builders justifies = case raw-ctors of
+  [] -> ([], [])
+  (short, orig-id, tag, raw-fields) : rest ->
+    let orig-fields = map (subst-type-ast param-env) raw-fields in
+    let mapped = map (subst-target-with-carrier target-key carrier-ast) orig-fields in
+    let carrier-fields = map (\p -> case p of (t, _) -> t) mapped in
+    let rec-flags = extract-rec-flags mapped in
+    let builder-id = mk-repr-sym inst-id ("_repr_ctor_" <> short) in
+    let view-id = mk-repr-sym inst-id ("_repr_v_" <> short) in
+    let j-errs = case find-justify short justifies of
+          Some _ -> []
+          None -> [repr-err sp ("`Represent` instance `" <> readable-symbol-name inst-id <> "` is missing mandatory `justify " <> short <> "` clause")] in
+    case find-builder short builders of
+      None ->
+        let (more, merrs) = build-ctor-specs sp inst-id target-key carrier-ast param-env rest builders justifies in
+        (more, (repr-err sp ("`Represent` instance `" <> readable-symbol-name inst-id <> "` is missing builder for constructor `" <> short <> "`")) : (j-errs <> merrs))
+      Some (bsp, bpats, brhs) ->
+        let arity-errs = if list-length bpats == list-length orig-fields then []
+              else [repr-err bsp ("constructor `" <> short <> "` expects " <> nat-to-string (list-length orig-fields) <> " argument(s), got " <> nat-to-string (list-length bpats))] in
+        let cspec = ReprCtorSpec short orig-id tag orig-fields carrier-fields rec-flags builder-id view-id bpats brhs in
+        let (more, merrs) = build-ctor-specs sp inst-id target-key carrier-ast param-env rest builders justifies in
+        (cspec : more, arity-errs <> j-errs <> merrs)
+
+check-view-clause: Span -> String -> List Decl -> List ReprJustifySpec -> (String, Expr, List Diagnostic)
+check-view-clause sp inst-id members justifies =
+  let vj-errs = case find-justify "view" justifies of
+        Some _ -> []
+        None -> [repr-err sp ("`Represent` instance `" <> readable-symbol-name inst-id <> "` is missing mandatory `justify view` round-trip clause")] in
+  case find-view-fn members of
+    None -> ("x", EUnit sp, (repr-err sp ("`Represent` instance `" <> readable-symbol-name inst-id <> "` is missing `view` clause")) : vj-errs)
+    Some (vsp, vpats, vbody) -> case vpats of
+      [PVar _ pname] -> (pname, vbody, vj-errs)
+      [PWild _] -> ("_v", vbody, vj-errs)
+      other -> ("x", vbody, (repr-err vsp ("`view` in `Represent` instance expects 1 variable pattern")) : vj-errs)
+
+check-specialize-clauses: Span -> String -> List (Span, String, List Pat, Expr, Option Expr) -> Nat -> (List ReprSpecializeSpec, List Diagnostic)
+check-specialize-clauses sp inst-id specs idx = case specs of
+  [] -> ([], [])
+  (ssp, tgt, pats, rhs, jopt) : rest ->
+    let fast-id = case (pats, rhs) of
+          ([], EVar _ fname) -> fname
+          other -> mk-repr-sym inst-id ("_repr_spec_" <> nat-to-string idx) in
+    let (more, merrs) = check-specialize-clauses sp inst-id rest (idx + 1) in
+    case jopt of
+      None -> (more, (repr-err ssp ("`specialize " <> readable-symbol-name tgt <> "` in `Represent` instance `" <> readable-symbol-name inst-id <> "` requires a `justify` clause")) : merrs)
+      Some pf -> ((ReprSpecializeSpec ssp tgt fast-id pats rhs pf) : more, merrs)
+
+synthesize-repr-decls: ReprSpec -> List Decl
+synthesize-repr-decls rspec =
+  let sp = rspec.repr-span in
+  let view-adt-ty = TName sp (rspec.repr-view-adt-id) in
+  let view-ctors = map (\c -> (c.ctor-view-id, build-fun-type sp (c.ctor-carrier-fields) view-adt-ty)) (rspec.repr-ctors) in
+  let view-data = DData sp (rspec.repr-view-adt-id) [] view-ctors in
+  let builder-decls = synthesize-builders sp (rspec.repr-carrier-ast) (rspec.repr-ctors) in
+  let view-sig = DSig sp (rspec.repr-view-fn-id) (TFun sp (rspec.repr-carrier-ast) view-adt-ty) in
+  let view-fun = DFun sp (rspec.repr-view-fn-id) [([PVar sp (rspec.repr-view-param)], rewrite-view-expr (rspec.repr-ctors) (rspec.repr-view-body))] in
+  let spec-decls = synthesize-specializes (rspec.repr-specializes) in
+  let step-sig = DSig sp (rspec.repr-proxy-step-id) (TFun sp (rspec.repr-carrier-ast) (rspec.repr-target-ast)) in
+  let step-body = ECase sp (EApp sp (EVar sp (rspec.repr-view-fn-id)) (EVar sp "c")) (make-step-alts sp (rspec.repr-from-carrier-id) (rspec.repr-ctors)) in
+  let step-fun = DFun sp (rspec.repr-proxy-step-id) [([PVar sp "c"], step-body)] in
+  let from-sig = DSig sp (rspec.repr-from-carrier-id) (TFun sp (rspec.repr-carrier-ast) (rspec.repr-target-ast)) in
+  let from-fun = DFun sp (rspec.repr-from-carrier-id) [([PVar sp "c"], EApp sp (EVar sp (rspec.repr-proxy-step-id)) (EVar sp "c"))] in
+  let mat-sig = DSig sp (rspec.repr-materialize-id) (TFun sp (rspec.repr-carrier-ast) (rspec.repr-target-ast)) in
+  let mat-body = ECase sp (EApp sp (EVar sp (rspec.repr-view-fn-id)) (EVar sp "c")) (make-step-alts sp (rspec.repr-materialize-id) (rspec.repr-ctors)) in
+  let mat-fun = DFun sp (rspec.repr-materialize-id) [([PVar sp "c"], mat-body)] in
+  let inj-sig = DSig sp (rspec.repr-inject-id) (TFun sp (rspec.repr-target-ast) (rspec.repr-carrier-ast)) in
+  let inj-body = ECase sp (EVar sp "x") (make-inject-alts sp (rspec.repr-inject-id) (rspec.repr-ctors)) in
+  let inj-fun = DFun sp (rspec.repr-inject-id) [([PVar sp "x"], inj-body)] in
+  let dict-head = TApp sp (TName sp "b.Represent") (type-arg-spine sp [rspec.repr-target-ast, rspec.repr-carrier-ast]) in
+  let dict-members = decl-spine sp
+        [ DFun sp "represent-to" [([], EVar sp (rspec.repr-inject-id))]
+        , DFun sp "represent-from" [([], EVar sp (rspec.repr-from-carrier-id))]
+        ] in
+  let dict-inst = DInstance sp (rspec.repr-implicit) (rspec.repr-id) [] dict-head dict-members in
+  [view-data] <> builder-decls <> [view-sig, view-fun] <> spec-decls <> [step-sig, step-fun, from-sig, from-fun, mat-sig, mat-fun, inj-sig, inj-fun, dict-inst]
+
+synthesize-builders: Span -> TypeExpr -> List ReprCtorSpec -> List Decl
+synthesize-builders sp carrier-ast ctors = case ctors of
+  [] -> []
+  c : rest ->
+    let sig = DSig sp (c.ctor-builder-id) (build-fun-type sp (c.ctor-carrier-fields) carrier-ast) in
+    let fun = DFun sp (c.ctor-builder-id) [(c.ctor-builder-pats, c.ctor-builder-rhs)] in
+    sig : fun : (synthesize-builders sp carrier-ast rest)
+
+synthesize-specializes: List ReprSpecializeSpec -> List Decl
+synthesize-specializes specs = case specs of
+  [] -> []
+  s : rest -> case (s.spec-pats, s.spec-rhs) of
+    ([], EVar _ _) -> synthesize-specializes rest
+    other ->
+      let fun = DFun (s.spec-span) (s.spec-fast-id) [(s.spec-pats, s.spec-rhs)] in
+      fun : (synthesize-specializes rest)
+
+repr-spec-implicit-pairs: List ReprSpec -> List (String, String)
+repr-spec-implicit-pairs specs = case specs of
+  [] -> []
+  s : rest ->
+    if s.repr-implicit then (s.repr-target-key, s.repr-id) : (repr-spec-implicit-pairs rest)
+    else repr-spec-implicit-pairs rest
+
+-- -------------------------------------- Phase R2: justify verification
+
+-- Collect simple single-clause top-level function definitions from `ds`
+-- for AST beta-iota reduction in `justify refl` / congruence proofs.
+collect-ast-funs: List Decl -> List (String, List Pat, Expr)
+collect-ast-funs ds = case ds of
+  [] -> []
+  (DFun _ name ((pats, body) : [])) : rest -> (name, pats, body) : (collect-ast-funs rest)
+  _ : rest -> collect-ast-funs rest
+
+-- Look up a `DLaw` by `#law:<owner>:<member>` in `ds`.
+find-law-decl: String -> String -> List Decl -> Option LawSyntax
+find-law-decl owner member ds = case ds of
+  [] -> None
+  (DClass _ cname _ members) : rest | cname == owner ->
+    find-law-in-members member (decls-of members)
+  _ : rest -> find-law-decl owner member rest
+
+find-law-in-members: String -> List Decl -> Option LawSyntax
+find-law-in-members member ms = case ms of
+  [] -> None
+  (DLaw _ lname syntax) : rest | lname == member -> Some syntax
+  _ : rest -> find-law-in-members member rest
+
+-- Extract `(binder-names, lhs-expr, rhs-expr)` from `LawSyntax`.
+peel-law-eq: LawSyntax -> List String -> Option (List String, Expr, Expr)
+peel-law-eq syn acc = case syn of
+  LawForall _ rest -> peel-law-eq rest acc
+  LawUsing _ rest -> peel-law-eq rest acc
+  LawArrow dom rest ->
+    let next-acc = case dom of
+          TBound _ name _ _ -> name : acc
+          other -> "_" : acc in
+    peel-law-eq rest next-acc
+  LawEquation l r -> Some (reverse acc, l, r)
+  LawProposition _ -> None
+
+-- Flatten curried `EApp` into `(head, args)`.
+flatten-expr-app: Expr -> List Expr -> (Expr, List Expr)
+flatten-expr-app e acc = case e of
+  EApp _ f a -> flatten-expr-app f (a : acc)
+  ECon sp n args -> (ECon sp n (EArgsEnd sp), exprs-of args <> acc)
+  EFamilyCon sp fb _ args -> (ECon sp fb (EArgsEnd sp), exprs-of args <> acc)
+  EAnn _ inner _ -> flatten-expr-app inner acc
+  other -> (e, acc)
+
+subst-expr: List (String, Expr) -> Expr -> Expr
+subst-expr env e = case e of
+  EVar _ name -> case lookup-pair name env of
+    Some rep -> rep
+    None -> e
+  ECon sp n args -> ECon sp n (expr-spine sp (map (subst-expr env) (exprs-of args)))
+  EFamilyCon sp fb alt args -> EFamilyCon sp fb alt (expr-spine sp (map (subst-expr env) (exprs-of args)))
+  EApp sp f a -> EApp sp (subst-expr env f) (subst-expr env a)
+  EBin sp op l r -> EBin sp op (subst-expr env l) (subst-expr env r)
+  ENeg sp x -> ENeg sp (subst-expr env x)
+  EIf sp c t f -> EIf sp (subst-expr env c) (subst-expr env t) (subst-expr env f)
+  ECase sp sc alts -> ECase sp (subst-expr env sc) (subst-alts env alts)
+  ELet sp bs body -> ELet sp (subst-bindings env bs) (subst-expr (drop-binding-names bs env) body)
+  ELam sp ps body -> ELam sp ps (subst-expr (drop-pat-names ps env) body)
+  EAnn sp x t -> EAnn sp (subst-expr env x) t
+  ETuple sp xs -> ETuple sp (expr-spine sp (map (subst-expr env) (exprs-of xs)))
+  other -> e
+
+drop-pat-names: List Pat -> List (String, Expr) -> List (String, Expr)
+drop-pat-names ps env = case ps of
+  [] -> env
+  (PVar _ n) : rest -> drop-pat-names rest (remove-pair n env)
+  (PCon _ _ args) : rest -> drop-pat-names (pats-of args <> rest) env
+  (PFamilyCon _ _ _ args) : rest -> drop-pat-names (pats-of args <> rest) env
+  _ : rest -> drop-pat-names rest env
+
+drop-binding-names: Expr -> List (String, Expr) -> List (String, Expr)
+drop-binding-names bs env = case bs of
+  EBinding _ n _ rest -> drop-binding-names rest (remove-pair n env)
+  other -> env
+
+remove-pair: String -> List (String, Expr) -> List (String, Expr)
+remove-pair k xs = case xs of
+  [] -> []
+  (a, b) : rest -> if a == k then remove-pair k rest else (a, b) : (remove-pair k rest)
+
+subst-bindings: List (String, Expr) -> Expr -> Expr
+subst-bindings env bs = case bs of
+  EBinding sp n rhs rest -> EBinding sp n (subst-expr env rhs) (subst-bindings env rest)
+  other -> bs
+
+subst-alts: List (String, Expr) -> Expr -> Expr
+subst-alts env alts = case alts of
+  EAlt sp pat body rest -> EAlt sp pat (subst-expr (drop-pat-names [pat] env) body) (subst-alts env rest)
+  other -> alts
+
+-- Structural AST equality (flattening curried `EApp` and ignoring spans/anns).
+expr-eq: Expr -> Expr -> Bool
+expr-eq a b =
+  let (ha, aa) = flatten-expr-app a [] in
+  let (hb, ab) = flatten-expr-app b [] in
+  if list-length aa > 0 || list-length ab > 0 then
+    expr-atom-eq ha hb && expr-list-eq aa ab
+  else expr-atom-eq ha hb
+
+expr-atom-eq: Expr -> Expr -> Bool
+expr-atom-eq a b = case a of
+  EVar _ x -> (case b of
+    EVar _ y -> x == y
+    ECon _ y _ -> x == y || short-of (readable-symbol-name x) == short-of (readable-symbol-name y)
+    other -> False)
+  ECon _ x _ -> (case b of
+    ECon _ y _ -> x == y || short-of (readable-symbol-name x) == short-of (readable-symbol-name y)
+    EVar _ y -> x == y || short-of (readable-symbol-name x) == short-of (readable-symbol-name y)
+    other -> False)
+  ELitInt _ x -> (case b of ELitInt _ y -> x == y; other -> False)
+  ELitStr _ x -> (case b of ELitStr _ y -> x == y; other -> False)
+  ELitChar _ x -> (case b of ELitChar _ y -> x == y; other -> False)
+  EUnit _ -> (case b of EUnit _ -> True; other -> False)
+  EBin _ op1 l1 r1 -> (case b of EBin _ op2 l2 r2 -> op1 == op2 && expr-eq l1 l2 && expr-eq r1 r2; other -> False)
+  ENeg _ x -> (case b of ENeg _ y -> expr-eq x y; other -> False)
+  EIf _ c1 t1 f1 -> (case b of EIf _ c2 t2 f2 -> expr-eq c1 c2 && expr-eq t1 t2 && expr-eq f1 f2; other -> False)
+  ECase _ s1 a1 -> (case b of ECase _ s2 a2 -> expr-eq s1 s2 && alts-eq a1 a2; other -> False)
+  ETuple _ x -> (case b of ETuple _ y -> expr-list-eq (exprs-of x) (exprs-of y); other -> False)
+  other -> False
+
+expr-list-eq: List Expr -> List Expr -> Bool
+expr-list-eq xs ys = case (xs, ys) of
+  ([], []) -> True
+  (x : xs-rest, y : ys-rest) -> expr-eq x y && expr-list-eq xs-rest ys-rest
+  other -> False
+
+alts-eq: Expr -> Expr -> Bool
+alts-eq a b = case a of
+  EAltsEnd _ -> (case b of EAltsEnd _ -> True; other -> False)
+  EAlt sp p1 b1 r1 -> (case b of
+    EAlt _ p2 b2 r2 ->
+      case match-pat-alpha sp p1 p2 0 of
+        Some (env1, env2, _) ->
+          expr-eq (subst-expr env1 b1) (subst-expr env2 b2) && alts-eq r1 r2
+        None -> False
+    other -> False)
+  other -> False
+
+match-pat-alpha: Span -> Pat -> Pat -> Nat -> Option (List (String, Expr), List (String, Expr), Nat)
+match-pat-alpha sp a b idx = case a of
+  PWild _ -> (case b of PWild _ -> Some ([], [], idx); other -> None)
+  PVar _ x -> (case b of
+    PVar _ y ->
+      let canon = EVar sp ("__alpha_" <> nat-to-string idx) in
+      Some ([(x, canon)], [(y, canon)], idx + 1)
+    other -> None)
+  PCon _ c1 a1 -> (case b of
+    PCon _ c2 a2 ->
+      if c1 == c2 || short-of (readable-symbol-name c1) == short-of (readable-symbol-name c2) then
+        match-pats-alpha sp (pats-of a1) (pats-of a2) idx
+      else None
+    PFamilyCon _ c2 _ a2 ->
+      if c1 == c2 || short-of (readable-symbol-name c1) == short-of (readable-symbol-name c2) then
+        match-pats-alpha sp (pats-of a1) (pats-of a2) idx
+      else None
+    other -> None)
+  PFamilyCon _ c1 _ a1 -> (case b of
+    PCon _ c2 a2 ->
+      if c1 == c2 || short-of (readable-symbol-name c1) == short-of (readable-symbol-name c2) then
+        match-pats-alpha sp (pats-of a1) (pats-of a2) idx
+      else None
+    PFamilyCon _ c2 _ a2 ->
+      if c1 == c2 || short-of (readable-symbol-name c1) == short-of (readable-symbol-name c2) then
+        match-pats-alpha sp (pats-of a1) (pats-of a2) idx
+      else None
+    other -> None)
+  other -> None
+
+match-pats-alpha: Span -> List Pat -> List Pat -> Nat -> Option (List (String, Expr), List (String, Expr), Nat)
+match-pats-alpha sp xs ys idx = case (xs, ys) of
+  ([], []) -> Some ([], [], idx)
+  (x : xs-rest, y : ys-rest) -> case match-pat-alpha sp x y idx of
+    Some (e1, e2, idx1) -> case match-pats-alpha sp xs-rest ys-rest idx1 of
+      Some (r1, r2, idx2) -> Some (e1 <> r1, e2 <> r2, idx2)
+      None -> None
+    None -> None
+  other -> None
+
+-- Match a constructor pattern against an AST expression.
+match-ast-pat: Pat -> Expr -> Option (List (String, Expr))
+match-ast-pat pat e = case pat of
+  PWild _ -> Some []
+  PVar _ name -> Some [(name, e)]
+  PCon _ pname pargs ->
+    let (head, args) = flatten-expr-app e [] in
+    let cname-ok = case head of
+          ECon _ cname _ -> cname == pname || short-of (readable-symbol-name cname) == short-of (readable-symbol-name pname)
+          EFamilyCon _ cname _ _ -> cname == pname || short-of (readable-symbol-name cname) == short-of (readable-symbol-name pname)
+          EVar _ cname -> cname == pname || short-of (readable-symbol-name cname) == short-of (readable-symbol-name pname)
+          other -> False in
+    if cname-ok then match-ast-pats (pats-of pargs) args [] else None
+  PFamilyCon _ pname _ pargs ->
+    let (head, args) = flatten-expr-app e [] in
+    let cname-ok = case head of
+          ECon _ cname _ -> cname == pname || short-of (readable-symbol-name cname) == short-of (readable-symbol-name pname)
+          EFamilyCon _ cname _ _ -> cname == pname || short-of (readable-symbol-name cname) == short-of (readable-symbol-name pname)
+          EVar _ cname -> cname == pname || short-of (readable-symbol-name cname) == short-of (readable-symbol-name pname)
+          other -> False in
+    if cname-ok then match-ast-pats (pats-of pargs) args [] else None
+  other -> None
+
+match-ast-pats: List Pat -> List Expr -> List (String, Expr) -> Option (List (String, Expr))
+match-ast-pats ps es acc = case (ps, es) of
+  ([], []) -> Some acc
+  (p : ps-rest, e : es-rest) -> case match-ast-pat p e of
+    Some bs -> match-ast-pats ps-rest es-rest (bs <> acc)
+    None -> None
+  other -> None
+
+-- 1-step unfold of head function application (without recursively reducing body).
+unfold-head-once: List (String, List Pat, Expr) -> Expr -> Expr
+unfold-head-once funs e =
+  let (head, args) = flatten-expr-app e [] in
+  case head of
+    EVar _ fname -> case find-ast-fun fname funs of
+      Some (pats, body) | list-length pats == list-length args ->
+        case match-ast-pats pats args [] of
+          Some env -> subst-expr env body
+          None -> e
+      other -> e
+    other -> e
+
+find-ast-fun: String -> List (String, List Pat, Expr) -> Option (List Pat, Expr)
+find-ast-fun name funs = case funs of
+  [] -> None
+  (n, ps, body) : rest -> if n == name then Some (ps, body) else find-ast-fun name rest
+
+push-case-into-alts: Span -> Expr -> Expr -> Expr
+push-case-into-alts outer-sp inner-alts outer-alts = case inner-alts of
+  EAlt sp pat body rest -> EAlt sp pat (ECase outer-sp body outer-alts) (push-case-into-alts outer-sp rest outer-alts)
+  other -> inner-alts
+
+-- Multi-step beta-iota AST reduction (with fuel + case-of-case commutation).
+ast-reduce: List (String, List Pat, Expr) -> Nat -> Expr -> Expr
+ast-reduce funs fuel e =
+  if fuel == 0 then e
+  else case e of
+    EAnn _ inner _ -> ast-reduce funs (fuel - 1) inner
+    ELet _ (EBinding _ n rhs (EBindingsEnd _)) body ->
+      ast-reduce funs (fuel - 1) (subst-expr [(n, ast-reduce funs (fuel - 1) rhs)] body)
+    EIf sp c t f ->
+      let c1 = ast-reduce funs (fuel - 1) c in
+      case c1 of
+        ECon _ cn _ | cn == "True" || short-of (readable-symbol-name cn) == "True" -> ast-reduce funs (fuel - 1) t
+        ECon _ cn _ | cn == "False" || short-of (readable-symbol-name cn) == "False" -> ast-reduce funs (fuel - 1) f
+        other -> EIf sp c1 (ast-reduce funs (fuel - 1) t) (ast-reduce funs (fuel - 1) f)
+    ECase sp sc alts ->
+      let sc1 = ast-reduce funs (fuel - 1) sc in
+      case sc1 of
+        ECase sp2 inner-sc inner-alts ->
+          ast-reduce funs (fuel - 1) (ECase sp2 inner-sc (push-case-into-alts sp inner-alts alts))
+        EIf sp2 c t f ->
+          ast-reduce funs (fuel - 1) (EIf sp2 c (ECase sp t alts) (ECase sp f alts))
+        ELet sp2 bs body ->
+          ast-reduce funs (fuel - 1) (ELet sp2 bs (ECase sp body alts))
+        other ->
+          case try-reduce-alts funs (fuel - 1) sc1 alts of
+            Some res -> res
+            None -> ECase sp sc1 (reduce-alts-bodies funs (fuel - 1) alts)
+    EApp sp _ _ ->
+      let (head, args) = flatten-expr-app e [] in
+      let args1 = map (ast-reduce funs (fuel - 1)) args in
+      case head of
+        EVar _ fname -> case find-ast-fun fname funs of
+          Some (pats, body) | list-length pats == list-length args1 ->
+            (case match-ast-pats pats args1 [] of
+              Some env -> ast-reduce funs (fuel - 1) (subst-expr env body)
+              None -> apply-exprs sp head args1)
+          other -> apply-exprs sp head args1
+        other -> apply-exprs sp (ast-reduce funs (fuel - 1) head) args1
+    EVar sp fname ->
+      case find-ast-fun fname funs of
+        Some ([], body) -> ast-reduce funs (fuel - 1) body
+        other -> e
+    ECon sp n args -> ECon sp n (expr-spine sp (map (ast-reduce funs (fuel - 1)) (exprs-of args)))
+    EFamilyCon sp fb alt args -> EFamilyCon sp fb alt (expr-spine sp (map (ast-reduce funs (fuel - 1)) (exprs-of args)))
+    other -> e
+
+try-reduce-alts: List (String, List Pat, Expr) -> Nat -> Expr -> Expr -> Option Expr
+try-reduce-alts funs fuel sc alts = case alts of
+  EAlt _ pat body rest -> case match-ast-pat pat sc of
+    Some env -> Some (ast-reduce funs fuel (subst-expr env body))
+    None -> try-reduce-alts funs fuel sc rest
+  other -> None
+
+reduce-alts-bodies: List (String, List Pat, Expr) -> Nat -> Expr -> Expr
+reduce-alts-bodies funs fuel alts = case alts of
+  EAlt sp pat body rest -> EAlt sp pat (ast-reduce funs fuel body) (reduce-alts-bodies funs fuel rest)
+  other -> alts
+
+-- Rewrite every occurrence of `from` with `to` inside an AST expression.
+rewrite-expr-eq: Expr -> Expr -> Expr -> Expr
+rewrite-expr-eq from dst e =
+  if expr-eq e from then dst
+  else case e of
+    EApp sp f a -> EApp sp (rewrite-expr-eq from dst f) (rewrite-expr-eq from dst a)
+    ECon sp n args -> ECon sp n (expr-spine sp (map (rewrite-expr-eq from dst) (exprs-of args)))
+    EFamilyCon sp fb alt args -> EFamilyCon sp fb alt (expr-spine sp (map (rewrite-expr-eq from dst) (exprs-of args)))
+    EBin sp op l r -> EBin sp op (rewrite-expr-eq from dst l) (rewrite-expr-eq from dst r)
+    ENeg sp x -> ENeg sp (rewrite-expr-eq from dst x)
+    EIf sp c t f -> EIf sp (rewrite-expr-eq from dst c) (rewrite-expr-eq from dst t) (rewrite-expr-eq from dst f)
+    ECase sp sc alts -> ECase sp (rewrite-expr-eq from dst sc) (rewrite-alts-eq from dst alts)
+    ELet sp bs body -> ELet sp (rewrite-bindings-eq from dst bs) (rewrite-expr-eq from dst body)
+    EAnn sp x t -> EAnn sp (rewrite-expr-eq from dst x) t
+    ETuple sp xs -> ETuple sp (expr-spine sp (map (rewrite-expr-eq from dst) (exprs-of xs)))
+    other -> e
+
+rewrite-bindings-eq: Expr -> Expr -> Expr -> Expr
+rewrite-bindings-eq from dst bs = case bs of
+  EBinding sp n rhs rest -> EBinding sp n (rewrite-expr-eq from dst rhs) (rewrite-bindings-eq from dst rest)
+  other -> bs
+
+rewrite-alts-eq: Expr -> Expr -> Expr -> Expr
+rewrite-alts-eq from dst alts = case alts of
+  EAlt sp pat body rest -> EAlt sp pat (rewrite-expr-eq from dst body) (rewrite-alts-eq from dst rest)
+  other -> alts
+
+-- Reconstruct `case view-expr of ViewC0 -> builder0; ViewC1 a b -> builder1 a b`.
+reconstruct-view-expr: Span -> Expr -> List ReprCtorSpec -> Expr
+reconstruct-view-expr sp view-expr ctors =
+  ECase sp view-expr (make-reconstruct-alts sp ctors)
+
+make-reconstruct-alts: Span -> List ReprCtorSpec -> Expr
+make-reconstruct-alts sp ctors = case ctors of
+  [] -> EAltsEnd sp
+  c : rest ->
+    let names = make-fresh-names "r_" (list-length (c.ctor-carrier-fields)) 0 in
+    let pats = map (PVar sp) names in
+    let pat = PCon sp (c.ctor-view-id) (pat-spine sp pats) in
+    let body = case pat-var-names (c.ctor-builder-pats) of
+          Some bnames -> subst-expr (zip-expr-names bnames (map (EVar sp) names)) (c.ctor-builder-rhs)
+          None -> apply-exprs sp (EVar sp (c.ctor-builder-id)) (map (EVar sp) names) in
+    EAlt sp pat body (make-reconstruct-alts sp rest)
+
+make-fresh-names: String -> Nat -> Nat -> List String
+make-fresh-names prefix n i =
+  if i >= n then []
+  else (prefix <> nat-to-string i) : (make-fresh-names prefix n (i + 1))
+
+zip-expr-names: List String -> List Expr -> List (String, Expr)
+zip-expr-names ns es = case (ns, es) of
+  (n : ns-rest, e : es-rest) -> (n, e) : (zip-expr-names ns-rest es-rest)
+  other -> []
+
+-- Parse `#law:<owner>:<member>` into `(owner, member)`.
+parse-law-tag: String -> Option (String, String)
+parse-law-tag name =
+  if not (string-starts-with "#law:" name) then None
+  else
+    let rest = string-drop 5 name in
+    case string-index-of ":" rest of
+      Some idx -> Some (string-take idx rest, string-drop (wrapping-add-u64 idx 1) rest)
+      None -> None
+
+-- Check one `justify` clause proving `Eq lhs rhs`!
+check-one-justify: List Decl -> List (String, List Pat, Expr) -> Span -> String -> List String -> Expr -> Expr -> Expr -> Result Diagnostic (Option (String, String))
+check-one-justify ds funs sp label binder-names lhs rhs pf =
+  let (phead, pargs) = flatten-expr-app pf [] in
+  case phead of
+    -- Case 1: `justify refl`
+    EVar _ name | name == "b.refl" || name == "refl" ->
+      let l1 = ast-reduce funs 16 lhs in
+      let r1 = ast-reduce funs 16 rhs in
+      if expr-eq l1 r1 then Ok None
+      else Err (repr-err sp (label <> ": `refl` does not prove the isomorphism equation"))
+    -- Case 2: `justify Sig.law args...`
+    EVar _ name | string-starts-with "#law:" name ->
+      case parse-law-tag name of
+        None -> Err (repr-err sp (label <> ": malformed law reference"))
+        Some (owner, member) ->
+          case find-law-decl owner member ds of
+            None -> Err (repr-err sp (label <> ": unknown signature law `" <> readable-symbol-name owner <> "." <> member <> "`"))
+            Some law-syn ->
+              case peel-law-eq law-syn [] of
+                None -> Err (repr-err sp (label <> ": cited law `" <> member <> "` is not an `Eq` equation"))
+                Some (law-params, law-l, law-r) ->
+                  let effective-args =
+                        if list-length pargs == list-length law-params then pargs
+                        else if list-length pargs == 0 && list-length binder-names == list-length law-params then map (EVar sp) binder-names
+                        else pargs <> map (EVar sp) binder-names in
+                  let sub = zip-expr-names law-params effective-args in
+                  let inst-l = subst-expr sub law-l in
+                  let inst-r = subst-expr sub law-r in
+                  if law-matches-goal funs lhs rhs inst-l inst-r then
+                    let mod-name = owner-module-of owner in
+                    Ok (Some (mod-name, mod-name <> "." <> member))
+                  else
+                    Err (repr-err sp (label <> ": cited law `" <> member <> "` does not establish the required equation"))
+    other -> Err (repr-err sp (label <> ": justification must be `refl` or a signature `law` proving `Eq`"))
+
+-- Check if `inst-l == inst-r` (or symmetric `inst-r == inst-l`) proves `lhs == rhs`
+-- directly, by congruence rewrite + case-iota, or after 1-step head unfolding!
+law-matches-goal: List (String, List Pat, Expr) -> Expr -> Expr -> Expr -> Expr -> Bool
+law-matches-goal funs lhs rhs inst-l inst-r =
+  law-matches-dir funs lhs rhs inst-l inst-r
+  || law-matches-dir funs lhs rhs inst-r inst-l
+
+law-matches-dir: List (String, List Pat, Expr) -> Expr -> Expr -> Expr -> Expr -> Bool
+law-matches-dir funs lhs rhs from dst =
+  let lhs-pure = ast-reduce [] 12 lhs in
+  let rhs-pure = ast-reduce [] 12 rhs in
+  -- 1. Direct match (including after pure case-commutation / case-iota)
+  (expr-eq lhs from && expr-eq rhs dst)
+  || (expr-eq lhs-pure from && expr-eq rhs-pure dst)
+  -- 2. Rewrite LHS with `from -> to` then pure/full reduce
+  || expr-eq (ast-reduce [] 12 (rewrite-expr-eq from dst lhs-pure)) rhs-pure
+  || expr-eq (ast-reduce funs 12 (rewrite-expr-eq from dst lhs)) (ast-reduce funs 12 rhs)
+  -- 3. Unfold head of `from` / `lhs` once, then pure/full rewrite and reduce
+  || (let lhs1 = unfold-head-once funs lhs in
+      let rhs1 = unfold-head-once funs rhs in
+      let from1 = ast-reduce [] 12 (unfold-head-once funs from) in
+      let to1 = ast-reduce [] 12 (unfold-head-once funs dst) in
+      expr-eq (ast-reduce [] 12 (rewrite-expr-eq from1 to1 lhs-pure)) rhs-pure
+      || expr-eq (ast-reduce funs 12 (rewrite-expr-eq from dst lhs1)) (ast-reduce funs 12 rhs1)
+      || expr-eq (ast-reduce funs 12 (rewrite-expr-eq from1 to1 lhs)) (ast-reduce funs 12 rhs)
+      || expr-eq (ast-reduce funs 12 (rewrite-expr-eq from1 to1 lhs1)) (ast-reduce funs 12 rhs1)
+      -- 4. Reduce both sides first, then rewrite
+      || expr-eq (ast-reduce funs 12 (rewrite-expr-eq from dst (ast-reduce funs 8 lhs))) (ast-reduce funs 12 rhs))
+
+-- Verify all `Represent` instances' justifications.
+verify-represent-justifications: List Decl -> List ReprSpec -> (List (String, String), List Diagnostic)
+verify-represent-justifications ds specs =
+  let funs = collect-ast-funs ds in
+  verify-specs-loop ds funs specs [] []
+
+verify-specs-loop: List Decl -> List (String, List Pat, Expr) -> List ReprSpec -> List (String, String) -> List Diagnostic -> (List (String, String), List Diagnostic)
+verify-specs-loop ds funs specs acc-assumps acc-errs = case specs of
+  [] -> (reverse acc-assumps, acc-errs)
+  rspec : rest ->
+    let (a1, e1) = verify-builder-justifies ds funs rspec (rspec.repr-ctors) in
+    let (a2, e2) = verify-view-justify ds funs rspec in
+    let (a3, e3) = verify-specialize-justifies ds funs rspec (rspec.repr-specializes) in
+    verify-specs-loop ds funs rest (reverse (a1 <> a2 <> a3) <> acc-assumps) (acc-errs <> e1 <> e2 <> e3)
+
+verify-builder-justifies: List Decl -> List (String, List Pat, Expr) -> ReprSpec -> List ReprCtorSpec -> (List (String, String), List Diagnostic)
+verify-builder-justifies ds funs rspec ctors = case ctors of
+  [] -> ([], [])
+  c : rest ->
+    let (more-a, more-e) = verify-builder-justifies ds funs rspec rest in
+    case find-justify (c.ctor-short) (rspec.repr-justifies) of
+      None -> (more-a, more-e)
+      Some j ->
+        let sp = j.j-span in
+        let names = case pat-var-names (j.j-pats) of Some ns -> ns; None -> [] in
+        let var-exprs = map (EVar sp) names in
+        let builder-body = case pat-var-names (c.ctor-builder-pats) of
+              Some bnames -> subst-expr (zip-expr-names bnames var-exprs) (c.ctor-builder-rhs)
+              None -> apply-exprs sp (EVar sp (c.ctor-builder-id)) var-exprs in
+        let view-body-rewritten = rewrite-view-expr (rspec.repr-ctors) (rspec.repr-view-body) in
+        let lhs = subst-expr [(rspec.repr-view-param, builder-body)] view-body-rewritten in
+        let rhs = apply-exprs sp (ECon sp (c.ctor-view-id) (EArgsEnd sp)) var-exprs in
+        let label = "`" <> readable-symbol-name (rspec.repr-id) <> "` section (`justify " <> c.ctor-short <> "`)" in
+        case check-one-justify ds funs sp label names lhs rhs (j.j-proof) of
+          Ok None -> (more-a, more-e)
+          Ok (Some a) -> (a : more-a, more-e)
+          Err err -> (more-a, err : more-e)
+
+verify-view-justify: List Decl -> List (String, List Pat, Expr) -> ReprSpec -> (List (String, String), List Diagnostic)
+verify-view-justify ds funs rspec = case find-justify "view" (rspec.repr-justifies) of
+  None -> ([], [])
+  Some j ->
+    let sp = j.j-span in
+    let x-name = case pat-var-names (j.j-pats) of Some (n : _) -> n; other -> "x" in
+    let x-expr = EVar sp x-name in
+    let view-body-rewritten = rewrite-view-expr (rspec.repr-ctors) (rspec.repr-view-body) in
+    let view-x = subst-expr [(rspec.repr-view-param, x-expr)] view-body-rewritten in
+    let lhs = reconstruct-view-expr sp view-x (rspec.repr-ctors) in
+    let label = "`" <> readable-symbol-name (rspec.repr-id) <> "` round-trip (`justify view`)" in
+    case check-one-justify ds funs sp label [x-name] lhs x-expr (j.j-proof) of
+      Ok None -> ([], [])
+      Ok (Some a) -> ([a], [])
+      Err err -> ([], [err])
+
+verify-specialize-justifies: List Decl -> List (String, List Pat, Expr) -> ReprSpec -> List ReprSpecializeSpec -> (List (String, String), List Diagnostic)
+verify-specialize-justifies ds funs rspec specs = case specs of
+  [] -> ([], [])
+  s : rest ->
+    let (more-a, more-e) = verify-specialize-justifies ds funs rspec rest in
+    let sp = s.spec-span in
+    let label = "`specialize " <> readable-symbol-name (s.spec-target-id) <> "` in `Represent` instance `" <> readable-symbol-name (rspec.repr-id) <> "`" in
+    let arity = case s.spec-pats of
+          _ : _ -> list-length (s.spec-pats)
+          [] -> 1 in
+    let bnames = case pat-var-names (s.spec-pats) of
+          Some (n : ns) -> n : ns
+          other -> make-fresh-names "s_" arity 0 in
+    let bvars = map (EVar sp) bnames in
+    -- Candidate A: Eq (target (b.represent-from s0)) (fast s0)
+    let lhs-a = apply-exprs sp (EVar sp (s.spec-target-id)) (map (\v -> EApp sp (EVar sp "b.represent-from") v) bvars) in
+    let rhs-a = case s.spec-pats of
+          _ : _ -> s.spec-rhs
+          [] -> apply-exprs sp (s.spec-rhs) bvars in
+    -- Candidate B: Eq (target (b.represent-from s0)) (b.represent-from (fast s0))
+    let rhs-b = EApp sp (EVar sp "b.represent-from") rhs-a in
+    -- Candidate C: Eq (target s0) (fast (b.represent-to s0))
+    let lhs-c = apply-exprs sp (EVar sp (s.spec-target-id)) bvars in
+    let rhs-c = apply-exprs sp (s.spec-rhs) (map (\v -> EApp sp (EVar sp "b.represent-to") v) bvars) in
+    case check-one-justify ds funs sp label bnames lhs-a rhs-a (s.spec-justify) of
+      Ok None -> (more-a, more-e)
+      Ok (Some a) -> (a : more-a, more-e)
+      Err err1 -> case check-one-justify ds funs sp label bnames lhs-a rhs-b (s.spec-justify) of
+        Ok None -> (more-a, more-e)
+        Ok (Some a) -> (a : more-a, more-e)
+        Err _ -> case check-one-justify ds funs sp label bnames lhs-c rhs-c (s.spec-justify) of
+          Ok None -> (more-a, more-e)
+          Ok (Some a) -> (a : more-a, more-e)
+          Err _ -> (more-a, err1 : more-e)
+
+-- ------------------------------------------- Phase R3: Core lowering
+
+-- Runtime-typed metadata for each `Represent` instance derived from
+-- the elaborated `CoreDefinition`s (so `target-utype`, `carrier-utype`,
+-- `view-adt-utype`, and `carrier-is-raw` are exact `UType`s!).
+data LowerRepr = {
+  lr-spec: ReprSpec,
+  lr-target-ty: UType,
+  lr-carrier-ty: UType,
+  lr-view-adt-ty: UType,
+  lr-carrier-raw: Bool,
+
+}
+is-raw-carrier-utype: UType -> Bool
+is-raw-carrier-utype ty = case strip-via ty of
+  UCon name _ ->
+    name == "Bool" || name == "Unit" || name == "Char"
+    || name == "I8" || name == "I16" || name == "I32" || name == "I64" || name == "Isize"
+    || name == "U8" || name == "U16" || name == "U32" || name == "U64" || name == "Usize"
+    || name == "F32" || name == "F64"
+  other -> False
+
+find-def: String -> List CoreDefinition -> Option CoreDefinition
+find-def name defs = case defs of
+  [] -> None
+  d : rest -> if d.name == name then Some d else find-def name rest
+
+build-lower-reprs: List ReprSpec -> List CoreDefinition -> List LowerRepr
+build-lower-reprs specs defs = case specs of
+  [] -> []
+  rspec : rest ->
+    let more = build-lower-reprs rest defs in
+    case find-def (rspec.repr-from-carrier-id) defs of
+      Some d -> case scheme-body (d.scheme) of
+        UFun carrier-ty target-ty ->
+          let view-adt-ty = UCon (rspec.repr-view-adt-id) KType in
+          (LowerRepr rspec target-ty carrier-ty view-adt-ty (is-raw-carrier-utype carrier-ty)) : more
+        other -> more
+      None -> more
+
+is-repr-internal-def: String -> List LowerRepr -> Bool
+is-repr-internal-def name lrs = case lrs of
+  [] -> False
+  lr : rest ->
+    let s = lr.lr-spec in
+    name == s.repr-view-fn-id
+    || name == s.repr-proxy-step-id
+    || name == s.repr-inject-id
+    || name == s.repr-from-carrier-id
+    || name == s.repr-materialize-id
+    || has-builder-id name (s.repr-ctors)
+    || has-spec-id name (s.repr-specializes)
+    || is-repr-internal-def name rest
+
+has-builder-id: String -> List ReprCtorSpec -> Bool
+has-builder-id name ctors = case ctors of
+  [] -> False
+  c : rest -> name == c.ctor-builder-id || has-builder-id name rest
+
+has-spec-id: String -> List ReprSpecializeSpec -> Bool
+has-spec-id name specs = case specs of
+  [] -> False
+  s : rest -> name == s.spec-fast-id || has-spec-id name rest
+
+-- Patch `_from_carrier` to emit `view-proxy-new-obj/raw` and `_inject` to
+-- short-circuit `view-proxy-is` -> `view-proxy-carrier-obj/raw` in O(1)!
+patch-repr-runtime-def: List LowerRepr -> CoreDefinition -> CoreDefinition
+patch-repr-runtime-def lrs d = case find-from-carrier-lr (d.name) lrs of
+  Some lr ->
+    let sp = d.s in
+    let op = if lr.lr-carrier-raw then "view-proxy-new-raw" else "view-proxy-new-obj" in
+    let step-ty = UFun (lr.lr-carrier-ty) (lr.lr-target-ty) in
+    let c-pat = CPVar sp (lr.lr-carrier-ty) 0 "c" in
+    let body = CPrimitive sp (lr.lr-target-ty) op
+          (CArgument sp (CLocal sp (lr.lr-carrier-ty) 0 "c" [])
+            (CArgument sp (CUse sp step-ty (lr.lr-spec.repr-proxy-step-id) "value" [])
+              (CArgumentsEnd sp))) in
+    CoreDefinition sp (d.name) (d.scheme) (d.openings) (d.givens) (d.private-types) [CoreClause sp [c-pat] body]
+  None -> case find-inject-lr (d.name) lrs of
+    Some lr ->
+      let sp = d.s in
+      let step-ty = UFun (lr.lr-carrier-ty) (lr.lr-target-ty) in
+      let carrier-op = if lr.lr-carrier-raw then "view-proxy-carrier-raw" else "view-proxy-carrier-obj" in
+      case d.clauses of
+        [CoreClause csp [CPVar psp pty pid pname] fallback] ->
+          let x-ref = CLocal sp pty pid pname [] in
+          let is-vp = CPrimitive sp (UCon "Bool" KType) "view-proxy-is"
+                (CArgument sp x-ref
+                  (CArgument sp (CUse sp step-ty (lr.lr-spec.repr-proxy-step-id) "value" [])
+                    (CArgumentsEnd sp))) in
+          let unwrap = CPrimitive sp (lr.lr-carrier-ty) carrier-op
+                (CArgument sp x-ref (CArgumentsEnd sp)) in
+          let wrapped = CIf sp (lr.lr-carrier-ty) is-vp unwrap fallback in
+          CoreDefinition sp (d.name) (d.scheme) (d.openings) (d.givens) (d.private-types) [CoreClause csp [CPVar psp pty pid pname] wrapped]
+        other -> d
+    None -> d
+
+find-from-carrier-lr: String -> List LowerRepr -> Option LowerRepr
+find-from-carrier-lr name lrs = case lrs of
+  [] -> None
+  lr : rest -> if lr.lr-spec.repr-from-carrier-id == name then Some lr else find-from-carrier-lr name rest
+
+find-inject-lr: String -> List LowerRepr -> Option LowerRepr
+find-inject-lr name lrs = case lrs of
+  [] -> None
+  lr : rest -> if lr.lr-spec.repr-inject-id == name then Some lr else find-inject-lr name rest
+
+find-lr-by-inst: String -> List LowerRepr -> Option LowerRepr
+find-lr-by-inst inst lrs = case lrs of
+  [] -> None
+  lr : rest -> if lr.lr-spec.repr-id == inst then Some lr else find-lr-by-inst inst rest
+
+-- Look up active `LowerRepr` for a `UType` under current lexical scope.
+active-lr-for: List LowerRepr -> List (String, LowerRepr) -> UType -> Option LowerRepr
+active-lr-for all-lrs scope ty = case ty of
+  UVia _ inst -> find-lr-by-inst inst all-lrs
+  other -> lookup-pair (repr-type-key ty) scope
+
+implicit-lr-scope: List LowerRepr -> List (String, LowerRepr)
+implicit-lr-scope lrs = case lrs of
+  [] -> []
+  lr : rest ->
+    if lr.lr-spec.repr-implicit then (lr.lr-spec.repr-target-key, lr) : (implicit-lr-scope rest)
+    else implicit-lr-scope rest
+
+-- Replace active target types (and `UVia`) with their carrier `UType`.
+rewrite-utype: List LowerRepr -> List (String, LowerRepr) -> UType -> UType
+rewrite-utype all-lrs scope ty = case active-lr-for all-lrs scope ty of
+  Some lr -> lr.lr-carrier-ty
+  None -> case ty of
+    UApp f x -> UApp (rewrite-utype all-lrs scope f) (rewrite-utype all-lrs scope x)
+    UFun a b -> UFun (rewrite-utype all-lrs scope a) (rewrite-utype all-lrs scope b)
+    UFunEff a r b -> UFunEff (rewrite-utype all-lrs scope a) (rewrite-utype all-lrs scope r) (rewrite-utype all-lrs scope b)
+    UPi id n a r b -> UPi id n (rewrite-utype all-lrs scope a) (rewrite-utype all-lrs scope r) (rewrite-utype all-lrs scope b)
+    UUsageArrow u a -> UUsageArrow u (rewrite-utype all-lrs scope a)
+    UProofFun p r b -> UProofFun p (rewrite-utype all-lrs scope r) (rewrite-utype all-lrs scope b)
+    UTuple xs -> UTuple (rewrite-utype all-lrs scope xs)
+    USigma id n d b -> USigma id n (rewrite-utype all-lrs scope d) (rewrite-utype all-lrs scope b)
+    UForall qs b -> UForall qs (rewrite-utype all-lrs scope b)
+    UQual qs b -> UQual (map-uquals (rewrite-utype all-lrs scope) qs) (rewrite-utype all-lrs scope b)
+    UArg a rest -> UArg (rewrite-utype all-lrs scope a) (rewrite-utype all-lrs scope rest)
+    other -> ty
+
+rewrite-scheme: List LowerRepr -> List (String, LowerRepr) -> Scheme -> Scheme
+rewrite-scheme all-lrs scope sc = map-scheme-types (rewrite-utype all-lrs scope) sc
+
+-- Mutable lowering state threaded through Tier 1 / Tier 2 / Tier 3.
+data LowerState = {
+  ls-all-lrs: List LowerRepr,
+  ls-orig-defs: List CoreDefinition,
+  ls-extra-defs: List CoreDefinition,
+  ls-spec-cache: HashMap String String,
+  ls-spec-counter: Nat,
+  ls-sites: List (String, String),
+  ls-used-proxy: Bool,
+
+}
+record-spec-site: String -> String -> String -> LowerState -> LowerState
+record-spec-site unit inst-id target-id ls =
+  let site = (readable-symbol-name unit, "represent:" <> readable-symbol-name inst-id <> "." <> readable-symbol-name target-id) in
+  LowerState (ls.ls-all-lrs) (ls.ls-orig-defs) (ls.ls-extra-defs) (ls.ls-spec-cache) (ls.ls-spec-counter) (site : (ls.ls-sites)) (ls.ls-used-proxy)
+
+mark-used-proxy: LowerState -> LowerState
+mark-used-proxy ls =
+  LowerState (ls.ls-all-lrs) (ls.ls-orig-defs) (ls.ls-extra-defs) (ls.ls-spec-cache) (ls.ls-spec-counter) (ls.ls-sites) True
+
+-- Main entry for Phase R3: lower all `CoreDefinition`s for `Represent`.
+lower-represent-program: List ReprSpec -> List CoreDefinition -> (List CoreDefinition, List (String, String))
+lower-represent-program specs defs = case specs of
+  [] -> (defs, [])
+  _ : _ ->
+    let lrs = build-lower-reprs specs defs in
+    case lrs of
+      [] -> (defs, [])
+      _ : _ ->
+        let init-scope = implicit-lr-scope lrs in
+        let ls0 = LowerState lrs defs [] hash-map-empty 0 [] False in
+        let (lowered, ls1) = lower-defs-loop init-scope defs ls0 [] in
+        let combined = lowered <> reverse (ls1.ls-extra-defs) in
+        let final-defs = if ls1.ls-used-proxy then map (patch-repr-runtime-def lrs) combined else combined in
+        (final-defs, reverse (ls1.ls-sites))
+
+lower-defs-loop: List (String, LowerRepr) -> List CoreDefinition -> LowerState -> List CoreDefinition -> (List CoreDefinition, LowerState)
+lower-defs-loop scope defs ls acc = case defs of
+  [] -> (reverse acc, ls)
+  d : rest ->
+    if is-repr-internal-def (d.name) (ls.ls-all-lrs) then
+      lower-defs-loop scope rest ls (d : acc)
+    else
+      let (d1, ls1) = lower-one-def scope d ls in
+      lower-defs-loop scope rest ls1 (d1 : acc)
+
+lower-one-def: List (String, LowerRepr) -> CoreDefinition -> LowerState -> (CoreDefinition, LowerState)
+lower-one-def scope d ls =
+  let lrs = ls.ls-all-lrs in
+  let (clauses1, ls1) = lower-clauses (d.name) scope (d.clauses) ls [] in
+  let sc1 = rewrite-scheme lrs scope (d.scheme) in
+  let givens1 = map-givens (rewrite-utype lrs scope) (d.givens) in
+  (CoreDefinition (d.s) (d.name) sc1 (d.openings) givens1 (d.private-types) clauses1, ls1)
+
+lower-clauses: String -> List (String, LowerRepr) -> List CoreClause -> LowerState -> List CoreClause -> (List CoreClause, LowerState)
+lower-clauses unit scope clauses ls acc = case clauses of
+  [] -> (reverse acc, ls)
+  (CoreClause sp pats body) : rest ->
+    let lrs = ls.ls-all-lrs in
+    let pats1 = map (rewrite-pat-types lrs scope) pats in
+    let (body1, ls1) = lower-term unit scope body ls in
+    lower-clauses unit scope rest ls1 ((CoreClause sp pats1 body1) : acc)
+
+rewrite-pat-types: List LowerRepr -> List (String, LowerRepr) -> CorePattern -> CorePattern
+rewrite-pat-types lrs scope p = case p of
+  CPWild sp ty -> CPWild sp (rewrite-utype lrs scope ty)
+  CPVar sp ty id n -> CPVar sp (rewrite-utype lrs scope ty) id n
+  CPProof sp ty id n -> CPProof sp (rewrite-utype lrs scope ty) id n
+  CPErasedValue sp ty id n -> CPErasedValue sp (rewrite-utype lrs scope ty) id n
+  CPAs sp ty id n inner -> CPAs sp (rewrite-utype lrs scope ty) id n (rewrite-pat-types lrs scope inner)
+  CPConstructor sp ty n actuals sc fields ->
+    CPConstructor sp (rewrite-utype lrs scope ty) n (map (rewrite-utype lrs scope) actuals) (rewrite-utype lrs scope sc) (rewrite-pat-types lrs scope fields)
+  CPTuple sp ty fields -> CPTuple sp (rewrite-utype lrs scope ty) (rewrite-pat-types lrs scope fields)
+  CPField sp first rest -> CPField sp (rewrite-pat-types lrs scope first) (rewrite-pat-types lrs scope rest)
+  other -> p
+
+-- Parse `#with-repr:<key>:<inst>` primitive tag.
+parse-with-repr-op: String -> Option (String, String)
+parse-with-repr-op op =
+  if not (string-starts-with "#with-repr:" op) then None
+  else
+    let rest = string-drop 11 op in
+    case string-index-of ":" rest of
+      Some idx -> Some (string-take idx rest, string-drop (wrapping-add-u64 idx 1) rest)
+      None -> None
+
+-- Flatten `CApply` chain into `(head, args)`.
+flatten-core-app: CoreTerm -> List (Span, UType, CoreTerm) -> (CoreTerm, List (Span, UType, CoreTerm))
+flatten-core-app term acc = case term of
+  CApply sp ty f a -> flatten-core-app f ((sp, ty, a) : acc)
+  other -> (term, acc)
+
+rebuild-core-apps: CoreTerm -> List (Span, UType, CoreTerm) -> CoreTerm
+rebuild-core-apps head args = case args of
+  [] -> head
+  (sp, ty, a) : rest -> rebuild-core-apps (CApply sp ty head a) rest
+
+peel-fun-param-tys: UType -> List UType
+peel-fun-param-tys ty = case ty of
+  UFun a b -> a : (peel-fun-param-tys b)
+  UFunEff a _ b -> a : (peel-fun-param-tys b)
+  UPi _ _ a _ b -> a : (peel-fun-param-tys b)
+  UUsageArrow _ inner -> peel-fun-param-tys inner
+  UForall _ b -> peel-fun-param-tys b
+  UQual _ b -> peel-fun-param-tys b
+  other -> []
+
+peel-fun-ret-ty: UType -> Nat -> UType
+peel-fun-ret-ty ty n =
+  if n == 0 then ty
+  else case ty of
+    UFun _ b -> peel-fun-ret-ty b (n - 1)
+    UFunEff _ _ b -> peel-fun-ret-ty b (n - 1)
+    UPi _ _ _ _ b -> peel-fun-ret-ty b (n - 1)
+    UUsageArrow _ inner -> peel-fun-ret-ty inner n
+    UForall _ b -> peel-fun-ret-ty b n
+    UQual _ b -> peel-fun-ret-ty b n
+    other -> ty
+
+-- Find a `specialize` entry matching `fn-name` in active scope!
+find-specialize-entry: List LowerRepr -> List (String, LowerRepr) -> String -> List UType -> UType -> Option (LowerRepr, ReprSpecializeSpec)
+find-specialize-entry all-lrs scope fn-name arg-tys ret-ty =
+  find-spec-in-tys all-lrs scope fn-name (ret-ty : arg-tys)
+
+find-spec-in-tys: List LowerRepr -> List (String, LowerRepr) -> String -> List UType -> Option (LowerRepr, ReprSpecializeSpec)
+find-spec-in-tys all-lrs scope fn-name tys = case tys of
+  [] -> None
+  t : rest -> case active-lr-for all-lrs scope t of
+    Some lr -> case find-spec-by-target fn-name (lr.lr-spec.repr-specializes) of
+      Some s -> Some (lr, s)
+      None -> find-spec-in-tys all-lrs scope fn-name rest
+    None -> find-spec-in-tys all-lrs scope fn-name rest
+
+find-spec-by-target: String -> List ReprSpecializeSpec -> Option ReprSpecializeSpec
+find-spec-by-target tgt specs = case specs of
+  [] -> None
+  s : rest -> if s.spec-target-id == tgt then Some s else find-spec-by-target tgt rest
+
+-- Lower one `CoreTerm` through Tier 1, Tier 2, and Tier 3!
+lower-term: String -> List (String, LowerRepr) -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
+lower-term unit scope term ls =
+  let lrs = ls.ls-all-lrs in
+  case term of
+    -- `#with-repr:<key>:<inst>` lexical scope wrapper
+    CPrimitive sp ty op (CArgument _ inner (CArgumentsEnd _)) | string-starts-with "#with-repr:" op ->
+      case parse-with-repr-op op of
+        Some (tkey, inst-id) ->
+          let next-scope = case find-lr-by-inst inst-id lrs of
+                Some lr -> (tkey, lr) : scope
+                None -> scope in
+          lower-term unit next-scope inner ls
+        None -> lower-term unit scope inner ls
+
+    -- Nullary constructor (e.g. `Nil`)
+    CUse sp ty name role actuals | role == "constructor" ->
+      case active-lr-for lrs scope ty of
+        Some lr -> case find-ctor-by-orig name (lr.lr-spec.repr-ctors) of
+          Some c -> (CUse sp (lr.lr-carrier-ty) (c.ctor-builder-id) "value" [], ls)
+          None -> (CUse sp (rewrite-utype lrs scope ty) name role (map (rewrite-utype lrs scope) actuals), ls)
+        None -> (CUse sp (rewrite-utype lrs scope ty) name role (map (rewrite-utype lrs scope) actuals), ls)
+
+    -- Application spine: Tier 1 constructors, Tier 1 `specialize`,
+    -- Tier 2 polymorphic specialization, Tier 3 Rank-2 / external proxy boundary!
+    CApply _ _ _ _ -> lower-app-spine unit scope term ls
+
+    -- Tier 1 `CCase` on represented target type -> `CCase (Inst_view scrut)`!
+    CCase sp ret-ty scrut alts ->
+      let scrut-orig-ty = core-type scrut in
+      let (scrut1, ls1) = lower-term unit scope scrut ls in
+      let ret-ty1 = rewrite-utype lrs scope ret-ty in
+      case active-lr-for lrs scope scrut-orig-ty of
+        Some lr | alts-match-repr-ctors alts (lr.lr-spec.repr-ctors) ->
+          let view-call = CApply sp (lr.lr-view-adt-ty)
+                (CUse sp (UFun (lr.lr-carrier-ty) (lr.lr-view-adt-ty)) (lr.lr-spec.repr-view-fn-id) "value" [])
+                scrut1 in
+          let (alts1, ls2) = lower-view-alts unit scope lr alts ls1 in
+          (CCase sp ret-ty1 view-call alts1, ls2)
+        other ->
+          let (alts1, ls2) = lower-alts unit scope alts ls1 in
+          (CCase sp ret-ty1 scrut1 alts1, ls2)
+
+    -- Recursive structural traversal for all other CoreTerm forms:
+    CLocal sp ty id n actuals ->
+      (CLocal sp (rewrite-utype lrs scope ty) id n (map (rewrite-utype lrs scope) actuals), ls)
+    CUse sp ty n role actuals ->
+      (CUse sp (rewrite-utype lrs scope ty) n role (map (rewrite-utype lrs scope) actuals), ls)
+    CQualifiedUse sp ty n role actuals evs ->
+      (CQualifiedUse sp (rewrite-utype lrs scope ty) n role (map (rewrite-utype lrs scope) actuals) (map-evidences (rewrite-utype lrs scope) evs), ls)
+    CMethod sp ty cls m slot actuals evs ->
+      (CMethod sp (rewrite-utype lrs scope ty) cls m slot (map (rewrite-utype lrs scope) actuals) (map-evidences (rewrite-utype lrs scope) evs), ls)
+    CApplyEff sp ty row f a ->
+      let (f1, ls1) = lower-term unit scope f ls in
+      let (a1, ls2) = lower-term unit scope a ls1 in
+      (CApplyEff sp (rewrite-utype lrs scope ty) (rewrite-utype lrs scope row) f1 a1, ls2)
+    CErasedApply sp ty row f a ->
+      let (f1, ls1) = lower-term unit scope f ls in
+      let (a1, ls2) = lower-term unit scope a ls1 in
+      (CErasedApply sp (rewrite-utype lrs scope ty) (rewrite-utype lrs scope row) f1 a1, ls2)
+    CLambda sp ty pat body ->
+      let (body1, ls1) = lower-term unit scope body ls in
+      (CLambda sp (rewrite-utype lrs scope ty) (rewrite-pat-types lrs scope pat) body1, ls1)
+    CLet sp ty id n sc val body ->
+      let (val1, ls1) = lower-term unit scope val ls in
+      let (body1, ls2) = lower-term unit scope body ls1 in
+      (CLet sp (rewrite-utype lrs scope ty) id n (rewrite-scheme lrs scope sc) val1 body1, ls2)
+    CIf sp ty c t f ->
+      let (c1, ls1) = lower-term unit scope c ls in
+      let (t1, ls2) = lower-term unit scope t ls1 in
+      let (f1, ls3) = lower-term unit scope f ls2 in
+      (CIf sp (rewrite-utype lrs scope ty) c1 t1 f1, ls3)
+    CTuple sp ty args ->
+      let (args1, ls1) = lower-arg-spine unit scope args ls in
+      (CTuple sp (rewrite-utype lrs scope ty) args1, ls1)
+    CPolyIntro sp ty ids body ->
+      let (body1, ls1) = lower-term unit scope body ls in
+      (CPolyIntro sp (rewrite-utype lrs scope ty) ids body1, ls1)
+    CPolyElim sp ty inner actuals ->
+      let (inner1, ls1) = lower-term unit scope inner ls in
+      (CPolyElim sp (rewrite-utype lrs scope ty) inner1 (map (rewrite-utype lrs scope) actuals), ls1)
+    CQualIntro sp ty gs body ->
+      let (body1, ls1) = lower-term unit scope body ls in
+      (CQualIntro sp (rewrite-utype lrs scope ty) (map-givens (rewrite-utype lrs scope) gs) body1, ls1)
+    CQualElim sp ty inner evs ->
+      let (inner1, ls1) = lower-term unit scope inner ls in
+      (CQualElim sp (rewrite-utype lrs scope ty) inner1 (map-evidences (rewrite-utype lrs scope) evs), ls1)
+    CPrimitive sp ty op args ->
+      let (args1, ls1) = lower-arg-spine unit scope args ls in
+      (CPrimitive sp (rewrite-utype lrs scope ty) op args1, ls1)
+    CGuard sp ty g body ->
+      let (g1, ls1) = lower-term unit scope g ls in
+      let (body1, ls2) = lower-term unit scope body ls1 in
+      (CGuard sp (rewrite-utype lrs scope ty) g1 body1, ls2)
+    CCast sp ty inner ->
+      let (inner1, ls1) = lower-term unit scope inner ls in
+      (CCast sp (rewrite-utype lrs scope ty) inner1, ls1)
+    CForget sp ty inner ->
+      let (inner1, ls1) = lower-term unit scope inner ls in
+      (CForget sp (rewrite-utype lrs scope ty) inner1, ls1)
+    CRequire sp ty inner ->
+      let (inner1, ls1) = lower-term unit scope inner ls in
+      (CRequire sp (rewrite-utype lrs scope ty) inner1, ls1)
+    CDischarge sp ty ps flag inner ->
+      let (inner1, ls1) = lower-term unit scope inner ls in
+      (CDischarge sp (rewrite-utype lrs scope ty) ps flag inner1, ls1)
+    CProved sp ty p inner ->
+      let (inner1, ls1) = lower-term unit scope inner ls in
+      (CProved sp (rewrite-utype lrs scope ty) p inner1, ls1)
+    CRefine sp ty p inner ->
+      let (inner1, ls1) = lower-term unit scope inner ls in
+      (CRefine sp (rewrite-utype lrs scope ty) p inner1, ls1)
+    CRefineProof sp ty p inner ->
+      let (p1, ls1) = lower-term unit scope p ls in
+      let (inner1, ls2) = lower-term unit scope inner ls1 in
+      (CRefineProof sp (rewrite-utype lrs scope ty) p1 inner1, ls2)
+    CWith sp ty given val body ->
+      let (val1, ls1) = lower-term unit scope val ls in
+      let (body1, ls2) = lower-term unit scope body ls1 in
+      (CWith sp (rewrite-utype lrs scope ty) given val1 body1, ls2)
+    other -> (term, ls)
+
+lower-arg-spine: String -> List (String, LowerRepr) -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
+lower-arg-spine unit scope args ls = case args of
+  CArgument sp a rest ->
+    let (a1, ls1) = lower-term unit scope a ls in
+    let (rest1, ls2) = lower-arg-spine unit scope rest ls1 in
+    (CArgument sp a1 rest1, ls2)
+  other -> (args, ls)
+
+lower-alts: String -> List (String, LowerRepr) -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
+lower-alts unit scope alts ls = case alts of
+  CAlternative sp pat body rest ->
+    let lrs = ls.ls-all-lrs in
+    let pat1 = rewrite-pat-types lrs scope pat in
+    let (body1, ls1) = lower-term unit scope body ls in
+    let (rest1, ls2) = lower-alts unit scope rest ls1 in
+    (CAlternative sp pat1 body1 rest1, ls2)
+  other -> (alts, ls)
+
+alts-match-repr-ctors: CoreTerm -> List ReprCtorSpec -> Bool
+alts-match-repr-ctors alts ctors = case alts of
+  CAlternative _ (CPConstructor _ _ cname _ _ _) _ rest ->
+    (case find-ctor-by-orig cname ctors of Some _ -> True; None -> False)
+    || alts-match-repr-ctors rest ctors
+  CAlternative _ _ _ rest -> alts-match-repr-ctors rest ctors
+  other -> False
+
+lower-view-alts: String -> List (String, LowerRepr) -> LowerRepr -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
+lower-view-alts unit scope lr alts ls = case alts of
+  CAlternative sp pat body rest ->
+    let lrs = ls.ls-all-lrs in
+    let pat1 = case pat of
+          CPConstructor psp _ cname _ _ fields ->
+            (case find-ctor-by-orig cname (lr.lr-spec.repr-ctors) of
+              Some c ->
+                let v-sc = build-core-fun-type (map (rewrite-utype lrs scope) (field-types-of fields)) (lr.lr-view-adt-ty) in
+                CPConstructor psp (lr.lr-view-adt-ty) (c.ctor-view-id) [] v-sc (rewrite-pat-types lrs scope fields)
+              None -> rewrite-pat-types lrs scope pat)
+          other -> rewrite-pat-types lrs scope pat in
+    let (body1, ls1) = lower-term unit scope body ls in
+    let (rest1, ls2) = lower-view-alts unit scope lr rest ls1 in
+    (CAlternative sp pat1 body1 rest1, ls2)
+  other -> (alts, ls)
+
+repr-pat-type: CorePattern -> UType
+repr-pat-type p = case p of
+  CPWild _ ty -> ty
+  CPVar _ ty _ _ -> ty
+  CPProof _ ty _ _ -> ty
+  CPErasedValue _ ty _ _ -> ty
+  CPAs _ ty _ _ _ -> ty
+  CPConstructor _ ty _ _ _ _ -> ty
+  CPInt _ ty _ -> ty
+  CPString _ ty _ -> ty
+  CPChar _ ty _ -> ty
+  CPSymbol _ ty _ -> ty
+  CPTuple _ ty _ -> ty
+  other -> UError
+
+field-types-of: CorePattern -> List UType
+field-types-of p = case p of
+  CPField _ f rest -> (repr-pat-type f) : (field-types-of rest)
+  other -> []
+
+build-core-fun-type: List UType -> UType -> UType
+build-core-fun-type args ret = case args of
+  [] -> ret
+  a : rest -> UFun a (build-core-fun-type rest ret)
+
+-- Lower a flattened `CApply` spine: handles Tier 1 constructors,
+-- Tier 1 `specialize`, Tier 2 polymorphic specialization, and Tier 3
+-- opaque/Rank-2 lazy 1-step ViewProxy boundaries!
+lower-app-spine: String -> List (String, LowerRepr) -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
+lower-app-spine unit scope term ls =
+  let lrs = ls.ls-all-lrs in
+  let (head, raw-args) = flatten-core-app term [] in
+  let raw-arg-tys = map (\entry -> case entry of (_, _, a) -> core-type a) raw-args in
+  let final-ret-ty = core-type term in
+  let (lowered-args, ls1) = lower-app-args unit scope raw-args ls [] in
+  case head of
+    -- Tier 1: Saturated constructor application (e.g. `Cons b bs`)
+    CUse sp hty cname "constructor" actuals ->
+      case active-lr-for lrs scope final-ret-ty of
+        Some lr -> case find-ctor-by-orig cname (lr.lr-spec.repr-ctors) of
+          Some c | list-length lowered-args == list-length (c.ctor-carrier-fields) ->
+            let bty = build-core-fun-type (map (\e -> case e of (_, _, a) -> core-type a) lowered-args) (lr.lr-carrier-ty) in
+            (build-typed-apps sp (CUse sp bty (c.ctor-builder-id) "value" []) lowered-args (lr.lr-carrier-ty), ls1)
+          other ->
+            (rebuild-rewritten-apps lrs scope (CUse sp (rewrite-utype lrs scope hty) cname "constructor" (map (rewrite-utype lrs scope) actuals)) lowered-args, ls1)
+        None ->
+          (rebuild-rewritten-apps lrs scope (CUse sp (rewrite-utype lrs scope hty) cname "constructor" (map (rewrite-utype lrs scope) actuals)) lowered-args, ls1)
+
+    -- Tier 1 `specialize` / Tier 2 polymorphic specialization / Tier 3 external polymorphic boundary!
+    CUse sp hty fname role actuals | role /= "constructor" ->
+      -- Check Tier 1 `specialize` first!
+      case find-specialize-entry lrs scope fname raw-arg-tys final-ret-ty of
+        Some (lr, sspec) ->
+          let ls2 = record-spec-site unit (lr.lr-spec.repr-id) fname ls1 in
+          let fty = build-core-fun-type (map (\e -> case e of (_, _, a) -> core-type a) lowered-args) (rewrite-utype lrs scope final-ret-ty) in
+          (build-typed-apps sp (CUse sp fty (sspec.spec-fast-id) "value" []) lowered-args (rewrite-utype lrs scope final-ret-ty), ls2)
+        None ->
+          -- Check if this is a polymorphic call (`actuals` non-empty) touching an active `Represent` type!
+          if list-length actuals > 0 && any-ty-represented lrs scope (final-ret-ty : raw-arg-tys) then
+            case find-def fname (ls1.ls-orig-defs) of
+              -- Tier 2: Direct polymorphic call with local `CoreDefinition` -> specialize!
+              Some poly-def | list-length (scheme-params (poly-def.scheme)) == list-length actuals ->
+                let (spec-name, ls2) = ensure-poly-spec scope poly-def actuals ls1 in
+                let fty = build-core-fun-type (map (\e -> case e of (_, _, a) -> core-type a) lowered-args) (rewrite-utype lrs scope final-ret-ty) in
+                (build-typed-apps sp (CUse sp fty spec-name "value" []) lowered-args (rewrite-utype lrs scope final-ret-ty), ls2)
+              -- Tier 3 (external precompiled library): materialize across precompiled boundary
+              other ->
+                (lower-tier3-boundary lrs scope sp head hty raw-arg-tys final-ret-ty lowered-args, ls1)
+          else
+            (rebuild-rewritten-apps lrs scope (CUse sp (rewrite-utype lrs scope hty) fname role (map (rewrite-utype lrs scope) actuals)) lowered-args, ls1)
+
+    -- Tier 3: Rank-2 polymorphic elimination (`CPolyElim sp inst-ty poly-fn actuals`, e.g. `f xs`)!
+    CPolyElim sp inst-ty poly-fn actuals ->
+      let (poly-fn1, ls2) = lower-term unit scope poly-fn ls1 in
+      let poly-uninst = case core-type poly-fn of UForall _ body -> body; other -> other in
+      if any-ty-represented lrs scope (final-ret-ty : raw-arg-tys) then
+        (lower-tier3-rank2 lrs scope sp (CPolyElim sp inst-ty poly-fn1 actuals) poly-uninst raw-arg-tys final-ret-ty lowered-args, mark-used-proxy ls2)
+      else
+        (rebuild-rewritten-apps lrs scope (CPolyElim sp (rewrite-utype lrs scope inst-ty) poly-fn1 (map (rewrite-utype lrs scope) actuals)) lowered-args, ls2)
+
+    -- Tier 3: Polymorphic local variable (`CLocal sp inst-ty id n actuals`)
+    CLocal sp inst-ty id n actuals | list-length actuals > 0 && any-ty-represented lrs scope (final-ret-ty : raw-arg-tys) ->
+      (lower-tier3-rank2 lrs scope sp (CLocal sp inst-ty id n actuals) inst-ty raw-arg-tys final-ret-ty lowered-args, mark-used-proxy ls1)
+
+    other ->
+      let (head1, ls2) = lower-term unit scope head ls1 in
+      (rebuild-rewritten-apps lrs scope head1 lowered-args, ls2)
+
+lower-app-args: String -> List (String, LowerRepr) -> List (Span, UType, CoreTerm) -> LowerState -> List (Span, UType, CoreTerm) -> (List (Span, UType, CoreTerm), LowerState)
+lower-app-args unit scope args ls acc = case args of
+  [] -> (reverse acc, ls)
+  (sp, ty, a) : rest ->
+    let (a1, ls1) = lower-term unit scope a ls in
+    lower-app-args unit scope rest ls1 ((sp, ty, a1) : acc)
+
+build-typed-apps: Span -> CoreTerm -> List (Span, UType, CoreTerm) -> UType -> CoreTerm
+build-typed-apps sp head args final-ty = case args of
+  [] -> head
+  [(asp, _, a)] -> CApply asp final-ty head a
+  (asp, _, a) : rest ->
+    let rest-ty = build-core-fun-type (map (\e -> case e of (_, _, x) -> core-type x) rest) final-ty in
+    build-typed-apps sp (CApply asp rest-ty head a) rest final-ty
+
+rebuild-rewritten-apps: List LowerRepr -> List (String, LowerRepr) -> CoreTerm -> List (Span, UType, CoreTerm) -> CoreTerm
+rebuild-rewritten-apps lrs scope head args = case args of
+  [] -> head
+  (sp, ty, a) : rest -> rebuild-rewritten-apps lrs scope (CApply sp (rewrite-utype lrs scope ty) head a) rest
+
+any-ty-represented: List LowerRepr -> List (String, LowerRepr) -> List UType -> Bool
+any-ty-represented lrs scope tys = case tys of
+  [] -> False
+  t : rest -> (case active-lr-for lrs scope t of Some _ -> True; None -> False) || any-ty-represented lrs scope rest
+
+-- Tier 3 boundary for an external precompiled polymorphic `CUse`:
+-- wrap outgoing represented arguments with `_repr_materialize` (compatible
+-- with precompiled library objects) and incoming represented return values
+-- with `_repr_inject`!
+lower-tier3-boundary: List LowerRepr -> List (String, LowerRepr) -> Span -> CoreTerm -> UType -> List UType -> UType -> List (Span, UType, CoreTerm) -> CoreTerm
+lower-tier3-boundary lrs scope sp head hty raw-arg-tys final-ret-ty lowered-args =
+  let wrapped-args = wrap-boundary-args False lrs scope raw-arg-tys lowered-args in
+  let call = build-typed-apps sp head wrapped-args final-ret-ty in
+  case active-lr-for lrs scope final-ret-ty of
+    Some lr ->
+      CApply sp (lr.lr-carrier-ty)
+        (CUse sp (UFun (lr.lr-target-ty) (lr.lr-carrier-ty)) (lr.lr-spec.repr-inject-id) "value" [])
+        call
+    None -> call
+
+-- Tier 3 boundary for a Rank-2 `CPolyElim` / polymorphic `CLocal`:
+-- wrap outgoing represented args with `_repr_from` (O(1) lazy 1-step
+-- ViewProxy), and wrap incoming represented return values with `_repr_inject`
+-- (O(1) proxy unwrap)!
+lower-tier3-rank2: List LowerRepr -> List (String, LowerRepr) -> Span -> CoreTerm -> UType -> List UType -> UType -> List (Span, UType, CoreTerm) -> CoreTerm
+lower-tier3-rank2 lrs scope sp elim poly-uninst raw-arg-tys final-ret-ty lowered-args =
+  let wrapped-args = wrap-boundary-args True lrs scope raw-arg-tys lowered-args in
+  let call = build-typed-apps sp elim wrapped-args final-ret-ty in
+  case active-lr-for lrs scope final-ret-ty of
+    Some lr ->
+      CApply sp (lr.lr-carrier-ty)
+        (CUse sp (UFun (lr.lr-target-ty) (lr.lr-carrier-ty)) (lr.lr-spec.repr-inject-id) "value" [])
+        call
+    None -> call
+
+wrap-boundary-args: Bool -> List LowerRepr -> List (String, LowerRepr) -> List UType -> List (Span, UType, CoreTerm) -> List (Span, UType, CoreTerm)
+wrap-boundary-args lazy-proxy lrs scope raw-tys args = case (raw-tys, args) of
+  (rty : rrest, (sp, aty, a) : arest) ->
+    let a-wrapped = case active-lr-for lrs scope rty of
+          Some lr ->
+            let fn-id = if lazy-proxy then lr.lr-spec.repr-from-carrier-id else lr.lr-spec.repr-materialize-id in
+            CApply sp (lr.lr-target-ty)
+              (CUse sp (UFun (lr.lr-carrier-ty) (lr.lr-target-ty)) fn-id "value" [])
+              a
+          None -> a in
+    (sp, aty, a-wrapped) : (wrap-boundary-args lazy-proxy lrs scope rrest arest)
+  other -> args
+
+-- Tier 2: Demand-driven polymorphic specialization!
+ensure-poly-spec: List (String, LowerRepr) -> CoreDefinition -> List UType -> LowerState -> (String, LowerState)
+ensure-poly-spec scope poly-def actuals ls =
+  let key = (poly-def.name) <> "|" <> type-keys-str actuals <> "|" <> scope-keys-str scope in
+  case hash-map-lookup key (ls.ls-spec-cache) of
+    Some existing -> (existing, ls)
+    None ->
+      let idx = ls.ls-spec-counter in
+      let spec-name = (poly-def.name) <> "_repr_" <> nat-to-string idx in
+      let cache1 = hash-map-insert key spec-name (ls.ls-spec-cache) in
+      let ls1 = LowerState (ls.ls-all-lrs) (ls.ls-orig-defs) (ls.ls-extra-defs) cache1 (idx + 1) (ls.ls-sites) (ls.ls-used-proxy) in
+      let bpairs = zip-quant-actuals (scheme-params (poly-def.scheme)) actuals in
+      let rpairs = repr-opening-rigid-pairs (scheme-params (poly-def.scheme)) (poly-def.openings) actuals in
+      let sub-ty = \t -> substitute-rigid-types rpairs (substitute-bound bpairs t) in
+      let mono-body-ty = sub-ty (scheme-body (poly-def.scheme)) in
+      let mono-reqs = map-requirements sub-ty (scheme-requirements (poly-def.scheme)) in
+      let mono-sc = qualified [] mono-reqs mono-body-ty in
+      let sub-clauses = map (\cl -> case cl of
+            CoreClause csp ps body -> CoreClause csp (map (map-pattern-types sub-ty) ps) (map-term-types sub-ty body)) (poly-def.clauses) in
+      let mono-def = CoreDefinition (poly-def.s) spec-name mono-sc [] (map-givens sub-ty (poly-def.givens)) [] sub-clauses in
+      let (lowered-def, ls2) = lower-one-def scope mono-def ls1 in
+      let ls3 = LowerState (ls2.ls-all-lrs) (ls2.ls-orig-defs) (lowered-def : (ls2.ls-extra-defs)) (ls2.ls-spec-cache) (ls2.ls-spec-counter) (ls2.ls-sites) (ls2.ls-used-proxy) in
+      (spec-name, ls3)
+
+repr-lookup-opening: Nat -> List (Nat, UType) -> Option UType
+repr-lookup-opening id openings = case openings of
+  [] -> None
+  (key, ty) : rest -> if key == id then Some ty else repr-lookup-opening id rest
+
+repr-opening-rigid-pairs: List Quant -> List (Nat, UType) -> List UType -> List (Nat, UType)
+repr-opening-rigid-pairs qs openings actuals = case (qs, actuals) of
+  (q : qrest, actual : arest) ->
+    let more = repr-opening-rigid-pairs qrest openings arest in
+    case repr-lookup-opening (q.id) openings of
+      Some (URigid rid _ _ _) -> (rid, actual) : more
+      other -> more
+  other -> []
+
+zip-quant-actuals: List Quant -> List UType -> List (Nat, UType)
+zip-quant-actuals qs actuals = case (qs, actuals) of
+  (q : qs-rest, a : actuals-rest) -> ((q.id), a) : (zip-quant-actuals qs-rest actuals-rest)
+  other -> []
+
+type-keys-str: List UType -> String
+type-keys-str ts = case ts of
+  [] -> ""
+  t : rest -> repr-type-key t <> "," <> type-keys-str rest
+
+scope-keys-str: List (String, LowerRepr) -> String
+scope-keys-str sc = case sc of
+  [] -> ""
+  (k, lr) : rest -> k <> "=" <> lr.lr-spec.repr-id <> ";" <> scope-keys-str rest

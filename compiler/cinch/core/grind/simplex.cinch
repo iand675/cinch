@@ -1,0 +1,1490 @@
+
+import cinch/index
+import cinch/type/syntax (KFun, KProp, KType, KValue, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UPi, UProofFun, UPropAnd, UPropApp, UPropExists, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonZeroPending, UPropNot, UPropOr, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, index-of-type, integer-carrier, integer-literal-valid, quants-list, type-text, value-carrier)
+import cinch/type/pretty (empty-store)
+import cinch/type/subst (core-list-element, float-carrier, kind-equal, normalize, refinement-view, same-shape, type-kind, typed-index-admissible, typed-index-carrier)
+import cinch/type (Scheme, float-string-bits, scheme-body, scheme-params, scheme-requirements, substitute-bound)
+import cinch/nominal (global-data-core-cons, global-data-core-nil)
+import cinch/proof
+import cinch/math-tactics
+import cinch/simp
+import cinch/total
+import cinch/total-semantics (total-numeric-comparison, total-boolean-negation)
+import cinch/body-contract
+import cinch/guarded
+import cinch/export-type (export-global)
+import cinch/document
+import data/hash-map (hash-map-lookup, hash-map-to-list)
+import data/bytes (bytes-len, bytes-get)
+import data/nat (nat-to-int, checked-nat-to-i64)
+import data/machine (wrapping-i64-to-u64, max-bound-u64)
+import data/int (int-div, int-rem)
+import data/string (string-compare, string-to-bytes)
+import prim/machine (lt-i64)
+import text/scan (string-starts-with, string-ends-with, string-contains, string-drop, string-take, string-strip, string-split-on, string-words)
+import algebra/semigroup
+import cinch/structural hiding (SAtom)
+import cinch/bytes-content
+import cinch/bit-vector-proof
+import cinch/target (TargetProfile)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENeeded, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreConstructor, CoreData, CoreEffect, CoreEvidence, CoreGiven, CorePattern, CoreTerm, contract-equal, core-data-constructors, core-data-kind, core-data-name, core-data-params, core-type, term-children)
+import cinch/core/ops (CBBoolean, CBCallable, CBClosure, CBComparison, CBCondition, CBConstruct, CBEquality, CBFrame, CBLInput, CBLNumber, CBLRead, CBLWord, CBNumber, CBWord, CBWorld, CoreByteEquality, CoreBytesLeaf, CoreBytesValue, CoreBytesWorld, CoreClause, CoreDefinition, CoreObservationFrame, ProofScope, TotalCoreSources, alternative-covers-using, body-call-key, bool-type, float-bin-prop, float-pred-prop, map-pattern-types, nat-type, numeric-carrier-view, rewrite-evidences-equal, scope-entry, scope-local)
+import cinch/core/total (comparison-name, core-bv-width, core-bytes-add, core-bytes-prove, core-bytes-read-key, core-bytes-view-proposition, core-float-literal-word, core-index-byte-observer, core-index-has-byte-input, decimal-value, ordering-row-comparison, pattern-result-in, pattern-type, proof-lemma-subterms, proof-local, replace-utype, simp-carrier-sort, simp-type-key, structural-core-opening, total-call-spine, valid-number-literal, volatile-borrow-index)
+import cinch/core/grind/poly (core-bytes-runtime-carrier, core-bytes-value-type, core-primitive-view, exact-integral-float-bits, pow2-int, selected-method-function)
+
+export CBMatch, CBMismatch, CBUnknown, CoreBytesMatch, CoreReductionMatch, CoreReductionNo, CoreReductionUnknown, CoreReductionYes, MkPriorCaseGuard, PriorCaseGuard, PriorClause, PriorCovering, PriorGuarded, all-spres-bound-by-prop, all-spres-bound-by-term, apply-rw-to-goals, apply-simp-all-to-goals, apply-simp-to-goals, case-pattern-may-prove, collect-grind-terms, collect-grind-terms-list, core-alternative-covers, core-bv-call-types, core-bv-condition, core-bv-literal, core-bv-native-primitive, core-bv-read-premises, core-bv-reference-primitive, core-bv-symbolic-product, core-bytes-arity, core-bytes-builtin, core-bytes-canonical-read, core-bytes-clause-arity, core-bytes-comparison-condition, core-bytes-equality-present, core-bytes-external, core-bytes-finite-value, core-bytes-live-equality, core-bytes-lookup, core-bytes-math-llvm, core-bytes-observation-words, core-bytes-observed-local, core-bytes-observed-world, core-bytes-openings, core-bytes-pattern, core-bytes-patterns, core-bytes-primitive-reference, core-bytes-read-value, core-bytes-reverse, core-bytes-runtime-pattern-arity, core-bytes-runtime-values, core-bytes-subinterval-equal, core-bytes-value-count, core-bytes-view-input-lengths, core-bytes-world-unchanged, core-definition-identical, core-exact-integer, core-index-mentions, core-llvm-lines, core-llvm-operation, core-observations-set, core-pattern-index, core-patterns-identical, core-portable-llvm-fragment, core-proof-decreasing-arguments, core-proof-observation-free-type, core-proof-observation-free-types, core-proof-origin, core-proof-pattern-origin, core-proof-pattern-origins, core-proof-selected-definitions, core-proof-spine, core-proof-universal-query-scope, core-reduction-nat-constant, core-reduction-pattern, core-reduction-patterns, core-sources-profile, core-term-identical, core-wrapper-bindings, core-wrapper-substitute, decision-type, dedup-grind-terms, ematch-forall-hyps, erased-pattern, exact-int-float-text, find-destruct-hyp, float-literal-let-fact, float-result-refinement, has-utype-text, hyp-has-contradiction, hyp-has-false, indexed-source-definition, intro-all-utype, intro-once-utype, irrefutable-case-pattern, keep-covering-clauses, list-pattern-shape, lookup-proof-lemma, machine-proof-goal, make-eq-slemma, map-patterns-types, map-ring-norm-list, merge-branch-implications, modus-ponens-hyps, negated-condition-input, nlinarith-eq-positivity, numeric-comparison-for-types, opaque-call-signature, opening-value-ids, parse-lemma-item-specs, parse-nat-str, parse-witness-utype, pattern-result, pattern-subsumes, pattern-value, patterns-bound-ids, patterns-subsume, plan-uses-extended-tactic, projection-constructor, projection-fields, proof-binder-fresh, recursive-proof-scope, refinement-self-binder, refutable-equation-proofs, same-integer-carrier, scalar-copy, scope-effects, scope-hyp-utypes, scope-nat-keys, scoped-numeric-method-comparison, simp-body-function-name, simp-collect-body-sorts, simp-collect-type-sorts, simp-exact-body-sorts, simp-props-to-sprops, simp-structural-function-key, single-refutable-column, sprop-hyps-to-props, sprop-in-list, strip-lemma-names, structural-core-definition-authorized, subst-eq-hyps, subst-prop-var, unwrap-float-let-rhs, utype-has-open-prop, utype-param-sort, with-guarded-bindings, with-proof-core-sources
+
+opening-type: Nat -> List (Nat, UType) -> Option UType
+opening-type id pairs = case pairs of [] -> None; (key, ty) : rest -> if id == key then Some ty else opening-type id rest
+opening-value-ids: List Quant -> List (Nat, UType) -> List Nat
+opening-value-ids qs pairs = case qs of
+  [] -> []
+  q : rest -> let more = opening-value-ids rest pairs in case value-carrier (q.kind) of
+    None -> more
+    Some carrier -> case opening-type (q.id) pairs of
+      Some ty -> (case index-of-type ty of Some (IRigid id name level) -> id : more; other -> more)
+      None -> more
+scope-effects: ProofScope -> List CoreEffect
+scope-effects scope = scope.proof-effects
+recursive-proof-scope: ProofScope -> CoreTerm -> ProofScope
+recursive-proof-scope scope members = case members of
+  CRecursiveBindingsEnd -> scope
+  CRecursiveBinding id name value rest -> recursive-proof-scope (scope-local id (core-type value) scope) rest
+  other -> scope
+decision-type: UType -> UType
+decision-type predicate = UApp (UCon "b.Dec" (KFun KProp KType)) predicate
+same-integer-carrier: UType -> UType -> Bool
+same-integer-carrier first second = integer-carrier first && contract-equal first second
+refinement-self-binder: Nat -> UType -> Bool
+refinement-self-binder id value = case value of
+  UBound bid _ _ -> bid == id
+  UIndex _ (IBound bid _) -> bid == id
+  UIndexPromote inner -> refinement-self-binder id inner
+  UIndexForget inner -> refinement-self-binder id inner
+  other -> False
+negated-condition-input: ProofScope -> CoreTerm -> Option CoreTerm
+negated-condition-input gamma term = case total-call-spine gamma term [] of
+  Some (binding, [input]) ->
+    if bool-type (core-type input) && total-boolean-negation (binding-function binding) then Some input else None
+  other -> None
+merge-branch-implications: Option Proposition -> Option Proposition -> Option Proposition
+merge-branch-implications first second = case second of
+  Some PTruth -> first
+  other -> case first of
+    None -> second
+    Some PTruth -> second
+    Some p -> case second of
+      None -> first
+      Some q -> Some (PBoth p q)
+case-pattern-may-prove: CorePattern -> Bool -> Bool
+case-pattern-may-prove pattern positive = case pattern of
+  CPAs sp ty id name inner -> positive || case-pattern-may-prove inner False
+  CPVar sp ty id name -> positive
+  CPInt sp ty text -> True
+  CPConstructor sp ty name actuals constructor fields ->
+    name == "True" || name == "False"
+      || name == global-data-core-nil || name == global-data-core-cons
+      || (case ordering-row-comparison name of Some comparison -> True; None -> False)
+  other -> False
+irrefutable-case-pattern: UType -> CorePattern -> Bool
+irrefutable-case-pattern expected pattern = case pattern of
+  CPWild sp ty -> contract-equal expected ty
+  CPVar sp ty id name -> contract-equal expected ty
+  CPAs sp ty id name inner -> contract-equal expected ty && irrefutable-case-pattern expected inner
+  other -> False
+list-pattern-shape: UType -> String -> UType -> CorePattern -> Bool -> Option Int
+list-pattern-shape ty name constructor fields positive = case core-list-element ty of
+  Some element -> case fields of
+    CPDone end -> if name == global-data-core-nil && contract-equal constructor ty then Some (if positive then 0 else 1) else None
+    CPField sp head (CPField tail-at tail (CPDone end)) ->
+      if name == global-data-core-cons && contract-equal constructor (UFun element (UFun ty ty))
+        && (positive || (irrefutable-case-pattern element head && irrefutable-case-pattern ty tail)) then Some (if positive then 1 else 0) else None
+    other -> None
+  None -> None
+core-alternative-covers: CoreTerm -> Bool
+core-alternative-covers body = alternative-covers-(\ty -> ty) body
+data PriorClause
+  | PriorCovering: List CorePattern -> PriorClause
+  | PriorGuarded: List CorePattern -> List Nat -> Proposition -> PriorClause
+
+data PriorCaseGuard
+  | MkPriorCaseGuard: CorePattern -> List Nat -> Proposition -> PriorCaseGuard
+
+pattern-bound-ids: CorePattern -> List Nat
+pattern-bound-ids pat = case pat of
+  CPVar sp ty id name -> [id]
+  CPProof sp ty id name -> [id]
+  CPErasedValue sp ty id name -> [id]
+  CPAs sp ty id name inner -> id : (pattern-bound-ids inner)
+  CPConstructor sp ty name actuals ctor fields -> pattern-bound-ids fields
+  CPTuple sp ty fields -> pattern-bound-ids fields
+  CPField sp first rest -> pattern-bound-ids first <> pattern-bound-ids rest
+  other -> []
+
+patterns-bound-ids: List CorePattern -> List Nat
+patterns-bound-ids ps = case ps of
+  [] -> []
+  p : rest -> pattern-bound-ids p <> patterns-bound-ids rest
+
+pattern-subsumes: CorePattern -> CorePattern -> Option CoreTerm -> Option (List (Nat, CoreTerm))
+pattern-subsumes prior current scrut = case prior of
+  CPWild sp ty -> Some []
+  CPProof sp ty pid name -> Some []
+  CPVar sp ty pid name -> case pattern-value current of
+    Some v -> Some [(pid, v)]
+    None -> case scrut of
+      Some s -> Some [(pid, s)]
+      None -> Some []
+  CPErasedValue sp ty pid name -> case pattern-value current of
+    Some v -> Some [(pid, v)]
+    None -> Some []
+  CPAs sp ty pid name pinner -> case pattern-subsumes pinner current scrut of
+    Some pairs -> case pattern-value current of
+      Some v -> Some ((pid, v) : pairs)
+      None -> case scrut of
+        Some s -> Some ((pid, s) : pairs)
+        None -> Some pairs
+    None -> None
+  other -> case current of
+    CPAs csp cty cid cname cinner -> pattern-subsumes prior cinner (Some (CLocal csp cty cid cname []))
+    other2 -> case prior of
+      CPInt sp ty t1 -> (case current of CPInt _ _ t2 -> if t1 == t2 then Some [] else None; other3 -> None)
+      CPString sp ty t1 -> (case current of CPString _ _ t2 -> if t1 == t2 then Some [] else None; other3 -> None)
+      CPChar sp ty t1 -> (case current of CPChar _ _ t2 -> if t1 == t2 then Some [] else None; other3 -> None)
+      CPSymbol sp ty t1 -> (case current of CPSymbol _ _ t2 -> if t1 == t2 then Some [] else None; other3 -> None)
+      CPTuple sp ty f1 -> (case current of CPTuple _ _ f2 -> pattern-fields-subsumes f1 f2; other3 -> None)
+      CPConstructor sp ty n1 _ _ f1 -> (case current of
+        CPConstructor _ _ n2 _ _ f2 -> if n1 == n2 then pattern-fields-subsumes f1 f2 else None
+        other3 -> None)
+      other3 -> None
+
+pattern-fields-subsumes: CorePattern -> CorePattern -> Option (List (Nat, CoreTerm))
+pattern-fields-subsumes f1 f2 = case (f1, f2) of
+  (CPDone _, CPDone _) -> Some []
+  (CPField _ p1 r1, CPField _ p2 r2) -> case pattern-subsumes p1 p2 None of
+    Some head-pairs -> case pattern-fields-subsumes r1 r2 of
+      Some tail-pairs -> Some (head-pairs <> tail-pairs)
+      None -> None
+    None -> None
+  other -> None
+
+patterns-subsume: List CorePattern -> List CorePattern -> Option (List (Nat, CoreTerm))
+patterns-subsume ps1 ps2 = case (ps1, ps2) of
+  ([], []) -> Some []
+  (p1 : r1, p2 : r2) -> case pattern-subsumes p1 p2 None of
+    Some head-pairs -> case patterns-subsume r1 r2 of
+      Some tail-pairs -> Some (head-pairs <> tail-pairs)
+      None -> None
+    None -> None
+  other -> None
+
+keep-covering-clauses: List PriorClause -> List PriorClause
+keep-covering-clauses earlier = case earlier of
+  [] -> []
+  (PriorCovering ps) : rest -> (PriorCovering ps) : (keep-covering-clauses rest)
+  (PriorGuarded _ _ _) : rest -> keep-covering-clauses rest
+
+refutable-equation-proofs: List CorePattern -> Bool
+refutable-equation-proofs patterns = case patterns of
+  [] -> False
+  first : rest -> case-pattern-may-prove first False || refutable-equation-proofs rest
+single-refutable-column: List CorePattern -> List CorePattern -> Option (CorePattern, CorePattern) -> Option (CorePattern, CorePattern)
+single-refutable-column before current found = case before of
+  [] -> case current of [] -> found; other -> None
+  old : earlier -> case current of
+    new : later ->
+      if irrefutable-case-pattern (pattern-type old) old then single-refutable-column earlier later found
+      else (case found of
+        None -> single-refutable-column earlier later (Some (old, new))
+        Some pair -> None)
+    [] -> None
+scalar-copy: CoreTerm -> Bool
+scalar-copy term = case term of
+  CInt sp ty digits -> True
+  CLocal sp ty id name [] -> True
+  CForget sp ty body -> scalar-copy body
+  CCast sp ty body -> scalar-copy body
+  CRefine sp ty certificate body -> scalar-copy body
+  CRefineProof sp ty witness body -> scalar-copy body
+  other -> False
+-- A monomorphic let contributes either a list length or an integer
+-- equality. The full check also establishes that the RHS supports it.
+unwrap-float-let-rhs: CoreTerm -> CoreTerm
+unwrap-float-let-rhs term = case term of
+  CForget _ _ inner -> unwrap-float-let-rhs inner
+  CDischarge _ _ _ _ inner -> unwrap-float-let-rhs inner
+  CRefine _ _ _ inner -> unwrap-float-let-rhs inner
+  CRefineProof _ _ _ inner -> unwrap-float-let-rhs inner
+  other -> other
+
+float-result-refinement: CoreTerm -> Option (Nat, UType, UType)
+float-result-refinement term = case core-type term of
+  URefine binder name carrier predicate | float-carrier carrier -> Some (binder, carrier, predicate)
+  other -> case term of
+    CForget sp ty inner -> float-result-refinement inner
+    CDischarge sp ty certificates scope inner -> float-result-refinement inner
+    other -> None
+
+float-class-fact: String -> Arithmetic -> Bool -> Proposition
+float-class-fact op key holds = let claim = float-pred-prop op key in
+  if holds then claim else PNegate claim
+-- A strict literal binding retains its actual IEEE payload. Facts come
+-- from that checked RHS at its rounded carrier, never from source names.
+float-integer-window-fact: Arithmetic -> Int -> Int -> Proposition
+float-integer-window-fact key lo hi =
+  if lo == hi then float-bin-prop "#kernel.feq" key (AInteger lo)
+  else PBoth (float-bin-prop "#kernel.flt" (AInteger lo) key)
+    (float-bin-prop "#kernel.flt" key (AInteger hi))
+
+float-literal-let-fact: Nat -> UType -> String -> Option Proposition
+float-literal-let-fact id carrier text = case core-float-literal-word carrier text of
+  None -> None
+  Some bits ->
+    let is-f32 = same-shape carrier (UCon "F32" KType) in
+    let sign-mask = if is-f32 then 2147483648 else 9223372036854775808 in
+    let exp-mask = if is-f32 then 2139095040 else 9218868437227405312 in
+    let neg = bits >= sign-mask in
+    let magnitude = if neg then bits - sign-mask else bits in
+    let finite = magnitude < exp-mask in
+    let key = AVariable ("#nominal-value:" <> nat-to-string id) in
+    let identity = PCompare Equal (AVariable ("#float-identity:" <> simp-carrier-sort carrier <> ":" <> nat-to-string id)) (ACall ("#float-literal-bits:" <> simp-carrier-sort carrier) (AArgument (AInteger bits) AArgumentsEnd)) in
+    let classes = PBoth identity (PBoth (float-class-fact "#kernel.not-nan" key (magnitude <= exp-mask))
+          (PBoth (float-class-fact "#kernel.finite" key finite)
+          (PBoth (float-class-fact "#kernel.float-nonzero" key (magnitude > 0 && magnitude <= exp-mask))
+          (PBoth (float-class-fact "#kernel.float-positive" key (bits > 0 && bits <= exp-mask))
+            (float-class-fact "#kernel.float-nonneg" key (bits <= exp-mask || bits == sign-mask)))))) in
+    if not finite then Some classes else
+      let mant-bits = if is-f32 then 23 else 52 in
+      let bias = if is-f32 then 127 else 1023 in
+      let mant-mod = if is-f32 then 8388608 else 4503599627370496 in
+      let exp-field = if is-f32 then int-div magnitude 8388608 else int-div magnitude 4503599627370496 in
+      let frac = if is-f32 then int-rem magnitude 8388608 else int-rem magnitude 4503599627370496 in
+      let unbiased = exp-field - bias in
+      if magnitude == 0 then Some (PBoth classes (float-integer-window-fact key 0 0))
+      else if exp-field == 0 || unbiased < 0 then
+        if neg then Some (PBoth classes (float-integer-window-fact key (-1) 0))
+        else Some (PBoth classes (float-integer-window-fact key 0 1))
+      else if unbiased >= mant-bits then
+        let whole = (mant-mod + frac) * pow2-int (unbiased - mant-bits) in
+        let signed = if neg then 0 - whole else whole in
+        Some (PBoth classes (float-integer-window-fact key signed signed))
+      else
+        let divisor = pow2-int (mant-bits - unbiased) in
+        if divisor > 0 then
+          let significand = mant-mod + frac in
+          let whole = int-div significand divisor in
+          let extra = if int-rem significand divisor == 0 then 0 else 1 in
+          if neg then Some (PBoth classes (float-integer-window-fact key (0 - whole - extra) (0 - whole)))
+          else Some (PBoth classes (float-integer-window-fact key whole (whole + extra)))
+        else None
+
+simp-body-function-name: BodyBinding -> String
+simp-body-function-name binding = case export-global (binding-name binding) of
+  Ok name -> "fn:" <> name
+  Err _ -> body-call-key binding
+
+simp-props-to-sprops: List Proposition -> List SProp
+simp-props-to-sprops ps = case ps of
+  [] -> []
+  first : rest -> (sprop-from-prop first) : (simp-props-to-sprops rest)
+
+simp-collect-type-sorts: List (Nat, UType) -> List String -> List String -> (List String, List String)
+simp-collect-type-sorts types nats ints = case types of
+  [] -> (nats, ints)
+  (id, raw-ty) : rest ->
+    let vname = "#value:" <> nat-to-string id in
+    let ty = case refinement-view raw-ty of URefine _ _ carrier _ -> carrier; other -> raw-ty in
+    case ty of
+      UCon "Nat" KType -> simp-collect-type-sorts rest (vname : nats) ints
+      UCon "Int" KType -> simp-collect-type-sorts rest nats (vname : ints)
+      other -> simp-collect-type-sorts rest nats ints
+
+simp-collect-body-sorts: List BodyBinding -> List String -> List String -> (List String, List String)
+simp-collect-body-sorts bs nats ints = case bs of
+  [] -> (nats, ints)
+  b : rest ->
+    let res = total-result (binding-function b) in
+    let k1 = body-call-key b in
+    let k2 = simp-body-function-name b in
+    if res == "Nat" then simp-collect-body-sorts rest (k1 : k2 : nats) ints
+    else if res == "Int" then simp-collect-body-sorts rest nats (k1 : k2 : ints)
+    else simp-collect-body-sorts rest nats ints
+simp-exact-body-sorts: List BodyBinding -> List (String, String)
+simp-exact-body-sorts bodies = case bodies of
+  [] -> []
+  b : rest ->
+    let result = total-result (binding-function b) in
+    (body-call-key b, result) : (simp-body-function-name b, result) : simp-exact-body-sorts rest
+
+
+utype-param-sort: UType -> Option SParamSort
+utype-param-sort ty = case refinement-view ty of
+  URefine _ _ _ _ -> None
+  other -> case ty of
+    UCon "Nat" KType -> Some SPNat
+    UCon "Int" KType -> Some SPInt
+    UBound _ _ KType -> Some SPAny
+    URigid _ _ _ KType -> Some SPAny
+    UCon name _ -> Some (SPExact name)
+    other2 -> Some (SPExact (type-text ty))
+
+sprop-mentions-svar: String -> SProp -> Bool
+sprop-mentions-svar v sp = case sp of
+  SLit _ -> False
+  SAtom _ -> False
+  SPred _ a -> sterm-mentions-var v a
+  SCmp _ a b -> sterm-mentions-var v a || sterm-mentions-var v b
+  SNot a -> sprop-mentions-svar v a
+  SAnd a b -> sprop-mentions-svar v a || sprop-mentions-svar v b
+  SOr a b -> sprop-mentions-svar v a || sprop-mentions-svar v b
+
+sprops-mention-svar: String -> List SProp -> Bool
+sprops-mention-svar v ps = case ps of
+  [] -> False
+  p : rest -> sprop-mentions-svar v p || sprops-mention-svar v rest
+
+all-spres-bound-by-term: STerm -> List SProp -> List (String, SParamSort) -> Bool
+all-spres-bound-by-term lhs pres params = case params of
+  [] -> True
+  (p, _) : rest ->
+    (not (sprops-mention-svar p pres) || sterm-mentions-var p lhs)
+      && all-spres-bound-by-term lhs pres rest
+
+all-spres-bound-by-prop: SProp -> List SProp -> List (String, SParamSort) -> Bool
+all-spres-bound-by-prop body pres params = case params of
+  [] -> True
+  (p, _) : rest ->
+    (not (sprops-mention-svar p pres) || sprop-mentions-svar p body)
+      && all-spres-bound-by-prop body pres rest
+
+parse-nat-bytes: Bytes -> Nat -> Nat -> Option Nat
+parse-nat-bytes bs idx acc =
+  if idx < bytes-len bs then
+    let b = bytes-get bs idx in
+    if b >= 48 && b <= 57 then parse-nat-bytes bs (idx + 1) (acc * 10 + (b - 48))
+    else None
+  else Some acc
+
+parse-nat-str: String -> Option Nat
+parse-nat-str s =
+  let bs = string-to-bytes s in
+  if 0 < bytes-len bs then parse-nat-bytes bs 0 0 else None
+
+lookup-proof-lemma: String -> List (String, Bool, Scheme) -> Option Scheme
+lookup-proof-lemma wanted entries = case entries of
+  [] -> None
+  (name, _, sc) : rest -> if name == wanted then Some sc else lookup-proof-lemma wanted rest
+
+make-eq-slemma: String -> Bool -> String -> List (String, SParamSort) -> List SProp -> SProp -> Result String SLemma
+make-eq-slemma tactic rev display params pres sp = case sp of
+  SCmp Equal raw-l raw-r ->
+    if tactic == "rw" && list-length pres > 0 then
+      Err (string-concat-all ["tactic `rw` requires an unconditional equality proof, but `", display, "` has preconditions"])
+    else
+      let (lhs, rhs) = if rev then (raw-r, raw-l) else (raw-l, raw-r) in
+      if is-spattern-var lhs params then
+        Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: left-hand side is a bare parameter"])
+      else if not (all-srhs-params-bound lhs rhs params) then
+        Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: right-hand side mentions an unbound parameter"])
+      else if not (all-spres-bound-by-term lhs pres params) then
+        Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: precondition mentions an unbound parameter"])
+      else Ok (SLemmaEq params pres lhs rhs)
+  other -> Err (string-concat-all ["tactic `", tactic, "` requires an equality lemma or hypothesis, but `", display, "` is not an equality"])
+
+parse-lemma-item-spec: String -> Option (Bool, String)
+parse-lemma-item-spec raw =
+  let s = string-strip raw in
+  if string-length s == 0 then None
+  else if string-starts-with "<-" s then
+    let nm = string-strip (string-drop 2 s) in
+    if string-length nm == 0 || string-contains " " nm then None else Some (True, nm)
+  else if string-contains " " s then None else Some (False, s)
+
+parse-lemma-item-specs: List String -> Option (List (Bool, String))
+parse-lemma-item-specs parts = case parts of
+  [] -> Some []
+  first : rest -> case parse-lemma-item-spec first of
+    None -> None
+    Some item -> case parse-lemma-item-specs rest of
+      None -> None
+      Some more -> Some (item : more)
+
+sprop-hyps-to-props: List SProp -> List Proposition
+sprop-hyps-to-props hs = case hs of
+  [] -> []
+  first : rest -> case sprop-to-prop first of
+    Some p -> p : (sprop-hyps-to-props rest)
+    None -> sprop-hyps-to-props rest
+
+sprop-in-list: SProp -> List SProp -> Bool
+sprop-in-list wanted xs = case xs of
+  [] -> False
+  first : rest -> sprop-equal wanted first || sprop-in-list wanted rest
+
+apply-rw-rules-seq: SSorts -> List (String, SLemma) -> SProp -> Result String SProp
+apply-rw-rules-seq sorts rules cur = case rules of
+  [] -> Ok cur
+  (display, lemma) : rest -> case rw-sprop-once sorts lemma cur of
+    None -> Err (string-concat-all ["tactic `rw` could not rewrite with `", display, "`: pattern did not match"])
+    Some next -> apply-rw-rules-seq sorts rest next
+
+apply-rw-to-goals: SSorts -> List (String, SLemma) -> Bool -> List (SProp, List SProp, Option UType) -> Result String (List (SProp, List SProp, Option UType))
+apply-rw-to-goals sorts rules is-last goals = case goals of
+  [] -> Ok []
+  (g, hyps, orig) : rest -> case apply-rw-rules-seq sorts rules g of
+    Err msg -> Err msg
+    Ok ng ->
+      let closed-now = (case ng of
+            SLit True -> True
+            SCmp Equal a b -> is-last && sterm-equal a b
+            other -> is-last && sprop-in-list ng hyps) in
+      if closed-now then
+        if is-last then apply-rw-to-goals sorts rules True rest else Ok rest
+      else Ok ((ng, hyps, None) : rest)
+
+strip-lemma-names: List (String, SLemma) -> List SLemma
+strip-lemma-names xs = case xs of
+  [] -> []
+  (_, l) : rest -> l : (strip-lemma-names rest)
+
+apply-simp-to-goals: (String -> List STerm -> Option STerm) -> List SLemma -> SSorts -> Bool -> List (SProp, List SProp, Option UType) -> List (SProp, List SProp, Option UType)
+apply-simp-to-goals unfold lemmas sorts is-last goals = case goals of
+  [] -> []
+  (g, hyps, orig) : rest -> case simp-step-with unfold lemmas sorts hyps g of
+    SSimpClosed -> if is-last then apply-simp-to-goals unfold lemmas sorts True rest else rest
+    SSimpTransformed ng nh -> (ng, nh, None) : rest
+
+apply-simp-all-to-goals: (String -> List STerm -> Option STerm) -> List SLemma -> SSorts -> Bool -> List (SProp, List SProp, Option UType) -> List (SProp, List SProp, Option UType)
+apply-simp-all-to-goals unfold lemmas sorts is-last goals = case goals of
+  [] -> []
+  (g, hyps, orig) : rest -> case simp-all-step-with unfold lemmas sorts hyps g of
+    SSimpClosed -> if is-last then apply-simp-all-to-goals unfold lemmas sorts True rest else rest
+    SSimpTransformed ng nh -> (ng, nh, None) : rest
+
+plan-uses-extended-tactic: String -> Bool
+plan-uses-extended-tactic plan =
+  string-contains "ring" plan || string-contains "positivity" plan
+    || string-contains "linarith" plan || string-contains "norm_num" plan
+    || string-contains "intro" plan || string-contains "constructor" plan
+    || string-contains "left" plan || string-contains "right" plan
+    || string-contains "use(" plan || string-contains "witness(" plan
+    || string-contains "unfold(" plan || string-contains "cases(" plan
+    || string-contains "contradiction" plan || string-contains "exfalso" plan
+    || string-contains "by_contra" plan || string-contains "congr" plan
+    || string-contains "exact(" plan || string-contains "apply(" plan
+
+utype-has-open-prop: UType -> Bool
+utype-has-open-prop ty = case ty of
+  UPropImplies _ _ -> True
+  UPropIff _ _ -> True
+  UPropForall _ _ _ -> True
+  UPropExists _ _ _ -> True
+  UPropApp _ _ -> True
+  UPropAnd a b -> utype-has-open-prop a || utype-has-open-prop b
+  UPropOr a b -> utype-has-open-prop a || utype-has-open-prop b
+  UPropNot a -> utype-has-open-prop a
+  other -> False
+
+scope-nat-keys: ProofScope -> List String
+scope-nat-keys gamma = scope-nat-vals (gamma.types)
+
+scope-nat-vals: List (Nat, UType) -> List String
+scope-nat-vals vals = case vals of
+  [] -> []
+  (id, ty) : rest ->
+    let more = scope-nat-vals rest in
+    case ty of
+      UCon "Nat" _ -> nat-to-string id : more
+      other -> more
+
+scope-hyp-utypes: ProofScope -> List UType
+scope-hyp-utypes gamma = map (\p -> case p of (_, t) -> t) (gamma.proofs)
+
+subst-prop-var: String -> UType -> UType -> UType
+subst-prop-var name repl ty = case ty of
+  UBound _ n _ | n == name -> repl
+  UIndex _ (IBound _ n) | n == name -> repl
+  UIndex _ (IRigid _ n _) | n == name -> repl
+  UIndex c (IAdd a b) -> UIndexMath "+" (subst-prop-var name repl (UIndex c a)) (subst-prop-var name repl (UIndex c b))
+  UIndex c (ISubtract a b) -> UIndexMath "-" (subst-prop-var name repl (UIndex c a)) (subst-prop-var name repl (UIndex c b))
+  UIndex c (IMultiply a b) -> UIndexMath "*" (subst-prop-var name repl (UIndex c a)) (subst-prop-var name repl (UIndex c b))
+  UIndexMath op a b -> UIndexMath op (subst-prop-var name repl a) (subst-prop-var name repl b)
+  UCompare op a b -> UCompare op (subst-prop-var name repl a) (subst-prop-var name repl b)
+  UPropNot a -> UPropNot (subst-prop-var name repl a)
+  UPropAnd a b -> UPropAnd (subst-prop-var name repl a) (subst-prop-var name repl b)
+  UPropOr a b -> UPropOr (subst-prop-var name repl a) (subst-prop-var name repl b)
+  UPropImplies a b -> UPropImplies (subst-prop-var name repl a) (subst-prop-var name repl b)
+  UPropIff a b -> UPropIff (subst-prop-var name repl a) (subst-prop-var name repl b)
+  UPropForall x d b -> if x == name then ty else UPropForall x d (subst-prop-var name repl b)
+  UPropExists x d b -> if x == name then ty else UPropExists x d (subst-prop-var name repl b)
+  UPropApp f args -> UPropApp f (subst-prop-var name repl args)
+  UArg a r -> UArg (subst-prop-var name repl a) (subst-prop-var name repl r)
+  other -> other
+
+find-var-in-index: String -> UType -> IndexTerm -> Option UType
+find-var-in-index needle carrier idx = case idx of
+  IBound id n -> if n == needle then Some (UIndex carrier idx) else None
+  IRigid id n _ -> if n == needle then Some (UIndex carrier idx) else None
+  IAdd a b -> case find-var-in-index needle carrier a of Some v -> Some v; None -> find-var-in-index needle carrier b
+  ISubtract a b -> case find-var-in-index needle carrier a of Some v -> Some v; None -> find-var-in-index needle carrier b
+  IMultiply a b -> case find-var-in-index needle carrier a of Some v -> Some v; None -> find-var-in-index needle carrier b
+  IApply a b -> case find-var-in-index needle carrier a of Some v -> Some v; None -> find-var-in-index needle carrier b
+  other -> None
+
+find-var-in-utype: String -> UType -> Option UType
+find-var-in-utype needle ty = case ty of
+  UIndex c idx -> find-var-in-index needle c idx
+  UCompare _ a b -> case find-var-in-utype needle a of Some v -> Some v; None -> find-var-in-utype needle b
+  UIndexMath _ a b -> case find-var-in-utype needle a of Some v -> Some v; None -> find-var-in-utype needle b
+  UPropAnd a b -> case find-var-in-utype needle a of Some v -> Some v; None -> find-var-in-utype needle b
+  UPropOr a b -> case find-var-in-utype needle a of Some v -> Some v; None -> find-var-in-utype needle b
+  UPropImplies a b -> case find-var-in-utype needle a of Some v -> Some v; None -> find-var-in-utype needle b
+  UPropIff a b -> case find-var-in-utype needle a of Some v -> Some v; None -> find-var-in-utype needle b
+  UPropNot a -> find-var-in-utype needle a
+  other -> None
+
+find-var-in-hyps: String -> List UType -> Option UType
+find-var-in-hyps needle hs = case hs of
+  [] -> None
+  h : rest -> case find-var-in-utype needle h of
+    Some v -> Some v
+    None -> find-var-in-hyps needle rest
+
+simplex-nat-to-u64: Nat -> U64
+simplex-nat-to-u64 n = case checked-nat-to-i64 n of
+  Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+  None -> max-bound-u64
+
+-- Parse simple arithmetic witness expressions (`3`, `k + 1`, `2 * n`, `-1`).
+parse-witness-utype: List UType -> String -> UType
+parse-witness-utype hs raw =
+  let s = string-strip raw in
+  let unwrapped = if string-starts-with "(" s && string-ends-with ")" s && string-length s >= 2
+                  then string-strip (string-take (simplex-nat-to-u64 (string-length s - 2)) (string-drop 1 s)) else s in
+  case string-split-on "+" unwrapped of
+    [only] -> (case string-split-on "*" only of
+      [atom] -> parse-witness-atom hs (string-strip atom)
+      parts -> fold-witness-mul hs parts)
+    parts -> fold-witness-add hs parts
+
+fold-witness-add: List UType -> List String -> UType
+fold-witness-add hs parts = case parts of
+  [] -> UIndex (UCon "Int" KType) (IInteger 0)
+  [one] -> parse-witness-utype hs one
+  first : rest -> UIndexMath "+" (parse-witness-utype hs first) (fold-witness-add hs rest)
+
+fold-witness-mul: List UType -> List String -> UType
+fold-witness-mul hs parts = case parts of
+  [] -> UIndex (UCon "Int" KType) (IInteger 1)
+  [one] -> parse-witness-atom hs (string-strip one)
+  first : rest -> UIndexMath "*" (parse-witness-atom hs (string-strip first)) (fold-witness-mul hs rest)
+
+parse-witness-atom: List UType -> String -> UType
+parse-witness-atom hs s =
+  if string-starts-with "-" s && string-length s > 1 then
+    UIndexMath "-" (UIndex (UCon "Int" KType) (IInteger 0)) (parse-witness-atom hs (string-strip (string-drop 1 s)))
+  else case parse-int-text s of
+    Some n -> UIndex (UCon "Int" KType) (IInteger n)
+    None -> case find-var-in-hyps s hs of
+      Some found -> found
+      None -> UIndex (UCon "Int" KType) (IBound 0 s)
+
+parse-int-text: String -> Option Int
+parse-int-text s = parse-int-digits (string-to-bytes s) 0 0
+
+parse-int-digits: Bytes -> Nat -> Int -> Option Int
+parse-int-digits bs i acc =
+  if bytes-len bs == 0 then None
+  else if i < bytes-len bs then
+    let b = bytes-get bs i in
+    if b >= 48 && b <= 57 then
+      parse-int-digits bs (i + 1) (acc * 10 + nat-to-int (b - 48))
+    else None
+  else Some acc
+
+hyp-has-false: List UType -> Bool
+hyp-has-false hs = case hs of
+  [] -> False
+  UPropLit False : _ -> True
+  _ : rest -> hyp-has-false rest
+
+hyp-has-contradiction: List UType -> List UType -> Bool
+hyp-has-contradiction hs all-hs = case hs of
+  [] -> False
+  (UPropNot p) : rest -> has-utype-text (type-text p) all-hs || hyp-has-contradiction rest all-hs
+  _ : rest -> hyp-has-contradiction rest all-hs
+
+has-utype-text: String -> List UType -> Bool
+has-utype-text needle hs = case hs of
+  [] -> False
+  h : rest -> (type-text h == needle) || has-utype-text needle rest
+
+subst-eq-hyps: List UType -> UType -> UType
+subst-eq-hyps hs goal = case hs of
+  [] -> goal
+  (UCompare op lhs rhs) : rest | op == "==" || op == "Eq" ->
+    let g1 = replace-utype lhs rhs goal in
+    subst-eq-hyps rest g1
+  _ : rest -> subst-eq-hyps rest goal
+
+nlinarith-eq-positivity: List UType -> UType -> List String -> Bool
+nlinarith-eq-positivity hyps goal nat-keys = case goal of
+  UCompare op a b | op == "<=" || op == ">=" ->
+    let diff = if op == "<=" then UIndexMath "-" b a else UIndexMath "-" a b in
+    any-eq-hyp-nonneg hyps hyps diff nat-keys
+  other -> False
+
+any-eq-hyp-nonneg: List UType -> List UType -> UType -> List String -> Bool
+any-eq-hyp-nonneg hs all-hs diff nat-keys = case hs of
+  [] -> False
+  (UCompare op lhs rhs) : rest | op == "==" || op == "Eq" ->
+    if ring-proves (UCompare "Eq" diff lhs) && positivity-proves all-hs (UCompare "<=" (UIndex (UCon "Int" KType) (IInteger 0)) rhs) nat-keys then True
+    else if ring-proves (UCompare "Eq" diff rhs) && positivity-proves all-hs (UCompare "<=" (UIndex (UCon "Int" KType) (IInteger 0)) lhs) nat-keys then True
+    else any-eq-hyp-nonneg rest all-hs diff nat-keys
+  _ : rest -> any-eq-hyp-nonneg rest all-hs diff nat-keys
+
+map-ring-norm-list: List UType -> List UType
+map-ring-norm-list hs = case hs of
+  [] -> []
+  h : rest -> ring-normalize-prop h : map-ring-norm-list rest
+
+collect-index-terms: UType -> IndexTerm -> List UType
+collect-index-terms c idx =
+  let here = UIndex c idx in
+  case idx of
+    IAdd a b -> here : (collect-index-terms c a <> collect-index-terms c b)
+    ISubtract a b -> here : (collect-index-terms c a <> collect-index-terms c b)
+    IMultiply a b -> here : (collect-index-terms c a <> collect-index-terms c b)
+    IApply a b -> here : (collect-index-terms c a <> collect-index-terms c b)
+    other -> [here]
+
+collect-grind-terms: UType -> List UType
+collect-grind-terms ty = case ty of
+  UCompare _ a b -> a : b : (collect-grind-terms a <> collect-grind-terms b)
+  UIndexMath _ a b -> ty : (collect-grind-terms a <> collect-grind-terms b)
+  UIndexCall _ args -> ty : collect-grind-terms args
+  UIndexStructural _ _ args -> ty : collect-grind-terms args
+  UApp f x -> ty : (collect-grind-terms f <> collect-grind-terms x)
+  UArg first rest -> first : (collect-grind-terms first <> collect-grind-terms rest)
+  UPropAnd a b -> collect-grind-terms a <> collect-grind-terms b
+  UPropOr a b -> collect-grind-terms a <> collect-grind-terms b
+  UPropImplies a b -> collect-grind-terms a <> collect-grind-terms b
+  UPropIff a b -> collect-grind-terms a <> collect-grind-terms b
+  UPropNot a -> collect-grind-terms a
+  UPropApp _ args -> collect-grind-terms args
+  UIndex c idx -> collect-index-terms c idx
+  UBound _ _ _ -> [ty]
+  URigid _ _ _ _ -> [ty]
+  other -> []
+
+collect-grind-terms-list: List UType -> List UType
+collect-grind-terms-list xs = case xs of
+  [] -> []
+  x : rest -> collect-grind-terms x <> collect-grind-terms-list rest
+
+dedup-grind-terms: List UType -> List String -> Nat -> List UType
+dedup-grind-terms xs seen limit =
+  if limit == 0 then []
+  else case xs of
+    [] -> []
+    x : rest ->
+      let k = type-text x in
+      if string-in-list k seen then dedup-grind-terms rest seen limit
+      else x : dedup-grind-terms rest (k : seen) (limit - 1)
+
+string-in-list: String -> List String -> Bool
+string-in-list s xs = case xs of
+  [] -> False
+  x : rest -> (x == s) || string-in-list s rest
+
+fold-index-arith: IndexTerm -> IndexTerm
+fold-index-arith idx = case idx of
+  IAdd a b -> case (fold-index-arith a, fold-index-arith b) of
+    (IInteger x, IInteger y) -> IInteger (x + y)
+    (fa, fb) -> IAdd fa fb
+  ISubtract a b -> case (fold-index-arith a, fold-index-arith b) of
+    (IInteger x, IInteger y) -> IInteger (x - y)
+    (fa, fb) -> ISubtract fa fb
+  IMultiply a b -> case (fold-index-arith a, fold-index-arith b) of
+    (IInteger x, IInteger y) -> IInteger (x * y)
+    (fa, fb) -> IMultiply fa fb
+  IApply a b -> IApply (fold-index-arith a) (fold-index-arith b)
+  other -> other
+
+subst-index-var: String -> IndexTerm -> IndexTerm -> IndexTerm
+subst-index-var name repl idx = fold-index-arith (case idx of
+  IBound _ n -> if n == name then repl else idx
+  IRigid _ n _ -> if n == name then repl else idx
+  IAdd a b -> IAdd (subst-index-var name repl a) (subst-index-var name repl b)
+  ISubtract a b -> ISubtract (subst-index-var name repl a) (subst-index-var name repl b)
+  IMultiply a b -> IMultiply (subst-index-var name repl a) (subst-index-var name repl b)
+  IApply a b -> IApply (subst-index-var name repl a) (subst-index-var name repl b)
+  other -> idx)
+
+subst-utype-var: String -> UType -> UType -> UType
+subst-utype-var name repl ty = case ty of
+  UBound _ n _ -> if n == name then repl else ty
+  URigid _ n _ _ -> if n == name then repl else ty
+  UIndex c idx -> case repl of
+    UIndex _ ridx -> UIndex c (subst-index-var name ridx idx)
+    other -> case idx of
+      IBound _ n -> if n == name then repl else ty
+      IRigid _ n _ -> if n == name then repl else ty
+      other2 -> ty
+  UCompare rel a b -> UCompare rel (subst-utype-var name repl a) (subst-utype-var name repl b)
+  UIndexMath op a b ->
+    let sa = subst-utype-var name repl a in
+    let sb = subst-utype-var name repl b in
+    (case (sa, sb) of
+      (UIndex c (IInteger x), UIndex _ (IInteger y)) ->
+        if op == "+" then UIndex c (IInteger (x + y))
+        else if op == "-" then UIndex c (IInteger (x - y))
+        else if op == "*" then UIndex c (IInteger (x * y))
+        else UIndexMath op sa sb
+      other -> UIndexMath op sa sb)
+  UIndexCall fn args -> UIndexCall fn (subst-utype-var name repl args)
+  UIndexStructural fn actuals args -> UIndexStructural fn actuals (subst-utype-var name repl args)
+  UApp f x -> UApp (subst-utype-var name repl f) (subst-utype-var name repl x)
+  UArg first rest -> UArg (subst-utype-var name repl first) (subst-utype-var name repl rest)
+  UPropAnd a b -> UPropAnd (subst-utype-var name repl a) (subst-utype-var name repl b)
+  UPropOr a b -> UPropOr (subst-utype-var name repl a) (subst-utype-var name repl b)
+  UPropImplies a b -> UPropImplies (subst-utype-var name repl a) (subst-utype-var name repl b)
+  UPropIff a b -> UPropIff (subst-utype-var name repl a) (subst-utype-var name repl b)
+  UPropNot a -> UPropNot (subst-utype-var name repl a)
+  UPropApp p args -> UPropApp p (subst-utype-var name repl args)
+  UPropForall x d body -> if x == name then ty else UPropForall x d (subst-utype-var name repl body)
+  UPropExists x d body -> if x == name then ty else UPropExists x d (subst-utype-var name repl body)
+  other -> ty
+
+ematch-forall-hyps: List UType -> List UType -> List UType
+ematch-forall-hyps hs terms = case hs of
+  [] -> []
+  (UPropForall x _ body) : rest ->
+    map (\t -> subst-utype-var x t body) terms <> ematch-forall-hyps rest terms
+  _ : rest -> ematch-forall-hyps rest terms
+
+modus-ponens-hyps: List UType -> List UType -> List UType
+modus-ponens-hyps hs all-hs = case hs of
+  [] -> []
+  (UPropImplies p q) : rest ->
+    if has-utype-text (type-text p) all-hs then q : modus-ponens-hyps rest all-hs
+    else modus-ponens-hyps rest all-hs
+  _ : rest -> modus-ponens-hyps rest all-hs
+
+intro-once-utype: UType -> List UType -> Option (UType, List UType)
+intro-once-utype goal hyps = case goal of
+  UPropImplies p q -> Some (q, p : hyps)
+  UPropForall x d body ->
+    let next-hyps = case d of
+          UCon "Nat" _ -> UCompare ">=" (UIndex (UCon "Nat" KType) (IBound 0 x)) (UIndex (UCon "Int" KType) (IInteger 0)) : hyps
+          other -> hyps in
+    Some (body, next-hyps)
+  UPropNot p -> Some (UPropLit False, p : hyps)
+  other -> None
+
+intro-all-utype: UType -> List UType -> (UType, List UType)
+intro-all-utype goal hyps = case intro-once-utype goal hyps of
+  Some (g2, h2) -> intro-all-utype g2 h2
+  None -> (goal, hyps)
+
+find-destruct-hyp: List UType -> List UType -> Option (UType, List UType)
+find-destruct-hyp hs acc = case hs of
+  [] -> None
+  h : rest -> case h of
+    UPropOr _ _ -> Some (h, reverse acc <> rest)
+    UPropAnd _ _ -> Some (h, reverse acc <> rest)
+    UPropIff _ _ -> Some (h, reverse acc <> rest)
+    UPropExists _ _ _ -> Some (h, reverse acc <> rest)
+    other -> find-destruct-hyp rest (h : acc)
+
+erased-pattern: CorePattern -> Bool
+erased-pattern pattern = case pattern of CPProof sp ty id name -> True; CPErasedValue sp ty id name -> True; other -> False
+pattern-value: CorePattern -> Option CoreTerm
+pattern-value pattern = case pattern of
+  CPVar sp ty id name -> Some (CLocal sp ty id name [])
+  CPErasedValue sp ty id name -> Some (CLocal sp ty id name [])
+  CPAs sp ty id name inner -> Some (CLocal sp ty id name [])
+  CPInt sp ty text -> Some (CInt sp ty text)
+  other -> None
+pattern-result: UType -> CorePattern -> Option UType
+pattern-result fun pattern = pattern-result-in [] [] fun pattern
+scoped-numeric-method-comparison: ProofScope -> CoreTerm -> CoreTerm -> CoreTerm -> Option Comparison
+scoped-numeric-method-comparison gamma method first second = numeric-comparison-for-types gamma method (core-type first) (core-type second)
+numeric-comparison-for-types: ProofScope -> CoreTerm -> UType -> UType -> Option Comparison
+numeric-comparison-for-types gamma method first second = case selected-method-function gamma method first second of
+  Some function -> (case total-numeric-comparison function of Some relation -> comparison-name relation; None -> None)
+  None -> None
+exact-int-float-text: UType -> String -> Option Int
+exact-int-float-text carrier text = case float-string-bits carrier text of
+  None -> None
+  Some bits -> exact-integral-float-bits carrier bits
+-- IEEE comparisons identify both zeros, but dependent value identity
+-- must not erase a sign bit observable through f32-bits/f64-bits.
+with-guarded-bindings: List GuardedBinding -> ProofScope -> ProofScope
+with-guarded-bindings bindings scope = if guarded-bindings-closed bindings then (case scope of ProofScope types values proofs bodies old effs actual-sources observations -> ProofScope types values proofs bodies bindings effs actual-sources observations) else scope
+projection-constructor: List CoreData -> String -> Option CoreConstructor
+projection-constructor datas name = case datas of
+  [] -> None
+  nominal : rest -> if name == core-data-name nominal then
+    (case core-data-kind nominal of
+      KType -> case core-data-params nominal of
+        [] -> case core-data-constructors nominal of [constructor] -> Some constructor; other -> None
+        other -> None
+      other -> None)
+    else projection-constructor rest name
+projection-fields: UType -> UType -> Option (List UType)
+projection-fields expected ty = case ty of
+  UFun domain result -> (case projection-fields expected result of Some fields -> Some (domain : fields); None -> None)
+  UCon name KType -> if contract-equal expected ty then Some [] else None
+  other -> None
+core-sources-profile: TotalCoreSources -> Option TargetProfile
+core-sources-profile sources = sources.profile
+indexed-source-definition: TotalCoreSources -> String -> Option CoreDefinition
+indexed-source-definition (TotalCoreSources resolved native index primitives declarations profile) name = case hash-map-lookup name resolved of
+  Some (definition, duplicate) -> Some definition
+  None -> None
+opaque-call-signature: UType -> List UType -> UType -> Bool
+opaque-call-signature function arguments result = case (function, arguments) of
+  (UFun domain out, first : rest) -> opaque-call-domain domain out first rest result
+  (UFunEff domain (URow UEnd) out, first : rest) -> opaque-call-domain domain out first rest result
+  (UPi id name domain (URow UEnd) out, first : rest) -> opaque-call-domain domain (substitute-bound [(id, first)] out) first rest result
+  (out, []) -> kind-equal (type-kind out) KType && body-types-equal out result
+  other -> False
+opaque-call-domain: UType -> UType -> UType -> List UType -> UType -> Bool
+opaque-call-domain domain out first rest result = case typed-index-carrier first of
+  Some carrier -> body-types-equal domain carrier && opaque-call-signature out rest result
+  None -> False
+proof-binder-fresh: Nat -> ProofScope -> Bool
+proof-binder-fresh id gamma = (case scope-entry id (gamma.types) of None -> True; other -> False)
+  && (case scope-entry id (gamma.values) of None -> True; other -> False)
+  && (case scope-entry id (gamma.proofs) of None -> True; other -> False)
+with-proof-core-sources: TotalCoreSources -> ProofScope -> ProofScope
+with-proof-core-sources sources gamma = case gamma of
+  ProofScope types values proofs bodies guards effects prior observations -> ProofScope types values proofs bodies guards effects (Some sources) observations
+data CoreReductionMatch
+  | CoreReductionYes: List (Nat, UType) -> CoreReductionMatch
+  | CoreReductionNo: CoreReductionMatch
+  | CoreReductionUnknown: CoreReductionMatch
+core-reduction-pattern: CorePattern -> UType -> CoreReductionMatch
+core-reduction-pattern pattern value = if not (contract-equal (pattern-type pattern) (case typed-index-carrier value of Some carrier -> carrier; None -> UError)) then CoreReductionUnknown else case pattern of
+  CPVar sp ty id name -> CoreReductionYes [(id, value)]
+  CPWild sp ty -> CoreReductionYes []
+  CPAs sp ty id name inner -> case core-reduction-pattern inner value of
+    CoreReductionYes bindings -> CoreReductionYes ((id, value) : bindings)
+    other -> other
+  CPInt sp ty decimal -> case (decimal-value decimal, normalize (empty-store "actual Core case") value) of
+    (Some expected, UIndex carrier (IInteger actual)) -> if expected == actual then CoreReductionYes [] else CoreReductionNo
+    other -> CoreReductionUnknown
+  other -> CoreReductionUnknown
+core-reduction-patterns: List CorePattern -> List UType -> CoreReductionMatch
+core-reduction-patterns patterns values = case (patterns, values) of
+  ([], []) -> CoreReductionYes []
+  (pattern : rest, value : more) -> case core-reduction-pattern pattern value of
+    CoreReductionYes bindings -> case core-reduction-patterns rest more of
+      CoreReductionYes others -> CoreReductionYes (bindings <> others)
+      other -> other
+    other -> other
+  other -> CoreReductionUnknown
+-- Evaluate checked bodies under their original lexical proof scope. Case
+-- fallthrough facts and operation certificates are replayed before reducing
+-- a guarded operation; computed Nat subtraction still checks its operands.
+core-reduction-nat-constant: Arithmetic -> Option Int
+core-reduction-nat-constant reading = case reading of
+  AInteger number -> if number >= 0 then Some number else None
+  AMinus first second -> case (core-reduction-nat-constant first, core-reduction-nat-constant second) of
+    (Some left, Some right) -> if left >= right then Some (left - right) else None
+    other -> None
+  other -> None
+core-pattern-index: ProofScope -> CorePattern -> Option UType
+core-pattern-index gamma pattern = case pattern of
+  CPVar sp ty id name -> case proof-local id gamma of
+    Some declared -> if contract-equal ty declared then Some (UIndex ty (IRigid id name 0)) else None
+    None -> None
+  CPAs sp ty id name inner -> core-pattern-index gamma inner
+  CPTuple sp ty fields -> case structural-core-pattern-index-fields gamma fields of
+    Some values -> let value = UIndexTuple ty values in if typed-index-admissible value then Some value else None
+    None -> None
+  CPInt sp ty decimal -> case decimal-value decimal of
+    Some number -> if integer-literal-valid ty number then Some (UIndex ty (IInteger number)) else None
+    None -> None
+  CPConstructor sp ty name actuals constructor (CPDone end) ->
+    if name == global-data-core-nil then (case core-list-element ty of Some element -> Some (UIndexList element UEnd); None -> None) else None
+  CPConstructor sp ty name actuals constructor (CPField head-site head (CPField tail-site tail (CPDone end))) ->
+    if name /= global-data-core-cons then None else case (core-list-element ty, core-pattern-index gamma head, core-pattern-index gamma tail) of
+      (Some element, Some first, Some rest) -> let value = UIndexList element (UArg first rest) in
+        if typed-index-admissible value then Some value else None
+      other -> None
+  other -> None
+structural-core-pattern-index-fields: ProofScope -> CorePattern -> Option UType
+structural-core-pattern-index-fields gamma fields = case fields of
+  CPDone sp -> Some UEnd
+  CPField sp first rest -> case (core-pattern-index gamma first, structural-core-pattern-index-fields gamma rest) of (Some value, Some more) -> Some (UArg value more); other -> None
+  other -> None
+core-index-mentions: Nat -> UType -> Bool
+core-index-mentions id value = case value of
+  UIndex carrier (IRigid actual name level) -> id == actual
+  UIndexForget input -> core-index-mentions id input
+  UIndexPromote input -> core-index-mentions id input
+  UIndexList element fields -> core-index-mentions id fields
+  UIndexTuple element fields -> core-index-mentions id fields
+  UArg first rest -> core-index-mentions id first || core-index-mentions id rest
+  other -> False
+core-proof-origin: Nat -> List (Nat, (Nat, Nat)) -> Option (Nat, Nat)
+core-proof-origin id origins = case origins of [] -> None; (key, origin) : rest -> if id == key then Some origin else core-proof-origin id rest
+core-proof-pattern-origin: Nat -> Nat -> CorePattern -> List (Nat, (Nat, Nat))
+core-proof-pattern-origin column depth pattern = case pattern of
+  CPVar sp ty id name -> [(id, (column, depth))]
+  CPAs sp ty id name inner -> (id, (column, depth)) : core-proof-pattern-origin column depth inner
+  CPConstructor sp ty name actuals constructor (CPField head-site head (CPField tail-site tail (CPDone end))) ->
+    if name == global-data-core-cons then core-proof-pattern-origin column (depth + 1) tail else []
+  other -> []
+core-proof-pattern-origins: Nat -> List CorePattern -> List (Nat, (Nat, Nat))
+core-proof-pattern-origins column patterns = case patterns of
+  [] -> []
+  first : rest -> case first of
+    CPProof sp predicate id name -> core-proof-pattern-origins column rest
+    other -> core-proof-pattern-origin column 0 first <> core-proof-pattern-origins (column + 1) rest
+core-proof-decreasing-arguments: Nat -> Bool -> List (Nat, (Nat, Nat)) -> List CoreTerm -> Bool
+core-proof-decreasing-arguments column decreased origins arguments = case arguments of
+  [] -> decreased
+  first : rest -> case first of
+    CLocal sp ty id name [] -> case core-proof-origin id origins of
+      Some (original, depth) -> original == column && core-proof-decreasing-arguments (column + 1) (decreased || depth > 0) origins rest
+      None -> False
+    other -> False
+-- This is a read-dependency check, not a proof or termination decision.
+-- A formal's length is immutable, but is not the length of a caller's
+-- accidentally same-numbered input in a saved byte world.
+core-proof-observation-free-type: UType -> Bool
+core-proof-observation-free-type ty =
+  not (volatile-borrow-index ty || core-index-byte-observer ty) &&
+    core-proof-observation-free-kind (type-kind ty) && (case ty of
+      UIndexByteLength input -> False
+      UIndexStringLength input -> False
+      UIndexBorrowRead input -> False
+      UIndexMeasure measure input -> not (core-index-has-byte-input input) && core-proof-observation-free-type input
+      UIndexStructural function actuals arguments -> False
+      UForall parameters body -> core-proof-observation-free-quants (quants-list parameters) && core-proof-observation-free-type body
+      UQual requirements body -> core-proof-observation-free-requirements requirements && core-proof-observation-free-type body
+      UPropNonZeroPending input -> False
+      URefineFormer name parameters body -> core-proof-observation-free-type body
+      UUsageArrow usage arrow -> core-proof-observation-free-type arrow
+      UProofFun first row result -> core-proof-observation-free-types [first, row, result]
+      URow labels -> core-proof-observation-free-type labels
+      URowJoin first second -> core-proof-observation-free-types [first, second]
+      UTuple fields -> core-proof-observation-free-type fields
+      USigma id name domain body -> core-proof-observation-free-types [domain, body]
+      other -> core-proof-observation-free-types (proof-lemma-subterms ty))
+core-proof-observation-free-kind: Kind -> Bool
+core-proof-observation-free-kind kind = case kind of
+  KValue carrier -> core-proof-observation-free-type carrier
+  KFun first second -> core-proof-observation-free-kind first && core-proof-observation-free-kind second
+  other -> True
+core-proof-observation-free-types: List UType -> Bool
+core-proof-observation-free-types types = case types of [] -> True; first : rest -> core-proof-observation-free-type first && core-proof-observation-free-types rest
+core-proof-observation-free-quants: List Quant -> Bool
+core-proof-observation-free-quants parameters = case parameters of [] -> True; first : rest -> core-proof-observation-free-kind (first.kind) && core-proof-observation-free-quants rest
+core-proof-observation-free-requirements: UQuals -> Bool
+core-proof-observation-free-requirements requirements = case requirements of
+  UQEnd -> True
+  UQCons name ty rest -> core-proof-observation-free-type ty && core-proof-observation-free-requirements rest
+core-proof-observation-free-entries: List (Nat, UType) -> Bool
+core-proof-observation-free-entries entries = case entries of [] -> True; (id, ty) : rest -> core-proof-observation-free-type ty && core-proof-observation-free-entries rest
+core-proof-filter-observations: List (Nat, UType) -> List (Nat, UType)
+core-proof-filter-observations entries = case entries of
+  [] -> []
+  (id, ty) : rest -> if core-proof-observation-free-type ty then (id, ty) : core-proof-filter-observations rest else core-proof-filter-observations rest
+core-proof-universal-query-scope: ProofScope -> ProofScope
+core-proof-universal-query-scope gamma = case gamma of
+  ProofScope types values proofs bodies guards effects sources observations ->
+    if core-proof-observation-free-entries types && core-proof-observation-free-entries values && core-proof-observation-free-entries proofs then gamma else
+      ProofScope (core-proof-filter-observations types) (core-proof-filter-observations values) (core-proof-filter-observations proofs) bodies guards effects sources observations
+-- The scalar checker validates executable operations. This extra walk
+-- checks dependent annotations throughout the same selected source cone.
+core-proof-selected-definitions: TotalCoreSources -> List CoreDefinition -> Bool
+core-proof-selected-definitions sources selected = case selected of
+  [] -> True
+  definition : rest -> case indexed-source-definition sources (definition.name) of
+    Some actual -> core-definition-identical definition actual && core-proof-selected-definitions sources rest
+    None -> False
+structural-core-types-authorized: BodyBindings -> List UType -> Bool
+structural-core-types-authorized context types = case types of [] -> True; first : rest -> checked-body-type-authorized context first && structural-core-types-authorized context rest
+structural-core-givens-authorized: BodyBindings -> List CoreGiven -> Bool
+structural-core-givens-authorized context givens = case givens of [] -> True; CoreGiven sp name ty : rest -> checked-body-type-authorized context ty && structural-core-givens-authorized context rest
+structural-core-openings-authorized: BodyBindings -> List (Nat, UType) -> Bool
+structural-core-openings-authorized context openings = case openings of [] -> True; (id, ty) : rest -> checked-body-type-authorized context ty && structural-core-openings-authorized context rest
+structural-core-pattern-authorized: BodyBindings -> CorePattern -> Bool
+structural-core-pattern-authorized context pattern = checked-body-type-authorized context (pattern-type pattern) && (case pattern of
+  CPAs sp ty id name inner -> structural-core-pattern-authorized context inner
+  CPConstructor sp ty name actuals constructor fields -> structural-core-types-authorized context actuals && checked-body-type-authorized context constructor && structural-core-pattern-authorized context fields
+  CPTuple sp ty fields -> structural-core-pattern-authorized context fields
+  CPField sp first rest -> structural-core-pattern-authorized context first && structural-core-pattern-authorized context rest
+  other -> True)
+structural-core-patterns-authorized: BodyBindings -> List CorePattern -> Bool
+structural-core-patterns-authorized context patterns = case patterns of [] -> True; first : rest -> structural-core-pattern-authorized context first && structural-core-patterns-authorized context rest
+structural-core-evidence-authorized: BodyBindings -> CoreEvidence -> Bool
+structural-core-evidence-authorized context evidence = case evidence of
+  CENeeded sp ty givens -> checked-body-type-authorized context ty && structural-core-givens-authorized context givens
+  CECopy sp ty -> checked-body-type-authorized context ty
+  CEKernel sp ty -> checked-body-type-authorized context ty
+  CEBoxed sp ty -> checked-body-type-authorized context ty
+  CEGiven sp ty name -> checked-body-type-authorized context ty
+  CEInstance sp ty name actuals arguments -> checked-body-type-authorized context ty && structural-core-types-authorized context actuals && structural-core-evidence-authorized context arguments
+  CEArgument sp first rest -> structural-core-evidence-authorized context first && structural-core-evidence-authorized context rest
+  CEArgumentsEnd sp -> True
+structural-core-evidences-authorized: BodyBindings -> List CoreEvidence -> Bool
+structural-core-evidences-authorized context evidence = case evidence of [] -> True; first : rest -> structural-core-evidence-authorized context first && structural-core-evidences-authorized context rest
+structural-core-term-authorized: BodyBindings -> CoreTerm -> Bool
+structural-core-term-authorized context term = checked-body-type-authorized context (core-type term) &&
+  structural-core-terms-authorized context (term-children term) && (case term of
+    CUse sp ty name role actuals -> structural-core-types-authorized context actuals
+    CLocal sp ty id name actuals -> structural-core-types-authorized context actuals
+    CQualifiedUse sp ty name role actuals evidence -> structural-core-types-authorized context actuals && structural-core-evidences-authorized context evidence
+    CMethod sp ty name owner slot actuals evidence -> structural-core-types-authorized context actuals && structural-core-evidences-authorized context evidence
+    CApplyEff sp ty row function argument -> checked-body-type-authorized context row
+    CErasedApply sp ty row function argument -> checked-body-type-authorized context row
+    CDecision sp ty predicate condition -> checked-body-type-authorized context predicate
+    CScope sp ty region evidence body -> checked-body-type-authorized context region && structural-core-evidence-authorized context evidence
+    CMemoScope sp ty region body -> checked-body-type-authorized context region
+    CWith sp ty given value body -> structural-core-givens-authorized context [given]
+    CHandle sp ty label residual body handled-by -> checked-body-type-authorized context label && checked-body-type-authorized context residual
+    CHandlerOperation sp slot openings row closure rest -> structural-core-openings-authorized context openings && checked-body-type-authorized context row
+    CLambda sp ty pattern body -> structural-core-pattern-authorized context pattern
+    CLet sp ty id name scheme rhs body -> checked-body-scheme-authorized context scheme
+    CRecursiveValues sp ty region members body -> checked-body-type-authorized context region
+    CPolyElim sp ty value actuals -> structural-core-types-authorized context actuals
+    CQualIntro sp ty givens body -> structural-core-givens-authorized context givens
+    CQualElim sp ty value evidence -> structural-core-evidences-authorized context evidence
+    CAlternative sp pattern body rest -> structural-core-pattern-authorized context pattern
+    other -> True)
+structural-core-terms-authorized: BodyBindings -> List CoreTerm -> Bool
+structural-core-terms-authorized context terms = case terms of [] -> True; first : rest -> structural-core-term-authorized context first && structural-core-terms-authorized context rest
+structural-core-clauses-authorized: BodyBindings -> List CoreClause -> Bool
+structural-core-clauses-authorized context clauses = case clauses of [] -> True; CoreClause sp patterns body : rest -> structural-core-patterns-authorized context patterns && structural-core-term-authorized context body && structural-core-clauses-authorized context rest
+structural-core-definition-authorized: BodyBindings -> CoreDefinition -> Bool
+structural-core-definition-authorized context definition = checked-body-scheme-authorized context (definition.scheme)
+  && structural-core-openings-authorized context (definition.openings) && structural-core-givens-authorized context (definition.givens)
+  && structural-core-clauses-authorized context (definition.clauses)
+
+core-wrapper-bindings: List CorePattern -> List CoreTerm -> Option (List (Nat, CoreTerm))
+core-wrapper-bindings patterns arguments = case (patterns, arguments) of
+  ([], []) -> Some []
+  (CPVar sp ty id name : rest, argument : more) -> if not (contract-equal ty (core-type argument)) then None else
+    case core-wrapper-bindings rest more of Some bindings -> Some ((id, argument) : bindings); None -> None
+  (CPWild sp ty : rest, argument : more) -> if contract-equal ty (core-type argument) then core-wrapper-bindings rest more else None
+  other -> None
+core-wrapper-local: Nat -> List (Nat, CoreTerm) -> Option CoreTerm
+core-wrapper-local id bindings = case bindings of [] -> None; (key, value) : rest -> if id == key then Some value else core-wrapper-local id rest
+core-wrapper-substitute: List (Nat, CoreTerm) -> CoreTerm -> Option CoreTerm
+core-wrapper-substitute bindings term = case term of
+  CLocal sp ty id name [] -> case core-wrapper-local id bindings of Some value -> if contract-equal ty (core-type value) then Some value else None; None -> None
+  CUse sp ty name role [] -> Some term
+  CInt sp ty text -> Some term
+  CApply sp ty function argument -> case (core-wrapper-substitute bindings function, core-wrapper-substitute bindings argument) of
+    (Some f, Some x) -> Some (CApply sp ty f x)
+    other -> None
+  CForget sp ty value -> case core-wrapper-substitute bindings value of Some inner -> Some (CForget sp ty inner); None -> None
+  CRequire sp ty value -> core-wrapper-substitute bindings value
+  other -> None
+core-types-identical: List UType -> List UType -> Bool
+core-types-identical first second = case (first, second) of ([], []) -> True; (a : rest, b : more) -> same-shape a b && core-types-identical rest more; other -> False
+core-nats-identical: List Nat -> List Nat -> Bool
+core-nats-identical first second = case (first, second) of ([], []) -> True; (a : rest, b : more) -> a == b && core-nats-identical rest more; other -> False
+core-pattern-identical: CorePattern -> CorePattern -> Bool
+core-pattern-identical first second = (case (pattern-type first, pattern-type second) of (UError, UError) -> True; (a, b) -> same-shape a b) && (case (first, second) of
+  (CPVar a ty id name, CPVar b other key display) -> id == key
+  (CPWild a ty, CPWild b other) -> True
+  (CPProof a ty id name, CPProof b other key display) -> id == key
+  (CPErasedValue a ty id name, CPErasedValue b other key display) -> id == key
+  (CPAs a ty id name inner, CPAs b other key display pattern) -> id == key && core-pattern-identical inner pattern
+  (CPConstructor a ty name actuals arrow fields, CPConstructor b other symbol types function more) -> name == symbol && core-types-identical actuals types && same-shape arrow function && core-pattern-identical fields more
+  (CPInt a ty text, CPInt b other value) -> text == value
+  (CPString a ty text, CPString b other value) -> text == value
+  (CPChar a ty text, CPChar b other value) -> text == value
+  (CPSymbol a ty text, CPSymbol b other value) -> text == value
+  (CPTuple a ty fields, CPTuple b other more) -> core-pattern-identical fields more
+  (CPField a pattern rest, CPField b other more) -> core-pattern-identical pattern other && core-pattern-identical rest more
+  (CPDone a, CPDone b) -> True
+  other -> False)
+core-patterns-identical: List CorePattern -> List CorePattern -> Bool
+core-patterns-identical first second = case (first, second) of ([], []) -> True; (a : rest, b : more) -> core-pattern-identical a b && core-patterns-identical rest more; other -> False
+core-openings-identical: List (Nat, UType) -> List (Nat, UType) -> Bool
+core-openings-identical first second = case (first, second) of ([], []) -> True; ((id, ty) : rest, (key, other) : more) -> id == key && same-shape ty other && core-openings-identical rest more; other -> False
+core-givens-identical: List CoreGiven -> List CoreGiven -> Bool
+core-givens-identical first second = case (first, second) of ([], []) -> True; (a : rest, b : more) -> a.symbol == b.symbol && same-shape (a.ty) (b.ty) && core-givens-identical rest more; other -> False
+core-term-identical: CoreTerm -> CoreTerm -> Bool
+core-term-identical first second = (case (core-type first, core-type second) of (UError, UError) -> True; (a, b) -> same-shape a b) && (case (first, second) of
+  (CUse a ty name role actuals, CUse b other symbol kind types) -> name == symbol && role == kind && core-types-identical actuals types
+  (CLocal a ty id name actuals, CLocal b other key display types) -> id == key && core-types-identical actuals types
+  (CProofRef a ty id name, CProofRef b other key display) -> id == key
+  (CProofRefl a ty, CProofRefl b other) -> True
+  (CProofSearch a ty assumption certificate, CProofSearch b other flag evidence) -> assumption == flag
+  (CProofComb a ty rule args, CProofComb b other op values) -> rule == op && core-term-identical args values
+  (CProofTodo a ty reason, CProofTodo b other message) -> reason == message
+  (CDecision a ty predicate condition, CDecision b other proposition test) -> same-shape predicate proposition && core-term-identical condition test
+  (CQualifiedUse a ty name role actuals evidence, CQualifiedUse b other symbol kind types proofs) -> name == symbol && role == kind && core-types-identical actuals types && rewrite-evidences-equal evidence proofs
+  (CMethod a ty name owner slot actuals evidence, CMethod b other symbol origin index types proofs) -> name == symbol && owner == origin && slot == index && core-types-identical actuals types && rewrite-evidences-equal evidence proofs
+  (CInt a ty text, CInt b other value) -> text == value
+  (CString a ty text, CString b other value) -> text == value
+  (CChar a ty text, CChar b other value) -> text == value
+  (CSymbol a ty text, CSymbol b other value) -> text == value
+  (CUnit a ty, CUnit b other) -> True
+  (CApply a ty function argument, CApply b other f x) -> core-term-identical function f && core-term-identical argument x
+  (CApplyEff a ty row function argument, CApplyEff b other effects f x) -> same-shape row effects && core-term-identical function f && core-term-identical argument x
+  (CErasedApply a ty row function argument, CErasedApply b other effects f x) -> same-shape row effects && core-term-identical function f && core-term-identical argument x
+  (CScope a ty region evidence callback, CScope b other area certificate body) -> same-shape region area && rewrite-evidences-equal [evidence] [certificate] && core-term-identical callback body
+  (CMemoScope a ty region body, CMemoScope b other area value) -> same-shape region area && core-term-identical body value
+  (CSpawn a ty token body, CSpawn b other capability value) -> core-term-identical token capability && core-term-identical body value
+  (CJoin a ty token body, CJoin b other capability value) -> core-term-identical token capability && core-term-identical body value
+  (CWith a ty given value body, CWith b other requirement expression rest) -> core-givens-identical [given] [requirement] && core-term-identical value expression && core-term-identical body rest
+  (CHandler a ty returned operations, CHandler b other value clauses) -> core-term-identical returned value && core-term-identical operations clauses
+  (CHandle a ty label residual body installed-handler, CHandle b other handled-label row value closure) -> same-shape label handled-label && same-shape residual row && core-term-identical body value && core-term-identical installed-handler closure
+  (CHandlerOperation a slot openings row closure rest, CHandlerOperation b index parameters effects body more) -> slot == index && core-handler-openings-identical openings parameters && same-shape row effects && core-term-identical closure body && core-term-identical rest more
+  (CHandlerEnd a, CHandlerEnd b) -> True
+  (CLambda a ty pattern body, CLambda b other parameter value) -> core-pattern-identical pattern parameter && core-term-identical body value
+  (CLet a ty id name scheme rhs body, CLet b other key display sc value rest) -> id == key && body-schemes-equal scheme sc && core-term-identical rhs value && core-term-identical body rest
+  (CRecursiveFunctions a ty members body, CRecursiveFunctions b other bindings value) -> core-term-identical members bindings && core-term-identical body value
+  (CRecursiveValues a ty region members body, CRecursiveValues b other area bindings value) -> same-shape region area && core-term-identical members bindings && core-term-identical body value
+  (CRecursiveBinding id name value rest, CRecursiveBinding key display rhs more) -> id == key && core-term-identical value rhs && core-term-identical rest more
+  (CRecursiveBindingsEnd, CRecursiveBindingsEnd) -> True
+  (CIf a ty condition yes no, CIf b other guard first second) -> core-term-identical condition guard && core-term-identical yes first && core-term-identical no second
+  (CCase a ty value alternatives, CCase b other scrutinee clauses) -> core-term-identical value scrutinee && core-term-identical alternatives clauses
+  (CTuple a ty fields, CTuple b other values) -> core-term-identical fields values
+  (CPolyIntro a ty ids body, CPolyIntro b other parameters value) -> core-nats-identical ids parameters && core-term-identical body value
+  (CPolyElim a ty value actuals, CPolyElim b other expression types) -> core-types-identical actuals types && core-term-identical value expression
+  (CQualIntro a ty givens body, CQualIntro b other requirements value) -> core-givens-identical givens requirements && core-term-identical body value
+  (CQualElim a ty value evidence, CQualElim b other expression certificate) -> rewrite-evidences-equal evidence certificate && core-term-identical value expression
+  (CPrimitive a ty op args, CPrimitive b other operation values) -> op == operation && core-term-identical args values
+  (CProved a ty evidence body, CProved b other certificate value) -> core-term-identical body value
+  (CRefine a ty evidence body, CRefine b other certificate value) -> core-term-identical body value
+  (CRefineProof a ty witness body, CRefineProof b other evidence value) -> core-term-identical witness evidence && core-term-identical body value
+  (CForget a ty body, CForget b other value) -> core-term-identical body value
+  (CCast a ty body, CCast b other value) -> core-term-identical body value
+  (CRequire a ty body, CRequire b other value) -> core-term-identical body value
+  (CDischarge a ty evidence flag body, CDischarge b other certificate boolean value) -> flag == boolean && core-term-identical body value
+  (CGuard a ty condition body, CGuard b other guard value) -> core-term-identical condition guard && core-term-identical body value
+  (CArgument a value rest, CArgument b expression more) -> core-term-identical value expression && core-term-identical rest more
+  (CArgumentsEnd a, CArgumentsEnd b) -> True
+  (CAlternative a pattern body rest, CAlternative b parameter value more) -> core-pattern-identical pattern parameter && core-term-identical body value && core-term-identical rest more
+  (CAlternativesEnd a, CAlternativesEnd b) -> True
+  (CError a, CError b) -> True
+  other -> False)
+core-handler-openings-identical: List (Nat, UType) -> List (Nat, UType) -> Bool
+core-handler-openings-identical first second = core-openings-identical first second
+
+core-clauses-identical: List CoreClause -> List CoreClause -> Bool
+core-clauses-identical first second = case (first, second) of
+  ([], []) -> True
+  (CoreClause a patterns body : rest, CoreClause b parameters value : more) -> core-patterns-identical patterns parameters && core-term-identical body value && core-clauses-identical rest more
+  other -> False
+core-definition-identical: CoreDefinition -> CoreDefinition -> Bool
+core-definition-identical first second = first.name == second.name && body-schemes-equal (first.scheme) (second.scheme)
+  && core-openings-identical (first.openings) (second.openings) && core-givens-identical (first.givens) (second.givens)
+  && core-private-types-identical (first.private-types) (second.private-types) && core-clauses-identical (first.clauses) (second.clauses)
+core-private-types-identical: List (Nat, Kind) -> List (Nat, Kind) -> Bool
+core-private-types-identical first second = case (first, second) of
+  ([], []) -> True
+  ((id, kind) : rest, (other, actual) : more) -> id == other && kind-equal kind actual && core-private-types-identical rest more
+  other -> False
+
+core-proof-spine: CoreTerm -> List CoreTerm -> (CoreTerm, List CoreTerm)
+core-proof-spine term arguments = case term of
+  CApply sp ty function argument -> core-proof-spine function (argument : arguments)
+  CApplyEff sp ty row function argument -> core-proof-spine function (argument : arguments)
+  CErasedApply sp ty row function argument -> core-proof-spine function arguments
+  CDischarge sp ty evidence scope body -> core-proof-spine body arguments
+  other -> (term, arguments)
+
+core-llvm-token-chars: List Char -> List Char
+core-llvm-token-chars chars = case chars of
+  [] -> []
+  c : rest -> (if c == ',' || c == '(' || c == ')' || c == '=' then ' ' else c) : core-llvm-token-chars rest
+core-llvm-lines: List String -> List (List String)
+core-llvm-lines lines = case lines of
+  [] -> []
+  line : rest -> let code = case string-split-on ";" line of first : more -> first; [] -> "" in
+    let tokens = string-words (pack (core-llvm-token-chars (unpack code))) in
+    case tokens of [] -> core-llvm-lines rest; other -> tokens : core-llvm-lines rest
+core-llvm-operation: String -> Option String
+core-llvm-operation implementation = if not (string-starts-with "llvm:" implementation) then None else
+  case core-llvm-lines (string-split-on "\n" (string-drop 5 implementation)) of
+    [[c, "fcmp", relation, carrier, "%0", "%1"], [r, "zext", "i1", source, "to", "i8"], ["ret", "i8", result]] ->
+      if c /= source || r /= result || (carrier /= "float" && carrier /= "double") then None else
+        if relation == "oeq" then Some ("feq:" <> carrier) else if relation == "une" then Some ("fne:" <> carrier)
+        else if relation == "olt" then Some ("flt:" <> carrier) else if relation == "ole" then Some ("fle:" <> carrier)
+        else if relation == "ogt" then Some ("fgt:" <> carrier) else if relation == "oge" then Some ("fge:" <> carrier) else None
+    [[c, "icmp", relation, carrier, "%0", "%1"], [r, "zext", "i1", source, "to", "i8"], ["ret", "i8", result]] ->
+      if c == source && r == result then Some ("icmp:" <> relation <> ":" <> carrier) else None
+    [[r, "bitcast", "double", "%0", "to", "i64"], ["ret", "i64", result]] -> if r == result then Some "bits:F64" else None
+    [[r, "bitcast", "float", "%0", "to", "i32"], ["ret", "i32", result]] -> if r == result then Some "bits:F32" else None
+    [[r, "fneg", carrier, "%0"], ["ret", result-carrier, result]] -> if r == result && carrier == result-carrier && (carrier == "double" || carrier == "float") then Some ("fneg:" <> carrier) else None
+    [[r, "call", carrier, intrinsic, input-carrier, "%0"], ["ret", result-carrier, result]] ->
+      if r /= result || carrier /= input-carrier || carrier /= result-carrier then None else
+        if (carrier == "double" && intrinsic == "@llvm.fabs.f64") || (carrier == "float" && intrinsic == "@llvm.fabs.f32") then Some ("fabs:" <> carrier)
+        else if (carrier == "double" && intrinsic == "@llvm.sqrt.f64") || (carrier == "float" && intrinsic == "@llvm.sqrt.f32") then Some ("fsqrt:" <> carrier) else None
+    [[r, operation, carrier, "%0", "%1"], ["ret", result-carrier, result]] ->
+      if r == result && carrier == result-carrier && (operation == "and" || operation == "or" || operation == "xor" || operation == "add" || operation == "sub" || operation == "mul" || operation == "shl" || operation == "lshr" || operation == "ashr") then Some (operation <> ":" <> carrier) else None
+    other -> None
+core-exact-integer: UType -> Int -> CoreTerm -> Bool
+core-exact-integer carrier expected term = case term of
+  CInt sp ty text -> body-types-equal ty carrier && valid-number-literal ty text && (case decimal-value text of Some actual -> actual == expected; None -> False)
+  other -> False
+simp-structural-function-key: StructuralFunction Json -> UType -> String
+simp-structural-function-key function actuals = case export-global (structural-identity function) of
+  Ok native -> "fn:" <> native <> (case actuals of UEnd -> ""; other -> ":types:" <> simp-type-key actuals)
+  Err error -> "#invalid-structural-identity"
+core-bv-literal: UType -> Int -> Option CoreBytesValue
+core-bv-literal ty number = if not (integer-literal-valid ty number) then None else
+  Some (CBNumber (numeric-carrier-view ty) (AInteger number))
+core-bv-native-primitive: String -> List (String, (List Scheme, PrimitiveImplementation)) -> Option (String, List Scheme, PrimitiveImplementation)
+core-bv-native-primitive native entries = core-bv-native-primitive-in native entries None
+core-bv-native-primitive-in: String -> List (String, (List Scheme, PrimitiveImplementation)) -> Option (String, List Scheme, PrimitiveImplementation) -> Option (String, List Scheme, PrimitiveImplementation)
+core-bv-native-primitive-in native entries found = case entries of
+  [] -> found
+  (name, (views, implementation)) : rest -> case export-global name of
+    Ok actual -> if actual /= native then core-bv-native-primitive-in native rest found else
+      (case found of
+        Some prior -> None
+        None -> core-bv-native-primitive-in native rest (Some (name, views, implementation)))
+    Err error -> core-bv-native-primitive-in native rest found
+-- Resolve a retained reference only to its unique actual primitive owner.
+-- The complete monomorphic scheme must agree before the existing selected
+-- implementation, ABI and profile-sensitive interpreter can run.
+core-bv-reference-primitive: TotalCoreSources -> String -> UType -> Option PrimitiveImplementation
+core-bv-reference-primitive sources name function = case export-global name of
+  Ok native -> case core-bv-native-primitive native (hash-map-to-list (sources.primitives)) of
+    Some (resolved, views, implementation) -> if core-primitive-view function views then Some implementation else None
+    None -> None
+  Err error -> None
+machine-proof-value: UType -> Bool
+machine-proof-value value = case value of
+  UIndexPromote input -> machine-proof-value input
+  UIndexForget input -> machine-proof-value input
+  other -> case typed-index-carrier value of Some carrier -> (case core-bv-width carrier of Some width -> True; None -> False); None -> False
+machine-proof-goal: UType -> Bool
+machine-proof-goal predicate = case predicate of
+  UCompare relation first second -> machine-proof-value first || machine-proof-value second
+  other -> False
+core-bv-read-premises: List (BvExpr, BvExpr) -> BvExpr
+core-bv-read-premises equalities = case equalities of
+  [] -> BvConstant 1 1
+  (first, second) : rest -> BvBinary 1 BvAnd (BvComparison BvEqual first second) (core-bv-read-premises rest)
+core-bv-symbolic-product: Nat -> ProofScope -> UType -> String -> Option CoreBytesValue
+core-bv-symbolic-product fuel gamma ty key = if fuel == 0 then None else case core-bv-width ty of
+  Some width -> Some (CBWord ty (BvVariable width (key <> ":" <> simp-type-key ty)))
+  None -> if bool-type ty then Some (CBBoolean (BvVariable 1 (key <> ":Bool"))) else case (gamma.core-sources, ty) of
+    (Some sources, UCon name KType) -> case projection-constructor (sources.declarations) name of
+      Some constructor -> case (scheme-params (constructor.constructor-scheme), scheme-requirements (constructor.constructor-scheme), projection-fields ty (scheme-body (constructor.constructor-scheme))) of
+        ([], [], Some fields) -> case core-bv-symbolic-fields (fuel - 1) gamma fields key 0 of Some values -> Some (CBConstruct ty (constructor.constructor-name) values); None -> None
+        other -> None
+      None -> None
+    other -> None
+core-bv-symbolic-fields: Nat -> ProofScope -> List UType -> String -> Nat -> Option (List CoreBytesValue)
+core-bv-symbolic-fields fuel gamma fields key index = case fields of
+  [] -> Some []
+  ty : rest -> case (core-bv-symbolic-product fuel gamma ty (key <> ":field:" <> nat-to-string index), core-bv-symbolic-fields fuel gamma rest key (index + 1)) of
+    (Some value, Some more) -> Some (value : more)
+    other -> None
+core-bv-condition: ProofScope -> List Proposition -> CoreBytesValue -> Option Bool
+core-bv-condition gamma facts value = case value of
+  CBBoolean word -> case prove-equality 200000 word (BvConstant 1 1) of
+    Some certificate -> if check-equality 200000 word (BvConstant 1 1) certificate then Some True else None
+    None -> case prove-equality 200000 word (BvConstant 1 0) of Some certificate -> if check-equality 200000 word (BvConstant 1 0) certificate then Some False else None; None -> None
+  other -> None
+core-bv-byte-read: BytesRead CoreBytesLeaf -> BvExpr
+core-bv-byte-read read = BvVariable 8 ("#core-byte-read:" <> core-bytes-read-key read)
+core-bv-call-types: UType -> List CoreBytesValue -> UType -> Bool
+core-bv-call-types function arguments expected = case (function, arguments) of
+  (URequire predicates body, values) -> core-bv-call-types body values expected
+  (UUsageArrow usage body, values) -> core-bv-call-types body values expected
+  (UFun domain result, first : rest) -> body-types-equal (core-bytes-runtime-carrier domain) (core-bytes-runtime-carrier (core-bytes-value-type first)) && core-bv-call-types result rest expected
+  (UFunEff domain (URow UEnd) result, first : rest) -> body-types-equal (core-bytes-runtime-carrier domain) (core-bytes-runtime-carrier (core-bytes-value-type first)) && core-bv-call-types result rest expected
+  (UPi id name domain (URow UEnd) result, first : rest) -> body-types-equal (core-bytes-runtime-carrier domain) (core-bytes-runtime-carrier (core-bytes-value-type first)) && core-bv-call-types result rest expected
+  (result, []) -> body-types-equal (core-bytes-runtime-carrier result) (core-bytes-runtime-carrier expected)
+  other -> False
+core-bytes-observed-local: ProofScope -> Nat -> Option CoreBytesValue
+core-bytes-observed-local gamma id = case gamma.observations of CBFrame locals world pending equalities -> core-bytes-lookup id locals
+core-bytes-observed-world: ProofScope -> CoreBytesWorld
+core-bytes-observed-world gamma = case gamma.observations of CBFrame locals world pending equalities -> world
+core-observations-set: CoreObservationFrame -> ProofScope -> ProofScope
+core-observations-set observations gamma = case gamma of ProofScope types values proofs bodies guards effects sources old -> ProofScope types values proofs bodies guards effects sources observations
+data CoreBytesMatch
+  | CBMatch: List (Nat, CoreBytesValue) -> CoreBytesMatch
+  | CBMismatch: CoreBytesMatch
+  | CBUnknown: CoreBytesMatch
+core-bytes-external: CoreBytesLeaf -> Bool
+core-bytes-external ref = case ref of CBLInput value -> True; other -> False
+core-bytes-lookup: Nat -> List (Nat, CoreBytesValue) -> Option CoreBytesValue
+core-bytes-lookup id locals = case locals of [] -> None; (key, value) : rest -> if id == key then Some value else core-bytes-lookup id rest
+core-bytes-pattern: CorePattern -> CoreBytesValue -> CoreBytesMatch
+core-bytes-pattern pattern value = if not (contract-equal (core-bytes-runtime-carrier (pattern-type pattern)) (core-bytes-value-type value)) then CBUnknown else case pattern of
+  CPVar sp ty id name -> CBMatch [(id, value)]
+  CPWild sp ty -> CBMatch []
+  CPAs sp ty id name inner -> case core-bytes-pattern inner value of CBMatch locals -> CBMatch ((id, value) : locals); other -> other
+  CPTuple sp ty fields -> case value of CBConstruct actual "#tuple" values -> core-bytes-fields fields values; other -> CBUnknown
+  CPInt sp ty text -> case (decimal-value text, value) of (Some wanted, CBNumber carrier (AInteger actual)) -> if wanted == actual then CBMatch [] else CBMismatch; other -> CBUnknown
+  CPConstructor sp ty name actuals arrow fields -> case value of
+    CBConstruct carrier actual values -> if name == actual then core-bytes-fields fields values else CBMismatch
+    other -> CBUnknown
+  other -> CBUnknown
+core-bytes-fields: CorePattern -> List CoreBytesValue -> CoreBytesMatch
+core-bytes-fields fields values = case (fields, values) of
+  (CPDone sp, []) -> CBMatch []
+  (CPField sp first rest, value : more) -> core-bytes-match-join (core-bytes-pattern first value) (core-bytes-fields rest more)
+  other -> CBUnknown
+core-bytes-match-join: CoreBytesMatch -> CoreBytesMatch -> CoreBytesMatch
+core-bytes-match-join first second = case (first, second) of (CBMatch a, CBMatch b) -> CBMatch (a <> b); (CBMismatch, other) -> CBMismatch; (other, CBMismatch) -> CBMismatch; other -> CBUnknown
+core-bytes-patterns: List CorePattern -> List CoreBytesValue -> CoreBytesMatch
+core-bytes-patterns patterns values = case (patterns, values) of
+  ([], []) -> CBMatch []
+  (pattern : rest, value : more) -> core-bytes-match-join (core-bytes-pattern pattern value) (core-bytes-patterns rest more)
+  other -> CBUnknown
+core-bytes-arity: UType -> Nat
+core-bytes-arity ty = case ty of URequire predicates body -> core-bytes-arity body; UUsageArrow usage body -> core-bytes-arity body; UFun domain result -> 1 + core-bytes-arity result; UFunEff domain row result -> 1 + core-bytes-arity result; UPi id name domain row result -> 1 + core-bytes-arity result; other -> 0
+core-bytes-openings: List (Nat, UType) -> List (Nat, UType) -> Option (List (Nat, UType))
+core-bytes-openings openings actuals = case openings of
+  [] -> Some []
+  (id, URigid rigid name level KType) : rest -> case (structural-core-opening id actuals, core-bytes-openings rest actuals) of (Some actual, Some more) -> Some ((rigid, actual) : more); other -> None
+  other -> None
+core-bytes-reverse: List CoreBytesValue -> List CoreBytesValue -> List CoreBytesValue
+core-bytes-reverse first rest = case first of [] -> rest; value : more -> core-bytes-reverse more (value : rest)
+-- Erasure here is only for values already admitted by the checked source
+-- telescope. It grants no refinement, storage, permission, or owner fact.
+core-bytes-runtime-pattern-arity: List CorePattern -> Nat
+core-bytes-runtime-pattern-arity patterns = case patterns of
+  [] -> 0
+  first : rest -> (if erased-pattern first then 0 else 1) + core-bytes-runtime-pattern-arity rest
+core-bytes-clause-arity: Nat -> List CoreClause -> Option Nat
+core-bytes-clause-arity wanted clauses = case clauses of
+  [] -> Some wanted
+  CoreClause sp patterns body : rest -> if core-bytes-runtime-pattern-arity patterns == wanted then core-bytes-clause-arity wanted rest else None
+core-bytes-primitive-reference: ProofScope -> PrimitiveImplementation -> Bool
+core-bytes-primitive-reference gamma implementation = case implementation of
+  RuntimePrimitive payload -> string-starts-with "runtime:" payload
+  other -> case (gamma.core-sources, core-portable-llvm-fragment implementation) of
+    (Some sources, Some fragment) -> case core-sources-profile sources of Some profile -> True; None -> False
+    other -> False
+-- A callable is licensed by the actual declaration telescope, not its type
+-- arrow count. In particular a zero-pattern global must force its RHS.
+core-bytes-value-count: List CoreBytesValue -> Nat
+core-bytes-value-count values = case values of [] -> 0; first : rest -> 1 + core-bytes-value-count rest
+core-bytes-world-unchanged: CoreBytesWorld -> CoreBytesWorld -> Bool
+core-bytes-world-unchanged before after = case (before, after) of
+  (CBWorld first ledger roots dirty, CBWorld second next prior changed) -> first == second && dirty == changed
+core-bytes-finite-value: CoreBytesValue -> Bool
+core-bytes-finite-value value = case value of
+  -- Only a declaration-authorized, unapplied reference has this full type.
+  -- Unsupported partials retain the old head representation and fail closed.
+  CBCallable head arguments -> case arguments of [] -> True; other -> False
+  CBConstruct ty name fields -> core-bytes-finite-values fields
+  -- Creation of the actual lambda value does not execute its latent body.
+  CBClosure term locals scope facts -> True
+  other -> True
+core-bytes-finite-values: List CoreBytesValue -> Bool
+core-bytes-finite-values values = case values of
+  [] -> True
+  first : rest -> core-bytes-finite-value first && core-bytes-finite-values rest
+-- This is finite CBV execution of one runtime expression, never proof truth
+-- or universal totality of a returned function. Proof-body audit is separate.
+core-portable-llvm-fragment: PrimitiveImplementation -> Option PrimitiveFragment
+core-portable-llvm-fragment implementation = case implementation of
+  InlinePrimitiveBody (InlinePrimitive owner "llvm" [] (Some fragment) None [] 0) -> Some fragment
+  other -> None
+core-bytes-machine-result: List Proposition -> UType -> Arithmetic -> Bool
+core-bytes-machine-result facts carrier value = if nat-type carrier then core-bytes-prove facts (PCompare AtLeast value (AInteger 0)) else if contract-equal carrier (UCon "Int" KType) then True else
+  if body-types-equal carrier (UCon "I64" KType) then core-bytes-prove facts (PBoth (PCompare AtLeast value (AInteger (-9223372036854775808))) (PCompare AtMost value (AInteger 9223372036854775807))) else False
+core-bytes-math-llvm: ProofScope -> List Proposition -> UType -> String -> List CoreBytesValue -> CoreBytesWorld -> Option (CoreBytesValue, CoreBytesWorld)
+core-bytes-math-llvm gamma facts result implementation arguments world = case (core-llvm-operation implementation, arguments) of
+  (Some operation, [CBNumber a first, CBNumber b second]) -> if not (body-types-equal a b && body-types-equal a (UCon "I64" KType)) then None else
+    if operation == "add:i64" || operation == "sub:i64" || operation == "mul:i64" then
+      let answer = if operation == "add:i64" then APlus first second else if operation == "sub:i64" then AMinus first second else ATimes first second in
+      if core-bytes-machine-result facts (numeric-carrier-view result) answer then Some (CBNumber (numeric-carrier-view result) answer, world) else None
+    else if operation == "icmp:eq:i64" then Some (CBCondition (PCompare Equal first second), world)
+    else if operation == "icmp:ne:i64" then Some (CBCondition (PCompare Unequal first second), world)
+    else if operation == "icmp:slt:i64" then Some (CBCondition (PCompare Less first second), world)
+    else if operation == "icmp:sle:i64" then Some (CBCondition (PCompare AtMost first second), world)
+    else if operation == "icmp:sgt:i64" then Some (CBCondition (PCompare Greater first second), world)
+    else if operation == "icmp:sge:i64" then Some (CBCondition (PCompare AtLeast first second), world) else None
+  other -> None
+core-bytes-read-word: BytesRead CoreBytesLeaf -> Option BvExpr
+core-bytes-read-word reading = case reading of
+  BRValue (CBLWord word) -> if expression-width word == 8 then Some word else None
+  BRValue (CBLNumber (AInteger n)) -> if n >= 0 && n <= 255 then Some (BvConstant 8 n) else None
+  BRValue (CBLRead nested) -> core-bytes-read-word nested
+  BRInput ref epoch index -> Some (core-bv-byte-read reading)
+  other -> None
+core-bytes-read-value: UType -> BytesRead CoreBytesLeaf -> Option CoreBytesValue
+core-bytes-read-value result reading = if body-types-equal (numeric-carrier-view result) (UCon "U8" KType) then
+  (case core-bytes-read-word reading of Some word -> Some (CBWord (UCon "U8" KType) word); None -> None)
+  else if nat-type (numeric-carrier-view result) then case reading of
+    BRValue (CBLNumber number) -> Some (CBNumber (UCon "Nat" KType) number)
+    other -> Some (CBNumber (UCon "Nat" KType) (ACall "#immutable-byte-read" (AArgument (AVariable (core-bytes-read-key reading)) AArgumentsEnd)))
+  else None
+core-bytes-comparison-condition: ProofScope -> List Proposition -> String -> List CoreBytesValue -> CoreBytesWorld -> Option (CoreBytesValue, CoreBytesWorld)
+core-bytes-comparison-condition gamma facts operation arguments world = case arguments of
+  [CBComparison left right, CBNumber carrier (AInteger 0)] -> if not (body-types-equal carrier (UCon "I64" KType)) then None else
+    if operation == "icmp:eq:i64" then Some (CBCondition (core-bytes-view-proposition left right), world)
+    else if operation == "icmp:ne:i64" then Some (CBCondition (PNegate (core-bytes-view-proposition left right)), world) else None
+  [CBNumber carrier (AInteger 0), CBComparison left right] -> core-bytes-comparison-condition gamma facts operation [CBComparison left right, CBNumber carrier (AInteger 0)] world
+  other -> None
+core-bytes-observation-words: ProofScope -> List Proposition -> BytesArithmetic CoreBytesLeaf -> BytesView CoreBytesLeaf -> List (CoreBytesLeaf, BytesRead CoreBytesLeaf) -> List (BvExpr, BvExpr)
+core-bytes-observation-words gamma facts ops other observations = case observations of
+  [] -> []
+  (position, first) : rest -> let more = core-bytes-observation-words gamma facts ops other rest in
+    case (core-bytes-read-word first, bytes-read ops other position) of
+      (Some x, Some second) -> case core-bytes-read-word second of Some y -> (x, y) : more; None -> more
+      other -> more
+core-bytes-runtime-value: CoreBytesValue -> CoreBytesValue
+core-bytes-runtime-value value = case value of
+  CBWord carrier expression -> if not (body-types-equal carrier (UCon "I64" KType) && expression-width expression == 64) then value else case constant-value 200000 expression of
+    Some bits -> CBNumber carrier (AInteger (if bits >= 9223372036854775808 then bits - 18446744073709551616 else bits))
+    None -> value
+  other -> value
+core-bytes-runtime-values: List CoreBytesValue -> List CoreBytesValue
+core-bytes-runtime-values values = case values of [] -> []; first : rest -> core-bytes-runtime-value first : core-bytes-runtime-values rest
+core-bytes-equality-present: Nat -> List CoreByteEquality -> Bool
+core-bytes-equality-present id equalities = case equalities of [] -> False; CBEquality key predicate left right : rest -> id == key || core-bytes-equality-present id rest
+core-bytes-builtin: ProofScope -> List Proposition -> UType -> String -> List CoreBytesValue -> CoreBytesWorld -> Option (CoreBytesValue, CoreBytesWorld)
+core-bytes-builtin gamma facts result operation arguments world = case arguments of
+  [CBNumber a first, CBNumber b second] -> if not (body-types-equal a b && (nat-type a || body-types-equal a (UCon "Int" KType))) then None else
+    if operation == "+" && body-types-equal (numeric-carrier-view result) a then Some (CBNumber a (APlus first second), world)
+    else if operation == "*" && body-types-equal (numeric-carrier-view result) a then Some (CBNumber a (ATimes first second), world)
+    else if operation == "-" && body-types-equal (numeric-carrier-view result) a && (not (nat-type a) || core-bytes-prove facts (PCompare AtMost second first)) then Some (CBNumber a (AMinus first second), world)
+    else if bool-type result then case comparison-name operation of Some relation -> Some (CBCondition (PCompare relation first second), world); None -> None
+    else None
+  [CBCondition first, CBCondition second] -> if not (bool-type result) then None else
+    if operation == "&&" then Some (CBCondition (PBoth first second), world) else if operation == "||" then Some (CBCondition (PEither first second), world) else None
+  [CBCondition value] -> if bool-type result && operation == "not" then Some (CBCondition (PNegate value), world) else None
+  [] -> if not (bool-type result) then None else if operation == "decision-true" then Some (CBCondition PTruth, world) else if operation == "decision-false" then Some (CBCondition PFalsehood, world) else None
+  other -> None
+core-bytes-live-equality: ProofScope -> Nat -> UType -> Bool
+core-bytes-live-equality gamma id predicate = case scope-entry id (gamma.proofs) of Some actual -> body-types-equal actual predicate; None -> False
+core-bytes-view-input-lengths: BytesArithmetic CoreBytesLeaf -> BytesView CoreBytesLeaf -> List Arithmetic
+core-bytes-view-input-lengths ops view = case view of
+  BVInput ref epoch -> case bytes-length ops view of Some (CBLNumber n) -> [n]; other -> []
+  BVSlice source start count -> core-bytes-view-input-lengths ops source
+  BVReplace destination start source -> core-bytes-view-input-lengths ops destination <> core-bytes-view-input-lengths ops source
+  other -> []
+core-bytes-subinterval-equal: BytesArithmetic CoreBytesLeaf -> BytesView CoreBytesLeaf -> BytesView CoreBytesLeaf -> BytesView CoreBytesLeaf -> BytesView CoreBytesLeaf -> Bool
+core-bytes-subinterval-equal ops whole-left whole-right left right =
+  case (bytes-subview-position ops whole-left left, bytes-subview-position ops whole-right right, bytes-length ops left, bytes-length ops right) of
+    (Some start, Some other-start, Some count, Some other-count) -> bytes-yes (case ops of BCArithmetic zero natural add sub equal leq valid byte-valid byte-zero input-length -> equal start other-start) && bytes-yes (case ops of BCArithmetic zero natural add sub equal leq valid byte-valid byte-zero input-length -> equal count other-count)
+      && (case bytes-equality-interval ops whole-left whole-right start count of Some checked -> True; None -> False)
+    other -> False
+core-bytes-canonical-read: ProofScope -> List Proposition -> BytesArithmetic CoreBytesLeaf -> BytesView CoreBytesLeaf -> CoreBytesLeaf -> BytesRead CoreBytesLeaf -> List CoreByteEquality -> BytesRead CoreBytesLeaf
+core-bytes-canonical-read gamma facts ops source index original equalities = case equalities of
+  [] -> original
+  CBEquality id predicate left right : rest ->
+    let candidate = if core-bytes-live-equality gamma id predicate then
+          case bytes-subview-position ops left source of
+            Some start -> case core-bytes-add start index of Some at -> bytes-read ops right at; None -> None
+            None -> case bytes-subview-position ops right source of Some start -> (case core-bytes-add start index of Some at -> bytes-read ops left at; None -> None); None -> None
+          else None in
+    let best = case candidate of Some reading -> if lt-i64 (string-compare (core-bytes-read-key reading) (core-bytes-read-key original)) 0 then reading else original; None -> original in
+    core-bytes-canonical-read gamma facts ops source index best rest
+map-patterns-types: (UType -> UType) -> List CorePattern -> List CorePattern
+map-patterns-types transform patterns = case patterns of [] -> []; first : rest -> map-pattern-types transform first : map-patterns-types transform rest
+
+-- Static provenance for an actual runtime node. This is not a reachability,
+-- allocation, permission, or lease certificate. The memory evaluator must
+-- execute this node on its own path and prove those obligations separately.

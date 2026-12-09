@@ -1,41 +1,40 @@
 -- Interfaces and source are runtime inputs to this compiled Cinch checker.
-module Main where
-  import Cinch.Ast
-  import Cinch.Inputs (read-interfaces)
-  import Cinch.Load (LoadedInterface)
-  import Cinch.Contracts (interface-headers)
-  import Cinch.Parse (parse-program-with)
-  import Cinch.Resolve (resolve-program-with)
-  import Cinch.Infer (elaborate-program, elaboration-core, elaboration-bindings, CheckedBinding, checked-body-binding)
-  import Cinch.Core.Ops (CoreDefinition)
-  import Cinch.Core.Reduce (core-definition-bodies-closed)
-  import Cinch.BodyContract (BodyBinding)
-  import Cinch.Report (render-diagnostics)
-  import Text.Parse (ParseOutcome, Parsed, Failed, render-bundle)
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read, fs-write)
-  bindings-bodies :: List CheckedBinding -> List BodyBinding
-  bindings-bodies bindings = case bindings of
-    Nil -> Nil
-    Cons binding rest -> (case checked-body-binding binding of Some body -> Cons body (bindings-bodies rest); None -> bindings-bodies rest)
-  closed :: List BodyBinding -> List CoreDefinition -> Bool
-  closed bodies definitions = case definitions of Nil -> True; Cons d rest -> core-definition-bodies-closed bodies d && closed bodies rest
-  run :: List LoadedInterface -> Bytes -> (Int, String)
-  run interfaces source = case parse-program-with "imported-preconditions" source (interface-headers interfaces) of
-    Parsed program Nil -> case resolve-program-with program interfaces of
-      (resolved, Nil) -> let result = elaborate-program "imported-preconditions" resolved in
-        case result.errors of
-          Nil -> if closed (bindings-bodies (elaboration-bindings result)) (elaboration-core result) then (0, "") else (94, "imported condition lost its Core evidence")
-          errors -> (4, render-diagnostics errors)
-      (resolved, errors) -> (4, render-diagnostics errors)
-    Failed bundle -> (2, render-bundle bundle)
-    other -> (2, "recoverable parse errors")
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case read-interfaces "interfaces.json" of
-    Err message -> 90
-    Ok interfaces -> case fs-read (path-from-string "source.cinch") of
-      Err error -> 91
-      Ok source -> let (status, report) = run interfaces source in
-        case fs-write (path-from-string "imported-report.txt") (string-to-bytes report) of
-          Err error -> 92
-          Ok _ -> status
+import cinch/ast
+import cinch/inputs (read-interfaces)
+import cinch/load (LoadedInterface)
+import cinch/contracts (interface-headers)
+import cinch/parse (parse-program-with)
+import cinch/resolve (resolve-program-with)
+import cinch/infer (elaborate-program, elaboration-core, elaboration-bindings, CheckedBinding, checked-body-binding)
+import cinch/core/ops (CoreDefinition)
+import cinch/core/reduce (core-definition-bodies-closed)
+import cinch/body-contract (BodyBinding)
+import cinch/report (render-diagnostics)
+import text/parse (ParseOutcome, Parsed, Failed, render-bundle)
+import data/path (path-from-string)
+import effect/fs (fs-read, fs-write)
+bindings-bodies: List CheckedBinding -> List BodyBinding
+bindings-bodies bindings = case bindings of
+  Nil -> Nil
+  Cons binding rest -> (case checked-body-binding binding of Some body -> Cons body (bindings-bodies rest); None -> bindings-bodies rest)
+closed: List BodyBinding -> List CoreDefinition -> Bool
+closed bodies definitions = case definitions of Nil -> True; Cons d rest -> core-definition-bodies-closed bodies d && closed bodies rest
+run: List LoadedInterface -> Bytes -> (Int, String)
+run interfaces source = case parse-program-with "imported-preconditions" source (interface-headers interfaces) of
+  Parsed program Nil -> case resolve-program-with program interfaces of
+    (resolved, Nil) -> let result = elaborate-program "imported-preconditions" resolved in
+      case result.errors of
+        Nil -> if closed (bindings-bodies (elaboration-bindings result)) (elaboration-core result) then (0, "") else (94, "imported condition lost its Core evidence")
+        errors -> (4, render-diagnostics errors)
+    (resolved, errors) -> (4, render-diagnostics errors)
+  Failed bundle -> (2, render-bundle bundle)
+  other -> (2, "recoverable parse errors")
+main: [IO r] Int
+main unit = with (io = newIO ()) in case read-interfaces "interfaces.json" of
+  Err message -> 90
+  Ok interfaces -> case fs-read (path-from-string "source.cinch") of
+    Err error -> 91
+    Ok source -> let (status, report) = run interfaces source in
+      case fs-write (path-from-string "imported-report.txt") (string-to-bytes report) of
+        Err error -> 92
+        Ok _ -> status

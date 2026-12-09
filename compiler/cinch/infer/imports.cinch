@@ -1,0 +1,1309 @@
+
+import cinch/ast
+import cinch/ast/codec (portable-law-syntax)
+import cinch/kinds (add-kind-declaration)
+import cinch/type/syntax (BufferLength, IntrinsicOrigin, KFun, KProp, KRow, KType, KValue, Kind, QCons, QEnd, Quant, Quants, Store, TypeFamilyRuleSet, UApp, UArg, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexByteLength, UIndexConstructor, UIndexForget, UIndexMath, UIndexMeasure, UIndexStringLength, UMeta, UPi, UProofFun, UPropAnd, UPropNot, UPropOr, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, add-error, index-of-type, integer-carrier, map-uquals, number-literal-valid, type-free-bound, value-kind, wide-carrier)
+import cinch/type/pretty (apply-app-spine, fresh-id)
+import cinch/type/subst (float-carrier, free-metas, fresh-meta, include-effects, index-runtime-admissible, kind-equal, normalize, refinement-view, same-shape, store-errors, type-kind, unify, unify-kind, valid-type)
+import cinch/type (MkScheme, Requirement, Scheme, arrow-shape, borrow-region-conflict, borrow-regions, deferral-parts, erased-value-arrow, lazy-type, make-sing-type, map-kind-types, mono, number-literal-error, open-pi, open-scheme, pattern-constructor-type, pending-number, pi-dependent, scheme-arity, scheme-body, scheme-params, scheme-requirements, shared-pattern-carrier, store-intrinsic-origins, substitute-bound, types-apart)
+import cinch/promote
+import cinch/index
+import cinch/total
+import cinch/body-contract
+import cinch/guarded
+import cinch/proof (Proposition)
+import text/show (int-to-string, nat-to-string)
+import data/bytes (bytes-len, bytes-get)
+import data/string (string-byte-length, string-utf8-first)
+import cinch/core/syntax (CApply, CArgument, CArgumentsEnd, CCast, CChar, CDischarge, CError, CForget, CIf, CInt, CLet, CLocal, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPrimitive, CProved, CRefine, CRefineProof, CUse, CoreData, CoreEffect, CoreGiven, CoreOperation, CorePattern, CoreTerm, core-effects, core-type, memo-residual)
+import cinch/core/ops (ProofScope, normalize-term-types, scoped-branch-writes, string-length-function)
+import cinch/core/total (mutable-fact-write, mutable-predicate-write)
+import cinch/core/grind/poly (constructor-app-parts, exact-float-index-text, nullary-constructor-index, numeric-method-for-types)
+import cinch/core/grind/simplex (pattern-value)
+import cinch/core/reduce (checked-length-index, normalize-core-type, scoped-core-branch, scoped-guarded-call-index, scoped-list-index, scoped-structural-call-index)
+import cinch/core/bytes (refresh-certificates, scoped-borrow-read-index, scoped-prove-subtraction, scoped-total-call-index)
+import cinch/instance
+import cinch/global
+import cinch/contracts (sequencing-providers, ImportedClasses, imported-class-row)
+import cinch/export-type (export-global, diagnostic-member-name)
+import cinch/typing/context (actual-types)
+import cinch/dictionary (InstanceInventory)
+import cinch/parse/type (parse-scheme)
+import cinch/nominal (interface-global, resolved-text, global-data-core-cons, global-data-core-nil)
+import cinch/document
+import text/lex (Span)
+import text/parse (Parsed)
+import algebra/semigroup
+import data/array
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import cinch/positivity (nested-positive)
+import cinch/elaboration (CheckedBinding, ConditionalOrigin, ConstructorFamilies, DataFamilyInfo)
+import cinch/elaboration (FamilyContext, FamilyIndex, ImportedMethod)
+import cinch/elaboration (MkBodyContext, MkCapabilityBinding, MkCheckedBinding)
+import cinch/elaboration (MkConditionalBinding, MkErasedBinding, MkGivenBinding)
+import cinch/elaboration (MkLocalBinding, MkMemoBinding, MkProofBinding)
+import cinch/elaboration (MkRefinedLocal)
+import cinch/elaboration (MkValueBinding, MutationState)
+import cinch/elaboration (PromotedCtorInfo, PromotedDataKind, SourceMethod)
+import cinch/elaboration (checked-role, checked-scheme)
+import cinch/elaboration (family-ctors, has)
+import cinch/elaboration (lookup-binding)
+import cinch/elaboration (portable-default-global)
+import cinch/elaboration (primitive-type, same-type)
+import cinch/elaboration (zero)
+import cinch/infer/context (PayloadCertificate, RecordIndex, RecordShape, TypeContext, bad, canonical-ctor-name, canonical-identity, checked-class-type, checked-source-index, checked-typed-source-index, codata-name, context-family-index, context-kind, expect-declared, expect-type, field, index-number, index-tfs-list, literal-type, math-carrier, parse-decimal-int, predicate-base-carrier, predicate-index-value, proof-context, proof-domain, revoke-payload, root-name, runtime-constructors-complete)
+import cinch/infer/type-conv (domains, lookup-type-local, result-type)
+import cinch/infer/promoted (convert, convert-predicate, parameters)
+
+export LocalStep, MemoLocal, StrictPatternStep, StrictValueStep, actual-types, annotation-substitution, arrow-parts, bind-arrow-pattern, bind-pattern, bind-pattern-refined, bind-qual-givens, bind-sing-pattern, check-borrow-binding, check-do-steps, checked-literal, checked-local-signature, comparison-refinement, context-add-alias, context-add-bv-sig, context-add-data-param-kinds, context-add-kind, context-add-promoted-ctor, context-add-promoted-fn, context-add-promoted-rejection, context-data-families, context-promoted-fns, context-set-data-families, context-set-type-families, context-with-bisim-env, context-with-corec-flags, context-with-effects, context-with-source-class, contract-text, declared-cited-law, duplicate-names, duplicate-names-with, env-givens, env-inventory, expected-constructor, find-local-id, gadt-refine-match, group-signature, group-signatures, handler-patterns-simple, handling-context, implicit-method, imported-cited-law, imported-observation-fields, indexed, introduce-facts, invalidate-proof-bindings, is-corec-name, is-corec-proof-name, law-input-type, live-proof-env-after-writes, local-actuals, lookup-bisim-clauses, mapped-local, merge-mutation-state, mutation-law-member, mutation-law-syntax, normalized-intrinsic-origins, numeric-operands, open-memo-locals, opened-locals, pair-types, pattern-fields, pattern-names, poly-head, positive, prepend-sing-rebinds, proof-branch, proof-env-invalidatable, proof-facts, provider-owners, record-labels, record-shape, refine-env-locals, reify-argument, relocate-local-index-term, rigid-ids, select-provider, sing-ctor-promoted-kind, source-equation-method, source-handler-clause, source-handler-shape, source-method, source-operation-names, spine-list, step-span, step-value, substitute-rigids, synthesizes-qual, term-annotation-parameters, term-error, tuple-type, types-coverage-apart, unbound-annotation-regions, value-locals, wrap-sing-rebinds
+
+payload-declaration-name: Decl -> Option String
+payload-declaration-name declaration = case declaration of
+  DExternal sp name category syntax metadata -> if category == "type" then Some name else None
+  DData sp name parameters constructors -> Some name
+  DRecord sp name parameters fields -> Some name
+  DCodata sp name parameters observations -> Some name
+  DOpaque sp name parameters representation -> Some name
+  DRefine sp name parameters binder predicate -> Some name
+  DProp sp name parameters body -> Some name
+  DTypeFamily sp name parameters rkind closed equations -> Some name
+  DDataFamily sp name parameters -> Some name
+  DClass sp name parameters methods -> Some name
+  other -> None
+
+-- | Revoke competing local names and defining identities without trusting imported certificate claims.
+declaration-payloads: Decl -> List PayloadCertificate -> List PayloadCertificate
+declaration-payloads declaration payloads =
+  let remaining = case payload-declaration-name declaration of Some name -> revoke-payload name payloads; None -> payloads in
+  case declaration of
+    DExternal sp name category syntax metadata -> if category == "type" then
+      (case field "identity" metadata of JStr identity -> revoke-payload identity (revoke-payload (interface-global identity) remaining); other -> remaining)
+      else remaining
+    other -> remaining
+
+-- Track applications evaluated under a handler. A lambda starts a fresh computation.
+handling-context: Bool -> TypeContext -> TypeContext
+handling-context enabled context = case context of
+  TypeContext handling kinds aliases active observers effects classes payloads fams ->
+    if handling == enabled then context else TypeContext enabled kinds aliases active observers effects classes payloads fams
+-- | Observe a declared kind without granting any payload evidence.
+context-add-kind: String -> Kind -> TypeContext -> TypeContext
+context-add-kind name kind context = case context of
+  TypeContext handling kinds aliases active observers effects source-classes payloads fams ->
+    TypeContext handling (add-kind-declaration name kind kinds)
+      aliases active observers effects source-classes (revoke-payload name payloads) fams
+-- | Observe checked source/import templates without exposing primitive authority through metadata.
+context-add-alias: Decl -> TypeContext -> TypeContext
+context-add-alias alias context = case context of
+  TypeContext handling kinds (aliases, refinements, parsed, foreign-rows, records) active observers effects source-classes payloads fams ->
+    let indexed = (case alias of
+          DRefine site name parameters binder predicate -> hash-map-insert name alias refinements
+          DProp site name parameters body -> hash-map-insert name alias refinements
+          other -> refinements) in
+    TypeContext handling kinds (alias : aliases, indexed, parsed, foreign-rows, update-record-index alias records)
+      active observers effects source-classes (declaration-payloads alias payloads) fams
+
+context-add-bv-sig: String -> Decl -> TypeContext -> TypeContext
+context-add-bv-sig name decl context = case context of
+  TypeContext handling kinds (aliases, refinements, parsed, foreign-rows, records) active observers effects source-classes payloads fams ->
+    TypeContext handling kinds (aliases, hash-map-insert ("bv-sig:" <> name) decl refinements, parsed, foreign-rows, records)
+      active observers effects source-classes payloads fams
+
+context-with-effects: List CoreEffect -> TypeContext -> TypeContext
+context-with-effects declarations context = case context of TypeContext handling kinds aliases active observers effects source-classes payloads fams -> TypeContext handling kinds aliases active observers (declarations <> effects) source-classes payloads fams
+-- | Extend class descriptions while preserving sealed primitive authority.
+context-with-source-class: CoreClass -> TypeContext -> TypeContext
+context-with-source-class description context = case context of TypeContext handling kinds aliases active observers effects source-classes payloads fams -> TypeContext handling kinds aliases active observers effects (description : source-classes) payloads fams
+context-with-family-context: FamilyContext -> TypeContext -> TypeContext
+context-with-family-context fams context = case context of TypeContext handling kinds aliases active observers effects source-classes payloads old -> TypeContext handling kinds aliases active observers effects source-classes payloads fams
+context-data-families: TypeContext -> List DataFamilyInfo
+context-data-families context = (context.family-context).dfs
+context-promoted-fns: TypeContext -> List PromotedFn
+context-promoted-fns context = (context.family-context).pfs
+context-set-type-families: List TypeFamilyRuleSet -> TypeContext -> TypeContext
+context-set-type-families tfs context = case context.family-context of
+  FamilyContext old dfs pcs pks pfs prs (FamilyIndex pm km fm rm tm vs cm crm cpm) ->
+    context-with-family-context (FamilyContext tfs dfs pcs pks pfs prs (FamilyIndex pm km fm rm (index-tfs-list tfs hash-map-empty) vs cm crm cpm)) context
+context-set-data-families: List DataFamilyInfo -> TypeContext -> TypeContext
+context-set-data-families dfs context = case context.family-context of
+  FamilyContext tfs old pcs pks pfs prs idx -> context-with-family-context (FamilyContext tfs dfs pcs pks pfs prs idx) context
+context-add-promoted-ctor: PromotedCtorInfo -> TypeContext -> TypeContext
+context-add-promoted-ctor info context = case context.family-context of
+  FamilyContext tfs dfs pcs pks pfs prs (FamilyIndex pm km fm rm tm vs cm crm cpm) ->
+    context-with-family-context (FamilyContext tfs dfs (info : pcs) pks pfs prs (FamilyIndex (hash-map-insert (info.ctor-symbol) info pm) km fm rm tm vs cm crm cpm)) context
+context-add-data-param-kinds: String -> List (Option PromotedDataKind) -> TypeContext -> TypeContext
+context-add-data-param-kinds name pdks context = case context.family-context of
+  FamilyContext tfs dfs pcs pks pfs prs (FamilyIndex pm km fm rm tm vs cm crm cpm) ->
+    let canon = canonical-identity name in
+    let km1 = hash-map-insert name pdks (if canon == name then km else hash-map-insert canon pdks km) in
+    context-with-family-context (FamilyContext tfs dfs pcs ((name, pdks) : pks) pfs prs (FamilyIndex pm km1 fm rm tm vs cm crm cpm)) context
+context-add-promoted-fn: PromotedFn -> TypeContext -> TypeContext
+context-add-promoted-fn fn context = case context.family-context of
+  FamilyContext tfs dfs pcs pks pfs prs (FamilyIndex pm km fm rm tm vs cm crm cpm) ->
+    context-with-family-context (FamilyContext tfs dfs pcs pks (fn : pfs) prs (FamilyIndex pm km (hash-map-insert (fn.fn-identity) fn fm) rm tm vs cm crm cpm)) context
+context-add-promoted-rejection: String -> String -> TypeContext -> TypeContext
+context-add-promoted-rejection name reason context = case context.family-context of
+  FamilyContext tfs dfs pcs pks pfs prs (FamilyIndex pm km fm rm tm vs cm crm cpm) ->
+    let canon = canonical-identity name in
+    let rm1 = hash-map-insert name reason (if canon == name then rm else hash-map-insert canon reason rm) in
+    context-with-family-context (FamilyContext tfs dfs pcs pks pfs ((name, reason) : prs) (FamilyIndex pm km fm rm1 tm vs cm crm cpm)) context
+context-with-corec-flags: HashMap String Bool -> HashMap String Bool -> TypeContext -> TypeContext
+context-with-corec-flags crm cpm context = case context.family-context of
+  FamilyContext tfs dfs pcs pks pfs prs (FamilyIndex pm km fm rm tm vs cm _ _) ->
+    context-with-family-context (FamilyContext tfs dfs pcs pks pfs prs (FamilyIndex pm km fm rm tm vs cm crm cpm)) context
+index-binding-schemes: List CheckedBinding -> HashMap String Scheme -> HashMap String Scheme
+index-binding-schemes env acc = case env of
+  [] -> acc
+  (MkCheckedBinding name sc role) : rest -> index-binding-schemes rest (hash-map-insert name sc acc)
+  other : rest -> index-binding-schemes rest acc
+context-with-bisim-env: List CheckedBinding -> HashMap String (List (List Pat, Expr)) -> TypeContext -> TypeContext
+context-with-bisim-env env cm context = case context.family-context of
+  FamilyContext tfs dfs pcs pks pfs prs (FamilyIndex pm km fm rm tm old-vs _ crm cpm) ->
+    let vs = index-binding-schemes env old-vs in
+    context-with-family-context (FamilyContext tfs dfs pcs pks pfs prs (FamilyIndex pm km fm rm tm vs cm crm cpm)) context
+lookup-bisim-clauses: TypeContext -> String -> Option (List (List Pat, Expr))
+lookup-bisim-clauses kinds name = hash-map-lookup name ((context-family-index kinds).clause-map)
+is-corec-name: TypeContext -> String -> Bool
+is-corec-name kinds name = case hash-map-lookup name ((context-family-index kinds).corec-map) of Some True -> True; other -> False
+is-corec-proof-name: TypeContext -> String -> Bool
+is-corec-proof-name kinds name = case hash-map-lookup name ((context-family-index kinds).corec-proof-map) of Some True -> True; other -> False
+-- The whole-environment projections the checker asks for once per name use,
+-- folded once when the module environment is sealed. A projection of an
+-- environment longer than the sealed one is the same fold over the local
+-- prefix followed by this record, because every later binding sits in front
+-- of the marker and none behind it.
+implicit-method: ConditionalOrigin -> Bool
+implicit-method origin = case origin of ImportedMethod -> True; SourceMethod flag -> flag
+
+merge-mutation-state: MutationState -> MutationState -> MutationState
+merge-mutation-state a b = MutationState (a.laws <> b.laws) (a.origins <> b.origins) (a.quotes <> b.quotes) (a.copy-contexts <> b.copy-contexts)
+normalized-intrinsic-origins: Store -> List IntrinsicOrigin
+normalized-intrinsic-origins st = map (\origin -> IntrinsicOrigin ((origin: IntrinsicOrigin).owner) (origin.s) (origin.runtime-symbol) (origin.defining-symbol) (normalize st (origin.ty)) (origin.quoted-source)) (store-intrinsic-origins st)
+
+-- Retain the checked equation telescope independently of sampled law rows.
+-- Only closed concrete dictionaries can supply universal mutation evidence.
+mutation-law-syntax: CoreClass -> String -> List Decl -> ImportedClasses -> Option LawSyntax
+mutation-law-syntax description member declarations rows = case declared-cited-law (description.name) member declarations of
+  Some syntax -> Some syntax
+  None -> case source-equation-method description member of
+    Some (identity, syntax) -> Some syntax
+    None -> case imported-class-row (description.name) rows of
+      Some row -> imported-cited-law (description.s) member (field "laws" row)
+      None -> None
+mutation-law-member: String -> Option String
+mutation-law-member owner =
+  if owner == "Algebra.Commutative.Commutative" then Some "comm"
+  else if owner == "Algebra.Commutative.Idempotent" then Some "idempotent"
+  else if owner == "Algebra.Semigroup.Semigroup" then Some "assoc"
+  else None
+certified-array-payload: TypeContext -> UType -> Option UType
+certified-array-payload context ty = case ty of
+  UApp (UCon name kind) element -> case context of
+    TypeContext handling kinds aliases active observers effects source-classes payloads fams ->
+      if payload-certified name kind payloads then (case context-kind name context of
+        Some actual -> if kind-equal actual kind then Some element else None
+        None -> None) else None
+  other -> None
+
+-- | Match an installed certificate by nominal identity and full primitive constructor kind.
+payload-certified: String -> Kind -> List PayloadCertificate -> Bool
+payload-certified name kind entries = case entries of
+  [] -> False
+  (PayloadCertificate owner expected) : rest ->
+    (name == owner && kind-equal kind expected) || payload-certified name kind rest
+
+checked-literal: Span -> UType -> String -> Store -> (CoreTerm, Store)
+checked-literal sp carrier text st = case index-number text of
+  Some value ->
+    let signed-zero = value == 0 && (let bs = string-to-bytes text in 0 < bytes-len bs && bytes-get bs 0 == 45) in
+    let digits = if signed-zero then "-0" else int-to-string value in
+    (case normalize st carrier of
+      UMeta id KType -> (CInt sp carrier digits, pending-number sp carrier value st)
+      known -> if number-literal-valid known value then (CInt sp carrier digits, st)
+        else term-error sp (number-literal-error known value "literal is outside its integer carrier") st)
+  None -> term-error sp "invalid or machine-suffixed mathematical literal" st
+value-locals: List CheckedBinding -> List (String, UType) -> List (String, UType)
+value-locals env locals = case env of
+  (MkBodyContext context names index cache) : rest -> locals
+  [] -> locals
+  (MkValueBinding name sc id level value) : rest -> (name, value) : (value-locals rest locals)
+  (MkLocalBinding name sc id level) : rest -> case scheme-params sc of
+    [] -> (case scheme-requirements sc of
+      [] -> (name, UIndex (scheme-body sc) (IRigid id name level)) : (value-locals rest locals)
+      other -> value-locals rest locals)
+    other -> value-locals rest locals
+  (MkRefinedLocal name orig ref id level) : rest -> (name, UIndex ref (IRigid id name level)) : (value-locals rest locals)
+  binding : rest -> value-locals rest locals
+find-local-id: Nat -> List CheckedBinding -> Option CheckedBinding
+find-local-id id env = case env of
+  (MkBodyContext context names index cache) : rest -> None
+  [] -> None
+  (MkLocalBinding name sc key level) : rest -> if id == key then Some (MkLocalBinding name sc key level) else find-local-id id rest
+  (MkRefinedLocal name orig ref key level) : rest -> if id == key then Some (MkRefinedLocal name orig ref key level) else find-local-id id rest
+  (MkValueBinding name sc key level value) : rest -> if id == key then Some (MkValueBinding name sc key level value) else find-local-id id rest
+  other : rest -> find-local-id id rest
+local-actuals: Span -> List Quant -> List UType -> List (Nat, UType) -> Store -> (List (Nat, UType), Store)
+local-actuals sp params actuals earlier st = case params of
+  [] -> (case actuals of [] -> (earlier, st); other -> (earlier, add-error sp "local index instantiation arity mismatch" st))
+  q : rest -> (case actuals of
+    actual : more -> if valid-type actual then
+      (let expected = map-kind-types (substitute-bound earlier) (q.kind) in
+       local-actuals sp rest more ((q.id, actual) : earlier) (unify-kind sp expected (type-kind actual) st))
+      else (earlier, add-error sp "invalid local index instantiation" st)
+    [] -> (earlier, add-error sp "local index instantiation arity mismatch" st))
+reify-argument: Span -> List CheckedBinding -> CoreTerm -> Store -> (UType, Store)
+reify-argument sp env term st = case store-errors st of
+  error : rest -> (UError, st)
+  [] -> reify-checked-argument sp env term st
+reify-ctor-arguments: Span -> List CheckedBinding -> List CoreTerm -> Store -> (UType, Store)
+reify-ctor-arguments sp env args st = case args of
+  [] -> (UEnd, st)
+  first : rest -> case reify-argument sp env first st of
+    (v, s1) -> case reify-ctor-arguments sp env rest s1 of
+      (vs, s2) -> (UArg v vs, s2)
+
+reify-checked-argument: Span -> List CheckedBinding -> CoreTerm -> Store -> (UType, Store)
+reify-checked-argument sp env term st =
+  let gamma = proof-context env st in
+  let facts = proof-facts env in
+  let checked = normalize-term-types st term in
+  case constructor-app-parts checked of
+    Some (name, function, [child]) -> (case reify-argument sp env child st of
+      (input, prepared) -> checked-typed-source-index sp (UIndexConstructor name function input) prepared)
+    Some (name, function, args) -> (case reify-ctor-arguments sp env args st of
+      (inputs, prepared) -> checked-typed-source-index sp (UIndexConstructor name function inputs) prepared)
+    None -> (case nullary-constructor-index checked of
+    Some value -> checked-typed-source-index sp value st
+    None -> reify-observed-argument sp env gamma facts checked term st)
+reify-observed-argument: Span -> List CheckedBinding -> ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> Store -> (UType, Store)
+reify-observed-argument sp env gamma facts checked term st = case scoped-structural-call-index gamma facts checked of
+  Some value -> checked-typed-source-index sp (normalize-core-type gamma value) st
+  None -> reify-total-observed-argument sp env gamma facts checked term st
+reify-total-observed-argument: Span -> List CheckedBinding -> ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> Store -> (UType, Store)
+reify-total-observed-argument sp env gamma facts checked term st = case scoped-total-call-index gamma facts checked of
+    Some value -> checked-typed-source-index sp (normalize-core-type gamma value) st
+    None -> case scoped-list-index gamma facts checked of
+      Some value -> checked-typed-source-index sp (normalize-core-type gamma value) st
+      None -> case scoped-borrow-read-index gamma checked of
+        Some value -> checked-typed-source-index sp (normalize-core-type gamma value) st
+        None -> reify-ordinary-argument sp env term st
+reify-ordinary-argument: Span -> List CheckedBinding -> CoreTerm -> Store -> (UType, Store)
+reify-ordinary-argument sp env term st = case term of
+  CPrimitive at ty op (CArgument arg value (CArgumentsEnd end)) | (op == "#kernel.length") ->
+    (case value of
+      CForget at base body -> (case checked-length-index (proof-context env st) (proof-facts env) (normalize st ty) (normalize-term-types st value) of
+        Some index -> checked-typed-source-index sp index st
+        None -> case reify-argument sp env body st of
+          (input, checked) -> (case predicate-index-value sp (normalize checked base) input checked of
+            (projected, done) -> checked-typed-source-index sp (UIndexMeasure BufferLength projected) done))
+      CLocal at carrier id name actuals -> (case reify-argument sp env value st of
+        (input, checked) -> checked-typed-source-index sp (UIndexMeasure BufferLength input) checked)
+      other -> (case checked-length-index (proof-context env st) (proof-facts env) (normalize st ty) (normalize-term-types st value) of
+        Some index -> checked-typed-source-index sp index st
+        None -> bad sp "length needs a checked pure container operand" st))
+  CApply source ty (CUse at function symbol role []) input ->
+    if (symbol == "cinch.runtime.bytesLen" && role == "intrinsic" && (case normalize st function of
+      UFun domain result -> same-type domain (primitive-type "Bytes") && same-type result (normalize st ty) && same-type (predicate-base-carrier result) (primitive-type "Nat")
+      UPi id binder domain (URow UEnd) result -> same-type domain (primitive-type "Bytes") && same-type (predicate-base-carrier result) (primitive-type "Nat") && same-type (predicate-base-carrier (normalize st ty)) (primitive-type "Nat")
+      other -> False))
+      || symbol == "cinch.runtime.bytesLenI64" || symbol == interface-global "Data.Bytes.bytes-len-i64" then
+      (case reify-argument sp env input st of
+        (value, checked) -> checked-typed-source-index sp (UIndexByteLength value) checked)
+    else if string-length-function (normalize st ty) (normalize st function) symbol role then
+      (case reify-argument sp env input st of
+        (value, checked) -> checked-typed-source-index sp (UIndexStringLength value) checked)
+    else bad sp "argument call needs checked pure total reification or a checked observation contract" st
+  CRefine source ty evidence body -> case reify-argument sp env body st of
+    (inner, checked) -> let norm = normalize checked inner in
+      let refined = normalize checked ty in
+      (case index-of-type norm of
+        Some idx | index-runtime-admissible refined idx -> checked-source-index sp refined idx checked
+        other -> bad sp "refined argument index needs a checked index term" checked)
+  CRefineProof source ty witness body -> case reify-argument sp env body st of
+    (inner, checked) -> let norm = normalize checked inner in
+      let refined = normalize checked ty in
+      (case index-of-type norm of
+        Some idx | index-runtime-admissible refined idx -> checked-source-index sp refined idx checked
+        other -> bad sp "refined argument index needs a checked index term" checked)
+  CForget source carrier body -> case refinement-view (normalize st (core-type body)) of
+    URefine id name domain predicate -> if not (comparison-refinement (normalize st (core-type body)) || float-carrier domain) then bad sp "refinement projection needs checked mathematical semantics" st
+      else case body of
+        CRefine at ty evidence actual -> reify-argument sp env actual (unify sp carrier domain st)
+        CApply at result (CUse source function symbol role []) input ->
+          if (symbol == "cinch.runtime.bytesLen" && role == "intrinsic") || symbol == "cinch.runtime.bytesLenI64" || symbol == interface-global "Data.Bytes.bytes-len-i64" then reify-argument sp env body (unify sp carrier domain st)
+          else (case reify-argument sp env body st of
+            (value, checked) -> checked-typed-source-index sp (UIndexForget value) (unify sp carrier domain checked))
+        other -> case reify-argument sp env body st of
+          (value, checked) -> checked-typed-source-index sp (UIndexForget value) (unify sp carrier domain checked)
+    other -> bad sp "refinement projection needs an actual refined operand" st
+  CDischarge source ty evidence _ body -> (case scoped-guarded-call-index (proof-context env st) (proof-facts env) (normalize-term-types st term) of
+    Some index -> checked-typed-source-index sp index st
+    None -> bad sp "conditional argument needs checked defining body authority" st)
+  CProved source ty evidence (CPrimitive at output operation (CArgument a first (CArgument b second (CArgumentsEnd end)))) ->
+    if operation == "-" && same-type (normalize st ty) (primitive-type "Nat") && same-type ty output then
+      (case scoped-prove-subtraction (proof-context env st) (proof-facts env) (normalize-term-types st first) (normalize-term-types st second) of
+        Some checked -> case reify-argument sp env first st of
+          (left, sl) -> case reify-argument sp env second sl of
+            (right, sr) -> checked-typed-source-index sp (UIndexMath "-" left right) sr
+        None -> bad sp "index subtraction needs actual scoped ordering evidence" st)
+    else bad sp "certified index operation has no checked total semantics" st
+  CLocal source ty id display actuals -> case find-local-id id env of
+    Some (MkLocalBinding name sc key level) -> reify-local-index sp sc level actuals ty (IRigid id display level) st
+    Some (MkValueBinding name sc key level value) -> if level > st.level then bad sp "local index escapes its binding scope" st
+      else case local-actuals sp (scheme-params sc) actuals [] st of
+        (pairs, prepared) ->
+          let resolved = normalize prepared value in
+          checked-typed-source-index sp resolved
+            (unify sp (substitute-bound pairs (scheme-body sc)) ty (unify-kind sp (type-kind resolved) (value-kind ty) prepared))
+    other -> bad sp "index reference is not a checked local identity" st
+  CInt source ty text ->
+    let norm-ty = normalize st ty in
+    if float-carrier norm-ty then
+      -- Negative zero keeps its strict value identity instead of becoming +0.
+      (case exact-float-index-text norm-ty text of
+        Some value -> checked-source-index sp norm-ty (IInteger value) st
+        None -> bad sp "float literal cannot appear in a dependent index" st)
+    else case index-number text of
+      Some value -> checked-source-index sp norm-ty (IInteger value) st
+      None -> bad sp "invalid integer argument literal" st
+  CChar source ty text -> if same-type (normalize st ty) (UCon "Char" KType) then
+      (case string-utf8-first text of
+        Some (c, n) -> if n == string-byte-length text then checked-source-index sp (normalize st ty) (ICharacter c) st else bad sp "invalid character argument literal" st
+        None -> bad sp "invalid character argument literal" st)
+    else bad sp "character argument needs a character carrier" st
+  CPrimitive source ty op (CArgument a first (CArgument b second (CArgumentsEnd end))) ->
+    if has op ["+", "-", "*"] && math-carrier (normalize st ty) then
+      (case reify-argument sp env first st of
+        (left, sl) -> case reify-argument sp env second sl of
+          (right, sr) -> let sorted = unify-kind sp (type-kind right) (value-kind ty) (unify-kind sp (type-kind left) (value-kind ty) sr) in
+            checked-typed-source-index sp (UIndexMath op left right) sorted)
+    else bad sp "index arithmetic needs mathematical primitive semantics" st
+  CPrimitive source ty op (CArgument a input (CArgumentsEnd end)) -> if op == "negate" && kind-equal (type-kind ty) KType then
+    (case reify-argument sp env input st of
+      (value, checked) -> checked-typed-source-index sp (UIndexMath "-" (UIndex (normalize checked ty) (IInteger 0)) value) checked)
+    else bad sp "unchecked unary operation in index" st
+  CApply source ty (CApply partial function method first) second ->
+    case numeric-operands env method first second st of
+      Some op -> case reify-argument sp env first st of
+        (left, sl) -> case reify-argument sp env second sl of
+          (right, sr) -> checked-typed-source-index sp (UIndexMath op left right) sr
+      None -> bad sp "argument index needs checked pure total reification" st
+  other -> bad sp "argument index needs checked pure total reification" st
+
+reify-local-index: Span -> Scheme -> Nat -> List UType -> UType -> IndexTerm -> Store -> (UType, Store)
+reify-local-index sp sc level actuals ty index st =
+  if level > st.level then bad sp "local index escapes its binding scope" st
+  else case scheme-requirements sc of
+    [] -> case local-actuals sp (scheme-params sc) actuals [] st of
+      (pairs, prepared) -> let checked = unify sp (substitute-bound pairs (scheme-body sc)) ty prepared in
+        checked-source-index sp (normalize checked ty) index checked
+    other -> bad sp "local index requires unresolved dictionary evidence" st
+
+-- Only the defining Result type has the kernel's must-use default.
+check-borrow-binding: Span -> List CheckedBinding -> UType -> Store -> Store
+check-borrow-binding sp env ty st = case borrow-regions (normalize st ty) of
+  [] -> st
+  loans -> if active-borrow-conflict loans env st then add-error sp "region conflict: exclusive borrows are unique" st else st
+active-borrow-conflict: List (Bool, UType) -> List CheckedBinding -> Store -> Bool
+active-borrow-conflict loans env st = case env of
+  [] -> False
+  (MkBodyContext _ _ _ _) : _ -> False
+  binding : rest -> let ty = (case binding of
+    MkLocalBinding name sc id level -> scheme-body sc
+    MkValueBinding name sc id level value -> scheme-body sc
+    other -> UError) in
+    borrow-region-conflict loans (borrow-regions (normalize st ty)) || active-borrow-conflict loans rest st
+
+bind-arrow-pattern: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Pat -> UType -> Store -> (List CheckedBinding, CorePattern, UType, UType, Store)
+bind-arrow-pattern classes kinds families env locals pat expected st = case arrow-shape (normalize st expected) of
+  UProofFun predicate effects result -> case bind-proof-pattern kinds env locals pat predicate st of
+    (bound, pattern, checked) -> (bound, pattern, effects, result, checked)
+  UPi id name domain effects result -> let binder = (case pat of
+    PWild origin | pi-dependent (normalize st expected) -> PVar origin "#dependent-argument"
+    other -> pat) in case bind-arrow-value-pattern classes kinds families env locals binder expected domain st of
+    (bound, pattern, checked) -> if pi-dependent (normalize checked expected) then
+      (case pattern-value pattern of
+        Some actual -> case reify-argument (pat-span pat) bound actual checked of
+          (index, sr) -> case open-pi (pat-span pat) expected index sr of
+            (out, row, done) -> (bound, pattern, row, out, done)
+        None -> (bound, pattern, UError, UError, add-error (pat-span pat) "dependent pattern needs a checked argument value" checked))
+      else (bound, pattern, effects, result, checked)
+  other -> case arrow-parts (pat-span pat) expected st of
+    (domain, row, result, checked) -> case bind-arrow-value-pattern classes kinds families env locals pat expected domain checked of
+      (bound, pattern, done) -> (bound, pattern, row, result, done)
+
+bind-arrow-value-pattern: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Pat -> UType -> UType -> Store -> (List CheckedBinding, CorePattern, Store)
+bind-arrow-value-pattern classes kinds families env locals pat function domain st =
+  if erased-value-arrow (normalize st function) then bind-erased-value-pattern kinds env locals pat domain st
+  else bind-pattern classes kinds families env locals pat domain st
+bind-erased-value-pattern: TypeContext -> List CheckedBinding -> List (String, UType) -> Pat -> UType -> Store -> (List CheckedBinding, CorePattern, Store)
+bind-erased-value-pattern kinds env locals pat domain st = case pat of
+  PVar sp name -> erased-value-binding env sp name domain st
+  PWild sp -> erased-value-binding env sp "#erased-argument" domain st
+  PTuple sp (PArgsEnd end) -> erased-value-binding env sp "#erased-unit" domain (unify sp domain (primitive-type "Unit") st)
+  PAnn sp inner annotation -> case convert False kinds (value-locals env locals) annotation st of
+    (ty, checked) -> bind-erased-value-pattern kinds env locals inner domain (unify sp domain ty (expect-type sp ty checked))
+  other -> (env, CPWild (pat-span pat) UError, add-error (pat-span pat) "multiplicity %0: an erased argument needs a variable or wildcard pattern" st)
+erased-value-binding: List CheckedBinding -> Span -> String -> UType -> Store -> (List CheckedBinding, CorePattern, Store)
+erased-value-binding env sp name domain st = case fresh-id st of
+  (id, fresh) -> ((MkLocalBinding name (mono domain) id (fresh.level)) : env, CPErasedValue sp domain id name, fresh)
+
+term-annotation-parameters: List Quant -> Bool
+term-annotation-parameters params = case params of
+  [] -> True
+  q : rest -> case q.kind of
+    KValue carrier -> False
+    KProp -> False
+    other -> term-annotation-parameters rest
+unbound-annotation-regions: List (String, UType) -> List String -> List String
+unbound-annotation-regions locals regions = case regions of
+  [] -> []
+  name : rest -> case lookup-type-local name locals of
+    Some local -> unbound-annotation-regions locals rest
+    None -> name : (unbound-annotation-regions locals rest)
+-- | Validate every instantiation under fresh rigids before choosing concrete annotation types.
+annotation-substitution: List (Nat, UType) -> List (Nat, UType) -> List (Nat, UType)
+annotation-substitution rigids actuals = case (rigids, actuals) of
+  ((key, URigid id name level kind) : more, (other, ty) : rest) ->
+    (id, ty) : (annotation-substitution more rest)
+  other -> []
+
+contract-text: Json -> String
+contract-text value = case value of JStr text -> text; other -> ""
+occurs-owner: String -> UType -> Bool
+occurs-owner name ty = case ty of
+  UCon n k -> name == n
+  URefineFormer owner ids body -> name == owner || occurs-owner name body
+  URefine id binder carrier predicate -> occurs-owner name carrier || occurs-owner name predicate
+  URequire predicates body -> occurs-owner name predicates || occurs-owner name body
+  URow labels -> occurs-owner name labels
+  URowJoin first second -> occurs-owner name first || occurs-owner name second
+  UApp f x -> occurs-owner name f || occurs-owner name x
+  UPi id binder a row b -> occurs-owner name a || occurs-owner name row || occurs-owner name b
+  UFun a b -> occurs-owner name a || occurs-owner name b
+  UFunEff a row b -> occurs-owner name a || occurs-owner name b
+  UUsageArrow usage arrow -> occurs-owner name arrow
+  UProofFun predicate row result -> occurs-owner name predicate || occurs-owner name row || occurs-owner name result
+  UTuple xs -> occurs-owner name xs
+  USigma id binder domain body -> occurs-owner name domain || occurs-owner name body
+  UForall qs body -> occurs-quant-owner name qs || occurs-owner name body
+  UQual rs body -> occurs-uquals-owner name rs || occurs-owner name body
+  UVia inner _ -> occurs-owner name inner
+  UArg x rest -> occurs-owner name x || occurs-owner name rest
+  other -> False
+occurs-uquals-owner: String -> UQuals -> Bool
+occurs-uquals-owner name qs = case qs of UQEnd -> False; UQCons n ty rest -> occurs-owner name ty || occurs-uquals-owner name rest
+positive-uquals: List String -> UQuals -> Bool
+positive-uquals group qs = case qs of UQEnd -> True; UQCons n ty rest -> not (occurs-group group ty) && positive-uquals group rest
+-- | Inspect implicit value domains carried by nested quantifier kinds.
+occurs-kind-owner: String -> Kind -> Bool
+occurs-kind-owner name kind = case kind of
+  KValue carrier -> occurs-owner name carrier
+  KFun first last -> occurs-kind-owner name first || occurs-kind-owner name last
+  other -> False
+
+-- | Keep quantified kind carriers visible to recursive-occurrence checking.
+occurs-quant-owner: String -> Quants -> Bool
+occurs-quant-owner name parameters = case parameters of
+  QEnd -> False
+  QCons first rest -> occurs-kind-owner name (first.kind) || occurs-quant-owner name rest
+
+-- | Forbid a recursive group's occurrence in an implicit quantified value domain.
+positive-quantifiers: List String -> Quants -> Bool
+positive-quantifiers group parameters = case group of
+  [] -> True
+  owner : rest -> not (occurs-quant-owner owner parameters) && positive-quantifiers rest parameters
+
+-- A data declaration's strongly connected group is what the positivity
+-- discipline judges (core specification section 2, mutual inductive
+-- groups). A declaration on no cycle is the one-member group, so its
+-- check reads exactly as the single-declaration rule did.
+occurs-group: List String -> UType -> Bool
+occurs-group group ty = case group of
+  [] -> False
+  first : rest -> occurs-owner first ty || occurs-group rest ty
+-- | Check strict positivity through direct occurrences and certified finite primitive payloads only.
+positive: TypeContext -> (String -> Option CoreData) -> List String -> UType -> Bool
+positive kinds definitions group ty = case ty of
+  UPi id name a row b -> not (occurs-group group a) && positive kinds definitions group b
+  UFun a b -> not (occurs-group group a) && positive kinds definitions group b
+  UFunEff a row b -> not (occurs-group group a) && positive kinds definitions group b
+  UUsageArrow usage arrow -> positive kinds definitions group arrow
+  UProofFun predicate row result -> not (occurs-group group predicate || occurs-group group row) && positive kinds definitions group result
+  UApp f x -> if occurs-group group ty then
+    (case deferral-parts ty of
+      Some (row, result) -> not (occurs-group group row) && positive kinds definitions group result
+      None -> (case root-name ty of
+        Some name -> if has name group then positive-arguments group ty
+          else (case certified-array-payload kinds ty of Some element -> positive kinds definitions group element; None -> nested-positive definitions (positive kinds definitions group) (occurs-group group) ty)
+        None -> False))
+    else True
+  UTuple xs -> positive kinds definitions group xs
+  USigma id name domain body -> positive kinds definitions group domain && positive kinds definitions group body
+  UForall qs body -> positive-quantifiers group qs && positive kinds definitions group body
+  UQual rs body -> positive-uquals group rs && positive kinds definitions group body
+  UVia inner _ -> positive kinds definitions group inner
+  UArg x rest -> positive kinds definitions group x && positive kinds definitions group rest
+  -- A refinement's carrier is the value, so a group occurrence there is a
+  -- structural occurrence and the former is not established as
+  -- positivity-preserving (core specification section 2, clause 4). A
+  -- named refinement's own body is judged the same way. The predicate is
+  -- erased evidence and is not a component.
+  URefine id name carrier predicate -> not (occurs-group group carrier)
+  URefineFormer name ids body -> not (occurs-group group body)
+  -- A required proposition is erased evidence; the carrier it guards keeps
+  -- the polarity of its own position.
+  URequire predicates body -> not (occurs-group group predicates) && positive kinds definitions group body
+  other -> True
+-- | Preserve the existing refusal of recursive occurrences inside a group's own arguments.
+positive-arguments: List String -> UType -> Bool
+positive-arguments group ty = case ty of UApp f x -> not (occurs-group group x) && positive-arguments group f; other -> True
+-- | Record a named refusal for an uncertified nested or negative recursive field.
+source-method: String -> List CoreClassMethod -> Option CoreClassMethod
+source-method name methods = case methods of
+  [] -> None
+  first : rest -> if name == class-method-name first then Some first else source-method name rest
+term-error: Span -> String -> Store -> (CoreTerm, Store)
+term-error sp message st = (CError sp, add-error sp message st)
+actual-types: List (Nat, UType) -> List UType
+actual-types pairs = case pairs of [] -> []; (id, ty) : rest -> ty : (actual-types rest)
+-- A provider is selected by its lexical dictionary. The use itself goes
+-- through the ordinary checked method projection and dictionary search.
+provider-owners: List CoreGiven -> List String
+provider-owners givens = case givens of
+  [] -> []
+  given : rest -> let more = provider-owners rest in
+    (case root-name (given.ty) of
+      Some owner -> (case export-global owner of
+        Ok public -> if has public sequencing-providers then public : more else more
+        Err error -> more)
+      None -> more)
+select-provider: List CoreGiven -> Result String String
+select-provider givens = case provider-owners givens of
+  [] -> Ok "Effect.Sequencing.DirectSequencing"
+  [owner] -> Ok owner
+  other -> Err "two active sequencing providers in one selection scope are ambiguous; bind one explicitly"
+env-givens: List CheckedBinding -> List CoreGiven
+env-givens env = case env of
+  [] -> []
+  (MkGivenBinding name ty symbol) : rest -> (CoreGiven zero symbol ty) : (env-givens rest)
+  (MkBodyContext context names index cache) : rest -> cache.givens
+  b : rest -> env-givens rest
+proof-facts: List CheckedBinding -> List Proposition
+proof-facts env = case env of
+  (MkBodyContext context names index cache) : rest -> []
+  [] -> []
+  (MkProofBinding origin None claim) : rest -> claim : (proof-facts rest)
+  other : rest -> proof-facts rest
+-- Only two entry shapes carry a validity flag the write list can clear.
+-- An environment holding neither comes back unchanged, so the walk that
+-- would decide it is skipped instead of run and thrown away.
+proof-env-invalidatable: List CheckedBinding -> Bool
+proof-env-invalidatable env = case env of
+  (MkBodyContext context names index cache) : rest -> False
+  [] -> False
+  (MkProofBinding origin None claim) : rest -> True
+  (MkErasedBinding name predicate id origin None) : rest -> True
+  other : rest -> proof-env-invalidatable rest
+live-proof-env-after-writes: List CheckedBinding -> List (Span, Option UType) -> Store -> List CheckedBinding
+live-proof-env-after-writes env writes st = case writes of
+  [] -> env
+  other -> invalidate-proof-bindings (proof-context env st) env writes st
+invalidate-proof-bindings: ProofScope -> List CheckedBinding -> List (Span, Option UType) -> Store -> List CheckedBinding
+invalidate-proof-bindings gamma env writes st = case env of
+  (MkBodyContext context names index cache) : rest -> env
+  [] -> []
+  entry : rest -> let next = invalidate-proof-bindings gamma rest writes st in
+    (case entry of
+      MkProofBinding origin None claim -> (MkProofBinding origin (mutable-fact-write gamma writes claim) claim) : next
+      MkErasedBinding name predicate id origin None ->
+        (MkErasedBinding name predicate id origin (mutable-predicate-write writes (normalize st predicate))) : next
+      other -> entry : next)
+-- The write list is read only to clear those two flags, so an
+-- environment holding neither is returned as it stands and the
+-- substitution walk that would compute the writes is not run at all.
+-- This is an identity, not an approximation: `invalidate-proof-bindings`
+-- rebuilds such an environment entry for entry.
+branch-has-let: CoreTerm -> Bool
+branch-has-let term = case term of
+  CLet _ _ _ _ _ _ _ -> True
+  CIf _ _ c a b -> branch-has-let c || branch-has-let a || branch-has-let b
+  other -> False
+proof-branch-fact: ProofScope -> List Proposition -> CoreTerm -> Bool -> Option Proposition
+proof-branch-fact gamma facts term positive =
+  if branch-has-let term then
+    (case scoped-core-branch gamma facts (refresh-certificates gamma facts term) positive of
+      Some claim -> Some claim
+      None -> scoped-core-branch gamma facts term positive)
+  else scoped-core-branch gamma facts term positive
+proof-branch: Span -> List CheckedBinding -> CoreTerm -> Bool -> Store -> List CheckedBinding
+proof-branch origin env condition positive st = let term = normalize-term-types st condition in
+  let introduced = (case proof-branch-fact (proof-context env st) (proof-facts env) term positive of
+    Some claim -> (MkProofBinding origin None claim) : env
+    None -> env) in
+  if proof-env-invalidatable introduced then live-proof-env-after-writes introduced (scoped-branch-writes term positive) st
+  else introduced
+mapped-local: Nat -> List (Nat, UType) -> Option UType
+mapped-local id pairs = case pairs of [] -> None; (n, ty) : rest -> if id == n then Some ty else mapped-local id rest
+opened-locals: List Quant -> List (Nat, UType) -> List (String, UType)
+opened-locals qs pairs = case qs of
+  [] -> []
+  q : rest -> case mapped-local (q.id) pairs of Some ty -> (q.name, ty) : (opened-locals rest pairs); None -> opened-locals rest pairs
+
+pair-types: List (Nat, UType) -> List UType
+pair-types pairs = case pairs of [] -> []; (id, ty) : rest -> ty : (pair-types rest)
+rigid-ids: List (Nat, UType) -> List Nat
+rigid-ids pairs = case pairs of
+  [] -> []
+  (id, ty) : rest -> case ty of URigid key name level kind -> key : (rigid-ids rest); other -> rigid-ids rest
+bind-qual-givens: Span -> List (String, Kind) -> List Requirement -> List CheckedBinding -> Store -> (List CoreGiven, List CheckedBinding, Store)
+bind-qual-givens sp classes reqs env st = case reqs of
+  [] -> ([], env, st)
+  (Requirement name ty) : rest ->
+    let checked = if checked-class-type classes (normalize st ty) then st else add-error sp "using constraint needs a saturated checked signature type" st in
+    case fresh-id checked of
+      (id, fresh) ->
+        let symbol = "#qual_" <> nat-to-string id in
+        let given = CoreGiven sp symbol ty in
+        case bind-qual-givens sp classes rest ((MkGivenBinding name ty symbol) : env) fresh of
+          (more, env2, done) -> (given : more, env2, done)
+synthesizes-qual: List CheckedBinding -> Store -> Expr -> Bool
+synthesizes-qual env st expr = case poly-head expr 0 of
+  Some (name, arguments) -> (case lookup-binding name env of
+    Some binding -> (case checked-scheme binding of
+      MkScheme [] ty -> qual-after st arguments ty
+      other -> False)
+    None -> False)
+  None -> False
+qual-after: Store -> Nat -> UType -> Bool
+qual-after st arguments ty = case normalize st ty of
+  UQual qs inner -> arguments == 0
+  UFun a b -> arguments > 0 && qual-after st (arguments - 1) b
+  UFunEff a row b -> arguments > 0 && qual-after st (arguments - 1) b
+  other -> False
+-- Check against a polytype: open its binders as rigid variables one level
+-- deeper than every existing metavariable, check the body there, and
+-- require it to be pure. `bind-other` refuses any older metavariable
+-- that would capture one of the rigid variables.
+poly-head: Expr -> Nat -> Option (String, Nat)
+poly-head expr arguments = case expr of
+  EVar s name -> Some (name, arguments)
+  EApp s f x -> poly-head f (arguments + 1)
+  other -> None
+prepend-sing-rebinds: List (Nat, String, UType, UType, Nat, String) -> Nat -> List CheckedBinding -> List CheckedBinding
+prepend-sing-rebinds rebinds lvl env = case rebinds of
+  [] -> env
+  (sid, sname, fcarrier, fskolem, raw-id, raw-name) : rest ->
+    let sing-ty = make-sing-type fcarrier fskolem in
+    prepend-sing-rebinds rest lvl ((MkLocalBinding sname (mono sing-ty) sid lvl) : env)
+
+wrap-sing-rebinds: Span -> List (Nat, String, UType, UType, Nat, String) -> CoreTerm -> CoreTerm
+wrap-sing-rebinds sp rebinds body = case rebinds of
+  [] -> body
+  (sid, sname, fcarrier, fskolem, raw-id, raw-name) : rest ->
+    let sing-ty = make-sing-type fcarrier fskolem in
+    let inner = wrap-sing-rebinds sp rest body in
+    CLet sp (core-type inner) sid sname (mono sing-ty) (CCast sp sing-ty (CLocal sp fcarrier raw-id raw-name [])) inner
+
+bind-sing-pattern: Span -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> Pat -> Store -> (CorePattern, UType, List (Nat, String, UType, UType, Nat, String), Store)
+bind-sing-pattern sp classes kinds families env raw-carrier pat st =
+  let carrier = normalize st raw-carrier in
+  case pat of
+    PWild s ->
+      case fresh-id st of
+        (sk-id, s1) ->
+          let sk-kind = if same-shape carrier (primitive-type "Nat") || same-shape carrier (primitive-type "Int") then KValue carrier else KType in
+          (CPWild s carrier, URigid sk-id ("$sing_" <> nat-to-string sk-id) (s1.level) sk-kind, [], s1)
+    PVar s name ->
+      case fresh-id st of
+        (raw-id, s1) -> case fresh-id s1 of
+          (sing-id, s2) -> case fresh-id s2 of
+            (sk-id, s3) ->
+              let sk-kind = if same-shape carrier (primitive-type "Nat") || same-shape carrier (primitive-type "Int") then KValue carrier else KType in
+              let skolem = URigid sk-id ("$sing_" <> nat-to-string sk-id) (s3.level) sk-kind in
+              let raw-name = "$raw_" <> name in
+              (CPVar s carrier raw-id raw-name, skolem, [(sing-id, name, carrier, skolem, raw-id, raw-name)], s3)
+    PLitInt s text ->
+      case parse-decimal-int text of
+        Some n -> (CPInt s carrier text, UIndex carrier (IInteger n), [], st)
+        None -> (CPWild s carrier, UError, [], add-error s "invalid integer literal in singleton pattern" st)
+    PLitStr s text ->
+      (CPString s carrier text, UCon ("\"" <> text <> "\"") KType, [], st)
+    PTuple s args -> case carrier of
+      UTuple cfields ->
+        case bind-sing-tuple-fields sp classes kinds families env cfields (pats-of args) st of
+          (cpats, pvals, rebinds, s1) -> (CPTuple s carrier cpats, UTuple pvals, rebinds, s1)
+      other -> (CPWild s carrier, UError, [], add-error s "tuple pattern on non-tuple Sing carrier" st)
+    PFamilyCon s fallback _ args -> bind-sing-pattern sp classes kinds families env raw-carrier (PCon s fallback args) st
+    PList s args -> bind-sing-pattern sp classes kinds families env raw-carrier (desugar-sing-list-pat s (pats-of args)) st
+    PCons s head tail -> bind-sing-pattern sp classes kinds families env raw-carrier (PCon s "Data.Core.Cons" (PArg (pat-span head) head (PArg (pat-span tail) tail (PArgsEnd s)))) st
+    PCon s cname args ->
+      if cname == "True" then
+        (CPConstructor s (primitive-type "Bool") "True" [] (primitive-type "Bool") (CPDone s), UCon "ctor:True" KType, [], unify s carrier (primitive-type "Bool") st)
+      else if cname == "False" then
+        (CPConstructor s (primitive-type "Bool") "False" [] (primitive-type "Bool") (CPDone s), UCon "ctor:False" KType, [], unify s carrier (primitive-type "Bool") st)
+      else case lookup-binding cname env of
+        None -> (CPWild s carrier, UError, [], add-error s ("unknown constructor in singleton pattern: " <> cname) st)
+        Some b -> case open-scheme False (checked-scheme b) st of
+          (ctor-ty, pairs, s1) ->
+            let s2 = unify s (result-type ctor-ty) carrier s1 in
+            let actuals = map (normalize s2) (pair-types pairs) in
+            let norm-ctor = normalize s2 ctor-ty in
+            let ftypes = domains norm-ctor in
+            case bind-sing-ctor-fields sp classes kinds families env ftypes (pats-of args) s2 of
+              (cpats, field-vals, rebinds, s3) ->
+                let promoted-cname = canonical-ctor-name cname in
+                let pval = apply-app-spine (UCon promoted-cname (sing-ctor-promoted-kind field-vals)) field-vals in
+                (CPConstructor s (normalize s3 carrier) cname actuals norm-ctor cpats, pval, rebinds, s3)
+    other -> (CPWild (pat-span pat) carrier, UError, [], add-error (pat-span pat) "unsupported pattern in singleton case" st)
+
+desugar-sing-list-pat: Span -> List Pat -> Pat
+desugar-sing-list-pat sp ps = case ps of
+  [] -> PCon sp global-data-core-nil (PArgsEnd sp)
+  h : t -> PCon sp global-data-core-cons (PArg sp h (PArg sp (desugar-sing-list-pat sp t) (PArgsEnd sp)))
+
+sing-ctor-promoted-kind: List UType -> Kind
+sing-ctor-promoted-kind args = case args of
+  [] -> KType
+  a : rest -> KFun (case type-kind a of KValue c -> KValue c; other -> KType) (sing-ctor-promoted-kind rest)
+
+bind-sing-tuple-fields: Span -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> List Pat -> Store -> (CorePattern, UType, List (Nat, String, UType, UType, Nat, String), Store)
+bind-sing-tuple-fields sp classes kinds families env cfields pats st = case (cfields, pats) of
+  (UEnd, []) -> (CPDone sp, UEnd, [], st)
+  (UArg c cr, p : pr) ->
+    case bind-sing-pattern sp classes kinds families env c p st of
+      (cp, pv, rb1, s1) -> case bind-sing-tuple-fields sp classes kinds families env cr pr s1 of
+        (more-p, more-v, rb2, s2) -> (CPField sp cp more-p, UArg pv more-v, rb1 <> rb2, s2)
+  other -> (CPDone sp, UEnd, [], add-error sp "tuple pattern arity mismatch in singleton case" st)
+
+bind-sing-ctor-fields: Span -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List UType -> List Pat -> Store -> (CorePattern, List UType, List (Nat, String, UType, UType, Nat, String), Store)
+bind-sing-ctor-fields sp classes kinds families env ftypes pats st = case (ftypes, pats) of
+  ([], []) -> (CPDone sp, [], [], st)
+  (ft : fr, p : pr) ->
+    case bind-sing-pattern sp classes kinds families env ft p st of
+      (cp, pv, rb1, s1) -> case bind-sing-ctor-fields sp classes kinds families env fr pr s1 of
+        (more-p, more-v, rb2, s2) -> (CPField sp cp more-p, pv : more-v, rb1 <> rb2, s2)
+  other -> (CPDone sp, [], [], add-error sp "constructor pattern arity mismatch in singleton case" st)
+
+-- Direct singleton-lifted calls (`dims-append a b`, `dims-product combined`, `Cons h t`, `a + b`).
+expected-constructor: Store -> UType -> String -> String -> String
+expected-constructor st expected fallback candidate = case root-name expected of
+  Some family -> if family == "b.Vec" then candidate else fallback
+  None -> (case root-name (normalize st expected) of
+    Some family | (family == "b.Vec") -> candidate
+    other -> fallback)
+
+comparison-predicate: UType -> Bool
+-- Only comparisons and their conjunctions widen to a carrier. Structural
+-- predicates such as NonZero keep their own class instances and must be
+-- projected explicitly, including at an unsolved generic argument.
+comparison-predicate predicate = case predicate of UCompare op a b -> True; UPropAnd a b -> comparison-predicate a && comparison-predicate b; other -> False
+comparison-refinement: UType -> Bool
+comparison-refinement ty = case refinement-view ty of URefine id name carrier predicate -> (integer-carrier carrier || float-carrier carrier || same-type carrier (primitive-type "Bytes")) && comparison-predicate predicate; other -> False
+relocate-local-index-term: Nat -> Nat -> IndexTerm -> IndexTerm
+relocate-local-index-term binding new-level term = case term of
+  IRigid id name level -> IRigid id name (if id == binding && level > new-level then new-level else level)
+  IApply f x -> IApply (relocate-local-index-term binding new-level f) (relocate-local-index-term binding new-level x)
+  ILambda id name body -> ILambda id name (relocate-local-index-term binding new-level body)
+  IAdd a b -> IAdd (relocate-local-index-term binding new-level a) (relocate-local-index-term binding new-level b)
+  ISubtract a b -> ISubtract (relocate-local-index-term binding new-level a) (relocate-local-index-term binding new-level b)
+  IMultiply a b -> IMultiply (relocate-local-index-term binding new-level a) (relocate-local-index-term binding new-level b)
+  other -> term
+
+arrow-parts: Span -> UType -> Store -> (UType, UType, UType, Store)
+arrow-parts sp ty st = case arrow-shape (normalize st ty) of
+  UPi id name a row b -> if pi-dependent (normalize st ty) then (UError, UError, UError, add-error sp "dependent arrow needs an actual argument witness" st) else (a, row, b, st)
+  UFun a b -> (a, URow UEnd, b, st)
+  UFunEff a row b -> (a, row, b, st)
+  UProofFun predicate row result -> (predicate, row, result, st)
+  other -> case fresh-meta KType st of
+    (a, sa) -> case fresh-meta KType sa of
+      (b, sb) -> case fresh-meta KRow sb of
+        (row, sr) -> (a, row, b, unify sp ty (UFunEff a row b) sr)
+source-operation-names: List CoreOperation -> List String
+source-operation-names operations = case operations of [] -> []; first : rest -> (first.operation-name) : (source-operation-names rest)
+source-handler-shape: Span -> List String -> List String -> Expr -> Store -> Store
+source-handler-shape sp wanted seen clauses st = case clauses of
+  EHandlerEnd at -> if list-length seen == list-length wanted then st else add-error sp "handler is missing a declared operation or return clause" st
+  EHandlerClause at name pats continuation body rest ->
+    let checked = if has name seen then add-error at ("duplicate handler clause for operation " <> diagnostic-member-name name) st else if has name wanted then st else add-error at ("handler operation belongs to a different effect: " <> diagnostic-member-name name) st in
+    source-handler-shape sp wanted (name : seen) rest (if name == "return" then
+      (case (pats, continuation) of ([p], None) -> checked; other -> add-error at "handler return needs exactly one pattern and no resumption" checked)
+      else checked)
+  other -> add-error sp "malformed handler clause spine" st
+source-handler-clause: String -> Expr -> Option Expr
+source-handler-clause name clauses = case clauses of
+  EHandlerClause sp key pats continuation body rest -> if name == key then Some clauses else source-handler-clause name rest
+  other -> None
+handler-patterns-simple: List Pat -> Bool
+handler-patterns-simple pats = case pats of
+  [] -> True
+  (PVar sp name) : rest -> handler-patterns-simple rest
+  (PWild sp) : rest -> handler-patterns-simple rest
+  other -> False
+-- Preserve the original Pi telescope while inserting the actual final
+-- clause row. This keeps index binders scoped at their defining arrows.
+data LocalStep
+  | StrictValueStep: Span -> Nat -> String -> Scheme -> CoreTerm -> LocalStep
+  | StrictPatternStep: Span -> CorePattern -> CoreTerm -> LocalStep
+data MemoLocal = {
+  field0: Span,
+  field1: String,
+  field2: Nat,
+  field3: UType,
+  field4: UType,
+  field5: UType,
+  field6: Expr,
+
+}
+group-signatures: Expr -> List (String, TypeExpr)
+group-signatures bindings = case bindings of
+  ELocalSignature sp name ty rest -> (name, ty) : (group-signatures rest)
+  ELocalStrict sp pattern value rest -> group-signatures rest
+  ELocalMemo sp name value rest -> group-signatures rest
+  other -> []
+group-signature: String -> List (String, TypeExpr) -> Option TypeExpr
+group-signature wanted signatures = case signatures of
+  [] -> None
+  (name, ty) : rest -> if wanted == name then Some ty else group-signature wanted rest
+checked-local-signature: TypeContext -> List CheckedBinding -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+checked-local-signature kinds env locals syntax st =
+  let vlocals = value-locals env locals in
+  if proof-domain vlocals syntax then convert-predicate False kinds vlocals syntax st
+  else case convert False kinds vlocals syntax st of
+    (ty, checked) ->
+      if kind-equal (type-kind ty) KProp then (ty, checked)
+      else (ty, expect-declared (type-expr-span syntax) ty checked)
+open-memo-locals: TypeContext -> List CheckedBinding -> List (String, UType) -> List (String, TypeExpr) -> UType -> Expr -> Store -> (List CheckedBinding, List MemoLocal, Store)
+open-memo-locals kinds env locals signatures region bindings st = case bindings of
+  ELocalMemo sp name value rest -> case fresh-meta KRow st of
+    (row, opened) -> (case (case group-signature name signatures of
+      Some annotation -> checked-local-signature kinds env locals annotation opened
+      None -> fresh-meta KType opened) of
+      (carrier, ready) -> (case fresh-id ready of
+        (id, fresh) -> let bound = (MkMemoBinding name (lazy-type row region carrier) id) : env in
+          (case open-memo-locals kinds bound locals signatures region rest fresh of
+            (complete, more, done) -> (complete, (MemoLocal sp name id region row carrier value) : more, done))))
+  ELocalStrict sp pattern value rest -> open-memo-locals kinds env locals signatures region rest st
+  ELocalSignature sp name ty rest -> open-memo-locals kinds env locals signatures region rest st
+  ELocalEnd sp -> (env, [], st)
+  other -> (env, [], add-error (expr-span bindings) "malformed local binding group" st)
+step-value: LocalStep -> CoreTerm
+step-value step = case step of StrictValueStep sp id name scheme value -> value; StrictPatternStep sp pattern value -> value
+step-span: LocalStep -> Span
+step-span step = case step of StrictValueStep sp id name scheme value -> sp; StrictPatternStep sp pattern value -> sp
+check-do-steps: UType -> List LocalStep -> Store -> Store
+check-do-steps region steps st = case steps of
+  [] -> st
+  step : rest -> let value = step-value step in
+    let row = normalize st (core-effects value) in
+    let site = step-span step in
+    let checked = include-effects site (memo-residual region row) (URow UEnd) st in
+    check-do-steps region rest (case (store-errors st, store-errors checked) of
+      ([], error : more) -> add-error site "a strict do let binding must be pure" checked
+      other -> checked)
+tuple-type: UType -> UType
+tuple-type xs = case xs of UEnd -> primitive-type "Unit"; other -> UTuple xs
+
+pattern-names: Pat -> List String
+pattern-names p = case p of
+  PVar s name -> [name]
+  PAs s name inner -> name : (pattern-names inner)
+  PAnn s inner ty -> pattern-names inner
+  PFamilyCon s fallback candidate args -> pattern-names args
+  PCon s name args -> pattern-names args
+  PTuple s args -> pattern-names args
+  PArg s x rest -> pattern-names x <> pattern-names rest
+  other -> []
+duplicate-names: Span -> List String -> List String -> Store -> Store
+duplicate-names = duplicate-names-with (\name -> string-concat-all ["duplicate pattern binder: ", name, " is bound twice"])
+duplicate-names-with: (String -> String) -> Span -> List String -> List String -> Store -> Store
+duplicate-names-with message sp names seen st = case names of
+  [] -> st
+  name : rest -> duplicate-names-with message sp rest (name : seen)
+    (if has name seen then add-error sp (message name) st else st)
+bind-proof-pattern: TypeContext -> List CheckedBinding -> List (String, UType) -> Pat -> UType -> Store -> (List CheckedBinding, CorePattern, Store)
+bind-proof-pattern kinds env locals pattern predicate st = case pattern of
+  PWild sp -> (case fresh-id st of (id, fresh) -> ((MkErasedBinding (string-concat "#wildcard-proof." (nat-to-string id)) predicate id sp None) : env, CPProof sp predicate id "_", fresh))
+  PVar sp name -> (case fresh-id st of (id, fresh) -> ((MkErasedBinding name predicate id sp None) : env, CPProof sp predicate id name, fresh))
+  PAnn sp inner annotation -> (case convert-predicate False kinds (value-locals env locals) annotation st of (actual, checked) -> bind-proof-pattern kinds env locals inner predicate (unify sp predicate actual checked))
+  other -> (env, CPWild (pat-span pattern) UError, add-error (pat-span pattern) "erased proof pattern cannot inspect evidence" st)
+lookup-rigid-ref: Nat -> List (Nat, UType) -> Option UType
+lookup-rigid-ref id refs = case refs of
+  [] -> None
+  (key, val) : rest -> if key == id then Some val else lookup-rigid-ref id rest
+substitute-index-rigids: List (Nat, UType) -> IndexTerm -> IndexTerm
+substitute-index-rigids refs term = case term of
+  IRigid id name lvl -> case lookup-rigid-ref id refs of
+    Some ty -> (case index-of-type ty of Some idx -> idx; None -> term)
+    None -> term
+  IAdd a b -> IAdd (substitute-index-rigids refs a) (substitute-index-rigids refs b)
+  ISubtract a b -> ISubtract (substitute-index-rigids refs a) (substitute-index-rigids refs b)
+  IMultiply a b -> IMultiply (substitute-index-rigids refs a) (substitute-index-rigids refs b)
+  IApply f x -> IApply (substitute-index-rigids refs f) (substitute-index-rigids refs x)
+  other -> term
+substitute-rigids: List (Nat, UType) -> UType -> UType
+substitute-rigids refs ty = case refs of
+  [] -> ty
+  other -> case ty of
+    URigid id name lvl k -> case lookup-rigid-ref id refs of Some val -> val; None -> ty
+    UIndex carrier term -> case term of
+      IRigid id name lvl -> (case lookup-rigid-ref id refs of Some val -> val; None -> UIndex (substitute-rigids refs carrier) term)
+      other -> UIndex (substitute-rigids refs carrier) (substitute-index-rigids refs term)
+    UIndexMath op l r -> UIndexMath op (substitute-rigids refs l) (substitute-rigids refs r)
+    UApp f x -> UApp (substitute-rigids refs f) (substitute-rigids refs x)
+    UFun a b -> UFun (substitute-rigids refs a) (substitute-rigids refs b)
+    UFunEff a row b -> UFunEff (substitute-rigids refs a) (substitute-rigids refs row) (substitute-rigids refs b)
+    UPi id name dom row res -> UPi id name (substitute-rigids refs dom) (substitute-rigids refs row) (substitute-rigids refs res)
+    USigma id name dom res -> USigma id name (substitute-rigids refs dom) (substitute-rigids refs res)
+    UTuple xs -> UTuple (substitute-rigids refs xs)
+    UArg a rest -> UArg (substitute-rigids refs a) (substitute-rigids refs rest)
+    URow xs -> URow (substitute-rigids refs xs)
+    URowJoin a b -> URowJoin (substitute-rigids refs a) (substitute-rigids refs b)
+    URefine id name carrier pred -> URefine id name (substitute-rigids refs carrier) (substitute-rigids refs pred)
+    URequire preds body -> URequire (substitute-rigids refs preds) (substitute-rigids refs body)
+    UProofFun pred row res -> UProofFun (substitute-rigids refs pred) (substitute-rigids refs row) (substitute-rigids refs res)
+    UUsageArrow u arrow -> UUsageArrow u (substitute-rigids refs arrow)
+    UForall qs body -> UForall qs (substitute-rigids refs body)
+    UQual qs body -> UQual (map-uquals (substitute-rigids refs) qs) (substitute-rigids refs body)
+    UVia inner inst -> UVia (substitute-rigids refs inner) inst
+    UCompare rel a b -> UCompare rel (substitute-rigids refs a) (substitute-rigids refs b)
+    UPropAnd a b -> UPropAnd (substitute-rigids refs a) (substitute-rigids refs b)
+    UPropOr a b -> UPropOr (substitute-rigids refs a) (substitute-rigids refs b)
+    UPropNot a -> UPropNot (substitute-rigids refs a)
+    other -> ty
+refine-env-locals: List (Nat, UType) -> Store -> List CheckedBinding -> List CheckedBinding
+refine-env-locals refs st env = case env of
+  [] -> []
+  (MkBodyContext ctx names idx cache) : rest -> env
+  (MkLocalBinding name sc id lvl) : rest ->
+    let next = refine-env-locals refs st rest in
+    case scheme-params sc of
+      [] -> (case scheme-requirements sc of
+        [] ->
+          let orig = normalize st (scheme-body sc) in
+          let refined = normalize st (substitute-rigids refs orig) in
+          if same-shape orig refined then (MkLocalBinding name sc id lvl) : next
+          else (MkRefinedLocal name orig refined id lvl) : next
+        other -> (MkLocalBinding name sc id lvl) : next)
+      other -> (MkLocalBinding name sc id lvl) : next
+  (MkRefinedLocal name orig prev id lvl) : rest ->
+    let refined = normalize st (substitute-rigids refs (normalize st prev)) in
+    (MkRefinedLocal name orig refined id lvl) : (refine-env-locals refs st rest)
+  b : rest -> b : (refine-env-locals refs st rest)
+normalize-refs: Store -> List (Nat, UType) -> List (Nat, UType)
+normalize-refs st refs = case refs of
+  [] -> []
+  (id, ty) : rest -> (id, normalize st ty) : (normalize-refs st rest)
+skolemize-gadt-pairs: List Nat -> List (Nat, UType) -> Store -> Store
+skolemize-gadt-pairs keep-metas pairs st = case pairs of
+  [] -> st
+  (qid, val) : rest -> case normalize st val of
+    UMeta mid k | not (contains-nat-id mid keep-metas) -> case fresh-id st of
+      (rid, s1) ->
+        let skolem = URigid rid ("$gadt_" <> nat-to-string rid) (s1.level) k in
+        skolemize-gadt-pairs keep-metas rest (unify zero (UMeta mid k) skolem s1)
+    UIndex carrier (IMeta mid) | not (contains-nat-id mid keep-metas) -> case fresh-id st of
+      (rid, s1) ->
+        let skolem = UIndex carrier (IRigid rid ("$gadt_" <> nat-to-string rid) (s1.level)) in
+        skolemize-gadt-pairs keep-metas rest (unify zero (UIndex carrier (IMeta mid)) skolem s1)
+    other -> skolemize-gadt-pairs keep-metas rest st
+gadt-pre-match: UType -> UType -> Store -> Store
+gadt-pre-match raw-a raw-b st =
+  let a = normalize st raw-a in
+  let b = normalize st raw-b in
+  case a of
+    UMeta id k -> if null-bound-in b then unify zero a b st else st
+    UIndex c (IMeta id) -> if null-bound-in b then unify zero a b st else st
+    UApp f1 x1 -> (case b of UApp f2 x2 -> gadt-pre-match x1 x2 (gadt-pre-match f1 f2 st); other -> st)
+    UTuple xs -> (case b of UTuple ys -> gadt-pre-match xs ys st; other -> st)
+    UArg a1 r1 -> (case b of UArg a2 r2 -> gadt-pre-match r1 r2 (gadt-pre-match a1 a2 st); other -> st)
+    UFun a1 b1 -> (case b of UFun a2 b2 -> gadt-pre-match b1 b2 (gadt-pre-match a1 a2 st); other -> st)
+    other -> st
+null-bound-in: UType -> Bool
+null-bound-in ty = case type-free-bound ty of [] -> True; other -> False
+contains-nat-id: Nat -> List Nat -> Bool
+contains-nat-id wanted ids = case ids of [] -> False; x : rest -> x == wanted || contains-nat-id wanted rest
+gadt-is-meta: UType -> Bool
+gadt-is-meta t = case t of
+  UMeta _ _ -> True
+  UIndex _ term -> (case term of IMeta _ -> True; other -> False)
+  other -> False
+gadt-rigid-index-id: UType -> Option Nat
+gadt-rigid-index-id t = case t of
+  UIndex _ term -> (case term of IRigid id _ _ -> Some id; other -> None)
+  other -> None
+gadt-refine-match: Span -> List Nat -> UType -> UType -> List (Nat, UType) -> Store -> (List (Nat, UType), Store)
+gadt-refine-match sp local-ids raw-a raw-b refs st =
+  let a = normalize st raw-a in
+  let b = normalize st raw-b in
+  if gadt-is-meta a || gadt-is-meta b then (refs, unify sp a b st)
+  else case b of
+    URigid id name lvl k -> if same-shape a b then (refs, st) else ((id, a) : refs, st)
+    other-b -> case gadt-rigid-index-id b of
+      Some id ->
+        if same-shape a b then (refs, st)
+        else (case gadt-rigid-index-id a of
+          Some id2 | contains-nat-id id2 local-ids -> ((id2, b) : refs, st)
+          other2 -> ((id, a) : refs, st))
+      None -> case gadt-rigid-index-id a of
+        Some id -> if same-shape a b then (refs, st) else ((id, b) : refs, st)
+        None -> case a of
+          URigid id name lvl k -> if same-shape a b then (refs, st) else ((id, b) : refs, st)
+          UApp f1 x1 -> (case b of
+            UApp f2 x2 -> case gadt-refine-match sp local-ids f1 f2 refs st of (r1, s1) -> gadt-refine-match sp local-ids x1 x2 r1 s1
+            other -> (refs, unify sp a b st))
+          UTuple xs -> (case b of UTuple ys -> gadt-refine-match sp local-ids xs ys refs st; other -> (refs, unify sp a b st))
+          UArg a1 r1 -> (case b of
+            UArg a2 r2 -> case gadt-refine-match sp local-ids a1 a2 refs st of (refs1, s1) -> gadt-refine-match sp local-ids r1 r2 refs1 s1
+            other -> (refs, unify sp a b st))
+          UEnd -> (case b of UEnd -> (refs, st); other -> (refs, unify sp a b st))
+          UFun a1 b1 -> (case b of
+            UFun a2 b2 -> case gadt-refine-match sp local-ids a1 a2 refs st of (r1, s1) -> gadt-refine-match sp local-ids b1 b2 r1 s1
+            other -> (refs, unify sp a b st))
+          other -> (refs, unify sp a b st)
+types-coverage-apart: Store -> UType -> UType -> Bool
+types-coverage-apart st a b = coverage-index-apart a b || types-apart (st.type-families) a b
+pattern-local-id: CorePattern -> List Nat
+pattern-local-id pat = case pat of
+  CPVar _ _ id _ -> [id]
+  CPAs _ _ id _ inner -> id : (pattern-local-id inner)
+  other -> []
+bind-pattern: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Pat -> UType -> Store -> (List CheckedBinding, CorePattern, Store)
+bind-pattern classes kinds families env locals pat expected st =
+  case bind-pattern-refined classes kinds families env locals pat expected st of
+    (bound, pattern, refs, sb) -> (bound, pattern, sb)
+bind-pattern-refined: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Pat -> UType -> Store -> (List CheckedBinding, CorePattern, List (Nat, UType), Store)
+bind-pattern-refined classes kinds families env locals pat expected st = case pat of
+  PWild s -> (env, CPWild s expected, [], st)
+  PVar s name -> case fresh-id st of
+    (id, fresh) -> ((MkLocalBinding name (mono expected) id (fresh.level)) : env, CPVar s expected id name, [], check-borrow-binding s env expected fresh)
+  PAs s name inner -> case fresh-id st of
+    (id, fresh) -> case bind-pattern-refined classes kinds families ((MkLocalBinding name (mono expected) id (fresh.level)) : env) locals inner expected (check-borrow-binding s env expected fresh) of
+      (bound, pattern, refs, ss) -> (bound, CPAs s expected id name pattern, refs, ss)
+  PAnn s inner annotation -> case convert False kinds (value-locals env locals) annotation st of
+    (ty, sa) -> bind-pattern-refined classes kinds families env locals inner expected (unify s expected ty (expect-type s ty sa))
+  PLitInt s text | (case normalize st expected of UCon name KType -> has name ["F32", "F64"]; other -> False) -> (env, CPWild s UError, [], add-error s "floats have no Eq instance for literal patterns" st)
+  PLitInt s text -> let actual = normalize st expected in
+    let carrier = if integer-carrier actual || wide-carrier actual || (case actual of UMeta id KType -> True; other -> False) then expected else primitive-type "Int" in
+    case checked-literal s carrier text (unify s expected carrier st) of
+      (CInt at ty literal, checked) -> (env, CPInt s expected literal, [], checked)
+      (other, checked) -> (env, CPWild s UError, [], checked)
+  PLitStr s text -> (env, CPString s expected text, [], unify s expected (literal-type kinds "String") st)
+  PLitChar s text -> (env, CPChar s expected text, [], unify s expected (primitive-type "Char") st)
+  PLitSym s text -> (env, CPSymbol s expected text, [], unify s expected (primitive-type "Sym") st)
+  PTuple s args -> case normalize st expected of
+    USigma id name domain body -> (case args of
+      PArg s1 p1 (PArg s2 p2 (PArgsEnd end)) ->
+        let pi-form = UPi id name domain (URow UEnd) body in
+        let first-pat = if pi-dependent pi-form then indexable-constructor-pattern p1 else p1 in
+        (case bind-arrow-pattern classes kinds families env locals first-pat pi-form st of
+          (bound, pat1, effects, opened, checked) ->
+            case bind-pattern-refined classes kinds families bound locals p2 opened checked of
+              (final, pat2, refs2, done) -> (final, CPTuple s expected (CPField s1 pat1 (CPField s2 pat2 (CPDone end))), refs2, done))
+      other -> (env, CPWild s UError, [], add-error s "a dependent pair pattern has two components" st))
+    other -> case pattern-fields args st of
+      (fields, sf) -> case bind-pattern-fields-refined classes kinds families env locals args fields (check-tuple-pattern-type s expected fields sf) of
+        (bound, patterns, refs, ss) -> (bound, CPTuple s expected patterns, refs, ss)
+  PFamilyCon sp fallback candidate args -> bind-pattern-refined classes kinds families env locals (PCon sp (expected-constructor st (shared-pattern-carrier (normalize st expected)) fallback candidate) args) expected st
+  PCon s name args -> case lookup-binding name env of
+    Some b ->
+      if checked-role b == "constructor" then
+        case open-scheme False (checked-scheme b) st of
+          (ty, pairs, ss) -> case foreign-constructor-family families (normalize ss (result-type ty)) (shared-pattern-carrier (normalize ss expected)) of
+            Some owner -> (env, CPWild s UError, [], add-error s (string-concat-all
+              ["constructor ", diagnostic-member-name name, " does not belong to type ", diagnostic-member-name owner]) ss)
+            None | types-coverage-apart ss (normalize ss (result-type ty)) (shared-pattern-carrier (normalize ss expected)) ->
+              (env, CPWild s UError, [], add-error s ("impossible arm: constructor " <> diagnostic-member-name name <> " is excluded by the scrutinee index") ss)
+            None ->
+              let ctor-ty = pattern-constructor-type (normalize ss expected) ty in
+              let arity-st = if list-length (pats-of args) == scheme-arity (checked-scheme b) then ss else add-error s "constructor pattern arity mismatch" ss in
+              let pre-st = gadt-pre-match (result-type ctor-ty) expected arity-st in
+              case bind-constructor-refined classes kinds families env locals s args ctor-ty [] pre-st of
+                (bound, fields, field-refs, local-ids, final-res, sf) ->
+                  case gadt-refine-match s local-ids final-res expected [] sf of
+                    (res-refs, sg) ->
+                      let exp-metas = free-metas sg (normalize sg expected) in
+                      let sk = skolemize-gadt-pairs exp-metas pairs sg in
+                      let all-refs = normalize-refs sk (res-refs <> field-refs) in
+                      (bound, CPConstructor s expected name (actual-types pairs) ty fields, all-refs, sk)
+      else (env, CPWild s UError, [], add-error s "pattern name is not a constructor" st)
+    None -> if codata-name name kinds then
+      (env, CPWild s UError, [], add-error s "a codata value is observed, not destructured: use .field projection" st)
+      else (env, CPWild s UError, [], add-error s (string-concat "unknown constructor: " name) st)
+  PRecord s name fields -> if codata-name name kinds then
+    (env, CPWild s UError, [], add-error s "a codata value is observed, not destructured: use .field projection" st)
+    else (env, CPWild s UError, [], add-error s "record pattern has no defining field contract" st)
+  PUnmodeled s message -> (env, CPWild s UError, [], add-error s message st)
+  other -> (env, CPWild (pat-span pat) UError, [], add-error (pat-span pat) "pattern needs further elaboration" st)
+foreign-constructor-family: ConstructorFamilies -> UType -> UType -> Option String
+foreign-constructor-family families actual expected = case root-name actual of
+  Some source -> (case root-name expected of
+    Some owner -> if source == owner then None else
+      (case family-ctors owner families of Some constructors -> Some owner; None -> None)
+    None -> None)
+  None -> None
+check-tuple-pattern-type: Span -> UType -> UType -> Store -> Store
+check-tuple-pattern-type sp expected fields st = case normalize st expected of
+  UTuple existing -> let actual = list-length (spine-list fields) in
+    let wanted = list-length (spine-list existing) in
+    if actual == wanted then unify sp expected (tuple-type fields) st else
+      add-error sp (string-concat-all ["tuple pattern has ", nat-to-string actual,
+        " components but the tuple type has ", nat-to-string wanted]) st
+  other -> unify sp expected (tuple-type fields) st
+pattern-fields: Pat -> Store -> (UType, Store)
+pattern-fields ps st = case ps of
+  PArgsEnd s -> (UEnd, st)
+  PArg s x rest -> case fresh-meta KType st of (ty, ss) -> case pattern-fields rest ss of (ys, sy) -> (UArg ty ys, sy)
+  other -> bad (pat-span ps) "malformed pattern spine" st
+bind-pattern-fields-refined: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Pat -> UType -> Store -> (List CheckedBinding, CorePattern, List (Nat, UType), Store)
+bind-pattern-fields-refined classes kinds families env locals ps tys st = case ps of
+  PArgsEnd s -> (case tys of UEnd -> (env, CPDone s, [], st); other -> (env, CPWild (pat-span ps) UError, [], add-error (pat-span ps) "tuple pattern arity mismatch" st))
+  PArg s p rest -> (case tys of
+    UArg ty tail -> case bind-pattern-refined classes kinds families env locals p ty st of
+      (bound, pattern, r1, sp) -> case bind-pattern-fields-refined classes kinds families bound locals rest tail sp of
+        (final, patterns, r2, ss) -> (final, CPField s pattern patterns, r1 <> r2, ss)
+    other -> (env, CPWild (pat-span ps) UError, [], add-error (pat-span ps) "tuple pattern arity mismatch" st))
+  other -> (env, CPWild (pat-span ps) UError, [], add-error (pat-span ps) "tuple pattern arity mismatch" st)
+-- Later fields can depend on the actual payload even when the pattern
+-- leaves it unnamed. Give such a field a private identity in Core.
+indexable-constructor-pattern: Pat -> Pat
+indexable-constructor-pattern pat = case pat of
+  PVar sp name -> pat
+  PLitInt sp text -> pat
+  PAs sp name inner -> pat
+  PAnn sp inner ty -> PAnn sp (indexable-constructor-pattern inner) ty
+  PWild sp -> PVar sp "#constructor-field"
+  other -> PAs (pat-span pat) "#constructor-field" pat
+bind-constructor-refined: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Pat -> UType -> List Nat -> Store -> (List CheckedBinding, CorePattern, List (Nat, UType), List Nat, UType, Store)
+bind-constructor-refined classes kinds families env locals sp ps ty local-ids st = case ps of
+  PArgsEnd s -> (env, CPDone s, [], local-ids, ty, st)
+  PArg s p rest -> case normalize st ty of
+    UPi id name domain row result ->
+      let field-pattern = if pi-dependent ty then indexable-constructor-pattern p else p in
+      (case bind-arrow-pattern classes kinds families env locals field-pattern ty st of
+        (bound, pattern, effects, out, checked) ->
+          let next-ids = pattern-local-id pattern <> local-ids in
+          case bind-constructor-refined classes kinds families bound locals sp rest out next-ids (include-effects s effects (URow UEnd) checked) of
+            (final, patterns, refs, all-ids, final-res, done) -> (final, CPField s pattern patterns, refs, all-ids, final-res, done))
+    UProofFun predicate row result -> case bind-proof-pattern kinds env locals p predicate (include-effects s row (URow UEnd) st) of
+      (bound, pattern, sb) -> case bind-constructor-refined classes kinds families bound locals sp rest result local-ids sb of
+        (final, patterns, refs, all-ids, final-res, done) -> (final, CPField s pattern patterns, refs, all-ids, final-res, done)
+    UFun a b -> case bind-pattern-refined classes kinds families env locals p a st of
+      (bound, pattern, r1, sb) -> case bind-constructor-refined classes kinds families bound locals sp rest b local-ids sb of
+        (final, patterns, r2, all-ids, final-res, ss) -> (final, CPField s pattern patterns, r1 <> r2, all-ids, final-res, ss)
+    other -> (env, CPWild sp UError, [], local-ids, ty, add-error sp "too many constructor pattern arguments" st)
+  other -> (env, CPWild sp UError, [], local-ids, ty, add-error sp "malformed constructor pattern spine" st)
+
+spine-list: UType -> List UType
+spine-list xs = case xs of UArg x rest -> x : (spine-list rest); other -> []
+natural-index-minimum: IndexTerm -> Int
+natural-index-minimum term = case term of
+  IInteger n -> n
+  IAdd a b -> natural-index-minimum a + natural-index-minimum b
+  other -> 0
+
+coverage-index-apart: UType -> UType -> Bool
+coverage-index-apart first second = case first of
+  UApp f a -> (case second of UApp g b -> coverage-index-apart f g || coverage-index-apart a b; other -> False)
+  UIndex carrier (IInteger a) -> (case second of
+    UIndex other (IInteger b) -> integer-carrier carrier && same-type carrier other && a /= b
+    UIndex other b -> same-type carrier (primitive-type "Nat") && same-type carrier other && natural-index-minimum b > a
+    other -> False)
+  UIndex carrier a -> (case second of
+    UIndex other (IInteger b) -> same-type carrier (primitive-type "Nat") && same-type carrier other && natural-index-minimum a > b
+    other -> False)
+  other -> False
+indexed: forall v. String -> HashMap String v -> Bool
+indexed name index = case hash-map-lookup name index of Some found -> True; None -> False
+-- A set of names. The values are unused; Nat values keep to the HashMap
+-- variants the pinned library object provides.
+law-input-type: Span -> LawSyntax -> TypeExpr
+law-input-type sp syntax = case syntax of
+  LawForall parameters body -> TForall sp (forall-param-spine sp parameters) (law-input-type sp body)
+  LawUsing bounds body -> TUsing (type-expr-span bounds) bounds (law-input-type sp body)
+  LawArrow domain body -> TFun (type-expr-span domain) domain (law-input-type sp body)
+  other -> TName sp "Unit"
+
+source-cited-law: String -> List Decl -> Option LawSyntax
+source-cited-law member declarations = case declarations of
+  [] -> None
+  (DLaw sp name syntax) : rest -> if name == member then Some syntax else source-cited-law member rest
+  other : rest -> source-cited-law member rest
+declared-cited-law: String -> String -> List Decl -> Option LawSyntax
+declared-cited-law owner member declarations = case declarations of
+  [] -> None
+  (DClass sp name parameters members) : rest -> if name == owner then source-cited-law member (decls-of members)
+    else declared-cited-law owner member rest
+  other : rest -> declared-cited-law owner member rest
+imported-cited-law: Span -> String -> Json -> Option LawSyntax
+imported-cited-law sp member rows = case rows of
+  JArr row rest -> if contract-text (field "name" row) == member then
+    portable-law-syntax sp portable-default-global (field "syntax" row)
+    else imported-cited-law sp member rest
+  other -> None
+source-equation-method: CoreClass -> String -> Option (String, LawSyntax)
+source-equation-method description member = case source-method member (description.methods) of
+  Some method -> class-method-equation method
+  None -> None
+record-labels: List (String, TypeExpr) -> List String
+record-labels fields = case fields of [] -> []; (name, ty) : rest -> name : (record-labels rest)
+record-shape: Decl -> Option RecordShape
+record-shape declaration = case declaration of
+  DRecord sp name params fields -> Some (RecordShape name (record-labels fields) None)
+  DCodata sp name params fields -> Some (RecordShape name (record-labels fields) (Some fields))
+  DExternal sp name category syntax metadata | (category == "type") ->
+    (case (field "kind" metadata, field "ctors" metadata) of
+      (JStr variety, JArr constructor JArrEnd) ->
+        if variety == "codata" then
+          (case imported-observation-fields (field "fields" metadata) constructor of
+            Some fields -> Some (RecordShape name (record-labels fields) (Some fields))
+            None -> None)
+        else if variety == "record" && runtime-constructors-complete name (field "ctors" metadata)
+          && (case field "private" constructor of JBool True -> False; other -> True)
+          && (case field "symbol" constructor of JStr symbol -> name == interface-global symbol; other -> False) then
+          Some (RecordShape name (record-context-names (field "fields" metadata)) None)
+        else None
+      other -> None)
+  other -> None
+update-record-index: Decl -> RecordIndex -> RecordIndex
+update-record-index declaration index = case index of
+  RecordIndex records scopes -> (case record-shape declaration of
+    Some (RecordShape name labels observations) ->
+      RecordIndex (hash-map-insert name (RecordShape name labels observations) records) None
+    None -> (case declaration of DSource sp name metadata -> RecordIndex records None; other -> index))
+
+imported-observation-fields: Json -> Json -> Option (List (String, TypeExpr))
+imported-observation-fields labels row = case resolved-text row of
+  Some text -> (case parse-scheme "codata observations" (string-to-bytes text) of
+    Parsed syntax [] -> observation-domains labels syntax
+    other -> None)
+  None -> None
+observation-domains: Json -> TypeExpr -> Option (List (String, TypeExpr))
+observation-domains labels syntax = case (labels, syntax) of
+  (other, TForall sp parameters body) -> observation-domains labels body
+  (JArr (JStr name) rest, TFun sp observation result) ->
+    (case observation-domains rest result of Some more -> Some ((name, observation) : more); None -> None)
+  (JArrEnd, other) -> Some []
+  other -> None
+record-context-names: Json -> List String
+record-context-names names = case names of JArr (JStr name) rest -> name : (record-context-names rest); other -> []
+introduce-facts: List Proposition -> List CheckedBinding -> List CheckedBinding
+introduce-facts facts env = case facts of [] -> env; p : rest -> (MkProofBinding zero None p) : (introduce-facts rest env)
+env-inventory: List CheckedBinding -> InstanceInventory
+env-inventory env = case env of
+  [] -> InstanceInventory [] [] []
+  (MkCheckedBinding name sc role) : rest -> if role == "implicit-instance" then
+    (case env-inventory rest of InstanceInventory factories guarded caps -> InstanceInventory ((name, sc) : factories) guarded caps)
+    else env-inventory rest
+  (MkConditionalBinding origin method owner slot dictionary head sc body) : rest -> (case env-inventory rest of
+    InstanceInventory factories guarded caps -> InstanceInventory factories (if implicit-method origin then (dictionary, head) : guarded else guarded) caps)
+  (MkCapabilityBinding name) : rest -> (case env-inventory rest of
+    InstanceInventory factories guarded caps -> InstanceInventory factories guarded (name : caps))
+  (MkBodyContext context names index cache) : rest -> cache.instances
+  other : rest -> env-inventory rest
+numeric-operands: List CheckedBinding -> CoreTerm -> CoreTerm -> CoreTerm -> Store -> Option String
+numeric-operands env method left right st = case method of
+  CMethod sp ty name owner slot actuals evidence -> numeric-method-for-types (proof-context env st)
+    (normalize-term-types st method) (normalize st (core-type left)) (normalize st (core-type right))
+  other -> None

@@ -1,58 +1,57 @@
-module Main where
-  import Cinch.Check (prepare-admitted-check-dynamic)
-  import Cinch.Contracts (interface-headers)
-  import Cinch.Driver (read-argv)
-  import Cinch.Inputs (read-validated-interfaces)
-  import Cinch.Load (ValidatedInterfaces)
-  import Cinch.Parallel (default-tuning, tuning-with-target-profile)
-  import Cinch.Parse (parse-program-with)
-  import Cinch.Report (Diagnostic)
-  import Cinch.Resolve (resolve-program-with)
-  import Cinch.StageEval
-  import Cinch.Target (host-profile, target-view-program)
-  import Data.List
-  import Data.Result (Result, Ok, Err)
-  import Data.String (string-to-bytes)
+import cinch/check (prepare-admitted-check-dynamic)
+import cinch/contracts (interface-headers)
+import cinch/driver (read-argv)
+import cinch/inputs (read-validated-interfaces)
+import cinch/load (ValidatedInterfaces)
+import cinch/parallel (default-tuning, tuning-with-target-profile)
+import cinch/parse (parse-program-with)
+import cinch/report (Diagnostic)
+import cinch/resolve (resolve-program-with)
+import cinch/stage-eval
+import cinch/target (host-profile, target-view-program)
+import data/list
+import data/result (Result, Ok, Err)
+import data/string (string-to-bytes)
 
-  source :: String
-  source = "module StageInput where\n  foreign import ccall \"cinch.runtime.arrayReplicate\" copies :: forall a. Nat -> a -> Array a\n  foreign import ccall \"cinch.runtime.arrayLen\" size :: forall a. Array a -> Nat\n  add-two :: Nat -> Nat\n  add-two n = n + 2\n  unavailable :: Nat\n  unavailable = size (copies 2 (1 :: Int))\n  selected :: Nat\n  selected = if True then add-two 40 else unavailable\n  sequence-selected :: Nat\n  sequence-selected = do\n    first <- add-two 38\n    add-two first\n  effect StagePoke where\n    poke :: Unit ->{StagePoke} Nat\n  handled-operation :: Nat\n  handled-operation = handle poke () with (handler StagePoke where\n    return value -> value\n    poke _ resume continuation -> continuation 42)\n"
+source: String
+source = "module StageInput where\n  foreign import ccall \"cinch.runtime.arrayReplicate\" copies :: forall a. Nat -> a -> Array a\n  foreign import ccall \"cinch.runtime.arrayLen\" size :: forall a. Array a -> Nat\n  add-two :: Nat -> Nat\n  add-two n = n + 2\n  unavailable :: Nat\n  unavailable = size (copies 2 (1 :: Int))\n  selected :: Nat\n  selected = if True then add-two 40 else unavailable\n  sequence-selected :: Nat\n  sequence-selected = do\n    first <- add-two 38\n    add-two first\n  effect StagePoke where\n    poke :: Unit ->{StagePoke} Nat\n  handled-operation :: Nat\n  handled-operation = handle poke () with (handler StagePoke where\n    return value -> value\n    poke _ resume continuation -> continuation 42)\n"
 
-  check-staging :: ValidatedInterfaces -> Int
-  check-staging admitted =
-    let interfaces = admitted.interfaces-members in
-    let checking = prepare-admitted-check-dynamic admitted in
-    case parse-program-with "checked-stage-evaluation" (string-to-bytes source) (interface-headers interfaces) of
-      Parsed program Nil -> case target-view-program host-profile program of
-        Err reason -> 10
-        Ok selected -> case resolve-program-with selected interfaces of
-          (resolved, Nil) -> case checking (tuning-with-target-profile host-profile default-tuning) False resolved of
-            Err errors -> 3
-            Ok checked -> let site = program.span in
-              case evaluate-stage checked site "StageInput.selected" 512 of
-                Ok (StageInteger value, fuel) -> if value /= 42 || fuel >= 512 then 5 else
-                  (case evaluate-stage checked site "StageInput.unavailable" 512 of
-                    Err (Cons (Diagnostic rung at message) Nil) ->
-                      if string-compare message "primitive `cinch.runtime.arrayReplicate` is not available at compile time" /= 0 then 6 else
-                        (case evaluate-stage checked site "StageInput.selected" 1 of
-                          Err (Cons (Diagnostic name where-at limited) Nil) ->
-                            if string-compare limited "compile-time evaluation exhausted its work budget" /= 0 then 7 else
-                              (case evaluate-stage checked site "StageInput.sequence-selected" 512 of
-                                Ok (StageInteger result, remaining) ->
-                                  if result /= 42 || remaining >= 512 then 8 else
-                                    (case evaluate-stage checked site "StageInput.handled-operation" 512 of
-                                      Err (Cons (Diagnostic phase location refusal) Nil) ->
-                                        if string-compare refusal "expression is unavailable in compile-time evaluation" == 0 then 0 else 9
-                                      other -> 9)
-                                other -> 8)
-                          other -> 7)
-                    other -> 6)
-                other -> 4
-          other -> 2
-      other -> 1
+check-staging: ValidatedInterfaces -> Int
+check-staging admitted =
+  let interfaces = admitted.interfaces-members in
+  let checking = prepare-admitted-check-dynamic admitted in
+  case parse-program-with "checked-stage-evaluation" (string-to-bytes source) (interface-headers interfaces) of
+    Parsed program Nil -> case target-view-program host-profile program of
+      Err reason -> 10
+      Ok selected -> case resolve-program-with selected interfaces of
+        (resolved, Nil) -> case checking (tuning-with-target-profile host-profile default-tuning) False resolved of
+          Err errors -> 3
+          Ok checked -> let site = program.span in
+            case evaluate-stage checked site "StageInput.selected" 512 of
+              Ok (StageInteger value, fuel) -> if value /= 42 || fuel >= 512 then 5 else
+                (case evaluate-stage checked site "StageInput.unavailable" 512 of
+                  Err (Cons (Diagnostic rung at message) Nil) ->
+                    if string-compare message "primitive `cinch.runtime.arrayReplicate` is not available at compile time" /= 0 then 6 else
+                      (case evaluate-stage checked site "StageInput.selected" 1 of
+                        Err (Cons (Diagnostic name where-at limited) Nil) ->
+                          if string-compare limited "compile-time evaluation exhausted its work budget" /= 0 then 7 else
+                            (case evaluate-stage checked site "StageInput.sequence-selected" 512 of
+                              Ok (StageInteger result, remaining) ->
+                                if result /= 42 || remaining >= 512 then 8 else
+                                  (case evaluate-stage checked site "StageInput.handled-operation" 512 of
+                                    Err (Cons (Diagnostic phase location refusal) Nil) ->
+                                      if string-compare refusal "expression is unavailable in compile-time evaluation" == 0 then 0 else 9
+                                    other -> 9)
+                              other -> 8)
+                        other -> 7)
+                  other -> 6)
+              other -> 4
+        other -> 2
+    other -> 1
 
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case read-argv () of
-    Ok ["--interfaces", package] -> case read-validated-interfaces package of
-      Err errors -> 91
-      Ok admitted -> check-staging admitted
-    other -> 92
+main: [IO r] Int
+main unit = with (io = newIO ()) in case read-argv () of
+  Ok ["--interfaces", package] -> case read-validated-interfaces package of
+    Err errors -> 91
+    Ok admitted -> check-staging admitted
+  other -> 92

@@ -1,14 +1,13 @@
 -- | Observe exact staged machine scalar boundaries.
-module Main where
-  import Data.Machine
-  import Data.Char
+import data/machine
+import data/char
 
-  generate do
-    emit (quoteDecls where
-      -- | Return zero only when the staged boundary calculation agrees.
-      answer :: Int
-      answer = $(quoteInt (if eq-u64 (rotate-left-u64 9223372036854775809 0) 9223372036854775809 then 0 else 1)))
+meta rule staged-word-boundaries = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    -- | Return zero only when the staged boundary calculation agrees.
+    answer: Int
+    answer = $(quoteInt (if eq-u64 (rotate-left-u64 9223372036854775809 0) 9223372036854775809 then 0 else 1))))
 
-  -- | Observe the generated boundary result.
-  main :: Int
-  main = answer
+-- | Observe the generated boundary result.
+main: Int
+main = answer

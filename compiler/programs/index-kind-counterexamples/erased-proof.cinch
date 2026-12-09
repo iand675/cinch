@@ -1,5 +1,4 @@
-module Main where
-  bad :: using (h > 0) => (h :: True) -> Nat
-  bad h = 0
-  main :: Int
-  main = 0
+bad: (h > 0) => (h: True) -> Nat
+bad h = 0
+main: Int
+main = 0

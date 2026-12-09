@@ -1,63 +1,62 @@
 -- Source arrives after compilation; both checker routing and retained Core
 -- must agree. No Rust frontend is used to check this source text.
-module Main where
-  import Cinch.Ast
-  import Cinch.Parse (parse-program)
-  import Cinch.Check (check-program)
-  import Cinch.Infer (elaborate-program)
-  import Cinch.Core.Syntax (CArgument, CArgumentsEnd, CErasedApply, CLambda, CPProof, CProofComb, CProofRef, CString, CoreTerm, term-children)
-  import Cinch.Core.Ops (CoreClause, CoreDefinition)
-  import Cinch.Core.Reduce (core-definition-closed)
-  import Cinch.Index
-  import Cinch.BitVectorProof (read-certificate)
-  import Cinch.Document (parse-json)
-  import Algebra.Semigroup
-  import Cinch.Report (render-diagnostics)
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read, fs-write)
-  import Text.Parse (ParseOutcome, Parsed, Failed)
+import cinch/ast
+import cinch/parse (parse-program)
+import cinch/check (check-program)
+import cinch/infer (elaborate-program)
+import cinch/core/syntax (CArgument, CArgumentsEnd, CErasedApply, CLambda, CPProof, CProofComb, CProofRef, CString, CoreTerm, term-children)
+import cinch/core/ops (CoreClause, CoreDefinition)
+import cinch/core/reduce (core-definition-closed)
+import cinch/index
+import cinch/bit-vector-proof (read-certificate)
+import cinch/document (parse-json)
+import algebra/semigroup
+import cinch/report (render-diagnostics)
+import data/path (path-from-string)
+import effect/fs (fs-read, fs-write)
+import text/parse (ParseOutcome, Parsed, Failed)
 
-  same :: String -> String -> Bool
-  same a b = string-compare a b == 0
-  find :: String -> List CoreDefinition -> Option CoreDefinition
-  find name definitions = case definitions of Nil -> None; Cons d rest -> if same name (d.name) then Some d else find name rest
-  all-closed :: List CoreDefinition -> Bool
-  all-closed definitions = case definitions of Nil -> True; Cons d rest -> core-definition-closed d && certificate-clauses (d.clauses) && all-closed rest
-  -- Inspect the emitted witnesses of the actual input program: successful
-  -- scalar search must retain replayable data, not an empty assertion rule.
-  certificate-clauses :: List CoreClause -> Bool
-  certificate-clauses clauses = case clauses of Nil -> True; Cons (CoreClause sp patterns body) rest -> certificate-term body && certificate-clauses rest
-  certificate-terms :: List CoreTerm -> Bool
-  certificate-terms terms = case terms of Nil -> True; Cons first rest -> certificate-term first && certificate-terms rest
-  certificate-term :: CoreTerm -> Bool
-  certificate-term term = (case term of
-    CProofComb sp predicate "bv_decide" arguments -> case arguments of
-      CArgument at (CString text-site carrier text) (CArgumentsEnd end) ->
-        case parse-json "retained source certificate" (string-to-bytes text) of
-          Parsed document Nil -> case read-certificate document of Some certificate -> True; None -> False
-          other -> False
-      other -> False
-    other -> True) && certificate-terms (term-children term)
-  linked :: List CoreDefinition -> Bool
-  linked definitions = case find "forward" definitions of
-    Some d -> case d.clauses of
-      Cons (CoreClause s [CPProof at predicate id name] (CErasedApply call result row fun (CProofRef ref condition key display))) Nil -> id == key
-      Cons (CoreClause s Nil (CLambda lambda ty (CPProof at predicate id name) (CErasedApply call result row fun (CProofRef ref condition key display)))) Nil -> id == key
-      other -> False
-    None -> True
-  run :: Bytes -> (Int, String)
-  run source = case parse-program "source-proofs" source of
-    Parsed program Nil -> let checked = check-program program in
-      let result = elaborate-program "source-proofs" program in
-      let errors = result.errors in
-      if list-length checked > 0 || list-length errors > 0 then
-        (if list-length (elaboration-core result) == 0 then 4 else 93, render-diagnostics (checked <> errors))
-      else if all-closed (elaboration-core result) && linked (elaboration-core result) then (0, "")
-      else (94, "source proof binder lost identity or retained invalid Core")
-    other -> (2, "source parse failed")
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case fs-read (path-from-string "source.cinch") of
-    Err error -> 90
-    Ok source -> let (status, report) = run source in case fs-write (path-from-string "source-proofs-report.txt") (string-to-bytes report) of
-      Err error -> 91
-      Ok _ -> status
+same: String -> String -> Bool
+same a b = string-compare a b == 0
+find: String -> List CoreDefinition -> Option CoreDefinition
+find name definitions = case definitions of Nil -> None; Cons d rest -> if same name (d.name) then Some d else find name rest
+all-closed: List CoreDefinition -> Bool
+all-closed definitions = case definitions of Nil -> True; Cons d rest -> core-definition-closed d && certificate-clauses (d.clauses) && all-closed rest
+-- Inspect the emitted witnesses of the actual input program: successful
+-- scalar search must retain replayable data, not an empty assertion rule.
+certificate-clauses: List CoreClause -> Bool
+certificate-clauses clauses = case clauses of Nil -> True; Cons (CoreClause sp patterns body) rest -> certificate-term body && certificate-clauses rest
+certificate-terms: List CoreTerm -> Bool
+certificate-terms terms = case terms of Nil -> True; Cons first rest -> certificate-term first && certificate-terms rest
+certificate-term: CoreTerm -> Bool
+certificate-term term = (case term of
+  CProofComb sp predicate "bv_decide" arguments -> case arguments of
+    CArgument at (CString text-site carrier text) (CArgumentsEnd end) ->
+      case parse-json "retained source certificate" (string-to-bytes text) of
+        Parsed document Nil -> case read-certificate document of Some certificate -> True; None -> False
+        other -> False
+    other -> False
+  other -> True) && certificate-terms (term-children term)
+linked: List CoreDefinition -> Bool
+linked definitions = case find "forward" definitions of
+  Some d -> case d.clauses of
+    Cons (CoreClause s [CPProof at predicate id name] (CErasedApply call result row fun (CProofRef ref condition key display))) Nil -> id == key
+    Cons (CoreClause s Nil (CLambda lambda ty (CPProof at predicate id name) (CErasedApply call result row fun (CProofRef ref condition key display)))) Nil -> id == key
+    other -> False
+  None -> True
+run: Bytes -> (Int, String)
+run source = case parse-program "source-proofs" source of
+  Parsed program Nil -> let checked = check-program program in
+    let result = elaborate-program "source-proofs" program in
+    let errors = result.errors in
+    if list-length checked > 0 || list-length errors > 0 then
+      (if list-length (elaboration-core result) == 0 then 4 else 93, render-diagnostics (checked <> errors))
+    else if all-closed (elaboration-core result) && linked (elaboration-core result) then (0, "")
+    else (94, "source proof binder lost identity or retained invalid Core")
+  other -> (2, "source parse failed")
+main: [IO r] Int
+main unit = with (io = newIO ()) in case fs-read (path-from-string "source.cinch") of
+  Err error -> 90
+  Ok source -> let (status, report) = run source in case fs-write (path-from-string "source-proofs-report.txt") (string-to-bytes report) of
+    Err error -> 91
+    Ok _ -> status

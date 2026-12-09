@@ -1,0 +1,161 @@
+-- Scheduling references are resolved identities, not evidence that a body is
+-- total, pure, usable in an index, or checked. The existing Source producer
+-- remains responsible for elaborating each group and checking its actual Core.
+
+import cinch/index (graph-neighbors, reverse-graph-edges, graph-finish-order)
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import data/nat
+import algebra/semigroup
+
+export source-body-order, source-body-waves
+
+-- Rows retain declaration order: (identity, signature-index dependencies,
+-- runtime-body dependencies). Dependencies outside the rows are ignored for
+-- ordering only; their import/builtin admission still belongs to elaboration.
+-- A runtime-only recursive group may be checked simultaneously. A signature
+-- must never obtain authority from any body in its own recursive group.
+source-body-order: List (String, List String, List String) -> Result String (List (List String))
+source-body-order rows = case body-identities rows hash-map-empty of
+  Err message -> Err message
+  Ok identities -> case body-graph rows identities [] hash-map-empty hash-map-empty of
+    SourceBodyGraph vertices forward backward ->
+      let (seen, order) = graph-finish-order forward vertices hash-map-empty [] in
+      let (components, dependency-first) = body-components backward order hash-map-empty hash-map-empty [] in
+      case body-members rows components hash-map-empty of
+        Err message -> Err message
+        Ok members -> body-groups dependency-first members
+
+body-identities: List (String, List String, List String) -> HashMap String () -> Result String (HashMap String ())
+body-identities rows identities = case rows of
+  [] -> Ok identities
+  (name, index-deps, runtime) : rest -> case hash-map-lookup name identities of
+    Some prior -> Err ("duplicate Source body scheduling identity: " <> name)
+    None -> body-identities rest (hash-map-insert name () identities)
+
+data SourceBodyGraph = {
+  vertices: List String,
+  forward: HashMap String (List String),
+  backward: HashMap String (List String),
+
+}
+-- Filter once against the complete local identity index. This also keeps an
+-- outside-input reference from entering either SCC walk as a new vertex.
+body-local-references: HashMap String () -> List String -> List String -> List String
+body-local-references identities references more = case references of
+  [] -> more
+  name : rest -> case hash-map-lookup name identities of
+    None -> body-local-references identities rest more
+    Some local -> name : (body-local-references identities rest more)
+
+body-graph: List (String, List String, List String) -> HashMap String () -> List String -> HashMap String (List String) -> HashMap String (List String) -> SourceBodyGraph
+body-graph rows identities vertices forward backward = case rows of
+  [] -> SourceBodyGraph (reverse vertices) forward backward
+  (name, index-deps, runtime) : rest ->
+    let edges = body-local-references identities index-deps (body-local-references identities runtime []) in
+    body-graph rest identities (name : vertices) (hash-map-insert name edges forward) (reverse-graph-edges name edges backward)
+
+-- Match the compiler's existing Kosaraju convention (cinch/index and the
+-- codata cycle index): forward decreasing finish order, then transpose walks.
+-- Edges point from a body to its dependencies, so extracted components are
+-- dependents-first. Prepending their representatives reverses that order.
+body-components: HashMap String (List String) -> List String -> HashMap String (List String) -> HashMap String String -> List String -> (HashMap String String, List String)
+body-components backward order seen components dependency-first = case order of
+  [] -> (components, dependency-first)
+  name : rest -> case hash-map-lookup name seen of
+    Some prior -> body-components backward rest seen components dependency-first
+    None -> case graph-finish-order backward [name] seen [] of
+      (visited, members) -> body-components backward rest visited (body-component-members name members components) (name : dependency-first)
+
+body-component-members: String -> List String -> HashMap String String -> HashMap String String
+body-component-members representative members components = case members of
+  [] -> components
+  name : rest -> body-component-members representative rest (hash-map-insert name representative components)
+
+-- One pass over the original rows both checks signature edges and buckets
+-- members. Diagnostics consequently select the first offending declaration,
+-- then its first offending signature reference, in the caller's input order.
+-- No per-name transitive closure or per-component declaration scan is needed.
+body-members: List (String, List String, List String) -> HashMap String String -> HashMap String (List String) -> Result String (HashMap String (List String))
+body-members rows components members = case rows of
+  [] -> Ok members
+  (name, index-deps, runtime) : rest -> case hash-map-lookup name components of
+    None -> Err ("Source body scheduling lost component for: " <> name)
+    Some representative -> case body-signature-cycle representative index-deps components of
+      Some dependency -> Err ("Source body signature-index dependency cycle: " <> name <> " -> " <> dependency <> " (same recursive group)")
+      None -> body-members rest components (hash-map-insert representative (name : (graph-neighbors members representative)) members)
+
+body-signature-cycle: String -> List String -> HashMap String String -> Option String
+body-signature-cycle representative references components = case references of
+  [] -> None
+  name : rest -> case hash-map-lookup name components of
+    Some destination -> if representative == destination then Some name else body-signature-cycle representative rest components
+    None -> body-signature-cycle representative rest components
+
+-- Each bucket was prepended in declaration order. Reverse it exactly once;
+-- SCC discovery order must not reorder declarations within a checked group.
+body-groups: List String -> HashMap String (List String) -> Result String (List (List String))
+body-groups dependency-first members = case dependency-first of
+  [] -> Ok []
+  representative : rest -> case hash-map-lookup representative members of
+    None -> Err ("Source body scheduling lost members for: " <> representative)
+    Some names -> case body-groups rest members of
+      Err message -> Err message
+      Ok more -> Ok ((reverse names) : more)
+
+component-max-dep-level: List String -> HashMap String (List String) -> HashMap String String -> HashMap String Nat -> String -> Nat -> Nat
+component-max-dep-level group forward components levels self best = case group of
+  [] -> best
+  member : rest ->
+    let next = edge-max-dep-level (graph-neighbors forward member) components levels self best in
+    component-max-dep-level rest forward components levels self next
+
+edge-max-dep-level: List String -> HashMap String String -> HashMap String Nat -> String -> Nat -> Nat
+edge-max-dep-level edges components levels self best = case edges of
+  [] -> best
+  dep : rest ->
+    let candidate = case hash-map-lookup dep components of
+          None -> best
+          Some dep-rep -> if dep-rep == self then best else
+            let lvl = case hash-map-lookup dep-rep levels of Some n -> n; None -> 0 in
+            let needed = lvl + 1 in
+            if needed > best then needed else best in
+    edge-max-dep-level rest components levels self candidate
+
+wave-insert-group: Nat -> List String -> HashMap Nat (List (List String)) -> HashMap Nat (List (List String))
+wave-insert-group lvl group buckets =
+  let existing = case hash-map-lookup lvl buckets of Some gs -> gs; None -> [] in
+  hash-map-insert lvl (group : existing) buckets
+
+assign-component-waves: List String -> HashMap String (List String) -> HashMap String String -> HashMap String (List String) -> HashMap String Nat -> HashMap Nat (List (List String)) -> Nat -> Result String (HashMap Nat (List (List String)), Nat)
+assign-component-waves dependency-first forward components members levels buckets max-lvl = case dependency-first of
+  [] -> Ok (buckets, max-lvl)
+  rep : rest -> case hash-map-lookup rep members of
+    None -> Err ("Source body scheduling lost members for: " <> rep)
+    Some names ->
+      let group = reverse names in
+      let lvl = component-max-dep-level group forward components levels rep 0 in
+      let next-max = if lvl > max-lvl then lvl else max-lvl in
+      assign-component-waves rest forward components members (hash-map-insert rep lvl levels) (wave-insert-group lvl group buckets) next-max
+
+collect-wave-levels: Nat -> Nat -> HashMap Nat (List (List String)) -> List (List (List String)) -> List (List (List String))
+collect-wave-levels idx max-lvl buckets acc =
+  if idx > max-lvl then reverse acc
+  else
+    let wave = case hash-map-lookup idx buckets of Some gs -> reverse gs; None -> [] in
+    let next-acc = case wave of [] -> acc; first : more -> wave : acc in
+    collect-wave-levels (idx + 1) max-lvl buckets next-acc
+
+source-body-waves: List (String, List String, List String) -> Result String (List (List (List String)))
+source-body-waves rows = case body-identities rows hash-map-empty of
+  Err message -> Err message
+  Ok identities -> case body-graph rows identities [] hash-map-empty hash-map-empty of
+    SourceBodyGraph vertices forward backward ->
+      let (seen, order) = graph-finish-order forward vertices hash-map-empty [] in
+      let (components, dependency-first) = body-components backward order hash-map-empty hash-map-empty [] in
+      case body-members rows components hash-map-empty of
+        Err message -> Err message
+        Ok members -> case dependency-first of
+          [] -> Ok []
+          first : rest -> case assign-component-waves dependency-first forward components members hash-map-empty hash-map-empty 0 of
+            Err message -> Err message
+            Ok (buckets, max-lvl) -> Ok (collect-wave-levels 0 max-lvl buckets [])

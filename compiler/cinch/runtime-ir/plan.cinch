@@ -1,0 +1,1651 @@
+
+import cinch/runtime-ir/cache
+import cinch/runtime-ir/discovery
+import cinch/elaboration (CheckedBinding)
+import cinch/promote (PromotedFn, is-promoted-fn-name)
+import cinch/total (TotalFunction)
+import cinch/object (RuntimeObject, object-string-layout)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CCase, CCast, CChar, CDischarge, CEGiven, CErasedApply, CForget, CGuard, CHandle, CHandler, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreConstructor, CoreData, CoreEffect, CoreGiven, CorePattern, CoreTerm, NicheCtor, NicheData, PolyNicheData, UnboxedData, UniformData, UnpackedRecord, ValueData, ValueField, core-constructor-fields, core-data-constructors, core-data-layout, core-data-name, handler-is-evidence, handler-parts, recursive-functions, runtime-term-children, scope-kind, term-children)
+import cinch/core/ops (CoreClause, CoreDefinition, task-kind)
+import cinch/core/total (pattern-type)
+import cinch/core/grind/simplex (erased-pattern)
+import cinch/foreign
+import cinch/source-emission
+import cinch/layout (fixed-array-parts, pod-type-layout)
+import data/nat (nat-to-i64)
+import cinch/builtin (array-type-name, cell-type-name)
+import cinch/index
+import cinch/export-type (export-global)
+import cinch/instance
+import cinch/type/syntax (KEffect, KFun, KProp, KRegion, KRow, KType, Kind, Quant, TypeFamilyRuleSet, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexForget, UIndexMath, UIndexPromote, UPi, UProofFun, UPropAnd, UQual, URefine, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, former-kind, promoted-ctor-name, promoted-str-name, type-text, value-carrier)
+import cinch/type/pretty (empty-store)
+import cinch/type/subst (borrow-type-parts, foreign-pointer, kind-equal, refinement-view, store-errors, type-kind, typed-index-admissible, unify, valid-app-arg-kind, valid-type)
+import cinch/type (Scheme, arrow-shape, deferral-parts, erased-value-arrow, lazy-parts, reduce-types, same-type-parts, scheme-body, scheme-params, scheme-requirements, shared-pattern-carrier, sing-type-parts)
+import cinch/report
+import algebra/semigroup
+import text/show (nat-to-string)
+import text/scan (string-starts-with, string-contains)
+import data/string (string-compare, string-byte-length, string-utf8-first, string-to-bytes, string-slice, StringBuilder, sb-with-capacity, sb-len, sb-push-str, sb-push-ascii, sb-push-i64, sb-push-line, sb-push-line-strs, sb-push-builder, sb-finish)
+import data/bytes (bytes-len, bytes-get)
+import prim/machine (ge-i64, lt-i64, wrapping-add-i64)
+import text/lex (Span)
+import data/array
+import cinch/borrow (any-borrowed)
+import cinch/ownership (term-uses-id)
+import cinch/document
+import cinch/target (TargetProfile, host-profile, selection-arch)
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-is-empty)
+
+export ArmPlan, BindingIndex, CallableBindings, CaseDispatch, ChainDispatch, DataIndex, ForeignBindings, GlobalOutput, HeaderDispatch, ImmediateDispatch, InlinePlan, NoArm, NoInline, ProgramInfo, RuntimeContext, TagArm, TargetCaps, UnfoldShape, WordArm, WorkerQueue, Writer, WwKeep, WwParam, WwUnboxed, active-niche-layout, allocate-loop-arguments, arg-word-classes, argument-words, arguments, arity, arm-plan, array-symbol, assemble-ir-module, base, call, case-dispatch, cat, char-word, checked-string-word, class-bindings, constructor, continue-if, count-boxed-ctor-arms, data-declaration, decimal-bytes, decision-word-type, definition-all-parameters, definition-context, definition-parameters, definition-rigids, definition-uses-ev, definition-value-dependencies, demand-key, dictionary-name, display-global-name, drop-givens, emit-lines, empty-queue, encode-val-class, entry, entry-with-alloc, erased-decision-fields, erased-kind, ev-in-ev-function, ev-label-key, ev-specialized-name, ev-string-hash, exposed-worker, field-owner, flat-pattern-fields, foreign-type-equal, former-kind, fresh, fresh-serial, function-open, given-bindings, given-roots, given-types, global, global-parts, head, immediate-literal, index-data, insn-parts, insn2, insn3, insn4, insn5, insn6, irrefutable-fields, is-operation-head, is-val-class, is-value-type, is-wasm-arch, join, knot-slot-type, line, line-label, list-at-least-two, list-is-singleton, list-non-empty, list-null, load-loop-arguments, local, loop-metadata, named, nat-to-i64-clamped, number, padding-words, pattern-type, program-arch, program-borrow-modes, program-has-view-proxies, program-ownership, program-returns-unique, program-wasm, program-wasm32, program-word-bits, proof-stage-arities, quant-word-class, raw-integer, recursive-call, refuse, render-globals, representation, resolve-view-proxy, row-can-yield, row-guarded, runtime-givens, runtime-parameters, runtime-source-call, runtime-source-class, runtime-source-pop, runtime-source-push, runtime-source-set-trace, runtime-source-slots, runtime-source-word-call, scheme-supported, shared-global, source-scheme-classes, specialized-name, start-tail-worker, store-loop-arguments, strict-value-field, symbol, tail-move-call, tail-worker-name, take-parameter-root, target-caps-of-profile, target-caps-of-wasm, term-can-yield, term-local-use, term-uses-ev, type-arg-list, type-head, type-value-size-align, uniform-owner, val-class-align, val-class-size, value-dependencies, value-llvm, value-llvms, value-parameters, wide-scalar, wide-type, with-representations, word-aliases-unused, word-class, word-type, worker-definition, worker-linkage, worker-open, writer-program, ww-plan
+
+data CallableBindings = {
+  methods: HashMap String (List CheckedBinding),
+  externals: HashMap String CheckedBinding,
+  instances: HashMap String CheckedBinding,
+  bodies: HashMap String TotalFunction,
+  natives: HashMap String TotalFunction,
+}
+data ForeignBindings = {
+  field0: HashMap String (Option ForeignPlan),
+  field1: HashMap String (List ForeignPlan),
+  field2: List UType,
+  field3: HashMap String Nat,
+}
+data BindingIndex = {
+  field0: CallableBindings,
+  field1: ForeignBindings,
+  field2: Option (HashMap String FunctionHints),
+  field3: HashMap String CoreDefinition,
+  field4: OwnershipPlan,
+}
+-- Keep declaration order for emitted layouts. The indexes are lookup-only,
+-- so their iteration order cannot affect the output.
+data DataIndex = {
+  datas: List CoreData,
+  types: HashMap String CoreData,
+  constructors: HashMap String (String, Nat, CoreConstructor),
+  unpacked: Bool,
+  value-layouts: HashMap String (String, Nat, Nat, List ValueField),
+}
+index-data: List CoreData -> DataIndex
+index-data datas = case index-data-rows datas of
+  (types, constructors, vlayouts) -> DataIndex datas types constructors (includes-unpacked datas) vlayouts
+includes-unpacked: List CoreData -> Bool
+includes-unpacked datas = case datas of
+  [] -> False
+  d : rest -> (case core-data-layout d of UnpackedRecord fields -> True; other -> includes-unpacked rest)
+
+index-data-rows: List CoreData -> (HashMap String CoreData, HashMap String (String, Nat, CoreConstructor), HashMap String (String, Nat, Nat, List ValueField))
+index-data-rows rows = case rows of
+  [] -> (hash-map-empty, hash-map-empty, hash-map-empty)
+  d : rest -> case index-data-rows rest of
+    (types, constructors, vlayouts) ->
+      let owner = core-data-name d in
+      let next-vlayouts = case core-data-layout d of
+            ValueData repr sz al fs -> hash-map-insert owner (repr, sz, al, fs) vlayouts
+            other -> vlayouts in
+      (hash-map-insert owner d types, index-constructors owner 0 (core-data-constructors d) constructors, next-vlayouts)
+index-constructors: String -> Nat -> List CoreConstructor -> HashMap String (String, Nat, CoreConstructor) -> HashMap String (String, Nat, CoreConstructor)
+index-constructors owner tag constructors index = case constructors of
+  [] -> index
+  c : rest -> hash-map-insert (c.constructor-name) (owner, tag, c) (index-constructors owner (tag + 1) rest index)
+
+data TargetCaps = {
+  caps-arch: String,
+  caps-arm-aes: Bool,
+}
+has-string-member: String -> List String -> Bool
+has-string-member needle items = case items of
+  [] -> False
+  head : rest -> if head == needle then True else has-string-member needle rest
+target-caps-of-profile: TargetProfile -> TargetCaps
+target-caps-of-profile profile =
+  let arch = selection-arch profile in
+  let arm-aes = arch /= "portable" && (has-string-member "ArmAes" (profile.features) || has-string-member "ArmAes" (profile.required)) in
+  TargetCaps arch arm-aes
+target-caps-of-wasm: Bool -> TargetCaps
+target-caps-of-wasm wasm32 = if wasm32 then TargetCaps "wasm32" False else target-caps-of-profile host-profile
+
+data ProgramInfo = {
+  index-of: DataIndex,
+  classes: List CoreClass,
+  instances: List CoreInstance,
+  bindings: BindingIndex,
+  versions: List MethodVersion,
+  object: Option RuntimeObject,
+  exposed: Option (List String),
+  effects: List CoreEffect,
+  tail-groups: HashMap String (Nat, Nat),
+  reclaim: Bool,
+  caps: TargetCaps,
+  type-families: List TypeFamilyRuleSet,
+  promoted-fns: List PromotedFn,
+  source-emission: Option SourceEmissionRequest,
+}
+-- The units a sweep may copy at their call sites, whether copying is on
+-- at all, and the unfolding stack. The names are fixed before emission, so
+-- the decision at a site depends on nothing but the unit's name; the stack
+-- is what makes the recursion terminate, because a unit already being
+-- unfolded is never unfolded again.
+data InlinePlan
+  | InlinePlan: Bool -> HashMap String () -> List String -> InlinePlan
+  | NoInline: InlinePlan
+-- What the unfoldable class recorded about one body: whether it calls a
+-- unit at the head of an application (a link the recursive rule may
+-- expand) and how many decisions it carries (at most one).
+data UnfoldShape = {
+  field0: Bool,
+  field1: Nat,
+}
+-- Keep emission order in the work list. The index covers both pending
+-- and emitted workers, so finishing a closure releases its Core body.
+-- The last two fields name things. `scope` is the unit being emitted,
+-- spelled so it can sit inside a quoted LLVM name, and empty between
+-- units; `serial` numbers what belongs to the module and to no unit.
+data WorkerQueue = {
+  field0: List Demand,
+  field1: HashMap String Unit,
+  field2: Bool,
+  field3: String,
+  field4: Nat,
+  field5: Bool,
+}
+empty-queue: WorkerQueue
+empty-queue = WorkerQueue [] hash-map-empty False "" 13 False
+
+data RuntimeContext = {
+  info: ProgramInfo,
+  bounds: List (Nat, Nat),
+  rigids: List (Nat, Nat),
+  queue: WorkerQueue,
+  inlining: InlinePlan,
+}
+-- An even key records the layout descriptor. The following odd key
+-- records the nullary block with that same description. Shared globals
+-- (`@cinch.desc.*` and `@empty-ctor*`) are recorded in `shared` so
+-- parallel frontier units can emit independently and deduplicate
+-- deterministically at merge time.
+data GlobalOutput = {
+  output: StringBuilder,
+  defined: HashMap Nat Nat,
+  shared: List (Nat, String),
+  source-trace: Option SourceEmissionTrace,
+}
+data Writer = {
+  next: Nat,
+  globals: GlobalOutput,
+  code: StringBuilder,
+  errors: List Diagnostic,
+  layouts: LayoutPlan,
+  context: RuntimeContext,
+  block: String,
+
+}
+-- O(1) list-shape predicates avoiding O(n) `list-length` traversals on hot paths.
+list-null: forall a. List a -> Bool
+list-null xs = case xs of [] -> True; _ : _ -> False
+list-non-empty: forall a. List a -> Bool
+list-non-empty xs = case xs of [] -> False; _ : _ -> True
+list-is-singleton: forall a. List a -> Bool
+list-is-singleton xs = case xs of [_] -> True; other -> False
+list-at-least-two: forall a. List a -> Bool
+list-at-least-two xs = case xs of _ : _ : _ -> True; other -> False
+
+line-block: String -> String -> String
+line-block cur text =
+  let bs = string-to-bytes text in
+  let n = bytes-len bs in
+  if n == 0 then cur
+  else
+    let b0 = bytes-get bs 0 in
+    if b0 == 32 || b0 == 59 || b0 == 125 then cur
+    else if n >= 2 && bytes-get bs (n - 1) == 58 then string-slice text 0 (n - 1)
+    else cur
+
+sb-push-nat: StringBuilder %1 -> Nat -> StringBuilder
+sb-push-nat sb n =
+  if n <= 9223372036854775807 then sb-push-i64 sb (nat-to-i64 n)
+  else sb-push-str sb (nat-to-string n)
+
+cat: List String -> String
+cat xs = string-concat-all xs
+line: Writer -> String -> Writer
+line w text = case runtime-source-header text w of Writer next globals code errors layouts datas blk -> Writer next globals (sb-push-line code text) errors layouts datas (line-block blk text)
+-- Zero-allocation direct-to-StringBuilder emitters for LLVM IR lines.
+line-label: Writer -> String -> Writer
+line-label w lbl = case w of
+  Writer next globals code errors layouts datas blk ->
+    Writer next globals (sb-push-ascii (sb-push-ascii (sb-push-str code lbl) 58) 10) errors layouts datas lbl
+insn2: Writer -> String -> String -> Writer
+insn2 w a b = case w of
+  Writer next globals code errors layouts datas blk ->
+    Writer next globals (sb-push-ascii (sb-push-str (sb-push-str code a) b) 10) errors layouts datas blk
+insn3: Writer -> String -> String -> String -> Writer
+insn3 w a b c = case w of
+  Writer next globals code errors layouts datas blk ->
+    Writer next globals (sb-push-ascii (sb-push-str (sb-push-str (sb-push-str code a) b) c) 10) errors layouts datas blk
+insn4: Writer -> String -> String -> String -> String -> Writer
+insn4 w a b c d = case w of
+  Writer next globals code errors layouts datas blk ->
+    Writer next globals (sb-push-ascii (sb-push-str (sb-push-str (sb-push-str (sb-push-str code a) b) c) d) 10) errors layouts datas blk
+insn5: Writer -> String -> String -> String -> String -> String -> Writer
+insn5 w a b c d e = case w of
+  Writer next globals code errors layouts datas blk ->
+    Writer next globals (sb-push-ascii (sb-push-str (sb-push-str (sb-push-str (sb-push-str (sb-push-str code a) b) c) d) e) 10) errors layouts datas blk
+insn6: Writer -> String -> String -> String -> String -> String -> String -> Writer
+insn6 w a b c d e f = case w of
+  Writer next globals code errors layouts datas blk ->
+    Writer next globals (sb-push-ascii (sb-push-str (sb-push-str (sb-push-str (sb-push-str (sb-push-str (sb-push-str code a) b) c) d) e) f) 10) errors layouts datas blk
+insn-parts: Writer -> List String -> Writer
+insn-parts w xs = case w of
+  Writer next globals code errors layouts datas blk ->
+    Writer next globals (sb-push-line-strs code xs) errors layouts datas blk
+emit-lines: Writer -> List String -> Writer
+emit-lines w texts = case texts of [] -> w; first : rest -> emit-lines (line w first) rest
+global: Writer -> String -> Writer
+global w text = case runtime-source-header text w of
+  Writer next (GlobalOutput output defined shared source-trace) code errors layouts context blk ->
+    Writer next (GlobalOutput (sb-push-line output text) defined shared source-trace) code errors layouts context blk
+global-parts: Writer -> List String -> Writer
+global-parts w parts = case w of
+  Writer next (GlobalOutput output defined shared source-trace) code errors layouts context blk ->
+    Writer next (GlobalOutput (sb-push-line-strs output parts) defined shared source-trace) code errors layouts context blk
+shared-global: Writer -> Nat -> String -> Writer
+shared-global w key text = case w of
+  Writer next (GlobalOutput output defined shared source-trace) code errors layouts context blk ->
+    case hash-map-lookup key defined of
+      Some written -> w
+      None -> Writer next (GlobalOutput output (hash-map-insert key 1 defined) ((key, text) : shared) source-trace) code errors layouts context blk
+add-shared-lines-sb: List (Nat, String) -> StringBuilder %1 -> StringBuilder
+add-shared-lines-sb rows sb = case rows of
+  [] -> sb
+  (key, text) : rest -> add-shared-lines-sb rest (sb-push-line sb text)
+render-globals: GlobalOutput -> String
+render-globals globals = case globals of
+  GlobalOutput output defined shared source-trace ->
+    case shared of
+      [] -> sb-finish output
+      other ->
+        let sb0 = add-shared-lines-sb (reverse shared) (sb-with-capacity 4096) in
+        sb-finish (sb-push-builder sb0 output)
+nat-to-i64-clamped: Nat -> I64
+nat-to-i64-clamped n = if n <= 4611686018427387903 then nat-to-i64 n else 65536
+assemble-ir-module: String -> String -> String -> String -> String -> StringBuilder %1 -> String -> String
+assemble-ir-module header decls par globals apply code suffix =
+  case sb-len code of
+    (code-n, code1) ->
+      let extra = string-byte-length header + string-byte-length decls + string-byte-length par + string-byte-length globals + string-byte-length apply + string-byte-length suffix in
+      let cap = wrapping-add-i64 code-n (nat-to-i64-clamped extra) in
+      let sb0 = sb-with-capacity cap in
+      let sb1 = sb-push-str sb0 header in
+      let sb2 = sb-push-str sb1 decls in
+      let sb3 = sb-push-str sb2 par in
+      let sb4 = sb-push-str sb3 globals in
+      let sb5 = sb-push-str sb4 apply in
+      let sb6 = sb-push-builder sb5 code1 in
+      sb-finish (sb-push-str sb6 suffix)
+-- Names come from three places, by what a name has to be unique in.
+--
+-- A local or a label is unique in its function. `fresh` numbers those
+-- from the writer's counter, which `workers` restarts at each unit, so a
+-- function's text depends on the function and not on how many names the
+-- units before it used.
+--
+-- A constant, a static closure or dictionary, a lambda or a recursive
+-- worker is unique in the module, and across the modules of a program
+-- compiled one module at a time. `fresh-scoped` names those by the unit
+-- that asked and the unit's own counter. A unit's name is already unique
+-- program wide, so these are too, and an edit to one unit renames nothing
+-- in another: that is what lets the module's code be cut into pieces
+-- that are recompiled only when their own text changes, and what lets a
+-- lifted worker be shared across objects without a second one colliding.
+--
+-- Metadata is numbered and module wide by LLVM's rule, and anything asked
+-- for between units has no unit to be named by. `fresh-serial` numbers
+-- both from a counter that never restarts in sequential mode, or emits
+-- unit-local metadata placeholders (`!__cmN__`) in parallel frontier mode
+-- that are deterministically renumbered at wave merge.
+fresh: Writer -> String -> (Writer, String)
+fresh w prefix = case w of Writer next globals code errors layouts datas blk -> (Writer (next + 1) globals code errors layouts datas blk, string-concat prefix (nat-to-string next))
+fresh-serial: Writer -> String -> (Writer, String)
+fresh-serial w prefix = case w of
+  Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining) blk ->
+    let emitted = if unit-mode && prefix == "!" then cat ["!__cm", nat-to-string serial, "__"] else cat [prefix, nat-to-string serial] in
+    (Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope (serial + 1) unit-mode) inlining) blk, emitted)
+-- `kind` is `.kind` for a worker, whose name `symbol` wraps later, and a
+-- bare word for a global, whose name is quoted here because a unit's name
+-- holds characters a bare LLVM name may not.
+refuse: Writer -> Span -> String -> Writer
+refuse w sp text = case w of Writer next globals code errors layouts datas blk -> Writer next globals code ((Diagnostic "bootstrap.runtime-ir" sp text) : errors) layouts datas blk
+symbol: String -> String
+symbol name = cat ["@\"cinch.typed.", name, "\""]
+base: UType -> UType
+base ty = case refinement-view ty of URefine id name carrier predicate -> base carrier; URequire predicates body -> base body; UVia inner _ -> base inner; other -> ty
+named: UType -> String -> Bool
+named ty name = case base ty of UCon actual KType -> actual == name; other -> False
+number: UType -> Bool
+number ty = named ty "Int" || named ty "Nat"
+raw-integer: UType -> Bool
+raw-integer ty = named ty "I8" || named ty "I16" || named ty "I32" || named ty "I64" || named ty "Isize" || named ty "U8" || named ty "U16" || named ty "U32" || named ty "U64" || named ty "Usize"
+writer-program: Writer -> ProgramInfo
+writer-program w = case w.context of RuntimeContext info bounds rigids queue inlining -> info
+is-type-family-name: String -> List TypeFamilyRuleSet -> Bool
+is-type-family-name name families = case families of
+  [] -> False
+  fs : rest -> name == fs.identity || is-type-family-name name rest
+foreign-pointer-types: ProgramInfo -> List UType
+foreign-pointer-types info = case info of
+  ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted source-request -> pointers
+program-ownership: ProgramInfo -> OwnershipPlan
+program-ownership info = case info of
+  ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions plan) versions provider exposed effects tail-groups reclaim wasm32 families promoted source-request -> plan
+program-borrow-modes: ProgramInfo -> HashMap String (List Bool)
+program-borrow-modes info = case program-ownership info of
+  OwnershipPlan borrows frame-borrows consumed arenas concurrent ret-uniq -> borrows
+program-returns-unique: ProgramInfo -> HashMap String Bool
+program-returns-unique info = case program-ownership info of
+  OwnershipPlan borrows frame-borrows consumed arenas concurrent ret-uniq -> ret-uniq
+program-has-view-proxies: ProgramInfo -> Bool
+program-has-view-proxies info = case hash-map-lookup "#has-view-proxies" (program-returns-unique info) of
+  Some True -> True
+  other -> False
+exposed-worker: String -> List String -> Bool
+exposed-worker name names = case names of [] -> False; first : rest -> name == first || exposed-worker name rest
+worker-linkage: Writer -> String -> String
+worker-linkage w name = case writer-program w of
+  ProgramInfo datas descriptions instances bindings versions provider exposed effects tail-groups reclaim wasm32 families promoted source-request -> case exposed of
+    None -> ""
+    Some names -> if exposed-worker name names then "" else "internal "
+data-declaration: String -> ProgramInfo -> Option CoreData
+data-declaration name info = case info.index-of of DataIndex datas types constructors unpacked vlayouts -> hash-map-lookup name types
+type-head: UType -> UType
+type-head ty = case base ty of UApp f x -> type-head f; other -> other
+representation: Nat -> List (Nat, Nat) -> Option Nat
+representation id entries = case entries of [] -> None; (key, code) : rest -> if key == id then Some code else representation id rest
+-- Kernel Dec stores a tag only. Its checked proposition is erased;
+-- source datatypes cannot supply this builtin identity or its layout.
+decision-word-type: UType -> Bool
+decision-word-type ty = case base ty of
+  UApp (UCon name kind) predicate -> name == "b.Dec" && kind-equal kind (KFun KProp KType) && kind-equal (type-kind predicate) KProp && valid-type predicate
+  other -> False
+foreign-type-equal: UType -> UType -> Bool
+foreign-type-equal first second = valid-type first && valid-type second && (case store-errors (unify (Span 0 0 1 1) first second (empty-store "foreign ABI type")) of [] -> True; other -> False)
+opaque-foreign-word: UType -> List UType -> Bool
+opaque-foreign-word ty pointers = case pointers of
+  [] -> False
+  first : rest -> foreign-type-equal ty first || opaque-foreign-word ty rest
+checked-string-word: String -> ProgramInfo -> Bool
+checked-string-word name info = case info.object of
+  Some provider -> case object-string-layout name provider of Some descriptor -> True; None -> False
+  None -> False
+program-word-bits: ProgramInfo -> Nat
+program-word-bits info = if program-wasm32 info then 32 else 64
+encode-val-class: Nat -> Nat -> Nat
+encode-val-class sz al = 4 + sz * 65536 + al
+is-val-class: Nat -> Bool
+is-val-class code = code >= 4
+val-class-size: Nat -> Nat
+val-class-size code = if 4 <= code then (code - 4) / 65536 else 0
+val-class-align: Nat -> Nat
+val-class-align code = if 4 <= code then (code - 4) % 65536 else 1
+type-value-size-align: RuntimeContext -> UType -> Option (Nat, Nat)
+type-value-size-align context raw-ty =
+  let ty = base (reduce-types (context.info.type-families) (context.info.promoted-fns) raw-ty) in
+  case fixed-array-parts ty of
+    Some pair -> pod-type-layout (program-word-bits (context.info)) (context.info.index-of.datas) ty
+    None -> case ty of
+      UBound id name KType -> (case context of
+        RuntimeContext datas bounds rigids queue inlining ->
+          case representation id bounds of
+            Some code | is-val-class code -> Some (val-class-size code, val-class-align code)
+            other -> None)
+      URigid id name level KType -> (case context of
+        RuntimeContext datas bounds rigids queue inlining ->
+          case representation id rigids of
+            Some code | is-val-class code -> Some (val-class-size code, val-class-align code)
+            other -> None)
+      other -> case type-head ty of
+        UCon name KType -> (if hash-map-is-empty (context.info.index-of.value-layouts) then None
+          else case hash-map-lookup name (context.info.index-of.value-layouts) of
+            Some (repr, sz, al, fs) -> Some (sz, al)
+            None -> None)
+        other -> None
+is-value-type: RuntimeContext -> UType -> Bool
+is-value-type context ty = case type-value-size-align context ty of Some pair -> True; None -> False
+word-class: RuntimeContext -> UType -> Option Nat
+word-class context ty =
+  let b = base ty in
+  case borrow-type-parts b of
+    Some (is-mut, region, carrier) ->
+      if is-value-type context carrier then Some 0
+      else if is-mut then Some 1
+      else word-class context carrier
+    None -> case deferral-parts b of
+      Some _ -> Some 1
+      None -> case lazy-parts b of
+        Some _ -> Some 1
+        None -> value-word-class context ty
+handler-word-type: UType -> Bool
+handler-word-type ty = case handler-parts (base ty) of Some parts -> True; None -> False
+index-term-int-const: IndexTerm -> Option Int
+index-term-int-const term = case term of
+  IInteger n -> Some n
+  IAdd a b -> (case (index-term-int-const a, index-term-int-const b) of (Some x, Some y) -> Some (x + y); other -> None)
+  ISubtract a b -> (case (index-term-int-const a, index-term-int-const b) of (Some x, Some y) -> Some (x - y); other -> None)
+  IMultiply a b -> (case (index-term-int-const a, index-term-int-const b) of (Some x, Some y) -> Some (x * y); other -> None)
+  other -> None
+
+-- Extract integer constant from a refinement index operand.
+refinement-int-const: UType -> Option Int
+refinement-int-const t = case t of
+  UIndex carrier term -> index-term-int-const term
+  UIndexForget inner -> refinement-int-const inner
+  UIndexPromote inner -> refinement-int-const inner
+  UIndexMath op left right -> (case (refinement-int-const left, refinement-int-const right) of
+    (Some a, Some b) ->
+      if op == "+" then Some (a + b)
+      else if op == "-" then Some (a - b)
+      else if op == "*" then Some (a * b)
+      else None
+    other -> None)
+  other -> None
+
+-- True if `t` names the refinement binder `id`.
+refinement-is-binder: Nat -> UType -> Bool
+refinement-is-binder id t = case t of
+  UBound bid name kind -> bid == id
+  UIndex carrier (IBound bid name) -> bid == id
+  UIndexForget inner -> refinement-is-binder id inner
+  UIndexPromote inner -> refinement-is-binder id inner
+  other -> False
+
+-- Extract conservative `(Option Int, Option Int)` inclusive `[lo, hi]` bounds
+-- on refinement binder `id` from a predicate conjunction.
+merge-lo: Option Int -> Option Int -> Option Int
+merge-lo a b = case (a, b) of
+  (None, x) -> x
+  (x, None) -> x
+  (Some x, Some y) -> Some (if x > y then x else y)
+
+merge-hi: Option Int -> Option Int -> Option Int
+merge-hi a b = case (a, b) of
+  (None, x) -> x
+  (x, None) -> x
+  (Some x, Some y) -> Some (if x < y then x else y)
+
+refinement-bounds: Nat -> UType -> (Option Int, Option Int)
+refinement-bounds id pred = case pred of
+  UPropAnd a b -> case (refinement-bounds id a, refinement-bounds id b) of
+    ((la, ha), (lb, hb)) -> (merge-lo la lb, merge-hi ha hb)
+  UCompare op left right ->
+    if refinement-is-binder id left then
+      (case refinement-int-const right of
+        Some k ->
+          if op == "<" then (None, Some (k - 1))
+          else if op == "<=" then (None, Some k)
+          else if op == ">" then (Some (k + 1), None)
+          else if op == ">=" then (Some k, None)
+          else if op == "==" || op == "Eq" then (Some k, Some k)
+          else (None, None)
+        None -> (None, None))
+    else if refinement-is-binder id right then
+      (case refinement-int-const left of
+        Some k ->
+          if op == "<" then (Some (k + 1), None)
+          else if op == "<=" then (Some k, None)
+          else if op == ">" then (None, Some (k - 1))
+          else if op == ">=" then (None, Some k)
+          else if op == "==" || op == "Eq" then (Some k, Some k)
+          else (None, None)
+        None -> (None, None))
+    else (None, None)
+  other -> (None, None)
+
+-- A refined `Nat` or `Int` whose predicate proves it strictly inside the
+-- target immediate range always carries low bit 1 (never a heap bignum), so
+-- its RC class is `0` (`Raw`) while keeping its exact tagged-immediate word.
+refinement-fits-immediate: Bool -> UType -> Bool
+refinement-fits-immediate wasm32 ty = case refinement-view ty of
+  URefine id name carrier pred ->
+    let base-carrier = base carrier in
+    if named base-carrier "Nat" then
+      let max-nat = if wasm32 then (2147483647: Int) else (4611686018427387903: Int) in
+      (case refinement-bounds id pred of
+        (lo, Some hi) -> hi <= max-nat
+        other -> refinement-fits-immediate wasm32 carrier)
+    else if named base-carrier "Int" then
+      let max-int = if wasm32 then (1073741823: Int) else (4611686018427387903: Int) in
+      let min-int = 0 - max-int in
+      (case refinement-bounds id pred of
+        (Some lo, Some hi) -> lo >= min-int && hi <= max-int
+        other -> refinement-fits-immediate wasm32 carrier)
+    else False
+  URequire req body -> refinement-fits-immediate wasm32 body
+  other -> False
+
+-- Sym is an immortal runtime handle, classified Raw by the object ABI.
+value-word-class: RuntimeContext -> UType -> Option Nat
+value-word-class context raw-ty =
+  let ty = reduce-types (context.info.type-families) (context.info.promoted-fns) raw-ty in
+  case sing-type-parts (base ty) of
+    Some (carrier, val) -> value-word-class context carrier
+    None -> case same-type-parts (base ty) of
+      Some _ -> Some 0
+      None -> case type-value-size-align context ty of
+        Some (sz, al) -> Some (encode-val-class sz al)
+        None -> if foreign-pointer ty || opaque-foreign-word ty (foreign-pointer-types (context.info)) then Some 0 else if decision-word-type ty || handler-word-type ty then Some 1 else if number ty then (if refinement-fits-immediate (program-wasm32 (context.info)) ty then Some 0 else Some 2) else if wide-scalar ty then Some 3 else if named ty "Bool" || named ty "Unit" || raw-integer ty || named ty "Char" || named ty "Sym" || named ty "F32" || named ty "F64" then Some 0 else case context of
+          RuntimeContext datas bounds rigids queue inlining -> case base ty of
+            -- Structural Copy/Kernel/Boxed witnesses travel as Unit, even in a polymorphic closure.
+            UApp (UCon name (KFun KType KType)) carrier | (name == "Copy") -> Some 0
+            UApp (UCon name (KFun KType KType)) carrier | (name == "Kernel") -> Some 0
+            UApp (UCon name (KFun KType KType)) carrier | (name == "Boxed") -> Some 0
+            UBound id name KType -> representation id bounds
+            URigid id name level KType -> (case representation id rigids of
+              Some code -> Some code
+              None -> if (ge-i64 (string-compare name "$gadt_") 0 && lt-i64 (string-compare name "$gadt`") 0)
+                || (ge-i64 (string-compare name "$sing_") 0 && lt-i64 (string-compare name "$sing`") 0) then Some 1 else None)
+            UIndex carrier idx -> Some 0
+            UIndexMath op left right -> Some 0
+            UFun domain result -> Some 1
+            UFunEff domain row result -> Some 1
+            UUsageArrow usage arrow -> Some 1
+            UProofFun predicate row result -> Some 1
+            UPi id name domain row result -> Some 1
+            -- A polymorphic value is its class-indexed bundle: one block.
+            UForall qs body -> Some 1
+            UQual qs body -> Some 1
+            UTuple fields -> if field-types context fields 0 then Some 1 else None
+            USigma id name domain body -> if field-types context (UArg domain (UArg body UEnd)) 0 then Some 1 else None
+            other -> case type-head ty of
+              UCon name kind -> if (name == "b.Io" && kind-equal kind (KFun KRegion KType)) || (name == "b.Scope" && kind-equal kind scope-kind) || (name == "b.Task" && kind-equal kind task-kind) then Some 0
+                else if promoted-ctor-name name || promoted-str-name name || is-promoted-fn-name name then Some 0
+                else if is-type-family-name name (datas.type-families) then Some 1
+                else if (array-type-name name || cell-type-name name) && kind-equal kind (KFun KType KType) then Some 1
+                else if (name == "Bytes" || name == "String" || name == "AtomicCell" || name == "SelectCell") && kind-equal kind KType then Some 1 else
+                (case data-declaration name datas of
+                  Some d -> Some (data-applied-word-class context d ty)
+                  None -> if kind-equal kind KType && checked-string-word name datas then Some 1
+                    else case find-class name (datas.classes) of Some description -> Some 1; None -> None)
+              UBound id name kind -> applied-former-class ty kind (representation id bounds)
+              URigid id name level kind -> applied-former-class ty kind (representation id rigids)
+              other -> None
+type-arg-list: UType -> List UType -> List UType
+type-arg-list ty acc = case ty of
+  UApp f a -> type-arg-list f (a : acc)
+  other -> acc
+
+nth-nat-opt: Nat -> List Nat -> Option Nat
+nth-nat-opt idx xs = case xs of
+  [] -> None
+  first : rest -> if idx == 0 then Some first else nth-nat-opt (idx - 1) rest
+
+all-obj-at: List Nat -> List Nat -> Bool
+all-obj-at req classes = case req of
+  [] -> True
+  idx : rest -> (case nth-nat-opt idx classes of
+    Some 1 -> all-obj-at rest classes
+    other -> False)
+
+arg-word-classes: RuntimeContext -> List UType -> Option (List Nat)
+arg-word-classes context args = case args of
+  [] -> Some []
+  a : rest -> (case (value-word-class context a, arg-word-classes context rest) of
+    (Some c, Some more) -> Some (c : more)
+    other -> None)
+
+active-niche-layout: CoreData -> List Nat -> Option (Nat, List NicheCtor)
+active-niche-layout d classes = case core-data-layout d of
+  NicheData word ctors -> Some (word, ctors)
+  PolyNicheData req ctors -> if all-obj-at req classes then Some (2, ctors) else None
+  other -> None
+
+data-applied-word-class: RuntimeContext -> CoreData -> UType -> Nat
+data-applied-word-class context d ty = case core-data-layout d of
+  UnboxedData label word bytes align -> word
+  ValueData repr sz al fs -> encode-val-class sz al
+  NicheData word ctors -> word
+  PolyNicheData req ctors -> (case arg-word-classes context (type-arg-list (base ty) []) of
+    Some classes | all-obj-at req classes -> 2
+    other -> 1)
+  other -> 1
+
+
+uniform-owner: String -> Writer -> Bool
+uniform-owner name w = case data-declaration name (writer-program w) of
+  Some d -> (case core-data-layout d of UniformData -> True; other -> False)
+  None -> False
+applied-former-class: UType -> Kind -> Option Nat -> Option Nat
+applied-former-class ty kind code = if former-kind kind && kind-equal (type-kind ty) KType then code else None
+word-type: RuntimeContext -> UType -> Bool
+word-type context ty = case word-class context ty of Some code -> True; None -> False
+-- A wide scalar (design/wide-scalars.md) is class 3, Wide: one LLVM
+-- `i128` held in registers, two raw words in an object payload, never
+-- counted. It is not a word, so every word position (a closure slot, an
+-- `__apply` argument, a dictionary or bundle field, a shaped object, a
+-- cell) refuses it by name rather than encode code 3, which the runtime's
+-- pointer map reserves as invalid.
+wide-scalar: UType -> Bool
+wide-scalar ty = named ty "I128" || named ty "U128"
+wide-type: RuntimeContext -> UType -> Bool
+wide-type context ty = case word-class context ty of Some 3 -> True; other -> False
+-- The LLVM type a value of this type travels as.
+value-llvm: RuntimeContext -> UType -> String
+value-llvm context ty =
+  let b = base (reduce-types (context.info.type-families) (context.info.promoted-fns) ty) in
+  if foreign-pointer b then "ptr"
+  else case borrow-type-parts b of
+    Some (is-mut, region, carrier) | is-value-type context carrier -> "ptr"
+    other -> case type-value-size-align context b of
+      Some (sz, al) -> if sz > 16 || al > 16 then "ptr" else if sz <= 8 then "i64" else "{ i64, i64 }"
+      None -> if wide-type context ty then "i128" else "i64"
+value-llvms: RuntimeContext -> List UType -> List String
+value-llvms context types = case types of [] -> []; ty : rest -> (value-llvm context ty) : (value-llvms context rest)
+field-types: RuntimeContext -> UType -> Nat -> Bool
+field-types context fields count = case fields of
+  UEnd -> True
+  UArg first rest -> count < 16 && word-type context first && field-types context rest (count + 1)
+  other -> False
+class-part: Nat -> String
+class-part code = if is-val-class code then cat ["V", nat-to-string (val-class-size code), "a", nat-to-string (val-class-align code)] else nat-to-string code
+class-text: List Nat -> String
+class-text classes = case classes of
+  [] -> ""
+  [code] -> class-part code
+  code : rest -> if is-val-class code then cat [class-part code, "_", class-text rest] else cat [class-part code, class-text rest]
+specialized-name: String -> List Nat -> String
+specialized-name name classes = case classes of [] -> name; other -> cat [name, ".r", class-text classes]
+erased-kind: Kind -> Bool
+erased-kind kind = case kind of KRegion -> True; KEffect -> True; KRow -> True; KProp -> True; other -> False
+-- Native represents a type former and an abstract application of it
+-- as Obj. Keep its position in the specialization vector.
+former-kind: Kind -> Bool
+former-kind kind = case kind of
+  KFun input result -> kind-equal result KType || former-kind result
+  other -> False
+quant-word-class: RuntimeContext -> Kind -> UType -> Option Nat
+quant-word-class context kind ty = if kind-equal kind KType then word-class context ty
+  else if former-kind kind && kind-equal kind (type-kind ty) then Some 1 else None
+source-scheme-classes: RuntimeContext -> List Quant -> List UType -> Option (List Nat)
+source-scheme-classes context qs actuals = case qs of
+  [] -> case actuals of [] -> Some []; other -> None
+  q : rest -> case actuals of
+    actual : more -> (case value-carrier (q.kind) of
+      Some carrier -> if typed-index-admissible actual || valid-app-arg-kind (q.kind) actual then source-scheme-classes context rest more else None
+      None -> if erased-kind (q.kind) then source-scheme-classes context rest more else
+        (case quant-word-class context (q.kind) actual of
+          Some code -> case source-scheme-classes context rest more of Some tail -> Some (code : tail); None -> None
+          None -> None))
+    [] -> None
+class-bindings: List Quant -> List Nat -> Option (List (Nat, Nat))
+class-bindings qs classes = case qs of
+  [] -> case classes of [] -> Some []; other -> None
+  q : rest -> if erased-kind (q.kind) || (case value-carrier (q.kind) of Some carrier -> True; None -> False) then class-bindings rest classes else
+    (case classes of
+      code : more -> let kind = q.kind in
+        if kind-equal kind KType || (former-kind kind && code == 1) then
+        (case class-bindings rest more of Some tail -> Some ((q.id, code) : tail); None -> None) else None
+      [] -> None)
+rigid-bindings: List (Nat, UType) -> List (Nat, Nat) -> Option (List (Nat, Nat))
+rigid-bindings openings bounds = case openings of
+  [] -> Some []
+  (key, URigid id name level kind) : rest -> if erased-kind kind || (case value-carrier kind of Some carrier -> True; None -> False) then rigid-bindings rest bounds else
+    (case representation key bounds of
+      Some code -> case rigid-bindings rest bounds of Some more -> Some ((id, code) : more); None -> None
+      None -> None)
+  (key, UIndex carrier (IRigid id name level)) : rest -> rigid-bindings rest bounds
+  other -> None
+-- Unconstrained body-local Type variables are sealed by Core typing.
+-- Choose Unit's word class for their internal specializations.
+private-word-classes: List (Nat, Kind) -> List (Nat, Nat)
+private-word-classes entries = case entries of
+  [] -> []
+  (id, KType) : rest -> (id, 0) : (private-word-classes rest)
+  other : rest -> private-word-classes rest
+definition-rigids: CoreDefinition -> List (Nat, Nat) -> Option (List (Nat, Nat))
+definition-rigids d bounds = case rigid-bindings (d.openings) bounds of
+  None -> None
+  Some opened -> Some (opened <> private-word-classes (d.private-types))
+with-representations: List (Nat, Nat) -> List (Nat, Nat) -> Writer -> Writer
+with-representations bounds rigids w = case w of
+  Writer next globals code errors layouts (RuntimeContext datas old-bound old-rigid queue inlining) blk ->
+    runtime-source-representations bounds rigids (Writer next globals code errors layouts (RuntimeContext datas bounds rigids queue inlining) blk)
+demand-key: Demand -> String
+demand-key demand = case demand of
+  SourceDemand actual source -> demand-key actual
+  Demand name classes -> specialized-name name classes
+  ConstructorDemand name classes -> specialized-name name classes
+  LambdaDemand name bounds rigids saved parameter body -> name
+  RecursiveDemand (RecursiveWorker id ty name parameters body) group bounds rigids saved -> name
+  StubDemand name classes ret-class -> cat [name, ".app"]
+  DictionaryDemand name classes -> dictionary-name name classes
+  ArrayDemand name classes -> array-symbol name classes
+  MVarDemand name classes -> specialized-name name classes
+  BuiltinDemand name -> name
+  SymbolEquality -> "runtime:symEq"
+  MemoWorker -> "runtime:memo"
+  ExternalDemand unit -> cat ["external:", unit.symbol]
+  ExternalLentDemand unit -> cat ["external-lent:", unit.symbol]
+  ExternalDictDemand unit -> cat ["external:", unit.symbol]
+  ForeignDemand plan -> cat ["foreign:", (plan.boundary).symbol]
+  ForeignNullFault -> "foreign pointer fault"
+  PrimitiveIntrinsicDemand symbol -> cat ["inline intrinsic:", symbol]
+  PrimitiveUseDemand symbol decl -> cat ["prim use:", symbol]
+  CprDemand name classes -> cat [specialized-name name classes, "#cpr"]
+  CprWwDemand name classes -> cat [specialized-name name classes, "#cprww"]
+  CsrDemand name classes -> cat [specialized-name name classes, "#csr"]
+  WwDemand name classes -> cat [specialized-name name classes, "#ww"]
+  BorrowDemand name classes -> cat [specialized-name name classes, "#b"]
+  BuiltinBorrowDemand name -> cat [name, "#borrow"]
+  EvDemand name classes actuals -> ev-specialized-name name classes actuals
+  EvDispatchDemand name bounds rigids out-ty operations -> name
+  EvCatchDispatchDemand name err-code ok-code -> name
+  ArenaHelperDemand name -> cat ["arena-helper:", name]
+  MemcpyDemand -> "intrinsic:llvm.memcpy"
+  MemsetDemand -> "intrinsic:llvm.memset"
+runtime-source-class: Nat -> Writer -> Option Nat
+runtime-source-class class writer = case writer.globals.source-trace of None -> None; Some _ -> Some class
+runtime-source-slots: List Local -> List SourceSlot
+runtime-source-slots locals = case locals of
+  [] -> []
+  Local id ty value : rest -> source-slot "local" (Some id) None ty value : runtime-source-slots rest
+  MovedLocal id ty value : rest -> source-slot "moved" (Some id) None ty value : runtime-source-slots rest
+  Borrowed id ty value : rest -> source-slot "borrowed" (Some id) None ty value : runtime-source-slots rest
+  KnotLocal id region ty value : rest -> source-slot "knot" (Some id) None (knot-slot-type region ty) value : runtime-source-slots rest
+  GivenLocal name ty value : rest -> source-slot "given" None (Some name) ty value : runtime-source-slots rest
+  SelfValue owner slot ty value : rest -> source-slot "self" (Some slot) (Some owner) ty value : runtime-source-slots rest
+  Discard ty value : rest -> source-slot "discard" None None ty value : runtime-source-slots rest
+  StackCell id ty value : rest -> source-slot "stack-cell" (Some id) None ty value : runtime-source-slots rest
+  other : rest -> runtime-source-slots rest
+runtime-source-push: CoreTerm -> Writer -> Writer
+runtime-source-push term writer = case writer of
+  Writer next (GlobalOutput output defined shared trace) code errors layouts context block -> case trace of
+    None -> writer
+    Some actual -> Writer next (GlobalOutput output defined shared (Some (source-emission-push term actual))) code errors layouts context block
+runtime-source-pop: Writer -> Writer
+runtime-source-pop writer = case writer of
+  Writer next (GlobalOutput output defined shared trace) code errors layouts context block -> case trace of
+    None -> writer
+    Some actual -> Writer next (GlobalOutput output defined shared (Some (source-emission-pop actual))) code errors layouts context block
+runtime-source-call: String -> String -> List (String, String) -> Writer -> Writer
+runtime-source-call result callee arguments writer = case writer of
+  Writer next (GlobalOutput output defined shared trace) code errors layouts context block -> case trace of
+    None -> writer
+    Some actual -> Writer next (GlobalOutput output defined shared (Some (source-emission-call block result callee arguments actual))) code errors layouts context block
+local: Nat -> List Local -> Option (UType, String)
+local id locals = case locals of
+  [] -> None
+  (Local key ty value) : rest -> if key == id then Some (ty, value) else local id rest
+  (MovedLocal key ty value) : rest -> local id rest
+  (Discard ty value) : rest -> local id rest
+  (Borrowed key ty value) : rest -> if key == id then Some (ty, value) else local id rest
+  (KnotLocal key region ty value) : rest -> local id rest
+  (GivenLocal name ty value) : rest -> local id rest
+  (KnownSelf symbol name classes context) : rest -> local id rest
+  (SelfValue owner slot ty word) : rest -> local id rest
+  (DeferredConstructor key ty name actuals args) : rest -> local id rest
+  LoopMarker : rest -> local id rest
+  (IsaScope mask is-hw) : rest -> local id rest
+  (EvScope bubble) : rest -> local id rest
+  (EvFunction ret-ty fn-roots) : rest -> local id rest
+  (StackCell key ty ptr-reg) : rest -> local id rest
+  (KnownWorker key name caps param-tys ret-ty) : rest -> local id rest
+erased-decision-fields: CorePattern -> Bool
+erased-decision-fields fields = case fields of
+  CPField sp (CPProof at predicate id name) (CPDone end) -> True
+  other -> False
+-- | Match constructor parameters while erasing runtime identities and preserving
+-- the representation-bearing type and machine-width arguments.
+constructor: String -> ProgramInfo -> Option (String, Nat, CoreConstructor)
+constructor name info = case info.index-of of DataIndex datas types constructors unpacked vlayouts -> hash-map-lookup name constructors
+-- Preserve first-definition lookup order for both source workers and
+-- dictionary fields. The index never determines emitted worker order.
+worker-definition: String -> Writer -> Option CoreDefinition
+worker-definition name w = case writer-program w of
+  ProgramInfo datas descriptions instances (BindingIndex callable foreigns hints definitions borrows) versions provider exposed effects groups reclaim wasm32 families promoted source-request -> hash-map-lookup name definitions
+join: List String -> String
+join words = case words of [] -> ""; [word] -> word; word : rest -> cat [word, ", ", join rest]
+argument-words: List String -> List String
+argument-words values = case values of [] -> []; value : rest -> (cat ["i64 ", value]) : (argument-words rest)
+bytes-inline-sym: Writer -> String -> String
+bytes-inline-sym w name =
+  if program-wasm32 (writer-program w) then name
+  else if name == "@cinch_bytes_len" then "@cinch.typed.bytes.len"
+  else if name == "@cinch_bytes_data" then "@cinch.typed.bytes.data"
+  else name
+call: Writer -> String -> List String -> (Writer, String)
+call w name args = let callee = bytes-inline-sym w name in
+  let (next, result) = fresh w "%v" in
+  (insn-parts (runtime-source-word-call result callee args next) ["  ", result, " = call i64 ", callee, "(", join (argument-words args), ")"], result)
+decimal-bytes: Bytes -> Nat -> Nat -> Option Nat
+decimal-bytes bs idx value =
+  if idx < bytes-len bs then
+    let code = bytes-get bs idx in
+    if code >= 48 && code <= 57 then decimal-bytes bs (idx + 1) (value * 10 + (code - 48)) else None
+  else Some value
+-- The immediate word of a decimal literal, printed as an unsigned (Nat)
+-- or signed (Int) i64 constant.
+immediate-literal: Bool -> String -> Option String
+immediate-literal natural text =
+  let bs = string-to-bytes text in
+  if 0 < bytes-len bs then
+    if bytes-get bs 0 == 45 then
+      (if natural || bytes-len bs <= 1 then None else case decimal-bytes bs 1 0 of
+        Some magnitude -> if magnitude == 0 then Some "1" else if magnitude <= 4611686018427387904 then Some (cat ["-", nat-to-string (2 * magnitude - 1)]) else None
+        None -> None)
+    else case decimal-bytes bs 0 0 of
+      Some value -> if value <= (if natural then 9223372036854775807 else 4611686018427387903) then Some (nat-to-string (2 * value + 1)) else None
+      None -> None
+  else None
+char-word: String -> Option String
+char-word text = case string-utf8-first text of
+  Some (c, n) -> if n == string-byte-length text then Some (nat-to-string (char-code c)) else None
+  None -> None
+-- An immortal header word: rc 0, then kind at bit 35 and layout at bit 40.
+head: CoreTerm -> CoreTerm
+head term = case term of CApply sp ty f x -> head f; CApplyEff sp ty row f x -> head f; other -> term
+arguments: CoreTerm -> List CoreTerm -> List CoreTerm
+arguments term more = case term of CApply sp ty f x -> arguments f (x : more); CApplyEff sp ty row f x -> arguments f (x : more); other -> more
+function-type: RuntimeContext -> UType -> Bool
+function-type datas ty =
+  let function = base ty in
+  let erased-domain = erased-value-arrow function in
+  case arrow-shape function of
+    UFun domain result -> (erased-domain || word-type datas domain) && function-type datas result
+    UFunEff domain row result -> (erased-domain || word-type datas domain) && function-type datas result
+    UProofFun predicate row result -> kind-equal (type-kind predicate) KProp && valid-type predicate && function-type datas result
+    UPi id name domain row result -> (erased-domain || word-type datas domain) && function-type datas result
+    other -> word-type datas ty
+arity: UType -> Nat
+arity ty = case arrow-shape ty of UFun domain result -> 1 + arity result; other -> 0
+-- Word-level workers share code by representation class. Concrete numeric
+-- semantics stay on checked Core; a TObj parameter is never assumed Int.
+scheme-supported: RuntimeContext -> Scheme -> Bool
+scheme-supported context sc = function-type context (scheme-body sc)
+-- Generalized function values are instantiated at each checked local use,
+-- as in the Native frontend. Only values are copied: a strict computation
+-- must keep its original once-evaluated let and cannot enter this path.
+ev-label-key: UType -> String
+ev-label-key ty = case ty of
+  UCon name kind -> display-global-name name
+  UApp f x -> cat ["(", ev-label-key f, " ", ev-label-key x, ")"]
+  URigid id name level kind -> cat ["$", name, "#", nat-to-string id]
+  UBound id name kind -> cat ["%", name, "#", nat-to-string id]
+  UFun a b -> cat ["(", ev-label-key a, "->", ev-label-key b, ")"]
+  UFunEff a r b -> cat ["(", ev-label-key a, "->", ev-label-key r, "->", ev-label-key b, ")"]
+  UTuple xs -> cat ["T(", ev-label-key xs, ")"]
+  UArg a b -> cat [ev-label-key a, ",", ev-label-key b]
+  UEnd -> ""
+  other -> type-text ty
+ev-types-key: List UType -> String
+ev-types-key tys = case tys of
+  [] -> ""
+  first : rest ->
+    let k = type-kind first in
+    if kind-equal k KType || kind-equal k KEffect then
+      cat [ev-label-key first, ";", ev-types-key rest]
+    else ev-types-key rest
+ev-hash-bytes: Bytes -> Nat -> Nat -> Nat
+ev-hash-bytes bs idx acc =
+  if idx < bytes-len bs then
+    let b = bytes-get bs idx in
+    let next = (acc * 131 + b + 1) % 1000000000039 in
+    ev-hash-bytes bs (idx + 1) next
+  else acc
+ev-string-hash: String -> String
+ev-string-hash text = nat-to-string (ev-hash-bytes (string-to-bytes text) 0 1469598103)
+ev-specialized-name: String -> List Nat -> List UType -> String
+ev-specialized-name name classes actuals =
+  cat [specialized-name name classes, "#ev.", ev-string-hash (ev-types-key actuals)]
+
+ev-builtin-effect: String -> Bool
+ev-builtin-effect name =
+  name == "IO" || name == "Mut" || name == "Async" || name == "Cancel"
+  || name == "Eval" || name == "Diverge" || name == "Blocking"
+  || name == "STM" || name == "MVar" || name == "Channel" || name == "Foreign"
+  || name == "Global" || name == "ThreadAffine" || name == "Fail" || name == "Reentrant"
+  || name == "#kernel.STM" || name == "#kernel.MVar" || name == "#kernel.Channel" || name == "#kernel.ForeignIO"
+ev-label-head: UType -> Option String
+ev-label-head ty = case ty of
+  UCon name kind -> Some name
+  UApp f x -> ev-label-head f
+  other -> None
+ev-label-can-yield: UType -> Bool
+ev-label-can-yield label = case ev-label-head label of
+  Some name -> not (ev-builtin-effect name)
+  None -> True
+ev-labels-can-yield: UType -> Bool
+ev-labels-can-yield labels = case labels of
+  UEnd -> False
+  UArg first rest -> ev-label-can-yield first || ev-labels-can-yield rest
+  other -> True
+row-can-yield: UType -> Bool
+row-can-yield row = case row of
+  URow labels -> ev-labels-can-yield labels
+  URowJoin a b -> row-can-yield a || row-can-yield b
+  UError -> False
+  other -> True
+
+terms-use-ev: List CoreTerm -> Bool
+terms-use-ev terms = case terms of
+  [] -> False
+  first : rest -> term-uses-ev first || terms-use-ev rest
+term-uses-ev: CoreTerm -> Bool
+term-uses-ev term = case term of
+  CHandle sp ty label residual body handled-by ->
+    handler-is-evidence handled-by || term-uses-ev body || term-uses-ev handled-by
+  CApplyEff sp ty row f x ->
+    row-can-yield row || term-uses-ev f || term-uses-ev x
+  CErasedApply sp ty row f x ->
+    row-can-yield row || term-uses-ev f
+  CUse sp ty name role actuals -> role == "operation"
+  other -> terms-use-ev (term-children term)
+clauses-use-ev: List CoreClause -> Bool
+clauses-use-ev clauses = case clauses of
+  [] -> False
+  (CoreClause sp pats body) : rest -> term-uses-ev body || clauses-use-ev rest
+definition-uses-ev: CoreDefinition -> Bool
+definition-uses-ev d = clauses-use-ev (d.clauses)
+is-operation-head: CoreTerm -> Bool
+is-operation-head term = case term of
+  CUse sp ty name role actuals -> role == "operation"
+  CApply sp ty f x -> is-operation-head f
+  CApplyEff sp ty row f x -> is-operation-head f
+  other -> False
+term-can-yield: CoreTerm -> Bool
+term-can-yield term = case term of
+  CLambda sp ty pat body -> False
+  CHandler sp ty ret ops -> False
+  CPolyIntro sp ty ids body -> False
+  CQualIntro sp ty givens body -> False
+  CUse sp ty name role actuals -> False
+  CInt _ _ _ -> False
+  CChar _ _ _ -> False
+  CSymbol _ _ _ -> False
+  CString _ _ _ -> False
+  CUnit _ _ -> False
+  CLocal _ _ _ _ _ -> False
+  CHandle sp ty label residual body handled-by -> True
+  CApplyEff sp ty row f x -> row-can-yield row || term-can-yield f || term-can-yield x
+  CErasedApply sp ty row f x -> row-can-yield row || term-can-yield f
+  CApply sp ty f x -> is-operation-head term || term-can-yield f || term-can-yield x
+  CLet sp ty id name sc rhs body -> term-can-yield rhs || term-can-yield body
+  CIf sp ty c t f -> term-can-yield c || term-can-yield t || term-can-yield f
+  CCase sp ty v alts -> term-can-yield v || term-can-yield alts
+  CAlternative sp pat body rest -> term-can-yield body || term-can-yield rest
+  CWith sp ty given v body -> term-can-yield v || term-can-yield body
+  CTuple sp ty fields -> term-can-yield fields
+  CArgument sp first rest -> term-can-yield first || term-can-yield rest
+  CPrimitive sp ty op args -> term-can-yield args
+  CScope sp ty r ev cb -> term-can-yield cb
+  CMemoScope sp ty r body -> term-can-yield body
+  CSpawn sp ty tok body -> term-can-yield tok || term-can-yield body
+  CJoin sp ty tok body -> term-can-yield tok || term-can-yield body
+  CProved sp ty ev body -> term-can-yield body
+  CRefine sp ty ev body -> term-can-yield body
+  CRefineProof sp ty w body -> term-can-yield w || term-can-yield body
+  CForget sp ty body -> term-can-yield body
+  CCast sp ty body -> term-can-yield body
+  CRequire sp ty body -> term-can-yield body
+  CDischarge sp ty ev _ body -> term-can-yield body
+  CGuard sp ty c body -> term-can-yield c || term-can-yield body
+  CPolyElim sp ty v args -> term-can-yield v
+  CQualElim sp ty v ev -> term-can-yield v
+  CRecursiveFunctions sp ty members body -> term-can-yield body
+  CRecursiveValues sp ty r members body -> term-can-yield body
+  other -> False
+
+ev-in-ev-function: List Local -> Bool
+ev-in-ev-function locals = case locals of
+  [] -> False
+  first : rest -> case first of
+    EvFunction ret-llvm roots -> True
+    EvScope label -> True
+    other -> ev-in-ev-function rest
+
+definition-parameters: CoreDefinition -> List CorePattern
+definition-parameters d = runtime-prefix (definition-all-parameters d)
+definition-all-parameters: CoreDefinition -> List CorePattern
+definition-all-parameters d = case d.clauses of [] -> []; (CoreClause sp parameters body) : rest -> parameters
+runtime-prefix: List CorePattern -> List CorePattern
+runtime-prefix parameters = case parameters of
+  [] -> []
+  first : rest -> if erased-pattern first then [] else first : (runtime-prefix rest)
+runtime-parameters: List CorePattern -> List CorePattern
+runtime-parameters parameters = case parameters of
+  [] -> []
+  first : rest -> if erased-pattern first then runtime-parameters rest else first : (runtime-parameters rest)
+-- An erased application advances one stage with zero runtime words.
+-- Preserve all equations until the last stage, so later computational
+-- patterns still dispatch together.
+proof-stage-arities: List CorePattern -> Nat -> List Nat
+proof-stage-arities parameters count = case parameters of
+  [] -> [count]
+  first : rest -> if erased-pattern first then count : (proof-stage-arities rest count) else proof-stage-arities rest (count + 1)
+definition-context: CoreDefinition -> List Nat -> Writer -> Option RuntimeContext
+definition-context d classes w = case class-bindings (scheme-params (d.scheme)) classes of
+  None -> None
+  Some bounds -> case definition-rigids d bounds of
+    None -> None
+    Some rigids -> Some (RuntimeContext (writer-program w) bounds rigids empty-queue NoInline)
+array-symbol: String -> List Nat -> String
+array-symbol name classes = specialized-name name classes
+field-named: String -> List CoreDictionaryField -> Option CoreDictionaryField
+field-named name fields = case fields of [] -> None; first : rest -> if name == first.field-definition.name then Some first else field-named name rest
+field-owner: String -> List CoreInstance -> Option CoreInstance
+field-owner name instances = case instances of [] -> None; first : rest -> case field-named name (first.fields) of Some field -> Some first; None -> field-owner name rest
+drop-givens: Nat -> List CoreGiven -> List CoreGiven
+drop-givens count givens = if count == 0 then givens else case givens of [] -> []; first : rest -> drop-givens (count - 1) rest
+remove-given: Nat -> List CoreGiven -> List CoreGiven
+remove-given index givens = case givens of [] -> []; first : rest -> if index == 0 then rest else first : (remove-given (index - 1) rest)
+runtime-givens: Writer -> CoreDefinition -> List CoreGiven
+runtime-givens w d = case field-owner (d.name) ((writer-program w).instances) of
+  Some owner -> remove-given (list-length (scheme-requirements (owner.scheme))) (d.givens)
+  None -> d.givens
+given-types: List CoreGiven -> List UType
+given-types givens = case givens of [] -> []; first : rest -> (first.ty) : (given-types rest)
+given-bindings: List CoreGiven -> Nat -> List Local
+given-bindings givens index = case givens of [] -> []; first : rest -> (GivenLocal (first.symbol) (first.ty) (cat ["%arg", nat-to-string index])) : (given-bindings rest (index + 1))
+given-roots: List CoreGiven -> Nat -> List Local
+given-roots givens index = case givens of [] -> []; first : rest -> (Discard (first.ty) (cat ["%arg", nat-to-string index])) : (given-roots rest (index + 1))
+field-present: Nat -> List CoreDictionaryField -> Bool
+field-present slot fields = case fields of [] -> False; first : rest -> first.field-slot == slot || field-present slot rest
+merge-value-fields: List CoreDictionaryField -> List CoreDictionaryField -> List CoreDictionaryField
+merge-value-fields first second = case first of
+  [] -> second
+  field : rest -> if field-present (field.field-slot) second then merge-value-fields rest second else field : (merge-value-fields rest second)
+method-seen: String -> List String -> Bool
+method-seen name names = case names of [] -> False; first : rest -> name == first || method-seen name rest
+value-dependencies: Writer -> CoreInstance -> CoreDefinition -> List String -> List CoreDictionaryField
+value-dependencies w owner d seen = if method-seen (d.name) seen then [] else
+  case drop-givens (list-length (scheme-requirements (owner.scheme))) (d.givens) of
+    self : rest -> clause-value-dependencies w owner (self.symbol) ((d.name) : seen) (d.clauses)
+    [] -> []
+clause-value-dependencies: Writer -> CoreInstance -> String -> List String -> List CoreClause -> List CoreDictionaryField
+clause-value-dependencies w owner key seen clauses = case clauses of
+  [] -> []
+  (CoreClause sp patterns body) : rest -> merge-value-fields (term-value-dependencies w owner key seen body) (clause-value-dependencies w owner key seen rest)
+term-value-dependencies: Writer -> CoreInstance -> String -> List String -> CoreTerm -> List CoreDictionaryField
+term-value-dependencies w owner key seen term = case term of
+  CMethod sp ty name description slot actuals ((CEGiven at given-ty symbol) : extra) ->
+    if key == symbol then (case field-at slot (owner.fields) of
+      Some field -> if strict-value-field w owner field then [field] else value-dependencies w owner (field.field-definition) seen
+      None -> []) else []
+  CApply sp ty first second -> merge-value-fields (term-value-dependencies w owner key seen first) (term-value-dependencies w owner key seen second)
+  CApplyEff sp ty row first second -> merge-value-fields (term-value-dependencies w owner key seen first) (term-value-dependencies w owner key seen second)
+  CErasedApply sp ty row f witness -> term-value-dependencies w owner key seen f
+  CLambda sp ty pattern body -> term-value-dependencies w owner key seen body
+  CLet sp ty id name sc value body -> merge-value-fields (term-value-dependencies w owner key seen value) (term-value-dependencies w owner key seen body)
+  CRecursiveFunctions sp ty members body ->
+    recursive-value-dependencies w owner key seen (body : (recursive-functions members))
+  CRecursiveValues sp ty region members body ->
+    recursive-value-dependencies w owner key seen (recursive-functions members <> [body])
+  CScope sp ty region evidence callback -> term-value-dependencies w owner key seen callback
+  CMemoScope sp ty region body -> term-value-dependencies w owner key seen body
+  CSpawn sp ty token body -> merge-value-fields (term-value-dependencies w owner key seen token) (term-value-dependencies w owner key seen body)
+  CJoin sp ty token body -> merge-value-fields (term-value-dependencies w owner key seen token) (term-value-dependencies w owner key seen body)
+  CWith sp ty given value body -> merge-value-fields (term-value-dependencies w owner key seen value) (term-value-dependencies w owner key seen body)
+  CIf sp ty condition yes no -> merge-value-fields (term-value-dependencies w owner key seen condition) (merge-value-fields (term-value-dependencies w owner key seen yes) (term-value-dependencies w owner key seen no))
+  CCase sp ty value alternatives -> merge-value-fields (term-value-dependencies w owner key seen value) (term-value-dependencies w owner key seen alternatives)
+  CTuple sp ty fields -> term-value-dependencies w owner key seen fields
+  CPolyIntro sp ty poly-ids fields -> term-value-dependencies w owner key seen fields
+  CPolyElim sp ty fields poly-args -> term-value-dependencies w owner key seen fields
+  CQualIntro sp ty givens body -> term-value-dependencies w owner key seen body
+  CQualElim sp ty val evs -> term-value-dependencies w owner key seen val
+  CPrimitive sp ty op args -> term-value-dependencies w owner key seen args
+  CProved sp ty evidence body -> term-value-dependencies w owner key seen body
+  CRefine sp ty evidence body -> term-value-dependencies w owner key seen body
+  CForget sp ty body -> term-value-dependencies w owner key seen body
+  CCast sp ty body -> term-value-dependencies w owner key seen body
+  CRequire sp ty body -> term-value-dependencies w owner key seen body
+  CDischarge sp ty evidence _ body -> term-value-dependencies w owner key seen body
+  CGuard sp ty guard body -> merge-value-fields (term-value-dependencies w owner key seen guard) (term-value-dependencies w owner key seen body)
+  CArgument sp first rest -> merge-value-fields (term-value-dependencies w owner key seen first) (term-value-dependencies w owner key seen rest)
+  CAlternative sp pattern body rest -> merge-value-fields (term-value-dependencies w owner key seen body) (term-value-dependencies w owner key seen rest)
+  other -> []
+recursive-value-dependencies: Writer -> CoreInstance -> String -> List String -> List CoreTerm -> List CoreDictionaryField
+recursive-value-dependencies w owner key seen terms = case terms of
+  [] -> []
+  first : rest -> merge-value-fields (term-value-dependencies w owner key seen first)
+    (recursive-value-dependencies w owner key seen rest)
+definition-value-dependencies: Writer -> CoreDefinition -> List CoreDictionaryField
+definition-value-dependencies w d = case field-owner (d.name) ((writer-program w).instances) of
+  Some owner -> value-dependencies w owner d []
+  None -> []
+dictionary-name: String -> List Nat -> String
+dictionary-name name classes = cat [specialized-name name classes, ".dictionary"]
+strict-value-field: Writer -> CoreInstance -> CoreDictionaryField -> Bool
+strict-value-field w owner field = let d = field.field-definition in
+  list-null (definition-parameters d) && list-length (runtime-givens w d) == list-length (scheme-requirements (owner.scheme))
+pattern-type: CorePattern -> UType
+pattern-type pattern = case pattern of
+  CPVar sp ty id name -> ty
+  CPWild sp ty -> ty
+  CPAs sp ty id name inner -> ty
+  CPTuple sp ty fields -> ty
+  CPConstructor sp ty name actuals constructor fields -> ty
+  CPInt sp ty text -> ty
+  CPChar sp ty text -> ty
+  CPSymbol sp ty text -> ty
+  CPString sp ty text -> ty
+  other -> UError
+continue-if: Writer -> String -> String -> Writer
+continue-if w condition failed =
+  let (one, flag) = fresh w "%v" in
+  let (two, succeeded) = fresh one "matched" in
+  line-label (insn6 (insn5 two "  " flag " = icmp ne i64 " condition ", 0") "  br i1 " flag ", label %" succeeded ", label %" failed) succeeded
+row-guarded: CoreTerm -> Bool
+row-guarded term = case term of
+  CLet sp ty id name sc rhs body -> row-guarded body
+  CRequire sp ty body -> row-guarded body
+  CGuard sp ty condition body -> True
+  other -> False
+term-local-use: Nat -> CoreTerm -> Bool
+term-local-use id term = case term of
+  CLocal sp ty key name actuals -> key == id
+  other -> term-local-use-any id (runtime-term-children term)
+term-local-use-any: Nat -> List CoreTerm -> Bool
+term-local-use-any id terms = case terms of
+  [] -> False
+  first : rest -> term-local-use id first || term-local-use-any id rest
+data CaseClass
+  | UnsetClass: CaseClass
+  | HeaderClass: CaseClass
+  | ImmediateClass: CaseClass
+  | MixedClass: CaseClass
+data CaseDispatch
+  -- The switch tests the header tag. Its payload is the switch's case
+  -- list, whose labels derive from the base name and the arm's position.
+  | HeaderDispatch: String -> CaseDispatch
+  -- The switch tests the value itself: the Bool and decision kernels
+  -- already hold their tag as the word.
+  | ImmediateDispatch: String -> CaseDispatch
+  -- The alternatives are tested in source order, one at a time.
+  | ChainDispatch: CaseDispatch
+data ArmPlan
+  -- The switch selects this tag, and the arm binds its fields from the
+  -- cell the tag selected.
+  | TagArm: String -> ArmPlan
+  -- The switch tests this constant against the value, and the arm binds
+  -- nothing: no field of such a pattern survives erasure.
+  | WordArm: String -> ArmPlan
+  | NoArm: ArmPlan
+-- One case's join: where the arms deliver their words, where an unmatched
+-- tag goes, the switch's label base, the scrutinee's type, and the word
+-- every arm releases once it holds its own result.
+irrefutable-pattern: CorePattern -> Bool
+irrefutable-pattern pattern = case pattern of
+  CPVar sp ty id name -> True
+  CPWild sp ty -> True
+  CPAs sp ty id name inner -> irrefutable-pattern inner
+  CPTuple sp ty fields -> irrefutable-fields fields
+  other -> False
+irrefutable-fields: CorePattern -> Bool
+irrefutable-fields fields = case fields of
+  CPDone sp -> True
+  CPField sp (CPProof at ty id name) rest -> irrefutable-fields rest
+  CPField sp first rest -> irrefutable-pattern first && irrefutable-fields rest
+  other -> False
+-- The tag a pattern names, when a switch can test it. The constant is the
+-- one this alternative's own pattern tests, never a neighbouring one's.
+arm-plan: Writer -> CorePattern -> ArmPlan
+arm-plan w pattern = if not (word-type (w.context) (pattern-type pattern)) then NoArm
+  else case pattern of
+    -- A decision value is a produced constructor, not a tag: its word is
+    -- not the 0/1 the chain's kernel test compares, so the switch keeps
+    -- the chain for it rather than naming cases no value can have.
+    CPConstructor sp ty name actuals sc fields ->
+      if decision-word-type (shared-pattern-carrier ty) then NoArm
+      else if named (shared-pattern-carrier ty) "Bool" && (name == "True" || name == "False") then
+        WordArm (if name == "True" then "1" else "0")
+      else if name == "Refl" then WordArm "0"
+      else case constructor name (writer-program w) of
+        Some (owner, tag, c) -> if uniform-owner owner w && tag < 16777216 && irrefutable-fields fields then TagArm (nat-to-string tag) else NoArm
+        None -> NoArm
+    CPInt sp ty text ->
+      if raw-integer ty then WordArm text
+      else if number ty then
+        (case immediate-literal (named ty "Nat") text of
+          Some imm -> WordArm imm
+          None -> NoArm)
+      else NoArm
+    CPChar sp ty text ->
+      if named ty "Char" then
+        (case char-word text of
+          Some word -> WordArm word
+          None -> NoArm)
+      else NoArm
+    other -> NoArm
+-- The dispatch a case can use. The switch's case list is fixed before any
+-- arm is emitted, so the switch can name labels the arms have not yet
+-- produced.
+case-dispatch: Writer -> CoreTerm -> String -> CaseDispatch
+case-dispatch w alternatives base = case dispatch-spine w alternatives UnsetClass [] "" base 0 of
+  (HeaderClass, entries) -> HeaderDispatch entries
+  (ImmediateClass, entries) -> ImmediateDispatch entries
+  other -> ChainDispatch
+dispatch-spine: Writer -> CoreTerm -> CaseClass -> List String -> String -> String -> Nat -> (CaseClass, String)
+dispatch-spine w alternatives so-far tags entries base index = case alternatives of
+  CAlternativesEnd sp -> (so-far, entries)
+  CAlternative sp pattern body rest -> case pattern of
+    CPVar at ty id name -> dispatch-default w body rest so-far entries
+    CPWild at ty -> dispatch-default w body rest so-far entries
+    other -> if row-guarded body then (MixedClass, entries) else case arm-plan w pattern of
+      TagArm tag -> dispatch-arm w rest HeaderClass tag so-far tags entries base index
+      WordArm tag -> dispatch-arm w rest ImmediateClass tag so-far tags entries base index
+      NoArm -> (MixedClass, entries)
+  other -> (MixedClass, entries)
+dispatch-default: Writer -> CoreTerm -> CoreTerm -> CaseClass -> String -> (CaseClass, String)
+dispatch-default w body rest so-far entries = case rest of
+  -- A default alternative captures every remaining tag, so only the last
+  -- one can be the switch's default label.
+  CAlternativesEnd sp -> (if row-guarded body then MixedClass else so-far, entries)
+  other -> (MixedClass, entries)
+dispatch-arm: Writer -> CoreTerm -> CaseClass -> String -> CaseClass -> List String -> String -> String -> Nat -> (CaseClass, String)
+dispatch-arm w rest class tag so-far tags entries base index =
+  if tag-listed tag tags || not (compatible-class so-far class) then (MixedClass, entries)
+    else dispatch-spine w rest class (tag : tags)
+      (cat [entries, "\n  i64 ", tag, ", label %", base, ".", nat-to-string index]) base (index + 1)
+-- A repeated tag would make the switch ill formed, and the chain's first
+-- test is the one that runs.
+tag-listed: String -> List String -> Bool
+tag-listed tag tags = case tags of [] -> False; first : rest -> tag == first || tag-listed tag rest
+compatible-class: CaseClass -> CaseClass -> Bool
+compatible-class so-far next = case so-far of
+  UnsetClass -> True
+  HeaderClass -> case next of HeaderClass -> True; other -> False
+  ImmediateClass -> case next of ImmediateClass -> True; other -> False
+  other -> False
+-- 2-arm trivial WordArm case (`case b of True -> x | False -> y` or
+-- `case c of 'a' -> 1 | _ -> 0`) lowers to branchless `icmp eq` + `select`.
+pattern-is-boxed-ctor: Writer -> CorePattern -> Bool
+pattern-is-boxed-ctor w pat = case pat of
+  CPAs _ _ _ _ inner -> pattern-is-boxed-ctor w inner
+  CPConstructor _ ty name _ _ fields ->
+    if decision-word-type (shared-pattern-carrier ty) && (name == "b.Yes" || name == "b.No") && erased-decision-fields fields then True
+    else if named (shared-pattern-carrier ty) "Bool" && (name == "True" || name == "False") then False
+    else if name == "Refl" then False
+    else case constructor name (writer-program w) of
+      Some (owner, tag, _) -> case data-declaration owner (writer-program w) of
+        Some d ->
+          let pat-classes = (case arg-word-classes (w.context) (type-arg-list (base (shared-pattern-carrier ty)) []) of Some cs -> cs; None -> []) in
+          (case active-niche-layout d pat-classes of
+            Some _ -> False
+            None -> case core-data-layout d of
+              UnboxedData _ _ _ _ -> False
+              ValueData _ _ _ _ -> False
+              other -> tag < 16777216)
+        None -> False
+      None -> False
+  other -> False
+
+count-boxed-ctor-arms: Writer -> CoreTerm -> Nat
+count-boxed-ctor-arms w alternatives = case alternatives of
+  CAlternative _ pat _ rest -> (if pattern-is-boxed-ctor w pat then 1 else 0) + count-boxed-ctor-arms w rest
+  other -> 0
+
+-- Tag-grouped switch for multi-arm boxed uniform ADT cases that have nested
+-- refutable sub-patterns or guards (so `case-dispatch` fell back to chain).
+resolve-view-proxy: Writer -> String -> (Writer, String)
+resolve-view-proxy w value =
+  let (w1, nz) = fresh w "%vpnz" in
+  let (w2, low) = fresh w1 "%vplo" in
+  let (w3, even) = fresh w2 "%vpev" in
+  let (w4, isblk) = fresh w3 "%vpblk" in
+  let (w5, lptr) = fresh w4 "vpptr" in
+  let (w6, ptr) = fresh w5 "%vpp" in
+  let (w7, hp) = fresh w6 "%vph" in
+  let (w8, hdr) = fresh w7 "%vphdr" in
+  let (w9, sh) = fresh w8 "%vpsh" in
+  let (w10, tag) = fresh w9 "%vptag" in
+  let (w11, isvp) = fresh w10 "%isvp" in
+  let (w12, lforce) = fresh w11 "vpforce" in
+  let (w13, lreal) = fresh w12 "vpreal" in
+  let (w14, ljoin) = fresh w13 "vpjoin" in
+  let (w15, forced) = fresh w14 "%vpforced" in
+  let (w16, eff) = fresh w15 "%vpeff" in
+  let w17 = insn-parts (insn6 (insn5 (insn5 (insn5 w16
+              "  " nz " = icmp ne i64 " value ", 0")
+              "  " low " = and i64 " value ", 1")
+              "  " even " = icmp eq i64 " low ", 0")
+              "  " isblk " = and i1 " nz ", " even)
+              ["  br i1 ", isblk, ", label %", lptr, ", label %", lreal] in
+  let w18 = insn-parts (insn5 (insn5 (insn5 (insn5 (insn5 (line-label w17 lptr)
+              "  " ptr " = inttoptr i64 " value " to ptr")
+              "  " hp " = getelementptr inbounds i8, ptr " ptr ", i64 -8")
+              "  " hdr " = load atomic i64, ptr " hp " monotonic, align 8, !tbaa !10")
+              "  " sh " = lshr i64 " hdr ", 40")
+              "  " tag " = and i64 " sh ", 255")
+              ["  ", isvp, " = icmp eq i64 ", tag, ", 254\n  br i1 ", isvp, ", label %", lforce, ", label %", lreal, ", !prof !7"] in
+  let w19 = insn-parts (line-label w18 lforce)
+              ["  ", forced, " = call i64 @cinch.view.force(i64 ", value, ")\n  br label %", ljoin] in
+  let w20 = insn2 (line-label w19 lreal) "  br label %" ljoin in
+  let w21 = insn-parts (line-label w20 ljoin)
+              ["  ", eff, " = phi i64 [ ", forced, ", %", lforce, " ], [ ", value, ", %", lreal, " ]"] in
+  (w21, eff)
+
+flat-pattern-fields: CorePattern -> Nat -> Option (List (Option Nat, UType, Nat))
+flat-pattern-fields fields idx = case fields of
+  CPDone sp -> Some []
+  CPField sp (CPVar at fty id name) rest -> (case flat-pattern-fields rest (idx + 1) of
+    Some more -> Some ((Some id, fty, idx) : more)
+    None -> None)
+  CPField sp (CPWild at fty) rest -> (case flat-pattern-fields rest (idx + 1) of
+    Some more -> Some ((None, fty, idx) : more)
+    None -> None)
+  other -> None
+
+knot-slot-type: UType -> UType -> UType
+knot-slot-type region ty = UApp (UApp (UCon "Mut" (KFun KRegion (KFun KType KType))) region) ty
+
+is-wasm-arch: String -> Bool
+is-wasm-arch arch = arch == "wasm32" || arch == "wasm64"
+program-wasm32: ProgramInfo -> Bool
+program-wasm32 info = info.caps.caps-arch == "wasm32"
+program-wasm: ProgramInfo -> Bool
+program-wasm info = is-wasm-arch (info.caps.caps-arch)
+program-arch: ProgramInfo -> String
+program-arch info = info.caps.caps-arch
+take-parameter-root: String -> List Local -> Option (List Local)
+take-parameter-root returned roots = case roots of
+  [] -> None
+  root : rest -> case root of
+    Discard ty word | (returned == word) -> Some rest
+    other -> case take-parameter-root returned rest of
+      Some remaining -> Some (root : remaining)
+      None -> None
+data WwParam
+  | WwKeep: Option Nat -> UType -> String -> WwParam
+  | WwUnboxed: String -> List (Option Nat, UType, Nat) -> List String -> WwParam
+
+ww-check-product: Writer -> String -> CorePattern -> Option (List (Option Nat, UType, Nat), List String)
+ww-check-product scoped cname cfields =
+  case (constructor cname (writer-program scoped), flat-pattern-fields cfields 0) of
+    (Some (owner, 0, ctor), Some flat) ->
+      let k = list-length flat in
+      (case data-declaration owner (writer-program scoped) of
+        Some dd | k >= 1 && k <= 3 && list-is-singleton (core-data-constructors dd) && list-length (core-constructor-fields ctor) == k ->
+          let uniform = (case core-data-layout dd of UniformData -> True; other -> False) in
+          let ftys = map (\entry -> case entry of (_, fty, _) -> fty) flat in
+          if uniform && not (wide-types (scoped.context) ftys) then
+            Some (flat, value-llvms (scoped.context) ftys)
+          else None
+        other -> None)
+    other -> None
+
+wide-types: RuntimeContext -> List UType -> Bool
+wide-types ctx tys = case tys of [] -> False; t : rest -> wide-type ctx t || wide-types ctx rest
+
+ww-peel-cases: Writer -> List (Nat, CorePattern) -> CoreTerm -> (List (Nat, String, List (Option Nat, UType, Nat), List String), CoreTerm)
+ww-peel-cases scoped var-pats body = case body of
+  CCase csp cty (CLocal lsp lty sid sname []) (CAlternative asp (CPConstructor psp pty cname cact csc cfields) arm-body (CAlternativesEnd esp)) ->
+    if has-var-pat sid var-pats && not (term-uses-id sid arm-body) then
+      (case ww-check-product scoped cname cfields of
+        Some (flat, llvms) ->
+          let (more, inner) = ww-peel-cases scoped (drop-var-pat sid var-pats) arm-body in
+          ((sid, cname, flat, llvms) : more, inner)
+        None -> ([], body))
+    else ([], body)
+  other -> ([], body)
+
+has-var-pat: Nat -> List (Nat, CorePattern) -> Bool
+has-var-pat needle ps = case ps of [] -> False; (id, _) : rest -> id == needle || has-var-pat needle rest
+
+drop-var-pat: Nat -> List (Nat, CorePattern) -> List (Nat, CorePattern)
+drop-var-pat needle ps = case ps of
+  [] -> []
+  (id, p) : rest -> if id == needle then rest else (id, p) : (drop-var-pat needle rest)
+
+lookup-peeled: Nat -> List (Nat, String, List (Option Nat, UType, Nat), List String) -> Option (String, List (Option Nat, UType, Nat), List String)
+lookup-peeled needle ps = case ps of
+  [] -> None
+  (id, cname, flat, llvms) : rest -> if id == needle then Some (cname, flat, llvms) else lookup-peeled needle rest
+
+collect-var-pats: List CorePattern -> List (Nat, CorePattern)
+collect-var-pats pats = case pats of
+  [] -> []
+  (CPVar sp ty id name) : rest -> (id, CPVar sp ty id name) : (collect-var-pats rest)
+  other : rest -> collect-var-pats rest
+
+ww-classify-params: Writer -> List CorePattern -> List (Nat, String, List (Option Nat, UType, Nat), List String) -> Option (List WwParam, Nat, Bool)
+ww-classify-params scoped pats peeled = case pats of
+  [] -> Some ([], 0, False)
+  p : rest -> case ww-classify-params scoped rest peeled of
+    None -> None
+    Some (more, count, any-u) -> case p of
+      CPVar sp ty id name -> (case lookup-peeled id peeled of
+        Some (cname, flat, llvms) -> Some ((WwUnboxed cname flat llvms) : more, count + list-length flat, True)
+        None -> if wide-type (scoped.context) ty then None else Some ((WwKeep (Some id) ty (value-llvm (scoped.context) ty)) : more, count + 1, any-u))
+      CPWild sp ty -> if wide-type (scoped.context) ty then None else Some ((WwKeep None ty (value-llvm (scoped.context) ty)) : more, count + 1, any-u)
+      CPConstructor sp ty cname cact csc cfields -> (case ww-check-product scoped cname cfields of
+        Some (flat, llvms) -> Some ((WwUnboxed cname flat llvms) : more, count + list-length flat, True)
+        None -> None)
+      other -> None
+
+ww-plan: Writer -> CoreDefinition -> List Nat -> Option (List WwParam, CoreTerm)
+ww-plan w d classes = case definition-context d classes w of
+  None -> None
+  Some ctx ->
+    let scoped = (case ctx of RuntimeContext datas bounds rigids queue inlining -> with-representations bounds rigids w) in
+    if not (scheme-supported (scoped.context) (d.scheme)) then None
+    else if list-non-empty (runtime-givens scoped d) || list-non-empty (definition-value-dependencies scoped d) || list-non-empty (d.openings) then None
+    else case d.clauses of
+      [CoreClause at patterns body] ->
+        let rparams = runtime-parameters patterns in
+        if list-length (proof-stage-arities patterns 0) /= 1 || list-null rparams then None
+        else
+          let (peeled, inner) = ww-peel-cases scoped (collect-var-pats rparams) body in
+          (case ww-classify-params scoped rparams peeled of
+            Some (wparams, total, True) | total <= 8 -> Some (wparams, inner)
+            other -> None)
+      other -> None
+
+value-parameters: Nat -> Nat -> List String
+value-parameters count index = if count == 0 then [] else (cat ["%arg", nat-to-string index]) : (value-parameters (count - 1) (index + 1))
+tail-worker-name: String -> String
+tail-worker-name name = cat [name, "#tail"]
+
+padding-words: Nat -> List String
+padding-words count = if count == 0 then [] else "0" : (padding-words (count - 1))
+
+recursive-target: List RecursiveWorker -> Nat -> Nat -> Option String
+recursive-target group id arity = case group of
+  [] -> None
+  (RecursiveWorker member ty name patterns body) : rest -> if member == id then
+    (if arity == list-length (runtime-parameters patterns) then Some (tail-worker-name name) else None)
+    else recursive-target rest id arity
+
+recursive-call: List RecursiveWorker -> CoreTerm -> Option (String, List CoreTerm)
+recursive-call group term = case term of
+  CErasedApply sp ty row (CLocal at function id name []) witness -> case recursive-target group id 0 of
+    Some callee -> Some (callee, [])
+    None -> None
+  other -> case head term of
+    CLocal at function id name [] -> case arguments term [] of
+      [] -> None
+      args -> case recursive-target group id (list-length args) of
+        Some callee -> Some (callee, args)
+        None -> None
+    other -> None
+
+-- A direct call transfers its new arguments and captures before it
+-- releases this frame's roots. LLVM requires the following ret.
+word-aliases-unused: String -> List Local -> List CoreTerm -> Bool
+word-aliases-unused word locals terms = case locals of
+  [] -> True
+  (Local id ty w) : rest -> (w /= word || not (term-local-use-any id terms)) && word-aliases-unused word rest terms
+  (Borrowed id ty w) : rest -> (w /= word || not (term-local-use-any id terms)) && word-aliases-unused word rest terms
+  other : rest -> word-aliases-unused word rest terms
+bool-at: Nat -> List Bool -> Bool
+bool-at wanted-idx flags = case flags of
+  [] -> False
+  first : rest -> if wanted-idx == 0 then first else bool-at (wanted-idx - 1) rest
+
+other-aliases-unused: String -> Nat -> List Local -> List CoreTerm -> Bool
+other-aliases-unused word self-id locals terms = case locals of
+  [] -> True
+  (Local id ty w) : rest -> (id == self-id || w /= word || not (term-local-use-any id terms)) && other-aliases-unused word self-id rest terms
+  (Borrowed id ty w) : rest -> (id == self-id || w /= word || not (term-local-use-any id terms)) && other-aliases-unused word self-id rest terms
+  other : rest -> other-aliases-unused word self-id rest terms
+
+terms-skipping: Nat -> Nat -> List CoreTerm -> List CoreTerm
+terms-skipping skip idx args = case args of
+  [] -> []
+  first : rest -> if idx == skip then terms-skipping skip (idx + 1) rest else first : terms-skipping skip (idx + 1) rest
+
+replace-local-moved: Nat -> UType -> String -> List Local -> List Local
+replace-local-moved wanted-id mty mword locals = case locals of
+  [] -> []
+  (Local key ty value) : rest | key == wanted-id -> (MovedLocal key mty mword) : rest
+  (Borrowed key ty value) : rest | key == wanted-id -> (MovedLocal key mty mword) : rest
+  first : rest -> first : replace-local-moved wanted-id mty mword rest
+
+tail-move-call-args: List Local -> List Local -> List CoreTerm -> List CoreTerm -> List Bool -> Bool -> Nat -> (List Local, List Local)
+tail-move-call-args locals roots all-args cur-args mask has-borrow idx = case cur-args of
+  [] -> (locals, roots)
+  first : rest ->
+    let next = tail-move-call-args locals roots all-args rest mask has-borrow (idx + 1) in
+    let next-locals = (case next of (ls, _) -> ls) in
+    let next-roots = (case next of (_, rs) -> rs) in
+    if has-borrow && bool-at idx mask then next
+    else (case first of
+      CLocal sp ty id name args2 | list-null args2 ->
+        (case local id next-locals of
+          Some (decl, word) ->
+            let other-args = terms-skipping idx 0 all-args in
+            if other-aliases-unused word id next-locals all-args && not (term-local-use-any id other-args) then
+              (case take-parameter-root word next-roots of
+                Some rem-roots -> (replace-local-moved id decl word next-locals, rem-roots)
+                None -> next)
+            else next
+          None -> next)
+      other -> next)
+
+tail-move-call: List CoreDefinition -> List Local -> List Local -> Writer -> CoreTerm -> Option (List Local, List Local)
+tail-move-call definitions locals roots w term =
+  if ev-in-ev-function locals || term-can-yield term then None
+  else (case head term of
+    CUse sp ty name role actuals | role /= "foreign" && role /= "dictionary" && role /= "operation" ->
+      let args = arguments term [] in
+      let arity = list-length args in
+      if arity < 2 then None
+      else (case constructor name (writer-program w) of
+        Some (owner, tag, c) ->
+          if arity == list-length (core-constructor-fields c) then
+            Some (tail-move-call-args locals roots args args [] False 0)
+          else None
+        None -> (case worker-definition name w of
+          Some d ->
+            if arity /= list-length (definition-parameters d)
+              || not (list-null (scheme-requirements (d.scheme)))
+              || not (list-null (d.givens))
+              || not (list-null (d.openings))
+              || not (list-null (definition-value-dependencies w d))
+              || definition-uses-ev d then None
+            else (case source-scheme-classes (w.context) (scheme-params (d.scheme)) actuals of
+              Some classes ->
+                if (case ww-plan w d classes of Some _ -> True; None -> False) then None
+                else
+                  let (mask, has-borrow) = (case hash-map-lookup (d.name) (program-borrow-modes (writer-program w)) of
+                        Some m | list-length m == arity && any-borrowed m -> (m, True)
+                        other -> ([], False)) in
+                  Some (tail-move-call-args locals roots args args mask has-borrow 0)
+              None -> None)
+          None -> None))
+    other -> None)
+
+allocate-loop-arguments: List String -> Writer -> Writer
+allocate-loop-arguments words w = case words of
+  [] -> w
+  arg : rest -> allocate-loop-arguments rest (line (line w ("  " <> arg <> ".slot = alloca i64")) ("  store i64 " <> arg <> ".initial, ptr " <> arg <> ".slot"))
+load-loop-arguments: List String -> Writer -> Writer
+load-loop-arguments words w = case words of
+  [] -> w
+  arg : rest -> load-loop-arguments rest (line w ("  " <> arg <> " = load i64, ptr " <> arg <> ".slot"))
+store-loop-arguments: List String -> Nat -> Writer -> Writer
+store-loop-arguments words index w = case words of
+  [] -> w
+  arg : rest -> store-loop-arguments rest (index + 1) (insn5 w "  store i64 " arg ", ptr %arg" (nat-to-string index) ".slot")
+loop-metadata: String -> Writer -> (Writer, String)
+loop-metadata count w = let (one, node) = fresh-serial w "!" in let (two, property) = fresh-serial one "!" in
+  let value = if count == "0" then "llvm.loop.unroll.disable\"}" else "llvm.loop.unroll.count\", i32 " <> count <> "}" in
+  (global-parts (global-parts two [node, " = distinct !{", node, ", ", property, "}"]) [property, " = !{!\"", value], node)
+start-tail-worker: String -> String -> Nat -> Nat -> Bool -> Writer -> Writer
+start-tail-worker hint name arity width loop w =
+  if arity <= width then
+    let entry = value-parameters arity 0 in
+    let callee = tail-worker-name name in
+    let widened = value-parameters width 0 in
+    let wrapper = line (line w (cat ["define ", worker-linkage w name, "i64 ", symbol name, "(", join (argument-words entry), ")", hint, worker-open w])) "entry:" in
+    case call wrapper (symbol callee) (entry <> padding-words (width - arity)) of
+      (called, result) ->
+        let wrapped = line (insn2 called "  ret i64 " result) "}" in
+        let parameters = if loop then map (\word -> word <> ".initial") widened else widened in
+        let started = line (line wrapped (cat ["define private i64 ", symbol callee, "(", join (argument-words parameters), ")", hint, worker-open w])) "entry:" in
+        if loop then load-loop-arguments widened (line (line (allocate-loop-arguments widened started) "  br label %self.loop") "self.loop:") else started
+  else refuse w (Span 0 0 1 1) "tail wrapper exceeds its checked worker width"
+
+function-open: Bool -> String
+function-open wasm32 = if wasm32 then " \"target-features\"=\"+tail-call\" {" else " {"
+worker-open: Writer -> String
+worker-open w = function-open (program-wasm (writer-program w))
+entry: Bool -> String -> Nat -> Bool -> String
+entry wasm32 name mode reclaim = entry-with-alloc wasm32 name mode reclaim "" False
+
+entry-with-alloc: Bool -> String -> Nat -> Bool -> String -> Bool -> String
+entry-with-alloc wasm32 name mode reclaim alloc-init is-pool =
+  let invocation = (if mode == 0 then cat ["  %result = call i64 ", symbol name, "()\n"]
+    else if mode == 1 then cat ["  %result = call i64 ", symbol name, "(i64 0)\n"]
+    else if mode == 3 then cat ["  %function = call i64 ", symbol name, "()\n  %result = call i64 @__apply(i64 %function, i64 0, ptr null)\n"]
+    else cat ["  %function = call i64 ", symbol name, "()\n  %argv = alloca i64\n  store i64 0, ptr %argv\n  %result = call i64 @__apply(i64 %function, i64 1, ptr %argv)\n"]) in
+  cat ["define i64 @cinch.typed.exit()", function-open wasm32, "\nentry:\n", invocation,
+  "  %exit = call i64 @cinch_int_to_i64(i64 %result)\n", if reclaim then "  call void @cinch.typed.rc.drop(i64 %result)\n" else "", "  ret i64 %exit\n}\n",
+  if wasm32 then "define i32 @main()" else "define i32 @main(i32 %argc, ptr %argv)", function-open wasm32, "\nentry:\n",
+  alloc-init,
+  if reclaim then "  call void @cinch_reclaim_enable()\n" else "",
+  if wasm32 then "" else "  %count = sext i32 %argc to i64\n  call i64 @cinch_argv_init(i64 %count, ptr %argv)\n",
+  if wasm32 && not is-pool then "  %exit = call i64 @cinch.typed.exit()\n" else "  %exit = call i64 @cinch_run_main(ptr @cinch.typed.exit)\n", "  %checked = call i64 @cinch_exit_check(i64 %exit)\n  %code = trunc i64 %checked to i32\n  ret i32 %code\n}\n"]
+display-global-name: String -> String
+display-global-name name = case export-global name of
+  Ok pub -> pub
+  Err _ -> name
+
+runtime-source-header: String -> Writer -> Writer
+runtime-source-header text writer = case writer.globals.source-trace of
+  None -> writer
+  Some trace -> if not (string-starts-with "define " text) then writer else
+    case runtime-source-header-symbol text (string-to-bytes text) 0 of
+      None -> writer
+      Some name -> case writer of
+        Writer next (GlobalOutput output defined shared actual) code errors layouts context block ->
+          Writer next (GlobalOutput output defined shared (Some (source-emission-define name (not (string-contains " internal " text || string-contains " private " text)) trace))) code errors layouts context block
+runtime-source-header-symbol: String -> Bytes -> Nat -> Option String
+runtime-source-header-symbol text bytes index =
+  if index >= bytes-len bytes then None
+  else if bytes-get bytes index == 64 then
+    let quoted = index + 1 < bytes-len bytes && bytes-get bytes (index + 1) == 34 in
+    runtime-source-header-end text bytes index (index + (if quoted then 2 else 1)) quoted
+  else runtime-source-header-symbol text bytes (index + 1)
+runtime-source-header-end: String -> Bytes -> Nat -> Nat -> Bool -> Option String
+runtime-source-header-end text bytes start index quoted =
+  if index >= bytes-len bytes then None
+  else let byte = bytes-get bytes index in
+    if quoted then
+      if byte == 34 then Some (string-slice text start (index + 1))
+      else runtime-source-header-end text bytes start (index + (if byte == 92 then 2 else 1)) True
+    else if byte == 40 || byte == 32 then Some (string-slice text start index)
+    else runtime-source-header-end text bytes start (index + 1) False
+runtime-source-word-call: String -> String -> List String -> Writer -> Writer
+runtime-source-word-call result name arguments writer = case writer.globals.source-trace of
+  None -> writer
+  Some actual -> runtime-source-call result name (map (\argument -> ("i64", argument)) arguments) writer
+
+runtime-source-set-trace: SourceEmissionTrace -> Writer -> Writer
+runtime-source-set-trace trace (Writer next (GlobalOutput output defined shared previous) code errors layouts context block) =
+  Writer next (GlobalOutput output defined shared (Some trace)) code errors layouts context block
+runtime-source-representations: List (Nat, Nat) -> List (Nat, Nat) -> Writer -> Writer
+runtime-source-representations bounds rigids writer = case writer.globals.source-trace of
+  None -> writer
+  Some trace -> runtime-source-set-trace (source-emission-representations bounds rigids trace) writer
+
+-- Binder projections are emitted at the actual bind decisions. They are
+-- not an expression-type cache and do not infer a type from a class vector.

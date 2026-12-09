@@ -1,0 +1,79 @@
+-- Strict top-level initializers cannot re-enter themselves through another
+-- definition. Function bodies, lambdas and delayed arguments suspend a
+-- reference, just as they do in the guarded-letrec check.
+import cinch/core/syntax (CLambda, CPolyIntro, CPrimitive, CQualIntro, CQualifiedUse, CUse, CoreTerm, term-children)
+import cinch/core/ops (CoreClause, CoreDefinition)
+import cinch/type/syntax (Store, add-error)
+import cinch/export-type (diagnostic-member-name)
+import text/lex (Span)
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import algebra/semigroup
+export check-eager-values
+
+references: Bool -> CoreTerm -> List String -> List String
+references immediate term rest = case term of
+  CUse sp ty symbol role actuals -> symbol : rest
+  CQualifiedUse sp ty symbol role actuals evidence -> symbol : rest
+  CLambda sp ty pattern body -> if immediate then rest else references False body rest
+  CPolyIntro sp ty ids body -> if immediate then rest else references False body rest
+  CQualIntro sp ty givens body -> if immediate then rest else references False body rest
+  CPrimitive sp ty op args | immediate && op == "thunk-delay" -> rest
+  other -> children immediate (term-children term) rest
+children: Bool -> List CoreTerm -> List String -> List String
+children immediate terms rest = case terms of
+  [] -> rest
+  term : more -> references immediate term (children immediate more rest)
+
+clause-references: Bool -> List CoreClause -> List String
+clause-references immediate clauses = case clauses of
+  [] -> []
+  (CoreClause sp patterns body) : more ->
+    let rest = clause-references immediate more in
+    case patterns of
+      [] -> references immediate body rest
+      other -> if immediate then rest else references False body rest
+
+initializers: List CoreDefinition -> List (Span, String, List String)
+initializers definitions = case definitions of
+  [] -> []
+  (CoreDefinition sp owner scheme bindings givens rigids clauses) : rest ->
+    let more = initializers rest in
+    case givens of
+      [] -> (case clause-references True clauses of [] -> more; edges -> (sp, owner, edges) : more)
+      other -> more
+
+-- Walk the reverse graph from each initializer. Most entry points have
+-- no callers, so this avoids walking the entire program reachable from main.
+callers: HashMap String (List String) -> String -> List String
+callers graph name = case hash-map-lookup name graph of None -> []; Some parents -> parents
+add-edges: String -> List String -> HashMap String (List String) -> HashMap String (List String)
+add-edges owner edges graph = case edges of
+  [] -> graph
+  name : rest -> add-edges owner rest (hash-map-insert name (owner : (callers graph name)) graph)
+caller-graph: List CoreDefinition -> HashMap String (List String) -> HashMap String (List String)
+caller-graph definitions graph = case definitions of
+  [] -> graph
+  (CoreDefinition sp owner scheme bindings givens rigids clauses) : rest ->
+    caller-graph rest (add-edges owner (clause-references False clauses) graph)
+ancestors: HashMap String (List String) -> List String -> HashMap String Bool -> HashMap String Bool
+ancestors graph pending seen = case pending of
+  [] -> seen
+  name : rest -> case hash-map-lookup name seen of
+    Some found -> ancestors graph rest seen
+    None -> ancestors graph (callers graph name <> rest) (hash-map-insert name True seen)
+cyclic-edge: HashMap String Bool -> List String -> Option String
+cyclic-edge seen edges = case edges of
+  [] -> None
+  name : rest -> case hash-map-lookup name seen of Some found -> Some name; None -> cyclic-edge seen rest
+check-initializers: HashMap String (List String) -> List (Span, String, List String) -> Store -> Store
+check-initializers graph pending st = case pending of
+  [] -> st
+  (sp, owner, edges) : rest -> case callers graph owner of
+    [] -> check-initializers graph rest st
+    more -> case cyclic-edge (ancestors graph more hash-map-empty) edges of
+      None -> check-initializers graph rest st
+      Some name -> add-error sp ("top-level value " <> diagnostic-member-name name <> " is part of an eager reference cycle; wrap its reference in a lambda or use letrec") st
+check-eager-values: List CoreDefinition -> Store -> Store
+check-eager-values definitions st = case initializers definitions of
+  [] -> st
+  pending -> check-initializers (caller-graph definitions hash-map-empty) pending st

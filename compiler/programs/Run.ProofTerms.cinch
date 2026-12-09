@@ -1,273 +1,272 @@
-module Main where
-  import Cinch.Type.Syntax (KEffect, KFun, KType, UApp, UArg, UCompare, UCon, UEnd, UFun, UIndex, UPi, UProofFun, UPropLit, URefine, URow, UType, value-kind)
-  import Cinch.Type.Pretty (empty-store)
-  import Cinch.Type.Subst (store-errors, unify)
-  import Cinch.Type (mono, scheme-body)
-  import Cinch.Index
-  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CErasedApply, CIf, CInt, CLambda, CLet, CLocal, CPProof, CPVar, CPWild, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CRefine, CString, CTuple, CUse, CorePattern, CoreTerm, core-effects)
-  import Cinch.Core.Ops (CoreClause, CoreDefinition)
-  import Cinch.Core.Total (make-proof-scope)
-  import Cinch.Core.Grind.Simplex (with-proof-core-sources)
-  import Cinch.Core.Reduce (core-definition-checked-contracts-closed-with-sources, proof-pattern, proof-patterns, prove-bv-erased-goal, prove-erased-goal, scoped-erased-witness)
-  import Cinch.Core.Bytes (scoped-proof-reference, scoped-prove-refinement, total-core-sources)
-  import Cinch.Core (checked-core-source-event, contract-erased-witness, core-definition-typed-contracts-closed, core-event-implementation, total-core-sources-with-declarations)
-  import Cinch.BodyContract (ForeignBoundary, ForeignParameter, ForeignPrimitiveBody, PrimitiveFragment, InlinePrimitive, InlinePrimitiveBody, RuntimePrimVariant, primitive-implementation-equal, empty-body-bindings)
-  import Cinch.Global
-  import Cinch.Typing.Context (close-typing-context, empty-row)
-  import Cinch.Typing (typing-definition-closed)
-  import Cinch.Proof
-  import Cinch.BitVectorProof
-  import Cinch.Document (canonical-json)
-  import Cinch.Target (host-profile)
-  import Algebra.Semigroup
-  import Text.Lex (Span)
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read)
+import cinch/type/syntax (KEffect, KFun, KType, UApp, UArg, UCompare, UCon, UEnd, UFun, UIndex, UPi, UProofFun, UPropLit, URefine, URow, UType, value-kind)
+import cinch/type/pretty (empty-store)
+import cinch/type/subst (store-errors, unify)
+import cinch/type (mono, scheme-body)
+import cinch/index
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CErasedApply, CIf, CInt, CLambda, CLet, CLocal, CPProof, CPVar, CPWild, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CRefine, CString, CTuple, CUse, CorePattern, CoreTerm, core-effects)
+import cinch/core/ops (CoreClause, CoreDefinition)
+import cinch/core/total (make-proof-scope)
+import cinch/core/grind/simplex (with-proof-core-sources)
+import cinch/core/reduce (core-definition-checked-contracts-closed-with-sources, proof-pattern, proof-patterns, prove-bv-erased-goal, prove-erased-goal, scoped-erased-witness)
+import cinch/core/bytes (scoped-proof-reference, scoped-prove-refinement, total-core-sources)
+import cinch/core (checked-core-source-event, contract-erased-witness, core-definition-typed-contracts-closed, core-event-implementation, total-core-sources-with-declarations)
+import cinch/body-contract (ForeignBoundary, ForeignParameter, ForeignPrimitiveBody, PrimitiveFragment, InlinePrimitive, InlinePrimitiveBody, RuntimePrimVariant, primitive-implementation-equal, empty-body-bindings)
+import cinch/global
+import cinch/typing/context (close-typing-context, empty-row)
+import cinch/typing (typing-definition-closed)
+import cinch/proof
+import cinch/bit-vector-proof
+import cinch/document (canonical-json)
+import cinch/target (host-profile)
+import algebra/semigroup
+import text/lex (Span)
+import data/path (path-from-string)
+import effect/fs (fs-read)
 
-  sp :: Span
-  sp = Span 0 0 1 1
-  int :: UType
-  int = UCon "Int" KType
-  bool :: UType
-  bool = UCon "Bool" KType
-  empty-row :: UType
-  empty-row = URow UEnd
-  effects :: UType
-  effects = URow (UArg (UCon "Diverge" KEffect) UEnd)
-  truth :: UType
-  truth = UPropLit True
-  one :: CoreTerm
-  one = CInt sp int "1"
-  pure-arrow :: UType
-  pure-arrow = UProofFun truth empty-row int
-  effect-arrow :: UType
-  effect-arrow = UProofFun truth effects int
-  ref :: Nat -> CoreTerm
-  ref id = CProofRef sp truth id "h"
-  definition :: String -> UType -> List CorePattern -> CoreTerm -> CoreDefinition
-  definition name ty patterns body = CoreDefinition sp name (mono ty) Nil Nil Nil [CoreClause sp patterns body]
-  nonnegative :: UType -> UType
-  nonnegative value = UCompare ">=" value (UIndex int (IInteger 0))
-  refined-result :: Nat -> UType
-  refined-result id = URefine id "r" int (nonnegative (UIndex int (IBound id "r")))
-  guarded :: Nat -> Bool
-  guarded nonce =
-    let x = nonce + 1 in let h = nonce + 2 in let result = refined-result (nonce + 3) in
-    let predicate = nonnegative (UIndex int (IRigid x "x" 0)) in
-    let scheme = UPi nonce "x" int empty-row (UProofFun (nonnegative (UIndex int (IBound nonce "x"))) empty-row result) in
-    let patterns = [CPVar sp int x "x", CPProof sp predicate h "h"] in
-    let gamma = proof-patterns patterns (make-proof-scope Nil Nil) in
-    let body = CLocal sp int x "x" Nil in
-    case (close-typing-context [("Int", KType)] [GlobalValue "guarded" "value" (mono scheme)], scoped-prove-refinement gamma Nil result body) of
-      (Some context, Some certificate) ->
-        let out = definition "guarded" scheme patterns (CRefine sp result certificate body) in
-        typing-definition-closed context out
-          && not (typing-definition-closed context (definition "guarded" scheme [CPVar sp int x "x", CPProof sp (UPropLit False) h "h"] (CRefine sp result certificate body)))
-          && (case scoped-prove-refinement (proof-patterns [CPVar sp int x "x"] (make-proof-scope Nil Nil)) Nil result body of None -> True; Some other -> False)
-      other -> False
-  scalar-replay-checks :: Nat -> List Bool
-  scalar-replay-checks nonce =
-    let word = UCon "U64" KType in
-    let x = nonce + 100 in let y = nonce + 101 in
-    let first = UIndex word (IRigid x "same-display" 0) in
-    let second = UIndex word (IRigid y "same-display" 0) in
-    let gamma = make-proof-scope [(x, word), (y, word)] Nil in
-    let equality = UCompare "Eq" first first in
-    let other-equality = UCompare "Eq" second second in
-    let forged = canonical-json (certificate-to-json (BvCertificateData 1 Nil Nil [0] [0])) in
-    let witness predicate text = CProofComb sp predicate "bv_decide" (CArgument sp (CString sp (UCon "String" KType) text) (CArgumentsEnd sp)) in
-    case prove-bv-erased-goal sp gamma Nil equality of
-      Some actual -> case actual of
-        CProofComb at predicate rule (CArgument string-site (CString value-site carrier text) (CArgumentsEnd end)) ->
-          [ scoped-erased-witness gamma Nil equality actual
-          , not (scoped-erased-witness gamma Nil equality (CProofComb sp equality "bv_decide" (CArgumentsEnd sp)))
-          , not (scoped-erased-witness gamma Nil equality (witness equality "null"))
-          , not (scoped-erased-witness gamma Nil equality (witness equality "["))
-          , not (scoped-erased-witness gamma Nil equality (witness equality forged))
-          , not (scoped-erased-witness gamma Nil (UCompare "Eq" first second) (witness (UCompare "Eq" first second) text))
-          , not (scoped-erased-witness gamma Nil other-equality (witness other-equality text))
-          , not (scoped-erased-witness (make-proof-scope [(x, UCon "U32" KType)] Nil) Nil equality actual)
-          , not (scoped-erased-witness gamma Nil equality (CProofComb sp equality "bv_decide" (CArgument sp (CInt sp int "1") (CArgumentsEnd sp))))
-          , not (check-equality 10000 (BvConstant 1 1) (BvConstant 1 1) (BvCertificateData 1 Nil [BvNode 2 0 2 1] [2] [2]))
-          , not (check-equality 10000 (BvConstant 1 1) (BvConstant 1 1) (BvCertificateData 1 Nil [BvNode 2 0 0 3] [2] [2]))
-          , not (check-equality 10000 (BvConstant 1 1) (BvConstant 1 1) (BvCertificateData 1 [BvBit 1 "x" 0, BvBit 1 "x" 0] Nil [1] [1]))
-          , not (check-equality 10000 (BvConstant 1 1) (BvConstant 1 1) (BvCertificateData 2 Nil Nil [1] [1]))
-          , (case constant-value 10000 (BvConstant 8 255) of Some value -> value == 255; None -> False)
-          , (case constant-value 10000 (BvBinary 8 BvXor (BvVariable 8 "x") (BvVariable 8 "x")) of Some value -> value == 0; None -> False)
-          , (case constant-value 10000 (BvVariable 8 "x") of None -> True; Some value -> False)
-          , (case constant-value 10000 (BvPoison 8) of None -> True; Some value -> False)
-          , (case constant-value 10000 (BvBinary 8 BvXor (BvVariable 8 "x") (BvVariable 16 "x")) of None -> True; Some value -> False)
-          ]
-        other -> [False]
-      None -> [False]
-  source-scalar-replay-checks :: Nat -> List Bool
-  source-scalar-replay-checks nonce =
-    let word = UCon "U64" KType in let id = nonce + 500 in
-    let primitive-type = UFun word (UFun word word) in
-    let argument = CLocal sp word 1 "input" [] in
-    let primitive = CUse sp primitive-type "m.Main.word-xor" "foreign" [] in
-    let body second = CApply sp word (CApply sp (UFun word word) primitive argument) second in
-    let source term = CoreDefinition sp "m.Main.cancel" (mono (UFun word word)) [] [] [] [CoreClause sp [CPVar sp word 1 "input"] term] in
-    let actual = source (body argument) in
-    let fragment = PrimitiveFragment "%result = xor i64 %0, %1\nret i64 %result" [] [] [] in
-    let inline = InlinePrimitive "m.Main.word-xor" "llvm" [] (Some fragment) None [] 0 in
-    let payload = InlinePrimitiveBody inline in
-    let retained profile definition implementation = total-core-sources-with-declarations profile [definition] [] [("m.Main.word-xor", mono primitive-type, implementation)] in
-    let scope profile definition implementation = with-proof-core-sources (retained profile definition implementation) (make-proof-scope [(id, word)] []) in
-    let gamma = scope (Some host-profile) actual payload in
-    let input = UIndex word (IRigid id "input" 0) in
-    let result = UApp (UCon "fn:Main.cancel" (KFun (value-kind word) (value-kind word))) input in
-    let expected = UCompare "Eq" result (UIndex word (IInteger 0)) in
-    case prove-bv-erased-goal sp gamma [] expected of
-      None -> [False]
-      Some certificate ->
-        let mutated = source (body (CInt sp word "1")) in
-        let changed = InlinePrimitiveBody (InlinePrimitive "m.Main.word-xor" "llvm" [] (Some (PrimitiveFragment "%result = or i64 %0, %1\nret i64 %result" [] [] [])) None [] 0) in
-        let dispatched = InlinePrimitiveBody (InlinePrimitive "m.Main.word-xor" "llvm" [] (Some fragment) None [RuntimePrimVariant 1 "+test" fragment] 0) in
-        [ scoped-erased-witness gamma [] expected certificate
-        , (case prove-bv-erased-goal sp (scope None actual payload) [] expected of None -> True; Some unsupported -> False)
-        , not (scoped-erased-witness (scope (Some host-profile) mutated payload) [] expected certificate)
-        , not (scoped-erased-witness (scope (Some host-profile) actual changed) [] expected certificate)
-        , not (scoped-erased-witness (scope (Some host-profile) actual dispatched) [] expected certificate)
-        , (case checked-core-source-event (retained (Some host-profile) actual payload) actual 0 [] of Some event -> primitive-implementation-equal (core-event-implementation event) payload; None -> False)
-        , (case checked-core-source-event (retained (Some host-profile) actual payload) mutated 0 [] of None -> True; Some event -> False)
+sp: Span
+sp = Span 0 0 1 1
+int: UType
+int = UCon "Int" KType
+bool: UType
+bool = UCon "Bool" KType
+empty-row: UType
+empty-row = URow UEnd
+effects: UType
+effects = URow (UArg (UCon "Diverge" KEffect) UEnd)
+truth: UType
+truth = UPropLit True
+one: CoreTerm
+one = CInt sp int "1"
+pure-arrow: UType
+pure-arrow = UProofFun truth empty-row int
+effect-arrow: UType
+effect-arrow = UProofFun truth effects int
+ref: Nat -> CoreTerm
+ref id = CProofRef sp truth id "h"
+definition: String -> UType -> List CorePattern -> CoreTerm -> CoreDefinition
+definition name ty patterns body = CoreDefinition sp name (mono ty) Nil Nil Nil [CoreClause sp patterns body]
+nonnegative: UType -> UType
+nonnegative value = UCompare ">=" value (UIndex int (IInteger 0))
+refined-result: Nat -> UType
+refined-result id = URefine id "r" int (nonnegative (UIndex int (IBound id "r")))
+guarded: Nat -> Bool
+guarded nonce =
+  let x = nonce + 1 in let h = nonce + 2 in let result = refined-result (nonce + 3) in
+  let predicate = nonnegative (UIndex int (IRigid x "x" 0)) in
+  let scheme = UPi nonce "x" int empty-row (UProofFun (nonnegative (UIndex int (IBound nonce "x"))) empty-row result) in
+  let patterns = [CPVar sp int x "x", CPProof sp predicate h "h"] in
+  let gamma = proof-patterns patterns (make-proof-scope Nil Nil) in
+  let body = CLocal sp int x "x" Nil in
+  case (close-typing-context [("Int", KType)] [GlobalValue "guarded" "value" (mono scheme)], scoped-prove-refinement gamma Nil result body) of
+    (Some context, Some certificate) ->
+      let out = definition "guarded" scheme patterns (CRefine sp result certificate body) in
+      typing-definition-closed context out
+        && not (typing-definition-closed context (definition "guarded" scheme [CPVar sp int x "x", CPProof sp (UPropLit False) h "h"] (CRefine sp result certificate body)))
+        && (case scoped-prove-refinement (proof-patterns [CPVar sp int x "x"] (make-proof-scope Nil Nil)) Nil result body of None -> True; Some other -> False)
+    other -> False
+scalar-replay-checks: Nat -> List Bool
+scalar-replay-checks nonce =
+  let word = UCon "U64" KType in
+  let x = nonce + 100 in let y = nonce + 101 in
+  let first = UIndex word (IRigid x "same-display" 0) in
+  let second = UIndex word (IRigid y "same-display" 0) in
+  let gamma = make-proof-scope [(x, word), (y, word)] Nil in
+  let equality = UCompare "Eq" first first in
+  let other-equality = UCompare "Eq" second second in
+  let forged = canonical-json (certificate-to-json (BvCertificateData 1 Nil Nil [0] [0])) in
+  let witness predicate text = CProofComb sp predicate "bv_decide" (CArgument sp (CString sp (UCon "String" KType) text) (CArgumentsEnd sp)) in
+  case prove-bv-erased-goal sp gamma Nil equality of
+    Some actual -> case actual of
+      CProofComb at predicate rule (CArgument string-site (CString value-site carrier text) (CArgumentsEnd end)) ->
+        [ scoped-erased-witness gamma Nil equality actual
+        , not (scoped-erased-witness gamma Nil equality (CProofComb sp equality "bv_decide" (CArgumentsEnd sp)))
+        , not (scoped-erased-witness gamma Nil equality (witness equality "null"))
+        , not (scoped-erased-witness gamma Nil equality (witness equality "["))
+        , not (scoped-erased-witness gamma Nil equality (witness equality forged))
+        , not (scoped-erased-witness gamma Nil (UCompare "Eq" first second) (witness (UCompare "Eq" first second) text))
+        , not (scoped-erased-witness gamma Nil other-equality (witness other-equality text))
+        , not (scoped-erased-witness (make-proof-scope [(x, UCon "U32" KType)] Nil) Nil equality actual)
+        , not (scoped-erased-witness gamma Nil equality (CProofComb sp equality "bv_decide" (CArgument sp (CInt sp int "1") (CArgumentsEnd sp))))
+        , not (check-equality 10000 (BvConstant 1 1) (BvConstant 1 1) (BvCertificateData 1 Nil [BvNode 2 0 2 1] [2] [2]))
+        , not (check-equality 10000 (BvConstant 1 1) (BvConstant 1 1) (BvCertificateData 1 Nil [BvNode 2 0 0 3] [2] [2]))
+        , not (check-equality 10000 (BvConstant 1 1) (BvConstant 1 1) (BvCertificateData 1 [BvBit 1 "x" 0, BvBit 1 "x" 0] Nil [1] [1]))
+        , not (check-equality 10000 (BvConstant 1 1) (BvConstant 1 1) (BvCertificateData 2 Nil Nil [1] [1]))
+        , (case constant-value 10000 (BvConstant 8 255) of Some value -> value == 255; None -> False)
+        , (case constant-value 10000 (BvBinary 8 BvXor (BvVariable 8 "x") (BvVariable 8 "x")) of Some value -> value == 0; None -> False)
+        , (case constant-value 10000 (BvVariable 8 "x") of None -> True; Some value -> False)
+        , (case constant-value 10000 (BvPoison 8) of None -> True; Some value -> False)
+        , (case constant-value 10000 (BvBinary 8 BvXor (BvVariable 8 "x") (BvVariable 16 "x")) of None -> True; Some value -> False)
         ]
-  ordinary-foreign-checks :: Nat -> List Bool
-  ordinary-foreign-checks nonce =
-    let word = UCon "U64" KType in let scheme = mono (UFun word word) in
-    let parameter = ForeignParameter word "int" "value" 64 8 False False in
-    let boundary = ForeignBoundary "external_word" scheme [parameter] parameter None in
-    let payload = ForeignPrimitiveBody boundary in
-    let declaration = GlobalPrimitive "m.Main.ordinary-word" "foreign" scheme payload in
-    let call = CApply sp word (CUse sp (scheme-body scheme) "m.Main.ordinary-word" "foreign" []) (CInt sp word "1") in
-    let actual = definition "m.Main.ordinary-call" word [] call in
-    let retained implementation = total-core-sources-with-declarations None [actual] [] [("m.Main.ordinary-word", scheme, implementation)] in
-    let changed symbol ty parameters result trust = ForeignPrimitiveBody (ForeignBoundary symbol ty parameters result trust) in
-    [ primitive-implementation-equal payload (ForeignPrimitiveBody boundary)
-    , not (primitive-implementation-equal payload (changed "other_word" scheme [parameter] parameter None))
-    , not (primitive-implementation-equal payload (changed "external_word" (mono (UFun word bool)) [parameter] parameter None))
-    , not (primitive-implementation-equal payload (changed "external_word" scheme [] parameter None))
-    , not (primitive-implementation-equal payload (changed "external_word" scheme [parameter] (ForeignParameter word "int" "value" 32 8 False False) None))
-    , not (primitive-implementation-equal payload (changed "external_word" scheme [parameter] parameter (Some None)))
-    , not (primitive-implementation-equal (changed "external_word" scheme [parameter] parameter (Some None)) (changed "external_word" scheme [parameter] parameter (Some (Some ""))))
-    , (case checked-core-source-event (retained payload) actual 0 [] of Some event -> primitive-implementation-equal (core-event-implementation event) payload && (case core-event-implementation event of ForeignPrimitiveBody kept -> kept.symbol == boundary.symbol; other -> False); None -> False)
-    , (case checked-core-source-event (retained (changed "external_word" (mono (UFun word bool)) [parameter] parameter None)) actual 0 [] of None -> True; Some event -> False)
-    , (case close-typing-context [("U64", KType)] [declaration] of Some context -> True; None -> False)
-    , (case close-typing-context [("U64", KType), ("Bool", KType)] [GlobalPrimitive "m.Main.ordinary-word" "foreign" (mono (UFun word bool)) payload] of None -> True; Some context -> False)
-    , (case close-typing-context [("U64", KType)] [GlobalPrimitive "m.Main.ordinary-word" "intrinsic" scheme payload] of None -> True; Some context -> False)
-    ]
-  named-source-assumption-checks :: List Bool
-  named-source-assumption-checks =
-    let zero = UIndex int (IInteger 0) in let next = UIndex int (IInteger 1) in
-    let valid-goal = UCompare "Eq" zero zero in
-    let false-goal = UCompare "Eq" zero next in
-    let pending = definition "m.Main.pending" false-goal [] (CProofTodo sp false-goal "explicit assumption") in
-    let named = CUse sp false-goal "m.Main.pending" "value" [] in
-    let alias-def = definition "m.Main.alias" false-goal [] named in
-    let aliased = CUse sp false-goal "m.Main.alias" "value" [] in
-    let good = definition "m.Main.good" valid-goal [] (CProofRefl sp valid-goal) in
-    let good-ref = CUse sp valid-goal "m.Main.good" "value" [] in
-    let cycle-ref = CUse sp false-goal "m.Main.cycle" "value" [] in
-    let cycle-def = definition "m.Main.cycle" false-goal [] cycle-ref in
-    let invalid = definition "m.Main.invalid" false-goal [] (CProofRefl sp false-goal) in
-    let invalid-ref = CUse sp false-goal "m.Main.invalid" "value" [] in
-    let sources = total-core-sources [pending, alias-def, good, cycle-def, invalid] in
-    let gamma = with-proof-core-sources sources (make-proof-scope [] []) in
-    let missing = CUse sp false-goal "m.Main.missing" "value" [] in
-    [ not (scoped-erased-witness gamma [] false-goal named)
-    , not (scoped-erased-witness gamma [] false-goal aliased)
-    , contract-erased-witness [] gamma [] false-goal named
-    , contract-erased-witness [] gamma [] false-goal aliased
-    , not (contract-erased-witness [] gamma [] valid-goal named)
-    , scoped-erased-witness gamma [] valid-goal good-ref
-    , not (scoped-erased-witness gamma [] false-goal invalid-ref)
-    , not (contract-erased-witness [] gamma [] false-goal invalid-ref)
-    , not (scoped-erased-witness gamma [] false-goal missing)
-    , not (contract-erased-witness [] gamma [] false-goal missing)
-    , not (scoped-erased-witness gamma [] false-goal cycle-ref)
-    , not (contract-erased-witness [] gamma [] false-goal cycle-ref)
-    , not (scoped-erased-witness gamma [] false-goal (CProofTodo sp false-goal "still not a kernel witness"))
-    , core-definition-typed-contracts-closed [] [] empty-body-bindings [] [] (Some (total-core-sources [pending])) alias-def
-    , not (core-definition-checked-contracts-closed-with-sources [] [] empty-body-bindings [] [] (total-core-sources [pending]) alias-def)
-    , not (core-definition-typed-contracts-closed [] [] empty-body-bindings [] [] (Some sources) invalid)
-    ]
-  checks :: Nat -> List Bool
-  checks nonce =
-    let h = nonce + 1 in let binder = CPProof sp truth h "h" in
-    let call row witness = CErasedApply sp int row (CUse sp effect-arrow "effect" "external" Nil) witness in
-    let declarations =
-          [ GlobalValue "pure" "value" (mono pure-arrow)
-          , GlobalValue "effectful" "value" (mono effect-arrow)
-          , GlobalValue "closure" "value" (mono effect-arrow)
-          , GlobalValue "answer" "value" (mono int)
-          , GlobalValue "effect" "external" (mono effect-arrow)
-          , GlobalValue "accept" "external" (mono pure-arrow)
-          , GlobalValue "ordinary" "external" (mono (UFun int int))
-          ] in
-    let gamma = proof-pattern binder (make-proof-scope Nil Nil) in
-    case close-typing-context [("Int", KType), ("Bool", KType)] declarations of
-      Some context ->
-        let pure body = typing-definition-closed context (definition "pure" pure-arrow [binder] body) in
-        let effectful body = typing-definition-closed context (definition "effectful" effect-arrow [binder] body) in
-        let value = UIndex int (IInteger 5) in
-        let equality = UCompare "Eq" value value in
-        let unequal = UCompare "Eq" value (UIndex int (IInteger 6)) in
-        let comparison = UCompare "==" value value in
-        [ pure one
-        , effectful (call effects (ref h))
-        , not (pure (call effects (ref h)))
-        , not (effectful (call empty-row (ref h)))
-        , not (effectful (call effects (ref (h + 1))))
-        , not (effectful (call effects (CProofRef sp (UPropLit False) h "h")))
-        , not (effectful (call effects one))
-        , not (effectful (call effects (CLocal sp truth h "h" Nil)))
-        , not (effectful (call effects (CUse sp truth "forged" "external" Nil)))
-        , not (effectful (CApplyEff sp int effects (CUse sp effect-arrow "effect" "external" Nil) (ref h)))
-        , not (pure (CErasedApply sp int empty-row (CUse sp (UFun int int) "ordinary" "external" Nil) (ref h)))
-        , not (pure (CLet sp int (h + 1) "escaped" (mono truth) (ref h) one))
-        , not (pure (CIf sp int (ref h) one one))
-        , not (pure (CCase sp int (ref h) (CAlternative sp (CPProof sp truth (h + 1) "copy") one (CAlternativesEnd sp))))
-        , not (pure (CTuple sp int (CArgument sp (ref h) (CArgumentsEnd sp))))
-        , not (typing-definition-closed context (definition "answer" int Nil (call effects (ref h))))
-        , not (typing-definition-closed context (definition "pure" pure-arrow [CPVar sp truth h "forged"] one))
-        , not (typing-definition-closed context (definition "pure" pure-arrow [CPWild sp truth] one))
-        , not (typing-definition-closed context (definition "pure" pure-arrow [CPProof sp int h "forged"] one))
-        , typing-definition-closed context (definition "closure" effect-arrow Nil (CLambda sp effect-arrow binder (call effects (ref h))))
-        , not (typing-definition-closed context (definition "closure" effect-arrow Nil (CLambda sp pure-arrow binder (call effects (ref h)))))
-        , (case store-errors (unify sp (core-effects (call effects (ref h))) effects (empty-store "erased call effects")) of Nil -> True; other -> False)
-        , (case store-errors (unify sp (core-effects (CLambda sp effect-arrow binder (call effects (ref h)))) empty-row (empty-store "closure creation")) of Nil -> True; other -> False)
-        , scoped-proof-reference gamma truth (ref h)
-        , not (scoped-proof-reference (make-proof-scope [(h, truth)] Nil) truth (ref h))
-        , not (scoped-proof-reference gamma (UPropLit False) (ref h))
-        , not (scoped-proof-reference gamma truth (CProofRef sp truth (h + 1) "h"))
-        , scoped-proof-reference gamma truth (CProofRef sp truth h "renamed")
-        , scoped-proof-reference gamma equality (CProofRefl sp equality)
-        , not (scoped-proof-reference gamma unequal (CProofRefl sp unequal))
-        , not (scoped-proof-reference gamma truth (CProofRefl sp truth))
-        , not (scoped-proof-reference gamma unequal (CProofRefl sp equality))
-        , not (scoped-proof-reference gamma comparison (CProofRefl sp comparison))
-        , not (pure (CProofRefl sp equality))
-        , (let greater = UIndex int (IInteger 6) in
-           let goal = UCompare "<" value greater in
-           let fact = PCompare Less (AInteger 5) (AInteger 6) in
-           case prove-erased-goal gamma [fact] goal True of
-             Some certificate ->
-               let searched = CProofSearch sp goal True certificate in
-               scoped-erased-witness gamma [fact] goal searched
-               && not (scoped-erased-witness gamma Nil goal searched)
-               && not (scoped-erased-witness gamma [fact] (UCompare "<" greater value) searched)
-               && not (scoped-erased-witness gamma [fact] (UCompare "<" greater value)
-                 (CProofSearch sp (UCompare "<" greater value) False certificate))
-               && not (pure searched)
-             None -> False)
-        , not (pure (CApply sp int (CUse sp pure-arrow "accept" "external" Nil) (ref h)))
-        , pure (CErasedApply sp int empty-row (CUse sp pure-arrow "accept" "external" Nil) (ref h))
-        , guarded (nonce + 10)
-        ]
-      None -> [False]
-  verdict :: Int -> List Bool -> Int
-  verdict next values = case values of Nil -> 0; Cons True rest -> verdict (next + 1) rest; Cons False rest -> next
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case fs-read (path-from-string "nonce.txt") of
-    Err error -> 90
-    Ok input -> let nonce = 340282366920938463463374607431768211456 + bytes-len input in verdict 1 (checks nonce <> scalar-replay-checks nonce <> source-scalar-replay-checks nonce <> ordinary-foreign-checks nonce <> named-source-assumption-checks)
+      other -> [False]
+    None -> [False]
+source-scalar-replay-checks: Nat -> List Bool
+source-scalar-replay-checks nonce =
+  let word = UCon "U64" KType in let id = nonce + 500 in
+  let primitive-type = UFun word (UFun word word) in
+  let argument = CLocal sp word 1 "input" [] in
+  let primitive = CUse sp primitive-type "m.Main.word-xor" "foreign" [] in
+  let body second = CApply sp word (CApply sp (UFun word word) primitive argument) second in
+  let source term = CoreDefinition sp "m.Main.cancel" (mono (UFun word word)) [] [] [] [CoreClause sp [CPVar sp word 1 "input"] term] in
+  let actual = source (body argument) in
+  let fragment = PrimitiveFragment "%result = xor i64 %0, %1\nret i64 %result" [] [] [] in
+  let inline = InlinePrimitive "m.Main.word-xor" "llvm" [] (Some fragment) None [] 0 in
+  let payload = InlinePrimitiveBody inline in
+  let retained profile definition implementation = total-core-sources-with-declarations profile [definition] [] [("m.Main.word-xor", mono primitive-type, implementation)] in
+  let scope profile definition implementation = with-proof-core-sources (retained profile definition implementation) (make-proof-scope [(id, word)] []) in
+  let gamma = scope (Some host-profile) actual payload in
+  let input = UIndex word (IRigid id "input" 0) in
+  let result = UApp (UCon "fn:Main.cancel" (KFun (value-kind word) (value-kind word))) input in
+  let expected = UCompare "Eq" result (UIndex word (IInteger 0)) in
+  case prove-bv-erased-goal sp gamma [] expected of
+    None -> [False]
+    Some certificate ->
+      let mutated = source (body (CInt sp word "1")) in
+      let changed = InlinePrimitiveBody (InlinePrimitive "m.Main.word-xor" "llvm" [] (Some (PrimitiveFragment "%result = or i64 %0, %1\nret i64 %result" [] [] [])) None [] 0) in
+      let dispatched = InlinePrimitiveBody (InlinePrimitive "m.Main.word-xor" "llvm" [] (Some fragment) None [RuntimePrimVariant 1 "+test" fragment] 0) in
+      [ scoped-erased-witness gamma [] expected certificate
+      , (case prove-bv-erased-goal sp (scope None actual payload) [] expected of None -> True; Some unsupported -> False)
+      , not (scoped-erased-witness (scope (Some host-profile) mutated payload) [] expected certificate)
+      , not (scoped-erased-witness (scope (Some host-profile) actual changed) [] expected certificate)
+      , not (scoped-erased-witness (scope (Some host-profile) actual dispatched) [] expected certificate)
+      , (case checked-core-source-event (retained (Some host-profile) actual payload) actual 0 [] of Some event -> primitive-implementation-equal (core-event-implementation event) payload; None -> False)
+      , (case checked-core-source-event (retained (Some host-profile) actual payload) mutated 0 [] of None -> True; Some event -> False)
+      ]
+ordinary-foreign-checks: Nat -> List Bool
+ordinary-foreign-checks nonce =
+  let word = UCon "U64" KType in let scheme = mono (UFun word word) in
+  let parameter = ForeignParameter word "int" "value" 64 8 False False in
+  let boundary = ForeignBoundary "external_word" scheme [parameter] parameter None in
+  let payload = ForeignPrimitiveBody boundary in
+  let declaration = GlobalPrimitive "m.Main.ordinary-word" "foreign" scheme payload in
+  let call = CApply sp word (CUse sp (scheme-body scheme) "m.Main.ordinary-word" "foreign" []) (CInt sp word "1") in
+  let actual = definition "m.Main.ordinary-call" word [] call in
+  let retained implementation = total-core-sources-with-declarations None [actual] [] [("m.Main.ordinary-word", scheme, implementation)] in
+  let changed symbol ty parameters result trust = ForeignPrimitiveBody (ForeignBoundary symbol ty parameters result trust) in
+  [ primitive-implementation-equal payload (ForeignPrimitiveBody boundary)
+  , not (primitive-implementation-equal payload (changed "other_word" scheme [parameter] parameter None))
+  , not (primitive-implementation-equal payload (changed "external_word" (mono (UFun word bool)) [parameter] parameter None))
+  , not (primitive-implementation-equal payload (changed "external_word" scheme [] parameter None))
+  , not (primitive-implementation-equal payload (changed "external_word" scheme [parameter] (ForeignParameter word "int" "value" 32 8 False False) None))
+  , not (primitive-implementation-equal payload (changed "external_word" scheme [parameter] parameter (Some None)))
+  , not (primitive-implementation-equal (changed "external_word" scheme [parameter] parameter (Some None)) (changed "external_word" scheme [parameter] parameter (Some (Some ""))))
+  , (case checked-core-source-event (retained payload) actual 0 [] of Some event -> primitive-implementation-equal (core-event-implementation event) payload && (case core-event-implementation event of ForeignPrimitiveBody kept -> kept.symbol == boundary.symbol; other -> False); None -> False)
+  , (case checked-core-source-event (retained (changed "external_word" (mono (UFun word bool)) [parameter] parameter None)) actual 0 [] of None -> True; Some event -> False)
+  , (case close-typing-context [("U64", KType)] [declaration] of Some context -> True; None -> False)
+  , (case close-typing-context [("U64", KType), ("Bool", KType)] [GlobalPrimitive "m.Main.ordinary-word" "foreign" (mono (UFun word bool)) payload] of None -> True; Some context -> False)
+  , (case close-typing-context [("U64", KType)] [GlobalPrimitive "m.Main.ordinary-word" "intrinsic" scheme payload] of None -> True; Some context -> False)
+  ]
+named-source-assumption-checks: List Bool
+named-source-assumption-checks =
+  let zero = UIndex int (IInteger 0) in let next = UIndex int (IInteger 1) in
+  let valid-goal = UCompare "Eq" zero zero in
+  let false-goal = UCompare "Eq" zero next in
+  let pending = definition "m.Main.pending" false-goal [] (CProofTodo sp false-goal "explicit assumption") in
+  let named = CUse sp false-goal "m.Main.pending" "value" [] in
+  let alias-def = definition "m.Main.alias" false-goal [] named in
+  let aliased = CUse sp false-goal "m.Main.alias" "value" [] in
+  let good = definition "m.Main.good" valid-goal [] (CProofRefl sp valid-goal) in
+  let good-ref = CUse sp valid-goal "m.Main.good" "value" [] in
+  let cycle-ref = CUse sp false-goal "m.Main.cycle" "value" [] in
+  let cycle-def = definition "m.Main.cycle" false-goal [] cycle-ref in
+  let invalid = definition "m.Main.invalid" false-goal [] (CProofRefl sp false-goal) in
+  let invalid-ref = CUse sp false-goal "m.Main.invalid" "value" [] in
+  let sources = total-core-sources [pending, alias-def, good, cycle-def, invalid] in
+  let gamma = with-proof-core-sources sources (make-proof-scope [] []) in
+  let missing = CUse sp false-goal "m.Main.missing" "value" [] in
+  [ not (scoped-erased-witness gamma [] false-goal named)
+  , not (scoped-erased-witness gamma [] false-goal aliased)
+  , contract-erased-witness [] gamma [] false-goal named
+  , contract-erased-witness [] gamma [] false-goal aliased
+  , not (contract-erased-witness [] gamma [] valid-goal named)
+  , scoped-erased-witness gamma [] valid-goal good-ref
+  , not (scoped-erased-witness gamma [] false-goal invalid-ref)
+  , not (contract-erased-witness [] gamma [] false-goal invalid-ref)
+  , not (scoped-erased-witness gamma [] false-goal missing)
+  , not (contract-erased-witness [] gamma [] false-goal missing)
+  , not (scoped-erased-witness gamma [] false-goal cycle-ref)
+  , not (contract-erased-witness [] gamma [] false-goal cycle-ref)
+  , not (scoped-erased-witness gamma [] false-goal (CProofTodo sp false-goal "still not a kernel witness"))
+  , core-definition-typed-contracts-closed [] [] empty-body-bindings [] [] (Some (total-core-sources [pending])) alias-def
+  , not (core-definition-checked-contracts-closed-with-sources [] [] empty-body-bindings [] [] (total-core-sources [pending]) alias-def)
+  , not (core-definition-typed-contracts-closed [] [] empty-body-bindings [] [] (Some sources) invalid)
+  ]
+checks: Nat -> List Bool
+checks nonce =
+  let h = nonce + 1 in let binder = CPProof sp truth h "h" in
+  let call row witness = CErasedApply sp int row (CUse sp effect-arrow "effect" "external" Nil) witness in
+  let declarations =
+        [ GlobalValue "pure" "value" (mono pure-arrow)
+        , GlobalValue "effectful" "value" (mono effect-arrow)
+        , GlobalValue "closure" "value" (mono effect-arrow)
+        , GlobalValue "answer" "value" (mono int)
+        , GlobalValue "effect" "external" (mono effect-arrow)
+        , GlobalValue "accept" "external" (mono pure-arrow)
+        , GlobalValue "ordinary" "external" (mono (UFun int int))
+        ] in
+  let gamma = proof-pattern binder (make-proof-scope Nil Nil) in
+  case close-typing-context [("Int", KType), ("Bool", KType)] declarations of
+    Some context ->
+      let pure body = typing-definition-closed context (definition "pure" pure-arrow [binder] body) in
+      let effectful body = typing-definition-closed context (definition "effectful" effect-arrow [binder] body) in
+      let value = UIndex int (IInteger 5) in
+      let equality = UCompare "Eq" value value in
+      let unequal = UCompare "Eq" value (UIndex int (IInteger 6)) in
+      let comparison = UCompare "==" value value in
+      [ pure one
+      , effectful (call effects (ref h))
+      , not (pure (call effects (ref h)))
+      , not (effectful (call empty-row (ref h)))
+      , not (effectful (call effects (ref (h + 1))))
+      , not (effectful (call effects (CProofRef sp (UPropLit False) h "h")))
+      , not (effectful (call effects one))
+      , not (effectful (call effects (CLocal sp truth h "h" Nil)))
+      , not (effectful (call effects (CUse sp truth "forged" "external" Nil)))
+      , not (effectful (CApplyEff sp int effects (CUse sp effect-arrow "effect" "external" Nil) (ref h)))
+      , not (pure (CErasedApply sp int empty-row (CUse sp (UFun int int) "ordinary" "external" Nil) (ref h)))
+      , not (pure (CLet sp int (h + 1) "escaped" (mono truth) (ref h) one))
+      , not (pure (CIf sp int (ref h) one one))
+      , not (pure (CCase sp int (ref h) (CAlternative sp (CPProof sp truth (h + 1) "copy") one (CAlternativesEnd sp))))
+      , not (pure (CTuple sp int (CArgument sp (ref h) (CArgumentsEnd sp))))
+      , not (typing-definition-closed context (definition "answer" int Nil (call effects (ref h))))
+      , not (typing-definition-closed context (definition "pure" pure-arrow [CPVar sp truth h "forged"] one))
+      , not (typing-definition-closed context (definition "pure" pure-arrow [CPWild sp truth] one))
+      , not (typing-definition-closed context (definition "pure" pure-arrow [CPProof sp int h "forged"] one))
+      , typing-definition-closed context (definition "closure" effect-arrow Nil (CLambda sp effect-arrow binder (call effects (ref h))))
+      , not (typing-definition-closed context (definition "closure" effect-arrow Nil (CLambda sp pure-arrow binder (call effects (ref h)))))
+      , (case store-errors (unify sp (core-effects (call effects (ref h))) effects (empty-store "erased call effects")) of Nil -> True; other -> False)
+      , (case store-errors (unify sp (core-effects (CLambda sp effect-arrow binder (call effects (ref h)))) empty-row (empty-store "closure creation")) of Nil -> True; other -> False)
+      , scoped-proof-reference gamma truth (ref h)
+      , not (scoped-proof-reference (make-proof-scope [(h, truth)] Nil) truth (ref h))
+      , not (scoped-proof-reference gamma (UPropLit False) (ref h))
+      , not (scoped-proof-reference gamma truth (CProofRef sp truth (h + 1) "h"))
+      , scoped-proof-reference gamma truth (CProofRef sp truth h "renamed")
+      , scoped-proof-reference gamma equality (CProofRefl sp equality)
+      , not (scoped-proof-reference gamma unequal (CProofRefl sp unequal))
+      , not (scoped-proof-reference gamma truth (CProofRefl sp truth))
+      , not (scoped-proof-reference gamma unequal (CProofRefl sp equality))
+      , not (scoped-proof-reference gamma comparison (CProofRefl sp comparison))
+      , not (pure (CProofRefl sp equality))
+      , (let greater = UIndex int (IInteger 6) in
+         let goal = UCompare "<" value greater in
+         let claim = PCompare Less (AInteger 5) (AInteger 6) in
+         case prove-erased-goal gamma [claim] goal True of
+           Some certificate ->
+             let searched = CProofSearch sp goal True certificate in
+             scoped-erased-witness gamma [claim] goal searched
+             && not (scoped-erased-witness gamma Nil goal searched)
+             && not (scoped-erased-witness gamma [claim] (UCompare "<" greater value) searched)
+             && not (scoped-erased-witness gamma [claim] (UCompare "<" greater value)
+               (CProofSearch sp (UCompare "<" greater value) False certificate))
+             && not (pure searched)
+           None -> False)
+      , not (pure (CApply sp int (CUse sp pure-arrow "accept" "external" Nil) (ref h)))
+      , pure (CErasedApply sp int empty-row (CUse sp pure-arrow "accept" "external" Nil) (ref h))
+      , guarded (nonce + 10)
+      ]
+    None -> [False]
+verdict: Int -> List Bool -> Int
+verdict next values = case values of Nil -> 0; Cons True rest -> verdict (next + 1) rest; Cons False rest -> next
+main: [IO r] Int
+main unit = with (io = newIO ()) in case fs-read (path-from-string "nonce.txt") of
+  Err error -> 90
+  Ok input -> let nonce = 340282366920938463463374607431768211456 + bytes-len input in verdict 1 (checks nonce <> scalar-replay-checks nonce <> source-scalar-replay-checks nonce <> ordinary-foreign-checks nonce <> named-source-assumption-checks)

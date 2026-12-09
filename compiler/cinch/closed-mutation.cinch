@@ -1,0 +1,128 @@
+-- Closed quotation capabilities retain actual checked code and its original
+-- resolved source citation. Integer handles alone never grant authority.
+import algebra/semigroup
+import cinch/ast
+import cinch/ast/codec (portable-default-clauses, source-clauses-document, source-expression-children, source-identity-expr)
+import cinch/core/syntax (CoreTerm)
+import cinch/core/bytes (contract-scheme-closed)
+import cinch/type/syntax (KFun, KType, KValue, Kind, QCons, QEnd, Quants, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropApp, UPropAscii, UPropExists, UPropFinite, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia)
+import cinch/type/subst (kind-equal, type-kind, valid-type)
+import cinch/type (mono)
+import cinch/document
+import cinch/temporal-mc/types (McValue)
+import data/hash (Hash, hash)
+import data/machine (eq-u64)
+import data/string (string-from-u64)
+import text/lex (Span, span-start, span-end)
+export ClosedMutationQuote, quotation-key, quotation-handle, quotation-sites
+export closed-quotation-component
+export quotation-source-present, same-quotation-span, closed-quotation-type
+
+data ClosedMutationQuote = {
+  owner: String,
+  site: Span,
+  source: Expr,
+  term: CoreTerm,
+  representation: McValue,
+  key: String,
+  quote-id: Nat,
+}
+quotation-key: String -> Span -> Expr -> String
+quotation-key owner site source = owner <> "\n" <> string-from-u64 (span-start site) <> ":" <> string-from-u64 (span-end site) <> "\n" <> canonical-json (source-identity-expr source)
+quotation-handle: String -> Nat
+quotation-handle key = 1 + 2 * hash key
+same-quotation-span: Span -> Span -> Bool
+same-quotation-span a b = eq-u64 (span-start a) (span-start b) && eq-u64 (span-end a) (span-end b)
+quotation-sites: (String -> Bool) -> Expr -> List (Span, Expr)
+quotation-sites intrinsic expression = (case expression of EApp sp (EVar at name) operand -> if intrinsic name then [(sp, operand)] else []; other -> [])
+  <> quotation-children intrinsic (source-expression-children expression)
+quotation-children: (String -> Bool) -> List Expr -> List (Span, Expr)
+quotation-children intrinsic expressions = case expressions of [] -> []; expression : rest -> quotation-sites intrinsic expression <> quotation-children intrinsic rest
+quotation-source-present: (String -> Bool) -> String -> Span -> Expr -> List Decl -> Bool
+quotation-source-present intrinsic owner site source declarations = case portable-default-clauses site (\name -> Some name) (source-clauses-document [([], source)]) of
+  None -> False
+  Some _ -> quotation-declaration-present intrinsic owner site source declarations
+quotation-declaration-present: (String -> Bool) -> String -> Span -> Expr -> List Decl -> Bool
+quotation-declaration-present intrinsic owner site source declarations = case declarations of
+  [] -> False
+  DFun sp name clauses : rest -> (name == owner && quotation-clause-present intrinsic site source clauses) || quotation-declaration-present intrinsic owner site source rest
+  other : rest -> quotation-declaration-present intrinsic owner site source rest
+quotation-clause-present: (String -> Bool) -> Span -> Expr -> List (List Pat, Expr) -> Bool
+quotation-clause-present intrinsic site source clauses = case clauses of [] -> False; (patterns, body) : rest -> quotation-site-present site source (quotation-sites intrinsic body) || quotation-clause-present intrinsic site source rest
+quotation-site-present: Span -> Expr -> List (Span, Expr) -> Bool
+quotation-site-present site source sites = case sites of
+  [] -> False
+  (at, operand) : rest -> (same-quotation-span site at && json-eq (source-identity-expr source) (source-identity-expr operand)) || quotation-site-present site source rest
+closed-quotation-type: UType -> Bool
+closed-quotation-type ty = kind-equal (type-kind ty) KType && contract-scheme-closed (mono ty) && quotation-type-scope [] ty
+closed-quotation-component: UType -> Bool
+closed-quotation-component ty = valid-type ty && quotation-type-scope [] ty
+quotation-type-scope: List Nat -> UType -> Bool
+quotation-type-scope bound ty = case ty of
+  UMeta id kind -> False
+  URigid id name level kind -> False
+  UBound id name kind -> quotation-bound id bound && quotation-kind-scope bound kind
+  UCon name kind -> quotation-kind-scope bound kind
+  UApp fn argument -> both-quotation-types bound fn argument
+  UFun domain result -> both-quotation-types bound domain result
+  UFunEff domain row result -> quotation-type-scope bound domain && both-quotation-types bound row result
+  UUsageArrow usage arrow -> quotation-type-scope bound arrow
+  URow labels -> quotation-type-scope bound labels
+  URowJoin a b -> both-quotation-types bound a b
+  UTuple fields -> quotation-type-scope bound fields
+  UArg first rest -> both-quotation-types bound first rest
+  UForall parameters body -> quotation-quantifiers bound parameters body
+  UQual requirements body -> quotation-requirements bound requirements && quotation-type-scope bound body
+  UVia inner _ -> quotation-type-scope bound inner
+  UPi id name domain row result -> quotation-type-scope bound domain && both-quotation-types (id : bound) row result
+  USigma id name domain result -> quotation-type-scope bound domain && quotation-type-scope (id : bound) result
+  UProofFun predicate row result -> quotation-type-scope bound predicate && both-quotation-types bound row result
+  URequire predicates body -> both-quotation-types bound predicates body
+  URefine id name carrier predicate -> quotation-type-scope bound carrier && quotation-type-scope (id : bound) predicate
+  URefineFormer name parameters body -> quotation-type-scope (parameters <> bound) body
+  UCompare relation a b -> both-quotation-types bound a b
+  UPropAnd a b -> both-quotation-types bound a b
+  UPropOr a b -> both-quotation-types bound a b
+  UPropImplies a b -> both-quotation-types bound a b
+  UPropIff a b -> both-quotation-types bound a b
+  UPropForall _ d b -> both-quotation-types bound d b
+  UPropExists _ d b -> both-quotation-types bound d b
+  UPropApp _ args -> quotation-type-scope bound args
+  UPropNot body -> quotation-type-scope bound body
+  UPropNonZero body -> quotation-type-scope bound body
+  UPropNonZeroPending body -> quotation-type-scope bound body
+  UPropNotNull body -> quotation-type-scope bound body
+  UPropAscii body -> quotation-type-scope bound body
+  UPropOrdered body -> quotation-type-scope bound body
+  UPropNotNaN body -> quotation-type-scope bound body
+  UPropFinite body -> quotation-type-scope bound body
+  UPropPositive body -> quotation-type-scope bound body
+  UPropNonNegative body -> quotation-type-scope bound body
+  UIndex carrier value -> quotation-type-scope bound carrier
+  UIndexForget body -> quotation-type-scope bound body
+  UIndexByteLength body -> quotation-type-scope bound body
+  UIndexMeasure measure body -> quotation-type-scope bound body
+  UIndexStringLength body -> quotation-type-scope bound body
+  UIndexBorrowRead body -> quotation-type-scope bound body
+  UIndexConstructor name arrow body -> both-quotation-types bound arrow body
+  UIndexList element fields -> both-quotation-types bound element fields
+  UIndexTuple carrier fields -> both-quotation-types bound carrier fields
+  UIndexCall function arguments -> quotation-type-scope bound arguments
+  UIndexStructural function actuals arguments -> both-quotation-types bound actuals arguments
+  UIndexPromote body -> quotation-type-scope bound body
+  UIndexMath op a b -> both-quotation-types bound a b
+  UPropLit value -> True
+  UEnd -> True
+  UError -> False
+both-quotation-types: List Nat -> UType -> UType -> Bool
+both-quotation-types bound a b = quotation-type-scope bound a && quotation-type-scope bound b
+quotation-kind-scope: List Nat -> Kind -> Bool
+quotation-kind-scope bound kind = case kind of KFun a b -> quotation-kind-scope bound a && quotation-kind-scope bound b; KValue ty -> quotation-type-scope bound ty; other -> True
+quotation-quantifiers: List Nat -> Quants -> UType -> Bool
+quotation-quantifiers bound parameters body = case parameters of
+  QEnd -> quotation-type-scope bound body
+  QCons q rest -> quotation-kind-scope bound (q.kind) && quotation-quantifiers ((q.id) : bound) rest body
+quotation-requirements: List Nat -> UQuals -> Bool
+quotation-requirements bound requirements = case requirements of UQEnd -> True; UQCons name ty rest -> quotation-type-scope bound ty && quotation-requirements bound rest
+quotation-bound: Nat -> List Nat -> Bool
+quotation-bound id ids = case ids of [] -> False; first : rest -> id == first || quotation-bound id rest

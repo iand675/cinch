@@ -2,231 +2,231 @@
   "dictionaries": [
     {
       "classes": "",
-      "symbol": "Data.List.Foldable_List"
+      "symbol": "data/list.Foldable_List"
     },
     {
       "classes": "O",
-      "symbol": "Data.List.FromList_List"
+      "symbol": "data/list.FromList_List"
     },
     {
       "classes": "R",
-      "symbol": "Data.List.FromList_List"
+      "symbol": "data/list.FromList_List"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.FromList_List"
+      "symbol": "data/list.FromList_List"
     },
     {
       "classes": "O",
-      "symbol": "Data.List.Semigroup_List"
+      "symbol": "data/list.Semigroup_List"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.Semigroup_List"
+      "symbol": "data/list.Semigroup_List"
     },
     {
       "classes": "",
-      "symbol": "Data.Option.Monad_Option"
+      "symbol": "data/option.Monad_Option"
     },
     {
       "classes": "",
-      "symbol": "Data.Option.SeqOption"
+      "symbol": "data/option.SeqOption"
     },
     {
       "classes": "O",
-      "symbol": "Data.Result.SeqResult"
+      "symbol": "data/result.SeqResult"
     },
     {
       "classes": "R",
-      "symbol": "Data.Result.SeqResult"
+      "symbol": "data/result.SeqResult"
     },
     {
       "classes": "T",
-      "symbol": "Data.Result.SeqResult"
+      "symbol": "data/result.SeqResult"
     },
     {
       "classes": "",
-      "symbol": "Effect.Sequencing.SeqDirect"
+      "symbol": "effect/sequencing.SeqDirect"
     }
   ],
   "methods": [
     {
-      "class": "Effect.Sequencing.DirectSequencing",
+      "class": "effect/sequencing.DirectSequencing",
       "own": "O",
       "slot": 0
     },
     {
-      "class": "Effect.Sequencing.DirectSequencing",
+      "class": "effect/sequencing.DirectSequencing",
       "own": "R",
       "slot": 0
     },
     {
-      "class": "Effect.Sequencing.DirectSequencing",
+      "class": "effect/sequencing.DirectSequencing",
       "own": "T",
       "slot": 0
     },
     {
-      "class": "Effect.Sequencing.DirectSequencing",
+      "class": "effect/sequencing.DirectSequencing",
       "own": "OO",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.DirectSequencing",
+      "class": "effect/sequencing.DirectSequencing",
       "own": "OR",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.DirectSequencing",
+      "class": "effect/sequencing.DirectSequencing",
       "own": "OT",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.DirectSequencing",
+      "class": "effect/sequencing.DirectSequencing",
       "own": "RO",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.DirectSequencing",
+      "class": "effect/sequencing.DirectSequencing",
       "own": "RR",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.DirectSequencing",
+      "class": "effect/sequencing.DirectSequencing",
       "own": "RT",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.DirectSequencing",
+      "class": "effect/sequencing.DirectSequencing",
       "own": "TO",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.DirectSequencing",
+      "class": "effect/sequencing.DirectSequencing",
       "own": "TR",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.DirectSequencing",
+      "class": "effect/sequencing.DirectSequencing",
       "own": "TT",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.OptionSequencing",
+      "class": "effect/sequencing.OptionSequencing",
       "own": "O",
       "slot": 0
     },
     {
-      "class": "Effect.Sequencing.OptionSequencing",
+      "class": "effect/sequencing.OptionSequencing",
       "own": "R",
       "slot": 0
     },
     {
-      "class": "Effect.Sequencing.OptionSequencing",
+      "class": "effect/sequencing.OptionSequencing",
       "own": "T",
       "slot": 0
     },
     {
-      "class": "Effect.Sequencing.OptionSequencing",
+      "class": "effect/sequencing.OptionSequencing",
       "own": "OO",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.OptionSequencing",
+      "class": "effect/sequencing.OptionSequencing",
       "own": "OR",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.OptionSequencing",
+      "class": "effect/sequencing.OptionSequencing",
       "own": "OT",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.OptionSequencing",
+      "class": "effect/sequencing.OptionSequencing",
       "own": "RO",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.OptionSequencing",
+      "class": "effect/sequencing.OptionSequencing",
       "own": "RR",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.OptionSequencing",
+      "class": "effect/sequencing.OptionSequencing",
       "own": "RT",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.OptionSequencing",
+      "class": "effect/sequencing.OptionSequencing",
       "own": "TO",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.OptionSequencing",
+      "class": "effect/sequencing.OptionSequencing",
       "own": "TR",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.OptionSequencing",
+      "class": "effect/sequencing.OptionSequencing",
       "own": "TT",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.ResultSequencing",
+      "class": "effect/sequencing.ResultSequencing",
       "own": "O",
       "slot": 0
     },
     {
-      "class": "Effect.Sequencing.ResultSequencing",
+      "class": "effect/sequencing.ResultSequencing",
       "own": "R",
       "slot": 0
     },
     {
-      "class": "Effect.Sequencing.ResultSequencing",
+      "class": "effect/sequencing.ResultSequencing",
       "own": "T",
       "slot": 0
     },
     {
-      "class": "Effect.Sequencing.ResultSequencing",
+      "class": "effect/sequencing.ResultSequencing",
       "own": "OO",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.ResultSequencing",
+      "class": "effect/sequencing.ResultSequencing",
       "own": "OR",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.ResultSequencing",
+      "class": "effect/sequencing.ResultSequencing",
       "own": "OT",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.ResultSequencing",
+      "class": "effect/sequencing.ResultSequencing",
       "own": "RO",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.ResultSequencing",
+      "class": "effect/sequencing.ResultSequencing",
       "own": "RR",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.ResultSequencing",
+      "class": "effect/sequencing.ResultSequencing",
       "own": "RT",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.ResultSequencing",
+      "class": "effect/sequencing.ResultSequencing",
       "own": "TO",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.ResultSequencing",
+      "class": "effect/sequencing.ResultSequencing",
       "own": "TR",
       "slot": 1
     },
     {
-      "class": "Effect.Sequencing.ResultSequencing",
+      "class": "effect/sequencing.ResultSequencing",
       "own": "TT",
       "slot": 1
     }
@@ -235,2879 +235,2879 @@
   "units": [
     {
       "classes": "R",
-      "symbol": "Algebra.Bits.&"
+      "symbol": "algebra/bits.&"
     },
     {
       "classes": "W",
-      "symbol": "Algebra.Bits.&"
+      "symbol": "algebra/bits.&"
     },
     {
       "classes": "R",
-      "symbol": "Algebra.Bits.<<"
+      "symbol": "algebra/bits.<<"
     },
     {
       "classes": "W",
-      "symbol": "Algebra.Bits.<<"
+      "symbol": "algebra/bits.<<"
     },
     {
       "classes": "R",
-      "symbol": "Algebra.Bits.>>"
+      "symbol": "algebra/bits.>>"
     },
     {
       "classes": "W",
-      "symbol": "Algebra.Bits.>>"
+      "symbol": "algebra/bits.>>"
     },
     {
       "classes": "R",
-      "symbol": "Algebra.Bits.^"
+      "symbol": "algebra/bits.^"
     },
     {
       "classes": "W",
-      "symbol": "Algebra.Bits.^"
+      "symbol": "algebra/bits.^"
     },
     {
       "classes": "R",
-      "symbol": "Algebra.Bits.|"
+      "symbol": "algebra/bits.|"
     },
     {
       "classes": "W",
-      "symbol": "Algebra.Bits.|"
+      "symbol": "algebra/bits.|"
     },
     {
       "classes": "O",
-      "symbol": "Algebra.Semigroup.stimes"
+      "symbol": "algebra/semigroup.stimes"
     },
     {
       "classes": "O",
-      "symbol": "Algebra.Semilattice.is-at-least"
+      "symbol": "algebra/semilattice.is-at-least"
     },
     {
       "classes": "OTT",
-      "symbol": "Category.Applicative.ap"
+      "symbol": "category/applicative.ap"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Applicative.replicate-m"
+      "symbol": "category/applicative.replicate-m"
     },
     {
       "classes": "O",
-      "symbol": "Category.Applicative.unless"
+      "symbol": "category/applicative.unless"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Applicative.void"
+      "symbol": "category/applicative.void"
     },
     {
       "classes": "O",
-      "symbol": "Category.Applicative.when"
+      "symbol": "category/applicative.when"
     },
     {
       "classes": "OO",
-      "symbol": "Category.Foldable.all"
+      "symbol": "category/foldable.all"
     },
     {
       "classes": "OR",
-      "symbol": "Category.Foldable.all"
+      "symbol": "category/foldable.all"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.all"
+      "symbol": "category/foldable.all"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.any"
+      "symbol": "category/foldable.any"
     },
     {
       "classes": "OO",
-      "symbol": "Category.Foldable.concat"
+      "symbol": "category/foldable.concat"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.elem"
+      "symbol": "category/foldable.elem"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.find"
+      "symbol": "category/foldable.find"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.fold-left1"
+      "symbol": "category/foldable.fold-left1"
     },
     {
       "classes": "OTO",
-      "symbol": "Category.Foldable.fold-map"
+      "symbol": "category/foldable.fold-map"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.fold-right1"
+      "symbol": "category/foldable.fold-right1"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.maximum"
+      "symbol": "category/foldable.maximum"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.maximum-by"
+      "symbol": "category/foldable.maximum-by"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.minimum"
+      "symbol": "category/foldable.minimum"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.minimum-by"
+      "symbol": "category/foldable.minimum-by"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.not-elem"
+      "symbol": "category/foldable.not-elem"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.product"
+      "symbol": "category/foldable.product"
     },
     {
       "classes": "OT",
-      "symbol": "Category.Foldable.sum"
+      "symbol": "category/foldable.sum"
     },
     {
       "classes": "OTTT",
-      "symbol": "Category.Monad.<=<"
+      "symbol": "category/monad.<=<"
     },
     {
       "classes": "OTTT",
-      "symbol": "Category.Monad.>=>"
+      "symbol": "category/monad.>=>"
     },
     {
       "classes": "OOTT",
-      "symbol": "Category.Traversable.for"
+      "symbol": "category/traversable.for"
     },
     {
       "classes": "OOTT",
-      "symbol": "Category.Traversable.for-m"
+      "symbol": "category/traversable.for-m"
     },
     {
       "classes": "OOTT",
-      "symbol": "Category.Traversable.map-m"
+      "symbol": "category/traversable.map-m"
     },
     {
       "classes": "OOT",
-      "symbol": "Category.Traversable.sequence-a"
+      "symbol": "category/traversable.sequence-a"
     },
     {
       "classes": "R",
-      "symbol": "Data.Bool.bool"
+      "symbol": "data/bool.bool"
     },
     {
       "classes": "T",
-      "symbol": "Data.Bool.bool"
+      "symbol": "data/bool.bool"
     },
     {
       "classes": "",
-      "symbol": "Data.Bytes.bytes-compare"
+      "symbol": "data/bytes.bytes-compare"
     },
     {
       "classes": "",
-      "symbol": "Data.Bytes.bytes-get"
+      "symbol": "data/bytes.bytes-get"
     },
     {
       "classes": "",
-      "symbol": "Data.Bytes.bytes-new"
+      "symbol": "data/bytes.bytes-new"
     },
     {
       "classes": "",
-      "symbol": "Data.Bytes.bytes-set"
+      "symbol": "data/bytes.bytes-set"
     },
     {
       "classes": "",
-      "symbol": "Data.Bytes.sha256-bytes"
+      "symbol": "data/bytes.sha256-bytes"
     },
     {
       "classes": "",
-      "symbol": "Data.Char.eq-char"
+      "symbol": "data/char.eq-char"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Concurrent.HashMap.cmap-get"
+      "symbol": "data/concurrent/hash-map.cmap-get"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Concurrent.HashMap.cmap-get"
+      "symbol": "data/concurrent/hash-map.cmap-get"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Concurrent.HashMap.cmap-insert"
+      "symbol": "data/concurrent/hash-map.cmap-insert"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Concurrent.HashMap.cmap-insert"
+      "symbol": "data/concurrent/hash-map.cmap-insert"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Concurrent.HashMap.cmap-modify"
+      "symbol": "data/concurrent/hash-map.cmap-modify"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Concurrent.HashMap.cmap-new"
+      "symbol": "data/concurrent/hash-map.cmap-new"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Concurrent.HashMap.cmap-new"
+      "symbol": "data/concurrent/hash-map.cmap-new"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Concurrent.HashMap.cmap-remove"
+      "symbol": "data/concurrent/hash-map.cmap-remove"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Concurrent.HashMap.cmap-remove"
+      "symbol": "data/concurrent/hash-map.cmap-remove"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Concurrent.HashMap.cmap-size"
+      "symbol": "data/concurrent/hash-map.cmap-size"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Concurrent.HashMap.cmap-size"
+      "symbol": "data/concurrent/hash-map.cmap-size"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Concurrent.HashMap.cmap-to-list"
+      "symbol": "data/concurrent/hash-map.cmap-to-list"
     },
     {
       "classes": "O",
-      "symbol": "Data.Concurrent.Interner.interner-intern"
+      "symbol": "data/concurrent/interner.interner-intern"
     },
     {
       "classes": "O",
-      "symbol": "Data.Concurrent.Interner.interner-len"
+      "symbol": "data/concurrent/interner.interner-len"
     },
     {
       "classes": "O",
-      "symbol": "Data.Concurrent.Interner.interner-new"
+      "symbol": "data/concurrent/interner.interner-new"
     },
     {
       "classes": "O",
-      "symbol": "Data.Concurrent.Interner.interner-resolve"
+      "symbol": "data/concurrent/interner.interner-resolve"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Concurrent.Lru.lru-get"
+      "symbol": "data/concurrent/lru.lru-get"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Concurrent.Lru.lru-get"
+      "symbol": "data/concurrent/lru.lru-get"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Concurrent.Lru.lru-insert"
+      "symbol": "data/concurrent/lru.lru-insert"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Concurrent.Lru.lru-insert"
+      "symbol": "data/concurrent/lru.lru-insert"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Concurrent.Lru.lru-new"
+      "symbol": "data/concurrent/lru.lru-new"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Concurrent.Lru.lru-new"
+      "symbol": "data/concurrent/lru.lru-new"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Concurrent.Lru.lru-size"
+      "symbol": "data/concurrent/lru.lru-size"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Concurrent.Lru.lru-size"
+      "symbol": "data/concurrent/lru.lru-size"
     },
     {
       "classes": "O",
-      "symbol": "Data.Concurrent.OnceCell.once-cell-get-or-init"
+      "symbol": "data/concurrent/once-cell.once-cell-get-or-init"
     },
     {
       "classes": "T",
-      "symbol": "Data.Concurrent.OnceCell.once-cell-get-or-init"
+      "symbol": "data/concurrent/once-cell.once-cell-get-or-init"
     },
     {
       "classes": "O",
-      "symbol": "Data.Concurrent.OnceCell.once-cell-is-initialized"
+      "symbol": "data/concurrent/once-cell.once-cell-is-initialized"
     },
     {
       "classes": "T",
-      "symbol": "Data.Concurrent.OnceCell.once-cell-is-initialized"
+      "symbol": "data/concurrent/once-cell.once-cell-is-initialized"
     },
     {
       "classes": "O",
-      "symbol": "Data.Concurrent.OnceCell.once-cell-new"
+      "symbol": "data/concurrent/once-cell.once-cell-new"
     },
     {
       "classes": "T",
-      "symbol": "Data.Concurrent.OnceCell.once-cell-new"
+      "symbol": "data/concurrent/once-cell.once-cell-new"
     },
     {
       "classes": "RT",
-      "symbol": "Data.Const.get-const"
+      "symbol": "data/const.get-const"
     },
     {
       "classes": "TR",
-      "symbol": "Data.Const.get-const"
+      "symbol": "data/const.get-const"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Const.get-const"
+      "symbol": "data/const.get-const"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Det.GrowMap.grow-map-freeze"
+      "symbol": "data/det/grow-map.grow-map-freeze"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Det.GrowMap.grow-map-insert"
+      "symbol": "data/det/grow-map.grow-map-insert"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Det.GrowMap.grow-map-new"
+      "symbol": "data/det/grow-map.grow-map-new"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Det.GrowMap.grow-map-size"
+      "symbol": "data/det/grow-map.grow-map-size"
     },
     {
       "classes": "O",
-      "symbol": "Data.Det.GrowSet.grow-set-freeze"
+      "symbol": "data/det/grow-set.grow-set-freeze"
     },
     {
       "classes": "O",
-      "symbol": "Data.Det.GrowSet.grow-set-insert"
+      "symbol": "data/det/grow-set.grow-set-insert"
     },
     {
       "classes": "O",
-      "symbol": "Data.Det.GrowSet.grow-set-new"
+      "symbol": "data/det/grow-set.grow-set-new"
     },
     {
       "classes": "O",
-      "symbol": "Data.Det.GrowSet.grow-set-size"
+      "symbol": "data/det/grow-set.grow-set-size"
     },
     {
       "classes": "O",
-      "symbol": "Data.Det.LatticeCell.lattice-freeze"
+      "symbol": "data/det/lattice-cell.lattice-freeze"
     },
     {
       "classes": "O",
-      "symbol": "Data.Det.LatticeCell.lattice-new"
+      "symbol": "data/det/lattice-cell.lattice-new"
     },
     {
       "classes": "O",
-      "symbol": "Data.Det.LatticeCell.lattice-put"
+      "symbol": "data/det/lattice-cell.lattice-put"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Det.MemoMap.memo-map-get-or-compute"
+      "symbol": "data/det/memo-map.memo-map-get-or-compute"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Det.MemoMap.memo-map-new"
+      "symbol": "data/det/memo-map.memo-map-new"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Det.MemoMap.memo-map-size"
+      "symbol": "data/det/memo-map.memo-map-size"
     },
     {
       "classes": "T",
-      "symbol": "Data.Det.Promise.promise-await"
+      "symbol": "data/det/promise.promise-await"
     },
     {
       "classes": "T",
-      "symbol": "Data.Det.Promise.promise-fulfill"
+      "symbol": "data/det/promise.promise-fulfill"
     },
     {
       "classes": "T",
-      "symbol": "Data.Det.Promise.promise-new"
+      "symbol": "data/det/promise.promise-new"
     },
     {
       "classes": "O",
-      "symbol": "Data.Enum.enum-from-then-to"
+      "symbol": "data/enum.enum-from-then-to"
     },
     {
       "classes": "R",
-      "symbol": "Data.Enum.enum-from-then-to"
+      "symbol": "data/enum.enum-from-then-to"
     },
     {
       "classes": "T",
-      "symbol": "Data.Enum.enum-from-then-to"
+      "symbol": "data/enum.enum-from-then-to"
     },
     {
       "classes": "O",
-      "symbol": "Data.Enum.enum-from-to"
+      "symbol": "data/enum.enum-from-to"
     },
     {
       "classes": "R",
-      "symbol": "Data.Enum.enum-from-to"
+      "symbol": "data/enum.enum-from-to"
     },
     {
       "classes": "T",
-      "symbol": "Data.Enum.enum-from-to"
+      "symbol": "data/enum.enum-from-to"
     },
     {
       "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-delete"
+      "symbol": "data/hash-map.hash-map-delete"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-delete"
+      "symbol": "data/hash-map.hash-map-delete"
     },
     {
       "classes": "O",
-      "symbol": "Data.HashMap.hash-map-delete-nat"
+      "symbol": "data/hash-map.hash-map-delete-nat"
     },
     {
       "classes": "R",
-      "symbol": "Data.HashMap.hash-map-delete-nat"
+      "symbol": "data/hash-map.hash-map-delete-nat"
     },
     {
       "classes": "T",
-      "symbol": "Data.HashMap.hash-map-delete-nat"
+      "symbol": "data/hash-map.hash-map-delete-nat"
     },
     {
       "classes": "O",
-      "symbol": "Data.HashMap.hash-map-delete-str"
+      "symbol": "data/hash-map.hash-map-delete-str"
     },
     {
       "classes": "R",
-      "symbol": "Data.HashMap.hash-map-delete-str"
+      "symbol": "data/hash-map.hash-map-delete-str"
     },
     {
       "classes": "T",
-      "symbol": "Data.HashMap.hash-map-delete-str"
+      "symbol": "data/hash-map.hash-map-delete-str"
     },
     {
       "classes": "OO",
-      "symbol": "Data.HashMap.hash-map-empty"
+      "symbol": "data/hash-map.hash-map-empty"
     },
     {
       "classes": "OR",
-      "symbol": "Data.HashMap.hash-map-empty"
+      "symbol": "data/hash-map.hash-map-empty"
     },
     {
       "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-empty"
+      "symbol": "data/hash-map.hash-map-empty"
     },
     {
       "classes": "RT",
-      "symbol": "Data.HashMap.hash-map-empty"
+      "symbol": "data/hash-map.hash-map-empty"
     },
     {
       "classes": "TO",
-      "symbol": "Data.HashMap.hash-map-empty"
+      "symbol": "data/hash-map.hash-map-empty"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-empty"
+      "symbol": "data/hash-map.hash-map-empty"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-filter"
+      "symbol": "data/hash-map.hash-map-filter"
     },
     {
       "classes": "ORR",
-      "symbol": "Data.HashMap.hash-map-fold"
+      "symbol": "data/hash-map.hash-map-fold"
     },
     {
       "classes": "TTO",
-      "symbol": "Data.HashMap.hash-map-fold"
+      "symbol": "data/hash-map.hash-map-fold"
     },
     {
       "classes": "TTT",
-      "symbol": "Data.HashMap.hash-map-fold"
+      "symbol": "data/hash-map.hash-map-fold"
     },
     {
       "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-from-pairs"
+      "symbol": "data/hash-map.hash-map-from-pairs"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-from-pairs"
+      "symbol": "data/hash-map.hash-map-from-pairs"
     },
     {
       "classes": "OO",
-      "symbol": "Data.HashMap.hash-map-insert"
+      "symbol": "data/hash-map.hash-map-insert"
     },
     {
       "classes": "OR",
-      "symbol": "Data.HashMap.hash-map-insert"
+      "symbol": "data/hash-map.hash-map-insert"
     },
     {
       "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-insert"
+      "symbol": "data/hash-map.hash-map-insert"
     },
     {
       "classes": "RT",
-      "symbol": "Data.HashMap.hash-map-insert"
+      "symbol": "data/hash-map.hash-map-insert"
     },
     {
       "classes": "TO",
-      "symbol": "Data.HashMap.hash-map-insert"
+      "symbol": "data/hash-map.hash-map-insert"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-insert"
+      "symbol": "data/hash-map.hash-map-insert"
     },
     {
       "classes": "O",
-      "symbol": "Data.HashMap.hash-map-insert-nat"
+      "symbol": "data/hash-map.hash-map-insert-nat"
     },
     {
       "classes": "R",
-      "symbol": "Data.HashMap.hash-map-insert-nat"
+      "symbol": "data/hash-map.hash-map-insert-nat"
     },
     {
       "classes": "T",
-      "symbol": "Data.HashMap.hash-map-insert-nat"
+      "symbol": "data/hash-map.hash-map-insert-nat"
     },
     {
       "classes": "O",
-      "symbol": "Data.HashMap.hash-map-insert-str"
+      "symbol": "data/hash-map.hash-map-insert-str"
     },
     {
       "classes": "R",
-      "symbol": "Data.HashMap.hash-map-insert-str"
+      "symbol": "data/hash-map.hash-map-insert-str"
     },
     {
       "classes": "T",
-      "symbol": "Data.HashMap.hash-map-insert-str"
+      "symbol": "data/hash-map.hash-map-insert-str"
     },
     {
       "classes": "OO",
-      "symbol": "Data.HashMap.hash-map-is-empty"
+      "symbol": "data/hash-map.hash-map-is-empty"
     },
     {
       "classes": "OR",
-      "symbol": "Data.HashMap.hash-map-is-empty"
+      "symbol": "data/hash-map.hash-map-is-empty"
     },
     {
       "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-is-empty"
+      "symbol": "data/hash-map.hash-map-is-empty"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-is-empty"
+      "symbol": "data/hash-map.hash-map-is-empty"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-keys"
+      "symbol": "data/hash-map.hash-map-keys"
     },
     {
       "classes": "OO",
-      "symbol": "Data.HashMap.hash-map-lookup"
+      "symbol": "data/hash-map.hash-map-lookup"
     },
     {
       "classes": "OR",
-      "symbol": "Data.HashMap.hash-map-lookup"
+      "symbol": "data/hash-map.hash-map-lookup"
     },
     {
       "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-lookup"
+      "symbol": "data/hash-map.hash-map-lookup"
     },
     {
       "classes": "RT",
-      "symbol": "Data.HashMap.hash-map-lookup"
+      "symbol": "data/hash-map.hash-map-lookup"
     },
     {
       "classes": "TO",
-      "symbol": "Data.HashMap.hash-map-lookup"
+      "symbol": "data/hash-map.hash-map-lookup"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-lookup"
+      "symbol": "data/hash-map.hash-map-lookup"
     },
     {
       "classes": "O",
-      "symbol": "Data.HashMap.hash-map-lookup-nat"
+      "symbol": "data/hash-map.hash-map-lookup-nat"
     },
     {
       "classes": "R",
-      "symbol": "Data.HashMap.hash-map-lookup-nat"
+      "symbol": "data/hash-map.hash-map-lookup-nat"
     },
     {
       "classes": "T",
-      "symbol": "Data.HashMap.hash-map-lookup-nat"
+      "symbol": "data/hash-map.hash-map-lookup-nat"
     },
     {
       "classes": "O",
-      "symbol": "Data.HashMap.hash-map-lookup-str"
+      "symbol": "data/hash-map.hash-map-lookup-str"
     },
     {
       "classes": "R",
-      "symbol": "Data.HashMap.hash-map-lookup-str"
+      "symbol": "data/hash-map.hash-map-lookup-str"
     },
     {
       "classes": "T",
-      "symbol": "Data.HashMap.hash-map-lookup-str"
+      "symbol": "data/hash-map.hash-map-lookup-str"
     },
     {
       "classes": "TTT",
-      "symbol": "Data.HashMap.hash-map-map"
+      "symbol": "data/hash-map.hash-map-map"
     },
     {
       "classes": "OT",
-      "symbol": "Data.HashMap.hash-map-size"
+      "symbol": "data/hash-map.hash-map-size"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-size"
+      "symbol": "data/hash-map.hash-map-size"
     },
     {
       "classes": "OO",
-      "symbol": "Data.HashMap.hash-map-to-list"
+      "symbol": "data/hash-map.hash-map-to-list"
     },
     {
       "classes": "TO",
-      "symbol": "Data.HashMap.hash-map-to-list"
+      "symbol": "data/hash-map.hash-map-to-list"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-to-list"
+      "symbol": "data/hash-map.hash-map-to-list"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-union"
+      "symbol": "data/hash-map.hash-map-union"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-union-with"
+      "symbol": "data/hash-map.hash-map-union-with"
     },
     {
       "classes": "TT",
-      "symbol": "Data.HashMap.hash-map-values"
+      "symbol": "data/hash-map.hash-map-values"
     },
     {
       "classes": "R",
-      "symbol": "Data.Identity.run-identity"
+      "symbol": "data/identity.run-identity"
     },
     {
       "classes": "T",
-      "symbol": "Data.Identity.run-identity"
+      "symbol": "data/identity.run-identity"
     },
     {
       "classes": "",
-      "symbol": "Data.Int.int-add"
+      "symbol": "data/int.int-add"
     },
     {
       "classes": "",
-      "symbol": "Data.Int.int-from-i64"
+      "symbol": "data/int.int-from-i64"
     },
     {
       "classes": "",
-      "symbol": "Data.Int.int-neg"
+      "symbol": "data/int.int-neg"
     },
     {
       "classes": "",
-      "symbol": "Data.Int.int-sub"
+      "symbol": "data/int.int-sub"
     },
     {
       "classes": "O",
-      "symbol": "Data.List.:"
+      "symbol": "data/list.:"
     },
     {
       "classes": "R",
-      "symbol": "Data.List.:"
+      "symbol": "data/list.:"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.:"
+      "symbol": "data/list.:"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.break"
+      "symbol": "data/list.break"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.cycle"
+      "symbol": "data/list.cycle"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.drop"
+      "symbol": "data/list.drop"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.elem-index"
+      "symbol": "data/list.elem-index"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.find"
+      "symbol": "data/list.find"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.find-index"
+      "symbol": "data/list.find-index"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.fold-left1"
+      "symbol": "data/list.fold-left1"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.fold-right1"
+      "symbol": "data/list.fold-right1"
     },
     {
       "classes": "OO",
-      "symbol": "Data.List.foldr"
+      "symbol": "data/list.foldr"
     },
     {
       "classes": "OR",
-      "symbol": "Data.List.foldr"
+      "symbol": "data/list.foldr"
     },
     {
       "classes": "RR",
-      "symbol": "Data.List.foldr"
+      "symbol": "data/list.foldr"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.group-by"
+      "symbol": "data/list.group-by"
     },
     {
       "classes": "O",
-      "symbol": "Data.List.head"
+      "symbol": "data/list.head"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.head"
+      "symbol": "data/list.head"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.init"
+      "symbol": "data/list.init"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.intercalate"
+      "symbol": "data/list.intercalate"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.intersperse"
+      "symbol": "data/list.intersperse"
     },
     {
       "classes": "O",
-      "symbol": "Data.List.is-empty"
+      "symbol": "data/list.is-empty"
     },
     {
       "classes": "R",
-      "symbol": "Data.List.is-empty"
+      "symbol": "data/list.is-empty"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.is-empty"
+      "symbol": "data/list.is-empty"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.iterate"
+      "symbol": "data/list.iterate"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.last"
+      "symbol": "data/list.last"
     },
     {
       "classes": "R",
-      "symbol": "Data.List.length"
+      "symbol": "data/list.length"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.length"
+      "symbol": "data/list.length"
     },
     {
       "classes": "R",
-      "symbol": "Data.List.list-length"
+      "symbol": "data/list.list-length"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.list-length"
+      "symbol": "data/list.list-length"
     },
     {
       "classes": "TT",
-      "symbol": "Data.List.lookup"
+      "symbol": "data/list.lookup"
     },
     {
       "classes": "OO",
-      "symbol": "Data.List.map"
+      "symbol": "data/list.map"
     },
     {
       "classes": "OT",
-      "symbol": "Data.List.map"
+      "symbol": "data/list.map"
     },
     {
       "classes": "RT",
-      "symbol": "Data.List.map"
+      "symbol": "data/list.map"
     },
     {
       "classes": "TO",
-      "symbol": "Data.List.map"
+      "symbol": "data/list.map"
     },
     {
       "classes": "TR",
-      "symbol": "Data.List.map"
+      "symbol": "data/list.map"
     },
     {
       "classes": "TT",
-      "symbol": "Data.List.map"
+      "symbol": "data/list.map"
     },
     {
       "classes": "O",
-      "symbol": "Data.List.nth"
+      "symbol": "data/list.nth"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.nth"
+      "symbol": "data/list.nth"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.nub"
+      "symbol": "data/list.nub"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.partition"
+      "symbol": "data/list.partition"
     },
     {
       "classes": "R",
-      "symbol": "Data.List.replicate"
+      "symbol": "data/list.replicate"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.replicate"
+      "symbol": "data/list.replicate"
     },
     {
       "classes": "O",
-      "symbol": "Data.List.reverse"
+      "symbol": "data/list.reverse"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.reverse"
+      "symbol": "data/list.reverse"
     },
     {
       "classes": "TT",
-      "symbol": "Data.List.scanl"
+      "symbol": "data/list.scanl"
     },
     {
       "classes": "TT",
-      "symbol": "Data.List.scanr"
+      "symbol": "data/list.scanr"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.sort"
+      "symbol": "data/list.sort"
     },
     {
       "classes": "O",
-      "symbol": "Data.List.sort-by"
+      "symbol": "data/list.sort-by"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.sort-by"
+      "symbol": "data/list.sort-by"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.span"
+      "symbol": "data/list.span"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.split-at"
+      "symbol": "data/list.split-at"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.subsequences"
+      "symbol": "data/list.subsequences"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.sum-list"
+      "symbol": "data/list.sum-list"
     },
     {
       "classes": "O",
-      "symbol": "Data.List.tail"
+      "symbol": "data/list.tail"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.tail"
+      "symbol": "data/list.tail"
     },
     {
       "classes": "O",
-      "symbol": "Data.List.take"
+      "symbol": "data/list.take"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.take"
+      "symbol": "data/list.take"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.transpose"
+      "symbol": "data/list.transpose"
     },
     {
       "classes": "TT",
-      "symbol": "Data.List.unfold"
+      "symbol": "data/list.unfold"
     },
     {
       "classes": "TT",
-      "symbol": "Data.List.unzip"
+      "symbol": "data/list.unzip"
     },
     {
       "classes": "TT",
-      "symbol": "Data.List.zip"
+      "symbol": "data/list.zip"
     },
     {
       "classes": "OOO",
-      "symbol": "Data.List.zip-with"
+      "symbol": "data/list.zip-with"
     },
     {
       "classes": "TOO",
-      "symbol": "Data.List.zip-with"
+      "symbol": "data/list.zip-with"
     },
     {
       "classes": "TTT",
-      "symbol": "Data.List.zip-with"
+      "symbol": "data/list.zip-with"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.checked-div-u64"
+      "symbol": "data/machine.checked-div-u64"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.checked-rem-u64"
+      "symbol": "data/machine.checked-rem-u64"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.is-infinite-f64"
+      "symbol": "data/machine.is-infinite-f64"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.is-na-nf64"
+      "symbol": "data/machine.is-na-nf64"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Map.map-delete"
+      "symbol": "data/map.map-delete"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Map.map-empty"
+      "symbol": "data/map.map-empty"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Map.map-filter"
+      "symbol": "data/map.map-filter"
     },
     {
       "classes": "TTO",
-      "symbol": "Data.Map.map-fold"
+      "symbol": "data/map.map-fold"
     },
     {
       "classes": "TTT",
-      "symbol": "Data.Map.map-fold"
+      "symbol": "data/map.map-fold"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Map.map-from-pairs"
+      "symbol": "data/map.map-from-pairs"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Map.map-insert"
+      "symbol": "data/map.map-insert"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Map.map-is-empty"
+      "symbol": "data/map.map-is-empty"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Map.map-keys"
+      "symbol": "data/map.map-keys"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Map.map-lookup"
+      "symbol": "data/map.map-lookup"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Map.map-lookup"
+      "symbol": "data/map.map-lookup"
     },
     {
       "classes": "TTT",
-      "symbol": "Data.Map.map-map"
+      "symbol": "data/map.map-map"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Map.map-size"
+      "symbol": "data/map.map-size"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Map.map-to-list"
+      "symbol": "data/map.map-to-list"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Map.map-union"
+      "symbol": "data/map.map-union"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Map.map-union-with"
+      "symbol": "data/map.map-union-with"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Map.map-values"
+      "symbol": "data/map.map-values"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.Sub_Nat.-"
+      "symbol": "data/nat.Sub_Nat.-"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.nat-cmp"
+      "symbol": "data/nat.nat-cmp"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.nat-div"
+      "symbol": "data/nat.nat-div"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.nat-from-int"
+      "symbol": "data/nat.nat-from-int"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.nat-rem"
+      "symbol": "data/nat.nat-rem"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.nat-to-i64"
+      "symbol": "data/nat.nat-to-i64"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.nat-to-int"
+      "symbol": "data/nat.nat-to-int"
     },
     {
       "classes": "O",
-      "symbol": "Data.NonEmpty.non-empty"
+      "symbol": "data/non-empty.non-empty"
     },
     {
       "classes": "T",
-      "symbol": "Data.NonEmpty.non-empty"
+      "symbol": "data/non-empty.non-empty"
     },
     {
       "classes": "T",
-      "symbol": "Data.Option.cat-options"
+      "symbol": "data/option.cat-options"
     },
     {
       "classes": "T",
-      "symbol": "Data.Option.from-option"
+      "symbol": "data/option.from-option"
     },
     {
       "classes": "O",
-      "symbol": "Data.Option.is-none"
+      "symbol": "data/option.is-none"
     },
     {
       "classes": "R",
-      "symbol": "Data.Option.is-none"
+      "symbol": "data/option.is-none"
     },
     {
       "classes": "T",
-      "symbol": "Data.Option.is-none"
+      "symbol": "data/option.is-none"
     },
     {
       "classes": "O",
-      "symbol": "Data.Option.is-some"
+      "symbol": "data/option.is-some"
     },
     {
       "classes": "R",
-      "symbol": "Data.Option.is-some"
+      "symbol": "data/option.is-some"
     },
     {
       "classes": "T",
-      "symbol": "Data.Option.is-some"
+      "symbol": "data/option.is-some"
     },
     {
       "classes": "T",
-      "symbol": "Data.Option.list-to-option"
+      "symbol": "data/option.list-to-option"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Option.map-option"
+      "symbol": "data/option.map-option"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Option.map-option"
+      "symbol": "data/option.map-option"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Option.maybe"
+      "symbol": "data/option.maybe"
     },
     {
       "classes": "T",
-      "symbol": "Data.Option.option-to-list"
+      "symbol": "data/option.option-to-list"
     },
     {
       "classes": "T",
-      "symbol": "Data.Option.or-else"
+      "symbol": "data/option.or-else"
     },
     {
       "classes": "OOO",
-      "symbol": "Data.Producer.prod-fold"
+      "symbol": "data/producer.prod-fold"
     },
     {
       "classes": "OOR",
-      "symbol": "Data.Producer.prod-fold"
+      "symbol": "data/producer.prod-fold"
     },
     {
       "classes": "TTT",
-      "symbol": "Data.Producer.prod-fold"
+      "symbol": "data/producer.prod-fold"
     },
     {
       "classes": "TTT",
-      "symbol": "Data.Producer.prod-map"
+      "symbol": "data/producer.prod-map"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Producer.prod-take"
+      "symbol": "data/producer.prod-take"
     },
     {
       "classes": "TTT",
-      "symbol": "Data.Result.either"
+      "symbol": "data/result.either"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Result.errors"
+      "symbol": "data/result.errors"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Result.from-result"
+      "symbol": "data/result.from-result"
     },
     {
       "classes": "RT",
-      "symbol": "Data.Result.from-result"
+      "symbol": "data/result.from-result"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Result.from-result"
+      "symbol": "data/result.from-result"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Result.is-err"
+      "symbol": "data/result.is-err"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Result.is-err"
+      "symbol": "data/result.is-err"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Result.is-ok"
+      "symbol": "data/result.is-ok"
     },
     {
       "classes": "OOT",
-      "symbol": "Data.Result.map-err"
+      "symbol": "data/result.map-err"
     },
     {
       "classes": "ORO",
-      "symbol": "Data.Result.map-err"
+      "symbol": "data/result.map-err"
     },
     {
       "classes": "RRO",
-      "symbol": "Data.Result.map-err"
+      "symbol": "data/result.map-err"
     },
     {
       "classes": "TTT",
-      "symbol": "Data.Result.map-err"
+      "symbol": "data/result.map-err"
     },
     {
       "classes": "OOO",
-      "symbol": "Data.Result.map-result"
+      "symbol": "data/result.map-result"
     },
     {
       "classes": "ROO",
-      "symbol": "Data.Result.map-result"
+      "symbol": "data/result.map-result"
     },
     {
       "classes": "TTT",
-      "symbol": "Data.Result.map-result"
+      "symbol": "data/result.map-result"
     },
     {
       "classes": "OO",
-      "symbol": "Data.Result.option-to-result"
+      "symbol": "data/result.option-to-result"
     },
     {
       "classes": "RO",
-      "symbol": "Data.Result.option-to-result"
+      "symbol": "data/result.option-to-result"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Result.option-to-result"
+      "symbol": "data/result.option-to-result"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Result.partition-results"
+      "symbol": "data/result.partition-results"
     },
     {
       "classes": "OT",
-      "symbol": "Data.Result.result-to-option"
+      "symbol": "data/result.result-to-option"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Result.result-to-option"
+      "symbol": "data/result.result-to-option"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Result.results"
+      "symbol": "data/result.results"
     },
     {
       "classes": "T",
-      "symbol": "Data.Set.set-delete"
+      "symbol": "data/set.set-delete"
     },
     {
       "classes": "T",
-      "symbol": "Data.Set.set-difference"
+      "symbol": "data/set.set-difference"
     },
     {
       "classes": "T",
-      "symbol": "Data.Set.set-empty"
+      "symbol": "data/set.set-empty"
     },
     {
       "classes": "T",
-      "symbol": "Data.Set.set-filter"
+      "symbol": "data/set.set-filter"
     },
     {
       "classes": "TO",
-      "symbol": "Data.Set.set-fold"
+      "symbol": "data/set.set-fold"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Set.set-fold"
+      "symbol": "data/set.set-fold"
     },
     {
       "classes": "T",
-      "symbol": "Data.Set.set-from-list"
+      "symbol": "data/set.set-from-list"
     },
     {
       "classes": "T",
-      "symbol": "Data.Set.set-intersection"
+      "symbol": "data/set.set-intersection"
     },
     {
       "classes": "T",
-      "symbol": "Data.Set.set-is-empty"
+      "symbol": "data/set.set-is-empty"
     },
     {
       "classes": "TT",
-      "symbol": "Data.Set.set-map"
+      "symbol": "data/set.set-map"
     },
     {
       "classes": "T",
-      "symbol": "Data.Set.set-member"
+      "symbol": "data/set.set-member"
     },
     {
       "classes": "T",
-      "symbol": "Data.Set.set-size"
+      "symbol": "data/set.set-size"
     },
     {
       "classes": "T",
-      "symbol": "Data.Set.set-subset"
+      "symbol": "data/set.set-subset"
     },
     {
       "classes": "T",
-      "symbol": "Data.Set.set-to-list"
+      "symbol": "data/set.set-to-list"
     },
     {
       "classes": "T",
-      "symbol": "Data.Set.set-union"
+      "symbol": "data/set.set-union"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-capacity"
+      "symbol": "effect/channel.channel-capacity"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-capacity"
+      "symbol": "effect/channel.channel-capacity"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-capacity"
+      "symbol": "effect/channel.channel-capacity"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-close"
+      "symbol": "effect/channel.channel-close"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-close"
+      "symbol": "effect/channel.channel-close"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-close"
+      "symbol": "effect/channel.channel-close"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-drain"
+      "symbol": "effect/channel.channel-drain"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-drain"
+      "symbol": "effect/channel.channel-drain"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-drain"
+      "symbol": "effect/channel.channel-drain"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-is-closed"
+      "symbol": "effect/channel.channel-is-closed"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-is-closed"
+      "symbol": "effect/channel.channel-is-closed"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-is-closed"
+      "symbol": "effect/channel.channel-is-closed"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-is-empty"
+      "symbol": "effect/channel.channel-is-empty"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-is-empty"
+      "symbol": "effect/channel.channel-is-empty"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-is-empty"
+      "symbol": "effect/channel.channel-is-empty"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-is-full"
+      "symbol": "effect/channel.channel-is-full"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-is-full"
+      "symbol": "effect/channel.channel-is-full"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-is-full"
+      "symbol": "effect/channel.channel-is-full"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-len"
+      "symbol": "effect/channel.channel-len"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-len"
+      "symbol": "effect/channel.channel-len"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-len"
+      "symbol": "effect/channel.channel-len"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-new"
+      "symbol": "effect/channel.channel-new"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-new"
+      "symbol": "effect/channel.channel-new"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-new"
+      "symbol": "effect/channel.channel-new"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-pair"
+      "symbol": "effect/channel.channel-pair"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-pair"
+      "symbol": "effect/channel.channel-pair"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-pair"
+      "symbol": "effect/channel.channel-pair"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-recv"
+      "symbol": "effect/channel.channel-recv"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-recv"
+      "symbol": "effect/channel.channel-recv"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-recv"
+      "symbol": "effect/channel.channel-recv"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-recv-all"
+      "symbol": "effect/channel.channel-recv-all"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-recv-all"
+      "symbol": "effect/channel.channel-recv-all"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-recv-all"
+      "symbol": "effect/channel.channel-recv-all"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-recv-or-cancel"
+      "symbol": "effect/channel.channel-recv-or-cancel"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-recv-or-cancel"
+      "symbol": "effect/channel.channel-recv-or-cancel"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-recv-or-cancel"
+      "symbol": "effect/channel.channel-recv-or-cancel"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-recv-timeout"
+      "symbol": "effect/channel.channel-recv-timeout"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-recv-timeout"
+      "symbol": "effect/channel.channel-recv-timeout"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-recv-timeout"
+      "symbol": "effect/channel.channel-recv-timeout"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-send"
+      "symbol": "effect/channel.channel-send"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-send"
+      "symbol": "effect/channel.channel-send"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-send"
+      "symbol": "effect/channel.channel-send"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-send-or-cancel"
+      "symbol": "effect/channel.channel-send-or-cancel"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-send-or-cancel"
+      "symbol": "effect/channel.channel-send-or-cancel"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-send-or-cancel"
+      "symbol": "effect/channel.channel-send-or-cancel"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-send-timeout"
+      "symbol": "effect/channel.channel-send-timeout"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-send-timeout"
+      "symbol": "effect/channel.channel-send-timeout"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-send-timeout"
+      "symbol": "effect/channel.channel-send-timeout"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-split"
+      "symbol": "effect/channel.channel-split"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-split"
+      "symbol": "effect/channel.channel-split"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-split"
+      "symbol": "effect/channel.channel-split"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-try-recv"
+      "symbol": "effect/channel.channel-try-recv"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-try-recv"
+      "symbol": "effect/channel.channel-try-recv"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-try-recv"
+      "symbol": "effect/channel.channel-try-recv"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.channel-try-send"
+      "symbol": "effect/channel.channel-try-send"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.channel-try-send"
+      "symbol": "effect/channel.channel-try-send"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.channel-try-send"
+      "symbol": "effect/channel.channel-try-send"
     },
     {
       "classes": "OOO",
-      "symbol": "Effect.Channel.concurrently-or-cancel"
+      "symbol": "effect/channel.concurrently-or-cancel"
     },
     {
       "classes": "OOT",
-      "symbol": "Effect.Channel.concurrently-or-cancel"
+      "symbol": "effect/channel.concurrently-or-cancel"
     },
     {
       "classes": "OTO",
-      "symbol": "Effect.Channel.concurrently-or-cancel"
+      "symbol": "effect/channel.concurrently-or-cancel"
     },
     {
       "classes": "OTT",
-      "symbol": "Effect.Channel.concurrently-or-cancel"
+      "symbol": "effect/channel.concurrently-or-cancel"
     },
     {
       "classes": "RRR",
-      "symbol": "Effect.Channel.concurrently-or-cancel"
+      "symbol": "effect/channel.concurrently-or-cancel"
     },
     {
       "classes": "TOO",
-      "symbol": "Effect.Channel.concurrently-or-cancel"
+      "symbol": "effect/channel.concurrently-or-cancel"
     },
     {
       "classes": "TOT",
-      "symbol": "Effect.Channel.concurrently-or-cancel"
+      "symbol": "effect/channel.concurrently-or-cancel"
     },
     {
       "classes": "TTO",
-      "symbol": "Effect.Channel.concurrently-or-cancel"
+      "symbol": "effect/channel.concurrently-or-cancel"
     },
     {
       "classes": "TTT",
-      "symbol": "Effect.Channel.concurrently-or-cancel"
+      "symbol": "effect/channel.concurrently-or-cancel"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.race"
+      "symbol": "effect/channel.race"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.race"
+      "symbol": "effect/channel.race"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.race"
+      "symbol": "effect/channel.race"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.race"
+      "symbol": "effect/channel.race"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.race"
+      "symbol": "effect/channel.race"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.race"
+      "symbol": "effect/channel.race"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.race"
+      "symbol": "effect/channel.race"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.race"
+      "symbol": "effect/channel.race"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.race"
+      "symbol": "effect/channel.race"
     },
     {
       "classes": "OOO",
-      "symbol": "Effect.Channel.race-first"
+      "symbol": "effect/channel.race-first"
     },
     {
       "classes": "OOT",
-      "symbol": "Effect.Channel.race-first"
+      "symbol": "effect/channel.race-first"
     },
     {
       "classes": "OTO",
-      "symbol": "Effect.Channel.race-first"
+      "symbol": "effect/channel.race-first"
     },
     {
       "classes": "OTT",
-      "symbol": "Effect.Channel.race-first"
+      "symbol": "effect/channel.race-first"
     },
     {
       "classes": "RRR",
-      "symbol": "Effect.Channel.race-first"
+      "symbol": "effect/channel.race-first"
     },
     {
       "classes": "TOO",
-      "symbol": "Effect.Channel.race-first"
+      "symbol": "effect/channel.race-first"
     },
     {
       "classes": "TOT",
-      "symbol": "Effect.Channel.race-first"
+      "symbol": "effect/channel.race-first"
     },
     {
       "classes": "TTO",
-      "symbol": "Effect.Channel.race-first"
+      "symbol": "effect/channel.race-first"
     },
     {
       "classes": "TTT",
-      "symbol": "Effect.Channel.race-first"
+      "symbol": "effect/channel.race-first"
     },
     {
       "classes": "OOO",
-      "symbol": "Effect.Channel.race-ok"
+      "symbol": "effect/channel.race-ok"
     },
     {
       "classes": "OOT",
-      "symbol": "Effect.Channel.race-ok"
+      "symbol": "effect/channel.race-ok"
     },
     {
       "classes": "OTO",
-      "symbol": "Effect.Channel.race-ok"
+      "symbol": "effect/channel.race-ok"
     },
     {
       "classes": "OTT",
-      "symbol": "Effect.Channel.race-ok"
+      "symbol": "effect/channel.race-ok"
     },
     {
       "classes": "RRR",
-      "symbol": "Effect.Channel.race-ok"
+      "symbol": "effect/channel.race-ok"
     },
     {
       "classes": "TOO",
-      "symbol": "Effect.Channel.race-ok"
+      "symbol": "effect/channel.race-ok"
     },
     {
       "classes": "TOT",
-      "symbol": "Effect.Channel.race-ok"
+      "symbol": "effect/channel.race-ok"
     },
     {
       "classes": "TTO",
-      "symbol": "Effect.Channel.race-ok"
+      "symbol": "effect/channel.race-ok"
     },
     {
       "classes": "TTT",
-      "symbol": "Effect.Channel.race-ok"
+      "symbol": "effect/channel.race-ok"
     },
     {
       "classes": "OOOO",
-      "symbol": "Effect.Channel.race-ok3"
+      "symbol": "effect/channel.race-ok3"
     },
     {
       "classes": "TOOO",
-      "symbol": "Effect.Channel.race-ok3"
+      "symbol": "effect/channel.race-ok3"
     },
     {
       "classes": "TTOO",
-      "symbol": "Effect.Channel.race-ok3"
+      "symbol": "effect/channel.race-ok3"
     },
     {
       "classes": "TTTO",
-      "symbol": "Effect.Channel.race-ok3"
+      "symbol": "effect/channel.race-ok3"
     },
     {
       "classes": "TTTT",
-      "symbol": "Effect.Channel.race-ok3"
+      "symbol": "effect/channel.race-ok3"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.race-timeout"
+      "symbol": "effect/channel.race-timeout"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.race-timeout"
+      "symbol": "effect/channel.race-timeout"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.race-timeout"
+      "symbol": "effect/channel.race-timeout"
     },
     {
       "classes": "OOO",
-      "symbol": "Effect.Channel.race3"
+      "symbol": "effect/channel.race3"
     },
     {
       "classes": "OOT",
-      "symbol": "Effect.Channel.race3"
+      "symbol": "effect/channel.race3"
     },
     {
       "classes": "OTO",
-      "symbol": "Effect.Channel.race3"
+      "symbol": "effect/channel.race3"
     },
     {
       "classes": "OTT",
-      "symbol": "Effect.Channel.race3"
+      "symbol": "effect/channel.race3"
     },
     {
       "classes": "RRR",
-      "symbol": "Effect.Channel.race3"
+      "symbol": "effect/channel.race3"
     },
     {
       "classes": "TOO",
-      "symbol": "Effect.Channel.race3"
+      "symbol": "effect/channel.race3"
     },
     {
       "classes": "TOT",
-      "symbol": "Effect.Channel.race3"
+      "symbol": "effect/channel.race3"
     },
     {
       "classes": "TTO",
-      "symbol": "Effect.Channel.race3"
+      "symbol": "effect/channel.race3"
     },
     {
       "classes": "TTT",
-      "symbol": "Effect.Channel.race3"
+      "symbol": "effect/channel.race3"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.receiver-capacity"
+      "symbol": "effect/channel.receiver-capacity"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.receiver-capacity"
+      "symbol": "effect/channel.receiver-capacity"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.receiver-capacity"
+      "symbol": "effect/channel.receiver-capacity"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.receiver-is-closed"
+      "symbol": "effect/channel.receiver-is-closed"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.receiver-is-closed"
+      "symbol": "effect/channel.receiver-is-closed"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.receiver-is-closed"
+      "symbol": "effect/channel.receiver-is-closed"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.receiver-recv"
+      "symbol": "effect/channel.receiver-recv"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.receiver-recv"
+      "symbol": "effect/channel.receiver-recv"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.receiver-recv"
+      "symbol": "effect/channel.receiver-recv"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.receiver-recv-or-cancel"
+      "symbol": "effect/channel.receiver-recv-or-cancel"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.receiver-recv-or-cancel"
+      "symbol": "effect/channel.receiver-recv-or-cancel"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.receiver-recv-or-cancel"
+      "symbol": "effect/channel.receiver-recv-or-cancel"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.receiver-recv-timeout"
+      "symbol": "effect/channel.receiver-recv-timeout"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.receiver-recv-timeout"
+      "symbol": "effect/channel.receiver-recv-timeout"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.receiver-recv-timeout"
+      "symbol": "effect/channel.receiver-recv-timeout"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.receiver-try-recv"
+      "symbol": "effect/channel.receiver-try-recv"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.receiver-try-recv"
+      "symbol": "effect/channel.receiver-try-recv"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.receiver-try-recv"
+      "symbol": "effect/channel.receiver-try-recv"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.select-recv-any"
+      "symbol": "effect/channel.select-recv-any"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.select-recv-any"
+      "symbol": "effect/channel.select-recv-any"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.select-recv-any"
+      "symbol": "effect/channel.select-recv-any"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.select-recv-any-or-cancel"
+      "symbol": "effect/channel.select-recv-any-or-cancel"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.select-recv-any-or-cancel"
+      "symbol": "effect/channel.select-recv-any-or-cancel"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.select-recv-any-or-cancel"
+      "symbol": "effect/channel.select-recv-any-or-cancel"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.select-recv-any-timeout"
+      "symbol": "effect/channel.select-recv-any-timeout"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.select-recv-any-timeout"
+      "symbol": "effect/channel.select-recv-any-timeout"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.select-recv-any-timeout"
+      "symbol": "effect/channel.select-recv-any-timeout"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.select-recv2"
+      "symbol": "effect/channel.select-recv2"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.select-recv2"
+      "symbol": "effect/channel.select-recv2"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.select-recv2"
+      "symbol": "effect/channel.select-recv2"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.select-recv2"
+      "symbol": "effect/channel.select-recv2"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.select-recv2"
+      "symbol": "effect/channel.select-recv2"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.select-recv2"
+      "symbol": "effect/channel.select-recv2"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.select-recv2"
+      "symbol": "effect/channel.select-recv2"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.select-recv2"
+      "symbol": "effect/channel.select-recv2"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.select-recv2"
+      "symbol": "effect/channel.select-recv2"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.select-recv2-or-cancel"
+      "symbol": "effect/channel.select-recv2-or-cancel"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.select-recv2-or-cancel"
+      "symbol": "effect/channel.select-recv2-or-cancel"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.select-recv2-or-cancel"
+      "symbol": "effect/channel.select-recv2-or-cancel"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.select-recv2-or-cancel"
+      "symbol": "effect/channel.select-recv2-or-cancel"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.select-recv2-or-cancel"
+      "symbol": "effect/channel.select-recv2-or-cancel"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.select-recv2-or-cancel"
+      "symbol": "effect/channel.select-recv2-or-cancel"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.select-recv2-or-cancel"
+      "symbol": "effect/channel.select-recv2-or-cancel"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.select-recv2-or-cancel"
+      "symbol": "effect/channel.select-recv2-or-cancel"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.select-recv2-or-cancel"
+      "symbol": "effect/channel.select-recv2-or-cancel"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.select-recv2-timeout"
+      "symbol": "effect/channel.select-recv2-timeout"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.select-recv2-timeout"
+      "symbol": "effect/channel.select-recv2-timeout"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.select-recv2-timeout"
+      "symbol": "effect/channel.select-recv2-timeout"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.select-recv2-timeout"
+      "symbol": "effect/channel.select-recv2-timeout"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.select-recv2-timeout"
+      "symbol": "effect/channel.select-recv2-timeout"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.select-recv2-timeout"
+      "symbol": "effect/channel.select-recv2-timeout"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.select-recv2-timeout"
+      "symbol": "effect/channel.select-recv2-timeout"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.select-recv2-timeout"
+      "symbol": "effect/channel.select-recv2-timeout"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.select-recv2-timeout"
+      "symbol": "effect/channel.select-recv2-timeout"
     },
     {
       "classes": "OOO",
-      "symbol": "Effect.Channel.select-recv3"
+      "symbol": "effect/channel.select-recv3"
     },
     {
       "classes": "OOT",
-      "symbol": "Effect.Channel.select-recv3"
+      "symbol": "effect/channel.select-recv3"
     },
     {
       "classes": "OTO",
-      "symbol": "Effect.Channel.select-recv3"
+      "symbol": "effect/channel.select-recv3"
     },
     {
       "classes": "OTT",
-      "symbol": "Effect.Channel.select-recv3"
+      "symbol": "effect/channel.select-recv3"
     },
     {
       "classes": "RRR",
-      "symbol": "Effect.Channel.select-recv3"
+      "symbol": "effect/channel.select-recv3"
     },
     {
       "classes": "TOO",
-      "symbol": "Effect.Channel.select-recv3"
+      "symbol": "effect/channel.select-recv3"
     },
     {
       "classes": "TOT",
-      "symbol": "Effect.Channel.select-recv3"
+      "symbol": "effect/channel.select-recv3"
     },
     {
       "classes": "TTO",
-      "symbol": "Effect.Channel.select-recv3"
+      "symbol": "effect/channel.select-recv3"
     },
     {
       "classes": "TTT",
-      "symbol": "Effect.Channel.select-recv3"
+      "symbol": "effect/channel.select-recv3"
     },
     {
       "classes": "OOO",
-      "symbol": "Effect.Channel.select-recv3-or-cancel"
+      "symbol": "effect/channel.select-recv3-or-cancel"
     },
     {
       "classes": "OOT",
-      "symbol": "Effect.Channel.select-recv3-or-cancel"
+      "symbol": "effect/channel.select-recv3-or-cancel"
     },
     {
       "classes": "OTO",
-      "symbol": "Effect.Channel.select-recv3-or-cancel"
+      "symbol": "effect/channel.select-recv3-or-cancel"
     },
     {
       "classes": "OTT",
-      "symbol": "Effect.Channel.select-recv3-or-cancel"
+      "symbol": "effect/channel.select-recv3-or-cancel"
     },
     {
       "classes": "RRR",
-      "symbol": "Effect.Channel.select-recv3-or-cancel"
+      "symbol": "effect/channel.select-recv3-or-cancel"
     },
     {
       "classes": "TOO",
-      "symbol": "Effect.Channel.select-recv3-or-cancel"
+      "symbol": "effect/channel.select-recv3-or-cancel"
     },
     {
       "classes": "TOT",
-      "symbol": "Effect.Channel.select-recv3-or-cancel"
+      "symbol": "effect/channel.select-recv3-or-cancel"
     },
     {
       "classes": "TTO",
-      "symbol": "Effect.Channel.select-recv3-or-cancel"
+      "symbol": "effect/channel.select-recv3-or-cancel"
     },
     {
       "classes": "TTT",
-      "symbol": "Effect.Channel.select-recv3-or-cancel"
+      "symbol": "effect/channel.select-recv3-or-cancel"
     },
     {
       "classes": "OOO",
-      "symbol": "Effect.Channel.select-recv3-timeout"
+      "symbol": "effect/channel.select-recv3-timeout"
     },
     {
       "classes": "OOT",
-      "symbol": "Effect.Channel.select-recv3-timeout"
+      "symbol": "effect/channel.select-recv3-timeout"
     },
     {
       "classes": "OTO",
-      "symbol": "Effect.Channel.select-recv3-timeout"
+      "symbol": "effect/channel.select-recv3-timeout"
     },
     {
       "classes": "OTT",
-      "symbol": "Effect.Channel.select-recv3-timeout"
+      "symbol": "effect/channel.select-recv3-timeout"
     },
     {
       "classes": "RRR",
-      "symbol": "Effect.Channel.select-recv3-timeout"
+      "symbol": "effect/channel.select-recv3-timeout"
     },
     {
       "classes": "TOO",
-      "symbol": "Effect.Channel.select-recv3-timeout"
+      "symbol": "effect/channel.select-recv3-timeout"
     },
     {
       "classes": "TOT",
-      "symbol": "Effect.Channel.select-recv3-timeout"
+      "symbol": "effect/channel.select-recv3-timeout"
     },
     {
       "classes": "TTO",
-      "symbol": "Effect.Channel.select-recv3-timeout"
+      "symbol": "effect/channel.select-recv3-timeout"
     },
     {
       "classes": "TTT",
-      "symbol": "Effect.Channel.select-recv3-timeout"
+      "symbol": "effect/channel.select-recv3-timeout"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.select-send-recv"
+      "symbol": "effect/channel.select-send-recv"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.select-send-recv"
+      "symbol": "effect/channel.select-send-recv"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.select-send-recv"
+      "symbol": "effect/channel.select-send-recv"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.select-send-recv"
+      "symbol": "effect/channel.select-send-recv"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.select-send-recv"
+      "symbol": "effect/channel.select-send-recv"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.select-send-recv"
+      "symbol": "effect/channel.select-send-recv"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.select-send-recv"
+      "symbol": "effect/channel.select-send-recv"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.select-send-recv"
+      "symbol": "effect/channel.select-send-recv"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.select-send-recv"
+      "symbol": "effect/channel.select-send-recv"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+      "symbol": "effect/channel.select-send-recv-or-cancel"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+      "symbol": "effect/channel.select-send-recv-or-cancel"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+      "symbol": "effect/channel.select-send-recv-or-cancel"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+      "symbol": "effect/channel.select-send-recv-or-cancel"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+      "symbol": "effect/channel.select-send-recv-or-cancel"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+      "symbol": "effect/channel.select-send-recv-or-cancel"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+      "symbol": "effect/channel.select-send-recv-or-cancel"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+      "symbol": "effect/channel.select-send-recv-or-cancel"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.select-send-recv-or-cancel"
+      "symbol": "effect/channel.select-send-recv-or-cancel"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.select-send-recv-timeout"
+      "symbol": "effect/channel.select-send-recv-timeout"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.select-send-recv-timeout"
+      "symbol": "effect/channel.select-send-recv-timeout"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.select-send-recv-timeout"
+      "symbol": "effect/channel.select-send-recv-timeout"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.select-send-recv-timeout"
+      "symbol": "effect/channel.select-send-recv-timeout"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.select-send-recv-timeout"
+      "symbol": "effect/channel.select-send-recv-timeout"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.select-send-recv-timeout"
+      "symbol": "effect/channel.select-send-recv-timeout"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.select-send-recv-timeout"
+      "symbol": "effect/channel.select-send-recv-timeout"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.select-send-recv-timeout"
+      "symbol": "effect/channel.select-send-recv-timeout"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.select-send-recv-timeout"
+      "symbol": "effect/channel.select-send-recv-timeout"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.select-send2"
+      "symbol": "effect/channel.select-send2"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.select-send2"
+      "symbol": "effect/channel.select-send2"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.select-send2"
+      "symbol": "effect/channel.select-send2"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.select-send2"
+      "symbol": "effect/channel.select-send2"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.select-send2"
+      "symbol": "effect/channel.select-send2"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.select-send2"
+      "symbol": "effect/channel.select-send2"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.select-send2"
+      "symbol": "effect/channel.select-send2"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.select-send2"
+      "symbol": "effect/channel.select-send2"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.select-send2"
+      "symbol": "effect/channel.select-send2"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.select-send2-or-cancel"
+      "symbol": "effect/channel.select-send2-or-cancel"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.select-send2-or-cancel"
+      "symbol": "effect/channel.select-send2-or-cancel"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.select-send2-or-cancel"
+      "symbol": "effect/channel.select-send2-or-cancel"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.select-send2-or-cancel"
+      "symbol": "effect/channel.select-send2-or-cancel"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.select-send2-or-cancel"
+      "symbol": "effect/channel.select-send2-or-cancel"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.select-send2-or-cancel"
+      "symbol": "effect/channel.select-send2-or-cancel"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.select-send2-or-cancel"
+      "symbol": "effect/channel.select-send2-or-cancel"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.select-send2-or-cancel"
+      "symbol": "effect/channel.select-send2-or-cancel"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.select-send2-or-cancel"
+      "symbol": "effect/channel.select-send2-or-cancel"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.select-send2-timeout"
+      "symbol": "effect/channel.select-send2-timeout"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.select-send2-timeout"
+      "symbol": "effect/channel.select-send2-timeout"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.select-send2-timeout"
+      "symbol": "effect/channel.select-send2-timeout"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.select-send2-timeout"
+      "symbol": "effect/channel.select-send2-timeout"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.select-send2-timeout"
+      "symbol": "effect/channel.select-send2-timeout"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.select-send2-timeout"
+      "symbol": "effect/channel.select-send2-timeout"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.select-send2-timeout"
+      "symbol": "effect/channel.select-send2-timeout"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.select-send2-timeout"
+      "symbol": "effect/channel.select-send2-timeout"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.select-send2-timeout"
+      "symbol": "effect/channel.select-send2-timeout"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.sender-capacity"
+      "symbol": "effect/channel.sender-capacity"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.sender-capacity"
+      "symbol": "effect/channel.sender-capacity"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.sender-capacity"
+      "symbol": "effect/channel.sender-capacity"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.sender-close"
+      "symbol": "effect/channel.sender-close"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.sender-close"
+      "symbol": "effect/channel.sender-close"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.sender-close"
+      "symbol": "effect/channel.sender-close"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.sender-is-closed"
+      "symbol": "effect/channel.sender-is-closed"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.sender-is-closed"
+      "symbol": "effect/channel.sender-is-closed"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.sender-is-closed"
+      "symbol": "effect/channel.sender-is-closed"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.sender-send"
+      "symbol": "effect/channel.sender-send"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.sender-send"
+      "symbol": "effect/channel.sender-send"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.sender-send"
+      "symbol": "effect/channel.sender-send"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.sender-send-or-cancel"
+      "symbol": "effect/channel.sender-send-or-cancel"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.sender-send-or-cancel"
+      "symbol": "effect/channel.sender-send-or-cancel"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.sender-send-or-cancel"
+      "symbol": "effect/channel.sender-send-or-cancel"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.sender-send-timeout"
+      "symbol": "effect/channel.sender-send-timeout"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.sender-send-timeout"
+      "symbol": "effect/channel.sender-send-timeout"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.sender-send-timeout"
+      "symbol": "effect/channel.sender-send-timeout"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.sender-try-send"
+      "symbol": "effect/channel.sender-try-send"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.sender-try-send"
+      "symbol": "effect/channel.sender-try-send"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.sender-try-send"
+      "symbol": "effect/channel.sender-try-send"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Channel.try-select-recv-any"
+      "symbol": "effect/channel.try-select-recv-any"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Channel.try-select-recv-any"
+      "symbol": "effect/channel.try-select-recv-any"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Channel.try-select-recv-any"
+      "symbol": "effect/channel.try-select-recv-any"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.try-select-recv2"
+      "symbol": "effect/channel.try-select-recv2"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.try-select-recv2"
+      "symbol": "effect/channel.try-select-recv2"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.try-select-recv2"
+      "symbol": "effect/channel.try-select-recv2"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.try-select-recv2"
+      "symbol": "effect/channel.try-select-recv2"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.try-select-recv2"
+      "symbol": "effect/channel.try-select-recv2"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.try-select-recv2"
+      "symbol": "effect/channel.try-select-recv2"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.try-select-recv2"
+      "symbol": "effect/channel.try-select-recv2"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.try-select-recv2"
+      "symbol": "effect/channel.try-select-recv2"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.try-select-recv2"
+      "symbol": "effect/channel.try-select-recv2"
     },
     {
       "classes": "OOO",
-      "symbol": "Effect.Channel.try-select-recv3"
+      "symbol": "effect/channel.try-select-recv3"
     },
     {
       "classes": "OOT",
-      "symbol": "Effect.Channel.try-select-recv3"
+      "symbol": "effect/channel.try-select-recv3"
     },
     {
       "classes": "OTO",
-      "symbol": "Effect.Channel.try-select-recv3"
+      "symbol": "effect/channel.try-select-recv3"
     },
     {
       "classes": "OTT",
-      "symbol": "Effect.Channel.try-select-recv3"
+      "symbol": "effect/channel.try-select-recv3"
     },
     {
       "classes": "RRR",
-      "symbol": "Effect.Channel.try-select-recv3"
+      "symbol": "effect/channel.try-select-recv3"
     },
     {
       "classes": "TOO",
-      "symbol": "Effect.Channel.try-select-recv3"
+      "symbol": "effect/channel.try-select-recv3"
     },
     {
       "classes": "TOT",
-      "symbol": "Effect.Channel.try-select-recv3"
+      "symbol": "effect/channel.try-select-recv3"
     },
     {
       "classes": "TTO",
-      "symbol": "Effect.Channel.try-select-recv3"
+      "symbol": "effect/channel.try-select-recv3"
     },
     {
       "classes": "TTT",
-      "symbol": "Effect.Channel.try-select-recv3"
+      "symbol": "effect/channel.try-select-recv3"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.try-select-send-recv"
+      "symbol": "effect/channel.try-select-send-recv"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.try-select-send-recv"
+      "symbol": "effect/channel.try-select-send-recv"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.try-select-send-recv"
+      "symbol": "effect/channel.try-select-send-recv"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.try-select-send-recv"
+      "symbol": "effect/channel.try-select-send-recv"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.try-select-send-recv"
+      "symbol": "effect/channel.try-select-send-recv"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.try-select-send-recv"
+      "symbol": "effect/channel.try-select-send-recv"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.try-select-send-recv"
+      "symbol": "effect/channel.try-select-send-recv"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.try-select-send-recv"
+      "symbol": "effect/channel.try-select-send-recv"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.try-select-send-recv"
+      "symbol": "effect/channel.try-select-send-recv"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Channel.try-select-send2"
+      "symbol": "effect/channel.try-select-send2"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Channel.try-select-send2"
+      "symbol": "effect/channel.try-select-send2"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Channel.try-select-send2"
+      "symbol": "effect/channel.try-select-send2"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Channel.try-select-send2"
+      "symbol": "effect/channel.try-select-send2"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Channel.try-select-send2"
+      "symbol": "effect/channel.try-select-send2"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Channel.try-select-send2"
+      "symbol": "effect/channel.try-select-send2"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Channel.try-select-send2"
+      "symbol": "effect/channel.try-select-send2"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Channel.try-select-send2"
+      "symbol": "effect/channel.try-select-send2"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Channel.try-select-send2"
+      "symbol": "effect/channel.try-select-send2"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Clock.timeout"
+      "symbol": "effect/clock.timeout"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Concurrent.Atomic.atomic-update"
+      "symbol": "effect/concurrent/atomic.atomic-update"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Concurrent.MVar.mvar-new"
+      "symbol": "effect/concurrent/mvar.mvar-new"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Concurrent.MVar.mvar-new-empty"
+      "symbol": "effect/concurrent/mvar.mvar-new-empty"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Concurrent.MVar.mvar-new-empty"
+      "symbol": "effect/concurrent/mvar.mvar-new-empty"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Concurrent.MVar.mvar-put"
+      "symbol": "effect/concurrent/mvar.mvar-put"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Concurrent.MVar.mvar-put"
+      "symbol": "effect/concurrent/mvar.mvar-put"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Concurrent.MVar.mvar-read"
+      "symbol": "effect/concurrent/mvar.mvar-read"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Concurrent.MVar.mvar-swap"
+      "symbol": "effect/concurrent/mvar.mvar-swap"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Concurrent.MVar.mvar-take"
+      "symbol": "effect/concurrent/mvar.mvar-take"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Concurrent.MVar.mvar-take"
+      "symbol": "effect/concurrent/mvar.mvar-take"
     },
     {
       "classes": "RRR",
-      "symbol": "Effect.Concurrent.par-both-scope"
+      "symbol": "effect/concurrent.par-both-scope"
     },
     {
       "classes": "OO",
-      "symbol": "Effect.Concurrent.par-map-scope"
+      "symbol": "effect/concurrent.par-map-scope"
     },
     {
       "classes": "TO",
-      "symbol": "Effect.Concurrent.par-map-scope"
+      "symbol": "effect/concurrent.par-map-scope"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Det.det-par-both"
+      "symbol": "effect/det.det-par-both"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Det.det-par-both"
+      "symbol": "effect/det.det-par-both"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Det.det-par-both"
+      "symbol": "effect/det.det-par-both"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TBQueue.tbqueue-is-empty"
+      "symbol": "effect/stm/tbqueue.tbqueue-is-empty"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TBQueue.tbqueue-length"
+      "symbol": "effect/stm/tbqueue.tbqueue-length"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TBQueue.tbqueue-new-io"
+      "symbol": "effect/stm/tbqueue.tbqueue-new-io"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TBQueue.tbqueue-read"
+      "symbol": "effect/stm/tbqueue.tbqueue-read"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TBQueue.tbqueue-write"
+      "symbol": "effect/stm/tbqueue.tbqueue-write"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TMVar.tmvar-new-empty-io"
+      "symbol": "effect/stm/tmvar.tmvar-new-empty-io"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TMVar.tmvar-put"
+      "symbol": "effect/stm/tmvar.tmvar-put"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TMVar.tmvar-take"
+      "symbol": "effect/stm/tmvar.tmvar-take"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Stm.TMap.tmap-await-key"
+      "symbol": "effect/stm/tmap.tmap-await-key"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Stm.TMap.tmap-insert"
+      "symbol": "effect/stm/tmap.tmap-insert"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Stm.TMap.tmap-insert"
+      "symbol": "effect/stm/tmap.tmap-insert"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Stm.TMap.tmap-lookup"
+      "symbol": "effect/stm/tmap.tmap-lookup"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Stm.TMap.tmap-modify"
+      "symbol": "effect/stm/tmap.tmap-modify"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Stm.TMap.tmap-new-io"
+      "symbol": "effect/stm/tmap.tmap-new-io"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Stm.TMap.tmap-new-io"
+      "symbol": "effect/stm/tmap.tmap-new-io"
     },
     {
       "classes": "OT",
-      "symbol": "Effect.Stm.TMap.tmap-size"
+      "symbol": "effect/stm/tmap.tmap-size"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Stm.TMap.tmap-size"
+      "symbol": "effect/stm/tmap.tmap-size"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TQueue.tqueue-flush"
+      "symbol": "effect/stm/tqueue.tqueue-flush"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TQueue.tqueue-is-empty"
+      "symbol": "effect/stm/tqueue.tqueue-is-empty"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TQueue.tqueue-new-io"
+      "symbol": "effect/stm/tqueue.tqueue-new-io"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TQueue.tqueue-peek"
+      "symbol": "effect/stm/tqueue.tqueue-peek"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TQueue.tqueue-read"
+      "symbol": "effect/stm/tqueue.tqueue-read"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TQueue.tqueue-unget"
+      "symbol": "effect/stm/tqueue.tqueue-unget"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.TQueue.tqueue-write"
+      "symbol": "effect/stm/tqueue.tqueue-write"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Stm.atomically"
+      "symbol": "effect/stm.atomically"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Stm.atomically"
+      "symbol": "effect/stm.atomically"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.atomically"
+      "symbol": "effect/stm.atomically"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Stm.atomically-or-cancel"
+      "symbol": "effect/stm.atomically-or-cancel"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.atomically-or-cancel"
+      "symbol": "effect/stm.atomically-or-cancel"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.or-else"
+      "symbol": "effect/stm.or-else"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.retry"
+      "symbol": "effect/stm.retry"
     },
     {
       "classes": "OR",
-      "symbol": "Effect.Stm.stm-bind"
+      "symbol": "effect/stm.stm-bind"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Stm.stm-bind"
+      "symbol": "effect/stm.stm-bind"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Stm.stm-bind"
+      "symbol": "effect/stm.stm-bind"
     },
     {
       "classes": "RT",
-      "symbol": "Effect.Stm.stm-bind"
+      "symbol": "effect/stm.stm-bind"
     },
     {
       "classes": "TR",
-      "symbol": "Effect.Stm.stm-bind"
+      "symbol": "effect/stm.stm-bind"
     },
     {
       "classes": "RR",
-      "symbol": "Effect.Stm.stm-map"
+      "symbol": "effect/stm.stm-map"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Stm.stm-map"
+      "symbol": "effect/stm.stm-map"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Stm.stm-pure"
+      "symbol": "effect/stm.stm-pure"
     },
     {
       "classes": "RO",
-      "symbol": "Effect.Stm.stm-then"
+      "symbol": "effect/stm.stm-then"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Stm.tvar-modify"
+      "symbol": "effect/stm.tvar-modify"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.tvar-modify"
+      "symbol": "effect/stm.tvar-modify"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Stm.tvar-new"
+      "symbol": "effect/stm.tvar-new"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Stm.tvar-new-io"
+      "symbol": "effect/stm.tvar-new-io"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Stm.tvar-new-io"
+      "symbol": "effect/stm.tvar-new-io"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.tvar-new-io"
+      "symbol": "effect/stm.tvar-new-io"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Stm.tvar-read"
+      "symbol": "effect/stm.tvar-read"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Stm.tvar-read"
+      "symbol": "effect/stm.tvar-read"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.tvar-read"
+      "symbol": "effect/stm.tvar-read"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Stm.tvar-read-io"
+      "symbol": "effect/stm.tvar-read-io"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.tvar-read-io"
+      "symbol": "effect/stm.tvar-read-io"
     },
     {
       "classes": "TT",
-      "symbol": "Effect.Stm.tvar-state"
+      "symbol": "effect/stm.tvar-state"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.tvar-swap"
+      "symbol": "effect/stm.tvar-swap"
     },
     {
       "classes": "O",
-      "symbol": "Effect.Stm.tvar-write"
+      "symbol": "effect/stm.tvar-write"
     },
     {
       "classes": "R",
-      "symbol": "Effect.Stm.tvar-write"
+      "symbol": "effect/stm.tvar-write"
     },
     {
       "classes": "T",
-      "symbol": "Effect.Stm.tvar-write"
+      "symbol": "effect/stm.tvar-write"
     },
     {
       "classes": "OO",
-      "symbol": "Function.Combinators.$"
+      "symbol": "function/combinators.$"
     },
     {
       "classes": "RR",
-      "symbol": "Function.Combinators.$"
+      "symbol": "function/combinators.$"
     },
     {
       "classes": "TT",
-      "symbol": "Function.Combinators.$"
+      "symbol": "function/combinators.$"
     },
     {
       "classes": "T",
-      "symbol": "Function.Combinators.apply-n-times"
+      "symbol": "function/combinators.apply-n-times"
     },
     {
       "classes": "RR",
-      "symbol": "Function.Combinators.apply-to"
+      "symbol": "function/combinators.apply-to"
     },
     {
       "classes": "TT",
-      "symbol": "Function.Combinators.apply-to"
+      "symbol": "function/combinators.apply-to"
     },
     {
       "classes": "TTT",
-      "symbol": "Function.Combinators.both"
+      "symbol": "function/combinators.both"
     },
     {
       "classes": "TT",
-      "symbol": "Function.Combinators.const"
+      "symbol": "function/combinators.const"
     },
     {
       "classes": "TTT",
-      "symbol": "Function.Combinators.curry"
+      "symbol": "function/combinators.curry"
     },
     {
       "classes": "OTT",
-      "symbol": "Function.Combinators.flip"
+      "symbol": "function/combinators.flip"
     },
     {
       "classes": "TTT",
-      "symbol": "Function.Combinators.flip"
+      "symbol": "function/combinators.flip"
     },
     {
       "classes": "TT",
-      "symbol": "Function.Combinators.fst"
+      "symbol": "function/combinators.fst"
     },
     {
       "classes": "O",
-      "symbol": "Function.Combinators.identity"
+      "symbol": "function/combinators.identity"
     },
     {
       "classes": "R",
-      "symbol": "Function.Combinators.identity"
+      "symbol": "function/combinators.identity"
     },
     {
       "classes": "T",
-      "symbol": "Function.Combinators.identity"
+      "symbol": "function/combinators.identity"
     },
     {
       "classes": "OTR",
-      "symbol": "Function.Combinators.on"
+      "symbol": "function/combinators.on"
     },
     {
       "classes": "OTT",
-      "symbol": "Function.Combinators.on"
+      "symbol": "function/combinators.on"
     },
     {
       "classes": "TT",
-      "symbol": "Function.Combinators.snd"
+      "symbol": "function/combinators.snd"
     },
     {
       "classes": "TT",
-      "symbol": "Function.Combinators.swap"
+      "symbol": "function/combinators.swap"
     },
     {
       "classes": "TTT",
-      "symbol": "Function.Combinators.uncurry"
+      "symbol": "function/combinators.uncurry"
     },
     {
       "classes": "OO",
-      "symbol": "Relation.Ord.comparing"
+      "symbol": "relation/ord.comparing"
     },
     {
       "classes": "OT",
-      "symbol": "Relation.Ord.comparing"
+      "symbol": "relation/ord.comparing"
     },
     {
       "classes": "TT",
-      "symbol": "Relation.Ord.comparing"
+      "symbol": "relation/ord.comparing"
     }
   ]
 }

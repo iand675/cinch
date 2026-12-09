@@ -1,12 +1,12 @@
-module Defaults where
+module defaults
   export Identity, seed, identity
-  signature Identity a where
-    seed :: a -> a
-    identity :: a -> a
-    identity a = (a :: a)
-module Main where
-  import Defaults
-  implicit instance IdentityInt :: Identity Int where
+  signature Identity a
+    seed: a -> a
+    identity: a -> a
+    identity a = (a: a)
+module main
+  import defaults
+  instance IdentityInt: Identity Int
     seed x = x
-  main :: Int
+  main: Int
   main = identity 42

@@ -1,0 +1,67 @@
+-- | cinch/runtime-ir/discovery: test and benchmark discovery contract types.
+--
+-- Pure contract module (depends only on `cinch/ast`) so `cinch/test-runner`
+-- and `cinch/bench-runner` compile completely in parallel with LLVM IR emission.
+
+import cinch/ast (TestSpec, BenchSpec)
+
+export TestReturnKind, TRInt, TRBool, TRUnit, TRResult, TRCheck, TRCheckList
+export DiscoveredTest, MkDiscoveredTest
+export test-index, test-core-name, test-module-name, test-display-name, test-call-mode, test-needs-io, test-return-kind, test-spec
+export BenchEntryKind, BKDirect, BKBencher, BKCriterionOne, BKCriterionList
+export DiscoveredBench, MkDiscoveredBench
+export bench-index, bench-core-name, bench-module-name, bench-display-name, bench-call-mode, bench-needs-io, bench-entry-kind, bench-spec
+
+data TestReturnKind
+  | TRInt: TestReturnKind
+  | TRBool: TestReturnKind
+  | TRUnit: TestReturnKind
+  | TRResult: Bool -> TestReturnKind
+  | TRCheck: TestReturnKind
+  | TRCheckList: TestReturnKind
+
+data DiscoveredTest
+  | MkDiscoveredTest: Nat -> String -> String -> String -> Nat -> Bool -> TestReturnKind -> TestSpec -> DiscoveredTest
+
+test-index: DiscoveredTest -> Nat
+test-index t = case t of MkDiscoveredTest i cn md dn m io rk sp -> i
+test-core-name: DiscoveredTest -> String
+test-core-name t = case t of MkDiscoveredTest i cn md dn m io rk sp -> cn
+test-module-name: DiscoveredTest -> String
+test-module-name t = case t of MkDiscoveredTest i cn md dn m io rk sp -> md
+test-display-name: DiscoveredTest -> String
+test-display-name t = case t of MkDiscoveredTest i cn md dn m io rk sp -> dn
+test-call-mode: DiscoveredTest -> Nat
+test-call-mode t = case t of MkDiscoveredTest i cn md dn m io rk sp -> m
+test-needs-io: DiscoveredTest -> Bool
+test-needs-io t = case t of MkDiscoveredTest i cn md dn m io rk sp -> io
+test-return-kind: DiscoveredTest -> TestReturnKind
+test-return-kind t = case t of MkDiscoveredTest i cn md dn m io rk sp -> rk
+test-spec: DiscoveredTest -> TestSpec
+test-spec t = case t of MkDiscoveredTest i cn md dn m io rk sp -> sp
+
+data BenchEntryKind
+  | BKDirect: String -> Bool -> BenchEntryKind
+  | BKBencher: BenchEntryKind
+  | BKCriterionOne: BenchEntryKind
+  | BKCriterionList: BenchEntryKind
+
+data DiscoveredBench
+  | MkDiscoveredBench: Nat -> String -> String -> String -> Nat -> Bool -> BenchEntryKind -> BenchSpec -> DiscoveredBench
+
+bench-index: DiscoveredBench -> Nat
+bench-index b = case b of MkDiscoveredBench i cn md dn m io ek sp -> i
+bench-core-name: DiscoveredBench -> String
+bench-core-name b = case b of MkDiscoveredBench i cn md dn m io ek sp -> cn
+bench-module-name: DiscoveredBench -> String
+bench-module-name b = case b of MkDiscoveredBench i cn md dn m io ek sp -> md
+bench-display-name: DiscoveredBench -> String
+bench-display-name b = case b of MkDiscoveredBench i cn md dn m io ek sp -> dn
+bench-call-mode: DiscoveredBench -> Nat
+bench-call-mode b = case b of MkDiscoveredBench i cn md dn m io ek sp -> m
+bench-needs-io: DiscoveredBench -> Bool
+bench-needs-io b = case b of MkDiscoveredBench i cn md dn m io ek sp -> io
+bench-entry-kind: DiscoveredBench -> BenchEntryKind
+bench-entry-kind b = case b of MkDiscoveredBench i cn md dn m io ek sp -> ek
+bench-spec: DiscoveredBench -> BenchSpec
+bench-spec b = case b of MkDiscoveredBench i cn md dn m io ek sp -> sp

@@ -1,0 +1,8 @@
+-- | cinch/scalar-contract: scalar ABI interface contract matching bridge.
+--
+-- Keeps cinch/object decoupled from cinch/infer.* engine internals.
+
+import cinch/document (Json)
+import cinch/infer/alloc (scalar-interface-contract-matches)
+
+export scalar-interface-contract-matches

@@ -1,0 +1,4 @@
+-- Admission starts from the same closed typed Core that runtime codegen uses.
+-- Unsupported computations supply no logical equation.
+import cinch/core/bytes (structural-core-function)
+export structural-core-function

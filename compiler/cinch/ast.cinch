@@ -1,0 +1,1158 @@
+-- The parse tree the bootstrap rungs pass between them: the toolkit's spans
+-- on every node, the surface forms the fragment models, and an explicit
+-- honest boundary for the forms it only recognizes.
+--
+-- See compiler/README.md for the ladder, the corpus and the discipline
+-- every rung follows.
+--
+-- Sequences are IN-TYPE SPINES with end markers, not `List X`: a Cinch data
+-- type cannot nest itself inside another type constructor (`TApp :: ... ->
+-- List TypeExpr -> TypeExpr` is refused by the positivity discipline), which
+-- is the same constraint `Data.Json`'s `JArr`/`JArrEnd` answers. A parser
+-- builds a spine from the list it already has (`type-arg-spine`); a consumer
+-- takes the list back (`type-args-of`) and then has the whole `List`
+-- vocabulary. A spine is well formed when its last cell is the matching end
+-- marker, and the walkers below return the empty list for anything else, so
+-- a malformed spine cannot fault a consumer.
+--
+-- Declaration order is load-bearing (a type cannot mention one declared
+-- later): types, patterns, terms, declarations, modules, program.
+--
+-- `*Unmodeled` nodes are rung 1's coverage boundary: the parser records the
+-- span and the source text of a form it does not model yet, and the checker
+-- refuses it BY NAME, so coverage is a count over a corpus rather than a
+-- claim. `*-unmodeled-count` computes those counts.
+--
+-- Names are `String` throughout (a later rung interns if it needs to). A
+-- declaration's name for an operator definition is the operator text
+-- (`|+|`), so a consumer tells an operator from a value with
+-- `is-operator-name`.
+
+
+import text/lex (Span, span-start, span-end, span-line, span-col, LToken, Token, mk-ltoken, lt-span, lt-token, lt-virtual
+  , TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TPrimFrag, TTickName, TTickType, TEOF)
+import cinch/document (Json, JArr, JArrEnd, JStr, JBool, JNull)
+import data/bytes (bytes-get, bytes-len)
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import data/string (string-from-bytes, string-to-bytes, empty-string)
+import text/show (nat-to-string)
+import algebra/semigroup
+
+data MacroTok
+  | MVar: String -> MacroTok
+  | MCon: String -> MacroTok
+  | MOp: String -> MacroTok
+  | MInt: String -> MacroTok
+  | MFloat: String -> MacroTok
+  | MStr: String -> MacroTok
+  | MChar: U32 -> MacroTok
+  | MWord: String -> MacroTok
+  | MPunct: String -> MacroTok
+  | MAttr: String -> MacroTok
+  | MPrimFrag: String -> MacroTok
+  | MTickName: String -> MacroTok
+  | MTickType: String -> MacroTok
+  | MEOF: MacroTok
+
+data MacroToken = {
+  field0: Span,
+  field1: Bool,
+  field2: MacroTok,
+
+}
+freeze-macro-tok: Token -> MacroTok
+freeze-macro-tok t = case t of
+  TVar s -> MVar s
+  TCon s -> MCon s
+  TOp s -> MOp s
+  TInt s -> MInt s
+  TFloat s -> MFloat s
+  TStr b -> MStr (case string-from-bytes b of Some s -> s; None -> empty-string)
+  TChar n -> MChar n
+  TWord s -> MWord s
+  TPunct s -> MPunct s
+  TAttr s -> MAttr s
+  TPrimFrag s -> MPrimFrag s
+  TTickName s -> MTickName s
+  TTickType s -> MTickType s
+  TEOF -> MEOF
+
+thaw-macro-tok: MacroTok -> Token
+thaw-macro-tok t = case t of
+  MVar s -> TVar s
+  MCon s -> TCon s
+  MOp s -> TOp s
+  MInt s -> TInt s
+  MFloat s -> TFloat s
+  MStr s -> TStr (string-to-bytes s)
+  MChar n -> TChar n
+  MWord s -> TWord s
+  MPunct s -> TPunct s
+  MAttr s -> TAttr s
+  MPrimFrag s -> TPrimFrag s
+  MTickName s -> TTickName s
+  MTickType s -> TTickType s
+  MEOF -> TEOF
+
+freeze-macro-tokens: List LToken -> List MacroToken
+freeze-macro-tokens toks = case toks of
+  [] -> []
+  t : rest -> (MacroToken (lt-span t) (lt-virtual t) (freeze-macro-tok (lt-token t))) : (freeze-macro-tokens rest)
+
+thaw-macro-tokens: List MacroToken -> List LToken
+thaw-macro-tokens toks = case toks of
+  [] -> []
+  (MacroToken sp v t) : rest -> (mk-ltoken sp v (thaw-macro-tok t)) : (thaw-macro-tokens rest)
+
+-- ------------------------------------------------------------------ spans
+
+-- The union of two spans: the start of the first, the end of the second.
+span-join: Span -> Span -> Span
+span-join a b = Span (span-start a) (span-end b) (span-line a) (span-col a)
+
+-- A zero-width span at the start of `s`, for a node the parser synthesizes.
+span-here: Span -> Span
+span-here s = Span (span-start s) (span-start s) (span-line s) (span-col s)
+
+-- Shadow one source spelling while retaining every other local name.
+without-spelling: String -> List String -> List String
+without-spelling name names = case names of
+  [] -> []
+  first : rest -> if first == name then without-spelling name rest else first : (without-spelling name rest)
+
+-- Whether a declaration name is an operator (surface syntax and grammar,
+-- `operator`): the parser keeps the operator text as the name and the first
+-- character decides.
+is-operator-name: String -> Bool
+is-operator-name s = case string-char-at s 0 of
+  None -> False
+  Some c -> is-operator-char c
+
+is-operator-char: Char -> Bool
+is-operator-char c = is-operator-code (char-code c)
+
+-- The symbol set of the surface grammar's `operator` class, as code points:
+-- 33 `!` through 126 `~`, less the reserved punctuation `"` `'` `(` `)`
+-- `,` `;` `{` `}` `[` `]` and the layout characters.
+is-operator-code: Nat -> Bool
+is-operator-code n =
+  if n == 33 then True
+  else if n == 35 then True
+  else if n == 36 then True
+  else if n == 37 then True
+  else if n == 38 then True
+  else if n == 42 then True
+  else if n == 43 then True
+  else if n == 45 then True
+  else if n == 46 then True
+  else if n == 47 then True
+  else if n == 58 then True
+  else if n == 60 then True
+  else if n == 61 then True
+  else if n == 62 then True
+  else if n == 63 then True
+  else if n == 64 then True
+  else if n == 92 then True
+  else if n == 94 then True
+  else if n == 124 then True
+  else if n == 126 then True
+  else False
+
+-- ------------------------------------------------------------------ types
+
+data TypeExpr
+  | TName: Span -> String -> TypeExpr
+  | TIndex: Span -> String -> TypeExpr
+  | TNegate: Span -> TypeExpr -> TypeExpr
+  | TIndexLambda: Span -> String -> TypeExpr -> TypeExpr
+  | TProj: Span -> TypeExpr -> String -> TypeExpr
+  | TInfix: Span -> String -> TypeExpr -> TypeExpr -> TypeExpr
+  | TRefined: Span -> TypeExpr -> TypeExpr -> TypeExpr
+  | TApp: Span -> TypeExpr -> TypeExpr -> TypeExpr
+  | TFun: Span -> TypeExpr -> TypeExpr -> TypeExpr
+  | TFunEff: Span -> TypeExpr -> TypeExpr -> TypeExpr -> TypeExpr
+  | TUsageArrow: Span -> String -> TypeExpr -> TypeExpr
+  | TRow: Span -> TypeExpr -> Option String -> TypeExpr
+  | TTuple: Span -> TypeExpr -> TypeExpr
+  | TList: Span -> TypeExpr -> TypeExpr
+  | TStrLit: Span -> String -> TypeExpr
+  | TSigma: Span -> String -> TypeExpr -> TypeExpr -> TypeExpr
+  | TExists: Span -> String -> TypeExpr -> TypeExpr -> TypeExpr
+  | TForall: Span -> TypeExpr -> TypeExpr -> TypeExpr
+  | TQuantifier: Span -> String -> Bool -> TypeExpr -> TypeExpr -> TypeExpr
+  | TQuantifiersEnd: Span -> TypeExpr
+  | TNoKind: Span -> TypeExpr
+  | TUsing: Span -> TypeExpr -> TypeExpr -> TypeExpr
+  | TArg: Span -> TypeExpr -> TypeExpr -> TypeExpr
+  | TArgsEnd: Span -> TypeExpr
+  | TBound: Span -> String -> TypeExpr -> TypeExpr -> TypeExpr
+  | TBoundsEnd: Span -> TypeExpr
+  | TEvidenceField: Span -> String -> TypeExpr -> TypeExpr
+  | TUnpackField: Span -> Bool -> TypeExpr -> TypeExpr
+  | TVia: Span -> TypeExpr -> String -> TypeExpr
+  | TMultishotOp: Span -> TypeExpr -> TypeExpr
+  | TUnmodeled: Span -> String -> TypeExpr
+
+type-arg-spine: Span -> List TypeExpr -> TypeExpr
+type-arg-spine s xs = case xs of
+  [] -> TArgsEnd s
+  x : rest -> TArg s x (type-arg-spine s rest)
+
+type-args-of: TypeExpr -> List TypeExpr
+type-args-of t = case t of
+  TArgsEnd s -> []
+  TArg s x rest -> x : (type-args-of rest)
+  other -> []
+
+type-bound-spine: Span -> List (String, TypeExpr) -> TypeExpr
+type-bound-spine s xs = case xs of
+  [] -> TBoundsEnd s
+  x : rest -> case x of
+    (name, t) -> TBound s name t (type-bound-spine s rest)
+
+type-bounds-of: TypeExpr -> List (String, TypeExpr)
+type-bounds-of t = case t of
+  TBoundsEnd s -> []
+  TBound s name ty rest -> (name, ty) : (type-bounds-of rest)
+  other -> []
+
+type-expr-span: TypeExpr -> Span
+type-expr-span t = case t of
+  TName s n -> s
+  TIndex s n -> s
+  TNegate s x -> s
+  TIndexLambda s name body -> s
+  TProj s base field -> s
+  TInfix s op a b -> s
+  TRefined s predicate carrier -> s
+  TApp s h args -> s
+  TFun s a b -> s
+  TFunEff s a row b -> s
+  TUsageArrow s usage arrow -> s
+  TRow s labels tail -> s
+  TTuple s xs -> s
+  TList s x -> s
+  TStrLit s text -> s
+  TSigma s name dom body -> s
+  TExists s name dom body -> s
+  TForall s vs body -> s
+  TQuantifier s name is-implicit kind rest -> s
+  TQuantifiersEnd s -> s
+  TNoKind s -> s
+  TUsing s bounds body -> s
+  TArg s x rest -> s
+  TArgsEnd s -> s
+  TBound s name ty rest -> s
+  TBoundsEnd s -> s
+  TEvidenceField s name ty -> s
+  TUnpackField s unpacked ty -> s
+  TVia s base inst -> s
+  TMultishotOp s ty -> s
+  TUnmodeled s text -> s
+
+-- Declaration binders retain their kinds and implicitness. Throwing
+-- these away would make indexed and generic declarations indistinguishable.
+data TypeParam = {
+  span: Span,
+  name: String,
+  kind: Option TypeExpr,
+  is-implicit: Bool,
+
+}
+-- A direct recursive spine satisfies the seed's positivity discipline.
+-- The temporary parameter list must not appear nested in TypeExpr.
+forall-param-spine: Span -> List TypeParam -> TypeExpr
+forall-param-spine sp params = case params of
+  [] -> TQuantifiersEnd sp
+  (TypeParam s name kind is-implicit) : rest -> TQuantifier s name is-implicit (case kind of
+    None -> TNoKind s
+    Some annotation -> annotation) (forall-param-spine sp rest)
+
+forall-params-of: TypeExpr -> List TypeParam
+forall-params-of binders = case binders of
+  TQuantifiersEnd s -> []
+  TQuantifier s name is-implicit kind rest -> (TypeParam s name (case kind of
+    TNoKind k -> None
+    annotation -> Some annotation) is-implicit) : (forall-params-of rest)
+  other -> []
+
+data Pat
+  | PWild: Span -> Pat
+  | PVar: Span -> String -> Pat
+  | PCon: Span -> String -> Pat -> Pat
+  | PFamilyCon: Span -> String -> String -> Pat -> Pat
+  | PRecord: Span -> String -> Pat -> Pat
+  | PRecordField: Span -> String -> Pat -> Pat -> Pat
+  | PLitInt: Span -> String -> Pat
+  | PLitStr: Span -> String -> Pat
+  | PLitChar: Span -> String -> Pat
+  | PLitSym: Span -> String -> Pat
+  | PTuple: Span -> Pat -> Pat
+  | PList: Span -> Pat -> Pat
+  | PCons: Span -> Pat -> Pat -> Pat
+  | PAs: Span -> String -> Pat -> Pat
+  | PAnn: Span -> Pat -> TypeExpr -> Pat
+  | PArg: Span -> Pat -> Pat -> Pat
+  | PArgsEnd: Span -> Pat
+  | PUnmodeled: Span -> String -> Pat
+
+pat-spine: Span -> List Pat -> Pat
+pat-spine s ps = case ps of
+  [] -> PArgsEnd s
+  p : rest -> PArg s p (pat-spine s rest)
+
+pats-of: Pat -> List Pat
+pats-of p = case p of
+  PArgsEnd s -> []
+  PArg s x rest -> x : (pats-of rest)
+  other -> []
+
+pat-span: Pat -> Span
+pat-span p = case p of
+  PWild s -> s
+  PVar s n -> s
+  PCon s n args -> s
+  PFamilyCon s fallback candidate args -> s
+  PRecord s n fields -> s
+  PRecordField s name value rest -> s
+  PLitInt s text -> s
+  PLitStr s text -> s
+  PLitChar s text -> s
+  PLitSym s text -> s
+  PTuple s xs -> s
+  PList s xs -> s
+  PCons s h t -> s
+  PAs s n inner -> s
+  PAnn s inner t -> s
+  PArg s x rest -> s
+  PArgsEnd s -> s
+  PUnmodeled s text -> s
+
+-- ------------------------------------------------------------------- terms
+
+data TemplateName
+  | NameInput: String -> TemplateName
+  | NameText: String -> TemplateName
+  | NameJoin: TemplateName -> TemplateName -> TemplateName
+template-name-identity: TemplateName -> Json
+template-name-identity name = case name of
+  NameInput param -> JArr (JStr "input") (JArr (JStr param) JArrEnd)
+  NameText text -> JArr (JStr "text") (JArr (JStr text) JArrEnd)
+  NameJoin a b -> JArr (JStr "join") (JArr (template-name-identity a) (JArr (template-name-identity b) JArrEnd))
+
+data BindingSpelling
+  | ParameterSpelling: String -> BindingSpelling
+  | LiteralSpelling: String -> BindingSpelling
+
+binding-name-identity: BindingSpelling -> Json
+binding-name-identity origin = case origin of
+  ParameterSpelling param -> JArr (JStr "parameter") (JArr (JStr param) JArrEnd)
+  LiteralSpelling name -> JArr (JStr "literal") (JArr (JStr name) JArrEnd)
+
+data Expr
+  | EVar: Span -> String -> Expr
+  | ECon: Span -> String -> Expr -> Expr
+  | EFamilyCon: Span -> String -> String -> Expr -> Expr
+  | ERecord: Span -> String -> Expr -> Expr
+  | ERecordField: Span -> String -> Expr -> Expr -> Expr
+  | EProject: Span -> Expr -> String -> Expr
+  | ELitInt: Span -> String -> Expr
+  | ELitFloat: Span -> String -> Expr
+  | ELitStr: Span -> String -> Expr
+  | ELitChar: Span -> String -> Expr
+  | ELitSym: Span -> String -> Expr
+  | EUnit: Span -> Expr
+  | ETuple: Span -> Expr -> Expr
+  | EList: Span -> Expr -> Expr
+  | ERange: Span -> Expr -> Expr
+  | EMap: Span -> Expr -> Expr
+  | EApp: Span -> Expr -> Expr -> Expr
+  | EBin: Span -> String -> Expr -> Expr -> Expr
+  | ENeg: Span -> Expr -> Expr
+  | ELam: Span -> List Pat -> Expr -> Expr
+  | ELet: Span -> Expr -> Expr -> Expr
+  | ELetScope: Span -> Expr -> Expr
+  | ELocalGroup: Span -> Expr -> Expr -> Expr
+  | ELetRec: Span -> Expr -> Expr -> Expr
+  | ELocalStrict: Span -> Pat -> Expr -> Expr -> Expr
+  | ELocalSignature: Span -> String -> TypeExpr -> Expr -> Expr
+  | ELocalMemo: Span -> String -> Expr -> Expr -> Expr
+  | ELocalEnd: Span -> Expr
+  | EIf: Span -> Expr -> Expr -> Expr -> Expr
+  | ECase: Span -> Expr -> Expr -> Expr
+  | EGuarded: Span -> Expr -> Expr -> Expr
+  | EAnn: Span -> Expr -> TypeExpr -> Expr
+  | EForall: Span -> List String -> Expr -> Expr
+  | EUsing: Span -> TypeExpr -> Expr -> Expr
+  | EBind: Span -> String -> Expr -> Expr
+  | EDoLet: Span -> Bool -> Expr -> Expr
+  | EDo: Span -> Expr -> Expr
+  | EHandle: Span -> Expr -> Expr -> Expr
+  | EHandler: Span -> TypeExpr -> Expr -> Expr
+  | EHandlerClause: Span -> String -> List Pat -> Option String -> Expr -> Expr -> Expr
+  | EHandlerEnd: Span -> Expr
+  | ESupplied: Span -> Expr -> Expr -> Expr
+  | EWith: Span -> Expr -> Expr -> Expr
+  | EWithRepr: Span -> TypeExpr -> String -> Expr -> Expr
+  | EArg: Span -> Expr -> Expr -> Expr
+  | EArgsEnd: Span -> Expr
+  | EBinding: Span -> String -> Expr -> Expr -> Expr
+  | EBindingsEnd: Span -> Expr
+  | EAlt: Span -> Pat -> Expr -> Expr -> Expr
+  | EAltsEnd: Span -> Expr
+  -- `[| e |]`: a typed quotation, a `Code t` value built at compile time
+  -- from the template `e` (modules specification, section 7). The template
+  -- is checked in a closed scope (decision D43) and its effects stay
+  -- latent in the code (decision D44).
+  | EQuote: Span -> Expr -> Expr
+  -- `$( e )`: a typed hole in a quotation template, filled at quote
+  -- construction with the `Code` value of `e`.
+  | ESplice: Span -> Expr -> Expr
+  -- `name!(tokens)`: a macro invocation with a balanced token tree
+  -- argument (grammar: `macro_call = var_path, "!", token_tree`). The
+  -- tree is macro input, not a term: it becomes a term only when the
+  -- expander runs the macro and splices the code it produced. `path` is
+  -- the written spelling of the macro's name, before resolution.
+  -- Internal boundaries for resolving hygienic expansion. The parser
+  -- cannot construct either boundary from a user's term.
+  | ETemplateScope: Span -> String -> Expr -> Expr
+  | ESyntaxNamed: Span -> String -> TemplateName -> Option String -> Expr
+  | EDefinitionName: Span -> String -> String -> Expr
+  | ESyntaxReference: Span -> String -> BindingSpelling -> Expr
+  | ESyntaxCaptureUnder: Span -> String -> BindingSpelling -> Expr -> Expr
+  -- Compiler-only authenticated closed-code citation. No portable decoder
+  -- or surface parser can construct this node.
+  | EClosedMutationQuote: Span -> String -> Span -> Expr -> Expr
+  | EArgumentScope: Span -> Expr -> Expr
+  | EMacroCall: Span -> String -> List MacroToken -> Expr
+  | EForget: Span -> TypeExpr -> Expr -> Expr
+  | EUnmodeled: Span -> String -> Expr
+
+expr-spine: Span -> List Expr -> Expr
+expr-spine s xs = case xs of
+  [] -> EArgsEnd s
+  x : rest -> EArg s x (expr-spine s rest)
+
+exprs-of: Expr -> List Expr
+exprs-of e = case e of
+  EArgsEnd s -> []
+  EArg s x rest -> x : (exprs-of rest)
+  other -> []
+
+binding-spine: Span -> List (String, Expr) -> Expr
+binding-spine s bs = case bs of
+  [] -> EBindingsEnd s
+  b : rest -> case b of
+    (name, rhs) -> EBinding s name rhs (binding-spine s rest)
+
+bindings-of: Expr -> List (String, Expr)
+bindings-of e = case e of
+  EBindingsEnd s -> []
+  EBinding s name rhs rest -> (name, rhs) : (bindings-of rest)
+  other -> []
+
+alt-spine: Span -> List (Pat, Expr) -> Expr
+alt-spine s alts = case alts of
+  [] -> EAltsEnd s
+  a : rest -> case a of
+    (p, body) -> EAlt s p body (alt-spine s rest)
+
+alts-of: Expr -> List (Pat, Expr)
+alts-of e = case e of
+  EAltsEnd s -> []
+  EAlt s p body rest -> (p, body) : (alts-of rest)
+  other -> []
+
+expr-span: Expr -> Span
+expr-span e = case e of
+  EVar s n -> s
+  ECon s n args -> s
+  EFamilyCon s fallback candidate args -> s
+  ERecord s name fields -> s
+  ERecordField s name value rest -> s
+  EProject s value name -> s
+  ELitInt s text -> s
+  ELitFloat s text -> s
+  ELitStr s text -> s
+  ELitChar s text -> s
+  ELitSym s text -> s
+  EUnit s -> s
+  ETuple s xs -> s
+  EList s xs -> s
+  ERange s xs -> s
+  EMap s xs -> s
+  EApp s f a -> s
+  EBin s op l r -> s
+  ENeg s x -> s
+  ELam s ps body -> s
+  ELet s bs body -> s
+  ELetScope s body -> s
+  ELocalGroup s bs body -> s
+  ELetRec s bs body -> s
+  ELocalStrict s p value rest -> s
+  ELocalSignature s name ty rest -> s
+  ELocalMemo s name value rest -> s
+  ELocalEnd s -> s
+  EIf s c t f -> s
+  ECase s scrut alts -> s
+  EGuarded s guard body -> s
+  EForget s atoms x -> s
+  EAnn s x t -> s
+  EForall s vs body -> s
+  EUsing s bounds body -> s
+  EBind s n rhs -> s
+  EDoLet s simple group -> s
+  EDo s stmts -> s
+  EHandle s body h -> s
+  EHandler s label clauses -> s
+  EHandlerClause s name pats continuation body rest -> s
+  EHandlerEnd s -> s
+  ESupplied s bs body -> s
+  EWith s bs body -> s
+  EWithRepr s ty inst body -> s
+  EArg s x rest -> s
+  EArgsEnd s -> s
+  EBinding s name rhs rest -> s
+  EBindingsEnd s -> s
+  EAlt s p body rest -> s
+  EAltsEnd s -> s
+  EQuote s body -> s
+  ESplice s expression -> s
+  ESyntaxNamed s owner name fields -> s
+  EDefinitionName s owner name -> s
+  ETemplateScope s owner body -> s
+  ESyntaxReference s key name -> s
+  ESyntaxCaptureUnder s key name body -> s
+  EClosedMutationQuote s owner original operand -> s
+  EArgumentScope s body -> s
+  EMacroCall s path tokens -> s
+  EUnmodeled s text -> s
+
+-- ------------------------------------------------------------ declarations
+
+-- `DFun`'s clauses are `(List Pat, Expr)` pairs; a pattern list inside a
+-- clause is not a recursive position of `Decl`, so it stays a `List`.
+-- Equation-local bindings are represented in the clause body.
+data ExportItem
+  | ExportName: Span -> List String -> ExportItem
+  | ExportModule: Span -> String -> ExportItem
+
+-- A law equation contains terms, including the declaring class's methods.
+-- Keeping them distinct from its binder types preserves both scopes.
+data LawSyntax
+  | LawForall: List TypeParam -> LawSyntax -> LawSyntax
+  | LawUsing: TypeExpr -> LawSyntax -> LawSyntax
+  | LawArrow: TypeExpr -> LawSyntax -> LawSyntax
+  | LawEquation: Expr -> Expr -> LawSyntax
+  | LawProposition: TypeExpr -> LawSyntax
+
+data RewriteJustification
+  | RewriteTerm: Expr -> RewriteJustification
+  | RewriteLaw: Span -> String -> String -> List Expr -> RewriteJustification
+
+data PrimTarget
+  | UnprojectedPrimitive: PrimTarget
+  | ApplicablePrimitive: PrimTarget
+  | InapplicablePrimitive: String -> PrimTarget
+
+data PrimBody = {
+  field0: Span,
+  field1: String,
+  field2: String,
+  field3: Bool,
+  field4: List Expr,
+  field5: PrimTarget,
+  field6: Option RewriteJustification,
+  field7: List (String, TypeExpr),
+  field8: List Nat,
+
+}
+-- A method keeps its ordinary declaration and slot. Its equality
+-- operands can be checked by the same term elaborator as an explicit law.
+method-equation-syntax: TypeExpr -> Option LawSyntax
+method-equation-syntax ty = case ty of
+  TForall sp params body -> case method-equation-syntax body of
+    Some equation -> Some (LawForall (forall-params-of params) equation)
+    None -> None
+  TUsing sp bounds body -> case method-equation-syntax body of
+    Some equation -> Some (LawUsing bounds equation)
+    None -> None
+  TFun sp domain body -> case method-equation-syntax body of
+    Some equation -> Some (LawArrow domain equation)
+    None -> None
+  TApp sp (TName head name) (TArg first left (TArg second right (TArgsEnd end))) ->
+    if name /= "Eq" then None else
+      (case (index-syntax-expression left, index-syntax-expression right) of
+        (Some a, Some b) -> Some (LawEquation a b)
+        other -> None)
+  other -> None
+
+index-syntax-expression: TypeExpr -> Option Expr
+index-syntax-expression ty = case ty of
+  TName sp name -> Some (if name == "()" then EUnit sp else EVar sp name)
+  TIndex sp digits -> Some (ELitInt sp digits)
+  TNegate sp body -> case index-syntax-expression body of
+    Some expression -> Some (ENeg sp expression)
+    None -> None
+  TIndexLambda sp name body -> case index-syntax-expression body of
+    Some expression -> Some (ELam sp [PVar sp name] expression)
+    None -> None
+  TProj sp base field -> case index-syntax-expression base of
+    Some expression -> Some (EProject sp expression field)
+    None -> None
+  TInfix sp operator left right -> case (index-syntax-expression left, index-syntax-expression right) of
+    (Some a, Some b) -> Some (EBin sp operator a b)
+    other -> None
+  TApp sp head args -> case index-syntax-expression head of
+    Some expression -> index-syntax-arguments expression args
+    None -> None
+  TBound sp name annotation (TBoundsEnd end) -> Some (EAnn sp (EVar sp name) annotation)
+  other -> None
+
+index-syntax-arguments: Expr -> TypeExpr -> Option Expr
+index-syntax-arguments head args = case args of
+  TArgsEnd end -> Some head
+  TArg at first rest -> case index-syntax-expression first of
+    Some argument -> index-syntax-arguments (EApp at head argument) rest
+    None -> None
+  other -> None
+
+data RewriteSyntax = {
+  field0: Bool,
+  field1: List TypeParam,
+  field2: TypeExpr,
+  field3: Expr,
+  field4: Expr,
+  field5: Option Expr,
+  field6: RewriteJustification,
+
+}
+-- One clause of a `contract` declaration's block (core specification
+-- section 10): the temporal formula, whose operator matches the
+-- contract's kind, and the stated assumptions a contract carries when it
+-- relies on the environment.
+data ContractClause
+  -- `<operator> = (P)`: the temporal formula.
+  | ContractFormula: Span -> String -> Expr -> ContractClause
+  -- `leads_to = (P) ~> (Q)`: stuttering-invariant TLA+ leads-to (`[](P => <>Q)`).
+  | ContractLeadsTo: Span -> String -> Expr -> Expr -> ContractClause
+  -- `deadlock_free = (True)`: every reachable state has an enabled action.
+  | ContractDeadlockFree: Span -> String -> ContractClause
+  -- `assume = (P)`: a stated assumed fact (a safety contract's
+  -- establishment is one).
+  | ContractAssume: Span -> Expr -> ContractClause
+  -- `assume = "text"`: a stated environmental assumption (scheduler,
+  -- dependency, crash, network, fairness).
+  | ContractAssumed: Span -> String -> ContractClause
+  -- `fair = [a, b]` / `strong_fair = [a]` / `fair_each = [a]` / `strong_fair_each = [a]`:
+  -- action-level (count 1), per-instance (count 2), or both (count 3) fairness assumptions.
+  | ContractAssumeFair: Span -> Bool -> List String -> ContractClause
+
+contract-clause-span: ContractClause -> Span
+contract-clause-span c = case c of
+  ContractFormula s op body -> s
+  ContractLeadsTo s op lhs rhs -> s
+  ContractDeadlockFree s op -> s
+  ContractAssume s body -> s
+  ContractAssumed s text -> s
+  ContractAssumeFair s strong actions -> s
+
+-- `machine Name where { state = S; init = e; actions = [...]; ... }`:
+-- explicit-state temporal coalgebra.
+data MachineSyntax
+  | MkMachineSyntax: TypeExpr -> Expr -> List String -> List String -> List String -> List String -> Option Nat -> Option Expr -> MachineSyntax
+
+-- `refines Concrete Abstract where { view = f; [measure = r] }`:
+-- checked stuttering-aware simulation refinement.
+data RefinesSyntax
+  | MkRefinesSyntax: String -> Expr -> Option Expr -> RefinesSyntax
+
+-- `upgrade Old to New where { [migrate = f]; [rollback = r]; [related = e]; [strategy = "..."] }`.
+data UpgradeSyntax
+  | MkUpgradeSyntax: String -> String -> Option Expr -> Option Expr -> Option Expr -> Option String -> UpgradeSyntax
+
+-- Registered `#[hotpatch]` declaration metadata (`kind`, `name`, `slot`,
+-- `strategy`, `state-repr`, `version`).
+data HotpatchSpec
+  | MkHotpatchSpec: String -> String -> String -> Option String -> Option Nat -> Option Nat -> HotpatchSpec
+
+data TypeFamilyEq = {
+  field0: Span,
+  field1: String,
+  field2: TypeExpr,
+  field3: TypeExpr,
+
+}
+data Decl
+  | DSource: Span -> String -> Json -> Decl
+  | DInterface: Span -> String -> String -> Json -> Decl
+  | DExternal: Span -> String -> String -> Option TypeExpr -> Json -> Decl
+  | DSig: Span -> String -> TypeExpr -> Decl
+  -- Resolved source method: slot label and actual module binding.
+  | DMethod: Span -> String -> String -> TypeExpr -> Decl
+  | DLaw: Span -> String -> LawSyntax -> Decl
+  | DRewrite: Span -> String -> RewriteSyntax -> Decl
+  | DFun: Span -> String -> List (List Pat, Expr) -> Decl
+  | DData: Span -> String -> List TypeParam -> List (String, TypeExpr) -> Decl
+  | DTypeFamily: Span -> String -> List TypeParam -> Option TypeExpr -> Bool -> List TypeFamilyEq -> Decl
+  | DTypeInstance: Span -> String -> TypeExpr -> TypeExpr -> Decl
+  | DDataFamily: Span -> String -> List TypeParam -> Decl
+  | DDataInstance: Span -> String -> TypeExpr -> List (String, TypeExpr) -> Decl
+  | DOpaque: Span -> String -> List TypeParam -> TypeExpr -> Decl
+  | DRefine: Span -> String -> List TypeParam -> TypeParam -> TypeExpr -> Decl
+  | DProp: Span -> String -> List TypeParam -> TypeExpr -> Decl
+  | DClass: Span -> String -> List TypeParam -> Decl -> Decl
+  | DInstance: Span -> Bool -> String -> List TypeParam -> TypeExpr -> Decl -> Decl
+  | DFixity: Span -> String -> Nat -> List String -> Decl
+  -- `import X hiding (a, b)`: the whole surface except these members, which
+  -- are then out of scope bare and under the qualifier. Never combined with
+  -- a selection (`members`), so a hidden list is only ever non-empty beside
+  -- an empty selection.
+  | DImport: Span -> String -> List String -> Option String -> List (String, Option String) -> List String -> List Expr -> Decl
+  | DExport: Span -> String -> List ExportItem -> Decl
+  | DRecord: Span -> String -> List TypeParam -> List (String, TypeExpr) -> Decl
+  | DCodata: Span -> String -> List TypeParam -> List (String, TypeExpr) -> Decl
+  | DEffect: Span -> String -> List TypeParam -> List (String, TypeExpr) -> Decl
+  | DForeign: Span -> String -> String -> String -> String -> TypeExpr -> Decl
+  | DStatic: Span -> String -> TypeExpr -> Option Bool -> Nat -> Decl
+  | DPrim: Span -> String -> TypeExpr -> Option Expr -> List PrimBody -> Decl
+  | DModuleProfile: Span -> String -> Decl
+  | DProof: Span -> Decl -> Decl
+  | DSpec: Span -> Decl -> Decl
+  | DCorec: Span -> Decl -> Decl
+  -- `macro name :: ty` and `macro name patterns = body`: a compile-time
+  -- declaration. It carries no runtime presence; expansion marks its uses.
+  | DMacroBinding: Span -> String -> Decl
+  | DNamedDeclaration: Span -> Expr -> Decl -> Decl
+  | DDeclarationMacro: Span -> String -> List Pat -> Decl -> Decl
+  | DEmitMacro: Span -> String -> List MacroToken -> Decl
+  -- Lexical owner of the generated syntax and qualified macro name for diagnostics.
+  | DGeneratedGroup: Span -> String -> String -> Decl -> Decl
+  | DMacro: Span -> Decl -> Decl
+  | DStage: Span -> Decl -> Decl
+  | DGenerate: Span -> Decl -> Decl
+  | DStageLet: Span -> Expr -> Decl
+  | DStageEmitValue: Span -> Expr -> Decl
+  | DStageEmit: Span -> Decl -> Decl
+  | DStageBranch: Span -> Expr -> Decl -> Decl -> Decl
+  -- `contract <kind> <name> for <def> where { ... }`: a temporal contract
+  -- over a definition (core specification section 10), one of `safety`,
+  -- `liveness`, `recurrence` or `stability`. The kind keyword is kept as
+  -- written; its operator (`always`, `eventually`, `recur`, `stable`) is
+  -- the kind's own, so the parser has already refused a formula whose
+  -- operator disagrees with it.
+  | DContract: Span -> String -> String -> String -> List ContractClause -> Decl
+  -- `machine Name where { ... }`: explicit-state temporal coalgebra.
+  | DMachine: Span -> String -> MachineSyntax -> Decl
+  -- `refines Concrete Abstract where { view = ... }`: stuttering refinement.
+  | DRefines: Span -> String -> RefinesSyntax -> Decl
+  -- `upgrade Old to New where { ... }`: checked state migration or record view.
+  | DUpgrade: Span -> UpgradeSyntax -> Decl
+  -- `#[hotpatch(...)]` registration on module, state record, or function.
+  | DHotpatch: Span -> Result String HotpatchSpec -> Decl
+  -- `when <atom> ... <declaration>`: the declaration exists only on the
+  -- targets its clause list selects (modules specification section 11).
+  -- The atoms are the conjunction, and an `import X when <atom>` is the
+  -- same wrapper around the `DImport`, so one pruning pass handles both.
+  -- Where a clause does not hold the name is absent from the interface,
+  -- from the module's exports and from code generation.
+  | DWrapperLayout: Span -> String -> String -> List String -> Decl
+  | DCapability: Span -> String -> Decl
+  | DUnpackFields: Span -> String -> List (String, Bool) -> Decl
+  | DInlineHint: Span -> String -> Result String String -> Decl
+  | DUnrollHint: Span -> String -> Result String String -> Decl
+  | DTestAttr: Span -> String -> Result String TestSpec -> Decl
+  | DBenchAttr: Span -> String -> Result String BenchSpec -> Decl
+  | DReprBuilder: Span -> String -> List Pat -> Expr -> Decl
+  | DReprJustify: Span -> String -> List Pat -> Expr -> Decl
+  | DReprSpecialize: Span -> String -> List Pat -> Expr -> Option Expr -> Decl
+  | DCompileFailAttr: Span -> String -> Result String CompileFailSpec -> Decl
+  | DMutateAttr: Span -> String -> Result String MutateAttrSpec -> Decl
+  | DConditional: Span -> List Expr -> Decl -> Decl
+  | DDecl: Span -> Decl -> Decl -> Decl
+  | DDeclsEnd: Span -> Decl
+  | DUnmodeled: Span -> String -> Decl
+
+data BenchKind
+  | BenchCaseKind: BenchKind
+  | BenchOnlyKind: BenchKind
+
+-- Parsed metadata from #[bench], #[bench(...)], #[group(...)], #[warmup(...)],
+-- #[measurement(...)], #[samples(...)], #[throughput_bytes(...)],
+-- #[throughput_elements(...)], #[ignore], #[tag(...)], #[bench_only], and
+-- #[cfg(bench)]. All fields are Share-safe immutable values.
+data BenchSpec
+  | MkBenchSpec: BenchKind
+    -> Bool           -- ignored
+    -> Option String  -- ignore reason
+    -> Option String  -- benchmark group name
+    -> List String    -- tags
+    -> Option Nat     -- warmup ms
+    -> Option Nat     -- measurement ms
+    -> Option Nat     -- sample size
+    -> Option Nat     -- throughput bytes
+    -> Option Nat     -- throughput elements
+    -> BenchSpec
+
+bench-spec-kind: BenchSpec -> BenchKind
+bench-spec-kind s = case s of MkBenchSpec k ig igr gp tags wm ms ss tb te -> k
+bench-spec-is-bench: BenchSpec -> Bool
+bench-spec-is-bench s = case bench-spec-kind s of BenchCaseKind -> True; BenchOnlyKind -> False
+bench-spec-is-bench-only: BenchSpec -> Bool
+bench-spec-is-bench-only s = case bench-spec-kind s of BenchOnlyKind -> True; BenchCaseKind -> False
+bench-spec-ignored: BenchSpec -> Bool
+bench-spec-ignored s = case s of MkBenchSpec k ig igr gp tags wm ms ss tb te -> ig
+bench-spec-ignore-reason: BenchSpec -> Option String
+bench-spec-ignore-reason s = case s of MkBenchSpec k ig igr gp tags wm ms ss tb te -> igr
+bench-spec-group: BenchSpec -> Option String
+bench-spec-group s = case s of MkBenchSpec k ig igr gp tags wm ms ss tb te -> gp
+bench-spec-tags: BenchSpec -> List String
+bench-spec-tags s = case s of MkBenchSpec k ig igr gp tags wm ms ss tb te -> tags
+bench-spec-warmup-ms: BenchSpec -> Option Nat
+bench-spec-warmup-ms s = case s of MkBenchSpec k ig igr gp tags wm ms ss tb te -> wm
+bench-spec-measurement-ms: BenchSpec -> Option Nat
+bench-spec-measurement-ms s = case s of MkBenchSpec k ig igr gp tags wm ms ss tb te -> ms
+bench-spec-sample-size: BenchSpec -> Option Nat
+bench-spec-sample-size s = case s of MkBenchSpec k ig igr gp tags wm ms ss tb te -> ss
+bench-spec-throughput-bytes: BenchSpec -> Option Nat
+bench-spec-throughput-bytes s = case s of MkBenchSpec k ig igr gp tags wm ms ss tb te -> tb
+bench-spec-throughput-elements: BenchSpec -> Option Nat
+bench-spec-throughput-elements s = case s of MkBenchSpec k ig igr gp tags wm ms ss tb te -> te
+
+data TestKind
+  | TestCaseKind: TestKind
+  | TestOnlyKind: TestKind
+
+-- Parsed metadata from #[test], #[test(...)], #[ignore], #[should_fail],
+-- #[timeout(...)], #[retries(...)], #[tag(...)], #[serial], #[test_only],
+-- and #[cfg(test)]. All fields are Share-safe immutable values.
+data TestSpec
+  | MkTestSpec: TestKind -> Bool -> Option String -> Bool -> Option String -> Option Nat -> Option Nat -> Bool -> List String -> TestSpec
+
+test-spec-kind: TestSpec -> TestKind
+test-spec-kind s = case s of MkTestSpec k ig igr sf sfe tmo rt ser tags -> k
+test-spec-is-test: TestSpec -> Bool
+test-spec-is-test s = case test-spec-kind s of TestCaseKind -> True; TestOnlyKind -> False
+test-spec-is-test-only: TestSpec -> Bool
+test-spec-is-test-only s = case test-spec-kind s of TestOnlyKind -> True; TestCaseKind -> False
+test-spec-ignored: TestSpec -> Bool
+test-spec-ignored s = case s of MkTestSpec k ig igr sf sfe tmo rt ser tags -> ig
+test-spec-ignore-reason: TestSpec -> Option String
+test-spec-ignore-reason s = case s of MkTestSpec k ig igr sf sfe tmo rt ser tags -> igr
+test-spec-should-fail: TestSpec -> Bool
+test-spec-should-fail s = case s of MkTestSpec k ig igr sf sfe tmo rt ser tags -> sf
+test-spec-fail-expected: TestSpec -> Option String
+test-spec-fail-expected s = case s of MkTestSpec k ig igr sf sfe tmo rt ser tags -> sfe
+test-spec-timeout-ms: TestSpec -> Option Nat
+test-spec-timeout-ms s = case s of MkTestSpec k ig igr sf sfe tmo rt ser tags -> tmo
+test-spec-retries: TestSpec -> Option Nat
+test-spec-retries s = case s of MkTestSpec k ig igr sf sfe tmo rt ser tags -> rt
+test-spec-serial: TestSpec -> Bool
+test-spec-serial s = case s of MkTestSpec k ig igr sf sfe tmo rt ser tags -> ser
+test-spec-tags: TestSpec -> List String
+test-spec-tags s = case s of MkTestSpec k ig igr sf sfe tmo rt ser tags -> tags
+
+-- Parsed metadata from #[compile_fail], #[compile_fail("msg")],
+-- #[compile_fail(category)], and #[compile_fail(category, "msg")].
+data CompileFailSpec
+  | MkCompileFailSpec: Option String -> Option String -> CompileFailSpec
+
+compile-fail-category: CompileFailSpec -> Option String
+compile-fail-category s = case s of MkCompileFailSpec cat msg -> cat
+
+compile-fail-expected: CompileFailSpec -> Option String
+compile-fail-expected s = case s of MkCompileFailSpec cat msg -> msg
+
+-- Parsed metadata from #[check_mutations], #[check_mutations(mutators = [...])],
+-- #[skip_mutations], and #[mutator].
+data MutateAttrKind
+  | MutateCheckKind: MutateAttrKind
+  | MutateSkipKind: MutateAttrKind
+  | MutatePluginKind: MutateAttrKind
+
+data MutateAttrSpec
+  | MkMutateAttrSpec: MutateAttrKind -> List String -> MutateAttrSpec
+
+mutate-attr-kind: MutateAttrSpec -> MutateAttrKind
+mutate-attr-kind s = case s of MkMutateAttrSpec k ms -> k
+
+mutate-attr-mutators: MutateAttrSpec -> List String
+mutate-attr-mutators s = case s of MkMutateAttrSpec k ms -> ms
+
+decl-spine: Span -> List Decl -> Decl
+decl-spine s ds = case ds of
+  [] -> DDeclsEnd s
+  d : rest -> DDecl s d (decl-spine s rest)
+
+decls-of: Decl -> List Decl
+decls-of d = case d of
+  DDeclsEnd s -> []
+  DDecl s x rest -> x : (decls-of rest)
+  other -> []
+
+decl-span: Decl -> Span
+decl-span d = case d of
+  DSource s name metadata -> s
+  DInterface s name hash metadata -> s
+  DExternal s name kind scheme metadata -> s
+  DSig s n t -> s
+  DMethod s label name t -> s
+  DLaw s name syntax -> s
+  DRewrite s name syntax -> s
+  DFun s n clauses -> s
+  DData s n params ctors -> s
+  DTypeFamily s n params rk closed eqs -> s
+  DTypeInstance s fam args rhs -> s
+  DDataFamily s n params -> s
+  DDataInstance s fam args ctors -> s
+  DOpaque s n params kind -> s
+  DRefine s n params binder predicate -> s
+  DProp s n params body -> s
+  DClass s n params members -> s
+  DInstance s is-implicit name params class-app members -> s
+  DFixity s assoc prec ops -> s
+  DImport s path mods alias members hidden args -> s
+  DExport s text items -> s
+  DRecord s n params fields -> s
+  DCodata s n params observations -> s
+  DEffect s n params ops -> s
+  DForeign s direction conv symbol foreign-name t -> s
+  DStatic s name t tls align -> s
+  DPrim s name ty spec-opt bodies -> s
+  DModuleProfile s profile -> s
+  DProof s body -> s
+  DSpec s body -> s
+  DCorec s body -> s
+  DConditional s clauses inner -> s
+  DMacroBinding s name -> s
+  DMacro s body -> s
+  DNamedDeclaration s hole body -> s
+  DDeclarationMacro s name patterns template -> s
+  DEmitMacro s name tokens -> s
+  DGeneratedGroup s home macro-name template -> s
+  DStage s body -> s
+  DGenerate s actions -> s
+  DStageLet s bindings -> s
+  DStageEmitValue s value -> s
+  DStageEmit s template -> s
+  DStageBranch s condition yes no -> s
+  DContract s kind name subject clauses -> s
+  DMachine s name syntax -> s
+  DRefines s concrete syntax -> s
+  DUpgrade s syntax -> s
+  DHotpatch s hspec -> s
+  DDecl s x rest -> s
+  DDeclsEnd s -> s
+  DWrapperLayout s name repr label -> s
+  DCapability s name -> s
+  DUnpackFields s name fields -> s
+  DInlineHint s name hint -> s
+  DUnrollHint s name hint -> s
+  DTestAttr s name tspec -> s
+  DBenchAttr s name bspec -> s
+  DReprBuilder s ctor pats rhs -> s
+  DReprJustify s tgt pats pf -> s
+  DReprSpecialize s tgt pats rhs jopt -> s
+  DCompileFailAttr s name cfspec -> s
+  DMutateAttr s name mspec -> s
+  DUnmodeled s text -> s
+
+-- A declaration's name, where it has one a consumer registers.
+decl-name: Decl -> Option String
+decl-name d = case d of
+  DSource s name metadata -> None
+  DInterface s name hash metadata -> None
+  DExternal s name kind scheme metadata -> Some name
+  DSig s n t -> Some n
+  DMethod s label name t -> Some name
+  DLaw s name syntax -> None
+  DRewrite s name syntax -> None
+  DFun s n clauses -> Some n
+  DData s n params ctors -> Some n
+  DTypeFamily s n params rk closed eqs -> Some n
+  DTypeInstance s fam args rhs -> None
+  DDataFamily s n params -> Some n
+  DDataInstance s fam args ctors -> None
+  DOpaque s n params kind -> Some n
+  DRefine s n params binder predicate -> Some n
+  DProp s n params body -> Some n
+  DClass s n params members -> Some n
+  DInstance s is-implicit name params class-app members -> Some name
+  DFixity s assoc prec ops -> None
+  DImport s path mods alias members hidden args -> Some path
+  DExport s text items -> None
+  DRecord s n params fields -> Some n
+  DCodata s n params observations -> Some n
+  DEffect s n params ops -> Some n
+  DForeign s direction conv symbol foreign-name t -> Some foreign-name
+  DStatic s name t tls align -> Some name
+  DPrim s name ty spec-opt bodies -> Some name
+  DModuleProfile s profile -> None
+  DDecl s x rest -> None
+  DDeclsEnd s -> None
+  DWrapperLayout s name repr label -> None
+  DCapability s name -> None
+  DUnpackFields s name fields -> None
+  DInlineHint s name hint -> None
+  DUnrollHint s name hint -> None
+  DTestAttr s name tspec -> None
+  DBenchAttr s name bspec -> None
+  DReprBuilder s ctor pats rhs -> None
+  DReprJustify s tgt pats pf -> None
+  DReprSpecialize s tgt pats rhs jopt -> None
+  DCompileFailAttr s name cfspec -> None
+  DMutateAttr s name mspec -> None
+  DUnmodeled s text -> None
+  DProof s body -> decl-name body
+  DSpec s body -> decl-name body
+  DCorec s body -> decl-name body
+  DConditional s clauses inner -> decl-name inner
+  DMacroBinding s name -> None
+  DMacro s body -> None
+  DNamedDeclaration s hole body -> None
+  DDeclarationMacro s name patterns template -> None
+  DEmitMacro s name tokens -> None
+  DGeneratedGroup s home macro-name template -> None
+  DStage s body -> None
+  DGenerate s actions -> None
+  DStageLet s bindings -> None
+  DStageEmitValue s value -> None
+  DStageEmit s template -> None
+  DStageBranch s condition yes no -> None
+  -- A contract declares no name of its own: it attaches to the definition
+  -- it names, and that definition declares the name.
+  DContract s kind name subject clauses -> None
+  DMachine s name syntax -> None
+  DRefines s concrete syntax -> None
+  DUpgrade s syntax -> None
+  DHotpatch s hspec -> None
+
+-- -------------------------------------------------------- modules, programs
+
+data Module = {
+  span: Span,
+  name: String,
+  decls: Decl,
+
+}
+-- The module's declarations, flattened out of its spine.
+declaration-inline-hints: List Decl -> List (String, String)
+declaration-inline-hints ds = case ds of
+  [] -> []
+  (DInlineHint sp name (Ok hint)) : rest -> (name, hint) : (declaration-inline-hints rest)
+  other : rest -> declaration-inline-hints rest
+
+declaration-test-attrs: List Decl -> List (Span, String, TestSpec)
+declaration-test-attrs ds = case ds of
+  [] -> []
+  (DTestAttr sp name (Ok tspec)) : rest -> (sp, name, tspec) : (declaration-test-attrs rest)
+  other : rest -> declaration-test-attrs rest
+
+declaration-bench-attrs: List Decl -> List (Span, String, BenchSpec)
+declaration-bench-attrs ds = case ds of
+  [] -> []
+  (DBenchAttr sp name (Ok bspec)) : rest -> (sp, name, bspec) : (declaration-bench-attrs rest)
+  other : rest -> declaration-bench-attrs rest
+
+declaration-compile-fail-attrs: List Decl -> List (Span, String, CompileFailSpec)
+declaration-compile-fail-attrs ds = case ds of
+  [] -> []
+  (DCompileFailAttr sp name (Ok cfspec)) : rest -> (sp, name, cfspec) : (declaration-compile-fail-attrs rest)
+  other : rest -> declaration-compile-fail-attrs rest
+
+declaration-mutate-attrs: List Decl -> List (Span, String, MutateAttrSpec)
+declaration-mutate-attrs ds = case ds of
+  [] -> []
+  (DMutateAttr sp name (Ok mspec)) : rest -> (sp, name, mspec) : (declaration-mutate-attrs rest)
+  other : rest -> declaration-mutate-attrs rest
+
+collect-test-decl-names: List Decl -> HashMap String Bool -> HashMap String Bool
+collect-test-decl-names ds acc = case ds of
+  [] -> acc
+  (DTestAttr sp name (Ok tspec)) : rest -> collect-test-decl-names rest (hash-map-insert name True acc)
+  (DBenchAttr sp name (Ok bspec)) : rest -> collect-test-decl-names rest (hash-map-insert name True acc)
+  other : rest -> collect-test-decl-names rest acc
+
+is-test-decl-name: HashMap String Bool -> String -> Bool
+is-test-decl-name names name = case hash-map-lookup name names of
+  Some True -> True
+  other -> False
+
+export-item-last-part: List String -> Option String
+export-item-last-part parts = case parts of
+  [] -> None
+  [last] -> Some last
+  _ : rest -> export-item-last-part rest
+
+strip-export-names: HashMap String Bool -> List ExportItem -> List ExportItem
+strip-export-names names items = case items of
+  [] -> []
+  item : rest ->
+    let more = strip-export-names names rest in
+    case item of
+      ExportName sp parts -> (case export-item-last-part parts of
+        Some n | is-test-decl-name names n -> more
+        other -> item : more)
+      ExportModule sp m -> item : more
+
+strip-test-decl-list: HashMap String Bool -> List Decl -> List Decl
+strip-test-decl-list names ds = case ds of
+  [] -> []
+  d : rest ->
+    let more = strip-test-decl-list names rest in
+    case d of
+      DTestAttr sp name tspec -> more
+      DBenchAttr sp name bspec -> more
+      DCompileFailAttr sp name cfspec -> more
+      DMutateAttr sp name mspec -> if is-test-decl-name names name then more else d : more
+      DSig sp name ty -> if is-test-decl-name names name then more else d : more
+      DFun sp name clauses -> if is-test-decl-name names name then more else d : more
+      DData sp name params ctors -> if is-test-decl-name names name then more else d : more
+      DRecord sp name params fields -> if is-test-decl-name names name then more else d : more
+      DCodata sp name params obs -> if is-test-decl-name names name then more else d : more
+      DRefine sp name params b p -> if is-test-decl-name names name then more else d : more
+      DProp sp name params p -> if is-test-decl-name names name then more else d : more
+      DInlineHint sp name hint -> if is-test-decl-name names name then more else d : more
+      DUnrollHint sp name hint -> if is-test-decl-name names name then more else d : more
+      DExport sp text items -> (case strip-export-names names items of
+        [] -> more
+        kept -> (DExport sp text kept) : more)
+      other -> d : more
+
+strip-test-module: Module -> Module
+strip-test-module m =
+  let ds = module-decls m in
+  let names = collect-test-decl-names ds hash-map-empty in
+  Module m.span m.name (decl-spine m.span (strip-test-decl-list names ds))
+
+strip-test-modules: List Module -> List Module
+strip-test-modules ms = case ms of
+  [] -> []
+  m : rest -> (strip-test-module m) : (strip-test-modules rest)
+
+-- Production release elimination: remove all #[test], #[test_only], and
+-- #[cfg(test)] declarations, their signatures, bodies, hints, and export
+-- mentions before elaboration/lowering/IR emission.
+strip-test-declarations: Program -> Program
+strip-test-declarations p = Program p.span (strip-test-modules p.modules)
+
+module-decls: Module -> List Decl
+module-decls m = case m of
+  Module s name decls -> decls-of decls
+
+-- Source headers precede interfaces, and the first occurrence of a
+-- repeated source name remains visible until the resolver diagnoses it.
+module-name-index: List Module -> HashMap String Module
+module-name-index modules = index-module-names (reverse modules) hash-map-empty
+index-module-names: List Module -> HashMap String Module -> HashMap String Module
+index-module-names modules indexed = case modules of
+  [] -> indexed
+  m : rest -> index-module-names rest (hash-map-insert (m.name) m indexed)
+
+data Program = {
+  span: Span,
+  modules: List Module,
+
+}
+-- --------------------------------------- coverage: the boundary, counted
+

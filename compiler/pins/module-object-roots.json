@@ -1,481 +1,481 @@
 {
   "modules": {
-    "Cinch.Ad.Types": [
+    "cinch/ad/types": [
       {
         "classes": "O",
-        "symbol": "Cinch.Ad.Types.list-len"
+        "symbol": "cinch/ad/types.list-len"
       },
       {
         "classes": "OO",
-        "symbol": "Cinch.Ad.Types.list-map"
+        "symbol": "cinch/ad/types.list-map"
       },
       {
         "classes": "OR",
-        "symbol": "Cinch.Ad.Types.list-map"
+        "symbol": "cinch/ad/types.list-map"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Ad.Types.list-rev"
+        "symbol": "cinch/ad/types.list-rev"
       }
     ],
-    "Cinch.BodyScope": [
+    "cinch/body-scope": [
       {
         "classes": "O",
-        "symbol": "Cinch.BodyScope.body-scope-from-list"
+        "symbol": "cinch/body-scope.body-scope-from-list"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BodyScope.body-slot"
+        "symbol": "cinch/body-scope.body-slot"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BodyScope.empty-body-scope"
+        "symbol": "cinch/body-scope.empty-body-scope"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BodyScope.push-body-slot"
+        "symbol": "cinch/body-scope.push-body-slot"
       }
     ],
-    "Cinch.BytesContent": [
+    "cinch/bytes-content": [
       {
         "classes": "O",
-        "symbol": "Cinch.BytesContent.bytes-capture"
+        "symbol": "cinch/bytes-content.bytes-capture"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BytesContent.bytes-empty-ledger"
+        "symbol": "cinch/bytes-content.bytes-empty-ledger"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BytesContent.bytes-equal"
+        "symbol": "cinch/bytes-content.bytes-equal"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BytesContent.bytes-equality-interval"
+        "symbol": "cinch/bytes-content.bytes-equality-interval"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BytesContent.bytes-ledger-arithmetic"
+        "symbol": "cinch/bytes-content.bytes-ledger-arithmetic"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BytesContent.bytes-length"
+        "symbol": "cinch/bytes-content.bytes-length"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BytesContent.bytes-literal-observations"
+        "symbol": "cinch/bytes-content.bytes-literal-observations"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BytesContent.bytes-read"
+        "symbol": "cinch/bytes-content.bytes-read"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BytesContent.bytes-resolve"
+        "symbol": "cinch/bytes-content.bytes-resolve"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BytesContent.bytes-step"
+        "symbol": "cinch/bytes-content.bytes-step"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BytesContent.bytes-subview-position"
+        "symbol": "cinch/bytes-content.bytes-subview-position"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.BytesContent.bytes-view-json"
+        "symbol": "cinch/bytes-content.bytes-view-json"
       }
     ],
-    "Cinch.Core.Ops": [
+    "cinch/core/ops": [
       {
         "classes": "O",
-        "symbol": "Cinch.Core.Ops.map-term-types-with-origin"
+        "symbol": "cinch/core/ops.map-term-types-with-origin"
       }
     ],
-    "Cinch.Core.ProofScope": [
+    "cinch/core/proof-scope": [
       {
         "classes": "O",
-        "symbol": "Cinch.Core.ProofScope.grind-lookup-int"
+        "symbol": "cinch/core/proof-scope.grind-lookup-int"
       }
     ],
-    "Cinch.Core.Total": [
+    "cinch/core/total": [
       {
         "classes": "O",
-        "symbol": "Cinch.Core.Total.gm-empty"
+        "symbol": "cinch/core/total.gm-empty"
       },
       {
         "classes": "R",
-        "symbol": "Cinch.Core.Total.gm-empty"
+        "symbol": "cinch/core/total.gm-empty"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.Core.Total.gm-empty"
+        "symbol": "cinch/core/total.gm-empty"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Core.Total.gm-lookup"
+        "symbol": "cinch/core/total.gm-lookup"
       },
       {
         "classes": "R",
-        "symbol": "Cinch.Core.Total.gm-lookup"
+        "symbol": "cinch/core/total.gm-lookup"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.Core.Total.gm-lookup"
+        "symbol": "cinch/core/total.gm-lookup"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Core.Total.gm-lookup-u64"
+        "symbol": "cinch/core/total.gm-lookup-u64"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Core.Total.gm-set"
+        "symbol": "cinch/core/total.gm-set"
       },
       {
         "classes": "R",
-        "symbol": "Cinch.Core.Total.gm-set"
+        "symbol": "cinch/core/total.gm-set"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.Core.Total.gm-set"
+        "symbol": "cinch/core/total.gm-set"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Core.Total.gm-set-u64"
+        "symbol": "cinch/core/total.gm-set-u64"
       }
     ],
-    "Cinch.Expand": [
+    "cinch/expand": [
       {
         "classes": "O",
-        "symbol": "Cinch.Expand.expand-error"
+        "symbol": "cinch/expand.expand-error"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Expand.walk-children"
+        "symbol": "cinch/expand.walk-children"
       },
       {
         "classes": "R",
-        "symbol": "Cinch.Expand.walk-children"
+        "symbol": "cinch/expand.walk-children"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.Expand.walk-children"
+        "symbol": "cinch/expand.walk-children"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.Expand.walk-one"
+        "symbol": "cinch/expand.walk-one"
       }
     ],
-    "Cinch.Infer.Imports": [
+    "cinch/infer/imports": [
       {
         "classes": "O",
-        "symbol": "Cinch.Infer.Imports.indexed"
+        "symbol": "cinch/infer/imports.indexed"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.Infer.Imports.indexed"
+        "symbol": "cinch/infer/imports.indexed"
       }
     ],
-    "Cinch.Infer.Pattern": [
+    "cinch/infer/pattern": [
       {
         "classes": "O",
-        "symbol": "Cinch.Infer.Pattern.is-nil-list"
+        "symbol": "cinch/infer/pattern.is-nil-list"
       }
     ],
-    "Cinch.LambdaSet.Analysis": [
+    "cinch/lambda-set/analysis": [
       {
         "classes": "O",
-        "symbol": "Cinch.LambdaSet.Analysis.lss-list-null"
+        "symbol": "cinch/lambda-set/analysis.lss-list-null"
       },
       {
         "classes": "R",
-        "symbol": "Cinch.LambdaSet.Analysis.lss-list-null"
+        "symbol": "cinch/lambda-set/analysis.lss-list-null"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.LambdaSet.Analysis.lss-list-null"
+        "symbol": "cinch/lambda-set/analysis.lss-list-null"
       }
     ],
-    "Cinch.PackedBody": [
+    "cinch/packed-body": [
       {
         "classes": "O",
-        "symbol": "Cinch.PackedBody.hold-package-source"
+        "symbol": "cinch/packed-body.hold-package-source"
       },
       {
         "classes": "R",
-        "symbol": "Cinch.PackedBody.hold-package-source"
+        "symbol": "cinch/packed-body.hold-package-source"
       }
     ],
-    "Cinch.Parallel": [
+    "cinch/parallel": [
       {
         "classes": "O",
-        "symbol": "Cinch.Parallel.chunk-list"
+        "symbol": "cinch/parallel.chunk-list"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Parallel.flatten-lists"
+        "symbol": "cinch/parallel.flatten-lists"
       }
     ],
-    "Cinch.PrimVerify.Types": [
+    "cinch/prim-verify/types": [
       {
         "classes": "O",
-        "symbol": "Cinch.PrimVerify.Types.nm-delete"
+        "symbol": "cinch/prim-verify/types.nm-delete"
       },
       {
         "classes": "R",
-        "symbol": "Cinch.PrimVerify.Types.nm-delete"
+        "symbol": "cinch/prim-verify/types.nm-delete"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.PrimVerify.Types.nm-delete"
+        "symbol": "cinch/prim-verify/types.nm-delete"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.PrimVerify.Types.nm-empty"
+        "symbol": "cinch/prim-verify/types.nm-empty"
       },
       {
         "classes": "R",
-        "symbol": "Cinch.PrimVerify.Types.nm-empty"
+        "symbol": "cinch/prim-verify/types.nm-empty"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.PrimVerify.Types.nm-empty"
+        "symbol": "cinch/prim-verify/types.nm-empty"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.PrimVerify.Types.nm-insert"
+        "symbol": "cinch/prim-verify/types.nm-insert"
       },
       {
         "classes": "R",
-        "symbol": "Cinch.PrimVerify.Types.nm-insert"
+        "symbol": "cinch/prim-verify/types.nm-insert"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.PrimVerify.Types.nm-insert"
+        "symbol": "cinch/prim-verify/types.nm-insert"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.PrimVerify.Types.nm-lookup"
+        "symbol": "cinch/prim-verify/types.nm-lookup"
       },
       {
         "classes": "R",
-        "symbol": "Cinch.PrimVerify.Types.nm-lookup"
+        "symbol": "cinch/prim-verify/types.nm-lookup"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.PrimVerify.Types.nm-lookup"
+        "symbol": "cinch/prim-verify/types.nm-lookup"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.PrimVerify.Types.nm2-insert"
+        "symbol": "cinch/prim-verify/types.nm2-insert"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.PrimVerify.Types.nm2-lookup"
+        "symbol": "cinch/prim-verify/types.nm2-lookup"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.PrimVerify.Types.nm3-insert"
+        "symbol": "cinch/prim-verify/types.nm3-insert"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.PrimVerify.Types.nm3-lookup"
+        "symbol": "cinch/prim-verify/types.nm3-lookup"
       }
     ],
-    "Cinch.Promote": [
+    "cinch/promote": [
       {
         "classes": "O",
-        "symbol": "Cinch.Promote.eval-promoted-call"
+        "symbol": "cinch/promote.eval-promoted-call"
       }
     ],
-    "Cinch.PropertyLaws": [
+    "cinch/property-laws": [
       {
         "classes": "OO",
-        "symbol": "Cinch.PropertyLaws.check-generated-law"
+        "symbol": "cinch/property-laws.check-generated-law"
       }
     ],
-    "Cinch.Query.Db": [
+    "cinch/query/db": [
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-cancel"
+        "symbol": "cinch/query/db.query-db-cancel"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-clear-cancel"
+        "symbol": "cinch/query/db.query-db-clear-cancel"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-clear-dirty"
+        "symbol": "cinch/query/db.query-db-clear-dirty"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-eval"
+        "symbol": "cinch/query/db.query-db-eval"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-get-input-hash"
+        "symbol": "cinch/query/db.query-db-get-input-hash"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-is-canceled"
+        "symbol": "cinch/query/db.query-db-is-canceled"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-is-dirty"
+        "symbol": "cinch/query/db.query-db-is-dirty"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-is-fresh"
+        "symbol": "cinch/query/db.query-db-is-fresh"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-meta-count"
+        "symbol": "cinch/query/db.query-db-meta-count"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-new"
+        "symbol": "cinch/query/db.query-db-new"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-payload-count"
+        "symbol": "cinch/query/db.query-db-payload-count"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-restore"
+        "symbol": "cinch/query/db.query-db-restore"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-revision"
+        "symbol": "cinch/query/db.query-db-revision"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-set-input"
+        "symbol": "cinch/query/db.query-db-set-input"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-set-input-meta"
+        "symbol": "cinch/query/db.query-db-set-input-meta"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Query.Db.query-db-snapshot"
+        "symbol": "cinch/query/db.query-db-snapshot"
       }
     ],
-    "Cinch.RuntimeIr.Plan": [
+    "cinch/runtime-ir/plan": [
       {
         "classes": "O",
-        "symbol": "Cinch.RuntimeIr.Plan.list-at-least-two"
+        "symbol": "cinch/runtime-ir/plan.list-at-least-two"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.RuntimeIr.Plan.list-is-singleton"
+        "symbol": "cinch/runtime-ir/plan.list-is-singleton"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.RuntimeIr.Plan.list-is-singleton"
+        "symbol": "cinch/runtime-ir/plan.list-is-singleton"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.RuntimeIr.Plan.list-non-empty"
+        "symbol": "cinch/runtime-ir/plan.list-non-empty"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.RuntimeIr.Plan.list-null"
+        "symbol": "cinch/runtime-ir/plan.list-null"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.RuntimeIr.Plan.list-null"
+        "symbol": "cinch/runtime-ir/plan.list-null"
       }
     ],
-    "Cinch.Structural": [
+    "cinch/structural": [
       {
         "classes": "O",
-        "symbol": "Cinch.Structural.check-structural-function"
+        "symbol": "cinch/structural.check-structural-function"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Structural.evaluate-structural"
+        "symbol": "cinch/structural.evaluate-structural"
       },
       {
         "classes": "OO",
-        "symbol": "Cinch.Structural.map-structural-function"
+        "symbol": "cinch/structural.map-structural-function"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Structural.structural-clauses"
+        "symbol": "cinch/structural.structural-clauses"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Structural.structural-dependencies"
+        "symbol": "cinch/structural.structural-dependencies"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Structural.structural-find"
+        "symbol": "cinch/structural.structural-find"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Structural.structural-identity"
+        "symbol": "cinch/structural.structural-identity"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Structural.structural-parameters"
+        "symbol": "cinch/structural.structural-parameters"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Structural.structural-result"
+        "symbol": "cinch/structural.structural-result"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Structural.structural-type-parameters"
+        "symbol": "cinch/structural.structural-type-parameters"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.Structural.structural-values"
+        "symbol": "cinch/structural.structural-values"
       }
     ],
-    "Cinch.StructuralDocument": [
+    "cinch/structural-document": [
       {
         "classes": "O",
-        "symbol": "Cinch.StructuralDocument.read-structural-document"
+        "symbol": "cinch/structural-document.read-structural-document"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.StructuralDocument.structural-alpha-document"
+        "symbol": "cinch/structural-document.structural-alpha-document"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.StructuralDocument.structural-document"
+        "symbol": "cinch/structural-document.structural-document"
       }
     ],
-    "Cinch.TemporalMc.Types": [
+    "cinch/temporal-mc/types": [
       {
         "classes": "O",
-        "symbol": "Cinch.TemporalMc.Types.split-at-nat"
+        "symbol": "cinch/temporal-mc/types.split-at-nat"
       }
     ],
-    "Cinch.Tv.Llvm": [
+    "cinch/tv/llvm": [
       {
         "classes": "O",
-        "symbol": "Cinch.Tv.Llvm.tv-assert-docs"
+        "symbol": "cinch/tv/llvm.tv-assert-docs"
       },
       {
         "classes": "T",
-        "symbol": "Cinch.Tv.Llvm.tv-assert-docs"
+        "symbol": "cinch/tv/llvm.tv-assert-docs"
       }
     ],
-    "Cinch.VectorMemoryGraph": [
+    "cinch/vector-memory-graph": [
       {
         "classes": "O",
-        "symbol": "Cinch.VectorMemoryGraph.vector-lower-expression"
+        "symbol": "cinch/vector-memory-graph.vector-lower-expression"
       },
       {
         "classes": "O",
-        "symbol": "Cinch.VectorMemoryGraph.vector-lower-goal"
+        "symbol": "cinch/vector-memory-graph.vector-lower-goal"
       }
     ],
-    "Data.Array": [
+    "data/array": [
       {
         "classes": "O",
-        "symbol": "Data.Array.array-to-list"
+        "symbol": "data/array.array-to-list"
       }
     ]
   },

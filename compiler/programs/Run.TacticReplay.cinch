@@ -1,164 +1,163 @@
 -- Independent Core consumers for runtime-simp and rounded Float evidence.
 -- The source frontend selectors remain the end-to-end acceptance gate.
-module Main where
-  import Cinch.Type.Syntax (KFun, KType, UApp, UArg, UBound, UCompare, UCon, UEnd, UFun, UIndex, UIndexTuple, UPi, UPropFinite, UPropNonNegative, UPropPositive, URefine, URow, UTuple, UType, value-kind)
-  import Cinch.Type (mono)
-  import Cinch.Index
-  import Cinch.Core.Syntax (CApply, CArgument, CArgumentsEnd, CInt, CLet, CLocal, CPVar, CPrimitive, CProofComb, CProofRef, CProofRefl, CRefine, CTuple, CUse, CorePattern, CoreTerm)
-  import Cinch.Core.Ops (CoreClause, CoreDefinition, ProofScope)
-  import Cinch.Core.Total (core-float-literal-word, make-proof-scope)
-  import Cinch.Core.Grind.Simplex (with-proof-core-sources)
-  import Cinch.Core.Reduce (arrow-result, scope-erased, scope-let, scoped-branch-facts, scoped-core-let-fact, scoped-erased-witness)
-  import Cinch.Core.Bytes (scoped-prove-refinement, total-core-sources)
-  import Cinch.BodyContract (body-types-equal)
-  import Cinch.Global
-  import Cinch.Typing.Context (close-typing-context-with-definitions, empty-row)
-  import Cinch.Typing (typing-definition-closed)
-  import Cinch.Proof
-  import Algebra.Semigroup
-  import Text.Lex (Span)
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read)
+import cinch/type/syntax (KFun, KType, UApp, UArg, UBound, UCompare, UCon, UEnd, UFun, UIndex, UIndexTuple, UPi, UPropFinite, UPropNonNegative, UPropPositive, URefine, URow, UTuple, UType, value-kind)
+import cinch/type (mono)
+import cinch/index
+import cinch/core/syntax (CApply, CArgument, CArgumentsEnd, CInt, CLet, CLocal, CPVar, CPrimitive, CProofComb, CProofRef, CProofRefl, CRefine, CTuple, CUse, CorePattern, CoreTerm)
+import cinch/core/ops (CoreClause, CoreDefinition, ProofScope)
+import cinch/core/total (core-float-literal-word, make-proof-scope)
+import cinch/core/grind/simplex (with-proof-core-sources)
+import cinch/core/reduce (arrow-result, scope-erased, scope-let, scoped-branch-facts, scoped-core-let-fact, scoped-erased-witness)
+import cinch/core/bytes (scoped-prove-refinement, total-core-sources)
+import cinch/body-contract (body-types-equal)
+import cinch/global
+import cinch/typing/context (close-typing-context-with-definitions, empty-row)
+import cinch/typing (typing-definition-closed)
+import cinch/proof
+import algebra/semigroup
+import text/lex (Span)
+import data/path (path-from-string)
+import effect/fs (fs-read)
 
-  sp :: Span
-  sp = Span 0 0 1 1
-  nat :: UType
-  nat = UCon "Nat" KType
-  empty-row :: UType
-  empty-row = URow UEnd
-  index :: Int -> UType
-  index value = UIndex nat (IInteger value)
-  local-index :: Nat -> UType
-  local-index id = UIndex nat (IRigid id "same-display" 0)
-  source-call :: String -> UType -> UType
-  source-call name argument = UApp (UCon ("fn:Main." <> name) (KFun (value-kind nat) (value-kind nat))) argument
-  runtime-call :: String -> String -> CoreTerm
-  runtime-call name argument = CApply sp nat (CUse sp (UFun nat nat) ("m.Main." <> name) "value" []) (CInt sp nat argument)
-  definition :: String -> UType -> List CorePattern -> CoreTerm -> CoreDefinition
-  definition name ty patterns body = CoreDefinition sp name (mono ty) [] [] [] [CoreClause sp patterns body]
-  retained-scope :: List CoreDefinition -> ProofScope -> ProofScope
-  retained-scope definitions scope = with-proof-core-sources (total-core-sources definitions) scope
-  citation :: Nat -> UType -> UType -> CoreTerm
-  citation id lemma goal = CProofComb sp goal "with"
-    (CArgument sp (CProofRef sp lemma id "checked-f-zero")
-      (CArgument sp (CUse sp lemma "m.Main.f-zero" "value" [])
-        (CArgument sp (CProofComb sp goal "plan:simp" (CArgumentsEnd sp)) (CArgumentsEnd sp))))
+sp: Span
+sp = Span 0 0 1 1
+nat: UType
+nat = UCon "Nat" KType
+empty-row: UType
+empty-row = URow UEnd
+index: Int -> UType
+index value = UIndex nat (IInteger value)
+local-index: Nat -> UType
+local-index id = UIndex nat (IRigid id "same-display" 0)
+source-call: String -> UType -> UType
+source-call name argument = UApp (UCon ("fn:Main." <> name) (KFun (value-kind nat) (value-kind nat))) argument
+runtime-call: String -> String -> CoreTerm
+runtime-call name argument = CApply sp nat (CUse sp (UFun nat nat) ("m.Main." <> name) "value" []) (CInt sp nat argument)
+definition: String -> UType -> List CorePattern -> CoreTerm -> CoreDefinition
+definition name ty patterns body = CoreDefinition sp name (mono ty) [] [] [] [CoreClause sp patterns body]
+retained-scope: List CoreDefinition -> ProofScope -> ProofScope
+retained-scope definitions scope = with-proof-core-sources (total-core-sources definitions) scope
+citation: Nat -> UType -> UType -> CoreTerm
+citation id lemma goal = CProofComb sp goal "with"
+  (CArgument sp (CProofRef sp lemma id "checked-f-zero")
+    (CArgument sp (CUse sp lemma "m.Main.f-zero" "value" [])
+      (CArgument sp (CProofComb sp goal "plan:simp" (CArgumentsEnd sp)) (CArgumentsEnd sp))))
 
-  strict-call-checks :: Nat -> List Bool
-  strict-call-checks nonce =
-    let n = nonce + 1 in let m = nonce + 2 in let actual = nonce + 3 in let h = nonce + 4 in
-    let function = definition "m.Main.f" (UFun nat nat) [CPVar sp nat (nonce + 10) "input"] (CInt sp nat "1") in
-    let other = definition "m.Main.other" (UFun nat nat) [CPVar sp nat (nonce + 11) "input"] (CInt sp nat "2") in
-    let lemma = UCompare "Eq" (source-call "f" (index 0)) (index 1) in
-    let normalized = UCompare "Eq" (index 1) (index 1) in
-    let theorem = definition "m.Main.f-zero" lemma [] (CProofRefl sp normalized) in
-    let definitions = [function, other, theorem] in
-    let base = retained-scope definitions (make-proof-scope [(n, nat), (m, nat)] []) in
-    let goal = UCompare "<" (local-index actual) (local-index n) in
-    let branch = CPrimitive sp (UCon "Bool" KType) "<"
-          (CArgument sp (CInt sp nat "1") (CArgument sp (CLocal sp nat n "same-display" []) (CArgumentsEnd sp))) in
-    let facts = scoped-branch-facts base [] branch True in
-    let replay name argument supplied =
-          let rhs = runtime-call name argument in
-          let scope = scope-let base supplied actual (mono nat) rhs in
-          case scoped-core-let-fact base supplied actual (mono nat) rhs of
-            Some equation -> scoped-erased-witness scope (equation : supplied) goal (citation h lemma goal)
+strict-call-checks: Nat -> List Bool
+strict-call-checks nonce =
+  let n = nonce + 1 in let m = nonce + 2 in let actual = nonce + 3 in let h = nonce + 4 in
+  let function = definition "m.Main.f" (UFun nat nat) [CPVar sp nat (nonce + 10) "input"] (CInt sp nat "1") in
+  let other = definition "m.Main.other" (UFun nat nat) [CPVar sp nat (nonce + 11) "input"] (CInt sp nat "2") in
+  let lemma = UCompare "Eq" (source-call "f" (index 0)) (index 1) in
+  let normalized = UCompare "Eq" (index 1) (index 1) in
+  let theorem = definition "m.Main.f-zero" lemma [] (CProofRefl sp normalized) in
+  let definitions = [function, other, theorem] in
+  let base = retained-scope definitions (make-proof-scope [(n, nat), (m, nat)] []) in
+  let goal = UCompare "<" (local-index actual) (local-index n) in
+  let branch = CPrimitive sp (UCon "Bool" KType) "<"
+        (CArgument sp (CInt sp nat "1") (CArgument sp (CLocal sp nat n "same-display" []) (CArgumentsEnd sp))) in
+  let facts = scoped-branch-facts base [] branch True in
+  let replay name argument supplied =
+        let rhs = runtime-call name argument in
+        let scope = scope-let base supplied actual (mono nat) rhs in
+        case scoped-core-let-fact base supplied actual (mono nat) rhs of
+          Some equation -> scoped-erased-witness scope (equation : supplied) goal (citation h lemma goal)
+          None -> False in
+  let declarations =
+        [ GlobalValue "m.Main.f" "value" (function.scheme)
+        , GlobalValue "m.Main.other" "value" (other.scheme)
+        , GlobalValue "m.Main.f-zero" "value" (theorem.scheme)
+        ] in
+  let wrong = definition "m.Main.f-zero" (UCompare "Eq" (source-call "f" (index 0)) (index 2)) [] (CProofRefl sp normalized) in
+  [ (case close-typing-context-with-definitions [("Nat", KType)] declarations [] [] definitions of
+      Some context -> typing-definition-closed context function && typing-definition-closed context theorem
+      None -> False)
+  , replay "f" "0" facts
+  , not (replay "f" "0" [])
+  , not (replay "f" "1" facts)
+  , not (replay "other" "0" facts)
+  , (let rhs = runtime-call "f" "0" in
+     case scoped-core-let-fact base facts actual (mono nat) rhs of
+       Some equation -> not (scoped-erased-witness (scope-let base facts actual (mono nat) rhs) (equation : facts) goal (CProofComb sp goal "plan:simp" (CArgumentsEnd sp)))
+       None -> False)
+  , (case close-typing-context-with-definitions [("Nat", KType)]
+      [GlobalValue "m.Main.f" "value" (function.scheme), GlobalValue "m.Main.f-zero" "value" (wrong.scheme)] [] [] [function, wrong] of
+      Some context -> not (typing-definition-closed context wrong)
+      None -> True)
+  , (let wrong-branch = CPrimitive sp (UCon "Bool" KType) "<"
+          (CArgument sp (CInt sp nat "1") (CArgument sp (CLocal sp nat m "same-display" []) (CArgumentsEnd sp))) in
+     not (replay "f" "0" (scoped-branch-facts base [] wrong-branch True)))
+  , not (scoped-erased-witness (make-proof-scope [(n, nat)] []) facts lemma (CUse sp lemma "m.Main.f-zero" "value" []))
+  ]
+
+tuple-and-sequence-checks: Nat -> List Bool
+tuple-and-sequence-checks nonce =
+  let a = nonce + 20 in let b = nonce + 21 in let c = nonce + 22 in
+  let first = nonce + 23 in let second = nonce + 24 in
+  let gamma = make-proof-scope [(a, nat), (b, nat), (c, nat)] [] in
+  let pair-type = UTuple (UArg nat (UArg nat UEnd)) in
+  let fields = CArgument sp (CLocal sp nat a "same-display" []) (CArgument sp (CLocal sp nat b "same-display" []) (CArgumentsEnd sp)) in
+  let pair = CTuple sp pair-type fields in
+  let expected = UIndexTuple pair-type (UArg (local-index a) (UArg (local-index b) UEnd)) in
+  let parameter = UBound (nonce + 25) "pair" (value-kind pair-type) in
+  let arrow = UPi (nonce + 25) "pair" pair-type empty-row (UCompare "Eq" parameter parameter) in
+  let goal = UCompare "Eq" (local-index a) (local-index c) in
+  let scope = scope-erased first (UCompare "Eq" (local-index a) (local-index b))
+        (scope-erased second (UCompare "Eq" (local-index c) (local-index b)) gamma) in
+  let plan = "rw[#erased:" <> nat-to-string first <> ",<-#erased:" <> nat-to-string second <> "]" in
+  let witness = CProofComb sp goal ("plan:" <> plan) (CArgumentsEnd sp) in
+  [ (case arrow-result gamma [] arrow pair of Some (actual, row) -> body-types-equal actual (UCompare "Eq" expected expected) && body-types-equal row empty-row; None -> False)
+  , (case arrow-result gamma [] arrow (CTuple sp (UTuple (UArg nat UEnd)) fields) of None -> True; Some actual -> False)
+  , (case arrow-result (make-proof-scope [(a, nat)] []) [] arrow pair of None -> True; Some actual -> False)
+  , scoped-erased-witness scope [] goal witness
+  , not (scoped-erased-witness gamma [] goal witness)
+  , not (scoped-erased-witness (scope-erased first (UCompare "Eq" (local-index b) (local-index c)) (scope-erased second (UCompare "Eq" (local-index c) (local-index b)) gamma)) [] goal witness)
+  ]
+
+float-checks: Nat -> UType -> List Bool
+float-checks nonce carrier =
+  let id = nonce + 30 in let other = nonce + 31 in let binder = nonce + 32 in
+  let positive = URefine binder "result" carrier (UPropPositive (UBound binder "result" (value-kind carrier))) in
+  let nonnegative = URefine binder "result" carrier (UPropNonNegative (UBound binder "result" (value-kind carrier))) in
+  let finite = URefine binder "result" carrier (UPropFinite (UBound binder "result" (value-kind carrier))) in
+  let empty = make-proof-scope [] [] in
+  let rhs = CInt sp carrier "1.5" in
+  let negative = CInt sp carrier "-1.5" in
+  let scope = scope-let (scope-let empty [] id (mono carrier) rhs) [] other (mono carrier) negative in
+  let value = CLocal sp carrier id "same-display" [] in
+  let changed = CLocal sp carrier other "same-display" [] in
+  let closed wanted patterns input =
+        let actual = definition "m.Main.float-result" wanted patterns input in
+        case close-typing-context-with-definitions [("F32", KType), ("F64", KType)]
+          [GlobalValue "m.Main.float-result" "value" (actual.scheme)] [] [] [actual] of
+            Some context -> typing-definition-closed context actual
             None -> False in
-    let declarations =
-          [ GlobalValue "m.Main.f" "value" (function.scheme)
-          , GlobalValue "m.Main.other" "value" (other.scheme)
-          , GlobalValue "m.Main.f-zero" "value" (theorem.scheme)
-          ] in
-    let wrong = definition "m.Main.f-zero" (UCompare "Eq" (source-call "f" (index 0)) (index 2)) [] (CProofRefl sp normalized) in
-    [ (case close-typing-context-with-definitions [("Nat", KType)] declarations [] [] definitions of
-        Some context -> typing-definition-closed context function && typing-definition-closed context theorem
-        None -> False)
-    , replay "f" "0" facts
-    , not (replay "f" "0" [])
-    , not (replay "f" "1" facts)
-    , not (replay "other" "0" facts)
-    , (let rhs = runtime-call "f" "0" in
-       case scoped-core-let-fact base facts actual (mono nat) rhs of
-         Some equation -> not (scoped-erased-witness (scope-let base facts actual (mono nat) rhs) (equation : facts) goal (CProofComb sp goal "plan:simp" (CArgumentsEnd sp)))
-         None -> False)
-    , (case close-typing-context-with-definitions [("Nat", KType)]
-        [GlobalValue "m.Main.f" "value" (function.scheme), GlobalValue "m.Main.f-zero" "value" (wrong.scheme)] [] [] [function, wrong] of
-        Some context -> not (typing-definition-closed context wrong)
-        None -> True)
-    , (let wrong-branch = CPrimitive sp (UCon "Bool" KType) "<"
-            (CArgument sp (CInt sp nat "1") (CArgument sp (CLocal sp nat m "same-display" []) (CArgumentsEnd sp))) in
-       not (replay "f" "0" (scoped-branch-facts base [] wrong-branch True)))
-    , not (scoped-erased-witness (make-proof-scope [(n, nat)] []) facts lemma (CUse sp lemma "m.Main.f-zero" "value" []))
-    ]
-
-  tuple-and-sequence-checks :: Nat -> List Bool
-  tuple-and-sequence-checks nonce =
-    let a = nonce + 20 in let b = nonce + 21 in let c = nonce + 22 in
-    let first = nonce + 23 in let second = nonce + 24 in
-    let gamma = make-proof-scope [(a, nat), (b, nat), (c, nat)] [] in
-    let pair-type = UTuple (UArg nat (UArg nat UEnd)) in
-    let fields = CArgument sp (CLocal sp nat a "same-display" []) (CArgument sp (CLocal sp nat b "same-display" []) (CArgumentsEnd sp)) in
-    let pair = CTuple sp pair-type fields in
-    let expected = UIndexTuple pair-type (UArg (local-index a) (UArg (local-index b) UEnd)) in
-    let parameter = UBound (nonce + 25) "pair" (value-kind pair-type) in
-    let arrow = UPi (nonce + 25) "pair" pair-type empty-row (UCompare "Eq" parameter parameter) in
-    let goal = UCompare "Eq" (local-index a) (local-index c) in
-    let scope = scope-erased first (UCompare "Eq" (local-index a) (local-index b))
-          (scope-erased second (UCompare "Eq" (local-index c) (local-index b)) gamma) in
-    let plan = "rw[#erased:" <> nat-to-string first <> ",<-#erased:" <> nat-to-string second <> "]" in
-    let witness = CProofComb sp goal ("plan:" <> plan) (CArgumentsEnd sp) in
-    [ (case arrow-result gamma [] arrow pair of Some (actual, row) -> body-types-equal actual (UCompare "Eq" expected expected) && body-types-equal row empty-row; None -> False)
-    , (case arrow-result gamma [] arrow (CTuple sp (UTuple (UArg nat UEnd)) fields) of None -> True; Some actual -> False)
-    , (case arrow-result (make-proof-scope [(a, nat)] []) [] arrow pair of None -> True; Some actual -> False)
-    , scoped-erased-witness scope [] goal witness
-    , not (scoped-erased-witness gamma [] goal witness)
-    , not (scoped-erased-witness (scope-erased first (UCompare "Eq" (local-index b) (local-index c)) (scope-erased second (UCompare "Eq" (local-index c) (local-index b)) gamma)) [] goal witness)
-    ]
-
-  float-checks :: Nat -> UType -> List Bool
-  float-checks nonce carrier =
-    let id = nonce + 30 in let other = nonce + 31 in let binder = nonce + 32 in
-    let positive = URefine binder "result" carrier (UPropPositive (UBound binder "result" (value-kind carrier))) in
-    let nonnegative = URefine binder "result" carrier (UPropNonNegative (UBound binder "result" (value-kind carrier))) in
-    let finite = URefine binder "result" carrier (UPropFinite (UBound binder "result" (value-kind carrier))) in
-    let empty = make-proof-scope [] [] in
-    let rhs = CInt sp carrier "1.5" in
-    let negative = CInt sp carrier "-1.5" in
-    let scope = scope-let (scope-let empty [] id (mono carrier) rhs) [] other (mono carrier) negative in
-    let value = CLocal sp carrier id "same-display" [] in
-    let changed = CLocal sp carrier other "same-display" [] in
-    let closed wanted patterns input =
-          let actual = definition "m.Main.float-result" wanted patterns input in
-          case close-typing-context-with-definitions [("F32", KType), ("F64", KType)]
-            [GlobalValue "m.Main.float-result" "value" (actual.scheme)] [] [] [actual] of
-              Some context -> typing-definition-closed context actual
-              None -> False in
-    let proves wanted input = case scoped-prove-refinement empty [] wanted input of Some evidence -> closed wanted [] (CRefine sp wanted evidence input); None -> False in
-    let bind input = CLet sp positive id "same-display" (mono carrier) rhs
-          (CLet sp positive other "same-display" (mono carrier) negative input) in
-    [ proves positive rhs
-    , proves finite rhs
-    , proves nonnegative (CInt sp carrier "-0.0")
-    , not (proves positive (CInt sp carrier "-0.0"))
-    , not (proves nonnegative negative)
-    ] <> (case (scoped-core-let-fact empty [] id (mono carrier) rhs, scoped-core-let-fact empty [] other (mono carrier) negative) of
-        -- Strict lets prepend their facts. A positional certificate must be
-        -- produced in that same order, not a set-equivalent permutation.
-        (Some first, Some second) -> case scoped-prove-refinement scope [second, first] positive value of
-          Some evidence ->
-            [ closed positive [] (bind (CRefine sp positive evidence value))
-            , not (closed positive [] (bind (CRefine sp positive evidence changed)))
-            , not (closed (UFun carrier positive) [CPVar sp carrier id "same-display"] (CRefine sp positive evidence value))
-            ]
-          None -> [False]
-        other -> [False]) <>
-    [ (case core-float-literal-word carrier "-0.0" of Some word -> word == (if body-types-equal carrier (UCon "F32" KType) then 2147483648 else 9223372036854775808); None -> False)
-    , (case core-float-literal-word carrier "1.5" of Some word -> word == (if body-types-equal carrier (UCon "F32" KType) then 1069547520 else 4609434218613702656); None -> False)
-    ]
-  verdict :: Int -> List Bool -> Int
-  verdict next values = case values of [] -> 0; True : rest -> verdict (next + 1) rest; False : rest -> next
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case fs-read (path-from-string "nonce.txt") of
-    Err error -> 90
-    Ok input -> let nonce = 340282366920938463463374607431768211456 + bytes-len input in
-      verdict 1 (strict-call-checks nonce <> tuple-and-sequence-checks nonce <> float-checks nonce (UCon "F32" KType) <> float-checks (nonce + 100) (UCon "F64" KType))
+  let proves wanted input = case scoped-prove-refinement empty [] wanted input of Some evidence -> closed wanted [] (CRefine sp wanted evidence input); None -> False in
+  let bind input = CLet sp positive id "same-display" (mono carrier) rhs
+        (CLet sp positive other "same-display" (mono carrier) negative input) in
+  [ proves positive rhs
+  , proves finite rhs
+  , proves nonnegative (CInt sp carrier "-0.0")
+  , not (proves positive (CInt sp carrier "-0.0"))
+  , not (proves nonnegative negative)
+  ] <> (case (scoped-core-let-fact empty [] id (mono carrier) rhs, scoped-core-let-fact empty [] other (mono carrier) negative) of
+      -- Strict lets prepend their facts. A positional certificate must be
+      -- produced in that same order, not a set-equivalent permutation.
+      (Some first, Some second) -> case scoped-prove-refinement scope [second, first] positive value of
+        Some evidence ->
+          [ closed positive [] (bind (CRefine sp positive evidence value))
+          , not (closed positive [] (bind (CRefine sp positive evidence changed)))
+          , not (closed (UFun carrier positive) [CPVar sp carrier id "same-display"] (CRefine sp positive evidence value))
+          ]
+        None -> [False]
+      other -> [False]) <>
+  [ (case core-float-literal-word carrier "-0.0" of Some word -> word == (if body-types-equal carrier (UCon "F32" KType) then 2147483648 else 9223372036854775808); None -> False)
+  , (case core-float-literal-word carrier "1.5" of Some word -> word == (if body-types-equal carrier (UCon "F32" KType) then 1069547520 else 4609434218613702656); None -> False)
+  ]
+verdict: Int -> List Bool -> Int
+verdict next values = case values of [] -> 0; True : rest -> verdict (next + 1) rest; False : rest -> next
+main: [IO r] Int
+main unit = with (io = newIO ()) in case fs-read (path-from-string "nonce.txt") of
+  Err error -> 90
+  Ok input -> let nonce = 340282366920938463463374607431768211456 + bytes-len input in
+    verdict 1 (strict-call-checks nonce <> tuple-and-sequence-checks nonce <> float-checks nonce (UCon "F32" KType) <> float-checks (nonce + 100) (UCon "F64" KType))

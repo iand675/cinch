@@ -1,0 +1,1203 @@
+
+import algebra/semigroup
+import cinch/core/syntax (CoreTerm)
+import cinch/report (Diagnostic)
+import cinch/type/syntax (UType)
+import cinch/type/pretty (display-type-text)
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import data/list (list-length, map, reverse, sort-by)
+import data/machine
+import data/option (Option, None, Some)
+import data/ordering (Ordering, LT, EQ, GT)
+import data/result (Result, Ok, Err)
+import data/string (string-compare)
+import text/lex (Span)
+import text/show (int-to-string, nat-to-string)
+import cinch/temporal-mc/types (CheckedMachineContract, CheckedMachineInput, CheckedRefinesInput, ExploredMachine, ExploredMeta)
+import cinch/temporal-mc/types (McActionReport, McActionReturn, McAlways, McBool, McContext, McContractReport, McDeadlockFree)
+import cinch/temporal-mc/types (McEnvEnd, McEventually, McField, McInt, McLeadsTo, McMachineReport, McNominal, McOutcome, McRecur)
+import cinch/temporal-mc/types (McRefinesReport, McReturnDirect, McReturnList, McReturnOption, McStable, McValue, McVerdictRow)
+import cinch/temporal-mc/types (MkCheckedMachineContract, MkCheckedMachineInput, MkCheckedRefinesInput, MkExploredMachine, MkMcContext)
+import cinch/temporal-mc/types (MkMcOutcome, MkMcVerdictRow, MkReadyAction, ReadyAction, cat, ctx-record-fields, display-ident)
+import cinch/temporal-mc/types (has-str, mc-diag, mc-verdict-assumptions, mc-verdict-result, same, short-ident)
+import cinch/temporal-mc/eval (canonicalize-symmetry, collect-action-footprints, collect-action-named-footprints, collect-por-pairs)
+import cinch/temporal-mc/eval (count-por-pairs, expand-actions, mc-apply-one, mc-eval-term, mc-value-key, prepare-actions)
+import cinch/temporal-mc/eval (render-mc-value, render-mc-value-with, state-record-ctor, validate-symmetry-types)
+
+export check-temporal-machines, check-temporal-machines-strict, inspect-temporal-machines
+
+count-str-mc: String -> List String -> Nat -> Nat
+count-str-mc wanted xs acc = case xs of
+  Nil -> acc
+  Cons x rest -> count-str-mc wanted rest (if same wanted x then acc + 1 else acc)
+
+decode-fair-list: List String -> (List String, List String)
+decode-fair-list xs = decode-fair-loop xs xs Nil Nil Nil
+
+decode-fair-loop: List String -> List String -> List String -> List String -> List String -> (List String, List String)
+decode-fair-loop all cur seen plain each = case cur of
+  Nil -> (reverse plain, reverse each)
+  Cons x rest ->
+    if has-str x seen then decode-fair-loop all rest seen plain each
+    else
+      let n = count-str-mc x all 0 in
+      let seen2 = Cons x seen in
+      if n == 1 then decode-fair-loop all rest seen2 (Cons x plain) each
+      else if n == 2 then decode-fair-loop all rest seen2 plain (Cons x each)
+      else decode-fair-loop all rest seen2 (Cons x plain) (Cons x each)
+
+ready-action-syms: List ReadyAction -> List String
+ready-action-syms actions = case actions of
+  Nil -> Nil
+  Cons (MkReadyAction sym _ _ _ _ _) rest -> Cons sym (ready-action-syms rest)
+
+validate-fair-list: Span -> String -> String -> List String -> List String -> Result Diagnostic Unit
+validate-fair-list sp mname clause-name listed action-syms = case listed of
+  Nil -> Ok ()
+  Cons act rest ->
+    if has-str act action-syms then validate-fair-list sp mname clause-name rest action-syms
+    else Err (mc-diag sp (cat ["machine `", short-ident mname, "`: `", clause-name, "` names unknown action `", short-ident act, "` (not in `actions`)"]))
+
+-- BFS state-space exploration with two-list O(1) amortized queue.
+explore-machine: Bool -> McContext -> CheckedMachineInput -> Result Diagnostic ExploredMachine
+explore-machine inspecting ctx input = case (ctx, input) of
+  (MkMcContext home defs datas instances scope _,
+   MkCheckedMachineInput sp mname state-ty init-term actions fair-raw sf-raw sym max-opt obs-opt) ->
+    case validate-symmetry-types sp sym datas instances hash-map-empty of
+      Err diag -> Err diag
+      Ok sym-map ->
+        case prepare-actions inspecting sp ctx actions defs datas of
+          Err diag -> Err diag
+          Ok ready-actions ->
+            let (fair, fair-each) = decode-fair-list fair-raw in
+            let (sf, sf-each) = decode-fair-list sf-raw in
+            let act-syms = ready-action-syms ready-actions in
+            case validate-fair-list sp mname "fair" fair act-syms of
+              Err diag -> Err diag
+              Ok _ -> case validate-fair-list sp mname "strong_fair" sf act-syms of
+                Err diag -> Err diag
+                Ok _ -> case validate-fair-list sp mname "fair_each" fair-each act-syms of
+                  Err diag -> Err diag
+                  Ok _ -> case validate-fair-list sp mname "strong_fair_each" sf-each act-syms of
+                    Err diag -> Err diag
+                    Ok _ ->
+                      let por-pair-names = if inspecting then collect-por-pairs (collect-action-named-footprints (state-record-ctor state-ty datas) actions defs) else Nil in
+                      let por-pairs = if inspecting then list-length por-pair-names else count-por-pairs (collect-action-footprints (state-record-ctor state-ty datas) actions defs) in
+                      let explored-meta = if inspecting then ExploredMeta ready-actions (map display-ident sym) por-pair-names else ExploredMeta Nil Nil Nil in
+                      let limit = (case max-opt of Some n -> n; None -> 4096) in
+                      case mc-eval-term ctx None McEnvEnd init-term 50000 of
+                        Err msg -> Err (mc-diag sp (cat ["failed to evaluate initial state of machine `", short-ident mname, "`: ", msg]))
+                        Ok (init-raw, _) ->
+                          let init-val = canonicalize-symmetry sym-map init-raw in
+                          let init-key = mc-value-key init-val in
+                          let states0 = hash-map-insert 0 init-val hash-map-empty in
+                          let visited0 = hash-map-insert init-key 0 hash-map-empty in
+                          let raw-seen0 = hash-map-insert (mc-value-key init-raw) 0 hash-map-empty in
+                          bfs-loop sp ctx mname state-ty ready-actions fair sf fair-each sf-each sym-map explored-meta limit por-pairs
+                            [0] Nil 1 0 False 0 states0 visited0 raw-seen0 hash-map-empty hash-map-empty
+
+bfs-loop: Span -> McContext -> String -> UType -> List ReadyAction -> List String -> List String -> List String -> List String
+  -> HashMap String (List String) -> ExploredMeta -> Nat -> Nat
+  -> List Nat -> List Nat -> Nat -> Nat -> Bool -> Nat
+  -> HashMap Nat McValue -> HashMap String Nat -> HashMap String Nat
+  -> HashMap Nat (List (String, String, Nat)) -> HashMap Nat (Nat, String)
+  -> Result Diagnostic ExploredMachine
+bfs-loop sp ctx mname state-ty actions fair sf fair-each sf-each sym-map explored-meta limit por-pairs
+  q-front q-back next-id trans-count capped sym-merged states visited raw-seen adj parents =
+  case q-front of
+    Nil -> case q-back of
+      Nil -> Ok (MkExploredMachine sp mname state-ty limit next-id trans-count capped sym-merged por-pairs
+        states visited adj parents fair sf fair-each sf-each sym-map explored-meta)
+      other -> bfs-loop sp ctx mname state-ty actions fair sf fair-each sf-each sym-map explored-meta limit por-pairs
+        (reverse q-back) Nil next-id trans-count capped sym-merged states visited raw-seen adj parents
+    Cons cur-id q-rest ->
+      case hash-map-lookup cur-id states of
+        None -> bfs-loop sp ctx mname state-ty actions fair sf fair-each sf-each sym-map explored-meta limit por-pairs
+          q-rest q-back next-id trans-count capped sym-merged states visited raw-seen adj parents
+        Some cur-val ->
+          case expand-actions ctx actions cur-val of
+            Err msg -> Err (mc-diag sp (cat ["error stepping machine `", short-ident mname, "`: ", msg]))
+            Ok raw-edges ->
+              case register-edges cur-id raw-edges sym-map limit
+                q-back next-id trans-count capped sym-merged states visited raw-seen Nil parents of
+                (q-back2, next-id2, trans2, capped2, sym2, states2, visited2, raw2, out-edges, parents2) ->
+                  bfs-loop sp ctx mname state-ty actions fair sf fair-each sf-each sym-map explored-meta limit por-pairs
+                    q-rest q-back2 next-id2 trans2 capped2 sym2 states2 visited2 raw2
+                    (hash-map-insert cur-id (reverse out-edges) adj) parents2
+
+register-edges: Nat -> List (String, String, McValue) -> HashMap String (List String) -> Nat
+  -> List Nat -> Nat -> Nat -> Bool -> Nat
+  -> HashMap Nat McValue -> HashMap String Nat -> HashMap String Nat
+  -> List (String, String, Nat) -> HashMap Nat (Nat, String)
+  -> (List Nat, Nat, Nat, Bool, Nat, HashMap Nat McValue, HashMap String Nat, HashMap String Nat, List (String, String, Nat), HashMap Nat (Nat, String))
+register-edges cur-id edges sym-map limit q-back next-id trans capped sym-merged states visited raw-seen acc parents =
+  case edges of
+    Nil -> (q-back, next-id, trans, capped, sym-merged, states, visited, raw-seen, acc, parents)
+    Cons (sym, lbl, raw-dst) rest ->
+      let raw-key = mc-value-key raw-dst in
+      let canon-dst = canonicalize-symmetry sym-map raw-dst in
+      let canon-key = mc-value-key canon-dst in
+      case hash-map-lookup canon-key visited of
+        Some dst-id ->
+          let bumped = (case hash-map-lookup raw-key raw-seen of
+                Some _ -> sym-merged
+                None -> if same raw-key canon-key then sym-merged else sym-merged + 1) in
+          let raw-seen2 = hash-map-insert raw-key dst-id raw-seen in
+          register-edges cur-id rest sym-map limit q-back next-id (trans + 1) capped bumped
+            states visited raw-seen2 (Cons (sym, lbl, dst-id) acc) parents
+        None ->
+          if next-id >= limit then
+            register-edges cur-id rest sym-map limit q-back next-id trans True sym-merged
+              states visited raw-seen acc parents
+          else
+            let dst-id = next-id in
+            let states2 = hash-map-insert dst-id canon-dst states in
+            let visited2 = hash-map-insert canon-key dst-id visited in
+            let raw-seen2 = hash-map-insert raw-key dst-id raw-seen in
+            let parents2 = hash-map-insert dst-id (cur-id, lbl) parents in
+            register-edges cur-id rest sym-map limit (Cons dst-id q-back) (next-id + 1) (trans + 1) capped sym-merged
+              states2 visited2 raw-seen2 (Cons (sym, lbl, dst-id) acc) parents2
+
+-- ------------------------------------------------------------------ shortest-path trace rendering
+
+reconstruct-trace: HashMap String (List String) -> Nat -> HashMap Nat McValue -> HashMap Nat (Nat, String) -> String
+reconstruct-trace rfields goal states parents =
+  let steps = trace-back goal parents Nil in
+  render-trace-steps rfields steps states None 0
+
+trace-back: Nat -> HashMap Nat (Nat, String) -> List (Option String, Nat) -> List (Option String, Nat)
+trace-back node parents acc =
+  if node == 0 then Cons (None, 0) acc
+  else case hash-map-lookup node parents of
+    None -> Cons (None, node) acc
+    Some (prev, lbl) -> trace-back prev parents (Cons (Some lbl, node) acc)
+
+render-trace-steps: HashMap String (List String) -> List (Option String, Nat) -> HashMap Nat McValue -> Option McValue -> Nat -> String
+render-trace-steps rfields steps states prev-val step-idx = case steps of
+  Nil -> ""
+  Cons (lbl-opt, sid) rest ->
+    let cur-opt = hash-map-lookup sid states in
+    let st-text = (case cur-opt of Some v -> render-mc-value-with rfields v; None -> cat ["#", nat-to-string sid]) in
+    let tag = if step-idx == 0 then "State 0 (init): " else cat ["State ", nat-to-string step-idx, ": "] in
+    let diff-note = (case (prev-val, cur-opt) of
+          (Some pv, Some cv) -> (case diff-mc-records rfields pv cv of Some d -> cat ["  ", d]; None -> "")
+          other -> "") in
+    let prefix = (case lbl-opt of None -> cat ["  ", tag, st-text]; Some lbl -> cat ["\n  --[", lbl, "]-->", diff-note, "\n  ", tag, st-text]) in
+    cat [prefix, render-trace-steps rfields rest states cur-opt (step-idx + 1)]
+
+diff-mc-records: HashMap String (List String) -> McValue -> McValue -> Option String
+diff-mc-records rfields v1 v2 = case (v1, v2) of
+  (McNominal c1 f1, McNominal c2 f2) | same (short-ident c1) (short-ident c2) ->
+    (case hash-map-lookup (short-ident c1) rfields of
+      Some names ->
+        let diffs = collect-field-diffs rfields names f1 f2 in
+        (case diffs of
+          Nil -> Some "(no fields changed)"
+          other -> Some (cat ["(changed: ", join-comma-strs diffs, ")"]))
+      None -> None)
+  other -> None
+
+collect-field-diffs: HashMap String (List String) -> List String -> McValue -> McValue -> List String
+collect-field-diffs rfields names f1 f2 = case (names, f1, f2) of
+  (Cons n nr, McField a ar, McField b br) ->
+    let s1 = render-mc-value-with rfields a in
+    let s2 = render-mc-value-with rfields b in
+    let more = collect-field-diffs rfields nr ar br in
+    if same s1 s2 then more else Cons (cat [n, ": ", s1, " -> ", s2]) more
+  other -> Nil
+
+join-comma-strs: List String -> String
+join-comma-strs xs = case xs of
+  Nil -> ""
+  [x] -> x
+  Cons x rest -> cat [x, ", ", join-comma-strs rest]
+
+-- ------------------------------------------------------------------ predicate evaluation over all states
+
+eval-pred-on-state: McContext -> CoreTerm -> McValue -> Result String Bool
+eval-pred-on-state ctx pred-term st-val =
+  case mc-eval-term ctx None McEnvEnd pred-term 20000 of
+    Err msg -> Err msg
+    Ok (fn-val, rem) -> case mc-apply-one ctx None fn-val st-val rem of
+      Err msg -> Err msg
+      Ok (McBool b, _) -> Ok b
+      Ok other -> Err "temporal contract predicate did not return Bool"
+
+flag-true: Nat -> HashMap Nat Nat -> Bool
+flag-true k m = case hash-map-lookup k m of
+  Some n -> n == 1
+  None -> False
+
+flag-false: Nat -> HashMap Nat Nat -> Bool
+flag-false k m = case hash-map-lookup k m of
+  Some n -> n == 0
+  None -> False
+
+eval-pred-all: McContext -> CoreTerm -> Nat -> Nat -> HashMap Nat McValue -> HashMap Nat Nat -> Result String (HashMap Nat Nat)
+eval-pred-all ctx pred-term idx total states acc =
+  if idx >= total then Ok acc
+  else case hash-map-lookup idx states of
+    None -> eval-pred-all ctx pred-term (idx + 1) total states acc
+    Some v -> case eval-pred-on-state ctx pred-term v of
+      Err msg -> Err msg
+      Ok b -> eval-pred-all ctx pred-term (idx + 1) total states (hash-map-insert idx (if b then 1 else 0) acc)
+
+-- ------------------------------------------------------------------ Iterative Tarjan SCC + Emerson-Lei fair-SCC lasso finder
+
+data TarjanState
+  | MkTarjanState: Nat -> HashMap Nat Nat -> HashMap Nat Nat -> HashMap Nat Nat -> List Nat -> List (List Nat) -> TarjanState
+
+data TarjanFrame
+  | MkTarjanFrame: Nat -> List (String, String, Nat) -> TarjanFrame
+
+tarjan-sccs: List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> List (List Nat)
+tarjan-sccs nodes allowed adj =
+  let init = MkTarjanState 0 hash-map-empty hash-map-empty hash-map-empty Nil Nil in
+  case tarjan-loop nodes allowed adj init of
+    MkTarjanState _ _ _ _ _ sccs -> sccs
+
+tarjan-loop: List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> TarjanState -> TarjanState
+tarjan-loop nodes allowed adj st = case nodes of
+  Nil -> st
+  Cons v rest -> case st of
+    MkTarjanState idx indices lowlink on-stack stack sccs ->
+      case hash-map-lookup v indices of
+        Some _ -> tarjan-loop rest allowed adj st
+        None ->
+          let st1 = MkTarjanState (idx + 1) (hash-map-insert v idx indices) (hash-map-insert v idx lowlink) (hash-map-insert v 1 on-stack) (Cons v stack) sccs in
+          let es = (case hash-map-lookup v adj of Some xs -> xs; None -> Nil) in
+          let st2 = tarjan-run [MkTarjanFrame v es] allowed adj st1 in
+          tarjan-loop rest allowed adj st2
+
+tarjan-run: List TarjanFrame -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> TarjanState -> TarjanState
+tarjan-run frames allowed adj st = case frames of
+  Nil -> st
+  Cons (MkTarjanFrame v Nil) parent-frames ->
+    case st of
+      MkTarjanState idx indices lowlink on-stack stack sccs ->
+        let v-idx = lookup-nat-or v indices 0 in
+        let v-low = lookup-nat-or v lowlink 0 in
+        let st1 = (if v-low == v-idx then
+              case pop-scc v stack on-stack Nil of
+                (comp, stack2, on-stack2) -> MkTarjanState idx indices lowlink on-stack2 stack2 (Cons comp sccs)
+            else st) in
+        case parent-frames of
+          Nil -> st1
+          Cons (MkTarjanFrame parent _) _ ->
+            case st1 of
+              MkTarjanState idx2 indices2 lowlink2 on-stack2 stack2 sccs2 ->
+                let p-low = lookup-nat-or parent lowlink2 0 in
+                let st2 = MkTarjanState idx2 indices2 (hash-map-insert parent (min-nat p-low v-low) lowlink2) on-stack2 stack2 sccs2 in
+                tarjan-run parent-frames allowed adj st2
+  Cons (MkTarjanFrame v (Cons (_, _, w) rest)) parent-frames ->
+    if not (flag-true w allowed) then
+      tarjan-run (Cons (MkTarjanFrame v rest) parent-frames) allowed adj st
+    else case st of
+      MkTarjanState idx indices lowlink on-stack stack sccs ->
+        case hash-map-lookup w indices of
+          None ->
+            let st1 = MkTarjanState (idx + 1) (hash-map-insert w idx indices) (hash-map-insert w idx lowlink) (hash-map-insert w 1 on-stack) (Cons w stack) sccs in
+            let wes = (case hash-map-lookup w adj of Some xs -> xs; None -> Nil) in
+            tarjan-run (Cons (MkTarjanFrame w wes) (Cons (MkTarjanFrame v rest) parent-frames)) allowed adj st1
+          Some w-idx ->
+            if flag-true w on-stack then
+              let v-low = lookup-nat-or v lowlink 0 in
+              let st1 = MkTarjanState idx indices (hash-map-insert v (min-nat v-low w-idx) lowlink) on-stack stack sccs in
+              tarjan-run (Cons (MkTarjanFrame v rest) parent-frames) allowed adj st1
+            else
+              tarjan-run (Cons (MkTarjanFrame v rest) parent-frames) allowed adj st
+
+lookup-nat-or: Nat -> HashMap Nat Nat -> Nat -> Nat
+lookup-nat-or k m def = case hash-map-lookup k m of Some v -> v; None -> def
+
+min-nat: Nat -> Nat -> Nat
+min-nat a b = if a < b then a else b
+
+pop-scc: Nat -> List Nat -> HashMap Nat Nat -> List Nat -> (List Nat, List Nat, HashMap Nat Nat)
+pop-scc root stack on-stack acc = case stack of
+  Nil -> (acc, Nil, on-stack)
+  Cons w rest ->
+    let on2 = hash-map-insert w 0 on-stack in
+    let acc2 = Cons w acc in
+    if w == root then (acc2, rest, on2) else pop-scc root rest on2 acc2
+
+-- Emerson-Lei fair-SCC search on subgraph `allowed` reachable from `starts`, supporting
+-- action-level (`wf`, `sf`) and per-instance (`wfe`, `sfe`) weak/strong fairness.
+-- Returns `Some (entry-node, cycle-edges)` for the first fair cycle or deadlock found.
+find-fair-violation: List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat))
+  -> List String -> List String -> List String -> List String -> Option (Nat, List (String, Nat))
+find-fair-violation starts allowed adj wf sf wfe sfe =
+  let (reach-list, reach-map) = bfs-restricted starts allowed adj in
+  -- First check for a deadlocked node inside `reach-list` (stuttering forever is fair when no action is enabled).
+  case find-deadlock-in reach-list adj of
+    Some d -> Some (d, Nil)
+    None -> find-fair-scc reach-list reach-map adj wf sf wfe sfe
+
+bfs-restricted: List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> (List Nat, HashMap Nat Nat)
+bfs-restricted starts allowed adj =
+  let (q0, seen0) = seed-allowed starts allowed Nil hash-map-empty in
+  bfs-rest-loop q0 Nil allowed adj seen0 Nil
+
+seed-allowed: List Nat -> HashMap Nat Nat -> List Nat -> HashMap Nat Nat -> (List Nat, HashMap Nat Nat)
+seed-allowed starts allowed q seen = case starts of
+  Nil -> (reverse q, seen)
+  Cons s rest ->
+    if flag-true s allowed && not (flag-true s seen) then seed-allowed rest allowed (Cons s q) (hash-map-insert s 1 seen)
+    else seed-allowed rest allowed q seen
+
+bfs-rest-loop: List Nat -> List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat))
+  -> HashMap Nat Nat -> List Nat -> (List Nat, HashMap Nat Nat)
+bfs-rest-loop q-front q-back allowed adj seen order = case q-front of
+  Nil -> case q-back of
+    Nil -> (reverse order, seen)
+    other -> bfs-rest-loop (reverse q-back) Nil allowed adj seen order
+  Cons u rest ->
+    let edges = (case hash-map-lookup u adj of Some es -> es; None -> Nil) in
+    case enqueue-allowed edges allowed seen q-back of
+      (q-back2, seen2) -> bfs-rest-loop rest q-back2 allowed adj seen2 (Cons u order)
+
+enqueue-allowed: List (String, String, Nat) -> HashMap Nat Nat -> HashMap Nat Nat -> List Nat -> (List Nat, HashMap Nat Nat)
+enqueue-allowed edges allowed seen q-back = case edges of
+  Nil -> (q-back, seen)
+  Cons (_, _, w) rest ->
+    if flag-true w allowed && not (flag-true w seen) then enqueue-allowed rest allowed (hash-map-insert w 1 seen) (Cons w q-back)
+    else enqueue-allowed rest allowed seen q-back
+
+find-deadlock-in: List Nat -> HashMap Nat (List (String, String, Nat)) -> Option Nat
+find-deadlock-in nodes adj = case nodes of
+  Nil -> None
+  Cons u rest -> case hash-map-lookup u adj of
+    None -> Some u
+    Some Nil -> Some u
+    Some _ -> find-deadlock-in rest adj
+
+find-fair-scc: List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat))
+  -> List String -> List String -> List String -> List String -> Option (Nat, List (String, Nat))
+find-fair-scc nodes allowed adj wf sf wfe sfe =
+  let sccs = tarjan-sccs nodes allowed adj in
+  check-sccs-fair sccs adj wf sf wfe sfe
+
+check-sccs-fair: List (List Nat) -> HashMap Nat (List (String, String, Nat))
+  -> List String -> List String -> List String -> List String -> Option (Nat, List (String, Nat))
+check-sccs-fair sccs adj wf sf wfe sfe = case sccs of
+  Nil -> None
+  Cons comp rest ->
+    let comp-map = nat-list-to-map comp hash-map-empty in
+    if not (scc-is-nontrivial comp comp-map adj) then check-sccs-fair rest adj wf sf wfe sfe
+    else if not (scc-satisfies-wf comp comp-map adj wf) then check-sccs-fair rest adj wf sf wfe sfe
+    else if not (scc-satisfies-wf-each comp comp-map adj wfe) then check-sccs-fair rest adj wf sf wfe sfe
+    else case scc-violated-sf comp comp-map adj sf of
+      Some bad-action ->
+        let pruned = prune-action-enabled comp bad-action adj Nil in
+        let pruned-map = nat-list-to-map pruned hash-map-empty in
+        let subs = tarjan-sccs pruned pruned-map adj in
+        check-sccs-fair (subs <> rest) adj wf sf wfe sfe
+      None -> case scc-violated-sf-each comp comp-map adj sfe of
+        Some (bad-sym, bad-lbl) ->
+          let pruned = prune-instance-enabled comp bad-sym bad-lbl adj Nil in
+          let pruned-map = nat-list-to-map pruned hash-map-empty in
+          let subs = tarjan-sccs pruned pruned-map adj in
+          check-sccs-fair (subs <> rest) adj wf sf wfe sfe
+        None ->
+          -- Found a fair non-trivial SCC! Extract a concrete cycle inside `comp`.
+          (case comp of
+            Cons entry _ -> Some (entry, extract-scc-cycle entry comp-map adj)
+            Nil -> check-sccs-fair rest adj wf sf wfe sfe)
+
+nat-list-to-map: List Nat -> HashMap Nat Nat -> HashMap Nat Nat
+nat-list-to-map xs acc = case xs of
+  Nil -> acc
+  Cons x rest -> nat-list-to-map rest (hash-map-insert x 1 acc)
+
+scc-is-nontrivial: List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> Bool
+scc-is-nontrivial comp comp-map adj = case comp of
+  Nil -> False
+  Cons a (Cons b _) -> True
+  [u] -> has-edge-into u comp-map adj
+
+has-edge-into: Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> Bool
+has-edge-into u comp-map adj = case hash-map-lookup u adj of
+  None -> False
+  Some es -> edges-hit-map es comp-map
+
+edges-hit-map: List (String, String, Nat) -> HashMap Nat Nat -> Bool
+edges-hit-map es comp-map = case es of
+  Nil -> False
+  Cons (_, _, w) rest -> if flag-true w comp-map then True else edges-hit-map rest comp-map
+
+action-enabled-at: Nat -> String -> HashMap Nat (List (String, String, Nat)) -> Bool
+action-enabled-at u act adj = case hash-map-lookup u adj of
+  None -> False
+  Some es -> edges-have-action act es
+
+edges-have-action: String -> List (String, String, Nat) -> Bool
+edges-have-action act es = case es of
+  Nil -> False
+  Cons (sym, _, _) rest -> if same sym act then True else edges-have-action act rest
+
+instance-enabled-at: Nat -> String -> String -> HashMap Nat (List (String, String, Nat)) -> Bool
+instance-enabled-at u act lbl adj = case hash-map-lookup u adj of
+  None -> False
+  Some es -> edges-have-instance act lbl es
+
+edges-have-instance: String -> String -> List (String, String, Nat) -> Bool
+edges-have-instance act lbl es = case es of
+  Nil -> False
+  Cons (sym, l, _) rest -> if same sym act && same l lbl then True else edges-have-instance act lbl rest
+
+action-taken-in-scc: String -> List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> Bool
+action-taken-in-scc act comp comp-map adj = case comp of
+  Nil -> False
+  Cons u rest ->
+    let taken-here = (case hash-map-lookup u adj of
+          None -> False
+          Some es -> edges-have-action-in act es comp-map) in
+    if taken-here then True else action-taken-in-scc act rest comp-map adj
+
+edges-have-action-in: String -> List (String, String, Nat) -> HashMap Nat Nat -> Bool
+edges-have-action-in act es comp-map = case es of
+  Nil -> False
+  Cons (sym, _, w) rest -> if same sym act && flag-true w comp-map then True else edges-have-action-in act rest comp-map
+
+instance-taken-in-scc: String -> String -> List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> Bool
+instance-taken-in-scc act lbl comp comp-map adj = case comp of
+  Nil -> False
+  Cons u rest ->
+    let taken-here = (case hash-map-lookup u adj of
+          None -> False
+          Some es -> edges-have-instance-in act lbl es comp-map) in
+    if taken-here then True else instance-taken-in-scc act lbl rest comp-map adj
+
+edges-have-instance-in: String -> String -> List (String, String, Nat) -> HashMap Nat Nat -> Bool
+edges-have-instance-in act lbl es comp-map = case es of
+  Nil -> False
+  Cons (sym, l, w) rest -> if same sym act && same l lbl && flag-true w comp-map then True else edges-have-instance-in act lbl rest comp-map
+
+all-states-enable: String -> List Nat -> HashMap Nat (List (String, String, Nat)) -> Bool
+all-states-enable act comp adj = case comp of
+  Nil -> True
+  Cons u rest -> if action-enabled-at u act adj then all-states-enable act rest adj else False
+
+any-state-enables: String -> List Nat -> HashMap Nat (List (String, String, Nat)) -> Bool
+any-state-enables act comp adj = case comp of
+  Nil -> False
+  Cons u rest -> if action-enabled-at u act adj then True else any-state-enables act rest adj
+
+all-states-enable-inst: String -> String -> List Nat -> HashMap Nat (List (String, String, Nat)) -> Bool
+all-states-enable-inst act lbl comp adj = case comp of
+  Nil -> True
+  Cons u rest -> if instance-enabled-at u act lbl adj then all-states-enable-inst act lbl rest adj else False
+
+scc-satisfies-wf: List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> List String -> Bool
+scc-satisfies-wf comp comp-map adj wf = case wf of
+  Nil -> True
+  Cons act rest ->
+    let ok = if all-states-enable act comp adj then action-taken-in-scc act comp comp-map adj else True in
+    if ok then scc-satisfies-wf comp comp-map adj rest else False
+
+scc-satisfies-wf-each: List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> List String -> Bool
+scc-satisfies-wf-each comp comp-map adj wfe = case wfe of
+  Nil -> True
+  other -> case comp of
+    Nil -> True
+    Cons first rest -> case hash-map-lookup first adj of
+      None -> True
+      Some es -> check-wf-each-edges es comp rest comp-map adj wfe
+
+check-wf-each-edges: List (String, String, Nat) -> List Nat -> List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> List String -> Bool
+check-wf-each-edges es comp rest-nodes comp-map adj wfe = case es of
+  Nil -> True
+  Cons (sym, lbl, _) more ->
+    if has-str sym wfe
+       && not (instance-taken-in-scc sym lbl comp comp-map adj)
+       && all-states-enable-inst sym lbl rest-nodes adj
+    then False
+    else check-wf-each-edges more comp rest-nodes comp-map adj wfe
+
+scc-violated-sf: List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> List String -> Option String
+scc-violated-sf comp comp-map adj sf = case sf of
+  Nil -> None
+  Cons act rest ->
+    if any-state-enables act comp adj && not (action-taken-in-scc act comp comp-map adj) then Some act
+    else scc-violated-sf comp comp-map adj rest
+
+scc-violated-sf-each: List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> List String -> Option (String, String)
+scc-violated-sf-each comp comp-map adj sfe = case sfe of
+  Nil -> None
+  other -> find-violated-sf-each-node comp comp comp-map adj sfe
+
+find-violated-sf-each-node: List Nat -> List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> List String -> Option (String, String)
+find-violated-sf-each-node nodes comp comp-map adj sfe = case nodes of
+  Nil -> None
+  Cons u rest -> case hash-map-lookup u adj of
+    None -> find-violated-sf-each-node rest comp comp-map adj sfe
+    Some es -> case find-violated-sf-each-edge es comp comp-map adj sfe of
+      Some hit -> Some hit
+      None -> find-violated-sf-each-node rest comp comp-map adj sfe
+
+find-violated-sf-each-edge: List (String, String, Nat) -> List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> List String -> Option (String, String)
+find-violated-sf-each-edge es comp comp-map adj sfe = case es of
+  Nil -> None
+  Cons (sym, lbl, _) rest ->
+    if has-str sym sfe && not (instance-taken-in-scc sym lbl comp comp-map adj) then Some (sym, lbl)
+    else find-violated-sf-each-edge rest comp comp-map adj sfe
+
+prune-action-enabled: List Nat -> String -> HashMap Nat (List (String, String, Nat)) -> List Nat -> List Nat
+prune-action-enabled comp act adj acc = case comp of
+  Nil -> reverse acc
+  Cons u rest ->
+    if action-enabled-at u act adj then prune-action-enabled rest act adj acc
+    else prune-action-enabled rest act adj (Cons u acc)
+
+prune-instance-enabled: List Nat -> String -> String -> HashMap Nat (List (String, String, Nat)) -> List Nat -> List Nat
+prune-instance-enabled comp act lbl adj acc = case comp of
+  Nil -> reverse acc
+  Cons u rest ->
+    if instance-enabled-at u act lbl adj then prune-instance-enabled rest act lbl adj acc
+    else prune-instance-enabled rest act lbl adj (Cons u acc)
+
+-- Find a short non-empty cycle from `entry` back to `entry` inside `comp-map`.
+extract-scc-cycle: Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> List (String, Nat)
+extract-scc-cycle entry comp-map adj =
+  let edges = (case hash-map-lookup entry adj of Some es -> es; None -> Nil) in
+  case seed-cycle-bfs entry edges comp-map Nil hash-map-empty hash-map-empty of
+    (Some direct, _, _, _) -> [direct]
+    (None, q0, seen0, parents0) -> cycle-bfs-loop entry q0 Nil comp-map adj seen0 parents0
+
+seed-cycle-bfs: Nat -> List (String, String, Nat) -> HashMap Nat Nat -> List Nat -> HashMap Nat Nat -> HashMap Nat (Nat, String)
+  -> (Option (String, Nat), List Nat, HashMap Nat Nat, HashMap Nat (Nat, String))
+seed-cycle-bfs entry edges comp-map q seen parents = case edges of
+  Nil -> (None, reverse q, seen, parents)
+  Cons (_, lbl, w) rest ->
+    if not (flag-true w comp-map) then seed-cycle-bfs entry rest comp-map q seen parents
+    else if w == entry then (Some (lbl, entry), Nil, seen, parents)
+    else if flag-true w seen then seed-cycle-bfs entry rest comp-map q seen parents
+    else seed-cycle-bfs entry rest comp-map (Cons w q) (hash-map-insert w 1 seen) (hash-map-insert w (entry, lbl) parents)
+
+cycle-bfs-loop: Nat -> List Nat -> List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat))
+  -> HashMap Nat Nat -> HashMap Nat (Nat, String) -> List (String, Nat)
+cycle-bfs-loop entry q-front q-back comp-map adj seen parents = case q-front of
+  Nil -> case q-back of
+    Nil -> Nil
+    other -> cycle-bfs-loop entry (reverse q-back) Nil comp-map adj seen parents
+  Cons u rest ->
+    let edges = (case hash-map-lookup u adj of Some es -> es; None -> Nil) in
+    case step-cycle-edges entry u edges comp-map q-back seen parents of
+      (Some last-lbl, _, _, _) -> rebuild-cycle-path entry u parents [(last-lbl, entry)]
+      (None, q-back2, seen2, parents2) -> cycle-bfs-loop entry rest q-back2 comp-map adj seen2 parents2
+
+step-cycle-edges: Nat -> Nat -> List (String, String, Nat) -> HashMap Nat Nat -> List Nat -> HashMap Nat Nat -> HashMap Nat (Nat, String)
+  -> (Option String, List Nat, HashMap Nat Nat, HashMap Nat (Nat, String))
+step-cycle-edges entry u edges comp-map q-back seen parents = case edges of
+  Nil -> (None, q-back, seen, parents)
+  Cons (_, lbl, w) rest ->
+    if not (flag-true w comp-map) then step-cycle-edges entry u rest comp-map q-back seen parents
+    else if w == entry then (Some lbl, q-back, seen, parents)
+    else if flag-true w seen then step-cycle-edges entry u rest comp-map q-back seen parents
+    else step-cycle-edges entry u rest comp-map (Cons w q-back) (hash-map-insert w 1 seen) (hash-map-insert w (u, lbl) parents)
+
+rebuild-cycle-path: Nat -> Nat -> HashMap Nat (Nat, String) -> List (String, Nat) -> List (String, Nat)
+rebuild-cycle-path entry cur parents acc =
+  if cur == entry then acc
+  else case hash-map-lookup cur parents of
+    None -> acc
+    Some (prev, lbl) -> rebuild-cycle-path entry prev parents (Cons (lbl, cur) acc)
+
+render-cycle-steps: HashMap String (List String) -> List (String, Nat) -> HashMap Nat McValue -> String
+render-cycle-steps rfields steps states = case steps of
+  Nil -> "\n  (stutters forever -- deadlocked)"
+  Cons (lbl, dst) rest ->
+    let st-text = (case hash-map-lookup dst states of Some v -> render-mc-value-with rfields v; None -> cat ["#", nat-to-string dst]) in
+    cat ["\n  --[", lbl, "]-->\n  ", st-text, render-cycle-steps rfields rest states]
+
+-- ------------------------------------------------------------------ contract verification on explored machines
+
+machine-scope-note: ExploredMachine -> String
+machine-scope-note m = case m of
+  MkExploredMachine _ _ _ _ nstates ntrans capped sym-merged por-pairs _ _ _ _ _ _ _ _ _ _ ->
+    let prefix = if capped then "bounded/capped at " else "" in
+    cat [prefix, nat-to-string nstates, " states, ", nat-to-string ntrans, " transitions, symmetry_merged: ",
+      nat-to-string sym-merged, ", por_independent_pairs: ", nat-to-string por-pairs]
+
+all-state-ids: Nat -> Nat -> List Nat
+all-state-ids idx total = all-state-ids-acc idx total Nil
+
+all-state-ids-acc: Nat -> Nat -> List Nat -> List Nat
+all-state-ids-acc idx total acc =
+  if idx >= total then reverse acc
+  else all-state-ids-acc (idx + 1) total (Cons idx acc)
+
+invert-bool-map: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat -> HashMap Nat Nat
+invert-bool-map idx total m acc =
+  if idx >= total then acc
+  else invert-bool-map (idx + 1) total m (hash-map-insert idx (if flag-true idx m then 0 else 1) acc)
+
+filter-map-true: Nat -> Nat -> HashMap Nat Nat -> List Nat
+filter-map-true idx total m = filter-map-true-acc idx total m Nil
+
+filter-map-true-acc: Nat -> Nat -> HashMap Nat Nat -> List Nat -> List Nat
+filter-map-true-acc idx total m acc =
+  if idx >= total then reverse acc
+  else if flag-true idx m then filter-map-true-acc (idx + 1) total m (Cons idx acc)
+  else filter-map-true-acc (idx + 1) total m acc
+
+all-true-map: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat
+all-true-map idx total acc =
+  if idx >= total then acc
+  else all-true-map (idx + 1) total (hash-map-insert idx 1 acc)
+
+and-bool-maps: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat -> HashMap Nat Nat -> HashMap Nat Nat
+and-bool-maps idx total a b acc =
+  if idx >= total then acc
+  else
+    let v = if flag-true idx a && flag-true idx b then 1 else 0 in
+    and-bool-maps (idx + 1) total a b (hash-map-insert idx v acc)
+
+eval-env-assumptions: McContext -> List CoreTerm -> Nat -> HashMap Nat McValue -> HashMap Nat Nat -> Result String (HashMap Nat Nat)
+eval-env-assumptions ctx preds nstates states cur = case preds of
+  Nil -> Ok cur
+  Cons pred rest -> case eval-pred-all ctx pred 0 nstates states hash-map-empty of
+    Err msg -> Err msg
+    Ok pmap -> eval-env-assumptions ctx rest nstates states (and-bool-maps 0 nstates cur pmap hash-map-empty)
+
+find-first-false-in: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat -> Option Nat
+find-first-false-in idx total allowed m =
+  if idx >= total then None
+  else if flag-true idx allowed && flag-false idx m then Some idx
+  else find-first-false-in (idx + 1) total allowed m
+
+find-deadlock-in-env: List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> Option Nat
+find-deadlock-in-env nodes env-ok adj = case nodes of
+  Nil -> None
+  Cons u rest ->
+    if not (flag-true u env-ok) then find-deadlock-in-env rest env-ok adj
+    else case hash-map-lookup u adj of
+      None -> Some u
+      Some es -> if has-edge-into u env-ok adj then find-deadlock-in-env rest env-ok adj else Some u
+
+machine-fair-rows: String -> List String -> List String
+machine-fair-rows tag xs = case xs of
+  Nil -> Nil
+  Cons x rest -> Cons (cat [tag, short-ident x]) (machine-fair-rows tag rest)
+
+check-machine-contract: McContext -> ExploredMachine -> CheckedMachineContract -> Result Diagnostic McVerdictRow
+check-machine-contract ctx explored-machine mc-contract = case (explored-machine, mc-contract) of
+  (MkExploredMachine _ mname state-ty _ nstates ntrans capped sym-merged por-pairs states visited adj parents m-wf m-sf m-wfe m-sfe sym-map _,
+   MkCheckedMachineContract sp kind cname subject form-text formula c-wf-raw c-sf-raw assumptions env-preds) ->
+    let rfields = ctx-record-fields ctx in
+    let (c-wf, c-wfe) = decode-fair-list c-wf-raw in
+    let (c-sf, c-sfe) = decode-fair-list c-sf-raw in
+    let wf = m-wf <> c-wf in
+    let sf = m-sf <> c-sf in
+    let wfe = m-wfe <> c-wfe in
+    let sfe = m-sfe <> c-sfe in
+    let m-assumptions = (machine-fair-rows "weak_fair " m-wf <> machine-fair-rows "strong_fair " m-sf <> machine-fair-rows "fair_each " m-wfe <> machine-fair-rows "strong_fair_each " m-sfe) in
+    let all-assumptions = m-assumptions <> assumptions in
+    let mshort = short-ident mname in
+    let ok-row = MkMcVerdictRow mname cname kind form-text all-assumptions (cat ["model-checked (Tier 1 bounded exploration: ", machine-scope-note explored-machine, "; 0 violations)"]) in
+    let all-ok = all-true-map 0 nstates hash-map-empty in
+    case eval-env-assumptions ctx env-preds nstates states all-ok of
+      Err msg -> Err (mc-diag sp msg)
+      Ok env-ok ->
+        let (env-nodes, env-reach) = (case env-preds of
+              Nil -> (all-state-ids 0 nstates, all-ok)
+              other -> bfs-restricted [0] env-ok adj) in
+        let env-vacuous = (case (env-preds, env-nodes) of
+              (Cons _ _, Nil) -> True
+              other -> False) in
+        if env-vacuous then
+          Err (mc-diag sp (cat ["vacuous temporal contract `", cname, "` on machine `", mshort, "`: `assume` predicate is satisfied by 0 reachable states"]))
+        else case formula of
+          McAlways pred ->
+            (case eval-pred-all ctx pred 0 nstates states hash-map-empty of
+              Err msg -> Err (mc-diag sp msg)
+              Ok pmap -> case find-first-false-in 0 nstates env-reach pmap of
+                None -> Ok ok-row
+                Some bad-id ->
+                  let trace = reconstruct-trace rfields bad-id states parents in
+                  Err (mc-diag sp (cat ["temporal safety violation in contract `", cname, "` on machine `", mshort, "`:\n", trace])))
+          McDeadlockFree ->
+            (case find-deadlock-in-env env-nodes env-ok adj of
+              None -> Ok ok-row
+              Some dead-id ->
+                let trace = reconstruct-trace rfields dead-id states parents in
+                Err (mc-diag sp (cat ["temporal deadlock violation in contract `", cname, "` on machine `", mshort, "` (no enabled action):\n", trace])))
+          McEventually q-pred ->
+            (case eval-pred-all ctx q-pred 0 nstates states hash-map-empty of
+              Err msg -> Err (mc-diag sp msg)
+              Ok qmap ->
+                let not-q = and-bool-maps 0 nstates env-reach (invert-bool-map 0 nstates qmap hash-map-empty) hash-map-empty in
+                let starts = if flag-true 0 not-q then [0] else Nil in
+                (case find-fair-violation starts not-q adj wf sf wfe sfe of
+                  None -> Ok ok-row
+                  Some (entry, cyc) ->
+                    let trace = reconstruct-trace rfields entry states parents in
+                    let loop-text = render-cycle-steps rfields cyc states in
+                    Err (mc-diag sp (cat ["temporal liveness violation in contract `", cname, "` on machine `", mshort, "`: fair cycle never satisfies `eventually`:\n", trace, "\n  --- fair cycle ---", loop-text]))))
+          McLeadsTo p-pred q-pred ->
+            (case eval-pred-all ctx p-pred 0 nstates states hash-map-empty of
+              Err msg -> Err (mc-diag sp msg)
+              Ok pmap -> case eval-pred-all ctx q-pred 0 nstates states hash-map-empty of
+                Err msg -> Err (mc-diag sp msg)
+                Ok qmap ->
+                  let not-q = and-bool-maps 0 nstates env-reach (invert-bool-map 0 nstates qmap hash-map-empty) hash-map-empty in
+                  let p-in-env = and-bool-maps 0 nstates env-reach pmap hash-map-empty in
+                  case filter-map-true 0 nstates p-in-env of
+                    Nil ->
+                      Err (mc-diag sp (cat ["vacuous temporal contract `", cname, "` on machine `", mshort, "`: `leads_to` antecedent is unreachable in all ", nat-to-string nstates, " explored states"]))
+                    Cons _ _ ->
+                      let p-starts = filter-p-not-q 0 nstates p-in-env qmap in
+                      (case find-fair-violation p-starts not-q adj wf sf wfe sfe of
+                        None -> Ok ok-row
+                        Some (entry, cyc) ->
+                          let trace = reconstruct-trace rfields entry states parents in
+                          let loop-text = render-cycle-steps rfields cyc states in
+                          Err (mc-diag sp (cat ["temporal liveness violation in contract `", cname, "` on machine `", mshort, "`: fair cycle violates `leads_to`:\n", trace, "\n  --- fair cycle ---", loop-text]))))
+          McRecur q-pred ->
+            (case eval-pred-all ctx q-pred 0 nstates states hash-map-empty of
+              Err msg -> Err (mc-diag sp msg)
+              Ok qmap ->
+                let not-q = and-bool-maps 0 nstates env-reach (invert-bool-map 0 nstates qmap hash-map-empty) hash-map-empty in
+                let not-q-nodes = filter-map-true 0 nstates not-q in
+                (case find-fair-violation not-q-nodes not-q adj wf sf wfe sfe of
+                  None -> Ok ok-row
+                  Some (entry, cyc) ->
+                    let trace = reconstruct-trace rfields entry states parents in
+                    let loop-text = render-cycle-steps rfields cyc states in
+                    Err (mc-diag sp (cat ["temporal liveness violation in contract `", cname, "` on machine `", mshort, "`: fair cycle violates `recur`:\n", trace, "\n  --- fair cycle ---", loop-text]))))
+          McStable q-pred ->
+            (case eval-pred-all ctx q-pred 0 nstates states hash-map-empty of
+              Err msg -> Err (mc-diag sp msg)
+              Ok qmap ->
+                let q-in-env = and-bool-maps 0 nstates env-reach qmap hash-map-empty in
+                case find-stability-violation-in 0 nstates env-reach q-in-env qmap adj of
+                  None -> Ok ok-row
+                  Some (src, lbl, dst) ->
+                    let trace = reconstruct-trace rfields src states parents in
+                    let dst-text = (case hash-map-lookup dst states of Some v -> render-mc-value-with rfields v; None -> "?") in
+                    Err (mc-diag sp (cat ["temporal stability violation in contract `", cname, "` on machine `", mshort, "`: predicate flipped from True to False on `--[", lbl, "]-->`:\n", trace, "\n  --[", lbl, "]-->\n  ", dst-text])))
+
+find-stability-violation-in: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> Option (Nat, String, Nat)
+find-stability-violation-in idx total env-reach q-in-env qmap adj =
+  if idx >= total then None
+  else if not (flag-true idx q-in-env) then find-stability-violation-in (idx + 1) total env-reach q-in-env qmap adj
+  else case hash-map-lookup idx adj of
+    None -> find-stability-violation-in (idx + 1) total env-reach q-in-env qmap adj
+    Some es -> case find-edge-to-false-in idx es env-reach qmap of
+      Some hit -> Some hit
+      None -> find-stability-violation-in (idx + 1) total env-reach q-in-env qmap adj
+
+find-edge-to-false-in: Nat -> List (String, String, Nat) -> HashMap Nat Nat -> HashMap Nat Nat -> Option (Nat, String, Nat)
+find-edge-to-false-in src es env-reach qmap = case es of
+  Nil -> None
+  Cons (_, lbl, dst) rest ->
+    if flag-true dst env-reach && flag-false dst qmap then Some (src, lbl, dst)
+    else find-edge-to-false-in src rest env-reach qmap
+
+find-first-false: Nat -> Nat -> HashMap Nat Nat -> Option Nat
+find-first-false idx total m =
+  if idx >= total then None
+  else if flag-false idx m then Some idx
+  else find-first-false (idx + 1) total m
+
+filter-p-not-q: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat -> List Nat
+filter-p-not-q idx total pmap qmap = filter-p-not-q-acc idx total pmap qmap Nil
+
+filter-p-not-q-acc: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat -> List Nat -> List Nat
+filter-p-not-q-acc idx total pmap qmap acc =
+  if idx >= total then reverse acc
+  else if flag-true idx pmap && not (flag-true idx qmap) then filter-p-not-q-acc (idx + 1) total pmap qmap (Cons idx acc)
+  else filter-p-not-q-acc (idx + 1) total pmap qmap acc
+
+find-stability-violation: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> Option (Nat, String, Nat)
+find-stability-violation idx total qmap adj =
+  if idx >= total then None
+  else if not (flag-true idx qmap) then find-stability-violation (idx + 1) total qmap adj
+  else case hash-map-lookup idx adj of
+    None -> find-stability-violation (idx + 1) total qmap adj
+    Some es -> case find-edge-to-false idx es qmap of
+      Some hit -> Some hit
+      None -> find-stability-violation (idx + 1) total qmap adj
+
+find-edge-to-false: Nat -> List (String, String, Nat) -> HashMap Nat Nat -> Option (Nat, String, Nat)
+find-edge-to-false src es qmap = case es of
+  Nil -> None
+  Cons (_, lbl, dst) rest ->
+    if flag-false dst qmap then Some (src, lbl, dst)
+    else find-edge-to-false src rest qmap
+
+-- ------------------------------------------------------------------ stuttering refinement verification
+
+eval-view-all: McContext -> CoreTerm -> HashMap String (List String) -> Nat -> Nat -> HashMap Nat McValue -> HashMap Nat McValue -> Result String (HashMap Nat McValue)
+eval-view-all ctx view-term abs-sym idx total states acc =
+  if idx >= total then Ok acc
+  else case hash-map-lookup idx states of
+    None -> eval-view-all ctx view-term abs-sym (idx + 1) total states acc
+    Some cv -> case mc-eval-term ctx None McEnvEnd view-term 20000 of
+      Err msg -> Err msg
+      Ok (fn-val, rem) -> case mc-apply-one ctx None fn-val cv rem of
+        Err msg -> Err msg
+        Ok (av, _) ->
+          let canon = canonicalize-symmetry abs-sym av in
+          eval-view-all ctx view-term abs-sym (idx + 1) total states (hash-map-insert idx canon acc)
+
+eval-measure-on: McContext -> CoreTerm -> McValue -> Result String Int
+eval-measure-on ctx m-term cv =
+  case mc-eval-term ctx None McEnvEnd m-term 20000 of
+    Err msg -> Err msg
+    Ok (fn-val, rem) -> case mc-apply-one ctx None fn-val cv rem of
+      Err msg -> Err msg
+      Ok (McInt n, _) -> Ok n
+      Ok other -> Err "refinement `measure` did not return a number"
+
+build-abs-edge-set: Nat -> Nat -> HashMap Nat McValue -> HashMap Nat (List (String, String, Nat)) -> HashMap String Bool -> HashMap String Bool
+build-abs-edge-set idx total abs-states abs-adj acc =
+  if idx >= total then acc
+  else case (hash-map-lookup idx abs-states, hash-map-lookup idx abs-adj) of
+    (Some src-v, Some es) ->
+      let src-k = mc-value-key src-v in
+      let acc2 = add-abs-edges-from src-k es abs-states acc in
+      build-abs-edge-set (idx + 1) total abs-states abs-adj acc2
+    other -> build-abs-edge-set (idx + 1) total abs-states abs-adj acc
+
+add-abs-edges-from: String -> List (String, String, Nat) -> HashMap Nat McValue -> HashMap String Bool -> HashMap String Bool
+add-abs-edges-from src-k es abs-states acc = case es of
+  Nil -> acc
+  Cons (_, _, dst) rest -> case hash-map-lookup dst abs-states of
+    Some dst-v -> add-abs-edges-from src-k rest abs-states (hash-map-insert (cat [src-k, "->", mc-value-key dst-v]) True acc)
+    None -> add-abs-edges-from src-k rest abs-states acc
+
+check-refines: McContext -> HashMap String ExploredMachine -> CheckedRefinesInput -> Result Diagnostic McVerdictRow
+check-refines ctx explored ref = case ref of
+  MkCheckedRefinesInput sp conc-sym abs-sym view-term measure-opt ->
+    let cshort = short-ident conc-sym in
+    let ashort = short-ident abs-sym in
+    case (hash-map-lookup conc-sym explored, hash-map-lookup abs-sym explored) of
+      (Some conc-m, Some abs-m) -> case (conc-m, abs-m) of
+        (MkExploredMachine _ _ _ _ c-nstates _ _ _ _ c-states _ c-adj c-parents c-wf c-sf c-wfe c-sfe _ _,
+         MkExploredMachine _ _ _ _ a-nstates _ _ _ _ a-states _ a-adj _ _ _ _ _ a-sym _) ->
+          case eval-view-all ctx view-term a-sym 0 c-nstates c-states hash-map-empty of
+            Err msg -> Err (mc-diag sp (cat ["refinement `view` failed on `", cshort, "`: ", msg]))
+            Ok vmap ->
+              -- 1. Check initial state: view(Concrete.init) == Abstract.init
+              case (hash-map-lookup 0 vmap, hash-map-lookup 0 a-states) of
+                (Some v0, Some a0) ->
+                  if not (same (mc-value-key v0) (mc-value-key a0)) then
+                    Err (mc-diag sp (cat ["refinement violation (`refines ", cshort, " ", ashort, "`): initial state mismatch: `view Concrete.init` is `", render-mc-value v0, "`, but `Abstract.init` is `", render-mc-value a0, "`"]))
+                  else
+                    let abs-edges = build-abs-edge-set 0 a-nstates a-states a-adj hash-map-empty in
+                    case check-refines-steps sp ctx cshort ashort 0 c-nstates c-states c-adj c-parents vmap abs-edges measure-opt 0 0 of
+                      Err diag -> Err diag
+                      Ok (sim-count, stut-count) ->
+                        let measure-note = (case measure-opt of Some _ -> ", measure strictly decreasing"; None -> "") in
+                        Ok (MkMcVerdictRow conc-sym (cat ["refines ", ashort]) "refinement"
+                          (cat ["refines ", cshort, " ", ashort]) Nil
+                          (cat ["model-checked stuttering simulation (", nat-to-string c-nstates, " states, ",
+                            nat-to-string sim-count, " simulated steps, ", nat-to-string stut-count, " stuttering steps", measure-note, ")"]))
+                other -> Err (mc-diag sp "missing initial state for refinement check")
+      other -> Err (mc-diag sp (cat ["refinement `refines ", cshort, " ", ashort, "` references an unexplored machine"]))
+
+check-refines-steps: Span -> McContext -> String -> String -> Nat -> Nat
+  -> HashMap Nat McValue -> HashMap Nat (List (String, String, Nat)) -> HashMap Nat (Nat, String)
+  -> HashMap Nat McValue -> HashMap String Bool -> Option CoreTerm -> Nat -> Nat
+  -> Result Diagnostic (Nat, Nat)
+check-refines-steps sp ctx cshort ashort idx total c-states c-adj c-parents vmap abs-edges measure-opt sim-acc stut-acc =
+  if idx >= total then Ok (sim-acc, stut-acc)
+  else case hash-map-lookup idx c-adj of
+    None -> check-refines-steps sp ctx cshort ashort (idx + 1) total c-states c-adj c-parents vmap abs-edges measure-opt sim-acc stut-acc
+    Some es -> case check-refines-edges sp ctx cshort ashort idx es c-states c-parents vmap abs-edges measure-opt sim-acc stut-acc of
+      Err diag -> Err diag
+      Ok (sim2, stut2) ->
+        check-refines-steps sp ctx cshort ashort (idx + 1) total c-states c-adj c-parents vmap abs-edges measure-opt sim2 stut2
+
+check-refines-edges: Span -> McContext -> String -> String -> Nat -> List (String, String, Nat)
+  -> HashMap Nat McValue -> HashMap Nat (Nat, String) -> HashMap Nat McValue -> HashMap String Bool
+  -> Option CoreTerm -> Nat -> Nat -> Result Diagnostic (Nat, Nat)
+check-refines-edges sp ctx cshort ashort src es c-states c-parents vmap abs-edges measure-opt sim-acc stut-acc = case es of
+  Nil -> Ok (sim-acc, stut-acc)
+  Cons (_, lbl, dst) rest ->
+    case (hash-map-lookup src vmap, hash-map-lookup dst vmap) of
+      (Some av1, Some av2) ->
+        let k1 = mc-value-key av1 in
+        let k2 = mc-value-key av2 in
+        let edge-key = cat [k1, "->", k2] in
+        case hash-map-lookup edge-key abs-edges of
+          Some True ->
+            check-refines-edges sp ctx cshort ashort src rest c-states c-parents vmap abs-edges measure-opt (sim-acc + 1) stut-acc
+          other ->
+            if same k1 k2 then
+              -- Stuttering step (not an explicit abstract self-loop): check measure strictly decreases if provided!
+              (case measure-opt of
+                None -> check-refines-edges sp ctx cshort ashort src rest c-states c-parents vmap abs-edges measure-opt sim-acc (stut-acc + 1)
+                Some m-term ->
+                  case (hash-map-lookup src c-states, hash-map-lookup dst c-states) of
+                    (Some cv1, Some cv2) -> case (eval-measure-on ctx m-term cv1, eval-measure-on ctx m-term cv2) of
+                      (Ok n1, Ok n2) ->
+                        if n2 < n1 then
+                          check-refines-edges sp ctx cshort ashort src rest c-states c-parents vmap abs-edges measure-opt sim-acc (stut-acc + 1)
+                        else
+                          let trace = reconstruct-trace (ctx-record-fields ctx) src c-states c-parents in
+                          Err (mc-diag sp (cat ["refinement liveness violation (`refines ", cshort, " ", ashort, "`): stuttering step `--[", lbl, "]-->` did not decrease `measure` (", int-to-string n1, " -> ", int-to-string n2, "), allowing infinite silent stuttering:\n", trace]))
+                      (Err msg, _) -> Err (mc-diag sp msg)
+                      (_, Err msg) -> Err (mc-diag sp msg)
+                    other -> Err (mc-diag sp "missing concrete state during measure check"))
+            else
+              let trace = reconstruct-trace (ctx-record-fields ctx) src c-states c-parents in
+              let dst-text = (case hash-map-lookup dst c-states of Some v -> render-mc-value-with (ctx-record-fields ctx) v; None -> "?") in
+              Err (mc-diag sp (cat ["refinement violation (`refines ", cshort, " ", ashort, "`): concrete transition `--[", lbl, "]-->` maps `", render-mc-value av1, "` -> `", render-mc-value av2, "`, which is NOT an allowed transition of `", ashort, "`:\n", trace, "\n  --[", lbl, "]-->\n  Concrete next: ", dst-text]))
+      other -> Err (mc-diag sp "missing projected abstract state during refinement check")
+
+-- ------------------------------------------------------------------ top-level driver
+
+check-temporal-machines: McContext -> List CheckedMachineInput -> List CheckedMachineContract -> List CheckedRefinesInput -> McOutcome
+check-temporal-machines ctx machines contracts refinements =
+  check-temporal-machines-strict False ctx machines contracts refinements
+
+check-temporal-machines-strict: Bool -> McContext -> List CheckedMachineInput -> List CheckedMachineContract -> List CheckedRefinesInput -> McOutcome
+check-temporal-machines-strict fail-on-capped ctx machines contracts refinements =
+  case explore-all-machines False ctx machines hash-map-empty Nil Nil of
+    (explored, explored-list, exp-errs) ->
+      let (c-rows, c-errs) = check-all-machine-contracts ctx explored contracts Nil Nil in
+      let (r-rows, r-errs) = check-all-refines ctx explored refinements Nil Nil in
+      let cap-errs = if fail-on-capped then collect-capped-diagnostics explored-list Nil else Nil in
+      MkMcOutcome (c-rows <> r-rows) (exp-errs <> c-errs <> r-errs <> cap-errs)
+
+collect-capped-diagnostics: List ExploredMachine -> List Diagnostic -> List Diagnostic
+collect-capped-diagnostics ms acc = case ms of
+  Nil -> reverse acc
+  Cons em rest -> case em of
+    MkExploredMachine sp mname _ limit nstates _ capped _ _ _ _ _ _ _ _ _ _ _ _ ->
+      if capped then
+        let msg = cat ["machine `", short-ident mname, "` hit state exploration cap (`max_states = ", nat-to-string limit, "`, explored ", nat-to-string nstates, " states); raise `max_states` or remove `--model-fail-on-capped`"] in
+        collect-capped-diagnostics rest (Cons (mc-diag sp msg) acc)
+      else collect-capped-diagnostics rest acc
+
+explore-all-machines: Bool -> McContext -> List CheckedMachineInput -> HashMap String ExploredMachine -> List ExploredMachine -> List Diagnostic -> (HashMap String ExploredMachine, List ExploredMachine, List Diagnostic)
+explore-all-machines inspecting ctx machines acc list-acc errs = case machines of
+  Nil -> (acc, reverse list-acc, reverse errs)
+  Cons m rest -> case explore-machine inspecting ctx m of
+    Err diag -> explore-all-machines inspecting ctx rest acc list-acc (Cons diag errs)
+    Ok em -> case em of
+      MkExploredMachine _ mname _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ->
+        explore-all-machines inspecting ctx rest (hash-map-insert mname em acc) (Cons em list-acc) errs
+
+check-all-machine-contracts: McContext -> HashMap String ExploredMachine -> List CheckedMachineContract
+  -> List McVerdictRow -> List Diagnostic -> (List McVerdictRow, List Diagnostic)
+check-all-machine-contracts ctx explored contracts rows errs = case contracts of
+  Nil -> (reverse rows, reverse errs)
+  Cons c rest -> case c of
+    MkCheckedMachineContract sp _ _ subject _ _ _ _ _ _ -> case hash-map-lookup subject explored of
+      None -> check-all-machine-contracts ctx explored rest rows errs
+      Some em -> case check-machine-contract ctx em c of
+        Ok row -> check-all-machine-contracts ctx explored rest (Cons row rows) errs
+        Err diag -> check-all-machine-contracts ctx explored rest rows (Cons diag errs)
+
+check-all-refines: McContext -> HashMap String ExploredMachine -> List CheckedRefinesInput
+  -> List McVerdictRow -> List Diagnostic -> (List McVerdictRow, List Diagnostic)
+check-all-refines ctx explored refs rows errs = case refs of
+  Nil -> (reverse rows, reverse errs)
+  Cons r rest -> case check-refines ctx explored r of
+    Ok row -> check-all-refines ctx explored rest (Cons row rows) errs
+    Err diag -> check-all-refines ctx explored rest rows (Cons diag errs)
+
+-- ------------------------------------------------------------------ inspection reports (`cinch model`)
+
+compare-str-ord: String -> String -> Ordering
+compare-str-ord a b =
+  let c = string-compare a b in
+  if c < 0 then LT else if c > 0 then GT else EQ
+
+sort-strings: List String -> List String
+sort-strings xs = sort-by compare-str-ord xs
+
+action-result-kind-str: McActionReturn -> String
+action-result-kind-str ret-kind = case ret-kind of
+  McReturnDirect -> "State"
+  McReturnOption -> "Option State"
+  McReturnList -> "List State"
+
+build-action-reports: HashMap String (List String) -> List String -> List String -> List String -> List String -> List ReadyAction -> List McActionReport
+build-action-reports rfields m-wf m-sf m-wfe m-sfe actions = case actions of
+  Nil -> Nil
+  Cons (MkReadyAction sym short ret-kind _ param-doms _) rest ->
+    let doms = map (\d -> map (render-mc-value-with rfields) d) param-doms in
+    let rep = McActionReport short (action-result-kind-str ret-kind) doms
+          (has-str sym m-wf) (has-str sym m-sf) (has-str sym m-wfe) (has-str sym m-sfe) in
+    Cons rep (build-action-reports rfields m-wf m-sf m-wfe m-sfe rest)
+
+collect-states-list: HashMap String (List String) -> Nat -> Nat -> HashMap Nat McValue -> List String -> List String
+collect-states-list rfields idx total states acc =
+  if idx >= total then reverse acc
+  else
+    let s = case hash-map-lookup idx states of
+          Some v -> render-mc-value-with rfields v
+          None -> cat ["#", nat-to-string idx] in
+    collect-states-list rfields (idx + 1) total states (Cons s acc)
+
+map-edge-row: HashMap String (List String) -> Option McValue -> HashMap Nat McValue -> List (String, String, Nat)
+  -> List (String, Nat) -> List (Option String) -> (List (String, Nat), List (Option String))
+map-edge-row rfields src-opt states es e-acc d-acc = case es of
+  Nil -> (reverse e-acc, reverse d-acc)
+  Cons (_, lbl, dst) rest ->
+    let diff-opt = case (src-opt, hash-map-lookup dst states) of
+          (Some sv, Some dv) -> diff-mc-records rfields sv dv
+          other -> None in
+    map-edge-row rfields src-opt states rest (Cons (lbl, dst) e-acc) (Cons diff-opt d-acc)
+
+collect-edges-diffs-deadlocks: HashMap String (List String) -> Nat -> Nat -> HashMap Nat McValue
+  -> HashMap Nat (List (String, String, Nat))
+  -> List (List (String, Nat)) -> List (List (Option String)) -> List Nat
+  -> (List (List (String, Nat)), List (List (Option String)), List Nat)
+collect-edges-diffs-deadlocks rfields idx total states adj edges-acc diffs-acc dead-acc =
+  if idx >= total then (reverse edges-acc, reverse diffs-acc, reverse dead-acc)
+  else
+    let es = case hash-map-lookup idx adj of Some xs -> xs; None -> Nil in
+    let dead2 = case es of Nil -> Cons idx dead-acc; other -> dead-acc in
+    let src-opt = hash-map-lookup idx states in
+    case map-edge-row rfields src-opt states es Nil Nil of
+      (erow, drow) ->
+        collect-edges-diffs-deadlocks rfields (idx + 1) total states adj
+          (Cons erow edges-acc) (Cons drow diffs-acc) dead2
+
+collect-parents-and-diameter: Nat -> Nat -> HashMap Nat (Nat, String)
+  -> HashMap Nat Nat -> Nat -> List (Option (Nat, String)) -> (List (Option (Nat, String)), Nat)
+collect-parents-and-diameter idx total parents depths max-d acc =
+  if idx >= total then (reverse acc, max-d)
+  else if idx == 0 then
+    collect-parents-and-diameter 1 total parents (hash-map-insert 0 0 depths) max-d (Cons None acc)
+  else case hash-map-lookup idx parents of
+    None -> collect-parents-and-diameter (idx + 1) total parents (hash-map-insert idx 0 depths) max-d (Cons None acc)
+    Some (prev, lbl) ->
+      let d = lookup-nat-or prev depths 0 + 1 in
+      let next-max = if d > max-d then d else max-d in
+      collect-parents-and-diameter (idx + 1) total parents (hash-map-insert idx d depths) next-max (Cons (Some (prev, lbl)) acc)
+
+check-contracts-for-machine: McContext -> String -> ExploredMachine -> List CheckedMachineContract -> List McContractReport -> List McContractReport
+check-contracts-for-machine ctx mname em contracts acc = case contracts of
+  Nil -> reverse acc
+  Cons c rest -> case c of
+    MkCheckedMachineContract _ kind cname subject form-text _ _ _ assumptions _ ->
+      if not (same subject mname) then check-contracts-for-machine ctx mname em rest acc
+      else
+        let all-assm = case em of
+              MkExploredMachine _ _ _ _ _ _ _ _ _ _ _ _ _ m-wf m-sf m-wfe m-sfe _ _ ->
+                (machine-fair-rows "weak_fair " m-wf <> machine-fair-rows "strong_fair " m-sf <> machine-fair-rows "fair_each " m-wfe <> machine-fair-rows "strong_fair_each " m-sfe) <> assumptions in
+        let rep = case check-machine-contract ctx em c of
+              Ok row -> McContractReport cname kind form-text (mc-verdict-assumptions row) True (mc-verdict-result row)
+              Err diag -> McContractReport cname kind form-text all-assm False (diag.message) in
+        check-contracts-for-machine ctx mname em rest (Cons rep acc)
+
+check-refines-for-machine: McContext -> String -> HashMap String ExploredMachine -> List CheckedRefinesInput -> List McRefinesReport -> List McRefinesReport
+check-refines-for-machine ctx mname explored refs acc = case refs of
+  Nil -> reverse acc
+  Cons r rest -> case r of
+    MkCheckedRefinesInput _ conc-sym abs-sym _ measure-opt ->
+      if not (same conc-sym mname) then check-refines-for-machine ctx mname explored rest acc
+      else
+        let has-m = case measure-opt of Some _ -> True; None -> False in
+        let rep = case check-refines ctx explored r of
+              Ok row -> McRefinesReport (display-ident conc-sym) (display-ident abs-sym) has-m True (mc-verdict-result row)
+              Err diag -> McRefinesReport (display-ident conc-sym) (display-ident abs-sym) has-m False (diag.message) in
+        check-refines-for-machine ctx mname explored rest (Cons rep acc)
+
+build-machine-report: McContext -> HashMap String ExploredMachine -> List CheckedMachineContract -> List CheckedRefinesInput -> ExploredMachine -> McMachineReport
+build-machine-report ctx explored contracts refs em = case (ctx, em) of
+  (MkMcContext home _ _ _ _ rfields,
+   MkExploredMachine _ mname state-ty limit nstates _ capped sym-merged _ states _ adj parents m-wf m-sf m-wfe m-sfe _ explored-meta) ->
+    let state-strs = collect-states-list rfields 0 nstates states Nil in
+    let (edge-rows, diff-rows, deadlocks) = collect-edges-diffs-deadlocks rfields 0 nstates states adj Nil Nil Nil in
+    let (parent-list, diameter) = collect-parents-and-diameter 0 nstates parents hash-map-empty 0 Nil in
+    let action-reps = build-action-reports rfields m-wf m-sf m-wfe m-sfe (explored-meta.em-actions) in
+    let c-reps = check-contracts-for-machine ctx mname em contracts Nil in
+    let r-reps = check-refines-for-machine ctx mname explored refs Nil in
+    McMachineReport
+      home
+      (display-ident mname)
+      (display-type-text state-ty)
+      limit
+      capped
+      state-strs
+      edge-rows
+      diff-rows
+      parent-list
+      diameter
+      deadlocks
+      action-reps
+      (sort-strings (map display-ident m-wf))
+      (sort-strings (map display-ident m-sf))
+      (sort-strings (map display-ident m-wfe))
+      (sort-strings (map display-ident m-sfe))
+      (explored-meta.em-sym-types)
+      sym-merged
+      (explored-meta.em-por-pairs)
+      c-reps
+      r-reps
+
+build-all-machine-reports: McContext -> HashMap String ExploredMachine -> List CheckedMachineContract -> List CheckedRefinesInput -> List ExploredMachine -> List McMachineReport
+build-all-machine-reports ctx explored contracts refs ms = case ms of
+  Nil -> Nil
+  Cons em rest ->
+    Cons (build-machine-report ctx explored contracts refs em)
+      (build-all-machine-reports ctx explored contracts refs rest)
+
+reconstruct-trace-indexed: HashMap String (List String) -> Nat -> HashMap Nat McValue -> HashMap Nat (Nat, String) -> String
+reconstruct-trace-indexed rfields goal states parents =
+  let steps = trace-back goal parents Nil in
+  render-trace-steps-indexed rfields steps states None 0
+
+render-trace-steps-indexed: HashMap String (List String) -> List (Option String, Nat) -> HashMap Nat McValue -> Option McValue -> Nat -> String
+render-trace-steps-indexed rfields steps states prev-val step-idx = case steps of
+  Nil -> ""
+  Cons (lbl-opt, sid) rest ->
+    let cur-opt = hash-map-lookup sid states in
+    let st-text = (case cur-opt of Some v -> render-mc-value-with rfields v; None -> cat ["#", nat-to-string sid]) in
+    let tag = if step-idx == 0 then "State 0 (init): " else cat ["State ", nat-to-string step-idx, " (#", nat-to-string sid, "): "] in
+    let diff-note = (case (prev-val, cur-opt) of
+          (Some pv, Some cv) -> (case diff-mc-records rfields pv cv of Some d -> cat ["  ", d]; None -> "")
+          other -> "") in
+    let prefix = (case lbl-opt of None -> cat ["  ", tag, st-text]; Some lbl -> cat ["\n  --[", lbl, "]-->", diff-note, "\n  ", tag, st-text]) in
+    cat [prefix, render-trace-steps-indexed rfields rest states cur-opt (step-idx + 1)]
+
+find-explored-by-name: String -> String -> List ExploredMachine -> Option ExploredMachine
+find-explored-by-name home wanted ms = case ms of
+  Nil -> None
+  Cons em rest -> case em of
+    MkExploredMachine _ mname _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ->
+      let short = display-ident mname in
+      if same mname wanted || same short wanted || same (cat [home, ".", short]) wanted then Some em
+      else find-explored-by-name home wanted rest
+
+find-first-pred-match: McContext -> CoreTerm -> Nat -> Nat -> HashMap Nat McValue -> Result String (Option Nat)
+find-first-pred-match ctx pred-term idx total states =
+  if idx >= total then Ok None
+  else case hash-map-lookup idx states of
+    None -> find-first-pred-match ctx pred-term (idx + 1) total states
+    Some v -> case eval-pred-on-state ctx pred-term v of
+      Err msg -> Err msg
+      Ok True -> Ok (Some idx)
+      Ok False -> find-first-pred-match ctx pred-term (idx + 1) total states
+
+run-trace-query: McContext -> List ExploredMachine -> Option (String, CoreTerm) -> Result Diagnostic (Option (Nat, String))
+run-trace-query ctx explored-list query-opt = case query-opt of
+  None -> Ok None
+  Some (qname, pred-term) -> case ctx of
+    MkMcContext home _ _ _ _ rfields -> case find-explored-by-name home qname explored-list of
+      None -> Ok None
+      Some em -> case em of
+        MkExploredMachine sp _ _ _ nstates _ _ _ _ states _ _ parents _ _ _ _ _ _ ->
+          case find-first-pred-match ctx pred-term 0 nstates states of
+            Err msg -> Err (mc-diag sp msg)
+            Ok None -> Ok None
+            Ok (Some hit) -> Ok (Some (hit, reconstruct-trace-indexed rfields hit states parents))
+
+inspect-temporal-machines: McContext -> List CheckedMachineInput -> List CheckedMachineContract -> List CheckedRefinesInput
+  -> Option (String, CoreTerm) -> Result (List Diagnostic) (List McMachineReport, Option (Nat, String))
+inspect-temporal-machines ctx machines contracts refinements trace-query =
+  case explore-all-machines True ctx machines hash-map-empty Nil Nil of
+    (explored, explored-list, exp-errs) -> case exp-errs of
+      Cons _ _ -> Err exp-errs
+      Nil ->
+        let reports = build-all-machine-reports ctx explored contracts refinements explored-list in
+        case run-trace-query ctx explored-list trace-query of
+          Err diag -> Err [diag]
+          Ok trace-res -> Ok (reports, trace-res)

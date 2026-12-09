@@ -1,0 +1,83 @@
+
+import cinch/index
+import cinch/type/syntax (UEnd, UError, UFun, UFunEff, UPi, URequire, URow, UType)
+import cinch/type (substitute-bound)
+import cinch/proof
+import cinch/math-tactics
+import cinch/simp
+import cinch/total
+import cinch/body-contract
+import cinch/guarded
+import cinch/document
+import data/hash-map (hash-map-lookup)
+import algebra/semigroup
+import cinch/structural hiding (SAtom)
+import cinch/bytes-content
+import cinch/bit-vector-proof
+import cinch/core/syntax (CEArgument, CEArgumentsEnd, CEGiven, CEInstance, CMethod, CQualElim, CQualifiedUse, CScope, CUse, CoreEvidence, CoreTerm, term-children)
+import cinch/core/ops (CoreClause, CoreDefinition, TotalCoreSources)
+
+export core-actual-source-definition, core-bv-result, core-source-proof-clauses
+
+core-actual-source-definition: TotalCoreSources -> String -> Option CoreDefinition
+core-actual-source-definition sources name = case hash-map-lookup name (sources.resolved) of
+  Some (definition, False) -> Some definition
+  other -> None
+-- Follow only actual selected bodies, including erased witnesses. The
+-- visiting/completed table cuts cycles, not proofs; existing totality and
+-- strict witness replay are independent requirements.
+core-source-proof-global: TotalCoreSources -> String -> List (CoreDefinition, Bool) -> Option (List (CoreDefinition, Bool))
+core-source-proof-global sources name pending = case core-actual-source-definition sources name of
+  Some definition -> Some ((definition, False) : pending)
+  None -> None
+core-source-proof-evidence: TotalCoreSources -> CoreEvidence -> List (CoreDefinition, Bool) -> Option (List (CoreDefinition, Bool))
+core-source-proof-evidence sources evidence pending = case evidence of
+  CEInstance sp ty name actuals arguments -> (case core-source-proof-global sources name pending of
+    Some more -> core-source-proof-evidence sources arguments more
+    None -> None)
+  CEArgument sp first rest -> (case core-source-proof-evidence sources first pending of
+    Some more -> core-source-proof-evidence sources rest more
+    None -> None)
+  CEGiven sp ty name -> Some pending
+  CEArgumentsEnd sp -> Some pending
+  other -> None
+core-source-proof-evidences: TotalCoreSources -> List CoreEvidence -> List (CoreDefinition, Bool) -> Option (List (CoreDefinition, Bool))
+core-source-proof-evidences sources evidences pending = case evidences of
+  [] -> Some pending
+  first : rest -> (case core-source-proof-evidence sources first pending of
+    Some more -> core-source-proof-evidences sources rest more
+    None -> None)
+core-source-proof-term: TotalCoreSources -> CoreTerm -> List (CoreDefinition, Bool) -> Option (List (CoreDefinition, Bool))
+core-source-proof-term sources term pending =
+  let referenced = case term of
+        CUse sp ty name role actuals -> if role == "constructor" || role == "intrinsic" || role == "foreign" then Some pending else core-source-proof-global sources name pending
+        CQualifiedUse sp ty name role actuals evidence -> (case (if role == "constructor" || role == "intrinsic" || role == "foreign" then Some pending else core-source-proof-global sources name pending) of
+          Some more -> core-source-proof-evidences sources evidence more
+          None -> None)
+        CMethod sp ty name owner slot actuals evidence -> None
+        CQualElim sp ty body evidence -> core-source-proof-evidences sources evidence pending
+        CScope sp ty region evidence callback -> core-source-proof-evidence sources evidence pending
+        other -> Some pending in
+  case referenced of
+    Some more -> core-source-proof-terms sources (term-children term) more
+    None -> None
+core-source-proof-terms: TotalCoreSources -> List CoreTerm -> List (CoreDefinition, Bool) -> Option (List (CoreDefinition, Bool))
+core-source-proof-terms sources terms pending = case terms of
+  [] -> Some pending
+  first : rest -> (case core-source-proof-term sources first pending of
+    Some more -> core-source-proof-terms sources rest more
+    None -> None)
+core-source-proof-clauses: TotalCoreSources -> List CoreClause -> List (CoreDefinition, Bool) -> Option (List (CoreDefinition, Bool))
+core-source-proof-clauses sources clauses pending = case clauses of
+  [] -> Some pending
+  CoreClause sp patterns body : rest -> (case core-source-proof-term sources body pending of
+    Some more -> core-source-proof-clauses sources rest more
+    None -> None)
+core-bv-result: UType -> List UType -> UType
+core-bv-result function arguments = case (function, arguments) of
+  (URequire predicates body, inputs) -> core-bv-result body inputs
+  (UFun domain result, first : rest) -> core-bv-result result rest
+  (UFunEff domain (URow UEnd) result, first : rest) -> core-bv-result result rest
+  (UPi id name domain (URow UEnd) result, first : rest) -> core-bv-result (substitute-bound [(id, first)] result) rest
+  (result, []) -> result
+  other -> UError

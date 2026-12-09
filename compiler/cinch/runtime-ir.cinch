@@ -1,0 +1,1598 @@
+
+import cinch/ast (Program, Module, module-decls, Decl, DExport, ExportItem, ExportName, ExportModule, TestSpec, test-spec-is-test, BenchSpec, bench-spec-is-bench, bench-spec-throughput-bytes, bench-spec-throughput-elements)
+import cinch/check (CheckedProgram)
+import cinch/runtime-ir/cache
+import cinch/runtime-ir/discovery
+import cinch/elaboration (elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-bindings, elaboration-type-families, elaboration-promoted-fns, CheckedBinding, checked-name, checked-scheme, checked-foreign-plan, checked-c-exports, checked-intrinsic-symbol)
+import cinch/object (LssTarget, LssUnitSummary, RuntimeObject, llvm-object-symbol)
+import cinch/ad (lower-ad-program, lower-ad-program-with-source)
+import cinch/partial-eval (LssStats, lss-compute-export-summaries, lss-stats-summary, partial-eval-program-with-scope-object-hints-stats-and-source)
+import cinch/lowering-scope (lowering-scope-allows-cross-def)
+import cinch/core/syntax (CApply, CLocal, CPVar, CUse, CoreConstructor, CoreData, CoreGiven, CorePattern, CoreTerm, UnpackedRecord, core-constructor-fields, core-data-constructors, core-data-layout, core-data-name, core-data-params, core-type)
+import cinch/core/ops (CoreClause, CoreDefinition, opening-value-types)
+import cinch/foreign
+import cinch/source-emission
+import cinch/elaboration (elaboration-method-scope)
+import cinch/index
+import cinch/export-type (export-global)
+import cinch/nominal (global-data-core-list, global-data-core-result)
+import cinch/instance
+import cinch/type/syntax (KRegion, UApp, UCon, UFun, UFunEff, UPi, UType)
+import cinch/type/subst (kind-equal, type-kind)
+import cinch/type (arrow-shape, erased-value-arrow, scheme-body, scheme-params, scheme-requirements)
+import cinch/report
+import algebra/semigroup
+import text/show (nat-to-string)
+import text/scan (string-contains)
+import data/nat (nat-div, nat-rem, checked-nat-to-i64)
+import data/machine (lt-i64, gt-i64, wrapping-i64-to-u64, wrapping-shl-u64, bit-or-u64, max-bound-u64)
+import data/string (string-to-bytes, string-slice, string-from-u64, unpack, sb-new)
+import data/bytes (bytes-len, bytes-get)
+import text/lex (Span)
+import data/array
+import cinch/parallel (CompileTuning, default-tuning, tuning-lowering-scope)
+import cinch/borrow (any-borrowed)
+import cinch/ownership (program-uses-concurrency)
+import cinch/document
+import cinch/target (TargetProfile, target-ir-header)
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import cinch/runtime-ir/plan (NoInline, ProgramInfo, RuntimeContext, TargetCaps, WorkerQueue, Writer, argument-words, arguments, assemble-ir-module, base, call, cat, constructor, data-declaration, definition-context, definition-parameters, definition-value-dependencies, display-global-name, empty-queue, entry-with-alloc, function-open, given-types, head, index-data, insn2, insn4, is-val-class, is-wasm-arch, join, line, list-is-singleton, list-null, named, program-borrow-modes, proof-stage-arities, refuse, render-globals, runtime-givens, runtime-source-set-trace, specialized-name, symbol, target-caps-of-profile, target-caps-of-wasm, value-llvm, value-parameters, word-class, worker-definition, worker-open, writer-program)
+import cinch/runtime-ir/llvm (class-owner, class-vector, constructor-supported, data-descriptor, description-escaped, description-field, has-strict-values, is-immortal-enum-type, library-monomorphic-instance, same-classes, storage-fields, type-param-count, val-code, wide-code)
+import cinch/runtime-ir/foreign (program-frame-borrows)
+import cinch/runtime-ir/ownership (builtin-known, constructor-call-context, is-string-type, native-classes, symbol-for-dictionary, typed-arguments, typed-call, typed-values)
+import cinch/runtime-ir/array (call-fastcc, class-llvm, class-method-slots, default-own, external-param-types, pattern-types, program-consumed-params, value-field-types, value-types)
+import cinch/runtime-ir/expr (closure, demand-worker, request-demand, worker)
+import cinch/runtime-ir/workers (workers)
+import cinch/runtime-ir/post-pass (apply-entry-with-linkage, collect-program-bench-attrs, collect-program-test-attrs, collect-specialize-hints, data-word-class, declarations-counting-vp-arch, empty-writer, entry-mode, entry-parameters, foreign-export-bridges, foreign-export-roots, index-bindings, inline-plan, instance-definitions, par-preamble, program-data, program-uses-view-proxies, resolve-global-alloc-init, runtime-entry, settled-workers-with-plan-cached, settled-workers-with-plan-tuned)
+
+export LssStats, discover-benchmarks, discover-tests, emit-runtime-bench-harness-for-profile-tuned, emit-runtime-library-artifact-for-profile, emit-runtime-library-artifact-for-profile-tuned, emit-runtime-library-artifact-for-profile-tuned-with-source, emit-runtime-library-artifact-for-target, emit-runtime-library-artifact-with-object, emit-runtime-library-artifact-with-object-mode, emit-runtime-library-object-with-object, emit-runtime-library-object-with-object-mode, emit-runtime-program, emit-runtime-program-counting, emit-runtime-program-counting-mode, emit-runtime-program-for-profile, emit-runtime-program-for-profile-cached, emit-runtime-program-for-profile-tuned, emit-runtime-program-for-profile-tuned-with-source, emit-runtime-program-for-profile-tuned-with-stats, emit-runtime-program-for-target, emit-runtime-program-mode, emit-runtime-program-with-object, emit-runtime-program-with-object-mode, emit-runtime-test-harness-for-profile-tuned, lss-stats-summary, runtime-library-default-roots, runtime-library-unit-roots
+
+library-root-shape: Writer -> CoreDefinition -> List Nat -> Option (List Nat, Nat)
+library-root-shape w d classes = case definition-context d classes w of
+  None -> None
+  Some context -> case d.clauses of
+    [] -> None
+    (CoreClause sp patterns body) : rest ->
+      let types = value-field-types (definition-value-dependencies w d) <> given-types (runtime-givens w d) <> value-types (opening-value-types (d.openings)) <> pattern-types (definition-parameters d) in
+      let result = (case proof-stage-arities patterns 0 of first : second : more -> Some 1; other -> word-class context (core-type body)) in
+      case class-vector context types of
+        Some params -> case result of
+          -- A library bridge may carry Wide scalars (typed ABI); only value aggregates are excluded here,
+          -- while an object closure still requires word-sized non-wide slots.
+          Some returned -> if val-code (returned : params) then None else Some (params, returned)
+          None -> None
+        None -> None
+library-class: Nat -> Json
+library-class code = JStr (if code == 0 then "R" else if code == 1 then "O" else if code == 2 then "T" else "W")
+library-classes: List Nat -> Json
+library-classes codes = case codes of [] -> JArrEnd; first : rest -> JArr (library-class first) (library-classes rest)
+library-bools: List Bool -> Json
+library-bools bs = case bs of [] -> JArrEnd; first : rest -> JArr (JBool first) (library-bools rest)
+library-any-true: List Bool -> Bool
+library-any-true bs = case bs of [] -> False; first : rest -> first || library-any-true rest
+library-or-masks: List Bool -> List Bool -> List Bool
+library-or-masks a b = case (a, b) of
+  (x : xs, y : ys) -> (x || y) : (library-or-masks xs ys)
+  ([], rest) -> rest
+  (rest, []) -> rest
+library-unit-non-escape: ProgramInfo -> String -> Nat -> Option (List Bool)
+library-unit-non-escape info sym arity =
+  let fb = case hash-map-lookup sym (program-frame-borrows info) of Some m -> m; None -> [] in
+  let fc = case hash-map-lookup sym (program-consumed-params info) of Some m -> m; None -> [] in
+  let comb = case (fb, fc) of ([], c) -> c; (b, []) -> b; (b, c) -> library-or-masks b c in
+  if list-length comb == arity && library-any-true comb then Some comb else None
+library-nats: List Nat -> Json
+library-nats xs = case xs of [] -> JArrEnd; first : rest -> JArr (JNum (nat-to-int first)) (library-nats rest)
+library-lss-targets: List LssTarget -> Json
+library-lss-targets xs = case xs of
+  [] -> JArrEnd
+  (LssTarget sym elen ar) : rest -> JArr (JArr (JStr sym) (JArr (JNum (nat-to-int elen)) (JArr (JNum (nat-to-int ar)) JArrEnd))) (library-lss-targets rest)
+library-lss-json: LssUnitSummary -> Json
+library-lss-json sum = JObj "called_params" (library-bools (sum.called-params))
+  (JObj "ret_closed" (JBool (sum.ret-closed))
+    (JObj "ret_params" (library-nats (sum.ret-params))
+      (JObj "ret_targets" (library-lss-targets (sum.ret-targets)) JObjEnd)))
+library-unit: String -> List Nat -> Nat -> Option (List Bool) -> Option (List Bool) -> Option LssUnitSummary -> Json
+library-unit name params result lent non-esc lss-opt =
+  let tail-ne = (case non-esc of
+        Some ne | library-any-true ne -> JObj "non_escape" (library-bools ne) JObjEnd
+        other -> JObjEnd) in
+  let tail-lss = (case lss-opt of
+        Some lss-sum -> JObj "lss" (library-lss-json lss-sum) tail-ne
+        None -> tail-ne) in
+  let base = JObj "symbol" (JStr name)
+        (JObj "closure_entry" (JStr (cat [name, ".object-closure"]))
+          (JObj "arity" (JNum (nat-to-int (list-length params)))
+            (JObj "params" (library-classes params) (JObj "result" (library-class result) tail-lss)))) in
+  case lent of
+    None -> base
+    Some modes ->
+      JObj "lent" (library-bools modes)
+        (JObj "lent_entry" (JStr (cat [name, ".lent"]))
+          (JObj "lent_width" (JNum (nat-to-int (list-length params))) base))
+library-lent-mask: Writer -> String -> List Nat -> List Nat -> Nat -> Option (List Bool)
+library-lent-mask w name classes params result =
+  if wide-code (result : params) || val-code (result : params) then None
+  else case worker-definition name w of
+    None -> None
+    Some d ->
+      if not (list-null (definition-value-dependencies w d)) || not (list-null (runtime-givens w d)) || not (list-null (opening-value-types (d.openings))) then None
+      else case d.clauses of
+        (CoreClause _ pats _) : _ | list-is-singleton (proof-stage-arities pats 0) ->
+          (case hash-map-lookup name (program-borrow-modes (writer-program w)) of
+            Some mask | list-length mask == list-length params && any-borrowed mask -> Some mask
+            other -> None)
+        other -> None
+library-symbol-conflict: String -> String -> Bool
+library-symbol-conflict a b = a == b || a == cat [b, ".object-closure"] || cat [a, ".object-closure"] == b
+library-root-seen: String -> List Nat -> String -> List (String, List Nat, String) -> Option Bool
+library-root-seen name classes public seen = case seen of
+  [] -> None
+  (other, codes, alias) : rest -> if library-symbol-conflict public alias then
+    Some (public == alias && name == other && same-classes classes codes)
+    else library-root-seen name classes public rest
+library-public-symbol: String -> Bool
+library-public-symbol name = let bytes = string-to-bytes name in
+  bytes-len bytes > 0 && not (library-typed-prefix bytes 0)
+library-typed-prefix: Bytes -> Nat -> Bool
+library-typed-prefix name index = let prefix = string-to-bytes "cinch.typed." in
+  if index >= bytes-len prefix then index == bytes-len prefix else
+    index < bytes-len name && bytes-get name index == bytes-get prefix index && library-typed-prefix name (index + 1)
+library-selected-roots: List (String, List Nat, String) -> List (String, List Nat)
+library-selected-roots roots = case roots of [] -> []; (name, classes, public) : rest -> (name, classes) : (library-selected-roots rest)
+library-bridge: String -> String -> List Nat -> Nat -> Option (String, List Nat, List Bool) -> Writer -> Writer
+library-bridge public worker params result lent-opt w =
+  let ret-llvm = class-llvm result in
+  let arguments = value-parameters (list-length params) 0 in
+  let arg-pairs = typed-values (external-param-types params) arguments in
+  let started = line (line w (cat ["define ", ret-llvm, " ", llvm-object-symbol public, "(", join (typed-arguments arg-pairs), ")", worker-open w])) "entry:" in
+  case typed-call started ret-llvm (symbol worker) arg-pairs of
+    (called, value) ->
+      let returned = line (insn4 called "  ret " ret-llvm " " value) "}" in
+      let with-lent = (case lent-opt of
+        None -> returned
+        Some (def-name, classes, modes) ->
+          let demanded = request-demand (BorrowDemand def-name classes) returned in
+          let lhead = line (line demanded (cat ["define i64 ", llvm-object-symbol (cat [public, ".lent"]), "(", join (argument-words arguments), ")", worker-open demanded])) "entry:" in
+          case call-fastcc lhead (symbol (cat [worker, "#b"])) arguments of
+            (lcalled, lval) -> line (insn2 lcalled "  ret i64 " lval) "}") in
+      let accessor = line (line with-lent (cat ["define i64 ", llvm-object-symbol (cat [public, ".object-closure"]), "()", worker-open w])) "entry:" in
+      -- A closure's description covers at most thirteen parameter classes
+      -- (`request-shape`). Wide roots or >13 params cannot build a closure;
+      -- their accessor exists for symbol parity and nothing reaches it.
+      if wide-code (result : params) || list-length params > 13 then line (line accessor "  unreachable") "}" else
+      case closure (Span 0 0 1 1) worker params [] accessor of
+        (ready, closure-value) -> line (insn2 ready "  ret i64 " closure-value) "}"
+library-checked-shape: List CoreDefinition -> Writer -> String -> List Nat -> Option (List Nat, Nat)
+library-checked-shape definitions w name classes = case worker-definition name w of
+  Some d -> library-root-shape w d classes
+  None -> case constructor name (writer-program w) of
+    Some (owner, tag, c) -> (case data-declaration owner (writer-program w) of
+      Some d -> (case constructor-call-context d c classes w of
+        Some context -> if not (constructor-supported context d c) then None else
+          (case class-vector context (core-constructor-fields c) of Some fields -> Some (fields, data-word-class d); None -> None)
+        None -> None)
+      None -> None)
+    None -> None
+library-bridges: HashMap String LssUnitSummary -> List CoreDefinition -> List (String, List Nat, String) -> List (String, List Nat, String) -> Writer -> (Writer, Json)
+library-bridges lss-map definitions roots seen w = case roots of
+  [] -> (w, JArrEnd)
+  (name, classes, public) : rest -> case library-root-seen name classes public seen of
+    Some True -> library-bridges lss-map definitions rest seen w
+    Some False -> (refuse w (Span 0 0 1 1) "library ABI export symbols collide", JArrEnd)
+    None -> if not (library-public-symbol public) then (refuse w (Span 0 0 1 1) "library ABI export symbol is empty or collides with typed workers", JArrEnd) else
+      if (case (worker-definition name w, constructor name (writer-program w)) of (None, None) -> True; other -> False) then
+        (refuse w (Span 0 0 1 1) "library ABI root has no checked definition", JArrEnd) else
+        case library-checked-shape definitions w name classes of
+          None -> (refuse w (Span 0 0 1 1) "library ABI root has no checked physical parameter/result shape", JArrEnd)
+          Some (params, result) ->
+            let worker = specialized-name name classes in
+            let lent-mask = library-lent-mask w name classes params result in
+            let lent-bridge = (case lent-mask of Some modes -> Some (name, classes, modes); None -> None) in
+            let non-esc = case classes of [] -> library-unit-non-escape (writer-program w) worker (list-length params); other -> None in
+            let lss-opt = case classes of [] -> hash-map-lookup public lss-map; other -> None in
+            let bridged = library-bridge public worker params result lent-bridge w in
+            case library-bridges lss-map definitions rest ((name, classes, public) : seen) bridged of
+              (done, units) -> (done, JArr (library-unit public params result lent-mask non-esc lss-opt) units)
+-- Filter default library roots to exported definitions using the resolved
+-- module export contexts retained on `Elaboration.contexts` (`cinch/resolve`
+-- erases `DExport` declarations from `checked.surface`), avoiding emitting
+-- thousands of dead `.object-closure`, `.app`, and `.lent` stubs for
+-- module-private helpers.
+context-field: String -> Json -> Json
+context-field key doc = case doc of
+  JObj k v rest -> if k == key then v else context-field key rest
+  other -> JNull
+collect-context-export-rows: Json -> HashMap String Nat -> HashMap String Nat
+collect-context-export-rows rows acc = case rows of
+  JArr row rest -> case context-field "symbol" row of
+    JStr sym ->
+      let acc1 = hash-map-insert sym 1 acc in
+      let acc2 = (case export-global sym of
+            Ok pub -> hash-map-insert pub 1 acc1
+            Err _ -> acc1) in
+      collect-context-export-rows rest acc2
+    other -> collect-context-export-rows rest acc
+  other -> acc
+contexts-export-filter: List Json -> HashMap String Nat -> HashMap String Nat -> (HashMap String Nat, HashMap String Nat)
+contexts-export-filter ctxs restricted exported = case ctxs of
+  [] -> (restricted, exported)
+  ctx : rest -> case context-field "module" ctx of
+    JStr mod-name ->
+      if mod-name == "" then contexts-export-filter rest restricted exported
+      else
+        let next-exported = collect-context-export-rows (context-field "exports" ctx) exported in
+        contexts-export-filter rest (hash-map-insert mod-name 1 restricted) next-exported
+    other -> contexts-export-filter rest restricted exported
+symbol-module-prefix: String -> String
+symbol-module-prefix sym =
+  let bs = string-to-bytes sym in
+  let n = bytes-len bs in
+  let dot = find-last-dot bs n n in
+  if dot < n then string-slice sym 0 dot else ""
+find-last-dot: Bytes -> Nat -> Nat -> Nat
+find-last-dot bs idx fallback =
+  if idx == 0 then fallback
+  else let p = idx - 1 in
+    if p < bytes-len bs && bytes-get bs p == 46 then p else find-last-dot bs p fallback
+library-default-definitions: (HashMap String Nat, HashMap String Nat) -> List CoreDefinition -> Writer -> Result String (List (String, List Nat, String))
+library-default-definitions export-filter definitions w = case definitions of
+  [] -> Ok []
+  d : rest -> case library-default-definitions export-filter rest w of
+    Err message -> Err message
+    Ok more -> if type-param-count (scheme-params (d.scheme)) > 0 then Ok more else
+      case library-root-shape w d [] of
+        None -> Ok more
+        Some _ ->
+          (case export-global (d.name) of
+            Err message -> Err message
+            Ok public ->
+              if public == "Main.main" then Err "library objects cannot contain the process entry"
+              else
+                let (restricted, exported) = export-filter in
+                let mod-name = symbol-module-prefix public in
+                let allowed = (case hash-map-lookup mod-name restricted of
+                      None -> True
+                      Some _ -> case hash-map-lookup (d.name) exported of
+                        Some _ -> True
+                        None -> case hash-map-lookup public exported of Some _ -> True; None -> False) in
+                if allowed then Ok ((d.name, [], public) : more) else Ok more)
+-- The exported worker takes ordinary Cinch words. Its body calls the
+-- checked intrinsic or primitive through its own declared machine ABI.
+library-intrinsic-definitions: List CheckedBinding -> List CoreDefinition
+library-intrinsic-definitions bindings = case bindings of
+  [] -> []
+  binding : rest -> let more = library-intrinsic-definitions rest in
+    let name = checked-name binding in let sc = checked-scheme binding in
+    if not (library-source-name name) then more else case (scheme-params sc, scheme-requirements sc) of
+      ([], []) -> let sp = Span 0 0 1 1 in let ty = scheme-body sc in
+        (case library-primitive-use binding sp ty of
+          Some function -> (CoreDefinition sp name sc [] [] [] [library-intrinsic-clause sp 0 ty function []]) : more
+          None -> more)
+      other -> more
+library-primitive-use: CheckedBinding -> Span -> UType -> Option CoreTerm
+library-primitive-use binding sp ty = case checked-intrinsic-symbol binding of
+  Some symbol | builtin-known symbol -> Some (CUse sp ty symbol "intrinsic" [])
+  other -> (case checked-foreign-plan binding of
+    Some plan | primitive-object-callable plan -> Some (CUse sp ty (checked-name binding) "foreign" [])
+    other -> None)
+library-intrinsic-clause: Span -> Nat -> UType -> CoreTerm -> List CorePattern -> CoreClause
+library-intrinsic-clause sp id ty function patterns = case ty of
+  UFun domain result -> let name = "$arg" <> nat-to-string id in
+    library-intrinsic-clause sp (id + 1) result (CApply sp result function (CLocal sp domain id name [])) ((CPVar sp domain id name) : patterns)
+  UPi pid pname domain row result -> let name = "$arg" <> nat-to-string id in
+    library-intrinsic-clause sp (id + 1) result (CApply sp result function (CLocal sp domain id name [])) ((CPVar sp domain id name) : patterns)
+  other -> CoreClause sp (reverse patterns) function
+library-dictionary-bridges: List CoreInstance -> Writer -> Json -> (Writer, Json)
+library-dictionary-bridges instances w units = case instances of
+  [] -> (w, units)
+  inst : rest ->
+    if not (library-monomorphic-instance inst) then library-dictionary-bridges rest w units
+    else case export-global (inst.name) of
+      Err _ -> library-dictionary-bridges rest w units
+      Ok public ->
+        let pub-mk = public <> ".mk" in
+        let w1 = request-demand (DictionaryDemand (inst.name) []) w in
+        let started = line (line w1 (cat ["define i64 ", llvm-object-symbol pub-mk, "()", worker-open w1])) "entry:" in
+        case call started (symbol-for-dictionary (inst.name) []) [] of
+          (called, value) ->
+            let returned = line (insn2 called "  ret i64 " value) "}" in
+            let accessor = line (line (line returned (cat ["define i64 ", llvm-object-symbol (pub-mk <> ".object-closure"), "()", worker-open returned])) "entry:") "  unreachable" in
+            let w2 = line accessor "}" in
+            library-dictionary-bridges rest w2 (JArr (library-unit pub-mk [] 1 None None None) units)
+library-default-instance-fields: Writer -> String -> List CoreClassMethod -> List CoreDictionaryField -> List (String, List Nat, String) -> List (String, List Nat, String)
+library-default-instance-fields w identity methods fields more = case (methods, fields) of
+  (member : rest, implementation : tail) ->
+    let rest-roots = library-default-instance-fields w identity rest tail more in
+    if class-method-slot member /= implementation.field-slot then rest-roots
+    else let d = implementation.field-definition in
+      if library-source-name (d.name) || type-param-count (scheme-params (d.scheme)) > 0 then rest-roots
+      else case library-root-shape w d [] of
+        None -> rest-roots
+        Some _ -> (d.name, [], cat [identity, ".", class-method-name member]) : rest-roots
+  other -> more
+library-default-instance-roots: Writer -> List CoreInstance -> List (String, List Nat, String)
+library-default-instance-roots w instances = case instances of
+  [] -> []
+  inst : rest ->
+    let more = library-default-instance-roots w rest in
+    if library-source-name (inst.name) && type-param-count (scheme-params (inst.scheme)) == 0 && list-null (scheme-requirements (inst.scheme)) && not (has-strict-values w inst (inst.fields)) then
+      case (export-global (inst.name), class-owner (scheme-body (inst.scheme))) of
+        (Ok identity, Some owner) -> case find-class owner ((writer-program w).classes) of
+          Some description -> library-default-instance-fields w identity (description.methods) (inst.fields) more
+          None -> more
+        other -> more
+    else more
+runtime-library-default-roots: CheckedProgram -> Result String (List (String, List Nat, String))
+runtime-library-default-roots checked = runtime-library-unit-roots checked []
+runtime-library-unit-roots: CheckedProgram -> List (String, List Nat) -> Result String (List (String, List Nat, String))
+runtime-library-unit-roots checked demands =
+  let typed = checked.elaboration in
+  let base-definitions = elaboration-core typed <> library-intrinsic-definitions (elaboration-bindings typed) in
+  let all-definitions = base-definitions <> instance-definitions (elaboration-instances typed) in
+  let info = ProgramInfo (index-data (elaboration-data typed)) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked all-definitions) [] None (Some []) (elaboration-effects typed) hash-map-empty True (target-caps-of-wasm False) (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
+  let writer = empty-writer info in
+  let instance-roots = library-default-instance-roots writer (elaboration-instances typed) in
+  let export-filter = contexts-export-filter (typed.contexts) hash-map-empty hash-map-empty in
+  case (library-default-definitions export-filter base-definitions writer, library-default-constructors (elaboration-data typed) writer) of
+    (Ok ordinary, Ok constructors) -> case library-requested-units demands all-definitions (elaboration-data typed) of
+      Ok requested -> Ok (ordinary <> instance-roots <> constructors <> requested)
+      Err message -> Err message
+    (Err message, other) -> Err message
+    (other, Err message) -> Err message
+library-requested-units: List (String, List Nat) -> List CoreDefinition -> List CoreData -> Result String (List (String, List Nat, String))
+library-requested-units demands definitions datas = case demands of
+  [] -> Ok []
+  (public, codes) : rest -> case library-requested-definition public definitions datas of
+    None -> Err ("unknown object unit root " <> public)
+    Some (name, count) -> if count /= list-length codes then Err ("wrong class vector length for object unit root " <> public) else
+      (case (library-public-name name codes, library-requested-units rest definitions datas) of
+        (Ok variant, Ok more) -> Ok ((name, codes, variant) : more)
+        (Err message, other) -> Err message
+        (other, Err message) -> Err message)
+library-export-matches: String -> String -> Bool
+library-export-matches public name = library-source-name name && (case export-global name of Ok spelled -> spelled == public; Err message -> False)
+library-requested-definition: String -> List CoreDefinition -> List CoreData -> Option (String, Nat)
+library-requested-definition public ds datas = case ds of
+  d : rest -> if library-export-matches public (d.name) then Some (d.name, type-param-count (scheme-params (d.scheme))) else library-requested-definition public rest datas
+  [] -> library-requested-constructor public datas
+library-requested-constructor: String -> List CoreData -> Option (String, Nat)
+library-requested-constructor public datas = case datas of
+  [] -> None
+  d : rest -> case library-match-constructor public (core-data-constructors d) of
+    Some name -> Some (name, type-param-count (core-data-params d))
+    None -> library-requested-constructor public rest
+library-match-constructor: String -> List CoreConstructor -> Option String
+library-match-constructor public cs = case cs of
+  [] -> None
+  c : rest -> if library-export-matches public (c.constructor-name) then Some (c.constructor-name) else library-match-constructor public rest
+library-source-name: String -> Bool
+library-source-name name = let bytes = string-to-bytes name in
+  bytes-len bytes > 2 && bytes-get bytes 0 == 109 && bytes-get bytes 1 == 46
+library-default-constructors: List CoreData -> Writer -> Result String (List (String, List Nat, String))
+library-default-constructors datas w = case datas of
+  [] -> Ok []
+  d : rest -> case library-default-constructors rest w of
+    Err message -> Err message
+    Ok more -> if not (library-source-name (core-data-name d)) then Ok more else library-default-data-constructors d (core-data-constructors d) w more
+library-default-data-constructors: CoreData -> List CoreConstructor -> Writer -> List (String, List Nat, String) -> Result String (List (String, List Nat, String))
+library-default-data-constructors d constructors w more = case constructors of
+  [] -> Ok more
+  c : rest -> case library-default-data-constructors d rest w more of
+    Err message -> Err message
+    Ok tail -> case class-vector (w.context) (core-constructor-fields c) of
+      None -> Ok tail
+      Some fields -> case export-global (c.constructor-name) of
+        Err message -> Err message
+        Ok public -> Ok ((c.constructor-name, default-own (core-data-params d), public) : tail)
+
+-- The named layout cache is the authority for emitted nominal descriptors.
+-- Decode only the planner's own representation suffix, never source text.
+library-key-prefix: Bytes -> Bytes -> Nat -> Bool
+library-key-prefix prefix key index = if index >= bytes-len prefix then True else
+  index < bytes-len key && bytes-get prefix index == bytes-get key index && library-key-prefix prefix key (index + 1)
+library-key-codes: Bytes -> Nat -> Option (List Nat)
+library-key-codes key index = if index < bytes-len key then
+  (let byte = bytes-get key index in if byte < 48 || byte > 51 then None else case library-key-codes key (index + 1) of
+    None -> None
+    Some rest -> Some ((byte - 48) : rest))
+  else if index == bytes-len key then Some [] else None
+library-key-classes: String -> String -> Option (List Nat)
+library-key-classes name key = if name == key then Some [] else
+  let prefix = string-to-bytes (cat [name, ".r"]) in let bytes = string-to-bytes key in
+  if bytes-len bytes <= bytes-len prefix || not (library-key-prefix prefix bytes 0) then None else library-key-codes bytes (bytes-len prefix)
+library-layout-data: String -> List CoreData -> Option (CoreData, List Nat)
+library-layout-data key datas = case datas of
+  [] -> None
+  d : rest -> case library-key-classes (core-data-name d) key of
+    Some codes -> Some (d, codes)
+    None -> library-layout-data key rest
+library-public-name: String -> List Nat -> Result String String
+library-public-name name codes = case export-global name of
+  Err message -> Err message
+  Ok public -> Ok (cat [public, if list-null codes then "" else cat ["@", native-classes codes]])
+-- A constructor's facts, as the seed's object ABI states them: its tag,
+-- arity, header layout field and whether the block is escaped.
+library-constructor-facts: CoreData -> List Nat -> List Nat -> Nat -> List CoreConstructor -> Json -> Json
+library-constructor-facts d codes descriptions tag constructors rest = case constructors of
+  [] -> rest
+  c : more -> case library-public-name (c.constructor-name) codes of
+    Err message -> library-constructor-facts d codes descriptions (tag + 1) more rest
+    Ok public -> let description = data-descriptor descriptions tag in
+      let physical = (case core-data-layout d of UnpackedRecord slots -> public <> "$unpacked"; other -> public) in
+      JObj physical (JObj "tag" (JNum (nat-to-int tag))
+      (JObj "arity" (JNum (nat-to-int (list-length (storage-fields d c))))
+        (JObj "descriptor" (JNum (nat-to-int (description-field description)))
+          (JObj "escaped" (JBool (description-escaped description)) JObjEnd))))
+      (library-constructor-facts d codes descriptions (tag + 1) more rest)
+library-constructor-layout-facts: List (String, List Nat) -> List CoreData -> Json
+library-constructor-layout-facts names datas = case names of
+  [] -> JObjEnd
+  (key, descriptor) : rest -> case library-layout-data key datas of
+    None -> library-constructor-layout-facts rest datas
+    Some (d, codes) -> library-constructor-facts d codes descriptor 0 (core-data-constructors d) (library-constructor-layout-facts rest datas)
+library-method-slot-facts: List MethodSlot -> Json
+library-method-slot-facts plans = case plans of
+  [] -> JArrEnd
+  (MethodSlot logical physical own-codes) : rest -> JArr (JObj "logical" (JNum (nat-to-int logical))
+    (JObj "physical" (JNum (nat-to-int physical)) (JObj "own" (JStr (native-classes own-codes)) JObjEnd))) (library-method-slot-facts rest)
+library-method-family-facts: Writer -> List CoreClass -> Json
+library-method-family-facts w descriptions = case descriptions of
+  [] -> JArrEnd
+  description : rest -> case export-global (description.name) of
+    Err message -> library-method-family-facts w rest
+    Ok public -> JArr (JObj "class" (JStr public)
+      (JObj "declared_methods" (JNum (nat-to-int (list-length (description.methods))))
+        (JObj "slots" (library-method-slot-facts (class-method-slots w description)) JObjEnd))) (library-method-family-facts w rest)
+library-object-facts: Writer -> Json
+library-object-facts w = case w of
+  Writer next globals code errors (LayoutPlan names) context blk ->
+    let datas = program-data (writer-program w) in
+    let dictionary-demand = (case context of RuntimeContext info bounds rigids (WorkerQueue pending keys emitted scope serial unit-mode) inlining -> emitted) in
+    JObj "method_families" (library-method-family-facts w ((writer-program w).classes)) (JObj "unpublished_dictionaries" (JBool dictionary-demand)
+      (JObj "constructors" (library-constructor-layout-facts names datas) JObjEnd))
+
+-- The alias in each root is a physical symbol chosen by the caller from
+-- checked export identities. The pipeline owns that source-name authority.
+-- These are physical unit/layout facts, not a completed object manifest.
+emit-runtime-library-artifact-with-object: CheckedProgram -> Option RuntimeObject -> List (String, List Nat, String) -> Result (List Diagnostic) (String, Json)
+emit-runtime-library-artifact-with-object checked provider roots = case emit-runtime-library-artifact True False checked provider roots of
+  Err errors -> Err errors
+  Ok (ir, units, facts) -> Ok (ir, units)
+-- An object's facts are what a consumer's manifest records for it.
+emit-runtime-library-object-with-object: CheckedProgram -> Option RuntimeObject -> List (String, List Nat, String) -> Result (List Diagnostic) (String, Json, Json)
+emit-runtime-library-object-with-object checked provider roots = emit-runtime-library-artifact False False checked provider roots
+-- The inlining switch is the plan's first field: a measured run takes the
+-- same library with the copies turned off.
+emit-runtime-library-object-with-object-mode: Bool -> CheckedProgram -> Option RuntimeObject -> List (String, List Nat, String) -> Result (List Diagnostic) (String, Json, Json)
+emit-runtime-library-object-with-object-mode inlining checked provider roots = emit-runtime-library-artifact False inlining checked provider roots
+emit-runtime-library-artifact-with-object-mode: Bool -> CheckedProgram -> Option RuntimeObject -> List (String, List Nat, String) -> Result (List Diagnostic) (String, Json)
+emit-runtime-library-artifact-with-object-mode inlining checked provider roots = case emit-runtime-library-artifact True inlining checked provider roots of
+  Err errors -> Err errors
+  Ok (ir, units, facts) -> Ok (ir, units)
+-- `artifact` is a bare artifact (IR and units); otherwise the result also
+-- carries the object's facts.
+emit-runtime-library-artifact: Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> List (String, List Nat, String) -> Result (List Diagnostic) (String, Json, Json)
+emit-runtime-library-artifact artifact inlining checked provider roots =
+  emit-runtime-library-artifact-for-target "" False artifact inlining checked provider roots
+emit-runtime-library-artifact-for-profile: TargetProfile -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> List (String, List Nat, String) -> Result (List Diagnostic) (String, Json, Json)
+emit-runtime-library-artifact-for-profile profile artifact inlining checked provider roots =
+  emit-runtime-library-artifact-for-profile-tuned default-tuning profile artifact inlining checked provider roots
+emit-runtime-library-artifact-for-profile-tuned: CompileTuning -> TargetProfile -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> List (String, List Nat, String) -> Result (List Diagnostic) (String, Json, Json)
+emit-runtime-library-artifact-for-profile-tuned tuning profile artifact inlining checked provider roots =
+  emit-runtime-library-artifact-for-caps tuning (target-ir-header profile) (target-caps-of-profile profile) artifact inlining checked provider roots
+emit-runtime-library-artifact-for-target: String -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> List (String, List Nat, String) -> Result (List Diagnostic) (String, Json, Json)
+emit-runtime-library-artifact-for-target header wasm32 artifact inlining checked provider roots =
+  emit-runtime-library-artifact-for-caps default-tuning header (target-caps-of-wasm wasm32) artifact inlining checked provider roots
+emit-runtime-library-artifact-for-caps: CompileTuning -> String -> TargetCaps -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> List (String, List Nat, String) -> Result (List Diagnostic) (String, Json, Json)
+emit-runtime-library-artifact-for-caps tuning header caps artifact inlining checked provider roots =
+  case emit-runtime-library-artifact-for-caps-with-source None tuning header caps artifact inlining checked provider roots of
+    Err errors -> Err errors
+    Ok (ir, units, facts, emission) -> Ok (ir, units, facts)
+emit-runtime-library-artifact-for-profile-tuned-with-source: CompileTuning -> TargetProfile -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> List (String, List Nat, String) -> Result (List Diagnostic) (String, Json, Json, SourceEmission)
+emit-runtime-library-artifact-for-profile-tuned-with-source tuning profile artifact inlining checked provider roots =
+  case source-emission-request profile (elaboration-method-scope (checked.elaboration)) of
+    None -> Err [Diagnostic "bootstrap.runtime-ir" (Span 0 0 1 1) "source emission requires the actual checked source declarations"]
+    Some request -> case emit-runtime-library-artifact-for-caps-with-source (Some request) tuning (target-ir-header profile) (target-caps-of-profile profile) artifact inlining checked provider roots of
+      Err errors -> Err errors
+      Ok (ir, units, facts, Some emission) -> Ok (ir, units, facts, emission)
+      Ok _ -> Err [Diagnostic "bootstrap.runtime-ir" (Span 0 0 1 1) "actual emitter did not preserve its source event transport"]
+emit-runtime-library-artifact-for-caps-with-source: Option SourceEmissionRequest -> CompileTuning -> String -> TargetCaps -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> List (String, List Nat, String) -> Result (List Diagnostic) (String, Json, Json, Option SourceEmission)
+emit-runtime-library-artifact-for-caps-with-source source-request tuning header caps artifact inlining checked provider roots =
+  let wasm = is-wasm-arch (caps.caps-arch) in
+  let typed = checked.elaboration in
+  let definitions = elaboration-core typed <> library-intrinsic-definitions (elaboration-bindings typed) <> instance-definitions (elaboration-instances typed) in
+  let selected = library-selected-roots roots in
+  let info = ProgramInfo (index-data (elaboration-data typed)) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider (Some []) (elaboration-effects typed) hash-map-empty True caps (elaboration-type-families typed) (elaboration-promoted-fns typed) source-request in
+  let plan = inline-plan inlining definitions info in
+  let exports = checked-c-exports (elaboration-bindings typed) in
+  let lss-map = lss-compute-export-summaries (elaboration-data typed) roots provider definitions in
+  case library-bridges lss-map definitions roots [] (foreign-export-bridges exports (settled-workers-with-plan-tuned tuning plan definitions (selected <> foreign-export-roots exports) info)) of
+    (bridged, base-units) -> case library-dictionary-bridges (elaboration-instances typed) bridged base-units of
+      (dict-bridged, units) -> case workers definitions dict-bridged of
+        Writer next globals code [] layouts context blk ->
+          let facts = if artifact then JObjEnd else library-object-facts (Writer next globals (sb-new ()) [] layouts context blk) in
+          let has-vp = program-uses-view-proxies definitions in
+          let ir = assemble-ir-module header (declarations-counting-vp-arch (caps.caps-arch) False True True has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm "internal ") code "" in
+          let emission = case (source-request, globals.source-trace) of
+                (Some request, Some trace) -> Some (source-emission-finish request trace ir)
+                other -> None in
+          Ok (ir, units, facts, emission)
+        Writer next globals code errors layouts context blk -> Err errors
+emit-runtime-program: CheckedProgram -> Result (List Diagnostic) String
+emit-runtime-program checked = emit-runtime-program-with-object checked None
+emit-runtime-program-mode: Bool -> Bool -> CheckedProgram -> Result (List Diagnostic) String
+emit-runtime-program-mode inlining reclaim checked = emit-runtime-program-with-object-mode inlining reclaim checked None
+emit-runtime-program-with-object: CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) String
+emit-runtime-program-with-object checked provider = emit-runtime-program-counting False True checked provider
+emit-runtime-program-with-object-mode: Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) String
+emit-runtime-program-with-object-mode inlining reclaim checked provider = emit-runtime-program-counting-mode inlining False reclaim checked provider
+-- A debug-counting program routes its own count operations through the
+-- runtime's checked entries; a linked provider object keeps the counts
+-- it was compiled with. The inliner is opt-in, so the plain entry emits
+-- every worker a root reaches and a `-mode` entry takes the flag.
+emit-runtime-program-counting: Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) String
+emit-runtime-program-counting debug reclaim checked provider = emit-runtime-program-counting-mode False debug reclaim checked provider
+emit-runtime-program-counting-mode: Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) String
+emit-runtime-program-counting-mode inlining debug reclaim checked provider =
+  emit-runtime-program-for-target "" False inlining debug reclaim checked provider
+emit-runtime-program-for-profile: TargetProfile -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) String
+emit-runtime-program-for-profile profile inlining debug reclaim checked provider =
+  emit-runtime-program-for-profile-tuned default-tuning profile inlining debug reclaim checked provider
+emit-runtime-program-for-profile-tuned: CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) String
+emit-runtime-program-for-profile-tuned tuning profile inlining debug reclaim checked provider =
+  case emit-runtime-program-for-profile-cached tuning profile inlining debug reclaim checked provider empty-unit-ir-cache hash-map-empty of
+    Err errors -> Err errors
+    Ok (ir, cache, emitted-n, reused-n) -> Ok ir
+
+emit-runtime-program-for-profile-tuned-with-stats: CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) (String, LssStats)
+emit-runtime-program-for-profile-tuned-with-stats tuning profile inlining debug reclaim checked provider =
+  case emit-runtime-program-for-caps-cached-with-stats-and-source None tuning (target-ir-header profile) (target-caps-of-profile profile) inlining debug reclaim checked provider empty-unit-ir-cache hash-map-empty of
+    Err errors -> Err errors
+    Ok (ir, _, _, _, stats, _) -> Ok (ir, stats)
+
+emit-runtime-program-for-profile-cached: CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> UnitIrCache -> HashMap String Nat -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat)
+emit-runtime-program-for-profile-cached tuning profile inlining debug reclaim checked provider cache dirty-names =
+  emit-runtime-program-for-caps-cached tuning (target-ir-header profile) (target-caps-of-profile profile) inlining debug reclaim checked provider cache dirty-names
+emit-runtime-program-for-target: String -> Bool -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) String
+emit-runtime-program-for-target header wasm32 inlining debug reclaim checked provider =
+  case emit-runtime-program-for-caps-cached default-tuning header (target-caps-of-wasm wasm32) inlining debug reclaim checked provider empty-unit-ir-cache hash-map-empty of
+    Err errors -> Err errors
+    Ok (ir, cache, emitted-n, reused-n) -> Ok ir
+definition-name: CoreDefinition -> String
+definition-name d = d.name
+
+emit-runtime-program-for-caps-cached: CompileTuning -> String -> TargetCaps -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> UnitIrCache -> HashMap String Nat -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat)
+emit-runtime-program-for-caps-cached tuning header caps inlining debug reclaim checked provider cache dirty-names =
+  case emit-runtime-program-for-caps-cached-with-source None tuning header caps inlining debug reclaim checked provider cache dirty-names of
+    Err errors -> Err errors
+    Ok (ir, next-cache, emitted, reused, emission) -> Ok (ir, next-cache, emitted, reused)
+finish-runtime-program-with-source: String -> Bool -> Bool -> ProgramInfo -> List CoreDefinition -> List (String, ForeignPlan) -> Writer -> UnitIrCache -> Nat -> Nat -> String -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat, Option SourceEmission)
+finish-runtime-program-with-source header debug concurrent info definitions exports writer next-cache emitted-n reused-n suffix =
+  let wasm = is-wasm-arch ((info.caps).caps-arch) in
+  case workers definitions (foreign-export-bridges exports writer) of
+    Writer next globals code [] layouts context blk ->
+      let has-vp = program-uses-view-proxies definitions in
+      let ir = assemble-ir-module header (declarations-counting-vp-arch ((info.caps).caps-arch) debug (info.reclaim) concurrent has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm "") code suffix in
+      let emission = case (info.source-emission, globals.source-trace) of
+            (Some request, Some trace) -> Some (source-emission-finish request trace ir)
+            other -> None in
+      Ok (ir, next-cache, emitted-n, reused-n, emission)
+    Writer next globals code errors layouts context blk -> Err errors
+emit-runtime-program-for-caps-cached-with-source: Option SourceEmissionRequest -> CompileTuning -> String -> TargetCaps -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> UnitIrCache -> HashMap String Nat -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat, Option SourceEmission)
+emit-runtime-program-for-caps-cached-with-source source-request tuning header caps inlining debug reclaim checked provider cache dirty-names =
+  case emit-runtime-program-for-caps-cached-with-stats-and-source source-request tuning header caps inlining debug reclaim checked provider cache dirty-names of
+    Err errors -> Err errors
+    Ok (ir, next-cache, emitted-n, reused-n, _, emission) -> Ok (ir, next-cache, emitted-n, reused-n, emission)
+
+emit-runtime-program-for-caps-cached-with-stats-and-source: Option SourceEmissionRequest -> CompileTuning -> String -> TargetCaps -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> UnitIrCache -> HashMap String Nat -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat, LssStats, Option SourceEmission)
+emit-runtime-program-for-caps-cached-with-stats-and-source source-request tuning header caps inlining debug reclaim checked provider cache dirty-names =
+  let wasm = is-wasm-arch (caps.caps-arch) in
+  let typed = checked.elaboration in
+  let inst-defs = instance-definitions (elaboration-instances typed) in
+  let raw-definitions = elaboration-core typed <> inst-defs in
+  let datas = elaboration-data typed in
+  let binding-names = map checked-name (elaboration-bindings typed) in
+  let (ad-definitions, ad-source) = lower-ad-program-with-source source-request datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
+  let exports = checked-c-exports (elaboration-bindings typed) in
+  let opaque-roots = map definition-name inst-defs <> map (\pair -> case pair of (n, _) -> n) exports in
+  let scope = tuning-lowering-scope tuning in
+  let spec-depths = collect-specialize-hints (checked.surface.modules) hash-map-empty in
+  let (extra-datas, definitions, lss-stats, final-source) = partial-eval-program-with-scope-object-hints-stats-and-source scope spec-depths provider ad-source datas (elaboration-instances typed) opaque-roots ad-definitions in
+  let all-datas = datas <> extra-datas in
+  let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) final-source in
+  let roots = foreign-export-roots exports in
+  let plan = inline-plan (inlining && lowering-scope-allows-cross-def scope) definitions info in
+  let concurrent = program-uses-concurrency definitions in
+  let append-stats = (\res -> case res of
+        Err e -> Err e
+        Ok (ir, nc, em, ru, ems) -> Ok (ir, nc, em, ru, lss-stats, ems)) in
+  case runtime-entry (elaboration-core typed) None of
+    Err errors -> Err errors
+    Ok None -> (case exports of
+      [] -> Err [Diagnostic "bootstrap.runtime-ir" (Span 0 0 1 1) "runtime entry has no main definition"]
+      other -> case settled-workers-with-plan-cached tuning plan definitions roots info cache dirty-names of
+        (settled, next-cache, emitted-n, reused-n) -> append-stats (finish-runtime-program-with-source header debug concurrent info definitions exports settled next-cache emitted-n reused-n ""))
+    Ok (Some d) -> case entry-mode d of
+      None -> Err [Diagnostic "bootstrap.runtime-ir" (Span 0 0 1 1) "runtime entry must be main :: Int or Unit -> Int, optionally effectful, without external evidence"]
+      Some mode -> let name = d.name in
+        let (alloc-init, is-pool, hook-roots) = resolve-global-alloc-init (checked.surface.modules) definitions name in
+        case settled-workers-with-plan-cached tuning plan definitions (((name, []) : hook-roots) <> roots) info cache dirty-names of
+          (settled, next-cache, emitted-n, reused-n) ->
+            let ready = case constructor name info of Some found -> workers definitions (demand-worker name [] settled); None -> settled in
+            append-stats (finish-runtime-program-with-source header debug concurrent info definitions exports (runtime-source-entry d mode ready) next-cache emitted-n reused-n (entry-with-alloc wasm name mode reclaim alloc-init is-pool))
+
+-- ------------------------------------------------------------------
+-- Test pragmas: boundary enforcement, discovery, and single-binary
+-- nextest-style test harness code generation.
+-- ------------------------------------------------------------------
+
+split-last-dot-loop: List Char -> List Char -> Option (List Char, List Char) -> Option (String, String)
+split-last-dot-loop cs before best = case cs of
+  [] -> case best of
+    None -> None
+    Some (lhs, rhs) -> Some (pack (reverse lhs), pack rhs)
+  ch : rest ->
+    let next-best = if char-code ch == 46 then Some (before, rest) else best in
+    split-last-dot-loop rest (ch : before) next-best
+
+split-module-member: String -> (String, String)
+split-module-member full = case split-last-dot-loop (unpack full) [] None of
+  Some (m, fn) -> (m, full)
+  None -> ("Main", full)
+
+is-check-type: UType -> Bool
+is-check-type ty = case base ty of
+  UCon n _ -> display-global-name n == "Effect.Test.Check"
+  other -> False
+
+classify-test-return: UType -> Option TestReturnKind
+classify-test-return ty =
+  let b = base ty in
+  if named b "Int" then Some TRInt
+  else if named b "Bool" then Some TRBool
+  else if named b "Unit" then Some TRUnit
+  else if is-check-type b then Some TRCheck
+  else case b of
+    UApp (UApp (UCon head _) err-ty) ok-ty ->
+      if head == global-data-core-result || display-global-name head == "Data.Core.Result" || display-global-name head == "Data.Result.Result"
+        then Some (TRResult (is-string-type err-ty))
+        else None
+    UApp (UCon head _) elem-ty ->
+      if (head == global-data-core-list || display-global-name head == "Data.Core.List") && is-check-type elem-ty
+        then Some TRCheckList
+        else None
+    other -> None
+
+is-io-given: CoreGiven -> Bool
+is-io-given g = case base g.ty of
+  UApp (UCon name kind) region -> name == "b.Io" && kind-equal (type-kind region) KRegion
+  other -> False
+
+test-givens-io: List CoreGiven -> Option Bool
+test-givens-io gs = case gs of
+  [] -> Some False
+  [g] -> if is-io-given g then Some True else None
+  other -> None
+
+test-entry-shape: CoreDefinition -> Option (Nat, Bool, TestReturnKind)
+test-entry-shape d =
+  if not (entry-parameters (scheme-params d.scheme)) then None
+  else case test-givens-io d.givens of
+    None -> None
+    Some needs-io ->
+      let body-ty = scheme-body d.scheme in
+      case classify-test-return body-ty of
+        Some rk | list-null (definition-parameters d) -> Some (0, needs-io, rk)
+        other ->
+          let function = base body-ty in
+          let ty = arrow-shape function in
+          let maybe-ret = (case ty of
+            UFun domain result -> if named domain "Unit" then classify-test-return result else None
+            UFunEff domain row result -> if named domain "Unit" then classify-test-return result else None
+            UPi id name domain row result -> if named domain "Unit" then classify-test-return result else None
+            other -> None) in
+          case maybe-ret of
+            None -> None
+            Some rk ->
+              if erased-value-arrow function then Some (3, needs-io, rk)
+              else if list-is-singleton (definition-parameters d) then Some (1, needs-io, rk)
+              else if list-null (definition-parameters d) then Some (2, needs-io, rk)
+              else None
+
+index-core-defs: List CoreDefinition -> HashMap String CoreDefinition -> HashMap String CoreDefinition
+index-core-defs defs acc = case defs of
+  [] -> acc
+  d : rest -> index-core-defs rest (hash-map-insert d.name d acc)
+
+discover-tests-loop: List (Span, String, TestSpec) -> HashMap String CoreDefinition -> Nat -> List DiscoveredTest -> List Diagnostic -> Result (List Diagnostic) (List DiscoveredTest)
+discover-tests-loop attrs def-map next-idx found errors = case attrs of
+  [] -> case errors of
+    [] -> Ok (reverse found)
+    _ : _ -> Err (reverse errors)
+  (sp, name, tspec) : rest ->
+    if not (test-spec-is-test tspec) then discover-tests-loop rest def-map next-idx found errors
+    else case hash-map-lookup name def-map of
+      None -> discover-tests-loop rest def-map next-idx found
+        ((Diagnostic "bootstrap.test" sp (cat ["#[test] target `", display-global-name name, "` has no definition"])) : errors)
+      Some d -> case test-entry-shape d of
+        None -> discover-tests-loop rest def-map next-idx found
+          ((Diagnostic "bootstrap.test" sp (cat ["#[test] function `", display-global-name name, "` must have type Unit -> Int|Bool|Unit|Result e a|Check|List Check (optionally with `using (io :: Io r) =>`)"])) : errors)
+        Some (mode, needs-io, rk) ->
+          let full = display-global-name name in
+          let (mod-name, disp-name) = split-module-member full in
+          let item = MkDiscoveredTest next-idx name mod-name disp-name mode needs-io rk tspec in
+          discover-tests-loop rest def-map (next-idx + 1) (item : found) errors
+
+discover-tests: CheckedProgram -> Result (List Diagnostic) (List DiscoveredTest)
+discover-tests checked =
+  let attrs = collect-program-test-attrs checked.surface.modules in
+  let def-map = index-core-defs (elaboration-core checked.elaboration) hash-map-empty in
+  discover-tests-loop attrs def-map 0 [] []
+
+test-harness-parse-ir: Bool -> String
+test-harness-parse-ir wasm32 = cat [
+  "@cinch.test.selected = internal global i64 -1\n",
+  "@cinch.test.str.nl = private unnamed_addr constant [1 x i8] c\"\\0A\"\n",
+  "@cinch.test.str.fail_prefix = private unnamed_addr constant [6 x i8] c\"FAIL [\"\n",
+  "@cinch.test.str.fail_mid = private unnamed_addr constant [3 x i8] c\"]: \"\n",
+  if wasm32 then "" else "declare i32 @setitimer(i32, ptr, ptr)\n",
+  "define internal i64 @cinch.test.parse_i64(ptr %s)", function-open wasm32, "\nentry:\n",
+  "  %first = load i8, ptr %s\n",
+  "  %empty = icmp eq i8 %first, 0\n",
+  "  br i1 %empty, label %bad, label %loop\n",
+  "loop:\n",
+  "  %p = phi ptr [ %s, %entry ], [ %next, %step ]\n",
+  "  %acc = phi i64 [ 0, %entry ], [ %acc2, %step ]\n",
+  "  %ch = load i8, ptr %p\n",
+  "  %done = icmp eq i8 %ch, 0\n",
+  "  br i1 %done, label %ok, label %check\n",
+  "check:\n",
+  "  %ge0 = icmp uge i8 %ch, 48\n",
+  "  %le9 = icmp ule i8 %ch, 57\n",
+  "  %dig = and i1 %ge0, %le9\n",
+  "  br i1 %dig, label %step, label %bad\n",
+  "step:\n",
+  "  %d8 = sub i8 %ch, 48\n",
+  "  %d64 = zext i8 %d8 to i64\n",
+  "  %mul = mul i64 %acc, 10\n",
+  "  %acc2 = add i64 %mul, %d64\n",
+  "  %next = getelementptr i8, ptr %p, i64 1\n",
+  "  br label %loop\n",
+  "ok:\n",
+  "  ret i64 %acc\n",
+  "bad:\n",
+  "  ret i64 -1\n}\n"
+]
+
+test-harness-timeout-ir: Bool -> String
+test-harness-timeout-ir wasm32 =
+  let head = cat ["define internal void @cinch.test.arm_timeout(i64 %ms)", function-open wasm32, "\nentry:\n"] in
+  if wasm32 then head <> "  ret void\n}\n" else head <> cat [
+    "  %armed = icmp sgt i64 %ms, 0\n",
+    "  br i1 %armed, label %set, label %done\n",
+    "set:\n",
+    "  %itv = alloca [4 x i64], align 8\n",
+    "  store [4 x i64] zeroinitializer, ptr %itv, align 8\n",
+    "  %sec = udiv i64 %ms, 1000\n",
+    "  %rem = urem i64 %ms, 1000\n",
+    "  %usec64 = mul i64 %rem, 1000\n",
+    "  %usec32 = trunc i64 %usec64 to i32\n",
+    "  %psec = getelementptr i8, ptr %itv, i64 16\n",
+    "  store i64 %sec, ptr %psec, align 8\n",
+    "  %pusec = getelementptr i8, ptr %itv, i64 24\n",
+    "  store i32 %usec32, ptr %pusec, align 4\n",
+    "  call i32 @setitimer(i32 0, ptr %itv, ptr null)\n",
+    "  br label %done\n",
+    "done:\n",
+    "  ret void\n}\n"
+  ]
+
+test-harness-io-ir: Bool -> Bool -> String
+test-harness-io-ir wasm32 reclaim =
+  let drop-line = \v -> if reclaim then cat ["  call void @cinch.typed.rc.drop(i64 ", v, ")\n"] else "" in
+  cat [
+    "define internal void @cinch.test.write_cstr(ptr %p, i64 %n)", function-open wasm32, "\nentry:\n",
+    "  %data = ptrtoint ptr %p to i64\n",
+    "  %b = call i64 @cinch_bytes_from_data(i64 %data, i64 %n)\n",
+    "  call i64 @cinch_io_write(i64 %b)\n",
+    drop-line "%b",
+    "  ret void\n}\n",
+    "define internal void @cinch.test.write_str(i64 %s)", function-open wasm32, "\nentry:\n",
+    "  %sp = inttoptr i64 %s to ptr\n",
+    "  %bytes = load i64, ptr %sp, align 8\n",
+    "  call i64 @cinch_io_write(i64 %bytes)\n",
+    "  ret void\n}\n",
+    "define internal i64 @cinch.test.read_tag(i64 %w)", function-open wasm32, "\nentry:\n",
+    "  %p = inttoptr i64 %w to ptr\n",
+    "  %hp = getelementptr i64, ptr %p, i64 -1\n",
+    "  %h = load i64, ptr %hp, align 8\n",
+    "  %s = lshr i64 %h, 40\n",
+    "  %t = and i64 %s, 255\n",
+    "  ret i64 %t\n}\n"
+  ]
+
+test-harness-result-ir: Bool -> Bool -> String
+test-harness-result-ir wasm32 reclaim =
+  let drop-line = \v -> if reclaim then cat ["  call void @cinch.typed.rc.drop(i64 ", v, ")\n"] else "" in
+  cat [
+    "define internal i64 @cinch.test.check_result(i64 %res, i1 %print_err)", function-open wasm32, "\nentry:\n",
+    "  %tag = call i64 @cinch.test.read_tag(i64 %res)\n",
+    "  %is_ok = icmp eq i64 %tag, 1\n",
+    "  br i1 %is_ok, label %ok, label %err\n",
+    "err:\n",
+    "  br i1 %print_err, label %show, label %done_err\n",
+    "show:\n",
+    "  %rp = inttoptr i64 %res to ptr\n",
+    "  %msg = load i64, ptr %rp, align 8\n",
+    "  call void @cinch.test.write_str(i64 %msg)\n",
+    "  call void @cinch.test.write_cstr(ptr @cinch.test.str.nl, i64 1)\n",
+    "  br label %done_err\n",
+    "done_err:\n",
+    drop-line "%res",
+    "  ret i64 1\n",
+    "ok:\n",
+    drop-line "%res",
+    "  ret i64 0\n}\n"
+  ]
+
+test-harness-checks-ir: Bool -> Bool -> String
+test-harness-checks-ir wasm32 reclaim =
+  let drop-line = \v -> if reclaim then cat ["  call void @cinch.typed.rc.drop(i64 ", v, ")\n"] else "" in
+  cat [
+    "define internal i64 @cinch.test.check_one_nodrop(i64 %chk)", function-open wasm32, "\nentry:\n",
+    "  %tag = call i64 @cinch.test.read_tag(i64 %chk)\n",
+    "  %is_pass = icmp eq i64 %tag, 0\n",
+    "  br i1 %is_pass, label %pass, label %fail\n",
+    "fail:\n",
+    "  %cp = inttoptr i64 %chk to ptr\n",
+    "  %lbl = load i64, ptr %cp, align 8\n",
+    "  %mp = getelementptr i64, ptr %cp, i64 1\n",
+    "  %msg = load i64, ptr %mp, align 8\n",
+    "  call void @cinch.test.write_cstr(ptr @cinch.test.str.fail_prefix, i64 6)\n",
+    "  call void @cinch.test.write_str(i64 %lbl)\n",
+    "  call void @cinch.test.write_cstr(ptr @cinch.test.str.fail_mid, i64 3)\n",
+    "  call void @cinch.test.write_str(i64 %msg)\n",
+    "  call void @cinch.test.write_cstr(ptr @cinch.test.str.nl, i64 1)\n",
+    "  ret i64 1\n",
+    "pass:\n",
+    "  ret i64 0\n}\n",
+    "define internal i64 @cinch.test.check_one(i64 %chk)", function-open wasm32, "\nentry:\n",
+    "  %code = call i64 @cinch.test.check_one_nodrop(i64 %chk)\n",
+    drop-line "%chk",
+    "  ret i64 %code\n}\n"
+  ] <> cat [
+    "define internal i64 @cinch.test.check_list(i64 %list)", function-open wasm32, "\nentry:\n",
+    "  br label %loop\n",
+    "loop:\n",
+    "  %cur = phi i64 [ %list, %entry ], [ %tail, %next ]\n",
+    "  %tag = call i64 @cinch.test.read_tag(i64 %cur)\n",
+    "  %is_nil = icmp eq i64 %tag, 0\n",
+    "  br i1 %is_nil, label %pass, label %cons\n",
+    "cons:\n",
+    "  %lp = inttoptr i64 %cur to ptr\n",
+    "  %hd = load i64, ptr %lp, align 8\n",
+    "  %code = call i64 @cinch.test.check_one_nodrop(i64 %hd)\n",
+    "  %failed = icmp ne i64 %code, 0\n",
+    "  br i1 %failed, label %fail, label %next\n",
+    "next:\n",
+    "  %tp = getelementptr i64, ptr %lp, i64 1\n",
+    "  %tail = load i64, ptr %tp, align 8\n",
+    "  br label %loop\n",
+    "fail:\n",
+    drop-line "%list",
+    "  ret i64 1\n",
+    "pass:\n",
+    drop-line "%list",
+    "  ret i64 0\n}\n"
+  ]
+
+test-harness-helpers: Bool -> Bool -> String
+test-harness-helpers wasm32 reclaim =
+  cat [
+    test-harness-parse-ir wasm32,
+    test-harness-timeout-ir wasm32,
+    test-harness-io-ir wasm32 reclaim,
+    test-harness-result-ir wasm32 reclaim,
+    test-harness-checks-ir wasm32 reclaim
+  ]
+
+test-switch-arms: List DiscoveredTest -> String
+test-switch-arms ts = case ts of
+  [] -> ""
+  t : rest -> cat ["    i64 ", nat-to-string (test-index t), ", label %t", nat-to-string (test-index t), "\n", test-switch-arms rest]
+
+test-call-block: DiscoveredTest -> Bool -> String
+test-call-block t reclaim =
+  let idx = nat-to-string (test-index t) in
+  let sym = symbol (test-core-name t) in
+  let mode = test-call-mode t in
+  let io = test-needs-io t in
+  let fn-call = if io then cat ["  %fn_", idx, " = call i64 ", sym, "(i64 0)\n"] else cat ["  %fn_", idx, " = call i64 ", sym, "()\n"] in
+  let call-ir = (if mode == 0 then
+      (if io then cat ["  %res_", idx, " = call i64 ", sym, "(i64 0)\n"]
+       else cat ["  %res_", idx, " = call i64 ", sym, "()\n"])
+    else if mode == 1 then
+      (if io then cat ["  %res_", idx, " = call i64 ", sym, "(i64 0, i64 0)\n"]
+       else cat ["  %res_", idx, " = call i64 ", sym, "(i64 0)\n"])
+    else if mode == 3 then
+      cat [fn-call, "  %res_", idx, " = call i64 @__apply(i64 %fn_", idx, ", i64 0, ptr null)\n"]
+    else
+      cat [fn-call, "  %argv_", idx, " = alloca i64\n  store i64 0, ptr %argv_", idx, "\n  %res_", idx, " = call i64 @__apply(i64 %fn_", idx, ", i64 1, ptr %argv_", idx, ")\n"]) in
+  let finish-ir = (case test-return-kind t of
+    TRInt -> cat [
+      "  %exit_", idx, " = call i64 @cinch_int_to_i64(i64 %res_", idx, ")\n",
+      if reclaim then cat ["  call void @cinch.typed.rc.drop(i64 %res_", idx, ")\n"] else "",
+      "  ret i64 %exit_", idx, "\n"]
+    TRBool -> cat [
+      "  %ok_", idx, " = icmp eq i64 %res_", idx, ", 1\n",
+      "  %exit_", idx, " = select i1 %ok_", idx, ", i64 0, i64 1\n",
+      "  ret i64 %exit_", idx, "\n"]
+    TRUnit -> "  ret i64 0\n"
+    TRResult is-str -> cat [
+      "  %exit_", idx, " = call i64 @cinch.test.check_result(i64 %res_", idx, ", i1 ", if is-str then "true" else "false", ")\n",
+      "  ret i64 %exit_", idx, "\n"]
+    TRCheck -> cat [
+      "  %exit_", idx, " = call i64 @cinch.test.check_one(i64 %res_", idx, ")\n",
+      "  ret i64 %exit_", idx, "\n"]
+    TRCheckList -> cat [
+      "  %exit_", idx, " = call i64 @cinch.test.check_list(i64 %res_", idx, ")\n",
+      "  ret i64 %exit_", idx, "\n"]) in
+  cat ["t", idx, ":\n", call-ir, finish-ir]
+
+test-call-blocks: List DiscoveredTest -> Bool -> String
+test-call-blocks ts reclaim = case ts of
+  [] -> ""
+  t : rest -> test-call-block t reclaim <> test-call-blocks rest reclaim
+
+test-harness-entry: Bool -> List DiscoveredTest -> Bool -> String
+test-harness-entry wasm32 tests reclaim = cat [
+  test-harness-helpers wasm32 reclaim,
+  "define i64 @cinch.test.dispatch()", function-open wasm32, "\nentry:\n",
+  "  %idx = load i64, ptr @cinch.test.selected, align 8\n",
+  "  switch i64 %idx, label %bad [\n",
+  test-switch-arms tests,
+  "  ]\n",
+  test-call-blocks tests reclaim,
+  "bad:\n  ret i64 2\n}\n",
+  if wasm32 then "define i32 @main()" else "define i32 @main(i32 %argc, ptr %argv)", function-open wasm32, "\nentry:\n",
+  if reclaim then "  call void @cinch_reclaim_enable()\n" else "",
+  if wasm32 then "" else cat [
+    "  %count = sext i32 %argc to i64\n",
+    "  call i64 @cinch_argv_init(i64 %count, ptr %argv)\n",
+    "  %has_idx = icmp sge i32 %argc, 2\n",
+    "  br i1 %has_idx, label %parse_idx, label %bad_args\n",
+    "parse_idx:\n",
+    "  %p1 = getelementptr ptr, ptr %argv, i64 1\n",
+    "  %s1 = load ptr, ptr %p1, align 8\n",
+    "  %idx = call i64 @cinch.test.parse_i64(ptr %s1)\n",
+    "  %idx_ok = icmp sge i64 %idx, 0\n",
+    "  br i1 %idx_ok, label %check_to, label %bad_args\n",
+    "check_to:\n",
+    "  store i64 %idx, ptr @cinch.test.selected, align 8\n",
+    "  %has_to = icmp sge i32 %argc, 3\n",
+    "  br i1 %has_to, label %parse_to, label %run_test\n",
+    "parse_to:\n",
+    "  %p2 = getelementptr ptr, ptr %argv, i64 2\n",
+    "  %s2 = load ptr, ptr %p2, align 8\n",
+    "  %to_ms = call i64 @cinch.test.parse_i64(ptr %s2)\n",
+    "  call void @cinch.test.arm_timeout(i64 %to_ms)\n",
+    "  br label %run_test\n",
+    "run_test:\n",
+    "  %exit = call i64 @cinch_run_main(ptr @cinch.test.dispatch)\n",
+    "  %checked = call i64 @cinch_exit_check(i64 %exit)\n",
+    "  %code = trunc i64 %checked to i32\n",
+    "  ret i32 %code\n",
+    "bad_args:\n",
+    "  ret i32 2\n}\n"],
+  if wasm32 then "  %exit = call i64 @cinch.test.dispatch()\n  %checked = call i64 @cinch_exit_check(i64 %exit)\n  %code = trunc i64 %checked to i32\n  ret i32 %code\n}\n" else ""
+]
+
+test-worker-roots: List DiscoveredTest -> List (String, List Nat)
+test-worker-roots ts = case ts of
+  [] -> []
+  t : rest -> (test-core-name t, []) : (test-worker-roots rest)
+
+emit-runtime-test-harness-for-profile-tuned: CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) (String, List DiscoveredTest)
+emit-runtime-test-harness-for-profile-tuned tuning profile inlining debug reclaim checked provider =
+  case discover-tests checked of
+    Err errors -> Err errors
+    Ok tests ->
+      let header = target-ir-header profile in
+      let caps = target-caps-of-profile profile in
+      let wasm = is-wasm-arch (caps.caps-arch) in
+      let typed = checked.elaboration in
+      let inst-defs = instance-definitions (elaboration-instances typed) in
+      let raw-definitions = elaboration-core typed <> inst-defs in
+      let datas = elaboration-data typed in
+      let binding-names = map checked-name (elaboration-bindings typed) in
+      let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
+      let opaque-roots = map definition-name inst-defs <> map test-core-name tests in
+      let scope = tuning-lowering-scope tuning in
+      let spec-depths = collect-specialize-hints (checked.surface.modules) hash-map-empty in
+      let (extra-datas, definitions, _, _) = partial-eval-program-with-scope-object-hints-stats-and-source scope spec-depths provider None datas (elaboration-instances typed) opaque-roots ad-definitions in
+      let all-datas = datas <> extra-datas in
+      let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
+      let roots = test-worker-roots tests in
+      let plan = inline-plan (inlining && lowering-scope-allows-cross-def scope) definitions info in
+      let concurrent = program-uses-concurrency definitions in
+      let has-vp = program-uses-view-proxies definitions in
+      case settled-workers-with-plan-cached tuning plan definitions roots info empty-unit-ir-cache hash-map-empty of
+        (settled, _, _, _) ->
+          case settled of
+            Writer next globals code [] layouts context blk ->
+              Ok (assemble-ir-module header (declarations-counting-vp-arch (caps.caps-arch) debug reclaim concurrent has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm "") code (test-harness-entry wasm tests reclaim), tests)
+            Writer next globals code errors layouts context blk -> Err errors
+
+-- ------------------------------------------------------------------
+-- Benchmark pragmas: boundary enforcement, discovery, and single-binary
+-- Criterion-style benchmark harness code generation.
+-- ------------------------------------------------------------------
+
+-- Supported #[bench] function shapes:
+--   BKDirect ret-llvm needs-drop: Unit -> a or Unit ->{IO r} a
+--   BKBencher:       Effect.Benchmark.Bencher ->{IO r} Effect.Benchmark.BenchOutcome
+--   BKCriterionOne:  Effect.Benchmark.Criterion ->{IO r} Effect.Benchmark.BenchOutcome
+--   BKCriterionList: Effect.Benchmark.Criterion ->{IO r} List Effect.Benchmark.BenchOutcome
+
+is-bencher-type: UType -> Bool
+is-bencher-type ty = case base ty of
+  UCon n _ -> display-global-name n == "Effect.Benchmark.Bencher"
+  other -> False
+
+is-criterion-type: UType -> Bool
+is-criterion-type ty = case base ty of
+  UCon n _ -> display-global-name n == "Effect.Benchmark.Criterion"
+  other -> False
+
+is-bench-outcome-type: UType -> Bool
+is-bench-outcome-type ty = case base ty of
+  UCon n _ -> display-global-name n == "Effect.Benchmark.BenchOutcome"
+  other -> False
+
+is-bench-outcome-list-type: UType -> Bool
+is-bench-outcome-list-type ty = case base ty of
+  UApp (UCon head _) elem-ty ->
+    (head == global-data-core-list || display-global-name head == "Data.Core.List") && is-bench-outcome-type elem-ty
+  other -> False
+
+direct-bench-return: RuntimeContext -> UType -> Option BenchEntryKind
+direct-bench-return ctx ty =
+  let llvm-ty = value-llvm ctx ty in
+  if llvm-ty /= "i64" && llvm-ty /= "i128" && llvm-ty /= "ptr" then None
+  else
+    let needs-drop = if llvm-ty /= "i64" then False
+          else case word-class ctx ty of
+            Some 0 -> False
+            Some 3 -> False
+            Some code | is-val-class code -> False
+            Some _ -> not (is-immortal-enum-type ctx ty)
+            None -> False in
+    Some (BKDirect llvm-ty needs-drop)
+
+bench-entry-shape: RuntimeContext -> CoreDefinition -> Option (Nat, Bool, BenchEntryKind)
+bench-entry-shape ctx d =
+  if not (entry-parameters (scheme-params d.scheme)) then None
+  else case test-givens-io d.givens of
+    None -> None
+    Some needs-io ->
+      let body-ty = scheme-body d.scheme in
+      let function = base body-ty in
+      let ty = arrow-shape function in
+      let parts = (case ty of
+        UFun domain result -> Some (domain, result)
+        UFunEff domain row result -> Some (domain, result)
+        UPi id name domain row result -> Some (domain, result)
+        other -> None) in
+      case parts of
+        None -> None
+        Some (domain, result) ->
+          let mode-opt = (
+                if erased-value-arrow function then Some 3
+                else if list-is-singleton (definition-parameters d) then Some 1
+                else if list-null (definition-parameters d) then Some 2
+                else None) in
+          case mode-opt of
+            None -> None
+            Some mode ->
+              if named domain "Unit" then
+                (case direct-bench-return ctx result of
+                  Some ek -> Some (mode, needs-io, ek)
+                  None -> None)
+              else if is-bencher-type domain && is-bench-outcome-type result then
+                if mode == 3 then None else Some (mode, needs-io, BKBencher)
+              else if is-criterion-type domain && is-bench-outcome-type result then
+                if mode == 3 then None else Some (mode, needs-io, BKCriterionOne)
+              else if is-criterion-type domain && is-bench-outcome-list-type result then
+                if mode == 3 then None else Some (mode, needs-io, BKCriterionList)
+              else None
+
+discover-benchmarks-loop: RuntimeContext -> List (Span, String, BenchSpec) -> HashMap String CoreDefinition -> Nat -> List DiscoveredBench -> List Diagnostic -> Result (List Diagnostic) (List DiscoveredBench)
+discover-benchmarks-loop ctx attrs def-map next-idx found errors = case attrs of
+  [] -> case errors of
+    [] -> Ok (reverse found)
+    _ : _ -> Err (reverse errors)
+  (sp, name, bspec) : rest ->
+    if not (bench-spec-is-bench bspec) then discover-benchmarks-loop ctx rest def-map next-idx found errors
+    else case hash-map-lookup name def-map of
+      None -> discover-benchmarks-loop ctx rest def-map next-idx found
+        ((Diagnostic "bootstrap.bench" sp (cat ["#[bench] target `", display-global-name name, "` has no definition"])) : errors)
+      Some d -> case bench-entry-shape ctx d of
+        None -> discover-benchmarks-loop ctx rest def-map next-idx found
+          ((Diagnostic "bootstrap.bench" sp (cat ["#[bench] function `", display-global-name name, "` must have type Unit -> a, Bencher ->{IO r} BenchOutcome, Criterion ->{IO r} BenchOutcome, or Criterion ->{IO r} List BenchOutcome"])) : errors)
+        Some (mode, needs-io, ek) ->
+          let full = display-global-name name in
+          let (mod-name, disp-name) = split-module-member full in
+          let item = MkDiscoveredBench next-idx name mod-name disp-name mode needs-io ek bspec in
+          discover-benchmarks-loop ctx rest def-map (next-idx + 1) (item : found) errors
+
+make-discovery-context: CheckedProgram -> TargetProfile -> RuntimeContext
+make-discovery-context checked profile =
+  let typed = checked.elaboration in
+  let raw-definitions = elaboration-core typed <> instance-definitions (elaboration-instances typed) in
+  let datas = elaboration-data typed in
+  let caps = target-caps-of-profile profile in
+  let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked raw-definitions) [] None None (elaboration-effects typed) hash-map-empty True caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
+  RuntimeContext info [] [] empty-queue NoInline
+
+discover-benchmarks: TargetProfile -> CheckedProgram -> Result (List Diagnostic) (List DiscoveredBench)
+discover-benchmarks profile checked =
+  let attrs = collect-program-bench-attrs checked.surface.modules in
+  let def-map = index-core-defs (elaboration-core checked.elaboration) hash-map-empty in
+  let ctx = make-discovery-context checked profile in
+  discover-benchmarks-loop ctx attrs def-map 0 [] []
+
+find-core-name-by-display: String -> List CoreDefinition -> Option String
+find-core-name-by-display wanted defs = case defs of
+  [] -> None
+  d : rest ->
+    if display-global-name d.name == wanted then Some d.name
+    else find-core-name-by-display wanted rest
+
+benches-need-kind: List DiscoveredBench -> (Bool, Bool, Bool, Bool)
+benches-need-kind bs = case bs of
+  [] -> (False, False, False, False)
+  b : rest -> case benches-need-kind rest of
+    (d, bn, c1, cl) -> case bench-entry-kind b of
+      BKDirect _ _ -> (True, bn, c1, cl)
+      BKBencher -> (d, True, c1, cl)
+      BKCriterionOne -> (d, bn, True, cl)
+      BKCriterionList -> (d, bn, c1, True)
+
+bench-worker-roots: List DiscoveredBench -> List CoreDefinition -> List (String, List Nat)
+bench-worker-roots bs defs =
+  let base-roots = map (\b -> (bench-core-name b, [])) bs in
+  let (need-direct, need-bencher, need-c1, need-cl) = benches-need-kind bs in
+  let add-if = \cond disp acc ->
+        if not cond then acc
+        else case find-core-name-by-display disp defs of
+          Some nm -> (nm, []) : acc
+          None -> acc in
+  let r1 = add-if need-bencher "Effect.Benchmark.bench-harness-make-bencher" base-roots in
+  let r2 = add-if (need-c1 || need-cl) "Effect.Benchmark.bench-harness-make-criterion" r1 in
+  let r3 = add-if (need-bencher || need-c1) "Effect.Benchmark.bench-harness-emit-one" r2 in
+  add-if need-cl "Effect.Benchmark.bench-harness-emit-list" r3
+
+bench-harness-globals-ir: Bool -> Bool -> Bool -> String
+bench-harness-globals-ir wasm32 need-clock-decl reclaim =
+  let drop-line = \v -> if reclaim then cat ["  call void @cinch.typed.rc.drop(i64 ", v, ")\n"] else "" in
+  cat [
+    "@cinch.bench.selected = internal global i64 -1\n",
+    "@cinch.bench.warmup_ms = internal global i64 500\n",
+    "@cinch.bench.meas_ms = internal global i64 1500\n",
+    "@cinch.bench.sample_size = internal global i64 100\n",
+    "@cinch.bench.nresamples = internal global i64 1000\n",
+    "@cinch.bench.quick = internal global i64 0\n",
+    "@cinch.bench.str.begin = private unnamed_addr constant [28 x i8] c\"CINCH_BENCH_BEGIN\\09\\09\\09\\09none\\090\\0A\"\n",
+    "@cinch.bench.str.sample = private unnamed_addr constant [19 x i8] c\"CINCH_BENCH_SAMPLE\\09\"\n",
+    "@cinch.bench.str.tab = private unnamed_addr constant [1 x i8] c\"\\09\"\n",
+    "@cinch.bench.str.nl = private unnamed_addr constant [1 x i8] c\"\\0A\"\n",
+    "@cinch.bench.str.end = private unnamed_addr constant [16 x i8] c\"CINCH_BENCH_END\\0A\"\n",
+    if need-clock-decl then "declare i64 @cinch_clock_monotonic_ns()\n" else "",
+    "define internal i64 @cinch.bench.parse_i64(ptr %s)", function-open wasm32, "\nentry:\n",
+    "  %first = load i8, ptr %s\n",
+    "  %empty = icmp eq i8 %first, 0\n",
+    "  br i1 %empty, label %bad, label %loop\n",
+    "loop:\n",
+    "  %p = phi ptr [ %s, %entry ], [ %next, %step ]\n",
+    "  %acc = phi i64 [ 0, %entry ], [ %acc2, %step ]\n",
+    "  %ch = load i8, ptr %p\n",
+    "  %done = icmp eq i8 %ch, 0\n",
+    "  br i1 %done, label %ok, label %check\n",
+    "check:\n",
+    "  %ge0 = icmp uge i8 %ch, 48\n",
+    "  %le9 = icmp ule i8 %ch, 57\n",
+    "  %dig = and i1 %ge0, %le9\n",
+    "  br i1 %dig, label %step, label %bad\n",
+    "step:\n",
+    "  %d8 = sub i8 %ch, 48\n",
+    "  %d64 = zext i8 %d8 to i64\n",
+    "  %mul = mul i64 %acc, 10\n",
+    "  %acc2 = add i64 %mul, %d64\n",
+    "  %next = getelementptr i8, ptr %p, i64 1\n",
+    "  br label %loop\n",
+    "ok:\n  ret i64 %acc\n",
+    "bad:\n  ret i64 -1\n}\n",
+    "define internal void @cinch.bench.write_cstr(ptr %p, i64 %n)", function-open wasm32, "\nentry:\n",
+    "  %data = ptrtoint ptr %p to i64\n",
+    "  %b = call i64 @cinch_bytes_from_data(i64 %data, i64 %n)\n",
+    "  call i64 @cinch_io_write(i64 %b)\n",
+    drop-line "%b",
+    "  ret void\n}\n",
+    "define internal void @cinch.bench.write_u64(i64 %val)", function-open wasm32, "\nentry:\n",
+    "  %buf = alloca [24 x i8], align 1\n",
+    "  %is_z = icmp eq i64 %val, 0\n",
+    "  br i1 %is_z, label %zero, label %loop\n",
+    "zero:\n",
+    "  store i8 48, ptr %buf, align 1\n",
+    "  call void @cinch.bench.write_cstr(ptr %buf, i64 1)\n",
+    "  ret void\n",
+    "loop:\n",
+    "  %cur = phi i64 [ %val, %entry ], [ %q, %loop ]\n",
+    "  %idx = phi i64 [ 24, %entry ], [ %idx2, %loop ]\n",
+    "  %idx2 = sub i64 %idx, 1\n",
+    "  %q = udiv i64 %cur, 10\n",
+    "  %r = urem i64 %cur, 10\n",
+    "  %r8 = trunc i64 %r to i8\n",
+    "  %dig = add i8 %r8, 48\n",
+    "  %dst = getelementptr i8, ptr %buf, i64 %idx2\n",
+    "  store i8 %dig, ptr %dst, align 1\n",
+    "  %more = icmp ne i64 %q, 0\n",
+    "  br i1 %more, label %loop, label %emit\n",
+    "emit:\n",
+    "  %start = getelementptr i8, ptr %buf, i64 %idx2\n",
+    "  %len = sub i64 24, %idx2\n",
+    "  call void @cinch.bench.write_cstr(ptr %start, i64 %len)\n",
+    "  ret void\n}\n"
+  ]
+
+bench-harness-direct-driver-clean: Bool -> String
+bench-harness-direct-driver-clean wasm32 = cat [
+  "define internal i64 @cinch.bench.measure_direct(ptr %batch_fn)", function-open wasm32, "\nentry:\n",
+  "  %w_ms = load i64, ptr @cinch.bench.warmup_ms, align 8\n",
+  "  %m_ms = load i64, ptr @cinch.bench.meas_ms, align 8\n",
+  "  %s_raw = load i64, ptr @cinch.bench.sample_size, align 8\n",
+  "  %w_target = mul i64 %w_ms, 1000000\n",
+  "  %m_target = mul i64 %m_ms, 1000000\n",
+  "  %s_small = icmp slt i64 %s_raw, 2\n",
+  "  %n = select i1 %s_small, i64 2, i64 %s_raw\n",
+  "  br label %warm\n",
+  "warm:\n",
+  "  %batch = phi i64 [ 1, %entry ], [ %next_batch, %warm_cont ]\n",
+  "  %w_it = phi i64 [ 0, %entry ], [ %w_it2, %warm_cont ]\n",
+  "  %w_ns = phi i64 [ 0, %entry ], [ %w_ns2, %warm_cont ]\n",
+  "  %el = call i64 %batch_fn(i64 %batch)\n",
+  "  %w_it2 = add i64 %w_it, %batch\n",
+  "  %w_ns2 = add i64 %w_ns, %el\n",
+  "  %w_done_t = icmp sge i64 %w_ns2, %w_target\n",
+  "  %w_done_b = icmp sge i64 %batch, 100000000\n",
+  "  %w_done = or i1 %w_done_t, %w_done_b\n",
+  "  br i1 %w_done, label %plan, label %warm_cont\n",
+  "warm_cont:\n",
+  "  %el_z = icmp eq i64 %el, 0\n",
+  "  %b10 = mul i64 %batch, 10\n",
+  "  %b2 = mul i64 %batch, 2\n",
+  "  %next_batch = select i1 %el_z, i64 %b10, i64 %b2\n",
+  "  br label %warm\n",
+  "plan:\n",
+  "  %np1 = add i64 %n, 1\n",
+  "  %lin_num = mul i64 %n, %np1\n",
+  "  %lin_w = udiv i64 %lin_num, 2\n",
+  "  %w_ns_z = icmp sle i64 %w_ns2, 0\n",
+  "  %w_ns_pos = select i1 %w_ns_z, i64 1, i64 %w_ns2\n",
+  "  %w_it_z = icmp sle i64 %w_it2, 0\n",
+  "  %w_it_pos = select i1 %w_it_z, i64 1, i64 %w_it2\n",
+  "  %w_ns_d = sitofp i64 %w_ns_pos to double\n",
+  "  %w_it_d = sitofp i64 %w_it_pos to double\n",
+  "  %est_raw = fdiv double %w_ns_d, %w_it_d\n",
+  "  %est_low = fcmp olt double %est_raw, 1.0e-2\n",
+  "  %safe_est = select i1 %est_low, double 1.0e-2, double %est_raw\n",
+  "  %m_target_d = sitofp i64 %m_target to double\n",
+  "  %lin_w_d = sitofp i64 %lin_w to double\n",
+  "  %lin_denom = fmul double %lin_w_d, %safe_est\n",
+  "  %step_d = fdiv double %m_target_d, %lin_denom\n",
+  "  %step_hi = fcmp ogt double %step_d, 1.0e14\n",
+  "  %step_c = select i1 %step_hi, double 1.0e14, double %step_d\n",
+  "  %step = fptosi double %step_c to i64\n",
+  "  %use_lin = icmp sge i64 %step, 1\n",
+  "  %n_d = sitofp i64 %n to double\n",
+  "  %flat_denom = fmul double %n_d, %safe_est\n",
+  "  %flat_d = fdiv double %m_target_d, %flat_denom\n",
+  "  %flat_hi = fcmp ogt double %flat_d, 1.0e14\n",
+  "  %flat_c = select i1 %flat_hi, double 1.0e14, double %flat_d\n",
+  "  %flat_i = fptosi double %flat_c to i64\n",
+  "  %flat_lt1 = icmp slt i64 %flat_i, 1\n",
+  "  %flat_k = select i1 %flat_lt1, i64 1, i64 %flat_i\n",
+  "  %factor = select i1 %use_lin, i64 %step, i64 %flat_k\n",
+  "  call void @cinch.bench.write_cstr(ptr @cinch.bench.str.begin, i64 28)\n",
+  "  br label %sample_loop\n",
+  "sample_loop:\n",
+  "  %k = phi i64 [ 1, %plan ], [ %k_next, %sample_loop ]\n",
+  "  %lin_it = mul i64 %k, %factor\n",
+  "  %iters = select i1 %use_lin, i64 %lin_it, i64 %factor\n",
+  "  %s_ns = call i64 %batch_fn(i64 %iters)\n",
+  "  call void @cinch.bench.write_cstr(ptr @cinch.bench.str.sample, i64 19)\n",
+  "  call void @cinch.bench.write_u64(i64 %iters)\n",
+  "  call void @cinch.bench.write_cstr(ptr @cinch.bench.str.tab, i64 1)\n",
+  "  call void @cinch.bench.write_u64(i64 %s_ns)\n",
+  "  call void @cinch.bench.write_cstr(ptr @cinch.bench.str.nl, i64 1)\n",
+  "  %k_next = add i64 %k, 1\n",
+  "  %more = icmp sle i64 %k_next, %n\n",
+  "  br i1 %more, label %sample_loop, label %done\n",
+  "done:\n",
+  "  call void @cinch.bench.write_cstr(ptr @cinch.bench.str.end, i64 16)\n",
+  "  ret i64 0\n}\n"
+]
+
+bench-direct-batch-fn: Bool -> DiscoveredBench -> Bool -> String
+bench-direct-batch-fn wasm32 b reclaim = case bench-entry-kind b of
+  BKDirect ret-llvm needs-drop ->
+    let idx = nat-to-string (bench-index b) in
+    let sym = symbol (bench-core-name b) in
+    let mode = bench-call-mode b in
+    let io = bench-needs-io b in
+    let fn-call = if io then cat ["  %fn = call i64 ", sym, "(i64 0)\n"] else cat ["  %fn = call i64 ", sym, "()\n"] in
+    let call-ir = (
+          if mode == 1 then
+            (if io then cat ["  %v = call ", ret-llvm, " ", sym, "(i64 0, i64 0)\n"]
+             else cat ["  %v = call ", ret-llvm, " ", sym, "(i64 0)\n"])
+          else if mode == 3 then
+            cat [fn-call, "  %v = call i64 @__apply(i64 %fn, i64 0, ptr null)\n"]
+          else
+            cat [fn-call, "  %av = alloca i64\n  store i64 0, ptr %av\n  %v = call i64 @__apply(i64 %fn, i64 1, ptr %av)\n"]) in
+    let bb-ir = (
+          if wasm32 then ""
+          else if ret-llvm == "i64" || mode /= 1 then "  %bb = call i64 asm sideeffect \"\", \"=r,0\"(i64 %v)\n"
+          else if ret-llvm == "i128" then "  %vlo = trunc i128 %v to i64\n  %bb = call i64 asm sideeffect \"\", \"=r,0\"(i64 %vlo)\n"
+          else "  %vpi = ptrtoint ptr %v to i64\n  %bb = call i64 asm sideeffect \"\", \"=r,0\"(i64 %vpi)\n") in
+    let drop-ir = (
+          if reclaim && needs-drop && (ret-llvm == "i64" || mode /= 1) then
+            (if wasm32 then "  call void @cinch.typed.rc.drop(i64 %v)\n" else "  call void @cinch.typed.rc.drop(i64 %bb)\n")
+          else "") in
+    cat [
+      "define internal i64 @cinch.bench.batch_", idx, "(i64 %iters)", function-open wasm32, "\nentry:\n",
+      "  %t0 = call i64 @cinch_clock_monotonic_ns()\n",
+      "  %empty = icmp sle i64 %iters, 0\n",
+      "  br i1 %empty, label %done, label %loop\n",
+      "loop:\n",
+      "  %i = phi i64 [ 0, %entry ], [ %i2, %loop ]\n",
+      call-ir, bb-ir, drop-ir,
+      "  %i2 = add i64 %i, 1\n",
+      "  %more = icmp slt i64 %i2, %iters\n",
+      "  br i1 %more, label %loop, label %done\n",
+      "done:\n",
+      "  %t1 = call i64 @cinch_clock_monotonic_ns()\n",
+      "  %ok = icmp uge i64 %t1, %t0\n",
+      "  %diff = sub i64 %t1, %t0\n",
+      "  %res = select i1 %ok, i64 %diff, i64 0\n",
+      "  ret i64 %res\n}\n"
+    ]
+  other -> ""
+
+bench-direct-batch-fns: Bool -> List DiscoveredBench -> Bool -> String
+bench-direct-batch-fns wasm32 bs reclaim = case bs of
+  [] -> ""
+  b : rest -> bench-direct-batch-fn wasm32 b reclaim <> bench-direct-batch-fns wasm32 rest reclaim
+
+bench-switch-arms: List DiscoveredBench -> String
+bench-switch-arms bs = case bs of
+  [] -> ""
+  b : rest -> cat ["    i64 ", nat-to-string (bench-index b), ", label %b", nat-to-string (bench-index b), "\n", bench-switch-arms rest]
+
+bench-nat-to-u64: Nat -> U64
+bench-nat-to-u64 n =
+  case checked-nat-to-i64 n of
+    Some i -> if lt-i64 i 0 then 0 else wrapping-i64-to-u64 i
+    None ->
+      let hi = nat-div n 4294967296 in
+      let lo = nat-rem n 4294967296 in
+      case (checked-nat-to-i64 hi, checked-nat-to-i64 lo) of
+        (Some h, Some l) ->
+          if lt-i64 h 0 || gt-i64 h 4294967295 || lt-i64 l 0 then max-bound-u64
+          else bit-or-u64 (wrapping-shl-u64 (wrapping-i64-to-u64 h) 32) (wrapping-i64-to-u64 l)
+        _ -> max-bound-u64
+
+bench-tp-args: BenchSpec -> (U64, U64)
+bench-tp-args sp = case bench-spec-throughput-bytes sp of
+  Some n -> (1, bench-nat-to-u64 n)
+  None -> case bench-spec-throughput-elements sp of
+    Some n -> (2, bench-nat-to-u64 n)
+    None -> (0, 0)
+
+bench-call-block: DiscoveredBench -> List CoreDefinition -> Bool -> String
+bench-call-block b defs _reclaim =
+  let idx = nat-to-string (bench-index b) in
+  let sym = symbol (bench-core-name b) in
+  let mode = bench-call-mode b in
+  let io = bench-needs-io b in
+  case bench-entry-kind b of
+    BKDirect _ _ -> cat [
+      "b", idx, ":\n",
+      "  %code_", idx, " = call i64 @cinch.bench.measure_direct(ptr @cinch.bench.batch_", idx, ")\n",
+      "  ret i64 %code_", idx, "\n"
+    ]
+    BKBencher ->
+      let mk-sym = case find-core-name-by-display "Effect.Benchmark.bench-harness-make-bencher" defs of Some s -> symbol s; None -> "@\"Effect.Benchmark.bench-harness-make-bencher\"" in
+      let emit-sym = case find-core-name-by-display "Effect.Benchmark.bench-harness-emit-one" defs of Some s -> symbol s; None -> "@\"Effect.Benchmark.bench-harness-emit-one\"" in
+      let (tpk, tpv) = bench-tp-args (bench-spec b) in
+      let call-user = (
+            if mode == 1 then
+              (if io then cat ["  %out_", idx, " = call i64 ", sym, "(i64 0, i64 %arg_", idx, ")\n"]
+               else cat ["  %out_", idx, " = call i64 ", sym, "(i64 %arg_", idx, ")\n"])
+            else
+              let fn-call = if io then cat ["  %fn_", idx, " = call i64 ", sym, "(i64 0)\n"] else cat ["  %fn_", idx, " = call i64 ", sym, "()\n"] in
+              cat [fn-call, "  %av_", idx, " = alloca i64\n  store i64 %arg_", idx, ", ptr %av_", idx, "\n  %out_", idx, " = call i64 @__apply(i64 %fn_", idx, ", i64 1, ptr %av_", idx, ")\n"]) in
+      cat [
+        "b", idx, ":\n",
+        "  %w_", idx, " = load i64, ptr @cinch.bench.warmup_ms, align 8\n",
+        "  %m_", idx, " = load i64, ptr @cinch.bench.meas_ms, align 8\n",
+        "  %s_", idx, " = load i64, ptr @cinch.bench.sample_size, align 8\n",
+        "  %r_", idx, " = load i64, ptr @cinch.bench.nresamples, align 8\n",
+        "  %q_", idx, " = load i64, ptr @cinch.bench.quick, align 8\n",
+        "  %arg_", idx, " = call i64 ", mk-sym, "(i64 ", string-from-u64 tpk, ", i64 ", string-from-u64 tpv, ", i64 %w_", idx, ", i64 %m_", idx, ", i64 %s_", idx, ", i64 %r_", idx, ", i64 %q_", idx, ")\n",
+        call-user,
+        "  %exit_", idx, " = call i64 ", emit-sym, "(i64 0, i64 %out_", idx, ")\n",
+        "  ret i64 %exit_", idx, "\n"
+      ]
+    BKCriterionOne ->
+      let mk-sym = case find-core-name-by-display "Effect.Benchmark.bench-harness-make-criterion" defs of Some s -> symbol s; None -> "@\"Effect.Benchmark.bench-harness-make-criterion\"" in
+      let emit-sym = case find-core-name-by-display "Effect.Benchmark.bench-harness-emit-one" defs of Some s -> symbol s; None -> "@\"Effect.Benchmark.bench-harness-emit-one\"" in
+      let call-user = (
+            if mode == 1 then
+              (if io then cat ["  %out_", idx, " = call i64 ", sym, "(i64 0, i64 %arg_", idx, ")\n"]
+               else cat ["  %out_", idx, " = call i64 ", sym, "(i64 %arg_", idx, ")\n"])
+            else
+              let fn-call = if io then cat ["  %fn_", idx, " = call i64 ", sym, "(i64 0)\n"] else cat ["  %fn_", idx, " = call i64 ", sym, "()\n"] in
+              cat [fn-call, "  %av_", idx, " = alloca i64\n  store i64 %arg_", idx, ", ptr %av_", idx, "\n  %out_", idx, " = call i64 @__apply(i64 %fn_", idx, ", i64 1, ptr %av_", idx, ")\n"]) in
+      cat [
+        "b", idx, ":\n",
+        "  %w_", idx, " = load i64, ptr @cinch.bench.warmup_ms, align 8\n",
+        "  %m_", idx, " = load i64, ptr @cinch.bench.meas_ms, align 8\n",
+        "  %s_", idx, " = load i64, ptr @cinch.bench.sample_size, align 8\n",
+        "  %r_", idx, " = load i64, ptr @cinch.bench.nresamples, align 8\n",
+        "  %q_", idx, " = load i64, ptr @cinch.bench.quick, align 8\n",
+        "  %arg_", idx, " = call i64 ", mk-sym, "(i64 %w_", idx, ", i64 %m_", idx, ", i64 %s_", idx, ", i64 %r_", idx, ", i64 %q_", idx, ")\n",
+        call-user,
+        "  %exit_", idx, " = call i64 ", emit-sym, "(i64 0, i64 %out_", idx, ")\n",
+        "  ret i64 %exit_", idx, "\n"
+      ]
+    BKCriterionList ->
+      let mk-sym = case find-core-name-by-display "Effect.Benchmark.bench-harness-make-criterion" defs of Some s -> symbol s; None -> "@\"Effect.Benchmark.bench-harness-make-criterion\"" in
+      let emit-sym = case find-core-name-by-display "Effect.Benchmark.bench-harness-emit-list" defs of Some s -> symbol s; None -> "@\"Effect.Benchmark.bench-harness-emit-list\"" in
+      let call-user = (
+            if mode == 1 then
+              (if io then cat ["  %out_", idx, " = call i64 ", sym, "(i64 0, i64 %arg_", idx, ")\n"]
+               else cat ["  %out_", idx, " = call i64 ", sym, "(i64 %arg_", idx, ")\n"])
+            else
+              let fn-call = if io then cat ["  %fn_", idx, " = call i64 ", sym, "(i64 0)\n"] else cat ["  %fn_", idx, " = call i64 ", sym, "()\n"] in
+              cat [fn-call, "  %av_", idx, " = alloca i64\n  store i64 %arg_", idx, ", ptr %av_", idx, "\n  %out_", idx, " = call i64 @__apply(i64 %fn_", idx, ", i64 1, ptr %av_", idx, ")\n"]) in
+      cat [
+        "b", idx, ":\n",
+        "  %w_", idx, " = load i64, ptr @cinch.bench.warmup_ms, align 8\n",
+        "  %m_", idx, " = load i64, ptr @cinch.bench.meas_ms, align 8\n",
+        "  %s_", idx, " = load i64, ptr @cinch.bench.sample_size, align 8\n",
+        "  %r_", idx, " = load i64, ptr @cinch.bench.nresamples, align 8\n",
+        "  %q_", idx, " = load i64, ptr @cinch.bench.quick, align 8\n",
+        "  %arg_", idx, " = call i64 ", mk-sym, "(i64 %w_", idx, ", i64 %m_", idx, ", i64 %s_", idx, ", i64 %r_", idx, ", i64 %q_", idx, ")\n",
+        call-user,
+        "  %exit_", idx, " = call i64 ", emit-sym, "(i64 0, i64 %out_", idx, ")\n",
+        "  ret i64 %exit_", idx, "\n"
+      ]
+
+bench-call-blocks: List DiscoveredBench -> List CoreDefinition -> Bool -> String
+bench-call-blocks bs defs reclaim = case bs of
+  [] -> ""
+  b : rest -> bench-call-block b defs reclaim <> bench-call-blocks rest defs reclaim
+
+bench-parse-opt-arg: Nat -> String -> String -> String -> String
+bench-parse-opt-arg argi lbl next-lbl global-sym =
+  let is = nat-to-string argi in
+  let min-argc = nat-to-string (argi + 1) in
+  cat [
+    lbl, ":\n",
+    "  %has_", is, " = icmp sge i32 %argc, ", min-argc, "\n",
+    "  br i1 %has_", is, ", label %parse_", is, ", label %", next-lbl, "\n",
+    "parse_", is, ":\n",
+    "  %p_", is, " = getelementptr ptr, ptr %argv, i64 ", is, "\n",
+    "  %s_", is, " = load ptr, ptr %p_", is, ", align 8\n",
+    "  %v_", is, " = call i64 @cinch.bench.parse_i64(ptr %s_", is, ")\n",
+    "  %ok_", is, " = icmp sge i64 %v_", is, ", 0\n",
+    "  br i1 %ok_", is, ", label %store_", is, ", label %", next-lbl, "\n",
+    "store_", is, ":\n",
+    "  store i64 %v_", is, ", ptr ", global-sym, ", align 8\n",
+    "  br label %", next-lbl, "\n"
+  ]
+
+bench-harness-entry: Bool -> Bool -> List DiscoveredBench -> List CoreDefinition -> Bool -> String
+bench-harness-entry wasm32 need-clock-decl benches defs reclaim = cat [
+  bench-harness-globals-ir wasm32 need-clock-decl reclaim,
+  bench-harness-direct-driver-clean wasm32,
+  bench-direct-batch-fns wasm32 benches reclaim,
+  "define i64 @cinch.bench.dispatch()", function-open wasm32, "\nentry:\n",
+  "  %idx = load i64, ptr @cinch.bench.selected, align 8\n",
+  "  switch i64 %idx, label %bad [\n",
+  bench-switch-arms benches,
+  "  ]\n",
+  bench-call-blocks benches defs reclaim,
+  "bad:\n  ret i64 2\n}\n",
+  if wasm32 then "define i32 @main()" else "define i32 @main(i32 %argc, ptr %argv)", function-open wasm32, "\nentry:\n",
+  if reclaim then "  call void @cinch_reclaim_enable()\n" else "",
+  if wasm32 then "" else cat [
+    "  %count = sext i32 %argc to i64\n",
+    "  call i64 @cinch_argv_init(i64 %count, ptr %argv)\n",
+    "  %has_idx = icmp sge i32 %argc, 2\n",
+    "  br i1 %has_idx, label %parse_idx, label %bad_args\n",
+    "parse_idx:\n",
+    "  %p1 = getelementptr ptr, ptr %argv, i64 1\n",
+    "  %s1 = load ptr, ptr %p1, align 8\n",
+    "  %idx = call i64 @cinch.bench.parse_i64(ptr %s1)\n",
+    "  %idx_ok = icmp sge i64 %idx, 0\n",
+    "  br i1 %idx_ok, label %store_idx, label %bad_args\n",
+    "store_idx:\n",
+    "  store i64 %idx, ptr @cinch.bench.selected, align 8\n",
+    "  br label %arg2\n",
+    bench-parse-opt-arg 2 "arg2" "arg3" "@cinch.bench.warmup_ms",
+    bench-parse-opt-arg 3 "arg3" "arg4" "@cinch.bench.meas_ms",
+    bench-parse-opt-arg 4 "arg4" "arg5" "@cinch.bench.sample_size",
+    bench-parse-opt-arg 5 "arg5" "arg6" "@cinch.bench.nresamples",
+    bench-parse-opt-arg 6 "arg6" "run_bench" "@cinch.bench.quick",
+    "run_bench:\n",
+    "  %exit = call i64 @cinch_run_main(ptr @cinch.bench.dispatch)\n",
+    "  %checked = call i64 @cinch_exit_check(i64 %exit)\n",
+    "  %code = trunc i64 %checked to i32\n",
+    "  ret i32 %code\n",
+    "bad_args:\n",
+    "  ret i32 2\n}\n"],
+  if wasm32 then "  %exit = call i64 @cinch.bench.dispatch()\n  %checked = call i64 @cinch_exit_check(i64 %exit)\n  %code = trunc i64 %checked to i32\n  ret i32 %code\n}\n" else ""
+]
+
+emit-runtime-bench-harness-for-profile-tuned: CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) (String, List DiscoveredBench)
+emit-runtime-bench-harness-for-profile-tuned tuning profile inlining debug reclaim checked provider =
+  case discover-benchmarks profile checked of
+    Err errors -> Err errors
+    Ok benches ->
+      let header = target-ir-header profile in
+      let caps = target-caps-of-profile profile in
+      let wasm = is-wasm-arch (caps.caps-arch) in
+      let typed = checked.elaboration in
+      let inst-defs = instance-definitions (elaboration-instances typed) in
+      let raw-definitions = elaboration-core typed <> inst-defs in
+      let datas = elaboration-data typed in
+      let binding-names = map checked-name (elaboration-bindings typed) in
+      let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
+      let opaque-roots = map definition-name inst-defs <> map bench-core-name benches in
+      let scope = tuning-lowering-scope tuning in
+      let spec-depths = collect-specialize-hints (checked.surface.modules) hash-map-empty in
+      let (extra-datas, definitions, _, _) = partial-eval-program-with-scope-object-hints-stats-and-source scope spec-depths provider None datas (elaboration-instances typed) opaque-roots ad-definitions in
+      let all-datas = datas <> extra-datas in
+      let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
+      let roots = bench-worker-roots benches definitions in
+      let plan = inline-plan (inlining && lowering-scope-allows-cross-def scope) definitions info in
+      let concurrent = program-uses-concurrency definitions in
+      let has-vp = program-uses-view-proxies definitions in
+      case settled-workers-with-plan-cached tuning plan definitions roots info empty-unit-ir-cache hash-map-empty of
+        (settled, _, _, _) ->
+          case settled of
+            Writer next globals code [] layouts context blk ->
+              let rendered-globals = render-globals globals in
+              let need-clock-decl = not (string-contains "@cinch_clock_monotonic_ns(" rendered-globals) in
+              Ok (assemble-ir-module header (declarations-counting-vp-arch (caps.caps-arch) debug reclaim concurrent has-vp) (par-preamble info definitions) rendered-globals (apply-entry-with-linkage wasm "") code (bench-harness-entry wasm need-clock-decl benches definitions reclaim), benches)
+            Writer next globals code errors layouts context blk -> Err errors
+
+-- This extracts only the exact residual LLVM identifier emitted on this
+-- header. It never selects an original definition or a semantic type.
+emit-runtime-program-for-profile-tuned-with-source: CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) (String, SourceEmission)
+emit-runtime-program-for-profile-tuned-with-source tuning profile inlining debug reclaim checked provider =
+  case source-emission-request profile (elaboration-method-scope (checked.elaboration)) of
+    None -> Err [Diagnostic "bootstrap.runtime-ir" (Span 0 0 1 1) "source emission requires the actual checked source declarations"]
+    Some request -> case emit-runtime-program-for-caps-cached-with-source (Some request) tuning (target-ir-header profile) (target-caps-of-profile profile) inlining debug reclaim checked provider empty-unit-ir-cache hash-map-empty of
+      Err errors -> Err errors
+      Ok (ir, cache, emitted, reused, Some emission) -> Ok (ir, emission)
+      Ok _ -> Err [Diagnostic "bootstrap.runtime-ir" (Span 0 0 1 1) "actual emitter did not preserve its source event transport"]
+
+runtime-source-entry: CoreDefinition -> Nat -> Writer -> Writer
+runtime-source-entry definition mode writer = case writer.globals.source-trace of
+  None -> writer
+  Some trace -> runtime-source-set-trace
+    (source-emission-entry "@main" "host-entry" definition mode
+      (source-emission-entry "@cinch.typed.exit" "program-entry" definition mode trace)) writer

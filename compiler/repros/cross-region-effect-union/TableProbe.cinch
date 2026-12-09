@@ -1,11 +1,10 @@
-module Main where
-  import Data.Machine
-  import Data.Mutable.HashTable
-  import Data.Nat
-  probe :: forall r s. HashTable r Nat Nat -> HashTable s Nat Nat ->{Mut r, Mut s} U64
-  probe first second =
-    let one = hash-table-size first in
-    let two = hash-table-size second in
-    wrapping-add-u64 one two
-  main :: Int
-  main = 0
+import data/machine
+import data/mutable/hash-table
+import data/nat
+probe: forall r s. HashTable r Nat Nat -> HashTable s Nat Nat -> [Mut r, Mut s] U64
+probe first second =
+  let one = hash-table-size first in
+  let two = hash-table-size second in
+  wrapping-add-u64 one two
+main: Int
+main = 0

@@ -1,216 +1,215 @@
-module Main where
-  import Cinch.Type.Syntax (KEffect, KFun, KType, Kind, Quant, Store, UApp, UArg, UBound, UCon, UEnd, UFun, UFunEff, URow, UType, add-error, store-error-count, type-text)
-  import Cinch.Type.Pretty (empty-store)
-  import Cinch.Type.Subst (fresh-meta, normalize, store-errors)
-  import Cinch.Type (Requirement, mono, qualified)
-  import Cinch.Core.Syntax (CApply, CEArgument, CEArgumentsEnd, CEGiven, CEInstance, CENeeded, CInt, CLocal, CMethod, CoreEvidence, CoreGiven, CoreTerm, core-type)
-  import Cinch.Core.Ops (CoreClause, CoreDefinition, unique)
-  import Cinch.Core.Total (make-proof-scope)
-  import Cinch.Core.Grind.Poly (scoped-numeric-method-operation)
-  import Cinch.Core.Reduce (scoped-core-condition)
-  import Cinch.Core.Bytes (numeric-method-operation, with-body-bindings)
-  import Cinch.Dictionary
-  import Cinch.BodyContract (BodyBinding, check-imported-method-binding)
-  import Cinch.Load (InterfaceSet, check-interface-set)
-  import Cinch.Inputs (read-interfaces)
-  import Cinch.Nominal (interface-global)
-  import Cinch.Report (Diagnostic)
-  import Text.Lex (Span)
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read)
-  import Algebra.Semigroup
-  s :: Span
-  s = Span 0 0 1 1
-  nat :: UType
-  nat = UCon "Nat" KType
-  integer :: UType
-  integer = UCon "Int" KType
-  boolean :: UType
-  boolean = UCon "Bool" KType
-  eq :: UType -> UType
-  eq ty = UApp (UCon "Eq" (KFun KType KType)) ty
-  classes :: List (String, Kind)
-  classes = [("Eq", KFun KType KType)]
-  request :: UType -> List CoreEvidence -> CoreTerm
-  request wanted evidence = CMethod s (UFun nat (UFun nat boolean)) "==" "Eq" 0 Nil evidence
-  needed :: UType -> List CoreGiven -> CoreTerm
-  needed wanted scope = request wanted [CENeeded s wanted scope]
-  clean :: Store -> Bool
-  clean st = case store-errors st of Nil -> True; other -> False
-  instance-named :: String -> CoreTerm -> Bool
-  instance-named expected term = case term of CMethod sp ty name owner slot actuals [CEInstance at wanted symbol types args] -> string-compare expected symbol == 0; other -> False
-  given-named :: String -> CoreTerm -> Bool
-  given-named expected term = case term of CMethod sp ty name owner slot actuals [CEGiven at wanted symbol] -> string-compare expected symbol == 0; other -> False
-  accepted :: String -> (CoreTerm, Store) -> Bool
-  accepted expected result = case result of (term, st) -> clean st && instance-named expected term
-  refused :: (CoreTerm, Store) -> Bool
-  refused result = case result of (term, st) -> not (clean st)
-  generic-evidence :: String -> String -> CoreTerm -> Bool
-  generic-evidence outer inner term = case term of
-    CMethod sp ty name owner slot actuals [CEInstance at wanted symbol [actual] (CEArgument arg (CEInstance leaf goal child Nil (CEArgumentsEnd end)) (CEArgumentsEnd tail))] -> string-compare outer symbol == 0 && string-compare inner child == 0 && string-compare (type-text actual) "Nat" == 0
+import cinch/type/syntax (KEffect, KFun, KType, Kind, Quant, Store, UApp, UArg, UBound, UCon, UEnd, UFun, UFunEff, URow, UType, add-error, store-error-count, type-text)
+import cinch/type/pretty (empty-store)
+import cinch/type/subst (fresh-meta, normalize, store-errors)
+import cinch/type (Requirement, mono, qualified)
+import cinch/core/syntax (CApply, CEArgument, CEArgumentsEnd, CEGiven, CEInstance, CENeeded, CInt, CLocal, CMethod, CoreEvidence, CoreGiven, CoreTerm, core-type)
+import cinch/core/ops (CoreClause, CoreDefinition, unique)
+import cinch/core/total (make-proof-scope)
+import cinch/core/grind/poly (scoped-numeric-method-operation)
+import cinch/core/reduce (scoped-core-condition)
+import cinch/core/bytes (numeric-method-operation, with-body-bindings)
+import cinch/dictionary
+import cinch/body-contract (BodyBinding, check-imported-method-binding)
+import cinch/load (InterfaceSet, check-interface-set)
+import cinch/inputs (read-interfaces)
+import cinch/nominal (interface-global)
+import cinch/report (Diagnostic)
+import text/lex (Span)
+import data/path (path-from-string)
+import effect/fs (fs-read)
+import algebra/semigroup
+s: Span
+s = Span 0 0 1 1
+nat: UType
+nat = UCon "Nat" KType
+integer: UType
+integer = UCon "Int" KType
+boolean: UType
+boolean = UCon "Bool" KType
+eq: UType -> UType
+eq ty = UApp (UCon "Eq" (KFun KType KType)) ty
+classes: List (String, Kind)
+classes = [("Eq", KFun KType KType)]
+request: UType -> List CoreEvidence -> CoreTerm
+request wanted evidence = CMethod s (UFun nat (UFun nat boolean)) "==" "Eq" 0 Nil evidence
+needed: UType -> List CoreGiven -> CoreTerm
+needed wanted scope = request wanted [CENeeded s wanted scope]
+clean: Store -> Bool
+clean st = case store-errors st of Nil -> True; other -> False
+instance-named: String -> CoreTerm -> Bool
+instance-named expected term = case term of CMethod sp ty name owner slot actuals [CEInstance at wanted symbol types args] -> string-compare expected symbol == 0; other -> False
+given-named: String -> CoreTerm -> Bool
+given-named expected term = case term of CMethod sp ty name owner slot actuals [CEGiven at wanted symbol] -> string-compare expected symbol == 0; other -> False
+accepted: String -> (CoreTerm, Store) -> Bool
+accepted expected result = case result of (term, st) -> clean st && instance-named expected term
+refused: (CoreTerm, Store) -> Bool
+refused result = case result of (term, st) -> not (clean st)
+generic-evidence: String -> String -> CoreTerm -> Bool
+generic-evidence outer inner term = case term of
+  CMethod sp ty name owner slot actuals [CEInstance at wanted symbol [actual] (CEArgument arg (CEInstance leaf goal child Nil (CEArgumentsEnd end)) (CEArgumentsEnd tail))] -> string-compare outer symbol == 0 && string-compare inner child == 0 && string-compare (type-text actual) "Nat" == 0
+  other -> False
+comparison-call: UType -> String -> String -> Nat -> CoreEvidence -> Nat -> CoreTerm
+comparison-call carrier owner name slot evidence id =
+  let method = CMethod s (UFun carrier (UFun carrier boolean)) name owner slot [carrier] [evidence] in
+  CApply s boolean (CApply s (UFun carrier boolean) method (CLocal s carrier id "x" Nil)) (CInt s carrier "0")
+has-fact: List BodyBinding -> List (Nat, UType) -> CoreTerm -> Bool
+has-fact bodies gamma term = case scoped-core-condition (with-body-bindings bodies (make-proof-scope gamma Nil)) Nil term of Some claim -> True; None -> False
+method-checks: List BodyBinding -> Nat -> Bool
+method-checks bodies nonce =
+  let id = nonce + 340282366920938463463374607431768211500 in
+  let owner = interface-global "Relation.Ord.Ord" in
+  let name = interface-global "Relation.Ord.Ord.>" in
+  let wanted = UApp (UCon owner (KFun KType KType)) nat in
+  let evidence = CEInstance s wanted (interface-global "Data.Nat.Ord_Nat") Nil (CEArgumentsEnd s) in
+  let good = comparison-call nat owner name 2 evidence id in
+  let local = comparison-call nat owner name 2 (CEGiven s wanted "uninterpreted-order") id in
+  let pending = comparison-call nat owner name 2 (CENeeded s wanted Nil) id in
+  let wrong-name = comparison-call nat owner (interface-global "Elsewhere.>") 2 evidence id in
+  let wrong-slot = comparison-call nat owner name 0 evidence id in
+  let wrong-owner = comparison-call nat (interface-global "Elsewhere.Ord") name 2 evidence id in
+  let floating = UCon "F64" KType in
+  let floating-evidence = CEInstance s (UApp (UCon owner (KFun KType KType)) floating) "float" Nil (CEArgumentsEnd s) in
+  let float-call = comparison-call floating owner name 2 floating-evidence id in
+  let word-type = UCon "I64" KType in
+  let machine-evidence = CEInstance s (UApp (UCon owner (KFun KType KType)) word-type) (interface-global "Data.Machine.Ord_I64") Nil (CEArgumentsEnd s) in
+  let machine-call = comparison-call word-type owner name 2 machine-evidence id in
+  let machine-local = comparison-call word-type owner name 2 (CEGiven s (UApp (UCon owner (KFun KType KType)) word-type) "opaque-machine-order") id in
+  let machine-wrong-slot = comparison-call word-type owner name 0 machine-evidence id in
+  let add-owner = interface-global "Algebra.Arithmetic.Add" in
+  let machine-add = CMethod s (UFun word-type (UFun word-type word-type)) (interface-global "Algebra.Arithmetic.Add.+") add-owner 0 [word-type]
+        [CEInstance s (UApp (UCon add-owner (KFun KType KType)) word-type) "machine-add" Nil (CEArgumentsEnd s)] in
+  let no-machine-arithmetic = case numeric-method-operation machine-add (CLocal s word-type id "x" Nil) (CInt s word-type "1") of None -> True; Some op -> False in
+  let effect-method = CMethod s (UFunEff nat (URow (UArg (UCon "Diverge" KEffect) UEnd)) (UFun nat boolean)) name owner 2 [nat] [evidence] in
+  let effect-call = CApply s boolean (CApply s (UFun nat boolean) effect-method (CLocal s nat id "x" Nil)) (CInt s nat "0") in
+  let gamma = [(id, nat)] in
+  has-fact bodies gamma good && not (has-fact bodies gamma local) && not (has-fact bodies gamma pending)
+    && not (has-fact bodies gamma wrong-name) && not (has-fact bodies gamma wrong-slot) && not (has-fact bodies gamma wrong-owner)
+    && not (has-fact bodies [(id, floating)] float-call) && has-fact bodies [(id, word-type)] machine-call
+    && not (has-fact bodies [(id, word-type)] machine-local) && not (has-fact bodies [(id, word-type)] machine-wrong-slot)
+    && not (has-fact bodies [(id, nat)] machine-call) && no-machine-arithmetic
+    && not (has-fact bodies gamma effect-call) && not (has-fact bodies Nil good) && not (has-fact bodies [(id, integer)] good)
+arithmetic-checks: List BodyBinding -> Nat -> Bool
+arithmetic-checks bodies nonce =
+  let id = nonce + 340282366920938463463374607431768211550 in
+  let owner = interface-global "Algebra.Arithmetic.Add" in
+  let name = interface-global "Algebra.Arithmetic.Add.+" in
+  let target-type = UApp (UCon owner (KFun KType KType)) nat in
+  let evidence = CEInstance s target-type (interface-global "Data.Nat.Add_Nat") Nil (CEArgumentsEnd s) in
+  let method = CMethod s (UFun nat (UFun nat nat)) name owner 0 [nat] [evidence] in
+  let first = CLocal s nat id "x" Nil in
+  let second = CInt s nat "1" in
+  let selected = case scoped-numeric-method-operation (with-body-bindings bodies (make-proof-scope [(id, nat)] Nil)) method first second of Some op -> string-compare op "+" == 0; None -> False in
+  let uninterpreted = CMethod s (UFun nat (UFun nat nat)) name owner 0 [nat] [CEGiven s target-type "uninterpreted-add"] in
+  let sub-owner = interface-global "Algebra.Arithmetic.Sub" in
+  let partial = CMethod s (UFun nat (UFun nat nat)) (interface-global "Algebra.Arithmetic.Sub.-") sub-owner 0 [nat]
+        [CEInstance s (UApp (UCon sub-owner (KFun KType KType)) nat) "partial-sub" Nil (CEArgumentsEnd s)] in
+  selected && (case scoped-numeric-method-operation (with-body-bindings bodies (make-proof-scope [(id, nat)] Nil)) uninterpreted first second of None -> True; Some op -> False)
+    && (case scoped-numeric-method-operation (with-body-bindings bodies (make-proof-scope [(id, nat)] Nil)) partial first second of None -> True; Some op -> False)
+invalid-context-check: UType -> Bool
+invalid-context-check requirement = case fresh-meta KType (empty-store "invalid factory context") of
+  (metavar, fresh) ->
+    let poison = qualified Nil [Requirement "invalid" requirement] (eq nat) in
+    let term = needed (eq metavar) Nil in
+    let definition = CoreDefinition s "context-trial" (mono (core-type term)) Nil Nil Nil [CoreClause s Nil term] in
+    case resolve-dictionary-definition-with classes [("poison", poison), ("integer", mono (eq integer))] definition fresh of
+      (out, done) -> clean done && string-compare (type-text (normalize done metavar)) "Int" == 0
+invalid-context-checks: Bool
+invalid-context-checks = invalid-context-check nat
+  && invalid-context-check (UCon "Eq" (KFun KType KType))
+  && invalid-context-check (eq (UCon "not-a-carrier" KEffect))
+coherence-diagnostic-order: Store -> Bool
+coherence-diagnostic-order start =
+  let order = UApp (UCon "Ord" (KFun KType KType)) nat in
+  let entries = [("first", mono (eq nat)), ("repeated", mono order), ("second", mono (eq nat)),
+    ("repeated", mono (eq integer)), ("third", mono (eq nat)), ("repeated", mono (eq nat))] in
+  let prefix = "ambiguous instance: overlapping implicit contracts for " in
+  let duplicate = prefix <> "repeated and repeated" in
+  case map (\r -> (r: Diagnostic).message) (store-errors (check-instance-coherence entries start)) of
+    [first, second, third, fourth] -> string-compare first (prefix <> "first and second") == 0
+      && string-compare second duplicate == 0 && string-compare third duplicate == 0 && string-compare fourth duplicate == 0
     other -> False
-  comparison-call :: UType -> String -> String -> Nat -> CoreEvidence -> Nat -> CoreTerm
-  comparison-call carrier owner name slot evidence id =
-    let method = CMethod s (UFun carrier (UFun carrier boolean)) name owner slot [carrier] [evidence] in
-    CApply s boolean (CApply s (UFun carrier boolean) method (CLocal s carrier id "x" Nil)) (CInt s carrier "0")
-  has-fact :: List BodyBinding -> List (Nat, UType) -> CoreTerm -> Bool
-  has-fact bodies gamma term = case scoped-core-condition (with-body-bindings bodies (make-proof-scope gamma Nil)) Nil term of Some fact -> True; None -> False
-  method-checks :: List BodyBinding -> Nat -> Bool
-  method-checks bodies nonce =
-    let id = nonce + 340282366920938463463374607431768211500 in
-    let owner = interface-global "Relation.Ord.Ord" in
-    let name = interface-global "Relation.Ord.Ord.>" in
-    let wanted = UApp (UCon owner (KFun KType KType)) nat in
-    let evidence = CEInstance s wanted (interface-global "Data.Nat.Ord_Nat") Nil (CEArgumentsEnd s) in
-    let good = comparison-call nat owner name 2 evidence id in
-    let local = comparison-call nat owner name 2 (CEGiven s wanted "uninterpreted-order") id in
-    let pending = comparison-call nat owner name 2 (CENeeded s wanted Nil) id in
-    let wrong-name = comparison-call nat owner (interface-global "Elsewhere.>") 2 evidence id in
-    let wrong-slot = comparison-call nat owner name 0 evidence id in
-    let wrong-owner = comparison-call nat (interface-global "Elsewhere.Ord") name 2 evidence id in
-    let floating = UCon "F64" KType in
-    let floating-evidence = CEInstance s (UApp (UCon owner (KFun KType KType)) floating) "float" Nil (CEArgumentsEnd s) in
-    let float-call = comparison-call floating owner name 2 floating-evidence id in
-    let machine = UCon "I64" KType in
-    let machine-evidence = CEInstance s (UApp (UCon owner (KFun KType KType)) machine) (interface-global "Data.Machine.Ord_I64") Nil (CEArgumentsEnd s) in
-    let machine-call = comparison-call machine owner name 2 machine-evidence id in
-    let machine-local = comparison-call machine owner name 2 (CEGiven s (UApp (UCon owner (KFun KType KType)) machine) "opaque-machine-order") id in
-    let machine-wrong-slot = comparison-call machine owner name 0 machine-evidence id in
-    let add-owner = interface-global "Algebra.Arithmetic.Add" in
-    let machine-add = CMethod s (UFun machine (UFun machine machine)) (interface-global "Algebra.Arithmetic.Add.+") add-owner 0 [machine]
-          [CEInstance s (UApp (UCon add-owner (KFun KType KType)) machine) "machine-add" Nil (CEArgumentsEnd s)] in
-    let no-machine-arithmetic = case numeric-method-operation machine-add (CLocal s machine id "x" Nil) (CInt s machine "1") of None -> True; Some op -> False in
-    let effect-method = CMethod s (UFunEff nat (URow (UArg (UCon "Diverge" KEffect) UEnd)) (UFun nat boolean)) name owner 2 [nat] [evidence] in
-    let effect-call = CApply s boolean (CApply s (UFun nat boolean) effect-method (CLocal s nat id "x" Nil)) (CInt s nat "0") in
-    let gamma = [(id, nat)] in
-    has-fact bodies gamma good && not (has-fact bodies gamma local) && not (has-fact bodies gamma pending)
-      && not (has-fact bodies gamma wrong-name) && not (has-fact bodies gamma wrong-slot) && not (has-fact bodies gamma wrong-owner)
-      && not (has-fact bodies [(id, floating)] float-call) && has-fact bodies [(id, machine)] machine-call
-      && not (has-fact bodies [(id, machine)] machine-local) && not (has-fact bodies [(id, machine)] machine-wrong-slot)
-      && not (has-fact bodies [(id, nat)] machine-call) && no-machine-arithmetic
-      && not (has-fact bodies gamma effect-call) && not (has-fact bodies Nil good) && not (has-fact bodies [(id, integer)] good)
-  arithmetic-checks :: List BodyBinding -> Nat -> Bool
-  arithmetic-checks bodies nonce =
-    let id = nonce + 340282366920938463463374607431768211550 in
-    let owner = interface-global "Algebra.Arithmetic.Add" in
-    let name = interface-global "Algebra.Arithmetic.Add.+" in
-    let target-type = UApp (UCon owner (KFun KType KType)) nat in
-    let evidence = CEInstance s target-type (interface-global "Data.Nat.Add_Nat") Nil (CEArgumentsEnd s) in
-    let method = CMethod s (UFun nat (UFun nat nat)) name owner 0 [nat] [evidence] in
-    let first = CLocal s nat id "x" Nil in
-    let second = CInt s nat "1" in
-    let selected = case scoped-numeric-method-operation (with-body-bindings bodies (make-proof-scope [(id, nat)] Nil)) method first second of Some op -> string-compare op "+" == 0; None -> False in
-    let uninterpreted = CMethod s (UFun nat (UFun nat nat)) name owner 0 [nat] [CEGiven s target-type "uninterpreted-add"] in
-    let sub-owner = interface-global "Algebra.Arithmetic.Sub" in
-    let partial = CMethod s (UFun nat (UFun nat nat)) (interface-global "Algebra.Arithmetic.Sub.-") sub-owner 0 [nat]
-          [CEInstance s (UApp (UCon sub-owner (KFun KType KType)) nat) "partial-sub" Nil (CEArgumentsEnd s)] in
-    selected && (case scoped-numeric-method-operation (with-body-bindings bodies (make-proof-scope [(id, nat)] Nil)) uninterpreted first second of None -> True; Some op -> False)
-      && (case scoped-numeric-method-operation (with-body-bindings bodies (make-proof-scope [(id, nat)] Nil)) partial first second of None -> True; Some op -> False)
-  invalid-context-check :: UType -> Bool
-  invalid-context-check requirement = case fresh-meta KType (empty-store "invalid factory context") of
-    (meta, fresh) ->
-      let poison = qualified Nil [Requirement "invalid" requirement] (eq nat) in
-      let term = needed (eq meta) Nil in
-      let definition = CoreDefinition s "context-trial" (mono (core-type term)) Nil Nil Nil [CoreClause s Nil term] in
-      case resolve-dictionary-definition-with classes [("poison", poison), ("integer", mono (eq integer))] definition fresh of
-        (out, done) -> clean done && string-compare (type-text (normalize done meta)) "Int" == 0
-  invalid-context-checks :: Bool
-  invalid-context-checks = invalid-context-check nat
-    && invalid-context-check (UCon "Eq" (KFun KType KType))
-    && invalid-context-check (eq (UCon "not-a-carrier" KEffect))
-  coherence-diagnostic-order :: Store -> Bool
-  coherence-diagnostic-order start =
-    let order = UApp (UCon "Ord" (KFun KType KType)) nat in
-    let entries = [("first", mono (eq nat)), ("repeated", mono order), ("second", mono (eq nat)),
-      ("repeated", mono (eq integer)), ("third", mono (eq nat)), ("repeated", mono (eq nat))] in
-    let prefix = "ambiguous instance: overlapping implicit contracts for " in
-    let duplicate = prefix <> "repeated and repeated" in
-    case map (\r -> (r :: Diagnostic).message) (store-errors (check-instance-coherence entries start)) of
-      [first, second, third, fourth] -> string-compare first (prefix <> "first and second") == 0
-        && string-compare second duplicate == 0 && string-compare third duplicate == 0 && string-compare fourth duplicate == 0
-      other -> False
-  coherence-carrier-buckets :: Store -> Bool
-  coherence-carrier-buckets start =
-    let concrete = ("concrete", mono (eq nat)) in
-    let distinct = ("distinct", mono (eq integer)) in
-    let generic = ("generic", qualified [Quant 0 "a" KType False] Nil (eq (UBound 0 "a" KType))) in
-    clean (check-instance-coherence [concrete, distinct] start)
-      && store-error-count (check-instance-coherence [concrete, generic] start) == 1
-      && store-error-count (check-instance-coherence [generic, distinct] start) == 1
-      && store-error-count (check-instance-coherence [concrete, ("concrete", mono (eq integer))] start) == 1
-  coherence-applied-carriers :: Store -> Bool
-  coherence-applied-carriers start =
-    let unary = KFun KType KType in
-    let binary = KFun KType unary in
-    let list = UCon "List" unary in
-    let concrete = ("list", mono (eq (UApp list nat))) in
-    let distinct = ("option", mono (eq (UApp (UCon "Option" unary) nat))) in
-    let pair = ("pair", mono (eq (UApp (UApp (UCon "Pair" binary) nat) nat))) in
-    let other-argument = ("list-of-int", mono (eq (UApp list integer))) in
-    let generic = ("generic", qualified [Quant 1 "a" KType False] Nil (eq (UApp list (UBound 1 "a" KType)))) in
-    let higher = ("higher", qualified [Quant 2 "f" unary False] Nil (eq (UApp (UBound 2 "f" unary) nat))) in
-    let arrow = ("arrow", mono (eq (UApp (UApp (UCon "(->)" binary) nat) nat))) in
-    let function = ("function", mono (eq (UFun nat nat))) in
-    let duplicate = ("list", mono (eq integer)) in
-    let dirty = add-error s "existing diagnostic" start in
-    clean (check-instance-coherence [concrete, distinct, pair, other-argument] start)
-      && store-error-count (check-instance-coherence [generic, concrete] start) == 1
-      && store-error-count (check-instance-coherence [concrete, higher] start) == 1
-      && store-error-count (check-instance-coherence [arrow, function] start) == 1
-      && store-error-count (check-instance-coherence [concrete, generic, duplicate] dirty) == 2
-  run :: List BodyBinding -> Nat -> Int
-  run bodies nonce =
-    let leaf = string-concat "leaf-" (nat-to-string nonce) in
-    let list = string-concat "list-" (nat-to-string nonce) in
-    let given = string-concat "given-" (nat-to-string nonce) in
-    let q = nonce + 340282366920938463463374607431768211456 in
-    let a = UBound q "a" KType in
-    let list-con = UCon "List" (KFun KType KType) in
-    let leaf-entry = (leaf, mono (eq nat)) in
-    let generic = qualified [Quant q "a" KType False] [Requirement "element" (eq a)] (eq (UApp list-con a)) in
-    let factories = [leaf-entry, (list, generic)] in
-    let start = empty-store "instance resolver" in
-    let unique = accepted leaf (resolve-ready-term classes factories Nil (needed (eq nat) Nil) start) in
-    let scope = [CoreGiven s given (eq nat)] in
-    let lexical = case resolve-ready-term classes factories scope (needed (eq nat) scope) start of (term, st) -> clean st && given-named given term in
-    let generic-ok = case resolve-ready-term classes factories Nil (needed (eq (UApp list-con nat)) Nil) start of (term, st) -> clean st && generic-evidence list leaf term in
-    let ambiguous = refused (resolve-ready-term classes [leaf-entry, ("other", mono (eq nat))] Nil (needed (eq nat) Nil) start) in
-    let alien = refused (resolve-ready-term classes factories Nil (needed (eq nat) [CoreGiven s "alien" (eq nat)]) start) in
-    let forged = refused (resolve-ready-term classes factories Nil (request (eq nat) [CEInstance s (eq nat) "forged" Nil (CEArgumentsEnd s)]) start) in
-    let arity = refused (resolve-ready-term classes factories Nil (request (eq nat) [CEInstance s (eq nat) leaf [nat] (CEArgumentsEnd s)]) start) in
-    let cycle-sc = qualified Nil [Requirement "again" (eq nat)] (eq nat) in
-    let cycle = refused (resolve-ready-term classes [("cycle", cycle-sc)] Nil (needed (eq nat) Nil) start) in
-    let spoofed = case resolve-ready-term classes factories scope (needed (eq nat) [CoreGiven s given (eq integer)]) start of (term, st) -> clean st && given-named given term in
-    let bad-child = refused (resolve-ready-term classes (Cons ("integer", mono (eq integer)) factories) Nil
-      (request (eq (UApp list-con nat)) [CEInstance s (eq (UApp list-con nat)) list [nat]
-        (CEArgument s (CEInstance s (eq integer) "integer" Nil (CEArgumentsEnd s)) (CEArgumentsEnd s))]) start) in
-    let transactional = case fresh-meta KType start of
-          (meta, fresh) ->
-            let poison = qualified Nil [Requirement "missing" (UApp (UCon "Missing" (KFun KType KType)) nat)] (eq nat) in
-            let term = needed (eq meta) Nil in
-            let definition = CoreDefinition s "transaction" (mono (core-type term)) Nil Nil Nil [CoreClause s Nil term] in
-            case resolve-dictionary-definition-with classes [("poison", poison), ("integer", mono (eq integer))] definition fresh of
-              (out, done) -> clean done && string-compare (type-text (normalize done meta)) "Int" == 0 in
-    if not unique then 1 else if not lexical then 2 else if not generic-ok then 3 else if not ambiguous then 4
-    else if not alien then 5 else if not forged then 6 else if not arity then 7 else if not cycle then 8
-    else if not spoofed then 9 else if not bad-child then 10 else if not transactional then 11
-    else if not (method-checks bodies nonce) then 12 else if not (arithmetic-checks bodies nonce) then 13
-    else if not (clean (check-instance-coherence factories start)) then 14
-    else if clean (check-instance-coherence [leaf-entry, ("duplicate", mono (eq nat))] start) then 15
-    else if not invalid-context-checks then 16
-    else if not (coherence-diagnostic-order start) then 17
-    else if not (coherence-carrier-buckets start) then 18
-    else if not (coherence-applied-carriers start) then 19 else 0
-  method-bodies :: InterfaceSet -> Option (List BodyBinding)
-  method-bodies interfaces = case (
-      check-imported-method-binding interfaces (interface-global "Data.Nat.Ord_Nat") 2 (mono (UFun nat (UFun nat boolean))),
-      check-imported-method-binding interfaces (interface-global "Data.Machine.Ord_I64") 2 (mono (UFun (UCon "I64" KType) (UFun (UCon "I64" KType) boolean))),
-      check-imported-method-binding interfaces (interface-global "Data.Nat.Add_Nat") 0 (mono (UFun nat (UFun nat nat)))) of
-    (Some order, Some machine-order, Some addition) -> Some [order, machine-order, addition]
-    other -> None
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case (fs-read (path-from-string "nonce.txt"), read-interfaces "interfaces.json") of
-    (Ok nonce, Ok loaded) -> (case check-interface-set loaded of
-      Ok interfaces -> (case method-bodies interfaces of Some bodies -> run bodies (bytes-len nonce); None -> 91)
-      Err error -> 92)
-    other -> 90
+coherence-carrier-buckets: Store -> Bool
+coherence-carrier-buckets start =
+  let concrete = ("concrete", mono (eq nat)) in
+  let distinct = ("distinct", mono (eq integer)) in
+  let generic = ("generic", qualified [Quant 0 "a" KType False] Nil (eq (UBound 0 "a" KType))) in
+  clean (check-instance-coherence [concrete, distinct] start)
+    && store-error-count (check-instance-coherence [concrete, generic] start) == 1
+    && store-error-count (check-instance-coherence [generic, distinct] start) == 1
+    && store-error-count (check-instance-coherence [concrete, ("concrete", mono (eq integer))] start) == 1
+coherence-applied-carriers: Store -> Bool
+coherence-applied-carriers start =
+  let unary = KFun KType KType in
+  let binary = KFun KType unary in
+  let list = UCon "List" unary in
+  let concrete = ("list", mono (eq (UApp list nat))) in
+  let distinct = ("option", mono (eq (UApp (UCon "Option" unary) nat))) in
+  let pair = ("pair", mono (eq (UApp (UApp (UCon "Pair" binary) nat) nat))) in
+  let other-argument = ("list-of-int", mono (eq (UApp list integer))) in
+  let generic = ("generic", qualified [Quant 1 "a" KType False] Nil (eq (UApp list (UBound 1 "a" KType)))) in
+  let higher = ("higher", qualified [Quant 2 "f" unary False] Nil (eq (UApp (UBound 2 "f" unary) nat))) in
+  let arrow = ("arrow", mono (eq (UApp (UApp (UCon "(->)" binary) nat) nat))) in
+  let function = ("function", mono (eq (UFun nat nat))) in
+  let duplicate = ("list", mono (eq integer)) in
+  let dirty = add-error s "existing diagnostic" start in
+  clean (check-instance-coherence [concrete, distinct, pair, other-argument] start)
+    && store-error-count (check-instance-coherence [generic, concrete] start) == 1
+    && store-error-count (check-instance-coherence [concrete, higher] start) == 1
+    && store-error-count (check-instance-coherence [arrow, function] start) == 1
+    && store-error-count (check-instance-coherence [concrete, generic, duplicate] dirty) == 2
+run: List BodyBinding -> Nat -> Int
+run bodies nonce =
+  let leaf = string-concat "leaf-" (nat-to-string nonce) in
+  let list = string-concat "list-" (nat-to-string nonce) in
+  let given = string-concat "given-" (nat-to-string nonce) in
+  let q = nonce + 340282366920938463463374607431768211456 in
+  let a = UBound q "a" KType in
+  let list-con = UCon "List" (KFun KType KType) in
+  let leaf-entry = (leaf, mono (eq nat)) in
+  let generic = qualified [Quant q "a" KType False] [Requirement "element" (eq a)] (eq (UApp list-con a)) in
+  let factories = [leaf-entry, (list, generic)] in
+  let start = empty-store "instance resolver" in
+  let unique = accepted leaf (resolve-ready-term classes factories Nil (needed (eq nat) Nil) start) in
+  let scope = [CoreGiven s given (eq nat)] in
+  let lexical = case resolve-ready-term classes factories scope (needed (eq nat) scope) start of (term, st) -> clean st && given-named given term in
+  let generic-ok = case resolve-ready-term classes factories Nil (needed (eq (UApp list-con nat)) Nil) start of (term, st) -> clean st && generic-evidence list leaf term in
+  let ambiguous = refused (resolve-ready-term classes [leaf-entry, ("other", mono (eq nat))] Nil (needed (eq nat) Nil) start) in
+  let alien = refused (resolve-ready-term classes factories Nil (needed (eq nat) [CoreGiven s "alien" (eq nat)]) start) in
+  let forged = refused (resolve-ready-term classes factories Nil (request (eq nat) [CEInstance s (eq nat) "forged" Nil (CEArgumentsEnd s)]) start) in
+  let arity = refused (resolve-ready-term classes factories Nil (request (eq nat) [CEInstance s (eq nat) leaf [nat] (CEArgumentsEnd s)]) start) in
+  let cycle-sc = qualified Nil [Requirement "again" (eq nat)] (eq nat) in
+  let cycle = refused (resolve-ready-term classes [("cycle", cycle-sc)] Nil (needed (eq nat) Nil) start) in
+  let spoofed = case resolve-ready-term classes factories scope (needed (eq nat) [CoreGiven s given (eq integer)]) start of (term, st) -> clean st && given-named given term in
+  let bad-child = refused (resolve-ready-term classes (Cons ("integer", mono (eq integer)) factories) Nil
+    (request (eq (UApp list-con nat)) [CEInstance s (eq (UApp list-con nat)) list [nat]
+      (CEArgument s (CEInstance s (eq integer) "integer" Nil (CEArgumentsEnd s)) (CEArgumentsEnd s))]) start) in
+  let transactional = case fresh-meta KType start of
+        (metavar, fresh) ->
+          let poison = qualified Nil [Requirement "missing" (UApp (UCon "Missing" (KFun KType KType)) nat)] (eq nat) in
+          let term = needed (eq metavar) Nil in
+          let definition = CoreDefinition s "transaction" (mono (core-type term)) Nil Nil Nil [CoreClause s Nil term] in
+          case resolve-dictionary-definition-with classes [("poison", poison), ("integer", mono (eq integer))] definition fresh of
+            (out, done) -> clean done && string-compare (type-text (normalize done metavar)) "Int" == 0 in
+  if not unique then 1 else if not lexical then 2 else if not generic-ok then 3 else if not ambiguous then 4
+  else if not alien then 5 else if not forged then 6 else if not arity then 7 else if not cycle then 8
+  else if not spoofed then 9 else if not bad-child then 10 else if not transactional then 11
+  else if not (method-checks bodies nonce) then 12 else if not (arithmetic-checks bodies nonce) then 13
+  else if not (clean (check-instance-coherence factories start)) then 14
+  else if clean (check-instance-coherence [leaf-entry, ("duplicate", mono (eq nat))] start) then 15
+  else if not invalid-context-checks then 16
+  else if not (coherence-diagnostic-order start) then 17
+  else if not (coherence-carrier-buckets start) then 18
+  else if not (coherence-applied-carriers start) then 19 else 0
+method-bodies: InterfaceSet -> Option (List BodyBinding)
+method-bodies interfaces = case (
+    check-imported-method-binding interfaces (interface-global "Data.Nat.Ord_Nat") 2 (mono (UFun nat (UFun nat boolean))),
+    check-imported-method-binding interfaces (interface-global "Data.Machine.Ord_I64") 2 (mono (UFun (UCon "I64" KType) (UFun (UCon "I64" KType) boolean))),
+    check-imported-method-binding interfaces (interface-global "Data.Nat.Add_Nat") 0 (mono (UFun nat (UFun nat nat)))) of
+  (Some order, Some machine-order, Some addition) -> Some [order, machine-order, addition]
+  other -> None
+main: [IO r] Int
+main unit = with (io = newIO ()) in case (fs-read (path-from-string "nonce.txt"), read-interfaces "interfaces.json") of
+  (Ok nonce, Ok loaded) -> (case check-interface-set loaded of
+    Ok interfaces -> (case method-bodies interfaces of Some bodies -> run bodies (bytes-len nonce); None -> 91)
+    Err error -> 92)
+  other -> 90

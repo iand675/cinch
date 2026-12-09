@@ -1,11 +1,11 @@
-module Defaults where
-  signature Value a where
-    value :: a
-    duplicate :: a
+module defaults
+  signature Value a
+    value: a
+    duplicate: a
     duplicate = value
-module Main where
-  import Defaults
-  implicit instance ValueInt :: Value Int where
+module main
+  import defaults
+  instance ValueInt: Value Int
     value = 7
-  main :: Int
+  main: Int
   main = duplicate

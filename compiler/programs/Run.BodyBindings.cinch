@@ -1,184 +1,183 @@
-module Main where
-  import Cinch.Type.Syntax (KFun, KType, Quant, UApp, UArg, UCompare, UCon, UEnd, UFun, UIndex, UIndexCall, UIndexMath, UPropAnd, URefine, URequire, UType, value-kind)
-  import Cinch.Type.Pretty (empty-store)
-  import Cinch.Type (Requirement, mono, qualified, scheme-body)
-  import Cinch.Index
-  import Cinch.Core.Syntax (CApply, CError, CForget, CInt, CLocal, CPVar, CRefine, CUse, CoreTerm)
-  import Cinch.Core.Ops (CoreClause, CoreDefinition)
-  import Cinch.Core.Total (make-proof-scope)
-  import Cinch.Core.Reduce (core-definition-checked-contracts-closed, core-definition-closed, core-definition-contracts-closed)
-  import Cinch.Core.Bytes (scoped-prove-refinement, seal-definition, seal-definition-with-bodies, with-body-bindings)
-  import Cinch.Global
-  import Cinch.Typing.Context (close-typing-context)
-  import Cinch.Typing (typing-definition-closed)
-  import Cinch.BodyContract
-  import Cinch.Total
-  import Cinch.Document
-  import Text.Lex (Span)
-  import Text.Parse (ParseOutcome, Parsed, Failed)
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read)
-  sp :: Span
-  sp = Span 0 0 1 1
-  nat :: UType
-  nat = UCon "Nat" KType
-  int :: UType
-  int = UCon "Int" KType
-  bounded :: Nat -> Int -> Int -> UType
-  bounded id low high = URefine id "result" nat (UPropAnd
-    (UCompare ">=" (UIndex nat (IBound id "result")) (UIndex nat (IInteger low)))
-    (UCompare "<=" (UIndex nat (IBound id "result")) (UIndex nat (IInteger high))))
-  missing :: Option BodyBinding -> Bool
-  missing value = case value of None -> True; other -> False
-  read-function :: Bytes -> Option TotalFunction
-  read-function source = case parse-json "body-binding" source of
-    Parsed doc Nil -> (case check-total-graph doc of Some graph -> total-function graph "Main.width"; None -> None)
-    other -> None
-  actual-call :: Nat -> BodyBinding -> CoreTerm
-  actual-call id binding = case scheme-body (binding-scheme binding) of
-    UFun domain result -> CApply sp result (CUse sp (scheme-body (binding-scheme binding)) (binding-name binding) (binding-role binding) Nil) (CLocal sp nat id "input" Nil)
-    other -> CError sp
-  checked-definition :: List CoreGlobal -> CoreDefinition -> Bool
-  checked-definition globals definition = case close-typing-context [("Nat", KType), ("Int", KType)] globals of Some context -> typing-definition-closed context definition; None -> False
-  test-proof :: Nat -> BodyBinding -> BodyBinding -> Bool
-  test-proof id binding changed =
-    let desired = bounded (id + 20) 1 4 in
-    let call = actual-call id binding in
-    let projected = CForget sp nat call in
-    let gamma = with-body-bindings [binding] (make-proof-scope [(id, nat)] Nil) in
-    let scheme = mono (UFun nat desired) in
-    case scoped-prove-refinement gamma Nil desired projected of
-      None -> False
-      Some evidence ->
-        let definition = CoreDefinition sp "consumer" scheme Nil Nil Nil [CoreClause sp [CPVar sp nat id "input"] (CRefine sp desired evidence projected)] in
-        let globals = [GlobalValue "consumer" "value" scheme, GlobalBody (GlobalValue "width" "external" (binding-scheme binding)) binding] in
-        let changed-call = CForget sp nat (actual-call id changed) in
-        let replaced = CoreDefinition sp "consumer" scheme Nil Nil Nil [CoreClause sp [CPVar sp nat id "input"] (CRefine sp desired evidence changed-call)] in
-        checked-definition globals definition
-          && checked-definition globals (seal-definition-with-bodies [binding] (empty-store "body sealing") definition)
-          && not (checked-definition globals (seal-definition (empty-store "no body authority") definition))
-          && not (core-definition-closed definition)
-          && not (checked-definition [GlobalValue "consumer" "value" scheme, GlobalValue "width" "external" (binding-scheme binding)] definition)
-          && not (checked-definition [GlobalValue "consumer" "value" scheme, GlobalBody (GlobalValue "width" "external" (binding-scheme changed)) changed] replaced)
-          && not (checked-definition globals replaced)
-  argument-identity :: Nat -> BodyBinding -> Bool
-  argument-identity id binding =
-    let other = id + 1 in let result = id + 30 in
-    let fn = binding-function binding in
-    let observed = UIndexCall fn (UArg (UIndex nat (IRigid id "input" 0)) UEnd) in
-    let exact = URefine result "out" nat (UCompare "==" (UIndex nat (IBound result "out")) observed) in
-    let gamma = with-body-bindings [binding] (make-proof-scope [(id, nat), (other, nat)] Nil) in
-    (case scoped-prove-refinement gamma Nil exact (CForget sp nat (actual-call id binding)) of Some evidence -> True; None -> False)
-      && (case scoped-prove-refinement gamma Nil exact (CForget sp nat (actual-call other binding)) of None -> True; other -> False)
-  hypothesis-bounds :: Nat -> BodyBinding -> BodyBinding -> Bool
-  hypothesis-bounds id binding changed =
-    let offset = id + 1 in let output = id + 2 in let binder = id + 3 in
-    let observed = UIndexCall (binding-function binding) (UArg (UIndex nat (IRigid id "input" 0)) UEnd) in
-    let start = UIndex nat (IRigid offset "offset" 0) in
-    let actual = URefine binder "out" nat (UCompare ">=" (UIndex nat (IBound binder "out")) (UIndexMath "+" start observed)) in
-    let wanted = URefine (id + 4) "result" nat (UCompare ">=" (UIndex nat (IBound (id + 4) "result")) start) in
-    let too-strong = URefine (id + 4) "result" nat (UCompare ">=" (UIndex nat (IBound (id + 4) "result")) (UIndexMath "+" start (UIndex nat (IInteger 5)))) in
-    let scope = make-proof-scope [(id, nat), (offset, nat), (output, actual)] Nil in
-    let value = CForget sp nat (CLocal sp actual output "out" Nil) in
-    (case scoped-prove-refinement (with-body-bindings [binding] scope) Nil wanted value of Some evidence -> True; None -> False)
-      && (case scoped-prove-refinement (with-body-bindings [binding] scope) Nil too-strong value of None -> True; other -> False)
-      && (case scoped-prove-refinement scope Nil wanted value of None -> True; other -> False)
-      && (case scoped-prove-refinement (with-body-bindings [changed] scope) Nil wanted value of None -> True; other -> False)
-  checked-context-authority :: Nat -> BodyBinding -> BodyBinding -> Bool
-  checked-context-authority id binding changed = case check-body-bindings [binding] of
+import cinch/type/syntax (KFun, KType, Quant, UApp, UArg, UCompare, UCon, UEnd, UFun, UIndex, UIndexCall, UIndexMath, UPropAnd, URefine, URequire, UType, value-kind)
+import cinch/type/pretty (empty-store)
+import cinch/type (Requirement, mono, qualified, scheme-body)
+import cinch/index
+import cinch/core/syntax (CApply, CError, CForget, CInt, CLocal, CPVar, CRefine, CUse, CoreTerm)
+import cinch/core/ops (CoreClause, CoreDefinition)
+import cinch/core/total (make-proof-scope)
+import cinch/core/reduce (core-definition-checked-contracts-closed, core-definition-closed, core-definition-contracts-closed)
+import cinch/core/bytes (scoped-prove-refinement, seal-definition, seal-definition-with-bodies, with-body-bindings)
+import cinch/global
+import cinch/typing/context (close-typing-context)
+import cinch/typing (typing-definition-closed)
+import cinch/body-contract
+import cinch/total
+import cinch/document
+import text/lex (Span)
+import text/parse (ParseOutcome, Parsed, Failed)
+import data/path (path-from-string)
+import effect/fs (fs-read)
+sp: Span
+sp = Span 0 0 1 1
+nat: UType
+nat = UCon "Nat" KType
+int: UType
+int = UCon "Int" KType
+bounded: Nat -> Int -> Int -> UType
+bounded id low high = URefine id "result" nat (UPropAnd
+  (UCompare ">=" (UIndex nat (IBound id "result")) (UIndex nat (IInteger low)))
+  (UCompare "<=" (UIndex nat (IBound id "result")) (UIndex nat (IInteger high))))
+missing: Option BodyBinding -> Bool
+missing value = case value of None -> True; other -> False
+read-function: Bytes -> Option TotalFunction
+read-function source = case parse-json "body-binding" source of
+  Parsed doc Nil -> (case check-total-graph doc of Some graph -> total-function graph "Main.width"; None -> None)
+  other -> None
+actual-call: Nat -> BodyBinding -> CoreTerm
+actual-call id binding = case scheme-body (binding-scheme binding) of
+  UFun domain result -> CApply sp result (CUse sp (scheme-body (binding-scheme binding)) (binding-name binding) (binding-role binding) Nil) (CLocal sp nat id "input" Nil)
+  other -> CError sp
+checked-definition: List CoreGlobal -> CoreDefinition -> Bool
+checked-definition globals definition = case close-typing-context [("Nat", KType), ("Int", KType)] globals of Some context -> typing-definition-closed context definition; None -> False
+test-proof: Nat -> BodyBinding -> BodyBinding -> Bool
+test-proof id binding changed =
+  let desired = bounded (id + 20) 1 4 in
+  let call = actual-call id binding in
+  let projected = CForget sp nat call in
+  let gamma = with-body-bindings [binding] (make-proof-scope [(id, nat)] Nil) in
+  let scheme = mono (UFun nat desired) in
+  case scoped-prove-refinement gamma Nil desired projected of
     None -> False
-    Some context ->
-      let observed = UIndexCall (binding-function binding) (UArg (UIndex nat (IRigid id "input" 0)) UEnd) in
-      let plain = CoreDefinition sp "plain" (mono nat) Nil Nil Nil [CoreClause sp Nil (CInt sp nat "0")] in
-      core-definition-checked-contracts-closed context Nil plain
-        && body-type-authorized (context.bindings-members) observed
-        && (case extend-body-bindings binding context of Some same -> list-length (same.bindings-members) == 1; None -> False)
-        && (case check-body-binding "alias" (binding-native binding) "external" (binding-scheme binding) (binding-function binding) of
-          Some alias -> (case extend-body-bindings alias context of Some more -> list-length (more.bindings-members) == 2; None -> False)
-          None -> False)
-        && (case check-body-binding "changed-alias" (binding-native changed) "external" (binding-scheme changed) (binding-function changed) of
-          Some conflict -> (case check-body-bindings [binding, conflict] of None -> True; Some invalid -> False)
-            && (case extend-body-bindings conflict context of None -> True; Some invalid -> False)
-            && not (core-definition-contracts-closed [binding, conflict] Nil plain)
-            && body-type-authorized (context.bindings-members) observed
-          None -> False)
-  compatible-index :: List TotalFunction -> TotalCompatibility -> Bool
-  compatible-index functions context = case functions of
-    Nil -> True
-    Cons first rest -> case extend-total-compatibility first context of
-      Some next -> compatible-index rest next
-      None -> False
-  compare-with :: TotalFunction -> List TotalFunction -> Bool
-  compare-with first rest = case rest of
-    Nil -> True
-    Cons next more -> total-functions-compatible first next && compare-with first more
-  compare-pairs :: List TotalFunction -> Bool
-  compare-pairs functions = case functions of
-    Nil -> True
-    Cons first rest -> compare-with first rest && compare-pairs rest
-  compare-index-tail :: TotalFunction -> TotalFunction -> List TotalFunction -> Bool
-  compare-index-tail first second candidates = case candidates of
-    Nil -> True
-    Cons third more -> let test = [first, second, third] in
-      compatible-index test empty-total-compatibility == compare-pairs test
-        && compare-index-tail first second more
-  compare-index-middle :: TotalFunction -> List TotalFunction -> List TotalFunction -> Bool
-  compare-index-middle first all remaining = case remaining of
-    Nil -> True
-    Cons second rest -> compare-index-tail first second all && compare-index-middle first all rest
-  compare-index :: List TotalFunction -> List TotalFunction -> Bool
-  compare-index all remaining = case remaining of
-    Nil -> True
-    Cons first rest -> compare-index-middle first all all && compare-index all rest
-  compatibility-matrix :: TotalFunction -> TotalFunction -> Bool
-  compatibility-matrix graph changed =
-    let name = total-identity graph in
-    case (source-field-projection name "Wrapped" "Nat" [("Wrap", 0)],
-          source-field-projection name "Wrapped" "Nat" [("Wrap", 1)],
-          read-keyed-ordering name (JObj "less_slot" (JNum 0) (JObj "greater_slot" (JNum 1) JObjEnd)),
-          read-keyed-ordering name (JObj "less_slot" (JNum 1) (JObj "greater_slot" (JNum 0) JObjEnd)),
-          source-field-projection "otherview" "Wrapped" "Nat" [("Wrap", 0)]) of
-      (Some projection, Some otherfield, Some ordering, Some reversed, Some disjoint) ->
-        let cases = [graph, changed, projection, otherfield, ordering, reversed, disjoint] in
-        compare-index cases cases
-      other -> False
-  checks :: Nat -> TotalFunction -> TotalFunction -> List Bool
-  checks id function changed =
-    let original = mono (UFun nat (bounded (id + 10) 1 4)) in
-    let replacement = mono (UFun nat (bounded (id + 11) 5 7)) in
-    case (check-body-binding "width" "Main.width" "external" original function, check-body-binding "width" "Main.width" "external" replacement changed) of
-      (Some binding, Some next) ->
-        let local = UIndex nat (IRigid id "input" 0) in
-        let claimed = UIndexCall function (UArg local UEnd) in
-        let altered = UIndexCall changed (UArg local UEnd) in
-        [ test-proof id binding next
-        , hypothesis-bounds id binding next
-        , argument-identity id binding
-        , checked-context-authority id binding next
-        , compatibility-matrix function changed
-        , missing (check-body-binding "width" "Main.other" "external" original function)
-        , missing (check-body-binding "width" "Main.width" "external" original changed)
-        , missing (check-body-binding "width" "Main.width" "external" (mono (UFun int nat)) function)
-        , missing (check-body-binding "width" "Main.width" "external" (mono (UFun nat (UFun nat nat))) function)
-        , missing (check-body-binding "width" "Main.width" "constructor" original function)
-        , missing (check-body-binding "width" "Main.width" "value" original function)
-        , missing (check-body-binding "width" "Main.width" "intrinsic" original function)
-        , body-type-authorized [binding] claimed
-        , not (body-type-authorized [binding] altered)
-        , not (body-type-authorized Nil claimed)
-        , not (body-scheme-authorized Nil (qualified [Quant (id + 50) "carrier" (value-kind (URefine (id + 60) "value" nat (UCompare "==" (UIndex nat (IBound (id + 60) "value")) (UIndexCall function (UArg (UIndex nat (IInteger 7)) UEnd))))) False] Nil nat))
-        , not (body-scheme-authorized Nil (qualified Nil [Requirement "dictionary" (UApp (UCon "Witness" (KFun (value-kind nat) KType)) (UIndexCall function (UArg (UIndex nat (IInteger 7)) UEnd)))] nat))
-        , not (body-bindings-closed [binding, next])
-        , (case close-globals [GlobalBody (GlobalValue "other" "external" original) binding] of None -> True; other -> False)
-        , (case close-globals [GlobalBody (GlobalValue "width" "external" original) binding, GlobalValue "width" "external" original] of None -> True; other -> False)
-        , (case close-globals [GlobalValue "forged" "external" (mono (UFun nat (URequire (UArg (UCompare ">=" altered (UIndex nat (IInteger 5))) UEnd) nat))), GlobalBody (GlobalValue "width" "external" original) binding] of None -> True; other -> False)
-        ]
-      other -> [False]
-  verdict :: List Bool -> Int -> Int
-  verdict values next = case values of Nil -> 0; Cons True rest -> verdict rest (next + 1); Cons False rest -> next
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case (fs-read (path-from-string "bodies.json"), fs-read (path-from-string "changed.json"), fs-read (path-from-string "nonce.txt")) of
-    (Ok original, Ok replacement, Ok nonce) -> (case (read-function original, read-function replacement) of
-      (Some function, Some changed) -> verdict (checks (bytes-len nonce + 340282366920938463463374607431768211456) function changed) 1
-      other -> 91)
-    other -> 90
+    Some evidence ->
+      let definition = CoreDefinition sp "consumer" scheme Nil Nil Nil [CoreClause sp [CPVar sp nat id "input"] (CRefine sp desired evidence projected)] in
+      let globals = [GlobalValue "consumer" "value" scheme, GlobalBody (GlobalValue "width" "external" (binding-scheme binding)) binding] in
+      let changed-call = CForget sp nat (actual-call id changed) in
+      let replaced = CoreDefinition sp "consumer" scheme Nil Nil Nil [CoreClause sp [CPVar sp nat id "input"] (CRefine sp desired evidence changed-call)] in
+      checked-definition globals definition
+        && checked-definition globals (seal-definition-with-bodies [binding] (empty-store "body sealing") definition)
+        && not (checked-definition globals (seal-definition (empty-store "no body authority") definition))
+        && not (core-definition-closed definition)
+        && not (checked-definition [GlobalValue "consumer" "value" scheme, GlobalValue "width" "external" (binding-scheme binding)] definition)
+        && not (checked-definition [GlobalValue "consumer" "value" scheme, GlobalBody (GlobalValue "width" "external" (binding-scheme changed)) changed] replaced)
+        && not (checked-definition globals replaced)
+argument-identity: Nat -> BodyBinding -> Bool
+argument-identity id binding =
+  let other = id + 1 in let result = id + 30 in
+  let fn = binding-function binding in
+  let observed = UIndexCall fn (UArg (UIndex nat (IRigid id "input" 0)) UEnd) in
+  let exact = URefine result "out" nat (UCompare "==" (UIndex nat (IBound result "out")) observed) in
+  let gamma = with-body-bindings [binding] (make-proof-scope [(id, nat), (other, nat)] Nil) in
+  (case scoped-prove-refinement gamma Nil exact (CForget sp nat (actual-call id binding)) of Some evidence -> True; None -> False)
+    && (case scoped-prove-refinement gamma Nil exact (CForget sp nat (actual-call other binding)) of None -> True; other -> False)
+hypothesis-bounds: Nat -> BodyBinding -> BodyBinding -> Bool
+hypothesis-bounds id binding changed =
+  let offset = id + 1 in let output = id + 2 in let binder = id + 3 in
+  let observed = UIndexCall (binding-function binding) (UArg (UIndex nat (IRigid id "input" 0)) UEnd) in
+  let start = UIndex nat (IRigid offset "offset" 0) in
+  let actual = URefine binder "out" nat (UCompare ">=" (UIndex nat (IBound binder "out")) (UIndexMath "+" start observed)) in
+  let wanted = URefine (id + 4) "result" nat (UCompare ">=" (UIndex nat (IBound (id + 4) "result")) start) in
+  let too-strong = URefine (id + 4) "result" nat (UCompare ">=" (UIndex nat (IBound (id + 4) "result")) (UIndexMath "+" start (UIndex nat (IInteger 5)))) in
+  let scope = make-proof-scope [(id, nat), (offset, nat), (output, actual)] Nil in
+  let value = CForget sp nat (CLocal sp actual output "out" Nil) in
+  (case scoped-prove-refinement (with-body-bindings [binding] scope) Nil wanted value of Some evidence -> True; None -> False)
+    && (case scoped-prove-refinement (with-body-bindings [binding] scope) Nil too-strong value of None -> True; other -> False)
+    && (case scoped-prove-refinement scope Nil wanted value of None -> True; other -> False)
+    && (case scoped-prove-refinement (with-body-bindings [changed] scope) Nil wanted value of None -> True; other -> False)
+checked-context-authority: Nat -> BodyBinding -> BodyBinding -> Bool
+checked-context-authority id binding changed = case check-body-bindings [binding] of
+  None -> False
+  Some context ->
+    let observed = UIndexCall (binding-function binding) (UArg (UIndex nat (IRigid id "input" 0)) UEnd) in
+    let plain = CoreDefinition sp "plain" (mono nat) Nil Nil Nil [CoreClause sp Nil (CInt sp nat "0")] in
+    core-definition-checked-contracts-closed context Nil plain
+      && body-type-authorized (context.bindings-members) observed
+      && (case extend-body-bindings binding context of Some same -> list-length (same.bindings-members) == 1; None -> False)
+      && (case check-body-binding "alias" (binding-native binding) "external" (binding-scheme binding) (binding-function binding) of
+        Some alias -> (case extend-body-bindings alias context of Some more -> list-length (more.bindings-members) == 2; None -> False)
+        None -> False)
+      && (case check-body-binding "changed-alias" (binding-native changed) "external" (binding-scheme changed) (binding-function changed) of
+        Some conflict -> (case check-body-bindings [binding, conflict] of None -> True; Some invalid -> False)
+          && (case extend-body-bindings conflict context of None -> True; Some invalid -> False)
+          && not (core-definition-contracts-closed [binding, conflict] Nil plain)
+          && body-type-authorized (context.bindings-members) observed
+        None -> False)
+compatible-index: List TotalFunction -> TotalCompatibility -> Bool
+compatible-index functions context = case functions of
+  Nil -> True
+  Cons first rest -> case extend-total-compatibility first context of
+    Some next -> compatible-index rest next
+    None -> False
+compare-with: TotalFunction -> List TotalFunction -> Bool
+compare-with first rest = case rest of
+  Nil -> True
+  Cons next more -> total-functions-compatible first next && compare-with first more
+compare-pairs: List TotalFunction -> Bool
+compare-pairs functions = case functions of
+  Nil -> True
+  Cons first rest -> compare-with first rest && compare-pairs rest
+compare-index-tail: TotalFunction -> TotalFunction -> List TotalFunction -> Bool
+compare-index-tail first second candidates = case candidates of
+  Nil -> True
+  Cons third more -> let test = [first, second, third] in
+    compatible-index test empty-total-compatibility == compare-pairs test
+      && compare-index-tail first second more
+compare-index-middle: TotalFunction -> List TotalFunction -> List TotalFunction -> Bool
+compare-index-middle first all remaining = case remaining of
+  Nil -> True
+  Cons second rest -> compare-index-tail first second all && compare-index-middle first all rest
+compare-index: List TotalFunction -> List TotalFunction -> Bool
+compare-index all remaining = case remaining of
+  Nil -> True
+  Cons first rest -> compare-index-middle first all all && compare-index all rest
+compatibility-matrix: TotalFunction -> TotalFunction -> Bool
+compatibility-matrix graph changed =
+  let name = total-identity graph in
+  case (source-field-projection name "Wrapped" "Nat" [("Wrap", 0)],
+        source-field-projection name "Wrapped" "Nat" [("Wrap", 1)],
+        read-keyed-ordering name (JObj "less_slot" (JNum 0) (JObj "greater_slot" (JNum 1) JObjEnd)),
+        read-keyed-ordering name (JObj "less_slot" (JNum 1) (JObj "greater_slot" (JNum 0) JObjEnd)),
+        source-field-projection "otherview" "Wrapped" "Nat" [("Wrap", 0)]) of
+    (Some projection, Some otherfield, Some ordering, Some reversed, Some disjoint) ->
+      let cases = [graph, changed, projection, otherfield, ordering, reversed, disjoint] in
+      compare-index cases cases
+    other -> False
+checks: Nat -> TotalFunction -> TotalFunction -> List Bool
+checks id function changed =
+  let original = mono (UFun nat (bounded (id + 10) 1 4)) in
+  let replacement = mono (UFun nat (bounded (id + 11) 5 7)) in
+  case (check-body-binding "width" "Main.width" "external" original function, check-body-binding "width" "Main.width" "external" replacement changed) of
+    (Some binding, Some next) ->
+      let local = UIndex nat (IRigid id "input" 0) in
+      let claimed = UIndexCall function (UArg local UEnd) in
+      let altered = UIndexCall changed (UArg local UEnd) in
+      [ test-proof id binding next
+      , hypothesis-bounds id binding next
+      , argument-identity id binding
+      , checked-context-authority id binding next
+      , compatibility-matrix function changed
+      , missing (check-body-binding "width" "Main.other" "external" original function)
+      , missing (check-body-binding "width" "Main.width" "external" original changed)
+      , missing (check-body-binding "width" "Main.width" "external" (mono (UFun int nat)) function)
+      , missing (check-body-binding "width" "Main.width" "external" (mono (UFun nat (UFun nat nat))) function)
+      , missing (check-body-binding "width" "Main.width" "constructor" original function)
+      , missing (check-body-binding "width" "Main.width" "value" original function)
+      , missing (check-body-binding "width" "Main.width" "intrinsic" original function)
+      , body-type-authorized [binding] claimed
+      , not (body-type-authorized [binding] altered)
+      , not (body-type-authorized Nil claimed)
+      , not (body-scheme-authorized Nil (qualified [Quant (id + 50) "carrier" (value-kind (URefine (id + 60) "value" nat (UCompare "==" (UIndex nat (IBound (id + 60) "value")) (UIndexCall function (UArg (UIndex nat (IInteger 7)) UEnd))))) False] Nil nat))
+      , not (body-scheme-authorized Nil (qualified Nil [Requirement "dictionary" (UApp (UCon "Witness" (KFun (value-kind nat) KType)) (UIndexCall function (UArg (UIndex nat (IInteger 7)) UEnd)))] nat))
+      , not (body-bindings-closed [binding, next])
+      , (case close-globals [GlobalBody (GlobalValue "other" "external" original) binding] of None -> True; other -> False)
+      , (case close-globals [GlobalBody (GlobalValue "width" "external" original) binding, GlobalValue "width" "external" original] of None -> True; other -> False)
+      , (case close-globals [GlobalValue "forged" "external" (mono (UFun nat (URequire (UArg (UCompare ">=" altered (UIndex nat (IInteger 5))) UEnd) nat))), GlobalBody (GlobalValue "width" "external" original) binding] of None -> True; other -> False)
+      ]
+    other -> [False]
+verdict: List Bool -> Int -> Int
+verdict values next = case values of Nil -> 0; Cons True rest -> verdict rest (next + 1); Cons False rest -> next
+main: [IO r] Int
+main unit = with (io = newIO ()) in case (fs-read (path-from-string "bodies.json"), fs-read (path-from-string "changed.json"), fs-read (path-from-string "nonce.txt")) of
+  (Ok original, Ok replacement, Ok nonce) -> (case (read-function original, read-function replacement) of
+    (Some function, Some changed) -> verdict (checks (bytes-len nonce + 340282366920938463463374607431768211456) function changed) 1
+    other -> 91)
+  other -> 90

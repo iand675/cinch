@@ -1,0 +1,1644 @@
+
+import cinch/runtime-ir/cache
+import cinch/runtime-ir/discovery
+import cinch/body-contract (ForeignParameter, RuntimePrimVariant, InlinePrimitive)
+import cinch/total (TotalFunction)
+import cinch/object (RuntimeUnit, object-lent-fns, object-lent-methods, object-non-escape-fns)
+import cinch/borrow (ImportedBorrows, empty-imported-borrows)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CErasedApply, CForget, CInt, CLambda, CLet, CLocal, CPAs, CPConstructor, CPDone, CPField, CPProof, CPString, CPTuple, CPVar, CPWild, CProofComb, CProofRef, CProofRefl, CProofTodo, CRecursiveFunctions, CRecursiveValues, CString, CSymbol, CTuple, CUnit, CUse, CoreConstructor, CoreData, CorePattern, CoreTerm, NicheCtor, NicheNanF64, NicheNullary, NichePacked, NichePayload, NichePtr, NicheShifted, OrdinarySlot, PackedField, ProductSlot, RecordSlot, UnboxedData, UniformData, UnpackedRecord, ValueData, core-constructor-fields, core-data-layout, core-type, runtime-term-children)
+import cinch/core/ops (CoreClause, CoreDefinition, unique)
+import cinch/core/grind/simplex (erased-pattern)
+import cinch/foreign
+import cinch/source-emission
+import cinch/runtime-abi (runtime-header-format, runtime-header-fresh-rc)
+import cinch/builtin (mvar-arity, fast-bytes-intrinsic, platform-intrinsic)
+import cinch/index
+import cinch/nominal (global-data-core-none, global-data-core-some)
+import cinch/instance
+import cinch/type/syntax (KType, UApp, UCon, UType, mapped)
+import cinch/type/subst (foreign-pointer)
+import cinch/type (Scheme, scheme-body, scheme-params, scheme-requirements, shared-pattern-carrier)
+import cinch/report
+import algebra/semigroup
+import text/show (nat-to-string, int-to-string)
+import data/string (string-to-bytes)
+import data/bytes (bytes-len, bytes-get)
+import text/lex (Span)
+import data/array
+import cinch/ownership (term-uses-id, terms-use-id)
+import cinch/document
+import cinch/target (isa-capability-bit)
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import cinch/runtime-ir/plan (BindingIndex, CallableBindings, ForeignBindings, NoInline, ProgramInfo, RuntimeContext, Writer, active-niche-layout, arg-word-classes, argument-words, arguments, arity, base, call, cat, class-bindings, constructor, data-declaration, decision-word-type, dictionary-name, display-global-name, empty-queue, entry, ev-in-ev-function, ev-label-key, ev-string-hash, foreign-type-equal, fresh, head, insn-parts, insn2, insn3, insn4, insn5, insn6, join, line, line-label, local, named, program-arch, program-wasm32, refuse, row-guarded, runtime-source-call, runtime-source-set-trace, runtime-source-word-call, scheme-supported, source-scheme-classes, symbol, type-arg-list, uniform-owner, val-class-align, val-class-size, value-llvm, value-llvms, wide-type, word-class, word-type, worker-definition, writer-program)
+import cinch/runtime-ir/llvm (all-i64-llvms, builtin-classes, class-vector, constant-word, constructor-context, count-line-class-obj, count-op, data-descriptor, description-escaped, description-field, descriptor-symbol, external-shape, gep-i64-slot, is-single-ctor-data, load-word, machine-integer-builtin, nat-arithmetic-builtin, nat-runtime-extern, niche-pow2, niche-word-literal, program-callable-bindings, regular-constructor, request-data, runtime-source-count, same-classes, shape-description, store-fields, string-bytes, term-uses, typed-words, val-code, with-descriptor, word-codes)
+
+export ImportedBinary, ImportedConstant, ImportedLocal, ImportedNot, ImportedOperations, SwitchJoin, alloc-last-type, alloc-unbox-handle, alternatives-llvm, any-borrowed-local, any-wide-term, apply-one, apply-word-batch, apply-words, arena-err-helper, arena-helper-symbol, arena-ok-helper, array-argument-classes, array-head-class, bool-at-slot, borrowed-local-word, builtin-arguments, builtin-borrow-mask, builtin-known, builtin-result-class, builtin-result-llvm, builtin-saved-tys, call-spine, case-scrutinee-only, clause-pattern-irrefutable, collect-string-arms, collect-tag-groups, compare-typed, compare-word, constructor-call-context, count-line, count-line-class, deferred-constructor, deferred-let, deferred-value, drop-bools, drop-if, drop-locals, drop-terms, emit-bubble-walk, emit-niche-encode, emit-niche-pack, emit-yield-guard, erased-constructor-call, ev-label-hash, external-prim-isa-mask, extract-option-alts, fast-bytes-builtin, field-words, flat-field-types, foreign-abi-coherent, foreign-argument-types, foreign-c-parameter-types-for, foreign-c-result, foreign-c-type-for, foreign-marshal, foreign-marshal-one, foreign-null-message, foreign-symbol-plans, free-reuse-token, fval-field-ids, given-borrow-drops, imported-total-body, in-loop-locals, inline-abi-agrees, inline-arithmetic, inline-body-shape, inline-fused-num-cmp, inline-immediates-width-cond, inline-int-divrem, inline-known-binary-op, inline-known-unary, inline-known-unary-op, inline-linear, inline-nat-divrem, inline-nat-sub, inline-operation, inline-ordering, inline-runtime, inline-sort, inline-sorts, inline-string-cmp, is-bare-value-local, is-immortal-borrow-arg, is-int-const, is-local-id, is-string-type, isa-mask-covers, knot-local, knot-pointer, knot-read, local-isa-scope, lookup-hints, matching-reuse-ctor, mvar-argument-classes, mvar-monomorphic, name-listed, nat-to-hex, native-classes, pad-word-args, primitive-immediate-arguments, program-imported-borrows, reader-run-action, reader-unbox, request-layout, request-tuple-shape, reset-partition-fields, resolve-array-op, resolve-foreign-target, runtime-source-let, single-direct-move-slot, split-atomic-args, stamp-reuse-header, store-reuse-words, switch-join, symbol-for-dictionary, tag-group-switch-entries, take-bools, take-terms, term-fields, term-types, typed-arguments, typed-call, typed-values, unwrap-let-var, val-refusal, wide-refusal
+
+program-imported-borrows: ProgramInfo -> ImportedBorrows
+program-imported-borrows info = case info.object of
+  Some provider -> ImportedBorrows (object-lent-fns provider) (object-lent-methods provider) (object-non-escape-fns provider)
+  None -> empty-imported-borrows
+in-loop-locals: List Local -> Bool
+in-loop-locals locals = case locals of
+  [] -> False
+  LoopMarker : rest -> True
+  other : rest -> in-loop-locals rest
+foreign-symbol-plans: String -> ProgramInfo -> List ForeignPlan
+foreign-symbol-plans symbol info = case info of
+  ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted source-request -> case hash-map-lookup symbol symbols of
+    Some plans -> plans
+    None -> []
+lookup-hints: String -> HashMap String FunctionHints -> FunctionHints
+lookup-hints name hints = case hash-map-lookup name hints of Some attributes -> attributes; None -> FunctionHints "" False None False
+nat-hex-digit: Nat -> String
+nat-hex-digit d = case d of
+  0 -> "0"; 1 -> "1"; 2 -> "2"; 3 -> "3"; 4 -> "4"; 5 -> "5"; 6 -> "6"; 7 -> "7"
+  8 -> "8"; 9 -> "9"; 10 -> "a"; 11 -> "b"; 12 -> "c"; 13 -> "d"; 14 -> "e"; _ -> "f"
+nat-to-hex: Nat -> String
+nat-to-hex n =
+  if n < 16 then nat-hex-digit n
+  else cat [nat-to-hex (n / 16), nat-hex-digit (n % 16)]
+external-prim-isa-mask: String -> String -> Nat
+external-prim-isa-mask arch sym =
+  if arch == "aarch64" || arch == "arm64" then
+    if sym == "Prim.Wide.aes-enc-round" || sym == "Prim.Wide.aes-enc-last"
+        || sym == "Prim.Wide.aes-dec-round" || sym == "Prim.Wide.aes-dec-last"
+        || sym == "Prim.Wide.cpu-has-aes"
+        || sym == "Prim.Wide.wide-vaes4x-round-hw" || sym == "Prim.Wide.wide-vpclmul4x-hw" then
+      isa-capability-bit arch "ArmAes"
+    else if sym == "Prim.Wide.clmul-u64" || sym == "Prim.Wide.clmul-u64-hi" || sym == "Prim.Wide.clmul-u64-lo-hi"
+        || sym == "Prim.Wide.cpu-has-clmul" then isa-capability-bit arch "ArmPmull"
+    else if sym == "Prim.Wide.sha256-h-u128" || sym == "Prim.Wide.sha256-h2-u128"
+        || sym == "Prim.Wide.sha256-su0-u128" || sym == "Prim.Wide.sha256-su1-u128"
+        || sym == "Prim.Wide.cpu-has-sha2" then isa-capability-bit arch "ArmSha2"
+    else if sym == "Prim.Wide.simd-eor3-u128" || sym == "Prim.Wide.simd-xar-u64x2"
+        || sym == "Prim.Wide.cpu-has-sha3" then isa-capability-bit arch "ArmSha3"
+    else if sym == "Prim.Wide.sha512-h-u128" || sym == "Prim.Wide.sha512-h2-u128"
+        || sym == "Prim.Wide.sha512-su0-u128" || sym == "Prim.Wide.sha512-su1-u128"
+        || sym == "Prim.Wide.cpu-has-sha512" then isa-capability-bit arch "ArmSha512"
+    else if sym == "Prim.Wide.cpu-has-sve" then isa-capability-bit arch "ArmSve"
+    else if sym == "Prim.Wide.cpu-has-sve2" then isa-capability-bit arch "ArmSve2"
+    else if sym == "Prim.Wide.cpu-has-sme" then isa-capability-bit arch "ArmSme"
+    else if sym == "Prim.Wide.cpu-has-sme2" then isa-capability-bit arch "ArmSme2"
+    else if sym == "Prim.Wide.cpu-has-sme-fa64" then isa-capability-bit arch "ArmSmeFa64"
+    else if sym == "Prim.Atomic.atomic-cas-acqrel-i64" || sym == "Prim.Atomic.atomic-cas-seqcst-i64"
+        || sym == "Prim.Atomic.atomic-fetch-add-acqrel-i64" || sym == "Prim.Atomic.atomic-fetch-add-relaxed-i64"
+        || sym == "Prim.Atomic.atomic-swap-acqrel-i64" then isa-capability-bit arch "ArmLse"
+    else 0
+  else if arch == "x86_64" || arch == "amd64" then
+    if sym == "Prim.Wide.aes-enc-round" || sym == "Prim.Wide.aes-enc-last"
+        || sym == "Prim.Wide.aes-dec-round" || sym == "Prim.Wide.aes-dec-last"
+        || sym == "Prim.Wide.cpu-has-aes" then isa-capability-bit arch "AesNi"
+    else if sym == "Prim.Wide.clmul-u64" || sym == "Prim.Wide.clmul-u64-hi" || sym == "Prim.Wide.clmul-u64-lo-hi"
+        || sym == "Prim.Wide.cpu-has-clmul" then isa-capability-bit arch "Clmul"
+    else if sym == "Prim.Wide.cpu-has-avx2" then isa-capability-bit arch "Avx2"
+    else if sym == "Prim.Wide.cpu-has-avx512" then isa-capability-bit arch "Avx512F"
+    else if sym == "Prim.Wide.cpu-has-vaes" then isa-capability-bit arch "Vaes"
+    else if sym == "Prim.Wide.simd-eor3-u128" then
+      isa-capability-bit arch "Avx512F" + isa-capability-bit arch "Avx512Vl"
+    else if sym == "Prim.Wide.cpu-has-vpclmul" then isa-capability-bit arch "Vpclmulqdq"
+    else if sym == "Prim.Wide.sha256-rnds2-u128" || sym == "Prim.Wide.cpu-has-shani" then
+      isa-capability-bit arch "ShaNi"
+    else 0
+  else 0
+val-refusal: String
+val-refusal = "unboxed value type cannot occupy a uniform-word runtime container (wrap in Box)"
+wide-refusal: String
+wide-refusal = "a wide scalar (I128 or U128) cannot occupy a word position; its class is Wide"
+native-classes: List Nat -> String
+native-classes classes = case classes of
+  [] -> ""
+  code : rest -> cat [if code == 0 then "R" else if code == 1 then "O" else if code == 2 then "T" else if code == 3 then "W" else cat ["V", nat-to-string (val-class-size code), "a", nat-to-string (val-class-align code), "_"], native-classes rest]
+is-odd-const: String -> Bool
+is-odd-const value =
+  if not (constant-word value) then False
+  else
+    let bs = string-to-bytes value in
+    let n = bytes-len bs in
+    if n == 0 then False
+    else
+      let last = bytes-get bs (n - 1) in
+      last == 49 || last == 51 || last == 53 || last == 55 || last == 57
+count-line-class: Option Nat -> Bool -> Bool -> String -> Writer -> Writer
+count-line-class class duplicate local value writer = count-line-class-obj class False duplicate local value writer
+count-line: Bool -> String -> Writer -> Writer
+count-line duplicate value w = count-line-class None duplicate False value w
+drop-locals: List Local -> Writer -> Writer
+drop-locals locals w = case locals of
+  [] -> w
+  (Local id ty value) : rest -> count-op False ty value (drop-locals rest w)
+  (MovedLocal id ty value) : rest -> drop-locals rest w
+  (Discard ty value) : rest -> count-op False ty value (drop-locals rest w)
+  (Borrowed id ty value) : rest -> runtime-source-count False False False None value (drop-locals rest w)
+  (KnotLocal id region ty value) : rest -> runtime-source-count False False False None value (drop-locals rest w)
+  (GivenLocal name ty value) : rest -> runtime-source-count False False False None value (drop-locals rest w)
+  (KnownSelf symbol name classes context) : rest -> drop-locals rest w
+  (DeferredConstructor id ty name actuals args) : rest -> drop-locals rest w
+  (SelfValue owner slot ty word) : rest -> drop-locals rest w
+  LoopMarker : rest -> drop-locals rest w
+  (IsaScope mask is-hw) : rest -> drop-locals rest w
+  (EvScope bubble) : rest -> drop-locals rest w
+  (EvFunction ret-ty fn-roots) : rest -> drop-locals rest w
+  (StackCell id ty ptr-reg) : rest -> drop-locals rest w
+  (KnownWorker id name caps param-tys ret-ty) : rest -> drop-locals rest w
+local-isa-scope: List Local -> Option (Nat, Bool)
+local-isa-scope locals = case locals of
+  [] -> None
+  (IsaScope mask is-hw) : rest -> Some (mask, is-hw)
+  other : rest -> local-isa-scope rest
+term-types: List CoreTerm -> List UType
+term-types terms = case terms of [] -> []; term : rest -> (core-type term) : (term-types rest)
+request-layout: Span -> List CoreTerm -> Writer -> (Writer, Nat)
+request-layout sp fields w = case class-vector (w.context) (term-types fields) of
+  None -> (refuse w sp "tuple fields need checked runtime representations", 0)
+  Some classes -> request-tuple-shape sp classes w
+request-tuple-shape: Span -> List Nat -> Writer -> (Writer, Nat)
+request-tuple-shape sp classes w = let words = word-codes classes in
+  if not (val-code classes) && list-length words > 16 then (refuse w sp "tuple layout needs an extended runtime descriptor", 0)
+  else (w, shape-description 1 0 words)
+-- `b.Dec` is Yes (tag 0) or No (tag 1), with no fields.
+borrowed-local-word: List Local -> CoreTerm -> Option String
+borrowed-local-word locals term = case term of
+  CForget sp ty inner -> borrowed-local-word locals inner
+  CCast sp ty inner -> borrowed-local-word locals inner
+  CLocal sp ty id name [] -> (case local id locals of Some (decl, word) -> Some word; None -> None)
+  other -> None
+unwrap-let-var: CoreTerm -> Option Nat
+unwrap-let-var term = case term of
+  CLocal sp ty id name [] -> Some id
+  CForget sp ty inner -> unwrap-let-var inner
+  CCast sp ty inner -> unwrap-let-var inner
+  other -> None
+
+single-direct-move-slot: Nat -> List CoreTerm -> Nat -> Option Nat
+single-direct-move-slot needle args idx = case args of
+  [] -> None
+  a : rest -> case unwrap-let-var a of
+    Some lid | lid == needle -> if terms-use-id needle rest then None else Some idx
+    other -> if term-uses-id needle a then None else single-direct-move-slot needle rest (idx + 1)
+
+bool-at-slot: Nat -> List Bool -> Bool
+bool-at-slot idx mask = case mask of
+  [] -> False
+  b : rest -> if idx == 0 then b else bool-at-slot (idx - 1) rest
+
+-- | Last-use move of an owned `let`-bound local directly into an owned
+-- argument slot of a direct function call (0 dup, 0 drop, preserving
+-- rc == 1 uniqueness across the call boundary).
+ev-label-hash: UType -> String
+ev-label-hash label = ev-string-hash (ev-label-key label)
+drop-ev-roots: List (UType, String) -> Writer -> Writer
+drop-ev-roots pairs w = case pairs of
+  [] -> w
+  (ty, value) : rest -> count-op False ty value (drop-ev-roots rest w)
+ev-zero-word: String -> String
+ev-zero-word llvm-ty =
+  if llvm-ty == "double" || llvm-ty == "float" then "0.0"
+  else if llvm-ty == "ptr" then "null"
+  else if llvm-ty == "{ i64, i64 }" then "zeroinitializer"
+  else "0"
+emit-bubble-walk: List Local -> Writer -> Writer
+emit-bubble-walk locals w = case locals of
+  [] -> line w "  ret i64 0"
+  (Local id ty value) : rest -> emit-bubble-walk rest (count-op False ty value w)
+  (Discard ty value) : rest -> emit-bubble-walk rest (count-op False ty value w)
+  (EvScope bubble-lbl) : rest -> insn2 w "  br label %" bubble-lbl
+  (EvFunction ret-llvm fn-roots) : rest ->
+    if ret-llvm == "void" then line (drop-ev-roots fn-roots w) "  ret void"
+    else insn4 (drop-ev-roots fn-roots w) "  ret " ret-llvm " " (ev-zero-word ret-llvm)
+  other : rest -> emit-bubble-walk rest w
+emit-yield-guard: List Local -> UType -> String -> Writer -> (Writer, String)
+emit-yield-guard locals ty res w =
+  let (w1, flag) = fresh w "%evy" in
+  let (w2, cmp) = fresh w1 "%evyc" in
+  let (w3, bubble-l) = fresh w2 "evbubble" in
+  let (w4, ok-l) = fresh w3 "evok" in
+  let w5 = (line-label (insn-parts (insn5 (insn3 w4 "  " flag " = call i64 @cinch_ev_is_yielding()") "  " cmp " = icmp ne i64 " flag ", 0") ["  br i1 ", cmp, ", label %", bubble-l, ", label %", ok-l, ", !prof !7"]) bubble-l) in
+  let w6 = emit-bubble-walk locals (count-op False ty res w5) in
+  (line-label w6 ok-l, res)
+
+reader-unbox: UType -> String -> Writer -> (Writer, String)
+reader-unbox payload-ty cap-word w =
+  let (w1, ptr) = fresh w "%rdp" in
+  case load-word (insn5 w1 "  " ptr " = inttoptr i64 " cap-word " to ptr") ptr "0" of
+    (w2, val) -> (count-line False cap-word (count-op True payload-ty val w2), val)
+
+reader-run-action: List Local -> UType -> String -> String -> Writer -> (Writer, String)
+reader-run-action locals res-ty act-word cap-word w =
+  case apply-one w act-word cap-word of
+    (w1, thunk) -> case apply-one w1 thunk "0" of
+      (w2, res) ->
+        if ev-in-ev-function locals then emit-yield-guard locals res-ty res w2
+        else (w2, res)
+
+arena-ok-helper: Nat -> String
+arena-ok-helper code = if code == 0 then "ok-0" else if code == 2 then "ok-2" else "ok-1"
+arena-err-helper: Nat -> String
+arena-err-helper code = if code == 0 then "err-0" else if code == 2 then "err-2" else "err-1"
+arena-helper-symbol: String -> String
+arena-helper-symbol key = cat ["cinch.arena.", key]
+
+alloc-last-type: List UType -> Option UType
+alloc-last-type ts = case ts of
+  [] -> None
+  [t] -> Some t
+  _ : rest -> alloc-last-type rest
+
+alloc-unbox-handle: Writer -> String -> (Writer, String)
+alloc-unbox-handle w alloc-w =
+  let (w1, ptr) = fresh w "%alp" in
+  case load-word (insn5 w1 "  " ptr " = inttoptr i64 " alloc-w " to ptr") ptr "0" of
+    (w2, h-w) -> (count-line False alloc-w w2, h-w)
+
+erased-constructor-call: CoreTerm -> List CoreTerm -> Option (String, List UType, List CoreTerm)
+erased-constructor-call term args = case term of
+  CUse sp ty name role actuals -> if role == "constructor" then Some (name, actuals, args) else None
+  CApply sp ty f x -> erased-constructor-call f (x : args)
+  CApplyEff sp ty row f x -> erased-constructor-call f (x : args)
+  CErasedApply sp ty row f witness -> erased-constructor-call f args
+  other -> None
+apply-one: Writer -> String -> String -> (Writer, String)
+apply-one w function value =
+  let (one, argv) = fresh w "%ptr" in
+  let (two, result) = fresh one "%v" in
+  let stored = insn4 (insn3 two "  " argv " = alloca i64") "  store i64 " value ", ptr " argv in
+  (insn-parts stored ["  ", result, " = call i64 @__apply(i64 ", function, ", i64 1, ptr ", argv, ")"], result)
+-- A proof lambda is a delayed zero-argument closure. Its body starts only
+-- at the checked erased application, never when the closure is created.
+any-wide-term: RuntimeContext -> List CoreTerm -> Bool
+any-wide-term context terms = case terms of
+  [] -> False
+  first : rest -> wide-type context (core-type first) || any-wide-term context rest
+apply-word-batch: Writer -> String -> List String -> (Writer, String)
+apply-word-batch w function values = case values of
+  [] -> (w, function)
+  [single] -> apply-one w function single
+  other ->
+    let count = list-length values in
+    let (w1, argv) = fresh w "%argv" in
+    let w2 = insn5 w1 "  " argv " = alloca [" (nat-to-string count) " x i64], align 8" in
+    let w3 = store-fields w2 argv 0 values in
+    let (w4, result) = fresh w3 "%v" in
+    (insn-parts w4 ["  ", result, " = call i64 @__apply(i64 ", function, ", i64 ", nat-to-string count, ", ptr ", argv, ")"], result)
+is-plain-local: Nat -> List Local -> Bool
+is-plain-local id locals = case locals of
+  [] -> False
+  (Local key _ _) : rest -> if key == id then True else is-plain-local id rest
+  (Borrowed key _ _) : rest -> if key == id then True else is-plain-local id rest
+  other : rest -> is-plain-local id rest
+apply-atomic-arg: List Local -> CoreTerm -> Bool
+apply-atomic-arg locals term = case term of
+  CLocal _ _ id _ [] -> is-plain-local id locals
+  CInt _ _ _ -> True
+  CChar _ _ _ -> True
+  CUnit _ _ -> True
+  CString _ _ _ -> True
+  CSymbol _ _ _ -> True
+  other -> False
+split-atomic-args: List Local -> List CoreTerm -> (List CoreTerm, List CoreTerm)
+split-atomic-args locals terms = case terms of
+  [] -> ([], [])
+  first : rest ->
+    if apply-atomic-arg locals first then
+      case split-atomic-args locals rest of (taken, after) -> (first : taken, after)
+    else ([], terms)
+take-terms: Nat -> List CoreTerm -> List CoreTerm
+take-terms count terms = if count == 0 then [] else case terms of [] -> []; first : rest -> first : (take-terms (count - 1) rest)
+drop-terms: Nat -> List CoreTerm -> List CoreTerm
+drop-terms count terms = if count == 0 then terms else case terms of [] -> []; first : rest -> drop-terms (count - 1) rest
+constructor-scheme-context: CoreConstructor -> List Nat -> Writer -> Option RuntimeContext
+constructor-scheme-context c classes w = case class-bindings (scheme-params (c.constructor-scheme)) classes of
+  None -> None
+  Some bounds -> Some (RuntimeContext (writer-program w) bounds [] empty-queue NoInline)
+constructor-call-context: CoreData -> CoreConstructor -> List Nat -> Writer -> Option RuntimeContext
+constructor-call-context d c classes w = if regular-constructor d c then constructor-context d classes w else constructor-scheme-context c classes w
+-- Array workers specialize on checked element classes; packed constructors
+-- carry their fixed format in their canonical operation identity.
+array-head-class: List Nat -> Nat
+array-head-class classes = case classes of first : rest -> first; [] -> 0
+array-argument-classes: Nat -> List Nat -> List Nat
+array-argument-classes operation classes = let element = array-head-class classes in
+  if operation == 0 then [1] else if operation == 1 then [2, element]
+  else if operation == 3 || operation == 16 then [1, 2]
+  else if operation == 4 then [1, 2, element]
+  else if operation == 5 then [1, 2, 2]
+  else if operation == 6 || operation == 7 || operation == 10 || operation == 13 then [1, 1]
+  else if operation == 11 then [1, 1, element]
+  else if operation == 20 then [0]
+  else if operation == 22 || operation == 24 || operation == 27 then [1, 0]
+  else if operation == 23 then [1, 0, element]
+  else if operation == 25 || operation == 29 then [1, 0, 1, 0, 0]
+  else if operation == 26 then [1, 0, 0]
+  else if operation == 28 then [1, 0, 0, 0]
+  else if operation >= 30 && operation <= 33 then [2, 1]
+  else if operation == 34 || operation == 35 || operation == 38 then [1, 1, 0]
+  else if operation == 36 || operation == 37 || operation == 42 then [1, 0]
+  else if operation == 39 then [1, 1]
+  else if operation == 40 then [1, 2, 2, 0]
+  else if operation == 41 || operation == 48 then [1, 0, 0]
+  else if operation == 43 then [1, 2]
+  else if operation == 44 then [1, 2, 2, 2, 1, 0, 0, 2]
+  else if operation == 45 then [1, 1, 1, 1, 0]
+  else if operation == 46 then [0]
+  else if operation == 47 then [1, 2, 2, 2, 2]
+  else if operation == 49 then [1, 0, 0, 0]
+  else if operation == 50 then [2, 1]
+  else if (operation >= 51 && operation <= 55) || operation == 67 then [1, 1]
+  else if operation == 56 || operation == 57 || operation == 70 then [1, 1, 1]
+  else if operation == 58 || operation == 59 then [1, 0, 1]
+  else if operation >= 60 && operation <= 62 then [1, 0]
+  else if operation == 63 || operation == 68 || operation == 69 || operation == 74 || operation == 98 then [1, 1, 0]
+  else if operation == 64 then [1, 2, 2, 1, 2, 2, 2, 0]
+  else if operation == 65 then [1, 2, 2, 0]
+  else if operation == 66 then [1, 0, 0]
+  else if operation == 71 then [1, 1, 1, 0]
+  else if operation == 72 then [1, 2]
+  else if operation == 73 || operation == 102 then [1, 2, 2, 2, 1, 0, 2]
+  else if operation == 75 then [1, 2, 2, 2]
+  else if operation == 76 then [1, 2, 2, 2, 2, 2]
+  else if (operation >= 77 && operation <= 80) || operation == 86 || operation == 87 || operation == 95 then [0]
+  else if operation == 81 then [0, 1]
+  else if operation >= 82 && operation <= 85 then [0, 0]
+  else if operation == 88 then [0, 0, 0, 2, 0]
+  else if operation == 89 || operation == 90 then [0, 0, 2, 0]
+  else if operation == 91 then [0, 0, 2, 2]
+  else if operation == 92 then [0, 0, 2, 2, 2, 1, 0, 0, 2, 2]
+  else if operation == 93 then [0, 0, 2, 2, 2, 1, 0, 2]
+  else if operation == 94 then [0, 0, 0, 0, 0, 2, 2, 0]
+  else if operation == 96 || operation == 97 then [2, 0]
+  else if operation == 99 then [1, 0]
+  else if operation == 100 then [1, 2, 2]
+  else if operation == 101 then [2, 1, 1, 0]
+  else if operation == 103 then [1]
+  else if operation == 104 then [1, 2]
+  else if operation == 105 then [1, 2, element]
+  else if operation == 106 then [1] else [1]
+resolve-param-term: List CorePattern -> List CoreTerm -> CoreTerm -> Option CoreTerm
+resolve-param-term patterns args term = case term of
+  CLocal sp ty id name actuals -> lookup-param-term patterns args id
+  CInt sp ty digits -> Some term
+  other -> None
+lookup-param-term: List CorePattern -> List CoreTerm -> Nat -> Option CoreTerm
+lookup-param-term patterns args wanted = case (patterns, args) of
+  ((CPVar sp ty id name) : rest, val : more) -> if id == wanted then Some val else lookup-param-term rest more wanted
+  other -> None
+resolve-param-terms: List CorePattern -> List CoreTerm -> List CoreTerm -> Option (List CoreTerm)
+resolve-param-terms patterns args items = case items of
+  [] -> Some []
+  first : rest -> case resolve-param-term patterns args first of
+    None -> None
+    Some mapped -> case resolve-param-terms patterns args rest of
+      None -> None
+      Some tail -> Some (mapped : tail)
+resolve-array-op: Writer -> Nat -> CoreTerm -> Option (String, List CoreTerm)
+resolve-array-op w depth term = case call-spine term [] of
+  None -> None
+  Some (name, actuals, args) ->
+    if name == "cinch.runtime.arrayZipBinopF32" || name == "cinch.runtime.arrayZipBinopI32" || name == "cinch.runtime.arrayReduceF32" || name == "cinch.runtime.arrayReduceI32" then Some (name, args)
+    else if depth == 0 then None
+    else case worker-definition name w of
+      None -> None
+      Some d -> case inline-body-shape d of
+        None -> None
+        Some (patterns, body) -> if list-length args /= list-length patterns then None else case resolve-array-op w (depth - 1) body of
+          None -> None
+          Some (inner-name, inner-args) -> case resolve-param-terms patterns args inner-args of
+            None -> None
+            Some mapped -> Some (inner-name, mapped)
+option-alt-some: CorePattern -> Option Nat
+option-alt-some pat = case pat of
+  CPConstructor sp ty name actuals owner (CPField fsp (CPVar vsp vty id vname) (CPDone dsp)) ->
+    if name == global-data-core-some then Some id else None
+  other -> None
+option-alt-none: CorePattern -> Bool
+option-alt-none pat = case pat of
+  CPConstructor sp ty name actuals owner (CPDone dsp) -> name == global-data-core-none
+  other -> False
+extract-option-alts: CoreTerm -> Option (Nat, CoreTerm, CoreTerm)
+extract-option-alts alts = case alts of
+  CAlternative sp1 p1 b1 (CAlternative sp2 p2 b2 (CAlternativesEnd sp3)) ->
+    (case option-alt-some p1 of
+      Some id -> if option-alt-none p2 then Some (id, b1, b2) else None
+      None -> case option-alt-some p2 of
+        Some id -> if option-alt-none p1 then Some (id, b2, b1) else None
+        None -> None)
+  other -> None
+is-int-const: CoreTerm -> String -> Bool
+is-int-const term expected = case term of
+  CInt sp ty digits -> digits == expected
+  other -> False
+is-local-id: CoreTerm -> Nat -> Bool
+is-local-id term wanted = case term of
+  CLocal sp ty id name actuals -> id == wanted
+  other -> False
+mvar-argument-classes: Nat -> Nat -> List Nat
+mvar-argument-classes operation element =
+  if operation == 20 || operation == 30 || operation == 31 || operation == 42 then [0]
+  else if operation == 21 then [1, 0]
+  else if (operation >= 22 && operation <= 28) || operation == 43 then [1, 0, 0]
+  else if operation == 29 then [1, 0, 0, 0, 0]
+  else if operation == 37 then [1, 1]
+  else if operation == 38 then [1, 1, element]
+  else if operation >= 39 && operation <= 41 then [1, 0, 1]
+  else if operation == 0 || operation == 14 then [element]
+  else if operation == 1 then [0]
+  else if mvar-arity operation == 2 then [1, element]
+  else [1]
+
+mvar-monomorphic: Nat -> Bool
+mvar-monomorphic operation = (operation >= 20 && operation <= 30) || operation >= 42
+
+-- | Evaluate a checked MVar/RwLock/Atomic/Channel/Select call in ordinary argument order and refuse unsupported wide storage.
+builtin-known: String -> Bool
+builtin-known name = machine-integer-builtin name || fast-bytes-builtin name || nat-arithmetic-builtin name || name == "b.newIO" || name == "b.ioWrite" || name == "b.ioRead" || name == "b.ioSleep" || name == "b.pollCancel" || name == "cinch.runtime.bytesNew" || name == "cinch.runtime.bytesLen" || name == "cinch.runtime.bytesGet" || name == "cinch.runtime.utf8Validate" || name == "cinch.runtime.utf8CountChars" || name == "cinch.runtime.textF64FromDecimal" || name == "cinch.runtime.textF64ToDecimal" || name == "cinch.runtime.slotsFoldNat" || name == "cinch.runtime.natFromI64" || name == "cinch.runtime.natToI64" || (case platform-intrinsic name of Some plan -> True; None -> False)
+-- | Recognize only the closed scalar registry.
+fast-bytes-builtin: String -> Bool
+fast-bytes-builtin name = case fast-bytes-intrinsic name of Some found -> True; None -> False
+builtin-result-llvm: String -> String
+builtin-result-llvm name = case fast-bytes-intrinsic name of
+  Some (scheme, operation) -> if operation == "loadU128" || operation == "loadU128At" then "i128" else "i64"
+  None -> "i64"
+builtin-result-class: String -> Nat
+builtin-result-class name = if builtin-result-llvm name == "i128" then 3 else 0
+builtin-saved-tys: List Nat -> List String -> List UType
+builtin-saved-tys classes values = case (classes, values) of
+  (c : cs, _ : vs) ->
+    (if c == 3 then UCon "U128" KType else UCon "Unit" KType) : builtin-saved-tys cs vs
+  other -> []
+builtin-arguments-by-class: List Nat -> List String -> List (String, String)
+builtin-arguments-by-class classes values = case (classes, values) of
+  (c : cs, v : vs) -> (if c == 3 then "i128" else "i64", v) : (builtin-arguments-by-class cs vs)
+  other -> []
+builtin-arguments: String -> List String -> List (String, String)
+builtin-arguments name values = builtin-arguments-by-class (builtin-classes name) values
+bytes-borrowable-builtin: String -> Bool
+bytes-borrowable-builtin name = fast-bytes-builtin name || name == "cinch.runtime.bytesLen" || name == "cinch.runtime.bytesGet"
+false-flags: Nat -> List Bool
+false-flags n = if n == 0 then [] else False : (false-flags (n - 1))
+builtin-borrow-mask: String -> Nat -> Option (List Bool)
+builtin-borrow-mask name count =
+  if bytes-borrowable-builtin name && count >= 1 then Some (True : (false-flags (count - 1)))
+  else if name == "cinch.runtime.bytesCopy" && count == 5 then Some [True, True, False, False, False]
+  else if name == "cinch.runtime.bytesCompare" && count == 2 then Some [True, True]
+  else if (name == "cinch.runtime.utf8Validate" || name == "cinch.runtime.utf8CountChars") && count == 1 then Some [True]
+  else if name == "cinch.runtime.natToI64" && count == 1 then Some [True]
+  else case nat-runtime-extern name of
+    Some ext | count == 2 -> Some [True, True]
+    other -> None
+any-borrowed-local: List Local -> List CoreTerm -> List Bool -> Bool
+any-borrowed-local locals args mask = case (args, mask) of
+  (arg : rest, True : more) -> (case borrowed-local-word locals arg of Some w -> True; None -> any-borrowed-local locals rest more)
+  (arg : rest, False : more) -> any-borrowed-local locals rest more
+  other -> False
+foreign-c-type-for: String -> ForeignParameter -> String
+foreign-c-type-for arch parameter =
+  if parameter.class == "aggregate" then
+    if parameter.width <= 8 then "i64"
+    else if parameter.width <= 16 then "{ i64, i64 }"
+    else if arch == "aarch64" then "ptr"
+    else cat ["ptr byval([", nat-to-string (parameter.width), " x i8]) align ", nat-to-string (parameter.align)]
+  else let ty = foreign-llvm-type parameter in
+    if ty == "i8" || ty == "i16" then cat [ty, if parameter.signed then " signext" else " zeroext"]
+    else if parameter.role == "borrowed" then "ptr nocapture" else ty
+foreign-c-result: ForeignParameter -> String
+foreign-c-result parameter =
+  if parameter.class == "aggregate" then
+    if parameter.width <= 8 then "i64"
+    else if parameter.width <= 16 then "{ i64, i64 }"
+    else "void"
+  else let ty = foreign-llvm-type parameter in
+    if ty == "i8" || ty == "i16" then cat [if parameter.signed then "signext " else "zeroext ", ty] else ty
+foreign-c-parameter-types: List ForeignParameter -> List String
+foreign-c-parameter-types params = foreign-c-parameter-types-for "x86_64" params
+foreign-c-parameter-types-for: String -> List ForeignParameter -> List String
+foreign-c-parameter-types-for arch params = case params of
+  [] -> []
+  first : rest -> if first.class == "unit" then foreign-c-parameter-types-for arch rest else (foreign-c-type-for arch first) : (foreign-c-parameter-types-for arch rest)
+foreign-abi-compatible: ForeignPlan -> ForeignPlan -> Bool
+foreign-abi-compatible first second = foreign-c-result ((first.boundary).result) == foreign-c-result ((second.boundary).result)
+  && join (foreign-c-parameter-types ((first.boundary).parameters)) == join (foreign-c-parameter-types ((second.boundary).parameters))
+foreign-abi-coherent: ForeignPlan -> List ForeignPlan -> Bool
+foreign-abi-coherent plan plans = case plans of
+  [] -> True
+  other : rest -> foreign-abi-compatible plan other && foreign-abi-coherent plan rest
+foreign-pointer-head: UType -> Option String
+foreign-pointer-head ty = case base ty of
+  UApp (UCon name kind) pointee | foreign-pointer ty -> Some name
+  other -> None
+foreign-argument-types: List ForeignParameter -> List CoreTerm -> Bool
+foreign-argument-types params args = case (params, args) of
+  ([], []) -> True
+  (first : rest, value : more) ->
+    let pt = base (first.parameter-type) in
+    let vt = base (core-type value) in
+    let matches = foreign-type-equal pt vt || (case (foreign-pointer-head pt, foreign-pointer-head vt) of
+          (Some a, Some b) -> a == b
+          other -> False) in
+    matches && foreign-argument-types rest more
+  other -> False
+-- `boundary` is a call of a C symbol, whose narrow arguments carry the
+-- platform's extension; an inline primitive's worker is this module's
+-- own, so its arguments do not.
+foreign-marshal: Bool -> Writer -> List ForeignParameter -> List String -> (Writer, List String)
+foreign-marshal boundary w params values = case (params, values) of
+  ([], []) -> (w, [])
+  (first : rest, value : more) -> if first.class == "unit" then foreign-marshal boundary w rest more else
+    let arch = program-arch (writer-program w) in
+    (case foreign-marshal-one w first value of
+      (converted, argument) -> case foreign-marshal boundary converted rest more of
+        (done, tail) -> (done, (cat [if boundary then foreign-c-type-for arch first else foreign-llvm-type first, " ", argument]) : tail))
+  other -> (refuse w (Span 0 0 1 1) "foreign ABI argument vector differs from its checked plan", [])
+foreign-marshal-one: Writer -> ForeignParameter -> String -> (Writer, String)
+foreign-marshal-one w parameter value =
+  if parameter.class == "aggregate" then (w, value)
+  else let ty = foreign-llvm-type parameter in
+  -- A wide scalar already travels as the C `__int128` it is; native pointers travel as `ptr`.
+  if ty == "i64" || ty == "i128" then (w, value)
+  else if ty == "ptr" then
+    if foreign-pointer (base (parameter.parameter-type)) then (w, value)
+    else let (next, result) = fresh w "%foreign" in (insn5 next "  " result " = inttoptr i64 " value " to ptr", result)
+  else if ty == "double" then let (next, result) = fresh w "%foreign" in (insn5 next "  " result " = bitcast i64 " value " to double", result)
+  else if ty == "float" then
+    let (next, bits) = fresh w "%foreign" in let narrow = insn5 next "  " bits " = trunc i64 " value " to i32" in
+    let (ready, result) = fresh narrow "%foreign" in (insn5 ready "  " result " = bitcast i32 " bits " to float", result)
+  else let (next, result) = fresh w "%foreign" in (insn6 next "  " result " = trunc i64 " value " to " ty, result)
+foreign-null-message: String
+foreign-null-message = "a foreign boundary contract was violated: null pointer where the binding requires non-null"
+isa-mask-covers: Nat -> Nat -> Bool
+isa-mask-covers avail req =
+  if req == 0 then True
+  else ((req % 2) == 0 || (avail % 2) == 1) && isa-mask-covers (avail / 2) (req / 2)
+pick-covered-variant: Nat -> List RuntimePrimVariant -> Option Nat
+pick-covered-variant avail variants = case variants of
+  [] -> None
+  (RuntimePrimVariant mask feats frag) : rest ->
+    if mask /= 0 && isa-mask-covers avail mask then Some mask
+    else pick-covered-variant avail rest
+resolve-foreign-target: List Local -> Bool -> ForeignPlan -> String
+resolve-foreign-target locals wasm32 plan =
+  if wasm32 then (plan.boundary).symbol
+  else case foreign-inline plan of
+    Some (InlinePrimitive owner family indices llvm assembly variants req-isa) ->
+      (case variants of
+        [] -> (plan.boundary).symbol
+        first : rest ->
+          (case local-isa-scope locals of
+            Some (mask, True) ->
+              (case pick-covered-variant mask variants of
+                Some vmask -> cat [owner, ".hw_", nat-to-string vmask, ".llvm"]
+                None -> cat [owner, ".llvm"])
+            Some (mask, False) -> cat [owner, ".llvm"]
+            None -> cat [owner, ".rt"]))
+    None -> (plan.boundary).symbol
+primitive-immediate-arguments: Option InlinePrimitive -> List CoreTerm -> Bool
+primitive-immediate-arguments plan args = case plan of
+  None -> True
+  Some (InlinePrimitive owner family indices llvm assembly variants req-isa) -> immediate-operands indices args
+immediate-operands: List Nat -> List CoreTerm -> Bool
+immediate-operands indices args = case indices of
+  [] -> True
+  index : rest -> immediate-operand index args && immediate-operands rest args
+immediate-operand: Nat -> List CoreTerm -> Bool
+immediate-operand index args = case args of
+  [] -> False
+  first : rest -> if index == 0 then (case first of CInt sp ty text -> True; other -> False)
+    else immediate-operand (index - 1) rest
+repeat-zeros: Nat -> List String
+repeat-zeros n = if n == 0 then [] else "0" : (repeat-zeros (n - 1))
+pad-word-args: Nat -> List String -> List String
+pad-word-args width values =
+  let have = list-length values in
+  if have < width then values <> repeat-zeros (width - have) else values
+take-bools: Nat -> List Bool -> List Bool
+take-bools n xs =
+  if n == 0 then []
+  else case xs of
+    [] -> []
+    b : rest -> b : (take-bools (n - 1) rest)
+drop-bools: Nat -> List Bool -> List Bool
+drop-bools n xs =
+  if n == 0 then xs
+  else case xs of
+    [] -> []
+    b : rest -> drop-bools (n - 1) rest
+given-borrow-drops: List String -> List UType -> List Bool -> List Local
+given-borrow-drops givens tys mask = case (givens, tys, mask) of
+  (g : gs, t : ts, True : ms) -> (Discard t g) : (given-borrow-drops gs ts ms)
+  (g : gs, t : ts, False : ms) -> given-borrow-drops gs ts ms
+  other -> []
+apply-words: Writer -> String -> List String -> (Writer, String)
+apply-words w function values = apply-word-batch w function values
+drop-if: Bool -> UType -> String -> Writer -> Writer
+drop-if needs-drop ty value w = if needs-drop then count-op False ty value w else w
+call-cold: Writer -> String -> List String -> (Writer, String)
+call-cold w name args = let (next, result) = fresh w "%v" in
+  (insn-parts (runtime-source-word-call result name args next) ["  ", result, " = call i64 ", name, "(", join (argument-words args), ") cold"], result)
+-- Direct inline fast paths for hot stdlib scalar/immediate wrappers whose
+-- definitions use pattern matching, `prim llvm`, or proof-carrying foreign
+-- imports (so `base.cpk` has no `total_body` tree for them).
+-- Auto-specialize saturated `Data.HashMap` lookup/insert/delete on `String`
+-- or `Nat` keys to their monomorphic zero-dictionary stdlib entry points,
+-- eliminating `.mk()` dictionary calls and indirect `@__apply` dispatch.
+inline-known-unary-op: String -> Option String
+inline-known-unary-op sym = case sym of
+  "Data.Bool.not" -> Some "BoolNot"
+  "Data.Bool.prim-not-bool" -> Some "BoolNot"
+  "Data.Char.char-code" -> Some "CharCode"
+  "Data.Nat.nat-to-int" -> Some "NatToInt"
+  "Data.Nat.nat-from-i64" -> Some "NatFromI64"
+  "Data.Nat.nat-to-i64" -> Some "NatToI64"
+  "Data.String.string-byte-length" -> Some "StrByteLen"
+  other -> None
+inline-known-unary: Writer -> String -> UType -> String -> Bool -> (Writer, String)
+inline-known-unary w op ty operand drop-a = case op of
+  "BoolNot" -> let (two, result) = fresh w "%v" in (insn5 two "  " result " = xor i64 " operand ", 1", result)
+  "CharCode" ->
+    let (two, shifted) = fresh w "%v" in
+    let (three, result) = fresh two "%v" in
+    ((insn5 (insn5 three "  " shifted " = shl i64 " operand ", 1") "  " result " = or i64 " shifted ", 1"), result)
+  "NatToInt" -> inline-nat-to-int w operand drop-a
+  "NatFromI64" -> inline-nat-from-i64 w operand
+  "NatToI64" -> inline-nat-to-i64 w operand drop-a
+  "StrByteLen" -> inline-string-byte-length w ty operand drop-a
+  other -> (w, operand)
+inline-known-binary-op: String -> Option String
+inline-known-binary-op sym = case sym of
+  "Data.Bool.and" -> Some "BoolAnd"
+  "Data.Bool.prim-and-bool" -> Some "BoolAnd"
+  "Data.Bool.&&" -> Some "BoolAnd"
+  "Data.Bool.or" -> Some "BoolOr"
+  "Data.Bool.prim-or-bool" -> Some "BoolOr"
+  "Data.Bool.||" -> Some "BoolOr"
+  "Data.Bool.xor" -> Some "BoolNe"
+  "Data.Bool.Eq_Bool.==" -> Some "BoolEq"
+  "Data.Bool.prim-eq-bool" -> Some "BoolEq"
+  "Data.Bool.Eq_Bool./=" -> Some "BoolNe"
+  "Data.Bool.prim-ne-bool" -> Some "BoolNe"
+  "Data.Char.eq-char" -> Some "CharEq"
+  "Data.Char.Eq_Char.==" -> Some "CharEq"
+  "Data.Char.ne-char" -> Some "CharNe"
+  "Data.Char.Eq_Char./=" -> Some "CharNe"
+  "Data.Char.lt-char" -> Some "CharLt"
+  "Data.Char.Ord_Char.<" -> Some "CharLt"
+  "Data.Char.le-char" -> Some "CharLe"
+  "Data.Char.Ord_Char.<=" -> Some "CharLe"
+  "Data.Char.gt-char" -> Some "CharGt"
+  "Data.Char.Ord_Char.>" -> Some "CharGt"
+  "Data.Char.ge-char" -> Some "CharGe"
+  "Data.Char.Ord_Char.>=" -> Some "CharGe"
+  "Data.Nat.Sub_Nat.-" -> Some "NatSub"
+  "Data.Nat.nat-sub" -> Some "NatSub"
+  "Data.Nat.Mul_Nat.*" -> Some "NatMul"
+  "Data.Nat.Semiring_Nat.mul" -> Some "NatMul"
+  "Data.Nat.nat-mul" -> Some "NatMul"
+  "Data.Nat.Div_Nat./" -> Some "NatDiv"
+  "Data.Nat.nat-div" -> Some "NatDiv"
+  "Data.Nat.Rem_Nat.%" -> Some "NatRem"
+  "Data.Nat.nat-rem" -> Some "NatRem"
+  "Data.Int.Mul_Int.*" -> Some "IntMul"
+  "Data.Int.Semiring_Int.mul" -> Some "IntMul"
+  "Data.Int.int-mul" -> Some "IntMul"
+  "Data.Int.Div_Int./" -> Some "IntDiv"
+  "Data.Int.int-div" -> Some "IntDiv"
+  "Data.Int.Rem_Int.%" -> Some "IntRem"
+  "Data.Int.int-rem" -> Some "IntRem"
+  "Data.String.Eq_String.==" -> Some "StrEq"
+  "Data.String.Eq_String./=" -> Some "StrNe"
+  "Data.String.Ord_String.<" -> Some "StrLt"
+  "Data.String.Ord_String.<=" -> Some "StrLe"
+  "Data.String.Ord_String.>" -> Some "StrGt"
+  "Data.String.Ord_String.>=" -> Some "StrGe"
+  "Data.String.string-compare" -> Some "StrCmp"
+  other -> None
+inline-string-cmp: Writer -> UType -> UType -> String -> String -> String -> Bool -> String -> Bool -> (Writer, String)
+inline-string-cmp w ty-a ty-b pred same-val left drop-a right drop-b =
+  let (two, diff-lbl) = fresh w "strdiff" in
+  let (three, join-lbl) = fresh two "strdone" in
+  let (four, eq-ptr) = fresh three "%v" in
+  let pre-blk = four.block in
+  let headed = (line-label (insn6 (insn6 four "  " eq-ptr " = icmp eq i64 " left ", " right) "  br i1 " eq-ptr ", label %" join-lbl ", label %" diff-lbl) diff-lbl) in
+  case string-bytes headed left of
+    (w1, lb) -> case string-bytes w1 right of
+      (w2, rb) -> case call w2 "@cinch_bytes_compare" [lb, rb] of
+        (w3, ord) ->
+          let (w4, slow-val) = if pred == "cmp" then (w3, ord) else compare-word w3 pred ord "0" in
+          let diff-out = w4.block in
+          let w5 = insn2 w4 "  br label %" join-lbl in
+          let (w6, res) = fresh (line-label w5 join-lbl) "%v" in
+          let w7 = insn-parts w6 ["  ", res, " = phi i64 [ ", same-val, ", %", pre-blk, " ], [ ", slow-val, ", %", diff-out, " ]"] in
+          (drop-if drop-b ty-b right (drop-if drop-a ty-a left w7), res)
+inline-string-byte-length: Writer -> UType -> String -> Bool -> (Writer, String)
+inline-string-byte-length w ty s drop-s =
+  case string-bytes w s of
+    (w1, bs) -> case call w1 "@cinch_bytes_len" [bs] of
+      (w2, n) ->
+        let (w3, shifted) = fresh w2 "%v" in
+        let (w4, nat-word) = fresh w3 "%v" in
+        let w5 = (insn5 (insn5 w4 "  " shifted " = shl i64 " n ", 1") "  " nat-word " = or i64 " shifted ", 1") in
+        (drop-if drop-s ty s w5, nat-word)
+-- Non-negative `I64` (`0 <= x <= 2^63 - 1`) always fits in an immediate
+-- `Nat` word `(x << 1) | 1`. Negative values fall back to `@cinch_nat_from_i64`.
+inline-nat-from-i64: Writer -> String -> (Writer, String)
+inline-nat-from-i64 w operand =
+  let (one, fast) = fresh w "immediate" in
+  let (two, slow) = fresh one "neg" in
+  let (three, joined) = fresh two "natfromi64" in
+  let (four, is-neg) = fresh three "%v" in
+  let (five, shifted) = fresh four "%v" in
+  let (six, quick) = fresh five "%v" in
+  let tested = (line-label (insn2 (insn5 (insn5 (line-label (insn-parts (insn5 six "  " is-neg " = icmp slt i64 " operand ", 0") ["  br i1 ", is-neg, ", label %", slow, ", label %", fast, ", !prof !7"]) fast) "  " shifted " = shl i64 " operand ", 1") "  " quick " = or i64 " shifted ", 1") "  br label %" joined) slow) in
+  case call-cold tested "@cinch_nat_from_i64" [operand] of
+    (called, general) ->
+      let w1 = insn2 called "  br label %" joined in
+      let (done, result) = fresh (line-label w1 joined) "%v" in
+      (insn-parts done ["  ", result, " = phi i64 [ ", quick, ", %", fast, " ], [ ", general, ", %", slow, " ]"], result)
+-- Immediate `Nat` (`(w & 1) != 0`) decodes to `I64` via `lshr i64 w, 1`.
+inline-nat-to-i64: Writer -> String -> Bool -> (Writer, String)
+inline-nat-to-i64 w operand drop-a =
+  let (one, fast) = fresh w "immediate" in
+  let (two, slow) = fresh one "boxed" in
+  let (three, joined) = fresh two "nattoi64" in
+  let (four, tag) = fresh three "%v" in
+  let (five, is-imm) = fresh four "%v" in
+  let (six, quick) = fresh five "%v" in
+  let tested = (line-label (insn2 (insn5 (line-label (insn-parts (insn5 (insn5 six "  " tag " = and i64 " operand ", 1") "  " is-imm " = icmp ne i64 " tag ", 0") ["  br i1 ", is-imm, ", label %", fast, ", label %", slow, ", !prof !6"]) fast) "  " quick " = lshr i64 " operand ", 1") "  br label %" joined) slow) in
+  case call-cold tested "@cinch_nat_to_i64" [operand] of
+    (called, general) ->
+      let dropped = insn2 (drop-if drop-a (UCon "Nat" KType) operand called) "  br label %" joined in
+      let (done, result) = fresh (line-label dropped joined) "%v" in
+      (insn-parts done ["  ", result, " = phi i64 [ ", quick, ", %", fast, " ], [ ", general, ", %", slow, " ]"], result)
+-- Immediate `Nat` in `[0, 2^62 - 1]` has bit 0 = 1 and bit 63 = 0, so its
+-- word `2*v + 1` is already the identical immediate `Int` word (`seed/runtime/src/abi.rs`).
+inline-nat-to-int: Writer -> String -> Bool -> (Writer, String)
+inline-nat-to-int w operand drop-a =
+  let (one, fast) = fresh w "immediate" in
+  let (two, slow) = fresh one "boxed" in
+  let (three, joined) = fresh two "promoted" in
+  let (four, masked) = fresh three "%v" in
+  let (five, is-small) = fresh four "%v" in
+  let tested = (line-label (insn2 (line-label (insn-parts (insn5 (insn5 five "  " masked " = and i64 " operand ", -9223372036854775807") "  " is-small " = icmp eq i64 " masked ", 1") ["  br i1 ", is-small, ", label %", fast, ", label %", slow, ", !prof !6"]) fast) "  br label %" joined) slow) in
+  case call-cold tested "@cinch_int_from_nat" [operand] of
+    (called, general) ->
+      let dropped = insn2 (drop-if drop-a (UCon "Nat" KType) operand called) "  br label %" joined in
+      let (done, result) = fresh (line-label dropped joined) "%v" in
+      (insn-parts done ["  ", result, " = phi i64 [ ", operand, ", %", fast, " ], [ ", general, ", %", slow, " ]"], result)
+-- Two immediate `Nat`s `a = 2x + 1` and `b = 2y + 1` with `a >=u b`
+-- subtract in place: `(a - b) | 1 = 2(x - y) + 1`, which always fits in
+-- immediate `Nat` since `0 <= x - y <= x < 2^63`.
+inline-nat-sub: Writer -> String -> Bool -> String -> Bool -> (Writer, String)
+inline-nat-sub w left drop-l right drop-r =
+  let (one, fast) = fresh w "immediate" in
+  let (two, slow) = fresh one "boxed" in
+  let (three, kept) = fresh two "small" in
+  let (four, joined) = fresh three "diffed" in
+  let started = line-label (inline-immediates four left right fast slow) fast in
+  let (five, underflow) = fresh started "%v" in
+  let (six, diff) = fresh five "%v" in
+  let (seven, quick) = fresh six "%v" in
+  let branched = (line-label (insn2 (insn5 (insn6 (line-label (insn-parts (insn6 seven "  " underflow " = icmp ult i64 " left ", " right) ["  br i1 ", underflow, ", label %", slow, ", label %", kept, ", !prof !7"]) kept) "  " diff " = sub i64 " left ", " right) "  " quick " = or i64 " diff ", 1") "  br label %" joined) slow) in
+  case inline-runtime branched (UCon "Nat" KType) "@cinch_nat_sub" left drop-l right drop-r joined of
+    (called, general) ->
+      let (done, result) = fresh (line-label called joined) "%v" in
+      (insn-parts done ["  ", result, " = phi i64 [ ", quick, ", %", kept, " ], [ ", general, ", %", slow, " ]"], result)
+inline-abi-agrees: Writer -> RuntimeUnit -> Scheme -> Bool
+inline-abi-agrees w unit sc = case scheme-requirements sc of
+  [] -> (case external-shape (list-length (unit.params)) (scheme-body sc) [] of
+    Some (params, result-type) -> case unit.result of
+      Some actual-result -> case class-vector (w.context) params of
+        Some expected -> case word-class (w.context) result-type of
+          Some result -> same-classes expected (unit.params) && result == actual-result
+          None -> False
+        None -> False
+      None -> False
+    None -> False)
+  other -> False
+imported-total-body: String -> ProgramInfo -> Option TotalFunction
+imported-total-body name info = case program-callable-bindings info of
+  CallableBindings methods externals instances bodies natives -> hash-map-lookup name bodies
+inline-sort: String -> Bool
+inline-sort sort = sort == "I64" || sort == "Nat" || sort == "Int" || sort == "Bool"
+inline-sorts: List String -> Bool
+inline-sorts sorts = case sorts of [] -> True; first : rest -> inline-sort first && inline-sorts rest
+-- The operations emitted in place, with the number of operands each takes.
+inline-operation: String -> Option Nat
+inline-operation operation =
+  if operation == "I64Eq" || operation == "I64Ne" || operation == "I64Lt" || operation == "I64Le"
+    || operation == "I64Gt" || operation == "I64Ge" || operation == "BoolEq"
+    || operation == "NatCmp" || operation == "IntCmp" || operation == "NatAdd" || operation == "NatMul"
+    || operation == "NatDiv" || operation == "NatRem" || operation == "IntAdd" || operation == "IntSub"
+    || operation == "IntMul" || operation == "IntDiv" || operation == "IntRem" then Some 2
+  else if operation == "BoolNot" then Some 1
+  else None
+-- Decode each supported checked node once. This plan keeps the same
+-- evaluation order and ownership test for both backing representations.
+data ImportedOperations
+  | ImportedLocal: Nat -> ImportedOperations
+  | ImportedConstant: String -> ImportedOperations
+  | ImportedNot: ImportedOperations -> ImportedOperations
+  | ImportedBinary: String -> ImportedOperations -> ImportedOperations -> ImportedOperations
+
+inline-linear: List Nat -> Nat -> Bool
+inline-linear slots count = list-length slots == count &&
+  (if count <= 8 then inline-distinct slots count else inline-distinct-indexed slots count hash-map-empty)
+inline-distinct: List Nat -> Nat -> Bool
+inline-distinct slots count = case slots of
+  [] -> True
+  first : rest -> first < count && not (inline-slot-member first rest) && inline-distinct rest count
+inline-slot-member: Nat -> List Nat -> Bool
+inline-slot-member slot slots = case slots of [] -> False; first : rest -> first == slot || inline-slot-member slot rest
+inline-distinct-indexed: List Nat -> Nat -> HashMap Nat Nat -> Bool
+inline-distinct-indexed slots count seen = case slots of
+  [] -> True
+  first : rest -> first < count && (case hash-map-lookup first seen of
+    Some _ -> False
+    None -> inline-distinct-indexed rest count (hash-map-insert first 0 seen))
+
+inline-fused-num-cmp: Writer -> Bool -> String -> String -> Bool -> String -> Bool -> (Writer, String)
+inline-fused-num-cmp w is-nat op left drop-l right drop-r =
+  let ty = if is-nat then UCon "Nat" KType else UCon "Int" KType in
+  let entry = if is-nat then "@cinch_nat_cmp" else "@cinch_int_cmp" in
+  let sign = if is-nat then "u" else "s" in
+  if op == "I64Eq" || op == "I64Ne" then
+    let pred = if op == "I64Eq" then "eq" else "ne" in
+    if is-odd-const left || is-odd-const right then
+      -- Canonical encoding: no boxed Nat/Int ever equals an immediate constant.
+      case compare-word w pred left right of
+        (w1, res) -> (drop-if drop-r ty right (drop-if drop-l ty left w1), res)
+    else
+      -- Either operand odd (or identical pointers) decides equality without a call!
+      let (w1, fast) = fresh w "numeqfast" in
+      let (w2, slow) = fresh w1 "numeqslow" in
+      let (w3, joined) = fresh w2 "numeqdone" in
+      let (w4, either-imm) = fresh w3 "%v" in
+      let (w5, tag) = fresh w4 "%v" in
+      let (w6, same-word) = fresh w5 "%v" in
+      let (w7, is-imm) = fresh w6 "%v" in
+      let (w8, take-fast) = fresh w7 "%v" in
+      let headed = (line-label (insn-parts (insn6 (insn6 (insn5 (insn5 (insn6 w8 "  " either-imm " = or i64 " left ", " right) "  " tag " = and i64 " either-imm ", 1") "  " is-imm " = icmp ne i64 " tag ", 0") "  " same-word " = icmp eq i64 " left ", " right) "  " take-fast " = or i1 " is-imm ", " same-word) ["  br i1 ", take-fast, ", label %", fast, ", label %", slow, ", !prof !6"]) fast) in
+      let (w10, fast-val) = (if op == "I64Eq" then
+            let (wa, quick) = fresh headed "%v" in
+            (insn5 wa "  " quick " = zext i1 " same-word " to i64", quick)
+          else
+            let (wa, ne-w) = fresh headed "%v" in
+            let (wb, ne-z) = fresh wa "%v" in
+            ((insn5 (insn5 wb "  " ne-w " = xor i1 " same-word ", true") "  " ne-z " = zext i1 " ne-w " to i64"), ne-z)) in
+      let w11 = (line-label (insn2 w10 "  br label %" joined) slow) in
+      case call-cold w11 entry [left, right] of
+        (w12, ord) -> case compare-word w12 pred ord "0" of
+          (w13, slow-val) ->
+            let slow-out = w13.block in
+            let w14 = (line-label (insn2 w13 "  br label %" joined) joined) in
+            let (w15, res) = fresh w14 "%v" in
+            let w16 = insn-parts w15 ["  ", res, " = phi i64 [ ", fast-val, ", %", fast, " ], [ ", slow-val, ", %", slow-out, " ]"] in
+            (drop-if drop-r ty right (drop-if drop-l ty left w16), res)
+  else if is-nat && is-odd-const right then
+    inline-nat-cmp-const-rhs w op left drop-l right
+  else if is-nat && is-odd-const left then
+    let flipped = if op == "I64Lt" then "I64Gt" else if op == "I64Le" then "I64Ge" else if op == "I64Gt" then "I64Lt" else "I64Le" in
+    inline-nat-cmp-const-rhs w flipped right drop-r left
+  else
+    -- General dynamic `Nat`/`Int` `<`/`<=`/`>`/`>=`: 1-icmp fast path when both immediate.
+    let fast-pred =
+          if op == "I64Lt" then cat [sign, "lt"]
+          else if op == "I64Le" then cat [sign, "le"]
+          else if op == "I64Gt" then cat [sign, "gt"]
+          else cat [sign, "ge"] in
+    let slow-pred =
+          if op == "I64Lt" then "slt"
+          else if op == "I64Le" then "sle"
+          else if op == "I64Gt" then "sgt"
+          else "sge" in
+    let (w1, fast) = fresh w "immediate" in
+    let (w2, slow) = fresh w1 "boxed" in
+    let (w3, joined) = fresh w2 "numcmpdone" in
+    let entered = line-label (inline-immediates w3 left right fast slow) fast in
+    case compare-word entered fast-pred left right of
+      (w4, quick) ->
+        let w5 = (line-label (insn2 w4 "  br label %" joined) slow) in
+        case call-cold w5 entry [left, right] of
+          (w6, ord) -> case compare-word w6 slow-pred ord "0" of
+            (w7, slow-val) ->
+              let w8 = (line-label (insn2 w7 "  br label %" joined) joined) in
+              let (w9, res) = fresh w8 "%v" in
+              let w10 = insn-parts w9 ["  ", res, " = phi i64 [ ", quick, ", %", fast, " ], [ ", slow-val, ", %", slow, " ]"] in
+              (drop-if drop-r ty right (drop-if drop-l ty left w10), res)
+
+-- Branchless `Nat` relational comparison against a constant immediate `k = 2n + 1`:
+-- every boxed `Nat` is strictly greater than every immediate `Nat`, so zero
+-- branches and zero `@cinch_nat_cmp` calls are needed.
+inline-nat-cmp-const-rhs: Writer -> String -> String -> Bool -> String -> (Writer, String)
+inline-nat-cmp-const-rhs w op left drop-l k =
+  let ty = UCon "Nat" KType in
+  if k == "1" then
+    if op == "I64Lt" then (drop-if drop-l ty left w, "0")
+    else if op == "I64Ge" then (drop-if drop-l ty left w, "1")
+    else if op == "I64Le" then
+      case compare-word w "eq" left "1" of (w1, r) -> (drop-if drop-l ty left w1, r)
+    else
+      case compare-word w "ne" left "1" of (w1, r) -> (drop-if drop-l ty left w1, r)
+  else
+    let (w1, tag) = fresh w "%v" in
+    let (w2, is-imm) = fresh w1 "%v" in
+    let (w3, cmp) = fresh w2 "%v" in
+    let (w4, comb) = fresh w3 "%v" in
+    let (w5, res) = fresh w4 "%v" in
+    let w6 = (if op == "I64Lt" || op == "I64Le" then
+          let pred = if op == "I64Lt" then "ult" else "ule" in
+          (insn5 (insn6 (insn-parts (insn5 (insn5 w5 "  " tag " = and i64 " left ", 1") "  " is-imm " = icmp ne i64 " tag ", 0") ["  ", cmp, " = icmp ", pred, " i64 ", left, ", ", k]) "  " comb " = and i1 " is-imm ", " cmp) "  " res " = zext i1 " comb " to i64")
+        else
+          let pred = if op == "I64Gt" then "ugt" else "uge" in
+          (insn5 (insn6 (insn-parts (insn5 (insn5 w5 "  " tag " = and i64 " left ", 1") "  " is-imm " = icmp eq i64 " tag ", 0") ["  ", cmp, " = icmp ", pred, " i64 ", left, ", ", k]) "  " comb " = or i1 " is-imm ", " cmp) "  " res " = zext i1 " comb " to i64")) in
+    (drop-if drop-l ty left w6, res)
+
+inline-immediates: Writer -> String -> String -> String -> String -> Writer
+inline-immediates w left right fast slow =
+  let l-odd = is-odd-const left in
+  let r-odd = is-odd-const right in
+  if l-odd && r-odd then
+    insn4 w "  br i1 true, label %" fast ", label %" slow
+  else if l-odd || r-odd then
+    let dyn = if l-odd then right else left in
+    let (two, tag) = fresh w "%v" in
+    let (three, immediate) = fresh two "%v" in
+    (insn-parts (insn5 (insn5 three "  " tag " = and i64 " dyn ", 1") "  " immediate " = icmp ne i64 " tag ", 0") ["  br i1 ", immediate, ", label %", fast, ", label %", slow, ", !prof !6"])
+  else
+    let (one, both) = fresh w "%v" in
+    let (two, tag) = fresh one "%v" in
+    let (three, immediate) = fresh two "%v" in
+    (insn-parts (insn5 (insn5 (insn6 three "  " both " = and i64 " left ", " right) "  " tag " = and i64 " both ", 1") "  " immediate " = icmp ne i64 " tag ", 0") ["  br i1 ", immediate, ", label %", fast, ", label %", slow, ", !prof !6"])
+-- The runtime entry on the operands as they are, which it borrows, then
+-- the counts owed for non-borrowed operands.
+inline-runtime: Writer -> UType -> String -> String -> Bool -> String -> Bool -> String -> (Writer, String)
+inline-runtime w ty entry left drop-l right drop-r join-label = case call-cold w entry [left, right] of
+  (called, result) -> (insn2 (drop-if drop-r ty right (drop-if drop-l ty left called)) "  br label %" join-label, result)
+-- An immediate's word orders as its value does: unsigned for a `Nat`,
+-- whose payload is the word's upper 63 bits, and signed for an `Int`.
+-- The result is the ordering word the runtime answers with: -1, 0 or 1.
+-- For `Nat` against a compile-time immediate constant, emit branchless code
+-- with zero `@cinch_nat_cmp` call (every boxed `Nat` is strictly larger).
+inline-ordering: Writer -> UType -> String -> String -> String -> Bool -> String -> Bool -> (Writer, String)
+inline-ordering w ty sign entry left drop-l right drop-r =
+  if sign == "u" && is-odd-const right then
+    if right == "1" then
+      case compare-word w "ne" left "1" of
+        (w1, res) -> (drop-if drop-l ty left w1, res)
+    else
+      let (w1, tag) = fresh w "%v" in
+      let (w2, boxed) = fresh w1 "%v" in
+      let (w3, nboxed) = fresh w2 "%v" in
+      let (w4, ugt) = fresh w3 "%v" in
+      let (w5, ult) = fresh w4 "%v" in
+      let (w6, gt) = fresh w5 "%v" in
+      let (w7, lt) = fresh w6 "%v" in
+      let (w8, above) = fresh w7 "%v" in
+      let (w9, below) = fresh w8 "%v" in
+      let (w10, res) = fresh w9 "%v" in
+      let emitted = (insn6 (insn5 (insn5 (insn6 (insn6 (insn6 (insn6 (insn5 (insn5 (insn5 w10 "  " tag " = and i64 " left ", 1") "  " boxed " = icmp eq i64 " tag ", 0") "  " nboxed " = xor i1 " boxed ", true") "  " ugt " = icmp ugt i64 " left ", " right) "  " ult " = icmp ult i64 " left ", " right) "  " gt " = or i1 " boxed ", " ugt) "  " lt " = and i1 " nboxed ", " ult) "  " above " = zext i1 " gt " to i64") "  " below " = zext i1 " lt " to i64") "  " res " = sub i64 " above ", " below) in
+      (drop-if drop-l ty left emitted, res)
+  else if sign == "u" && is-odd-const left then
+    if left == "1" then
+      let (w1, ne) = fresh w "%v" in
+      let (w2, res) = fresh w1 "%v" in
+      let emitted = (insn5 (insn5 w2 "  " ne " = icmp ne i64 " right ", 1") "  " res " = sext i1 " ne " to i64") in
+      (drop-if drop-r ty right emitted, res)
+    else
+      let (w1, tag) = fresh w "%v" in
+      let (w2, boxed) = fresh w1 "%v" in
+      let (w3, nboxed) = fresh w2 "%v" in
+      let (w4, ult) = fresh w3 "%v" in
+      let (w5, ugt) = fresh w4 "%v" in
+      let (w6, gt) = fresh w5 "%v" in
+      let (w7, lt) = fresh w6 "%v" in
+      let (w8, above) = fresh w7 "%v" in
+      let (w9, below) = fresh w8 "%v" in
+      let (w10, res) = fresh w9 "%v" in
+      let emitted = (insn6 (insn5 (insn5 (insn6 (insn6 (insn6 (insn6 (insn5 (insn5 (insn5 w10 "  " tag " = and i64 " right ", 1") "  " boxed " = icmp eq i64 " tag ", 0") "  " nboxed " = xor i1 " boxed ", true") "  " ult " = icmp ult i64 " right ", " left) "  " ugt " = icmp ugt i64 " right ", " left) "  " gt " = and i1 " nboxed ", " ult) "  " lt " = or i1 " boxed ", " ugt) "  " above " = zext i1 " gt " to i64") "  " below " = zext i1 " lt " to i64") "  " res " = sub i64 " above ", " below) in
+      (drop-if drop-r ty right emitted, res)
+  else
+    let (one, fast) = fresh w "immediate" in
+    let (two, slow) = fresh one "boxed" in
+    let (three, joined) = fresh two "ordered" in
+    let (four, greater) = fresh (line-label (inline-immediates three left right fast slow) fast) "%v" in
+    let (five, less) = fresh four "%v" in
+    let (six, above) = fresh five "%v" in
+    let (seven, below) = fresh six "%v" in
+    let (eight, quick) = fresh seven "%v" in
+    let decided = (line-label (insn2 (insn6 (insn5 (insn5 (insn-parts (insn-parts eight ["  ", greater, " = icmp ", sign, "gt i64 ", left, ", ", right]) ["  ", less, " = icmp ", sign, "lt i64 ", left, ", ", right]) "  " above " = zext i1 " greater " to i64") "  " below " = zext i1 " less " to i64") "  " quick " = sub i64 " above ", " below) "  br label %" joined) slow) in
+    case inline-runtime decided ty entry left drop-l right drop-r joined of
+      (called, general) -> let (done, result) = fresh (line-label called joined) "%v" in
+        (insn-parts done ["  ", result, " = phi i64 [ ", quick, ", %", fast, " ], [ ", general, ", %", slow, " ]"], result)
+-- Two immediates add or subtract in place when the result is one too.
+-- With `a = 2x + 1` and `b = 2y + 1`: `(a - 1) + b` is `2(x + y) + 1`, and
+-- `(a - b) | 1` is `2(x - y) + 1`. The 64-bit operation overflows exactly
+-- when the result leaves the immediate range (unsigned for a `Nat`,
+-- signed for an `Int`), and then the runtime entry builds the answer.
+inline-arithmetic: Writer -> UType -> String -> String -> String -> Bool -> String -> Bool -> (Writer, String)
+inline-arithmetic w ty operation entry left drop-l right drop-r =
+  let (one, fast) = fresh w "immediate" in
+  let (two, slow) = fresh one "boxed" in
+  let (three, kept) = fresh two "small" in
+  let (four, joined) = fresh three "summed" in
+  let started = line-label (inline-immediates four left right fast slow) fast in
+  let (five, lowered) = fresh started "%v" in
+  let (six, total) = fresh five "%v" in
+  let (seven, overflow) = fresh six "%v" in
+  let subtraction = operation == "IntSub" in
+  let computed = (if subtraction then
+      (insn5 (insn6 seven "  " lowered " = sub i64 " left ", " right) "  " total " = or i64 " lowered ", 1")
+    else (insn6 (insn5 seven "  " lowered " = sub i64 " left ", 1") "  " total " = add i64 " lowered ", " right)) in
+  let (tested, quick) = (if operation == "NatAdd" then
+      (insn6 computed "  " overflow " = icmp ult i64 " total ", " right, total)
+    else
+      -- Signed overflow: the operands' signs agree with each other (or,
+      -- for a difference, disagree) and not with the result's.
+      (let (eight, first) = fresh computed "%v" in
+       let (nine, second) = fresh eight "%v" in
+       let (ten, mixed) = fresh nine "%v" in
+       let checked = (if subtraction then
+           (insn6 (insn6 ten "  " first " = xor i64 " left ", " right) "  " second " = xor i64 " left ", " lowered)
+         else (insn6 (insn6 ten "  " first " = xor i64 " lowered ", " total) "  " second " = xor i64 " right ", " total)) in
+       ((insn5 (insn6 checked "  " mixed " = and i64 " first ", " second) "  " overflow " = icmp slt i64 " mixed ", 0"), total))) in
+  let branched = (line-label (insn2 (line-label (insn-parts tested ["  br i1 ", overflow, ", label %", slow, ", label %", kept, ", !prof !7"]) kept) "  br label %" joined) slow) in
+  case inline-runtime branched ty entry left drop-l right drop-r joined of
+    (called, general) -> let (done, result) = fresh (line-label called joined) "%v" in
+      (insn-parts done ["  ", result, " = phi i64 [ ", quick, ", %", kept, " ], [ ", general, ", %", slow, " ]"], result)
+
+-- Check both operands are immediates (and within 32-bit range when targeting wasm32).
+inline-immediates-width-cond: Writer -> Bool -> String -> String -> (Writer, String)
+inline-immediates-width-cond w signed left right =
+  let (w1, both) = fresh w "%v" in
+  let (w2, tag) = fresh w1 "%v" in
+  let (w3, is-imm) = fresh w2 "%v" in
+  let base0 = insn-parts w3 ["  ", both, " = and i64 ", left, ", ", right] in
+  let base1 = insn-parts base0 ["  ", tag, " = and i64 ", both, ", 1"] in
+  let base-w = insn-parts base1 ["  ", is-imm, " = icmp ne i64 ", tag, ", 0"] in
+  if not (program-wasm32 (writer-program base-w)) then (base-w, is-imm)
+  else if signed then
+    let (a0, t0) = fresh base-w "%v" in let (a1, s0) = fresh a0 "%v" in let (a2, f0) = fresh a1 "%v" in
+    let (a3, t1) = fresh a2 "%v" in let (a4, s1) = fresh a3 "%v" in let (a5, f1) = fresh a4 "%v" in
+    let (a6, f01) = fresh a5 "%v" in let (a7, cond) = fresh a6 "%v" in
+    let e0 = insn-parts a7 ["  ", t0, " = trunc i64 ", left, " to i32"] in
+    let e1 = insn-parts e0 ["  ", s0, " = sext i32 ", t0, " to i64"] in
+    let e2 = insn-parts e1 ["  ", f0, " = icmp eq i64 ", s0, ", ", left] in
+    let e3 = insn-parts e2 ["  ", t1, " = trunc i64 ", right, " to i32"] in
+    let e4 = insn-parts e3 ["  ", s1, " = sext i32 ", t1, " to i64"] in
+    let e5 = insn-parts e4 ["  ", f1, " = icmp eq i64 ", s1, ", ", right] in
+    let e6 = insn-parts e5 ["  ", f01, " = and i1 ", f0, ", ", f1] in
+    let e7 = insn-parts e6 ["  ", cond, " = and i1 ", is-imm, ", ", f01] in
+    (e7, cond)
+  else
+    let (a0, f0) = fresh base-w "%v" in let (a1, f1) = fresh a0 "%v" in
+    let (a2, f01) = fresh a1 "%v" in let (a3, cond) = fresh a2 "%v" in
+    let e0 = insn-parts a3 ["  ", f0, " = icmp ule i64 ", left, ", 4294967295"] in
+    let e1 = insn-parts e0 ["  ", f1, " = icmp ule i64 ", right, ", 4294967295"] in
+    let e2 = insn-parts e1 ["  ", f01, " = and i1 ", f0, ", ", f1] in
+    let e3 = insn-parts e2 ["  ", cond, " = and i1 ", is-imm, ", ", f01] in
+    (e3, cond)
+
+-- Immediate Nat multiplication via @llvm.umul.with.overflow on `(2*x) * y`.
+inline-nat-divrem: Writer -> Bool -> String -> Bool -> String -> Bool -> (Writer, String)
+inline-nat-divrem w is-div left drop-l right drop-r =
+  let (w1, imm-cond) = inline-immediates-width-cond w False left right in
+  let (w2, nonzero) = fresh w1 "%v" in
+  let (w3, cond) = fresh w2 "%v" in
+  let (w4, fast) = fresh w3 "immediate" in
+  let (w5, slow) = fresh w4 "boxed" in
+  let (w6, joined) = fresh w5 "divdone" in
+  let s0 = insn-parts w6 ["  ", nonzero, " = icmp ne i64 ", right, ", 1"] in
+  let s1 = insn-parts s0 ["  ", cond, " = and i1 ", imm-cond, ", ", nonzero] in
+  let started = line-label (insn-parts s1 ["  br i1 ", cond, ", label %", fast, ", label %", slow, ", !prof !6"]) fast in
+  let (a0, lv) = fresh started "%v" in let (a1, rv) = fresh a0 "%v" in
+  let (a2, q) = fresh a1 "%v" in let (a3, sh) = fresh a2 "%v" in let (a4, quick) = fresh a3 "%v" in
+  let opcode = if is-div then "udiv" else "urem" in
+  let c0 = insn-parts a4 ["  ", lv, " = lshr i64 ", left, ", 1"] in
+  let c1 = insn-parts c0 ["  ", rv, " = lshr i64 ", right, ", 1"] in
+  let c2 = insn-parts c1 ["  ", q, " = ", opcode, " i64 ", lv, ", ", rv] in
+  let c3 = insn-parts c2 ["  ", sh, " = shl i64 ", q, ", 1"] in
+  let c4 = insn-parts c3 ["  ", quick, " = or i64 ", sh, ", 1"] in
+  let fast-done = line-label (insn-parts c4 ["  br label %", joined]) slow in
+  let entry = if is-div then "@cinch_nat_div" else "@cinch_nat_rem" in
+  case inline-runtime fast-done (UCon "Nat" KType) entry left drop-l right drop-r joined of
+    (called, general) ->
+      let (done, result) = fresh (line-label called joined) "%v" in
+      (insn-parts done ["  ", result, " = phi i64 [ ", quick, ", %", fast, " ], [ ", general, ", %", slow, " ]"], result)
+
+-- Immediate Int multiplication via @llvm.smul.with.overflow on `(2*x) * y`.
+inline-int-divrem: Writer -> Bool -> String -> Bool -> String -> Bool -> (Writer, String)
+inline-int-divrem w is-div left drop-l right drop-r =
+  let wasm32 = program-wasm32 (writer-program w) in
+  let (w1, imm-cond) = inline-immediates-width-cond w True left right in
+  let (w2, nonzero) = fresh w1 "%v" in
+  let (w3, cond0) = fresh w2 "%v" in
+  let w4 = insn-parts (insn-parts w3 ["  ", nonzero, " = icmp ne i64 ", right, ", 1"]) ["  ", cond0, " = and i1 ", imm-cond, ", ", nonzero] in
+  let (w5, cond) =
+        if is-div then
+          let imm-min-word = if wasm32 then "-2147483647" else "-9223372036854775807" in
+          let (b0, is-min) = fresh w4 "%v" in let (b1, is-n1) = fresh b0 "%v" in
+          let (b2, boxes) = fresh b1 "%v" in let (b3, fits) = fresh b2 "%v" in let (b4, final) = fresh b3 "%v" in
+          let e0 = insn-parts b4 ["  ", is-min, " = icmp eq i64 ", left, ", ", imm-min-word] in
+          let e1 = insn-parts e0 ["  ", is-n1, " = icmp eq i64 ", right, ", -1"] in
+          let e2 = insn-parts e1 ["  ", boxes, " = and i1 ", is-min, ", ", is-n1] in
+          let e3 = insn-parts e2 ["  ", fits, " = xor i1 ", boxes, ", true"] in
+          let e4 = insn-parts e3 ["  ", final, " = and i1 ", cond0, ", ", fits] in
+          (e4, final)
+        else (w4, cond0) in
+  let (w6, fast) = fresh w5 "immediate" in
+  let (w7, slow) = fresh w6 "boxed" in
+  let (w8, joined) = fresh w7 "idivdone" in
+  let started = line-label (insn-parts w8 ["  br i1 ", cond, ", label %", fast, ", label %", slow, ", !prof !6"]) fast in
+  let (a0, lv) = fresh started "%v" in let (a1, rv) = fresh a0 "%v" in
+  let (a2, q) = fresh a1 "%v" in let (a3, sh) = fresh a2 "%v" in let (a4, quick) = fresh a3 "%v" in
+  let opcode = if is-div then "sdiv" else "srem" in
+  let c0 = insn-parts a4 ["  ", lv, " = ashr i64 ", left, ", 1"] in
+  let c1 = insn-parts c0 ["  ", rv, " = ashr i64 ", right, ", 1"] in
+  let c2 = insn-parts c1 ["  ", q, " = ", opcode, " i64 ", lv, ", ", rv] in
+  let c3 = insn-parts c2 ["  ", sh, " = shl i64 ", q, ", 1"] in
+  let c4 = insn-parts c3 ["  ", quick, " = or i64 ", sh, ", 1"] in
+  let fast-done = line-label (insn-parts c4 ["  br label %", joined]) slow in
+  let entry = if is-div then "@cinch_int_div" else "@cinch_int_rem" in
+  case inline-runtime fast-done (UCon "Int" KType) entry left drop-l right drop-r joined of
+    (called, general) ->
+      let (done, result) = fresh (line-label called joined) "%v" in
+      (insn-parts done ["  ", result, " = phi i64 [ ", quick, ", %", fast, " ], [ ", general, ", %", slow, " ]"], result)
+is-immortal-borrow-arg: CoreTerm -> Bool
+is-immortal-borrow-arg term = case term of
+  CForget sp ty inner -> is-immortal-borrow-arg inner
+  CCast sp ty inner -> is-immortal-borrow-arg inner
+  CString sp ty text -> True
+  CUnit sp ty -> True
+  CChar sp ty text -> True
+  CSymbol sp ty text -> True
+  other -> False
+typed-call: Writer -> String -> String -> List (String, String) -> (Writer, String)
+typed-call w result name args = let (next, value) = fresh w "%v" in
+  (insn-parts (runtime-source-call value name args next) ["  ", value, " = call ", result, " ", name, "(", join (typed-arguments args), ")"], value)
+typed-arguments: List (String, String) -> List String
+typed-arguments args = case args of [] -> []; (ty, value) : rest -> (cat [ty, " ", value]) : (typed-arguments rest)
+-- The type left once every arrow of a telescope is applied.
+symbol-for-dictionary: String -> List Nat -> String
+symbol-for-dictionary name classes = symbol (dictionary-name name classes)
+term-fields: CoreTerm -> Option (List CoreTerm)
+term-fields fields = case fields of
+  CArgumentsEnd sp -> Some []
+  CArgument sp first rest -> case term-fields rest of Some more -> Some (first : more); None -> None
+  other -> None
+field-words: RuntimeContext -> List CoreTerm -> Bool
+field-words datas fields = case fields of [] -> True; first : rest -> word-type datas (core-type first) && field-words datas rest
+-- design/rank-n-polymorphism.md section 8. A polymorphic value is a
+-- class-indexed bundle: one block whose component i is the body lowered
+-- with its type binders at the i-th class vector, in lexicographic order
+-- of the Raw/Obj/TObj codes. A lambda body becomes one specialised
+-- closure per vector; any other body is evaluated once per vector, which
+-- its checked purity makes unobservable. Row and region binders carry no
+-- class. An instantiation loads the component its arguments' classes
+-- select. The Rust compiler instead keeps a demand-driven family slot
+-- table; the two never meet, because no library export has a polytype.
+typed-values: List String -> List String -> List (String, String)
+typed-values types values = case types of
+  [] -> typed-words values
+  ty : more -> case values of value : rest -> (ty, value) : (typed-values more rest); [] -> []
+emit-niche-pack-fields: List PackedField -> List String -> Option String -> Writer -> (Writer, Option String)
+emit-niche-pack-fields pfields vals acc w = case (pfields, vals) of
+  ([], []) -> (w, acc)
+  (pf : more-pfs, arg : more-vals) ->
+    if pf.pf-bits == 0 then emit-niche-pack-fields more-pfs more-vals acc w
+    else
+      let (w1, v0) = (if pf.pf-bias /= 0 then
+            let (wa, r) = fresh w "%pbias" in
+            (insn6 wa "  " r " = sub i64 " arg ", " (int-to-string (pf.pf-bias)), r)
+          else (w, arg)) in
+      let (w2, v1) = (if pf.pf-signed && pf.pf-bits < 64 then
+            let (wb, r) = fresh w1 "%pmask" in
+            let fmask = niche-pow2 (pf.pf-bits) - 1 in
+            (insn6 wb "  " r " = and i64 " v0 ", " (int-to-string fmask), r)
+          else (w1, v0)) in
+      let (w3, v2) = (if pf.pf-shift /= 0 then
+            let (wc, r) = fresh w2 "%pshl" in
+            (insn6 wc "  " r " = shl i64 " v1 ", " (nat-to-string (pf.pf-shift)), r)
+          else (w2, v1)) in
+      let (w4, next-acc) = (case acc of
+            None -> (w3, Some v2)
+            Some prev ->
+              let (wd, r) = fresh w3 "%por" in
+              (insn6 wd "  " r " = or i64 " prev ", " v2, Some r)) in
+      emit-niche-pack-fields more-pfs more-vals next-acc w4
+  other -> (w, acc)
+
+emit-niche-pack: Int -> List PackedField -> List String -> Writer -> (Writer, String)
+emit-niche-pack tag-word pfields vals w =
+  let init = if tag-word /= 0 then Some (int-to-string tag-word) else None in
+  case emit-niche-pack-fields pfields vals init w of
+    (w1, Some res) -> (w1, res)
+    (w1, None) -> (w1, "0")
+
+emit-niche-encode: NicheCtor -> String -> Writer -> (Writer, String)
+emit-niche-encode cplan pval w = case cplan of
+  NicheNullary cname sentinel -> (w, niche-word-literal False sentinel)
+  NichePayload cname multi unsigned lo hi excluded -> (w, pval)
+  NichePtr cname ptag chk ->
+    if ptag == 0 then (w, pval)
+    else let (w1, r) = fresh w "%nptr" in
+      (insn6 w1 "  " r " = or i64 " pval ", " (int-to-string ptag), r)
+  NicheShifted cname mask tag-word shift signed bias ->
+    let (w1, v1) = (if bias /= 0 then
+          let (wa, r) = fresh w "%nbias" in
+          (insn6 wa "  " r " = sub i64 " pval ", " (int-to-string bias), r)
+        else (w, pval)) in
+    let (w2, v2) = (if shift /= 0 then
+          let (wb, r) = fresh w1 "%nshl" in
+          (insn6 wb "  " r " = shl i64 " v1 ", " (nat-to-string shift), r)
+        else (w1, v1)) in
+    if tag-word /= 0 then
+      let (w3, r) = fresh w2 "%ntag" in
+      (insn6 w3 "  " r " = or i64 " v2 ", " (int-to-string tag-word), r)
+    else (w2, v2)
+  NicheNanF64 cname ->
+    let (w1, d) = fresh w "%nf64" in
+    let (w2, is-nan) = fresh w1 "%nnan" in
+    let (w3, res) = fresh w2 "%ncan" in
+    let w4 = (insn6 (insn6 (insn5 w3 "  " d " = bitcast i64 " pval " to double") "  " is-nan " = fcmp uno double " d ", " d) "  " res " = select i1 " is-nan ", i64 9221120237041090560, i64 " pval) in
+    (w4, res)
+  NichePacked cname mask tag-word pfields -> emit-niche-pack tag-word pfields [pval] w
+
+deferred-constructor: Nat -> List Local -> Option (String, List UType, List CoreTerm)
+deferred-constructor id locals = case locals of
+  [] -> None
+  (DeferredConstructor key ty name actuals args) : rest -> if key == id then Some (name, actuals, args) else deferred-constructor id rest
+  other : rest -> deferred-constructor id rest
+-- A let-bound constructor application is deferred only when its single
+-- use is a case scrutinee and every argument is already a value: then
+-- nothing between the binder and that case can observe when the
+-- arguments were read or that the cell was never built.
+deferred-let: Writer -> Nat -> Scheme -> CoreTerm -> CoreTerm -> Bool
+deferred-let w id sc rhs body =
+  (case scheme-params sc of [] -> True; other -> False) && (case scheme-requirements sc of [] -> True; other -> False)
+    && scheme-supported (w.context) sc && word-type (w.context) (scheme-body sc)
+    && (case deferred-value (writer-program w) rhs of
+      Some (cname, _, _) -> case-scrutinee-only id body || unpacked-arg-only (writer-program w) id cname body
+      None -> False)
+
+unpacked-arg-only: ProgramInfo -> Nat -> String -> CoreTerm -> Bool
+unpacked-arg-only datas id cname body = case body of
+  CLet sp ty bid bname sc rhs inner ->
+    not (term-uses id rhs) && unpacked-arg-only datas id cname inner
+  other -> case erased-constructor-call body [] of
+    Some (rec-ctor, _, args) -> (case constructor rec-ctor datas of
+      Some (owner, _, _) -> (case data-declaration owner datas of
+        Some d -> (case core-data-layout d of
+          UnpackedRecord slots -> unpacked-arg-slots-ok id cname slots args 0
+          other2 -> False)
+        None -> False)
+      None -> False)
+    None -> False
+
+unpacked-arg-slots-ok: Nat -> String -> List RecordSlot -> List CoreTerm -> Nat -> Bool
+unpacked-arg-slots-ok id cname slots args hits = case (slots, args) of
+  ([], []) -> hits == 1
+  ((OrdinarySlot _ _) : more-s, arg : more-a) ->
+    not (term-uses id arg) && unpacked-arg-slots-ok id cname more-s more-a hits
+  ((ProductSlot _ _ ctor _ _) : more-s, arg : more-a) -> case arg of
+    CLocal _ _ lid _ [] | lid == id && ctor.constructor-name == cname ->
+      unpacked-arg-slots-ok id cname more-s more-a (hits + 1)
+    other -> not (term-uses id arg) && unpacked-arg-slots-ok id cname more-s more-a hits
+  other -> False
+deferred-value: ProgramInfo -> CoreTerm -> Option (String, List UType, List CoreTerm)
+deferred-value datas rhs = case erased-constructor-call rhs [] of
+  Some (name, actuals, args) -> if trivial-arguments args && (case constructor name datas of Some found -> True; None -> False) then Some (name, actuals, args) else None
+  None -> None
+trivial-arguments: List CoreTerm -> Bool
+trivial-arguments args = case args of
+  [] -> True
+  first : rest -> trivial-term first && trivial-arguments rest
+trivial-term: CoreTerm -> Bool
+trivial-term term = case term of
+  CLocal sp ty id name [] -> True
+  CInt sp ty text -> True
+  CString sp ty text -> True
+  CSymbol sp ty text -> True
+  CChar sp ty text -> True
+  CUnit sp ty -> True
+  CProofRef sp ty id name -> True
+  CProofRefl sp ty -> True
+  CProofComb sp ty rule args -> True
+  CProofTodo sp ty reason -> True
+  CUse sp ty name role actuals -> role == "constructor"
+  other -> False
+-- Exactly one use of the binder, and that use is a case scrutinee.
+case-scrutinee-only: Nat -> CoreTerm -> Bool
+case-scrutinee-only id body = not (other-local-use id body) && case-scrutinee-count id body == 1
+other-local-use: Nat -> CoreTerm -> Bool
+other-local-use id term = case term of
+  CLocal sp ty key name actuals -> key == id
+  CCase sp ty value alternatives -> case-local-use id value || other-local-use id alternatives
+  -- A closure rebuilds its environment from captures, and a deferred
+  -- constructor carries no word to capture. A use inside one is therefore
+  -- never the scrutinee deferral is admitted for, even when it is that
+  -- closure's case scrutinee.
+  CLambda sp ty pattern body -> term-uses id term
+  CRecursiveFunctions sp ty members body -> term-uses id term
+  CRecursiveValues sp ty region members body -> term-uses id term
+  other -> other-local-use-any id (runtime-term-children term)
+case-local-use: Nat -> CoreTerm -> Bool
+case-local-use id value = case value of
+  CLocal sp ty key name [] -> False
+  other -> other-local-use id other
+other-local-use-any: Nat -> List CoreTerm -> Bool
+other-local-use-any id terms = case terms of
+  [] -> False
+  first : rest -> other-local-use id first || other-local-use-any id rest
+case-scrutinee-count: Nat -> CoreTerm -> Nat
+case-scrutinee-count id term = case term of
+  CCase sp ty value alternatives -> case-scrutinee-value id value + case-scrutinee-count-any id (runtime-term-children term)
+  other -> case-scrutinee-count-any id (runtime-term-children term)
+case-scrutinee-count-any: Nat -> List CoreTerm -> Nat
+case-scrutinee-count-any id terms = case terms of
+  [] -> 0
+  first : rest -> case-scrutinee-count id first + case-scrutinee-count-any id rest
+case-scrutinee-value: Nat -> CoreTerm -> Nat
+case-scrutinee-value id value = case value of
+  CLocal sp ty key name [] -> if key == id then 1 else 0
+  other -> 0
+inline-body-shape: CoreDefinition -> Option (List CorePattern, CoreTerm)
+inline-body-shape d = case d.givens of
+  [] -> case d.openings of
+    [] -> case d.clauses of
+      [CoreClause sp patterns body] -> if variable-patterns patterns && not (row-guarded body) then Some (patterns, body) else None
+      other -> None
+    other -> None
+  other -> None
+variable-patterns: List CorePattern -> Bool
+variable-patterns patterns = case patterns of
+  [] -> True
+  first : rest -> (case first of CPVar sp ty id name -> True; other -> False) && variable-patterns rest
+name-listed: String -> List String -> Bool
+name-listed name names = case names of [] -> False; first : rest -> name == first || name-listed name rest
+call-spine: CoreTerm -> List CoreTerm -> Option (String, List UType, List CoreTerm)
+call-spine term args = case term of
+  CUse sp ty name role actuals -> if role == "constructor" then None else Some (name, actuals, args)
+  CApply sp ty f x -> call-spine f (x : args)
+  CApplyEff sp ty row f x -> call-spine f (x : args)
+  CErasedApply sp ty row f witness -> call-spine f args
+  other -> None
+data SwitchJoin = {
+  joined: String,
+  missed: String,
+  base: String,
+  ty: UType,
+  value: String,
+  owned: Bool,
+  unique: Bool,
+}
+-- A pattern that cannot fail once the switch has selected its arm, so the
+-- arm needs no test of its own.
+pattern-uniform-tag: Writer -> CorePattern -> Option Nat
+pattern-uniform-tag w pat = case pat of
+  CPConstructor _ ty name _ _ _ ->
+    if decision-word-type (shared-pattern-carrier ty) || (named (shared-pattern-carrier ty) "Bool" && (name == "True" || name == "False")) || name == "Refl" then None
+    else case constructor name (writer-program w) of
+      Some (owner, tag, _) -> if uniform-owner owner w && tag < 16777216 then Some tag else None
+      None -> None
+  other -> None
+
+add-tag-group: Nat -> (CorePattern, CoreTerm) -> List (Nat, List (CorePattern, CoreTerm)) -> List (Nat, List (CorePattern, CoreTerm))
+add-tag-group tag item groups = case groups of
+  [] -> [(tag, [item])]
+  (t, items) : rest -> if t == tag then (t, item : items) : rest else (t, items) : add-tag-group tag item rest
+
+reverse-tag-groups: List (Nat, List (CorePattern, CoreTerm)) -> List (Nat, List (CorePattern, CoreTerm))
+reverse-tag-groups groups = case groups of
+  [] -> []
+  (t, items) : rest -> (t, reverse items) : reverse-tag-groups rest
+
+collect-tag-groups: Writer -> CoreTerm -> List (Nat, List (CorePattern, CoreTerm)) -> Option (List (Nat, List (CorePattern, CoreTerm)), Option (CorePattern, CoreTerm))
+collect-tag-groups w alts groups = case alts of
+  CAlternativesEnd _ -> Some (reverse-tag-groups groups, None)
+  CAlternative _ pat body rest -> case pat of
+    CPVar _ _ _ _ -> case rest of
+      CAlternativesEnd _ -> Some (reverse-tag-groups groups, Some (pat, body))
+      other -> None
+    CPWild _ _ -> case rest of
+      CAlternativesEnd _ -> Some (reverse-tag-groups groups, Some (pat, body))
+      other -> None
+    other -> case pattern-uniform-tag w pat of
+      Some tag -> collect-tag-groups w rest (add-tag-group tag (pat, body) groups)
+      None -> None
+  other -> None
+
+tag-group-switch-entries: String -> Nat -> List (Nat, List (CorePattern, CoreTerm)) -> String
+tag-group-switch-entries base idx groups = case groups of
+  [] -> ""
+  (tag, _) : rest ->
+    cat ["\n  i64 ", nat-to-string tag, ", label %", base, ".", nat-to-string idx, tag-group-switch-entries base (idx + 1) rest]
+
+-- Format accumulated `(value, pred-block)` pairs (in reverse order) for an LLVM `phi`.
+string-arm-seen: String -> List (String, CoreTerm) -> Bool
+string-arm-seen needle rows = case rows of
+  [] -> False
+  (s, _) : rest -> s == needle || string-arm-seen needle rest
+
+collect-string-arms: CoreTerm -> List (String, CoreTerm) -> Option (List (String, CoreTerm), Option (CorePattern, CoreTerm))
+collect-string-arms alts acc = case alts of
+  CAlternativesEnd _ -> Some (reverse acc, None)
+  CAlternative _ pat body rest ->
+    if row-guarded body then None
+    else case pat of
+      CPString _ _ text ->
+        if string-arm-seen text acc then None
+        else collect-string-arms rest ((text, body) : acc)
+      CPVar _ _ _ _ -> case rest of CAlternativesEnd _ -> Some (reverse acc, Some (pat, body)); other -> None
+      CPWild _ _ -> case rest of CAlternativesEnd _ -> Some (reverse acc, Some (pat, body)); other -> None
+      other -> None
+  other -> None
+
+alternatives-llvm: Writer -> CoreTerm -> String
+alternatives-llvm w alternatives = case alternatives of
+  CAlternative sp pattern body rest -> value-llvm (w.context) (core-type body)
+  other -> "i64"
+switch-join: Writer -> SwitchJoin -> String -> (Writer, String)
+switch-join w join incoming = case join of
+  SwitchJoin joined missed base ty value owned is-uniq -> let (ready, result) = fresh (line-label w joined) "%v" in
+    (insn4 ready "  " result " = phi i64 " incoming, result)
+-- A default arm captures the scrutinee whole, so it needs no cell.
+reset-partition-fields: CoreTerm -> List (Option Nat, UType, String) -> (List Local, List (UType, String))
+reset-partition-fields body fields = case fields of
+  [] -> ([], [])
+  (Some id, fty, val) : rest -> case reset-partition-fields body rest of
+    (used, unused) ->
+      if term-uses-id id body then ((Local id fty val) : used, unused)
+      else (used, (fty, val) : unused)
+  (None, fty, val) : rest -> case reset-partition-fields body rest of
+    (used, unused) -> (used, (fty, val) : unused)
+
+free-reuse-token: String -> Writer -> Writer
+free-reuse-token tok w = insn3 w "  call void @cinch_free(i64 " tok ")"
+
+matching-reuse-ctor: Writer -> Nat -> Option Nat -> CoreTerm -> Option (Writer, Nat, List CoreTerm)
+matching-reuse-ctor w arity old-desc-opt term =
+  let old-escaped = case old-desc-opt of Some od -> description-escaped od; None -> False in
+  case term of
+    CTuple sp ty fields ->
+      case term-fields fields of
+        Some actual | list-length actual == arity && arity > 0 && arity <= 16
+          && field-words (w.context) actual
+          && all-i64-llvms (value-llvms (w.context) (term-types actual)) ->
+          let (planned, desc) = request-layout sp actual w in
+          if description-escaped desc /= old-escaped then None else Some (planned, desc, actual)
+        other -> None
+    other -> case head term of
+      CUse at cty name role actuals | (role == "constructor") ->
+        let args = arguments term [] in
+        if list-length args /= arity then None
+        else (case constructor name (writer-program w) of
+          Some (owner, tag, c) | list-length (core-constructor-fields c) == arity ->
+            (case data-declaration owner (writer-program w) of
+              Some d -> (case core-data-layout d of
+                UniformData -> (case source-scheme-classes (w.context) (scheme-params (c.constructor-scheme)) actuals of
+                  Some classes -> (case constructor-context d classes w of
+                    Some ctx ->
+                      if not (all-i64-llvms (value-llvms (w.context) (term-types args))) then None
+                      else (case request-data at d classes w of
+                        (planned, descriptors) ->
+                          let desc = data-descriptor descriptors tag in
+                          if description-escaped desc /= old-escaped then None else Some (planned, desc, args))
+                    None -> None)
+                  None -> None)
+                other -> None)
+              None -> None)
+          other -> None)
+      other -> None
+
+-- Elide `-8` header (and `-16` escaped descriptor) stores when reusing a
+-- uniquely-held cell whose constructor descriptor is identical (`old == new`).
+stamp-reuse-header: Writer -> String -> Option Nat -> Nat -> Writer
+stamp-reuse-header w rptr old-desc-opt new-desc =
+  let same-hdr = case old-desc-opt of Some od -> od == new-desc; None -> False in
+  if same-hdr then w
+  else
+    let new-hdr = runtime-header-format runtime-header-fresh-rc 1 (description-field new-desc) in
+    let (w1, rhdr) = fresh w "%rhdr" in
+    let w2 = insn5 (insn5 w1 "  " rhdr " = getelementptr inbounds i8, ptr " rptr ", i64 -8") "  store i64 " (nat-to-string new-hdr) ", ptr " rhdr ", align 8" in
+    if description-escaped new-desc then
+      let w3 = with-descriptor w2 new-desc in
+      let (w4, rep) = fresh w3 "%rep" in
+      insn5 (insn5 w4 "  " rep " = getelementptr inbounds i8, ptr " rptr ", i64 -16") "  store ptr " (descriptor-symbol new-desc) ", ptr " rep ", align 8"
+    else w2
+
+-- Perceus `partitionSelfSets` / `already_set` (Reinking et al., PLDI 2021):
+-- skip storing payload word `i` on the reuse-hit path when slot `i` already
+-- holds the exact loaded word from the dying block.
+store-reuse-words: Writer -> String -> Nat -> List (Option Nat, UType, String) -> List (String, String) -> Writer
+store-reuse-words w pointer index old-fvals words = case words of
+  [] -> w
+  (ty, value) : rest ->
+    let skip = case old-fvals of
+          (Some _, _, old-val) : _ -> old-val == value
+          other -> False in
+    let rest-old = case old-fvals of _ : more -> more; [] -> [] in
+    let next-w = if skip then w else
+          let (pointed, slot) = gep-i64-slot w pointer index in
+          insn-parts pointed ["  store ", ty, " ", value, ", ptr ", slot, ", align 8, !tbaa !12"] in
+    store-reuse-words next-w pointer (index + (if ty == "i128" then 2 else 1)) rest-old rest
+
+fval-field-ids: List (Option Nat, UType, String) -> List Nat
+fval-field-ids fvals = case fvals of
+  [] -> []
+  first : rest -> (case first of
+    (Some fid, fty, fval) -> fid : fval-field-ids rest
+    (None, fty, fval) -> fval-field-ids rest)
+
+is-bare-value-local: List Local -> String -> CoreTerm -> Bool
+is-bare-value-local locals value term = case term of
+  CLocal sp ty id name [] -> (case local id locals of
+    Some (_, w) -> w == value
+    None -> False)
+  CForget _ _ inner -> is-bare-value-local locals value inner
+  CCast _ _ inner -> is-bare-value-local locals value inner
+  other -> False
+
+flat-field-types: List (Option Nat, UType, Nat) -> List UType
+flat-field-types fields = case fields of
+  [] -> []
+  (_, fty, _) : rest -> fty : flat-field-types rest
+
+knot-local: Nat -> List Local -> Option (UType, String)
+knot-local id locals = case locals of
+  [] -> None
+  (KnotLocal key region ty slot) : rest -> if id == key then Some (ty, slot) else knot-local id rest
+  other : rest -> knot-local id rest
+
+knot-pointer: Writer -> String -> (Writer, String)
+knot-pointer w slot =
+  let (ready, pointer) = fresh w "%ptr" in
+  (insn5 ready "  " pointer " = inttoptr i64 " slot " to ptr", pointer)
+
+knot-read: Writer -> UType -> String -> (Writer, String)
+knot-read w ty slot = case knot-pointer w slot of
+  (pointed, pointer) -> case load-word pointed pointer "0" of
+    (loaded, state) ->
+      let (one, fault) = fresh loaded "knotfault" in
+      let (two, ready) = fresh one "knotready" in
+      let (three, predicate) = fresh two "%v" in
+      let checked = insn5 three "  " predicate " = icmp eq i64 " state ", 1" in
+      let branched = insn6 checked "  br i1 " predicate ", label %" ready ", label %" fault in
+      let refused = line (line (line-label branched fault) "  call void @cinch_blackhole()") "  unreachable" in
+      (case load-word (line-label refused ready) pointer "1" of
+        (done, value) -> (count-op True ty value done, value))
+
+compare-word: Writer -> String -> String -> String -> (Writer, String)
+compare-word w predicate a b = compare-typed w "i64" predicate a b
+-- | Lower checked machine ordering without treating unsigned high bits as signs.
+-- Narrow scalar words already carry their ABI sign or zero extension; wide
+-- scalars retain their i128 carrier instead of being truncated to one word.
+compare-typed: Writer -> String -> String -> String -> String -> (Writer, String)
+compare-typed w ty predicate a b = let (one, flag) = fresh w "%v" in let (two, result) = fresh one "%v" in
+  (insn5 (insn-parts two ["  ", flag, " = icmp ", predicate, " ", ty, " ", a, ", ", b]) "  " result " = zext i1 " flag " to i64", result)
+-- A wide literal's LLVM `i128` operand. LLVM reads a decimal constant as
+-- signed, so a U128 at or above 2^127 is written as its two's complement.
+clause-pattern-irrefutable: Writer -> CorePattern -> Bool
+clause-pattern-irrefutable w pat =
+  if erased-pattern pat then True
+  else case pat of
+    CPVar _ _ _ _ -> True
+    CPWild _ _ -> True
+    CPAs _ _ _ _ inner -> clause-pattern-irrefutable w inner
+    CPTuple _ _ fields -> clause-fields-irrefutable w fields
+    CPConstructor _ ty name _ _ fields ->
+      if name == "Refl" then True
+      else if decision-word-type (shared-pattern-carrier ty)
+        || (named (shared-pattern-carrier ty) "Bool" && (name == "True" || name == "False")) then False
+      else case constructor name (writer-program w) of
+        Some (owner, tag, _) -> case data-declaration owner (writer-program w) of
+          Some d ->
+            let pat-classes = (case arg-word-classes (w.context) (type-arg-list (base (shared-pattern-carrier ty)) []) of Some cs -> cs; None -> []) in
+            case active-niche-layout d pat-classes of
+              Some _ -> False
+              None -> case core-data-layout d of
+                UnboxedData _ _ _ _ -> clause-fields-irrefutable w fields
+                ValueData _ _ _ _ -> False
+                other -> is-single-ctor-data d && tag < 16777216 && clause-fields-irrefutable w fields
+          None -> False
+        None -> False
+    other -> False
+
+clause-fields-irrefutable: Writer -> CorePattern -> Bool
+clause-fields-irrefutable w fields = case fields of
+  CPDone _ -> True
+  CPField _ (CPProof _ _ _ _) rest -> clause-fields-irrefutable w rest
+  CPField _ first rest -> clause-pattern-irrefutable w first && clause-fields-irrefutable w rest
+  other -> False
+
+is-string-type: UType -> Bool
+is-string-type ty =
+  let b = base ty in
+  named b "String" || (case b of
+    UCon n _ -> display-global-name n == "Data.String.String" || n == "String"
+    other -> False)
+
+runtime-source-let: Nat -> UType -> String -> Writer -> Writer
+runtime-source-let id ty value writer = case writer.globals.source-trace of
+  None -> writer
+  Some trace -> let slot = source-slot "let" (Some id) None ty value in
+    runtime-source-set-trace (source-emission-capture (writer.block) slot slot trace) writer
+
+-- The operation list selects emitted externs; all ABI spelling and attributes
+-- come from the canonical producer, including logical/cross-target builds.

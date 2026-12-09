@@ -1,0 +1,1194 @@
+
+import algebra/semigroup
+import cinch/document
+import cinch/interface (u64-decimal)
+import data/bool
+import data/int
+import data/list (reverse)
+import data/machine
+import data/nat (nat-to-int, saturating-sub)
+import data/option (Option, None, Some)
+import data/result (Result, Ok, Err)
+import data/string (string-concat, string-concat-all, string-length, string-slice)
+import text/scan (string-split-on, string-starts-with, string-strip, string-words)
+import text/show (nat-to-string, int-to-string)
+import cinch/prim-verify/types (MkTrustReceipt, NAnd, NBoolConst, NBvBin, NBvCast, NBvCmp, NBvConcat, NBvConst, NBvExtract, NBvTri)
+import cinch/prim-verify/types (NBvUn, NEqBool, NFpBin, NFpCast, NFpCmp, NFpPred, NFpUn, NImplies, NIte, NNot, NOr, NVar, NXor, NatMap)
+import cinch/prim-verify/types (SemGraph, SemNode, TrustReceipt, graph-node, has-str, nat-u32, nat-u64, nm-delete, nm-empty, nm-insert)
+import cinch/prim-verify/types (nm-lookup, parse-nat-str, same, sem-type-width, semantics-id-llvm, u64-sign-bit)
+import cinch/prim-verify/llvm-sem (BlastState, MkBlastState, bb-add-ripple, bb-and, bb-const-bits, bb-const-bits-pair, bb-eq)
+import cinch/prim-verify/llvm-sem (bb-fresh-bits, bb-ite-vec, bb-neg-bits, bb-or, bb-vec-eq, bb-vec-slt, bb-vec-ult, bb-xor, bb-zip-map)
+import cinch/prim-verify/llvm-sem (drop-bits, last-bit, lit-false, lit-neg, lit-pos, lit-true, lit-var, repeat-bit, shift-left-const)
+import cinch/prim-verify/llvm-sem (shift-right-const, take-bits)
+
+export LratAdd, LratStep, SatModel, SatResult, SatUnknown, SatUnsat, bb-node, cone-filter-clauses
+export format-counterexample, lookup-cached-proof, make-assumed-receipt, parse-lrat-steps
+export policy-allows-tier, policy-name-for, prove-cnf-lrat, serialize-lrat-steps, verify-lrat
+export verify-lrat-text
+
+bb-barrel-shift: String -> Nat -> List Int -> List Int -> Nat -> Nat -> BlastState -> (List Int, BlastState)
+bb-barrel-shift kind w cur amt-bits step bit-idx st =
+  if step >= w then (cur, st)
+  else case amt-bits of
+    Nil -> (cur, st)
+    Cons sb rest ->
+      let shifted =
+            if same kind "shl" then shift-left-const w step cur
+            else if same kind "ashr" then shift-right-const True w step cur
+            else shift-right-const False w step cur in
+      let (next, st1) = bb-ite-vec sb shifted cur st in
+      bb-barrel-shift kind w next rest (step * 2) (bit-idx + 1) st1
+
+-- Check if any bit above log2(w) in shift amount is nonzero; if so, full shift.
+bb-any-bit: List Int -> BlastState -> (Int, BlastState)
+bb-any-bit xs st = case xs of
+  Nil -> (lit-false, st)
+  Cons x rest ->
+    let (r, st1) = bb-any-bit rest st in bb-or x r st1
+
+bb-shift: String -> Nat -> List Int -> List Int -> BlastState -> (List Int, BlastState)
+bb-shift kind w xs ys st =
+  let (res1, st1) = bb-barrel-shift kind w xs ys 1 0 st in
+  let (w-bits, st2) = (bb-const-bits w (nat-u64 w), st1) in
+  let (ge-w, st3) = bb-vec-ult ys w-bits st2 in
+  let fill = if same kind "ashr" then last-bit xs else lit-false in
+  bb-ite-vec ge-w res1 (repeat-bit w fill) st3
+
+-- Schoolbook shift-and-add multiplier skipping constant-zero multiplier bits.
+bb-mul-loop: Nat -> Nat -> List Int -> List Int -> List Int -> BlastState -> (List Int, BlastState)
+bb-mul-loop w i xs ys acc st = case ys of
+  Nil -> (acc, st)
+  Cons yb yrest ->
+    if yb == lit-false then bb-mul-loop w (i + 1) xs yrest acc st
+    else
+      let partial = shift-left-const w i xs in
+      let (gated, st1) = bb-ite-vec yb partial (repeat-bit w lit-false) st in
+      case bb-add-ripple acc gated lit-false st1 of
+        (next-acc, cout, st2) -> bb-mul-loop w (i + 1) xs yrest next-acc st2
+
+bb-bswap: Nat -> List Int -> List Int
+bb-bswap w xs =
+  if w <= 8 then xs
+  else bb-bswap (saturating-sub w 8) (drop-bits 8 xs) <> take-bits 8 xs
+
+-- Add two bitvectors (padding shorter with false) and append the carry-out bit.
+bb-add-wide: List Int -> List Int -> Int -> BlastState -> (List Int, BlastState)
+bb-add-wide xs ys cin st = case (xs, ys) of
+  (Nil, Nil) -> ([cin], st)
+  (Cons x xr, Nil) ->
+    let (s, st1) = bb-xor x cin st in
+    let (c, st2) = bb-and x cin st1 in
+    let (rest, st3) = bb-add-wide xr Nil c st2 in
+    (Cons s rest, st3)
+  (Nil, Cons y yr) ->
+    let (s, st1) = bb-xor y cin st in
+    let (c, st2) = bb-and y cin st1 in
+    let (rest, st3) = bb-add-wide Nil yr c st2 in
+    (Cons s rest, st3)
+  (Cons x xr, Cons y yr) ->
+    let (ab, st1) = bb-xor x y st in
+    let (s, st2) = bb-xor ab cin st1 in
+    let (c1, st3) = bb-and x y st2 in
+    let (c2, st4) = bb-and ab cin st3 in
+    let (cout, st5) = bb-or c1 c2 st4 in
+    let (rest, st6) = bb-add-wide xr yr cout st5 in
+    (Cons s rest, st6)
+
+bb-ctpop-init: List Int -> List (List Int)
+bb-ctpop-init xs = case xs of
+  Nil -> Nil
+  Cons b rest -> Cons [b] (bb-ctpop-init rest)
+
+bb-ctpop-pair: List (List Int) -> BlastState -> (List (List Int), BlastState)
+bb-ctpop-pair layer st = case layer of
+  Nil -> (Nil, st)
+  Cons single Nil -> (Cons single Nil, st)
+  Cons a (Cons b rest) ->
+    let (sum, st1) = bb-add-wide a b lit-false st in
+    let (more, st2) = bb-ctpop-pair rest st1 in
+    (Cons sum more, st2)
+
+bb-ctpop-reduce: List (List Int) -> BlastState -> (List Int, BlastState)
+bb-ctpop-reduce layer st = case layer of
+  Nil -> (Nil, st)
+  Cons only Nil -> (only, st)
+  other ->
+    let (next, st1) = bb-ctpop-pair layer st in
+    bb-ctpop-reduce next st1
+
+pad-bits-to: Nat -> List Int -> List Int
+pad-bits-to w xs =
+  if w == 0 then Nil
+  else case xs of
+    Nil -> repeat-bit w lit-false
+    Cons b rest -> Cons b (pad-bits-to (saturating-sub w 1) rest)
+
+-- Balanced binary adder-tree population count (O(w) 1-bit adders total).
+bb-ctpop: Nat -> List Int -> BlastState -> (List Int, BlastState)
+bb-ctpop w xs st =
+  if w == 0 then (Nil, st)
+  else
+    let (sum, st1) = bb-ctpop-reduce (bb-ctpop-init xs) st in
+    (pad-bits-to w sum, st1)
+
+bb-cttz-from: Nat -> Nat -> List Int -> BlastState -> (List Int, BlastState)
+bb-cttz-from w idx xs st = case xs of
+  Nil -> (bb-const-bits w (nat-u64 w), st)
+  Cons b rest ->
+    let (more, st1) = bb-cttz-from w (idx + 1) rest st in
+    bb-ite-vec b (bb-const-bits w (nat-u64 idx)) more st1
+
+-- Exact GF(2) carry-less multiplication bit-blaster (64x64 -> 128, zero carries).
+bb-nth-bit: Nat -> List Int -> Int
+bb-nth-bit i xs = case xs of
+  Nil -> lit-false
+  Cons h t -> if i == 0 then h else bb-nth-bit (saturating-sub i 1) t
+
+bb-clmul-bit-loop: Nat -> Nat -> Nat -> List Int -> List Int -> Int -> BlastState -> (Int, BlastState)
+bb-clmul-bit-loop k i i-end la lb acc st =
+  if i > i-end then (acc, st)
+  else
+    let ai = bb-nth-bit i la in
+    let bj = bb-nth-bit (saturating-sub k i) lb in
+    let (prod, st1) = bb-and ai bj st in
+    let (acc1, st2) = bb-xor acc prod st1 in
+    bb-clmul-bit-loop k (i + 1) i-end la lb acc1 st2
+
+bb-clmul-loop: Nat -> Nat -> List Int -> List Int -> BlastState -> (List Int, BlastState)
+bb-clmul-loop k out-w la lb st =
+  if k >= out-w then (Nil, st)
+  else
+    let i-start = if k >= 63 then saturating-sub k 63 else 0 in
+    let i-end = if k < 63 then k else 63 in
+    let (bit, st1) = bb-clmul-bit-loop k i-start i-end la lb lit-false st in
+    let (more, st2) = bb-clmul-loop (k + 1) out-w la lb st1 in
+    (Cons bit more, st2)
+
+bb-lookup-aes: String -> List (String, List Int) -> Option (List Int)
+bb-lookup-aes k xs = case xs of
+  Nil -> None
+  Cons (a, v) rest -> if same k a then Some v else bb-lookup-aes k rest
+
+bb-aes-core: String -> List Int -> BlastState -> (List Int, BlastState)
+bb-aes-core op bits st =
+  let key = string-concat-all [op, ":", join-int bits] in
+  case st of
+    MkBlastState nv nc cs memo vbits ac xc ic aesc ->
+      case bb-lookup-aes key aesc of
+        Some cached -> (cached, st)
+        None ->
+          let (fresh, st1) = bb-fresh-bits 128 st in
+          case st1 of
+            MkBlastState nv1 nc1 cs1 memo1 vbits1 ac1 xc1 ic1 aesc1 ->
+              (fresh, MkBlastState nv1 nc1 cs1 memo1 vbits1 ac1 xc1 ic1 (Cons (key, fresh) aesc1))
+
+-- Exact 16-byte SIMD table lookup bit-blaster (`BvShuffle16`).
+bb-split-bytes: Nat -> List Int -> List (List Int)
+bb-split-bytes count xs =
+  if count == 0 then Nil
+  else Cons (take-bits 8 xs) (bb-split-bytes (saturating-sub count 1) (drop-bits 8 xs))
+
+bb-mux-pair-level: Int -> List (List Int) -> BlastState -> (List (List Int), BlastState)
+bb-mux-pair-level sel bytes st = case bytes of
+  Cons b0 (Cons b1 rest) ->
+    let (chosen, st1) = bb-ite-vec sel b1 b0 st in
+    let (more, st2) = bb-mux-pair-level sel rest st1 in
+    (Cons chosen more, st2)
+  other -> (other, st)
+
+bb-and-scalar: Int -> List Int -> BlastState -> (List Int, BlastState)
+bb-and-scalar mask xs st = case xs of
+  Nil -> (Nil, st)
+  Cons h t ->
+    let (b, st1) = bb-and h mask st in
+    let (more, st2) = bb-and-scalar mask t st1 in
+    (Cons b more, st2)
+
+bb-shuffle16-lane: List (List Int) -> List Int -> BlastState -> (List Int, BlastState)
+bb-shuffle16-lane tbl-bytes idx-byte st =
+  let b0 = bb-nth-bit 0 idx-byte in
+  let b1 = bb-nth-bit 1 idx-byte in
+  let b2 = bb-nth-bit 2 idx-byte in
+  let b3 = bb-nth-bit 3 idx-byte in
+  let b4 = bb-nth-bit 4 idx-byte in
+  let b5 = bb-nth-bit 5 idx-byte in
+  let b6 = bb-nth-bit 6 idx-byte in
+  let b7 = bb-nth-bit 7 idx-byte in
+  let (hi45, st1) = bb-or b4 b5 st in
+  let (hi67, st2) = bb-or b6 b7 st1 in
+  let (oob, st3) = bb-or hi45 hi67 st2 in
+  let in-range = lit-neg oob in
+  let (l0, st4) = bb-mux-pair-level b0 tbl-bytes st3 in
+  let (l1, st5) = bb-mux-pair-level b1 l0 st4 in
+  let (l2, st6) = bb-mux-pair-level b2 l1 st5 in
+  let (l3, st7) = bb-mux-pair-level b3 l2 st6 in
+  case l3 of
+    Cons sel _ -> bb-and-scalar in-range sel st7
+    Nil -> (repeat-bit 8 lit-false, st7)
+
+bb-shuffle16-lanes: List (List Int) -> List (List Int) -> BlastState -> (List Int, BlastState)
+bb-shuffle16-lanes tbl-bytes idx-bytes st = case idx-bytes of
+  Nil -> (Nil, st)
+  Cons ib rest ->
+    let (out-b, st1) = bb-shuffle16-lane tbl-bytes ib st in
+    let (more, st2) = bb-shuffle16-lanes tbl-bytes rest st1 in
+    (out-b <> more, st2)
+
+bb-shuffle16: List Int -> List Int -> BlastState -> (List Int, BlastState)
+bb-shuffle16 tbl idx st =
+  bb-shuffle16-lanes (bb-split-bytes 16 tbl) (bb-split-bytes 16 idx) st
+
+-- Exact reflected Castagnoli CRC32C (`0x82F63B78`) bit-blaster for 8/32/64-bit data.
+crc32c-poly-bit: Nat -> Bool
+crc32c-poly-bit bit =
+  if bit >= 32 then False
+  else not (eq-u64 (bit-and-u64 (wrapping-shr-u64 0x82F63B78 (nat-u32 bit)) 1) 0)
+
+bb-crc32c-init: Nat -> Nat -> Nat -> List Int -> List Int -> BlastState -> (List Int, BlastState)
+bb-crc32c-init bit reg-w dbits acc data-bits st =
+  if bit >= reg-w then (Nil, st)
+  else
+    let ab = if bit < 32 then bb-nth-bit bit acc else lit-false in
+    let db = if bit < dbits then bb-nth-bit bit data-bits else lit-false in
+    let (x, st1) = bb-xor ab db st in
+    let (more, st2) = bb-crc32c-init (bit + 1) reg-w dbits acc data-bits st1 in
+    (Cons x more, st2)
+
+bb-crc32c-step-bits: Nat -> Int -> List Int -> BlastState -> (List Int, BlastState)
+bb-crc32c-step-bits bit lsb shifted-rest st = case shifted-rest of
+  Nil ->
+    let (b, st1) = if crc32c-poly-bit bit then bb-xor lit-false lsb st else (lit-false, st) in
+    ([b], st1)
+  Cons sh more ->
+    let (b, st1) = if crc32c-poly-bit bit then bb-xor sh lsb st else (sh, st) in
+    let (rest, st2) = bb-crc32c-step-bits (bit + 1) lsb more st1 in
+    (Cons b rest, st2)
+
+bb-crc32c-steps: Nat -> List Int -> BlastState -> (List Int, BlastState)
+bb-crc32c-steps remaining c st =
+  if remaining == 0 then (c, st)
+  else case c of
+    Nil -> (Nil, st)
+    Cons lsb tail ->
+      let (next, st1) = bb-crc32c-step-bits 0 lsb tail st in
+      bb-crc32c-steps (saturating-sub remaining 1) next st1
+
+bb-crc32c: Nat -> List Int -> List Int -> BlastState -> (List Int, BlastState)
+bb-crc32c dbits acc data-bits st =
+  let reg-w = if dbits > 32 then dbits else 32 in
+  let (c0, st1) = bb-crc32c-init 0 reg-w dbits acc data-bits st in
+  let (c-end, st2) = bb-crc32c-steps dbits c0 st1 in
+  (take-bits 32 c-end, st2)
+
+bb-node: Nat -> SemGraph -> BlastState -> Result String (List Int, BlastState)
+bb-node id g st = case st of
+  MkBlastState nv nc cs memo vbits ac xc ic aesc ->
+    case nm-lookup id memo of
+      Some cached -> Ok (cached, st)
+      None -> case graph-node id g of
+        None -> Err "missing semantic node during bit-blasting"
+        Some node -> case bb-node-uncached node g st of
+          Err e -> Err e
+          Ok (bits, st1) -> case st1 of
+            MkBlastState nv1 nc1 cs1 memo1 vbits1 ac1 xc1 ic1 aesc1 ->
+              Ok (bits, MkBlastState nv1 nc1 cs1 (nm-insert id bits memo1) vbits1 ac1 xc1 ic1 aesc1)
+
+bb-node-uncached: SemNode -> SemGraph -> BlastState -> Result String (List Int, BlastState)
+bb-node-uncached node g st = case node of
+  NBoolConst b -> Ok ([if b then lit-true else lit-false], st)
+  NBvConst w lo hi -> Ok (bb-const-bits-pair w lo hi, st)
+  NVar idx ty nm ->
+    let w = sem-type-width ty in
+    let (bits, st1) = bb-fresh-bits w st in
+    case st1 of
+      MkBlastState nv nc cs memo vbits ac xc ic aesc ->
+        Ok (bits, MkBlastState nv nc cs memo (Cons (idx, nm, bits) vbits) ac xc ic aesc)
+  NNot a -> case bb-node a g st of
+    Err e -> Err e
+    Ok (Cons la Nil, st1) -> Ok ([lit-neg la], st1)
+    other -> Err "NNot expects 1-bit operand"
+  NAnd a b -> case bb-node a g st of
+    Err e -> Err e
+    Ok (Cons la Nil, st1) -> case bb-node b g st1 of
+      Err e -> Err e
+      Ok (Cons lb Nil, st2) -> let (r, st3) = bb-and la lb st2 in Ok ([r], st3)
+      other -> Err "NAnd expects 1-bit rhs"
+    other -> Err "NAnd expects 1-bit lhs"
+  NOr a b -> case bb-node a g st of
+    Err e -> Err e
+    Ok (Cons la Nil, st1) -> case bb-node b g st1 of
+      Err e -> Err e
+      Ok (Cons lb Nil, st2) -> let (r, st3) = bb-or la lb st2 in Ok ([r], st3)
+      other -> Err "NOr expects 1-bit rhs"
+    other -> Err "NOr expects 1-bit lhs"
+  NXor a b -> case bb-node a g st of
+    Err e -> Err e
+    Ok (Cons la Nil, st1) -> case bb-node b g st1 of
+      Err e -> Err e
+      Ok (Cons lb Nil, st2) -> let (r, st3) = bb-xor la lb st2 in Ok ([r], st3)
+      other -> Err "NXor expects 1-bit rhs"
+    other -> Err "NXor expects 1-bit lhs"
+  NImplies a b -> case bb-node a g st of
+    Err e -> Err e
+    Ok (Cons la Nil, st1) -> case bb-node b g st1 of
+      Err e -> Err e
+      Ok (Cons lb Nil, st2) -> let (r, st3) = bb-or (lit-neg la) lb st2 in Ok ([r], st3)
+      other -> Err "NImplies expects 1-bit rhs"
+    other -> Err "NImplies expects 1-bit lhs"
+  NEqBool a b -> case bb-node a g st of
+    Err e -> Err e
+    Ok (Cons la Nil, st1) -> case bb-node b g st1 of
+      Err e -> Err e
+      Ok (Cons lb Nil, st2) -> let (r, st3) = bb-eq la lb st2 in Ok ([r], st3)
+      other -> Err "NEqBool expects 1-bit rhs"
+    other -> Err "NEqBool expects 1-bit lhs"
+  NIte c t e -> case bb-node c g st of
+    Err err -> Err err
+    Ok (Cons lc Nil, st1) -> case bb-node t g st1 of
+      Err err -> Err err
+      Ok (lt, st2) -> case bb-node e g st2 of
+        Err err -> Err err
+        Ok (le, st3) -> Ok (bb-ite-vec lc lt le st3)
+    other -> Err "NIte expects 1-bit condition"
+  NBvUn op w a -> case bb-node a g st of
+    Err e -> Err e
+    Ok (la, st1) ->
+      if same op "bswap" then Ok (bb-bswap w la, st1)
+      else if same op "bitreverse" then Ok (reverse la, st1)
+      else if same op "ctpop" then Ok (bb-ctpop w la st1)
+      else if same op "cttz" then Ok (bb-cttz-from w 0 la st1)
+      else if same op "ctlz" then Ok (bb-cttz-from w 0 (reverse la) st1)
+      else if same op "aes-enc-core" || same op "aes-enc-last-core" || same op "aes-dec-core" || same op "aes-dec-last-core" then
+        Ok (bb-aes-core op la st1)
+      else Err (string-concat "unsupported unary bv op in bit-blaster: " op)
+  NBvBin op w a b -> case bb-node a g st of
+    Err e -> Err e
+    Ok (la, st1) -> case bb-node b g st1 of
+      Err e -> Err e
+      Ok (lb, st2) ->
+        if same op "add" then
+          case bb-add-ripple la lb lit-false st2 of (s, c, st3) -> Ok (s, st3)
+        else if same op "sub" then
+          case bb-add-ripple la (bb-neg-bits lb) lit-true st2 of (s, c, st3) -> Ok (s, st3)
+        else if same op "and" then Ok (bb-zip-map bb-and la lb st2)
+        else if same op "or" then Ok (bb-zip-map bb-or la lb st2)
+        else if same op "xor" then Ok (bb-zip-map bb-xor la lb st2)
+        else if same op "clmul" then Ok (bb-clmul-loop 0 128 la lb st2)
+        else if same op "shuffle16" then Ok (bb-shuffle16 la lb st2)
+        else if same op "crc32c_8" then Ok (bb-crc32c 8 la lb st2)
+        else if same op "crc32c_32" then Ok (bb-crc32c 32 la lb st2)
+        else if same op "crc32c_64" then Ok (bb-crc32c 64 la lb st2)
+        else if same op "shl" || same op "lshr" || same op "ashr" then Ok (bb-shift op w la lb st2)
+        else if same op "mul" && w <= 64 then Ok (bb-mul-loop w 0 la lb (repeat-bit w lit-false) st2)
+        else if same op "umin" then
+          let (lt, st3) = bb-vec-ult la lb st2 in Ok (bb-ite-vec lt la lb st3)
+        else if same op "umax" then
+          let (lt, st3) = bb-vec-ult la lb st2 in Ok (bb-ite-vec lt lb la st3)
+        else if same op "smin" then
+          let (lt, st3) = bb-vec-slt la lb st2 in Ok (bb-ite-vec lt la lb st3)
+        else if same op "smax" then
+          let (lt, st3) = bb-vec-slt la lb st2 in Ok (bb-ite-vec lt lb la st3)
+        else if same op "uadd_sat" then
+          case bb-add-ripple la lb lit-false st2 of
+            (sum, cout, st3) -> Ok (bb-ite-vec cout (repeat-bit w lit-true) sum st3)
+        else if same op "usub_sat" then
+          case bb-add-ripple la (bb-neg-bits lb) lit-true st2 of
+            (diff, cout, st3) -> Ok (bb-ite-vec cout diff (repeat-bit w lit-false) st3)
+        else if same op "sadd_sat" then
+          case bb-add-ripple la lb lit-false st2 of
+            (sum, cout, st3) ->
+              let sa = last-bit la in
+              let sb = last-bit lb in
+              let sr = last-bit sum in
+              let (same-in, st4) = bb-eq sa sb st3 in
+              let (diff-out, st5) = bb-xor sa sr st4 in
+              let (ov, st6) = bb-and same-in diff-out st5 in
+              let smin-bits = bb-const-bits w (u64-sign-bit w) in
+              let smax-bits = bb-const-bits w (wrapping-sub-u64 (u64-sign-bit w) 1) in
+              let (clamped, st7) = bb-ite-vec sa smin-bits smax-bits st6 in
+              Ok (bb-ite-vec ov clamped sum st7)
+        else if same op "ssub_sat" then
+          case bb-add-ripple la (bb-neg-bits lb) lit-true st2 of
+            (diff, cout, st3) ->
+              let sa = last-bit la in
+              let sb = last-bit lb in
+              let sr = last-bit diff in
+              let (diff-in, st4) = bb-xor sa sb st3 in
+              let (diff-out, st5) = bb-xor sa sr st4 in
+              let (ov, st6) = bb-and diff-in diff-out st5 in
+              let smin-bits = bb-const-bits w (u64-sign-bit w) in
+              let smax-bits = bb-const-bits w (wrapping-sub-u64 (u64-sign-bit w) 1) in
+              let (clamped, st7) = bb-ite-vec sa smin-bits smax-bits st6 in
+              Ok (bb-ite-vec ov clamped diff st7)
+        else Err (string-concat "requires external SMT solver for bv op: " op)
+  NBvCmp pred w a b -> case bb-node a g st of
+    Err e -> Err e
+    Ok (la, st1) -> case bb-node b g st1 of
+      Err e -> Err e
+      Ok (lb, st2) ->
+        if same pred "eq" then let (r, st3) = bb-vec-eq la lb st2 in Ok ([r], st3)
+        else if same pred "ne" then let (r, st3) = bb-vec-eq la lb st2 in Ok ([lit-neg r], st3)
+        else if same pred "ult" then let (r, st3) = bb-vec-ult la lb st2 in Ok ([r], st3)
+        else if same pred "ugt" then let (r, st3) = bb-vec-ult lb la st2 in Ok ([r], st3)
+        else if same pred "ule" then let (r, st3) = bb-vec-ult lb la st2 in Ok ([lit-neg r], st3)
+        else if same pred "uge" then let (r, st3) = bb-vec-ult la lb st2 in Ok ([lit-neg r], st3)
+        else if same pred "slt" then let (r, st3) = bb-vec-slt la lb st2 in Ok ([r], st3)
+        else if same pred "sgt" then let (r, st3) = bb-vec-slt lb la st2 in Ok ([r], st3)
+        else if same pred "sle" then let (r, st3) = bb-vec-slt lb la st2 in Ok ([lit-neg r], st3)
+        else if same pred "sge" then let (r, st3) = bb-vec-slt la lb st2 in Ok ([lit-neg r], st3)
+        else Err (string-concat "unsupported icmp predicate " pred)
+  NBvCast op fw tw a -> case bb-node a g st of
+    Err e -> Err e
+    Ok (la, st1) ->
+      if same op "trunc" || tw < fw then Ok (take-bits tw la, st1)
+      else if same op "zext" then Ok (la <> repeat-bit (saturating-sub tw fw) lit-false, st1)
+      else if same op "sext" then Ok (la <> repeat-bit (saturating-sub tw fw) (last-bit la), st1)
+      else Ok (la, st1)
+  NBvExtract hi lo a -> case bb-node a g st of
+    Err e -> Err e
+    Ok (la, st1) -> Ok (take-bits (saturating-sub (hi + 1) lo) (drop-bits lo la), st1)
+  NBvConcat hi lo -> case bb-node lo g st of
+    Err e -> Err e
+    Ok (lb, st1) -> case bb-node hi g st1 of
+      Err e -> Err e
+      Ok (la, st2) -> Ok (lb <> la, st2)
+  NBvTri op w a b c ->
+    if same op "fshl" || same op "fshr" then
+      case bb-pow2-log w of
+        None -> Err (string-concat "non-power-of-two funnel shift width for " op)
+        Some log-w -> case bb-node a g st of
+          Err e -> Err e
+          Ok (la, st1) -> case bb-node b g st1 of
+            Err e -> Err e
+            Ok (lb, st2) -> case bb-node c g st2 of
+              Err e -> Err e
+              Ok (ls, st3) ->
+                let is-left = same op "fshl" in
+                let (wide, st4) = bb-funnel-stages is-left (w + w) 0 log-w 1 ls (lb <> la) st3 in
+                Ok (if is-left then drop-bits w wide else take-bits w wide, st4)
+    else Err (string-concat "requires external SMT solver for ternary op: " op)
+  NFpCast op fw tw a ->
+    if same op "bitcast" && fw == tw then bb-node a g st
+    else Err (string-concat "floating-point cast requires an external SMT solver: " op)
+  NFpUn op w a -> case bb-node a g st of
+    Err e -> Err e
+    Ok (la, st1) ->
+      if same op "fneg" then Ok (bb-set-last-bit (lit-neg (last-bit la)) la, st1)
+      else if string-starts-with "@llvm.fabs." op then Ok (bb-set-last-bit lit-false la, st1)
+      else Err (string-concat "floating-point unary op requires an external SMT solver: " op)
+  NFpBin op w a b ->
+    if string-starts-with "@llvm.copysign." op then
+      case bb-node a g st of
+        Err e -> Err e
+        Ok (la, st1) -> case bb-node b g st1 of
+          Err e -> Err e
+          Ok (lb, st2) -> Ok (bb-set-last-bit (last-bit lb) la, st2)
+    else Err (string-concat "floating-point binary op requires an external SMT solver: " op)
+  NFpPred op w a -> case bb-node a g st of
+    Err e -> Err e
+    Ok (la, st1) ->
+      if same op "isNaN" then let (r, st2) = bb-fp-is-nan w la st1 in Ok ([r], st2)
+      else if same op "isFinite" then let (r, st2) = bb-fp-is-finite w la st1 in Ok ([r], st2)
+      else Err (string-concat "unsupported fp predicate: " op)
+  NFpCmp pred w a b -> case bb-node a g st of
+    Err e -> Err e
+    Ok (la, st1) -> case bb-node b g st1 of
+      Err e -> Err e
+      Ok (lb, st2) -> let (r, st3) = bb-fp-cmp pred w la lb st2 in Ok ([r], st3)
+
+bb-pow2-log: Nat -> Option Nat
+bb-pow2-log w =
+  if w == 1 then Some 0
+  else if w == 2 then Some 1
+  else if w == 4 then Some 2
+  else if w == 8 then Some 3
+  else if w == 16 then Some 4
+  else if w == 32 then Some 5
+  else if w == 64 then Some 6
+  else if w == 128 then Some 7
+  else if w == 256 then Some 8
+  else None
+
+bb-funnel-stages: Bool -> Nat -> Nat -> Nat -> Nat -> List Int -> List Int -> BlastState -> (List Int, BlastState)
+bb-funnel-stages is-left ww step log-w amt s-bits wide st =
+  if step >= log-w then (wide, st)
+  else case s-bits of
+    Nil -> (wide, st)
+    Cons bit s-rest ->
+      let shifted = if is-left then shift-left-const ww amt wide else shift-right-const False ww amt wide in
+      let (next-wide, st1) = bb-ite-vec bit shifted wide st in
+      bb-funnel-stages is-left ww (step + 1) log-w (amt + amt) s-rest next-wide st1
+
+bb-set-last-bit: Int -> List Int -> List Int
+bb-set-last-bit bit xs = case xs of
+  Nil -> Nil
+  Cons _ Nil -> Cons bit Nil
+  Cons h t -> Cons h (bb-set-last-bit bit t)
+
+bb-all-bits: List Int -> BlastState -> (Int, BlastState)
+bb-all-bits xs st = case xs of
+  Nil -> (lit-true, st)
+  Cons x rest ->
+    let (r, st1) = bb-all-bits rest st in bb-and x r st1
+
+bb-fp-exp-all1: Nat -> List Int -> BlastState -> (Int, BlastState)
+bb-fp-exp-all1 w bits st =
+  let (sig-w, exp-w) = if w == 32 then (23, 8) else (52, 11) in
+  bb-all-bits (take-bits exp-w (drop-bits sig-w bits)) st
+
+bb-fp-is-nan: Nat -> List Int -> BlastState -> (Int, BlastState)
+bb-fp-is-nan w bits st =
+  let sig-w = if w == 32 then 23 else 52 in
+  let (exp1, st1) = bb-fp-exp-all1 w bits st in
+  let (sig-nz, st2) = bb-any-bit (take-bits sig-w bits) st1 in
+  bb-and exp1 sig-nz st2
+
+bb-fp-is-finite: Nat -> List Int -> BlastState -> (Int, BlastState)
+bb-fp-is-finite w bits st =
+  let (exp1, st1) = bb-fp-exp-all1 w bits st in
+  (lit-neg exp1, st1)
+
+bb-fp-cmp: String -> Nat -> List Int -> List Int -> BlastState -> (Int, BlastState)
+bb-fp-cmp pred w la lb st =
+  if same pred "false" then (lit-false, st)
+  else if same pred "true" then (lit-true, st)
+  else
+    let (na, st1) = bb-fp-is-nan w la st in
+    let (nb, st2) = bb-fp-is-nan w lb st1 in
+    let (uno, st3) = bb-or na nb st2 in
+    let ord = lit-neg uno in
+    if same pred "ord" then (ord, st3)
+    else if same pred "uno" then (uno, st3)
+    else
+      let mag-w = saturating-sub w 1 in
+      let mag-a = take-bits mag-w la in
+      let mag-b = take-bits mag-w lb in
+      let sa = last-bit la in
+      let sb = last-bit lb in
+      let (nza, st4) = bb-any-bit mag-a st3 in
+      let (nzb, st5) = bb-any-bit mag-b st4 in
+      let (both-z, st6) = bb-and (lit-neg nza) (lit-neg nzb) st5 in
+      let (bits-eq, st7) = bb-vec-eq la lb st6 in
+      let (val-eq, st8) = bb-or both-z bits-eq st7 in
+      let (mag-lt, st9) = bb-vec-ult mag-a mag-b st8 in
+      let (mag-gt, st10) = bb-vec-ult mag-b mag-a st9 in
+      let (an-bp, st11) = bb-and sa (lit-neg sb) st10 in
+      let (np-lt, st12) = bb-and an-bp (lit-neg both-z) st11 in
+      let (both-pos, st13) = bb-and (lit-neg sa) (lit-neg sb) st12 in
+      let (bp-lt, st14) = bb-and both-pos mag-lt st13 in
+      let (both-neg, st15) = bb-and sa sb st14 in
+      let (bn-lt, st16) = bb-and both-neg mag-gt st15 in
+      let (t1, st17) = bb-or np-lt bp-lt st16 in
+      let (val-lt, st18) = bb-or t1 bn-lt st17 in
+      let (val-le, st19) = bb-or val-lt val-eq st18 in
+      let val-gt = lit-neg val-le in
+      let val-ge = lit-neg val-lt in
+      let val-ne = lit-neg val-eq in
+      if same pred "oeq" then bb-and ord val-eq st19
+      else if same pred "ogt" then bb-and ord val-gt st19
+      else if same pred "oge" then bb-and ord val-ge st19
+      else if same pred "olt" then bb-and ord val-lt st19
+      else if same pred "ole" then bb-and ord val-le st19
+      else if same pred "one" then bb-and ord val-ne st19
+      else if same pred "ueq" then bb-or uno val-eq st19
+      else if same pred "ugt" then bb-or uno val-gt st19
+      else if same pred "uge" then bb-or uno val-ge st19
+      else if same pred "ult" then bb-or uno val-lt st19
+      else if same pred "ule" then bb-or uno val-le st19
+      else bb-or uno val-ne st19
+
+-- ==========================================================================
+-- 8. Built-in SAT Solver emitting `lrat/v1` + Independent `verify-lrat` Kernel
+-- ==========================================================================
+
+data LratStep
+  | LratAdd: Nat -> List Int -> List Nat -> LratStep
+
+-- Independent LRAT RUP Proof Checker (`cinch-kernel-lrat@1`).
+-- This function has ZERO dependency on the SAT prover; it replays each
+-- proof step from the original CNF clauses and checks that every hint
+-- unit-propagates cleanly to a conflict, ending with the empty clause.
+verify-lrat: Nat -> List (Nat, List Int) -> List LratStep -> Result String Unit
+verify-lrat max-var orig-clauses steps =
+  let db = build-clause-db orig-clauses nm-empty in
+  verify-lrat-steps db steps False
+
+build-clause-db: List (Nat, List Int) -> NatMap (List Int) -> NatMap (List Int)
+build-clause-db cs db = case cs of
+  Nil -> db
+  Cons (cid, lits) rest -> build-clause-db rest (nm-insert cid lits db)
+
+-- Assign literal `l` to True (+1 for pos, -1 for neg) in assignment map.
+assign-lit-val: Int -> NatMap Int -> NatMap Int
+assign-lit-val l m = nm-insert (lit-var l) (if lit-pos l then 1 else -1) m
+
+eval-lit: Int -> NatMap Int -> Int
+eval-lit l m = case nm-lookup (lit-var l) m of
+  None -> 0
+  Some v -> if lit-pos l then v else (0 - v)
+
+assume-negated-clause: List Int -> NatMap Int -> NatMap Int
+assume-negated-clause lits m = case lits of
+  Nil -> m
+  Cons l rest -> assume-negated-clause rest (assign-lit-val (lit-neg l) m)
+
+data ClauseEval
+  | CETrue: ClauseEval
+  | CEConflict: ClauseEval
+  | CEUnit: Int -> ClauseEval
+  | CEUnresolved: ClauseEval
+
+eval-clause: List Int -> NatMap Int -> Option Int -> ClauseEval
+eval-clause lits assign unassigned = case lits of
+  Nil -> case unassigned of
+    None -> CEConflict
+    Some u -> CEUnit u
+  Cons l rest ->
+    let v = eval-lit l assign in
+    if v == 1 then CETrue
+    else if v == -1 then eval-clause rest assign unassigned
+    else case unassigned of
+      None -> eval-clause rest assign (Some l)
+      Some prev -> CEUnresolved
+
+check-rup-hints: NatMap (List Int) -> List Nat -> NatMap Int -> Result String Unit
+check-rup-hints db hints assign = case hints of
+  Nil -> Err "LRAT RUP hint list ended without reaching a conflict"
+  Cons hid rest -> case nm-lookup hid db of
+    None -> Err (string-concat "LRAT references unknown clause id " (nat-to-string hid))
+    Some clause -> case eval-clause clause assign None of
+      CEConflict -> Ok ()
+      CEUnit u -> check-rup-hints db rest (assign-lit-val u assign)
+      CETrue -> Err (string-concat "LRAT hint clause already satisfied: " (nat-to-string hid))
+      CEUnresolved -> Err (string-concat "LRAT hint clause is not unit: " (nat-to-string hid))
+
+verify-lrat-steps: NatMap (List Int) -> List LratStep -> Bool -> Result String Unit
+verify-lrat-steps db steps derived-empty = case steps of
+  Nil -> if derived-empty then Ok () else Err "LRAT proof did not derive the empty clause"
+  Cons (LratAdd cid lits hints) rest ->
+    let init-assign = assume-negated-clause lits nm-empty in
+    case check-rup-hints db hints init-assign of
+      Err e -> Err e
+      Ok done ->
+        let is-empty = case lits of Nil -> True; other -> False in
+        verify-lrat-steps (nm-insert cid lits db) rest (derived-empty || is-empty)
+
+serialize-lrat-steps: List LratStep -> String
+serialize-lrat-steps steps = case steps of
+  Nil -> ""
+  Cons (LratAdd cid lits hints) rest ->
+    string-concat-all [nat-to-string cid, " ", join-int lits, " 0 ", join-nat hints, " 0\n", serialize-lrat-steps rest]
+
+parse-signed-int: String -> Option Int
+parse-signed-int tok =
+  if string-starts-with "-" tok && string-length tok > 1 then
+    case parse-nat-str (string-slice tok 1 (string-length tok)) of
+      Some n -> Some (0 - nat-to-int n)
+      None -> None
+  else case parse-nat-str tok of
+    Some n -> Some (nat-to-int n)
+    None -> None
+
+parse-lrat-lits: List String -> Result String (List Int, List String)
+parse-lrat-lits ws = case ws of
+  Nil -> Err "LRAT line missing 0 terminator after literals"
+  Cons "0" rest -> Ok (Nil, rest)
+  Cons w rest ->
+    case parse-signed-int w of
+      None -> Err (string-concat "invalid LRAT literal " w)
+      Some l -> case parse-lrat-lits rest of
+        Err e -> Err e
+        Ok (more, tail) -> Ok (Cons l more, tail)
+
+parse-lrat-hints: List String -> Result String (List Nat)
+parse-lrat-hints ws = case ws of
+  Nil -> Err "LRAT line missing 0 terminator after hints"
+  Cons "0" rest -> Ok Nil
+  Cons w rest ->
+    case parse-nat-str w of
+      None -> Err (string-concat "invalid LRAT hint id " w)
+      Some hid -> case parse-lrat-hints rest of
+        Err e -> Err e
+        Ok more -> Ok (Cons hid more)
+
+parse-lrat-lines: List String -> Result String (List LratStep)
+parse-lrat-lines lines = case lines of
+  Nil -> Ok Nil
+  Cons raw rest ->
+    let ws = string-words (string-strip raw) in
+    case ws of
+      Nil -> parse-lrat-lines rest
+      Cons cid-str tail ->
+        (case parse-nat-str cid-str of
+          None -> Err (string-concat "invalid LRAT clause id " cid-str)
+          Some cid ->
+            (case tail of
+              Cons "d" del-rest -> parse-lrat-lines rest
+              other ->
+                (case parse-lrat-lits tail of
+                  Err e -> Err e
+                  Ok (lits, after-lits) ->
+                    (case parse-lrat-hints after-lits of
+                      Err e -> Err e
+                      Ok hints ->
+                        (case parse-lrat-lines rest of
+                          Err e -> Err e
+                          Ok more -> Ok (Cons (LratAdd cid lits hints) more))))))
+
+parse-lrat-steps: String -> Result String (List LratStep)
+parse-lrat-steps txt = parse-lrat-lines (string-split-on "\n" txt)
+
+verify-lrat-text: Nat -> List (Nat, List Int) -> String -> Result String Unit
+verify-lrat-text max-var orig-clauses lrat-txt =
+  case parse-lrat-steps lrat-txt of
+    Err e -> Err e
+    Ok steps -> verify-lrat max-var orig-clauses steps
+
+join-int: List Int -> String
+join-int xs = case xs of
+  Nil -> ""
+  Cons h Nil -> int-to-string h
+  Cons h t -> string-concat-all [int-to-string h, " ", join-int t]
+
+join-nat: List Nat -> String
+join-nat xs = case xs of
+  Nil -> ""
+  Cons h Nil -> nat-to-string h
+  Cons h t -> string-concat-all [nat-to-string h, " ", join-nat t]
+
+-- Built-in 1-UIP CDCL SAT Prover with non-chronological backjumping,
+-- phase saving (Pipatsrisawat & Darwiche 2007), Luby restarts (Luby et al. 1993),
+-- and exact trail-ordered LRAT RUP proof emission.
+data TrailEntry
+  | MkTrail: Int -> Nat -> Option Nat -> Nat -> TrailEntry
+  -- lit, decision-level, reason clause id (None for decision), trail-pos
+
+data SatResult
+  | SatUnsat: List LratStep -> SatResult
+  | SatModel: NatMap Int -> SatResult
+  | SatUnknown: String -> SatResult
+
+-- Queue-driven 2-Watched-Literal BCP (Chaff / MiniSat invariant).
+lit-watch-key: Int -> Nat
+lit-watch-key l =
+  let v = lit-var l in
+  if lit-pos l then v + v else v + v + 1
+
+add-watch: Int -> Nat -> NatMap (List Nat) -> NatMap (List Nat)
+add-watch lit cid ws =
+  let k = lit-watch-key lit in
+  let prev = case nm-lookup k ws of Some xs -> xs; None -> Nil in
+  nm-insert k (Cons cid prev) ws
+
+rev-append-nat: List Nat -> List Nat -> List Nat
+rev-append-nat xs acc = case xs of
+  Nil -> acc
+  Cons h t -> rev-append-nat t (Cons h acc)
+
+data BcpResult
+  | BcpOk: NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> List TrailEntry -> Nat -> NatMap (List Nat) -> NatMap (Int, Int) -> BcpResult
+  | BcpConflict: Nat -> NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> List TrailEntry -> Nat -> NatMap (List Nat) -> NatMap (Int, Int) -> BcpResult
+
+sat-enqueue: Int -> Nat -> Option Nat -> NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> List TrailEntry -> Nat -> (NatMap Int, NatMap Nat, NatMap (Option Nat), NatMap Nat, List TrailEntry, Nat)
+sat-enqueue lit lvl reason assign lmap rmap pmap trail tpos =
+  let v = lit-var lit in
+  ( assign-lit-val lit assign
+  , nm-insert v lvl lmap
+  , nm-insert v reason rmap
+  , nm-insert v tpos pmap
+  , Cons (MkTrail lit lvl reason tpos) trail
+  , tpos + 1
+  )
+
+find-new-watch: List Int -> Int -> Int -> NatMap Int -> Option Int
+find-new-watch lits w0 w1 assign = case lits of
+  Nil -> None
+  Cons l rest ->
+    if l /= w0 && l /= w1 && eval-lit l assign /= -1 then Some l
+    else find-new-watch rest w0 w1 assign
+
+bcp-scan-watches: Int -> Nat -> List Nat -> List Nat -> List Int -> Nat -> NatMap (List Int) -> NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> List TrailEntry -> Nat -> NatMap (List Nat) -> NatMap (Int, Int) -> BcpResult
+bcp-scan-watches fl fk wlist kept prop-q level cdb assign lmap rmap pmap trail tpos watches wmap = case wlist of
+  Nil ->
+    let watches1 = nm-insert fk kept watches in
+    run-bcp prop-q level cdb assign lmap rmap pmap trail tpos watches1 wmap
+  Cons cid rest-w ->
+    case nm-lookup cid wmap of
+      None ->
+        bcp-scan-watches fl fk rest-w kept prop-q level cdb assign lmap rmap pmap trail tpos watches wmap
+      Some (w0, w1) ->
+        let other = if w0 == fl then w1 else w0 in
+        let ov = eval-lit other assign in
+        if ov == 1 then
+          bcp-scan-watches fl fk rest-w (Cons cid kept) prop-q level cdb assign lmap rmap pmap trail tpos watches wmap
+        else
+          let lits = case nm-lookup cid cdb of Some ls -> ls; None -> Nil in
+          case find-new-watch lits w0 w1 assign of
+            Some new-w ->
+              let wmap1 = nm-insert cid (other, new-w) wmap in
+              let watches1 = add-watch new-w cid watches in
+              bcp-scan-watches fl fk rest-w kept prop-q level cdb assign lmap rmap pmap trail tpos watches1 wmap1
+            None ->
+              if ov == -1 then
+                let restored = rev-append-nat (Cons cid kept) rest-w in
+                let watches1 = nm-insert fk restored watches in
+                BcpConflict cid assign lmap rmap pmap trail tpos watches1 wmap
+              else
+                let (a1, l1, r1, p1, tr1, tp1) = sat-enqueue other level (Some cid) assign lmap rmap pmap trail tpos in
+                bcp-scan-watches fl fk rest-w (Cons cid kept) (Cons other prop-q) level cdb a1 l1 r1 p1 tr1 tp1 watches wmap
+
+run-bcp: List Int -> Nat -> NatMap (List Int) -> NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> List TrailEntry -> Nat -> NatMap (List Nat) -> NatMap (Int, Int) -> BcpResult
+run-bcp prop-q level cdb assign lmap rmap pmap trail tpos watches wmap = case prop-q of
+  Nil -> BcpOk assign lmap rmap pmap trail tpos watches wmap
+  Cons p rest-q ->
+    let fl = lit-neg p in
+    let fk = lit-watch-key fl in
+    let wlist = case nm-lookup fk watches of Some xs -> xs; None -> Nil in
+    bcp-scan-watches fl fk wlist Nil rest-q level cdb assign lmap rmap pmap trail tpos watches wmap
+
+data InitWatchResult
+  | InitConflict: Nat -> NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> List TrailEntry -> Nat -> InitWatchResult
+  | InitOk: List Int -> NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> List TrailEntry -> Nat -> NatMap (List Nat) -> NatMap (Int, Int) -> List Nat -> InitWatchResult
+
+collect-active-lits: List Int -> NatMap Bool -> List Nat -> (NatMap Bool, List Nat)
+collect-active-lits lits seen acc = case lits of
+  Nil -> (seen, acc)
+  Cons l rest ->
+    let v = lit-var l in
+    if nm-has-bool v seen then collect-active-lits rest seen acc
+    else collect-active-lits rest (nm-insert v True seen) (Cons v acc)
+
+init-watches: List (Nat, List Int) -> List Int -> NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> List TrailEntry -> Nat -> NatMap (List Nat) -> NatMap (Int, Int) -> NatMap Bool -> List Nat -> InitWatchResult
+init-watches cs prop-q assign lmap rmap pmap trail tpos watches wmap seen active = case cs of
+  Nil -> InitOk prop-q assign lmap rmap pmap trail tpos watches wmap active
+  Cons (cid, lits) rest ->
+    let (seen1, active1) = collect-active-lits lits seen active in
+    case lits of
+      Nil -> InitConflict cid assign lmap rmap pmap trail tpos
+      Cons l0 Nil ->
+        let v0 = eval-lit l0 assign in
+        if v0 == -1 then InitConflict cid assign lmap rmap pmap trail tpos
+        else if v0 == 1 then init-watches rest prop-q assign lmap rmap pmap trail tpos watches wmap seen1 active1
+        else
+          let (a1, l1, r1, p1, tr1, tp1) = sat-enqueue l0 0 (Some cid) assign lmap rmap pmap trail tpos in
+          init-watches rest (Cons l0 prop-q) a1 l1 r1 p1 tr1 tp1 watches wmap seen1 active1
+      Cons l0 (Cons l1 more) ->
+        let wmap1 = nm-insert cid (l0, l1) wmap in
+        let ws1 = add-watch l0 cid watches in
+        let ws2 = if l0 == l1 then ws1 else add-watch l1 cid ws1 in
+        init-watches rest prop-q assign lmap rmap pmap trail tpos ws2 wmap1 seen1 active1
+
+pick-second-watch: List Int -> Nat -> NatMap Nat -> Int -> Int
+pick-second-watch lits bt-lvl lmap fallback = case lits of
+  Nil -> fallback
+  Cons l rest ->
+    if var-level (lit-var l) lmap == bt-lvl then l
+    else pick-second-watch rest bt-lvl lmap fallback
+
+var-level: Nat -> NatMap Nat -> Nat
+var-level v lmap = case nm-lookup v lmap of Some lv -> lv; None -> 0
+
+var-pos: Nat -> NatMap Nat -> Nat
+var-pos v pmap = case nm-lookup v pmap of Some p -> p; None -> 0
+
+nm-has-bool: Nat -> NatMap Bool -> Bool
+nm-has-bool k m = case nm-lookup k m of Some True -> True; other -> False
+
+insert-pos-cid: (Nat, Nat) -> List (Nat, Nat) -> List (Nat, Nat)
+insert-pos-cid item xs = case item of
+  (p, cid) -> case xs of
+    Nil -> Cons (p, cid) Nil
+    Cons (p2, cid2) rest ->
+      if p <= p2 then Cons (p, cid) xs
+      else Cons (p2, cid2) (insert-pos-cid item rest)
+
+-- Collect level-0 antecedent reason clause IDs needed for `seeds`,
+-- sorted in ascending trail-position order for single-pass RUP replay.
+collect-lvl0-dfs: List Nat -> NatMap (List Int) -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> NatMap Bool -> List (Nat, Nat) -> List (Nat, Nat)
+collect-lvl0-dfs stack cdb lmap rmap pmap visited acc = case stack of
+  Nil -> acc
+  Cons v rest ->
+    if nm-has-bool v visited then collect-lvl0-dfs rest cdb lmap rmap pmap visited acc
+    else
+      let vis1 = nm-insert v True visited in
+      case nm-lookup v rmap of
+        Some (Some rid) ->
+          let acc1 = insert-pos-cid (var-pos v pmap, rid) acc in
+          let extra = case nm-lookup rid cdb of
+                Some cl -> collect-lvl0-clause-vars cl v lmap rest
+                None -> rest in
+          collect-lvl0-dfs extra cdb lmap rmap pmap vis1 acc1
+        other -> collect-lvl0-dfs rest cdb lmap rmap pmap vis1 acc
+
+collect-lvl0-clause-vars: List Int -> Nat -> NatMap Nat -> List Nat -> List Nat
+collect-lvl0-clause-vars lits skip lmap acc = case lits of
+  Nil -> acc
+  Cons l rest ->
+    let u = lit-var l in
+    let next = if u /= skip && var-level u lmap == 0 then Cons u acc else acc in
+    collect-lvl0-clause-vars rest skip lmap next
+
+dedup-cids: List Nat -> NatMap Bool -> List Nat -> List Nat
+dedup-cids xs seen acc = case xs of
+  Nil -> reverse acc
+  Cons cid rest ->
+    if nm-has-bool cid seen then dedup-cids rest seen acc
+    else dedup-cids rest (nm-insert cid True seen) (Cons cid acc)
+
+strip-pos: List (Nat, Nat) -> List Nat
+strip-pos xs = case xs of
+  Nil -> Nil
+  Cons (p, cid) rest -> Cons cid (strip-pos rest)
+
+clause-vars: List Int -> List Nat
+clause-vars lits = case lits of
+  Nil -> Nil
+  Cons l rest -> Cons (lit-var l) (clause-vars rest)
+
+level0-conflict-hints: Nat -> NatMap (List Int) -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> List Nat
+level0-conflict-hints conf-cid cdb lmap rmap pmap =
+  let seeds = case nm-lookup conf-cid cdb of Some cl -> clause-vars cl; None -> Nil in
+  let ordered = collect-lvl0-dfs seeds cdb lmap rmap pmap nm-empty Nil in
+  dedup-cids (strip-pos ordered <> [conf-cid]) nm-empty Nil
+
+-- Scan one clause during 1-UIP conflict analysis, classifying literals by level.
+uip-scan-clause: List Int -> Nat -> Nat -> NatMap Nat -> NatMap Bool -> Nat -> List Int -> List Nat -> (NatMap Bool, Nat, List Int, List Nat)
+uip-scan-clause lits skip-var cur-lvl lmap seen counter learned-tail lvl0-vars = case lits of
+  Nil -> (seen, counter, learned-tail, lvl0-vars)
+  Cons l rest ->
+    let v = lit-var l in
+    if v == skip-var || nm-has-bool v seen then
+      uip-scan-clause rest skip-var cur-lvl lmap seen counter learned-tail lvl0-vars
+    else
+      let seen1 = nm-insert v True seen in
+      let lv = var-level v lmap in
+      if lv == cur-lvl then
+        uip-scan-clause rest skip-var cur-lvl lmap seen1 (counter + 1) learned-tail lvl0-vars
+      else if lv > 0 then
+        uip-scan-clause rest skip-var cur-lvl lmap seen1 counter (Cons l learned-tail) lvl0-vars
+      else
+        uip-scan-clause rest skip-var cur-lvl lmap seen1 counter learned-tail (Cons v lvl0-vars)
+
+-- Walk backward on the trail (stored newest-first) to the next seen variable.
+uip-next-on-trail: List TrailEntry -> NatMap Bool -> Option (TrailEntry, List TrailEntry)
+uip-next-on-trail trail seen = case trail of
+  Nil -> None
+  Cons entry rest -> case entry of
+    MkTrail p plvl preason ptpos ->
+      if nm-has-bool (lit-var p) seen then Some (entry, rest)
+      else uip-next-on-trail rest seen
+
+max-clause-level: List Int -> NatMap Nat -> Nat -> Nat
+max-clause-level lits lmap best = case lits of
+  Nil -> best
+  Cons l rest ->
+    let lv = var-level (lit-var l) lmap in
+    max-clause-level rest lmap (if lv > best then lv else best)
+
+-- 1-UIP conflict resolution loop: resolves backward from `cur-cid` until a single
+-- current-level literal remains, yielding `(learned, bt-level, exact-rup-hints)`.
+analyze-uip-loop: Nat -> Nat -> Nat -> List TrailEntry -> NatMap (List Int) -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> NatMap Bool -> Nat -> List Int -> List Nat -> List Nat -> (List Int, Nat, List Nat)
+analyze-uip-loop cur-cid skip-var cur-lvl trail cdb lmap rmap pmap seen counter learned-tail lvl0-vars resolved-fwd =
+  let resolved1 = Cons cur-cid resolved-fwd in
+  let cl = case nm-lookup cur-cid cdb of Some lits -> lits; None -> Nil in
+  let (seen1, counter1, learned1, lvl01) = uip-scan-clause cl skip-var cur-lvl lmap seen counter learned-tail lvl0-vars in
+  case uip-next-on-trail trail seen1 of
+    None ->
+      let bt = max-clause-level learned1 lmap 0 in
+      let l0 = strip-pos (collect-lvl0-dfs lvl01 cdb lmap rmap pmap nm-empty Nil) in
+      (learned1, bt, dedup-cids (l0 <> resolved1) nm-empty Nil)
+    Some (MkTrail p plvl preason ptpos, trail-rest) ->
+      let counter2 = saturating-sub counter1 1 in
+      if counter2 == 0 then
+        let asserting = lit-neg p in
+        let learned-full = Cons asserting learned1 in
+        let bt = max-clause-level learned1 lmap 0 in
+        let l0 = strip-pos (collect-lvl0-dfs lvl01 cdb lmap rmap pmap nm-empty Nil) in
+        (learned-full, bt, dedup-cids (l0 <> resolved1) nm-empty Nil)
+      else
+        case preason of
+          Some next-cid ->
+            analyze-uip-loop next-cid (lit-var p) cur-lvl trail-rest cdb lmap rmap pmap seen1 counter2 learned1 lvl01 resolved1
+          None ->
+            let asserting = lit-neg p in
+            let learned-full = Cons asserting learned1 in
+            let bt = max-clause-level learned1 lmap 0 in
+            let l0 = strip-pos (collect-lvl0-dfs lvl01 cdb lmap rmap pmap nm-empty Nil) in
+            (learned-full, bt, dedup-cids (l0 <> resolved1) nm-empty Nil)
+
+-- Non-chronological backjump to `target-lvl`, saving each popped variable's polarity.
+backtrack-cdcl: Nat -> List TrailEntry -> Nat -> NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> NatMap Int -> (List TrailEntry, Nat, NatMap Int, NatMap Nat, NatMap (Option Nat), NatMap Nat, NatMap Int)
+backtrack-cdcl target-lvl trail tpos assign lmap rmap pmap saved = case trail of
+  Nil -> (Nil, 0, assign, lmap, rmap, pmap, saved)
+  Cons (MkTrail lit lvl reason pos) rest ->
+    if lvl > target-lvl then
+      let v = lit-var lit in
+      let pol = if lit-pos lit then 1 else -1 in
+      backtrack-cdcl target-lvl rest (saturating-sub tpos 1)
+        (nm-delete v assign)
+        (nm-delete v lmap)
+        (nm-delete v rmap)
+        (nm-delete v pmap)
+        (nm-insert v pol saved)
+    else (trail, tpos, assign, lmap, rmap, pmap, saved)
+
+-- Luby restart sequence (1-indexed): 1, 1, 2, 1, 1, 2, 4, 1, ...
+nat-pow2: Nat -> Nat
+nat-pow2 k = if k == 0 then 1 else 2 * nat-pow2 (saturating-sub k 1)
+
+luby-seq: Nat -> Nat -> Nat
+luby-seq i k =
+  let size = saturating-sub (nat-pow2 k) 1 in
+  if i == size then nat-pow2 (saturating-sub k 1)
+  else if i < size then luby-seq (saturating-sub i (saturating-sub (nat-pow2 (saturating-sub k 1)) 1)) 1
+  else luby-seq i (k + 1)
+
+-- Conflict-bumped + active-variable branching (O(1) amortized, zero clause scans).
+take-nats: Nat -> List Nat -> List Nat
+take-nats n xs =
+  if n == 0 then Nil
+  else case xs of
+    Nil -> Nil
+    Cons h t -> Cons h (take-nats (saturating-sub n 1) t)
+
+bump-clause-vars: List Int -> List Nat -> List Nat
+bump-clause-vars lits acc = case lits of
+  Nil -> take-nats 256 acc
+  Cons l rest -> bump-clause-vars rest (Cons (lit-var l) acc)
+
+pick-from-list: List Nat -> NatMap Int -> Option (Nat, List Nat)
+pick-from-list xs assign = case xs of
+  Nil -> None
+  Cons v rest -> case nm-lookup v assign of
+    None -> Some (v, rest)
+    Some assigned -> pick-from-list rest assign
+
+apply-saved-phase: Int -> NatMap Int -> Int
+apply-saved-phase lit saved =
+  let v = lit-var lit in
+  case nm-lookup v saved of
+    Some p -> if p > 0 then nat-to-int v else (0 - nat-to-int v)
+    None -> lit
+
+sat-loop: Nat -> Nat -> Nat -> NatMap (List Int) -> NatMap (List Nat) -> NatMap (Int, Int) -> List Int -> List Nat -> List Nat -> List Nat -> Nat -> NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> NatMap Int -> List TrailEntry -> Nat -> List LratStep -> Nat -> Nat -> Nat -> SatResult
+sat-loop max-var next-cid level cdb watches wmap prop-q active-all active-rem bump-vars budget assign lmap rmap pmap saved trail tpos lrat-acc conflicts since-rst rst-idx =
+  if conflicts >= budget then SatUnknown "SAT conflict budget exhausted; plug an external solver"
+  else case run-bcp prop-q level cdb assign lmap rmap pmap trail tpos watches wmap of
+    BcpConflict conf-cid a1 l1 r1 p1 tr1 tp1 ws1 wm1 ->
+      if level == 0 then
+        let l0-hints = level0-conflict-hints conf-cid cdb l1 r1 p1 in
+        SatUnsat (reverse (Cons (LratAdd next-cid Nil l0-hints) lrat-acc))
+      else
+        let (learned, bt-level, hints) = analyze-uip-loop conf-cid 0 level tr1 cdb l1 r1 p1 nm-empty 0 Nil Nil Nil in
+        let step = LratAdd next-cid learned hints in
+        let next-cdb = nm-insert next-cid learned cdb in
+        let next-bump = bump-clause-vars learned bump-vars in
+        let (ws2, wm2) = case learned of
+              Cons asserting (Cons r0 rmore) ->
+                let w1 = pick-second-watch (Cons r0 rmore) bt-level l1 r0 in
+                let wm-u = nm-insert next-cid (asserting, w1) wm1 in
+                let ws-u = add-watch asserting next-cid ws1 in
+                let ws-v = if asserting == w1 then ws-u else add-watch w1 next-cid ws-u in
+                (ws-v, wm-u)
+              other -> (ws1, wm1) in
+        let (bt-tr, bt-tp, bt-a, bt-l, bt-r, bt-p, saved1) = backtrack-cdcl bt-level tr1 tp1 a1 l1 r1 p1 saved in
+        case learned of
+          Nil -> SatUnsat (reverse (Cons step lrat-acc))
+          Cons asserting rest-lits ->
+            let (a2, l2, r2, p2, tr2, tp2) = sat-enqueue asserting bt-level (Some next-cid) bt-a bt-l bt-r bt-p bt-tr bt-tp in
+            sat-loop max-var (next-cid + 1) bt-level next-cdb ws2 wm2 [asserting] active-all active-all next-bump budget a2 l2 r2 p2 saved1 tr2 tp2 (Cons step lrat-acc) (conflicts + 1) (since-rst + 1) rst-idx
+    BcpOk a1 l1 r1 p1 tr1 tp1 ws1 wm1 ->
+      let rst-limit = luby-seq rst-idx 1 * 64 in
+      if level > 0 && since-rst >= rst-limit then
+        let (bt-tr, bt-tp, bt-a, bt-l, bt-r, bt-p, saved1) = backtrack-cdcl 0 tr1 tp1 a1 l1 r1 p1 saved in
+        sat-loop max-var next-cid 0 cdb ws1 wm1 Nil active-all active-all bump-vars budget bt-a bt-l bt-r bt-p saved1 bt-tr bt-tp lrat-acc conflicts 0 (rst-idx + 1)
+      else
+        let (chosen-opt, next-rem) = case pick-from-list bump-vars a1 of
+              Some (v, _) -> (Some v, active-rem)
+              None -> case pick-from-list active-rem a1 of
+                Some (v, rem1) -> (Some v, rem1)
+                None -> case pick-from-list active-all a1 of
+                  Some (v, rem2) -> (Some v, rem2)
+                  None -> (None, Nil) in
+        case chosen-opt of
+          None -> SatModel a1
+          Some dec-var ->
+            let dec-lit = apply-saved-phase (0 - nat-to-int dec-var) saved in
+            let next-lvl = level + 1 in
+            let (a2, l2, r2, p2, tr2, tp2) = sat-enqueue dec-lit next-lvl None a1 l1 r1 p1 tr1 tp1 in
+            sat-loop max-var next-cid next-lvl cdb ws1 wm1 [dec-lit] active-all next-rem bump-vars budget a2 l2 r2 p2 saved tr2 tp2 lrat-acc conflicts since-rst rst-idx
+
+prove-cnf-lrat: Nat -> Nat -> List (Nat, List Int) -> SatResult
+prove-cnf-lrat max-var next-cid cs =
+  let cdb = build-clause-db cs nm-empty in
+  case init-watches cs Nil nm-empty nm-empty nm-empty nm-empty Nil 0 nm-empty nm-empty nm-empty Nil of
+    InitConflict conf-cid a1 l1 r1 p1 tr1 tp1 ->
+      let l0-hints = level0-conflict-hints conf-cid cdb l1 r1 p1 in
+      SatUnsat [LratAdd next-cid Nil l0-hints]
+    InitOk prop-q a1 l1 r1 p1 tr1 tp1 ws1 wm1 active ->
+      sat-loop max-var next-cid 0 cdb ws1 wm1 prop-q active active Nil 65536 a1 l1 r1 p1 nm-empty tr1 tp1 Nil 0 0 1
+
+eval-model-bits: List Int -> Nat -> NatMap Int -> U64
+eval-model-bits bits i model = case bits of
+  Nil -> 0
+  Cons l rest ->
+    let rest-val = eval-model-bits rest (i + 1) model in
+    if eval-lit l model == 1 then
+      bit-or-u64 rest-val (wrapping-shl-u64 1 (nat-u32 i))
+    else rest-val
+
+format-counterexample: List (Nat, String, List Int) -> NatMap Int -> String
+format-counterexample vbits model = case vbits of
+  Nil -> ""
+  Cons (idx, nm, bits) Nil -> string-concat-all [nm, " = ", u64-decimal (eval-model-bits bits 0 model)]
+  Cons (idx, nm, bits) rest -> string-concat-all [nm, " = ", u64-decimal (eval-model-bits bits 0 model), ", ", format-counterexample rest model]
+
+-- ==========================================================================
+-- 9. Top-Level Pluggable Obligation & Policy Orchestrator
+-- ==========================================================================
+
+policy-allows-tier: Bool -> String -> String -> Bool
+policy-allows-tier is-jpl verify-mode tier =
+  if same verify-mode "lax" then True
+  else if same verify-mode "strict" || is-jpl then same tier "kernel-cert"
+  else has-str tier ["kernel-cert", "compiled-cert", "smt-verified"]
+
+policy-name-for: Bool -> String -> String
+policy-name-for is-jpl verify-mode =
+  if same verify-mode "lax" then "lax"
+  else if same verify-mode "strict" then "strict"
+  else if is-jpl then "jpl"
+  else "dev"
+
+make-assumed-receipt: String -> String -> String -> TrustReceipt
+make-assumed-receipt goal-hash checker-id reason =
+  MkTrustReceipt goal-hash semantics-id-llvm "none" checker-id "assumed" "none" "none" reason [checker-id, semantics-id-llvm] ""
+
+lookup-cached-proof: String -> List (String, String) -> Option String
+lookup-cached-proof key entries = case entries of
+  Nil -> None
+  Cons (k, v) rest -> if same key k then Some v else lookup-cached-proof key rest
+
+clause-max-var: List Int -> Nat -> Nat
+clause-max-var lits acc = case lits of
+  Nil -> acc
+  Cons l rest ->
+    let v = lit-var l in
+    clause-max-var rest (if v > acc then v else acc)
+
+mark-lits-active: List Int -> NatMap Bool -> NatMap Bool
+mark-lits-active lits active = case lits of
+  Nil -> active
+  Cons l rest -> mark-lits-active rest (nm-insert (lit-var l) True active)
+
+-- Single reverse-topological pass over `rev-clauses` keeping only Tseitin
+-- clauses in the exact cone of influence of `active`.
+cone-filter-clauses: List (Nat, List Int) -> NatMap Bool -> List (Nat, List Int) -> List (Nat, List Int)
+cone-filter-clauses cs active acc = case cs of
+  Nil -> reverse acc
+  Cons (cid, lits) rest ->
+    let mv = clause-max-var lits 0 in
+    case nm-lookup mv active of
+      Some True -> cone-filter-clauses rest (mark-lits-active lits active) (Cons (cid, lits) acc)
+      other -> cone-filter-clauses rest active acc
+

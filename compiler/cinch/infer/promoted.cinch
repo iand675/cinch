@@ -1,0 +1,1506 @@
+
+import cinch/ast
+import cinch/type/syntax (BufferLength, KEffect, KFun, KProp, KRegion, KRow, KType, KValue, Kind, Quant, Store, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropAscii, UPropExists, UPropFinite, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQual, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, WordToNat, add-error, index-of-type, kind-free-bound, normalize-index, promoted-cons-name, promoted-nil-name, quants-list, quants-of, store-error-count, type-application, type-free-bound, type-text, value-carrier, value-kind)
+import cinch/type/pretty (apply-app-spine, arrow-constructor-kind, display-type-text, empty-store, fresh-id, promoted-fn-kind)
+import cinch/type/subst (core-list-element, ctor-arrow-result, float-carrier, fresh-meta, kind-equal, length-carrier, normalize, refinement-view, same-shape, type-kind, unify, unify-kind, union-effects, valid-type)
+import cinch/type (MkScheme, Requirement, Scheme, add-promoted-fn, fresh-for-types, make-same-type, make-sing-type, mono, open-qualified, open-scheme, qualified, scheme-body, scheme-params, scheme-requirements, substitute-bound, uquals-list, uquals-of)
+import cinch/promote
+import cinch/index
+import cinch/total
+import cinch/body-contract
+import cinch/guarded
+import data/nat (nat-to-int)
+import text/show (nat-to-string)
+import text/scan (string-split-on)
+import cinch/layout (fixed-array-parts)
+import cinch/instance
+import cinch/global
+import cinch/load (nominal-owner)
+import cinch/export-type (export-global, diagnostic-member-name)
+import cinch/builtin (cell-type-name, cell-effect-name)
+import cinch/nominal (interface-global, resolved-text, qualify-resolved, global-data-string-string, global-stage-code)
+import cinch/document
+import text/lex (Span)
+import algebra/semigroup
+import data/array
+import cinch/elaboration (PDKArg, PDKEnd, PDKList, PDKNat, PDKString)
+import cinch/elaboration (PDKTuple, PDKType, PromotedDataKind)
+import cinch/elaboration (has)
+import cinch/elaboration (predicate-syntax, primitive-type, same-type)
+import cinch/elaboration (starts-with-i-dot)
+import cinch/elaboration (zero)
+import cinch/infer/context (ParsedImport, QualifiedImport, TypeContext, abstract-refinement-ids, apply-refinement-types, bad, builtin-index-measure, bv-fn-kind, byte-length-binding, cached-import-scheme, canonical-identity, check-usage-arrow, checked-class-type, checked-source-index, checked-typed-source-index, compile-type-expr-to-pexpr, constant-index, constructor-id-member, context-aliases, context-checked-bodies, context-identity-observation, context-kind, context-total-observation, context-type-families, ctor-has-type-universe-field, expect-declared, expect-type, field, filter-quants-not-in-forall, find-refinement, function-type, has-ctor-named, implicit-row-regions, index-number, inferred-data-parameters, inferred-forall-parameters, is-codata-carrier, is-nat-kind, is-nonzero-name, is-promoted-cons-name, is-promoted-length-call, is-promoted-value-utype, is-type-family-in, known-observation-input-type, latent-regions, layout-lookup-field, layout-min-nat, layout-parse-repr-items, literal-type, local-types, local-value-names, lookup-bisim-val-sig, lookup-bv-index-sig, lookup-local, lookup-promoted-ctor, lookup-promoted-fn-in, lookup-promoted-rejection, math-carrier, next-bound-id, param-carrier-locals, parse-promoted-data-kind, pdk-arity, pdk-ctor-kind, pdk-text, predicate-arithmetic-input, predicate-base-carrier, predicate-carrier, predicate-comparison-carrier, predicate-index-value, predicate-math-carrier, predicate-syntax-in, promoted-ctor-ok-for-pdk, proof-domain, prop-contains-bisim, pure-constructor-arrow, quant-locals, quant-names, quant-next, quantifiers-ok, read-import-scheme, record-proposition-type, reduced-fits-pdk, region-names, region-parameters, reject-byte-application, requirement-free-parameters, runtime-constructors-complete, source-index-view, source-type-application, string-length-binding, symbolic-effect-name, wrap-prop-forall)
+import cinch/infer/type-conv (abstract-predicate-carrier, apply-index-spine, atomic-kind, constructor-operand-carrier, context-enter-alias, convert-not-null, convert-structural, infer-sing-carrier, is-index-lambda-expr, is-nonzero-predicate-arg, kind-form, later-arguments-valid, later-head-for-args, later-or-clocked-inner, layout-find-imported, layout-find-record-fields, layout-find-wrapper, layout-head-name, layout-is-erased-field, lookup-data-param-kinds, lookup-type-local, nested-forall-type, nested-value-binder, none-slots, peel-n-pure-arrows, peel-pure-index-arrow, prelim-align-up, prelim-max-nat, primitive, primitive-kinds, record-or-codata-field-of, refinement-application, refinement-free-names, shadowed-parameter, structural-type-actuals, ty-contains-erased-universe, unify-expected-index, zip-domains-args)
+
+export carrier-kind, constructor-scheme, convert, convert-args-pdk, convert-effect, convert-index, convert-predicate, convert-promoted, imported-scheme, instantiate-refinement, kind-of, make-scheme, parameters, scheme-body-from, unfold-refinement
+
+kind-of: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (Kind, Store)
+kind-of external kinds locals ty st = case ty of
+  TName s name -> case atomic-kind name of
+    Some k -> (k, st)
+    None -> case parse-promoted-data-kind kinds ty of
+      Some pdk -> (KType, st)
+      None -> carrier-kind external kinds locals ty st
+  TFun s a b -> if kind-form ty then
+    (case kind-of external kinds locals a st of (ka, sa) -> case kind-of external kinds locals b sa of (kb, sb) -> (KFun ka kb, sb))
+    else carrier-kind external kinds locals ty st
+  other -> case parse-promoted-data-kind kinds ty of
+    Some pdk -> (KType, st)
+    None -> carrier-kind external kinds locals ty st
+carrier-kind: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (Kind, Store)
+carrier-kind external kinds locals ty st = case convert external kinds locals ty st of
+  (carrier, checked) -> if valid-type carrier && kind-equal (type-kind carrier) KType then (value-kind carrier, checked)
+    else (KType, add-error (type-expr-span ty) "quantifier carrier must be a proper type" checked)
+parameters: Bool -> TypeContext -> List (String, UType) -> List TypeParam -> Nat -> List String -> Store -> (List Quant, Store)
+parameters external kinds locals ps next seen st = case ps of
+  [] -> ([], st)
+  p : rest ->
+    let name = p.name in
+    let sd = if has name seen then add-error (p.span) (string-concat "duplicate quantified parameter: " name) st else st in
+    let (k, sk) = case p.kind of None -> (KType, sd); Some annotation -> kind-of external kinds locals annotation sd in
+    let bound = UBound next name k in
+    case parameters external kinds ((name, bound) : locals) rest (next + 1) (name : seen) sk of
+      (qs, sr) -> ((Quant next name k (p.is-implicit)) : qs, sr)
+convert-type-head: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+convert-type-head external kinds locals syntax st = case syntax of
+  -- `Code` is the source spelling of the one stage code identity the
+  -- expander's module declares (cinch/nominal owns the encoding), so a
+  -- `Code t` a signature names unifies with a quotation's `Code t`.
+  TName sp raw | (raw == "Code") -> (UCon global-stage-code (KFun KType KType), st)
+  TName sp name -> case lookup-type-local name locals of
+    Some value -> (value, st)
+    None -> case find-refinement name kinds of
+      Some definition -> (case context-kind name kinds of Some kind -> (UCon name kind, st); None -> convert external kinds locals syntax st)
+      None -> convert external kinds locals syntax st
+  other -> convert external kinds locals syntax st
+unfold-refinement: Span -> TypeContext -> UType -> Store -> (UType, Store)
+unfold-refinement sp kinds value st = case refinement-application value [] of
+  (UCon name kind, actuals) -> case find-refinement name kinds of
+    Some (DRefine source name params binder predicate) -> case context-enter-alias name kinds of
+      None -> bad sp "recursive refinement alias expansion" st
+      Some scoped ->
+        let (applied, checked) = case abstract-refinement sp name scoped params binder predicate st of
+              (Some former, prepared) -> (Some (apply-refinement-types former actuals), prepared)
+              (None, prepared) -> (None, prepared) in
+        case applied of
+          Some refined | valid-type (refinement-view refined) -> (refined, checked)
+          -- A predicate checked over an abstract carrier may fail at the
+          -- supplied arguments. Report it through the source checker.
+          other -> if list-length actuals < list-length params then bad sp "unsaturated refinement alias needs a checked type former" st
+            else case refinement-arguments sp scoped params actuals [] [] st of
+              (locals, prepared) -> instantiate-refinement sp scoped locals binder predicate prepared
+    other -> (value, st)
+  other -> (value, st)
+abstract-refinement: Span -> String -> TypeContext -> List TypeParam -> TypeParam -> TypeExpr -> Store -> (Option UType, Store)
+abstract-refinement sp name kinds params binder predicate st = case params of
+  [] -> (None, st)
+  first : rest -> case fresh-id st of
+    (start, allocated) -> case parameters False kinds [] params start [] allocated of
+      (qs, prepared) -> case abstract-refinement-ids qs of
+        Some ids -> case instantiate-refinement sp kinds (quant-locals qs) binder predicate prepared of
+          (body, checked) -> let former = URefineFormer name ids body in
+            if store-error-count checked == store-error-count st && valid-type former then (Some former, checked)
+            else (None, st)
+        None -> (None, st)
+refinement-arguments: Span -> TypeContext -> List TypeParam -> List UType -> List (String, UType) -> List String -> Store -> (List (String, UType), Store)
+refinement-arguments sp kinds params actuals locals seen st = case params of
+  [] -> (case actuals of [] -> (locals, st); other -> (locals, add-error sp "refinement alias arity mismatch" st))
+  parameter : rest -> (case actuals of
+    value : more ->
+      let name = parameter.name in
+      let distinct = if has name seen then add-error sp "duplicate refinement parameter" st else st in
+      let (kind, sk) = case parameter.kind of None -> (KType, distinct); Some annotation -> kind-of False kinds locals annotation distinct in
+      refinement-arguments sp kinds rest more ((name, value) : locals) (name : seen) (unify-kind sp kind (type-kind value) sk)
+    [] -> (locals, add-error sp "refinement alias arity mismatch" st))
+instantiate-refinement: Span -> TypeContext -> List (String, UType) -> TypeParam -> TypeExpr -> Store -> (UType, Store)
+instantiate-refinement sp kinds locals binder predicate st = case binder.kind of
+  None -> bad sp "a named refinement needs its declared carrier" st
+  Some syntax -> if has (binder.name) (local-value-names locals) then bad sp "duplicate refinement binder" st
+    else case convert False kinds locals syntax st of
+      (carrier, checked) -> case fresh-for-types (carrier : (local-types locals)) (expect-type sp carrier checked) of
+        (id, prepared) -> finish-refinement False kinds ((binder.name, UBound id (binder.name) (value-kind carrier)) : locals)
+          sp id (binder.name) carrier predicate prepared
+convert-promoted-list: Bool -> TypeContext -> List (String, UType) -> Span -> Option PromotedDataKind -> TypeExpr -> Store -> (UType, Store)
+convert-promoted-list external kinds locals sp elem-pdk elems st = case elems of
+  TArgsEnd _ -> (UCon promoted-nil-name KType, st)
+  TArg _ first rest -> case convert-promoted external kinds locals elem-pdk first st of
+    (head-ty, s1) -> case convert-promoted-list external kinds locals sp elem-pdk rest s1 of
+      (tail-ty, s2) -> (UApp (UApp (UCon promoted-cons-name (KFun KType (KFun KType KType))) head-ty) tail-ty, s2)
+  other -> (UCon promoted-nil-name KType, st)
+convert-promoted-tuple: Bool -> TypeContext -> List (String, UType) -> Span -> Option PromotedDataKind -> TypeExpr -> Store -> (UType, Store)
+convert-promoted-tuple external kinds locals sp expected-spine args st = case expected-spine of
+  None -> (case args of
+    TArgsEnd _ -> (UEnd, st)
+    TArg s first rest -> case convert-promoted external kinds locals None first st of
+      (ty, s1) -> case convert-promoted-tuple external kinds locals sp None rest s1 of
+        (more, s2) -> (UArg ty more, s2)
+    other -> bad sp "promoted tuple arity mismatch with expected kind" st)
+  Some PDKEnd -> (case args of TArgsEnd _ -> (UEnd, st); other -> bad sp "promoted tuple arity mismatch with expected kind" st)
+  Some (PDKArg k more-k) -> (case args of
+    TArg s first rest -> case convert-promoted external kinds locals (Some k) first st of
+      (ty, s1) -> case convert-promoted-tuple external kinds locals sp (Some more-k) rest s1 of
+        (more, s2) -> (UArg ty more, s2)
+    other -> bad sp "promoted tuple arity mismatch with expected kind" st)
+  other -> bad sp "promoted tuple arity mismatch with expected kind" st
+convert-promoted-ctor-args: Bool -> TypeContext -> List (String, UType) -> Span -> UType -> PromotedDataKind -> TypeExpr -> Store -> (UType, Store)
+convert-promoted-ctor-args external kinds locals sp head field-pdks args st = case field-pdks of
+  PDKEnd -> (case args of TArgsEnd _ -> (head, st); other -> bad sp "promoted constructor applied to wrong number of arguments" st)
+  PDKArg k more-k -> (case args of
+    TArg s first rest -> case convert-promoted external kinds locals (Some k) first st of
+      (val, s1) -> convert-promoted-ctor-args external kinds locals sp (UApp head val) more-k rest s1
+    other -> bad sp "promoted constructor applied to wrong number of arguments" st)
+  other -> bad sp "promoted constructor applied to wrong number of arguments" st
+convert-promoted: Bool -> TypeContext -> List (String, UType) -> Option PromotedDataKind -> TypeExpr -> Store -> (UType, Store)
+convert-promoted external kinds locals expected ty st = case ty of
+  TList s elems -> case expected of
+    None -> convert-promoted-list external kinds locals s None elems st
+    Some (PDKList elem-pdk) -> convert-promoted-list external kinds locals s (Some elem-pdk) elems st
+    Some other -> bad s (string-concat "promoted list literal does not match expected kind " (pdk-text other)) st
+  TStrLit s text -> case expected of
+    None -> (UCon (string-concat-all ["\"", text, "\""]) KType, st)
+    Some PDKString -> (UCon (string-concat-all ["\"", text, "\""]) KType, st)
+    Some other -> bad s (string-concat "string literal does not match expected kind " (pdk-text other)) st
+  TIndex s text -> case expected of
+    None -> convert-index external kinds locals (UCon "Nat" KType) ty st
+    Some PDKNat -> convert-index external kinds locals (UCon "Nat" KType) ty st
+    Some other -> bad s (string-concat-all ["numeral ", text, " does not match expected kind ", pdk-text other]) st
+  TInfix s op a b -> case expected of
+    None -> convert-index external kinds locals (UCon "Nat" KType) ty st
+    Some PDKNat -> convert-index external kinds locals (UCon "Nat" KType) ty st
+    Some other -> bad s (string-concat "index expression does not match expected kind " (pdk-text other)) st
+  TTuple s args -> case expected of
+    None -> case convert-promoted-tuple external kinds locals s None args st of (xs, sx) -> (UTuple xs, sx)
+    Some (PDKTuple elem-pdks) -> case convert-promoted-tuple external kinds locals s (Some elem-pdks) args st of (xs, sx) -> (UTuple xs, sx)
+    Some other -> bad s (string-concat "promoted tuple does not match expected kind " (pdk-text other)) st
+  TIndexLambda s param body ->
+    case compile-type-expr-to-pexpr [param] body of
+      Some pbody ->
+        case fresh-id st of
+          (lid, s1) ->
+            let lam-name = "$tylam_" <> nat-to-string lid in
+            let pfn = PromotedFn lam-name 1 False [PClause (PPArg (PPVar param) PPEnd) pbody] in
+            (UCon ("fn:" <> lam-name) (promoted-fn-kind 1 False), add-promoted-fn pfn s1)
+      None -> bad s "type-level lambda body cannot be promoted" st
+  TName s name -> case lookup-local name locals of
+    Some found -> case expected of
+      Some PDKNat | not (is-nat-kind (type-kind found)) -> bad s (string-concat-all ["expected Nat index, found ", name]) st
+      other -> (found, st)
+    None ->
+      let prefer-type = (case expected of
+        Some PDKType -> True
+        None -> (case context-kind name kinds of Some _ -> True; None -> False)
+        other -> False) in
+      if prefer-type then convert external kinds locals ty st
+      else case lookup-promoted-rejection kinds name of
+        Some reason -> bad s reason st
+        None -> case expected of
+          Some PDKNat -> (case convert-index external kinds locals (UCon "Nat" KType) ty st of
+            (v, sv) -> if store-error-count sv > store-error-count st then
+              bad s (string-concat-all ["expected Nat index, found ", diagnostic-member-name name]) st
+              else (v, sv))
+          other -> case lookup-promoted-ctor kinds name of
+            Some info ->
+              if pdk-arity (info.ctor-fields) /= 0 then
+                bad s (string-concat-all ["promoted constructor ", diagnostic-member-name name, " requires arguments"]) st
+              else if promoted-ctor-ok-for-pdk info expected then
+                (UCon (info.ctor-symbol) KType, st)
+              else bad s (string-concat-all ["promoted constructor ", diagnostic-member-name name, " does not match expected kind ", case expected of Some e -> pdk-text e; None -> "Data"]) st
+            None -> case lookup-promoted-fn-in kinds name of
+              Some (canon, arity, ret-idx) -> (UCon ("fn:" <> canon) (promoted-fn-kind arity ret-idx), st)
+              None -> case expected of
+                None -> convert external kinds locals ty st
+                Some exp-pdk ->
+                  if is-type-family-in name (context-type-families kinds) then
+                    (case convert external kinds locals ty st of
+                      (raw, sr) -> let red = normalize sr raw in
+                        if reduced-fits-pdk red exp-pdk then (raw, sr)
+                        else bad s (string-concat-all [diagnostic-member-name name, " is not a promoted value of expected kind ", pdk-text exp-pdk]) sr)
+                  else bad s (string-concat-all [diagnostic-member-name name, " is not a promoted value of expected kind ", pdk-text exp-pdk]) st
+  TApp s head args -> case source-type-application head args of
+    (TName at name, actuals) ->
+      if is-promoted-cons-name name then
+        (case expected of
+          None -> (case actuals of
+            TArg _ hd (TArg _ tl (TArgsEnd _)) ->
+              case convert-promoted external kinds locals None hd st of
+                (uhd, s1) -> case convert-promoted external kinds locals None tl s1 of
+                  (utl, s2) -> (UApp (UApp (UCon promoted-cons-name (KFun KType (KFun KType KType))) uhd) utl, s2)
+            other -> bad s "promoted constructor Cons takes 2 arguments" st)
+          Some (PDKList elem-pdk) -> (case actuals of
+            TArg _ hd (TArg _ tl (TArgsEnd _)) ->
+              case convert-promoted external kinds locals (Some elem-pdk) hd st of
+                (uhd, s1) -> case convert-promoted external kinds locals (Some (PDKList elem-pdk)) tl s1 of
+                  (utl, s2) -> (UApp (UApp (UCon promoted-cons-name (KFun KType (KFun KType KType))) uhd) utl, s2)
+            other -> bad s (string-concat-all ["promoted constructor Cons does not match expected kind ", pdk-text (PDKList elem-pdk)]) st)
+          Some exp-pdk -> bad s (string-concat-all ["promoted constructor Cons does not match expected kind ", pdk-text exp-pdk]) st)
+      else
+        let prefer-type = (case expected of
+          Some PDKType -> True
+          None -> (case context-kind name kinds of Some _ -> True; None -> False)
+          other -> False) in
+        if prefer-type then convert external kinds locals ty st
+        else case lookup-promoted-rejection kinds name of
+          Some reason -> bad s reason st
+          None -> case lookup-promoted-ctor kinds name of
+            Some info ->
+              if not (promoted-ctor-ok-for-pdk info expected) then
+                bad s (string-concat-all ["promoted constructor ", diagnostic-member-name name, " does not match expected kind ", case expected of Some e -> pdk-text e; None -> "Data"]) st
+              else convert-promoted-ctor-args external kinds locals s (UCon (info.ctor-symbol) (pdk-ctor-kind (info.ctor-fields))) (info.ctor-fields) actuals st
+            None -> case lookup-promoted-fn-in kinds name of
+              Some (canon, arity, ret-idx) -> convert-promoted-fn-app external kinds locals s canon arity ret-idx actuals st
+              None -> case expected of
+                Some PDKNat -> convert-index external kinds locals (UCon "Nat" KType) ty st
+                other -> convert external kinds locals ty st
+    other -> convert external kinds locals ty st
+  other -> case expected of
+    Some PDKType -> convert external kinds locals ty st
+    Some PDKNat -> convert-index external kinds locals (UCon "Nat" KType) ty st
+    None -> convert external kinds locals ty st
+    Some exp-pdk -> bad (type-expr-span ty) (string-concat "type is not a promoted value of expected kind " (pdk-text exp-pdk)) st
+convert: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+convert external kinds locals ty st = case ty of
+  TName s raw | (raw == "Code") -> (UCon global-stage-code (KFun KType KType), st)
+  TName s name -> case lookup-type-local name locals of
+    Some found -> (found, st)
+    None -> if name == "(->)" then (UCon name arrow-constructor-kind, st)
+      else if name == "Io" || name == "b.Io" then (UCon "b.Io" (KFun KRegion KType), st)
+      else if name == "Dec" || name == "b.Dec" then (case context-kind name kinds of Some kind -> (UCon name kind, st); None -> (UCon "b.Dec" (KFun KProp KType), st))
+      else if cell-type-name name || has name ["Ref", "Mut", "Thunk", "Lazy", "Later"] then
+        (case context-kind name primitive-kinds of Some kind -> (UCon name kind, st); None -> bad s "unknown kernel ownership type" st)
+      else if external && name == "String" then bad s (string-concat "imported nominal scheme needs defining-module type identities: " name) st
+      else if primitive name then (literal-type kinds name, st)
+      else if name == "Type" then bad s "Type : Type is forbidden: a universe cannot fill a Type parameter" st
+      else if external then bad s (string-concat "imported nominal scheme needs defining-module type identities: " name) st
+      else case context-kind name kinds of
+        Some k -> unfold-refinement s kinds (UCon name k) st
+        None -> case lookup-promoted-ctor kinds name of
+          Some info -> if pdk-arity (info.ctor-fields) == 0 then (UCon (info.ctor-symbol) KType, st)
+            else bad s (string-concat "promoted constructor requires arguments: " (diagnostic-member-name name)) st
+          None -> bad s (string-concat "unknown type constructor or unbound type variable: " name) st
+  TFun s a b -> convert-arrow external kinds locals s a None b st
+  TApp s (TName at name) (TArg first a (TArg second b (TArgsEnd end))) | (name == "Eq" || name == "Bisim") ->
+    convert-predicate external kinds locals ty st
+  TApp s (TName at name) (TArg first a (TArgsEnd end)) | (name == "Not") ->
+    convert-predicate external kinds locals ty st
+  TApp s (TName at name) (TArg first a (TArgsEnd end)) | is-nonzero-name name && is-nonzero-predicate-arg kinds locals a ->
+    convert-predicate external kinds locals ty st
+  TInfix s op a b | has op ["<", "<=", "==", "/=", ">=", ">", "&&", "||", "==>", "<->"] ->
+    convert-predicate external kinds locals ty st
+  TExists s name dom body ->
+    convert-predicate external kinds locals ty st
+  TApp s (TName at name) (TArg first arg (TArgsEnd end)) | (name == "Sing") ->
+    case convert-promoted external kinds locals None arg st of
+      (raw-val, s1) ->
+        let val = normalize s1 raw-val in
+        case infer-sing-carrier kinds locals val s1 of
+          (carrier, s2) ->
+            let nc = normalize s2 carrier in
+            if ty-contains-erased-universe nc then
+              bad s "cannot form runtime Sing over erased Type universe" s2
+            else (make-sing-type nc val, s2)
+  TApp s (TName at name) (TArg first a (TArg second b (TArgsEnd end))) | (name == "Same") ->
+    case convert-promoted external kinds locals None a st of
+      (ta, s1) -> case convert-promoted external kinds locals None b s1 of
+        (tb, s2) -> (make-same-type (normalize s2 ta) (normalize s2 tb), s2)
+  TApp s head args -> case source-type-application head args of
+    (TName at name, actuals) | (case find-refinement name kinds of Some (DProp _ _ _ _) -> True; other -> False) ->
+      convert-predicate external kinds locals ty st
+    (TName at name, actuals) | is-promoted-cons-name name ->
+      convert-promoted external kinds locals None ty st
+    (TName at name, actuals) | (case lookup-promoted-rejection kinds name of Some _ -> True; None -> False) ->
+      convert-promoted external kinds locals None ty st
+    (TName at name, actuals) | (case context-kind name kinds of
+      Some KType -> (case lookup-promoted-ctor kinds name of
+        -- Same-named type+ctor like `data Axis where Axis :: Nat -> Type -> Axis`:
+        -- promote only when the type constructor itself is nullary (KType) and
+        -- applied args match the constructor's arity (so `Functor (Const m)` is
+        -- never promoted).
+        Some info -> pdk-arity (info.ctor-fields) > 0 && pdk-arity (info.ctor-fields) == list-length (type-args-of actuals)
+        None -> False)
+      Some _ -> False
+      None -> (case lookup-promoted-fn-in kinds name of
+        Some _ -> True
+        None -> case lookup-promoted-ctor kinds name of Some _ -> True; None -> False)) ->
+      convert-promoted external kinds locals None ty st
+    (function, actuals) -> case convert-type-head external kinds locals function st of
+      (h, sh) -> if later-arguments-valid h actuals then
+          let head-ty = later-head-for-args h actuals in
+          convert-args-pdk external kinds locals s head-ty (lookup-data-param-kinds head-ty kinds) actuals sh
+        else bad s "Later must be applied to exactly one type (or a clock region and a type) and takes no effect row" sh
+  TTuple s args -> case convert-spine external kinds locals args st of (xs, sx) -> (UTuple xs, sx)
+  TSigma s name dom body -> convert-sigma external kinds locals s name dom body st
+  TList s elems -> convert-promoted external kinds locals None ty st
+  TStrLit s text -> (UCon (string-concat-all ["\"", text, "\""]) KType, st)
+  TForall s binders body -> convert-nested-forall external kinds locals s binders body st
+  TUsing s bounds body -> convert-nested-using external kinds locals s bounds body st
+  TVia s base inst -> case convert external kinds locals base st of (inner, sb) -> (UVia inner inst, sb)
+  TFunEff s a row b -> convert-arrow external kinds locals s a (Some row) b st
+  TUsageArrow s usage arrow -> check-usage-arrow s usage (convert external kinds locals arrow st)
+  TRow s labels tail -> convert-row kinds locals ty st
+  TRefined s predicate carrier -> convert-refined external kinds locals s predicate carrier st
+  TIndex s literal -> bad s "kind mismatch: a numeric index cannot be used as a proper type" st
+  TBound s name kind rest -> bad s "dependent argument binders need index elaboration" st
+  TUnmodeled s message -> bad s message st
+  other -> bad (type-expr-span ty) "dependent or unmodeled type needs kernel elaboration" st
+convert-nested-using: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
+convert-nested-using external kinds locals sp bounds body st =
+  case convert-nested-bounds kinds locals bounds [] st of
+    (reqs, sr) -> case convert external kinds locals body sr of
+      (inner, done) -> case reqs of
+        [] -> (inner, done)
+        more -> (UQual (uquals-of more) inner, done)
+convert-nested-bounds: TypeContext -> List (String, UType) -> TypeExpr -> List String -> Store -> (List Requirement, Store)
+convert-nested-bounds kinds locals bounds seen st = case bounds of
+  TBoundsEnd s -> ([], st)
+  TBound s name app rest ->
+    if predicate-syntax app then ([], add-error s "a higher-rank using clause cannot carry proof predicates" st)
+    else case convert False kinds locals app st of
+      (ty, sc) ->
+        let checked = if has name seen then add-error s "duplicate dictionary binder" sc else sc in
+        case convert-nested-bounds kinds locals rest (name : seen) checked of
+          (more, done) -> ((Requirement name ty) : more, done)
+  other -> ([], add-error (type-expr-span bounds) "malformed higher-rank using clause" st)
+-- A nested quantifier (design/rank-n-polymorphism.md section 8): its
+-- binders classify by use exactly as a signature's do, and they bind
+-- only types, type constructors, rows and regions. Their ids follow
+-- every bound variable in scope, so substitution of an outer binder can
+-- never meet one.
+convert-nested-forall: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
+convert-nested-forall external kinds locals sp binders body st =
+  if not (quantifiers-ok binders) then bad sp "malformed quantified parameter spine" st else
+    let params = inferred-forall-parameters kinds locals (region-parameters (forall-params-of binders) (region-names body)) body in
+    case shadowed-parameter locals params of
+      Some name -> bad sp (string-concat-all ["the nested forall binder `", name, "` shadows a type variable already in scope; rename it"]) st
+      None -> case parameters external kinds locals params (next-bound-id locals) [] st of
+        (qs, checked) -> case nested-value-binder qs of
+          Some name ->
+            case convert external kinds (quant-locals qs <> locals) body checked of
+              (converted, done) | kind-equal (type-kind converted) KProp ->
+                (wrap-prop-forall qs converted, done)
+              other ->
+                bad sp (string-concat-all ["the nested forall binder `", name, "` is a value or proposition; a nested quantifier binds only types, effect rows and regions"]) checked
+          None -> case convert external kinds (quant-locals qs <> locals) body checked of
+            (converted, done) -> (nested-forall-type qs converted, done)
+convert-sigma: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
+convert-sigma external kinds locals sp name dom body st = case convert external kinds locals dom st of
+  (domain, checked) -> case fresh-for-types (domain : (local-types locals)) (expect-type sp domain checked) of
+    (id, prepared) -> case convert external kinds ((name, UBound id name (value-kind domain)) : locals) body prepared of
+      (result, done) -> (USigma id name domain result, expect-type sp result done)
+convert-refined: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
+convert-refined external kinds locals sp predicate syntax st =
+  -- A bare closed predicate applies to this refinement's own fresh value,
+  -- never to a same-spelled source binding or surrounding argument.
+  let applied = case predicate of
+        TName at name -> if has name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite"] then TApp at predicate (TArg at (TName at "#result") (TArgsEnd at)) else predicate
+        other -> predicate in
+  convert-refined-predicate external kinds locals sp applied syntax st
+convert-refined-predicate: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
+convert-refined-predicate external kinds locals sp predicate syntax st = case convert external kinds locals syntax st of
+  (carrier, checked) -> case fresh-for-types (carrier : (local-types locals)) (expect-type sp carrier checked) of
+    (id, prepared) -> case refinement-free-names kinds locals predicate of
+      [] -> finish-refinement external kinds locals sp id "#result" carrier predicate prepared
+      [name] -> finish-refinement external kinds ((name, UBound id name (value-kind carrier)) : locals) sp id name carrier predicate prepared
+      other -> bad sp "refinement predicate has more than one unbound value name" prepared
+finish-refinement: Bool -> TypeContext -> List (String, UType) -> Span -> Nat -> String -> UType -> TypeExpr -> Store -> (UType, Store)
+finish-refinement external kinds locals sp id name carrier predicate st = case convert-predicate external kinds locals predicate st of
+  (condition, checked) ->
+    if prop-contains-bisim condition then
+      bad sp "coinductive `Bisim` is undecidable and cannot appear in a refinement predicate" checked
+    else let out = URefine id name carrier condition in
+      if valid-type out then (out, checked) else bad sp "ill-formed source refinement" checked
+
+-- Mathematical literal decoding never narrows through a machine word.
+convert-byte-operand: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> Store -> (UType, Store)
+convert-byte-operand external kinds locals sp argument st = case argument of
+  TName at binding -> case lookup-local binding locals of
+    Some value -> predicate-index-value sp (primitive-type "Bytes") value st
+    None -> bad sp ("unknown index " <> binding <> ": byte observation input has no checked local identity") st
+  TApp at (TName called name) arguments -> (case lookup-local name locals of
+    None -> (case context-identity-observation name kinds of
+      Some sc -> (case arguments of
+        TArg arg input (TArgsEnd end) -> (case open-scheme False sc st of
+          (function, pairs, opened) -> case function of
+            UFun domain result -> case convert-byte-operand external kinds locals sp input opened of
+              (value, checked) -> (value, unify sp result (primitive-type "Bytes") (unify sp domain (primitive-type "Bytes") checked))
+            other -> bad sp "byte observation helper needs its checked pure identity type" opened)
+        other -> (case context-total-observation name kinds of
+          Some binding -> (case convert-total-call external kinds locals called name arguments st of
+            (value, checked) -> predicate-index-value sp (primitive-type "Bytes") value checked)
+          None -> reject-byte-application locals sp argument st))
+      None -> (case context-total-observation name kinds of
+        Some binding -> (case convert-total-call external kinds locals called name arguments st of
+          (value, checked) -> predicate-index-value sp (primitive-type "Bytes") value checked)
+        None -> reject-byte-application locals sp argument st))
+    Some _ -> reject-byte-application locals sp argument st)
+  other -> bad sp "byte observation input needs checked pure total reification" st
+convert-byte-length: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
+convert-byte-length external kinds locals sp name argument st =
+  if not (byte-length-binding name kinds) then bad sp "index expression needs checked scope, purity and totality" st
+  else case convert-byte-operand external kinds locals sp argument st of
+    (input, checked) -> checked-typed-source-index sp (UIndexByteLength input) checked
+-- The builtin toNat scheme takes a U32. Its mathematical reading is
+-- available only after checking the operand against that exact carrier.
+convert-length-operand: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> Store -> (UType, Store)
+convert-length-operand external kinds locals sp input st = case known-observation-input-type locals input of
+  Some ty -> let carrier = predicate-base-carrier ty in
+    if not (length-carrier carrier) then bad sp "length index operand needs Bytes or a list-shaped carrier" st
+    else (case core-list-element carrier of
+      Some element -> convert-predicate-index external kinds locals carrier input st
+      None -> convert-byte-operand external kinds locals sp input st)
+  None -> convert-byte-operand external kinds locals sp input st
+layout-record-fields-loop: Nat -> TypeContext -> List String -> Option Nat -> List (String, TypeExpr) -> Nat -> Nat -> List (String, Nat) -> Result String (Nat, Nat, List (String, Nat))
+layout-record-fields-loop ptr-bytes kinds seen packed-opt fields offset natural acc = case fields of
+  [] -> Ok (offset, natural, reverse acc)
+  (fname, fty) : rest ->
+    if layout-is-erased-field fty then
+      layout-record-fields-loop ptr-bytes kinds seen packed-opt rest offset natural acc
+    else case convert False kinds [] fty (empty-store "layout-query") of
+      (ut, st1) -> case layout-query-type ptr-bytes kinds seen (normalize st1 ut) of
+        Err msg -> Err msg
+        Ok (fsz, fnat) ->
+          let eff-al = case packed-opt of Some cap -> layout-min-nat fnat cap; None -> fnat in
+          let off = prelim-align-up offset eff-al in
+          layout-record-fields-loop ptr-bytes kinds seen packed-opt rest (off + fsz) (prelim-max-nat natural eff-al) ((fname, off) : acc)
+
+layout-query-record: Nat -> TypeContext -> List String -> String -> Result String (Nat, Nat, List (String, Nat))
+layout-query-record ptr-bytes kinds seen name =
+  let aliases = context-aliases kinds in
+  case layout-find-imported name aliases of
+    Some found -> Ok found
+    None ->
+      if has name seen then Err "recursive explicit layout"
+      else case layout-find-wrapper name aliases of
+        None -> Ok (8, 8, [])
+        Some repr ->
+          if repr == "niche" || repr == "poly-niche" then Ok (8, 8, [])
+          else case layout-find-record-fields name aliases of
+            None -> Ok (8, 8, [])
+            Some fields ->
+              let (packed-opt, align-opt) = layout-parse-repr-items (string-split-on "," repr) None None in
+              case layout-record-fields-loop ptr-bytes kinds (name : seen) packed-opt fields 0 1 [] of
+                Err msg -> Err msg
+                Ok (raw-end, natural, offsets) ->
+                  let type-al = case align-opt of
+                        Some raise -> if raise > natural then raise else natural
+                        None -> case packed-opt of
+                          Some cap -> layout-min-nat natural cap
+                          None -> natural in
+                  let total-sz = prelim-align-up raw-end type-al in
+                  Ok (total-sz, type-al, offsets)
+
+layout-query-type: Nat -> TypeContext -> List String -> UType -> Result String (Nat, Nat)
+layout-query-type ptr-bytes kinds seen ty = case refinement-view ty of
+  URefine id nm base pred -> layout-query-type ptr-bytes kinds seen base
+  UApp (UCon name kind) pointee | has name ["RawPtr", "Borrowed", "MaybeNull", "Ptr", "Owned", "Out"] -> Ok (ptr-bytes, ptr-bytes)
+  other -> case fixed-array-parts other of
+    Some (n, elem) -> (case layout-query-type ptr-bytes kinds seen elem of
+      Err msg -> Err msg
+      Ok (esz, eal) -> Ok (n * prelim-align-up esz eal, eal))
+    None -> case other of
+      UCon name KType ->
+        if name == "Unit" || name == "()" then Ok (0, 1)
+        else if has name ["Bool", "I8", "U8"] then Ok (1, 1)
+        else if has name ["I16", "U16"] then Ok (2, 2)
+        else if has name ["I32", "U32", "F32", "Char"] then Ok (4, 4)
+        else if has name ["I64", "U64", "F64", "Int", "Nat", "Bytes", "Sym"] then Ok (8, 8)
+        else if has name ["I128", "U128"] then Ok (16, 16)
+        else if has name ["Usize", "Isize"] then Ok (ptr-bytes, ptr-bytes)
+        else (case layout-query-record ptr-bytes kinds seen name of
+          Err msg -> Err msg
+          Ok (sz, al, _) -> Ok (sz, al))
+      UApp f _ -> layout-query-type ptr-bytes kinds seen f
+      UBound _ _ _ -> Err "`SizeOf`/`AlignOf` requires a concrete type with a statically known layout"
+      URigid _ _ _ _ -> Err "`SizeOf`/`AlignOf` requires a concrete type with a statically known layout"
+      UMeta _ _ -> Err "`SizeOf`/`AlignOf` requires a concrete type with a statically known layout"
+      other2 -> Ok (8, 8)
+
+convert-layout-index: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
+convert-layout-index external kinds locals sp name args st =
+  if name == "SizeOf" || name == "AlignOf" then
+    case args of
+      TArg _ ty-syntax (TArgsEnd _) ->
+        (case convert external kinds locals ty-syntax st of
+          (ty, st1) -> case layout-query-type 8 kinds [] (normalize st1 ty) of
+            Ok (sz, al) ->
+              let v = if name == "SizeOf" then sz else al in
+              checked-source-index sp (primitive-type "Nat") (IInteger (nat-to-int v)) st1
+            Err msg -> bad sp msg st1)
+      other -> bad sp (string-concat-all ["`", name, "` expects 1 type argument"]) st
+  else
+    case args of
+      TArg _ ty-syntax (TArg _ (TName fsp fname) (TArgsEnd _)) ->
+        (case convert external kinds locals ty-syntax st of
+          (ty, st1) -> case layout-head-name (normalize st1 ty) of
+            None -> bad sp "`OffsetOf` requires a `#[repr(C)]`, `#[repr(value)]`, or `#[repr(transparent)]` record type" st1
+            Some tname -> case layout-query-record 8 kinds [] tname of
+              Err msg -> bad sp msg st1
+              Ok (_, _, fields) -> case layout-lookup-field fname fields of
+                Some off -> checked-source-index sp (primitive-type "Nat") (IInteger (nat-to-int off)) st1
+                None -> bad fsp (string-concat-all ["`OffsetOf`: type `", tname, "` has no represented field `", fname, "`"]) st1)
+      other -> bad sp "`OffsetOf` expects 2 arguments (Type and field name)" st
+
+convert-index-application: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
+convert-index-application external kinds locals sp name args st =
+  convert-index-application-expected external kinds locals None sp name args st
+
+convert-index-application-expected: Bool -> TypeContext -> List (String, UType) -> Option UType -> Span -> String -> TypeExpr -> Store -> (UType, Store)
+convert-index-application-expected external kinds locals expected sp name args st =
+  if (case structural-binding name (context-checked-bodies kinds) of Some body -> True; None -> False) then
+    convert-structural-call external kinds locals sp name args st
+  else if name == "SizeOf" || name == "AlignOf" || name == "OffsetOf" then
+    convert-layout-index external kinds locals sp name args st
+  else if is-type-family-in name (context-type-families kinds) then
+    (case convert external kinds locals (TApp sp (TName sp name) args) st of
+      (value, checked) -> (normalize checked value, checked))
+  else case lookup-promoted-rejection kinds name of
+    Some reason -> bad sp reason st
+    None -> (if is-promoted-length-call kinds locals name args then
+      convert-promoted-fn-app external kinds locals sp "Data.List.length" 1 True args st
+      else case lookup-promoted-fn-in kinds name of
+        Some (canon, arity, ret-idx) -> convert-promoted-fn-app external kinds locals sp canon arity ret-idx args st
+        other -> (case builtin-index-measure name of
+          Some WordToNat -> (case args of
+            TArg arg input (TArgsEnd end) -> (case convert-predicate-index external kinds locals (primitive-type "U32") input st of
+              (value, checked) -> checked-typed-source-index sp (UIndexMeasure WordToNat value) checked)
+            other -> bad sp "builtin index measure needs exactly one operand" st)
+          Some BufferLength -> (case args of
+            TArg arg input (TArgsEnd end) -> (case convert-length-operand external kinds locals sp input st of
+              (value, checked) -> checked-typed-source-index sp (UIndexMeasure BufferLength value) checked)
+            other -> bad sp "builtin index measure needs exactly one operand" st)
+          None -> (case args of
+            TArg arg input (TArgsEnd end) | byte-length-binding name kinds -> convert-byte-length external kinds locals sp name input st
+            other -> convert-total-call-expected external kinds locals expected sp name args st)))
+convert-total-arguments: Bool -> TypeContext -> List (String, UType) -> List String -> TypeExpr -> Store -> (UType, Store)
+convert-total-arguments external kinds locals parameters arguments st = case parameters of
+  [] -> (case arguments of TArgsEnd sp -> (UEnd, st); other -> bad (type-expr-span arguments) "defining total call arity mismatch" st)
+  sort : rest -> (case arguments of
+    TArg sp first more -> (case convert-index external kinds locals (primitive-type sort) first st of
+      (value, checked) -> (case convert-total-arguments external kinds locals rest more checked of
+        (values, done) -> (UArg value values, done)))
+    other -> bad (type-expr-span arguments) "defining total call arity mismatch" st)
+
+convert-structural-call: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
+convert-structural-call external kinds locals sp name syntax st = case structural-binding name (context-checked-bodies kinds) of
+  None -> bad sp "structural index needs its actual checked definition" st
+  Some (sc, function) -> case open-qualified False sc st of
+    (arrow, [], actuals, opened) -> case convert-structural-arguments external kinds locals arrow syntax opened of
+      (arguments, checked) ->
+        let value = UIndexStructural function (structural-type-actuals actuals checked) (normalize checked arguments) in
+        checked-typed-source-index sp (source-index-view kinds checked value) checked
+    other -> bad sp "structural source index cannot discard dictionary obligations" st
+convert-structural-arguments: Bool -> TypeContext -> List (String, UType) -> UType -> TypeExpr -> Store -> (UType, Store)
+convert-structural-arguments external kinds locals arrow syntax st = case syntax of
+  TArgsEnd sp -> case normalize st arrow of
+    URequire predicates result -> bad sp "structural source index cannot discard preconditions" st
+    UFun domain result -> bad sp "structural index application is not saturated" st
+    UFunEff domain row result -> bad sp "structural index application is not saturated" st
+    UPi id name domain row result -> bad sp "structural index application is not saturated" st
+    result -> (UEnd, st)
+  TArg sp first rest -> case normalize st arrow of
+    UFun domain result -> convert-structural-argument external kinds locals sp domain result None first rest st
+    UFunEff domain (URow UEnd) result -> convert-structural-argument external kinds locals sp domain result None first rest st
+    UPi id name domain (URow UEnd) result -> convert-structural-argument external kinds locals sp domain result (Some id) first rest st
+    other -> bad sp "structural index needs an actual pure saturated arrow" st
+  other -> bad (type-expr-span syntax) "invalid structural argument spine" st
+convert-structural-argument: Bool -> TypeContext -> List (String, UType) -> Span -> UType -> UType -> Option Nat -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
+convert-structural-argument external kinds locals sp domain result binder first rest st =
+  let inferred = (case predicate-carrier kinds locals first of
+    Some carrier -> unify sp domain carrier st
+    None -> st) in
+  case convert-predicate-index external kinds locals (normalize inferred domain) first inferred of
+    (value, checked) ->
+      let out = case binder of None -> result; Some id -> substitute-bound [(id, value)] result in
+      case convert-structural-arguments external kinds locals out rest checked of
+        (more, done) -> (UArg (normalize done value) more, done)
+local-ctor-arrow-from-list: TypeContext -> String -> List Quant -> List (String, TypeExpr) -> Store -> (Option UType, Store)
+local-ctor-arrow-from-list kinds name qs cs st = case cs of
+  [] -> (None, st)
+  (symbol, syntax) : rest ->
+    if symbol /= name then local-ctor-arrow-from-list kinds name qs rest st
+    else if ctor-has-type-universe-field syntax then (None, st)
+    else
+      let eff-qs = filter-quants-not-in-forall syntax qs in
+      case make-scheme False [] kinds eff-qs syntax st of
+        (raw, s1) ->
+          if store-error-count s1 > store-error-count st then (None, st)
+          else
+            let sc = constructor-scheme eff-qs raw in
+            case open-scheme False sc s1 of
+              (arrow, _, s2) ->
+                let clean = normalize s2 arrow in
+                if pure-constructor-arrow clean then (Some clean, s2) else (None, st)
+
+local-constructor-arrow-with-store: TypeContext -> String -> List Decl -> Store -> (Option UType, Store)
+local-constructor-arrow-with-store kinds name declarations st = case declarations of
+  [] -> (None, st)
+  (DData sp owner ps cs) : rest ->
+    if has-ctor-named name cs then
+      (case parameters False kinds [] (inferred-data-parameters kinds ps cs) 0 [] st of
+        (qs, s1) ->
+          if store-error-count s1 > store-error-count st then local-constructor-arrow-with-store kinds name rest st
+          else case local-ctor-arrow-from-list kinds name qs cs s1 of
+            (Some arrow, s2) -> (Some arrow, s2)
+            (None, _) -> local-constructor-arrow-with-store kinds name rest st)
+    else local-constructor-arrow-with-store kinds name rest st
+  other : rest -> local-constructor-arrow-with-store kinds name rest st
+
+imported-ctor-arrow-from-rows: TypeContext -> String -> Json -> Store -> (Option UType, Store)
+imported-ctor-arrow-from-rows kinds identity rows st = case rows of
+  JArr ctor rest -> (case field "symbol" ctor of
+    JStr name | (identity == name) ->
+      (case imported-scheme zero [] kinds (TUnmodeled zero "missing constructor index scheme") ctor st of
+        (sc, s1) ->
+          if store-error-count s1 > store-error-count st then (None, st)
+          else case open-scheme False sc s1 of
+            (arrow, _, s2) ->
+              let clean = normalize s2 arrow in
+              if pure-constructor-arrow clean then (Some clean, s2) else (None, st))
+    other -> imported-ctor-arrow-from-rows kinds identity rest st)
+  other -> (None, st)
+
+imported-ctor-arrow-from-types: TypeContext -> String -> Json -> Store -> (Option UType, Store)
+imported-ctor-arrow-from-types kinds identity types st = case types of
+  JArr row more -> case (field "identity" row, field "ctors" row) of
+    (JStr owner, JArr ctor rest) ->
+      let rows = field "ctors" row in
+      if runtime-constructors-complete (interface-global owner) rows then
+        (case imported-ctor-arrow-from-rows kinds identity rows st of
+          (Some arrow, s1) -> (Some arrow, s1)
+          (None, _) -> imported-ctor-arrow-from-types kinds identity more st)
+      else imported-ctor-arrow-from-types kinds identity more st
+    other -> imported-ctor-arrow-from-types kinds identity more st
+  other -> (None, st)
+
+imported-constructor-arrow-with-store: TypeContext -> String -> String -> List Decl -> Store -> (Option UType, Store)
+imported-constructor-arrow-with-store kinds home identity declarations st = case declarations of
+  (DInterface sp owner hash metadata) : rest | (owner == home) ->
+    imported-ctor-arrow-from-types kinds identity (field "types" (field "exports" metadata)) st
+  other : rest -> imported-constructor-arrow-with-store kinds home identity rest st
+  [] -> (None, st)
+
+source-constructor-arrow-with-store: TypeContext -> String -> Store -> (Option UType, Store)
+source-constructor-arrow-with-store kinds name st =
+  if name == "True" || name == "False" then (Some (primitive-type "Bool"), st)
+  else if starts-with-i-dot name then
+    (case export-global name of
+      Ok identity -> imported-constructor-arrow-with-store kinds (nominal-owner identity) identity (context-aliases kinds) st
+      Err message -> (None, st))
+  else local-constructor-arrow-with-store kinds name (context-aliases kinds) st
+
+match-ctor-carrier-args: TypeContext -> List (String, UType) -> Span -> UType -> TypeExpr -> Store -> (Bool, Store)
+match-ctor-carrier-args kinds locals sp arrow args st = case (arrow, args) of
+  (UFun domain rest, TArg _ input more) ->
+    let s1 = case constructor-operand-carrier-with-store kinds locals input st of
+          (Some actual, sa) ->
+            let tried = unify sp (normalize sa domain) actual sa in
+            if store-error-count tried == store-error-count sa then tried else sa
+          (None, sa) -> sa in
+    match-ctor-carrier-args kinds locals sp rest more s1
+  (UFun _ _, TArgsEnd _) -> (False, st)
+  (other, TArgsEnd _) -> (True, st)
+  (other, TArg _ _ _) -> (False, st)
+  other -> (False, st)
+
+constructor-operand-carrier-with-store: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (Option UType, Store)
+constructor-operand-carrier-with-store kinds locals syntax st = case predicate-carrier kinds locals syntax of
+  Some known -> (Some known, st)
+  None -> case syntax of
+    TName sp name -> (case lookup-local name locals of
+      Some _ -> (None, st)
+      None -> case source-constructor-arrow-with-store kinds name st of
+        (Some arrow, s1) -> (case ctor-arrow-result arrow of
+          Some result | same-shape arrow result -> (Some result, s1)
+          other -> (None, st))
+        (None, _) -> (None, st))
+    TApp sp (TName at name) args -> (case lookup-local name locals of
+      Some _ -> (None, st)
+      None -> case source-constructor-arrow-with-store kinds name st of
+        (Some arrow, s1) -> (case match-ctor-carrier-args kinds locals sp arrow args s1 of
+          (True, s2) -> (ctor-arrow-result (normalize s2 arrow), s2)
+          (False, _) -> (None, st))
+        (None, _) -> (None, st))
+    other -> (None, st)
+
+convert-ctor-index-args: Bool -> TypeContext -> List (String, UType) -> Span -> UType -> TypeExpr -> Store -> (Bool, UType, Store)
+convert-ctor-index-args external kinds locals sp arrow args st = case (arrow, args) of
+  (UFun domain rest, TArg _ input more) ->
+    let dom0 = normalize st domain in
+    let s1 = case dom0 of
+          UMeta _ _ -> case constructor-operand-carrier-with-store kinds locals input st of
+            (Some actual, sa) ->
+              let tried = unify sp (normalize sa domain) actual sa in
+              if store-error-count tried == store-error-count sa then tried else sa
+            (None, sa) -> sa
+          other -> st in
+    let expected = normalize s1 domain in
+    (case convert-predicate-index external kinds locals expected input s1 of
+      (val, s2) -> case more of
+        TArgsEnd _ -> (case rest of
+          UFun _ _ -> (False, UError, add-error sp "constructor index has too few arguments" s2)
+          other -> (True, val, s2))
+        TArg _ _ _ -> (case rest of
+          UFun _ _ -> (case convert-ctor-index-args external kinds locals sp rest more s2 of
+            (True, tail-val, s3) -> (True, UArg val tail-val, s3)
+            (False, err-v, s3) -> (False, err-v, s3))
+          other -> (False, UError, add-error sp "constructor index has too many arguments" s2))
+        other -> (False, UError, add-error sp "malformed constructor index argument list" s2))
+  (other, TArgsEnd _) -> (True, UEnd, st)
+  other -> (False, UError, add-error sp "constructor index arity mismatch" st)
+
+convert-total-call: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
+convert-total-call external kinds locals sp name arguments st =
+  convert-total-call-expected external kinds locals None sp name arguments st
+
+convert-total-call-expected: Bool -> TypeContext -> List (String, UType) -> Option UType -> Span -> String -> TypeExpr -> Store -> (UType, Store)
+convert-total-call-expected external kinds locals expected sp name arguments st = case context-total-observation name kinds of
+  Some binding -> (case convert-total-arguments external kinds locals (total-parameters (binding-function binding)) arguments st of
+    (values, checked) -> checked-typed-source-index sp
+      (source-index-view kinds checked (UIndexCall (binding-function binding) values)) checked)
+  None | string-length-binding name kinds -> (case lookup-local name locals of
+    None -> (case arguments of
+      TArg arg input (TArgsEnd end) -> (case convert-index external kinds locals (UCon global-data-string-string KType) input st of
+        (value, checked) -> checked-typed-source-index sp (UIndexStringLength value) checked)
+      other -> bad sp "string-length index needs its defining unary binding" st)
+    Some _ -> bad sp "string-length index needs its defining unary binding" st)
+  None -> (case lookup-local name locals of
+    None -> (case source-constructor-arrow-with-store kinds name st of
+      (Some arrow, s1) ->
+        let s2 = case (expected, ctor-arrow-result arrow) of
+              (Some exp, Some res) -> unify sp (normalize s1 exp) res s1
+              other -> s1 in
+        if store-error-count s2 > store-error-count s1 then (UError, s2)
+        else case convert-ctor-index-args external kinds locals sp (normalize s2 arrow) arguments s2 of
+          (True, values, s3) -> checked-typed-source-index sp (UIndexConstructor name (normalize s3 arrow) values) s3
+          (False, _, s3) -> (UError, s3)
+      (None, _) -> bad sp "index application has no actual defining total body declaration" st)
+    Some _ -> bad sp "index application has no actual defining total body declaration" st)
+
+-- A value name is an index only when its defining checked total body
+-- takes no arguments. Locally bound indices take precedence at each use.
+constant-index-with-store: TypeContext -> String -> Store -> (Option UType, Store)
+constant-index-with-store kinds name st = case context-total-observation name kinds of
+  Some binding -> let function = binding-function binding in
+    (case total-parameters function of [] -> (Some (UIndexCall function UEnd), st); other -> (None, st))
+  None -> (case source-constructor-arrow-with-store kinds name st of
+    (Some arrow, s1) -> (case ctor-arrow-result arrow of
+      Some result | same-shape arrow result -> (Some (UIndexConstructor name arrow UEnd), s1)
+      other -> (None, st))
+    (None, _) -> (None, st))
+convert-index: Bool -> TypeContext -> List (String, UType) -> UType -> TypeExpr -> Store -> (UType, Store)
+convert-index external kinds locals carrier syntax st = case syntax of
+  TUnmodeled at message | message /= "" -> bad at message st
+  TStrLit sp text -> (UCon ("\"" <> text <> "\"") KType, st)
+  TApp sp (TName at name) arguments ->
+    if is-type-family-in name (context-type-families kinds) then
+      (case convert external kinds locals syntax st of
+        (value, checked) -> let reduced = normalize checked value in
+          if is-promoted-value-utype reduced then (reduced, checked)
+          else (reduced, unify-kind sp (type-kind reduced) (value-kind carrier) checked))
+    else (case convert-index-application-expected external kinds locals (Some carrier) sp name arguments st of
+      (value, checked) ->
+        if is-promoted-value-utype value then (value, checked)
+        else (value, unify-kind sp (type-kind value) (value-kind carrier) checked))
+  TIndex sp text -> case index-number text of
+    Some n -> checked-source-index sp carrier (IInteger n) st
+    None -> bad sp "index literal is not a mathematical integer" st
+  TName sp name -> case lookup-local name locals of
+    Some value -> let checked = unify-kind sp (type-kind value) (value-kind carrier) st in
+      checked-typed-source-index sp value checked
+    None ->
+      if name == "True" && same-shape (normalize st carrier) (primitive-type "Bool") then
+        (UCon "ctor:True" KType, st)
+      else if name == "False" && same-shape (normalize st carrier) (primitive-type "Bool") then
+        (UCon "ctor:False" KType, st)
+      else if is-type-family-in name (context-type-families kinds) then
+        (case convert external kinds locals syntax st of
+          (value, checked) -> let reduced = normalize checked value in
+            (reduced, unify-kind sp (type-kind reduced) (value-kind carrier) checked))
+      else (case constant-index-with-store kinds name st of
+        (Some value, s1) -> checked-typed-source-index sp
+          (source-index-view kinds s1 value) (unify-kind sp (type-kind value) (value-kind carrier) s1)
+        (None, _) -> bad sp "source index has no checked local binding" st)
+  TNegate sp input -> case convert-index external kinds locals carrier input st of
+    (value, checked) -> case index-of-type value of
+      Some term -> checked-source-index sp carrier (ISubtract (IInteger 0) term) checked
+      None -> bad sp "invalid negated index" checked
+  TInfix sp op first second -> if has op ["+", "-", "*"] && math-carrier (normalize st carrier) then
+    (case convert-index external kinds locals carrier first st of
+      (a, sa) -> case convert-index external kinds locals carrier second sa of
+        (b, sb) -> checked-typed-source-index sp (UIndexMath op a b) sb)
+    else bad sp "index operator needs checked mathematical semantics" st
+  other -> bad (type-expr-span syntax) "index expression needs checked scope, purity and totality" st
+
+-- Only real local bindings enter this context. A polymorphic local needs
+-- explicit instantiation before it can appear in a source type annotation.
+convert-domain: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+convert-domain external kinds locals syntax st = case syntax of
+  TEvidenceField sp name ty -> (case convert-domain external kinds locals ty st of
+    (field-type, checked) -> if record-proposition-type field-type then (field-type, checked)
+      else bad sp (string-concat-all ["an `erased` field is evidence: ", name, " needs a proposition"]) checked)
+  other -> if proof-domain locals syntax then convert-predicate external kinds locals syntax st else convert external kinds locals syntax st
+convert-codomain: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+convert-codomain external kinds locals syntax st = case syntax of
+  TName sp name | (name == "True") || name == "False" -> (UPropLit (name == "True"), st)
+  other -> convert external kinds locals syntax st
+convert-proof-arrow: Bool -> TypeContext -> List (String, UType) -> Span -> UType -> Option TypeExpr -> TypeExpr -> Store -> (UType, Store)
+convert-proof-arrow external kinds locals sp predicate row result st =
+  case (case row of None -> (URow UEnd, st); Some effects -> convert-row kinds locals effects st) of
+    (effects, sr) -> case convert-codomain external kinds locals result sr of
+      (out, done) -> let ty = UProofFun predicate effects out in
+        (ty, if valid-type ty then done else add-error sp "ill-formed source erased arrow" done)
+convert-arrow: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> Option TypeExpr -> TypeExpr -> Store -> (UType, Store)
+convert-arrow external kinds locals sp argument row result st = case argument of
+  TBound s name (TName _ "Prop") (TBoundsEnd end) ->
+    case fresh-for-types (local-types locals) st of
+      (id, fresh) ->
+        let bound = (name, UBound id name KProp) : locals in
+        case convert-codomain external kinds bound result fresh of
+          (out, done) -> (UForall (quants-of [Quant id name KProp False]) out, done)
+  TBound s name carrier (TBoundsEnd end) -> case convert-domain external kinds locals carrier st of
+    (domain, checked) -> if kind-equal (type-kind domain) KProp then convert-proof-arrow external kinds locals sp domain row result checked else
+      (case fresh-for-types (domain : (local-types locals)) (expect-type s domain checked) of
+        (id, fresh) -> let bound = (name, UBound id name (value-kind domain)) : locals in
+          case (case row of None -> (URow UEnd, fresh); Some effects -> convert-row kinds bound effects fresh) of
+            (effects, sr) -> case convert-codomain external kinds bound result sr of
+              (out, done) -> let ty = UPi id name domain effects out in
+                (ty, if valid-type ty then done else add-error sp "ill-formed source dependent function" done))
+  other -> case convert-domain external kinds locals argument st of
+    (domain, checked) -> if kind-equal (type-kind domain) KProp then convert-proof-arrow external kinds locals sp domain row result checked else
+      (case (case row of None -> (URow UEnd, checked); Some effects -> convert-row kinds locals effects checked) of
+        (effects, sr) -> case convert external kinds locals result sr of
+          (out, done) -> (function-type domain effects out, expect-type sp out (expect-type sp domain done)))
+
+convert-row: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+convert-row kinds locals row st = case row of
+  TRow s labels tail -> case convert-effects kinds locals labels st of
+    (out, checked) -> case tail of
+      None -> (URow out, checked)
+      Some name -> case lookup-local name locals of
+        Some rest -> if kind-equal (type-kind rest) KRow then (union-effects (URow out) rest, checked)
+          else bad s ("row parameter " <> name <> " has an incompatible kind or non-row use: effect row tail must have kind Row") checked
+        None -> bad s "effect row tail is not bound by this scheme" checked
+  other -> bad (type-expr-span row) "malformed effect row syntax" st
+convert-effects: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+convert-effects kinds locals labels st = case labels of
+  TArgsEnd s -> (UEnd, st)
+  TArg s label rest -> case convert-effect kinds locals label st of
+    (out, checked) -> case convert-effects kinds locals rest checked of (more, done) -> (UArg out more, done)
+  other -> bad (type-expr-span labels) "malformed effect label spine" st
+-- A bare capability in a row may be symbolic, even when it has no
+-- operation table. Operations and qualified names still require a declaration.
+convert-effect: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+convert-effect kinds locals label st = case label of
+  TName s name -> if (name == "#kernel.MVar" && cell-effect-name "MVar") || (name == "#kernel.Channel" && cell-effect-name "Channel") || (name == "#kernel.STM" && cell-effect-name "STM") then (UCon name KEffect, st)
+    else if cell-effect-name name then (case context-kind name kinds of
+      Some KEffect -> convert-declared-effect kinds locals label st
+      other -> (UCon ("#kernel." <> name) KEffect, st))
+    else if name == "IO" then (UCon "#kernel.ForeignIO" KEffect, st) else if has name ["Diverge", "Blocking", "Global", "Fail", "Reentrant", "ThreadAffine"] then (UCon name KEffect, st)
+    else if symbolic-effect-name kinds name then (UCon name KEffect, st) else convert-declared-effect kinds locals label st
+  TApp s (TName h name) (TArg a (TName r region) (TArgsEnd end)) ->
+    if has name ["IO", "Async", "Cancel", "Eval", "Foreign", "Mut"] || symbolic-effect-name kinds name then (case lookup-local region locals of
+      Some ty -> if kind-equal (type-kind ty) KRegion then (UApp (UCon name (KFun KRegion KEffect)) ty, st)
+        else bad r "effect argument must have kind Region" st
+      None -> bad r "unbound effect region" st)
+    else convert-declared-effect kinds locals label st
+  other -> convert-declared-effect kinds locals label st
+convert-declared-effect: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+convert-declared-effect kinds locals label st = case convert False kinds locals label st of
+  (ty, checked) -> if valid-type ty && kind-equal (type-kind ty) KEffect then (ty, checked)
+    else bad (type-expr-span label) "effect label must be a saturated checked effect constructor" checked
+convert-args-pdk: Bool -> TypeContext -> List (String, UType) -> Span -> UType -> List (Option PromotedDataKind) -> TypeExpr -> Store -> (UType, Store)
+convert-args-pdk external kinds locals sp head pdks args st = case args of
+  TArgsEnd end -> unfold-refinement sp kinds head st
+  TArg s arg rest ->
+    let (pdk, more-pdks) = case pdks of [] -> (None, []); first : tail -> (first, tail) in
+    case type-kind (normalize st head) of
+    KFun domain result -> case (case pdk of
+      Some expected-pdk -> convert-promoted external kinds locals (Some expected-pdk) arg st
+      None -> case value-carrier domain of
+        Some carrier -> convert-index external kinds locals carrier arg st
+        None -> if kind-equal domain KProp then convert-predicate external kinds locals arg st else convert external kinds locals arg st) of
+        (x, sx) ->
+          let checked = case domain of
+                KValue _ | is-promoted-value-utype (normalize sx x) -> sx
+                other -> unify-kind s domain (type-kind x) sx in
+          convert-args-pdk external kinds locals sp (type-application head x) more-pdks rest checked
+    other -> bad sp "type constructor is applied to too many arguments" st
+  other -> bad sp "malformed type argument spine" st
+convert-spine: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+convert-spine external kinds locals xs st = case xs of
+  TArgsEnd s -> (UEnd, st)
+  TArg s x rest -> case convert external kinds locals x st of
+    (ty, sx) -> case convert-spine external kinds locals rest (expect-type s ty sx) of (ys, sy) -> (UArg ty ys, sy)
+  other -> bad (type-expr-span xs) "malformed tuple type spine" st
+-- Infer the ordinary Type -> ... -> Type constructor arity of an
+-- unannotated forall parameter. Explicit kinds remain authoritative;
+-- conversion below still checks every use against the inferred kind.
+make-scheme: Bool -> List (String, Kind) -> TypeContext -> List Quant -> TypeExpr -> Store -> (Scheme, Store)
+make-scheme external classes kinds inherited ty st = case ty of
+  TForall s binders body ->
+    let raw-ps = forall-params-of binders in
+    let clocals = param-carrier-locals kinds raw-ps in
+    case parameters external kinds (quant-locals inherited)
+      (inferred-forall-parameters kinds (quant-locals inherited) (region-parameters raw-ps (region-names body)) body)
+      (quant-next inherited) (quant-names inherited) (if quantifiers-ok binders then st else add-error s "malformed quantified parameter spine" st) of
+        (local, checked) -> scheme-body-from-with external classes kinds clocals (implicit-row-regions (inherited <> local) (latent-regions body)) body checked
+  other -> scheme-body-from external classes kinds (case inherited of [] -> implicit-row-regions [] (latent-regions ty); more -> inherited) ty st
+
+scheme-body-from: Bool -> List (String, Kind) -> TypeContext -> List Quant -> TypeExpr -> Store -> (Scheme, Store)
+scheme-body-from external classes kinds qs ty st = scheme-body-from-with external classes kinds [] qs ty st
+scheme-body-from-with: Bool -> List (String, Kind) -> TypeContext -> List (String, UType) -> List Quant -> TypeExpr -> Store -> (Scheme, Store)
+-- An imported scheme keeps its defining module's dictionary order: the
+-- requirements are read in declaration order from the recorded source
+-- contract when the producer stored no resolved form.
+scheme-body-from-with external classes kinds clocals qs ty st =
+  let q-locals = quant-locals qs <> clocals in
+  case ty of
+    TUsing s bounds body -> case convert-requirements classes kinds q-locals bounds [] st of
+      (requirements, sr) -> case convert-contracted external kinds q-locals bounds body sr of
+        (out, so) -> (qualified qs requirements out, expect-declared s out so)
+    other -> case convert external kinds q-locals ty st of (out, so) -> (MkScheme qs out, expect-declared (type-expr-span ty) out so)
+convert-requirements: List (String, Kind) -> TypeContext -> List (String, UType) -> TypeExpr -> List String -> Store -> (List Requirement, Store)
+convert-requirements classes kinds locals bounds seen st = case bounds of
+  TBoundsEnd s -> ([], st)
+  TBound s name app rest -> if predicate-syntax-in kinds app then convert-requirements classes kinds locals rest seen st else case convert False kinds locals app st of
+    (ty, sc) ->
+      let checked = if has name seen then add-error s "duplicate dictionary binder" sc
+            else if checked-class-type classes ty then sc else add-error s "using constraint needs a saturated checked signature type" sc in
+      case convert-requirements classes kinds locals rest (name : seen) checked of
+        (more, done) -> ((Requirement name ty) : more, done)
+  other -> ([], add-error (type-expr-span bounds) "using predicate needs dependent proof elaboration" st)
+convert-promoted-fn-args: Bool -> TypeContext -> List (String, UType) -> List TypeExpr -> Store -> (List UType, Store)
+convert-promoted-fn-args external kinds locals args st = case args of
+  [] -> ([], st)
+  first : rest -> case convert-promoted external kinds locals None first st of
+    (v, s1) -> case convert-promoted-fn-args external kinds locals rest s1 of
+      (more, s2) -> (v : more, s2)
+
+convert-promoted-fn-app: Bool -> TypeContext -> List (String, UType) -> Span -> String -> Nat -> Bool -> TypeExpr -> Store -> (UType, Store)
+convert-promoted-fn-app external kinds locals sp canon arity ret-idx args st =
+  case convert-promoted-fn-args external kinds locals (type-args-of args) st of
+    (arg-tys, s1) ->
+      let head = UCon ("fn:" <> canon) (promoted-fn-kind arity ret-idx) in
+      let app = apply-app-spine head arg-tys in
+      (normalize s1 app, s1)
+
+imported-cell-effect-in-kind: Kind -> Bool
+imported-cell-effect-in-kind kind = case kind of
+  KFun domain result -> imported-cell-effect-in-kind domain || imported-cell-effect-in-kind result
+  KValue carrier -> imported-cell-effect-in-type carrier
+  other -> False
+
+-- | Retain effects nested in the actual quantified kind carriers.
+imported-cell-effect-in-quants: List Quant -> Bool
+imported-cell-effect-in-quants parameters = case parameters of
+  [] -> False
+  parameter : rest -> imported-cell-effect-in-kind (parameter.kind) || imported-cell-effect-in-quants rest
+
+-- | Require portable authority for every actual kernel MVar row, including latent callbacks.
+imported-cell-effect-in-type: UType -> Bool
+imported-cell-effect-in-type ty = case ty of
+  UCon name kind -> (has name ["#kernel.MVar", "#kernel.Channel", "#kernel.STM"] && kind-equal kind KEffect) || imported-cell-effect-in-kind kind
+  UBound id name kind -> imported-cell-effect-in-kind kind
+  URigid id name level kind -> imported-cell-effect-in-kind kind
+  UMeta id kind -> imported-cell-effect-in-kind kind
+  UCompare relation left right -> imported-cell-effect-in-type left || imported-cell-effect-in-type right
+  UPropAnd left right -> imported-cell-effect-in-type left || imported-cell-effect-in-type right
+  UPropOr left right -> imported-cell-effect-in-type left || imported-cell-effect-in-type right
+  UPropNot body -> imported-cell-effect-in-type body
+  UPropNonZero body -> imported-cell-effect-in-type body
+  UPropNonZeroPending body -> imported-cell-effect-in-type body
+  UPropNotNull body -> imported-cell-effect-in-type body
+  UPropAscii body -> imported-cell-effect-in-type body
+  UPropNotNaN body -> imported-cell-effect-in-type body
+  UPropFinite body -> imported-cell-effect-in-type body
+  UPropPositive body -> imported-cell-effect-in-type body
+  UPropNonNegative body -> imported-cell-effect-in-type body
+  UPropOrdered body -> imported-cell-effect-in-type body
+  URequire predicates body -> imported-cell-effect-in-type predicates || imported-cell-effect-in-type body
+  URefine id name carrier predicate -> imported-cell-effect-in-type carrier || imported-cell-effect-in-type predicate
+  URefineFormer name ids body -> imported-cell-effect-in-type body
+  UIndex carrier value -> imported-cell-effect-in-type carrier
+  UIndexForget body -> imported-cell-effect-in-type body
+  UIndexByteLength body -> imported-cell-effect-in-type body
+  UIndexMeasure measure body -> imported-cell-effect-in-type body
+  UIndexStringLength body -> imported-cell-effect-in-type body
+  UIndexBorrowRead body -> imported-cell-effect-in-type body
+  UIndexConstructor name arrow input -> imported-cell-effect-in-type arrow || imported-cell-effect-in-type input
+  UIndexStructural function actuals arguments -> imported-cell-effect-in-type actuals || imported-cell-effect-in-type arguments
+  UIndexList element fields -> imported-cell-effect-in-type element || imported-cell-effect-in-type fields
+  UIndexTuple carrier fields -> imported-cell-effect-in-type carrier || imported-cell-effect-in-type fields
+  UIndexCall function arguments -> imported-cell-effect-in-type arguments
+  UIndexPromote body -> imported-cell-effect-in-type body
+  UIndexMath operation left right -> imported-cell-effect-in-type left || imported-cell-effect-in-type right
+  UPi id name domain row result -> imported-cell-effect-in-type domain || imported-cell-effect-in-type row || imported-cell-effect-in-type result
+  UApp function argument -> imported-cell-effect-in-type function || imported-cell-effect-in-type argument
+  UFun domain result -> imported-cell-effect-in-type domain || imported-cell-effect-in-type result
+  UFunEff domain row result -> imported-cell-effect-in-type domain || imported-cell-effect-in-type row || imported-cell-effect-in-type result
+  UProofFun domain row result -> imported-cell-effect-in-type domain || imported-cell-effect-in-type row || imported-cell-effect-in-type result
+  UUsageArrow usage arrow -> imported-cell-effect-in-type arrow
+  URow labels -> imported-cell-effect-in-type labels
+  URowJoin left right -> imported-cell-effect-in-type left || imported-cell-effect-in-type right
+  UTuple fields -> imported-cell-effect-in-type fields
+  USigma id name domain body -> imported-cell-effect-in-type domain || imported-cell-effect-in-type body
+  UForall parameters body -> imported-cell-effect-in-quants (quants-list parameters) || imported-cell-effect-in-type body
+  UQual rs body -> imported-cell-effect-in-requirements (uquals-list rs) || imported-cell-effect-in-type body
+  UArg first rest -> imported-cell-effect-in-type first || imported-cell-effect-in-type rest
+  other -> False
+
+-- | Include latent class evidence when deciding whether a fallback scheme would create authority.
+imported-cell-effect-in-requirements: List Requirement -> Bool
+imported-cell-effect-in-requirements requirements = case requirements of
+  [] -> False
+  requirement : rest -> imported-cell-effect-in-type (requirement.ty) || imported-cell-effect-in-requirements rest
+
+-- | Scan the complete checked fallback scheme without changing its types or effects.
+imported-cell-effect-in-scheme: Scheme -> Bool
+imported-cell-effect-in-scheme scheme = imported-cell-effect-in-type (scheme-body scheme)
+  || imported-cell-effect-in-quants (scheme-params scheme)
+  || imported-cell-effect-in-requirements (scheme-requirements scheme)
+
+-- | Retain genuine resolved contracts and refuse new MVar authority from an unresolved display.
+-- Reading syntax is independent of the source kinds used to elaborate it.
+-- Verify the exact text for a symbol before reusing its parsed result.
+imported-scheme: Span -> List (String, Kind) -> TypeContext -> TypeExpr -> Json -> Store -> (Scheme, Store)
+imported-scheme sp classes kinds fallback metadata st = case resolved-text metadata of
+  None -> (case make-scheme True classes kinds [] fallback st of
+    (scheme, checked) -> if imported-cell-effect-in-scheme scheme then
+      (mono UError, add-error sp "imported MVar or STM effect needs a checked defining portable scheme" checked)
+      else (scheme, checked))
+  Some text -> let cached = cached-import-scheme kinds metadata in
+    (case cached of
+      Some (QualifiedImport resolved qualified) | json-eq resolved (field "resolved" metadata) ->
+        make-scheme False classes kinds [] qualified st
+      other -> let parsed = (case cached of
+        Some (ParsedImport prior syntax) | (prior == text) -> syntax
+        previous -> read-import-scheme text) in
+        (case parsed of
+          Some ty -> (case qualify-resolved metadata ty of
+            (qualified, []) -> make-scheme False classes kinds [] qualified st
+            errors -> (mono UError, add-error sp "invalid resolved imported scheme" st))
+          None -> (mono UError, add-error sp "invalid resolved imported scheme syntax" st)))
+constructor-parameter-member: Nat -> List Quant -> Bool
+constructor-parameter-member id parameters = case parameters of [] -> False; first : rest -> id == first.id || constructor-parameter-member id rest
+constructor-kind-ids: List Quant -> List Nat
+constructor-kind-ids parameters = case parameters of [] -> []; first : rest -> kind-free-bound (first.kind) <> constructor-kind-ids rest
+constructor-used-parameters: List Quant -> List Nat -> List Quant -> List Quant
+constructor-used-parameters inherited used all = case all of
+  [] -> []
+  q : rest -> if constructor-parameter-member (q.id) inherited && not (constructor-id-member (q.id) used)
+    then constructor-used-parameters inherited used rest
+    else q : (constructor-used-parameters inherited used rest)
+constructor-scheme: List Quant -> Scheme -> Scheme
+constructor-scheme inherited sc = qualified (constructor-used-parameters inherited (type-free-bound (scheme-body sc) <> requirement-free-parameters (scheme-requirements sc) <> constructor-kind-ids (scheme-params sc)) (scheme-params sc)) (scheme-requirements sc) (scheme-body sc)
+convert-bv-predicate-args: Bool -> TypeContext -> List (String, UType) -> List UType -> List TypeExpr -> Store -> (List UType, Store)
+convert-bv-predicate-args external kinds locals ptys args st = case (ptys, args) of
+  ([], []) -> ([], st)
+  (pt : pr, a : ar) ->
+    case convert-predicate-index external kinds locals pt a st of
+      (v, s1) -> case convert-bv-predicate-args external kinds locals pr ar s1 of
+        (vs, s2) -> (v : vs, s2)
+  other -> ([], st)
+
+convert-bisim-args-pass: Bool -> TypeContext -> List (String, UType) -> Bool -> List (UType, TypeExpr) -> List (Option UType) -> Store -> (List (Option UType), Store)
+convert-bisim-args-pass external kinds locals want-lam pairs prev st = case (pairs, prev) of
+  ([], []) -> ([], st)
+  ((dom, arg) : pr, slot : sr) ->
+    if is-index-lambda-expr arg == want-lam then
+      case convert-general-index external kinds locals (Some (normalize st dom)) arg st of
+        (val, s1) -> case convert-bisim-args-pass external kinds locals want-lam pr sr s1 of
+          (more, s2) -> (Some val : more, s2)
+    else case convert-bisim-args-pass external kinds locals want-lam pr sr st of
+      (more, s2) -> (slot : more, s2)
+  other -> (prev, st)
+
+convert-bisim-call: Bool -> TypeContext -> List (String, UType) -> Span -> IndexTerm -> UType -> List TypeExpr -> Option UType -> Store -> (UType, Store)
+convert-bisim-call external kinds locals sp head-idx head-ty arg-list expected st =
+  case peel-n-pure-arrows (list-length arg-list) (normalize st head-ty) of
+    None -> bad sp "index application has non-pure or mismatched function arity" st
+    Some (dom-pairs, res-ty) ->
+      let s0 = case expected of
+            Some want -> unify sp (normalize st res-ty) (normalize st want) st
+            None -> st in
+      let zipped = zip-domains-args dom-pairs arg-list in
+      let (pass1, s1) = convert-bisim-args-pass external kinds locals False zipped (none-slots arg-list) s0 in
+      let (pass2, s2) = convert-bisim-args-pass external kinds locals True zipped pass1 s1 in
+      let final-res = normalize s2 res-ty in
+      case apply-index-spine head-idx pass2 of
+        Some applied -> (UIndex final-res applied, s2)
+        None -> bad sp "index application operand has no checked index" s2
+
+convert-general-index: Bool -> TypeContext -> List (String, UType) -> Option UType -> TypeExpr -> Store -> (UType, Store)
+convert-general-index external kinds locals expected syntax st = case syntax of
+  TProj sp base field ->
+    case convert-general-index external kinds locals None base st of
+      (bval, s1) -> case (value-carrier (type-kind (normalize s1 bval)), index-of-type (normalize s1 bval)) of
+        (Some bty, Some bidx) -> (case record-or-codata-field-of kinds sp bty field s1 of
+          (Some fty, s2) -> unify-expected-index sp expected (UIndex (normalize s2 fty) (IProj bidx field)) s2
+          (None, s2) -> bad sp (string-concat-all ["unknown field `.", field, "` on `", type-text (normalize s2 bty), "`"]) s2)
+        other -> bad sp "projection base has no checked index carrier" s1
+  TApp sp (TName at name) (TArg _ inner (TArgsEnd _)) | name == "b.force" && (case lookup-local name locals of None -> True; Some _ -> False) ->
+    case convert-general-index external kinds locals None inner st of
+      (ival, s1) -> case (value-carrier (type-kind (normalize s1 ival)), index-of-type (normalize s1 ival)) of
+        (Some ity, Some iidx) -> (case later-or-clocked-inner (normalize s1 ity) of
+          Some elem-ty -> unify-expected-index sp expected (UIndex (normalize s1 elem-ty) (IForce iidx)) s1
+          None -> bad sp "`force` in a proposition requires a pure `Later` observation, not a `Thunk`" s1)
+        other -> bad sp "`force` operand has no checked index carrier" s1
+  TIndexLambda sp param body ->
+    let (dom, cod, s0) = case expected of
+          Some want -> (case peel-pure-index-arrow (normalize st want) of
+            Some (d, c, _) -> (d, c, st)
+            None ->
+              let (d, sa) = fresh-meta KType st in
+              let (c, sb) = fresh-meta KType sa in
+              (d, c, unify sp (UFun d c) (normalize sb want) sb))
+          None ->
+            let (d, sa) = fresh-meta KType st in
+            let (c, sb) = fresh-meta KType sa in
+            (d, c, sb) in
+    let (lid, s1) = fresh-id s0 in
+    let dom-n = normalize s1 dom in
+    let inner-locals = (param, UIndex dom-n (IBound lid param)) : locals in
+    (case convert-general-index external kinds inner-locals (Some (normalize s1 cod)) body s1 of
+      (bval, s2) -> case index-of-type (normalize s2 bval) of
+        Some bidx -> (UIndex (UFun (normalize s2 dom) (normalize s2 cod)) (ILambda lid param bidx), s2)
+        None -> bad sp "index lambda body has no checked index" s2)
+  TName sp name -> case lookup-local name locals of
+    Some val -> unify-expected-index sp expected val st
+    None ->
+      if name == "True" || name == "False" then
+        unify-expected-index sp expected (UIndexConstructor name (primitive-type "Bool") UEnd) st
+      else case constant-index kinds name of
+        Some val -> unify-expected-index sp expected val st
+        None -> case lookup-bisim-val-sig kinds name of
+          Some sc ->
+            let (opened, _, _, s1) = open-qualified False sc st in
+            unify-expected-index sp expected (UIndex (normalize s1 opened) (IGlobal name)) s1
+          None -> case expected of
+            Some want -> convert-predicate-index external kinds locals want syntax st
+            None -> bad sp (string-concat-all ["source index has no checked binding: `", name, "`"]) st
+  TIndex sp text ->
+    let carrier = case expected of
+          Some want | math-carrier (normalize st want) -> normalize st want
+          other -> primitive-type "Nat" in
+    case index-number text of
+      Some n -> checked-source-index sp carrier (IInteger n) st
+      None -> bad sp "index literal is not a mathematical integer" st
+  TInfix sp op first second | has op ["+", "-", "*"] ->
+    let carrier = case expected of
+          Some want | math-carrier (normalize st want) -> normalize st want
+          other -> predicate-comparison-carrier kinds locals first second in
+    let eff-carrier = if math-carrier carrier then carrier else primitive-type "Nat" in
+    (case convert-general-index external kinds locals (Some eff-carrier) first st of
+      (a, sa) -> case convert-general-index external kinds locals (Some eff-carrier) second sa of
+        (b, sb) -> case (index-of-type (normalize sb a), index-of-type (normalize sb b)) of
+          (Some ai, Some bi) ->
+            let idx = if op == "+" then IAdd ai bi else if op == "-" then ISubtract ai bi else IMultiply ai bi in
+            (UIndex (normalize sb eff-carrier) (normalize-index (normalize sb eff-carrier) idx), sb)
+          other -> checked-typed-source-index sp (UIndexMath op a b) sb)
+  TApp sp (TName at name) arguments ->
+    let arg-list = type-args-of arguments in
+    (case lookup-local name locals of
+      Some local-val -> (case (value-carrier (type-kind (normalize st local-val)), index-of-type (normalize st local-val)) of
+        (Some fty, Some fidx) -> convert-bisim-call external kinds locals sp fidx fty arg-list expected st
+        other -> bad sp (string-concat-all ["local `", name, "` is not a callable index"]) st)
+      None ->
+        let use-legacy =
+              name == "SizeOf" || name == "AlignOf" || name == "OffsetOf"
+              || is-type-family-in name (context-type-families kinds)
+              || (case lookup-promoted-rejection kinds name of Some _ -> True; None -> False)
+              || is-promoted-length-call kinds locals name arguments
+              || (case lookup-promoted-fn-in kinds name of Some (_, _, True) -> True; other -> False)
+              || (case builtin-index-measure name of Some _ -> True; None -> False)
+              || byte-length-binding name kinds
+              || string-length-binding name kinds
+              || (case context-total-observation name kinds of Some _ -> True; None -> False) in
+        if use-legacy then
+          (case convert-index-application external kinds locals sp name arguments st of
+            (val, s1) -> unify-expected-index sp expected val s1)
+        else case lookup-bisim-val-sig kinds name of
+          Some sc ->
+            let (opened, _, _, s1) = open-qualified False sc st in
+            convert-bisim-call external kinds locals sp (IGlobal name) opened arg-list expected s1
+          None -> case expected of
+            Some want -> convert-predicate-index external kinds locals want syntax st
+            None -> bad sp (string-concat-all ["index application `", name, "` has no checked definition"]) st)
+  TApp sp head arguments ->
+    case convert-general-index external kinds locals None head st of
+      (hval, s1) -> case (value-carrier (type-kind (normalize s1 hval)), index-of-type (normalize s1 hval)) of
+        (Some hty, Some hidx) -> convert-bisim-call external kinds locals sp hidx hty (type-args-of arguments) expected s1
+        other -> bad sp "index application head has no checked function carrier" s1
+  other -> case expected of
+    Some want -> convert-index external kinds locals want syntax st
+    None -> bad (type-expr-span syntax) "index expression has no checked carrier" st
+
+convert-predicate-index: Bool -> TypeContext -> List (String, UType) -> UType -> TypeExpr -> Store -> (UType, Store)
+convert-predicate-index external kinds locals carrier syntax st = case syntax of
+  TProj sp base field -> convert-general-index external kinds locals (Some carrier) syntax st
+  TIndexLambda sp param body -> convert-general-index external kinds locals (Some carrier) syntax st
+  TApp sp (TName at name) (TArg _ inner (TArgsEnd _)) | name == "b.force" && (case lookup-local name locals of None -> True; Some _ -> False) ->
+    convert-general-index external kinds locals (Some carrier) syntax st
+  TApp sp (TName at name) arguments ->
+    let use-legacy =
+          name == "SizeOf" || name == "AlignOf" || name == "OffsetOf"
+          || is-type-family-in name (context-type-families kinds)
+          || (case lookup-promoted-rejection kinds name of Some _ -> True; None -> False)
+          || is-promoted-length-call kinds locals name arguments
+          || (case lookup-promoted-fn-in kinds name of Some (_, _, True) -> True; other -> False)
+          || (case builtin-index-measure name of Some _ -> True; None -> False)
+          || byte-length-binding name kinds
+          || string-length-binding name kinds
+          || (case context-total-observation name kinds of Some _ -> True; None -> False)
+          || (case structural-binding name (context-checked-bodies kinds) of Some _ -> True; None -> False) in
+    if use-legacy then
+      (case convert-index-application-expected external kinds locals (Some carrier) sp name arguments st of
+        (value, checked) -> predicate-index-value sp carrier value checked)
+    else
+      let arg-list = type-args-of arguments in
+      (case lookup-bv-index-sig kinds name of
+        Some (ptys, ret) | list-length ptys == list-length arg-list ->
+          (case convert-bv-predicate-args external kinds locals ptys arg-list st of
+            (arg-vals, checked) ->
+              let head = UCon ("fn:" <> canonical-identity name) (bv-fn-kind (list-length ptys) ret) in
+              predicate-index-value sp carrier (apply-app-spine head arg-vals) checked)
+        other ->
+          let before-app = store-error-count st in
+          let (app-val, app-st) = convert-index-application-expected external kinds locals (Some carrier) sp name arguments st in
+          if store-error-count app-st == before-app then
+            predicate-index-value sp carrier app-val app-st
+          else case (lookup-local name locals, lookup-bisim-val-sig kinds name) of
+            (Some _, _) -> convert-general-index external kinds locals (Some carrier) syntax st
+            (None, Some _) -> convert-general-index external kinds locals (Some carrier) syntax st
+            other2 -> predicate-index-value sp carrier app-val app-st)
+  TApp sp head arguments ->
+    convert-general-index external kinds locals (Some carrier) syntax st
+  TName sp name -> case lookup-local name locals of
+    Some value -> predicate-index-value sp carrier value st
+    None ->
+      if name == "True" || name == "False" then
+        predicate-index-value sp carrier (UIndexConstructor name (primitive-type "Bool") UEnd) st
+      else case constant-index-with-store kinds name st of
+        (Some value, s1) -> predicate-index-value sp carrier
+          (source-index-view kinds s1 value) s1
+        (None, _) -> case lookup-bv-index-sig kinds name of
+          Some ([], ret) -> predicate-index-value sp carrier (UCon ("fn:" <> canonical-identity name) (value-kind ret)) st
+          other -> case lookup-bisim-val-sig kinds name of
+            Some sc -> convert-general-index external kinds locals (Some carrier) syntax st
+            None -> bad sp (string-concat-all ["source index has no checked local binding: `", name, "` does not resolve to ", if math-carrier carrier then "a numeric index" else "an index", " in this scope"]) st
+  TInfix sp op first second -> if not (predicate-arithmetic-input kinds locals syntax) then bad sp "machine arithmetic cannot enter mathematical index conversion" st
+    else if has op ["+", "-", "*"] then
+      (case convert-predicate-index external kinds locals carrier first st of
+        (a, sa) -> case convert-predicate-index external kinds locals carrier second sa of
+          (b, sb) -> checked-typed-source-index sp (UIndexMath op a b) sb)
+    else bad sp "index operator needs checked mathematical semantics" st
+  TNegate sp input -> if not (predicate-arithmetic-input kinds locals syntax) then bad sp "machine arithmetic cannot enter mathematical index conversion" st
+    else case convert-predicate-index external kinds locals carrier input st of
+      (value, checked) -> checked-typed-source-index sp (UIndexMath "-" (UIndex carrier (IInteger 0)) value) checked
+  other -> convert-index external kinds locals carrier syntax st
+named-predicate: Bool -> TypeContext -> List (String, UType) -> Span -> String -> List TypeExpr -> Store -> (UType, Store)
+named-predicate external kinds locals sp name arguments st = case find-refinement name kinds of
+  Some (DRefine at owner parameters binder predicate) -> (case context-enter-alias owner kinds of
+    Some scoped -> predicate-parameters external scoped locals sp parameters binder predicate [] arguments st
+    None -> bad sp "recursive refinement predicate expansion" st)
+  Some (DProp at owner parameters body) -> (case context-enter-alias owner kinds of
+    Some scoped -> prop-def-parameters external scoped locals sp parameters body [] arguments st
+    None -> bad sp "recursive proposition definition expansion" st)
+  other -> bad sp "unsupported proof predicate former" st
+
+prop-def-parameters: Bool -> TypeContext -> List (String, UType) -> Span -> List TypeParam -> TypeExpr -> List (String, UType) -> List TypeExpr -> Store -> (UType, Store)
+prop-def-parameters external kinds locals sp parameters body bound arguments st = case (parameters, arguments) of
+  ([], []) -> convert-predicate False kinds bound body st
+  (param : more-params, arg : more-args) ->
+    let (dom, s1) = case param.kind of
+          Some k -> convert False kinds bound k st
+          None -> (UCon "Nat" KType, st) in
+    case convert-predicate-index external kinds locals (normalize s1 dom) arg s1 of
+      (val, s2) -> prop-def-parameters external kinds locals sp more-params body ((param.name, val) : bound) more-args s2
+  other -> bad sp "wrong number of arguments to proposition definition" st
+predicate-parameters: Bool -> TypeContext -> List (String, UType) -> Span -> List TypeParam -> TypeParam -> TypeExpr -> List (String, UType) -> List TypeExpr -> Store -> (UType, Store)
+predicate-parameters external kinds locals sp parameters binder predicate bound arguments st = case parameters of
+  [] -> (case (arguments, binder.kind) of
+    ([subject], Some syntax) -> (case convert False kinds bound syntax st of
+      (carrier, ready) ->
+        let (matched, sr) = (case constructor-operand-carrier-with-store kinds locals subject ready of
+          (Some actual, s1) -> (unify sp carrier actual s1, s1)
+          (None, s1) -> (s1, s1)) in
+        case convert-predicate-index external kinds locals (normalize matched carrier) subject matched of
+          (value, checked) -> convert-predicate False kinds ((binder.name, value) : bound) predicate checked)
+    other -> bad sp "a refinement predicate takes its index arguments and one value" st)
+  parameter : rest ->
+    let (kind, prepared) = (case parameter.kind of
+      None -> (KType, st)
+      Some syntax -> kind-of False kinds bound syntax st) in
+    (case value-carrier kind of
+      Some carrier -> (case arguments of
+        arg : more -> (case convert-predicate-index external kinds locals carrier arg prepared of
+          (actual, ready) -> predicate-parameters external kinds locals sp rest binder predicate ((parameter.name, actual) : bound) more ready)
+        [] -> bad sp "missing refinement predicate index" prepared)
+      None -> (case fresh-meta kind prepared of
+        (actual, ready) -> predicate-parameters external kinds locals sp rest binder predicate ((parameter.name, actual) : bound) arguments ready))
+convert-predicate: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+convert-predicate external kinds locals syntax st = case syntax of
+  TExists s name dom body ->
+    case convert external kinds locals dom st of
+      (dom-ty, s1) ->
+        let id = next-bound-id locals in
+        let locals2 = (name, UBound id name (KValue dom-ty)) : locals in
+        case convert-predicate external kinds locals2 body s1 of
+          (body-prop, s2) -> (UPropExists name dom-ty body-prop, s2)
+  TForall s binders body ->
+    let params = forall-params-of binders in
+    case parameters external kinds locals params (next-bound-id locals) [] st of
+      (qs, s1) -> case convert-predicate external kinds (quant-locals qs <> locals) body s1 of
+        (body-prop, s2) -> (wrap-prop-forall qs body-prop, s2)
+  TName s name -> if name == "True" || name == "False" then (UPropLit (name == "True"), st) else
+    (case lookup-local name locals of Some predicate -> if kind-equal (type-kind predicate) KProp && valid-type predicate then (predicate, st) else bad s "predicate variable must have kind Prop" st; None -> bad s "unsupported proof predicate" st)
+  TApp sp (TName at name) (TArg first a (TArg second b (TArgsEnd end))) | (name == "Eq") ->
+    convert-predicate external kinds locals (TInfix sp "Eq" a b) st
+  TApp sp (TName at name) (TArg first a (TArg second b (TArgsEnd end))) | (name == "Bisim") ->
+    let before = store-error-count st in
+    (case convert-general-index external kinds locals None a st of
+      (left, sa) ->
+        if store-error-count sa > before then (UError, sa)
+        else case value-carrier (type-kind (normalize sa left)) of
+          Some carrier ->
+            let norm-c = normalize sa carrier in
+            if not (is-codata-carrier kinds norm-c) then
+              bad sp (string-concat-all ["`Bisim` requires a codata carrier, not `", type-text norm-c, "`"]) sa
+            else (case convert-general-index external kinds locals (Some norm-c) b sa of
+              (right, sb) ->
+                let out = UCompare "Bisim" (normalize sb left) (normalize sb right) in
+                (out, if valid-type out then sb else add-error sp "ill-sorted `Bisim` proposition" sb))
+          None -> bad sp "`Bisim` requires a codata carrier" sa)
+  TApp sp (TName at name) (TArg arg input (TArgsEnd end)) ->
+    if name == "Not" then (case convert-predicate external kinds locals input st of (predicate, checked) -> (UPropNot predicate, checked))
+    else if name == "NotNull" then convert-not-null sp locals input st
+    else if name == "Ascii" then convert-structural sp locals input "Ascii" UPropAscii st
+    else if name == "Ordered" then convert-structural sp locals input "Ordered" UPropOrdered st
+    else if name == "NotNaN" then convert-structural sp locals input "NotNaN" UPropNotNaN st
+    else if name == "Finite" then convert-structural sp locals input "Finite" UPropFinite st
+    else if name == "Positive" then
+      (case find-refinement name kinds of
+        Some (DRefine _ owner _ _ _) | owner /= "i.Data$2eFloat$2ePositive" && owner /= "s.Data$2eFloat$2ePositive" && owner /= "m.Data$2eFloat.Positive" ->
+          named-predicate external kinds locals sp name [input] st
+        other -> convert-structural sp locals input "Positive" UPropPositive st)
+    else if name == "NonNegative" then
+      (case find-refinement name kinds of
+        Some (DRefine _ owner _ _ _) | owner /= "i.Data$2eFloat$2eNonNegative" && owner /= "s.Data$2eFloat$2eNonNegative" && owner /= "m.Data$2eFloat.NonNegative" ->
+          named-predicate external kinds locals sp name [input] st
+        other -> convert-structural sp locals input "NonNegative" UPropNonNegative st)
+    else if not (is-nonzero-name name) then named-predicate external kinds locals sp name [input] st
+    else if (case constructor-operand-carrier kinds locals input of Some actual -> float-carrier actual; None -> False) then
+      convert-structural sp locals input "NonZero" UPropNonZero st
+    else let carrier = predicate-comparison-carrier kinds locals input input in
+      if math-carrier carrier then (case convert-predicate-index external kinds locals carrier input st of
+        (value, checked) -> let predicate = UPropNonZero value in
+          (predicate, if valid-type predicate then checked else add-error sp "ill-sorted structural NonZero predicate" checked))
+      else if abstract-predicate-carrier carrier then
+        (case convert-predicate-index external kinds locals carrier input st of
+          (value, checked) -> let predicate = UPropNonZeroPending value in
+            (predicate, if valid-type predicate then checked else add-error sp "ill-sorted abstract NonZero predicate" checked))
+      else bad sp (string-concat-all ["`NonZero` decides numeric values (`Nat`, `Int`, machine integers, `F32`, `F64`), not `", display-type-text carrier, "` (a wrong predicate for this refinement's container is refused naming the predicate)"]) st
+  TApp sp (TName at name) args -> named-predicate external kinds locals sp name (type-args-of args) st
+  TInfix s op a b -> if op == "&&" || op == "||" || op == "==>" || op == "<->" then
+    (case convert-predicate external kinds locals a st of
+      (left, sa) -> case convert-predicate external kinds locals b sa of
+        (right, sb) ->
+          let out = if op == "&&" then UPropAnd left right
+                    else if op == "||" then UPropOr left right
+                    else if op == "==>" then UPropImplies left right
+                    else UPropIff left right in
+          (out, sb))
+    -- `Eq x y` is propositional equality over any checked carrier, not a
+    -- numeric comparison: the seed gives it its own arm and never asks for
+    -- a mathematical carrier, so `Eq value value` at `Bool`, `Nat` or an
+    -- indexed family is a well-formed goal. The `<`/`<=`/`>`/`>=`/`==`/
+    -- `/=` forms below do compare numbers and keep that requirement.
+    else if op == "Eq" then
+      (case constructor-operand-carrier-with-store kinds locals a st of
+        (ma, s1) -> case constructor-operand-carrier-with-store kinds locals b s1 of
+          (mb, s2) -> case (ma, mb) of
+            (Some ca, Some cb) ->
+              if predicate-math-carrier ca && predicate-math-carrier cb then
+                let carrier = if same-type (predicate-base-carrier ca) (primitive-type "Nat") && same-type (predicate-base-carrier cb) (primitive-type "Nat") then primitive-type "Nat" else primitive-type "Int" in
+                (case convert-predicate-index external kinds locals carrier a s2 of
+                  (left, sa) -> case convert-predicate-index external kinds locals carrier b sa of
+                    (right, sb) -> let out = UCompare "Eq" (normalize sb left) (normalize sb right) in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb))
+              else
+                let s3 = if predicate-math-carrier ca || predicate-math-carrier cb then s2 else unify s ca cb s2 in
+                let raw-carrier = if predicate-math-carrier ca then cb else ca in
+                let carrier = normalize s3 raw-carrier in
+                (case convert-predicate-index external kinds locals carrier a s3 of
+                  (left, sa) -> case convert-predicate-index external kinds locals (normalize sa carrier) b sa of
+                    (right, sb) -> let out = UCompare "Eq" (normalize sb left) (normalize sb right) in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb))
+            (Some ca, None) ->
+              let carrier = if predicate-math-carrier ca then (if same-type (predicate-base-carrier ca) (primitive-type "Nat") then primitive-type "Nat" else primitive-type "Int") else ca in
+              (case convert-predicate-index external kinds locals carrier a s2 of
+                (left, sa) -> case convert-predicate-index external kinds locals (normalize sa carrier) b sa of
+                  (right, sb) -> let out = UCompare "Eq" (normalize sb left) (normalize sb right) in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb))
+            (None, Some cb) ->
+              let carrier = if predicate-math-carrier cb then (if same-type (predicate-base-carrier cb) (primitive-type "Nat") then primitive-type "Nat" else primitive-type "Int") else cb in
+              (case convert-predicate-index external kinds locals carrier a s2 of
+                (left, sa) -> case convert-predicate-index external kinds locals (normalize sa carrier) b sa of
+                  (right, sb) -> let out = UCompare "Eq" (normalize sb left) (normalize sb right) in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb))
+            (None, None) ->
+              let before = store-error-count s2 in
+              (case convert-general-index external kinds locals None a s2 of
+                (left, sa) | store-error-count sa == before ->
+                  (case value-carrier (type-kind (normalize sa left)) of
+                    Some carrier -> (case convert-general-index external kinds locals (Some (normalize sa carrier)) b sa of
+                      (right, sb) -> let out = UCompare "Eq" (normalize sb left) (normalize sb right) in
+                        (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb))
+                    None -> bad s "ill-sorted proof predicate" sa)
+                other -> (case convert-predicate-index external kinds locals (primitive-type "Int") a s2 of
+                  (left, sa) -> case convert-predicate-index external kinds locals (primitive-type "Int") b sa of
+                    (right, sb) -> let out = UCompare "Eq" (normalize sb left) (normalize sb right) in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb))))
+    else if has op ["<", "<=", "==", "/=", ">=", ">"] then
+      (let carrier = predicate-comparison-carrier kinds locals a b in
+       if math-carrier carrier then (case convert-predicate-index external kinds locals carrier a st of
+         (left, sa) -> case convert-predicate-index external kinds locals carrier b sa of
+           (right, sb) -> let out = UCompare op left right in (out, if valid-type out then sb else add-error s "ill-sorted proof predicate" sb))
+       else bad s (string-concat-all ["proof predicate needs checked mathematical carriers: numeric index comparison received `", display-type-text carrier, "`"]) st)
+    else bad s "unsupported proof predicate operator" st
+  other -> bad (type-expr-span syntax) "proof predicate needs checked arithmetic" st
+convert-proof-bounds: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+convert-proof-bounds external kinds locals bounds st = case bounds of
+  TBoundsEnd s -> (UEnd, st)
+  TBound s name app rest -> if predicate-syntax-in kinds app then
+    (if name /= "" then bad s "named proof terms need erased proof binding elaboration" st
+     else case convert-predicate external kinds locals app st of
+       (p, sp) -> case convert-proof-bounds external kinds locals rest sp of (ps, done) -> (UArg p ps, done))
+    else convert-proof-bounds external kinds locals rest st
+  other -> bad (type-expr-span bounds) "malformed proof context" st
+-- Sink a context under its computational binders. Predicates refer to
+-- those exact Pi IDs, not fresh globals with the same printed names.
+convert-contracted: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
+convert-contracted external kinds locals bounds syntax st = case syntax of
+  TFun s domain result -> convert-contracted-arrow external kinds locals bounds s domain None result st
+  TFunEff s domain row result -> convert-contracted-arrow external kinds locals bounds s domain (Some row) result st
+  TUsageArrow s usage arrow -> check-usage-arrow s usage (convert-contracted external kinds locals bounds arrow st)
+  other -> case convert external kinds locals syntax st of
+    (body, sb) -> case convert-proof-bounds external kinds locals bounds sb of
+      (UEnd, done) -> (body, done)
+      (predicates, done) -> let out = URequire predicates body in (out, if valid-type out then done else add-error (type-expr-span syntax) "ill-formed function proof contract" done)
+-- Class/proof contexts retain erased domains just like ordinary
+-- source arrows. A proof binder supplies no computational index local.
+convert-contracted-proof-arrow: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Span -> UType -> Option TypeExpr -> TypeExpr -> Store -> (UType, Store)
+convert-contracted-proof-arrow external kinds locals bounds sp predicate row result st =
+  case (case row of None -> (URow UEnd, st); Some effects -> convert-row kinds locals effects st) of
+    (effects, sr) -> case convert-contracted external kinds locals bounds result sr of
+      (body, done) -> let ty = UProofFun predicate effects body in
+        (ty, if valid-type ty then done else add-error sp "ill-formed contracted erased arrow" done)
+convert-contracted-arrow: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Span -> TypeExpr -> Option TypeExpr -> TypeExpr -> Store -> (UType, Store)
+convert-contracted-arrow external kinds locals bounds sp argument row result st = case argument of
+  TBound s name carrier (TBoundsEnd end) -> case convert-domain external kinds locals carrier st of
+    (domain, checked) -> if kind-equal (type-kind domain) KProp then convert-contracted-proof-arrow external kinds locals bounds sp domain row result checked else
+      (case fresh-for-types (domain : (local-types locals)) (expect-type s domain checked) of
+        (id, fresh) -> let bound = (name, UBound id name (value-kind domain)) : locals in
+          case (case row of None -> (URow UEnd, fresh); Some effects -> convert-row kinds bound effects fresh) of
+            (effects, sr) -> case convert-contracted external kinds bound bounds result sr of
+              (body, done) -> let ty = UPi id name domain effects body in
+                (ty, if valid-type ty then done else add-error sp "ill-formed contracted dependent function" done))
+  other -> case convert-domain external kinds locals argument st of
+    (domain, checked) -> if kind-equal (type-kind domain) KProp then convert-contracted-proof-arrow external kinds locals bounds sp domain row result checked else
+      (case (case row of None -> (URow UEnd, checked); Some effects -> convert-row kinds locals effects checked) of
+        (effects, sr) -> case convert-contracted external kinds locals bounds result sr of
+          (body, done) -> (function-type domain effects body, expect-type (type-expr-span result) body (expect-type (type-expr-span argument) domain done)))

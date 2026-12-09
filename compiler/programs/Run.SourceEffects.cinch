@@ -1,97 +1,96 @@
-module Main where
-  import Cinch.Ast
-  import Cinch.Parse (parse-program)
-  import Cinch.Check (check-and-retain)
-  import Cinch.Resolve (resolve-program)
-  import Cinch.Core.Syntax (CoreEffect, CoreOperation, core-effect-closed)
-  import Cinch.Core.Ops (CoreDefinition)
-  import Cinch.Core.Reduce (core-definition-closed)
-  import Cinch.Global
-  import Cinch.Typing.Context (TypingContext, close-typing-context-with-effects)
-  import Cinch.Type.Syntax (KEffect, KFun, KRegion, KType, Kind, Quant, UApp, UArg, UBound, UCon, UEnd, UFun, UFunEff, UIndex, URow, value-kind)
-  import Cinch.Type (MkScheme, Scheme, mono)
-  import Cinch.Index (IBound)
-  import Cinch.Report (render-diagnostics)
-  import Text.Lex (Span)
-  import Data.Path (path-from-string)
-  import Data.Nat (nat-from-int)
-  import Effect.Fs (fs-read, fs-write)
-  import Text.Parse (ParseOutcome, Parsed, Failed)
+import cinch/ast
+import cinch/parse (parse-program)
+import cinch/check (check-and-retain)
+import cinch/resolve (resolve-program)
+import cinch/core/syntax (CoreEffect, CoreOperation, core-effect-closed)
+import cinch/core/ops (CoreDefinition)
+import cinch/core/reduce (core-definition-closed)
+import cinch/global
+import cinch/typing/context (TypingContext, close-typing-context-with-effects)
+import cinch/type/syntax (KEffect, KFun, KRegion, KType, Kind, Quant, UApp, UArg, UBound, UCon, UEnd, UFun, UFunEff, UIndex, URow, value-kind)
+import cinch/type (MkScheme, Scheme, mono)
+import cinch/index (IBound)
+import cinch/report (render-diagnostics)
+import text/lex (Span)
+import data/path (path-from-string)
+import data/nat (nat-from-int)
+import effect/fs (fs-read, fs-write)
+import text/parse (ParseOutcome, Parsed, Failed)
 
-  sp :: Span
-  sp = Span 0 0 1 1
-  closed :: List CoreDefinition -> Bool
-  closed definitions = case definitions of Nil -> True; Cons definition rest -> core-definition-closed definition && closed rest
-  effects-closed :: List CoreEffect -> Bool
-  effects-closed declarations = case declarations of Nil -> True; Cons declaration rest -> core-effect-closed declaration && effects-closed rest
-  every :: List Bool -> Bool
-  every values = case values of Nil -> True; Cons value rest -> value && every rest
-  no-context :: Option TypingContext -> Bool
-  no-context context = case context of None -> True; other -> False
-  registry :: Kind -> Scheme -> CoreEffect -> Bool
-  registry kind sc declaration =
-    let kinds = [("Unit", KType), ("State", kind)] in
-    let globals = [GlobalValue "read" "operation" sc] in
-    (case close-typing-context-with-effects kinds globals [declaration] of
-      Some context -> case context.effects of Cons found Nil -> string-compare (found.effect-name) "State" == 0; other -> False
-      None -> False)
-      && no-context (close-typing-context-with-effects kinds Nil [declaration])
-      && no-context (close-typing-context-with-effects kinds [GlobalValue "read" "value" sc] [declaration])
-      && no-context (close-typing-context-with-effects kinds [GlobalValue "other" "operation" sc] [declaration])
-      && no-context (close-typing-context-with-effects kinds [GlobalValue "read" "operation" (mono (UFun (UCon "Unit" KType) (UCon "Unit" KType)))] [declaration])
-      && no-context (close-typing-context-with-effects kinds globals [declaration, declaration])
-      && no-context (close-typing-context-with-effects [("Unit", KType), ("State", KEffect)] globals [declaration])
-  kernel :: Nat -> Bool
-  kernel id =
-    let region = UBound id "r" KRegion in
-    let q = Quant id "r" KRegion False in
-    let kind = KFun KRegion KEffect in
-    let label = UApp (UCon "State" kind) region in
-    let unit = UCon "Unit" KType in
-    let row = URow (UArg label UEnd) in
-    let sc = MkScheme [q] (UFunEff unit row unit) in
-    let op = CoreOperation sp "read" 1 sc in
-    let good = CoreEffect sp "State" kind [q] [op] in
-    every
-      [ registry kind sc good
-      , core-effect-closed good
-      , core-effect-closed (CoreEffect sp "State" kind [q] [op, CoreOperation sp "write" 2 sc])
-      , not (core-effect-closed (CoreEffect sp "State" KType [q] [op]))
-      , not (core-effect-closed (CoreEffect sp "Other" kind [q] [op]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] Nil))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q, q] [op]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 0 sc]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [op, CoreOperation sp "write" 1 sc]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [op, CoreOperation sp "read" 2 sc]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (mono (UFunEff unit row unit))]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFun unit unit))]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff unit row (UFun unit unit)))]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff (UBound id "r" KType) row unit))]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff (UBound (id + 1) "a" KType) row unit))]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff unit (URow (UArg (UCon "Diverge" KEffect) UEnd)) unit))]))
-      , core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "write" 1 (MkScheme [q] (UFun unit (UFunEff unit row unit)))])
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff region row unit))]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff UEnd row unit))]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff unit row UEnd))]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff (UApp unit unit) row unit))]))
-      , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q, Quant (id + 1) "n" (value-kind (UCon "Nat" KType)) False] (UFunEff (UApp (UCon "Sized" (KFun (value-kind (UCon "Int" KType)) KType)) (UIndex (UCon "Int" KType) (IBound (id + 1) "n"))) row unit))]))
-      , core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q, Quant (id + 1) "n" (value-kind (UCon "Nat" KType)) False] (UFunEff (UApp (UCon "Sized" (KFun (value-kind (UCon "Nat" KType)) KType)) (UIndex (UCon "Nat" KType) (IBound (id + 1) "n"))) row unit))])
-      ]
-  run :: Bytes -> (Int, String)
-  run source = if not (kernel (340282366920938463463374607431768211456 + bytes-len source)) then (95, "effect kernel accepted a forged declaration") else
-    case parse-program "effect-source" source of
-      Parsed program Nil -> case resolve-program program of
-        (resolved, Nil) -> case check-and-retain resolved of
-          Err errors -> (4, render-diagnostics errors)
-          Ok checked -> let result = checked.elaboration in
-            let effects = elaboration-effects result in
-            if list-length effects > 0 && effects-closed effects && closed (elaboration-core result) then (0, "")
-            else (94, "typed effect declaration was not retained")
-        (resolved, errors) -> (4, render-diagnostics errors)
-      other -> (2, "effect source parse failed")
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case fs-read (path-from-string "source.cinch") of
-    Err error -> 90
-    Ok source -> let (status, report) = run source in case fs-write (path-from-string "effect-source-report.txt") (string-to-bytes report) of
-      Err error -> 91
-      Ok _ -> status
+sp: Span
+sp = Span 0 0 1 1
+closed: List CoreDefinition -> Bool
+closed definitions = case definitions of Nil -> True; Cons definition rest -> core-definition-closed definition && closed rest
+effects-closed: List CoreEffect -> Bool
+effects-closed declarations = case declarations of Nil -> True; Cons declaration rest -> core-effect-closed declaration && effects-closed rest
+every: List Bool -> Bool
+every values = case values of Nil -> True; Cons value rest -> value && every rest
+no-context: Option TypingContext -> Bool
+no-context context = case context of None -> True; other -> False
+registry: Kind -> Scheme -> CoreEffect -> Bool
+registry kind sc declaration =
+  let kinds = [("Unit", KType), ("State", kind)] in
+  let globals = [GlobalValue "read" "operation" sc] in
+  (case close-typing-context-with-effects kinds globals [declaration] of
+    Some context -> case context.effects of Cons found Nil -> string-compare (found.effect-name) "State" == 0; other -> False
+    None -> False)
+    && no-context (close-typing-context-with-effects kinds Nil [declaration])
+    && no-context (close-typing-context-with-effects kinds [GlobalValue "read" "value" sc] [declaration])
+    && no-context (close-typing-context-with-effects kinds [GlobalValue "other" "operation" sc] [declaration])
+    && no-context (close-typing-context-with-effects kinds [GlobalValue "read" "operation" (mono (UFun (UCon "Unit" KType) (UCon "Unit" KType)))] [declaration])
+    && no-context (close-typing-context-with-effects kinds globals [declaration, declaration])
+    && no-context (close-typing-context-with-effects [("Unit", KType), ("State", KEffect)] globals [declaration])
+kernel: Nat -> Bool
+kernel id =
+  let region = UBound id "r" KRegion in
+  let q = Quant id "r" KRegion False in
+  let kind = KFun KRegion KEffect in
+  let label = UApp (UCon "State" kind) region in
+  let unit = UCon "Unit" KType in
+  let row = URow (UArg label UEnd) in
+  let sc = MkScheme [q] (UFunEff unit row unit) in
+  let op = CoreOperation sp "read" 1 sc in
+  let good = CoreEffect sp "State" kind [q] [op] in
+  every
+    [ registry kind sc good
+    , core-effect-closed good
+    , core-effect-closed (CoreEffect sp "State" kind [q] [op, CoreOperation sp "write" 2 sc])
+    , not (core-effect-closed (CoreEffect sp "State" KType [q] [op]))
+    , not (core-effect-closed (CoreEffect sp "Other" kind [q] [op]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] Nil))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q, q] [op]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 0 sc]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [op, CoreOperation sp "write" 1 sc]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [op, CoreOperation sp "read" 2 sc]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (mono (UFunEff unit row unit))]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFun unit unit))]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff unit row (UFun unit unit)))]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff (UBound id "r" KType) row unit))]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff (UBound (id + 1) "a" KType) row unit))]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff unit (URow (UArg (UCon "Diverge" KEffect) UEnd)) unit))]))
+    , core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "write" 1 (MkScheme [q] (UFun unit (UFunEff unit row unit)))])
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff region row unit))]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff UEnd row unit))]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff unit row UEnd))]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q] (UFunEff (UApp unit unit) row unit))]))
+    , not (core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q, Quant (id + 1) "n" (value-kind (UCon "Nat" KType)) False] (UFunEff (UApp (UCon "Sized" (KFun (value-kind (UCon "Int" KType)) KType)) (UIndex (UCon "Int" KType) (IBound (id + 1) "n"))) row unit))]))
+    , core-effect-closed (CoreEffect sp "State" kind [q] [CoreOperation sp "read" 1 (MkScheme [q, Quant (id + 1) "n" (value-kind (UCon "Nat" KType)) False] (UFunEff (UApp (UCon "Sized" (KFun (value-kind (UCon "Nat" KType)) KType)) (UIndex (UCon "Nat" KType) (IBound (id + 1) "n"))) row unit))])
+    ]
+run: Bytes -> (Int, String)
+run source = if not (kernel (340282366920938463463374607431768211456 + bytes-len source)) then (95, "effect kernel accepted a forged declaration") else
+  case parse-program "effect-source" source of
+    Parsed program Nil -> case resolve-program program of
+      (resolved, Nil) -> case check-and-retain resolved of
+        Err errors -> (4, render-diagnostics errors)
+        Ok checked -> let result = checked.elaboration in
+          let effects = elaboration-effects result in
+          if list-length effects > 0 && effects-closed effects && closed (elaboration-core result) then (0, "")
+          else (94, "typed effect declaration was not retained")
+      (resolved, errors) -> (4, render-diagnostics errors)
+    other -> (2, "effect source parse failed")
+main: [IO r] Int
+main unit = with (io = newIO ()) in case fs-read (path-from-string "source.cinch") of
+  Err error -> 90
+  Ok source -> let (status, report) = run source in case fs-write (path-from-string "effect-source-report.txt") (string-to-bytes report) of
+    Err error -> 91
+    Ok _ -> status

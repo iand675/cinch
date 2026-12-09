@@ -1,0 +1,1302 @@
+
+import algebra/semigroup
+import cinch/core/syntax (CorePattern, CPVar, CPWild, CPAs, CPConstructor, CPInt, CPProof, CPErasedValue, CoreTerm, CUse, CLocal, CInt, CApply, CApplyEff, CLet, CIf, CCase, CAlternative, CAlternativesEnd, CPrimitive, CArgument, CArgumentsEnd, CMethod, CProved, CRefine, CForget, CCast, CRequire, CDischarge, CPolyElim, CoreData, CoreConstructor, ValueField, ValueData, NicheData, NicheCtor, NicheNullary, core-data-name, core-data-layout, core-data-constructors, core-type)
+import cinch/core/ops (CoreDefinition, CoreClause)
+import cinch/core/syntax (DataLayout, UniformData, TransparentData, UnboxedData, UnpackedRecord, CStructData, PolyNicheData, RecordSlot, OrdinarySlot, ProductSlot, PackedField, NichePayload, NichePtr, NicheShifted, NicheNanF64, NichePacked, core-data-kind, core-data-params, runtime-term-children)
+import cinch/core/syntax (CLambda, CTuple)
+import cinch/core/grind/poly (checked-core-method-body)
+import cinch/core/grind/simplex (core-sources-profile, indexed-source-definition)
+import cinch/core/bytes (core-sources-data, core-sources-definitions)
+import cinch/core (CoreSourceEvent, core-event-scheme, core-event-implementation, core-event-profile)
+import cinch/body-contract (RuntimePrimitive, InlinePrimitiveBody, ForeignPrimitiveBody, PrimitiveFragment, RuntimePrimVariant, binding-function)
+import cinch/target (isa-llvm-features)
+import cinch/core-body (dense-definition-document)
+import cinch/type/syntax (Quant, carrier-tree, kind-tree)
+import cinch/runtime-abi (runtime-abi-int, selected-runtime-binding-hash, RuntimeBuiltinOperation, RuntimeNatAdd, RuntimeNatSub, RuntimeNatCmp, RuntimeNatFromI64, RuntimeNatToI64, RuntimeBytesLen, RuntimeBytesLenI64, RuntimeBytesGet, RuntimeBytesSet, RuntimeBytesGetU8At, RuntimeBytesSetU8At, runtime-builtin-operation, runtime-builtin-operation-parameters, runtime-builtin-operation-result)
+import cinch/builtin (scalar-intrinsic, mvar-plan)
+import cinch/source-natural-witness (NaturalWitnessStep, NaturalRoot, NaturalLiteral, NaturalAdd, NaturalSub, NaturalMul, NaturalFromI64, NaturalFromUnsignedWord, NaturalChoice)
+import cinch/document
+import cinch/interface (sha256-hex)
+import cinch/total (TotalFunction, TotalGraph, TotalTerm, TotalArguments, term-node, argument-node, total-term, total-graph-term, total-function-graph, total-function-document, total-parameters, LocalTerm, NumberTerm, BoolTerm, PrimitiveTerm, CallTerm, LetTerm, IfTerm, NoArguments, NextArgument)
+import cinch/body-scope (BodyScope, body-scope-from-list, body-slot, push-body-slot)
+import cinch/type/syntax (UType, UCon, UFun, UFunEff, UPi, URefine)
+import cinch/type/subst (refinement-view)
+import cinch/type (scheme-body, scheme-params)
+import data/bool
+import data/int
+import data/list (reverse)
+import data/machine
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import data/nat (saturating-sub)
+import data/option (Option, None, Some)
+import data/result (Result, Ok, Err)
+import data/string (string-concat, string-concat-all)
+import text/scan (string-split-on, string-starts-with, string-words)
+import text/show (nat-to-string, int-to-string)
+import cinch/prim-verify/types (MkSemPair, MkSemVal)
+import cinch/prim-verify/sat (BitvectorCountermodel)
+import cinch/prim-verify/types (MkTrustReceipt, NBoolConst, NEqBool)
+import cinch/prim-verify/types (OutcomeAssumed, OutcomeOpen, OutcomeVerified)
+import cinch/prim-verify/types (SBool, SBv, SemGraph, SemVal)
+import cinch/prim-verify/sat (SourceNaturalCountermodel, SourcePhysicalCountermodel)
+import cinch/prim-verify/types (TrustReceipt, VerifyOutcome, empty-sem-graph, env-lookup)
+import cinch/prim-verify/types (g-and, g-bool, g-bv, g-bv-bin, g-bv-cast, g-bv-cmp)
+import cinch/prim-verify/types (g-bv-extract, g-bv-pair, g-implies, g-intern, g-not, g-or, g-var)
+import cinch/prim-verify/types (graph-node)
+import cinch/prim-verify/sem-graph (last-nonempty)
+import cinch/prim-verify/types (nat-u64, parse-ir-u128)
+import cinch/prim-verify/types (parse-llvm-type, parse-nat-str)
+import cinch/prim-verify/sat (run-obligations-cached, run-obligations-cached-with-model)
+import cinch/prim-verify/types (same, strip-module-prefix, sv-poison, sv-type, sv-val)
+import cinch/prim-verify/sat (tv-natural-new-roots)
+import cinch/prim-verify (tv-vector-kernel-receipts)
+import cinch/tv/memory (ActualSourceExecutionContext, MkTvSlotLayout, SourceExecutionContext, SourceResourceModel)
+import cinch/tv/memory (TvAtomicBirth, TvBytes, TvBytesBirth, TvBytesOrigin, TvChoice, TvClosure, TvConstruct, TvFunction)
+import cinch/tv/memory (TvLlvmCallOrigins, TvMemory, TvMemoryEffect, TvNatural, TvNaturalOrigin, TvNaturalStep, TvPod)
+import cinch/tv/memory (TvPrimitive, TvPrimitiveScope, TvRuntimeIsa, TvScalar, TvSourceCursor, TvSourceObservation, TvStack)
+import cinch/tv/memory (TvValue, source-execution-resource-model, source-resource-name, tv-byte-count, tv-coerce-bv)
+import cinch/tv/memory (tv-display-name, tv-field-width, tv-memory-address, tv-memory-congruence, tv-memory-load)
+import cinch/tv/memory (tv-memory-source-context, tv-memory-world-laws, tv-rich-is-dma, tv-rich-widen, tv-source-atomic)
+import cinch/tv/memory (tv-source-bind-abi, tv-source-bytes-type, tv-source-call-cursor, tv-source-child, tv-source-dma-call)
+import cinch/tv/memory (tv-source-event, tv-source-event-signature, tv-source-is-context, tv-source-natural-type)
+import cinch/tv/memory (tv-source-recursive, tv-source-root, tv-source-signature, tv-source-with-induction, tv-strip-prefix)
+import cinch/tv/memory (tv-word-ty-for, tv-world-reach)
+import cinch/tv/source (tv-call-value, tv-memory-safe, tv-memory-store, tv-natural-result, tv-scalar-suffix)
+import cinch/tv/source (tv-source-byte-get, tv-source-byte-set, tv-source-natural-binary, tv-source-natural-from-i64)
+import cinch/tv/source (tv-source-natural-new, tv-source-natural-to-i64, tv-source-unsigned-natural, tv-stack-add-pointer)
+import cinch/tv/source (tv-stack-load)
+import cinch/tv/llvm (tv-arrow-count, tv-assert-docs, tv-assert-exact-def, tv-assert-natural, tv-assert-node)
+import cinch/tv/llvm (tv-call-arity, tv-constructor-data, tv-find-core-def, tv-lower-core-binop, tv-lower-core-term)
+import cinch/tv/llvm (tv-memory-equal, tv-memory-initial, tv-memory-with-source, tv-nullary, tv-only-nullaries)
+import cinch/tv/llvm (tv-prim-args-list, tv-rich-argument-choices, tv-rich-bind, tv-rich-bind-params, tv-rich-choice)
+import cinch/tv/llvm (tv-rich-construct-fields, tv-rich-last-enum-pattern, tv-rich-local, tv-rich-pattern-cond)
+import cinch/tv/llvm (tv-rich-patterns-cond, tv-rich-scalar-call, tv-rich-scalars, tv-source-assert-receipts)
+import cinch/tv/llvm (tv-source-clause, tv-source-event-document, tv-source-foreign-call, tv-source-has-self-call)
+import cinch/tv/llvm (tv-source-induction, tv-source-loop-arguments, tv-source-loop-auxiliary-safe, tv-source-loop-key128)
+import cinch/tv/llvm (tv-source-loop-shape, tv-source-mask-effect, tv-source-profile-document, tv-source-raw-vector)
+import cinch/tv/llvm (tv-source-reference-clauses, tv-source-run-lines, tv-source-runtime-arguments, tv-source-runtime-pure)
+import cinch/tv/llvm (tv-source-runtime-sort, tv-split-values, tv-stack-allocate, tv-type-data, tv-value-count)
+
+export run-source-comparison-mode, tv-natural-same-meaning, tv-rich-abi-domain, tv-rich-domain
+export tv-rich-equality-fields, tv-rich-fields-from-stack, tv-rich-init, tv-rich-term, tv-source-closure
+export tv-verify-core-assertion, verify-core-assertion-cached-with-context
+export verify-core-assertion-with-context, verify-core-memory-equivalence-with-context
+
+tv-source-loop-call: TvSourceCursor -> Nat -> List CoreData -> List CoreDefinition -> Nat -> CoreDefinition -> List TvValue -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-source-loop-call cursor bits datas definitions reach definition values memory graph =
+  if bits /= 64 || not (tv-source-loop-shape definition) then Err "Source recursion has no actual checked prefix ABI"
+  else case tv-source-loop-arguments values graph of
+    Err reason -> Err reason
+    Ok (base, remaining, key, graph0) -> case tv-source-loop-auxiliary-safe reach values key memory graph0 of
+      Err reason -> Err reason
+      Ok graph1 -> case tv-source-induction cursor of
+          Some (owner, rank) | same owner definition.name ->
+            let (decreases, graph2) = g-bv-cmp "ult" 64 remaining rank graph1 in
+            let reads = case memory of TvMemory rows _ _ -> rows in
+            let (yes, graph3) = g-bool True graph2 in
+            let (laws, graph4) = tv-memory-congruence reads yes graph3 in
+            let (active, graph5) = g-and reach laws graph4 in
+            let (goal, graph6) = g-implies active decreases graph5 in
+            case run-obligations-cached True "strict" "verify" Nil False graph6 [("source-prefix.actual-self-call-rank", goal)] Nil of
+              OutcomeVerified (Cons _ _) -> let (unit, graph7) = g-bv 64 0 graph6 in
+                Ok (TvScalar unit (SBv 64), tv-source-mask-effect reach base remaining key memory, graph7)
+              other -> Err "Source prefix self-call does not prove a strictly smaller unsigned rank"
+          other -> case tv-source-certify-loop cursor bits datas definitions definition of
+              Err reason -> Err reason
+              Ok receipts -> let (unit, graph2) = g-bv 64 0 graph1 in
+                Ok (TvScalar unit (SBv 64), tv-source-mask-effect reach base remaining key memory, graph2)
+tv-source-certify-loop: TvSourceCursor -> Nat -> List CoreData -> List CoreDefinition -> CoreDefinition -> Result String (List TrustReceipt)
+tv-source-certify-loop cursor bits datas definitions definition =
+  case tv-source-induction cursor of
+    Some (owner, _) | not (same owner definition.name) && tv-source-recursive definition.name cursor -> Err "Source prefix dependency stages contain a cycle"
+    other -> case definition.clauses of
+      [CoreClause _ patterns body] ->
+        let (base, graph0) = g-var 0 (SBv 64) "source-prefix.universal-base" empty-sem-graph in
+        let (rem32, graph1) = g-var 1 (SBv 32) "source-prefix.universal-remaining" graph0 in
+        let (key, graph2) = g-var 2 (SBv 32) "source-prefix.universal-key" graph1 in
+        let (remaining, graph3) = g-bv-cast "zext" 32 64 rem32 graph2 in
+        let (key64, graph4) = g-bv-cast "zext" 32 64 key graph3 in
+        let (wide, graph4a) = tv-source-loop-key128 key graph4 in
+        let values = if list-length patterns == 4 then
+              [TvScalar base (SBv 64), TvScalar remaining (SBv 64), TvScalar wide (SBv 128), TvScalar key64 (SBv 64)]
+              else [TvScalar base (SBv 64), TvScalar remaining (SBv 64), TvScalar key64 (SBv 64)] in
+        case tv-rich-bind-params bits datas patterns values Nil graph4a of
+          Err reason -> Err reason
+          Ok (environment, graph5) ->
+            let (active, graph6) = g-bool True graph5 in
+            let incoming = tv-memory-with-source cursor (TvMemory Nil Nil 3) in
+            let entered = tv-source-with-induction (Some (definition.name, remaining)) (tv-source-call-cursor cursor definition 0) in
+            case tv-rich-term entered bits 0 datas definitions environment active body incoming graph6 of
+              Err reason -> Err reason
+              Ok (TvScalar returned sty, actual, graph7) ->
+                let expected = tv-source-mask-effect active base remaining key (tv-memory-initial actual) in
+                case (actual, expected) of
+                  (TvMemory _ writes _, TvMemory _ projected _) ->
+                    let (heap, memory, graph8) = tv-memory-equal writes projected actual graph7 in
+                    let reads = case memory of TvMemory rows _ _ -> rows in
+                    let (laws, graph9) = tv-memory-congruence reads active graph8 in
+                    let (zero, graph10) = g-bv 64 0 graph9 in
+                    case tv-coerce-bv returned sty (SBv 64) graph10 of
+                      Err reason -> Err reason
+                      Ok (value, graph11) ->
+                        let (result, graph12) = g-bv-cmp "eq" 64 value zero graph11 in
+                        let (heap-goal, graph13) = g-implies laws heap graph12 in
+                        let (return-goal, graph14) = g-implies laws result graph13 in
+                        case run-obligations-cached True "strict" "verify" Nil False graph14
+                          [("source-prefix.entry-step-exit-frame", heap-goal), ("source-prefix.actual-return", return-goal)] Nil of
+                            OutcomeVerified receipts | list-length receipts == 2 && tv-vector-kernel-receipts receipts -> Ok receipts
+                            other -> Err "Source prefix actual body did not prove its universal induction obligations"
+              Ok _ -> Err "Source prefix actual body has a non-scalar exit"
+      other -> Err "Source prefix induction requires one actual checked clause"
+
+-- Two real private entries share ABI inputs, the initial byte function and
+-- its congruence table. A scalar result alone never hides a heap-only mutant.
+verify-core-memory-equivalence-with-context: SourceExecutionContext -> String -> String -> VerifyOutcome
+verify-core-memory-equivalence-with-context context left right = case context of
+  ActualSourceExecutionContext sources scope artifact emission model -> case core-sources-profile sources of
+    None -> OutcomeOpen "Source memory comparison has no selected target profile"
+    Some profile ->
+      let defs = core-sources-definitions sources in
+      let datas = core-sources-data sources in
+      case (tv-assert-entry left defs None, tv-assert-entry right defs None) of
+        (Ok ld, Ok rd) -> case (ld.clauses, rd.clauses) of
+          (Cons (CoreClause _ lp lb) Nil, Cons (CoreClause _ rp rb) Nil) ->
+            case (tv-source-closure context [ld.name, rd.name] hash-map-empty Nil,
+              tv-assert-parameter-items profile.word-size datas lp 0, tv-assert-parameter-items profile.word-size datas rp 0) of
+              (Ok documents, Ok li, Ok ri) -> if not (tv-string-lists-equal li ri) then OutcomeOpen "Source memory entries have different actual parameter ABIs"
+                else case tv-rich-init profile.word-size datas lp li 0 Nil Nil (TvStack Nil Nil Nil) empty-sem-graph of
+                  Err reason -> OutcomeOpen reason
+                  Ok (le, _, _, initial, graph0) ->
+                    let (active, graph1) = g-bool True graph0 in
+                    let (ldomain, graph2) = tv-rich-domain profile.word-size datas lp le active graph1 in
+                    case tv-rich-term (tv-source-root context ld 0 [ld.name]) profile.word-size 0 datas defs le active lb (tv-memory-with-source (tv-source-root context ld 0 [ld.name]) initial) graph2 of
+                      Err reason -> OutcomeOpen reason
+                      Ok (lv, lm, graph3) -> case tv-rich-init profile.word-size datas rp ri 0 Nil Nil (TvStack Nil Nil Nil) graph3 of
+                        Err reason -> OutcomeOpen reason
+                        Ok (re, _, _, _, graph4) ->
+                          let (rdomain, graph5) = tv-rich-domain profile.word-size datas rp re active graph4 in
+                          case tv-rich-term (tv-source-root context rd 0 [rd.name]) profile.word-size 0 datas defs re active rb (tv-memory-initial lm) graph5 of
+                            Err reason -> OutcomeOpen reason
+                            Ok (rv, rm, graph6) -> case (lv, rv, lm, rm) of
+                              (TvScalar ln lty, TvScalar rn rty, TvMemory _ lw _, TvMemory _ rw _) -> case tv-coerce-bv rn rty lty graph6 of
+                                Err reason -> OutcomeOpen reason
+                                Ok (converted, graph7) ->
+                                  let (values, graph8) = case lty of SBv width -> g-bv-cmp "eq" width ln converted graph7; SBool -> g-intern (NEqBool ln converted) graph7; other -> g-bool False graph7 in
+                                  let (heap, memory, graph9) = tv-memory-equal lw rw rm graph8 in
+                                  let reads = case memory of TvMemory rows _ _ -> rows in
+                                  let (laws, graph10) = tv-memory-congruence reads active graph9 in
+                                  let (domain0, graph11) = g-and ldomain rdomain graph10 in
+                                  let (domain, graph12) = g-and domain0 laws graph11 in
+                                  let (left-safe, gs1) = tv-memory-safe lm graph12 in
+                                  let (right-safe, gs2) = tv-memory-safe rm gs1 in
+                                  let (safe, gs3) = g-and left-safe right-safe gs2 in
+                                  let (same, gs4) = g-and values heap gs3 in
+                                  let (result, graph13) = g-and safe same gs4 in
+                                  let (goal, graph14) = g-implies domain result graph13 in
+                                  let binding = sha256-hex (canonical-bytes (tv-assert-node "source-same-memory-equivalence@1"
+                                        [tv-source-context-document context, JStr ld.name, JStr rd.name,
+                                         tv-assert-docs (\doc -> doc) documents, tv-assert-docs tv-assert-data-document datas])) in
+                                  run-source-comparison-cached lm rm True "strict" "verify" Nil False graph14 [(binding, goal)] Nil
+                              other -> OutcomeOpen "Source memory comparison needs scalar actual entry results"
+              (Err reason, _, _) -> OutcomeOpen reason
+              (_, Err reason, _) -> OutcomeOpen reason
+              (_, _, Err reason) -> OutcomeOpen reason
+          other -> OutcomeOpen "Source memory comparison needs single actual checked entry clauses"
+        (Err reason, _) -> OutcomeOpen reason
+        (_, Err reason) -> OutcomeOpen reason
+tv-string-lists-equal: List String -> List String -> Bool
+tv-string-lists-equal left right = case (left, right) of
+  (Nil, Nil) -> True
+  (Cons a rest, Cons b more) -> same a b && tv-string-lists-equal rest more
+  other -> False
+
+
+tv-source-context-document: SourceExecutionContext -> Json
+tv-source-context-document context = case context of
+  ActualSourceExecutionContext sources scope artifact emission model -> tv-assert-node "actual-source-execution-context"
+    [(case core-sources-profile sources of None -> JArrEnd; Some profile -> tv-source-profile-document profile),
+     (case artifact of None -> tv-assert-node "physical-unsupported" Nil; Some admitted -> JStr (selected-runtime-binding-hash admitted)),
+     (case emission of None -> tv-assert-node "source-before-emission" Nil; Some (_, digest) -> tv-assert-node "actual-source-emitted-ir" [JStr digest]),
+     tv-assert-node "ResourceModel" [JStr (source-resource-name model)]]
+tv-source-node-documents: TvSourceCursor -> CoreTerm -> Result String (List Json)
+tv-source-node-documents cursor term =
+  let checked = case tv-source-event cursor of
+        Some event -> Ok [tv-source-event-document event]
+        None -> case term of
+          CUse _ _ name role _ | same role "foreign" || same role "intrinsic" -> Err (string-concat "Source dependency lacks its checked primitive event: " name)
+          CMethod _ _ _ _ _ _ _ -> case tv-source-method cursor term of
+            Err reason -> Err reason
+            Ok actual -> Ok [tv-assert-node "actual-checked-method-body" [total-function-document actual]]
+          other -> Ok Nil in
+  case checked of
+    Err reason -> Err reason
+    Ok documents -> case tv-source-child-documents cursor 0 (runtime-term-children term) of
+      Err reason -> Err reason
+      Ok more -> Ok (documents <> more)
+tv-source-child-documents: TvSourceCursor -> Nat -> List CoreTerm -> Result String (List Json)
+tv-source-child-documents cursor index terms = case terms of
+  Nil -> Ok Nil
+  Cons term rest -> case tv-source-node-documents (tv-source-child index cursor) term of
+    Err reason -> Err reason
+    Ok documents -> case tv-source-child-documents cursor (index + 1) rest of
+      Err reason -> Err reason
+      Ok more -> Ok (documents <> more)
+tv-source-definition-documents: SourceExecutionContext -> CoreDefinition -> Nat -> List CoreClause -> Result String (List Json)
+tv-source-definition-documents context definition clause clauses = case clauses of
+  Nil -> Ok Nil
+  Cons (CoreClause _ _ body) rest -> case tv-source-node-documents (tv-source-root context definition clause [definition.name]) body of
+    Err reason -> Err reason
+    Ok documents -> case tv-source-definition-documents context definition (clause + 1) rest of
+      Err reason -> Err reason
+      Ok more -> Ok (documents <> more)
+tv-source-closure: SourceExecutionContext -> List String -> HashMap String Bool -> List Json -> Result String (List Json)
+tv-source-closure context pending seen documents = case context of
+  ActualSourceExecutionContext sources scope artifact emission model -> case pending of
+    Nil -> Ok (reverse documents)
+    Cons name rest -> case hash-map-lookup name seen of
+      Some _ -> tv-source-closure context rest seen documents
+      None -> case indexed-source-definition sources name of
+        None -> Err (string-concat "Source dependency has no unique checked definition: " name)
+        Some definition -> case (tv-source-reference-clauses definition.clauses, tv-source-definition-documents context definition 0 definition.clauses) of
+          (Ok refs, Ok events) -> tv-source-closure context (refs <> rest) (hash-map-insert name True seen)
+            (Cons (tv-assert-node "actual-definition-and-primitive-events" [dense-definition-document definition, tv-assert-docs (\doc -> doc) events]) documents)
+          (Err reason, _) -> Err reason
+          (_, Err reason) -> Err reason
+tv-source-assert-documents: TvSourceCursor -> CoreDefinition -> List CoreDefinition -> Result String (List Json)
+tv-source-assert-documents cursor definition defs = case cursor of
+  TvSourceCursor (Some context) _ _ _ -> case tv-source-closure context [definition.name] hash-map-empty Nil of
+    Err reason -> Err reason
+    Ok documents -> Ok (Cons (tv-source-context-document context) documents)
+  other -> tv-assert-closure [definition.name] defs hash-map-empty Nil
+tv-source-entry-cursor: TvSourceCursor -> CoreDefinition -> TvSourceCursor
+tv-source-entry-cursor cursor definition = case cursor of
+  TvSourceCursor (Some context) _ _ _ -> tv-source-root context definition 0 [definition.name]
+  other -> cursor
+verify-core-assertion-with-context: SourceExecutionContext -> String -> VerifyOutcome
+verify-core-assertion-with-context context name = verify-core-assertion-cached-with-context context name Nil False
+verify-core-assertion-cached-with-context: SourceExecutionContext -> String -> List (String, String) -> Bool -> VerifyOutcome
+verify-core-assertion-cached-with-context context name cache replay-only = case context of
+  ActualSourceExecutionContext sources scope artifact emission model -> case core-sources-profile sources of
+    None -> OutcomeOpen "Source assertion has no selected target profile"
+    Some profile -> tv-verify-core-assertion (TvSourceCursor (Some context) None Nil None) profile.word-size
+      (core-sources-data sources) (core-sources-definitions sources) name cache replay-only
+tv-source-spine: TvSourceCursor -> CoreTerm -> List (TvSourceCursor, CoreTerm) -> (TvSourceCursor, CoreTerm, List (TvSourceCursor, CoreTerm))
+tv-source-spine cursor term args = case term of
+  CApply _ _ function argument -> tv-source-spine (tv-source-child 0 cursor) function (Cons (tv-source-child 1 cursor, argument) args)
+  CApplyEff _ _ _ function argument -> tv-source-spine (tv-source-child 0 cursor) function (Cons (tv-source-child 1 cursor, argument) args)
+  CDischarge _ _ _ _ body -> tv-source-spine (tv-source-child 0 cursor) body args
+  other -> (cursor, term, args)
+tv-rich-located-args: Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> List (TvSourceCursor, CoreTerm) -> TvMemory -> SemGraph -> Result String (List TvValue, TvMemory, SemGraph)
+tv-rich-located-args bits fuel datas defs env reach args memory graph = case args of
+  Nil -> Ok (Nil, memory, graph)
+  Cons (cursor, term) rest -> case tv-rich-term cursor bits fuel datas defs env reach term memory graph of
+    Err reason -> Err reason
+    Ok (value, memory1, graph1) -> case tv-rich-located-args bits fuel datas defs env reach rest memory1 graph1 of
+      Err reason -> Err reason
+      Ok (more, memory2, graph2) -> Ok (Cons value more, memory2, graph2)
+tv-rich-sequence: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> CoreTerm -> TvMemory -> SemGraph -> Result String (List TvValue, TvMemory, SemGraph)
+tv-rich-sequence cursor bits fuel datas defs env reach spine memory graph = case spine of
+  CArgumentsEnd _ -> Ok (Nil, memory, graph)
+  CArgument _ term rest -> case tv-rich-term (tv-source-child 0 cursor) bits fuel datas defs env reach term memory graph of
+    Err reason -> Err reason
+    Ok (value, memory1, graph1) -> case tv-rich-sequence (tv-source-child 1 cursor) bits fuel datas defs env reach rest memory1 graph1 of
+      Err reason -> Err reason
+      Ok (more, memory2, graph2) -> Ok (Cons value more, memory2, graph2)
+  other -> Err "Source value sequence is not an actual runtime argument spine"
+
+-- The selected scheme supplies the ABI; the payload supplies semantics.
+-- No spelling of a user definition selects a DMA action.
+-- An abstract Nat denotes ALL mathematical naturals, not a 64-bit box.
+-- big=False is exact; big=True retains residue but never permits an
+-- observable comparison/subtraction that depends on the discarded quotient.
+tv-source-natural-literal: String -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-source-natural-literal decimal memory graph = case parse-nat-str decimal of
+  Some exact ->
+    let residue = exact % 18446744073709551616 in
+    let word = bit-or-u64 (wrapping-shl-u64 (nat-u64 (residue / 4294967296)) 32) (nat-u64 (residue % 4294967296)) in
+    let (low, graph1) = g-bv 64 word graph in
+    let (big, graph2) = g-bool (exact >= 18446744073709551616) graph1 in
+    tv-natural-result (\identity l b -> NaturalLiteral identity exact l b) None (tv-source-natural-new low big memory graph2)
+  other -> Err "Source Nat literal has no exact nonnegative decimal representation"
+tv-source-total-operation: String -> Nat -> List TvValue -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-source-total-operation operation reach values memory graph = case (operation, values) of
+  ("NatAdd", [a, b]) -> tv-source-natural-binary "add" reach a b memory graph
+  ("NatMul", [a, b]) -> tv-source-natural-binary "mul" reach a b memory graph
+  ("NatCmp", [a, b]) -> tv-source-natural-binary "cmp" reach a b memory graph
+  ("BytesLen", [TvBytes _ _ length]) -> tv-source-unsigned-natural reach length memory graph
+  ("BoolNot", [TvScalar value ty]) -> case tv-coerce-bv value ty SBool graph of
+    Err reason -> Err reason
+    Ok (word, graph1) -> let (result, graph2) = g-not word graph1 in Ok (TvScalar result SBool, memory, graph2)
+  (_, [TvScalar a aty, TvScalar b bty]) ->
+    if same operation "BoolEq" || same operation "BoolNe" || same operation "BoolAnd" || same operation "BoolOr" then case (tv-coerce-bv a aty SBool graph) of
+      Err reason -> Err reason
+      Ok (av, graph1) -> case tv-coerce-bv b bty SBool graph1 of
+        Err reason -> Err reason
+        Ok (bv, graph2) ->
+          let (result, graph3) = if same operation "BoolAnd" then g-and av bv graph2 else if same operation "BoolOr" then g-or av bv graph2 else g-intern (NEqBool av bv) graph2 in
+          let (answer, graph4) = if same operation "BoolNe" then g-not result graph3 else (result, graph3) in Ok (TvScalar answer SBool, memory, graph4)
+    else case tv-strip-prefix "I64" operation of
+      Some suffix -> case (tv-coerce-bv a aty (SBv 64) graph) of
+        Err reason -> Err reason
+        Ok (av, graph1) -> case tv-coerce-bv b bty (SBv 64) graph1 of
+          Err reason -> Err reason
+          Ok (bv, graph2) ->
+            let predicate = if same suffix "Eq" then "eq" else if same suffix "Ne" then "ne" else if same suffix "Lt" then "slt" else if same suffix "Le" then "sle" else if same suffix "Gt" then "sgt" else if same suffix "Ge" then "sge" else "" in
+            if same predicate "" then Err "Source checked total scalar operation is unavailable" else let (result, graph3) = g-bv-cmp predicate 64 av bv graph2 in Ok (TvScalar result SBool, memory, graph3)
+      None -> Err "Source checked total operation needs its actual mathematical semantics"
+  other -> Err "Source checked total operation arguments are unsupported"
+tv-source-builtin-call: RuntimeBuiltinOperation -> Nat -> CoreSourceEvent -> List TvValue -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-source-builtin-call operation reach event values memory graph =
+  let scheme = core-event-scheme event in
+  let (arguments, result) = tv-source-signature (scheme-body scheme) in
+  if list-length (scheme-params scheme) /= 0 || not (tv-source-runtime-pure (scheme-body scheme))
+    || not (tv-source-runtime-arguments arguments (runtime-builtin-operation-parameters operation))
+    || not (case tv-source-runtime-sort result of Some actual -> same actual (runtime-builtin-operation-result operation); None -> False)
+    then Err "Source canonical runtime descriptor differs from the full retained checked Scheme" else
+  case (operation, values) of
+    (RuntimeNatAdd, [a, b]) -> tv-source-natural-binary "add" reach a b memory graph
+    (RuntimeNatSub, [a, b]) -> tv-source-natural-binary "sub" reach a b memory graph
+    (RuntimeNatCmp, [a, b]) -> tv-source-natural-binary "cmp" reach a b memory graph
+    (RuntimeNatFromI64, [value]) -> tv-source-natural-from-i64 reach value memory graph
+    (RuntimeNatToI64, [value]) -> tv-source-natural-to-i64 reach value memory graph
+    (RuntimeBytesLen, [TvBytes _ _ length]) -> tv-source-unsigned-natural reach length memory graph
+    (RuntimeBytesLenI64, [TvBytes _ _ length]) -> Ok (TvScalar length (SBv 64), memory, graph)
+    (RuntimeBytesGet, [bytes, index]) -> tv-source-byte-get True True reach bytes index memory graph
+    (RuntimeBytesGetU8At, [bytes, index]) -> tv-source-byte-get False False reach bytes index memory graph
+    (RuntimeBytesSet, [bytes, index, value]) -> tv-source-byte-set True reach bytes index value memory graph
+    (RuntimeBytesSetU8At, [bytes, index, value]) -> tv-source-byte-set False reach bytes index value memory graph
+    other -> Err "Source canonical runtime operation has incompatible actual arguments"
+tv-source-method: TvSourceCursor -> CoreTerm -> Result String TotalFunction
+tv-source-method cursor term = case cursor of
+  TvSourceCursor (Some (ActualSourceExecutionContext _ scope _ _ _)) _ _ _ -> case checked-core-method-body scope term of
+    Some binding -> Ok (binding-function binding)
+    None -> Err "Source method has no actual checked dictionary/slot/evidence/body association"
+  other -> Err "Source method has no coupled checked scope"
+tv-source-total-local-values: List String -> List TvValue -> SemGraph -> Result String (List TvValue, SemGraph)
+tv-source-total-local-values sorts values graph = case (sorts, values) of
+  (Nil, Nil) -> Ok (Nil, graph)
+  (Cons sort rest, Cons value more) ->
+    let converted = case (sort, value) of
+          ("Bool", TvScalar node ty) -> case tv-coerce-bv node ty SBool graph of Err reason -> Err reason; Ok (word, g) -> Ok (TvScalar word SBool, g)
+          ("I64", TvScalar node ty) -> case tv-coerce-bv node ty (SBv 64) graph of Err reason -> Err reason; Ok (word, g) -> Ok (TvScalar word (SBv 64), g)
+          ("Nat", TvNatural _ _ _) -> Ok (value, graph)
+          ("Bytes", TvBytes _ _ _) -> Ok (value, graph)
+          other -> Err "Source checked total argument has no matching mathematical carrier" in
+    case converted of
+      Err reason -> Err reason
+      Ok (bound, g1) -> case tv-source-total-local-values rest more g1 of Err reason -> Err reason; Ok (tail, g2) -> Ok (Cons bound tail, g2)
+  other -> Err "Source checked total body arity differs from actual arguments"
+tv-source-total-call: Nat -> Nat -> TotalFunction -> List TvValue -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-source-total-call bits reach function values memory graph = case (total-term function, total-function-graph function) of
+  (Some body, Some actual) -> case tv-source-total-local-values (total-parameters function) values graph of
+    Err reason -> Err reason
+    Ok (bound, graph1) -> tv-rich-total bits reach actual (body-scope-from-list bound) body memory graph1
+  other -> Err "Source selected total function has no actual checked executable graph"
+tv-rich-total-arguments: Nat -> Nat -> TotalGraph -> BodyScope TvValue -> TotalArguments -> TvMemory -> SemGraph -> Result String (List TvValue, TvMemory, SemGraph)
+tv-rich-total-arguments bits reach definitions env args memory graph = case argument-node args of
+  NoArguments -> Ok (Nil, memory, graph)
+  NextArgument term rest -> case tv-rich-total bits reach definitions env term memory graph of
+    Err reason -> Err reason
+    Ok (value, memory1, graph1) -> case tv-rich-total-arguments bits reach definitions env rest memory1 graph1 of
+      Err reason -> Err reason
+      Ok (more, memory2, graph2) -> Ok (Cons value more, memory2, graph2)
+  other -> Err "Source checked total argument node is invalid"
+tv-rich-total: Nat -> Nat -> TotalGraph -> BodyScope TvValue -> TotalTerm -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-rich-total bits reach definitions env term memory graph = case term-node term of
+  LocalTerm slot -> case body-slot slot env of Some value -> Ok (value, memory, graph); None -> Err "Source checked total local is absent"
+  NumberTerm sort decimal -> if same sort "Nat" then tv-source-natural-literal decimal memory graph
+    else if same sort "I64" then case parse-ir-u128 decimal of
+      Some (lo, hi) -> let (word, graph1) = g-bv 64 lo graph in Ok (TvScalar word (SBv 64), memory, graph1)
+      None -> Err "Source checked I64 total literal is invalid"
+    else Err "Source mathematical Int is not a machine word"
+  BoolTerm value -> let (word, graph1) = g-bool value graph in Ok (TvScalar word SBool, memory, graph1)
+  PrimitiveTerm operation args -> case tv-rich-total-arguments bits reach definitions env args memory graph of
+    Err reason -> Err reason
+    Ok (values, memory1, graph1) -> tv-source-total-operation operation reach values memory1 graph1
+  CallTerm name args -> case (total-graph-term definitions name, tv-rich-total-arguments bits reach definitions env args memory graph) of
+    (Some body, Ok (values, memory1, graph1)) -> tv-rich-total bits reach definitions (body-scope-from-list values) body memory1 graph1
+    (None, _) -> Err "Source checked total call has no actual admitted graph edge"
+    (_, Err reason) -> Err reason
+  LetTerm first rest -> case tv-rich-total bits reach definitions env first memory graph of
+    Err reason -> Err reason
+    Ok (value, memory1, graph1) -> tv-rich-total bits reach definitions (push-body-slot env value) rest memory1 graph1
+  IfTerm condition yes no -> case tv-rich-total bits reach definitions env condition memory graph of
+    Err reason -> Err reason
+    Ok (TvScalar node ty, memory1, graph1) -> case tv-coerce-bv node ty SBool graph1 of
+      Err reason -> Err reason
+      Ok (test, graph2) ->
+        let (tr, graph3) = g-and reach test graph2 in
+        let (negative, graph4) = g-not test graph3 in
+        let (er, graph5) = g-and reach negative graph4 in
+        case graph-node test graph5 of
+          Some (NBoolConst True) -> tv-rich-total bits tr definitions env yes memory1 graph5
+          Some (NBoolConst False) -> tv-rich-total bits er definitions env no memory1 graph5
+          other -> case tv-rich-total bits tr definitions env yes memory1 graph5 of
+            Err reason -> Err reason
+            Ok (a, memory2, graph6) -> case tv-rich-total bits er definitions env no memory2 graph6 of
+              Err reason -> Err reason
+              Ok (b, memory3, graph7) -> tv-rich-choice reach test a b memory3 graph7
+    other -> Err "Source checked total condition is not Bool"
+  other -> Err "Source checked total body has an invalid semantic node"
+tv-source-primitive: TvSourceCursor -> Nat -> Nat -> CoreSourceEvent -> List TvValue -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-source-primitive cursor bits reach event values memory graph = case core-event-profile event of
+  None -> Err "Source primitive has no actual target profile"
+  Some profile -> if profile.word-size /= bits || not (same profile.endian "little") then Err "Source primitive profile/byte-order mismatch"
+    else case core-event-implementation event of
+      RuntimePrimitive payload -> case tv-strip-prefix "runtime:" payload of
+        None -> Err "Source runtime primitive has no canonical payload"
+        Some symbol -> case scalar-intrinsic symbol of
+          None -> case runtime-builtin-operation symbol of
+            Some operation -> tv-source-builtin-call operation reach event values memory graph
+            None -> case mvar-plan symbol of
+              Some (operation, _) | operation >= 20 && operation <= 30 -> tv-source-atomic operation reach event values memory graph
+              other -> Err (string-concat "Source runtime action requires its actual runtime semantic event: " symbol)
+          Some operation -> tv-rich-scalar-call bits symbol values memory graph
+      InlinePrimitiveBody primitive ->
+        if not (same primitive.chosen "llvm") then Err "Source selected assembly primitive requires its actual assembly semantics"
+        else case primitive.llvm of
+          None -> Err "Source selected LLVM primitive has no retained fallback payload"
+          Some fallback -> tv-source-variants bits reach event values (if same profile.arch "wasm32" || same profile.arch "wasm64" then Nil else primitive.variants)
+            (isa-llvm-features profile.arch primitive.required-isa) fallback memory graph
+      ForeignPrimitiveBody boundary -> case runtime-builtin-operation boundary.symbol of
+        Some operation -> tv-source-builtin-call operation reach event values memory graph
+        None -> case tv-source-dma-call cursor reach event boundary values memory graph of
+          Some result -> result
+          None -> tv-source-foreign-call cursor bits reach event boundary.symbol values memory graph
+tv-source-variants: Nat -> Nat -> CoreSourceEvent -> List TvValue -> List RuntimePrimVariant -> String -> PrimitiveFragment -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-source-variants bits reach event values variants features fallback memory graph = case variants of
+  Nil -> tv-source-fragment bits reach event values features fallback memory graph
+  Cons variant rest ->
+    let (feature-mask, selected-memory, graph1) = tv-memory-runtime-mask memory graph in
+    let (mask, graph2) = g-bv 64 (nat-u64 variant.variant-mask) graph1 in
+    let (selected, graph3) = g-bv-bin "and" 64 feature-mask mask graph2 in
+    let (matches, graph4) = g-bv-cmp "eq" 64 selected mask graph3 in
+    let (active, graph5) = g-and reach matches graph4 in
+    let (not-selected, graph6) = g-not matches graph5 in
+    let (remaining, graph7) = g-and reach not-selected graph6 in
+    case tv-source-fragment bits active event values variant.variant-features variant.variant-fragment selected-memory graph7 of
+      Err reason -> Err reason
+      Ok (chosen, memory1, graph8) -> case tv-source-variants bits remaining event values rest features fallback memory1 graph8 of
+        Err reason -> Err reason
+        Ok (other, memory2, graph9) -> tv-rich-choice reach matches chosen other memory2 graph9
+tv-source-fragment: Nat -> Nat -> CoreSourceEvent -> List TvValue -> String -> PrimitiveFragment -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-source-fragment bits reach event values features fragment memory graph =
+  case tv-source-raw-vector bits reach event values features fragment memory graph of
+    Some result -> result
+    None -> tv-source-scalar-fragment bits reach event values fragment memory graph
+tv-source-scalar-fragment: Nat -> Nat -> CoreSourceEvent -> List TvValue -> PrimitiveFragment -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-source-scalar-fragment bits reach event values fragment memory graph =
+  let (arguments, result) = tv-source-event-signature event in
+  case tv-source-bind-abi bits arguments values 0 graph of
+    Err reason -> Err reason
+    Ok (bindings, graph1) ->
+      let scoped = case memory of TvMemory reads effects next -> TvMemory reads (Cons (TvPrimitiveScope (Some event)) (Cons (TvLlvmCallOrigins Nil) effects)) next in
+      tv-source-run-lines bits reach result bindings (string-split-on "\n" fragment.text) scoped graph1
+tv-source-resource-receipts: SourceResourceModel -> List TrustReceipt -> List TrustReceipt
+tv-source-resource-receipts model receipts = case receipts of
+  Nil -> Nil
+  Cons (MkTrustReceipt gh sem prover checker tier format evidence verdict trusted payload) rest ->
+    Cons (MkTrustReceipt gh sem prover checker tier format evidence verdict (Cons (string-concat "ResourceModel=" (source-resource-name model)) trusted) payload) (tv-source-resource-receipts model rest)
+tv-source-resource-outcome: TvMemory -> VerifyOutcome -> VerifyOutcome
+tv-source-resource-outcome memory outcome = case tv-memory-source-context memory of
+  None -> outcome
+  Some context -> case outcome of
+    OutcomeVerified receipts -> OutcomeVerified (tv-source-resource-receipts (source-execution-resource-model context) receipts)
+    OutcomeAssumed receipts -> OutcomeAssumed (tv-source-resource-receipts (source-execution-resource-model context) receipts)
+    other -> outcome
+
+run-source-comparison-cached: TvMemory -> TvMemory -> Bool -> String -> String -> List (String, String) -> Bool -> SemGraph -> List (String, Nat) -> List TrustReceipt -> VerifyOutcome
+run-source-comparison-cached left right is-jpl verify-mode just-word cache replay-only graph goals receipts =
+  run-source-comparison-mode False left right is-jpl verify-mode just-word cache replay-only graph goals receipts
+tv-memory-needs-object-realization: List TvMemoryEffect -> Bool
+tv-memory-needs-object-realization effects = case effects of
+  Nil -> False
+  Cons (TvBytesOrigin _ _ _) _ -> True
+  Cons (TvBytesBirth _ _ _ _ _ _ _) _ -> True
+  Cons (TvAtomicBirth _ _ _ _) _ -> True
+  Cons _ rest -> tv-memory-needs-object-realization rest
+run-source-comparison-mode: Bool -> TvMemory -> TvMemory -> Bool -> String -> String -> List (String, String) -> Bool -> SemGraph -> List (String, Nat) -> List TrustReceipt -> VerifyOutcome
+run-source-comparison-mode physical left right is-jpl verify-mode just-word cache replay-only graph goals receipts = case (left, right) of
+  (TvMemory _ first _, TvMemory _ second _) ->
+    let before = tv-memory-natural-steps first Nil in
+    let after = tv-memory-natural-steps second Nil in
+    let steps = before <> tv-natural-new-roots before after in
+    let objects = tv-memory-needs-object-realization first || tv-memory-needs-object-realization second in
+    let policy = if objects then SourcePhysicalCountermodel steps else case steps of
+          Nil -> BitvectorCountermodel
+          _ -> if physical then SourcePhysicalCountermodel steps else SourceNaturalCountermodel steps in
+    tv-source-resource-outcome right (run-obligations-cached-with-model policy is-jpl verify-mode just-word cache replay-only graph goals receipts)
+run-source-obligations-cached: TvMemory -> Bool -> String -> String -> List (String, String) -> Bool -> SemGraph -> List (String, Nat) -> List TrustReceipt -> VerifyOutcome
+run-source-obligations-cached memory is-jpl verify-mode just-word proof-cache replay-only g obs acc = case memory of
+  TvMemory _ effects _ -> let steps = tv-memory-natural-steps effects Nil in
+    let policy = if tv-memory-needs-object-realization effects then SourcePhysicalCountermodel steps else case steps of
+          Nil -> BitvectorCountermodel
+          _ -> SourceNaturalCountermodel steps in
+    tv-source-resource-outcome memory (run-obligations-cached-with-model policy is-jpl verify-mode just-word proof-cache replay-only g obs acc)
+tv-memory-runtime-mask: TvMemory -> SemGraph -> (Nat, TvMemory, SemGraph)
+tv-memory-runtime-mask memory graph = case memory of
+  TvMemory reads effects next -> case tv-memory-runtime-mask-in effects of
+    Some node -> (node, memory, graph)
+    None -> let (node, graph1) = g-var next (SBv 64) "source-runtime-isa-mask" graph in
+      (node, TvMemory reads (Cons (TvRuntimeIsa node) effects) (next + 1), graph1)
+tv-memory-runtime-mask-in: List TvMemoryEffect -> Option Nat
+tv-memory-runtime-mask-in effects = case effects of Nil -> None; Cons (TvRuntimeIsa node) _ -> Some node; Cons _ rest -> tv-memory-runtime-mask-in rest
+
+tv-memory-natural-steps: List TvMemoryEffect -> List (NaturalWitnessStep, Option (Nat, Nat)) -> List (NaturalWitnessStep, Option (Nat, Nat))
+tv-memory-natural-steps effects acc = case effects of Nil -> acc; Cons (TvNaturalStep step safety) rest -> tv-memory-natural-steps rest (Cons (step, safety) acc); Cons _ rest -> tv-memory-natural-steps rest acc
+tv-rich-call: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> Nat -> String -> List TvValue -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-rich-call cursor word-bits fuel datas defs reach name values mem g =
+  let base = strip-module-prefix name in
+  let dma = not (tv-source-is-context cursor) && tv-rich-is-dma name in
+  let load = if dma then tv-strip-prefix "raw-load-" base else None in
+  let store = if dma then tv-strip-prefix "raw-store-" base else None in
+  case (load, store, values) of
+    (Some suffix, _, Cons (TvScalar addr aty) Nil) -> case tv-scalar-suffix word-bits suffix of
+      Some (w, signed) ->
+        let (value, mem1, g1) = tv-memory-load addr (tv-byte-count w) mem g in
+        case tv-rich-widen value (SBv w) signed g1 of
+          Err reason -> Err reason
+          Ok (n, out, g2) -> Ok (TvScalar n out, mem1, g2)
+      None -> Err "Core TV unsupported DMA load width"
+    (_, Some suffix, Cons (TvScalar addr aty) (Cons (TvScalar value vty) Nil)) -> case tv-scalar-suffix word-bits suffix of
+      Some (w, _) -> case tv-coerce-bv value vty (SBv w) g of
+        Err reason -> Err reason
+        Ok (v, g1) ->
+          let (mem1, g2) = tv-memory-store reach addr v 0 (tv-byte-count w) mem g1 in
+          let (zero, g3) = g-bv 64 0 g2 in Ok (TvScalar zero (SBv 64), mem1, g3)
+      None -> Err "Core TV unsupported DMA store width"
+    other -> case tv-constructor-data name datas of
+      Some d -> case core-data-layout d of
+        ValueData _ sz al fields -> case tv-rich-construct-fields word-bits datas fields values g of
+          Err reason -> Err reason
+          Ok (flat, g1) -> Ok (TvPod (core-data-name d) sz al flat, mem, g1)
+        NicheData _ ctors -> case (tv-nullary name ctors, values) of
+          (Some sentinel, Nil) -> case parse-ir-u128 (int-to-string sentinel) of
+            Some (lo, hi) -> let (n, g1) = g-bv-pair 64 lo hi g in Ok (TvScalar n (SBv 64), mem, g1)
+            None -> Err "Core TV invalid enum representation"
+          other -> Ok (TvConstruct name values, mem, g)
+        other -> Ok (TvConstruct name values, mem, g)
+      None -> case (if tv-source-is-context cursor then tv-assert-exact-def name defs else tv-find-core-def (tv-display-name name) defs) of
+        Some def -> case def.clauses of
+          Nil -> if tv-source-is-context cursor then Err "Source primitive call lacks its original checked event" else tv-rich-scalar-call word-bits base values mem g
+          other -> if tv-source-is-context cursor && tv-source-has-self-call def then tv-source-loop-call cursor word-bits datas defs reach def values mem g
+            else if tv-source-is-context cursor && tv-source-recursive name cursor then Err "Source mutual recursion has no checked decreasing cutpoint"
+            else if not (tv-source-is-context cursor) && fuel == 0 then Err (string-concat "Core TV unfolding exhausted: " name)
+            else tv-rich-call-clauses (tv-source-call-cursor cursor def 0) word-bits (if tv-source-is-context cursor then fuel else saturating-sub fuel 1) datas defs reach name values 0 (def.clauses) mem g
+        None -> if tv-source-is-context cursor then Err (string-concat "Source call lacks its checked body/event: " name) else tv-rich-scalar-call word-bits base values mem g
+
+tv-rich-call-clauses: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> Nat -> String -> List TvValue -> Nat -> List CoreClause -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-rich-call-clauses cursor word-bits fuel datas defs reach name values clause-index clauses mem g = case clauses of
+  Nil -> Err (string-concat "Core TV function has no matching checked clause: " name)
+  Cons (CoreClause _ pats body) rest -> case tv-rich-patterns-cond word-bits datas pats values g of
+    Err reason -> Err reason
+    Ok (matches, g1) -> case graph-node matches g1 of
+      Some (NBoolConst False) -> tv-rich-call-clauses cursor word-bits fuel datas defs reach name values (clause-index + 1) rest mem g1
+      other -> case tv-rich-bind-params word-bits datas pats values Nil g1 of
+        Err reason -> Err reason
+        Ok (bound, g2) ->
+          let (active, g3) = g-and reach matches g2 in
+          case tv-rich-term (tv-source-clause clause-index cursor) word-bits fuel datas defs bound active body mem g3 of
+            Err reason -> Err reason
+            Ok (selected, mem1, g4) -> case graph-node matches g4 of
+              Some (NBoolConst True) -> Ok (selected, mem1, g4)
+              other ->
+                let (not-match, g5) = g-not matches g4 in
+                let (remaining, g6) = g-and reach not-match g5 in
+                case tv-rich-call-clauses cursor word-bits fuel datas defs remaining name values (clause-index + 1) rest mem1 g6 of
+                  Err reason -> Err reason
+                  Ok (fallback, mem2, g7) -> tv-rich-choice reach matches selected fallback mem2 g7
+
+tv-rich-apply-values: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> Nat -> TvValue -> List TvValue -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-rich-apply-values cursor word-bits fuel datas defs reach callable arguments mem g =
+  case tv-rich-argument-choices arguments of
+    (count, None) -> tv-rich-apply-direct-values cursor word-bits fuel datas defs reach callable count arguments mem g
+    (_, Some (condition, first, second)) ->
+      let (first-path, g1) = g-and reach condition g in
+      let (not-condition, g2) = g-not condition g1 in
+      let (second-path, g3) = g-and reach not-condition g2 in
+      case tv-rich-apply-values cursor word-bits fuel datas defs first-path callable first mem g3 of
+        Err reason -> Err reason
+        Ok (a, mem1, g4) -> case tv-rich-apply-values cursor word-bits fuel datas defs second-path callable second mem1 g4 of
+          Err reason -> Err reason
+          Ok (b, mem2, g5) -> tv-rich-choice reach condition a b mem2 g5
+
+tv-rich-apply-direct-values: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> Nat -> TvValue -> Nat -> List TvValue -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-rich-apply-direct-values cursor word-bits fuel datas defs reach callable argument-count arguments mem g = case arguments of
+  Nil -> Ok (callable, mem, g)
+  other -> case callable of
+    TvFunction name supplied ->
+      let actual = supplied <> arguments in
+      let actual-count = tv-value-count supplied + argument-count in
+      case tv-call-arity cursor name datas defs of
+        Some arity | actual-count < arity -> Ok (TvFunction name actual, mem, g)
+        Some arity | actual-count == arity -> tv-rich-call cursor word-bits fuel datas defs reach name actual mem g
+        Some arity ->
+          let (inputs, remaining) = tv-split-values arity actual in
+          case tv-rich-call cursor word-bits fuel datas defs reach name inputs mem g of
+            Err reason -> Err reason
+            Ok (result, mem1, g1) -> tv-rich-apply-values cursor word-bits fuel datas defs reach result remaining mem1 g1
+        None -> tv-rich-call cursor word-bits fuel datas defs reach name actual mem g
+    TvPrimitive primitive-cursor event supplied ->
+      let actual = supplied <> arguments in
+      let arity = tv-arrow-count (scheme-body (core-event-scheme event)) in
+      if tv-value-count actual < arity then Ok (TvPrimitive primitive-cursor event actual, mem, g)
+      else if tv-value-count actual == arity then tv-source-primitive primitive-cursor word-bits reach event actual mem g
+      else Err "Source primitive application exceeds its checked ABI"
+    TvClosure pattern body captured captured-source -> case arguments of
+      Cons first rest -> case tv-rich-bind word-bits datas pattern first captured g of
+        Err reason -> Err reason
+        Ok (bound, g1) -> case tv-rich-term captured-source word-bits fuel datas defs bound reach body mem g1 of
+          Err reason -> Err reason
+          Ok (result, mem1, g2) -> tv-rich-apply-values cursor word-bits fuel datas defs reach result rest mem1 g2
+      Nil -> Ok (callable, mem, g)
+    TvChoice condition first second ->
+      let (first-path, g1) = g-and reach condition g in
+      let (not-condition, g2) = g-not condition g1 in
+      let (second-path, g3) = g-and reach not-condition g2 in
+      case tv-rich-apply-values cursor word-bits fuel datas defs first-path first arguments mem g3 of
+        Err reason -> Err reason
+        Ok (a, mem1, g4) -> case tv-rich-apply-values cursor word-bits fuel datas defs second-path second arguments mem1 g4 of
+          Err reason -> Err reason
+          Ok (b, mem2, g5) -> tv-rich-choice reach condition a b mem2 g5
+    other -> Err "Core TV application of a non-callable value"
+
+tv-enum-domain: Nat -> List NicheCtor -> Nat -> SemGraph -> (Nat, SemGraph)
+tv-enum-domain value ctors acc g = case ctors of
+  Nil -> (acc, g)
+  Cons (NicheNullary _ sentinel) rest ->
+    let (lo, hi) = case parse-ir-u128 (int-to-string sentinel) of Some pair -> pair; None -> (0, 0) in
+    let (tag, g1) = g-bv-pair 64 lo hi g in
+    let (equal, g2) = g-bv-cmp "eq" 64 value tag g1 in
+    let (either, g3) = g-or acc equal g2 in tv-enum-domain value rest either g3
+  other -> (acc, g)
+
+tv-rich-abi-domain: List CoreData -> List CorePattern -> List String -> List (String, SemVal) -> Nat -> SemGraph -> Result String (Nat, SemGraph)
+tv-rich-abi-domain datas pats items binds acc g = case (pats, items) of
+  (Nil, Nil) -> Ok (acc, g)
+  (Cons pat rest, Cons item more) ->
+    let one = case tv-rich-pattern-type pat of
+          Some ty -> case tv-type-data ty datas of
+            Some d -> case core-data-layout d of
+              ValueData _ size align _ | size > 16 || align > 16 ->
+                case env-lookup (tv-call-value item) binds of
+                  None -> Err "Core TV missing indirect POD ABI address"
+                  Some address ->
+                    let (zero, g1) = g-bv 64 0 g in
+                    let (nonnull, g2) = if size == 0 then g-bool True g1 else g-bv-cmp "ne" 64 (sv-val address) zero g1 in
+                    let (mask, g3) = g-bv 64 (nat-u64 (saturating-sub align 1)) g2 in
+                    let (low, g4) = g-bv-bin "and" 64 (sv-val address) mask g3 in
+                    let (aligned, g5) = g-bv-cmp "eq" 64 low zero g4 in
+                    let (maximum, g6) = g-bv 64 18446744073709551615 g5 in
+                    let (extent, g7) = g-bv 64 (nat-u64 (saturating-sub size 1)) g6 in
+                    let (upper, g8) = g-bv-bin "sub" 64 maximum extent g7 in
+                    let (inside, g9) = g-bv-cmp "ule" 64 (sv-val address) upper g8 in
+                    let (valid0, g10) = g-and nonnull aligned g9 in
+                    let (valid, g11) = g-and valid0 inside g10 in
+                    Ok (g-and acc valid g11)
+              other -> Ok (acc, g)
+            None -> Ok (acc, g)
+          None -> Err "Core TV parameter has no ABI type" in
+    case one of
+      Err reason -> Err reason
+      Ok (next, g1) -> tv-rich-abi-domain datas rest more binds next g1
+  other -> Err "Core TV ABI domain parameter arity mismatch"
+
+tv-source-scalar-domain: Nat -> UType -> Nat -> SemGraph -> (Nat, SemGraph)
+tv-source-scalar-domain word-bits ty value g = case refinement-view ty of
+  URefine _ _ base _ -> tv-source-scalar-domain word-bits base value g
+  UCon name _ ->
+    let short = strip-module-prefix name in
+    if same short "Bool" then
+      let (zero, g1) = g-bv 64 0 g in
+      let (one, g2) = g-bv 64 1 g1 in
+      let (is-zero, g3) = g-bv-cmp "eq" 64 value zero g2 in
+      let (is-one, g4) = g-bv-cmp "eq" 64 value one g3 in g-or is-zero is-one g4
+    else case tv-word-ty-for word-bits ty of
+      Some (SBv storage, signed) ->
+        let width = tv-field-width word-bits ty in
+        let (canonical, g1) = if width < storage then (let (low, gx) = g-bv-extract (saturating-sub width 1) 0 value g in g-bv-cast (if signed then "sext" else "zext") width storage low gx) else (value, g) in
+        let (valid, g2) = g-bv-cmp "eq" storage value canonical g1 in
+        if same short "Char" then
+          let (limit, g3) = g-bv storage 1114111 g2 in
+          let (inside, g4) = g-bv-cmp "ule" storage value limit g3 in
+          let (first, g5) = g-bv storage 55296 g4 in
+          let (last, g6) = g-bv storage 57343 g5 in
+          let (below, g7) = g-bv-cmp "ult" storage value first g6 in
+          let (above, g8) = g-bv-cmp "ult" storage last value g7 in
+          let (outside, g9) = g-or below above g8 in
+          let (unicode, g10) = g-and inside outside g9 in g-and valid unicode g10
+        else (valid, g2)
+      other -> g-bool True g
+  other -> g-bool True g
+
+tv-rich-domain: Nat -> List CoreData -> List CorePattern -> List (Nat, TvValue) -> Nat -> SemGraph -> (Nat, SemGraph)
+tv-rich-domain word-bits datas pats env acc g = case pats of
+  Nil -> (acc, g)
+  Cons (CPVar _ ty id _) rest -> case tv-rich-local id env of
+    Some (TvBytes _ _ length) ->
+      let (maximum, g1) = g-bv 64 9223372036854775807 g in
+      let (finite, g2) = g-bv-cmp "ule" 64 length maximum g1 in
+      let (valid, g3) = g-and acc finite g2 in tv-rich-domain word-bits datas rest env valid g3
+    Some (TvScalar value _) ->
+      let domain = case tv-type-data ty datas of
+            Some d -> case core-data-layout d of
+              NicheData _ ctors ->
+                let (no, g1) = g-bool False g in tv-enum-domain value ctors no g1
+              other -> g-bool True g
+            None -> tv-source-scalar-domain word-bits ty value g in
+      let (valid, g1) = domain in
+      let (both, g2) = g-and acc valid g1 in tv-rich-domain word-bits datas rest env both g2
+    other -> tv-rich-domain word-bits datas rest env acc g
+  Cons _ rest -> tv-rich-domain word-bits datas rest env acc g
+
+tv-rich-case: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> TvValue -> CoreTerm -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-rich-case cursor word-bits fuel datas defs env reach value alts mem g = case value of
+  TvChoice condition first second ->
+    let (first-path, g1) = g-and reach condition g in
+    let (not-condition, g2) = g-not condition g1 in
+    let (second-path, g3) = g-and reach not-condition g2 in
+    case tv-rich-case cursor word-bits fuel datas defs env first-path first alts mem g3 of
+      Err reason -> Err reason
+      Ok (a, mem1, g4) -> case tv-rich-case cursor word-bits fuel datas defs env second-path second alts mem1 g4 of
+        Err reason -> Err reason
+        Ok (b, mem2, g5) -> tv-rich-choice reach condition a b mem2 g5
+  other -> tv-rich-case-alternatives cursor word-bits fuel datas defs env reach value alts mem g
+tv-rich-case-alternatives: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> TvValue -> CoreTerm -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-rich-case-alternatives cursor word-bits fuel datas defs env reach value alts mem g = case alts of
+  CAlternative _ pat body rest -> case tv-rich-pattern-cond word-bits datas pat value g of
+    Err reason -> Err reason
+    Ok (matches, g1) -> case graph-node matches g1 of
+      Some (NBoolConst False) -> tv-rich-case (tv-source-child 1 cursor) word-bits fuel datas defs env reach value rest mem g1
+      other -> case tv-rich-bind word-bits datas pat value env g1 of
+        Err reason -> Err reason
+        Ok (bound, g2) ->
+          let (active, g3) = g-and reach matches g2 in
+          case tv-rich-term (tv-source-child 0 cursor) word-bits fuel datas defs bound active body mem g3 of
+            Err reason -> Err reason
+            Ok (th, mem1, g4) -> case graph-node matches g4 of
+              Some (NBoolConst True) -> Ok (th, mem1, g4)
+              other ->
+                let (not-match, g5) = g-not matches g4 in
+                let (remaining, g6) = g-and reach not-match g5 in
+                let remaining-case = case rest of
+                      CAlternativesEnd _ -> if tv-rich-last-enum-pattern datas pat value then Ok (th, mem1, g6)
+                        else tv-rich-case (tv-source-child 1 cursor) word-bits fuel datas defs env remaining value rest mem1 g6
+                      other -> tv-rich-case (tv-source-child 1 cursor) word-bits fuel datas defs env remaining value rest mem1 g6 in
+                case remaining-case of
+                  Err reason -> Err reason
+                  Ok (el, mem2, g7) -> tv-rich-choice reach matches th el mem2 g7
+  CAlternativesEnd _ -> Err "Core TV non-exhaustive case (no default)"
+  other -> Err "Core TV malformed case alternatives"
+
+tv-rich-term: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> CoreTerm -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-rich-term cursor word-bits fuel datas defs env reach tm mem graph =
+  let (active, graph1) = tv-world-reach reach mem graph in
+  case tv-rich-term-active cursor word-bits fuel datas defs env active tm mem graph1 of
+    Err reason -> Err reason
+    Ok (value, after, final) ->
+      let observed = if not (tv-source-is-context cursor) then after else case after of TvMemory reads effects next -> TvMemory reads (Cons (TvSourceObservation cursor active value) effects) next in
+      Ok (value, observed, final)
+tv-rich-term-active: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> CoreTerm -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-rich-term-active cursor word-bits fuel datas defs env reach tm mem g = case tm of
+  CInt _ ty decimal | tv-source-natural-type ty -> tv-source-natural-literal decimal mem g
+  CProved _ _ _ inner -> tv-rich-term (tv-source-child 0 cursor) word-bits fuel datas defs env reach inner mem g
+  CRefine _ _ _ inner -> tv-rich-term (tv-source-child 0 cursor) word-bits fuel datas defs env reach inner mem g
+  CForget _ _ inner -> tv-rich-term (tv-source-child 0 cursor) word-bits fuel datas defs env reach inner mem g
+  CCast _ _ inner -> tv-rich-term (tv-source-child 0 cursor) word-bits fuel datas defs env reach inner mem g
+  CRequire _ _ inner -> tv-rich-term (tv-source-child 0 cursor) word-bits fuel datas defs env reach inner mem g
+  CDischarge _ _ _ _ inner -> tv-rich-term (tv-source-child 0 cursor) word-bits fuel datas defs env reach inner mem g
+  CPolyElim _ _ inner _ -> tv-rich-term (tv-source-child 0 cursor) word-bits fuel datas defs env reach inner mem g
+  CLambda _ _ pattern body -> Ok (TvClosure pattern body env (tv-source-child 0 cursor), mem, g)
+  CTuple _ _ fields -> case tv-rich-sequence (tv-source-child 0 cursor) word-bits fuel datas defs env reach fields mem g of
+    Err reason -> Err reason
+    Ok (values, mem1, g1) -> Ok (TvConstruct "#tuple" values, mem1, g1)
+  CLocal _ _ id name _ -> case tv-rich-local id env of
+    Some value -> Ok (value, mem, g)
+    None -> Err (string-concat "Core TV unbound rich local: " name)
+  CLet _ _ id _ _ rhs body -> case tv-rich-term (tv-source-child 0 cursor) word-bits fuel datas defs env reach rhs mem g of
+    Err reason -> Err reason
+    Ok (value, mem1, g1) -> tv-rich-term (tv-source-child 1 cursor) word-bits fuel datas defs (Cons (id, value) env) reach body mem1 g1
+  CIf _ _ cond th el -> case tv-rich-term (tv-source-child 0 cursor) word-bits fuel datas defs env reach cond mem g of
+    Err reason -> Err reason
+    Ok (TvScalar cv cty, mem1, g1) -> case tv-coerce-bv cv cty SBool g1 of
+      Err reason -> Err reason
+      Ok (cb, g2) ->
+        let (tr, g3) = g-and reach cb g2 in
+        let (not-cb, g4) = g-not cb g3 in
+        let (er, g5) = g-and reach not-cb g4 in
+        case graph-node cb g5 of
+          Some (NBoolConst True) -> tv-rich-term (tv-source-child 1 cursor) word-bits fuel datas defs env tr th mem1 g5
+          Some (NBoolConst False) -> tv-rich-term (tv-source-child 2 cursor) word-bits fuel datas defs env er el mem1 g5
+          other ->
+            case tv-rich-term (tv-source-child 1 cursor) word-bits fuel datas defs env tr th mem1 g5 of
+              Err reason -> Err reason
+              Ok (tv, mem2, g6) -> case tv-rich-term (tv-source-child 2 cursor) word-bits fuel datas defs env er el mem2 g6 of
+                Err reason -> Err reason
+                Ok (ev, mem3, g7) -> tv-rich-choice reach cb tv ev mem3 g7
+    other -> Err "Core TV POD condition"
+  CCase _ _ value alts -> case tv-rich-term (tv-source-child 0 cursor) word-bits fuel datas defs env reach value mem g of
+    Err reason -> Err reason
+    Ok (sv, mem1, g1) -> tv-rich-case (tv-source-child 1 cursor) word-bits fuel datas defs env reach sv alts mem1 g1
+  CUse _ ty name role _ -> case tv-source-event cursor of
+    Some event -> if tv-arrow-count (scheme-body (core-event-scheme event)) == 0 then tv-source-primitive cursor word-bits reach event Nil mem g else Ok (TvPrimitive cursor event Nil, mem, g)
+    None -> if (same role "foreign" || same role "intrinsic") && tv-source-is-context cursor then Err "Source primitive has no checked original event"
+      else tv-rich-use cursor word-bits fuel datas defs reach ty name mem g
+  CApply _ _ _ _ -> tv-rich-application cursor word-bits fuel datas defs env reach tm mem g
+  CApplyEff _ _ _ _ _ -> tv-rich-application cursor word-bits fuel datas defs env reach tm mem g
+  CPrimitive _ _ op spine -> case tv-rich-sequence (tv-source-child 0 cursor) word-bits fuel datas defs env reach spine mem g of
+    Err reason -> Err reason
+    Ok (values, mem1, g1) -> if same op "NatAdd" || same op "NatMul" || same op "NatCmp" then tv-source-total-operation op reach values mem1 g1
+      else case (tv-prim-args-list spine, tv-rich-scalars values) of
+        (Cons a (Cons b Nil), Ok (Cons av (Cons bv Nil))) ->
+          case tv-lower-core-binop word-bits (core-type a) op av bv g1 of
+            Err reason -> Err reason
+            Ok (n, ty, g2) -> Ok (TvScalar n ty, mem1, g2)
+        other -> Err (string-concat "Core TV unsupported rich primitive: " op)
+  other -> case tv-lower-core-term word-bits Nil tm g of
+    Err reason -> Err reason
+    Ok (n, ty, g1) -> Ok (TvScalar n ty, mem, g1)
+
+tv-rich-use: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> Nat -> UType -> String -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-rich-use cursor word-bits fuel datas defs reach ty name mem g =
+  let short = strip-module-prefix name in
+  let boolean = case refinement-view ty of UCon "Bool" _ -> True; other -> False in
+  if (same short "True" || same short "False") && boolean then
+    let (n, g1) = g-bv 64 (if same short "True" then 1 else 0) g in Ok (TvScalar n (SBv 64), mem, g1)
+  else case refinement-view ty of
+    UFun _ _ -> Ok (TvFunction name Nil, mem, g)
+    UFunEff _ _ _ -> Ok (TvFunction name Nil, mem, g)
+    UPi _ _ _ _ _ -> Ok (TvFunction name Nil, mem, g)
+    other -> tv-rich-call cursor word-bits fuel datas defs reach name Nil mem g
+
+tv-rich-application: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> CoreTerm -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
+tv-rich-application cursor word-bits fuel datas defs env reach tm mem g =
+  let (head-cursor, head, arguments) = tv-source-spine cursor tm Nil in
+  case head of
+    CMethod _ _ _ _ _ _ _ -> case tv-source-method head-cursor head of
+      Err reason -> Err reason
+      Ok selected -> case tv-rich-located-args word-bits fuel datas defs env reach arguments mem g of
+        Err reason -> Err reason
+        Ok (values, memory1, graph1) -> tv-source-total-call word-bits reach selected values memory1 graph1
+    other -> case tv-rich-term head-cursor word-bits fuel datas defs env reach head mem g of
+      Err reason -> Err reason
+      Ok (callable, mem1, g1) -> case tv-rich-located-args word-bits fuel datas defs env reach arguments mem1 g1 of
+        Err reason -> Err reason
+        Ok (values, mem2, g2) -> case tv-source-event cursor of
+          Some event | tv-value-count values == tv-arrow-count (scheme-body (core-event-scheme event)) -> tv-source-primitive cursor word-bits reach event values mem2 g2
+          other -> tv-rich-apply-values cursor word-bits fuel datas defs reach callable values mem2 g2
+
+tv-rich-param-bytes: String -> Nat -> Nat -> Nat -> TvStack -> SemGraph -> Result String (TvStack, Nat, SemGraph)
+tv-rich-param-bytes name off size idx stack g =
+  if off >= size then Ok (stack, idx, g)
+  else
+    let (byte, g1) = g-var idx (SBv 8) "tv-pod-byte" g in
+    let (clean, g2) = g-bool False g1 in
+    let next = case stack of TvStack layouts ptrs cells -> TvStack layouts ptrs (Cons (name, off, MkSemVal byte clean (SBv 8)) cells) in
+    tv-rich-param-bytes name (off + 1) size (idx + 1) next g2
+
+-- Indirect POD arguments are caller memory, not fresh disjoint allocas.
+-- Relating their initial bytes to the shared address function also catches
+-- DMA writes which alias a later LLVM projection of a by-value argument.
+tv-rich-seed-bytes: Nat -> String -> List (String, Nat, SemVal) -> TvMemory -> SemGraph -> (TvMemory, SemGraph)
+tv-rich-seed-bytes addr base cells mem g = case cells of
+  Nil -> (mem, g)
+  Cons (name, off, byte) rest ->
+    if same name base then
+      let (at, g1) = tv-memory-address addr off g in
+      let next = case mem of TvMemory reads writes idx -> TvMemory (Cons (at, sv-val byte) reads) writes idx in
+      tv-rich-seed-bytes addr base rest next g1
+    else tv-rich-seed-bytes addr base rest mem g
+
+tv-rich-external-memory: List (String, SemVal) -> List (String, String, Nat) -> List (String, Nat, SemVal) -> TvMemory -> SemGraph -> Result String (TvMemory, SemGraph)
+tv-rich-external-memory binds ptrs cells mem g = case ptrs of
+  Nil -> Ok (mem, g)
+  Cons (tag, base, _) rest -> case tv-strip-prefix "%tv.external:" tag of
+    None -> tv-rich-external-memory binds rest cells mem g
+    Some reg -> case env-lookup reg binds of
+      None -> Err "Core TV missing indirect POD address"
+      Some addr ->
+        let (mem1, g1) = tv-rich-seed-bytes (sv-val addr) base cells mem g in
+        tv-rich-external-memory binds rest cells mem1 g1
+
+tv-rich-fields-from-stack: Nat -> List CoreData -> Nat -> String -> List ValueField -> TvStack -> SemGraph -> Result String (List (Nat, Nat, Nat), SemGraph)
+tv-rich-fields-from-stack word-bits datas off base fields stack g = case fields of
+  Nil -> Ok (Nil, g)
+  Cons field rest ->
+    let at = off + field.vf-offset in
+    let one = case tv-type-data (field.vf-type) datas of
+          Some d -> case core-data-layout d of
+            ValueData _ _ _ nested -> tv-rich-fields-from-stack word-bits datas at base nested stack g
+            other -> Err "Core TV unsupported POD nested layout"
+          None ->
+            let width = tv-field-width word-bits (field.vf-type) in
+            case tv-stack-load base at (tv-byte-count width) stack g of
+              Err reason -> Err reason
+              Ok (value, g1) -> Ok ([(at, width, sv-val value)], g1) in
+    case one of
+      Err reason -> Err reason
+      Ok (flat, g1) -> case tv-rich-fields-from-stack word-bits datas off base rest stack g1 of
+        Err reason -> Err reason
+        Ok (more, g2) -> Ok (flat <> more, g2)
+
+tv-rich-word-from-stack: String -> Nat -> Nat -> TvStack -> SemGraph -> Result String (SemVal, SemGraph)
+tv-rich-word-from-stack base off count stack g =
+  if count == 0 then
+    let (zero, g1) = g-bv 64 0 g in
+    let (clean, g2) = g-bool False g1 in Ok (MkSemVal zero clean (SBv 64), g2)
+  else case tv-stack-load base off count stack g of
+    Err reason -> Err reason
+    Ok (value, g1) -> case tv-coerce-bv (sv-val value) (sv-type value) (SBv 64) g1 of
+      Err reason -> Err reason
+      Ok (n, g2) -> Ok (MkSemVal n (sv-poison value) (SBv 64), g2)
+
+tv-rich-pattern-type: CorePattern -> Option UType
+tv-rich-pattern-type pat = case pat of
+  CPVar _ ty _ _ -> Some ty
+  CPWild _ ty -> Some ty
+  CPAs _ ty _ _ _ -> Some ty
+  CPConstructor _ ty _ _ _ _ -> Some ty
+  CPInt _ ty _ -> Some ty
+  CPProof _ ty _ _ -> Some ty
+  CPErasedValue _ ty _ _ -> Some ty
+  other -> None
+
+tv-rich-param: Nat -> List CoreData -> CorePattern -> String -> Nat -> TvStack -> SemGraph -> Result String (TvValue, Option SemVal, TvStack, Nat, SemGraph)
+tv-rich-param word-bits datas pat item idx stack g = case tv-rich-pattern-type pat of
+  None -> Err "Core TV parameter pattern has no runtime type"
+  Some ty -> tv-rich-param-for-type word-bits datas pat ty item idx stack g
+
+tv-rich-param-for-type: Nat -> List CoreData -> CorePattern -> UType -> String -> Nat -> TvStack -> SemGraph -> Result String (TvValue, Option SemVal, TvStack, Nat, SemGraph)
+tv-rich-param-for-type word-bits datas pat ty item idx stack g =
+  if tv-source-natural-type ty || tv-source-bytes-type ty then
+    if not (string-starts-with "i64 " item) then Err "Source mathematical object parameter has no actual opaque-word ABI" else
+      let (raw, graph1) = g-var idx (SBv 64) item g in
+      let (identity, graph2) = (raw, graph1) in
+      let (clean, graph3) = g-bool False graph2 in
+      if tv-source-natural-type ty then
+        let (low, graph4) = g-var (idx + 1) (SBv 64) (string-concat item ".natural-low") graph3 in
+        let (big, graph5) = g-var (idx + 2) SBool (string-concat item ".natural-beyond-word") graph4 in
+        Ok (TvNatural low big identity, Some (MkSemVal identity clean (SBv 64)), stack, idx + 3, graph5)
+      else
+        let (base, graph4) = g-var (idx + 1) (SBv 64) (string-concat item ".bytes-base") graph3 in
+        let (length, graph5) = g-var (idx + 2) (SBv 64) (string-concat item ".bytes-length") graph4 in
+        Ok (TvBytes identity base length, Some (MkSemVal identity clean (SBv 64)), stack, idx + 3, graph5)
+  else
+    let name = case last-nonempty (string-words item) of Some n -> n; None -> "" in
+    case tv-type-data ty datas of
+      Some d -> case core-data-layout d of
+        ValueData _ sz al fields ->
+          let base = string-concat "%tv.param." (nat-to-string idx) in
+          let allocated = tv-stack-allocate base (MkTvSlotLayout sz None Nil) stack in
+          case tv-rich-param-bytes base 0 sz idx allocated g of
+            Err reason -> Err reason
+            Ok (initialized, next, g1) ->
+              case tv-rich-fields-from-stack word-bits datas 0 base fields initialized g1 of
+                Err reason -> Err reason
+                Ok (flat, g2) ->
+                  let value = TvPod (core-data-name d) sz al flat in
+                  if sz > 16 || al > 16 then
+                    if not (string-starts-with "ptr " item) then Err "Core TV indirect POD parameter ABI mismatch"
+                    else
+                      let (addr, g3) = g-var next (SBv 64) item g2 in
+                      let (clean, g4) = g-bool False g3 in
+                      let marked = tv-stack-add-pointer (string-concat "%tv.external:" name) base 0 initialized in
+                      Ok (value, Some (MkSemVal addr clean (SBv 64)), marked, next + 1, g4)
+                  else case tv-rich-word-from-stack base 0 (if sz > 8 then 8 else sz) initialized g2 of
+                    Err reason -> Err reason
+                    Ok (lo, g3) ->
+                      if sz <= 8 then Ok (value, Some lo, initialized, next, g3)
+                      else case tv-rich-word-from-stack base 8 (saturating-sub sz 8) initialized g3 of
+                        Err reason -> Err reason
+                        Ok (hi, g4) -> Ok (value, Some (MkSemPair lo hi), initialized, next, g4)
+        NicheData _ ctors ->
+          if tv-only-nullaries ctors then tv-rich-scalar-param word-bits pat item idx stack g
+          else Err "Core TV parameter has an unsupported payload niche"
+        other -> Err "Core TV parameter has unsupported runtime data layout"
+      None -> tv-rich-scalar-param word-bits pat item idx stack g
+
+tv-rich-scalar-param: Nat -> CorePattern -> String -> Nat -> TvStack -> SemGraph -> Result String (TvValue, Option SemVal, TvStack, Nat, SemGraph)
+tv-rich-scalar-param word-bits pat item idx stack g =
+  let token = case string-words item of Cons t _ -> t; Nil -> "" in
+  case parse-llvm-type token of
+    Some (SBv width) ->
+      let (raw, g1) = g-var idx (SBv width) item g in
+      let (clean, g2) = g-bool False g1 in
+      let core-ty = if width == 128 then SBv 128 else SBv 64 in
+      case tv-coerce-bv raw (SBv width) core-ty g2 of
+        Err reason -> Err reason
+        Ok (n, g3) -> Ok (TvScalar n core-ty, Some (MkSemVal raw clean (SBv width)), stack, idx + 1, g3)
+    other -> Err "Core TV unsupported scalar parameter ABI"
+
+tv-rich-initial-objects: List (Nat, TvValue) -> TvMemory -> TvMemory
+tv-rich-initial-objects env memory = case env of
+  Nil -> memory
+  Cons (slot, value) rest -> case memory of
+    TvMemory reads effects next ->
+      let updated = case value of
+            TvNatural low big identity -> TvMemory reads (Cons (TvNaturalStep (NaturalRoot identity slot low big) None) (Cons (TvNaturalOrigin True identity low big) effects)) next
+            TvBytes identity base length -> TvMemory reads (Cons (TvBytesOrigin identity base length) effects) next
+            other -> memory in tv-rich-initial-objects rest updated
+tv-rich-init: Nat -> List CoreData -> List CorePattern -> List String -> Nat -> List (Nat, TvValue) -> List (String, SemVal) -> TvStack -> SemGraph -> Result String (List (Nat, TvValue), List (String, SemVal), TvStack, TvMemory, SemGraph)
+tv-rich-init word-bits datas pats items idx env binds stack g = case (pats, items) of
+  (Nil, Nil) -> case stack of
+    TvStack _ ptrs cells -> case tv-rich-external-memory binds ptrs cells (TvMemory Nil Nil idx) g of
+      Err reason -> Err reason
+      Ok (mem, g1) -> Ok (env, binds, stack, tv-rich-initial-objects env mem, g1)
+  (Cons pat rest, Cons item more) ->
+    case tv-rich-param word-bits datas pat item idx stack g of
+      Err reason -> Err reason
+      Ok (value, binding, stack1, next, g1) -> case tv-rich-bind word-bits datas pat value env g1 of
+        Err reason -> Err reason
+        Ok (env1, g2) ->
+          let name = case last-nonempty (string-words item) of Some n -> n; None -> "" in
+          let binds1 = case binding of Some sv -> Cons (name, sv) binds; None -> binds in
+          tv-rich-init word-bits datas rest more next env1 binds1 stack1 g2
+  other -> Err "Core TV parameter/header arity mismatch"
+
+tv-rich-equality-fields: List (Nat, Nat, Nat) -> List (Nat, Nat, Nat) -> Nat -> SemGraph -> Result String (Nat, SemGraph)
+tv-rich-equality-fields core llvm acc g = case (core, llvm) of
+  (Nil, Nil) -> Ok (acc, g)
+  (Cons (co, cw, cv) cr, Cons (lo, lw, lv) lr) | co == lo && cw == lw ->
+    let (equal, g1) = g-bv-cmp "eq" cw cv lv g in
+    let (both, g2) = g-and acc equal g1 in tv-rich-equality-fields cr lr both g2
+  other -> Err "Core TV return POD layout mismatch"
+
+tv-natural-producing-step: Nat -> List TvMemoryEffect -> Option NaturalWitnessStep
+tv-natural-producing-step identity effects = case effects of
+  Nil -> None
+  Cons (TvNaturalStep step _) rest ->
+    let actual = case step of
+          NaturalRoot result _ _ _ -> Some result
+          NaturalLiteral result _ _ _ -> Some result
+          NaturalAdd _ result _ _ _ _ -> Some result
+          NaturalSub _ result _ _ _ _ -> Some result
+          NaturalMul _ result _ _ _ _ -> Some result
+          NaturalFromI64 _ result _ _ _ -> Some result
+          NaturalFromUnsignedWord _ result _ _ _ -> Some result
+          NaturalChoice _ _ result _ _ _ _ -> Some result
+          other -> None in
+    if (case actual of Some result -> result == identity; None -> False) then Some step else tv-natural-producing-step identity rest
+  Cons _ rest -> tv-natural-producing-step identity rest
+
+-- Structural equality of actual mathematical producer traces is exact even
+-- beyond 64 bits. Equal residues/big flags alone are never such a proof.
+tv-natural-same-meaning: Nat -> Nat -> List TvMemoryEffect -> Nat -> List TvMemoryEffect -> Bool
+tv-natural-same-meaning fuel first left second right =
+  if first == second then True else if fuel == 0 then False else
+  let less = saturating-sub fuel 1 in
+  case (tv-natural-producing-step first left, tv-natural-producing-step second right) of
+    (Some (NaturalLiteral _ a _ _), Some (NaturalLiteral _ b _ _)) -> a == b
+    (Some (NaturalFromI64 _ _ _ _ a), Some (NaturalFromI64 _ _ _ _ b)) -> a == b
+    (Some (NaturalFromUnsignedWord _ _ _ _ a), Some (NaturalFromUnsignedWord _ _ _ _ b)) -> a == b
+    (Some (NaturalAdd _ _ _ _ a b), Some (NaturalAdd _ _ _ _ c d)) ->
+      tv-natural-same-meaning less a left c right && tv-natural-same-meaning less b left d right
+    (Some (NaturalSub _ _ _ _ a b), Some (NaturalSub _ _ _ _ c d)) ->
+      tv-natural-same-meaning less a left c right && tv-natural-same-meaning less b left d right
+    (Some (NaturalMul _ _ _ _ a b), Some (NaturalMul _ _ _ _ c d)) ->
+      tv-natural-same-meaning less a left c right && tv-natural-same-meaning less b left d right
+    (Some (NaturalChoice _ condition _ _ _ a b), Some (NaturalChoice _ other _ _ _ c d)) ->
+      condition == other && tv-natural-same-meaning less a left c right && tv-natural-same-meaning less b left d right
+    other -> False
+
+tv-assert-integer: Int -> Json
+tv-assert-integer value = JStr (int-to-string value)
+
+tv-assert-constructor-document: CoreConstructor -> Json
+tv-assert-constructor-document ctor = case ctor of
+  CoreConstructor sp name scheme ->
+    -- Only the actual signature is transported here; this is not a proof body.
+    dense-definition-document (CoreDefinition sp name scheme Nil Nil Nil Nil)
+
+tv-assert-quant-document: Quant -> Json
+tv-assert-quant-document q = tv-assert-node "parameter"
+  [tv-assert-natural q.id, JStr q.name, kind-tree q.kind, JBool q.only]
+
+tv-assert-slot-document: RecordSlot -> Json
+tv-assert-slot-document slot = case slot of
+  OrdinarySlot name ty -> tv-assert-node "ordinary" [JStr name, carrier-tree ty]
+  ProductSlot name ty ctor actuals fields -> tv-assert-node "product"
+    [JStr name, carrier-tree ty, tv-assert-constructor-document ctor,
+     tv-assert-docs carrier-tree actuals, tv-assert-docs carrier-tree fields]
+
+tv-assert-field-document: ValueField -> Json
+tv-assert-field-document field = case field of
+  ValueField name off size align ty -> tv-assert-node "value-field"
+    [JStr name, tv-assert-natural off, tv-assert-natural size, tv-assert-natural align, carrier-tree ty]
+
+tv-assert-c-field-document: (String, Nat, Nat, Nat) -> Json
+tv-assert-c-field-document field = case field of
+  (name, off, size, align) -> tv-assert-node "c-field"
+    [JStr name, tv-assert-natural off, tv-assert-natural size, tv-assert-natural align]
+
+tv-assert-packed-document: PackedField -> Json
+tv-assert-packed-document field = case field of
+  PackedField shift bits signed bias -> tv-assert-node "packed-field"
+    [tv-assert-natural shift, tv-assert-natural bits, JBool signed, tv-assert-integer bias]
+
+tv-assert-niche-document: NicheCtor -> Json
+tv-assert-niche-document ctor = case ctor of
+  NicheNullary name sentinel -> tv-assert-node "nullary" [JStr name, tv-assert-integer sentinel]
+  NichePayload name multi unsigned lo hi excluded -> tv-assert-node "payload"
+    [JStr name, JBool multi, JBool unsigned, tv-assert-integer lo, tv-assert-integer hi,
+     tv-assert-docs tv-assert-integer excluded]
+  NichePtr name tag nonnull -> tv-assert-node "pointer" [JStr name, tv-assert-integer tag, JBool nonnull]
+  NicheShifted name mask tag shift signed bias -> tv-assert-node "shifted"
+    [JStr name, tv-assert-integer mask, tv-assert-integer tag, tv-assert-natural shift,
+     JBool signed, tv-assert-integer bias]
+  NicheNanF64 name -> tv-assert-node "nan-f64" [JStr name]
+  NichePacked name mask tag fields -> tv-assert-node "packed"
+    [JStr name, tv-assert-integer mask, tv-assert-integer tag, tv-assert-docs tv-assert-packed-document fields]
+
+tv-assert-layout-document: DataLayout -> Json
+tv-assert-layout-document layout = case layout of
+  UniformData -> tv-assert-node "uniform" Nil
+  TransparentData name size align -> tv-assert-node "transparent"
+    [JStr name, tv-assert-natural size, tv-assert-natural align]
+  UnboxedData name word size align -> tv-assert-node "unboxed"
+    [JStr name, tv-assert-natural word, tv-assert-natural size, tv-assert-natural align]
+  UnpackedRecord slots -> tv-assert-node "unpacked" [tv-assert-docs tv-assert-slot-document slots]
+  ValueData repr size align fields -> tv-assert-node "value"
+    [JStr repr, tv-assert-natural size, tv-assert-natural align, tv-assert-docs tv-assert-field-document fields]
+  CStructData repr size align fields -> tv-assert-node "c"
+    [JStr repr, tv-assert-natural size, tv-assert-natural align, tv-assert-docs tv-assert-c-field-document fields]
+  NicheData word ctors -> tv-assert-node "niche"
+    [tv-assert-natural word, tv-assert-docs tv-assert-niche-document ctors]
+  PolyNicheData required ctors -> tv-assert-node "poly-niche"
+    [tv-assert-docs tv-assert-natural required, tv-assert-docs tv-assert-niche-document ctors]
+
+tv-assert-data-document: CoreData -> Json
+tv-assert-data-document d = tv-assert-node "data"
+  [JStr (core-data-name d), kind-tree (core-data-kind d),
+   tv-assert-docs tv-assert-quant-document (core-data-params d),
+   tv-assert-docs tv-assert-constructor-document (core-data-constructors d),
+   tv-assert-layout-document (core-data-layout d)]
+
+tv-assert-refs: CoreTerm -> Result String (List String)
+tv-assert-refs term = case term of
+  CMethod _ _ _ _ _ _ _ -> Err "Core assertion needs the actual resolved instance body, not a scalar method-name assumption"
+  CUse _ _ name role _ ->
+    if same role "constructor" then Ok Nil else Ok [name]
+  other -> tv-assert-refs-list (runtime-term-children term)
+
+tv-assert-refs-list: List CoreTerm -> Result String (List String)
+tv-assert-refs-list terms = case terms of
+  Nil -> Ok Nil
+  Cons term rest -> case tv-assert-refs term of
+    Err reason -> Err reason
+    Ok names -> case tv-assert-refs-list rest of
+      Err reason -> Err reason
+      Ok more -> Ok (names <> more)
+
+tv-assert-clause-refs: List CoreClause -> Result String (List String)
+tv-assert-clause-refs clauses = case clauses of
+  Nil -> Ok Nil
+  Cons (CoreClause _ _ body) rest -> case tv-assert-refs body of
+    Err reason -> Err reason
+    Ok names -> case tv-assert-clause-refs rest of
+      Err reason -> Err reason
+      Ok more -> Ok (names <> more)
+
+tv-assert-entry: String -> List CoreDefinition -> Option CoreDefinition -> Result String CoreDefinition
+tv-assert-entry name defs found = case defs of
+  Nil -> case found of Some d -> Ok d; None -> Err "Core assertion entry is absent"
+  Cons d rest ->
+    if same d.name name || same (tv-display-name d.name) name then case found of
+      None -> tv-assert-entry name rest (Some d)
+      Some _ -> Err "Core assertion entry has ambiguous defining identities"
+    else tv-assert-entry name rest found
+
+tv-assert-closure: List String -> List CoreDefinition -> HashMap String Bool -> List Json -> Result String (List Json)
+tv-assert-closure pending defs seen docs = case pending of
+  Nil -> Ok (reverse docs)
+  Cons name rest -> case hash-map-lookup name seen of
+    Some _ -> tv-assert-closure rest defs seen docs
+    None ->
+      let visited = hash-map-insert name True seen in
+      case tv-assert-exact-def name defs of
+        Some d -> case tv-assert-clause-refs d.clauses of
+          Err reason -> Err reason
+          Ok refs ->
+            let builtin = case scalar-intrinsic name of Some _ -> True; None -> False in
+            let missing = case d.clauses of
+                  Nil -> not (tv-rich-is-dma name || builtin)
+                  other -> False in
+            if missing then Err (string-concat "Core assertion requires the selected primitive/foreign binding context: " name)
+            else tv-assert-closure (refs <> rest) defs visited (Cons (dense-definition-document d) docs)
+        None ->
+          let builtin = case scalar-intrinsic name of Some _ -> True; None -> False in
+          if tv-rich-is-dma name || builtin then
+            tv-assert-closure rest defs visited (Cons (tv-assert-node "semantic-bridge" [JStr name]) docs)
+          else Err (string-concat "Core assertion lacks an actual checked callee body: " name)
+
+tv-assert-parameter-items: Nat -> List CoreData -> List CorePattern -> Nat -> Result String (List String)
+tv-assert-parameter-items word-bits datas pats index = case pats of
+  Nil -> Ok Nil
+  Cons pat rest -> case tv-rich-pattern-type pat of
+    None -> Err "Core assertion parameter lacks a checked type"
+    Some ty ->
+      let shape = if tv-source-natural-type ty || tv-source-bytes-type ty then Ok "i64" else case tv-type-data ty datas of
+            Some d -> case core-data-layout d of
+              ValueData _ size align _ ->
+                Ok (if size > 16 || align > 16 then "ptr" else if size > 8 then "{ i64, i64 }" else "i64")
+              NicheData _ ctors -> if tv-only-nullaries ctors then Ok "i64" else Err "Core assertion payload enum is unsupported"
+              other -> Err "Core assertion object input requires a checked carrier authority"
+            None -> case tv-word-ty-for word-bits ty of
+              Some (SBv width, _) -> Ok (string-concat "i" (nat-to-string width))
+              other -> Err "Core assertion non-scalar input requires a checked carrier authority" in
+      case shape of
+        Err reason -> Err reason
+        Ok abi -> case tv-assert-parameter-items word-bits datas rest (index + 1) of
+          Err reason -> Err reason
+          Ok more -> Ok (Cons (string-concat-all [abi, " %", nat-to-string index]) more)
+
+tv-verify-core-assertion: TvSourceCursor -> Nat -> List CoreData -> List CoreDefinition -> String -> List (String, String) -> Bool -> VerifyOutcome
+tv-verify-core-assertion cursor word-bits datas defs name cache replay-only =
+  if word-bits /= 32 && word-bits /= 64 then OutcomeOpen "unsupported Core assertion word size"
+  else case tv-assert-entry name defs None of
+    Err reason -> OutcomeOpen reason
+    Ok d -> case (d.clauses, tv-source-assert-documents cursor d defs) of
+      (_, Err reason) -> OutcomeOpen reason
+      (Cons (CoreClause _ pats body) Nil, Ok documents) ->
+        case tv-assert-parameter-items word-bits datas pats 0 of
+          Err reason -> OutcomeOpen reason
+          Ok items -> case tv-rich-init word-bits datas pats items 0 Nil Nil (TvStack Nil Nil Nil) empty-sem-graph of
+            Err reason -> OutcomeOpen reason
+            Ok (env, binds, _, memory, g0) ->
+              let (active, g1) = g-bool True g0 in
+              let (domain0, g2) = tv-rich-domain word-bits datas pats env active g1 in
+              case tv-rich-abi-domain datas pats items binds domain0 g2 of
+                Err reason -> OutcomeOpen reason
+                Ok (domain, g3) -> case tv-rich-term (tv-source-entry-cursor cursor d) word-bits 32 datas defs env active body (tv-memory-with-source cursor memory) g3 of
+                  Err reason -> OutcomeOpen reason
+                  Ok (TvScalar value ty, poststate, g4) ->
+                    let tested = case ty of
+                          SBool -> Ok (value, g4)
+                          SBv width ->
+                            let (one, g5) = g-bv width 1 g4 in Ok (g-bv-cmp "eq" width value one g5)
+                          other -> Err "Core assertion result must be Bool or a scalar one/zero claim" in
+                    case tested of
+                      Err reason -> OutcomeOpen reason
+                      Ok (truth, g5) -> case poststate of
+                        TvMemory reads _ _ ->
+                          let (laws, g6) = tv-memory-world-laws poststate active g5 in
+                          let (assumptions, g7) = g-and domain laws g6 in
+                          let (safe, gs) = tv-memory-safe poststate g7 in
+                          let (claim, gc) = g-and safe truth gs in
+                          let (goal, g8) = g-implies assumptions claim gc in
+                          let authority = sha256-hex (canonical-bytes (tv-assert-node "checked-core-memory-assert@1"
+                                [JStr d.name, tv-assert-natural word-bits, JNum runtime-abi-int,
+                                 tv-assert-docs (\doc -> doc) documents,
+                                 tv-assert-docs tv-assert-data-document datas])) in
+                          let subject = string-concat "checked-core-memory-assert@1:" authority in
+                          case run-source-obligations-cached poststate True "strict" "verify" cache replay-only g8 [(subject, goal)] Nil of
+                            OutcomeVerified Nil -> OutcomeOpen "Core assertion produced no checked receipt"
+                            OutcomeVerified receipts -> OutcomeVerified (tv-source-assert-receipts cursor authority receipts)
+                            other -> other
+                  Ok _ -> OutcomeOpen "Core assertion result is not scalar"
+      other -> OutcomeOpen "Core assertion needs one actual checked clause"
+
+-- Isolated vector adapter. This seals only a universally quantified
+-- conditional byte-projection lemma. It owns no heap, UF, allocation, borrow,
+-- or chronological memory-patch constructor. Root must separately establish
+-- the caller's live span and instantiate the byte with its SAME TvMemory read.

@@ -1,0 +1,60 @@
+-- A pointer-sized literal is checked at the width of the selected target.
+import cinch/core/syntax (CAlternative, CInt, CLambda, CPAs, CPConstructor, CPField, CPInt, CPTuple, CorePattern, CoreTerm, term-children)
+import cinch/core/ops (CoreClause, CoreDefinition)
+import cinch/core/total (valid-integer-literal)
+import cinch/type/syntax (KType, UCon, UType)
+import cinch/instance
+import cinch/elaboration (Elaboration, elaboration-core, elaboration-instances)
+import cinch/report (Diagnostic)
+import text/lex (Span)
+import algebra/semigroup
+
+export target-literal-errors
+
+target-literal-errors: Nat -> Elaboration -> List Diagnostic
+target-literal-errors width checked = if width /= 32 then [] else
+  definition-errors (elaboration-core checked) <> instance-errors (elaboration-instances checked)
+
+instance-errors: List CoreInstance -> List Diagnostic
+instance-errors instances = case instances of
+  [] -> []
+  dictionary : rest -> definition-errors (map (\r -> (r: CoreDictionaryField).field-definition) (dictionary.fields)) <> instance-errors rest
+
+definition-errors: List CoreDefinition -> List Diagnostic
+definition-errors definitions = case definitions of
+  [] -> []
+  d : rest -> clause-errors (d.clauses) <> definition-errors rest
+
+clause-errors: List CoreClause -> List Diagnostic
+clause-errors clauses = case clauses of
+  [] -> []
+  (CoreClause at patterns body) : rest -> patterns-errors patterns <> literal-errors body <> clause-errors rest
+
+patterns-errors: List CorePattern -> List Diagnostic
+patterns-errors ps = case ps of [] -> []; first : rest -> pattern-errors first <> patterns-errors rest
+pattern-errors: CorePattern -> List Diagnostic
+pattern-errors p = case p of
+  CPInt sp ty text -> word-errors sp ty text
+  CPConstructor sp ty name actuals constructor fields -> pattern-errors fields
+  CPTuple sp ty fields -> pattern-errors fields
+  CPField sp first rest -> pattern-errors first <> pattern-errors rest
+  CPAs sp ty id label inner -> pattern-errors inner
+  other -> []
+
+terms-errors: List CoreTerm -> List Diagnostic
+terms-errors terms = case terms of [] -> []; first : rest -> literal-errors first <> terms-errors rest
+literal-errors: CoreTerm -> List Diagnostic
+literal-errors term = case term of
+  CInt sp ty text -> word-errors sp ty text
+  CLambda sp ty p body -> pattern-errors p <> literal-errors body
+  CAlternative sp p body rest -> pattern-errors p <> literal-errors body <> literal-errors rest
+  other -> terms-errors (term-children term)
+
+word-errors: Span -> UType -> String -> List Diagnostic
+word-errors sp ty text = case ty of
+  UCon name KType -> if name == "Usize" then narrow-word sp name "U32" text
+    else if name == "Isize" then narrow-word sp name "I32" text else []
+  other -> []
+narrow-word: Span -> String -> String -> String -> List Diagnostic
+narrow-word sp name carrier text = if valid-integer-literal (UCon carrier KType) text then [] else
+  [Diagnostic "bootstrap.check" sp ("integer literal " <> text <> " is out of range for " <> name <> " on the 32-bit target")]

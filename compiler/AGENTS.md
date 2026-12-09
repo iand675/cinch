@@ -4,31 +4,31 @@ This guide governs how code in `compiler/` is structured so per-module parallel 
 
 ## 1. The layering model (strict DAG, no inversions)
 
-Modules follow the naming convention `Cinch.<Subsystem>.<Part>` and belong to one of six layers. Imports may only point **strictly downward** (or within the same subsystem following an acyclic order):
+Modules are named by their relative path under `cinch/` (e.g. `cinch/runtime-ir/expr`) and belong to one of six layers. Imports may only point **strictly downward** (or within the same subsystem following an acyclic order):
 
 | Layer | Purpose | Examples | Must NOT import |
 | --- | --- | --- | --- |
-| **L0: Foundation** | Spans, JSON/bytes, canonical names, target profiles, diagnostics | `PackedBody`, `Document`, `Builtin.Names`, `Ast.Syntax`, `Report`, `Target`, `Parallel`, `RuntimeAbi` | Parsers, type-checker, Core, solvers, backend |
-| **L1: Surface & Syntax** | Lexing, fixities, parsing, macro expansion, name resolution, interface loading | `Parse.{Token,Type,Fixity,Pattern,Expr,Pragma,Decl}`, `Expand`, `Resolve.*`, `Load.*` | `Infer.*`, `RuntimeIr.*`, `Tv.*`, `PrimVerify` solvers |
-| **L2: Type & Core Contracts** | Stable IR definitions & pure accessors only | `Nominal`, `Type.{Syntax,Subst,Pretty,Families}`, `Core.{Syntax,Ops}`, `PrimVerify.Types`, `Foreign.Types`, `Layout`, `Elaboration` | `Parse.{Expr,Decl}`, `Core.Grind.*`, `PrimVerify.Verify`, `Tv.*`, `Infer.*`, `RuntimeIr.*` |
-| **L3: Analysis, Solvers & Core Opts** | Independent parallel passes over Core/Types | `Type.Unify`, `Core.{ProofScope,Grind.*,Reduce,Bytes,Seal}`, `PrimVerify.{SemGraph..Verify}`, `TemporalMc.*`, `Ownership`, `PartialEval.*`, `Ad.*`, `Typing.*`, `VectorMemory*` | `Infer.*`, `Check`, `RuntimeIr.*`, `Pipeline.*` |
-| **L4: Elaboration & Backends (PARALLEL!)** | Sibling lanes meeting only at `Cinch.Elaboration` | **Lane A:** `Infer.*` → `Check`<br>**Lane B:** `RuntimeIr.*`, `Export.*`, `Object`, `Mutate`, `Ir`, `StageEval`, `TestRunner`, `BenchRunner`<br>**Lane C:** `Tv.*` (`verify-codegen`) | Lane B must NOT import Lane A; Lane A must NOT import Lane B or Lane C |
-| **L5: Orchestration, Query DB & CLI** | Unwraps `CheckedProgram`, runs `Cinch.Query` / `--serve-workspace` / CLI | `Cinch.Backend`, `Cinch.Query`, `Cinch.Pipeline.{Cli,Serve,Build,Tools}`, `Cinch.Lsp`, `Cinch.ModelCli` | Nothing in L0–L4 may import L5 |
+| **L0: Foundation** | Spans, JSON/bytes, canonical names, target profiles, diagnostics | `cinch/packed-body`, `cinch/document`, `cinch/builtin/names`, `cinch/ast`, `cinch/report`, `cinch/target`, `cinch/parallel`, `cinch/runtime-abi` | Parsers, type-checker, Core, solvers, backend |
+| **L1: Surface & Syntax** | Lexing, fixities, parsing, macro expansion, name resolution, interface loading | `cinch/parse/*`, `cinch/expand`, `cinch/resolve/*`, `cinch/load` | `Infer.*`, `RuntimeIr.*`, `Tv.*`, `PrimVerify` solvers |
+| **L2: Type & Core Contracts** | Stable IR definitions & pure accessors only | `cinch/nominal`, `cinch/type/*`, `cinch/core/syntax`, `cinch/core/ops`, `cinch/prim-verify/types`, `cinch/foreign`, `cinch/layout`, `cinch/elaboration` | `Parse.{Expr,Decl}`, `Core.Grind.*`, `PrimVerify.Verify`, `Tv.*`, `Infer.*`, `RuntimeIr.*` |
+| **L3: Analysis, Solvers & Core Opts** | Independent parallel passes over Core/Types | `cinch/type/subst`, `cinch/core/{proof-scope,grind,reduce,bytes}`, `cinch/prim-verify/*`, `cinch/temporal-mc/*`, `cinch/ownership`, `cinch/partial-eval/*`, `cinch/ad*`, `cinch/typing/*`, `cinch/vector-memory*` | `Infer.*`, `Check`, `RuntimeIr.*`, `Pipeline.*` |
+| **L4: Elaboration & Backends (PARALLEL!)** | Sibling lanes meeting only at `cinch/elaboration` | **Lane A:** `cinch/infer/*` -> `cinch/check`<br>**Lane B:** `cinch/runtime-ir/*`, `cinch/export*`, `cinch/object`, `cinch/mutate`, `cinch/ir`, `cinch/stage-eval`, `cinch/test-runner`, `cinch/bench-runner`<br>**Lane C:** `cinch/tv/*` (`verify-codegen`) | Lane B must NOT import Lane A; Lane A must NOT import Lane B or Lane C |
+| **L5: Orchestration, Query DB & CLI** | Unwraps `CheckedProgram`, runs `cinch/query` / `--serve-workspace` / CLI | `cinch/backend`, `cinch/query`, `cinch/pipeline/*`, `cinch/lsp`, `cinch/model-cli` | Nothing in L0–L4 may import L5 |
 
 ## 2. Decision rules for placing new code
 
 When adding a new feature, pass, or helper, run through this checklist **before editing**:
 
 1. **Is it a new compiler pass, check, optimization, or verification stage?**
-   → Create a **new module** (`Cinch.<Subsystem>.<Feature>.cinch`) instead of appending to an existing driver/monolith. Wire it in at the narrowest call site.
+   → Create a **new module** (`cinch/<subsystem>/<feature>.cinch`) instead of appending to an existing driver/monolith. Wire it in at the narrowest call site.
 2. **Does another subsystem need a type, constant, or small predicate from this module?**
-   → Move that type/constant into the subsystem's **contract module** (`*.Syntax`, `*.Types`, `Builtin.Names`, `Elaboration`, `RuntimeIr.Discovery`, `RuntimeIr.Cache`) rather than adding a cross-subsystem import to an engine module.
+   → Move that type/constant into the subsystem's **contract module** (`cinch/core/syntax`, `cinch/*/types`, `cinch/builtin/names`, `cinch/elaboration`, `cinch/runtime-ir/discovery`, `cinch/runtime-ir/cache`) rather than adding a cross-subsystem import to an engine module.
 3. **Will this edit push a module over 1,500 LOC (soft) or 2,000 LOC (hard)?**
    → Stop and extract a cohesive submodule first (ideally in a preparatory commit or cleanly separated in the same lane). Existing >2,000 LOC monoliths are ratcheted in `tools/cinch-tooling/src/layout.rs` so they cannot grow further.
 4. **Does adding an import widen the module's transitive closure significantly?**
    → Check what you actually use from the imported module. If you only need 1–3 constants, a data type, or a small pure helper, extract a leaf contract rather than importing a heavy module.
-5. **Am I tempted to import a top-level facade (`Cinch.Core`, `Cinch.Infer`, `Cinch.RuntimeIr`, `Cinch.PrimVerify`)?**
-   → **Never** do this from inside `compiler/Cinch.*.cinch`. Facades exist solely as backward-compatible entry points for external/rung programs (`compiler/programs/Run.*.cinch`). Always import the exact submodule directly.
+5. **Am I tempted to import a top-level facade (`cinch/core`, `cinch/infer`, `cinch/runtime-ir`, `cinch/prim-verify`)?**
+   → **Never** do this from inside `compiler/cinch/**/*.cinch`. Facades exist solely as backward-compatible entry points for external/rung programs (`compiler/programs/Run.*.cinch`). Always import the exact submodule directly.
 
 ## 3. Query-friendly, function-parallel & sound pass design
 
@@ -37,8 +37,8 @@ To keep intra-module `parMap`, `LoweringScope`, and Salsa-style `DefId` query me
 - **Signature vs. body separation:** Checking a function body (`item_body_core`) must depend only on callee *signatures* (and explicitly `Transparent` `total`/`refine`/`spec`/`stage`/`machine` bodies), never on arbitrary sibling runtime bodies.
 - **Proof, refinement & contract soundness:** Proof-bearing items (`proof`, `spec`, `law`, `rewrite`, `prim`, `machine`, `refines`, `contract`, `corec`) must expose `item_sealed_fact` (statement + seal status + trust receipt). All verification, refinement, ownership, `#[fip]`, and `#[alloc]` checks run strictly *before* `LoweringScope` optimizations.
 - **Respect `LoweringScope`:** Never let defunctionalization, LSS/lambda-web devirtualization, polyvariant specialization, CPR/WW, or inlining cross a boundary forbidden by `LoweringScope` (`LoweringLocal` = single `DefId` uniform ABI; `LoweringModule` = opaque module exports; `LoweringWhole` = closed-world cross-module/package).
-- **Per-item pure workers + deterministic merge:** Take an immutable, `Share`-safe read-only context + one item (or chunk), use item-local fresh IDs (renumbered deterministically during merge, as in `RuntimeIr.renumber-meta` and per-definition `Store` numbering), and merge outputs in canonical source/key order. Output must remain byte-identical for any `-j N`.
-- **Span-insensitive identity:** Never embed raw byte offsets or line numbers into cached fingerprints or contract hashes (follow `Cinch.Incremental.strip-source-spans`) so comment/whitespace edits hit early cutoff.
+- **Per-item pure workers + deterministic merge:** Take an immutable, `Share`-safe read-only context + one item (or chunk), use item-local fresh IDs (renumbered deterministically during merge, as in `cinch/runtime-ir` renumbering and per-definition `Store` numbering), and merge outputs in canonical source/key order. Output must remain byte-identical for any `-j N`.
+- **Span-insensitive identity:** Never embed raw byte offsets or line numbers into cached fingerprints or contract hashes (follow `cinch/incremental.strip-source-spans`) so comment/whitespace edits hit early cutoff.
 - **Never couple global mutable state across functions:** Avoid threading a single sequential accumulator across all definitions in a module when a map-reduce (parallel worker + ordered fold) works.
 
 ## 4. Handling mutual recursion without recreating god-modules
@@ -51,7 +51,7 @@ Cinch modules must form an acyclic import DAG (`module_build` rejects cycles). W
 
 ## 5. Import, export, and function-size hygiene
 
-- **Explicit import lists:** Prefer `import Cinch.Foo (TypeA, fn-b)` across subsystem boundaries so accidental coupling is obvious in review and diffs.
+- **Explicit import lists:** Prefer `import cinch/foo (TypeA, fn-b)` across subsystem boundaries so accidental coupling is obvious in review and diffs.
 - **Minimal exports:** Export only the module's public contract—keep internal helpers private so body-only edits preserve `iface_hash` and `delta` (giving downstream 100% cache hits in `module_build`).
 - **Break up giant pattern-match / dispatch functions:** A single huge function (like an all-opcodes folder or giant AST encoder) inflates per-function LLVM IR (`max_fn_bytes` in `telemetry.json`) and hurts Clang parallelism and Stage 1 RSS. Dispatch to small per-family helper functions (e.g. arithmetic / bitwise / shift / compare / float).
 - **Root pins:** When moving exported functions between modules, run `tooling/module-build.sh` and check `<out>/discovered-roots.json`; update `compiler/pins/module-object-roots.json` via `tooling/bootstrap.sh add-roots` if any new cross-module specialization roots are needed.

@@ -1,9 +1,0 @@
--- | Cinch.ScalarContract: scalar ABI interface contract matching bridge.
---
--- Keeps Cinch.Object decoupled from Cinch.Infer.* engine internals.
-module Cinch.ScalarContract where
-
-  import Cinch.Document (Json)
-  import Cinch.Infer.Alloc (scalar-interface-contract-matches)
-
-  export scalar-interface-contract-matches

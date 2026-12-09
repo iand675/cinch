@@ -1,27 +1,26 @@
 -- Input is supplied after this checker executable has been compiled.
-module Main where
 
-  import Cinch.Parse (parse-program)
-  import Cinch.Resolve (resolve-program)
-  import Cinch.Infer (elaborate-program)
-  import Cinch.Report (render-diagnostics)
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read, fs-write)
-  import Text.Parse (ParseOutcome, Parsed, Failed)
+import cinch/parse (parse-program)
+import cinch/resolve (resolve-program)
+import cinch/infer (elaborate-program)
+import cinch/report (render-diagnostics)
+import data/path (path-from-string)
+import effect/fs (fs-read, fs-write)
+import text/parse (ParseOutcome, Parsed, Failed)
 
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in
-    case fs-read (path-from-string "source.cinch") of
-      Err error -> 90
-      Ok source -> let (status, report) = check-source source in
-        case fs-write (path-from-string "effects-report.txt") (string-to-bytes report) of
-          Ok _ -> status
-          Err error -> 91
+main: [IO r] Int
+main unit = with (io = newIO ()) in
+  case fs-read (path-from-string "source.cinch") of
+    Err error -> 90
+    Ok source -> let (status, report) = check-source source in
+      case fs-write (path-from-string "effects-report.txt") (string-to-bytes report) of
+        Ok _ -> status
+        Err error -> 91
 
-  check-source :: Bytes -> (Int, String)
-  check-source source = case parse-program "source.cinch" source of
-    Parsed program Nil -> case resolve-program program of
-      (resolved, Nil) -> let errors = (elaborate-program "source.cinch" resolved).errors in
-        (if list-length errors == 0 then 0 else 4, render-diagnostics errors)
-      (resolved, errors) -> (3, render-diagnostics errors)
-    other -> (2, "parse failure")
+check-source: Bytes -> (Int, String)
+check-source source = case parse-program "source.cinch" source of
+  Parsed program Nil -> case resolve-program program of
+    (resolved, Nil) -> let errors = (elaborate-program "source.cinch" resolved).errors in
+      (if list-length errors == 0 then 0 else 4, render-diagnostics errors)
+    (resolved, errors) -> (3, render-diagnostics errors)
+  other -> (2, "parse failure")

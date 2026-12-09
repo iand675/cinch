@@ -17,27 +17,27 @@
 -- constructors, and nothing else. It is not re-exported by the facade:
 -- the names reach the implicit surface through `Data.List` and
 -- `Data.Option`, exactly as before.
-module Data.Core where
+module data/core
 
   export List, Nil, Cons, Option, None, Some
   export Result, Err, Ok
 
-  data List a where
-    Nil :: List a
-    Cons :: a -> List a -> List a
+  data List a
+    | Nil: List a
+    | Cons: a -> List a -> List a
 
-  data Option a where
-    None :: Option a
-    Some :: a -> Option a
+  data Option a
+    | None: Option a
+    | Some: a -> Option a
 
   -- `Result` is here for the same reason: `Data.Result`'s
   -- `partition-results` and `results` consume a `List`, and it too is
   -- checked before `Data.List`.
-  data Result e a where
-    Err :: e -> Result e a
-    Ok :: a -> Result e a
+  data Result e a
+    | Err: e -> Result e a
+    | Ok: a -> Result e a
 
-module Main where
-  import Data.Core
-  main :: Int
-  main = case Some (42 :: Int) of Some value -> value; None -> 1
+module main
+  import data/core
+  main: Int
+  main = case Some (42: Int) of Some value -> value; None -> 1

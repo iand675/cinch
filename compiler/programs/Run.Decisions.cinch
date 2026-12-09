@@ -1,155 +1,154 @@
-module Main where
-  import Algebra.Semigroup
-  import Cinch.Type.Syntax (KEffect, KFun, KProp, KType, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UFun, UFunEff, UIndex, UIndexCall, UIndexMath, UPi, UProofFun, UPropAnd, UPropLit, UPropNonZero, UPropNot, UPropOr, URefine, URow, UType)
-  import Cinch.Type (MkScheme, mono)
-  import Cinch.Index
-  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CDecision, CEArgumentsEnd, CEInstance, CIf, CInt, CLocal, CMethod, CPConstructor, CPDone, CPField, CPProof, CPVar, CPrimitive, CRefine, CUse, CoreTerm)
-  import Cinch.Core.Ops (CoreClause, CoreDefinition)
-  import Cinch.Core.Total (make-proof-scope)
-  import Cinch.Core.Grind.Simplex (decision-type)
-  import Cinch.Core.Reduce (proof-pattern, scope-let, scoped-decision-valid)
-  import Cinch.Core.Bytes (core-source-body, decision-constructor-scheme, scoped-prove-refinement, with-body-bindings)
-  import Cinch.Global
-  import Cinch.Typing.Context (close-typing-context, empty-row)
-  import Cinch.Typing (typing-definition-closed)
-  import Cinch.Proof
-  import Cinch.Nominal (interface-global)
-  import Cinch.BodyContract (binding-function)
-  import Text.Lex (Span)
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read)
+import algebra/semigroup
+import cinch/type/syntax (KEffect, KFun, KProp, KType, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UFun, UFunEff, UIndex, UIndexCall, UIndexMath, UPi, UProofFun, UPropAnd, UPropLit, UPropNonZero, UPropNot, UPropOr, URefine, URow, UType)
+import cinch/type (MkScheme, mono)
+import cinch/index
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CDecision, CEArgumentsEnd, CEInstance, CIf, CInt, CLocal, CMethod, CPConstructor, CPDone, CPField, CPProof, CPVar, CPrimitive, CRefine, CUse, CoreTerm)
+import cinch/core/ops (CoreClause, CoreDefinition)
+import cinch/core/total (make-proof-scope)
+import cinch/core/grind/simplex (decision-type)
+import cinch/core/reduce (proof-pattern, scope-let, scoped-decision-valid)
+import cinch/core/bytes (core-source-body, decision-constructor-scheme, scoped-prove-refinement, with-body-bindings)
+import cinch/global
+import cinch/typing/context (close-typing-context, empty-row)
+import cinch/typing (typing-definition-closed)
+import cinch/proof
+import cinch/nominal (interface-global)
+import cinch/body-contract (binding-function)
+import text/lex (Span)
+import data/path (path-from-string)
+import effect/fs (fs-read)
 
-  sp :: Span
-  sp = Span 0 0 1 1
-  int :: UType
-  int = UCon "Int" KType
-  bool :: UType
-  bool = UCon "Bool" KType
-  empty-row :: UType
-  empty-row = URow UEnd
-  zero :: CoreTerm
-  zero = CInt sp int "0"
-  constant :: Bool -> CoreTerm
-  constant value = CPrimitive sp bool (if value then "decision-true" else "decision-false") (CArgumentsEnd sp)
-  comparison :: String -> CoreTerm -> CoreTerm -> CoreTerm
-  comparison operation first second = CPrimitive sp bool operation (CArgument sp first (CArgument sp second (CArgumentsEnd sp)))
-  kinds :: List (String, Kind)
-  kinds = [("Int", KType), ("Nat", KType), ("I64", KType), ("Bool", KType), ("b.Dec", KFun KProp KType)]
-  positive :: UType -> UType
-  positive value = UCompare ">=" value (UIndex int (IInteger 0))
-  family :: List CoreGlobal
-  family = case (decision-constructor-scheme "b.Yes", decision-constructor-scheme "b.No") of
-    (Some yes, Some no) -> [GlobalValue "b.Yes" "constructor" yes, GlobalValue "b.No" "constructor" no]
-    other -> Nil
-  branch-check :: Nat -> Bool
-  branch-check nonce =
-    let x = nonce + 1 in let h = nonce + 2 in let n = nonce + 3 in let r = nonce + 4 in
-    let formal = positive (UIndex int (IBound nonce "x")) in
-    let predicate = positive (UIndex int (IRigid x "x" 0)) in
-    let result = URefine r "result" int (positive (UIndex int (IBound r "result"))) in
-    let sc = mono (UPi nonce "x" int empty-row result) in
-    let local = CPVar sp int x "x" in
-    let yes-type = UProofFun predicate empty-row (decision-type predicate) in
-    let no-type = UProofFun (UPropNot predicate) empty-row (decision-type predicate) in
-    let yes-pattern = CPConstructor sp (decision-type predicate) "b.Yes" [predicate] yes-type (CPField sp (CPProof sp predicate h "positive") (CPDone sp)) in
-    let no-pattern = CPConstructor sp (decision-type predicate) "b.No" [predicate] no-type (CPField sp (CPProof sp (UPropNot predicate) n "negative") (CPDone sp)) in
-    let gamma = proof-pattern local (make-proof-scope Nil Nil) in
-    let value = CLocal sp int x "x" Nil in
-    case (close-typing-context kinds (Cons (GlobalValue "choose" "value" sc) family), scoped-prove-refinement (proof-pattern yes-pattern gamma) Nil result value, scoped-prove-refinement (proof-pattern no-pattern gamma) Nil result zero) of
-      (Some context, Some yes, Some no) ->
-        let branches = CAlternative sp yes-pattern (CRefine sp result yes value) (CAlternative sp no-pattern (CRefine sp result no zero) (CAlternativesEnd sp)) in
-        let decision = CDecision sp (decision-type predicate) predicate (comparison ">=" value zero) in
-        let out = CoreDefinition sp "choose" sc Nil Nil Nil [CoreClause sp [local] (CCase sp result decision branches)] in
-        typing-definition-closed context out
-          && (case scoped-prove-refinement (proof-pattern no-pattern gamma) Nil result value of None -> True; Some fabricated -> False)
-      other -> False
-  opaque-method-alias :: Nat -> Bool -> Bool
-  opaque-method-alias nonce claim-arithmetic =
-    let x = nonce + 1 in let alias = nonce + 2 in
-    let owner = interface-global "Algebra.Arithmetic.Add" in
-    let instance-type = UApp (UCon owner (KFun KType KType)) int in
-    let dictionary = CEInstance sp instance-type "custom-add-with-unknown-body" Nil (CEArgumentsEnd sp) in
-    let method = CMethod sp (UFun int (UFun int int)) (interface-global "Algebra.Arithmetic.Add.+") owner 0 [int] [dictionary] in
-    let value = CLocal sp int x "x" Nil in
-    let call = CApply sp int (CApply sp (UFun int int) method value) zero in
-    let gamma = scope-let (make-proof-scope [(x, int)] Nil) Nil alias (mono int) call in
-    let index = if claim-arithmetic then UIndexMath "+" (UIndex int (IRigid x "x" 0)) (UIndex int (IInteger 0)) else UIndex int (IRigid alias "result" 0) in
-    let predicate = positive index in
-    scoped-decision-valid gamma Nil (decision-type predicate) predicate (comparison ">=" (CLocal sp int alias "result" Nil) zero)
-  body-decision-checks :: Nat -> List Bool
-  body-decision-checks nonce =
-    let formal = nonce + 50 in let x = nonce + 1 in let y = nonce + 2 in
-    let arrow = UFun int int in let name = "body-helper" in
-    let definition term = CoreDefinition sp name (mono arrow) Nil Nil Nil [CoreClause sp [CPVar sp int formal "formal"] term] in
-    case (core-source-body Nil [definition (CLocal sp int formal "formal" Nil)] Nil name, core-source-body Nil [definition (CInt sp int "7")] Nil name) of
-      (Some body, Some changed) ->
-        let value = CLocal sp int x "x" Nil in
-        let actual = UIndex int (IRigid x "x" 0) in
-        let predicate = positive (UIndexCall (binding-function body) (UArg actual UEnd)) in
-        let base = make-proof-scope [(x, int)] Nil in
-        let gamma = with-body-bindings [body] base in
-        let call symbol role result function input = CApply sp result (CUse sp function symbol role Nil) input in
-        let expression = call name "value" int arrow value in
-        let check scope p term = scoped-decision-valid scope Nil (decision-type p) p (comparison ">=" term zero) in
-        [ check gamma predicate expression
-        , not (check base predicate expression)
-        , not (check gamma predicate (call "another-helper" "value" int arrow value))
-        , not (check gamma predicate (call name "external" int arrow value))
-        , not (check gamma predicate (call name "value" int (UFun (UCon "Nat" KType) int) value))
-        , not (check gamma predicate (call name "value" (UCon "Nat" KType) arrow value))
-        , not (check gamma predicate (call name "value" int arrow (CLocal sp int y "x" Nil)))
-        , let scope = with-body-bindings [body] (make-proof-scope [(x, int), (y, int)] Nil) in
-            let different = positive (UIndexCall (binding-function body) (UArg (UIndex int (IRigid y "x" 0)) UEnd)) in
-            not (check scope different expression)
-        , not (check (with-body-bindings [changed] base) predicate expression)
-        , not (check gamma predicate (call name "value" int (UFun int arrow) value))
-        ]
-      other -> [False]
-  checks :: Nat -> List Bool
-  checks nonce =
-    let x = nonce + 1 in let value = CLocal sp int x "x" Nil in
-    let actual = UIndex int (IRigid x "x" 0) in let predicate = positive actual in
-    let gamma = proof-pattern (CPVar sp int x "x") (make-proof-scope Nil Nil) in
-    let test = comparison ">=" value zero in
-    let check p term = scoped-decision-valid gamma Nil (decision-type p) p term in
-    let other = CLocal sp int (x + 1) "x" Nil in
-    let generic = UBound nonce "p" KProp in
-    [ check predicate test
-    , not (opaque-method-alias nonce True)
-    , opaque-method-alias nonce False
-    , let alias = x + 7 in let scope = scope-let gamma Nil alias (mono int) value in
-        scoped-decision-valid scope Nil (decision-type predicate) predicate (comparison ">=" (CLocal sp int alias "alias" Nil) zero)
-    , let alias = x + 7 in let scope = scope-let gamma Nil alias (mono int) zero in
-        not (scoped-decision-valid scope Nil (decision-type predicate) predicate (comparison ">=" (CLocal sp int alias "alias" Nil) zero))
-    , not (check predicate (comparison "<" value zero))
-    , not (check predicate (comparison ">=" other zero))
-    , not (scoped-decision-valid (make-proof-scope Nil Nil) Nil (decision-type predicate) predicate test)
-    , not (scoped-decision-valid gamma Nil (decision-type (UPropLit True)) predicate test)
-    , not (check predicate (CPrimitive sp int ">=" (CArgument sp value (CArgument sp zero (CArgumentsEnd sp)))))
-    , check (UPropLit True) (constant True)
-    , check (UPropLit False) (constant False)
-    , not (check (UPropLit True) (constant False))
-    , not (check generic (constant True))
-    , check (UPropNot predicate) (CIf sp bool test (constant False) (constant True))
-    , not (check (UPropNot predicate) (CIf sp bool test (constant True) (constant False)))
-    , check (UPropAnd predicate predicate) (CIf sp bool test test (constant False))
-    , check (UPropOr predicate predicate) (CIf sp bool test (constant True) test)
-    , not (check (UPropAnd predicate predicate) (CIf sp bool test test (constant True)))
-    , not (check (UPropOr predicate predicate) (CIf sp bool test (constant False) test))
-    , check (UPropNonZero actual) (comparison "/=" value zero)
-    , not (check (UPropNonZero actual) (comparison "==" value zero))
-    , not (check predicate (CApplyEff sp bool (URow (UArg (UCon "Diverge" KEffect) UEnd)) (CUse sp (UFunEff int (URow (UArg (UCon "Diverge" KEffect) UEnd)) bool) "effectful" "external" Nil) value))
-    , not (check predicate (CApply sp bool (CUse sp (UFun int bool) "pretend" "external" Nil) value))
-    , not (check predicate (CApply sp bool (CApply sp (UFun int bool) (CMethod sp (UFun int (UFun int bool)) "customLess" "CustomOrd" 0 Nil Nil) value) zero))
-    , (case close-globals family of Some closed -> True; None -> False)
-    , (case close-globals [GlobalValue "b.Yes" "external" (mono int)] of None -> True; Some forged -> False)
-    , (case close-globals [GlobalValue "b.No" "constructor" (MkScheme [Quant nonce "p" KProp False] (UProofFun generic empty-row (decision-type generic)))] of None -> True; Some forged -> False)
-    , branch-check (nonce + 10)
-    ]
-  verdict :: Int -> List Bool -> Int
-  verdict next values = case values of Nil -> 0; Cons True rest -> verdict (next + 1) rest; Cons False rest -> next
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case fs-read (path-from-string "nonce.txt") of
-    Err error -> 90
-    Ok input -> let nonce = 340282366920938463463374607431768211456 + bytes-len input in
-      verdict 1 (checks nonce <> body-decision-checks nonce)
+sp: Span
+sp = Span 0 0 1 1
+int: UType
+int = UCon "Int" KType
+bool: UType
+bool = UCon "Bool" KType
+empty-row: UType
+empty-row = URow UEnd
+zero: CoreTerm
+zero = CInt sp int "0"
+constant: Bool -> CoreTerm
+constant value = CPrimitive sp bool (if value then "decision-true" else "decision-false") (CArgumentsEnd sp)
+comparison: String -> CoreTerm -> CoreTerm -> CoreTerm
+comparison operation first second = CPrimitive sp bool operation (CArgument sp first (CArgument sp second (CArgumentsEnd sp)))
+kinds: List (String, Kind)
+kinds = [("Int", KType), ("Nat", KType), ("I64", KType), ("Bool", KType), ("b.Dec", KFun KProp KType)]
+positive: UType -> UType
+positive value = UCompare ">=" value (UIndex int (IInteger 0))
+family: List CoreGlobal
+family = case (decision-constructor-scheme "b.Yes", decision-constructor-scheme "b.No") of
+  (Some yes, Some no) -> [GlobalValue "b.Yes" "constructor" yes, GlobalValue "b.No" "constructor" no]
+  other -> Nil
+branch-check: Nat -> Bool
+branch-check nonce =
+  let x = nonce + 1 in let h = nonce + 2 in let n = nonce + 3 in let r = nonce + 4 in
+  let formal = positive (UIndex int (IBound nonce "x")) in
+  let predicate = positive (UIndex int (IRigid x "x" 0)) in
+  let result = URefine r "result" int (positive (UIndex int (IBound r "result"))) in
+  let sc = mono (UPi nonce "x" int empty-row result) in
+  let local = CPVar sp int x "x" in
+  let yes-type = UProofFun predicate empty-row (decision-type predicate) in
+  let no-type = UProofFun (UPropNot predicate) empty-row (decision-type predicate) in
+  let yes-pattern = CPConstructor sp (decision-type predicate) "b.Yes" [predicate] yes-type (CPField sp (CPProof sp predicate h "positive") (CPDone sp)) in
+  let no-pattern = CPConstructor sp (decision-type predicate) "b.No" [predicate] no-type (CPField sp (CPProof sp (UPropNot predicate) n "negative") (CPDone sp)) in
+  let gamma = proof-pattern local (make-proof-scope Nil Nil) in
+  let value = CLocal sp int x "x" Nil in
+  case (close-typing-context kinds (Cons (GlobalValue "choose" "value" sc) family), scoped-prove-refinement (proof-pattern yes-pattern gamma) Nil result value, scoped-prove-refinement (proof-pattern no-pattern gamma) Nil result zero) of
+    (Some context, Some yes, Some no) ->
+      let branches = CAlternative sp yes-pattern (CRefine sp result yes value) (CAlternative sp no-pattern (CRefine sp result no zero) (CAlternativesEnd sp)) in
+      let decision = CDecision sp (decision-type predicate) predicate (comparison ">=" value zero) in
+      let out = CoreDefinition sp "choose" sc Nil Nil Nil [CoreClause sp [local] (CCase sp result decision branches)] in
+      typing-definition-closed context out
+        && (case scoped-prove-refinement (proof-pattern no-pattern gamma) Nil result value of None -> True; Some fabricated -> False)
+    other -> False
+opaque-method-alias: Nat -> Bool -> Bool
+opaque-method-alias nonce claim-arithmetic =
+  let x = nonce + 1 in let alias = nonce + 2 in
+  let owner = interface-global "Algebra.Arithmetic.Add" in
+  let instance-type = UApp (UCon owner (KFun KType KType)) int in
+  let dictionary = CEInstance sp instance-type "custom-add-with-unknown-body" Nil (CEArgumentsEnd sp) in
+  let method = CMethod sp (UFun int (UFun int int)) (interface-global "Algebra.Arithmetic.Add.+") owner 0 [int] [dictionary] in
+  let value = CLocal sp int x "x" Nil in
+  let call = CApply sp int (CApply sp (UFun int int) method value) zero in
+  let gamma = scope-let (make-proof-scope [(x, int)] Nil) Nil alias (mono int) call in
+  let index = if claim-arithmetic then UIndexMath "+" (UIndex int (IRigid x "x" 0)) (UIndex int (IInteger 0)) else UIndex int (IRigid alias "result" 0) in
+  let predicate = positive index in
+  scoped-decision-valid gamma Nil (decision-type predicate) predicate (comparison ">=" (CLocal sp int alias "result" Nil) zero)
+body-decision-checks: Nat -> List Bool
+body-decision-checks nonce =
+  let formal = nonce + 50 in let x = nonce + 1 in let y = nonce + 2 in
+  let arrow = UFun int int in let name = "body-helper" in
+  let definition term = CoreDefinition sp name (mono arrow) Nil Nil Nil [CoreClause sp [CPVar sp int formal "formal"] term] in
+  case (core-source-body Nil [definition (CLocal sp int formal "formal" Nil)] Nil name, core-source-body Nil [definition (CInt sp int "7")] Nil name) of
+    (Some body, Some changed) ->
+      let value = CLocal sp int x "x" Nil in
+      let actual = UIndex int (IRigid x "x" 0) in
+      let predicate = positive (UIndexCall (binding-function body) (UArg actual UEnd)) in
+      let base = make-proof-scope [(x, int)] Nil in
+      let gamma = with-body-bindings [body] base in
+      let call symbol role result function input = CApply sp result (CUse sp function symbol role Nil) input in
+      let expression = call name "value" int arrow value in
+      let check scope p term = scoped-decision-valid scope Nil (decision-type p) p (comparison ">=" term zero) in
+      [ check gamma predicate expression
+      , not (check base predicate expression)
+      , not (check gamma predicate (call "another-helper" "value" int arrow value))
+      , not (check gamma predicate (call name "external" int arrow value))
+      , not (check gamma predicate (call name "value" int (UFun (UCon "Nat" KType) int) value))
+      , not (check gamma predicate (call name "value" (UCon "Nat" KType) arrow value))
+      , not (check gamma predicate (call name "value" int arrow (CLocal sp int y "x" Nil)))
+      , let scope = with-body-bindings [body] (make-proof-scope [(x, int), (y, int)] Nil) in
+          let different = positive (UIndexCall (binding-function body) (UArg (UIndex int (IRigid y "x" 0)) UEnd)) in
+          not (check scope different expression)
+      , not (check (with-body-bindings [changed] base) predicate expression)
+      , not (check gamma predicate (call name "value" int (UFun int arrow) value))
+      ]
+    other -> [False]
+checks: Nat -> List Bool
+checks nonce =
+  let x = nonce + 1 in let value = CLocal sp int x "x" Nil in
+  let actual = UIndex int (IRigid x "x" 0) in let predicate = positive actual in
+  let gamma = proof-pattern (CPVar sp int x "x") (make-proof-scope Nil Nil) in
+  let test = comparison ">=" value zero in
+  let check p term = scoped-decision-valid gamma Nil (decision-type p) p term in
+  let other = CLocal sp int (x + 1) "x" Nil in
+  let generic = UBound nonce "p" KProp in
+  [ check predicate test
+  , not (opaque-method-alias nonce True)
+  , opaque-method-alias nonce False
+  , let alias = x + 7 in let scope = scope-let gamma Nil alias (mono int) value in
+      scoped-decision-valid scope Nil (decision-type predicate) predicate (comparison ">=" (CLocal sp int alias "alias" Nil) zero)
+  , let alias = x + 7 in let scope = scope-let gamma Nil alias (mono int) zero in
+      not (scoped-decision-valid scope Nil (decision-type predicate) predicate (comparison ">=" (CLocal sp int alias "alias" Nil) zero))
+  , not (check predicate (comparison "<" value zero))
+  , not (check predicate (comparison ">=" other zero))
+  , not (scoped-decision-valid (make-proof-scope Nil Nil) Nil (decision-type predicate) predicate test)
+  , not (scoped-decision-valid gamma Nil (decision-type (UPropLit True)) predicate test)
+  , not (check predicate (CPrimitive sp int ">=" (CArgument sp value (CArgument sp zero (CArgumentsEnd sp)))))
+  , check (UPropLit True) (constant True)
+  , check (UPropLit False) (constant False)
+  , not (check (UPropLit True) (constant False))
+  , not (check generic (constant True))
+  , check (UPropNot predicate) (CIf sp bool test (constant False) (constant True))
+  , not (check (UPropNot predicate) (CIf sp bool test (constant True) (constant False)))
+  , check (UPropAnd predicate predicate) (CIf sp bool test test (constant False))
+  , check (UPropOr predicate predicate) (CIf sp bool test (constant True) test)
+  , not (check (UPropAnd predicate predicate) (CIf sp bool test test (constant True)))
+  , not (check (UPropOr predicate predicate) (CIf sp bool test (constant False) test))
+  , check (UPropNonZero actual) (comparison "/=" value zero)
+  , not (check (UPropNonZero actual) (comparison "==" value zero))
+  , not (check predicate (CApplyEff sp bool (URow (UArg (UCon "Diverge" KEffect) UEnd)) (CUse sp (UFunEff int (URow (UArg (UCon "Diverge" KEffect) UEnd)) bool) "effectful" "external" Nil) value))
+  , not (check predicate (CApply sp bool (CUse sp (UFun int bool) "pretend" "external" Nil) value))
+  , not (check predicate (CApply sp bool (CApply sp (UFun int bool) (CMethod sp (UFun int (UFun int bool)) "customLess" "CustomOrd" 0 Nil Nil) value) zero))
+  , (case close-globals family of Some closed -> True; None -> False)
+  , (case close-globals [GlobalValue "b.Yes" "external" (mono int)] of None -> True; Some forged -> False)
+  , (case close-globals [GlobalValue "b.No" "constructor" (MkScheme [Quant nonce "p" KProp False] (UProofFun generic empty-row (decision-type generic)))] of None -> True; Some forged -> False)
+  , branch-check (nonce + 10)
+  ]
+verdict: Int -> List Bool -> Int
+verdict next values = case values of Nil -> 0; Cons True rest -> verdict (next + 1) rest; Cons False rest -> next
+main: [IO r] Int
+main unit = with (io = newIO ()) in case fs-read (path-from-string "nonce.txt") of
+  Err error -> 90
+  Ok input -> let nonce = 340282366920938463463374607431768211456 + bytes-len input in
+    verdict 1 (checks nonce <> body-decision-checks nonce)

@@ -1,8 +1,7 @@
 -- | Check identical source with optional driver diagnostics disabled and enabled.
-module Main where
-  import Carrier
-  import Effect.Concurrent.MVar
+import carrier
+import effect/concurrent/mvar
 
-  -- | Keep interface checking independent of executable admission.
-  main :: Int
-  main = 0
+-- | Keep interface checking independent of executable admission.
+main: Int
+main = 0

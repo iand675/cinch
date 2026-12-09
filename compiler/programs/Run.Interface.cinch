@@ -39,119 +39,118 @@
 -- recomputed over between `--- contract ---` and `--- end ---`, so a caller
 -- can compare those bytes against the text the compiler itself hashed.
 
-module Main where
 
-  import Cinch.Interface
-  import Data.Bool
-  import Data.Bytes
-  import Cinch.Document
-  import Data.List
-  import Data.Nat
-  import Data.Option
-  import Data.String
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read)
+import cinch/interface
+import data/bool
+import data/bytes
+import cinch/document
+import data/list
+import data/nat
+import data/option
+import data/string
+import data/path (path-from-string)
+import effect/fs (fs-read)
 
-  -- The answers the harness read from the compiler's own model of the
-  -- artifact, so every claim here is checked against an independent reader
-  -- rather than trusted (substituted by the harness).
-  expected-module :: String
-  expected-module = ""
+-- The answers the harness read from the compiler's own model of the
+-- artifact, so every claim here is checked against an independent reader
+-- rather than trusted (substituted by the harness).
+expected-module: String
+expected-module = ""
 
-  expected-source-hash :: String
-  expected-source-hash = ""
+expected-source-hash: String
+expected-source-hash = ""
 
-  expected-iface-hash :: String
-  expected-iface-hash = ""
+expected-iface-hash: String
+expected-iface-hash = ""
 
-  expected-imports :: List String
-  expected-imports = Nil
+expected-imports: List String
+expected-imports = Nil
 
-  expected-value-names :: List String
-  expected-value-names = Nil
+expected-value-names: List String
+expected-value-names = Nil
 
-  expected-fixity-rows :: List String
-  expected-fixity-rows = Nil
+expected-fixity-rows: List String
+expected-fixity-rows = Nil
 
-  -- 0 when the check holds, its own number when it does not.
-  zero-if :: Bool -> Int -> Int
-  zero-if b code = if b then 0 else code
+-- 0 when the check holds, its own number when it does not.
+zero-if: Bool -> Int -> Int
+zero-if b code = if b then 0 else code
 
-  check-module :: Json -> Int
-  check-module doc = case iface-module doc of
-    Some m -> zero-if (string-compare m expected-module == 0) 2
-    None -> 2
+check-module: Json -> Int
+check-module doc = case iface-module doc of
+  Some m -> zero-if (string-compare m expected-module == 0) 2
+  None -> 2
 
-  check-schema :: Json -> Int
-  check-schema doc = case iface-schema doc of
-    Some s -> zero-if (nat-cmp s iface-schema-version == 0) 3
-    None -> 3
+check-schema: Json -> Int
+check-schema doc = case iface-schema doc of
+  Some s -> zero-if (nat-cmp s iface-schema-version == 0) 3
+  None -> 3
 
-  check-source :: Bytes -> Json -> Int
-  check-source source-bytes doc = case iface-source-hash doc of
-    Some sh ->
-      let recorded = string-compare sh expected-source-hash == 0 in
-      let derived = string-compare sh (fnv-source-hash source-bytes) == 0 in
-      zero-if (recorded && derived) 4
-    None -> 4
+check-source: Bytes -> Json -> Int
+check-source source-bytes doc = case iface-source-hash doc of
+  Some sh ->
+    let recorded = string-compare sh expected-source-hash == 0 in
+    let derived = string-compare sh (fnv-source-hash source-bytes) == 0 in
+    zero-if (recorded && derived) 4
+  None -> 4
 
-  check-value-names :: Json -> Int
-  check-value-names doc = zero-if (iface-value-names-match doc expected-value-names) 5
+check-value-names: Json -> Int
+check-value-names doc = zero-if (iface-value-names-match doc expected-value-names) 5
 
-  check-schemes :: Json -> Int
-  check-schemes doc = zero-if (iface-schemes-non-empty doc) 6
+check-schemes: Json -> Int
+check-schemes doc = zero-if (iface-schemes-non-empty doc) 6
 
-  check-stability :: Bytes -> Bytes -> Int
-  check-stability artifact-bytes artifact-copy-bytes = zero-if (iface-schemes-stable artifact-bytes artifact-copy-bytes) 7
+check-stability: Bytes -> Bytes -> Int
+check-stability artifact-bytes artifact-copy-bytes = zero-if (iface-schemes-stable artifact-bytes artifact-copy-bytes) 7
 
-  check-imports :: Json -> Int
-  check-imports doc = zero-if (iface-import-names-match doc expected-imports) 8
+check-imports: Json -> Int
+check-imports doc = zero-if (iface-import-names-match doc expected-imports) 8
 
-  check-fixities :: Json -> Int
-  check-fixities doc = zero-if (iface-fixity-rows-match doc expected-fixity-rows) 9
+check-fixities: Json -> Int
+check-fixities doc = zero-if (iface-fixity-rows-match doc expected-fixity-rows) 9
 
-  check-hash :: Bytes -> Json -> Int
-  check-hash src doc = case iface-hash src doc of
-    Some h -> zero-if (string-compare h expected-iface-hash == 0) 10
-    None -> 12
+check-hash: Bytes -> Json -> Int
+check-hash src doc = case iface-hash src doc of
+  Some h -> zero-if (string-compare h expected-iface-hash == 0) 10
+  None -> 12
 
-  check-sha256 :: Bytes -> Bytes -> Int
-  check-sha256 source-bytes expected-digest = zero-if (bytes-compare (string-to-bytes (sha256-hex source-bytes)) expected-digest == 0) 11
+check-sha256: Bytes -> Bytes -> Int
+check-sha256 source-bytes expected-digest = zero-if (bytes-compare (string-to-bytes (sha256-hex source-bytes)) expected-digest == 0) 11
 
-  checks :: Bytes -> Bytes -> Bytes -> Bytes -> Json -> List Int
-  checks src copy source digest doc = Cons (check-module doc)
-    (Cons (check-schema doc)
-      (Cons (check-source source doc)
-        (Cons (check-value-names doc)
-          (Cons (check-schemes doc)
-            (Cons (check-stability src copy)
-              (Cons (check-imports doc)
-                (Cons (check-fixities doc)
-                  (Cons (check-hash src doc)
-                    (Cons (check-sha256 source digest) Nil)))))))))
+checks: Bytes -> Bytes -> Bytes -> Bytes -> Json -> List Int
+checks src copy source digest doc = Cons (check-module doc)
+  (Cons (check-schema doc)
+    (Cons (check-source source doc)
+      (Cons (check-value-names doc)
+        (Cons (check-schemes doc)
+          (Cons (check-stability src copy)
+            (Cons (check-imports doc)
+              (Cons (check-fixities doc)
+                (Cons (check-hash src doc)
+                  (Cons (check-sha256 source digest) Nil)))))))))
 
-  first-failure :: List Int -> Int
-  first-failure ns = case ns of
-    Nil -> 0
-    Cons n rest -> if n == 0 then first-failure rest else n
+first-failure: List Int -> Int
+first-failure ns = case ns of
+  Nil -> 0
+  Cons n rest -> if n == 0 then first-failure rest else n
 
-  verdict :: Bytes -> Bytes -> Bytes -> Bytes -> Int
-  verdict src copy source digest = case iface-parse src of
-    None -> 1
-    Some doc ->
-      if string-compare (fnv-ordered-json doc) (fnv-source-hash (ordered-json-bytes doc)) == 0
-      then first-failure (checks src copy source digest doc)
-      else 20
+verdict: Bytes -> Bytes -> Bytes -> Bytes -> Int
+verdict src copy source digest = case iface-parse src of
+  None -> 1
+  Some doc ->
+    if string-compare (fnv-ordered-json doc) (fnv-source-hash (ordered-json-bytes doc)) == 0
+    then first-failure (checks src copy source digest doc)
+    else 20
 
-  main :: Unit ->{IO r, Diverge} Int
-  main u = with (io = newIO ()) in
-    case fs-read (path-from-string "artifact.json") of
+main: [IO r, Diverge] Int
+main u = with (io = newIO ()) in
+  case fs-read (path-from-string "artifact.json") of
+    Err error -> 1
+    Ok artifact -> case fs-read (path-from-string "artifact-copy.json") of
       Err error -> 1
-      Ok artifact -> case fs-read (path-from-string "artifact-copy.json") of
+      Ok copy -> case fs-read (path-from-string "source.txt") of
         Err error -> 1
-        Ok copy -> case fs-read (path-from-string "source.txt") of
+        Ok source -> case fs-read (path-from-string "source.sha256") of
           Err error -> 1
-          Ok source -> case fs-read (path-from-string "source.sha256") of
-            Err error -> 1
-            Ok digest -> case ioWrite (string-to-bytes (iface-report artifact source copy)) of
-              w -> verdict artifact copy source digest
+          Ok digest -> case ioWrite (string-to-bytes (iface-report artifact source copy)) of
+            w -> verdict artifact copy source digest

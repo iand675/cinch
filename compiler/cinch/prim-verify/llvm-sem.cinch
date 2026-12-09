@@ -1,0 +1,1219 @@
+
+import algebra/semigroup
+import cinch/ast (Expr, EVar, ECon, ELitInt, EApp, EBin, ENeg, EIf, ELet, ELetScope, ELam, EAnn, EBinding, EBindingsEnd, Pat, PVar)
+import cinch/document
+import cinch/interface (u64-decimal)
+import cinch/index (IndexTerm, IInteger, IBound, IRigid)
+import cinch/type/syntax (UType, KType, UCon, UBound, URigid, UCompare, UPropAnd, UPropOr, UPropNot, UPropNonZero, UPropNotNaN, UPropFinite, UPropPositive, UPropNonNegative, UIndex, UIndexMath, UIndexForget, UIndexPromote, float-literal-bits)
+import cinch/type/subst (refinement-view)
+import data/bool
+import data/int
+import data/machine
+import data/nat (nat-from-int, nat-to-int, saturating-sub)
+import data/option (Option, None, Some)
+import data/result (Result, Ok, Err)
+import data/string (string-concat, string-concat-all, string-length, string-slice)
+import text/scan (string-split-on, string-starts-with, string-ends-with)
+import text/show (nat-to-string, int-to-string)
+import cinch/prim-verify/types (LlvmEnv, MkLlvmEnv, MkSemVal, MkSpecDef, NAnd, NBoolConst, NBvBin, NBvCast, NBvCmp, NBvConcat)
+import cinch/prim-verify/types (NBvConst, NBvExtract, NBvTri, NBvUn, NEqBool, NFpBin, NFpCmp, NFpPred, NFpUn, NImplies, NIte, NNot)
+import cinch/prim-verify/types (NOr, NVar, NXor, NatMap, PrimParamSpec, SBool, SBv, SFp, SVec, SemGraph, SemType, SemVal, SpecDef)
+import cinch/prim-verify/types (g-and, g-bool, g-bv, g-bv-bin, g-bv-cast, g-bv-cmp, g-bv-mask, g-bv-pair, g-intern, g-ite, g-not, g-or)
+import cinch/prim-verify/types (g-var, graph-has-fp, graph-node, ir-words, join-str, lookup-spec-def, nat-u32, nat-u64, nm-delete)
+import cinch/prim-verify/types (nm-empty, nm-insert, nm-lookup, nm2-insert, nm2-lookup, nm3-insert, nm3-lookup, param-spec-fp)
+import cinch/prim-verify/types (param-spec-name, param-spec-width, parse-ir-u128, parse-llvm-type, resolve-operand, same)
+import cinch/prim-verify/types (serialize-sem, strip-module-prefix, sv-poison, sv-val)
+import cinch/prim-verify/sem-graph (has-cfg-lines, lookup-block-idx, lookup-nat-str, lower-ir-line, lower-ir-lines, split-ir-blocks)
+import cinch/prim-verify/sem-graph (strip-percent)
+
+export BlastState, MkBlastState, bb-add-clause, bb-add-ripple, bb-and, bb-const-bits, bb-const-bits-pair
+export bb-eq, bb-fresh-bits, bb-ite-vec, bb-neg-bits, bb-or, bb-vec-eq, bb-vec-slt, bb-vec-ult, bb-xor
+export bb-zip-map, bitblast-version-id, drop-bits, infer-op-signed, init-blast-state, init-llvm-params
+export last-bit, lit-false, lit-neg, lit-pos, lit-true, lit-var, lookup-block-binds, lookup-edges
+export lower-cfg-block-lines, lower-ir-fragment, lower-prim-spec, lower-refinement-pred
+export lower-spec-expr-defs, merge-sem-val, obligation-to-smtlib2, parse-phi-pairs, repeat-bit
+export shift-left-const, shift-right-const, spec-conv-parts, spec-op-width, spec-width-tag, take-bits
+export unroll-app
+
+upsert-reach: String -> Nat -> List (String, Nat) -> SemGraph -> (List (String, Nat), SemGraph)
+upsert-reach lbl cond xs g = case xs of
+  Nil -> (Cons (lbl, cond) Nil, g)
+  Cons (k, old) rest ->
+    if same k lbl then
+      let (merged, g1) = g-or old cond g in
+      (Cons (k, merged) rest, g1)
+    else case upsert-reach lbl cond rest g of
+      (more, g1) -> (Cons (k, old) more, g1)
+
+add-edge-cond: String -> String -> Nat -> List (String, List (String, Nat)) -> List (String, List (String, Nat))
+add-edge-cond dst src cond xs = case xs of
+  Nil -> Cons (dst, Cons (src, cond) Nil) Nil
+  Cons (k, es) rest ->
+    if same k dst then Cons (k, Cons (src, cond) es) rest
+    else Cons (k, es) (add-edge-cond dst src cond rest)
+
+lookup-edges: String -> List (String, List (String, Nat)) -> List (String, Nat)
+lookup-edges dst xs = case xs of
+  Nil -> Nil
+  Cons (k, es) rest -> if same k dst then es else lookup-edges dst rest
+
+lookup-block-binds: String -> List (String, List (String, SemVal)) -> Option (List (String, SemVal))
+lookup-block-binds lbl xs = case xs of
+  Nil -> None
+  Cons (k, bs) rest -> if same k lbl then Some bs else lookup-block-binds lbl rest
+
+merge-sem-val: Nat -> SemVal -> SemVal -> SemGraph -> Result String (SemVal, SemGraph)
+merge-sem-val cond vt vf g = case (vt, vf) of
+  (MkSemVal v1 p1 ty1, MkSemVal v2 p2 ty2) ->
+    let (mv, g1) = g-ite cond v1 v2 g in
+    let (mp, g2) = g-ite cond p1 p2 g1 in
+    Ok (MkSemVal mv mp ty1, g2)
+  other -> Err "cannot merge aggregate/vector values across CFG branches"
+
+parse-phi-pairs: List String -> Result String (List (String, String))
+parse-phi-pairs ws = case ws of
+  Nil -> Ok Nil
+  Cons val-tok (Cons lbl-tok rest) ->
+    case parse-phi-pairs rest of
+      Err e -> Err e
+      Ok more -> Ok (Cons (val-tok, strip-percent lbl-tok) more)
+  other -> Err "malformed LLVM phi incoming list"
+
+eval-phi-pairs: List (String, String) -> SemType -> List (String, Nat) -> List (String, List (String, SemVal)) -> List (String, SemVal) -> Nat -> SemGraph -> Option SemVal -> Result String (SemVal, SemGraph)
+eval-phi-pairs pairs ty edges bbinds cur-binds ub g acc = case pairs of
+  Nil -> case acc of
+    Some sv -> Ok (sv, g)
+    None -> Err "phi node has no reachable incoming edge"
+  Cons (val-tok, pred-lbl) rest ->
+    case lookup-nat-str pred-lbl edges of
+      None -> eval-phi-pairs rest ty edges bbinds cur-binds ub g acc
+      Some econd ->
+        let pbinds = case lookup-block-binds pred-lbl bbinds of Some bs -> bs; None -> cur-binds in
+        case resolve-operand val-tok ty (MkLlvmEnv pbinds ub g None) of
+          Err e -> Err e
+          Ok (sv, g1) ->
+            (case acc of
+              None -> eval-phi-pairs rest ty edges bbinds cur-binds ub g1 (Some sv)
+              Some prev ->
+                (case merge-sem-val econd sv prev g1 of
+                  Err e -> Err e
+                  Ok (merged, g2) -> eval-phi-pairs rest ty edges bbinds cur-binds ub g2 (Some merged)))
+
+lower-cfg-block-lines: String -> Nat -> List (String, List String) -> List String -> Nat -> List (String, SemVal) -> List (String, Nat) -> List (String, List (String, Nat)) -> List (String, List (String, SemVal)) -> Nat -> Option SemVal -> SemGraph -> Result String (List (String, SemVal), List (String, Nat), List (String, List (String, Nat)), Nat, Option SemVal, SemGraph)
+lower-cfg-block-lines blbl bidx all-blocks lines reach binds reach-map edge-map bbinds ub ret-acc g = case lines of
+  Nil -> Ok (binds, reach-map, edge-map, ub, ret-acc, g)
+  Cons line rest ->
+    let ws = ir-words line in
+    case ws of
+      Nil -> lower-cfg-block-lines blbl bidx all-blocks rest reach binds reach-map edge-map bbinds ub ret-acc g
+      -- An unreachable terminator is UB exactly under this block's reach.
+      Cons "unreachable" Nil ->
+        let (ub1, g1) = g-or ub reach g in
+        Ok (binds, reach-map, edge-map, ub1, ret-acc, g1)
+      -- Unconditional branch: br label %dest
+      Cons "br" (Cons "label" (Cons dst-tok Nil)) ->
+        let dst = strip-percent dst-tok in
+        case lookup-block-idx dst all-blocks 0 of
+          None -> Err (string-concat "containment (no-escape): undefined branch target %" dst)
+          Some tidx ->
+            if tidx <= bidx then Err (string-concat "containment (no-escape): cyclic/backward branch to %" dst)
+            else
+              let (rm1, g1) = upsert-reach dst reach reach-map g in
+              let em1 = add-edge-cond dst blbl reach edge-map in
+              Ok (binds, rm1, em1, ub, ret-acc, g1)
+      -- Conditional branch: br i1 %cond, label %t, label %f
+      Cons "br" (Cons "i1" (Cons cond-tok (Cons "label" (Cons t-tok (Cons "label" (Cons f-tok Nil)))))) ->
+        let t-lbl = strip-percent t-tok in
+        let f-lbl = strip-percent f-tok in
+        case (lookup-block-idx t-lbl all-blocks 0, lookup-block-idx f-lbl all-blocks 0) of
+          (Some tidx, Some fidx) | tidx > bidx && fidx > bidx ->
+            (case resolve-operand cond-tok SBool (MkLlvmEnv binds ub g None) of
+              Err e -> Err e
+              Ok (cv, g1) ->
+                -- Branching on poison is immediate UB when this block is reachable!
+                let (p-ub, g2) = g-and reach (sv-poison cv) g1 in
+                let (ub1, g3) = g-or ub p-ub g2 in
+                let (t-cond, g4) = g-and reach (sv-val cv) g3 in
+                let (not-c, g5) = g-not (sv-val cv) g4 in
+                let (f-cond, g6) = g-and reach not-c g5 in
+                let (rm1, g7) = upsert-reach t-lbl t-cond reach-map g6 in
+                let (rm2, g8) = upsert-reach f-lbl f-cond rm1 g7 in
+                let em1 = add-edge-cond t-lbl blbl t-cond edge-map in
+                let em2 = add-edge-cond f-lbl blbl f-cond em1 in
+                Ok (binds, rm2, em2, ub1, ret-acc, g8))
+          other -> Err "containment (no-escape): cyclic/backward or undefined conditional branch target"
+      -- Return inside a CFG block: merge into `ret-acc` guarded by `reach`
+      Cons "ret" (Cons ty-tok (Cons val-tok Nil)) ->
+        (case parse-llvm-type ty-tok of
+          None -> Err (string-concat "unsupported ret type " ty-tok)
+          Some ty ->
+            (case resolve-operand val-tok ty (MkLlvmEnv binds ub g None) of
+              Err e -> Err e
+              Ok (rv, g1) ->
+                (case ret-acc of
+                  None -> Ok (binds, reach-map, edge-map, ub, Some rv, g1)
+                  Some prev ->
+                    (case merge-sem-val reach rv prev g1 of
+                      Err e -> Err e
+                      Ok (merged, g2) -> Ok (binds, reach-map, edge-map, ub, Some merged, g2)))))
+      -- Phi node: %lhs = phi <ty> [ v1, %p1 ], [ v2, %p2 ], ...
+      Cons lhs (Cons "=" (Cons "phi" (Cons ty-tok phi-rest))) ->
+        (case parse-llvm-type ty-tok of
+          None -> Err (string-concat "unsupported phi type " ty-tok)
+          Some ty ->
+            (case parse-phi-pairs phi-rest of
+              Err e -> Err e
+              Ok pairs ->
+                let edges = lookup-edges blbl edge-map in
+                (case eval-phi-pairs pairs ty edges bbinds binds ub g None of
+                  Err e -> Err e
+                  Ok (pv, g1) ->
+                    lower-cfg-block-lines blbl bidx all-blocks rest reach (Cons (lhs, pv) binds) reach-map edge-map bbinds ub ret-acc g1)))
+      -- Regular instruction: run with fresh local-ub = False, then guard `ub |= reach && local-ub`
+      other ->
+        let (local-ub0, g1) = g-bool False g in
+        case lower-ir-line ws (MkLlvmEnv binds local-ub0 g1 None) of
+          Err e -> Err e
+          Ok (MkLlvmEnv binds2 local-ub2 g2 r2) ->
+            let (guarded-ub, g3) = g-and reach local-ub2 g2 in
+            let (ub1, g4) = g-or ub guarded-ub g3 in
+            lower-cfg-block-lines blbl bidx all-blocks rest reach binds2 reach-map edge-map bbinds ub1 ret-acc g4
+
+lower-cfg-blocks-loop: List (String, List String) -> List (String, List String) -> Nat -> List (String, SemVal) -> List (String, Nat) -> List (String, List (String, Nat)) -> List (String, List (String, SemVal)) -> Nat -> Option SemVal -> SemGraph -> Result String LlvmEnv
+lower-cfg-blocks-loop all-blocks pending bidx base-binds reach-map edge-map bbinds ub ret-acc g = case pending of
+  Nil -> Ok (MkLlvmEnv base-binds ub g ret-acc)
+  Cons (blbl, blines) rest ->
+    let (reach, g1) = case lookup-nat-str blbl reach-map of
+          Some r -> (r, g)
+          None -> g-bool False g in
+    case lower-cfg-block-lines blbl bidx all-blocks blines reach base-binds reach-map edge-map bbinds ub ret-acc g1 of
+      Err e -> Err e
+      Ok (exit-binds, rm1, em1, ub1, ret1, g2) ->
+        lower-cfg-blocks-loop all-blocks rest (bidx + 1) exit-binds rm1 em1 (Cons (blbl, exit-binds) bbinds) ub1 ret1 g2
+
+lower-ir-fragment: String -> List (String, SemVal) -> Nat -> SemGraph -> Result String LlvmEnv
+lower-ir-fragment fragment binds ub0 g0 =
+  let lines = string-split-on "\n" fragment in
+  if not (has-cfg-lines lines) then
+    lower-ir-lines lines (MkLlvmEnv binds ub0 g0 None)
+  else
+    let blocks = split-ir-blocks lines "entry" Nil False in
+    case blocks of
+      Nil -> Err "empty LLVM fragment"
+      Cons (entry-lbl, entry-lines) rest ->
+        let (t-id, g1) = g-bool True g0 in
+        lower-cfg-blocks-loop blocks blocks 0 binds (Cons (entry-lbl, t-id) Nil) Nil Nil ub0 None g1
+
+init-llvm-params: List PrimParamSpec -> Nat -> List (String, SemVal) -> SemGraph -> (List (String, SemVal), List (Nat, SemType, String), SemGraph)
+init-llvm-params ps idx binds g = case ps of
+  Nil -> (binds, Nil, g)
+  Cons p rest ->
+    let sem-ty =
+          if param-spec-fp p then SFp (param-spec-width p)
+          else SBv (param-spec-width p) in
+    let (v, g1) = g-var idx sem-ty (param-spec-name p) g in
+    let (clean-p, g2) = g-bool False g1 in
+    let reg = string-concat "%" (nat-to-string idx) in
+    let sv = MkSemVal v clean-p sem-ty in
+    case init-llvm-params rest (idx + 1) (Cons (reg, sv) binds) g2 of
+      (all-binds, vars, g3) -> (all-binds, Cons (idx, sem-ty, param-spec-name p) vars, g3)
+
+-- ==========================================================================
+-- 5. Cinch `spec` and Refinement Lowering into `SemGraph`
+-- ==========================================================================
+
+unroll-app: Expr -> List Expr -> (Expr, List Expr)
+unroll-app e acc = case e of
+  EApp sp f x -> unroll-app f (Cons x acc)
+  other -> (e, acc)
+
+lookup-spec-var: String -> List (String, Nat, SemType) -> Option (Nat, SemType)
+lookup-spec-var nm binds = case binds of
+  Nil -> None
+  Cons (k, id, ty) rest -> if same nm k then Some (id, ty) else lookup-spec-var nm rest
+
+-- Lower a Cinch `spec` expression into `SemGraph`.
+spec-width-tag: Nat -> String -> Option (Nat, Bool)
+spec-width-tag word-bits tag =
+  if same tag "i8" then Some (8, True)
+  else if same tag "i16" then Some (16, True)
+  else if same tag "i32" then Some (32, True)
+  else if same tag "i64" then Some (64, True)
+  else if same tag "i128" then Some (128, True)
+  else if same tag "u8" then Some (8, False)
+  else if same tag "u16" then Some (16, False)
+  else if same tag "u32" then Some (32, False)
+  else if same tag "u64" then Some (64, False)
+  else if same tag "u128" then Some (128, False)
+  else if same tag "usize" then Some (word-bits, False)
+  else if same tag "isize" then Some (word-bits, True)
+  else None
+
+spec-conv-parts: Nat -> String -> Option (Nat, Bool, Nat, Bool)
+spec-conv-parts word-bits fn =
+  let trimmed = if string-starts-with "wrapping-" fn then string-slice fn 9 (string-length fn) else fn in
+  case string-split-on "-to-" trimmed of
+    Cons lhs (Cons rhs Nil) ->
+      (case (spec-width-tag word-bits lhs, spec-width-tag word-bits rhs) of
+        (Some (fw, fs), Some (tw, ts)) -> Some (fw, fs, tw, ts)
+        other -> None)
+    other -> None
+
+spec-op-width: Nat -> String -> SemType -> SemType
+spec-op-width word-bits fn fallback =
+  if string-ends-with "-u8" fn || string-ends-with "-i8" fn then SBv 8
+  else if string-ends-with "-u16" fn || string-ends-with "-i16" fn then SBv 16
+  else if string-ends-with "-u32" fn || string-ends-with "-i32" fn then SBv 32
+  else if string-ends-with "-u64" fn || string-ends-with "-i64" fn then SBv 64
+  else if string-ends-with "-u128" fn || string-ends-with "-i128" fn then SBv 128
+  else if string-ends-with "-usize" fn || string-ends-with "-isize" fn then SBv word-bits
+  else fallback
+
+lower-spec-args-defs: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> List String -> List Expr -> List (String, Nat, SemType) -> SemGraph -> Result String (List (String, Nat, SemType), SemGraph)
+lower-spec-args-defs word-bits defs fuel binds pnames args acc g = case (pnames, args) of
+  (Nil, Nil) -> Ok (acc, g)
+  (Cons pname prest, Cons arg arest) ->
+    case lower-spec-expr-defs word-bits defs fuel binds (SBv 32) arg g of
+      Err err -> Err err
+      Ok (v, ty, g1) ->
+        let next-acc = if same pname "_" then acc else Cons (pname, v, ty) acc in
+        lower-spec-args-defs word-bits defs fuel binds prest arest next-acc g1
+  other -> Err "spec function arity mismatch"
+
+lower-spec-expr: List (String, Nat, SemType) -> SemType -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
+lower-spec-expr binds expected e g = lower-spec-expr-defs 64 Nil 0 binds expected e g
+
+lower-spec-expr-defs: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
+lower-spec-expr-defs word-bits defs fuel binds expected e g = case e of
+  EAnn sp inner ty -> lower-spec-expr-defs word-bits defs fuel binds expected inner g
+  ELetScope sp inner -> lower-spec-expr-defs word-bits defs fuel binds expected inner g
+  EVar sp name ->
+    case lookup-spec-var name binds of
+      Some (id, ty) -> Ok (id, ty, g)
+      None ->
+        let short = strip-module-prefix name in
+        case lookup-spec-var short binds of
+          Some (id, ty) -> Ok (id, ty, g)
+          None ->
+            if fuel > 0 then
+              (case lookup-spec-def name defs of
+                Some (MkSpecDef _ Nil body) -> lower-spec-expr-defs word-bits defs (saturating-sub fuel 1) Nil expected body g
+                other -> (case lookup-spec-def short defs of
+                  Some (MkSpecDef _ Nil body) -> lower-spec-expr-defs word-bits defs (saturating-sub fuel 1) Nil expected body g
+                  other2 -> Err (string-concat "unbound variable in prim spec: " name)))
+            else Err (string-concat "unbound variable in prim spec: " name)
+  ECon sp name args ->
+    let short = strip-module-prefix name in
+    if same short "True" then
+      let (v, g1) = g-bool True g in Ok (v, SBool, g1)
+    else if same short "False" then
+      let (v, g1) = g-bool False g in Ok (v, SBool, g1)
+    else Err (string-concat "unsupported constructor in prim spec: " name)
+  ELitInt sp digits ->
+    case parse-ir-u128 digits of
+      Some (lo, hi) ->
+        let w = case expected of SBv n -> n; other -> 64 in
+        let (v, g1) = g-bv-pair w lo hi g in Ok (v, SBv w, g1)
+      None -> Err (string-concat "invalid integer literal in prim spec: " digits)
+  ENeg sp inner ->
+    case lower-spec-expr-defs word-bits defs fuel binds expected inner g of
+      Err err -> Err err
+      Ok (v, ty, g1) -> case ty of
+        SBv w ->
+          let (z, g2) = g-bv w 0 g1 in
+          let (res, g3) = g-bv-bin "sub" w z v g2 in
+          Ok (res, SBv w, g3)
+        other -> Err "negation on non-bitvector in prim spec"
+  EIf sp cond th el ->
+    case lower-spec-expr-defs word-bits defs fuel binds SBool cond g of
+      Err err -> Err err
+      Ok (cv, cty, g1) ->
+        case lower-spec-expr-defs word-bits defs fuel binds expected th g1 of
+          Err err -> Err err
+          Ok (tv, tty, g2) ->
+            case lower-spec-expr-defs word-bits defs fuel binds tty el g2 of
+              Err err -> Err err
+              Ok (ev, ety, g3) ->
+                let (res, g4) = g-ite cv tv ev g3 in
+                Ok (res, tty, g4)
+  ELet sp bs body -> lower-spec-let-defs word-bits defs fuel binds expected bs body g
+  EBin sp op a b -> lower-spec-binop-defs word-bits defs fuel binds expected op a b g
+  EApp sp f x ->
+    case unroll-app e Nil of
+      (EVar head-sp fn-name, args) -> lower-spec-call-defs word-bits defs fuel binds expected fn-name (strip-module-prefix fn-name) args g
+      other -> Err "unsupported higher-order application in prim spec"
+  other -> Err "unsupported expression form in prim spec"
+
+lower-spec-let-defs: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> Expr -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
+lower-spec-let-defs word-bits defs fuel binds expected bs body g = case bs of
+  EBindingsEnd sp -> lower-spec-expr-defs word-bits defs fuel binds expected body g
+  EBinding sp name rhs rest ->
+    case lower-spec-expr-defs word-bits defs fuel binds expected rhs g of
+      Err err -> Err err
+      Ok (v, ty, g1) -> lower-spec-let-defs word-bits defs fuel (Cons (name, v, ty) binds) expected rest body g1
+  other -> lower-spec-expr-defs word-bits defs fuel binds expected body g
+
+lower-spec-binop-defs: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> String -> Expr -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
+lower-spec-binop-defs word-bits defs fuel binds expected op a b g =
+  if same op "&&" || same op "||" then
+    case lower-spec-expr-defs word-bits defs fuel binds SBool a g of
+      Err err -> Err err
+      Ok (va, ta, g1) -> case lower-spec-expr-defs word-bits defs fuel binds SBool b g1 of
+        Err err -> Err err
+        Ok (vb, tb, g2) ->
+          let (res, g3) = if same op "&&" then g-and va vb g2 else g-or va vb g2 in
+          Ok (res, SBool, g3)
+  else
+    case lower-spec-expr-defs word-bits defs fuel binds expected a g of
+      Err err -> Err err
+      Ok (va, ta, g1) -> case lower-spec-expr-defs word-bits defs fuel binds ta b g1 of
+        Err err -> Err err
+        Ok (vb, tb, g2) -> case ta of
+          SBv w ->
+            if same op "+" then let (r, g3) = g-bv-bin "add" w va vb g2 in Ok (r, SBv w, g3)
+            else if same op "-" then let (r, g3) = g-bv-bin "sub" w va vb g2 in Ok (r, SBv w, g3)
+            else if same op "*" then let (r, g3) = g-bv-bin "mul" w va vb g2 in Ok (r, SBv w, g3)
+            else if same op "==" then let (r, g3) = g-bv-cmp "eq" w va vb g2 in Ok (r, SBool, g3)
+            else if same op "/=" then let (r, g3) = g-bv-cmp "ne" w va vb g2 in Ok (r, SBool, g3)
+            else if same op "<" then let (r, g3) = g-bv-cmp "ult" w va vb g2 in Ok (r, SBool, g3)
+            else if same op "<=" then let (r, g3) = g-bv-cmp "ule" w va vb g2 in Ok (r, SBool, g3)
+            else if same op ">" then let (r, g3) = g-bv-cmp "ugt" w va vb g2 in Ok (r, SBool, g3)
+            else if same op ">=" then let (r, g3) = g-bv-cmp "uge" w va vb g2 in Ok (r, SBool, g3)
+            else Err (string-concat "unsupported binary operator in prim spec: " op)
+          SBool ->
+            if same op "==" then let (r, g3) = g-intern (NEqBool va vb) g2 in Ok (r, SBool, g3)
+            else if same op "/=" then let (r, g3) = g-intern (NXor va vb) g2 in Ok (r, SBool, g3)
+            else Err (string-concat "unsupported bool operator in prim spec: " op)
+          other -> Err "unsupported operand type in prim spec"
+
+infer-op-signed: String -> Bool
+infer-op-signed fn =
+  string-ends-with "-i8" fn || string-ends-with "-i16" fn || string-ends-with "-i32" fn
+    || string-ends-with "-i64" fn || string-ends-with "-i128" fn || string-ends-with "-isize" fn
+
+unfold-spec-fn-call: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> String -> String -> List Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
+unfold-spec-fn-call word-bits defs fuel binds expected raw-fn fn args g =
+  if fuel == 0 then Err (string-concat "unsupported function in prim spec: " fn)
+  else
+    let found = case lookup-spec-def raw-fn defs of
+          Some d -> Some d
+          None -> lookup-spec-def fn defs in
+    case found of
+      Some (MkSpecDef _ pnames body) ->
+        case lower-spec-args-defs word-bits defs fuel binds pnames args Nil g of
+          Err err -> Err err
+          Ok (callee-binds, g1) ->
+            lower-spec-expr-defs word-bits defs (saturating-sub fuel 1) callee-binds expected body g1
+      None -> Err (string-concat "unsupported function in prim spec: " fn)
+
+lower-spec-call-defs: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> String -> String -> List Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
+lower-spec-call-defs word-bits defs fuel binds expected raw-fn fn args g = case args of
+  Cons a Nil ->
+    if same fn "not" then
+      case lower-spec-expr-defs word-bits defs fuel binds SBool a g of
+        Err err -> Err err
+        Ok (va, ta, g1) -> let (r, g2) = g-not va g1 in Ok (r, SBool, g2)
+    else case spec-conv-parts word-bits fn of
+      Some (fw, fs, tw, ts) ->
+        case lower-spec-expr-defs word-bits defs fuel binds (SBv fw) a g of
+          Err err -> Err err
+          Ok (va, SBv aw, g1) ->
+            if tw == aw then Ok (va, SBv tw, g1)
+            else if tw < aw then let (r, g2) = g-bv-cast "trunc" aw tw va g1 in Ok (r, SBv tw, g2)
+            else let (r, g2) = g-bv-cast (if fs then "sext" else "zext") aw tw va g1 in Ok (r, SBv tw, g2)
+          Ok (va, other, g1) -> Err (string-concat "non-bitvector conversion spec call: " fn)
+      None ->
+        let arg-exp = spec-op-width word-bits fn expected in
+        if string-starts-with "bit-not-" fn || string-starts-with "wrapping-neg-" fn || string-starts-with "swap-bytes-" fn || string-starts-with "reverse-bits-" fn || string-starts-with "count-ones-" fn || string-starts-with "leading-zeros-" fn || string-starts-with "trailing-zeros-" fn then
+          case lower-spec-expr-defs word-bits defs fuel binds arg-exp a g of
+            Err err -> Err err
+            Ok (va, SBv w, g1) ->
+              if string-starts-with "bit-not-" fn then
+                let (ones, g2) = g-bv-mask w g1 in
+                let (r, g3) = g-bv-bin "xor" w va ones g2 in Ok (r, SBv w, g3)
+              else if string-starts-with "wrapping-neg-" fn then
+                let (zero, g2) = g-bv w 0 g1 in
+                let (r, g3) = g-bv-bin "sub" w zero va g2 in Ok (r, SBv w, g3)
+              else if string-starts-with "swap-bytes-" fn then
+                let (r, g2) = g-intern (NBvUn "bswap" w va) g1 in Ok (r, SBv w, g2)
+              else if string-starts-with "reverse-bits-" fn then
+                let (r, g2) = g-intern (NBvUn "bitreverse" w va) g1 in Ok (r, SBv w, g2)
+              else if string-starts-with "count-ones-" fn then
+                let (r, g2) = g-intern (NBvUn "ctpop" w va) g1 in Ok (r, SBv w, g2)
+              else if string-starts-with "leading-zeros-" fn then
+                let (r, g2) = g-intern (NBvUn "ctlz" w va) g1 in Ok (r, SBv w, g2)
+              else
+                let (r, g2) = g-intern (NBvUn "cttz" w va) g1 in Ok (r, SBv w, g2)
+            Ok (va, other, g1) -> Err (string-concat "non-bitvector unary spec call: " fn)
+        else unfold-spec-fn-call word-bits defs fuel binds expected raw-fn fn args g
+  Cons a (Cons b Nil) ->
+    let is-builtin-bin =
+          string-starts-with "wrapping-add-" fn || string-starts-with "wrapping-sub-" fn || string-starts-with "wrapping-mul-" fn
+          || string-starts-with "saturating-add-" fn || string-starts-with "saturating-sub-" fn
+          || string-starts-with "bit-and-" fn || string-starts-with "bit-or-" fn || string-starts-with "bit-xor-" fn
+          || string-starts-with "wrapping-shl-" fn || string-starts-with "shl-" fn
+          || string-starts-with "wrapping-shr-" fn || string-starts-with "shr-" fn
+          || string-starts-with "rotate-left-" fn || string-starts-with "rotate-right-" fn
+          || string-starts-with "eq-" fn || string-starts-with "ne-" fn
+          || string-starts-with "lt-" fn || string-starts-with "le-" fn
+          || string-starts-with "gt-" fn || string-starts-with "ge-" fn in
+    if is-builtin-bin then
+      let op-ty = spec-op-width word-bits fn expected in
+      let is-shift = string-starts-with "wrapping-shl-" fn || string-starts-with "shl-" fn || string-starts-with "wrapping-shr-" fn || string-starts-with "shr-" fn || string-starts-with "rotate-left-" fn || string-starts-with "rotate-right-" fn in
+      case lower-spec-expr-defs word-bits defs fuel binds op-ty a g of
+        Err err -> Err err
+        Ok (va, SBv w, g1) ->
+          let b-exp = if is-shift then SBv 32 else SBv w in
+          case lower-spec-expr-defs word-bits defs fuel binds b-exp b g1 of
+            Err err -> Err err
+            Ok (vb, tb, g2) ->
+              let sg = infer-op-signed fn in
+              let (vb-cast, g3) = case tb of
+                    SBv wb | wb /= w -> g-bv-cast (if wb < w then "zext" else "trunc") wb w vb g2
+                    other -> (vb, g2) in
+              if string-starts-with "wrapping-add-" fn then let (r, g4) = g-bv-bin "add" w va vb-cast g3 in Ok (r, SBv w, g4)
+              else if string-starts-with "wrapping-sub-" fn then let (r, g4) = g-bv-bin "sub" w va vb-cast g3 in Ok (r, SBv w, g4)
+              else if string-starts-with "wrapping-mul-" fn then let (r, g4) = g-bv-bin "mul" w va vb-cast g3 in Ok (r, SBv w, g4)
+              else if string-starts-with "saturating-add-" fn then let (r, g4) = g-bv-bin (if sg then "sadd_sat" else "uadd_sat") w va vb-cast g3 in Ok (r, SBv w, g4)
+              else if string-starts-with "saturating-sub-" fn then let (r, g4) = g-bv-bin (if sg then "ssub_sat" else "usub_sat") w va vb-cast g3 in Ok (r, SBv w, g4)
+              else if string-starts-with "bit-and-" fn then let (r, g4) = g-bv-bin "and" w va vb-cast g3 in Ok (r, SBv w, g4)
+              else if string-starts-with "bit-or-" fn then let (r, g4) = g-bv-bin "or" w va vb-cast g3 in Ok (r, SBv w, g4)
+              else if string-starts-with "bit-xor-" fn then let (r, g4) = g-bv-bin "xor" w va vb-cast g3 in Ok (r, SBv w, g4)
+              else if string-starts-with "wrapping-shl-" fn || string-starts-with "shl-" fn then
+                let (mconst, g3a) = g-bv w (nat-u64 (saturating-sub w 1)) g3 in
+                let (masked, g3b) = g-bv-bin "and" w vb-cast mconst g3a in
+                let (r, g4) = g-bv-bin "shl" w va masked g3b in Ok (r, SBv w, g4)
+              else if string-starts-with "wrapping-shr-" fn || string-starts-with "shr-" fn then
+                let (mconst, g3a) = g-bv w (nat-u64 (saturating-sub w 1)) g3 in
+                let (masked, g3b) = g-bv-bin "and" w vb-cast mconst g3a in
+                let (r, g4) = g-bv-bin (if sg then "ashr" else "lshr") w va masked g3b in Ok (r, SBv w, g4)
+              else if string-starts-with "rotate-left-" fn then
+                let (r, g4) = g-intern (NBvTri "fshl" w va va vb-cast) g3 in Ok (r, SBv w, g4)
+              else if string-starts-with "rotate-right-" fn then
+                let (r, g4) = g-intern (NBvTri "fshr" w va va vb-cast) g3 in Ok (r, SBv w, g4)
+              else if string-starts-with "eq-" fn then let (r, g4) = g-bv-cmp "eq" w va vb-cast g3 in Ok (r, SBool, g4)
+              else if string-starts-with "ne-" fn then let (r, g4) = g-bv-cmp "ne" w va vb-cast g3 in Ok (r, SBool, g4)
+              else if string-starts-with "lt-" fn then let (r, g4) = g-bv-cmp (if sg then "slt" else "ult") w va vb-cast g3 in Ok (r, SBool, g4)
+              else if string-starts-with "le-" fn then let (r, g4) = g-bv-cmp (if sg then "sle" else "ule") w va vb-cast g3 in Ok (r, SBool, g4)
+              else if string-starts-with "gt-" fn then let (r, g4) = g-bv-cmp (if sg then "sgt" else "ugt") w va vb-cast g3 in Ok (r, SBool, g4)
+              else let (r, g4) = g-bv-cmp (if sg then "sge" else "uge") w va vb-cast g3 in Ok (r, SBool, g4)
+        Ok (va, other, g1) -> Err (string-concat "non-bitvector binary spec call: " fn)
+    else unfold-spec-fn-call word-bits defs fuel binds expected raw-fn fn args g
+  other -> unfold-spec-fn-call word-bits defs fuel binds expected raw-fn fn args g
+
+pair-spec-params: List String -> List (Nat, SemType, String) -> List (String, Nat, SemType)
+pair-spec-params pnames vars = case (pnames, vars) of
+  (Cons nm nr, Cons (idx, ty, orig) vr) -> Cons (nm, idx, ty) (pair-spec-params nr vr)
+  other -> Nil
+
+extract-lam-params: List Pat -> List String
+extract-lam-params ps = case ps of
+  Nil -> Nil
+  Cons (PVar sp nm) rest -> Cons nm (extract-lam-params rest)
+  Cons other rest -> Cons "_" (extract-lam-params rest)
+
+-- Resolve a `spec <expr>` clause (either a named `spec` function or a lambda).
+lower-prim-spec: Expr -> List SpecDef -> List (Nat, SemType, String) -> SemType -> SemGraph -> Result String (Nat, SemType, SemGraph)
+lower-prim-spec spec-expr spec-defs vars res-ty g = case spec-expr of
+  EVar sp fn-name ->
+    case lookup-spec-def fn-name spec-defs of
+      Some (MkSpecDef nm pnames body) ->
+        let var-binds = init-spec-var-nodes pnames vars g in
+        lower-spec-expr (fst-triple-list var-binds) res-ty body (snd-triple-list var-binds)
+      None -> Err (string-concat "prim spec references unknown spec function: " fn-name)
+  ELam sp pats body ->
+    let pnames = extract-lam-params pats in
+    let var-binds = init-spec-var-nodes pnames vars g in
+    lower-spec-expr (fst-triple-list var-binds) res-ty body (snd-triple-list var-binds)
+  other -> Err "prim spec must name a `spec` function or lambda"
+
+fst-triple-list: (List (String, Nat, SemType), SemGraph) -> List (String, Nat, SemType)
+fst-triple-list p = case p of (a, b) -> a
+
+snd-triple-list: (List (String, Nat, SemType), SemGraph) -> SemGraph
+snd-triple-list p = case p of (a, b) -> b
+
+init-spec-var-nodes: List String -> List (Nat, SemType, String) -> SemGraph -> (List (String, Nat, SemType), SemGraph)
+init-spec-var-nodes pnames vars g = case (pnames, vars) of
+  (Cons nm nr, Cons (idx, ty, orig) vr) ->
+    let (nid, g1) = g-var idx ty orig g in
+    case init-spec-var-nodes nr vr g1 of
+      (rest, g2) -> (Cons (nm, nid, ty) rest, g2)
+  other -> (Nil, g)
+
+-- Lower simple refinement predicates (e.g. `b /= 0`, `a <= b`) into assumptions.
+lower-refinement-pred: List (String, Nat, SemType, Bool) -> UType -> SemGraph -> Option (Nat, SemGraph)
+lower-refinement-pred env pred g = case refinement-view pred of
+  UPropAnd a b ->
+    case lower-refinement-pred env a g of
+      Some (na, g1) -> (case lower-refinement-pred env b g1 of
+        Some (nb, g2) -> Some (g-and na nb g2)
+        None -> None)
+      None -> None
+  UPropOr a b ->
+    case lower-refinement-pred env a g of
+      Some (na, g1) -> (case lower-refinement-pred env b g1 of
+        Some (nb, g2) -> Some (g-or na nb g2)
+        None -> None)
+      None -> None
+  UPropNot a ->
+    case lower-refinement-pred env a g of
+      Some (na, g1) -> Some (g-not na g1)
+      None -> None
+  UPropNonZero a ->
+    case lower-fp-ref-var env a of
+      Some (na, w) ->
+        let (zero, g1) = g-bv w 0 g in
+        Some (g-intern (NFpCmp "one" w na zero) g1)
+      None ->
+        case lower-index-utype env a g of
+          Some (na, w1, sg1, g1) ->
+            let w = if w1 > 0 then w1 else 64 in
+            let (zero, g2) = g-bv w 0 g1 in
+            Some (g-bv-cmp "ne" w na zero g2)
+          None -> None
+  UPropNotNaN a ->
+    case lower-fp-ref-var env a of
+      Some (na, w) ->
+        let (is-nan, g1) = g-intern (NFpPred "isNaN" w na) g in
+        Some (g-not is-nan g1)
+      None -> None
+  UPropFinite a ->
+    case lower-fp-ref-var env a of
+      Some (na, w) -> Some (g-intern (NFpPred "isFinite" w na) g)
+      None -> None
+  UPropPositive a ->
+    case lower-fp-ref-var env a of
+      Some (na, w) ->
+        let (zero, g1) = g-bv w 0 g in
+        Some (g-intern (NFpCmp "ogt" w na zero) g1)
+      None -> None
+  UPropNonNegative a ->
+    case lower-fp-ref-var env a of
+      Some (na, w) ->
+        let (zero, g1) = g-bv w 0 g in
+        Some (g-intern (NFpCmp "oge" w na zero) g1)
+      None -> None
+  UCompare rel a b ->
+    case (lower-index-utype env a g, lower-index-utype env b g) of
+      (Some _, Some _) ->
+        (case lower-index-utype env a g of
+          Some (na, w1, sg1, g1) ->
+            (case lower-index-utype env b g1 of
+              Some (nb, w2, sg2, g2) ->
+                let same-exact = w1 > 0 && w2 > 0 && w1 == w2 && sg1 == sg2 in
+                let max-w = if w1 >= w2 then w1 else w2 in
+                let w = if same-exact then w1
+                      else if w1 == 0 && w2 == 0 then 128
+                      else if max-w >= 128 then 128
+                      else if w1 == 0 || w2 == 0 then (if max-w >= 64 then max-w + 1 else 65)
+                      else max-w + 1 in
+                let sg = if same-exact then sg1
+                      else if w == 128 && w1 == 128 && w2 == 0 then sg1
+                      else if w == 128 && w2 == 128 && w1 == 0 then sg2
+                      else True in
+                let (na2, g3) = if w1 == 0 then (case extract-const-u128 na g2 of (lo, hi) -> g-bv-pair w lo hi g2)
+                      else if w1 < w then g-bv-cast (if sg1 then "sext" else "zext") w1 w na g2
+                      else (na, g2) in
+                let (nb2, g4) = if w2 == 0 then (case extract-const-u128 nb g3 of (lo, hi) -> g-bv-pair w lo hi g3)
+                      else if w2 < w then g-bv-cast (if sg2 then "sext" else "zext") w2 w nb g3
+                      else (nb, g3) in
+                let cmp-op =
+                      if same rel "==" then "eq"
+                      else if same rel "/=" then "ne"
+                      else if same rel "<" then (if sg then "slt" else "ult")
+                      else if same rel "<=" then (if sg then "sle" else "ule")
+                      else if same rel ">" then (if sg then "sgt" else "ugt")
+                      else (if sg then "sge" else "uge") in
+                Some (g-bv-cmp cmp-op w na2 nb2 g4)
+              None -> None)
+          None -> None)
+      other -> lower-fp-compare env rel a b g
+  other -> None
+
+lookup-fp-var: String -> List (String, Nat, SemType, Bool) -> Option (Nat, Nat)
+lookup-fp-var nm env = case env of
+  Nil -> None
+  Cons (k, nid, SFp w, sg) rest -> if same nm k then Some (nid, w) else lookup-fp-var nm rest
+  Cons other rest -> lookup-fp-var nm rest
+
+lower-fp-ref-var: List (String, Nat, SemType, Bool) -> UType -> Option (Nat, Nat)
+lower-fp-ref-var env u = case refinement-view u of
+  UBound id nm kind -> lookup-fp-var nm env
+  URigid id nm lvl kind -> lookup-fp-var nm env
+  UIndex carrier (IBound id nm) -> lookup-fp-var nm env
+  UIndex carrier (IRigid id nm lvl) -> lookup-fp-var nm env
+  UIndexForget inner -> lower-fp-ref-var env inner
+  UIndexPromote inner -> lower-fp-ref-var env inner
+  other -> None
+
+extract-int-const-utype: UType -> Option Int
+extract-int-const-utype u = case refinement-view u of
+  UIndex carrier (IInteger n) -> Some n
+  UIndexForget inner -> extract-int-const-utype inner
+  UIndexPromote inner -> extract-int-const-utype inner
+  UIndexMath op a b ->
+    case (extract-int-const-utype a, extract-int-const-utype b) of
+      (Some x, Some y) ->
+        if same op "+" then Some (x + y)
+        else if same op "-" then Some (x - y)
+        else if same op "*" then Some (x * y)
+        else None
+      other -> None
+  other -> None
+
+lower-fp-operand: List (String, Nat, SemType, Bool) -> Nat -> UType -> SemGraph -> Option (Nat, SemGraph)
+lower-fp-operand env w u g = case lower-fp-ref-var env u of
+  Some (nid, w2) -> if w == w2 then Some (nid, g) else None
+  None -> case extract-int-const-utype u of
+    Some n ->
+      let carrier = UCon (if w == 32 then "F32" else "F64") KType in
+      (case float-literal-bits carrier n False of
+        Some bits -> (case parse-ir-u128 (int-to-string bits) of
+          Some (lo, hi) -> Some (g-bv-pair w lo hi g)
+          None -> None)
+        None -> None)
+    None -> None
+
+lower-fp-compare: List (String, Nat, SemType, Bool) -> String -> UType -> UType -> SemGraph -> Option (Nat, SemGraph)
+lower-fp-compare env rel a b g =
+  let w-opt = case lower-fp-ref-var env a of
+        Some (_, w) -> Some w
+        None -> case lower-fp-ref-var env b of
+          Some (_, w) -> Some w
+          None -> None in
+  case w-opt of
+    None -> None
+    Some w -> case lower-fp-operand env w a g of
+      None -> None
+      Some (na, g1) -> case lower-fp-operand env w b g1 of
+        None -> None
+        Some (nb, g2) ->
+          let fpred =
+                if same rel "==" then "oeq"
+                else if same rel "/=" then "one"
+                else if same rel "<" then "olt"
+                else if same rel "<=" then "ole"
+                else if same rel ">" then "ogt"
+                else "oge" in
+          Some (g-intern (NFpCmp fpred w na nb) g2)
+
+extract-const-u128: Nat -> SemGraph -> (U64, U64)
+extract-const-u128 id g = case graph-node id g of
+  Some (NBvConst w lo hi) -> (lo, hi)
+  other -> (0, 0)
+
+lookup-ref-var: String -> List (String, Nat, SemType, Bool) -> Option (Nat, Nat, Bool)
+lookup-ref-var nm env = case env of
+  Nil -> None
+  Cons (k, nid, SBv w, sg) rest -> if same nm k then Some (nid, w, sg) else lookup-ref-var nm rest
+  Cons other rest -> lookup-ref-var nm rest
+
+lower-index-utype: List (String, Nat, SemType, Bool) -> UType -> SemGraph -> Option (Nat, Nat, Bool, SemGraph)
+lower-index-utype env u g = case refinement-view u of
+  UBound id nm kind ->
+    (case lookup-ref-var nm env of
+      Some (nid, w, sg) -> Some (nid, w, sg, g)
+      None -> None)
+  URigid id nm lvl kind ->
+    (case lookup-ref-var nm env of
+      Some (nid, w, sg) -> Some (nid, w, sg, g)
+      None -> None)
+  UIndex carrier term -> lower-index-term env term g
+  UIndexForget inner -> lower-index-utype env inner g
+  UIndexPromote inner -> lower-index-utype env inner g
+  other -> None
+
+lower-index-term: List (String, Nat, SemType, Bool) -> IndexTerm -> SemGraph -> Option (Nat, Nat, Bool, SemGraph)
+lower-index-term env term g = case term of
+  IInteger n ->
+    let (lo, hi) = case parse-ir-u128 (int-to-string n) of Some p -> p; None -> (0, 0) in
+    let (id, g1) = g-bv-pair 128 lo hi g in
+    Some (id, 0, n < 0, g1)
+  IBound id nm ->
+    case lookup-ref-var nm env of
+      Some (nid, w, sg) -> Some (nid, w, sg, g)
+      None -> None
+  IRigid id nm lvl ->
+    case lookup-ref-var nm env of
+      Some (nid, w, sg) -> Some (nid, w, sg, g)
+      None -> None
+  other -> None
+
+-- ==========================================================================
+-- 6. SMT-LIB 2 Emitter (`QF_BV` / `QF_FPBV`) from the same `SemGraph`
+-- ==========================================================================
+
+smt-sort: SemType -> String
+smt-sort t = case t of
+  SBool -> "Bool"
+  SBv w -> string-concat-all ["(_ BitVec ", nat-to-string w, ")"]
+  SFp 32 -> "Float32"
+  SFp w -> "Float64"
+  SVec n w -> string-concat-all ["(_ BitVec ", nat-to-string (n * w), ")"]
+
+smt-decls: List (Nat, SemType, String) -> List String
+smt-decls vars = case vars of
+  Nil -> Nil
+  Cons (idx, ty, nm) rest ->
+    Cons (string-concat-all ["(declare-const v", nat-to-string idx, " ", smt-sort ty, ")"]) (smt-decls rest)
+
+smt-shuffle16-sel: Nat -> String -> String -> String
+smt-shuffle16-sel k st nib =
+  let tlo = k * 8 in
+  let thi = tlo + 7 in
+  let tb = string-concat-all ["((_ extract ", nat-to-string thi, " ", nat-to-string tlo, ") ", st, ")"] in
+  if k >= 15 then tb
+  else
+    let rest = smt-shuffle16-sel (k + 1) st nib in
+    string-concat-all ["(ite (= ", nib, " (_ bv", nat-to-string k, " 4)) ", tb, " ", rest, ")"]
+
+smt-shuffle16-lanes: Nat -> String -> String -> String
+smt-shuffle16-lanes lane st si =
+  let lo = lane * 8 in
+  let hi = lo + 7 in
+  let lo4-hi = lo + 3 in
+  let ib = string-concat-all ["((_ extract ", nat-to-string hi, " ", nat-to-string lo, ") ", si, ")"] in
+  let nib = string-concat-all ["((_ extract ", nat-to-string lo4-hi, " ", nat-to-string lo, ") ", si, ")"] in
+  let sel = smt-shuffle16-sel 0 st nib in
+  let lane-expr = string-concat-all ["(ite (bvuge ", ib, " #x10) #x00 ", sel, ")"] in
+  if lane == 0 then lane-expr
+  else string-concat-all ["(concat ", lane-expr, " ", smt-shuffle16-lanes (saturating-sub lane 1) st si, ")"]
+
+smt-crc32c-steps: Nat -> Nat -> Nat -> String
+smt-crc32c-steps step total reg-w =
+  if step >= total then
+    let last = string-concat "c" (nat-to-string total) in
+    if reg-w == 32 then last else string-concat-all ["((_ extract 31 0) ", last, ")"]
+  else
+    let prev = string-concat "c" (nat-to-string step) in
+    let next = string-concat "c" (nat-to-string (step + 1)) in
+    let one = if reg-w == 32 then "(_ bv1 32)" else "(_ bv1 64)" in
+    let poly = if reg-w == 32 then "(_ bv2197175160 32)" else "(_ bv2197175160 64)" in
+    let body = smt-crc32c-steps (step + 1) total reg-w in
+    string-concat-all [
+      "(let ((", next, " (ite (= ((_ extract 0 0) ", prev, ") #b1) (bvxor (bvlshr ", prev, " ", one, ") ", poly, ") (bvlshr ", prev, " ", one, ")))) ",
+      body, ")"
+    ]
+
+smt-crc32c-expr: Nat -> String -> String -> String
+smt-crc32c-expr dbits sa sb =
+  let reg-w = if dbits > 32 then dbits else 32 in
+  let acc-e = if reg-w == 32 then sa else string-concat-all ["((_ zero_extend 32) ", sa, ")"] in
+  let data-e =
+        if dbits == reg-w then sb
+        else string-concat-all ["((_ zero_extend ", nat-to-string (saturating-sub reg-w dbits), ") ", sb, ")"] in
+  string-concat-all ["(let ((c0 (bvxor ", acc-e, " ", data-e, "))) ", smt-crc32c-steps 0 dbits reg-w, ")"]
+
+smt-expr: Nat -> SemGraph -> String
+smt-expr id g = case graph-node id g of
+  None -> "false"
+  Some n -> case n of
+    NBoolConst b -> if b then "true" else "false"
+    NBvConst w lo hi ->
+      if w <= 64 then string-concat-all ["(_ bv", u64-decimal lo, " ", nat-to-string w, ")"]
+      else string-concat-all ["(concat (_ bv", u64-decimal hi, " ", nat-to-string (saturating-sub w 64), ") (_ bv", u64-decimal lo, " 64))"]
+    NVar i ty nm -> string-concat "v" (nat-to-string i)
+    NNot a -> string-concat-all ["(not ", smt-expr a g, ")"]
+    NAnd a b -> string-concat-all ["(and ", smt-expr a g, " ", smt-expr b g, ")"]
+    NOr a b -> string-concat-all ["(or ", smt-expr a g, " ", smt-expr b g, ")"]
+    NXor a b -> string-concat-all ["(xor ", smt-expr a g, " ", smt-expr b g, ")"]
+    NImplies a b -> string-concat-all ["(=> ", smt-expr a g, " ", smt-expr b g, ")"]
+    NEqBool a b -> string-concat-all ["(= ", smt-expr a g, " ", smt-expr b g, ")"]
+    NIte c t e -> string-concat-all ["(ite ", smt-expr c g, " ", smt-expr t g, " ", smt-expr e g, ")"]
+    NBvBin op w a b ->
+      if same op "shuffle16" then smt-shuffle16-lanes 15 (smt-expr a g) (smt-expr b g)
+      else if same op "crc32c_8" then smt-crc32c-expr 8 (smt-expr a g) (smt-expr b g)
+      else if same op "crc32c_32" then smt-crc32c-expr 32 (smt-expr a g) (smt-expr b g)
+      else if same op "crc32c_64" then smt-crc32c-expr 64 (smt-expr a g) (smt-expr b g)
+      else
+        let smt-op =
+              if same op "add" then "bvadd"
+              else if same op "sub" then "bvsub"
+              else if same op "mul" then "bvmul"
+              else if same op "udiv" then "bvudiv"
+              else if same op "sdiv" then "bvsdiv"
+              else if same op "urem" then "bvurem"
+              else if same op "srem" then "bvsrem"
+              else if same op "shl" then "bvshl"
+              else if same op "lshr" then "bvlshr"
+              else if same op "ashr" then "bvashr"
+              else if same op "and" then "bvand"
+              else if same op "or" then "bvor"
+              else if same op "xor" then "bvxor"
+              else op in
+        string-concat-all ["(", smt-op, " ", smt-expr a g, " ", smt-expr b g, ")"]
+    NBvCmp op w a b ->
+      if same op "eq" then string-concat-all ["(= ", smt-expr a g, " ", smt-expr b g, ")"]
+      else if same op "ne" then string-concat-all ["(not (= ", smt-expr a g, " ", smt-expr b g, "))"]
+      else string-concat-all ["(bv", op, " ", smt-expr a g, " ", smt-expr b g, ")"]
+    NBvCast op fw tw a ->
+      if same op "zext" && tw > fw then
+        string-concat-all ["((_ zero_extend ", nat-to-string (saturating-sub tw fw), ") ", smt-expr a g, ")"]
+      else if same op "sext" && tw > fw then
+        string-concat-all ["((_ sign_extend ", nat-to-string (saturating-sub tw fw), ") ", smt-expr a g, ")"]
+      else if same op "trunc" && tw < fw then
+        string-concat-all ["((_ extract ", nat-to-string (saturating-sub tw 1), " 0) ", smt-expr a g, ")"]
+      else smt-expr a g
+    NBvExtract hi lo a ->
+      string-concat-all ["((_ extract ", nat-to-string hi, " ", nat-to-string lo, ") ", smt-expr a g, ")"]
+    NBvConcat hi lo ->
+      string-concat-all ["(concat ", smt-expr hi g, " ", smt-expr lo g, ")"]
+    NFpBin op w a b ->
+      let fop =
+            if same op "fadd" then "fp.add RNE"
+            else if same op "fsub" then "fp.sub RNE"
+            else if same op "fmul" then "fp.mul RNE"
+            else if same op "fdiv" then "fp.div RNE"
+            else "fp.rem" in
+      string-concat-all ["(", fop, " ", smt-expr a g, " ", smt-expr b g, ")"]
+    NFpUn op w a ->
+      if string-starts-with "@llvm.fabs." op then string-concat-all ["(fp.abs ", smt-expr a g, ")"]
+      else string-concat-all ["(fp.neg ", smt-expr a g, ")"]
+    NFpPred op w a ->
+      if same op "isNaN" then string-concat-all ["(fp.isNaN ", smt-expr a g, ")"]
+      else string-concat-all ["(and (not (fp.isNaN ", smt-expr a g, ")) (not (fp.isInfinite ", smt-expr a g, ")))"]
+    other -> serialize-sem id g
+
+obligation-to-smtlib2: SemGraph -> Nat -> List (Nat, SemType, String) -> String
+obligation-to-smtlib2 g goal vars =
+  let logic = if graph-has-fp g then "QF_FPBV" else "QF_BV" in
+  let header = Cons (string-concat-all ["(set-logic ", logic, ")"]) (smt-decls vars) in
+  let body = Cons (string-concat-all ["(assert (not ", smt-expr goal g, "))"]) (Cons "(check-sat)" Nil) in
+  join-str "\n" (header <> body)
+
+-- ==========================================================================
+-- 7. Deterministic Tseitin Bit-Blaster (SemGraph -> CNF + Var Map)
+-- ==========================================================================
+
+-- Literal representation: nonzero Int (+v = positive var v, -v = negated var v).
+-- Var 1 is fixed True by clause #1: [1]. So `lit-true = 1`, `lit-false = -1`.
+
+lit-true: Int
+lit-true = 1
+
+lit-false: Int
+lit-false = -1
+
+lit-neg: Int -> Int
+lit-neg l = 0 - l
+
+lit-var: Int -> Nat
+lit-var l = if l >= 0 then nat-from-int l else nat-from-int (0 - l)
+
+lit-pos: Int -> Bool
+lit-pos l = l > 0
+
+lit-code: Int -> Nat
+lit-code l = if l >= 0 then nat-from-int l * 2 else nat-from-int (0 - l) * 2 + 1
+
+-- Only an actually emitted positive XOR gate enters the reverse map.
+-- AND/ITE/input variables remain opaque; the forward hash cache is unchanged.
+data BlastXorCache
+  | MkBlastXorCache: NatMap (NatMap Int) -> NatMap (Nat, Nat) -> BlastXorCache
+
+-- A leftist max heap visits each pending XOR variable after all its parents.
+-- Together with parity marks this bounds shared-DAG expansion by its edges,
+-- rather than recursively expanding exponentially many paths.
+data BlastParityQueue
+  | ParityEmpty: BlastParityQueue
+  | ParityNode: Nat -> Nat -> BlastParityQueue -> BlastParityQueue -> BlastParityQueue
+
+bb-parity-rank: BlastParityQueue -> Nat
+bb-parity-rank queue = case queue of
+  ParityEmpty -> 0
+  ParityNode rank _ _ _ -> rank
+
+bb-parity-node: Nat -> BlastParityQueue -> BlastParityQueue -> BlastParityQueue
+bb-parity-node key lhs rhs =
+  let lr = bb-parity-rank lhs in
+  let rr = bb-parity-rank rhs in
+  if lr >= rr then ParityNode (rr + 1) key lhs rhs
+  else ParityNode (lr + 1) key rhs lhs
+
+bb-parity-merge: BlastParityQueue -> BlastParityQueue -> BlastParityQueue
+bb-parity-merge lhs rhs = case (lhs, rhs) of
+  (ParityEmpty, _) -> rhs
+  (_, ParityEmpty) -> lhs
+  (ParityNode _ lk ll lr, ParityNode _ rk rl rr) ->
+    if lk >= rk then bb-parity-node lk ll (bb-parity-merge lr rhs)
+    else bb-parity-node rk rl (bb-parity-merge lhs rr)
+
+bb-parity-toggle: Int -> Bool -> NatMap Bool -> BlastParityQueue -> (Bool, NatMap Bool, BlastParityQueue)
+bb-parity-toggle literal parity pending queue =
+  if literal == lit-true then (not parity, pending, queue)
+  else if literal == lit-false then (parity, pending, queue)
+  else
+    let key = lit-var literal in
+    let flipped = if literal < 0 then not parity else parity in
+    case nm-lookup key pending of
+      Some _ -> (flipped, nm-delete key pending, queue)
+      None -> (flipped, nm-insert key True pending,
+        bb-parity-merge (ParityNode 1 key ParityEmpty ParityEmpty) queue)
+
+bb-parity-loop: NatMap (Nat, Nat) -> Bool -> NatMap Bool -> BlastParityQueue -> Option Bool
+bb-parity-loop definitions parity pending queue = case queue of
+  ParityEmpty -> Some (not parity)
+  ParityNode _ key lhs rhs ->
+    let rest = bb-parity-merge lhs rhs in
+    case nm-lookup key pending of
+      None -> bb-parity-loop definitions parity pending rest
+      Some _ -> case nm-lookup key definitions of
+        -- A noncancelled opaque atom cannot be introduced by a smaller
+        -- remaining gate, so it cannot disappear later in this traversal.
+        None -> None
+        Some (a, b) ->
+          let cleared = nm-delete key pending in
+          let (p1, m1, q1) = bb-parity-toggle (nat-to-int a) parity cleared rest in
+          let (p2, m2, q2) = bb-parity-toggle (nat-to-int b) p1 m1 q1 in
+          bb-parity-loop definitions p2 m2 q2
+
+bb-parity-equal: Int -> Int -> BlastXorCache -> Option Bool
+bb-parity-equal a b (MkBlastXorCache _ definitions) =
+  case (nm-lookup (lit-var a) definitions, nm-lookup (lit-var b) definitions) of
+    (None, None) -> None
+    _ ->
+      let (p1, m1, q1) = bb-parity-toggle a False nm-empty ParityEmpty in
+      let (p2, m2, q2) = bb-parity-toggle b p1 m1 q1 in
+      bb-parity-loop definitions p2 m2 q2
+
+bitblast-version-id: String
+bitblast-version-id = "cinch-bitblast@2"
+
+-- Tseitin bit-blaster state with AIG-style structural hash caches
+-- (Böving et al., Lean 4 `bv_decide` 2024; Mishchenko et al., DAC 2006;
+-- Brummayer & Biere, Boolector 2009). Every gate variable `z` is strictly
+-- greater than its inputs' variables, preserving reverse-topological cone filtering.
+data BlastState
+  | MkBlastState: Nat -> Nat -> List (Nat, List Int) -> NatMap (List Int) -> List (Nat, String, List Int) -> NatMap (NatMap Int) -> BlastXorCache -> NatMap (NatMap (NatMap Int)) -> List (String, List Int) -> BlastState
+  -- next-var, next-cid, clauses (reversed), node-id -> bit-lits (LSB first),
+  -- var-bits (param-idx, name, lits), and-cache, xor-cache, ite-cache, aes-cache
+
+init-blast-state: BlastState
+init-blast-state = MkBlastState 2 2 (Cons (1, Cons lit-true Nil) Nil) nm-empty Nil nm-empty (MkBlastXorCache nm-empty nm-empty) nm-empty Nil
+
+bb-fresh-var: BlastState -> (Int, BlastState)
+bb-fresh-var st = case st of
+  MkBlastState nv nc cs memo vbits ac xc ic aesc ->
+    (nat-to-int nv, MkBlastState (nv + 1) nc cs memo vbits ac xc ic aesc)
+
+bb-add-clause: List Int -> BlastState -> BlastState
+bb-add-clause lits st = case st of
+  MkBlastState nv nc cs memo vbits ac xc ic aesc ->
+    MkBlastState nv (nc + 1) (Cons (nc, lits) cs) memo vbits ac xc ic aesc
+
+bb-and: Int -> Int -> BlastState -> (Int, BlastState)
+bb-and a b st =
+  if a == lit-false || b == lit-false then (lit-false, st)
+  else if a == lit-true then (b, st)
+  else if b == lit-true then (a, st)
+  else if a == b then (a, st)
+  else if a == lit-neg b then (lit-false, st)
+  else
+    let ca = lit-code a in
+    let cb = lit-code b in
+    let (k1, k2, la, lb) = if ca <= cb then (ca, cb, a, b) else (cb, ca, b, a) in
+    case st of
+      MkBlastState nv nc cs memo vbits ac xc ic aesc ->
+        case nm2-lookup k1 k2 ac of
+          Some cached -> (cached, st)
+          None ->
+            let (z, st1) = bb-fresh-var st in
+            let st2 = bb-add-clause [lit-neg z, la] st1 in
+            let st3 = bb-add-clause [lit-neg z, lb] st2 in
+            let st4 = bb-add-clause [z, lit-neg la, lit-neg lb] st3 in
+            case st4 of
+              MkBlastState nv4 nc4 cs4 memo4 vbits4 ac4 xc4 ic4 aesc4 ->
+                (z, MkBlastState nv4 nc4 cs4 memo4 vbits4 (nm2-insert k1 k2 z ac4) xc4 ic4 aesc4)
+
+-- De Morgan lowering (`a | b == !(!a & !b)`) shares subcircuits in `and-cache`.
+bb-or: Int -> Int -> BlastState -> (Int, BlastState)
+bb-or a b st =
+  let (neg, st1) = bb-and (lit-neg a) (lit-neg b) st in
+  (lit-neg neg, st1)
+
+bb-xor: Int -> Int -> BlastState -> (Int, BlastState)
+bb-xor a b st =
+  if a == lit-false then (b, st)
+  else if b == lit-false then (a, st)
+  else if a == lit-true then (lit-neg b, st)
+  else if b == lit-true then (lit-neg a, st)
+  else if a == b then (lit-false, st)
+  else if a == lit-neg b then (lit-true, st)
+  else
+    let flip = (a < 0) /= (b < 0) in
+    let va = lit-var a in
+    let vb = lit-var b in
+    let (k1, k2) = if va <= vb then (va, vb) else (vb, va) in
+    let pa = nat-to-int k1 in
+    let pb = nat-to-int k2 in
+    case st of
+      MkBlastState nv nc cs memo vbits ac (MkBlastXorCache xc definitions) ic aesc ->
+        case nm2-lookup k1 k2 xc of
+          Some cached -> (if flip then lit-neg cached else cached, st)
+          None ->
+            let (z, st1) = bb-fresh-var st in
+            let st2 = bb-add-clause [lit-neg z, pa, pb] st1 in
+            let st3 = bb-add-clause [lit-neg z, lit-neg pa, lit-neg pb] st2 in
+            let st4 = bb-add-clause [z, lit-neg pa, pb] st3 in
+            let st5 = bb-add-clause [z, pa, lit-neg pb] st4 in
+            case st5 of
+              MkBlastState nv5 nc5 cs5 memo5 vbits5 ac5 (MkBlastXorCache xc5 definitions5) ic5 aesc5 ->
+                let out = if flip then lit-neg z else z in
+                let cache = MkBlastXorCache (nm2-insert k1 k2 z xc5)
+                      (nm-insert (lit-var z) (k1, k2) definitions5) in
+                (out, MkBlastState nv5 nc5 cs5 memo5 vbits5 ac5 cache ic5 aesc5)
+
+bb-eq: Int -> Int -> BlastState -> (Int, BlastState)
+bb-eq a b st = case st of
+  MkBlastState _ _ _ _ _ _ xc _ _ -> case bb-parity-equal a b xc of
+    Some value -> (if value then lit-true else lit-false, st)
+    None -> let (x, st1) = bb-xor a b st in (lit-neg x, st1)
+
+bb-ite: Int -> Int -> Int -> BlastState -> (Int, BlastState)
+bb-ite c t e st =
+  if c == lit-true then (t, st)
+  else if c == lit-false then (e, st)
+  else if t == e then (t, st)
+  else if t == lit-true || c == t then bb-or c e st
+  else if t == lit-false || c == lit-neg t then bb-and (lit-neg c) e st
+  else if e == lit-true || c == lit-neg e then bb-or (lit-neg c) t st
+  else if e == lit-false || c == e then bb-and c t st
+  else if t == lit-neg e then bb-eq c t st
+  else
+    let (cc, tt, ee) = if c < 0 then (lit-neg c, e, t) else (c, t, e) in
+    let (flip, nt, ne) = if tt < 0 then (True, lit-neg tt, lit-neg ee) else (False, tt, ee) in
+    let k1 = lit-var cc in
+    let k2 = lit-code nt in
+    let k3 = lit-code ne in
+    case st of
+      MkBlastState nv nc cs memo vbits ac xc ic aesc ->
+        case nm3-lookup k1 k2 k3 ic of
+          Some cached -> (if flip then lit-neg cached else cached, st)
+          None ->
+            let (z, st1) = bb-fresh-var st in
+            let st2 = bb-add-clause [lit-neg cc, lit-neg z, nt] st1 in
+            let st3 = bb-add-clause [lit-neg cc, z, lit-neg nt] st2 in
+            let st4 = bb-add-clause [cc, lit-neg z, ne] st3 in
+            let st5 = bb-add-clause [cc, z, lit-neg ne] st4 in
+            case st5 of
+              MkBlastState nv5 nc5 cs5 memo5 vbits5 ac5 xc5 ic5 aesc5 ->
+                let out = if flip then lit-neg z else z in
+                (out, MkBlastState nv5 nc5 cs5 memo5 vbits5 ac5 xc5 (nm3-insert k1 k2 k3 z ic5) aesc5)
+
+bb-const-bits-pair: Nat -> U64 -> U64 -> List Int
+bb-const-bits-pair w lo hi = bb-const-bits-pair-loop w 0 lo hi
+
+bb-const-bits-pair-loop: Nat -> Nat -> U64 -> U64 -> List Int
+bb-const-bits-pair-loop w i lo hi =
+  if i >= w then Nil
+  else
+    let bit =
+          if i < 64 then not (eq-u64 (bit-and-u64 (wrapping-shr-u64 lo (nat-u32 i)) 1) 0)
+          else if i < 128 then not (eq-u64 (bit-and-u64 (wrapping-shr-u64 hi (nat-u32 (saturating-sub i 64))) 1) 0)
+          else False in
+    Cons (if bit then lit-true else lit-false) (bb-const-bits-pair-loop w (i + 1) lo hi)
+
+bb-const-bits: Nat -> U64 -> List Int
+bb-const-bits w v = bb-const-bits-pair w v 0
+
+bb-fresh-bits: Nat -> BlastState -> (List Int, BlastState)
+bb-fresh-bits w st =
+  if w == 0 then (Nil, st)
+  else
+    let (v, st1) = bb-fresh-var st in
+    let (rest, st2) = bb-fresh-bits (saturating-sub w 1) st1 in
+    (Cons v rest, st2)
+
+bb-zip-map: (Int -> Int -> BlastState -> (Int, BlastState)) -> List Int -> List Int -> BlastState -> (List Int, BlastState)
+bb-zip-map f xs ys st = case (xs, ys) of
+  (Cons x xr, Cons y yr) ->
+    let (z, st1) = f x y st in
+    let (zs, st2) = bb-zip-map f xr yr st1 in
+    (Cons z zs, st2)
+  other -> (Nil, st)
+
+bb-ite-vec: Int -> List Int -> List Int -> BlastState -> (List Int, BlastState)
+bb-ite-vec c ts es st = case (ts, es) of
+  (Cons t tr, Cons e er) ->
+    let (z, st1) = bb-ite c t e st in
+    let (zs, st2) = bb-ite-vec c tr er st1 in
+    (Cons z zs, st2)
+  other -> (Nil, st)
+
+bb-add-ripple: List Int -> List Int -> Int -> BlastState -> (List Int, Int, BlastState)
+bb-add-ripple xs ys cin st = case (xs, ys) of
+  (Cons x xr, Cons y yr) ->
+    let (ab, st1) = bb-xor x y st in
+    let (s, st2) = bb-xor ab cin st1 in
+    let (c1, st3) = bb-and x y st2 in
+    let (c2, st4) = bb-and ab cin st3 in
+    let (cout, st5) = bb-or c1 c2 st4 in
+    case bb-add-ripple xr yr cout st5 of
+      (ss, final-c, st6) -> (Cons s ss, final-c, st6)
+  other -> (Nil, cin, st)
+
+bb-neg-bits: List Int -> List Int
+bb-neg-bits xs = case xs of
+  Nil -> Nil
+  Cons x rest -> Cons (lit-neg x) (bb-neg-bits rest)
+
+bb-vec-eq: List Int -> List Int -> BlastState -> (Int, BlastState)
+bb-vec-eq xs ys st = case (xs, ys) of
+  (Nil, Nil) -> (lit-true, st)
+  (Cons x xr, Cons y yr) ->
+    let (e, st1) = bb-eq x y st in
+    let (er, st2) = bb-vec-eq xr yr st1 in
+    bb-and e er st2
+  other -> (lit-false, st)
+
+bb-vec-ult: List Int -> List Int -> BlastState -> (Int, BlastState)
+bb-vec-ult xs ys st =
+  -- a < b unsigned <=> carry-out of (a + ~b + 1) is 0
+  case bb-add-ripple xs (bb-neg-bits ys) lit-true st of
+    (diff, cout, st1) -> (lit-neg cout, st1)
+
+last-bit: List Int -> Int
+last-bit xs = case xs of
+  Nil -> lit-false
+  Cons x Nil -> x
+  Cons x rest -> last-bit rest
+
+flip-msb: List Int -> List Int
+flip-msb xs = case xs of
+  Nil -> Nil
+  Cons x Nil -> Cons (lit-neg x) Nil
+  Cons x rest -> Cons x (flip-msb rest)
+
+bb-vec-slt: List Int -> List Int -> BlastState -> (Int, BlastState)
+bb-vec-slt xs ys st = bb-vec-ult (flip-msb xs) (flip-msb ys) st
+
+take-bits: Nat -> List Int -> List Int
+take-bits n xs =
+  if n == 0 then Nil
+  else case xs of
+    Nil -> Nil
+    Cons x rest -> Cons x (take-bits (saturating-sub n 1) rest)
+
+drop-bits: Nat -> List Int -> List Int
+drop-bits n xs =
+  if n == 0 then xs
+  else case xs of
+    Nil -> Nil
+    Cons x rest -> drop-bits (saturating-sub n 1) rest
+
+repeat-bit: Nat -> Int -> List Int
+repeat-bit n b = if n == 0 then Nil else Cons b (repeat-bit (saturating-sub n 1) b)
+
+shift-left-const: Nat -> Nat -> List Int -> List Int
+shift-left-const w amt xs =
+  if amt >= w then repeat-bit w lit-false
+  else take-bits w (repeat-bit amt lit-false <> xs)
+
+shift-right-const: Bool -> Nat -> Nat -> List Int -> List Int
+shift-right-const arith w amt xs =
+  let fill = if arith then last-bit xs else lit-false in
+  if amt >= w then repeat-bit w fill
+  else take-bits w (drop-bits amt xs <> repeat-bit amt fill)
+
+-- Barrel shifter for dynamic shift amount (uses log2(w) stages).

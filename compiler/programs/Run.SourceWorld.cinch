@@ -1,230 +1,229 @@
-module Main where
-  import Algebra.Semigroup
-  import Cinch.Check (CheckedProgram, prepare-admitted-check-dynamic)
-  import Cinch.Contracts (interface-headers)
-  import Cinch.Driver (read-argv)
-  import Cinch.Inputs (read-validated-interfaces)
-  import Cinch.Load (ValidatedInterfaces)
-  import Cinch.Infer (elaboration-method-scope)
-  import Cinch.Parallel (default-tuning, tuning-with-target-profile)
-  import Cinch.Parse (parse-program-with)
-  import Cinch.PrimVerify.Types (VerifyOutcome, OutcomeVerified, OutcomeDisproved)
-  import Cinch.Tv.Memory (SourceResourceModel, SourceUnboundedResources, source-execution-context, source-execution-context-with-resource-model)
-  import Cinch.Tv.Driver (verify-core-assertion-with-context, verify-core-memory-equivalence-with-context)
-  import Cinch.Resolve (resolve-program-with)
-  import Cinch.Target (TargetProfile, host-profile, profile-of-triple, target-view-program)
-  import Cinch.SourceForwardFixtures (source-forward-fixtures)
-  import Data.Bool
-  import Data.List
-  import Data.Option (Option, None, Some)
-  import Data.Result (Result, Ok, Err)
-  import Data.String (string-to-bytes)
-  import Effect.Fs (fs-read)
-  import Data.Path (path-from-string)
-  import Text.Parse (Parsed, Failed)
-  import Text.Show (int-to-string)
+import algebra/semigroup
+import cinch/check (CheckedProgram, prepare-admitted-check-dynamic)
+import cinch/contracts (interface-headers)
+import cinch/driver (read-argv)
+import cinch/inputs (read-validated-interfaces)
+import cinch/load (ValidatedInterfaces)
+import cinch/infer (elaboration-method-scope)
+import cinch/parallel (default-tuning, tuning-with-target-profile)
+import cinch/parse (parse-program-with)
+import cinch/prim-verify/types (VerifyOutcome, OutcomeVerified, OutcomeDisproved)
+import cinch/tv/memory (SourceResourceModel, SourceUnboundedResources, source-execution-context, source-execution-context-with-resource-model)
+import cinch/tv/driver (verify-core-assertion-with-context, verify-core-memory-equivalence-with-context)
+import cinch/resolve (resolve-program-with)
+import cinch/target (TargetProfile, host-profile, profile-of-triple, target-view-program)
+import cinch/source-forward-fixtures (source-forward-fixtures)
+import data/bool
+import data/list
+import data/option (Option, None, Some)
+import data/result (Result, Ok, Err)
+import data/string (string-to-bytes)
+import effect/fs (fs-read)
+import data/path (path-from-string)
+import text/parse (Parsed, Failed)
+import text/show (int-to-string)
 
 
-  check-source :: (TargetProfile -> String -> Result String CheckedProgram) -> String -> Result String CheckedProgram
-  check-source checking source = checking host-profile source
+check-source: (TargetProfile -> String -> Result String CheckedProgram) -> String -> Result String CheckedProgram
+check-source checking source = checking host-profile source
 
-  prepare-source-world :: ValidatedInterfaces -> (TargetProfile -> String -> Result String CheckedProgram)
-  prepare-source-world admitted =
-    let interfaces = admitted.interfaces-members in
-    let checking = prepare-admitted-check-dynamic admitted in
-    \profile source -> case parse-program-with "source-world.cinch" (string-to-bytes source) (interface-headers interfaces) of
-      Failed _ -> Err "parse failed"
-      Parsed _ (Cons _ _) -> Err "recoverable parse error"
-      Parsed program Nil -> case target-view-program profile program of
-        Err reason -> Err reason
-        Ok selected -> case resolve-program-with selected interfaces of
-          (_, Cons _ _) -> Err "resolution failed"
-          (resolved, Nil) -> case checking (tuning-with-target-profile profile default-tuning) False resolved of
-            Err _ -> Err "checking failed"
-            Ok checked -> Ok checked
+prepare-source-world: ValidatedInterfaces -> (TargetProfile -> String -> Result String CheckedProgram)
+prepare-source-world admitted =
+  let interfaces = admitted.interfaces-members in
+  let checking = prepare-admitted-check-dynamic admitted in
+  \profile source -> case parse-program-with "source-world.cinch" (string-to-bytes source) (interface-headers interfaces) of
+    Failed _ -> Err "parse failed"
+    Parsed _ (Cons _ _) -> Err "recoverable parse error"
+    Parsed program Nil -> case target-view-program profile program of
+      Err reason -> Err reason
+      Ok selected -> case resolve-program-with selected interfaces of
+        (_, Cons _ _) -> Err "resolution failed"
+        (resolved, Nil) -> case checking (tuning-with-target-profile profile default-tuning) False resolved of
+          Err _ -> Err "checking failed"
+          Ok checked -> Ok checked
 
-  expected :: Bool -> VerifyOutcome -> Bool
-  expected positive result = case result of
-    OutcomeVerified (Cons _ _) -> positive
-    OutcomeDisproved _ -> not positive
-    other -> False
+expected: Bool -> VerifyOutcome -> Bool
+expected positive result = case result of
+  OutcomeVerified (Cons _ _) -> positive
+  OutcomeDisproved _ -> not positive
+  other -> False
 
-  claim :: (TargetProfile -> String -> Result String CheckedProgram) -> Int -> Bool -> String -> Bool
-  claim checking nonce positive body =
-    let source = "module Main where\n" <> body <> "\n  nonce :: Int\n  nonce = " <> int-to-string nonce <> "\n" in
-    case check-source checking source of
+claim: (TargetProfile -> String -> Result String CheckedProgram) -> Int -> Bool -> String -> Bool
+claim checking nonce positive body =
+  let source = "module Main where\n" <> body <> "\n  nonce :: Int\n  nonce = " <> int-to-string nonce <> "\n" in
+  case check-source checking source of
+    Err _ -> False
+    Ok checked -> case source-execution-context (elaboration-method-scope (checked.elaboration)) None of
       Err _ -> False
-      Ok checked -> case source-execution-context (elaboration-method-scope (checked.elaboration)) None of
-        Err _ -> False
-        Ok context -> expected positive (verify-core-assertion-with-context (source-execution-context-with-resource-model SourceUnboundedResources context) "Main.claim")
+      Ok context -> expected positive (verify-core-assertion-with-context (source-execution-context-with-resource-model SourceUnboundedResources context) "Main.claim")
 
-  captured :: String -> String
-  captured initial =
-    "  data Box where\n"
-    <> "    Box :: (I64 -> I64) -> Box\n"
-    <> "  invoke :: Box -> I64\n"
-    <> "  invoke (Box f) = f 1\n"
-    <> "  claim :: Bool -> I64\n"
-    <> "  claim flag =\n"
-    <> "    let captured = " <> initial <> " in\n"
-    <> "    let f = if flag then (\\n -> captured) else (\\n -> n) in\n"
-    <> "    invoke (Box f)\n"
+captured: String -> String
+captured initial =
+  "  data Box where\n"
+  <> "    Box :: (I64 -> I64) -> Box\n"
+  <> "  invoke :: Box -> I64\n"
+  <> "  invoke (Box f) = f 1\n"
+  <> "  claim :: Bool -> I64\n"
+  <> "  claim flag =\n"
+  <> "    let captured = " <> initial <> " in\n"
+  <> "    let f = if flag then (\\n -> captured) else (\\n -> n) in\n"
+  <> "    invoke (Box f)\n"
 
-  constructors :: String -> String
-  constructors payload =
-    "  data Choice where\n"
-    <> "    Empty :: Choice\n"
-    <> "    Has :: I64 -> Choice\n"
-    <> "  choose :: Choice -> I64\n"
-    <> "  choose Empty = 1\n"
-    <> "  choose (Has value) = value\n"
-    <> "  claim :: Bool -> I64\n"
-    <> "  claim flag = choose (if flag then Has " <> payload <> " else Empty)\n"
+constructors: String -> String
+constructors payload =
+  "  data Choice where\n"
+  <> "    Empty :: Choice\n"
+  <> "    Has :: I64 -> Choice\n"
+  <> "  choose :: Choice -> I64\n"
+  <> "  choose Empty = 1\n"
+  <> "  choose (Has value) = value\n"
+  <> "  claim :: Bool -> I64\n"
+  <> "  claim flag = choose (if flag then Has " <> payload <> " else Empty)\n"
 
-  partial :: String -> String
-  partial result =
-    "  first :: I64 -> I64 -> I64\n"
-    <> "  first x y = " <> result <> "\n"
-    <> "  claim :: I64\n"
-    <> "  claim = let f = first 1 in f 0\n"
+partial: String -> String
+partial result =
+  "  first :: I64 -> I64 -> I64\n"
+  <> "  first x y = " <> result <> "\n"
+  <> "  claim :: I64\n"
+  <> "  claim = let f = first 1 in f 0\n"
 
-  tuples :: String -> String
-  tuples selected =
-    "  take :: (I64, I64) -> I64\n"
-    <> "  take (first, second) = " <> selected <> "\n"
-    <> "  claim :: Bool -> I64\n"
-    <> "  claim flag = take (if flag then (1, 2) else (1, 3))\n"
+tuples: String -> String
+tuples selected =
+  "  take :: (I64, I64) -> I64\n"
+  <> "  take (first, second) = " <> selected <> "\n"
+  <> "  claim :: Bool -> I64\n"
+  <> "  claim flag = take (if flag then (1, 2) else (1, 3))\n"
 
-  checks :: (TargetProfile -> String -> Result String CheckedProgram) -> Int -> List Bool
-  checks checking nonce = [
-    claim checking nonce True (captured "1"), claim checking (nonce + 1) False (captured "0"),
-    claim checking (nonce + 2) True (constructors "1"), claim checking (nonce + 3) False (constructors "0"),
-    claim checking (nonce + 4) True (partial "x"), claim checking (nonce + 5) False (partial "y"),
-    claim checking (nonce + 6) True (tuples "first"), claim checking (nonce + 7) False (tuples "second")]
+checks: (TargetProfile -> String -> Result String CheckedProgram) -> Int -> List Bool
+checks checking nonce = [
+  claim checking nonce True (captured "1"), claim checking (nonce + 1) False (captured "0"),
+  claim checking (nonce + 2) True (constructors "1"), claim checking (nonce + 3) False (constructors "0"),
+  claim checking (nonce + 4) True (partial "x"), claim checking (nonce + 5) False (partial "y"),
+  claim checking (nonce + 6) True (tuples "first"), claim checking (nonce + 7) False (tuples "second")]
 
-  memory-claim :: (TargetProfile -> String -> Result String CheckedProgram) -> Int -> Bool -> String -> Bool
-  memory-claim checking nonce positive body =
-    let source = "module Main where\n" <> body <> "\n  nonce :: Int\n  nonce = " <> int-to-string nonce <> "\n" in
-    case check-source checking source of
+memory-claim: (TargetProfile -> String -> Result String CheckedProgram) -> Int -> Bool -> String -> Bool
+memory-claim checking nonce positive body =
+  let source = "module Main where\n" <> body <> "\n  nonce :: Int\n  nonce = " <> int-to-string nonce <> "\n" in
+  case check-source checking source of
+    Err _ -> False
+    Ok checked -> case source-execution-context (elaboration-method-scope (checked.elaboration)) None of
       Err _ -> False
-      Ok checked -> case source-execution-context (elaboration-method-scope (checked.elaboration)) None of
-        Err _ -> False
-        Ok context -> expected positive (verify-core-memory-equivalence-with-context (source-execution-context-with-resource-model SourceUnboundedResources context) "Main.left" "Main.right")
+      Ok context -> expected positive (verify-core-memory-equivalence-with-context (source-execution-context-with-resource-model SourceUnboundedResources context) "Main.left" "Main.right")
 
-  fill-case :: String -> String
-  fill-case final =
-    "  prim paint :: I64 -> U8 -> U64 ->{MVar} I64 where\n"
-    <> "    unsafe llvm {\n"
-    <> "      %p = inttoptr i64 %0 to ptr\n"
-    <> "      call void @llvm.memset.p0.i64(ptr %p, i8 %1, i64 %2, i1 false)\n"
-    <> "      ret i64 1\n"
-    <> "    }\n"
-    <> "  left :: I64 -> U8 -> U64 ->{MVar} I64\n"
-    <> "  left address byte count = let first = paint address byte count in paint address byte count\n"
-    <> "  right :: I64 -> U8 -> U64 ->{MVar} I64\n"
-    <> "  right address byte count = paint address " <> final <> " count\n"
+fill-case: String -> String
+fill-case final =
+  "  prim paint :: I64 -> U8 -> U64 ->{MVar} I64 where\n"
+  <> "    unsafe llvm {\n"
+  <> "      %p = inttoptr i64 %0 to ptr\n"
+  <> "      call void @llvm.memset.p0.i64(ptr %p, i8 %1, i64 %2, i1 false)\n"
+  <> "      ret i64 1\n"
+  <> "    }\n"
+  <> "  left :: I64 -> U8 -> U64 ->{MVar} I64\n"
+  <> "  left address byte count = let first = paint address byte count in paint address byte count\n"
+  <> "  right :: I64 -> U8 -> U64 ->{MVar} I64\n"
+  <> "  right address byte count = paint address " <> final <> " count\n"
 
-  copy-case :: String -> String
-  copy-case reordered =
-    "  prim copy-one :: I64 -> I64 ->{MVar} I64 where\n"
-    <> "    unsafe llvm {\n"
-    <> "      %dst = inttoptr i64 %0 to ptr\n"
-    <> "      %src = inttoptr i64 %1 to ptr\n"
-    <> "      call void @llvm.memmove.p0.p0.i64(ptr %dst, ptr %src, i64 1, i1 false)\n"
-    <> "      ret i64 1\n"
-    <> "    }\n"
-    <> "  prim load-one :: I64 ->{MVar} U8 where\n"
-    <> "    unsafe llvm {\n"
-    <> "      %p = inttoptr i64 %0 to ptr\n"
-    <> "      %v = load i8, ptr %p, align 1\n"
-    <> "      ret i8 %v\n"
-    <> "    }\n"
-    <> "  prim store-one :: I64 -> U8 ->{MVar} I64 where\n"
-    <> "    unsafe llvm {\n"
-    <> "      %p = inttoptr i64 %0 to ptr\n"
-    <> "      store i8 %1, ptr %p, align 1\n"
-    <> "      ret i64 1\n"
-    <> "    }\n"
-    <> "  left :: I64 -> I64 ->{MVar} I64\n"
-    <> "  left dst src = let moved = copy-one dst src in store-one src 99\n"
-    <> "  right :: I64 -> I64 ->{MVar} I64\n"
-    <> "  right dst src = " <> reordered <> "\n"
+copy-case: String -> String
+copy-case reordered =
+  "  prim copy-one :: I64 -> I64 ->{MVar} I64 where\n"
+  <> "    unsafe llvm {\n"
+  <> "      %dst = inttoptr i64 %0 to ptr\n"
+  <> "      %src = inttoptr i64 %1 to ptr\n"
+  <> "      call void @llvm.memmove.p0.p0.i64(ptr %dst, ptr %src, i64 1, i1 false)\n"
+  <> "      ret i64 1\n"
+  <> "    }\n"
+  <> "  prim load-one :: I64 ->{MVar} U8 where\n"
+  <> "    unsafe llvm {\n"
+  <> "      %p = inttoptr i64 %0 to ptr\n"
+  <> "      %v = load i8, ptr %p, align 1\n"
+  <> "      ret i8 %v\n"
+  <> "    }\n"
+  <> "  prim store-one :: I64 -> U8 ->{MVar} I64 where\n"
+  <> "    unsafe llvm {\n"
+  <> "      %p = inttoptr i64 %0 to ptr\n"
+  <> "      store i8 %1, ptr %p, align 1\n"
+  <> "      ret i64 1\n"
+  <> "    }\n"
+  <> "  left :: I64 -> I64 ->{MVar} I64\n"
+  <> "  left dst src = let moved = copy-one dst src in store-one src 99\n"
+  <> "  right :: I64 -> I64 ->{MVar} I64\n"
+  <> "  right dst src = " <> reordered <> "\n"
 
-  memory-checks :: (TargetProfile -> String -> Result String CheckedProgram) -> Int -> List Bool
-  memory-checks checking nonce = [
-    memory-claim checking nonce True (fill-case "byte"),
-    memory-claim checking (nonce + 1) False (fill-case "7"),
-    memory-claim checking (nonce + 2) True (copy-case "let old = load-one src in let copied = store-one dst old in store-one src 99"),
-    memory-claim checking (nonce + 3) False (copy-case "let changed = store-one src 99 in copy-one dst src")]
+memory-checks: (TargetProfile -> String -> Result String CheckedProgram) -> Int -> List Bool
+memory-checks checking nonce = [
+  memory-claim checking nonce True (fill-case "byte"),
+  memory-claim checking (nonce + 1) False (fill-case "7"),
+  memory-claim checking (nonce + 2) True (copy-case "let old = load-one src in let copied = store-one dst old in store-one src 99"),
+  memory-claim checking (nonce + 3) False (copy-case "let changed = store-one src 99 in copy-one dst src")]
 
-  pointer-profile :: (TargetProfile -> String -> Result String CheckedProgram) -> TargetProfile -> Bool -> Bool
-  pointer-profile checking profile positive =
-    let source = "module Main where\n"
-          <> "  prim pointer-high-zero :: I64 -> I64 where\n"
-          <> "    unsafe llvm {\n"
-          <> "      %p = inttoptr i64 %0 to ptr\n"
-          <> "      %v = ptrtoint ptr %p to i64\n"
-          <> "      %h = lshr i64 %v, 32\n"
-          <> "      %test = icmp eq i64 %h, 0\n"
-          <> "      %answer = zext i1 %test to i64\n"
-          <> "      ret i64 %answer\n"
-          <> "    }\n"
-          <> "  claim :: I64 -> I64\n"
-          <> "  claim address = pointer-high-zero address\n" in
-    case checking profile source of
+pointer-profile: (TargetProfile -> String -> Result String CheckedProgram) -> TargetProfile -> Bool -> Bool
+pointer-profile checking profile positive =
+  let source = "module Main where\n"
+        <> "  prim pointer-high-zero :: I64 -> I64 where\n"
+        <> "    unsafe llvm {\n"
+        <> "      %p = inttoptr i64 %0 to ptr\n"
+        <> "      %v = ptrtoint ptr %p to i64\n"
+        <> "      %h = lshr i64 %v, 32\n"
+        <> "      %test = icmp eq i64 %h, 0\n"
+        <> "      %answer = zext i1 %test to i64\n"
+        <> "      ret i64 %answer\n"
+        <> "    }\n"
+        <> "  claim :: I64 -> I64\n"
+        <> "  claim address = pointer-high-zero address\n" in
+  case checking profile source of
+    Err _ -> False
+    Ok checked -> case source-execution-context (elaboration-method-scope (checked.elaboration)) None of
       Err _ -> False
-      Ok checked -> case source-execution-context (elaboration-method-scope (checked.elaboration)) None of
-        Err _ -> False
-        Ok context -> expected positive (verify-core-assertion-with-context (source-execution-context-with-resource-model SourceUnboundedResources context) "Main.claim")
+      Ok context -> expected positive (verify-core-assertion-with-context (source-execution-context-with-resource-model SourceUnboundedResources context) "Main.claim")
 
-  profile-checks :: (TargetProfile -> String -> Result String CheckedProgram) -> List Bool
-  profile-checks checking = case (profile-of-triple "wasm32-unknown-unknown", profile-of-triple "aarch64-unknown-linux-gnu") of
-    (Ok wasm, Ok arm) -> [pointer-profile checking wasm True, pointer-profile checking arm False]
-    other -> [False]
+profile-checks: (TargetProfile -> String -> Result String CheckedProgram) -> List Bool
+profile-checks checking = case (profile-of-triple "wasm32-unknown-unknown", profile-of-triple "aarch64-unknown-linux-gnu") of
+  (Ok wasm, Ok arm) -> [pointer-profile checking wasm True, pointer-profile checking arm False]
+  other -> [False]
 
-  runtime-declaration :: (TargetProfile -> String -> Result String CheckedProgram) -> Bool -> String -> Bool
-  runtime-declaration checking accepted declaration = case check-source checking ("module Main where\n" <> declaration <> "\n  claim :: I64\n  claim = 1\n") of
-    Err _ -> not accepted
-    Ok checked -> if not accepted then False else case source-execution-context (elaboration-method-scope (checked.elaboration)) None of
-      Err _ -> False
-      Ok context -> expected True (verify-core-assertion-with-context (source-execution-context-with-resource-model SourceUnboundedResources context) "Main.claim")
+runtime-declaration: (TargetProfile -> String -> Result String CheckedProgram) -> Bool -> String -> Bool
+runtime-declaration checking accepted declaration = case check-source checking ("module Main where\n" <> declaration <> "\n  claim :: I64\n  claim = 1\n") of
+  Err _ -> not accepted
+  Ok checked -> if not accepted then False else case source-execution-context (elaboration-method-scope (checked.elaboration)) None of
+    Err _ -> False
+    Ok context -> expected True (verify-core-assertion-with-context (source-execution-context-with-resource-model SourceUnboundedResources context) "Main.claim")
 
-  runtime-promises :: (TargetProfile -> String -> Result String CheckedProgram) -> List Bool
-  runtime-promises checking = [
-    runtime-declaration checking True "  foreign import ccall \"cinch.runtime.natAdd\" add :: Nat -> Nat -> Nat\n",
-    runtime-declaration checking False "  foreign import ccall \"cinch.runtime.natAdd\" add :: Nat -> Nat -> refined (out == 0) Nat\n",
-    runtime-declaration checking True "  foreign import ccall \"cinch.runtime.natSub\" subtract :: using (b <= a) => (a :: Nat) -> (b :: Nat) -> Nat\n",
-    runtime-declaration checking False "  foreign import ccall \"cinch.runtime.natSub\" subtract :: using (b <= a) => (a :: Nat) -> (b :: Nat) -> refined (out == 0) Nat\n",
-    runtime-declaration checking True "  foreign import ccall \"cinch.runtime.natToI64\" narrow :: using (n <= 9223372036854775807) => (n :: Nat) -> refined (out == n) I64\n"]
+runtime-promises: (TargetProfile -> String -> Result String CheckedProgram) -> List Bool
+runtime-promises checking = [
+  runtime-declaration checking True "  foreign import ccall \"cinch.runtime.natAdd\" add :: Nat -> Nat -> Nat\n",
+  runtime-declaration checking False "  foreign import ccall \"cinch.runtime.natAdd\" add :: Nat -> Nat -> refined (out == 0) Nat\n",
+  runtime-declaration checking True "  foreign import ccall \"cinch.runtime.natSub\" subtract :: using (b <= a) => (a :: Nat) -> (b :: Nat) -> Nat\n",
+  runtime-declaration checking False "  foreign import ccall \"cinch.runtime.natSub\" subtract :: using (b <= a) => (a :: Nat) -> (b :: Nat) -> refined (out == 0) Nat\n",
+  runtime-declaration checking True "  foreign import ccall \"cinch.runtime.natToI64\" narrow :: using (n <= 9223372036854775807) => (n :: Nat) -> refined (out == n) I64\n"]
 
-  runtime-roundtrip :: (TargetProfile -> String -> Result String CheckedProgram) -> Bool
-  runtime-roundtrip checking = claim checking 870001 True (
-    "  foreign import ccall \"cinch.runtime.natFromI64\" widen :: using (0 <= x) => (x :: I64) -> refined (n == x) Nat\n"
-    <> "  foreign import ccall \"cinch.runtime.natToI64\" narrow :: using (n <= 9223372036854775807) => (n :: Nat) -> refined (out == n) I64\n"
-    <> "  foreign import ccall \"cinch.prim.eqI64\" equal :: I64 -> I64 -> Bool\n"
-    <> "  claim :: Bool\n"
-    <> "  claim = equal (narrow (widen 16)) 16\n")
+runtime-roundtrip: (TargetProfile -> String -> Result String CheckedProgram) -> Bool
+runtime-roundtrip checking = claim checking 870001 True (
+  "  foreign import ccall \"cinch.runtime.natFromI64\" widen :: using (0 <= x) => (x :: I64) -> refined (n == x) Nat\n"
+  <> "  foreign import ccall \"cinch.runtime.natToI64\" narrow :: using (n <= 9223372036854775807) => (n :: Nat) -> refined (out == n) I64\n"
+  <> "  foreign import ccall \"cinch.prim.eqI64\" equal :: I64 -> I64 -> Bool\n"
+  <> "  claim :: Bool\n"
+  <> "  claim = equal (narrow (widen 16)) 16\n")
 
-  forward-checks :: (TargetProfile -> String -> Result String CheckedProgram) -> List (String, String, Bool) -> List Bool
-  forward-checks checking fixtures = case fixtures of
-    Nil -> Nil
-    Cons (_, source, accepted) rest ->
-      let actual = case check-source checking source of
-            Ok _ -> accepted
-            Err reason -> not accepted && reason == "checking failed" in
-      Cons actual (forward-checks checking rest)
+forward-checks: (TargetProfile -> String -> Result String CheckedProgram) -> List (String, String, Bool) -> List Bool
+forward-checks checking fixtures = case fixtures of
+  Nil -> Nil
+  Cons (_, source, accepted) rest ->
+    let actual = case check-source checking source of
+          Ok _ -> accepted
+          Err reason -> not accepted && reason == "checking failed" in
+    Cons actual (forward-checks checking rest)
 
-  verdict :: Int -> List Bool -> Int
-  verdict index results = case results of
-    Nil -> 0
-    Cons True rest -> verdict (index + 1) rest
-    Cons False _ -> index
+verdict: Int -> List Bool -> Int
+verdict index results = case results of
+  Nil -> 0
+  Cons True rest -> verdict (index + 1) rest
+  Cons False _ -> index
 
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case read-argv () of
-    Ok ["--interfaces", package] -> case read-validated-interfaces package of
-      Err _ -> 91
-      Ok admitted -> let checking = prepare-source-world admitted in case fs-read (path-from-string "nonce.txt") of
-        Err _ -> 90
-        Ok input -> let nonce = 340282366920938463463374607431768211456 + nat-to-int (bytes-len input) in verdict 1 (checks checking nonce <> memory-checks checking (nonce + 8) <> profile-checks checking <> runtime-promises checking <> [runtime-roundtrip checking] <> forward-checks checking source-forward-fixtures)
-    other -> 92
+main: [IO r] Int
+main unit = with (io = newIO ()) in case read-argv () of
+  Ok ["--interfaces", package] -> case read-validated-interfaces package of
+    Err _ -> 91
+    Ok admitted -> let checking = prepare-source-world admitted in case fs-read (path-from-string "nonce.txt") of
+      Err _ -> 90
+      Ok input -> let nonce = 340282366920938463463374607431768211456 + nat-to-int (bytes-len input) in verdict 1 (checks checking nonce <> memory-checks checking (nonce + 8) <> profile-checks checking <> runtime-promises checking <> [runtime-roundtrip checking] <> forward-checks checking source-forward-fixtures)
+  other -> 92

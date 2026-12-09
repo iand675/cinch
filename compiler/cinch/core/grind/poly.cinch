@@ -1,0 +1,1489 @@
+
+import cinch/index
+import cinch/type/syntax (BufferLength, KFun, KType, KValue, Kind, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexConstructor, UIndexForget, UIndexMeasure, UIndexPromote, UPi, UProofFun, UPropAnd, UPropFinite, UPropLit, UPropNonNegative, UPropNonZero, UPropNot, UPropNotNaN, UPropOr, UPropPositive, UQual, URefine, URequire, URow, UTuple, UType, UUsageArrow, integer-carrier, integer-literal-valid, value-kind)
+import cinch/type/subst (borrow-type-parts, core-list-element, kind-equal, refinement-view, same-shape, type-kind, typed-index-carrier, valid-type)
+import cinch/type (Scheme, float-string-bits, mono, scheme-body, scheme-params, scheme-requirements, substitute-bound)
+import cinch/nominal (global-data-core-cons, global-data-core-nil)
+import cinch/proof
+import cinch/math-tactics
+import cinch/simp
+import cinch/total
+import cinch/total-semantics (total-numeric-reading, total-numeric-operation)
+import cinch/body-contract
+import cinch/guarded
+import cinch/document
+import data/nat (nat-to-int, nat-from-int, nat-div, checked-nat-to-i64)
+import data/machine (wrapping-i64-to-u64, max-bound-u64)
+import data/int (int-div, int-rem)
+import data/string (string-byte-length, string-utf8-first)
+import text/lex (Span)
+import text/show (show)
+import text/scan (string-starts-with, string-ends-with, string-drop, string-take, string-split-on)
+import algebra/semigroup
+import cinch/structural hiding (SAtom)
+import cinch/bytes-content
+import cinch/bit-vector-proof
+import cinch/core/syntax (CApply, CApplyEff, CChar, CDischarge, CEArgumentsEnd, CEInstance, CInt, CLocal, CMethod, CPAs, CPConstructor, CPDone, CPField, CPInt, CPTuple, CPVar, CPWild, CUnit, CUse, CoreConstructor, CoreData, CorePattern, CoreTerm, closed-type, contract-equal, core-data-constructors, core-type)
+import cinch/core/ops (CBBoolean, CBBuffer, CBCallable, CBClosure, CBComparison, CBCondition, CBConstruct, CBNumber, CBPromotedWord, CBWord, CoreBytesValue, ProofScope, TotalCoreSources, bool-type, nat-type, numeric-carrier-view, scope-bodies, scope-index-valid, scope-value, structural-core-actual-pairs)
+import cinch/core/total (GBitSet, GJLinear, GMap, GrindFact, GrindGraph, const-index-int, core-bv-width, core-float-literal-word, decimal-value, gm-empty, gm-lookup, gm-lookup-u64, gm-set, grind-find, grind-flatten-fact, grind-merge, integer-index-carrier, mutable-fact-write, proof-local, proof-variable, valid-number-literal)
+import cinch/core/proof-scope (gbs-has, gbs-set, grind-aff-add, grind-aff-scale, grind-affine, grind-class-const, grind-int-has, grind-intern-const, grind-lookup-int, grind-lookup-term, grind-safe-add, grind-safe-mul, grind-term-of)
+import cinch/core/grind/graph (GDEqConst, GDEqVar, GDEqs, GDUnsat, GDiffEq, GDiffOutcome, GLinConstraint, GRat, GVarTab, grind-arith-hash, grind-bf-loop, grind-certify-merge, grind-diff-build, grind-dist-get, grind-floor-div, grind-gcd, grind-la-probe, grind-rat-add, grind-rat-diff-lt-one, grind-rat-neg, grind-rat-new, grind-rat-sub, grind-rat-zero, grind-var-lookup, grind-vt-intern)
+
+export GSOverflow, GSSat, GSUnsat, GSimplexModel, GSimplexOutcome, arithmetic-index, check-goals, checked-core-method-body, constructor-app-parts, core-bisim-math-op, core-bisim-proj-field, core-bv-constructor-authorized, core-bv-instructions, core-bv-little-endian, core-bv-scalar-inputs, core-bv-scalar-patterns, core-bv-scalar-type, core-bv-vector-lines, core-bytes-runtime-carrier, core-bytes-value-type, core-primitive-source-matches, core-primitive-view, core-strict-functional-pattern, core-strict-functional-patterns, core-strict-functional-symbols, core-strict-functional-type, core-strict-functional-value, core-utype-has-bisim, eval-float-literal-predicate, exact-float-index-text, exact-integral-float-bits, exact-refined-length, facts-after-writes, forgotten-tuple-fields, grind-apply-diff-eqs, grind-check-tight-consts, grind-collect-const-reps, grind-collect-hyps-reps, grind-collect-lin-list, grind-collect-valued, grind-diff-scc, grind-fallback-outer, grind-flatten-hyps, grind-has-opaque-typed-prop, grind-simplex-mbtc, guarded-call-spine, literal-spine-length, local-borrow-index, lookup-lam-bound, nullary-constructor-index, numeric-method-for-types, opaque-call-kind, pack-ctor-arg-spine, pow2-int, proof-fact-present, reflexive-equality, required-body, scope-index, scoped-numeric-method-operation, selected-method-function, simp-unfold-body, structural-core-spine, structural-core-undischarged, writes-move-nothing
+
+reflexive-equality: UType -> Bool
+reflexive-equality predicate = closed-type predicate && valid-type predicate && (case predicate of
+  UCompare relation left right -> relation == "Eq" && contract-equal left right
+  other -> False)
+-- Evidence is legal only in an erased operand position.
+scope-index: ProofScope -> Nat -> String -> UType -> Option UType
+scope-index scope id name ty = case proof-local id scope of
+  Some declared -> if not (contract-equal ty declared) then None else case scope-value id scope of
+    Some value -> if scope-index-valid declared value then Some value else None
+    None -> Some (UIndex ty (IRigid id name 0))
+  None -> None
+-- Class identity and a method slot do not establish the selected body's
+-- numeric semantics. Such a strict RHS still binds a fresh runtime value;
+-- it cannot become a definitional arithmetic alias without body authority.
+facts-after-writes: ProofScope -> List Proposition -> List (Span, Option UType) -> List Proposition
+facts-after-writes gamma facts writes = case writes of
+  [] -> facts
+  other -> case facts of
+    [] -> []
+    first : rest -> let live = facts-after-writes gamma rest writes in
+      (case mutable-fact-write gamma writes first of None -> first : live; Some sp -> live)
+spine-literal: CoreTerm -> Bool
+spine-literal term = case term of
+  CChar sp ty text -> contract-equal ty (UCon "Char" KType) && (case string-utf8-first text of Some (c, n) -> n == string-byte-length text; None -> False)
+  CInt sp ty text -> valid-number-literal ty text
+  CUnit sp ty -> contract-equal ty (UCon "Unit" KType)
+  CUse sp ty name role [] -> bool-type ty && role == "constructor"
+    && (name == "True" || name == "False")
+  other -> False
+literal-spine-length: CoreTerm -> Option Nat
+literal-spine-length term = case core-list-element (core-type term) of
+  None -> None
+  Some element -> case term of
+    CUse sp ty name role actuals | (name == global-data-core-nil) && role == "constructor" -> Some 0
+    CApply sp ty (CApply at partial (CUse site function name role actuals) head) rest ->
+      if not (name == global-data-core-cons && role == "constructor"
+        && spine-literal head && contract-equal element (core-type head)
+        && contract-equal function (UFun element (UFun ty ty)) && contract-equal partial (UFun ty ty)
+        && contract-equal ty (core-type rest)) then None else (case literal-spine-length rest of
+          Some length -> Some (length + 1)
+          None -> None)
+    other -> None
+-- A projected value can lack a stable local identity while its admitted
+-- refinement fixes its length exactly. Only equality on this binder's
+-- own measure supplies a constant reading.
+exact-measure-side: UType -> UType -> UType -> Option Int
+exact-measure-side measure first second = case first of
+  UIndexPromote input -> exact-measure-side measure input second
+  other -> case second of
+    UIndexPromote value -> exact-measure-side measure first value
+    UIndex carrier (IInteger n) -> if contract-equal first measure && integer-carrier carrier && n >= 0 then Some n else None
+    other2 -> None
+exact-refined-length: UType -> Option Int
+exact-refined-length ty = case refinement-view ty of
+  URefine id name carrier (UCompare relation left right) | (relation == "==") || relation == "Eq" ->
+    let measure = UIndexMeasure BufferLength (UBound id name (value-kind carrier)) in
+    (case exact-measure-side measure left right of Some n -> Some n; None -> exact-measure-side measure right left)
+  other -> None
+local-borrow-index: ProofScope -> UType -> CoreTerm -> Option UType
+local-borrow-index gamma result term = case term of
+  CLocal sp ty id name [] -> (case borrow-type-parts ty of
+    Some (mutable, region, carrier) -> case proof-local id gamma of
+      Some declared -> if integer-carrier carrier && contract-equal ty declared && contract-equal result carrier
+        then Some (UIndexBorrowRead (UIndex ty (IRigid id name 0))) else None
+      None -> None
+    None -> None)
+  other -> None
+forgotten-tuple-fields: UType -> UType -> Bool
+forgotten-tuple-fields fields targets = case fields of
+  UEnd -> case targets of UEnd -> True; other -> False
+  UArg field more -> case targets of
+    UArg requested rest -> (case refinement-view field of
+      UTuple inputs -> (case requested of UTuple outputs -> forgotten-tuple-fields inputs outputs; other -> contract-equal field requested)
+      URefine id name base predicate -> contract-equal field requested || contract-equal base requested
+      other -> contract-equal field requested) && forgotten-tuple-fields more rest
+    other -> False
+  other -> False
+-- Every path producing a refinement retains either its checked producer
+-- or an introduction certificate. A literal's annotated type is no proof.
+writes-move-nothing: ProofScope -> List Proposition -> Bool
+writes-move-nothing gamma facts = case facts of
+  [] -> case gamma.proofs of [] -> True; other -> False
+  other -> False
+-- The scope a refreshed term's writes leave behind. Asking whether writes
+-- can matter before computing them avoids a walk over the whole prefix at
+-- every level of a left-nested spine with no proof bindings or facts.
+required-body: UType -> UType
+required-body ty = case ty of URequire predicates body -> required-body body; other -> ty
+proof-fact-present: Proposition -> List Proposition -> Bool
+proof-fact-present goal facts = case facts of
+  [] -> False
+  first : rest -> proposition-equal goal first || proof-fact-present goal rest
+
+simp-unfold-body: BodyBinding -> List STerm -> Option STerm
+simp-unfold-body binding args = case sterm-list-to-arith-args args of
+  Some aargs -> case total-numeric-reading (binding-function binding) aargs of
+    Some reading -> Some (sterm-from-arith reading)
+    None -> None
+  None -> None
+
+check-goals: List Proposition -> List Proposition -> List Proof -> Bool
+check-goals hypotheses goals evidence = case goals of
+  [] -> case evidence of [] -> True; other -> False
+  goal : rest -> case evidence of first : more -> check-proof hypotheses goal first && check-goals hypotheses rest more; [] -> False
+arithmetic-index: ProofScope -> Arithmetic -> Option IndexTerm
+arithmetic-index gamma term = case term of
+  AInteger n -> Some (IInteger n)
+  AVariable name -> variable-index (gamma.types) name
+  APlus a b -> case arithmetic-index gamma a of Some x -> (case arithmetic-index gamma b of Some y -> Some (IAdd x y); None -> None); None -> None
+  AMinus a b -> case arithmetic-index gamma a of Some x -> (case arithmetic-index gamma b of Some y -> Some (ISubtract x y); None -> None); None -> None
+  ATimes a b -> case arithmetic-index gamma a of Some x -> (case arithmetic-index gamma b of Some y -> Some (IMultiply x y); None -> None); None -> None
+  other -> None
+variable-index: List (Nat, UType) -> String -> Option IndexTerm
+variable-index gamma name = case gamma of
+  [] -> None
+  (id, ty) : rest -> if arithmetic-equal (proof-variable id) (AVariable name) then Some (IRigid id name 0) else variable-index rest name
+pure-ctor-result-type: UType -> Bool
+pure-ctor-result-type ty = case ty of
+  UCon owner KType -> string-length owner > 0
+  UApp f x -> valid-type ty && kind-equal (type-kind ty) KType
+  other -> False
+
+ctor-args-spine: CoreTerm -> List CoreTerm -> Option (String, UType, List CoreTerm)
+ctor-args-spine term acc = case term of
+  CApply sp result fn child -> ctor-args-spine fn (child : acc)
+  CUse at ctor-ty name role actuals | (role == "constructor") ->
+    if name == global-data-core-nil || name == global-data-core-cons then None
+    else Some (name, ctor-ty, acc)
+  other -> None
+
+ctor-arrow-matches: UType -> List CoreTerm -> UType -> Bool
+ctor-arrow-matches ctor-ty args result-ty = case (ctor-ty, args) of
+  (UFun domain rest, first : more) -> contract-equal domain (core-type first) && ctor-arrow-matches rest more result-ty
+  (other, []) -> contract-equal ctor-ty result-ty && pure-ctor-result-type ctor-ty
+  other -> False
+
+nullary-constructor-index: CoreTerm -> Option UType
+nullary-constructor-index term = case ctor-args-spine term [] of
+  Some (name, ctor-ty, []) ->
+    if ctor-arrow-matches ctor-ty [] (core-type term) then Some (UIndexConstructor name ctor-ty UEnd)
+    else None
+  other -> None
+
+constructor-app-parts: CoreTerm -> Option (String, UType, List CoreTerm)
+constructor-app-parts term = case ctor-args-spine term [] of
+  Some (name, ctor-ty, args) -> case args of
+    [] -> None
+    _ : _ -> if ctor-arrow-matches ctor-ty args (core-type term) then Some (name, ctor-ty, args) else None
+  other -> None
+
+pack-ctor-arg-spine: List UType -> UType
+pack-ctor-arg-spine values = case values of
+  [] -> UEnd
+  [single] -> single
+  first : rest -> pack-uargs values
+
+pack-uargs: List UType -> UType
+pack-uargs values = case values of
+  [] -> UEnd
+  first : rest -> UArg first (pack-uargs rest)
+
+core-utype-has-bisim: UType -> Bool
+core-utype-has-bisim ty = case ty of
+  UCompare rel _ _ -> rel == "Bisim"
+  UPropAnd a b -> core-utype-has-bisim a || core-utype-has-bisim b
+  UPropOr a b -> core-utype-has-bisim a || core-utype-has-bisim b
+  UPropNot p -> core-utype-has-bisim p
+  UProofFun p _ b -> core-utype-has-bisim p || core-utype-has-bisim b
+  UPi _ _ _ _ b -> core-utype-has-bisim b
+  UFun _ b -> core-utype-has-bisim b
+  UFunEff _ _ b -> core-utype-has-bisim b
+  UUsageArrow _ a -> core-utype-has-bisim a
+  UForall _ b -> core-utype-has-bisim b
+  UQual _ b -> core-utype-has-bisim b
+  other -> False
+
+lookup-lam-bound: Nat -> List (Nat, String, UType) -> Option UType
+lookup-lam-bound wanted env = case env of
+  [] -> None
+  (id, name, ty) : rest -> if id == wanted then Some (UIndex ty (IBound id name)) else lookup-lam-bound wanted rest
+
+core-bisim-proj-field: CoreTerm -> Option String
+core-bisim-proj-field body = case body of
+  CApply _ _ (CLocal _ _ _ name _) (CUnit _ _) | string-starts-with "#record-field:" name -> Some (string-drop 14 name)
+  CLocal _ _ _ name _ | string-starts-with "#record-field:" name -> Some (string-drop 14 name)
+  other -> None
+
+core-bisim-math-op: ProofScope -> CoreTerm -> CoreTerm -> CoreTerm -> Option String
+core-bisim-math-op gamma method first second = case method of
+  CMethod _ _ _ _ _ _ _ -> numeric-method-for-types gamma method (core-type first) (core-type second)
+  CUse _ _ sym _ _ ->
+    if sym == "+" || sym == "b.+" || sym == "Data.Nat.nat-add" then Some "+"
+    else if sym == "-" || sym == "b.-" || sym == "Data.Nat.nat-sub" then Some "-"
+    else if sym == "*" || sym == "b.*" || sym == "Data.Nat.nat-mul" then Some "*"
+    else None
+  other -> None
+
+checked-core-method-body: ProofScope -> CoreTerm -> Option BodyBinding
+checked-core-method-body gamma method = case method of
+  CMethod sp ty name owner slot actuals [CEInstance at factory dictionary [] (CEArgumentsEnd end)] -> case selected-method-body dictionary slot (scope-bodies gamma) of
+    Some binding -> if method-selection-matches dictionary slot name owner actuals factory binding && (binding-matches (binding-name binding) "external" (mono ty) binding || binding-matches (binding-name binding) "instance-method" (mono ty) binding || binding-matches (binding-name binding) "value" (mono ty) binding) then Some binding else None
+    None -> None
+  other -> None
+selected-method-function: ProofScope -> CoreTerm -> UType -> UType -> Option TotalFunction
+selected-method-function gamma method first second = case checked-core-method-body gamma method of
+  Some binding -> case core-type method of
+    UFun domain (UFun next result) -> if contract-equal domain first && contract-equal next second then Some (binding-function binding) else None
+    other -> None
+  None -> None
+scoped-numeric-method-operation: ProofScope -> CoreTerm -> CoreTerm -> CoreTerm -> Option String
+scoped-numeric-method-operation gamma method first second = numeric-method-for-types gamma method (core-type first) (core-type second)
+numeric-method-for-types: ProofScope -> CoreTerm -> UType -> UType -> Option String
+numeric-method-for-types gamma method first second = case selected-method-function gamma method first second of
+  Some function -> total-numeric-operation function
+  None -> None
+-- A type-only caller has no selected implementation body to inspect.
+pow2-int: Int -> Int
+pow2-int n = if n <= 0 then 1 else let half = pow2-int (int-div n 2) in if int-rem n 2 == 0 then half * half else 2 * half * half
+
+-- Exact comparison of finite IEEE-754 float bits against an integer bound:
+-- returns Some (-1) for <, Some 0 for ==, Some 1 for >, None for NaN/Inf.
+cmp-float-bits-int: UType -> Int -> Int -> Option Int
+cmp-float-bits-int carrier bits bound =
+  let is-f32 = same-shape carrier (UCon "F32" KType) in
+  let sign-mask = if is-f32 then 2147483648 else 9223372036854775808 in
+  let exp-mask = if is-f32 then 2139095040 else 9218868437227405312 in
+  let mant-bits = if is-f32 then 23 else 52 in
+  let bias = if is-f32 then 127 else 1023 in
+  let mant-mod = if is-f32 then 8388608 else 4503599627370496 in
+  let neg = bits >= sign-mask in
+  let abs-bits = if neg then bits - sign-mask else bits in
+  if abs-bits >= exp-mask then None
+  else if abs-bits == 0 then Some (if 0 < bound then -1 else if 0 > bound then 1 else 0)
+  else
+    let exp-field = if is-f32 then int-div abs-bits 8388608 else int-div abs-bits 4503599627370496 in
+    let frac = if is-f32 then int-rem abs-bits 8388608 else int-rem abs-bits 4503599627370496 in
+    let unbiased = exp-field - bias in
+    if exp-field == 0 || unbiased < 0 then
+      -- 0 < |x| < 1
+      if neg then Some (if bound < 0 then 1 else -1)
+      else Some (if bound <= 0 then 1 else -1)
+    else if unbiased >= mant-bits then
+      let mag = (mant-mod + frac) * pow2-int (unbiased - mant-bits) in
+      let val = if neg then 0 - mag else mag in
+      Some (if val < bound then -1 else if val > bound then 1 else 0)
+    else
+      let d = pow2-int (mant-bits - unbiased) in
+      let sig = mant-mod + frac in
+      if d > 0 then
+        let ip = int-div sig d in
+        let rp = int-rem sig d in
+        if neg then
+          let iv = 0 - ip in
+          if iv < bound then Some -1
+          else if iv > bound then Some 1
+          else Some (if rp > 0 then -1 else 0)
+        else
+          if ip < bound then Some -1
+          else if ip > bound then Some 1
+          else Some (if rp > 0 then 1 else 0)
+      else None
+
+exact-float-index-text: UType -> String -> Option Int
+exact-float-index-text carrier text = case core-float-literal-word carrier text of
+  None -> None
+  Some bits -> let sign-mask = if same-shape carrier (UCon "F32" KType) then 2147483648 else 9223372036854775808 in
+    if bits == sign-mask then None else exact-integral-float-bits carrier bits
+exact-integral-float-bits: UType -> Int -> Option Int
+exact-integral-float-bits carrier bits =
+  let is-f32 = same-shape carrier (UCon "F32" KType) in
+  let sign-mask = if is-f32 then 2147483648 else 9223372036854775808 in
+  let exp-mask = if is-f32 then 2139095040 else 9218868437227405312 in
+  let mant-bits = if is-f32 then 23 else 52 in
+  let bias = if is-f32 then 127 else 1023 in
+  let mant-mod = if is-f32 then 8388608 else 4503599627370496 in
+  let neg = bits >= sign-mask in
+  let abs-bits = if neg then bits - sign-mask else bits in
+  if abs-bits >= exp-mask then None
+  else if abs-bits == 0 then Some 0
+  else
+    let exp-field = if is-f32 then int-div abs-bits 8388608 else int-div abs-bits 4503599627370496 in
+    let frac = if is-f32 then int-rem abs-bits 8388608 else int-rem abs-bits 4503599627370496 in
+    let unbiased = exp-field - bias in
+    if exp-field == 0 || unbiased < 0 then None
+    else if unbiased >= mant-bits then
+      let mag = (mant-mod + frac) * pow2-int (unbiased - mant-bits) in
+      Some (if neg then 0 - mag else mag)
+    else
+      let d = pow2-int (mant-bits - unbiased) in
+      let sig = mant-mod + frac in
+      if d > 0 then
+        if int-rem sig d == 0 then
+          let ip = int-div sig d in
+          Some (if neg then 0 - ip else ip)
+        else None
+      else None
+
+is-refined-binder: Nat -> UType -> Bool
+is-refined-binder id value = case value of
+  UBound bid _ _ -> bid == id
+  UIndex _ (IBound bid _) -> bid == id
+  UIndexPromote inner -> is-refined-binder id inner
+  UIndexForget inner -> is-refined-binder id inner
+  other -> False
+
+eval-float-literal-pred-bits: Nat -> UType -> Int -> UType -> Option Bool
+eval-float-literal-pred-bits id carrier bits predicate =
+  let is-f32 = same-shape carrier (UCon "F32" KType) in
+  let sign-mask = if is-f32 then 2147483648 else 9223372036854775808 in
+  let exp-mask = if is-f32 then 2139095040 else 9218868437227405312 in
+  let abs-bits = if bits >= sign-mask then bits - sign-mask else bits in
+  case predicate of
+    UPropLit b -> Some b
+    UPropAnd a b -> case (eval-float-literal-pred-bits id carrier bits a, eval-float-literal-pred-bits id carrier bits b) of
+      (Some x, Some y) -> Some (x && y)
+      other -> None
+    UPropOr a b -> case (eval-float-literal-pred-bits id carrier bits a, eval-float-literal-pred-bits id carrier bits b) of
+      (Some x, Some y) -> Some (x || y)
+      other -> None
+    UPropNot a -> case eval-float-literal-pred-bits id carrier bits a of Some x -> Some (not x); None -> None
+    UPropNotNaN x | is-refined-binder id x -> Some (abs-bits <= exp-mask)
+    UPropFinite x | is-refined-binder id x -> Some (abs-bits < exp-mask)
+    UPropNonZero x | is-refined-binder id x -> Some (abs-bits > 0 && abs-bits <= exp-mask)
+    UPropPositive x | is-refined-binder id x -> Some (bits > 0 && bits <= exp-mask)
+    UPropNonNegative x | is-refined-binder id x -> Some (bits <= exp-mask || bits == sign-mask)
+    UCompare "Eq" a b -> case (float-refinement-identity-bits id carrier bits a, float-refinement-identity-bits id carrier bits b) of
+      (Some first, Some second) -> Some (first == second)
+      other -> None
+    UCompare rel a b | (rel == "==" || rel == "/=") && is-refined-binder id a && is-refined-binder id b -> Some (if rel == "==" then abs-bits <= exp-mask else abs-bits > exp-mask)
+    UCompare rel a b ->
+      let ord-opt =
+            if is-refined-binder id a then
+              (case const-index-int b of Some bound -> cmp-float-bits-int carrier bits bound; None -> None)
+            else if is-refined-binder id b then
+              (case const-index-int a of Some bound -> (case cmp-float-bits-int carrier bits bound of Some o -> Some (0 - o); None -> None); None -> None)
+            else case (const-index-int a, const-index-int b) of
+              (Some x, Some y) -> Some (if x < y then -1 else if x > y then 1 else 0)
+              other -> None in
+      case ord-opt of
+        Some ord ->
+          if rel == "<" then Some (ord < 0)
+          else if rel == "<=" then Some (ord <= 0)
+          else if rel == ">" then Some (ord > 0)
+          else if rel == ">=" then Some (ord >= 0)
+          else if rel == "==" then Some (ord == 0)
+          else if rel == "/=" then Some (ord /= 0)
+          else None
+        None -> if (rel == "==" || rel == "/=") && abs-bits > exp-mask && (is-refined-binder id a || is-refined-binder id b) then Some (rel == "/=") else None
+    other -> None
+
+eval-float-literal-predicate: Nat -> UType -> String -> UType -> Option Bool
+eval-float-literal-predicate id carrier text predicate = case float-string-bits carrier text of
+  Some bits -> eval-float-literal-pred-bits id carrier bits predicate
+  None -> None
+
+guarded-call-spine: ProofScope -> CoreTerm -> List CoreTerm -> Option (GuardedBinding, List CoreTerm)
+guarded-call-spine gamma term arguments = case term of
+  CApply sp ty function argument -> guarded-call-spine gamma function (argument : arguments)
+  CApplyEff sp ty (URow UEnd) function argument -> guarded-call-spine gamma function (argument : arguments)
+  CUse sp ty name role [] -> if role /= "external" && role /= "value" then None else (case guarded-binding name (gamma.guarded-bodies) of
+    Some binding -> if guarded-matches name role (mono ty) binding && list-length arguments == binding.arity then Some (binding, arguments) else None
+    None -> None)
+  other -> None
+structural-core-spine: CoreTerm -> List CoreTerm -> (CoreTerm, List CoreTerm)
+structural-core-spine term arguments = case term of
+  CApply sp ty fun argument -> structural-core-spine fun (argument : arguments)
+  CApplyEff sp ty (URow UEnd) fun argument -> structural-core-spine fun (argument : arguments)
+  other -> (term, arguments)
+structural-core-undischarged: CoreTerm -> CoreTerm
+structural-core-undischarged term = case term of CDischarge sp ty evidence pure body -> structural-core-undischarged body; other -> term
+core-strict-functional-value: UType -> Bool
+core-strict-functional-value ty = case numeric-carrier-view ty of
+  UTuple fields -> core-strict-functional-fields fields
+  carrier -> integer-index-carrier carrier || bool-type carrier || body-types-equal carrier (UCon "Unit" KType)
+core-strict-functional-fields: UType -> Bool
+core-strict-functional-fields fields = case fields of
+  UEnd -> True
+  UArg first rest -> core-strict-functional-value first && core-strict-functional-fields rest
+  other -> False
+core-strict-functional-type: UType -> Bool
+core-strict-functional-type ty = case ty of
+  UFun domain result -> core-strict-functional-value domain && core-strict-functional-type result
+  UFunEff domain (URow UEnd) result -> core-strict-functional-value domain && core-strict-functional-type result
+  UPi id name domain (URow UEnd) result -> core-strict-functional-value domain && core-strict-functional-type result
+  URequire predicates body -> core-strict-functional-type body
+  other -> core-strict-functional-value ty
+core-strict-functional-symbols: UType -> Nat -> Option (List Arithmetic)
+core-strict-functional-symbols function index = case function of
+  UFun domain result -> if not (nat-type domain) then None else case core-strict-functional-symbols result (index + 1) of
+    Some more -> Some (AVariable ("#strict-input:" <> nat-to-string index) : more)
+    None -> None
+  UFunEff domain (URow UEnd) result -> core-strict-functional-symbols (UFun domain result) index
+  UPi id name domain (URow UEnd) result -> core-strict-functional-symbols (UFun domain result) index
+  URequire predicates body -> core-strict-functional-symbols body index
+  other -> if nat-type function then Some [] else None
+core-strict-functional-patterns: ProofScope -> List CorePattern -> Bool
+core-strict-functional-patterns gamma patterns = case patterns of [] -> True; first : rest -> core-strict-functional-pattern gamma first && core-strict-functional-patterns gamma rest
+core-strict-functional-pattern: ProofScope -> CorePattern -> Bool
+core-strict-functional-pattern gamma pattern = case pattern of
+  CPVar sp ty id name -> core-strict-functional-value ty
+  CPWild sp ty -> core-strict-functional-value ty
+  CPInt sp ty text -> core-strict-functional-value ty && valid-number-literal ty text
+  CPAs sp ty id name inner -> core-strict-functional-value ty && core-strict-functional-pattern gamma inner
+  CPTuple sp ty fields -> core-strict-functional-value ty && core-strict-functional-pattern gamma fields
+  CPField sp first rest -> core-strict-functional-pattern gamma first && core-strict-functional-pattern gamma rest
+  CPDone sp -> True
+  CPConstructor sp ty name actuals function (CPDone end) -> bool-type ty && (case gamma.core-sources of Some sources -> core-bv-constructor-authorized sources name function actuals; None -> False)
+  other -> False
+opaque-call-kind: List UType -> UType -> Kind
+opaque-call-kind arguments result = case arguments of
+  [] -> value-kind result
+  first : rest -> KFun KType (opaque-call-kind rest result)
+grind-has-opaque-typed-prop: Proposition -> Bool
+grind-has-opaque-typed-prop p = case p of
+  PCompare Equal (AVariable s) (AInteger 1) -> string-starts-with "#typed-proposition:" s
+  PBoth a b -> grind-has-opaque-typed-prop a || grind-has-opaque-typed-prop b
+  PEither a b -> grind-has-opaque-typed-prop a || grind-has-opaque-typed-prop b
+  PNegate a -> grind-has-opaque-typed-prop a
+  other -> False
+
+grind-del-int: forall a. Int -> List (Int, a) -> List (Int, a)
+grind-del-int key xs = case xs of
+  [] -> []
+  (k, v) : rest -> if k == key then rest else (k, v) : (grind-del-int key rest)
+
+grind-flatten-hyps: Int -> List Proposition -> List GrindFact
+grind-flatten-hyps idx hs = case hs of
+  [] -> []
+  h : rest -> grind-flatten-fact idx h (grind-flatten-hyps (idx + 1) rest)
+
+grind-add-rep-set: Int -> (List Int, GBitSet) -> (List Int, GBitSet)
+grind-add-rep-set r acc =
+  let (xs, seen) = acc in
+  if gbs-has r seen then acc else (r : xs, gbs-set r seen)
+
+grind-collect-arith-reps: GrindGraph -> Arithmetic -> (List Int, GBitSet) -> (List Int, GBitSet)
+grind-collect-arith-reps gg term acc =
+  let a1 = case grind-lookup-term gg term of
+        Some id -> grind-add-rep-set (grind-find gg id) acc
+        None -> acc in
+  case term of
+    APlus x y -> grind-collect-arith-reps gg y (grind-collect-arith-reps gg x a1)
+    AMinus x y -> grind-collect-arith-reps gg y (grind-collect-arith-reps gg x a1)
+    ATimes x y -> grind-collect-arith-reps gg y (grind-collect-arith-reps gg x a1)
+    ACall _ args -> grind-collect-args-reps gg args a1
+    other -> a1
+
+grind-collect-args-reps: GrindGraph -> Arithmetic -> (List Int, GBitSet) -> (List Int, GBitSet)
+grind-collect-args-reps gg args acc = case args of
+  AArgument x rest -> grind-collect-args-reps gg rest (grind-collect-arith-reps gg x acc)
+  other -> acc
+
+grind-collect-prop-reps: GrindGraph -> Proposition -> (List Int, GBitSet) -> (List Int, GBitSet)
+grind-collect-prop-reps gg p acc = case p of
+  PCompare _ a b -> grind-collect-arith-reps gg b (grind-collect-arith-reps gg a acc)
+  PBoth a b -> grind-collect-prop-reps gg b (grind-collect-prop-reps gg a acc)
+  PEither a b -> grind-collect-prop-reps gg b (grind-collect-prop-reps gg a acc)
+  PNegate a -> grind-collect-prop-reps gg a acc
+  other -> acc
+
+grind-collect-hyps-reps: GrindGraph -> List Proposition -> (List Int, GBitSet) -> (List Int, GBitSet)
+grind-collect-hyps-reps gg hs acc = case hs of
+  [] -> acc
+  h : rest -> grind-collect-hyps-reps gg rest (grind-collect-prop-reps gg h acc)
+
+grind-collect-const-reps: GrindGraph -> List Int -> (List Int, GBitSet) -> (List Int, GBitSet)
+grind-collect-const-reps gg consts acc = case consts of
+  [] -> acc
+  id : rest -> grind-collect-const-reps gg rest (grind-add-rep-set (grind-find gg id) acc)
+
+grind-safe-sub: Int -> Int -> Option Int
+grind-safe-sub a b = grind-safe-add a (0 - b)
+
+grind-rat-int: Int -> GRat
+grind-rat-int n = GRat n 1
+
+grind-rat-mul: GRat -> GRat -> Option GRat
+grind-rat-mul a b =
+  if a.gr-num == 0 || b.gr-num == 0 then Some grind-rat-zero
+  else if a.gr-den == 1 && b.gr-den == 1 then
+    (case grind-safe-mul (a.gr-num) (b.gr-num) of
+      Some p -> Some (GRat p 1)
+      None -> None)
+  else
+    let g1 = grind-gcd (a.gr-num) (b.gr-den) in
+    let g2 = grind-gcd (b.gr-num) (a.gr-den) in
+    if g1 <= 0 || g2 <= 0 then None
+    else
+      let n1 = int-div (a.gr-num) g1 in
+      let n2 = int-div (b.gr-num) g2 in
+      let d1 = int-div (a.gr-den) g2 in
+      let d2 = int-div (b.gr-den) g1 in
+      case grind-safe-mul n1 n2 of
+        None -> None
+        Some num -> case grind-safe-mul d1 d2 of
+          None -> None
+          Some den -> grind-rat-new num den
+
+grind-rat-div: GRat -> GRat -> Option GRat
+grind-rat-div a b =
+  if b.gr-num == 0 then None
+  else case grind-rat-new (b.gr-den) (b.gr-num) of
+    Some inv -> grind-rat-mul a inv
+    None -> None
+
+grind-rat-cmp: GRat -> GRat -> Int
+grind-rat-cmp a b =
+  if a.gr-den == b.gr-den then
+    if a.gr-num < b.gr-num then -1 else if a.gr-num > b.gr-num then 1 else 0
+  else case grind-safe-mul (a.gr-num) (b.gr-den) of
+    Some x -> (case grind-safe-mul (b.gr-num) (a.gr-den) of
+      Some y -> if x < y then -1 else if x > y then 1 else 0
+      None -> case grind-floor-div (a.gr-num) (a.gr-den) of
+        Some q1 -> (case grind-floor-div (b.gr-num) (b.gr-den) of Some q2 -> if q1 < q2 then -1 else if q1 > q2 then 1 else 0; None -> 0)
+        None -> 0)
+    None -> case grind-floor-div (a.gr-num) (a.gr-den) of
+      Some q1 -> (case grind-floor-div (b.gr-num) (b.gr-den) of Some q2 -> if q1 < q2 then -1 else if q1 > q2 then 1 else 0; None -> 0)
+      None -> 0
+
+grind-rat-lt: GRat -> GRat -> Bool
+grind-rat-lt a b = grind-rat-cmp a b < 0
+
+grind-rat-gt: GRat -> GRat -> Bool
+grind-rat-gt a b = grind-rat-cmp a b > 0
+
+grind-rat-eq: GRat -> GRat -> Bool
+grind-rat-eq a b = a.gr-num == b.gr-num && a.gr-den == b.gr-den
+
+grind-rat-min: GRat -> GRat -> GRat
+grind-rat-min a b = if grind-rat-cmp a b <= 0 then a else b
+
+grind-rat-max: GRat -> GRat -> GRat
+grind-rat-max a b = if grind-rat-cmp a b >= 0 then a else b
+
+grind-push-le: Arithmetic -> Arithmetic -> Int -> Bool -> List GLinConstraint -> List GLinConstraint
+grind-push-le l r delta is-eq acc =
+  let diff = grind-aff-add (grind-affine l) (grind-aff-scale (-1) (grind-affine r)) in
+  case grind-safe-add (0 - diff.ga-const) delta of
+    Some rhs -> (GLinConstraint (diff.ga-terms) rhs is-eq) : acc
+    None -> acc
+
+grind-collect-lin: Proposition -> List GLinConstraint -> List GLinConstraint
+grind-collect-lin p acc = case p of
+  PBoth a b -> grind-collect-lin b (grind-collect-lin a acc)
+  PCompare op a b -> case op of
+    AtMost -> grind-push-le a b 0 False acc
+    Less -> grind-push-le a b (-1) False acc
+    AtLeast -> grind-push-le b a 0 False acc
+    Greater -> grind-push-le b a (-1) False acc
+    Equal -> grind-push-le a b 0 True acc
+    Unequal -> acc
+  other -> acc
+
+grind-collect-lin-list: List Proposition -> List GLinConstraint -> List GLinConstraint
+grind-collect-lin-list hs acc = case hs of
+  [] -> acc
+  h : rest -> grind-collect-lin-list rest (grind-collect-lin h acc)
+
+-- Stage A: Zero-Weight SCC Tight-Equality Extraction over difference constraints.
+
+grind-vt-empty: Int -> GVarTab
+grind-vt-empty start = GVarTab start gm-empty gm-empty
+
+grind-vt-lookup: Arithmetic -> GVarTab -> Option Int
+grind-vt-lookup t vt =
+  let h = grind-arith-hash t in
+  case gm-lookup-u64 h (vt.gvt-by-hash) of
+    Some bucket -> grind-var-lookup t bucket
+    None -> None
+
+grind-vt-get: Int -> GVarTab -> Option Arithmetic
+grind-vt-get id vt = gm-lookup id (vt.gvt-by-id)
+
+grind-tight-adj: GMap Int -> List (Int, Int, Int) -> GMap (List Int) -> GMap (List Int) -> (GMap (List Int), GMap (List Int))
+grind-tight-adj dist edges adj rev-adj = case edges of
+  [] -> (adj, rev-adj)
+  (src, dst, w) : rest ->
+    case grind-safe-add (grind-dist-get src dist) w of
+      Some s | s == grind-dist-get dst dist ->
+        let fns = case gm-lookup src adj of Some ns -> ns; None -> [] in
+        let rns = case gm-lookup dst rev-adj of Some ns -> ns; None -> [] in
+        grind-tight-adj dist rest (gm-set src (dst : fns) adj) (gm-set dst (src : rns) rev-adj)
+      other -> grind-tight-adj dist rest adj rev-adj
+
+grind-dfs-neighbors: Int -> List Int -> GMap (List Int) -> GMap Bool -> List Int -> (GMap Bool, List Int)
+grind-dfs-neighbors fuel ns adj visited order = case ns of
+  [] -> (visited, order)
+  w : rest ->
+    let (v1, o1) = grind-dfs-visit fuel w adj visited order in
+    grind-dfs-neighbors fuel rest adj v1 o1
+
+grind-dfs-visit: Int -> Int -> GMap (List Int) -> GMap Bool -> List Int -> (GMap Bool, List Int)
+grind-dfs-visit fuel u adj visited order =
+  let seen = case gm-lookup u visited of Some b -> b; None -> False in
+  if fuel <= 0 || seen then (visited, order)
+  else
+    let ns = case gm-lookup u adj of Some xs -> xs; None -> [] in
+    let (v1, o1) = grind-dfs-neighbors (fuel - 1) ns adj (gm-set u True visited) order in
+    (v1, u : o1)
+
+grind-kosaraju-pass1: Int -> Int -> GMap (List Int) -> GMap Bool -> List Int -> List Int
+grind-kosaraju-pass1 v n adj visited order =
+  if v >= n then order
+  else
+    let (v1, o1) = grind-dfs-visit 256 v adj visited order in
+    grind-kosaraju-pass1 (v + 1) n adj v1 o1
+
+grind-kosaraju-pass2: List Int -> GMap (List Int) -> GMap Bool -> List (List Int) -> List (List Int)
+grind-kosaraju-pass2 order rev-adj visited acc = case order of
+  [] -> acc
+  u : rest ->
+    let seen = case gm-lookup u visited of Some b -> b; None -> False in
+    if seen then grind-kosaraju-pass2 rest rev-adj visited acc
+    else
+      let (v1, comp) = grind-dfs-visit 256 u rev-adj visited [] in
+      let next = case comp of
+            _ : (_ : _) -> comp : acc
+            other -> acc in
+      grind-kosaraju-pass2 rest rev-adj v1 next
+
+grind-scc-const-eqs: List Int -> Int -> GMap Int -> GVarTab -> List GDiffEq -> List GDiffEq
+grind-scc-const-eqs comp d0 dist vt acc = case comp of
+  [] -> acc
+  v : rest ->
+    let next = if v == 0 then acc else case grind-vt-get v vt of
+          Some t -> (case grind-safe-sub (grind-dist-get v dist) d0 of
+            Some c -> (GDEqConst t c) : acc
+            None -> acc)
+          None -> acc in
+    grind-scc-const-eqs rest d0 dist vt next
+
+grind-scc-group-eqs: List Int -> GMap Int -> GVarTab -> GMap Arithmetic -> List GDiffEq -> List GDiffEq
+grind-scc-group-eqs comp dist vt seen acc = case comp of
+  [] -> acc
+  v : rest ->
+    if v == 0 then grind-scc-group-eqs rest dist vt seen acc
+    else case grind-vt-get v vt of
+      None -> grind-scc-group-eqs rest dist vt seen acc
+      Some t ->
+        let d = grind-dist-get v dist in
+        case gm-lookup d seen of
+          Some base -> grind-scc-group-eqs rest dist vt seen ((GDEqVar base t) : acc)
+          None -> grind-scc-group-eqs rest dist vt (gm-set d t seen) acc
+
+grind-sccs-to-eqs: List (List Int) -> GMap Int -> GVarTab -> List GDiffEq -> List GDiffEq
+grind-sccs-to-eqs sccs dist vt acc = case sccs of
+  [] -> acc
+  comp : rest ->
+    let a1 = if grind-int-has 0 comp then grind-scc-const-eqs comp (grind-dist-get 0 dist) dist vt acc else acc in
+    let a2 = grind-scc-group-eqs comp dist vt gm-empty a1 in
+    grind-sccs-to-eqs rest dist vt a2
+
+grind-diff-scc: List GLinConstraint -> GDiffOutcome
+grind-diff-scc cs =
+  let (vt, edges) = grind-diff-build cs (grind-vt-empty 1) [] in
+  let n = vt.gvt-next in
+  if n <= 1 then GDEqs []
+  else case grind-bf-loop n edges gm-empty of
+    None -> GDUnsat
+    Some dist ->
+      let (adj, rev-adj) = grind-tight-adj dist edges gm-empty gm-empty in
+      let order = grind-kosaraju-pass1 0 n adj gm-empty [] in
+      let sccs = grind-kosaraju-pass2 order rev-adj gm-empty [] in
+      GDEqs (grind-sccs-to-eqs sccs dist vt [])
+
+-- Stage B: Exact-Rational Dutertre-de Moura Simplex MBTC.
+
+data GSimplexModel = {
+  gsm-vars: GVarTab,
+  gsm-vals: GMap GRat,
+  gsm-tight: GMap Bool,
+
+}
+data GSimplexOutcome
+  | GSSat: GSimplexModel -> GSimplexOutcome
+  | GSUnsat: GSimplexOutcome
+  | GSOverflow: GSimplexOutcome
+
+grind-tighten-lo: Int -> GRat -> GMap GRat -> GMap GRat
+grind-tighten-lo v bound los = case gm-lookup v los of
+  Some old -> gm-set v (grind-rat-max old bound) los
+  None -> gm-set v bound los
+
+grind-tighten-hi: Int -> GRat -> GMap GRat -> GMap GRat
+grind-tighten-hi v bound his = case gm-lookup v his of
+  Some old -> gm-set v (grind-rat-min old bound) his
+  None -> gm-set v bound his
+
+grind-sx-collect-terms: List (Arithmetic, Int) -> GVarTab -> GVarTab
+grind-sx-collect-terms ts vt = case ts of
+  [] -> vt
+  (t, c) : rest ->
+    if c == 0 then grind-sx-collect-terms rest vt
+    else let (_, vt1) = grind-vt-intern t vt in grind-sx-collect-terms rest vt1
+
+grind-sx-collect-vars: List GLinConstraint -> GVarTab -> GVarTab
+grind-sx-collect-vars cs vt = case cs of
+  [] -> vt
+  (GLinConstraint ts _ _) : rest ->
+    grind-sx-collect-vars rest (grind-sx-collect-terms ts vt)
+
+grind-sx-row-terms: List (Arithmetic, Int) -> GVarTab -> List (Int, GRat)
+grind-sx-row-terms ts vt = case ts of
+  [] -> []
+  (t, c) : rest ->
+    let more = grind-sx-row-terms rest vt in
+    if c == 0 then more
+    else case grind-vt-lookup t vt of
+      Some v -> (v, grind-rat-int c) : more
+      None -> more
+
+data GSxBuild
+  | GSxOk: Int -> GMap GRat -> GMap GRat -> List (Int, List (Int, GRat)) -> GMap Bool -> GSxBuild
+  | GSxUnsat: GSxBuild
+  | GSxOverflow: GSxBuild
+
+grind-sx-build: List GLinConstraint -> GVarTab -> Int -> GMap GRat -> GMap GRat -> List (Int, List (Int, GRat)) -> GMap Bool -> GSxBuild
+grind-sx-build cs vt next-slack los his rows basic-set = case cs of
+  [] -> GSxOk next-slack los his rows basic-set
+  (GLinConstraint terms rhs is-eq) : rest -> case terms of
+    [] -> if rhs < 0 || (is-eq && rhs /= 0) then GSxUnsat else grind-sx-build rest vt next-slack los his rows basic-set
+    [(t, c)] ->
+      if c == 0 then
+        (if rhs < 0 || (is-eq && rhs /= 0) then GSxUnsat else grind-sx-build rest vt next-slack los his rows basic-set)
+      else case grind-vt-lookup t vt of
+        None -> grind-sx-build rest vt next-slack los his rows basic-set
+        Some v ->
+          if is-eq then
+            (case grind-rat-new rhs c of
+              None -> GSxOverflow
+              Some r -> grind-sx-build rest vt next-slack (grind-tighten-lo v r los) (grind-tighten-hi v r his) rows basic-set)
+          else if c > 0 then
+            (case grind-floor-div rhs c of
+              None -> GSxOverflow
+              Some ub -> grind-sx-build rest vt next-slack los (grind-tighten-hi v (grind-rat-int ub) his) rows basic-set)
+          else
+            let pos-c = 0 - c in
+            (case grind-safe-add (0 - rhs) (pos-c - 1) of
+              None -> GSxOverflow
+              Some num -> case grind-floor-div num pos-c of
+                None -> GSxOverflow
+                Some lb -> grind-sx-build rest vt next-slack (grind-tighten-lo v (grind-rat-int lb) los) his rows basic-set)
+    other ->
+      let rterms = grind-sx-row-terms terms vt in
+      let r = grind-rat-int rhs in
+      let los1 = if is-eq then grind-tighten-lo next-slack r los else los in
+      let his1 = grind-tighten-hi next-slack r his in
+      grind-sx-build rest vt (next-slack + 1) los1 his1 ((next-slack, rterms) : rows) (gm-set next-slack True basic-set)
+
+grind-sx-bounds-ok: Int -> Int -> GMap GRat -> GMap GRat -> Bool
+grind-sx-bounds-ok v total los his =
+  if v >= total then True
+  else case gm-lookup v los of
+    Some l -> (case gm-lookup v his of
+      Some h -> not (grind-rat-gt l h) && grind-sx-bounds-ok (v + 1) total los his
+      None -> grind-sx-bounds-ok (v + 1) total los his)
+    None -> grind-sx-bounds-ok (v + 1) total los his
+
+grind-sx-seed-one: Int -> Int -> GMap GRat -> GMap GRat -> Option GRat
+grind-sx-seed-one i num-orig los his =
+  let seed = grind-rat-int (1009 * (i + 1) + 17) in
+  case gm-lookup i los of
+    None -> (case gm-lookup i his of
+      None -> Some seed
+      Some h -> grind-rat-sub h seed)
+    Some l -> (case gm-lookup i his of
+      None -> grind-rat-add l seed
+      Some h ->
+        if grind-rat-eq l h then Some l
+        else case grind-rat-sub h l of
+          None -> None
+          Some span -> case grind-rat-new (i + 1) (num-orig + 2) of
+            None -> None
+            Some frac -> case grind-rat-mul span frac of
+              None -> None
+              Some off -> grind-rat-add l off)
+
+grind-sx-seed-orig: Int -> Int -> GMap GRat -> GMap GRat -> GMap GRat -> Option (GMap GRat)
+grind-sx-seed-orig i num-orig los his acc =
+  if i >= num-orig then Some acc
+  else case grind-sx-seed-one i num-orig los his of
+    None -> None
+    Some v -> grind-sx-seed-orig (i + 1) num-orig los his (gm-set i v acc)
+
+grind-val-get: Int -> GMap GRat -> GRat
+grind-val-get v vals = case gm-lookup v vals of Some r -> r; None -> grind-rat-zero
+
+grind-sx-eval-row: List (Int, GRat) -> GMap GRat -> GRat -> Option GRat
+grind-sx-eval-row rterms vals acc = case rterms of
+  [] -> Some acc
+  (nb, c) : rest -> case grind-rat-mul c (grind-val-get nb vals) of
+    None -> None
+    Some prod -> case grind-rat-add acc prod of
+      None -> None
+      Some next -> grind-sx-eval-row rest vals next
+
+grind-sx-init-slacks: List (Int, List (Int, GRat)) -> GMap GRat -> Option (GMap GRat)
+grind-sx-init-slacks rows vals = case rows of
+  [] -> Some vals
+  (b, rterms) : rest -> case grind-sx-eval-row rterms vals grind-rat-zero of
+    None -> None
+    Some v -> grind-sx-init-slacks rest (gm-set b v vals)
+
+grind-sx-find-violated: List (Int, List (Int, GRat)) -> GMap GRat -> GMap GRat -> GMap GRat -> Option (Int, Bool, List (Int, GRat)) -> Option (Int, Bool, List (Int, GRat))
+grind-sx-find-violated rows los his vals best = case rows of
+  [] -> best
+  (b, rterms) : rest ->
+    let vb = grind-val-get b vals in
+    let below = case gm-lookup b los of Some l -> grind-rat-lt vb l; None -> False in
+    let above = case gm-lookup b his of Some h -> grind-rat-gt vb h; None -> False in
+    let next-best = if below || above then
+          (case best of
+            None -> Some (b, below, rterms)
+            Some (old-b, _, _) -> if b < old-b then Some (b, below, rterms) else best)
+          else best in
+    grind-sx-find-violated rest los his vals next-best
+
+grind-sx-find-entering: Bool -> List (Int, GRat) -> GMap GRat -> GMap GRat -> GMap GRat -> Option (Int, GRat) -> Option (Int, GRat)
+grind-sx-find-entering below-lo rterms los his vals best = case rterms of
+  [] -> best
+  (nb, a) : rest ->
+    let vnb = grind-val-get nb vals in
+    let pos = a.gr-num > 0 in
+    let neg = a.gr-num < 0 in
+    let can-inc = case gm-lookup nb his of Some h -> grind-rat-lt vnb h; None -> True in
+    let can-dec = case gm-lookup nb los of Some l -> grind-rat-gt vnb l; None -> True in
+    let ok = if below-lo then (pos && can-inc) || (neg && can-dec) else (pos && can-dec) || (neg && can-inc) in
+    let next-best = if ok then
+          (case best of
+            None -> Some (nb, a)
+            Some (old-nb, _) -> if nb < old-nb then Some (nb, a) else best)
+          else best in
+    grind-sx-find-entering below-lo rest los his vals next-best
+
+grind-sx-update-vals: Int -> Int -> GRat -> List (Int, List (Int, GRat)) -> GMap GRat -> Option (GMap GRat)
+grind-sx-update-vals skip-b nb delta rows vals = case rows of
+  [] -> Some vals
+  (ob, oterms) : rest ->
+    if ob == skip-b then grind-sx-update-vals skip-b nb delta rest vals
+    else case grind-lookup-int nb oterms of
+      None -> grind-sx-update-vals skip-b nb delta rest vals
+      Some coeff -> case grind-rat-mul coeff delta of
+        None -> None
+        Some inc -> case grind-rat-add (grind-val-get ob vals) inc of
+          None -> None
+          Some nv -> grind-sx-update-vals skip-b nb delta rest (gm-set ob nv vals)
+
+grind-sx-build-pivot-row: Int -> GRat -> List (Int, GRat) -> List (Int, GRat) -> Option (List (Int, GRat))
+grind-sx-build-pivot-row nb a-bn rterms acc = case rterms of
+  [] -> Some acc
+  (v, c) : rest ->
+    if v == nb then grind-sx-build-pivot-row nb a-bn rest acc
+    else case grind-rat-div (grind-rat-neg c) a-bn of
+      None -> None
+      Some nc ->
+        let next = if nc.gr-num == 0 then acc else (v, nc) : acc in
+        grind-sx-build-pivot-row nb a-bn rest next
+
+grind-sx-add-row-term: Int -> GRat -> List (Int, GRat) -> Option (List (Int, GRat))
+grind-sx-add-row-term pv add-c rterms =
+  if add-c.gr-num == 0 then Some rterms
+  else case rterms of
+    [] -> Some [(pv, add-c)]
+    (v, c) : rest ->
+      if v == pv then
+        (case grind-rat-add c add-c of
+          None -> None
+          Some s -> if s.gr-num == 0 then Some rest else Some ((v, s) : rest))
+      else case grind-sx-add-row-term pv add-c rest of
+        None -> None
+        Some more -> Some ((v, c) : more)
+
+grind-sx-subst-terms: GRat -> List (Int, GRat) -> List (Int, GRat) -> Option (List (Int, GRat))
+grind-sx-subst-terms factor pivot-row rterms = case pivot-row of
+  [] -> Some rterms
+  (pv, pc) : rest -> case grind-rat-mul factor pc of
+    None -> None
+    Some add-c -> case grind-sx-add-row-term pv add-c rterms of
+      None -> None
+      Some next -> grind-sx-subst-terms factor rest next
+
+grind-sx-subst-rows: Int -> Int -> List (Int, GRat) -> List (Int, List (Int, GRat)) -> Option (List (Int, List (Int, GRat)))
+grind-sx-subst-rows old-b nb pivot-row rows = case rows of
+  [] -> Some []
+  (ob, oterms) : rest ->
+    if ob == old-b then
+      (case grind-sx-subst-rows old-b nb pivot-row rest of
+        None -> None
+        Some more -> Some ((nb, pivot-row) : more))
+    else case grind-lookup-int nb oterms of
+      None ->
+        (case grind-sx-subst-rows old-b nb pivot-row rest of
+          None -> None
+          Some more -> Some ((ob, oterms) : more))
+      Some factor ->
+        let without-nb = grind-del-int nb oterms in
+        (case grind-sx-subst-terms factor pivot-row without-nb of
+          None -> None
+          Some next-terms -> case grind-sx-subst-rows old-b nb pivot-row rest of
+            None -> None
+            Some more -> Some ((ob, next-terms) : more))
+
+grind-sx-is-basic: Int -> GMap Bool -> Bool
+grind-sx-is-basic v basic-set = case gm-lookup v basic-set of
+  Some b -> b
+  None -> False
+
+grind-tight-has: Int -> GMap Bool -> Bool
+grind-tight-has v tight = case gm-lookup v tight of
+  Some b -> b
+  None -> False
+
+grind-opt-rat-min: Option GRat -> GRat -> Option GRat
+grind-opt-rat-min cur cand = case cur of
+  None -> Some cand
+  Some old -> Some (grind-rat-min old cand)
+
+grind-sx-row-slack: Bool -> Int -> List (Int, List (Int, GRat)) -> GMap GRat -> GMap GRat -> GMap GRat -> Option GRat -> Option (Option GRat)
+grind-sx-row-slack dir-up nb rows los his vals best = case rows of
+  [] -> Some best
+  (bv, rterms) : rest -> case grind-lookup-int nb rterms of
+    None -> grind-sx-row-slack dir-up nb rest los his vals best
+    Some a ->
+      let eff-up = if dir-up then a.gr-num > 0 else a.gr-num < 0 in
+      let abs-a = if a.gr-num > 0 then a else grind-rat-neg a in
+      let vb = grind-val-get bv vals in
+      if eff-up then
+        (case gm-lookup bv his of
+          None -> grind-sx-row-slack dir-up nb rest los his vals best
+          Some hb -> case grind-rat-sub hb vb of
+            None -> None
+            Some gap -> case grind-rat-div gap abs-a of
+              None -> None
+              Some s -> grind-sx-row-slack dir-up nb rest los his vals (grind-opt-rat-min best s))
+      else
+        (case gm-lookup bv los of
+          None -> grind-sx-row-slack dir-up nb rest los his vals best
+          Some lb -> case grind-rat-sub vb lb of
+            None -> None
+            Some gap -> case grind-rat-div gap abs-a of
+              None -> None
+              Some s -> grind-sx-row-slack dir-up nb rest los his vals (grind-opt-rat-min best s))
+
+grind-sx-slack: Bool -> Int -> List (Int, List (Int, GRat)) -> GMap GRat -> GMap GRat -> GMap GRat -> Option (Option GRat)
+grind-sx-slack dir-up nb rows los his vals =
+  let vnb = grind-val-get nb vals in
+  let init =
+        if dir-up then
+          (case gm-lookup nb his of
+            None -> Some None
+            Some h -> (case grind-rat-sub h vnb of Some d -> Some (Some d); None -> None))
+        else
+          (case gm-lookup nb los of
+            None -> Some None
+            Some l -> (case grind-rat-sub vnb l of Some d -> Some (Some d); None -> None)) in
+  case init of
+    None -> None
+    Some b0 -> grind-sx-row-slack dir-up nb rows los his vals b0
+
+grind-sx-collides: Int -> Int -> Int -> GRat -> GMap GRat -> Bool
+grind-sx-collides j num-orig nb vnb vals =
+  if j >= num-orig then False
+  else if j == nb then grind-sx-collides (j + 1) num-orig nb vnb vals
+  else
+    let vj = grind-val-get j vals in
+    let lo-v = grind-rat-min vnb vj in
+    let hi-v = grind-rat-max vnb vj in
+    grind-rat-diff-lt-one lo-v hi-v || grind-sx-collides (j + 1) num-orig nb vnb vals
+
+grind-sx-nudge-loop: Int -> Int -> List (Int, List (Int, GRat)) -> GMap Bool -> GMap GRat -> GMap GRat -> GMap GRat -> GMap Bool -> (GMap GRat, GMap Bool)
+grind-sx-nudge-loop nb num-orig rows basic-set los his vals tight =
+  if nb >= num-orig then (vals, tight)
+  else if grind-sx-is-basic nb basic-set then grind-sx-nudge-loop (nb + 1) num-orig rows basic-set los his vals tight
+  else
+    case grind-sx-slack True nb rows los his vals of
+      Some up-s -> (case grind-sx-slack False nb rows los his vals of
+        Some dn-s ->
+          let can-up = case up-s of None -> True; Some s -> s.gr-num > 0 in
+          let can-dn = case dn-s of None -> True; Some s -> s.gr-num > 0 in
+          if not can-up && not can-dn then
+            grind-sx-nudge-loop (nb + 1) num-orig rows basic-set los his vals (gm-set nb True tight)
+          else if not (grind-sx-collides 0 num-orig nb (grind-val-get nb vals) vals) then
+            grind-sx-nudge-loop (nb + 1) num-orig rows basic-set los his vals tight
+          else
+            let cap = grind-rat-int (3 + nb) in
+            let one = grind-rat-int 1 in
+            let two = grind-rat-int 2 in
+            let step-opt =
+                  if can-up then
+                    (case up-s of
+                      None -> Some cap
+                      Some s -> if grind-rat-cmp s one >= 0 then Some (grind-rat-min s cap) else grind-rat-div s two)
+                  else
+                    (case dn-s of
+                      None -> Some (grind-rat-neg cap)
+                      Some s ->
+                        let mag = if grind-rat-cmp s one >= 0 then Some (grind-rat-min s cap) else grind-rat-div s two in
+                        (case mag of Some m -> Some (grind-rat-neg m); None -> None)) in
+            (case step-opt of
+              Some delta ->
+                if delta.gr-num == 0 then grind-sx-nudge-loop (nb + 1) num-orig rows basic-set los his vals tight
+                else (case grind-rat-add (grind-val-get nb vals) delta of
+                  Some nv ->
+                    (case grind-sx-update-vals (-1) nb delta rows (gm-set nb nv vals) of
+                      Some vals1 -> grind-sx-nudge-loop (nb + 1) num-orig rows basic-set los his vals1 tight
+                      None -> grind-sx-nudge-loop (nb + 1) num-orig rows basic-set los his vals tight)
+                  None -> grind-sx-nudge-loop (nb + 1) num-orig rows basic-set los his vals tight)
+              None -> grind-sx-nudge-loop (nb + 1) num-orig rows basic-set los his vals tight)
+        None -> grind-sx-nudge-loop (nb + 1) num-orig rows basic-set los his vals tight)
+      None -> grind-sx-nudge-loop (nb + 1) num-orig rows basic-set los his vals tight
+
+grind-sx-all-tight-nb: Int -> List (Int, GRat) -> GMap Bool -> Bool
+grind-sx-all-tight-nb num-orig rterms tight = case rterms of
+  [] -> True
+  (nb, _) : rest -> nb < num-orig && grind-tight-has nb tight && grind-sx-all-tight-nb num-orig rest tight
+
+grind-sx-basic-tight: Int -> List (Int, List (Int, GRat)) -> GMap GRat -> GMap GRat -> GMap Bool -> GMap Bool
+grind-sx-basic-tight num-orig rows los his tight = case rows of
+  [] -> tight
+  (bv, rterms) : rest ->
+    let next =
+          if bv < num-orig then
+            let eq-b = case gm-lookup bv los of
+                  Some l -> (case gm-lookup bv his of Some h -> grind-rat-eq l h; None -> False)
+                  None -> False in
+            if eq-b || grind-sx-all-tight-nb num-orig rterms tight then gm-set bv True tight else tight
+          else tight in
+    grind-sx-basic-tight num-orig rest los his next
+
+grind-sx-pivot-loop: Int -> Int -> GVarTab -> GMap GRat -> GMap GRat -> List (Int, List (Int, GRat)) -> GMap Bool -> GMap GRat -> GSimplexOutcome
+grind-sx-pivot-loop pivots num-orig vt los his rows basic-set vals =
+  case grind-sx-find-violated rows los his vals None of
+    None ->
+      let (vals1, tight1) = grind-sx-nudge-loop 0 num-orig rows basic-set los his vals gm-empty in
+      let tight2 = grind-sx-basic-tight num-orig rows los his tight1 in
+      GSSat (GSimplexModel vt vals1 tight2)
+    Some (b, below-lo, rterms) ->
+      if pivots <= 0 then GSOverflow
+      else case grind-sx-find-entering below-lo rterms los his vals None of
+        None -> GSUnsat
+        Some (nb, a-bn) ->
+          let goal-b = if below-lo then gm-lookup b los else gm-lookup b his in
+          (case goal-b of
+            None -> GSOverflow
+            Some tb -> case grind-rat-sub tb (grind-val-get b vals) of
+              None -> GSOverflow
+              Some diff-b -> case grind-rat-div diff-b a-bn of
+                None -> GSOverflow
+                Some delta-nb -> case grind-rat-add (grind-val-get nb vals) delta-nb of
+                  None -> GSOverflow
+                  Some new-nb-val ->
+                    let vals1 = gm-set nb new-nb-val (gm-set b tb vals) in
+                    (case grind-sx-update-vals b nb delta-nb rows vals1 of
+                      None -> GSOverflow
+                      Some vals2 -> case grind-rat-div (grind-rat-int 1) a-bn of
+                        None -> GSOverflow
+                        Some inv-a -> case grind-sx-build-pivot-row nb a-bn rterms [(b, inv-a)] of
+                          None -> GSOverflow
+                          Some pivot-row -> case grind-sx-subst-rows b nb pivot-row rows of
+                            None -> GSOverflow
+                            Some rows1 ->
+                              let basic1 = gm-set nb True (gm-set b False basic-set) in
+                              grind-sx-pivot-loop (pivots - 1) num-orig vt los his rows1 basic1 vals2))
+
+grind-simplex-mbtc: List GLinConstraint -> GSimplexOutcome
+grind-simplex-mbtc cs =
+  let vt = grind-sx-collect-vars cs (grind-vt-empty 0) in
+  let num-orig = vt.gvt-next in
+  if num-orig == 0 then GSSat (GSimplexModel vt gm-empty gm-empty)
+  else case grind-sx-build cs vt num-orig gm-empty gm-empty [] gm-empty of
+    GSxUnsat -> GSUnsat
+    GSxOverflow -> GSOverflow
+    GSxOk total los his rows basic-set ->
+      if not (grind-sx-bounds-ok 0 total los his) then GSUnsat
+      else case grind-sx-seed-orig 0 num-orig los his gm-empty of
+        None -> GSOverflow
+        Some vals0 -> case grind-sx-init-slacks rows vals0 of
+          None -> GSOverflow
+          Some vals1 -> grind-sx-pivot-loop 256 num-orig vt los his rows basic-set vals1
+
+grind-model-eval: GSimplexModel -> Arithmetic -> Option GRat
+grind-model-eval model term = case term of
+  AInteger n -> Some (grind-rat-int n)
+  other -> case grind-vt-lookup term (model.gsm-vars) of
+    Some idx -> gm-lookup idx (model.gsm-vals)
+    None -> case term of
+      APlus a b -> (case grind-model-eval model a of Some x -> (case grind-model-eval model b of Some y -> grind-rat-add x y; None -> None); None -> None)
+      AMinus a b -> (case grind-model-eval model a of Some x -> (case grind-model-eval model b of Some y -> grind-rat-sub x y; None -> None); None -> None)
+      ATimes a b -> (case grind-model-eval model a of Some x -> (case grind-model-eval model b of Some y -> grind-rat-mul x y; None -> None); None -> None)
+      other -> None
+
+grind-model-is-tight: GSimplexModel -> Arithmetic -> Bool
+grind-model-is-tight model term = case grind-vt-lookup term (model.gsm-vars) of
+  Some idx -> grind-tight-has idx (model.gsm-tight)
+  None -> False
+
+grind-insert-valued: (GRat, Int) -> List (GRat, Int) -> List (GRat, Int)
+grind-insert-valued item xs = case xs of
+  [] -> [item]
+  head : rest ->
+    let (v1, id1) = item in
+    let (v2, id2) = head in
+    let ord = grind-rat-cmp v1 v2 in
+    if ord < 0 || (ord == 0 && id1 <= id2) then item : (head : rest)
+    else head : (grind-insert-valued item rest)
+
+grind-collect-valued: GrindGraph -> GSimplexModel -> List Int -> GBitSet -> List (GRat, Int) -> List (GRat, Int)
+grind-collect-valued gg model reps seen acc = case reps of
+  [] -> acc
+  r : rest ->
+    let fr = grind-find gg r in
+    if gbs-has fr seen then grind-collect-valued gg model rest seen acc
+    else case grind-term-of gg fr of
+      Some t -> (case grind-model-eval model t of
+        Some v -> grind-collect-valued gg model rest (gbs-set fr seen) (grind-insert-valued (v, fr) acc)
+        None -> grind-collect-valued gg model rest (gbs-set fr seen) acc)
+      None -> grind-collect-valued gg model rest (gbs-set fr seen) acc
+
+grind-certify-const: List Proposition -> Int -> Int -> Int -> Int -> Bool -> GrindGraph -> (Int, Int, Bool, GrindGraph)
+grind-certify-const hyps f1 c probes ob merged gg =
+  if probes <= 0 || gg.gg-count >= 255 then (probes, ob, merged, gg)
+  else case grind-class-const gg f1 of
+    Some _ -> (probes, ob, merged, gg)
+    None -> case grind-term-of gg f1 of
+      Some t1 ->
+        let (ok, ob1) = grind-la-probe hyps (PCompare Equal t1 (AInteger c)) ob in
+        if ok then
+          let (nc, g1) = grind-intern-const c gg in
+          let (did, g2) = grind-merge f1 nc (GJLinear []) g1 in
+          (probes - 1, ob1, merged || did, g2)
+        else (probes - 1, ob1, merged, gg)
+      None -> (probes, ob, merged, gg)
+
+grind-apply-diff-eqs: List Proposition -> GBitSet -> List GDiffEq -> Int -> Int -> Bool -> GrindGraph -> (Int, Int, Bool, GrindGraph)
+grind-apply-diff-eqs hyps interesting eqs probes ob merged gg = case eqs of
+  [] -> (probes, ob, merged, gg)
+  deq : rest ->
+    if probes <= 0 then (0, ob, merged, gg)
+    else case deq of
+      GDEqVar t1 t2 ->
+        (case grind-lookup-term gg t1 of
+          Some i1 -> (case grind-lookup-term gg t2 of
+            Some i2 ->
+              let f1 = grind-find gg i1 in
+              let f2 = grind-find gg i2 in
+              if gbs-has f1 interesting || gbs-has f2 interesting then
+                let (p1, ob1, m1, g1) = grind-certify-merge hyps f1 f2 probes ob merged gg in
+                grind-apply-diff-eqs hyps interesting rest p1 ob1 m1 g1
+              else grind-apply-diff-eqs hyps interesting rest probes ob merged gg
+            None -> grind-apply-diff-eqs hyps interesting rest probes ob merged gg)
+          None -> grind-apply-diff-eqs hyps interesting rest probes ob merged gg)
+      GDEqConst t c ->
+        (case grind-lookup-term gg t of
+          Some i1 ->
+            let f1 = grind-find gg i1 in
+            if gbs-has f1 interesting then
+              let (p1, ob1, m1, g1) = grind-certify-const hyps f1 c probes ob merged gg in
+              grind-apply-diff-eqs hyps interesting rest p1 ob1 m1 g1
+            else grind-apply-diff-eqs hyps interesting rest probes ob merged gg
+          None -> grind-apply-diff-eqs hyps interesting rest probes ob merged gg)
+
+grind-check-tight-consts: List Proposition -> GSimplexModel -> GBitSet -> List Int -> Int -> Int -> Bool -> GrindGraph -> (Int, Int, Bool, GrindGraph)
+grind-check-tight-consts hyps model interesting reps probes ob merged gg = case reps of
+  [] -> (probes, ob, merged, gg)
+  r : rest ->
+    if probes <= 0 then (0, ob, merged, gg)
+    else
+      let fr = grind-find gg r in
+      if not (gbs-has fr interesting) then grind-check-tight-consts hyps model interesting rest probes ob merged gg
+      else case grind-term-of gg fr of
+        Some t ->
+          if not (grind-model-is-tight model t) then grind-check-tight-consts hyps model interesting rest probes ob merged gg
+          else (case grind-model-eval model t of
+            Some (GRat num 1) ->
+              let (p1, ob1, m1, g1) = grind-certify-const hyps fr num probes ob merged gg in
+              grind-check-tight-consts hyps model interesting rest p1 ob1 m1 g1
+            other -> grind-check-tight-consts hyps model interesting rest probes ob merged gg)
+        None -> grind-check-tight-consts hyps model interesting rest probes ob merged gg
+
+grind-fallback-inner: List Proposition -> GBitSet -> Int -> List Int -> Int -> Int -> Bool -> GrindGraph -> (Int, Int, Bool, GrindGraph)
+grind-fallback-inner hyps interesting r1 rest probes ob merged gg =
+  if probes <= 0 then (0, ob, merged, gg)
+  else case rest of
+    [] -> (probes, ob, merged, gg)
+    r2 : more ->
+      let f1 = grind-find gg r1 in
+      let f2 = grind-find gg r2 in
+      if f1 == f2 || not (gbs-has f1 interesting || gbs-has f2 interesting) then
+        grind-fallback-inner hyps interesting r1 more probes ob merged gg
+      else
+        let (p1, ob1, m1, g1) = grind-certify-merge hyps f1 f2 probes ob merged gg in
+        grind-fallback-inner hyps interesting r1 more p1 ob1 m1 g1
+
+grind-fallback-outer: List Proposition -> GBitSet -> List Int -> Int -> Int -> Bool -> GrindGraph -> (Int, Int, Bool, GrindGraph)
+grind-fallback-outer hyps interesting reps probes ob merged gg =
+  if probes <= 0 then (0, ob, merged, gg)
+  else case reps of
+    [] -> (probes, ob, merged, gg)
+    r1 : rest ->
+      let (p1, ob1, m1, g1) = grind-fallback-inner hyps interesting r1 rest probes ob merged gg in
+      grind-fallback-outer hyps interesting rest p1 ob1 m1 g1
+
+core-primitive-view: UType -> List Scheme -> Bool
+core-primitive-view function views = case views of
+  [] -> False
+  scheme : rest -> body-schemes-equal (mono function) scheme || core-primitive-view function rest
+core-primitive-source-matches: String -> String -> Scheme -> PrimitiveImplementation -> Bool
+core-primitive-source-matches name role scheme implementation = case implementation of
+  RuntimePrimitive payload -> role == "intrinsic" && payload == ("runtime:" <> name)
+  InlinePrimitiveBody body -> role == "foreign"
+  ForeignPrimitiveBody boundary -> role == "foreign" && string-length (boundary.symbol) > 0 && body-schemes-equal scheme (boundary.scheme)
+core-bv-llvm-width: String -> Option Nat
+core-bv-llvm-width text = if text == "i1" then Some 1 else if text == "i8" then Some 8 else if text == "i16" then Some 16 else if text == "i32" then Some 32 else if text == "i64" then Some 64 else if text == "i128" then Some 128 else None
+core-bv-operand: Nat -> String -> List (String, BvExpr) -> Option BvExpr
+core-bv-operand width token registers = if string-starts-with "%" token then
+  (case registers of
+    [] -> None
+    (key, value) : rest -> if key == token then (case value of BvPack total lane fields -> None; other -> if expression-width value == width then Some value else None) else core-bv-operand width token rest)
+  else if token == "true" && width == 1 then Some (BvConstant 1 1)
+  else if token == "false" && width == 1 then Some (BvConstant 1 0)
+  else case decimal-value token of Some number -> Some (BvConstant width number); None -> None
+core-bv-register-present: String -> List (String, BvExpr) -> Bool
+core-bv-register-present key registers = case registers of [] -> False; (name, value) : rest -> key == name || core-bv-register-present key rest
+core-bv-log-width: Nat -> Nat
+core-bv-log-width width = if width <= 1 then 0 else 1 + core-bv-log-width (nat-div width 2)
+core-bv-shift: String -> Nat -> BvExpr -> BvExpr -> Option BvExpr
+core-bv-shift operation width first second =
+  let bounded = BvComparison BvUnsignedLess second (BvConstant (expression-width second) (nat-to-int width)) in
+  case prove-equality 200000 bounded (BvConstant 1 1) of
+    None -> None
+    Some certificate -> if not (check-equality 200000 bounded (BvConstant 1 1) certificate) then None else
+      Some (BvShift width (if operation == "shl" then BvShl else if operation == "lshr" then BvLshr else BvAshr) first (BvLimited (core-bv-log-width width) second))
+core-bv-binary: String -> Nat -> BvExpr -> BvExpr -> Option BvExpr
+core-bv-binary operation width first second =
+  if operation == "and" then Some (BvBinary width BvAnd first second)
+  else if operation == "or" then Some (BvBinary width BvOr first second)
+  else if operation == "xor" then Some (BvBinary width BvXor first second)
+  else if operation == "add" then Some (BvBinary width BvAdd first second)
+  else if operation == "sub" then Some (BvBinary width BvSub first second)
+  else if operation == "mul" then Some (BvBinary width BvMul first second)
+  else if operation == "shl" || operation == "lshr" || operation == "ashr" then core-bv-shift operation width first second else None
+core-bv-compare: String -> BvExpr -> BvExpr -> Option BvExpr
+core-bv-compare relation first second =
+  if relation == "eq" then Some (BvComparison BvEqual first second)
+  else if relation == "ne" then Some (BvNot 1 (BvComparison BvEqual first second))
+  else if relation == "ult" then Some (BvComparison BvUnsignedLess first second)
+  else if relation == "ule" then Some (BvNot 1 (BvComparison BvUnsignedLess second first))
+  else if relation == "ugt" then Some (BvComparison BvUnsignedLess second first)
+  else if relation == "uge" then Some (BvNot 1 (BvComparison BvUnsignedLess first second))
+  else if relation == "slt" then Some (BvComparison BvSignedLess first second)
+  else if relation == "sle" then Some (BvNot 1 (BvComparison BvSignedLess second first))
+  else if relation == "sgt" then Some (BvComparison BvSignedLess second first)
+  else if relation == "sge" then Some (BvNot 1 (BvComparison BvSignedLess first second)) else None
+core-bv-swap: Nat -> Nat -> BvExpr -> BvExpr -> BvExpr
+core-bv-swap width offset input acc = if offset + 8 > width then acc else
+  let byte = BvResize 8 False (BvShift width BvLshr input (BvLiteral offset)) in
+  let placed = BvShift width BvShl (BvResize width False byte) (BvLiteral (width - (8 + offset))) in
+  core-bv-swap width (offset + 8) input (BvBinary width BvOr acc placed)
+-- Every SSA instruction and return is consumed. Unknown flags, opcodes,
+-- malformed types, duplicate registers and poison-producing shifts reject.
+core-bv-instruction: Bool -> List String -> List (String, BvExpr) -> Option (String, BvExpr)
+core-bv-instruction little tokens registers = case core-bv-vector-instruction little tokens registers of
+  Some value -> Some value
+  None -> core-bv-scalar-instruction tokens registers
+core-bv-scalar-instruction: List String -> List (String, BvExpr) -> Option (String, BvExpr)
+core-bv-scalar-instruction tokens registers = case tokens of
+  [output, "select", "i1", condition, carrier, yes, actual, no] -> if carrier /= actual then None else case core-bv-llvm-width carrier of
+    Some width -> case (core-bv-operand 1 condition registers, core-bv-operand width yes registers, core-bv-operand width no registers) of
+      (Some test, Some a, Some b) -> Some (output, BvSelect width test a b)
+      other -> None
+    None -> None
+  [output, "icmp", relation, carrier, a, b] -> case core-bv-llvm-width carrier of
+    Some width -> case (core-bv-operand width a registers, core-bv-operand width b registers) of
+      (Some first, Some second) -> case core-bv-compare relation first second of Some value -> Some (output, value); None -> None
+      other -> None
+    None -> None
+  [output, operation, source, input, "to", destination] -> case (core-bv-llvm-width source, core-bv-llvm-width destination) of
+    (Some before, Some after) -> if not ((operation == "trunc" && after < before) || ((operation == "zext" || operation == "sext") && after > before) || (operation == "bitcast" && before == after)) then None else
+      case core-bv-operand before input registers of Some value -> Some (output, BvResize after (operation == "sext") value); None -> None
+    other -> None
+  [output, "call", carrier, intrinsic, input-carrier, input] -> case core-bv-llvm-width carrier of
+    Some width -> if carrier /= input-carrier || intrinsic /= "@llvm.bswap." <> carrier || width < 16 then None else
+      case core-bv-operand width input registers of Some value -> Some (output, core-bv-swap width 0 value (BvConstant width 0)); None -> None
+    None -> None
+  [output, "call", carrier, intrinsic, a-carrier, a, b-carrier, b, amount-carrier, amount] -> case core-bv-llvm-width carrier of
+    Some width -> if carrier /= a-carrier || carrier /= b-carrier || carrier /= amount-carrier || a /= b || (intrinsic /= "@llvm.fshl." <> carrier && intrinsic /= "@llvm.fshr." <> carrier) then None else
+      case (core-bv-operand width a registers, core-bv-operand width amount registers) of
+        (Some value, Some shift) -> Some (output, BvShift width (if intrinsic == "@llvm.fshl." <> carrier then BvRol else BvRor) value (BvLimited (core-bv-log-width width) shift))
+        other -> None
+    None -> None
+  [output, operation, carrier, a, b] -> case core-bv-llvm-width carrier of
+    Some width -> case (core-bv-operand width a registers, core-bv-operand width b registers) of
+      (Some first, Some second) -> case core-bv-binary operation width first second of Some value -> Some (output, value); None -> None
+      other -> None
+    None -> None
+  other -> None
+core-bv-instructions: Bool -> List (List String) -> List (String, BvExpr) -> Option BvExpr
+core-bv-instructions little lines registers = case lines of
+  [["ret", carrier, value]] -> case core-bv-llvm-width carrier of Some width -> core-bv-operand width value registers; None -> None
+  instruction : rest -> case core-bv-instruction little instruction registers of
+    Some (output, value) -> if not (string-starts-with "%" output) || core-bv-register-present output registers then None else core-bv-instructions little rest ((output, value) : registers)
+    None -> None
+  [] -> None
+core-bv-constructor: String -> List CoreData -> Option CoreConstructor
+core-bv-constructor name declarations = case declarations of
+  [] -> None
+  declaration : rest -> case core-bv-find-constructor name (core-data-constructors declaration) of Some constructor -> Some constructor; None -> core-bv-constructor name rest
+core-bv-find-constructor: String -> List CoreConstructor -> Option CoreConstructor
+core-bv-find-constructor name constructors = case constructors of [] -> None; first : rest -> if name == first.constructor-name then Some first else core-bv-find-constructor name rest
+core-bv-constructor-authorized: TotalCoreSources -> String -> UType -> List UType -> Bool
+core-bv-constructor-authorized sources name function actuals =
+  if (name == "True" || name == "False") && bool-type function then (case actuals of [] -> True; other -> False) else
+  case core-bv-constructor name (sources.declarations) of
+    Some constructor -> case (scheme-requirements (constructor.constructor-scheme), structural-core-actual-pairs (scheme-params (constructor.constructor-scheme)) actuals) of
+      ([], Some substitution) -> body-types-equal function (substitute-bound substitution (scheme-body (constructor.constructor-scheme)))
+      other -> False
+    None -> False
+-- The opaque-index bridge admits no observational carrier, even in a dead
+-- branch. It walks every retained body and uses the same LLVM interpreter.
+core-bv-scalar-type: UType -> Bool
+core-bv-scalar-type ty = case core-bv-width ty of Some width -> True; None -> bool-type ty || (case ty of UFun a b -> core-bv-scalar-type a && core-bv-scalar-type b; UFunEff a (URow UEnd) b -> core-bv-scalar-type a && core-bv-scalar-type b; other -> False)
+core-bv-scalar-patterns: List CorePattern -> Bool
+core-bv-scalar-patterns patterns = case patterns of
+  [] -> True
+  pattern : rest -> (case pattern of CPVar sp ty id name -> core-bv-scalar-type ty; CPWild sp ty -> core-bv-scalar-type ty; CPInt sp ty text -> core-bv-scalar-type ty; other -> False) && core-bv-scalar-patterns rest
+core-bv-scalar-inputs: UType -> Nat -> Option (List CoreBytesValue, UType)
+core-bv-scalar-inputs function index = case function of
+  UFun domain result -> case core-bv-width domain of
+    Some width -> case core-bv-scalar-inputs result (index + 1) of Some (more, out) -> Some (CBWord domain (BvVariable width ("#llvm-argument:" <> nat-to-string index)) : more, out); None -> None
+    None -> None
+  UFunEff domain (URow UEnd) result -> core-bv-scalar-inputs (UFun domain result) index
+  other -> if core-bv-scalar-type function then Some ([], function) else None
+core-bv-little-endian: ProofScope -> Bool
+core-bv-little-endian gamma = case gamma.core-sources of Some sources -> (case sources.profile of Some profile -> profile.endian == "little"; None -> False); None -> False
+core-bv-vector-lines: List (List String) -> List (List String)
+core-bv-vector-lines lines = case lines of [] -> []; first : rest -> core-bv-vector-tokens first : core-bv-vector-lines rest
+core-nat-to-u64: Nat -> U64
+core-nat-to-u64 n = case checked-nat-to-i64 n of
+  Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+  None -> max-bound-u64
+
+core-bv-vector-tokens: List String -> List String
+core-bv-vector-tokens tokens = case tokens of
+  count : "x" : element : rest -> if string-starts-with "<" count && string-ends-with ">" element && string-length element > 0 then
+    ("v" <> string-drop 1 count <> string-take (core-nat-to-u64 (string-length element - 1)) element) : core-bv-vector-tokens rest
+    else count : core-bv-vector-tokens ("x" : element : rest)
+  first : rest -> first : core-bv-vector-tokens rest
+  [] -> []
+core-bv-vector-type: String -> Option (Nat, Nat)
+core-bv-vector-type carrier = if not (string-starts-with "v" carrier) then None else case string-split-on "i" (string-drop 1 carrier) of
+  [count, bits] -> case (decimal-value count, core-bv-llvm-width ("i" <> bits)) of
+    (Some lanes, Some width) -> if lanes <= 0 || lanes > 128 || nat-from-int lanes * width > 128 then None else Some (nat-from-int lanes, width)
+    other -> None
+  other -> None
+core-bv-register: String -> List (String, BvExpr) -> Option BvExpr
+core-bv-register token registers = case registers of [] -> None; (key, value) : rest -> if token == key then Some value else core-bv-register token rest
+core-bv-poison-lanes: Nat -> Nat -> List BvExpr
+core-bv-poison-lanes count width = if count == 0 then [] else BvPoison width : core-bv-poison-lanes (count - 1) width
+core-bv-vector-operand: Nat -> Nat -> String -> List (String, BvExpr) -> Option (List BvExpr)
+core-bv-vector-operand count width token registers = if token == "poison" || token == "undef" then Some (core-bv-poison-lanes count width) else
+  case core-bv-register token registers of Some (BvPack total lane values) -> if total == count * width && lane == width && list-length values == count then Some values else None; other -> None
+core-bv-extract-lanes: Nat -> Nat -> Nat -> BvExpr -> List BvExpr
+core-bv-extract-lanes count width offset value = if count == 0 then [] else
+  BvResize width False (BvShift (expression-width value) BvLshr value (BvLiteral offset)) : core-bv-extract-lanes (count - 1) width (offset + width) value
+core-bv-repeat-lane: Nat -> BvExpr -> List BvExpr
+core-bv-repeat-lane count value = if count == 0 then [] else value : core-bv-repeat-lane (count - 1) value
+core-bv-lane-at: Nat -> List BvExpr -> Option BvExpr
+core-bv-lane-at index values = case values of [] -> None; first : rest -> if index == 0 then Some first else core-bv-lane-at (index - 1) rest
+core-bv-insert-lane: Nat -> BvExpr -> List BvExpr -> Option (List BvExpr)
+core-bv-insert-lane index value values = case values of
+  [] -> None
+  first : rest -> if index == 0 then Some (value : rest) else case core-bv-insert-lane (index - 1) value rest of Some more -> Some (first : more); None -> None
+core-bv-map-lanes: String -> List BvExpr -> List BvExpr -> Option (List BvExpr)
+core-bv-map-lanes operation first second = case (first, second) of
+  ([], []) -> Some []
+  (a : rest, b : more) -> case (core-bv-binary operation (expression-width a) a b, core-bv-map-lanes operation rest more) of (Some value, Some tail) -> Some (value : tail); other -> None
+  other -> None
+core-bv-compare-lanes: String -> List BvExpr -> List BvExpr -> Option (List BvExpr)
+core-bv-compare-lanes relation first second = case (first, second) of
+  ([], []) -> Some []
+  (a : rest, b : more) -> case (core-bv-compare relation a b, core-bv-compare-lanes relation rest more) of (Some value, Some tail) -> Some (value : tail); other -> None
+  other -> None
+core-bv-resize-lanes: Nat -> Bool -> List BvExpr -> List BvExpr
+core-bv-resize-lanes width signed values = case values of [] -> []; first : rest -> BvResize width signed first : core-bv-resize-lanes width signed rest
+core-bv-rotate-lanes: Bool -> Nat -> List BvExpr -> List BvExpr -> Option (List BvExpr)
+core-bv-rotate-lanes left width values amounts = case (values, amounts) of
+  ([], []) -> Some []
+  (value : rest, amount : more) -> case core-bv-rotate-lanes left width rest more of Some tail -> Some (BvShift width (if left then BvRol else BvRor) value (BvLimited (core-bv-log-width width) amount) : tail); None -> None
+  other -> None
+core-bv-vector-cast: Bool -> String -> String -> String -> String -> List (String, BvExpr) -> Option BvExpr
+core-bv-vector-cast little operation source input destination registers = case (core-bv-vector-type source, core-bv-vector-type destination) of
+  (None, Some (count, lane)) -> if not little || operation /= "bitcast" then None else case core-bv-llvm-width source of
+    Some width -> if width /= count * lane then None else case core-bv-operand width input registers of Some value -> Some (BvPack width lane (core-bv-extract-lanes count lane 0 value)); None -> None
+    None -> None
+  (Some (count, lane), None) -> if not little || operation /= "bitcast" then None else case core-bv-llvm-width destination of
+    Some width -> if width /= count * lane then None else case core-bv-vector-operand count lane input registers of Some values -> Some (BvResize width False (BvPack width lane values)); None -> None
+    None -> None
+  (Some (count, lane), Some (actual, after)) -> case core-bv-vector-operand count lane input registers of
+    Some values -> if operation == "bitcast" then
+      (if not little || count * lane /= actual * after then None else Some (BvPack (actual * after) after (core-bv-extract-lanes actual after 0 (BvResize (count * lane) False (BvPack (count * lane) lane values)))))
+      else if count /= actual || not ((operation == "trunc" && after < lane) || ((operation == "sext" || operation == "zext") && after > lane)) then None
+      else Some (BvPack (count * after) after (core-bv-resize-lanes after (operation == "sext") values))
+    None -> None
+  other -> None
+core-bv-vector-instruction: Bool -> List String -> List (String, BvExpr) -> Option (String, BvExpr)
+core-bv-vector-instruction little tokens registers = case tokens of
+  [output, operation, source, input, "to", destination] -> case core-bv-vector-cast little operation source input destination registers of Some value -> Some (output, value); None -> None
+  [output, "insertelement", carrier, vector, scalar, input, "i64", index] -> case (core-bv-vector-type carrier, core-bv-llvm-width scalar, decimal-value index) of
+    (Some (count, lane), Some width, Some position) -> if width /= lane || position < 0 || position >= nat-to-int count then None else
+      case (core-bv-vector-operand count lane vector registers, core-bv-operand lane input registers) of
+        (Some values, Some value) -> case core-bv-insert-lane (nat-from-int position) value values of Some more -> Some (output, BvPack (count * lane) lane more); None -> None
+        other -> None
+    other -> None
+  [output, "extractelement", carrier, input, "i64", index] -> case (core-bv-vector-type carrier, decimal-value index) of
+    (Some (count, lane), Some position) -> if position < 0 || position >= nat-to-int count then None else
+      case core-bv-vector-operand count lane input registers of
+        Some values -> case core-bv-lane-at (nat-from-int position) values of Some value -> Some (output, value); None -> None
+        None -> None
+    other -> None
+  [output, "shufflevector", carrier, input, actual, second, mask-carrier, "zeroinitializer"] -> if carrier /= actual then None else case (core-bv-vector-type carrier, core-bv-vector-type mask-carrier) of
+    (Some (count, lane), Some (out, 32)) -> case (core-bv-vector-operand count lane input registers, core-bv-vector-operand count lane second registers) of
+      (Some (first : rest), Some other) -> Some (output, BvPack (out * lane) lane (core-bv-repeat-lane out first))
+      other -> None
+    other -> None
+  [output, "icmp", relation, carrier, a, b] -> case core-bv-vector-type carrier of
+    Some (count, lane) -> case (core-bv-vector-operand count lane a registers, core-bv-vector-operand count lane b registers) of
+      (Some first, Some second) -> case core-bv-compare-lanes relation first second of Some values -> Some (output, BvPack count 1 values); None -> None
+      other -> None
+    None -> None
+  [output, "call", carrier, intrinsic, a-carrier, a, b-carrier, b, amount-carrier, amount] -> if carrier /= a-carrier || carrier /= b-carrier || carrier /= amount-carrier || a /= b || (intrinsic /= "@llvm.fshl." <> carrier && intrinsic /= "@llvm.fshr." <> carrier) then None else case core-bv-vector-type carrier of
+    Some (count, lane) -> case (core-bv-vector-operand count lane a registers, core-bv-vector-operand count lane amount registers) of
+      (Some values, Some amounts) -> case core-bv-rotate-lanes (intrinsic == "@llvm.fshl." <> carrier) lane values amounts of Some result -> Some (output, BvPack (count * lane) lane result); None -> None
+      other -> None
+    None -> None
+  [output, operation, carrier, a, b] -> case core-bv-vector-type carrier of
+    Some (count, lane) -> case (core-bv-vector-operand count lane a registers, core-bv-vector-operand count lane b registers) of
+      (Some first, Some second) -> case core-bv-map-lanes operation first second of Some values -> Some (output, BvPack (count * lane) lane values); None -> None
+      other -> None
+    None -> None
+  other -> None
+
+core-bytes-value-type: CoreBytesValue -> UType
+core-bytes-value-type value = case value of CBNumber ty n -> core-bytes-runtime-carrier ty; CBBuffer ty ref -> core-bytes-runtime-carrier ty; CBConstruct ty name fields -> core-bytes-runtime-carrier ty; CBCallable term arguments -> core-type term; CBClosure term locals scope facts -> core-type term; CBCondition predicate -> UCon "Bool" KType; CBWord ty word -> core-bytes-runtime-carrier ty; CBPromotedWord ty word -> UCon "Int" KType; CBBoolean word -> UCon "Bool" KType; CBComparison first second -> UCon "I64" KType
+core-bytes-runtime-carrier: UType -> UType
+core-bytes-runtime-carrier ty = case refinement-view ty of
+  URefine id name carrier predicate -> if valid-type ty then core-bytes-runtime-carrier carrier else UError
+  other -> ty
+float-refinement-identity-bits: Nat -> UType -> Int -> UType -> Option Int
+float-refinement-identity-bits id carrier bits value = case typed-index-carrier value of
+  Some actual -> if not (body-types-equal actual carrier) then None else case value of
+    UIndexForget inner -> float-refinement-identity-bits id carrier bits inner
+    UBound bound name (KValue declared) -> if id == bound && body-types-equal declared carrier then Some bits else None
+    UIndex declared (IBound bound name) -> if id == bound then Some bits else None
+    UIndex declared (IInteger number) -> if integer-literal-valid declared number then float-string-bits carrier (show number) else None
+    other -> None
+  None -> None

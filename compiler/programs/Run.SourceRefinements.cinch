@@ -1,25 +1,24 @@
-module Main where
-  import Cinch.Ast
-  import Cinch.Parse (parse-program)
-  import Cinch.Check (check-and-retain)
-  import Cinch.Resolve (resolve-program)
-  import Cinch.Report (render-diagnostics)
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read, fs-write)
-  import Text.Parse (ParseOutcome, Parsed, Failed)
+import cinch/ast
+import cinch/parse (parse-program)
+import cinch/check (check-and-retain)
+import cinch/resolve (resolve-program)
+import cinch/report (render-diagnostics)
+import data/path (path-from-string)
+import effect/fs (fs-read, fs-write)
+import text/parse (ParseOutcome, Parsed, Failed)
 
-  run :: Bytes -> (Int, String)
-  run source = case parse-program "refinement-source" source of
-    Parsed program Nil -> case resolve-program program of
-      (resolved, Nil) -> case check-and-retain resolved of
-        Err errors -> (4, render-diagnostics errors)
-        Ok checked -> if elaboration-core-contracts-closed (checked.elaboration) then (0, "")
-          else (94, "refinement Core did not retain checked evidence")
-      (resolved, errors) -> (4, render-diagnostics errors)
-    other -> (2, "refinement source parse failed")
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case fs-read (path-from-string "source.cinch") of
-    Err error -> 90
-    Ok source -> let (status, report) = run source in case fs-write (path-from-string "refinement-report.txt") (string-to-bytes report) of
-      Err error -> 91
-      Ok _ -> status
+run: Bytes -> (Int, String)
+run source = case parse-program "refinement-source" source of
+  Parsed program Nil -> case resolve-program program of
+    (resolved, Nil) -> case check-and-retain resolved of
+      Err errors -> (4, render-diagnostics errors)
+      Ok checked -> if elaboration-core-contracts-closed (checked.elaboration) then (0, "")
+        else (94, "refinement Core did not retain checked evidence")
+    (resolved, errors) -> (4, render-diagnostics errors)
+  other -> (2, "refinement source parse failed")
+main: [IO r] Int
+main unit = with (io = newIO ()) in case fs-read (path-from-string "source.cinch") of
+  Err error -> 90
+  Ok source -> let (status, report) = run source in case fs-write (path-from-string "refinement-report.txt") (string-to-bytes report) of
+    Err error -> 91
+    Ok _ -> status

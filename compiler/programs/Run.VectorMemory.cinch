@@ -1,278 +1,277 @@
 -- Actual-source strict physical-conditional and raw modular vector fixture.
 -- The harness supplies one actual selected LLVM body as vector-body.ll after
 -- compiling this runner. Neither proof object grants a live allocation span.
-module Main where
 
-  import Cinch.VectorMemory
-  import Cinch.PrimVerify.Types (TrustReceipt, receipt-tier, receipt-checker-id)
-  import Cinch.PrimVerify (verify-vector-memory-conditional, vector-conditional-matches, vector-conditional-receipts)
-  import Cinch.PrimVerify (verify-vector-memory-raw, vector-raw-lemma-matches, vector-raw-lemma-receipts, vector-raw-lemma-domain, vector-raw-lemma-binding)
-  import Cinch.Type.Syntax (UType, UCon, Kind, KType, KEffect, UFun, UFunEff, URow, UArg, UEnd)
-  import Cinch.Type (Scheme, mono)
-  import Cinch.Test
-  import Data.Path (path-from-string)
-  import Cinch.Check (check-and-retain-with-interfaces-tuned)
-  import Cinch.Parse (parse-program)
-  import Cinch.Resolve (resolve-program)
-  import Cinch.Target (TargetProfile, profile-of-triple, target-view-program)
-  import Cinch.Parallel (CompileTuning, default-tuning, tuning-with-target-profile, tuning-with-word-size)
-  import Text.Parse (ParseOutcome, Parsed, Failed)
-  import Effect.Fs (fs-read, fs-write)
-  import Text.Scan (string-split-on)
+import cinch/vector-memory
+import cinch/prim-verify/types (TrustReceipt, receipt-tier, receipt-checker-id)
+import cinch/prim-verify (verify-vector-memory-conditional, vector-conditional-matches, vector-conditional-receipts)
+import cinch/prim-verify (verify-vector-memory-raw, vector-raw-lemma-matches, vector-raw-lemma-receipts, vector-raw-lemma-domain, vector-raw-lemma-binding)
+import cinch/type/syntax (UType, UCon, Kind, KType, KEffect, UFun, UFunEff, URow, UArg, UEnd)
+import cinch/type (Scheme, mono)
+import cinch/test
+import data/path (path-from-string)
+import cinch/check (check-and-retain-with-interfaces-tuned)
+import cinch/parse (parse-program)
+import cinch/resolve (resolve-program)
+import cinch/target (TargetProfile, profile-of-triple, target-view-program)
+import cinch/parallel (CompileTuning, default-tuning, tuning-with-target-profile, tuning-with-word-size)
+import text/parse (ParseOutcome, Parsed, Failed)
+import effect/fs (fs-read, fs-write)
+import text/scan (string-split-on)
 
-  fixture-domain :: String
-  fixture-domain = "fixture-only-untrusted-span-domain-v1"
-  context :: Bool -> Bool -> VectorContext
-  context little streaming = VectorContext 64 little
-    (if little then "aarch64-unknown-linux-gnu" else "aarch64_be-unknown-linux-gnu")
-    (if little then "e-p:64:64-i64:64-n32:64-S128" else "E-p:64:64-i64:64-n32:64-S128")
-    "fixture-selected-primitive-payload" (if streaming then StreamingVl else OrdinaryVl) streaming True fixture-domain
-  accepts :: VectorContext -> String -> Bool
-  accepts vector-context source = case vector-memory-plan vector-context source of Ok plan -> True; Err error -> False
-  all-reject :: VectorContext -> List String -> Bool
-  all-reject vector-context sources = case sources of
-    [] -> True
-    source : rest -> not (accepts vector-context source) && all-reject vector-context rest
-  join :: String -> List String -> String
-  join separator parts = case parts of
-    [] -> ""
-    first : [] -> first
-    first : rest -> string-concat-all [first, separator, join separator rest]
-  replace-text :: String -> String -> String -> String
-  replace-text old new source = join new (string-split-on old source)
-  alpha-body :: String
-  alpha-body =
-    let source = replace-text "%idx" "%cursor" (vector-plan-fixture False 32) in
-    let branches = replace-text "%loop" "%prefix-header" source in
-    replace-text "loop:" "prefix-header:" branches
-  has-kind :: String -> List VectorGoal -> Bool
-  has-kind kind goals = case goals of
-    [] -> False
-    goal : rest -> vector-goal-kind goal == kind || has-kind kind rest
-  goals-present :: Bool -> String -> Bool
-  goals-present scalable source = case vector-memory-plan (context True False) source of
-    Err error -> False
-    Ok plan ->
-      let goals = vector-plan-goals plan in
-      has-kind "region.involution" goals && has-kind "region.frame" goals
-      && (if scalable then has-kind "scalable.entry" goals
-          && has-kind "scalable.bulk.memory" goals && has-kind "scalable.tail.memory" goals
-          && has-kind "scalable.tail.bounds-progress-rank" goals && has-kind "scalable.exit" goals
-          && has-kind "scalable.masked-store.load-store-alias" goals
-        else has-kind "fixed.entry" goals && has-kind "fixed.step.memory" goals
-          && has-kind "fixed.step.bounds-progress-rank" goals && has-kind "fixed.exit" goals
-          && has-kind "fixed.store.load-store-alias" goals)
-  binding-changes :: String -> Bool
-  binding-changes source = case
-    (vector-memory-plan (context True False) source,
-     vector-memory-plan (context False False) source,
-     vector-memory-plan (context True False) (string-concat source "\n; distinct actual source bytes\n")) of
-    (Ok little, Ok big, Ok comment) -> vector-plan-binding little /= vector-plan-binding big
-      && vector-plan-binding little /= vector-plan-binding comment
-      && vector-plan-body-hash little /= vector-plan-body-hash comment
+fixture-domain: String
+fixture-domain = "fixture-only-untrusted-span-domain-v1"
+context: Bool -> Bool -> VectorContext
+context little streaming = VectorContext 64 little
+  (if little then "aarch64-unknown-linux-gnu" else "aarch64_be-unknown-linux-gnu")
+  (if little then "e-p:64:64-i64:64-n32:64-S128" else "E-p:64:64-i64:64-n32:64-S128")
+  "fixture-selected-primitive-payload" (if streaming then StreamingVl else OrdinaryVl) streaming True fixture-domain
+accepts: VectorContext -> String -> Bool
+accepts vector-context source = case vector-memory-plan vector-context source of Ok plan -> True; Err error -> False
+all-reject: VectorContext -> List String -> Bool
+all-reject vector-context sources = case sources of
+  [] -> True
+  source : rest -> not (accepts vector-context source) && all-reject vector-context rest
+join: String -> List String -> String
+join separator parts = case parts of
+  [] -> ""
+  first : [] -> first
+  first : rest -> string-concat-all [first, separator, join separator rest]
+replace-text: String -> String -> String -> String
+replace-text old new source = join new (string-split-on old source)
+alpha-body: String
+alpha-body =
+  let source = replace-text "%idx" "%cursor" (vector-plan-fixture False 32) in
+  let branches = replace-text "%loop" "%prefix-header" source in
+  replace-text "loop:" "prefix-header:" branches
+has-kind: String -> List VectorGoal -> Bool
+has-kind kind goals = case goals of
+  [] -> False
+  goal : rest -> vector-goal-kind goal == kind || has-kind kind rest
+goals-present: Bool -> String -> Bool
+goals-present scalable source = case vector-memory-plan (context True False) source of
+  Err error -> False
+  Ok plan ->
+    let goals = vector-plan-goals plan in
+    has-kind "region.involution" goals && has-kind "region.frame" goals
+    && (if scalable then has-kind "scalable.entry" goals
+        && has-kind "scalable.bulk.memory" goals && has-kind "scalable.tail.memory" goals
+        && has-kind "scalable.tail.bounds-progress-rank" goals && has-kind "scalable.exit" goals
+        && has-kind "scalable.masked-store.load-store-alias" goals
+      else has-kind "fixed.entry" goals && has-kind "fixed.step.memory" goals
+        && has-kind "fixed.step.bounds-progress-rank" goals && has-kind "fixed.exit" goals
+        && has-kind "fixed.store.load-store-alias" goals)
+binding-changes: String -> Bool
+binding-changes source = case
+  (vector-memory-plan (context True False) source,
+   vector-memory-plan (context False False) source,
+   vector-memory-plan (context True False) (string-concat source "\n; distinct actual source bytes\n")) of
+  (Ok little, Ok big, Ok comment) -> vector-plan-binding little /= vector-plan-binding big
+    && vector-plan-binding little /= vector-plan-binding comment
+    && vector-plan-body-hash little /= vector-plan-body-hash comment
+  other -> False
+cache-domain-checks: Bool
+cache-domain-checks =
+  let source = vector-plan-fixture True 16 in
+  let other-domain = VectorContext 64 True "aarch64-unknown-linux-gnu" "e-p:64:64-i64:64-n32:64-S128"
+        "fixture-selected-primitive-payload" OrdinaryVl False True "fixture-only-untrusted-span-domain-v2" in
+  case (vector-memory-plan (context True False) source, vector-memory-plan other-domain source) of
+    (Ok first, Ok second) ->
+      vector-plan-binding first /= vector-plan-binding second
+      && (case vector-span-instantiation-key (vector-plan-binding first) (string-to-bytes "untrusted-fixture-owner-allocation-borrow-base-cap") of
+        Err error -> False
+        Ok span-key -> case (vector-span-snapshot-key span-key (string-to-bytes "content-epoch-1"),
+          vector-span-snapshot-key span-key (string-to-bytes "content-epoch-2"),
+          vector-span-instantiation-key (vector-plan-binding first) (string-to-bytes "untrusted-fixture-owner-allocation-borrow-base-cap")) of
+            (Ok old, Ok new, Ok same-span) -> old /= new && span-key == same-span
+            other -> False)
     other -> False
-  cache-domain-checks :: Bool
-  cache-domain-checks =
-    let source = vector-plan-fixture True 16 in
-    let other-domain = VectorContext 64 True "aarch64-unknown-linux-gnu" "e-p:64:64-i64:64-n32:64-S128"
-          "fixture-selected-primitive-payload" OrdinaryVl False True "fixture-only-untrusted-span-domain-v2" in
-    case (vector-memory-plan (context True False) source, vector-memory-plan other-domain source) of
-      (Ok first, Ok second) ->
-        vector-plan-binding first /= vector-plan-binding second
-        && (case vector-span-instantiation-key (vector-plan-binding first) (string-to-bytes "untrusted-fixture-owner-allocation-borrow-base-cap") of
-          Err error -> False
-          Ok span-key -> case (vector-span-snapshot-key span-key (string-to-bytes "content-epoch-1"),
-            vector-span-snapshot-key span-key (string-to-bytes "content-epoch-2"),
-            vector-span-instantiation-key (vector-plan-binding first) (string-to-bytes "untrusted-fixture-owner-allocation-borrow-base-cap")) of
-              (Ok old, Ok new, Ok same-span) -> old /= new && span-key == same-span
-              other -> False)
-      other -> False
-  actual-arguments :: List UType
-  actual-arguments = [UCon "I64" KType, UCon "U64" KType, UCon "U32" KType]
-  actual-result :: UType
-  actual-result = UCon "U64" KType
-  typed-arrow :: List UType -> UType -> Bool -> UType
-  typed-arrow parameters result pure = case parameters of
-    [] -> result
-    parameter : [] -> if pure then UFun parameter result
-      else UFunEff parameter (URow (UArg (UCon "MVar" KEffect) UEnd)) result
-    parameter : rest -> UFun parameter (typed-arrow rest result pure)
-  actual-scheme :: Scheme
-  actual-scheme = mono (typed-arrow actual-arguments actual-result False)
-  strict-receipts :: List TrustReceipt -> Bool
-  strict-receipts receipts = case receipts of
-    [] -> True
-    receipt : rest -> receipt-tier receipt == "kernel-cert"
-      && receipt-checker-id receipt == "cinch-kernel-lrat@1" && strict-receipts rest
-  strict-accepts :: String -> Bool
-  strict-accepts source = case verify-vector-memory-conditional (context True False) actual-scheme source [] False of
-    Err error -> False
-    Ok lemma -> case vector-conditional-receipts lemma of
-      [] -> False
-      receipts -> strict-receipts receipts
-        && vector-conditional-matches lemma (context True False) actual-scheme source
-        && not (vector-conditional-matches lemma (context False False) actual-scheme source)
-        && not (vector-conditional-matches lemma (context True False) actual-scheme (string-concat source "\n; altered source binding\n"))
-  strict-rejects :: List UType -> UType -> Bool -> String -> Bool
-  strict-rejects parameters result pure source = case verify-vector-memory-conditional (context True False) (mono (typed-arrow parameters result pure)) source [] False of
+actual-arguments: List UType
+actual-arguments = [UCon "I64" KType, UCon "U64" KType, UCon "U32" KType]
+actual-result: UType
+actual-result = UCon "U64" KType
+typed-arrow: List UType -> UType -> Bool -> UType
+typed-arrow parameters result pure = case parameters of
+  [] -> result
+  parameter : [] -> if pure then UFun parameter result
+    else UFunEff parameter (URow (UArg (UCon "MVar" KEffect) UEnd)) result
+  parameter : rest -> UFun parameter (typed-arrow rest result pure)
+actual-scheme: Scheme
+actual-scheme = mono (typed-arrow actual-arguments actual-result False)
+strict-receipts: List TrustReceipt -> Bool
+strict-receipts receipts = case receipts of
+  [] -> True
+  receipt : rest -> receipt-tier receipt == "kernel-cert"
+    && receipt-checker-id receipt == "cinch-kernel-lrat@1" && strict-receipts rest
+strict-accepts: String -> Bool
+strict-accepts source = case verify-vector-memory-conditional (context True False) actual-scheme source [] False of
+  Err error -> False
+  Ok lemma -> case vector-conditional-receipts lemma of
+    [] -> False
+    receipts -> strict-receipts receipts
+      && vector-conditional-matches lemma (context True False) actual-scheme source
+      && not (vector-conditional-matches lemma (context False False) actual-scheme source)
+      && not (vector-conditional-matches lemma (context True False) actual-scheme (string-concat source "\n; altered source binding\n"))
+strict-rejects: List UType -> UType -> Bool -> String -> Bool
+strict-rejects parameters result pure source = case verify-vector-memory-conditional (context True False) (mono (typed-arrow parameters result pure)) source [] False of
+  Err error -> True
+  Ok lemma -> False
+non-mvar-rejected: String -> Bool
+non-mvar-rejected source =
+  let scheme = mono (UFun (UCon "I64" KType) (UFun (UCon "U64" KType)
+        (UFunEff (UCon "U32" KType) (URow (UArg (UCon "Diverge" KEffect) UEnd)) actual-result))) in
+  case verify-vector-memory-conditional (context True False) scheme source [] False of
     Err error -> True
     Ok lemma -> False
-  non-mvar-rejected :: String -> Bool
-  non-mvar-rejected source =
-    let scheme = mono (UFun (UCon "I64" KType) (UFun (UCon "U64" KType)
-          (UFunEff (UCon "U32" KType) (URow (UArg (UCon "Diverge" KEffect) UEnd)) actual-result))) in
-    case verify-vector-memory-conditional (context True False) scheme source [] False of
-      Err error -> True
-      Ok lemma -> False
-  indent-body :: List String -> String
-  indent-body lines = case lines of [] -> ""; line : rest -> string-concat-all ["      ", line, "\n", indent-body rest]
-  actual-source :: String -> String -> String
-  actual-source type-source body = string-concat-all [
-    "module VectorProofCase where\n  prim mask :: ", type-source, " where\n    unsafe llvm {\n",
-    indent-body (string-split-on "\n" body), "    }\n"]
-  frontend-check :: TargetProfile -> CompileTuning -> String -> Bool
-  frontend-check profile tuning source = case parse-program "actual-vector-proof.cinch" (string-to-bytes source) of
-    Parsed program [] -> case target-view-program profile program of
-      Err error -> False
-      Ok view -> case resolve-program view of
-        (resolved, []) -> case check-and-retain-with-interfaces-tuned tuning [] resolved of Ok checked -> True; Err errors -> False
-        other -> False
-    other -> False
-  frontend-profile-checks :: String -> List (String, Int)
-  frontend-profile-checks body = case (profile-of-triple "x86_64-unknown-linux-gnu",
-    profile-of-triple "aarch64-unknown-linux-gnu", profile-of-triple "powerpc64-unknown-linux-gnu") of
-    (Ok x86, Ok arm, Ok big) ->
-      let source = actual-source "I64 -> U64 -> U32 ->{MVar} U64" body in
-      let x86-tuning = tuning-with-target-profile x86 default-tuning in
-      [("actual-x86-profile-frontend", if frontend-check x86 x86-tuning source then 0 else 23),
-       ("actual-arm-profile-frontend", if frontend-check arm (tuning-with-target-profile arm default-tuning) source then 0 else 24),
-       ("actual-big-endian-profile-frontend", if frontend-check big (tuning-with-target-profile big default-tuning) source then 0 else 25),
-       ("source-only-cannot-certify-cycle", if not (frontend-check x86 default-tuning source) then 0 else 26),
-       ("word-size-cannot-invent-profile", if not (frontend-check x86 (tuning-with-word-size 32 x86-tuning) source) then 0 else 27),
-       ("actual-frontend-signed-key-rejected", if not (frontend-check x86 x86-tuning (actual-source "I64 -> U64 -> I32 ->{MVar} U64" body)) then 0 else 28),
-       ("actual-frontend-generic-cycle-rejected", if not (frontend-check x86 x86-tuning (actual-source "I64 -> U64 -> U32 ->{MVar} U64" "entry:\nbr label %entry\n")) then 0 else 29)]
-    other -> [("actual-requested-profiles-resolve", 30)]
-  all-strict-reject :: List String -> Bool
-  all-strict-reject sources = case sources of
-    [] -> True
-    source : rest -> strict-rejects actual-arguments actual-result False source && all-strict-reject rest
-
-  expression-mentions :: String -> VectorExpr -> Bool
-  expression-mentions name expression = case expression of
-    VBool value -> False
-    VBv width value -> False
-    VVar width actual -> name == actual
-    VNot a -> expression-mentions name a
-    VAnd a b -> expression-mentions name a || expression-mentions name b
-    VOr a b -> expression-mentions name a || expression-mentions name b
-    VImplies a b -> expression-mentions name a || expression-mentions name b
-    VIte condition yes no -> expression-mentions name condition || expression-mentions name yes || expression-mentions name no
-    VBin op width a b -> expression-mentions name a || expression-mentions name b
-    VCmp op width a b -> expression-mentions name a || expression-mentions name b
-    VCast op source-width destination-width a -> expression-mentions name a
-    VExtract high low a -> expression-mentions name a
-    VConcat a b -> expression-mentions name a || expression-mentions name b
-  raw-goals-no-capacity :: List VectorGoal -> Bool
-  raw-goals-no-capacity goals = case goals of
-    [] -> True
-    goal : rest -> not (expression-mentions "cap" (vector-goal-pre goal))
-      && not (expression-mentions "cap" (vector-goal-claim goal)) && raw-goals-no-capacity rest
-  has-parameter :: String -> List (String, Nat) -> Bool
-  has-parameter name parameters = case parameters of
-    [] -> False
-    (actual, width) : rest -> actual == name || has-parameter name rest
-  raw-plan-checks :: String -> Bool
-  raw-plan-checks source = case (vector-memory-plan (context True False) source,
-    vector-memory-raw-plan (context True False) source) of
-      (Ok physical, Ok raw) ->
-        vector-plan-binding physical /= vector-raw-plan-binding raw
-        && vector-plan-body-hash physical == vector-raw-plan-body-hash raw
-        && not (has-parameter "cap" (vector-raw-plan-universal-parameters raw))
-        && raw-goals-no-capacity (vector-raw-plan-goals raw)
-        && (case vector-raw-plan-initial-read-address raw of VVar 64 "watch" -> True; other -> False)
-      other -> False
-  strict-raw-accepts :: String -> Bool
-  strict-raw-accepts source = case verify-vector-memory-raw (context True False) actual-scheme source [] False of
+indent-body: List String -> String
+indent-body lines = case lines of [] -> ""; line : rest -> string-concat-all ["      ", line, "\n", indent-body rest]
+actual-source: String -> String -> String
+actual-source type-source body = string-concat-all [
+  "module VectorProofCase where\n  prim mask :: ", type-source, " where\n    unsafe llvm {\n",
+  indent-body (string-split-on "\n" body), "    }\n"]
+frontend-check: TargetProfile -> CompileTuning -> String -> Bool
+frontend-check profile tuning source = case parse-program "actual-vector-proof.cinch" (string-to-bytes source) of
+  Parsed program [] -> case target-view-program profile program of
     Err error -> False
-    Ok lemma -> case vector-raw-lemma-receipts lemma of
-      [] -> False
-      receipts -> strict-receipts receipts && vector-raw-lemma-domain lemma == vector-raw-memory-identity
-        && vector-raw-lemma-matches lemma (context True False) actual-scheme source
-        && not (vector-raw-lemma-matches lemma (context False False) actual-scheme source)
-        && not (vector-raw-lemma-matches lemma (context True False) actual-scheme (string-concat source "\n; altered raw source\n"))
-        && (case vector-memory-plan (context True False) source of
-          Err error -> False
-          Ok physical -> vector-raw-lemma-binding lemma /= vector-plan-binding physical)
-  raw-rejects :: Scheme -> String -> Bool
-  raw-rejects scheme source = case verify-vector-memory-raw (context True False) scheme source [] False of
-    Err error -> True
-    Ok lemma -> False
-  all-raw-reject :: List String -> Bool
-  all-raw-reject sources = case sources of
-    [] -> True
-    source : rest -> raw-rejects actual-scheme source && all-raw-reject rest
-  raw-prefix-range-check :: Bool
-  raw-prefix-range-check =
-    let domain = RawPrefixDomain (VVar 64 "base") (VVar 64 "start") (VVar 64 "end")
-          (VVar 64 "watch") (VVar 8 "initial") (VVar 32 "key") (VVar 64 "phase") in
-    let range = vector-raw-prefix-range-byte domain (VVar 64 "index") in
-    expression-mentions "start" range && expression-mentions "phase" range
-      && expression-mentions "watch" range && expression-mentions "base" range
-      && not (expression-mentions "cap" range)
+    Ok view -> case resolve-program view of
+      (resolved, []) -> case check-and-retain-with-interfaces-tuned tuning [] resolved of Ok checked -> True; Err errors -> False
+      other -> False
+  other -> False
+frontend-profile-checks: String -> List (String, Int)
+frontend-profile-checks body = case (profile-of-triple "x86_64-unknown-linux-gnu",
+  profile-of-triple "aarch64-unknown-linux-gnu", profile-of-triple "powerpc64-unknown-linux-gnu") of
+  (Ok x86, Ok arm, Ok big) ->
+    let source = actual-source "I64 -> U64 -> U32 ->{MVar} U64" body in
+    let x86-tuning = tuning-with-target-profile x86 default-tuning in
+    [("actual-x86-profile-frontend", if frontend-check x86 x86-tuning source then 0 else 23),
+     ("actual-arm-profile-frontend", if frontend-check arm (tuning-with-target-profile arm default-tuning) source then 0 else 24),
+     ("actual-big-endian-profile-frontend", if frontend-check big (tuning-with-target-profile big default-tuning) source then 0 else 25),
+     ("source-only-cannot-certify-cycle", if not (frontend-check x86 default-tuning source) then 0 else 26),
+     ("word-size-cannot-invent-profile", if not (frontend-check x86 (tuning-with-word-size 32 x86-tuning) source) then 0 else 27),
+     ("actual-frontend-signed-key-rejected", if not (frontend-check x86 x86-tuning (actual-source "I64 -> U64 -> I32 ->{MVar} U64" body)) then 0 else 28),
+     ("actual-frontend-generic-cycle-rejected", if not (frontend-check x86 x86-tuning (actual-source "I64 -> U64 -> U32 ->{MVar} U64" "entry:\nbr label %entry\n")) then 0 else 29)]
+  other -> [("actual-requested-profiles-resolve", 30)]
+all-strict-reject: List String -> Bool
+all-strict-reject sources = case sources of
+  [] -> True
+  source : rest -> strict-rejects actual-arguments actual-result False source && all-strict-reject rest
 
-  checks :: String -> Suite
-  checks actual = Suite "compiler.vector-memory.actual-source-strict-domains"
-    (check-spine ([
-      ("actual-selected-body-kernel-conditional", if strict-accepts actual then 0 else 1),
-      ("fixed32", if goals-present False (vector-plan-fixture False 32) then 0 else 2),
-      ("fixed64", if goals-present False (vector-plan-fixture False 64) then 0 else 3),
-      ("scalable", if goals-present True (vector-plan-fixture True 16) then 0 else 4),
-      ("streaming-mode", if accepts (context True True) (vector-plan-fixture True 16) then 0 else 5),
-      ("big-endian", if accepts (context False False) (vector-plan-fixture True 16) then 0 else 6),
-      ("alpha-renamed", if accepts (context True False) alpha-body then 0 else 7),
-      ("all-tampers-rejected", if all-reject (context True False) vector-plan-fixture-rejections then 0 else 8),
-      ("body-layout-binding", if binding-changes (vector-plan-fixture True 16) then 0 else 9),
-      ("ordinary-cannot-claim-streaming", if not (accepts
-        (VectorContext 64 True "aarch64-linux-gnu" "e-p:64:64" "payload" OrdinaryVl True True fixture-domain)
-        (vector-plan-fixture True 16)) then 0 else 10),
-      ("streaming-requires-body-mode", if not (accepts
-        (VectorContext 64 True "aarch64-linux-gnu" "e-p:64:64" "payload" StreamingVl False True fixture-domain)
-        (vector-plan-fixture True 16)) then 0 else 11),
-      ("VL-must-be-public", if not (accepts
-        (VectorContext 64 True "aarch64-linux-gnu" "e-p:64:64" "payload" OrdinaryVl False False fixture-domain)
-        (vector-plan-fixture True 16)) then 0 else 12),
-      ("ABI-must-match", if not (accepts
-        (VectorContext 32 True "aarch64-linux-gnu" "e-p:32:32" "payload" OrdinaryVl False True fixture-domain)
-        (vector-plan-fixture True 16)) then 0 else 13),
-      ("zero-leaf", if accepts (context True False) "ret i64 0" then 0 else 14),
-      ("span-domain-and-content-cache-separation", if cache-domain-checks then 0 else 15),
-      ("physical-domain-must-be-bound", if not (accepts
-        (VectorContext 64 True "aarch64-linux-gnu" "e-p:64:64" "payload" OrdinaryVl False True "")
-        (vector-plan-fixture True 16)) then 0 else 16),
-      ("actual-tampers-never-seal", if all-strict-reject vector-plan-fixture-rejections then 0 else 17),
-      ("generic-cycle-never-seals", if strict-rejects actual-arguments actual-result False "entry:\nbr label %entry\n" then 0 else 18),
-      ("actual-signed-key-carrier-rejected", if strict-rejects
-        [UCon "I64" KType, UCon "U64" KType, UCon "I32" KType] actual-result False actual then 0 else 19),
-      ("actual-signed-result-carrier-rejected", if strict-rejects actual-arguments (UCon "I64" KType) False actual then 0 else 20),
-      ("pure-ABI-cannot-erase-memory-effects", if strict-rejects actual-arguments actual-result True actual then 0 else 21),
-      ("closed-MVar-is-required", if non-mvar-rejected actual then 0 else 22),
-      ("actual-selected-body-kernel-raw-modular", if strict-raw-accepts actual then 0 else 31),
-      ("raw-domain-hash-and-all-address-parameters", if raw-plan-checks actual then 0 else 32),
-      ("raw-prefix-keeps-nonzero-start-and-phase", if raw-prefix-range-check then 0 else 33),
-      ("raw-actual-tampers-never-seal", if all-raw-reject vector-plan-fixture-rejections then 0 else 34),
-      ("raw-generic-cycle-never-seals", if raw-rejects actual-scheme "entry:\nbr label %entry\n" then 0 else 35),
-      ("raw-pure-ABI-cannot-erase-memory", if raw-rejects (mono (typed-arrow actual-arguments actual-result True)) actual then 0 else 36),
-      ("raw-signed-key-carrier-rejected", if raw-rejects
-        (mono (typed-arrow [UCon "I64" KType, UCon "U64" KType, UCon "I32" KType] actual-result False)) actual then 0 else 37)]
-      <> frontend-profile-checks actual))
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in
-    case fs-read (path-from-string "vector-body.ll") of
-      Err error -> 90
-      Ok bytes -> case string-from-bytes bytes of
-        None -> 91
-        Some actual ->
-          let result = run-suite (checks actual) in
-          case fs-write (path-from-string "vector-memory-plan-report.txt") (string-to-bytes (render-result result)) of
-            Err error -> 92
-            Ok _ -> result.failed
+expression-mentions: String -> VectorExpr -> Bool
+expression-mentions name expression = case expression of
+  VBool value -> False
+  VBv width value -> False
+  VVar width actual -> name == actual
+  VNot a -> expression-mentions name a
+  VAnd a b -> expression-mentions name a || expression-mentions name b
+  VOr a b -> expression-mentions name a || expression-mentions name b
+  VImplies a b -> expression-mentions name a || expression-mentions name b
+  VIte condition yes no -> expression-mentions name condition || expression-mentions name yes || expression-mentions name no
+  VBin op width a b -> expression-mentions name a || expression-mentions name b
+  VCmp op width a b -> expression-mentions name a || expression-mentions name b
+  VCast op source-width destination-width a -> expression-mentions name a
+  VExtract high low a -> expression-mentions name a
+  VConcat a b -> expression-mentions name a || expression-mentions name b
+raw-goals-no-capacity: List VectorGoal -> Bool
+raw-goals-no-capacity goals = case goals of
+  [] -> True
+  goal : rest -> not (expression-mentions "cap" (vector-goal-pre goal))
+    && not (expression-mentions "cap" (vector-goal-claim goal)) && raw-goals-no-capacity rest
+has-parameter: String -> List (String, Nat) -> Bool
+has-parameter name parameters = case parameters of
+  [] -> False
+  (actual, width) : rest -> actual == name || has-parameter name rest
+raw-plan-checks: String -> Bool
+raw-plan-checks source = case (vector-memory-plan (context True False) source,
+  vector-memory-raw-plan (context True False) source) of
+    (Ok physical, Ok raw) ->
+      vector-plan-binding physical /= vector-raw-plan-binding raw
+      && vector-plan-body-hash physical == vector-raw-plan-body-hash raw
+      && not (has-parameter "cap" (vector-raw-plan-universal-parameters raw))
+      && raw-goals-no-capacity (vector-raw-plan-goals raw)
+      && (case vector-raw-plan-initial-read-address raw of VVar 64 "watch" -> True; other -> False)
+    other -> False
+strict-raw-accepts: String -> Bool
+strict-raw-accepts source = case verify-vector-memory-raw (context True False) actual-scheme source [] False of
+  Err error -> False
+  Ok lemma -> case vector-raw-lemma-receipts lemma of
+    [] -> False
+    receipts -> strict-receipts receipts && vector-raw-lemma-domain lemma == vector-raw-memory-identity
+      && vector-raw-lemma-matches lemma (context True False) actual-scheme source
+      && not (vector-raw-lemma-matches lemma (context False False) actual-scheme source)
+      && not (vector-raw-lemma-matches lemma (context True False) actual-scheme (string-concat source "\n; altered raw source\n"))
+      && (case vector-memory-plan (context True False) source of
+        Err error -> False
+        Ok physical -> vector-raw-lemma-binding lemma /= vector-plan-binding physical)
+raw-rejects: Scheme -> String -> Bool
+raw-rejects scheme source = case verify-vector-memory-raw (context True False) scheme source [] False of
+  Err error -> True
+  Ok lemma -> False
+all-raw-reject: List String -> Bool
+all-raw-reject sources = case sources of
+  [] -> True
+  source : rest -> raw-rejects actual-scheme source && all-raw-reject rest
+raw-prefix-range-check: Bool
+raw-prefix-range-check =
+  let domain = RawPrefixDomain (VVar 64 "base") (VVar 64 "start") (VVar 64 "end")
+        (VVar 64 "watch") (VVar 8 "initial") (VVar 32 "key") (VVar 64 "phase") in
+  let range = vector-raw-prefix-range-byte domain (VVar 64 "index") in
+  expression-mentions "start" range && expression-mentions "phase" range
+    && expression-mentions "watch" range && expression-mentions "base" range
+    && not (expression-mentions "cap" range)
+
+checks: String -> Suite
+checks actual = Suite "compiler.vector-memory.actual-source-strict-domains"
+  (check-spine ([
+    ("actual-selected-body-kernel-conditional", if strict-accepts actual then 0 else 1),
+    ("fixed32", if goals-present False (vector-plan-fixture False 32) then 0 else 2),
+    ("fixed64", if goals-present False (vector-plan-fixture False 64) then 0 else 3),
+    ("scalable", if goals-present True (vector-plan-fixture True 16) then 0 else 4),
+    ("streaming-mode", if accepts (context True True) (vector-plan-fixture True 16) then 0 else 5),
+    ("big-endian", if accepts (context False False) (vector-plan-fixture True 16) then 0 else 6),
+    ("alpha-renamed", if accepts (context True False) alpha-body then 0 else 7),
+    ("all-tampers-rejected", if all-reject (context True False) vector-plan-fixture-rejections then 0 else 8),
+    ("body-layout-binding", if binding-changes (vector-plan-fixture True 16) then 0 else 9),
+    ("ordinary-cannot-claim-streaming", if not (accepts
+      (VectorContext 64 True "aarch64-linux-gnu" "e-p:64:64" "payload" OrdinaryVl True True fixture-domain)
+      (vector-plan-fixture True 16)) then 0 else 10),
+    ("streaming-requires-body-mode", if not (accepts
+      (VectorContext 64 True "aarch64-linux-gnu" "e-p:64:64" "payload" StreamingVl False True fixture-domain)
+      (vector-plan-fixture True 16)) then 0 else 11),
+    ("VL-must-be-public", if not (accepts
+      (VectorContext 64 True "aarch64-linux-gnu" "e-p:64:64" "payload" OrdinaryVl False False fixture-domain)
+      (vector-plan-fixture True 16)) then 0 else 12),
+    ("ABI-must-match", if not (accepts
+      (VectorContext 32 True "aarch64-linux-gnu" "e-p:32:32" "payload" OrdinaryVl False True fixture-domain)
+      (vector-plan-fixture True 16)) then 0 else 13),
+    ("zero-leaf", if accepts (context True False) "ret i64 0" then 0 else 14),
+    ("span-domain-and-content-cache-separation", if cache-domain-checks then 0 else 15),
+    ("physical-domain-must-be-bound", if not (accepts
+      (VectorContext 64 True "aarch64-linux-gnu" "e-p:64:64" "payload" OrdinaryVl False True "")
+      (vector-plan-fixture True 16)) then 0 else 16),
+    ("actual-tampers-never-seal", if all-strict-reject vector-plan-fixture-rejections then 0 else 17),
+    ("generic-cycle-never-seals", if strict-rejects actual-arguments actual-result False "entry:\nbr label %entry\n" then 0 else 18),
+    ("actual-signed-key-carrier-rejected", if strict-rejects
+      [UCon "I64" KType, UCon "U64" KType, UCon "I32" KType] actual-result False actual then 0 else 19),
+    ("actual-signed-result-carrier-rejected", if strict-rejects actual-arguments (UCon "I64" KType) False actual then 0 else 20),
+    ("pure-ABI-cannot-erase-memory-effects", if strict-rejects actual-arguments actual-result True actual then 0 else 21),
+    ("closed-MVar-is-required", if non-mvar-rejected actual then 0 else 22),
+    ("actual-selected-body-kernel-raw-modular", if strict-raw-accepts actual then 0 else 31),
+    ("raw-domain-hash-and-all-address-parameters", if raw-plan-checks actual then 0 else 32),
+    ("raw-prefix-keeps-nonzero-start-and-phase", if raw-prefix-range-check then 0 else 33),
+    ("raw-actual-tampers-never-seal", if all-raw-reject vector-plan-fixture-rejections then 0 else 34),
+    ("raw-generic-cycle-never-seals", if raw-rejects actual-scheme "entry:\nbr label %entry\n" then 0 else 35),
+    ("raw-pure-ABI-cannot-erase-memory", if raw-rejects (mono (typed-arrow actual-arguments actual-result True)) actual then 0 else 36),
+    ("raw-signed-key-carrier-rejected", if raw-rejects
+      (mono (typed-arrow [UCon "I64" KType, UCon "U64" KType, UCon "I32" KType] actual-result False)) actual then 0 else 37)]
+    <> frontend-profile-checks actual))
+main: [IO r] Int
+main unit = with (io = newIO ()) in
+  case fs-read (path-from-string "vector-body.ll") of
+    Err error -> 90
+    Ok bytes -> case string-from-bytes bytes of
+      None -> 91
+      Some actual ->
+        let result = run-suite (checks actual) in
+        case fs-write (path-from-string "vector-memory-plan-report.txt") (string-to-bytes (render-result result)) of
+          Err error -> 92
+          Ok _ -> result.failed

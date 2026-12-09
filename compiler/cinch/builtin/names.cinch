@@ -1,0 +1,37 @@
+-- | cinch/builtin/names: canonical builtin carrier/effect names and scalar shape metadata.
+--
+-- Pure L0 foundation leaf (depends only on `cinch/runtime-abi`, zero parser
+-- dependency) so `cinch/nominal`, `cinch/type.*`, and `cinch/core.*` never
+-- serialize behind `cinch/parse`.
+
+import cinch/runtime-abi (runtime-abi-int)
+
+export primitive-type-names
+export ScalarShape
+export mvar-type-name, cell-type-name, cell-effect-name, array-type-name
+
+-- | Canonical list of builtin primitive type names.
+primitive-type-names: List String
+primitive-type-names = ["Int", "Nat", "Bool", "Unit", "()", "String", "Char", "Bytes", "Sym", "Isize", "Usize", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "I128", "U128", "F32", "F64"]
+
+-- | Describe one canonical integer carrier independently of a source binding's display name.
+data ScalarShape = {
+  shape-name: String,
+  shape-width: Nat,
+  shape-signed: Bool,
+
+}
+-- | Recognize the sealed carrier at its minimum ABI; runtime capability admission remains separate.
+mvar-type-name: String -> Bool
+mvar-type-name name = runtime-abi-int >= 10 && (name == "MVarCell" || name == "RwLockCell" || name == "ChannelCell")
+
+cell-type-name: String -> Bool
+cell-type-name name = (runtime-abi-int >= 9 && name == "TVar")
+  || mvar-type-name name
+
+cell-effect-name: String -> Bool
+cell-effect-name name = (runtime-abi-int >= 9 && name == "STM")
+  || (runtime-abi-int >= 10 && (name == "MVar" || name == "Channel"))
+
+array-type-name: String -> Bool
+array-type-name name = runtime-abi-int >= 6 && (name == "Array" || name == "Tensor" || name == "Columnar")

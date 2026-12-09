@@ -2,19 +2,19 @@
   "dictionaries": [
     {
       "classes": "O",
-      "symbol": "Data.List.FromList_List"
+      "symbol": "data/list.FromList_List"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.FromList_List"
+      "symbol": "data/list.FromList_List"
     },
     {
       "classes": "O",
-      "symbol": "Data.List.Semigroup_List"
+      "symbol": "data/list.Semigroup_List"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.Semigroup_List"
+      "symbol": "data/list.Semigroup_List"
     }
   ],
   "methods": [],
@@ -22,123 +22,123 @@
   "units": [
     {
       "classes": "",
-      "symbol": "Data.Bytes.bytes-compare"
+      "symbol": "data/bytes.bytes-compare"
     },
     {
       "classes": "",
-      "symbol": "Data.Bytes.bytes-get"
+      "symbol": "data/bytes.bytes-get"
     },
     {
       "classes": "",
-      "symbol": "Data.Bytes.bytes-new"
+      "symbol": "data/bytes.bytes-new"
     },
     {
       "classes": "",
-      "symbol": "Data.Bytes.bytes-set"
+      "symbol": "data/bytes.bytes-set"
     },
     {
       "classes": "",
-      "symbol": "Data.Bytes.sha256-bytes"
+      "symbol": "data/bytes.sha256-bytes"
     },
     {
       "classes": "",
-      "symbol": "Data.Char.eq-char"
+      "symbol": "data/char.eq-char"
     },
     {
       "classes": "",
-      "symbol": "Data.Int.int-add"
+      "symbol": "data/int.int-add"
     },
     {
       "classes": "",
-      "symbol": "Data.Int.int-from-i64"
+      "symbol": "data/int.int-from-i64"
     },
     {
       "classes": "",
-      "symbol": "Data.Int.int-neg"
+      "symbol": "data/int.int-neg"
     },
     {
       "classes": "",
-      "symbol": "Data.Int.int-sub"
+      "symbol": "data/int.int-sub"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.list-length"
+      "symbol": "data/list.list-length"
     },
     {
       "classes": "OO",
-      "symbol": "Data.List.map"
+      "symbol": "data/list.map"
     },
     {
       "classes": "O",
-      "symbol": "Data.List.sort-by"
+      "symbol": "data/list.sort-by"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.checked-div-u64"
+      "symbol": "data/machine.checked-div-u64"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.checked-rem-u64"
+      "symbol": "data/machine.checked-rem-u64"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.eq-i64"
+      "symbol": "data/machine.eq-i64"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.eq-u64"
+      "symbol": "data/machine.eq-u64"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.is-infinite-f64"
+      "symbol": "data/machine.is-infinite-f64"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.is-na-nf64"
+      "symbol": "data/machine.is-na-nf64"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.le-i64"
+      "symbol": "data/machine.le-i64"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.lt-i64"
+      "symbol": "data/machine.lt-i64"
     },
     {
       "classes": "",
-      "symbol": "Data.Machine.wrapping-mul-u64"
+      "symbol": "data/machine.wrapping-mul-u64"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.Sub_Nat.-"
+      "symbol": "data/nat.Sub_Nat.-"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.nat-cmp"
+      "symbol": "data/nat.nat-cmp"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.nat-div"
+      "symbol": "data/nat.nat-div"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.nat-from-int"
+      "symbol": "data/nat.nat-from-int"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.nat-rem"
+      "symbol": "data/nat.nat-rem"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.nat-to-i64"
+      "symbol": "data/nat.nat-to-i64"
     },
     {
       "classes": "",
-      "symbol": "Data.Nat.nat-to-int"
+      "symbol": "data/nat.nat-to-int"
     },
     {
       "classes": "T",
-      "symbol": "Data.List.length"
+      "symbol": "data/list.length"
     }
   ]
 }

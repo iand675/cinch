@@ -1,0 +1,429 @@
+
+import cinch/index
+import cinch/type/syntax (KProp, KType, Quant, TypeFamilyRuleSet, UCompare, UCon, UEnd, UFun, UFunEff, UIndexPromote, UPi, UProofFun, URefine, URequire, URow, UType, UUsageArrow, UsageZero, carrier-tree, integer-literal-valid, value-kind)
+import cinch/type/subst (kind-equal, refinement-view, same-shape, type-kind, typed-index-carrier, valid-type)
+import cinch/type (Scheme, map-kind-types, reduce-types, scheme-body, scheme-params, scheme-requirements, substitute-bound, without-index-levels)
+import cinch/promote (PromotedFn)
+import cinch/proof
+import cinch/math-tactics
+import cinch/simp
+import cinch/total
+import cinch/body-contract
+import cinch/guarded
+import cinch/document
+import data/hash-map (hash-map-empty, hash-map-lookup)
+import data/nat (nat-to-int)
+import text/lex (Span)
+import text/show (show)
+import text/scan (string-starts-with, string-drop)
+import algebra/semigroup
+import cinch/structural hiding (SAtom)
+import cinch/bytes-content
+import cinch/runtime-abi (runtime-abi)
+import cinch/bit-vector-proof
+import cinch/target (TargetProfile)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CDischarge, CErasedApply, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CMemoScope, CPolyElim, CPolyIntro, CPrimitive, CProofTodo, CQualElim, CQualIntro, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRequire, CScope, CSpawn, CTuple, CUse, CWith, CoreData, CoreEffect, CoreTerm, closed-type, contract-equal, core-effects, core-type, runtime-term-children, scheme-index-scope, type-index-scope)
+import cinch/core/ops (CBBoolean, CBFrame, CBNumber, CBWord, CoreBytesValue, CoreClause, CoreDefinition, ProofScope, TotalCoreSources, bool-type, core-definition-has-proof-todo, core-mutable-writes, core-term-has-proof-todo, guard-fallthrough-writes, is-refinement, nat-type, opening-value-types, scheme-concludes-prop, scoped-branch-writes, structural-core-actual-pairs, with-proof-effects, write-branch-literal)
+import cinch/core/total (closed-types, contains-required, core-bv-width, decimal-value, declaration-scheme-closed, erasable-value-argument, givens-closed, givens-index-scope, make-proof-scope, patterns-result-in, proof-integer-projection-shape, proof-lemma-actuals, proof-lemma-match, proof-lemma-subterms, scoped-clauses, scoped-term, valid-clauses, valid-term, with-checked-body-bindings)
+import cinch/core/grind/poly (core-primitive-source-matches, facts-after-writes, pow2-int)
+import cinch/core/grind/simplex (PriorCaseGuard, PriorClause, core-bv-call-types, core-bv-reference-primitive, core-bytes-observed-world, core-definition-identical, core-portable-llvm-fragment, core-proof-spine, core-sources-profile, opening-value-ids, pattern-result, recursive-proof-scope, structural-core-definition-authorized, with-guarded-bindings, with-proof-core-sources)
+import cinch/core/grind (core-actual-source-definition)
+import cinch/core/reduce (arrow-result, case-branch-facts, case-rest-facts, core-application-chain, core-bytes-primitive, core-definition-checked-contracts-closed-with-effects, core-definition-checked-contracts-closed-with-sources, core-reduction-definition, core-source-proof-status, discharged, extend-case-guards, extend-equation-prefix-with, let-abort-narrowing-facts, normalize-core-type-facts, prepend-ref-set-post-fact, prior-guard-case-facts, proof-after-writes, proof-application-type, proof-expected-in, proof-pattern, proof-patterns, proof-refined-term, proof-term, recursive-value-proof-scope, scope-case-pattern, scope-let, scoped-branch-facts, scoped-contract-equal-in, scoped-core-let-fact, scoped-core-predicates, scoped-erased-witness, scoped-erased-witness-lemmas, scoped-prior-equation-facts, term-scope)
+import cinch/core/bytes (core-definition-refusal-in-scope, core-index-primitives, proof-lemma-find, proof-lemma-telescope, proof-term-refusal, total-core-sources)
+
+export CoreSourceEvent, checked-core-source-event, checked-core-source-events, checked-native-runtime-primitive, checked-native-scalar-call, checked-native-scalar-reference, contract-erased-witness, core-definition-typed-contracts-closed, core-event-arguments, core-event-clause, core-event-data, core-event-definition, core-event-implementation, core-event-node, core-event-path, core-event-profile, core-event-result-type, core-event-runtime-abi, core-event-scheme, core-quotation-closed, match-proof-fact, match-proof-lemma, rewrite-proof-refusal, structural-core-definitions-authorized, total-core-sources-with-declarations
+
+proof-lemma-find-projected: List Quant -> List Quant -> List Quant -> UType -> UType -> List UType -> Option (List UType, List UType)
+proof-lemma-find-projected all types values carrier pattern pending = case pending of
+  [] -> None
+  first : rest ->
+    let matched = case typed-index-carrier first of
+          Some (UCon name KType) -> if body-types-equal carrier (UCon name KType) && valid-type (UIndexPromote first)
+            && kind-equal (type-kind first) (value-kind carrier) then proof-lemma-match all pattern (UIndexPromote first) [] else None
+          other -> None in
+    case matched of
+      Some substitution -> case (proof-lemma-actuals types substitution, proof-lemma-actuals values substitution) of
+        (Some actuals, Some arguments) -> Some (actuals, arguments)
+        other -> proof-lemma-find-projected all types values carrier pattern (proof-lemma-subterms first <> rest)
+      None -> proof-lemma-find-projected all types values carrier pattern (proof-lemma-subterms first <> rest)
+match-proof-lemma: Scheme -> Bool -> UType -> Option (List UType, List UType)
+match-proof-lemma sc reverse goal = if not (valid-type goal) then None else case proof-lemma-telescope (scheme-body sc) of
+  Some (values, UCompare relation left right) -> if relation /= "Eq" && relation /= "==" then None else
+    let parameters = scheme-params sc <> values in
+    let pattern = if reverse then right else left in
+    case proof-lemma-find parameters (scheme-params sc) values pattern [goal] of
+      Some found -> Some found
+      None -> case proof-integer-projection-shape (UCompare relation left right) of
+        Some (carrier, first, second) -> proof-lemma-find-projected parameters (scheme-params sc) values carrier pattern [goal]
+        None -> None
+  other -> None
+rewrite-proof-refusal: ProofScope -> List Proposition -> UType -> CoreTerm -> String
+rewrite-proof-refusal gamma facts goal witness =
+  if not (checked-body-type-authorized (gamma.bodies) goal) then "goal body type is not authorized"
+  else if scoped-erased-witness gamma facts (core-type witness) witness then "selected witness authorized; no admissible typed occurrence"
+  else if not (core-application-chain gamma facts witness) then "selected call: " <> proof-term-refusal gamma facts witness
+  else case (gamma.core-sources, core-proof-spine witness []) of
+    (Some sources, (CUse at function name role actuals, arguments)) -> case core-reduction-definition gamma name of
+      Some definition ->
+        if not (core-definition-checked-contracts-closed-with-sources [] [] (gamma.bodies) (gamma.guarded-bodies) (gamma.proof-effects) sources definition) then
+          let root = with-proof-core-sources sources (with-proof-effects (gamma.proof-effects)
+            (with-guarded-bindings (gamma.guarded-bodies) (with-checked-body-bindings (gamma.bodies)
+              (make-proof-scope (opening-value-types (definition.openings)) [])))) in
+          (case core-definition-refusal-in-scope [] [] (gamma.bodies) (gamma.guarded-bodies) root definition of
+            Some reason -> "selected body " <> name <> ": " <> reason
+            None -> "selected body " <> name <> " did not replay its actual closed contract")
+        else case structural-core-actual-pairs (scheme-params (definition.scheme)) actuals of
+          Some pairs -> "selected scheme " <> canonical-json (carrier-tree (substitute-bound pairs (scheme-body (definition.scheme))))
+            <> "; retained function " <> canonical-json (carrier-tree function)
+          None -> "selected declaration type arguments do not instantiate its full scheme"
+      None -> "selected declaration is absent, assumed, or cyclic"
+    other -> "selected witness has no actual declaration source"
+match-proof-fact: Scheme -> UType -> Option (List UType, List UType)
+match-proof-fact sc goal = if not (valid-type goal) then None else case proof-lemma-telescope (scheme-body sc) of
+  Some (values, conclusion) -> proof-lemma-find (scheme-params sc <> values) (scheme-params sc) values conclusion [goal]
+  None -> None
+
+-- Proof recursion is checked over retained Core, not citation spellings.
+-- Each recursive argument remains in its own original parameter tree and
+-- at least one is a strict List tail. Mutual cycles need a joint argument
+-- and are not admitted by this checker.
+total-core-sources-with-declarations: Option TargetProfile -> List CoreDefinition -> List CoreData -> List (String, Scheme, PrimitiveImplementation) -> TotalCoreSources
+total-core-sources-with-declarations profile definitions declarations primitives = case total-core-sources definitions of
+  TotalCoreSources resolved exported index prior old previous -> TotalCoreSources resolved exported index (core-index-primitives primitives hash-map-empty) declarations profile
+structural-core-definitions-authorized: BodyBindings -> List CoreDefinition -> Bool
+structural-core-definitions-authorized context definitions = case definitions of [] -> True; first : rest -> structural-core-definition-authorized context first && structural-core-definitions-authorized context rest
+
+core-quotation-closed: CoreTerm -> Bool
+core-quotation-closed term = valid-term term && scoped-term [] [] term
+
+-- The only execution engine is core-bytes-eval. These callbacks interpret
+-- scalar LLVM instructions and reify propositions over its actual values.
+core-observation-locals: ProofScope -> List (Nat, CoreBytesValue)
+core-observation-locals gamma = case gamma.observations of CBFrame locals world pending equalities -> locals
+checked-native-scalar-carrier: UType -> Bool
+checked-native-scalar-carrier ty = case ty of
+  UCon name KType -> bool-type ty || (case core-bv-width ty of Some width -> True; None -> False)
+  other -> False
+checked-native-scalar-result-type: UType -> Option UType
+checked-native-scalar-result-type function = case function of
+  UFun domain result -> if checked-native-scalar-carrier domain then checked-native-scalar-result-type result else None
+  UFunEff domain (URow UEnd) result -> if checked-native-scalar-carrier domain then checked-native-scalar-result-type result else None
+  UPi id name domain (URow UEnd) result -> if checked-native-scalar-carrier domain then checked-native-scalar-result-type result else None
+  UUsageArrow usage arrow -> checked-native-scalar-result-type arrow
+  other -> if checked-native-scalar-carrier function then Some function else None
+checked-native-scalar-implementation: ProofScope -> CoreTerm -> Option (UType, PrimitiveImplementation)
+checked-native-scalar-implementation gamma head = case (gamma.core-sources, head) of
+  (Some sources, CUse sp function name role []) -> if not (valid-type function && closed-type function) then None else
+    case (core-sources-profile sources, checked-native-scalar-result-type function) of
+      (Some profile, Some result) -> case core-reduction-definition gamma name of
+        Some definition -> None
+        None -> case core-bv-reference-primitive sources name function of
+          Some implementation -> case core-portable-llvm-fragment implementation of
+            Some fragment -> Some (result, implementation)
+            None -> None
+          None -> None
+      other -> None
+  other -> None
+-- This admits a registered function value, not universal body totality.
+checked-native-scalar-reference: ProofScope -> CoreTerm -> Bool
+checked-native-scalar-reference gamma head = case checked-native-scalar-implementation gamma head of Some actual -> True; None -> False
+checked-native-runtime-primitive: ProofScope -> CoreTerm -> Option String
+checked-native-runtime-primitive gamma head = case (gamma.core-sources, head) of
+  (Some sources, CUse sp function name role []) -> if not (valid-type function && closed-type function) then None else
+    case core-reduction-definition gamma name of
+      Some definition -> None
+      None -> case core-bv-reference-primitive sources name function of
+        Some (RuntimePrimitive payload) -> if string-starts-with "runtime:" payload then Some (string-drop 8 payload) else None
+        other -> None
+  other -> None
+checked-native-scalar-argument: CoreTerm -> Option CoreBytesValue
+checked-native-scalar-argument term = if not (checked-native-scalar-carrier (core-type term)) then None else case term of
+  CInt sp ty text -> if bool-type ty then None else case decimal-value text of
+    Some number -> if integer-literal-valid ty number then Some (CBNumber ty (AInteger number)) else None
+    None -> None
+  other -> case write-branch-literal term of
+    Some flag -> Some (CBBoolean (BvConstant 1 (if flag then 1 else 0)))
+    None -> None
+checked-native-scalar-arguments: List CoreTerm -> Option (List CoreBytesValue)
+checked-native-scalar-arguments arguments = case arguments of
+  [] -> Some []
+  first : rest -> case checked-native-scalar-argument first of
+    Some value -> case checked-native-scalar-arguments rest of Some more -> Some (value : more); None -> None
+    None -> None
+checked-native-scalar-literal: Span -> UType -> CoreBytesValue -> Option CoreTerm
+checked-native-scalar-literal sp result value = case value of
+  CBBoolean expression -> if not (bool-type result) then None else case constant-value 200000 expression of
+    Some 0 -> Some (CPrimitive sp result "decision-false" (CArgumentsEnd sp))
+    Some 1 -> Some (CPrimitive sp result "decision-true" (CArgumentsEnd sp))
+    other -> None
+  CBWord carrier expression -> if not (body-types-equal carrier result) then None else
+    case (core-bv-width result, constant-value 200000 expression) of
+      (Some width, Some bits) ->
+        let boundary = if integer-literal-valid result (-1) then pow2-int (nat-to-int width - 1) else 0 in
+        let number = if boundary > 0 && bits >= boundary then bits - 2 * boundary else bits in
+        if integer-literal-valid result number then Some (CInt sp result (show number)) else None
+      other -> None
+  other -> None
+checked-native-scalar-call: ProofScope -> CoreTerm -> List CoreTerm -> Option CoreTerm
+checked-native-scalar-call gamma head arguments = case (checked-native-scalar-implementation gamma head, head) of
+  (Some (result, implementation), CUse sp function name role []) -> case checked-native-scalar-arguments arguments of
+    Some values -> if not (core-bv-call-types function values result) then None else
+      case core-bytes-primitive gamma [] result implementation values (core-bytes-observed-world gamma) of
+        Some (value, world) -> checked-native-scalar-literal sp result value
+        None -> None
+    None -> None
+  other -> None
+data CoreSourceEvent
+  | SealedCoreSourceEvent: TotalCoreSources -> CoreDefinition -> Nat -> List Nat -> CoreTerm -> Scheme -> PrimitiveImplementation -> List CoreTerm -> CoreSourceEvent
+core-event-definition: CoreSourceEvent -> CoreDefinition
+core-event-definition (SealedCoreSourceEvent sources definition clause path node scheme implementation arguments) = definition
+core-event-clause: CoreSourceEvent -> Nat
+core-event-clause (SealedCoreSourceEvent sources definition clause path node scheme implementation arguments) = clause
+core-event-path: CoreSourceEvent -> List Nat
+core-event-path (SealedCoreSourceEvent sources definition clause path node scheme implementation arguments) = path
+core-event-node: CoreSourceEvent -> CoreTerm
+core-event-node (SealedCoreSourceEvent sources definition clause path node scheme implementation arguments) = node
+core-event-scheme: CoreSourceEvent -> Scheme
+core-event-scheme (SealedCoreSourceEvent sources definition clause path node scheme implementation arguments) = scheme
+core-event-implementation: CoreSourceEvent -> PrimitiveImplementation
+core-event-implementation (SealedCoreSourceEvent sources definition clause path node scheme implementation arguments) = implementation
+core-event-arguments: CoreSourceEvent -> List CoreTerm
+core-event-arguments (SealedCoreSourceEvent sources definition clause path node scheme implementation arguments) = arguments
+core-event-result-type: CoreSourceEvent -> UType
+core-event-result-type event = core-type (core-event-node event)
+core-event-profile: CoreSourceEvent -> Option TargetProfile
+core-event-profile (SealedCoreSourceEvent sources definition clause path node scheme implementation arguments) = sources.profile
+core-event-runtime-abi: CoreSourceEvent -> Nat
+core-event-runtime-abi event = runtime-abi
+core-event-data: CoreSourceEvent -> List CoreData
+core-event-data (SealedCoreSourceEvent sources definition clause path node scheme implementation arguments) = sources.declarations
+core-event-at: Nat -> List CoreTerm -> Option CoreTerm
+core-event-at index terms = case terms of [] -> None; first : rest -> if index == 0 then Some first else core-event-at (index - 1) rest
+core-event-body: Nat -> List CoreClause -> Option CoreTerm
+core-event-body index clauses = case clauses of [] -> None; CoreClause sp patterns body : rest -> if index == 0 then Some body else core-event-body (index - 1) rest
+core-event-descend: List Nat -> CoreTerm -> Option CoreTerm
+core-event-descend path term = case path of
+  [] -> Some term
+  first : rest -> case core-event-at first (runtime-term-children term) of Some child -> core-event-descend rest child; None -> None
+core-event-call-spine: CoreTerm -> List CoreTerm -> (CoreTerm, List CoreTerm)
+core-event-call-spine term arguments = case term of
+  CApply sp ty function argument -> core-event-call-spine function (argument : arguments)
+  CApplyEff sp ty row function argument -> core-event-call-spine function (argument : arguments)
+  CErasedApply sp ty row function witness -> core-event-call-spine function arguments
+  CDischarge sp ty evidence safe body -> core-event-call-spine body arguments
+  other -> (term, arguments)
+core-event-actuals: List Quant -> List UType -> List (Nat, UType) -> Option (List (Nat, UType))
+core-event-actuals parameters actuals prior = case (parameters, actuals) of
+  ([], []) -> Some prior
+  (parameter : rest, actual : more) -> if valid-type actual && kind-equal (map-kind-types (substitute-bound prior) (parameter.kind)) (type-kind actual) then core-event-actuals rest more ((parameter.id, actual) : prior) else None
+  other -> None
+core-event-matching-scheme: UType -> List UType -> List Scheme -> Option Scheme
+core-event-matching-scheme function actuals views = case views of
+  [] -> None
+  scheme : rest -> case core-event-actuals (scheme-params scheme) actuals [] of
+    Some pairs -> if body-types-equal function (substitute-bound pairs (scheme-body scheme)) then Some scheme else core-event-matching-scheme function actuals rest
+    None -> core-event-matching-scheme function actuals rest
+-- Validate the actual declaration once, then retain primitive occurrences on
+-- the original clause/runtime-child paths. No per-node whole-body lookup.
+checked-core-source-events: TotalCoreSources -> CoreDefinition -> List CoreSourceEvent
+checked-core-source-events sources definition = case hash-map-lookup (definition.name) (sources.resolved) of
+  Some (actual, False) -> if core-definition-identical actual definition then core-event-clauses sources actual 0 (actual.clauses) [] else []
+  other -> []
+core-event-clauses: TotalCoreSources -> CoreDefinition -> Nat -> List CoreClause -> List CoreSourceEvent -> List CoreSourceEvent
+core-event-clauses sources definition clause clauses tail = case clauses of
+  [] -> tail
+  CoreClause sp patterns body : rest -> core-event-nodes sources definition clause [] body (core-event-clauses sources definition (clause + 1) rest tail)
+core-event-nodes: TotalCoreSources -> CoreDefinition -> Nat -> List Nat -> CoreTerm -> List CoreSourceEvent -> List CoreSourceEvent
+core-event-nodes sources definition clause reversed-path node tail =
+  let descendants = core-event-children sources definition clause reversed-path 0 (runtime-term-children node) tail in
+  case core-event-seal-node True sources definition clause reversed-path node of
+    Some event -> event : descendants
+    None -> descendants
+core-event-children: TotalCoreSources -> CoreDefinition -> Nat -> List Nat -> Nat -> List CoreTerm -> List CoreSourceEvent -> List CoreSourceEvent
+core-event-children sources definition clause reversed-path index children tail = case children of
+  [] -> tail
+  child : rest -> core-event-nodes sources definition clause (index : reversed-path) child
+    (core-event-children sources definition clause reversed-path (index + 1) rest tail)
+core-event-seal-node: Bool -> TotalCoreSources -> CoreDefinition -> Nat -> List Nat -> CoreTerm -> Option CoreSourceEvent
+core-event-seal-node reversed sources definition clause path node = case core-event-call-spine node [] of
+  (CUse sp function name role actuals, arguments) -> if role /= "intrinsic" && role /= "foreign" then None else case hash-map-lookup name (sources.primitives) of
+    Some (views, implementation) -> case core-event-matching-scheme function actuals views of
+      Some scheme -> if core-primitive-source-matches name role scheme implementation then Some (SealedCoreSourceEvent sources definition clause (if reversed then reverse path else path) node scheme implementation arguments) else None
+      None -> None
+    None -> None
+  other -> None
+checked-core-source-event: TotalCoreSources -> CoreDefinition -> Nat -> List Nat -> Option CoreSourceEvent
+checked-core-source-event sources definition clause path = case hash-map-lookup (definition.name) (sources.resolved) of
+  Some (actual, False) -> if not (core-definition-identical actual definition) then None else case core-event-body clause (actual.clauses) of
+    Some body -> case core-event-descend path body of
+      Some node -> core-event-seal-node False sources actual clause path node
+      None -> None
+    None -> None
+  other -> None
+
+-- This observes a typed, explicitly assumed contract, not a proof. Every
+-- other witness still uses the strict kernel with the same live context.
+contract-erased-witness: List PromotedFn -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
+contract-erased-witness proms gamma facts expected witness = case witness of
+  CProofTodo sp predicate reason ->
+    let locals = map (\(id, ty) -> id) (gamma.types) in
+    valid-type expected && valid-type predicate
+      && kind-equal (type-kind expected) KProp && kind-equal (type-kind predicate) KProp
+      && type-index-scope [] locals expected && type-index-scope [] locals predicate
+      && scoped-contract-equal-in gamma facts expected predicate
+  other -> scoped-erased-witness-lemmas proms [] gamma facts expected witness
+    || contract-assumed-theorem-application gamma facts expected witness
+contract-application-chain: ProofScope -> List Proposition -> CoreTerm -> Bool
+contract-application-chain gamma facts term = case term of
+  CApply sp ty function argument -> contract-application-chain gamma facts function
+    && contract-term gamma facts term && proof-application-type gamma facts ty (URow UEnd) function argument
+  CApplyEff sp ty row function argument -> contract-equal row (URow UEnd) && contract-application-chain gamma facts function
+    && contract-term gamma facts term && proof-application-type gamma facts ty row function argument
+  CErasedApply sp ty row function argument -> contract-equal row (URow UEnd) && contract-application-chain gamma facts function && contract-term gamma facts term
+  CDischarge sp ty evidence scope body -> discharged gamma facts ty evidence body && contract-application-chain gamma facts body
+  CUse sp ty name role actuals -> role == "value" && closed-types actuals
+  other -> False
+contract-assumed-theorem-application: ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
+contract-assumed-theorem-application gamma facts expected term =
+  valid-type expected && kind-equal (type-kind expected) KProp
+    && contract-equal (core-effects term) (URow UEnd) && contract-application-chain gamma facts term
+    && scoped-contract-equal-in gamma facts expected (core-type term)
+    && (case (gamma.core-sources, core-proof-spine term []) of
+      (Some sources, (CUse sp function name "value" actuals, arguments)) -> (case core-actual-source-definition sources name of
+        Some definition -> (case core-source-proof-status gamma definition of
+          Some True -> scheme-concludes-prop (definition.scheme) && (case scheme-requirements (definition.scheme) of
+            [] -> (case structural-core-actual-pairs (scheme-params (definition.scheme)) actuals of
+              Some pairs -> same-shape (without-index-levels (substitute-bound pairs (scheme-body (definition.scheme)))) (without-index-levels function)
+                && core-definition-typed-contracts-closed [] [] (gamma.bodies) (gamma.guarded-bodies) (gamma.proof-effects) (Some sources) definition
+              None -> False)
+            other -> False)
+          other -> False)
+        None -> False)
+      other -> False)
+
+-- Keep assumption detection allocation-free, including erased witnesses.
+-- Runtime child traversal intentionally omits those witnesses.
+contract-term: ProofScope -> List Proposition -> CoreTerm -> Bool
+contract-term gamma facts term = if is-refinement (core-type term) then proof-refined-term gamma facts term else case term of
+  CProofTodo sp predicate reason -> contract-erased-witness [] gamma facts predicate term
+  CErasedApply sp ty row f witness ->
+    contract-term gamma facts f && (case core-type f of
+      UProofFun predicate effects result ->
+        valid-type (core-type f) && contract-equal result ty && contract-equal effects row
+          && (let writes = core-mutable-writes f in
+              contract-erased-witness [] (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) predicate witness)
+      UUsageArrow UsageZero arrow ->
+        let writes = core-mutable-writes f in
+        let scope = proof-after-writes gamma writes in
+        let live = facts-after-writes gamma facts writes in
+        valid-type (core-type f) && erasable-value-argument witness && contract-term scope live witness
+          && (case arrow-result scope live arrow witness of
+            Some (result, effects) -> contract-equal result ty && contract-equal effects row
+            None -> False)
+      other -> False)
+  CApply sp ty f x -> contract-term gamma facts f && contract-after-term gamma facts f x
+    && (if contains-required (core-type f) then proof-application-type gamma facts ty (URow UEnd) f x else True)
+  CApplyEff sp ty row f x -> contract-term gamma facts f && contract-after-term gamma facts f x
+    && (if contains-required (core-type f) then proof-application-type gamma facts ty row f x else True)
+  CCast sp ty body -> contract-term gamma facts body
+  CScope sp ty region evidence callback -> contract-term gamma facts callback
+  CMemoScope sp ty region body -> contract-term gamma facts body
+  CSpawn sp ty token body -> contract-term gamma facts token && contract-term gamma facts body
+  CJoin sp ty token body -> contract-term gamma facts token && contract-term gamma facts body
+  CWith sp ty given value body -> contract-term gamma facts value && contract-after-term gamma facts value body
+  CHandler sp ty returned operations -> contract-term gamma facts returned && contract-term gamma facts operations
+  CHandle sp ty label residual body handled-by -> contract-term gamma facts handled-by && contract-after-term gamma facts handled-by body
+  CHandlerOperation sp slot openings row closure rest -> contract-term gamma facts closure && contract-term gamma facts rest
+  CLambda sp ty pattern body ->
+    let writes = [(sp, (None: Option UType))] in
+    let scope = proof-pattern pattern (proof-after-writes gamma writes) in
+    let live = facts-after-writes gamma facts writes in
+    if contains-required ty then (case pattern-result ty pattern of
+      Some result -> contract-expected-in [] [] scope live result body
+      None -> False) else contract-term scope live body
+  CLet sp ty id name sc rhs body ->
+    let writes = core-mutable-writes rhs in
+    let base = case scoped-core-let-fact gamma facts id sc rhs of Some claim -> claim : facts; None -> facts in
+    let introduced = let-abort-narrowing-facts gamma base rhs in
+    contract-expected-in [] [] gamma facts (scheme-body sc) rhs
+      && contract-term (proof-after-writes (scope-let gamma facts id sc rhs) writes) (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma introduced writes)) body
+  CRecursiveFunctions sp ty members body ->
+    let bound = recursive-proof-scope gamma members in
+    contract-recursive-terms bound facts members && contract-term bound facts body
+  CRecursiveValues sp ty region members body ->
+    let (bound, live) = recursive-value-proof-scope gamma facts members in
+    contract-recursive-terms bound live members && contract-term bound live body
+  CIf sp ty condition yes no -> contract-term gamma facts condition
+    && contract-term (proof-after-writes gamma (scoped-branch-writes condition True)) (scoped-branch-facts gamma facts condition True) yes
+    && contract-term (proof-after-writes gamma (scoped-branch-writes condition False)) (scoped-branch-facts gamma facts condition False) no
+  CCase sp ty value alternatives ->
+    let writes = core-mutable-writes value in
+    not (kind-equal (type-kind (core-type value)) KProp) && contract-term gamma facts value
+      && contract-case-alternatives (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) value [] alternatives
+  CTuple sp ty fields -> contract-term gamma facts fields
+  CPolyIntro sp ty ids fields -> contract-term gamma facts fields
+  CPolyElim sp ty fields actuals -> contract-term gamma facts fields
+  CQualIntro sp ty givens body -> contract-term gamma facts body
+  CQualElim sp ty body evidence -> contract-term gamma facts body
+  CPrimitive sp ty operation args -> operation /= "/" && not (nat-type ty && operation == "-") && contract-term gamma facts args
+  CGuard sp ty condition body -> contract-term gamma facts condition
+    && contract-term (proof-after-writes gamma (scoped-branch-writes condition True)) (scoped-branch-facts gamma facts condition True) body
+  CArgument sp value rest -> contract-term gamma facts value && contract-after-term gamma facts value rest
+  CAlternative sp pattern body rest -> contract-term (proof-pattern pattern gamma) facts body && contract-term gamma facts rest
+  other -> proof-term gamma facts term
+contract-after-term: ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> Bool
+contract-after-term gamma facts first rest = case term-scope gamma facts first of
+  (scope, live) -> contract-term scope live rest
+contract-recursive-terms: ProofScope -> List Proposition -> CoreTerm -> Bool
+contract-recursive-terms gamma facts members = case members of
+  CRecursiveBindingsEnd -> True
+  CRecursiveBinding id name value rest -> contract-term gamma facts value && contract-recursive-terms gamma facts rest
+  other -> False
+contract-case-alternatives: ProofScope -> List Proposition -> CoreTerm -> List PriorCaseGuard -> CoreTerm -> Bool
+contract-case-alternatives gamma facts value priors alternatives = case alternatives of
+  CAlternativesEnd sp -> True
+  CAlternative sp pattern body rest ->
+    let bound = scope-case-pattern gamma facts value pattern in
+    let branch-facts = prior-guard-case-facts bound facts value pattern priors <> case-branch-facts bound facts value pattern True in
+    contract-term bound branch-facts body
+      && contract-case-alternatives (proof-after-writes gamma (guard-fallthrough-writes body)) (case-rest-facts gamma facts value pattern body)
+        value (if core-term-has-proof-todo body then priors else extend-case-guards bound branch-facts pattern body priors) rest
+  other -> False
+contract-expected-in: List TypeFamilyRuleSet -> List PromotedFn -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
+contract-expected-in fams proms gamma facts expected term = case reduce-types fams [] expected of
+  URequire predicates result -> case term of
+    CRequire sp ty body -> body-types-equal expected ty && (case scoped-core-predicates gamma predicates of
+      Some introduced -> contract-expected-in fams [] gamma (introduced <> facts) result body
+      None -> False)
+    other -> False
+  other ->
+    let reduced = normalize-core-type-facts gamma facts (reduce-types fams [] expected) in
+    if kind-equal (type-kind reduced) KProp then contract-erased-witness proms gamma facts reduced term
+    else case refinement-view reduced of
+      URefine id name carrier predicate -> proof-expected-in fams proms gamma facts expected term
+      other -> contract-term gamma facts term
+contract-proof-equations: List TypeFamilyRuleSet -> List PromotedFn -> ProofScope -> UType -> List PriorClause -> List CoreClause -> Bool
+contract-proof-equations fams proms scope expected earlier clauses = case clauses of
+  [] -> True
+  CoreClause sp patterns body : rest ->
+    let gamma = proof-patterns patterns scope in
+    let facts = scoped-prior-equation-facts gamma earlier patterns in
+    (case patterns-result-in fams proms expected patterns of
+      Some result -> contract-expected-in fams proms gamma facts result body
+      None -> False)
+      && contract-proof-equations fams proms scope expected
+        (if core-term-has-proof-todo body then earlier else extend-equation-prefix-with gamma facts patterns body earlier) rest
+core-definition-typed-contracts-closed: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> List CoreEffect -> Option TotalCoreSources -> CoreDefinition -> Bool
+core-definition-typed-contracts-closed fams proms checked guards effects sources definition =
+  let base = with-proof-effects effects (with-guarded-bindings guards (with-checked-body-bindings checked (make-proof-scope (opening-value-types (definition.openings)) []))) in
+  let gamma = case sources of Some actual -> with-proof-core-sources actual base; None -> base in
+  let assumed = core-definition-has-proof-todo definition || (case core-source-proof-status gamma definition of Some True -> True; other -> False) in
+  if not assumed then (case sources of
+    Some actual -> core-definition-checked-contracts-closed-with-sources fams proms checked guards effects actual definition
+    None -> core-definition-checked-contracts-closed-with-effects fams proms checked guards effects definition)
+  else structural-core-definition-authorized checked definition && guarded-bindings-closed guards && (case definition of
+    CoreDefinition sp name scheme openings givens private clauses ->
+      let values = opening-value-ids (scheme-params scheme) openings in
+      declaration-scheme-closed scheme && scheme-index-scope [] scheme && givens-closed givens && givens-index-scope values givens
+        && valid-clauses clauses && scoped-clauses values clauses && checked-body-scheme-authorized checked scheme
+        && contract-proof-equations fams [] gamma (substitute-bound openings (scheme-body scheme)) [] clauses)

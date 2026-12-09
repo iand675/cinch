@@ -1,212 +1,211 @@
-module Main where
-  import Cinch.Type.Syntax (KFun, KType, Store, UApp, UArg, UCompare, UCon, UEnd, UFun, UIndex, UIndexByteLength, UIndexMath, UPi, URefine, URequire, URow, UType, value-carrier, value-kind)
-  import Cinch.Type.Pretty (empty-store)
-  import Cinch.Type.Subst (fresh-meta, kind-equal, normalize, store-errors, type-kind, typed-index-admissible, unify, valid-type)
-  import Cinch.Type (mono, substitute-bound)
-  import Cinch.Index
-  import Cinch.Core.Syntax (CApply, CArgument, CArgumentsEnd, CForget, CIf, CInt, CLet, CLocal, CPVar, CPrimitive, CProofRef, CRefine, CUnit, CUse, CoreConstructor, MkCoreData, core-data-closed)
-  import Cinch.Core.Ops (CoreClause, CoreDefinition, core-mutable-writes)
-  import Cinch.Core.Total (make-proof-scope)
-  import Cinch.Core.Grind.Simplex (with-proof-core-sources)
-  import Cinch.Core.Reduce (core-definition-closed, proof-after-writes, prove-bv-erased-goal, prove-erased-goal, scope-erased, scope-let, scoped-core-condition, scoped-core-let-fact, scoped-erased-witness)
-  import Cinch.Core.Bytes (core-condition, prove-predicates, prove-refinement, scoped-prove-refinement)
-  import Cinch.Core (total-core-sources-with-declarations)
-  import Cinch.BodyContract (RuntimePrimitive)
-  import Cinch.Proof
-  import Algebra.Semigroup
-  import Text.Lex (Span)
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read)
-  sp :: Span
-  sp = Span 0 0 1 1
-  nat :: UType
-  nat = UCon "Nat" KType
-  bytes :: UType
-  bytes = UCon "Bytes" KType
-  bool :: UType
-  bool = UCon "Bool" KType
-  clean :: Store -> Bool
-  clean st = case store-errors st of Nil -> True; other -> False
-  good :: UType -> UType -> Bool
-  good a b = clean (unify sp a b (empty-store "byte-observer"))
-  family :: UType -> UType
-  family value = UApp (UCon "Mark" (KFun (value-kind nat) KType)) value
-  codec :: UType -> Bool
-  codec value = case value-carrier (value-kind (family value)) of Some (UApp f decoded) -> good value decoded; other -> False
-  provable :: List (Nat, UType) -> UType -> Bool
-  provable gamma predicate = case prove-predicates gamma Nil (URequire (UArg predicate UEnd) nat) of Some evidence -> True; None -> False
-  condition :: List (Nat, UType) -> String -> String -> UType -> UType -> Nat -> Bool
-  condition gamma symbol role function carrier id =
-    let arg = CLocal sp carrier id "buffer" Nil in
-    let len = CApply sp nat (CUse sp function symbol role Nil) arg in
-    let test = CPrimitive sp bool ">" (CArgument sp len (CArgument sp (CInt sp nat "0") (CArgumentsEnd sp))) in
-    case core-condition gamma Nil test of Some predicate -> True; None -> False
-  -- An elaborator witness may help construct a certificate. The final Core
-  -- checker must derive the alias from its retained RHS, not that hint.
-  alias-closure :: Nat -> Bool -> Bool
-  alias-closure nonce change =
-    let id = nonce + 101 in let other = nonce + 102 in let alias = nonce + 103 in let binder = nonce + 104 in
-    let local = CLocal sp bytes id "buffer" Nil in
-    let different = CLocal sp bytes other "other" Nil in
-    let use = CLocal sp bytes alias "alias" Nil in
-    let function = CUse sp (UFun bytes nat) "cinch.runtime.bytesLen" "intrinsic" Nil in
-    let size = CApply sp nat function local in
-    let aliased = CApply sp nat function use in
-    let zero = CInt sp nat "0" in let one = CInt sp nat "1" in
-    let test = CPrimitive sp bool ">" (CArgument sp size (CArgument sp zero (CArgumentsEnd sp))) in
-    let positive = URefine binder "out" nat (UCompare ">" (UIndex nat (IBound binder "out")) (UIndex nat (IInteger 0))) in
-    let scope = make-proof-scope [(id, bytes), (other, bytes), (alias, bytes)] [(alias, UIndex bytes (IRigid id "buffer" 0))] in
-    case (core-condition [(id, bytes), (other, bytes)] Nil test, prove-refinement Nil Nil positive one) of
-      (Some fact, Some fallback) -> case scoped-prove-refinement scope [fact] positive aliased of
-        Some evidence ->
-          let rhs = if change then different else local in
-          let body = CIf sp positive test (CLet sp positive alias "alias" (mono bytes) rhs (CRefine sp positive evidence aliased)) (CRefine sp positive fallback one) in
-          core-definition-closed (CoreDefinition sp "alias-rhs-rechecked" (mono (UFun bytes (UFun bytes positive))) Nil Nil Nil [CoreClause sp [CPVar sp bytes id "buffer", CPVar sp bytes other "other"] body])
-        None -> False
-      other -> False
-  checks :: Nat -> List Bool
-  checks nonce =
-    let id = nonce + 1 in let other = nonce + 2 in
-    let input = UIndex bytes (IBound id "buffer") in
-    let observed = UIndexByteLength input in
-    let rigid = UIndex bytes (IRigid id "buffer" 0) in
-    let length = UIndexByteLength rigid in
-    let formal = UIndexByteLength (UIndex bytes (IBound other "formal")) in
-    let function = UFun bytes nat in
-    let (meta, store) = fresh-meta (value-kind bytes) (empty-store "buffer-meta") in
-    let solved = unify sp meta input store in
-    let late = UIndexByteLength (UIndex bytes (IRigid id "late" 3)) in
-    let (outer, os) = fresh-meta (value-kind nat) (empty-store "scope") in
-    [ alias-closure nonce False
-    , not (alias-closure nonce True)
-    , valid-type observed
-    , typed-index-admissible observed
-    , kind-equal (type-kind observed) (value-kind nat)
-    , not (valid-type (UIndexByteLength (UIndex nat (IBound id "wrong"))))
-    , not (valid-type (UIndexByteLength (UIndex bool (IBound id "wrong"))))
-    , not (valid-type (UIndexByteLength bytes))
-    , not (typed-index-admissible (UIndexByteLength meta))
-    , not (typed-index-admissible (UIndexByteLength (UIndex bytes (IGlobal "unverified"))))
-    , not (typed-index-admissible (UIndexByteLength (UIndex bytes (IApply (IGlobal "unknown") (IBound id "x")))))
-    , not (typed-index-admissible (UIndex nat (IApply (IGlobal "<intrinsic>.bytes-length") (IBound id "buffer"))))
-    , good observed (substitute-bound [(other, input)] formal)
-    , not (valid-type (substitute-bound [(other, UIndex nat (IBound id "wrong"))] formal))
-    , not (good observed (UIndexByteLength (UIndex bytes (IBound other "different"))))
-    , codec observed
-    , codec (UIndexMath "+" observed (UIndex nat (IInteger 1)))
-    , clean solved && good (normalize solved (UIndexByteLength meta)) observed
-    , not (clean (unify sp outer late os))
-    , provable [(id, bytes)] (UCompare "==" length length)
-    , not (provable [(id, nat)] (UCompare "==" length length))
-    , not (provable [(other, bytes)] (UCompare "==" length length))
-    , not (core-data-closed (MkCoreData sp "unscoped" KType Nil [CoreConstructor sp "Mk" (mono (family observed))]))
-    , condition [(id, bytes)] "cinch.runtime.bytesLen" "intrinsic" function bytes id
-    , not (condition [(id, nat)] "cinch.runtime.bytesLen" "intrinsic" function bytes id)
-    , not (condition [(id, bytes)] "Main.bytes-len" "external" function bytes id)
-    , not (condition [(id, bytes)] "cinch.runtime.bytesLen" "external" function bytes id)
-    , not (condition [(id, bytes)] "cinch.runtime.bytesGet" "intrinsic" function bytes id)
-    , not (condition [(id, bytes)] "cinch.runtime.bytesLen" "intrinsic" (UFun nat nat) bytes id)
-    , not (condition [(id, bytes)] "cinch.runtime.bytesLen" "intrinsic" function nat id)
-    ]
-  -- Exercise the actual Core checker on strict result snapshots and later
-  -- mutations, including a different input whose storage may alias either one.
-  content-world-checks :: Nat -> List Bool
-  content-world-checks nonce =
-    let a = nonce + 201 in let b = nonce + 202 in let c = nonce + 203 in
-    let callback = nonce + 204 in let result = nonce + 205 in let h = nonce + 206 in let saved-h = nonce + 207 in let changed = nonce + 208 in let alias = nonce + 209 in let index-id = nonce + 210 in
-    let i64 = UCon "I64" KType in let unit = UCon "Unit" KType in
-    let compare-type = UFun bytes (UFun bytes i64) in
-    let set-type = UFun bytes (UFun nat (UFun nat unit)) in
-    let local-a = CLocal sp bytes a "a" [] in let local-b = CLocal sp bytes b "b" [] in let local-c = CLocal sp bytes c "c" [] in
-    let compare = CApply sp i64 (CApply sp (UFun bytes i64) (CUse sp compare-type "cinch.runtime.bytesCompare" "intrinsic" []) local-a) local-b in
-    let write = \destination -> CApply sp unit (CApply sp (UFun nat unit) (CApply sp (UFun nat (UFun nat unit)) (CUse sp set-type "cinch.runtime.bytesSet" "intrinsic" []) destination) (CInt sp nat "0")) (CInt sp nat "1") in
-    let observer = CoreDefinition sp "m.Main.observe" (mono compare-type) [] [] [] [CoreClause sp [CPVar sp bytes 1 "first", CPVar sp bytes 2 "second"]
-          (CApply sp i64 (CApply sp (UFun bytes i64) (CUse sp compare-type "cinch.runtime.bytesCompare" "intrinsic" []) (CLocal sp bytes 1 "first" [])) (CLocal sp bytes 2 "second" []))] in
-    let u8 = UCon "U8" KType in let read-type = UFun bytes (UFun nat u8) in
-    let reader = CoreDefinition sp "m.Main.read" (mono read-type) [] [] [] [CoreClause sp [CPVar sp bytes 1 "input", CPVar sp nat 2 "index"]
-          (CApply sp u8 (CApply sp (UFun nat u8) (CUse sp read-type "cinch.runtime.bytesGetU8" "intrinsic" []) (CLocal sp bytes 1 "input" [])) (CLocal sp nat 2 "index" []))] in
-    let sources = total-core-sources-with-declarations None [observer, reader] [] [("cinch.runtime.bytesCompare", mono compare-type, RuntimePrimitive "runtime:cinch.runtime.bytesCompare"), ("cinch.runtime.bytesSet", mono set-type, RuntimePrimitive "runtime:cinch.runtime.bytesSet"), ("cinch.runtime.bytesGetU8", mono read-type, RuntimePrimitive "runtime:cinch.runtime.bytesGetU8"), ("cinch.runtime.bytesLen", mono (UFun bytes nat), RuntimePrimitive "runtime:cinch.runtime.bytesLen")] in
-    let gamma = with-proof-core-sources sources (make-proof-scope [(a, bytes), (b, bytes), (c, bytes), (callback, UFun bytes unit), (index-id, nat)] []) in
-    let length = \value -> CApply sp nat (CUse sp (UFun bytes nat) "cinch.runtime.bytesLen" "intrinsic" []) value in
-    let positive = \value -> CPrimitive sp bool ">" (CArgument sp (length value) (CArgument sp (CInt sp nat "0") (CArgumentsEnd sp))) in
-    let next-index = CPrimitive sp nat "+" (CArgument sp (CLocal sp nat index-id "index" []) (CArgument sp (CInt sp nat "1") (CArgumentsEnd sp))) in
-    let bounded = CPrimitive sp bool "<" (CArgument sp next-index (CArgument sp (length local-a) (CArgumentsEnd sp))) in
-    let facts = (case scoped-core-condition gamma [] (positive local-a) of Some p -> [p]; None -> []) <> (case scoped-core-condition gamma [] (positive local-c) of Some p -> [p]; None -> []) <> (case scoped-core-condition gamma [] bounded of Some p -> [p]; None -> []) in
-    let index-a = UIndex bytes (IRigid a "a" 0) in let index-b = UIndex bytes (IRigid b "b" 0) in
-    let index-call = UApp (UApp (UCon "fn:Main.observe" (KFun (value-kind bytes) (KFun (value-kind bytes) (value-kind i64)))) index-a) index-b in
-    let predicate = UCompare "Eq" index-call (UIndex i64 (IInteger 0)) in
-    let before = scope-erased h predicate gamma in
-    let witness = CProofRef sp predicate h "same" in
-    let after-write = \scope action -> proof-after-writes (scope-let scope facts changed (mono unit) action) (core-mutable-writes action) in
-    let after-direct = after-write before (write local-a) in
-    let after-alias = after-write before (write local-c) in
-    let unknown = CApply sp unit (CLocal sp (UFun bytes unit) callback "touch" []) local-a in
-    let after-unknown = after-write before unknown in
-    let aliased = scope-let before facts alias (mono bytes) local-a in
-    let after-local-alias = after-write aliased (write (CLocal sp bytes alias "alias" [])) in
-    let captured = scope-let gamma facts result (mono i64) compare in
-    let saved = UCompare "Eq" (UIndex i64 (IRigid result "observed" 0)) (UIndex i64 (IInteger 0)) in
-    let saved-before = scope-erased saved-h saved captured in
-    let saved-after = after-write saved-before (write local-a) in
-    let read-kind = KFun (value-kind bytes) (KFun (value-kind nat) (value-kind u8)) in
-    let index = UIndex nat (IRigid index-id "index" 0) in
-    let read-index = \buffer offset -> UApp (UApp (UCon "fn:Main.read" read-kind) buffer) offset in
-    let read-goal = UCompare "Eq" (read-index index-a index) (read-index index-b index) in
-    let shifted-goal = UCompare "Eq" (read-index index-a index) (read-index index-b (UIndexMath "+" index (UIndex nat (IInteger 1)))) in
-    let both-bounded = facts <> (case scoped-core-condition gamma [] (CPrimitive sp bool "<" (CArgument sp next-index (CArgument sp (length local-b) (CArgumentsEnd sp)))) of Some fact -> [fact]; None -> []) in
-    [ scoped-erased-witness before facts predicate witness
-    , not (scoped-erased-witness after-direct facts predicate witness)
-    , not (scoped-erased-witness after-alias facts predicate witness)
-    , not (scoped-erased-witness after-unknown facts predicate witness)
-    , not (scoped-erased-witness after-local-alias facts predicate witness)
-    , scoped-erased-witness saved-after facts saved (CProofRef sp saved saved-h "saved")
-    , (case facts of [first, second, third] -> True; other -> False)
-    , (case prove-bv-erased-goal sp before facts (UCompare "Eq" (read-index index-a index) (read-index index-a index)) of Some evidence -> scoped-erased-witness before facts (UCompare "Eq" (read-index index-a index) (read-index index-a index)) evidence; None -> False)
-    , (case prove-bv-erased-goal sp before facts (UCompare "Eq" (read-index index-b index) (read-index index-b index)) of Some evidence -> scoped-erased-witness before facts (UCompare "Eq" (read-index index-b index) (read-index index-b index)) evidence; None -> False)
-    , (case prove-bv-erased-goal sp before facts read-goal of Some evidence -> scoped-erased-witness before facts read-goal evidence; None -> False)
-    , (case prove-bv-erased-goal sp before facts shifted-goal of None -> True; Some evidence -> False)
-    , (case prove-bv-erased-goal sp after-direct both-bounded read-goal of None -> True; Some evidence -> False)
-    , (case prove-bv-erased-goal sp saved-after both-bounded read-goal of None -> True; Some evidence -> False)
-    , (case prove-bv-erased-goal sp after-unknown both-bounded read-goal of None -> True; Some evidence -> False)
-    ]
-  -- A source-defined clone uses the same Core evaluator as all other calls.
-  -- The input is an arbitrary scoped Bytes value, never a finite byte fixture.
-  clone-content-check :: Nat -> Bool -> List Bool
-  clone-content-check nonce mutated =
-    let i64 = UCon "I64" KType in let unit = UCon "Unit" KType in
-    let size-id = 3 in let out-id = 4 in let copy-id = 5 in
-    let input = CLocal sp bytes 1 "input" [] in
-    let len-type = UFun bytes nat in
-    let new-result = URefine 8 "out" bytes (UCompare "==" (UIndexByteLength (UIndex bytes (IBound 8 "out"))) (UIndex nat (IBound 7 "size"))) in
-    let new-type = UPi 7 "size" nat (URow UEnd) new-result in
-    let out-type = substitute-bound [(7, UIndex nat (IRigid size-id "size" 0))] new-result in
-    let copy-type = UFun bytes (UFun bytes (UFun nat (UFun nat (UFun nat unit)))) in
-    let size = CLocal sp nat size-id "size" [] in
-    let out = CForget sp bytes (CLocal sp out-type out-id "out" []) in
-    let count = CPrimitive sp nat "+" (CArgument sp (CInt sp nat "0") (CArgument sp size (CArgumentsEnd sp))) in
-    let fresh = CApply sp out-type (CUse sp new-type "cinch.runtime.bytesNew" "intrinsic" []) count in
-    let copied = CApply sp unit (CApply sp (UFun nat unit) (CApply sp (UFun nat (UFun nat unit)) (CApply sp (UFun nat (UFun nat (UFun nat unit))) (CApply sp (UFun bytes (UFun nat (UFun nat (UFun nat unit)))) (CUse sp copy-type "cinch.runtime.bytesCopy" "intrinsic" []) out) input) (CInt sp nat "0")) (CInt sp nat "0")) (if mutated then CInt sp nat "0" else size) in
-    let body = CLet sp bytes 2 "unit" (mono unit) (CUnit sp unit)
-          (CLet sp bytes size-id "size" (mono nat) (CApply sp nat (CUse sp len-type "cinch.runtime.bytesLen" "intrinsic" []) input)
-            (CLet sp bytes out-id "out" (mono out-type) fresh (CLet sp bytes copy-id "copied" (mono unit) copied out))) in
-    let clone = CoreDefinition sp "m.Main.copy-view" (mono (UFun bytes bytes)) [] [] [] [CoreClause sp [CPVar sp bytes 1 "input"] body] in
-    let compare-type = UFun bytes (UFun bytes i64) in
-    let sources = total-core-sources-with-declarations None [clone] []
-          [("cinch.runtime.bytesLen", mono len-type, RuntimePrimitive "runtime:cinch.runtime.bytesLen"), ("cinch.runtime.bytesNew", mono new-type, RuntimePrimitive "runtime:cinch.runtime.bytesNew"), ("cinch.runtime.bytesCopy", mono copy-type, RuntimePrimitive "runtime:cinch.runtime.bytesCopy"), ("cinch.runtime.bytesCompare", mono compare-type, RuntimePrimitive "runtime:cinch.runtime.bytesCompare")] in
-    let id = nonce + 301 in let result = nonce + 302 in
-    let gamma = with-proof-core-sources sources (make-proof-scope [(id, bytes)] []) in
-    let value = CLocal sp bytes id "input" [] in
-    let cloned = CApply sp bytes (CUse sp (UFun bytes bytes) "m.Main.copy-view" "value" []) value in
-    let compared = CApply sp i64 (CApply sp (UFun bytes i64) (CUse sp compare-type "cinch.runtime.bytesCompare" "intrinsic" []) cloned) value in
-    case scoped-core-let-fact gamma [] result (mono i64) compared of
-      Some fact -> [ True
-        , (case fact of PCompare Equal left right -> arithmetic-equal right (AInteger 0) /= mutated; other -> False)
-        , (case prove-erased-goal (scope-let gamma [] result (mono i64) compared) [fact] (UCompare "Eq" (UIndex i64 (IRigid result "comparison" 0)) (UIndex i64 (IInteger 0))) False of Some certificate -> not mutated; None -> mutated)
-        ]
-      None -> [False]
-  verdict :: List Bool -> Int -> Int
-  verdict rows next = case rows of Nil -> 0; Cons True rest -> verdict rest (next + 1); Cons False rest -> next
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case fs-read (path-from-string "nonce.txt") of
-    Err error -> 90
-    Ok raw -> let nonce = bytes-len raw + 340282366920938463463374607431768211456 in verdict (checks nonce <> content-world-checks nonce <> clone-content-check nonce False <> clone-content-check nonce True) 1
+import cinch/type/syntax (KFun, KType, Store, UApp, UArg, UCompare, UCon, UEnd, UFun, UIndex, UIndexByteLength, UIndexMath, UPi, URefine, URequire, URow, UType, value-carrier, value-kind)
+import cinch/type/pretty (empty-store)
+import cinch/type/subst (fresh-meta, kind-equal, normalize, store-errors, type-kind, typed-index-admissible, unify, valid-type)
+import cinch/type (mono, substitute-bound)
+import cinch/index
+import cinch/core/syntax (CApply, CArgument, CArgumentsEnd, CForget, CIf, CInt, CLet, CLocal, CPVar, CPrimitive, CProofRef, CRefine, CUnit, CUse, CoreConstructor, MkCoreData, core-data-closed)
+import cinch/core/ops (CoreClause, CoreDefinition, core-mutable-writes)
+import cinch/core/total (make-proof-scope)
+import cinch/core/grind/simplex (with-proof-core-sources)
+import cinch/core/reduce (core-definition-closed, proof-after-writes, prove-bv-erased-goal, prove-erased-goal, scope-erased, scope-let, scoped-core-condition, scoped-core-let-fact, scoped-erased-witness)
+import cinch/core/bytes (core-condition, prove-predicates, prove-refinement, scoped-prove-refinement)
+import cinch/core (total-core-sources-with-declarations)
+import cinch/body-contract (RuntimePrimitive)
+import cinch/proof
+import algebra/semigroup
+import text/lex (Span)
+import data/path (path-from-string)
+import effect/fs (fs-read)
+sp: Span
+sp = Span 0 0 1 1
+nat: UType
+nat = UCon "Nat" KType
+bytes: UType
+bytes = UCon "Bytes" KType
+bool: UType
+bool = UCon "Bool" KType
+clean: Store -> Bool
+clean st = case store-errors st of Nil -> True; other -> False
+good: UType -> UType -> Bool
+good a b = clean (unify sp a b (empty-store "byte-observer"))
+family: UType -> UType
+family value = UApp (UCon "Mark" (KFun (value-kind nat) KType)) value
+codec: UType -> Bool
+codec value = case value-carrier (value-kind (family value)) of Some (UApp f decoded) -> good value decoded; other -> False
+provable: List (Nat, UType) -> UType -> Bool
+provable gamma predicate = case prove-predicates gamma Nil (URequire (UArg predicate UEnd) nat) of Some evidence -> True; None -> False
+condition: List (Nat, UType) -> String -> String -> UType -> UType -> Nat -> Bool
+condition gamma symbol role function carrier id =
+  let arg = CLocal sp carrier id "buffer" Nil in
+  let len = CApply sp nat (CUse sp function symbol role Nil) arg in
+  let test = CPrimitive sp bool ">" (CArgument sp len (CArgument sp (CInt sp nat "0") (CArgumentsEnd sp))) in
+  case core-condition gamma Nil test of Some predicate -> True; None -> False
+-- An elaborator witness may help construct a certificate. The final Core
+-- checker must derive the alias from its retained RHS, not that hint.
+alias-closure: Nat -> Bool -> Bool
+alias-closure nonce change =
+  let id = nonce + 101 in let other = nonce + 102 in let alias = nonce + 103 in let binder = nonce + 104 in
+  let local = CLocal sp bytes id "buffer" Nil in
+  let different = CLocal sp bytes other "other" Nil in
+  let use = CLocal sp bytes alias "alias" Nil in
+  let function = CUse sp (UFun bytes nat) "cinch.runtime.bytesLen" "intrinsic" Nil in
+  let size = CApply sp nat function local in
+  let aliased = CApply sp nat function use in
+  let zero = CInt sp nat "0" in let one = CInt sp nat "1" in
+  let test = CPrimitive sp bool ">" (CArgument sp size (CArgument sp zero (CArgumentsEnd sp))) in
+  let positive = URefine binder "out" nat (UCompare ">" (UIndex nat (IBound binder "out")) (UIndex nat (IInteger 0))) in
+  let scope = make-proof-scope [(id, bytes), (other, bytes), (alias, bytes)] [(alias, UIndex bytes (IRigid id "buffer" 0))] in
+  case (core-condition [(id, bytes), (other, bytes)] Nil test, prove-refinement Nil Nil positive one) of
+    (Some claim, Some fallback) -> case scoped-prove-refinement scope [claim] positive aliased of
+      Some evidence ->
+        let rhs = if change then different else local in
+        let body = CIf sp positive test (CLet sp positive alias "alias" (mono bytes) rhs (CRefine sp positive evidence aliased)) (CRefine sp positive fallback one) in
+        core-definition-closed (CoreDefinition sp "alias-rhs-rechecked" (mono (UFun bytes (UFun bytes positive))) Nil Nil Nil [CoreClause sp [CPVar sp bytes id "buffer", CPVar sp bytes other "other"] body])
+      None -> False
+    other -> False
+checks: Nat -> List Bool
+checks nonce =
+  let id = nonce + 1 in let other = nonce + 2 in
+  let input = UIndex bytes (IBound id "buffer") in
+  let observed = UIndexByteLength input in
+  let rigid = UIndex bytes (IRigid id "buffer" 0) in
+  let length = UIndexByteLength rigid in
+  let formal = UIndexByteLength (UIndex bytes (IBound other "formal")) in
+  let function = UFun bytes nat in
+  let (metavar, store) = fresh-meta (value-kind bytes) (empty-store "buffer-meta") in
+  let solved = unify sp metavar input store in
+  let late = UIndexByteLength (UIndex bytes (IRigid id "late" 3)) in
+  let (outer, os) = fresh-meta (value-kind nat) (empty-store "scope") in
+  [ alias-closure nonce False
+  , not (alias-closure nonce True)
+  , valid-type observed
+  , typed-index-admissible observed
+  , kind-equal (type-kind observed) (value-kind nat)
+  , not (valid-type (UIndexByteLength (UIndex nat (IBound id "wrong"))))
+  , not (valid-type (UIndexByteLength (UIndex bool (IBound id "wrong"))))
+  , not (valid-type (UIndexByteLength bytes))
+  , not (typed-index-admissible (UIndexByteLength metavar))
+  , not (typed-index-admissible (UIndexByteLength (UIndex bytes (IGlobal "unverified"))))
+  , not (typed-index-admissible (UIndexByteLength (UIndex bytes (IApply (IGlobal "unknown") (IBound id "x")))))
+  , not (typed-index-admissible (UIndex nat (IApply (IGlobal "<intrinsic>.bytes-length") (IBound id "buffer"))))
+  , good observed (substitute-bound [(other, input)] formal)
+  , not (valid-type (substitute-bound [(other, UIndex nat (IBound id "wrong"))] formal))
+  , not (good observed (UIndexByteLength (UIndex bytes (IBound other "different"))))
+  , codec observed
+  , codec (UIndexMath "+" observed (UIndex nat (IInteger 1)))
+  , clean solved && good (normalize solved (UIndexByteLength metavar)) observed
+  , not (clean (unify sp outer late os))
+  , provable [(id, bytes)] (UCompare "==" length length)
+  , not (provable [(id, nat)] (UCompare "==" length length))
+  , not (provable [(other, bytes)] (UCompare "==" length length))
+  , not (core-data-closed (MkCoreData sp "unscoped" KType Nil [CoreConstructor sp "Mk" (mono (family observed))]))
+  , condition [(id, bytes)] "cinch.runtime.bytesLen" "intrinsic" function bytes id
+  , not (condition [(id, nat)] "cinch.runtime.bytesLen" "intrinsic" function bytes id)
+  , not (condition [(id, bytes)] "Main.bytes-len" "external" function bytes id)
+  , not (condition [(id, bytes)] "cinch.runtime.bytesLen" "external" function bytes id)
+  , not (condition [(id, bytes)] "cinch.runtime.bytesGet" "intrinsic" function bytes id)
+  , not (condition [(id, bytes)] "cinch.runtime.bytesLen" "intrinsic" (UFun nat nat) bytes id)
+  , not (condition [(id, bytes)] "cinch.runtime.bytesLen" "intrinsic" function nat id)
+  ]
+-- Exercise the actual Core checker on strict result snapshots and later
+-- mutations, including a different input whose storage may alias either one.
+content-world-checks: Nat -> List Bool
+content-world-checks nonce =
+  let a = nonce + 201 in let b = nonce + 202 in let c = nonce + 203 in
+  let callback = nonce + 204 in let result = nonce + 205 in let h = nonce + 206 in let saved-h = nonce + 207 in let changed = nonce + 208 in let alias = nonce + 209 in let index-id = nonce + 210 in
+  let i64 = UCon "I64" KType in let unit = UCon "Unit" KType in
+  let compare-type = UFun bytes (UFun bytes i64) in
+  let set-type = UFun bytes (UFun nat (UFun nat unit)) in
+  let local-a = CLocal sp bytes a "a" [] in let local-b = CLocal sp bytes b "b" [] in let local-c = CLocal sp bytes c "c" [] in
+  let compare = CApply sp i64 (CApply sp (UFun bytes i64) (CUse sp compare-type "cinch.runtime.bytesCompare" "intrinsic" []) local-a) local-b in
+  let write = \destination -> CApply sp unit (CApply sp (UFun nat unit) (CApply sp (UFun nat (UFun nat unit)) (CUse sp set-type "cinch.runtime.bytesSet" "intrinsic" []) destination) (CInt sp nat "0")) (CInt sp nat "1") in
+  let observer = CoreDefinition sp "m.Main.observe" (mono compare-type) [] [] [] [CoreClause sp [CPVar sp bytes 1 "first", CPVar sp bytes 2 "second"]
+        (CApply sp i64 (CApply sp (UFun bytes i64) (CUse sp compare-type "cinch.runtime.bytesCompare" "intrinsic" []) (CLocal sp bytes 1 "first" [])) (CLocal sp bytes 2 "second" []))] in
+  let u8 = UCon "U8" KType in let read-type = UFun bytes (UFun nat u8) in
+  let reader = CoreDefinition sp "m.Main.read" (mono read-type) [] [] [] [CoreClause sp [CPVar sp bytes 1 "input", CPVar sp nat 2 "index"]
+        (CApply sp u8 (CApply sp (UFun nat u8) (CUse sp read-type "cinch.runtime.bytesGetU8" "intrinsic" []) (CLocal sp bytes 1 "input" [])) (CLocal sp nat 2 "index" []))] in
+  let sources = total-core-sources-with-declarations None [observer, reader] [] [("cinch.runtime.bytesCompare", mono compare-type, RuntimePrimitive "runtime:cinch.runtime.bytesCompare"), ("cinch.runtime.bytesSet", mono set-type, RuntimePrimitive "runtime:cinch.runtime.bytesSet"), ("cinch.runtime.bytesGetU8", mono read-type, RuntimePrimitive "runtime:cinch.runtime.bytesGetU8"), ("cinch.runtime.bytesLen", mono (UFun bytes nat), RuntimePrimitive "runtime:cinch.runtime.bytesLen")] in
+  let gamma = with-proof-core-sources sources (make-proof-scope [(a, bytes), (b, bytes), (c, bytes), (callback, UFun bytes unit), (index-id, nat)] []) in
+  let length = \value -> CApply sp nat (CUse sp (UFun bytes nat) "cinch.runtime.bytesLen" "intrinsic" []) value in
+  let positive = \value -> CPrimitive sp bool ">" (CArgument sp (length value) (CArgument sp (CInt sp nat "0") (CArgumentsEnd sp))) in
+  let next-index = CPrimitive sp nat "+" (CArgument sp (CLocal sp nat index-id "index" []) (CArgument sp (CInt sp nat "1") (CArgumentsEnd sp))) in
+  let bounded = CPrimitive sp bool "<" (CArgument sp next-index (CArgument sp (length local-a) (CArgumentsEnd sp))) in
+  let facts = (case scoped-core-condition gamma [] (positive local-a) of Some p -> [p]; None -> []) <> (case scoped-core-condition gamma [] (positive local-c) of Some p -> [p]; None -> []) <> (case scoped-core-condition gamma [] bounded of Some p -> [p]; None -> []) in
+  let index-a = UIndex bytes (IRigid a "a" 0) in let index-b = UIndex bytes (IRigid b "b" 0) in
+  let index-call = UApp (UApp (UCon "fn:Main.observe" (KFun (value-kind bytes) (KFun (value-kind bytes) (value-kind i64)))) index-a) index-b in
+  let predicate = UCompare "Eq" index-call (UIndex i64 (IInteger 0)) in
+  let before = scope-erased h predicate gamma in
+  let witness = CProofRef sp predicate h "same" in
+  let after-write = \scope action -> proof-after-writes (scope-let scope facts changed (mono unit) action) (core-mutable-writes action) in
+  let after-direct = after-write before (write local-a) in
+  let after-alias = after-write before (write local-c) in
+  let unknown = CApply sp unit (CLocal sp (UFun bytes unit) callback "touch" []) local-a in
+  let after-unknown = after-write before unknown in
+  let aliased = scope-let before facts alias (mono bytes) local-a in
+  let after-local-alias = after-write aliased (write (CLocal sp bytes alias "alias" [])) in
+  let captured = scope-let gamma facts result (mono i64) compare in
+  let saved = UCompare "Eq" (UIndex i64 (IRigid result "observed" 0)) (UIndex i64 (IInteger 0)) in
+  let saved-before = scope-erased saved-h saved captured in
+  let saved-after = after-write saved-before (write local-a) in
+  let read-kind = KFun (value-kind bytes) (KFun (value-kind nat) (value-kind u8)) in
+  let index = UIndex nat (IRigid index-id "index" 0) in
+  let read-index = \buffer offset -> UApp (UApp (UCon "fn:Main.read" read-kind) buffer) offset in
+  let read-goal = UCompare "Eq" (read-index index-a index) (read-index index-b index) in
+  let shifted-goal = UCompare "Eq" (read-index index-a index) (read-index index-b (UIndexMath "+" index (UIndex nat (IInteger 1)))) in
+  let both-bounded = facts <> (case scoped-core-condition gamma [] (CPrimitive sp bool "<" (CArgument sp next-index (CArgument sp (length local-b) (CArgumentsEnd sp)))) of Some claim -> [claim]; None -> []) in
+  [ scoped-erased-witness before facts predicate witness
+  , not (scoped-erased-witness after-direct facts predicate witness)
+  , not (scoped-erased-witness after-alias facts predicate witness)
+  , not (scoped-erased-witness after-unknown facts predicate witness)
+  , not (scoped-erased-witness after-local-alias facts predicate witness)
+  , scoped-erased-witness saved-after facts saved (CProofRef sp saved saved-h "saved")
+  , (case facts of [first, second, third] -> True; other -> False)
+  , (case prove-bv-erased-goal sp before facts (UCompare "Eq" (read-index index-a index) (read-index index-a index)) of Some evidence -> scoped-erased-witness before facts (UCompare "Eq" (read-index index-a index) (read-index index-a index)) evidence; None -> False)
+  , (case prove-bv-erased-goal sp before facts (UCompare "Eq" (read-index index-b index) (read-index index-b index)) of Some evidence -> scoped-erased-witness before facts (UCompare "Eq" (read-index index-b index) (read-index index-b index)) evidence; None -> False)
+  , (case prove-bv-erased-goal sp before facts read-goal of Some evidence -> scoped-erased-witness before facts read-goal evidence; None -> False)
+  , (case prove-bv-erased-goal sp before facts shifted-goal of None -> True; Some evidence -> False)
+  , (case prove-bv-erased-goal sp after-direct both-bounded read-goal of None -> True; Some evidence -> False)
+  , (case prove-bv-erased-goal sp saved-after both-bounded read-goal of None -> True; Some evidence -> False)
+  , (case prove-bv-erased-goal sp after-unknown both-bounded read-goal of None -> True; Some evidence -> False)
+  ]
+-- A source-defined clone uses the same Core evaluator as all other calls.
+-- The input is an arbitrary scoped Bytes value, never a finite byte fixture.
+clone-content-check: Nat -> Bool -> List Bool
+clone-content-check nonce mutated =
+  let i64 = UCon "I64" KType in let unit = UCon "Unit" KType in
+  let size-id = 3 in let out-id = 4 in let copy-id = 5 in
+  let input = CLocal sp bytes 1 "input" [] in
+  let len-type = UFun bytes nat in
+  let new-result = URefine 8 "out" bytes (UCompare "==" (UIndexByteLength (UIndex bytes (IBound 8 "out"))) (UIndex nat (IBound 7 "size"))) in
+  let new-type = UPi 7 "size" nat (URow UEnd) new-result in
+  let out-type = substitute-bound [(7, UIndex nat (IRigid size-id "size" 0))] new-result in
+  let copy-type = UFun bytes (UFun bytes (UFun nat (UFun nat (UFun nat unit)))) in
+  let size = CLocal sp nat size-id "size" [] in
+  let out = CForget sp bytes (CLocal sp out-type out-id "out" []) in
+  let count = CPrimitive sp nat "+" (CArgument sp (CInt sp nat "0") (CArgument sp size (CArgumentsEnd sp))) in
+  let fresh = CApply sp out-type (CUse sp new-type "cinch.runtime.bytesNew" "intrinsic" []) count in
+  let copied = CApply sp unit (CApply sp (UFun nat unit) (CApply sp (UFun nat (UFun nat unit)) (CApply sp (UFun nat (UFun nat (UFun nat unit))) (CApply sp (UFun bytes (UFun nat (UFun nat (UFun nat unit)))) (CUse sp copy-type "cinch.runtime.bytesCopy" "intrinsic" []) out) input) (CInt sp nat "0")) (CInt sp nat "0")) (if mutated then CInt sp nat "0" else size) in
+  let body = CLet sp bytes 2 "unit" (mono unit) (CUnit sp unit)
+        (CLet sp bytes size-id "size" (mono nat) (CApply sp nat (CUse sp len-type "cinch.runtime.bytesLen" "intrinsic" []) input)
+          (CLet sp bytes out-id "out" (mono out-type) fresh (CLet sp bytes copy-id "copied" (mono unit) copied out))) in
+  let clone = CoreDefinition sp "m.Main.copy-view" (mono (UFun bytes bytes)) [] [] [] [CoreClause sp [CPVar sp bytes 1 "input"] body] in
+  let compare-type = UFun bytes (UFun bytes i64) in
+  let sources = total-core-sources-with-declarations None [clone] []
+        [("cinch.runtime.bytesLen", mono len-type, RuntimePrimitive "runtime:cinch.runtime.bytesLen"), ("cinch.runtime.bytesNew", mono new-type, RuntimePrimitive "runtime:cinch.runtime.bytesNew"), ("cinch.runtime.bytesCopy", mono copy-type, RuntimePrimitive "runtime:cinch.runtime.bytesCopy"), ("cinch.runtime.bytesCompare", mono compare-type, RuntimePrimitive "runtime:cinch.runtime.bytesCompare")] in
+  let id = nonce + 301 in let result = nonce + 302 in
+  let gamma = with-proof-core-sources sources (make-proof-scope [(id, bytes)] []) in
+  let value = CLocal sp bytes id "input" [] in
+  let cloned = CApply sp bytes (CUse sp (UFun bytes bytes) "m.Main.copy-view" "value" []) value in
+  let compared = CApply sp i64 (CApply sp (UFun bytes i64) (CUse sp compare-type "cinch.runtime.bytesCompare" "intrinsic" []) cloned) value in
+  case scoped-core-let-fact gamma [] result (mono i64) compared of
+    Some claim -> [ True
+      , (case claim of PCompare Equal left right -> arithmetic-equal right (AInteger 0) /= mutated; other -> False)
+      , (case prove-erased-goal (scope-let gamma [] result (mono i64) compared) [claim] (UCompare "Eq" (UIndex i64 (IRigid result "comparison" 0)) (UIndex i64 (IInteger 0))) False of Some certificate -> not mutated; None -> mutated)
+      ]
+    None -> [False]
+verdict: List Bool -> Int -> Int
+verdict rows next = case rows of Nil -> 0; Cons True rest -> verdict rest (next + 1); Cons False rest -> next
+main: [IO r] Int
+main unit = with (io = newIO ()) in case fs-read (path-from-string "nonce.txt") of
+  Err error -> 90
+  Ok raw -> let nonce = bytes-len raw + 340282366920938463463374607431768211456 in verdict (checks nonce <> content-world-checks nonce <> clone-content-check nonce False <> clone-content-check nonce True) 1

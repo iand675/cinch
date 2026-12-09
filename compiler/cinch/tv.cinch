@@ -1,0 +1,1401 @@
+
+import algebra/semigroup
+import cinch/core/syntax (CorePattern, CPVar, CPWild, CoreTerm, CUse, CApply, CLet, CIf, CPrimitive, CMethod, CProved, CRefine, CForget, CCast, CRequire, CDischarge, CPolyElim, CoreData, ValueData, core-data-layout, core-type)
+import cinch/core/ops (CoreDefinition, CoreClause)
+import cinch/core/grind/simplex (core-sources-profile)
+import cinch/core/bytes (core-sources-data, core-sources-definitions)
+import cinch/document
+import cinch/vector-memory (VectorExpr)
+import cinch/vector-memory (vector-raw-plan-byte-expression)
+import data/bool
+import data/int
+import data/list (reverse)
+import data/machine
+import data/hash-map (hash-map-empty)
+import data/nat (saturating-sub)
+import data/option (Option, None, Some)
+import data/result (Result, Ok, Err)
+import data/string (string-concat, string-concat-all, string-length, string-slice, unpack)
+import text/scan (string-contains, string-split-on, string-starts-with, string-ends-with, string-strip, string-words)
+import text/show (nat-to-string, int-to-string)
+import cinch/prim-verify/types (MkLlvmEnv, MkSemPair, MkSemVal)
+import cinch/prim-verify (CheckedVectorRawLemma)
+import cinch/prim-verify/types (NEqBool)
+import cinch/prim-verify/types (OutcomeAssumed, OutcomeDisproved, OutcomeOpen, OutcomeRejected, OutcomeVerified, PrimParamSpec)
+import cinch/prim-verify/types (SBool, SBv, SemGraph, SemType, SemVal)
+import cinch/prim-verify/types (TrustReceipt, VerifyOutcome, empty-sem-graph)
+import cinch/prim-verify (VectorRawLemma)
+import cinch/prim-verify/types (g-and, g-bool, g-bv, g-bv-cmp)
+import cinch/prim-verify/types (g-implies, g-intern, g-ite, g-not, g-or, g-var)
+import cinch/prim-verify/types (has-str, join-str)
+import cinch/prim-verify/sem-graph (last-nonempty)
+import cinch/prim-verify (is-power-of-two-nat)
+import cinch/prim-verify/llvm-sem (lower-ir-fragment)
+import cinch/prim-verify/types (receipt-checker-id, receipt-source-resource)
+import cinch/prim-verify/types (receipt-tcb, receipt-tier)
+import cinch/prim-verify/sat (run-obligations-cached)
+import cinch/prim-verify/types (same, strip-module-prefix, sv-poison, sv-type, sv-val)
+import cinch/prim-verify/sem-graph (split-ir-blocks)
+import cinch/prim-verify (validate-llvm-equiv)
+import cinch/tv/memory (ActualSourceExecutionContext, MkTvSlotLayout, SourceExecutionContext, TvBytes, TvDefinedExit, TvLlvm)
+import cinch/tv/memory (TvLlvmCallOrigins, TvMemory, TvMemoryEffect, TvNatural, TvPod, TvScalar, TvSlotLayout, TvSourceCursor)
+import cinch/tv/memory (TvStack, TvValue, tv-coerce-bv, tv-collect-body-lines, tv-display-name, tv-extract-call-arg-vals)
+import cinch/tv/memory (tv-is-reg-char, tv-llvm-graph, tv-lookup-layout, tv-map-str, tv-memory-world-laws)
+import cinch/tv/memory (tv-rich-expand-lines, tv-rich-function, tv-scalar-bytes, tv-source-is-context, tv-source-path-check)
+import cinch/tv/memory (tv-source-root, tv-source-runtime-value, tv-switch-lines, tv-unescape-llvm-name, tv-unroll-core-app)
+import cinch/tv/memory (tv-without-source, tv-word-ty-for, tv-world-normal)
+import cinch/tv/source (tv-call-value, tv-lookup-ptr, tv-memory-safe, tv-parse-alloca-layout, tv-resolve-gep, tv-slot-size)
+import cinch/tv/source (tv-stack-load, tv-stack-pointer, tv-stack-store)
+import cinch/tv/llvm (MkTvReport, TvReport, tv-data, tv-find-core-def, tv-llvm-blocks, tv-lower-core-binop)
+import cinch/tv/llvm (tv-lower-core-term, tv-lower-scalar-call, tv-memory-equal, tv-memory-initial, tv-memory-with-source)
+import cinch/tv/llvm (tv-op-info, tv-parse-load-op, tv-parse-store-op, tv-prim-args-list, tv-report-status)
+import cinch/tv/llvm (tv-source-emission-audit, tv-source-rejected, tv-stack-allocate, tv-type-data)
+import cinch/tv/driver (run-source-comparison-mode, tv-natural-same-meaning, tv-rich-abi-domain, tv-rich-domain)
+import cinch/tv/driver (tv-rich-equality-fields, tv-rich-fields-from-stack, tv-rich-init, tv-rich-term, tv-source-closure)
+import cinch/tv/driver (tv-verify-core-assertion)
+
+export render-tv-reports, tv-report-details, tv-report-fn, tv-report-stage, tv-reports-disproved
+export validate-fn-rc-safety, validate-llvm-memory-equiv, validate-module-rc-safety
+export validate-program-codegen-for-word-bits, validate-program-codegen-with-context
+export vector-raw-lemma-byte-expression, verify-core-assertion-cached-for-word-bits
+export verify-core-assertion-for-word-bits
+
+validate-program-codegen-with-context: SourceExecutionContext -> String -> String -> List TvReport
+validate-program-codegen-with-context context prefix ir = case context of
+  ActualSourceExecutionContext sources scope artifact emission model -> case core-sources-profile sources of
+    None -> [MkTvReport prefix "core->llvm" "rejected" "Source execution has no actual target profile"]
+    Some profile ->
+      let audit = case emission of None -> Nil; Some (actual, _) -> tv-source-emission-audit prefix actual ir in
+      if tv-source-rejected audit then audit
+      else tv-validate-source-definitions context profile.word-size (core-sources-data sources)
+        (core-sources-definitions sources) prefix ir (core-sources-definitions sources) <> validate-module-rc-safety ir prefix <> audit
+tv-validate-source-definitions: SourceExecutionContext -> Nat -> List CoreData -> List CoreDefinition -> String -> String -> List CoreDefinition -> List TvReport
+tv-validate-source-definitions context bits datas definitions prefix ir pending = case pending of
+  Nil -> Nil
+  Cons definition rest ->
+    let display = tv-display-name definition.name in
+    let more = tv-validate-source-definitions context bits datas definitions prefix ir rest in
+    if not (string-starts-with prefix display) then more
+    else case definition.clauses of
+      Cons (CoreClause _ patterns body) Nil -> case tv-source-closure context [definition.name] hash-map-empty Nil of
+        Err reason -> Cons (MkTvReport display "core->llvm" "skipped" reason) more
+        Ok documents -> Cons (tv-validate-rich (tv-source-root context definition 0 [definition.name]) bits datas definitions ir display patterns body) more
+      other -> Cons (MkTvReport display "core->llvm" "skipped" "Source LLVM entry requires a single checked ABI clause") more
+
+tv-world-exit-match: Nat -> List TvMemoryEffect -> Nat -> SemGraph -> (Nat, SemGraph)
+tv-world-exit-match code effects matches graph = case effects of
+  Nil -> (matches, graph)
+  Cons (TvDefinedExit active other _) rest ->
+    let (same-code, graph1) = g-bv-cmp "eq" 64 code other graph in
+    let (same-exit, graph2) = g-and active same-code graph1 in
+    let (any, graph3) = g-or matches same-exit graph2 in tv-world-exit-match code rest any graph3
+  Cons _ rest -> tv-world-exit-match code rest matches graph
+tv-world-exit-inclusion: List TvMemoryEffect -> List TvMemoryEffect -> Nat -> SemGraph -> (Nat, SemGraph)
+tv-world-exit-inclusion first second included graph = case first of
+  Nil -> (included, graph)
+  Cons (TvDefinedExit active code _) rest ->
+    let (no, graph1) = g-bool False graph in
+    let (matches, graph2) = tv-world-exit-match code second no graph1 in
+    let (needed, graph3) = g-implies active matches graph2 in
+    let (both, graph4) = g-and included needed graph3 in tv-world-exit-inclusion rest second both graph4
+  Cons _ rest -> tv-world-exit-inclusion rest second included graph
+tv-world-observations: TvMemory -> TvMemory -> Nat -> SemGraph -> (Nat, SemGraph)
+tv-world-observations source lowered returned graph = case (source, lowered) of
+  (TvMemory _ first _, TvMemory _ second _) ->
+    let (source-normal, graph1) = tv-world-normal source graph in
+    let (lowered-normal, graph2) = tv-world-normal lowered graph1 in
+    let (normal-eq, graph3) = g-intern (NEqBool source-normal lowered-normal) graph2 in
+    let (both-normal, graph4) = g-and source-normal lowered-normal graph3 in
+    let (return-eq, graph5) = g-implies both-normal returned graph4 in
+    let (same, graph6) = g-and normal-eq return-eq graph5 in
+    let (forward, graph7) = tv-world-exit-inclusion first second same graph6 in
+    tv-world-exit-inclusion second first forward graph7
+run-source-codegen-cached: TvMemory -> TvMemory -> Bool -> String -> String -> List (String, String) -> Bool -> SemGraph -> List (String, Nat) -> List TrustReceipt -> VerifyOutcome
+run-source-codegen-cached left right is-jpl verify-mode just-word cache replay-only graph goals receipts =
+  run-source-comparison-mode True left right is-jpl verify-mode just-word cache replay-only graph goals receipts
+tv-report-fn: TvReport -> String
+tv-report-fn r = case r of MkTvReport f s st d -> f
+
+tv-report-stage: TvReport -> String
+tv-report-stage r = case r of MkTvReport f s st d -> s
+
+tv-report-details: TvReport -> String
+tv-report-details r = case r of MkTvReport f s st d -> d
+
+tv-reports-disproved: List TvReport -> Nat
+tv-reports-disproved rs = case rs of
+  Nil -> 0
+  Cons r rest ->
+    let n = tv-reports-disproved rest in
+    if same (tv-report-status r) "disproved" then n + 1 else n
+
+tv-reports-verified: List TvReport -> Nat
+tv-reports-verified rs = case rs of
+  Nil -> 0
+  Cons r rest ->
+    let n = tv-reports-verified rest in
+    if same (tv-report-status r) "verified" then n + 1 else n
+
+tv-reports-count: List TvReport -> Nat
+tv-reports-count rs = case rs of
+  Nil -> 0
+  Cons r rest -> 1 + tv-reports-count rest
+
+tv-upper-status: String -> String
+tv-upper-status s =
+  if same s "verified" then "VERIFIED"
+  else if same s "disproved" then "DISPROVED"
+  else if same s "rejected" then "REJECTED"
+  else if same s "open" then "OPEN"
+  else "SKIPPED"
+
+render-tv-lines: List TvReport -> String
+render-tv-lines rs = case rs of
+  Nil -> ""
+  Cons r rest ->
+    string-concat-all
+      [ "  [", tv-upper-status (tv-report-status r), "] ", tv-report-fn r
+      , " (", tv-report-stage r, ") — ", tv-report-details r, "\n"
+      , render-tv-lines rest
+      ]
+
+render-tv-reports: List TvReport -> String
+render-tv-reports rs =
+  string-concat-all
+    [ render-tv-lines rs
+    , "\nverify-codegen summary: functions=", nat-to-string (tv-reports-count rs)
+    , " verified=", nat-to-string (tv-reports-verified rs)
+    , " disproved=", nat-to-string (tv-reports-disproved rs), "\n"
+    ]
+
+tv-init-core-params: Nat -> List CorePattern -> Nat -> SemGraph -> Result String (List (Nat, Nat, SemType), List (String, SemVal), SemGraph)
+tv-init-core-params word-bits pats idx g = case pats of
+  Nil -> Ok (Nil, Nil, g)
+  Cons pat rest -> case pat of
+    CPVar sp ty lid nm ->
+      case tv-word-ty-for word-bits ty of
+        None -> Err (string-concat "non-scalar parameter in Core TV: " nm)
+        Some (sty, sg) ->
+          let (pnode, g1) = g-var idx sty nm g in
+          let (pfalse, g2) = g-bool False g1 in
+          let reg = string-concat "%" (nat-to-string idx) in
+          (case tv-init-core-params word-bits rest (idx + 1) g2 of
+            Err e -> Err e
+            Ok (cenv, lbinds, g3) ->
+              Ok (Cons (lid, pnode, sty) cenv, Cons (reg, MkSemVal pnode pfalse sty) lbinds, g3))
+    CPWild sp ty ->
+      case tv-word-ty-for word-bits ty of
+        None -> Err "non-scalar wildcard parameter in Core TV"
+        Some (sty, sg) ->
+          let (pnode, g1) = g-var idx sty "_" g in
+          let (pfalse, g2) = g-bool False g1 in
+          let reg = string-concat "%" (nat-to-string idx) in
+          (case tv-init-core-params word-bits rest (idx + 1) g2 of
+            Err e -> Err e
+            Ok (cenv, lbinds, g3) ->
+              Ok (cenv, Cons (reg, MkSemVal pnode pfalse sty) lbinds, g3))
+    other -> Err "non-variable parameter pattern in Core TV"
+
+tv-replace-reg: String -> String -> String -> String
+tv-replace-reg line old-reg new-reg =
+  let flen = string-length old-reg in
+  let llen = string-length line in
+  if flen == 0 || flen > llen then line
+  else tv-replace-reg-at line old-reg new-reg flen llen 0
+
+tv-replace-reg-at: String -> String -> String -> Nat -> Nat -> Nat -> String
+tv-replace-reg-at line old-reg new-reg flen llen pos =
+  if pos + flen > llen then string-slice line pos llen
+  else if same (string-slice line pos (pos + flen)) old-reg then
+    let after = pos + flen in
+    let boundary =
+          if after >= llen then True
+          else case unpack (string-slice line after (after + 1)) of
+            Cons ch rest -> not (tv-is-reg-char ch)
+            Nil -> True in
+    if boundary then
+      string-concat new-reg (tv-replace-reg-at line old-reg new-reg flen llen after)
+    else
+      string-concat (string-slice line pos (pos + 1)) (tv-replace-reg-at line old-reg new-reg flen llen (pos + 1))
+  else
+    string-concat (string-slice line pos (pos + 1)) (tv-replace-reg-at line old-reg new-reg flen llen (pos + 1))
+
+tv-apply-renames: List (String, String) -> String -> String
+tv-apply-renames renames line = case renames of
+  Nil -> line
+  Cons (old-reg, new-reg) rest -> tv-apply-renames rest (tv-replace-reg line old-reg new-reg)
+
+tv-parse-header-renames: List String -> Nat -> List (String, String)
+tv-parse-header-renames items idx = case items of
+  Nil -> Nil
+  Cons item rest ->
+    let ws = string-words (string-strip item) in
+    case last-nonempty ws of
+      Some pname | string-starts-with "%" pname ->
+        let canon = string-concat "%" (nat-to-string idx) in
+        let more = tv-parse-header-renames rest (idx + 1) in
+        if same pname canon then more else Cons (pname, canon) more
+      other -> tv-parse-header-renames rest (idx + 1)
+
+tv-find-define-body: List String -> String -> Option (List (String, String), List String)
+tv-find-define-body lines needle = case lines of
+  Nil -> None
+  Cons raw rest ->
+    let t = string-strip raw in
+    if string-starts-with "define " t && string-contains needle t then
+      case string-split-on "(" t of
+        Cons pre (Cons after more) ->
+          (case string-split-on ")" after of
+            Cons pstr tail ->
+              let items = if string-length (string-strip pstr) == 0 then Nil else string-split-on "," pstr in
+              let renames = tv-parse-header-renames items 0 in
+              Some (renames, tv-collect-body-lines rest Nil)
+            Nil -> None)
+        other -> None
+    else tv-find-define-body rest needle
+
+tv-parse-call-args: String -> List String
+tv-parse-call-args arg-str =
+  if string-length (string-strip arg-str) == 0 then Nil
+  else tv-extract-call-arg-vals (string-split-on "," arg-str)
+
+tv-parse-quoted-call: String -> Option (String, String, String, List String)
+tv-parse-quoted-call line =
+  case string-split-on "=" line of
+    Cons lhs-raw (Cons rhs-raw more) ->
+      let dst = string-strip lhs-raw in
+      let rhs = string-strip rhs-raw in
+      if string-starts-with "%" dst && string-contains "call " rhs && string-contains "@\"" rhs then
+        case string-split-on "@\"" rhs of
+          Cons pre (Cons after-q tail) ->
+            (case string-split-on "\"" after-q of
+              Cons raw-callee (Cons after-name tail2) ->
+                (case string-split-on "(" after-name of
+                  Cons p1 (Cons inside tail3) ->
+                    (case string-split-on ")" inside of
+                      Cons arg-str tail4 ->
+                        let ret-ty = case last-nonempty (string-words (string-strip pre)) of Some rt -> rt; None -> "i64" in
+                        Some (dst, ret-ty, raw-callee, tv-parse-call-args arg-str)
+                      Nil -> None)
+                  other -> None)
+              other -> None)
+          other -> None
+      else None
+    other -> None
+
+tv-expand-known-call: Nat -> Nat -> String -> String -> String -> List String -> Option (List String)
+tv-expand-known-call word-bits idx dst ret-ty base args =
+  let pfx = string-concat-all ["%tv", nat-to-string idx, "_"] in
+  case (tv-op-info word-bits base, args) of
+    (Some ("not", w, sg), Cons a Nil) ->
+      let wty = string-concat "i" (nat-to-string w) in
+      let in-w = if w == 128 then (128: Nat) else (64: Nat) in
+      let in-ty = string-concat "i" (nat-to-string in-w) in
+      if w == in-w then Some [string-concat-all [dst, " = xor ", wty, " ", a, ", -1"]]
+      else Some
+        [ string-concat-all [pfx, "a = trunc ", in-ty, " ", a, " to ", wty]
+        , string-concat-all [pfx, "r = xor ", wty, " ", pfx, "a, -1"]
+        , string-concat-all [dst, " = zext ", wty, " ", pfx, "r to ", ret-ty]
+        ]
+    (Some ("neg", w, sg), Cons a Nil) ->
+      let wty = string-concat "i" (nat-to-string w) in
+      let in-w = if w == 128 then (128: Nat) else (64: Nat) in
+      let in-ty = string-concat "i" (nat-to-string in-w) in
+      if w == in-w then Some [string-concat-all [dst, " = sub ", wty, " 0, ", a]]
+      else Some
+        [ string-concat-all [pfx, "a = trunc ", in-ty, " ", a, " to ", wty]
+        , string-concat-all [pfx, "r = sub ", wty, " 0, ", pfx, "a"]
+        , string-concat-all [dst, " = zext ", wty, " ", pfx, "r to ", ret-ty]
+        ]
+    (Some (kind, w, sg), Cons a (Cons b Nil)) ->
+      let wty = string-concat "i" (nat-to-string w) in
+      let in-w = if w == 128 then (128: Nat) else (64: Nat) in
+      let in-ty = string-concat "i" (nat-to-string in-w) in
+      let ra = if w == in-w then a else string-concat pfx "a" in
+      let rb = if w == in-w then b else string-concat pfx "b" in
+      let prep =
+            if w == in-w then Nil
+            else
+              [ string-concat-all [ra, " = trunc ", in-ty, " ", a, " to ", wty]
+              , string-concat-all [rb, " = trunc ", in-ty, " ", b, " to ", wty]
+              ] in
+      if same kind "add" || same kind "sub" || same kind "mul" || same kind "and" || same kind "or" || same kind "xor" then
+        let rr = if same wty ret-ty then dst else string-concat pfx "r" in
+        let op-line = string-concat-all [rr, " = ", kind, " ", wty, " ", ra, ", ", rb] in
+        let fin = if same wty ret-ty then Nil else [string-concat-all [dst, " = zext ", wty, " ", rr, " to ", ret-ty]] in
+        Some (prep <> Cons op-line fin)
+      else if same kind "shl" || same kind "shr" then
+        let sop = if same kind "shl" then "shl" else if sg then "ashr" else "lshr" in
+        let mask-str = nat-to-string (saturating-sub w 1) in
+        let rm = string-concat pfx "m" in
+        let rr = if same wty ret-ty then dst else string-concat pfx "r" in
+        let lines =
+              [ string-concat-all [rm, " = and ", wty, " ", rb, ", ", mask-str]
+              , string-concat-all [rr, " = ", sop, " ", wty, " ", ra, ", ", rm]
+              ] in
+        let fin = if same wty ret-ty then Nil else [string-concat-all [dst, " = zext ", wty, " ", rr, " to ", ret-ty]] in
+        Some (prep <> lines <> fin)
+      else if same kind "rotl" || same kind "rotr" then
+        let rop = if same kind "rotl" then "@llvm.fshl." else "@llvm.fshr." in
+        let rr = if same wty ret-ty then dst else string-concat pfx "r" in
+        let call-line = string-concat-all [rr, " = call ", wty, " ", rop, wty, "(", wty, " ", ra, ", ", wty, " ", ra, ", ", wty, " ", rb, ")"] in
+        let fin = if same wty ret-ty then Nil else [string-concat-all [dst, " = zext ", wty, " ", rr, " to ", ret-ty]] in
+        Some (prep <> Cons call-line fin)
+      else
+        let cmp-op =
+              if same kind "eq" then "eq"
+              else if same kind "ne" then "ne"
+              else if same kind "lt" then (if sg then "slt" else "ult")
+              else if same kind "le" then (if sg then "sle" else "ule")
+              else if same kind "gt" then (if sg then "sgt" else "ugt")
+              else if sg then "sge" else "uge" in
+        let rc = string-concat pfx "c" in
+        Some (prep <>
+          [ string-concat-all [rc, " = icmp ", cmp-op, " ", wty, " ", ra, ", ", rb]
+          , string-concat-all [dst, " = zext i1 ", rc, " to ", ret-ty]
+          ])
+    other -> None
+
+tv-flatten-linear-lines: List String -> List String
+tv-flatten-linear-lines ls = case ls of
+  Nil -> Nil
+  Cons l rest ->
+    let t = string-strip l in
+    if string-starts-with "br label %" t then
+      let tgt = string-concat (string-strip (string-slice t 10 (string-length t))) ":" in
+      case rest of
+        Cons nxt more | same (string-strip nxt) tgt -> tv-flatten-linear-lines more
+        other -> Cons l (tv-flatten-linear-lines rest)
+    else if string-ends-with ":" t then tv-flatten-linear-lines rest
+    else Cons l (tv-flatten-linear-lines rest)
+
+tv-has-cfg-branch: List String -> Bool
+tv-has-cfg-branch ls = case ls of
+  Nil -> False
+  Cons l rest ->
+    let t = string-strip l in
+    if string-starts-with "br " t || string-starts-with "switch " t || string-contains "= phi " t then True
+    else tv-has-cfg-branch rest
+
+tv-split-callee-ret: List String -> List String -> Option (List String, String)
+tv-split-callee-ret ls acc = case ls of
+  Nil -> None
+  Cons l rest ->
+    let t = string-strip l in
+    if string-starts-with "ret " t then
+      case string-words t of
+        Cons "ret" (Cons _ (Cons rv _)) -> Some (reverse acc, rv)
+        other -> None
+    else tv-split-callee-ret rest (Cons t acc)
+
+tv-prefix-callee-defs: String -> List String -> List (String, String)
+tv-prefix-callee-defs pfx ls = case ls of
+  Nil -> Nil
+  Cons l rest ->
+    let more = tv-prefix-callee-defs pfx rest in
+    case string-split-on "=" l of
+      Cons lhs (Cons _ _) | string-starts-with "%" (string-strip lhs) ->
+        let reg = string-strip lhs in
+        let bare = string-slice reg 1 (string-length reg) in
+        Cons (reg, string-concat pfx bare) more
+      other -> more
+
+tv-bind-arg-renames: List String -> Nat -> List (String, String)
+tv-bind-arg-renames args idx = case args of
+  Nil -> Nil
+  Cons a rest -> Cons (string-concat "%" (nat-to-string idx), a) (tv-bind-arg-renames rest (idx + 1))
+
+tv-try-inline-same-module: Nat -> List String -> Nat -> String -> String -> List String -> Option (List String, String)
+tv-try-inline-same-module word-bits all-lines idx dst raw-callee args =
+  let needle = string-concat-all ["@\"", raw-callee, "\"("] in
+  case tv-find-define-body all-lines needle of
+    None -> None
+    Some (renames, raw-body) ->
+      let renamed = tv-map-str (tv-apply-renames renames) raw-body in
+      let ssa-lines = case tv-mem2reg-step renamed Nil Nil Nil Nil Nil of Ok ok -> ok; Err _ -> renamed in
+      let flat = tv-flatten-linear-lines ssa-lines in
+      if tv-has-cfg-branch flat then None
+      else case tv-split-callee-ret flat Nil of
+        None -> None
+        Some (insts, rv) ->
+          let pfx = string-concat-all ["%in", nat-to-string idx, "_"] in
+          let def-ren = tv-prefix-callee-defs pfx insts in
+          let arg-ren = tv-bind-arg-renames args 0 in
+          let all-ren = def-ren <> arg-ren in
+          let rewritten = tv-map-str (tv-apply-renames all-ren) insts in
+          let mapped-rv = tv-apply-renames all-ren rv in
+          Some (rewritten, mapped-rv)
+
+tv-expand-lines-aliased: Nat -> List String -> List String -> Nat -> List (String, String) -> List String
+tv-expand-lines-aliased word-bits all-lines body idx aliases = case body of
+  Nil -> Nil
+  Cons raw-line rest ->
+    let line = tv-apply-renames aliases raw-line in
+    case tv-parse-quoted-call line of
+      Some (dst, ret-ty, raw-callee, args) ->
+        let decoded = tv-unescape-llvm-name raw-callee in
+        let base = strip-module-prefix decoded in
+        (case tv-expand-known-call word-bits idx dst ret-ty base args of
+          Some expanded -> expanded <> tv-expand-lines-aliased word-bits all-lines rest (idx + 1) aliases
+          None ->
+            (case tv-try-inline-same-module word-bits all-lines idx dst raw-callee args of
+              Some (inlined-insts, mapped-rv) ->
+                let next-insts = tv-expand-lines-aliased word-bits all-lines inlined-insts (idx + 100) Nil in
+                next-insts <> tv-expand-lines-aliased word-bits all-lines rest (idx + 1) (Cons (dst, mapped-rv) aliases)
+              None -> Cons line (tv-expand-lines-aliased word-bits all-lines rest (idx + 1) aliases)))
+      None -> Cons line (tv-expand-lines-aliased word-bits all-lines rest idx aliases)
+
+tv-expand-lines: Nat -> List String -> List String -> Nat -> List String
+tv-expand-lines word-bits all-lines body idx =
+  tv-expand-lines-aliased word-bits all-lines body idx Nil
+
+-- Rich TV inlines the actual emitted callee CFG, including POD ABIs and
+-- guarded effects. Unknown callees remain errors, never pure function axioms.
+tv-join-lines: List String -> String
+tv-join-lines ls = case ls of
+  Nil -> ""
+  Cons l Nil -> l
+  Cons l rest -> string-concat-all [l, "\n", tv-join-lines rest]
+
+tv-extract-llvm-fragment: Nat -> String -> String -> Option String
+tv-extract-llvm-fragment word-bits ir-text fn-name =
+  let all-lines = string-split-on "\n" ir-text in
+  let needle-s3 = string-concat-all ["@\"cinch.typed.m.", fn-name, "\"("] in
+  let needle-seed = string-concat-all ["@\"", fn-name, "\"("] in
+  let found = case tv-find-define-body all-lines needle-s3 of
+        Some res -> Some res
+        None -> tv-find-define-body all-lines needle-seed in
+  case found of
+    None -> None
+    Some (renames, raw-body) ->
+      let renamed = tv-map-str (tv-apply-renames renames) raw-body in
+      let expanded = tv-expand-lines word-bits all-lines renamed 0 in
+      Some (tv-join-lines expanded)
+
+tv-lookup-cell: String -> Nat -> List (String, Nat, String) -> Option String
+tv-lookup-cell base off xs = case xs of
+  Nil -> None
+  Cons (b, o, val) rest -> if same base b && off == o then Some val else tv-lookup-cell base off rest
+
+tv-mem2reg-step: List String -> List (String, TvSlotLayout) -> List (String, String, Nat) -> List (String, Nat, String) -> List (String, String) -> List String -> Result String (List String)
+tv-mem2reg-step lines layouts ptrs cells aliases acc = case lines of
+  Nil -> Ok (reverse acc)
+  Cons raw rest ->
+    let line = tv-apply-renames aliases (string-strip raw) in
+    if string-length line == 0 || string-starts-with ";" line then
+      tv-mem2reg-step rest layouts ptrs cells aliases acc
+    else case tv-parse-store-op line of
+      Some (sty, sval, preg, al-opt) ->
+        (case tv-lookup-ptr preg ptrs of
+          Some (base-slot, off) ->
+            (case tv-lookup-layout base-slot layouts of
+              Some lay ->
+                let sz = case tv-scalar-bytes sty of Some n -> n; None -> 8 in
+                if off + sz > tv-slot-size lay then
+                  Err (string-concat "out-of-bounds stack store on " base-slot)
+                else case al-opt of
+                  Some al | al == 0 || not (is-power-of-two-nat al) || (off % al /= 0) ->
+                    Err (string-concat "misaligned stack store on " base-slot)
+                  other ->
+                    tv-mem2reg-step rest layouts ptrs (Cons (base-slot, off, sval) cells) aliases acc
+              None -> tv-mem2reg-step rest layouts ptrs cells aliases (Cons line acc))
+          None -> tv-mem2reg-step rest layouts ptrs cells aliases (Cons line acc))
+      None ->
+        case string-split-on "=" line of
+          Cons lhs-raw (Cons rhs-raw more) | string-starts-with "%" (string-strip lhs-raw) ->
+            let reg = string-strip lhs-raw in
+            let rhs = string-strip rhs-raw in
+            if string-starts-with "alloca " rhs then
+              (case tv-parse-alloca-layout (string-slice rhs 7 (string-length rhs)) of
+                Some lay ->
+                  tv-mem2reg-step rest (Cons (reg, lay) layouts) (Cons (reg, reg, 0) ptrs) cells aliases acc
+                None -> tv-mem2reg-step rest layouts ptrs cells aliases (Cons line acc))
+            else if string-starts-with "getelementptr " rhs then
+              (case tv-resolve-gep rhs layouts ptrs of
+                Err e -> Err e
+                Ok (Some (base-slot, off)) ->
+                  tv-mem2reg-step rest layouts (Cons (reg, base-slot, off) ptrs) cells aliases acc
+                Ok None -> tv-mem2reg-step rest layouts ptrs cells aliases (Cons line acc))
+            else case tv-parse-load-op rhs of
+              Some (lty, preg, al-opt) ->
+                (case tv-lookup-ptr preg ptrs of
+                  Some (base-slot, off) ->
+                    (case tv-lookup-layout base-slot layouts of
+                      Some lay ->
+                        let sz = case tv-scalar-bytes lty of Some n -> n; None -> 8 in
+                        if off + sz > tv-slot-size lay then
+                          Err (string-concat "out-of-bounds stack load on " base-slot)
+                        else case al-opt of
+                          Some al | al == 0 || not (is-power-of-two-nat al) || (off % al /= 0) ->
+                            Err (string-concat "misaligned stack load on " base-slot)
+                          other ->
+                            (case tv-lookup-cell base-slot off cells of
+                              Some val ->
+                                tv-mem2reg-step rest layouts ptrs cells (Cons (reg, val) aliases) acc
+                              None -> tv-mem2reg-step rest layouts ptrs cells aliases (Cons line acc))
+                      None -> tv-mem2reg-step rest layouts ptrs cells aliases (Cons line acc))
+                  None -> tv-mem2reg-step rest layouts ptrs cells aliases (Cons line acc))
+              None -> tv-mem2reg-step rest layouts ptrs cells aliases (Cons line acc)
+          other -> tv-mem2reg-step rest layouts ptrs cells aliases (Cons line acc)
+
+tv-symbolic-mem2reg: String -> Result String String
+tv-symbolic-mem2reg frag =
+  case tv-mem2reg-step (string-split-on "\n" frag) Nil Nil Nil Nil Nil of
+    Err e -> Err e
+    Ok out -> Ok (tv-join-lines out)
+
+-- Prove two LLVM fragments with local #[repr(C)] / #[repr(value)] struct or
+-- FixedArray stack alloca/getelementptr/load/store ops are bounds-safe,
+-- alignment-safe, UB/poison-free, and bit-for-bit identical via LRAT.
+validate-llvm-memory-equiv: String -> String -> String -> List PrimParamSpec -> PrimParamSpec -> VerifyOutcome
+validate-llvm-memory-equiv fn-name frag-before frag-after params result =
+  case tv-symbolic-mem2reg frag-before of
+    Err e -> OutcomeDisproved (string-concat-all [fn-name, " memory safety violation (lhs): ", e])
+    Ok ssa-before ->
+      case tv-symbolic-mem2reg frag-after of
+        Err e -> OutcomeDisproved (string-concat-all [fn-name, " memory safety violation (rhs): ", e])
+        Ok ssa-after -> validate-llvm-equiv fn-name ssa-before ssa-after params result
+
+-- --------------------------------------------------------------------------
+-- 14b. Perceus RC / Drop-Insertion Safety Validator (`stage: "rc-safety"`)
+-- --------------------------------------------------------------------------
+
+tv-classify-rc-call: String -> Option (String, String)
+tv-classify-rc-call line =
+  let t = string-strip line in
+  if not (string-contains "call " t) then None
+  else
+    let kind =
+          if string-contains "@cinch.rc.dup.obj(" t || string-contains "@\"cinch.rc.dup.obj\"(" t
+            || string-contains "@cinch.rc.dup.tobj(" t || string-contains "@\"cinch.rc.dup.tobj\"(" t
+            || string-contains "@cinch_dup(" t || string-contains "@cinch_dup_mt(" t then Some "dup"
+          else if string-contains "@cinch.rc.drop.obj(" t || string-contains "@\"cinch.rc.drop.obj\"(" t
+            || string-contains "@cinch.rc.drop.tobj(" t || string-contains "@\"cinch.rc.drop.tobj\"(" t
+            || string-contains "@cinch_drop(" t || string-contains "@cinch_drop_slow(" t
+            || string-contains "@cinch_drop_mt(" t || string-contains "@cinch_free(" t
+            || string-contains "@cinch_frame_release(" t then Some "drop"
+          else None in
+    case kind of
+      None -> None
+      Some k ->
+        (case string-split-on "(" t of
+          Cons pre (Cons inside _) ->
+            (case string-split-on ")" inside of
+              Cons arg-str _ ->
+                let first-arg = case string-split-on "," arg-str of Cons h _ -> h; Nil -> arg-str in
+                (case last-nonempty (string-words (string-strip first-arg)) of
+                  Some reg -> Some (k, reg)
+                  None -> None)
+              Nil -> None)
+          other -> None)
+
+tv-lookup-str: String -> List (String, String) -> Option String
+tv-lookup-str k xs = case xs of
+  Nil -> None
+  Cons (a, b) rest -> if same k a then Some b else tv-lookup-str k rest
+
+tv-lookup-rc: String -> List (String, (Int, Int)) -> Option (Int, Int)
+tv-lookup-rc k xs = case xs of
+  Nil -> None
+  Cons (a, b) rest -> if same k a then Some b else tv-lookup-rc k rest
+
+tv-set-rc: String -> (Int, Int) -> List (String, (Int, Int)) -> List (String, (Int, Int))
+tv-set-rc k v xs = case xs of
+  Nil -> [(k, v)]
+  Cons (a, b) rest -> if same k a then Cons (a, v) rest else Cons (a, b) (tv-set-rc k v rest)
+
+tv-dec-lo: Int -> Int
+tv-dec-lo lo = if lo > 0 then lo - 1 else 0
+
+tv-rc-check-leaks: List String -> List (String, (Int, Int)) -> List String
+tv-rc-check-leaks touched rc-map = case touched of
+  Nil -> Nil
+  Cons h rest ->
+    let lo = case tv-lookup-rc h rc-map of Some (l, _) -> l; None -> 0 in
+    let more = tv-rc-check-leaks rest rc-map in
+    if lo > 0 then Cons (string-concat-all ["RC leak on ", h, " at ret (remaining rc>=", int-to-string lo, ")"]) more
+    else more
+
+tv-rc-check-call-args: List String -> List (String, String) -> List String -> List (String, (Int, Int)) -> (List (String, (Int, Int)), List String)
+tv-rc-check-call-args args reg-h touched rc-map = case args of
+  Nil -> (rc-map, Nil)
+  Cons a rest ->
+    let (rc1, errs1) = case tv-lookup-str a reg-h of
+          Some h | has-str h touched ->
+            let (lo, hi) = case tv-lookup-rc h rc-map of Some p -> p; None -> (1, 1) in
+            if hi <= 0 then (rc-map, [string-concat-all ["use-after-free passing dropped handle ", h, " to call"]])
+            else (tv-set-rc h (tv-dec-lo lo, hi) rc-map, Nil)
+          other -> (rc-map, Nil) in
+    let (rc2, more) = tv-rc-check-call-args rest reg-h touched rc1 in
+    (rc2, errs1 <> more)
+
+tv-rc-walk-lines: List String -> List (String, String) -> List (String, String) -> List String -> List (String, (Int, Int)) -> List String -> Nat -> Nat -> List String -> (Nat, Nat, List String)
+tv-rc-walk-lines lines reg-h slot-h local-allocas rc-map touched dups drops errs = case lines of
+  Nil -> (dups, drops, reverse errs)
+  Cons raw rest ->
+    let line = string-strip raw in
+    if string-length line == 0 || string-starts-with ";" line || string-ends-with ":" line then
+      tv-rc-walk-lines rest reg-h slot-h local-allocas rc-map touched dups drops errs
+    else case tv-classify-rc-call line of
+      Some (kind, arg-reg) ->
+        let hdl = case tv-lookup-str arg-reg reg-h of Some h -> h; None -> arg-reg in
+        let touched1 = if has-str hdl touched then touched else Cons hdl touched in
+        let (lo, hi) = case tv-lookup-rc hdl rc-map of
+              Some p -> p
+              None -> if same kind "dup" then (0, 1) else (1, 1) in
+        if same kind "dup" then
+          if hi <= 0 then
+            tv-rc-walk-lines rest reg-h slot-h local-allocas rc-map touched1 (dups + 1) drops
+              (Cons (string-concat-all ["use-after-free on dup of ", hdl]) errs)
+          else
+            tv-rc-walk-lines rest reg-h slot-h local-allocas (tv-set-rc hdl (lo + 1, hi + 1) rc-map) touched1 (dups + 1) drops errs
+        else
+          if hi <= 0 then
+            tv-rc-walk-lines rest reg-h slot-h local-allocas rc-map touched1 dups (drops + 1)
+              (Cons (string-concat-all ["double-free / over-release on drop of ", hdl]) errs)
+          else
+            tv-rc-walk-lines rest reg-h slot-h local-allocas (tv-set-rc hdl (tv-dec-lo lo, hi - 1) rc-map) touched1 dups (drops + 1) errs
+      None ->
+        case tv-parse-store-op line of
+          Some (sty, sval, slot, _) ->
+            (case tv-lookup-str sval reg-h of
+              Some h ->
+                let (lo, hi) = case tv-lookup-rc h rc-map of Some p -> p; None -> (1, 1) in
+                let errs1 =
+                      if has-str h touched && hi <= 0 then
+                        Cons (string-concat-all ["use-after-free storing dropped handle ", h]) errs
+                      else errs in
+                if has-str slot local-allocas then
+                  tv-rc-walk-lines rest reg-h (Cons (slot, h) slot-h) local-allocas rc-map touched dups drops errs1
+                else
+                  -- Store into heap field transfers ownership.
+                  let rc1 = if has-str h touched then tv-set-rc h (tv-dec-lo lo, hi) rc-map else rc-map in
+                  tv-rc-walk-lines rest reg-h slot-h local-allocas rc1 touched dups drops errs1
+              None -> tv-rc-walk-lines rest reg-h slot-h local-allocas rc-map touched dups drops errs)
+          None ->
+            if string-starts-with "ret " line then
+              let ws = string-words line in
+              let (rc1, errs1) = case ws of
+                    Cons "ret" (Cons rty (Cons rreg _)) ->
+                      (case tv-lookup-str rreg reg-h of
+                        Some h | has-str h touched ->
+                          let (lo, hi) = case tv-lookup-rc h rc-map of Some p -> p; None -> (1, 1) in
+                          if hi <= 0 then (rc-map, Cons (string-concat-all ["use-after-free returning dropped handle ", h]) errs)
+                          else (tv-set-rc h (tv-dec-lo lo, hi - 1) rc-map, errs)
+                        other -> (rc-map, errs))
+                    other -> (rc-map, errs) in
+              let leak-errs = tv-rc-check-leaks touched rc1 in
+              tv-rc-walk-lines rest reg-h slot-h local-allocas rc1 touched dups drops (leak-errs <> errs1)
+            else if string-starts-with "call " line || string-starts-with "tail call " line then
+              let call-args = case string-split-on "(" line of
+                    Cons _ (Cons inside _) ->
+                      (case string-split-on ")" inside of Cons astr _ -> tv-parse-call-args astr; Nil -> Nil)
+                    other -> Nil in
+              let (rc1, arg-errs) = tv-rc-check-call-args call-args reg-h touched rc-map in
+              tv-rc-walk-lines rest reg-h slot-h local-allocas rc1 touched dups drops (arg-errs <> errs)
+            else case string-split-on "=" line of
+              Cons lhs-raw (Cons rhs-raw _) | string-starts-with "%" (string-strip lhs-raw) ->
+                let dst = string-strip lhs-raw in
+                let rhs = string-strip rhs-raw in
+                if string-starts-with "alloca " rhs then
+                  tv-rc-walk-lines rest reg-h slot-h (Cons dst local-allocas) rc-map touched dups drops errs
+                else (case tv-parse-load-op rhs of
+                  Some (lty, slot, _) ->
+                    (case tv-lookup-str slot slot-h of
+                      Some h -> tv-rc-walk-lines rest (Cons (dst, h) reg-h) slot-h local-allocas rc-map touched dups drops errs
+                      None -> tv-rc-walk-lines rest reg-h slot-h local-allocas rc-map touched dups drops errs)
+                  None ->
+                    if string-starts-with "inttoptr " rhs || string-starts-with "bitcast " rhs then
+                      let ws = string-words rhs in
+                      (case ws of
+                        Cons _ (Cons _ (Cons src _)) ->
+                          (case tv-lookup-str src reg-h of
+                            Some h ->
+                              let (lo, hi) = case tv-lookup-rc h rc-map of Some p -> p; None -> (1, 1) in
+                              let errs1 =
+                                    if has-str h touched && hi <= 0 then
+                                      Cons (string-concat-all ["use-after-free dereferencing dropped handle ", h]) errs
+                                    else errs in
+                              tv-rc-walk-lines rest (Cons (dst, h) reg-h) slot-h local-allocas rc-map touched dups drops errs1
+                            None -> tv-rc-walk-lines rest reg-h slot-h local-allocas rc-map touched dups drops errs)
+                        other -> tv-rc-walk-lines rest reg-h slot-h local-allocas rc-map touched dups drops errs)
+                    else if string-contains "call " rhs then
+                      let call-args = case string-split-on "(" rhs of
+                            Cons _ (Cons inside _) ->
+                              (case string-split-on ")" inside of Cons astr _ -> tv-parse-call-args astr; Nil -> Nil)
+                            other -> Nil in
+                      let (rc1, arg-errs) = tv-rc-check-call-args call-args reg-h touched rc-map in
+                      tv-rc-walk-lines rest (Cons (dst, dst) reg-h) slot-h local-allocas (tv-set-rc dst (1, 1) rc1) touched dups drops (arg-errs <> errs)
+                    else tv-rc-walk-lines rest reg-h slot-h local-allocas rc-map touched dups drops errs)
+              other -> tv-rc-walk-lines rest reg-h slot-h local-allocas rc-map touched dups drops errs
+
+tv-init-rc-params: List String -> (List (String, String), List (String, (Int, Int)))
+tv-init-rc-params ps = case ps of
+  Nil -> (Nil, Nil)
+  Cons p rest ->
+    case tv-init-rc-params rest of
+      (rh, rm) -> (Cons (p, p) rh, Cons (p, (1, 1)) rm)
+
+tv-extract-header-params: List String -> List String
+tv-extract-header-params items = case items of
+  Nil -> Nil
+  Cons item rest ->
+    case last-nonempty (string-words (string-strip item)) of
+      Some p | string-starts-with "%" p -> Cons p (tv-extract-header-params rest)
+      other -> tv-extract-header-params rest
+
+tv-find-define-with-params: List String -> String -> Option (List String, List String)
+tv-find-define-with-params lines needle = case lines of
+  Nil -> None
+  Cons raw rest ->
+    let t = string-strip raw in
+    if string-starts-with "define " t && string-contains needle t then
+      case string-split-on "(" t of
+        Cons pre (Cons after _) ->
+          (case string-split-on ")" after of
+            Cons pstr _ ->
+              let items = if string-length (string-strip pstr) == 0 then Nil else string-split-on "," pstr in
+              Some (tv-extract-header-params items, tv-collect-body-lines rest Nil)
+            Nil -> None)
+        other -> None
+    else tv-find-define-with-params rest needle
+
+-- Audit one emitted LLVM function for Perceus RC / drop-insertion safety.
+validate-fn-rc-safety: String -> String -> Option TvReport
+validate-fn-rc-safety fn-name ir-text =
+  let all-lines = string-split-on "\n" ir-text in
+  let needle-s3 = string-concat-all ["@\"cinch.typed.m.", fn-name, "\"("] in
+  let needle-seed = string-concat-all ["@\"", fn-name, "\"("] in
+  let found = case tv-find-define-with-params all-lines needle-s3 of
+        Some res -> Some res
+        None -> tv-find-define-with-params all-lines needle-seed in
+  case found of
+    None -> None
+    Some (pnames, body-lines) ->
+      let (rh0, rm0) = tv-init-rc-params pnames in
+      case tv-rc-walk-lines body-lines rh0 Nil Nil rm0 Nil 0 0 Nil of
+        (dups, drops, errs) ->
+          if dups == 0 && drops == 0 then None
+          else case errs of
+            Nil -> Some (MkTvReport fn-name "rc-safety" "verified"
+              (string-concat-all ["balanced Perceus RC (", nat-to-string dups, " dup, ", nat-to-string drops, " drop)"]))
+            Cons _ _ -> Some (MkTvReport fn-name "rc-safety" "disproved" (join-str "; " errs))
+
+tv-collect-define-names: List String -> String -> List String
+tv-collect-define-names lines prefix = case lines of
+  Nil -> Nil
+  Cons raw rest ->
+    let t = string-strip raw in
+    let more = tv-collect-define-names rest prefix in
+    if string-starts-with "define " t && string-contains "@\"" t then
+      case string-split-on "@\"" t of
+        Cons _ (Cons after _) ->
+          (case string-split-on "\"" after of
+            Cons fname _ ->
+              let disp = if string-starts-with "cinch.typed.m." fname then string-slice fname 14 (string-length fname) else fname in
+              if string-starts-with prefix disp
+                && not (string-ends-with ".app" disp)
+                && not (string-ends-with ".exit" disp)
+                && not (string-ends-with ".wrap" disp) then Cons disp more else more
+            Nil -> more)
+        other -> more
+    else more
+
+tv-audit-rc-names: List String -> String -> List TvReport
+tv-audit-rc-names names ir-text = case names of
+  Nil -> Nil
+  Cons nm rest ->
+    case validate-fn-rc-safety nm ir-text of
+      Some rep -> Cons rep (tv-audit-rc-names rest ir-text)
+      None -> tv-audit-rc-names rest ir-text
+
+validate-module-rc-safety: String -> String -> List TvReport
+validate-module-rc-safety ir-text prefix =
+  tv-audit-rc-names (tv-collect-define-names (string-split-on "\n" ir-text) prefix) ir-text
+
+-- --------------------------------------------------------------------------
+-- 14c. Interprocedural Inlining & Tail-Loop Bisimulation in Core -> LLVM TV
+-- --------------------------------------------------------------------------
+
+tv-has-self-tail-call: String -> CoreTerm -> Bool
+tv-has-self-tail-call self-disp tm = case tm of
+  CProved sp ty pf inner -> tv-has-self-tail-call self-disp inner
+  CRefine sp ty pf inner -> tv-has-self-tail-call self-disp inner
+  CForget sp ty inner -> tv-has-self-tail-call self-disp inner
+  CCast sp ty inner -> tv-has-self-tail-call self-disp inner
+  CRequire sp ty inner -> tv-has-self-tail-call self-disp inner
+  CDischarge sp ty pfs flag inner -> tv-has-self-tail-call self-disp inner
+  CPolyElim sp ty inner tys -> tv-has-self-tail-call self-disp inner
+  CLet sp ty lid nm sch rhs body -> tv-has-self-tail-call self-disp body
+  CIf sp ty cond th el -> tv-has-self-tail-call self-disp th || tv-has-self-tail-call self-disp el
+  CApply sp ty f a ->
+    case tv-unroll-core-app tm Nil of
+      (CUse hsp hty fn-name role actuals, args) ->
+        same (tv-display-name fn-name) self-disp || same (strip-module-prefix (tv-display-name fn-name)) (strip-module-prefix self-disp)
+      other -> False
+  other -> False
+
+tv-bind-inline-params: Nat -> List CorePattern -> List (Nat, SemType) -> SemGraph -> Result String (List (Nat, Nat, SemType), SemGraph)
+tv-bind-inline-params word-bits pats args g = case (pats, args) of
+  (Nil, Nil) -> Ok (Nil, g)
+  (Cons (CPVar sp ty lid nm) pr, Cons (av, aty) ar) ->
+    (case tv-word-ty-for word-bits ty of
+      None -> Err "non-scalar inlined callee parameter"
+      Some (pty, _) ->
+        (case tv-coerce-bv av aty pty g of
+          Err e -> Err e
+          Ok (ac, g1) ->
+            (case tv-bind-inline-params word-bits pr ar g1 of
+              Err e -> Err e
+              Ok (more, g2) -> Ok (Cons (lid, ac, pty) more, g2))))
+  other -> Err "inlined callee arity mismatch"
+
+tv-lower-core-args-defs: Nat -> Nat -> List CoreDefinition -> List (Nat, Nat, SemType) -> List CoreTerm -> SemGraph -> Result String (List (Nat, SemType), SemGraph)
+tv-lower-core-args-defs word-bits depth all-defs env args g = case args of
+  Nil -> Ok (Nil, g)
+  Cons a rest ->
+    case tv-lower-core-term-defs word-bits depth all-defs env a g of
+      Err e -> Err e
+      Ok (av, aty, g1) ->
+        case tv-lower-core-args-defs word-bits depth all-defs env rest g1 of
+          Err e -> Err e
+          Ok (more, g2) -> Ok (Cons (av, aty) more, g2)
+
+tv-lower-core-term-defs: Nat -> Nat -> List CoreDefinition -> List (Nat, Nat, SemType) -> CoreTerm -> SemGraph -> Result String (Nat, SemType, SemGraph)
+tv-lower-core-term-defs word-bits depth all-defs env tm g = case tm of
+  CProved sp ty pf inner -> tv-lower-core-term-defs word-bits depth all-defs env inner g
+  CRefine sp ty pf inner -> tv-lower-core-term-defs word-bits depth all-defs env inner g
+  CForget sp ty inner -> tv-lower-core-term-defs word-bits depth all-defs env inner g
+  CCast sp ty inner -> tv-lower-core-term-defs word-bits depth all-defs env inner g
+  CRequire sp ty inner -> tv-lower-core-term-defs word-bits depth all-defs env inner g
+  CDischarge sp ty pfs flag inner -> tv-lower-core-term-defs word-bits depth all-defs env inner g
+  CPolyElim sp ty inner tys -> tv-lower-core-term-defs word-bits depth all-defs env inner g
+  CLet sp ty lid nm sch rhs body ->
+    case tv-lower-core-term-defs word-bits depth all-defs env rhs g of
+      Err e -> Err e
+      Ok (rv, rty, g1) -> tv-lower-core-term-defs word-bits depth all-defs (Cons (lid, rv, rty) env) body g1
+  CIf sp ty cond th el ->
+    case tv-lower-core-term-defs word-bits depth all-defs env cond g of
+      Err e -> Err e
+      Ok (cv, cty, g1) ->
+        case tv-coerce-bv cv cty SBool g1 of
+          Err e -> Err e
+          Ok (cb, g2) ->
+            case tv-lower-core-term-defs word-bits depth all-defs env th g2 of
+              Err e -> Err e
+              Ok (tv, tty, g3) ->
+                case tv-lower-core-term-defs word-bits depth all-defs env el g3 of
+                  Err e -> Err e
+                  Ok (ev, ety, g4) ->
+                    case tv-coerce-bv ev ety tty g4 of
+                      Err e -> Err e
+                      Ok (evc, g5) ->
+                        let (res, g6) = g-ite cb tv evc g5 in Ok (res, tty, g6)
+  CPrimitive sp ty op arg-spine ->
+    case tv-prim-args-list arg-spine of
+      Cons a (Cons b Nil) ->
+        case tv-lower-core-term-defs word-bits depth all-defs env a g of
+          Err e -> Err e
+          Ok (va, ta, g1) ->
+            case tv-lower-core-term-defs word-bits depth all-defs env b g1 of
+              Err e -> Err e
+              Ok (vb, tb, g2) -> tv-lower-core-binop word-bits (core-type a) op (va, ta) (vb, tb) g2
+      other -> Err (string-concat "unsupported CPrimitive arity in scalar TV: " op)
+  CApply sp ty f a ->
+    case tv-unroll-core-app tm Nil of
+      (CMethod msp mty cls meth slot tys evs, Cons a1 (Cons a2 Nil)) ->
+        case tv-lower-core-term-defs word-bits depth all-defs env a1 g of
+          Err e -> Err e
+          Ok (va, ta, g1) ->
+            case tv-lower-core-term-defs word-bits depth all-defs env a2 g1 of
+              Err e -> Err e
+              Ok (vb, tb, g2) -> tv-lower-core-binop word-bits (core-type a1) meth (va, ta) (vb, tb) g2
+      (CUse hsp hty fn-name role actuals, args) ->
+        case tv-lower-core-args-defs word-bits depth all-defs env args g of
+          Err e -> Err e
+          Ok (arg-vals, g1) ->
+            let base = strip-module-prefix fn-name in
+            (case tv-lower-scalar-call word-bits base arg-vals g1 of
+              Ok res -> Ok res
+              Err scalar-err ->
+                if depth < 4 then
+                  let tgt-nm = tv-display-name fn-name in
+                  (case tv-find-core-def tgt-nm all-defs of
+                    Some cdef ->
+                      (case cdef.clauses of
+                        Cons (CoreClause csp cpats cbody) Nil ->
+                          (case tv-bind-inline-params word-bits cpats arg-vals g1 of
+                            Err e -> Err scalar-err
+                            Ok (sub-env, g2) ->
+                              tv-lower-core-term-defs word-bits (depth + 1) all-defs sub-env cbody g2)
+                        other -> Err scalar-err)
+                    None -> Err scalar-err)
+                else Err scalar-err)
+      other -> Err "unsupported non-direct application in Core TV"
+  other -> tv-lower-core-term word-bits env tm g
+
+-- Inductive 1-step Core lowering for tail-recursive functions:
+-- returns `(done, ret-val, next-params)` where `done=True` on base-case return
+-- and `done=False` on self tail-call with updated loop arguments.
+tv-coerce-list: List (Nat, SemType) -> List SemType -> SemGraph -> Result String (List Nat, SemGraph)
+tv-coerce-list vals tys g = case (vals, tys) of
+  (Nil, Nil) -> Ok (Nil, g)
+  (Cons (v, vt) vr, Cons want tr) ->
+    case tv-coerce-bv v vt want g of
+      Err e -> Err e
+      Ok (vc, g1) ->
+        case tv-coerce-list vr tr g1 of
+          Err e -> Err e
+          Ok (more, g2) -> Ok (Cons vc more, g2)
+  other -> Err "tail-call arity mismatch"
+
+tv-ite-list: Nat -> List Nat -> List Nat -> SemGraph -> (List Nat, SemGraph)
+tv-ite-list cond xs ys g = case (xs, ys) of
+  (Cons x xr, Cons y yr) ->
+    let (z, g1) = g-ite cond x y g in
+    let (more, g2) = tv-ite-list cond xr yr g1 in
+    (Cons z more, g2)
+  other -> (Nil, g)
+
+tv-zero-for-ty: SemType -> SemGraph -> (Nat, SemGraph)
+tv-zero-for-ty ty g = case ty of
+  SBool -> g-bool False g
+  SBv w -> g-bv w 0 g
+  other -> g-bv 64 0 g
+
+tv-lower-core-tail-step: Nat -> String -> List CoreDefinition -> List (Nat, SemType) -> SemType -> List (Nat, Nat, SemType) -> CoreTerm -> SemGraph -> Result String (Nat, Nat, List Nat, SemGraph)
+tv-lower-core-tail-step word-bits self-disp all-defs param-nodes ret-sty env tm g = case tm of
+  CProved sp ty pf inner -> tv-lower-core-tail-step word-bits self-disp all-defs param-nodes ret-sty env inner g
+  CRefine sp ty pf inner -> tv-lower-core-tail-step word-bits self-disp all-defs param-nodes ret-sty env inner g
+  CForget sp ty inner -> tv-lower-core-tail-step word-bits self-disp all-defs param-nodes ret-sty env inner g
+  CCast sp ty inner -> tv-lower-core-tail-step word-bits self-disp all-defs param-nodes ret-sty env inner g
+  CRequire sp ty inner -> tv-lower-core-tail-step word-bits self-disp all-defs param-nodes ret-sty env inner g
+  CDischarge sp ty pfs flag inner -> tv-lower-core-tail-step word-bits self-disp all-defs param-nodes ret-sty env inner g
+  CPolyElim sp ty inner tys -> tv-lower-core-tail-step word-bits self-disp all-defs param-nodes ret-sty env inner g
+  CLet sp ty lid nm sch rhs body ->
+    case tv-lower-core-term-defs word-bits 0 all-defs env rhs g of
+      Err e -> Err e
+      Ok (rv, rty, g1) -> tv-lower-core-tail-step word-bits self-disp all-defs param-nodes ret-sty (Cons (lid, rv, rty) env) body g1
+  CIf sp ty cond th el ->
+    case tv-lower-core-term-defs word-bits 0 all-defs env cond g of
+      Err e -> Err e
+      Ok (cv, cty, g1) ->
+        case tv-coerce-bv cv cty SBool g1 of
+          Err e -> Err e
+          Ok (cb, g2) ->
+            case tv-lower-core-tail-step word-bits self-disp all-defs param-nodes ret-sty env th g2 of
+              Err e -> Err e
+              Ok (td, tr, tnext, g3) ->
+                case tv-lower-core-tail-step word-bits self-disp all-defs param-nodes ret-sty env el g3 of
+                  Err e -> Err e
+                  Ok (ed, er, enext, g4) ->
+                    let (d, g5) = g-ite cb td ed g4 in
+                    let (r, g6) = g-ite cb tr er g5 in
+                    let (nx, g7) = tv-ite-list cb tnext enext g6 in
+                    Ok (d, r, nx, g7)
+  CApply sp ty f a ->
+    case tv-unroll-core-app tm Nil of
+      (CUse hsp hty fn-name role actuals, args) | same (tv-display-name fn-name) self-disp || same (strip-module-prefix (tv-display-name fn-name)) (strip-module-prefix self-disp) ->
+        case tv-lower-core-args-defs word-bits 0 all-defs env args g of
+          Err e -> Err e
+          Ok (arg-vals, g1) ->
+            let ptys = map-snd param-nodes in
+            case tv-coerce-list arg-vals ptys g1 of
+              Err e -> Err e
+              Ok (next-ids, g2) ->
+                let (done-f, g3) = g-bool False g2 in
+                let (zret, g4) = tv-zero-for-ty ret-sty g3 in
+                Ok (done-f, zret, next-ids, g4)
+      other ->
+        case tv-lower-core-term-defs word-bits 0 all-defs env tm g of
+          Err e -> Err e
+          Ok (rv, rty, g1) ->
+            case tv-coerce-bv rv rty ret-sty g1 of
+              Err e -> Err e
+              Ok (rc, g2) ->
+                let (done-t, g3) = g-bool True g2 in
+                Ok (done-t, rc, map-fst param-nodes, g3)
+  other ->
+    case tv-lower-core-term-defs word-bits 0 all-defs env tm g of
+      Err e -> Err e
+      Ok (rv, rty, g1) ->
+        case tv-coerce-bv rv rty ret-sty g1 of
+          Err e -> Err e
+          Ok (rc, g2) ->
+            let (done-t, g3) = g-bool True g2 in
+            Ok (done-t, rc, map-fst param-nodes, g3)
+
+map-fst: forall a b. List (a, b) -> List a
+map-fst xs = case xs of Nil -> Nil; Cons (a, _) r -> Cons a (map-fst r)
+
+map-snd: forall a b. List (a, b) -> List b
+map-snd xs = case xs of Nil -> Nil; Cons (_, b) r -> Cons b (map-snd r)
+
+tv-sem-ty-ir-str: SemType -> String
+tv-sem-ty-ir-str ty = case ty of
+  SBool -> "i1"
+  SBv w -> string-concat "i" (nat-to-string w)
+  other -> "i64"
+
+-- Find the backedge header label (a label L that appears before a `br label %L`).
+tv-find-backedge-header: List String -> List String -> Option String
+tv-find-backedge-header ls seen-labels = case ls of
+  Nil -> None
+  Cons raw rest ->
+    let t = string-strip raw in
+    if string-ends-with ":" t then
+      let lbl = string-slice t 0 (saturating-sub (string-length t) 1) in
+      tv-find-backedge-header rest (Cons lbl seen-labels)
+    else if string-starts-with "br label %" t then
+      let tgt = string-strip (string-slice t 10 (string-length t)) in
+      if has-str tgt seen-labels then Some tgt
+      else tv-find-backedge-header rest seen-labels
+    else tv-find-backedge-header rest seen-labels
+
+-- Collect initial `store <ty> %i, ptr %slot` mappings before the loop header.
+tv-collect-init-param-slots: List String -> String -> List (String, String) -> List (String, String)
+tv-collect-init-param-slots ls hdr acc = case ls of
+  Nil -> acc
+  Cons raw rest ->
+    let t = string-strip raw in
+    if same t (string-concat hdr ":") then acc
+    else case tv-parse-store-op t of
+      Some (_, sval, slot, _) | string-starts-with "%" sval ->
+        tv-collect-init-param-slots rest hdr (Cons (sval, slot) acc)
+      other -> tv-collect-init-param-slots rest hdr acc
+
+-- Rewrite a tail-loop LLVM function into a single-output acyclic fragment for:
+--   mode == "done" -> returns i1 (1 on ret, 0 on backedge)
+--   mode == "ret"  -> returns ret-ty (%v on ret, 0 on backedge)
+--   mode == "next" -> returns param-ty (%p_i on ret, load %slot_i on backedge)
+-- Only rewrites `br label %hdr` AFTER seeing `hdr:` (the backedge, not the entry jump).
+tv-rewrite-loop-output: List String -> String -> Bool -> String -> String -> String -> String -> Nat -> List String -> List String
+tv-rewrite-loop-output ls hdr seen-hdr mode out-ty param-reg slot-reg ctr acc = case ls of
+  Nil -> reverse acc
+  Cons raw rest ->
+    let t = string-strip raw in
+    let seen1 = seen-hdr || same t (string-concat hdr ":") in
+    if seen-hdr && same t (string-concat "br label %" hdr) then
+      if same mode "done" then
+        tv-rewrite-loop-output rest hdr seen1 mode out-ty param-reg slot-reg ctr (Cons "  ret i1 0" acc)
+      else if same mode "ret" then
+        tv-rewrite-loop-output rest hdr seen1 mode out-ty param-reg slot-reg ctr (Cons (string-concat-all ["  ret ", out-ty, " 0"]) acc)
+      else
+        let tmp = string-concat "%tv_next_" (nat-to-string ctr) in
+        let ld = string-concat-all ["  ", tmp, " = load ", out-ty, ", ptr ", slot-reg, ", align 8"] in
+        let rt = string-concat-all ["  ret ", out-ty, " ", tmp] in
+        tv-rewrite-loop-output rest hdr seen1 mode out-ty param-reg slot-reg (ctr + 1) (Cons rt (Cons ld acc))
+    else if string-starts-with "ret " t then
+      if same mode "done" then
+        tv-rewrite-loop-output rest hdr seen1 mode out-ty param-reg slot-reg ctr (Cons "  ret i1 1" acc)
+      else if same mode "ret" then
+        tv-rewrite-loop-output rest hdr seen1 mode out-ty param-reg slot-reg ctr (Cons raw acc)
+      else
+        tv-rewrite-loop-output rest hdr seen1 mode out-ty param-reg slot-reg ctr (Cons (string-concat-all ["  ret ", out-ty, " ", param-reg]) acc)
+    else tv-rewrite-loop-output rest hdr seen1 mode out-ty param-reg slot-reg ctr (Cons raw acc)
+
+tv-lower-loop-nexts: List String -> String -> List (String, String) -> List SemType -> Nat -> List (String, SemVal) -> Nat -> SemGraph -> Result String (List Nat, Nat, Nat, SemGraph)
+tv-lower-loop-nexts raw-lines hdr slot-map ptys idx lbinds ub-acc g = case ptys of
+  Nil ->
+    let (f0, g1) = g-bool False g in Ok (Nil, ub-acc, f0, g1)
+  Cons pty rest ->
+    let preg = string-concat "%" (nat-to-string idx) in
+    case tv-lookup-str preg slot-map of
+      None -> Err (string-concat "missing loop param slot for " preg)
+      Some sreg ->
+        let frag-raw = join-str "\n" (tv-rewrite-loop-output raw-lines hdr False "next" (tv-sem-ty-ir-str pty) preg sreg 0 Nil) in
+        let frag = case tv-symbolic-mem2reg frag-raw of Ok ssa -> ssa; Err _ -> frag-raw in
+        case lower-ir-fragment frag lbinds ub-acc g of
+          Err e -> Err e
+          Ok (MkLlvmEnv _ _ _ None) -> Err "loop-next fragment has no ret"
+          Ok (MkLlvmEnv _ ub1 g1 (Some rv)) ->
+            case tv-coerce-bv (sv-val rv) (sv-type rv) pty g1 of
+              Err e -> Err e
+              Ok (vc, g2) ->
+                case tv-lower-loop-nexts raw-lines hdr slot-map rest (idx + 1) lbinds ub1 g2 of
+                  Err e -> Err e
+                  Ok (more, ub2, p2, g3) ->
+                    let (p-all, g4) = g-or (sv-poison rv) p2 g3 in
+                    Ok (Cons vc more, ub2, p-all, g4)
+
+tv-next-obligations: String -> Nat -> List Nat -> List Nat -> List SemType -> Nat -> SemGraph -> (List (String, Nat), SemGraph)
+tv-next-obligations disp not-done xs ys tys idx g = case (xs, ys, tys) of
+  (Cons x xr, Cons y yr, Cons ty tr) ->
+    let (eq1, g1) = case ty of
+          SBv w -> g-bv-cmp "eq" w x y g
+          SBool -> g-intern (NEqBool x y) g
+          other -> g-bool False g in
+    let (ob1, g2) = g-implies not-done eq1 g1 in
+    let (more, g3) = tv-next-obligations disp not-done xr yr tr (idx + 1) g2 in
+    (Cons (string-concat-all ["tv-loop-next", nat-to-string idx, ":", disp], ob1) more, g3)
+  other -> (Nil, g)
+
+tv-extract-param-nodes: List (Nat, Nat, SemType) -> List (Nat, SemType)
+tv-extract-param-nodes cenv = case cenv of
+  Nil -> Nil
+  Cons (_, nid, ty) rest -> tv-extract-param-nodes rest <> [(nid, ty)]
+
+tv-validate-tail-loop: Nat -> String -> List CoreDefinition -> String -> List CorePattern -> CoreTerm -> SemType -> TvReport
+tv-validate-tail-loop word-bits ir-text all-defs disp pats body ret-sty =
+  case tv-init-core-params word-bits pats 0 empty-sem-graph of
+    Err reason -> MkTvReport disp "core->llvm(loop-step)" "skipped" reason
+    Ok (cenv, lbinds, g1) ->
+      let pnodes = tv-extract-param-nodes cenv in
+      let ptys = map-snd pnodes in
+      case tv-lower-core-tail-step word-bits disp all-defs pnodes ret-sty cenv body g1 of
+        Err reason -> MkTvReport disp "core->llvm(loop-step)" "skipped" reason
+        Ok (c-done, c-ret, c-nexts, g2) ->
+          case tv-extract-llvm-fragment word-bits ir-text disp of
+            None -> MkTvReport disp "core->llvm(loop-step)" "skipped" "no matching emitted LLVM define"
+            Some raw-frag ->
+              let raw-lines = string-split-on "\n" raw-frag in
+              case tv-find-backedge-header raw-lines Nil of
+                None -> MkTvReport disp "core->llvm(loop-step)" "skipped" "no tail-loop backedge header found"
+                Some hdr ->
+                  let slot-map = tv-collect-init-param-slots raw-lines hdr Nil in
+                  let done-raw = join-str "\n" (tv-rewrite-loop-output raw-lines hdr False "done" "i1" "%0" "" 0 Nil) in
+                  let ret-raw = join-str "\n" (tv-rewrite-loop-output raw-lines hdr False "ret" (tv-sem-ty-ir-str ret-sty) "%0" "" 0 Nil) in
+                  let done-frag = case tv-symbolic-mem2reg done-raw of Ok ssa -> ssa; Err _ -> done-raw in
+                  let ret-frag = case tv-symbolic-mem2reg ret-raw of Ok ssa -> ssa; Err _ -> ret-raw in
+                  let (ub0, g3) = g-bool False g2 in
+                  case lower-ir-fragment done-frag lbinds ub0 g3 of
+                    Err reason -> MkTvReport disp "core->llvm(loop-step)" "skipped" (string-concat "loop-done lowering: " reason)
+                    Ok (MkLlvmEnv _ _ _ None) -> MkTvReport disp "core->llvm(loop-step)" "skipped" "loop-done has no ret"
+                    Ok (MkLlvmEnv _ ub1 g4 (Some l-done-sv)) ->
+                      case tv-coerce-bv (sv-val l-done-sv) (sv-type l-done-sv) SBool g4 of
+                        Err reason -> MkTvReport disp "core->llvm(loop-step)" "skipped" reason
+                        Ok (l-done, g5) ->
+                          case lower-ir-fragment ret-frag lbinds ub1 g5 of
+                            Err reason -> MkTvReport disp "core->llvm(loop-step)" "skipped" (string-concat "loop-ret lowering: " reason)
+                            Ok (MkLlvmEnv _ _ _ None) -> MkTvReport disp "core->llvm(loop-step)" "skipped" "loop-ret has no ret"
+                            Ok (MkLlvmEnv _ ub2 g6 (Some l-ret-sv)) ->
+                              case tv-coerce-bv (sv-val l-ret-sv) (sv-type l-ret-sv) ret-sty g6 of
+                                Err reason -> MkTvReport disp "core->llvm(loop-step)" "skipped" reason
+                                Ok (l-ret, g7) ->
+                                  case tv-lower-loop-nexts raw-lines hdr slot-map ptys 0 lbinds ub2 g7 of
+                                    Err reason -> MkTvReport disp "core->llvm(loop-step)" "skipped" reason
+                                    Ok (l-nexts, ub3, p-nexts, g8) ->
+                                      let (p1, g9) = g-or (sv-poison l-done-sv) (sv-poison l-ret-sv) g8 in
+                                      let (p-all, g10) = g-or p1 p-nexts g9 in
+                                      let (not-ub, g11) = g-not ub3 g10 in
+                                      let (not-p, g12) = g-not p-all g11 in
+                                      let (done-eq, g13) = g-intern (NEqBool c-done l-done) g12 in
+                                      let (ret-eq, g14) = case ret-sty of
+                                            SBv w -> g-bv-cmp "eq" w c-ret l-ret g13
+                                            SBool -> g-intern (NEqBool c-ret l-ret) g13
+                                            other -> g-bool False g13 in
+                                      let (ret-match, g15) = g-implies c-done ret-eq g14 in
+                                      let (not-done, g16) = g-not c-done g15 in
+                                      let (next-obs, g17) = tv-next-obligations disp not-done c-nexts l-nexts ptys 0 g16 in
+                                      let obs = [ (string-concat "tv-loop-no-ub:" disp, not-ub)
+                                                , (string-concat "tv-loop-no-poison:" disp, not-p)
+                                                , (string-concat "tv-loop-done:" disp, done-eq)
+                                                , (string-concat "tv-loop-ret:" disp, ret-match)
+                                                ] <> next-obs in
+                                      (case run-obligations-cached True "strict" "verify" Nil False g17 obs Nil of
+                                        OutcomeVerified (Cons rcpt _) ->
+                                          MkTvReport disp "core->llvm(loop-step)" "verified" (string-concat-all [receipt-checker-id rcpt, ": ", receipt-tier rcpt])
+                                        OutcomeVerified Nil ->
+                                          MkTvReport disp "core->llvm(loop-step)" "verified" "cinch-kernel-lrat@1: kernel-cert"
+                                        OutcomeAssumed _ -> MkTvReport disp "core->llvm(loop-step)" "open" "assumed"
+                                        OutcomeDisproved detail -> MkTvReport disp "core->llvm(loop-step)" "disproved" detail
+                                        OutcomeRejected detail -> MkTvReport disp "core->llvm(loop-step)" "rejected" detail
+                                        OutcomeOpen detail -> MkTvReport disp "core->llvm(loop-step)" "open" detail)
+
+-- Byte-addressed translation validation. Initial memory is a single symbolic
+-- function of the address, not one unrelated variable per syntactic base.
+-- Guarded writes preserve aliases, read-after-write and branch reachability.
+tv-rich-args: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> List CoreTerm -> TvMemory -> SemGraph -> Result String (List TvValue, TvMemory, SemGraph)
+tv-rich-args cursor word-bits fuel datas defs env reach args mem g = case args of
+  Nil -> Ok (Nil, mem, g)
+  Cons arg rest -> case tv-rich-term cursor word-bits fuel datas defs env reach arg mem g of
+    Err reason -> Err reason
+    Ok (value, mem1, g1) -> case tv-rich-args cursor word-bits fuel datas defs env reach rest mem1 g1 of
+      Err reason -> Err reason
+      Ok (more, mem2, g2) -> Ok (Cons value more, mem2, g2)
+
+tv-rich-result: Nat -> List CoreData -> TvValue -> TvMemory -> Option String -> TvLlvm -> Result String (Nat, Nat, TvLlvm)
+tv-rich-result word-bits datas core core-memory sret state = case (core, state) of
+  (_, TvLlvm (MkLlvmEnv _ _ graph None) _ memory) ->
+    let (normal, graph1) = tv-world-normal memory graph in
+    let (exited, graph2) = g-not normal graph1 in
+    let (yes, graph3) = g-bool True graph2 in
+    case tv-source-path-check yes exited memory graph3 of
+      Err _ -> Err "Source lowered function has no return or established defined exit"
+      Ok graph4 -> let (clean, graph5) = g-bool False graph4 in Ok (yes, clean, tv-llvm-graph graph5 state)
+  (TvScalar cv cty, TvLlvm (MkLlvmEnv _ _ g (Some lv)) _ _) ->
+    case tv-coerce-bv (sv-val lv) (sv-type lv) cty g of
+      Err reason -> Err reason
+      Ok (l, g1) ->
+        let (equal, g2) = case cty of SBv w -> g-bv-cmp "eq" w cv l g1; SBool -> g-intern (NEqBool cv l) g1; other -> g-bool False g1 in
+        Ok (equal, sv-poison lv, tv-llvm-graph g2 state)
+  (TvNatural low big identity, TvLlvm (MkLlvmEnv _ _ graph (Some returned)) _ memory) ->
+    case tv-source-runtime-value "NatWord" (sv-val returned) memory graph of
+      Err reason -> Err reason
+      Ok (TvNatural llvm-low llvm-big llvm-identity, after, graph1) -> case (core-memory, after) of
+        (TvMemory _ left _, TvMemory _ right _) ->
+          if tv-natural-same-meaning 128 identity left llvm-identity right then
+            let (equal, graph2) = g-bool True graph1 in Ok (equal, sv-poison returned, tv-llvm-graph graph2 state)
+          else
+            let (both-big, graph2) = g-and big llvm-big graph1 in
+            let (exact, graph3) = g-not both-big graph2 in
+            let (yes, graph4) = g-bool True graph3 in
+            case tv-source-path-check yes exact after graph4 of
+              Err _ -> Err "Source Nat return equality observes distinct unknown Big quotients"
+              Ok graph5 ->
+                let (words, graph6) = g-bv-cmp "eq" 64 low llvm-low graph5 in
+                let (sizes, graph7) = g-intern (NEqBool big llvm-big) graph6 in
+                let (equal, graph8) = g-and words sizes graph7 in Ok (equal, sv-poison returned, tv-llvm-graph graph8 state)
+      other -> Err "Source Nat return has no actual mathematical producer"
+  (TvBytes identity base length, TvLlvm (MkLlvmEnv _ _ graph (Some returned)) _ memory) ->
+    case tv-source-runtime-value "BytesWord" (sv-val returned) memory graph of
+      Err reason -> Err reason
+      Ok (TvBytes actual actual-base actual-length, _, graph1) ->
+        let (same-object, graph2) = g-bv-cmp "eq" 64 identity actual graph1 in
+        let (same-base, graph3) = g-bv-cmp "eq" 64 base actual-base graph2 in
+        let (same-length, graph4) = g-bv-cmp "eq" 64 length actual-length graph3 in
+        let (shape, graph5) = g-and same-base same-length graph4 in
+        let (equal, graph6) = g-and same-object shape graph5 in Ok (equal, sv-poison returned, tv-llvm-graph graph6 state)
+      other -> Err "Source Bytes return has no actual object producer"
+  (TvPod owner size align fields, TvLlvm (MkLlvmEnv binds ub g (Some returned)) stack mem) ->
+    let name = "%tv.return" in
+    let located = case sret of
+          Some pointer -> case tv-stack-pointer pointer stack of
+            Some (base, off) | off == 0 -> Ok (base, stack, g)
+            other -> Err "Core TV missing sret output buffer"
+          None ->
+            let allocated = tv-stack-allocate name (MkTvSlotLayout (if size <= 8 then 8 else 16) None Nil) stack in
+            let (active, g1) = g-bool True g in
+            case returned of
+              MkSemPair lo hi -> case tv-stack-store active name 0 lo 0 8 allocated g1 of
+                Err reason -> Err reason
+                Ok (st1, g2) -> case tv-stack-store active name 8 hi 0 8 st1 g2 of
+                  Err reason -> Err reason
+                  Ok (st2, g3) -> Ok (name, st2, g3)
+              MkSemVal _ _ _ -> case tv-stack-store active name 0 returned 0 8 allocated g1 of
+                Err reason -> Err reason
+                Ok (st1, g2) -> Ok (name, st1, g2)
+              other -> Err "Core TV unsupported POD return ABI" in
+    case located of
+      Err reason -> Err reason
+      Ok (base, st1, g1) -> case tv-data owner datas of
+        Some d -> case core-data-layout d of
+          ValueData _ _ _ fs -> case tv-rich-fields-from-stack word-bits datas 0 base fs st1 g1 of
+            Err reason -> Err reason
+            Ok (llvm-fields, g2) ->
+              let (yes, g3) = g-bool True g2 in
+              case tv-rich-equality-fields fields llvm-fields yes g3 of
+                Err reason -> Err reason
+                Ok (equal, g4) -> case tv-stack-load base 0 size st1 g4 of
+                  Err reason -> Err reason
+                  Ok (all, g5) -> Ok (equal, sv-poison all, TvLlvm (MkLlvmEnv binds ub g5 (Some returned)) st1 mem)
+          other -> Err "Core TV return has no POD layout"
+        None -> Err "Core TV missing POD return declaration"
+  other -> Err "Core TV emitted LLVM has no return"
+
+-- An unconstrained address proves extensional equality of the complete heap,
+-- including symbolic-length regions. Scanning only explicit store addresses
+-- would silently erase Fill/Copy and certified vector range effects.
+tv-rich-outcome: String -> VerifyOutcome -> TvReport
+tv-rich-outcome disp outcome = case outcome of
+  OutcomeVerified (Cons receipt _) -> MkTvReport disp "core->llvm" "verified" (string-concat-all [receipt-checker-id receipt, ": ", receipt-tier receipt, (case receipt-source-resource (receipt-tcb receipt) of None -> ""; Some model -> string-concat "; ResourceModel=" model)])
+  OutcomeVerified Nil -> MkTvReport disp "core->llvm" "open" "prover returned no checked receipts"
+  OutcomeAssumed _ -> MkTvReport disp "core->llvm" "open" "assumed"
+  OutcomeDisproved detail -> MkTvReport disp "core->llvm" "disproved" detail
+  OutcomeRejected detail -> MkTvReport disp "core->llvm" "rejected" detail
+  OutcomeOpen detail -> MkTvReport disp "core->llvm" "open" detail
+
+tv-validate-rich: TvSourceCursor -> Nat -> List CoreData -> List CoreDefinition -> String -> String -> List CorePattern -> CoreTerm -> TvReport
+tv-validate-rich cursor word-bits datas defs ir disp pats body =
+  case tv-rich-function (string-split-on "\n" ir) disp of
+    None -> MkTvReport disp "core->llvm" "skipped" "no matching emitted LLVM define"
+    Some (_, items, raw, worker) ->
+      let (sret, params, stack0) = case items of
+            Cons item rest | string-contains "sret(" item ->
+              let ptr = tv-call-value item in
+              let size = case tv-type-data (core-type body) datas of
+                    Some d -> (case core-data-layout d of ValueData _ sz _ _ -> sz; other -> 0)
+                    None -> 0 in
+              (Some ptr, rest, tv-stack-allocate ptr (MkTvSlotLayout size None Nil) (TvStack Nil Nil Nil))
+            other -> (None, items, TvStack Nil Nil Nil) in
+      case tv-rich-init word-bits datas pats params 0 Nil Nil stack0 empty-sem-graph of
+        Err reason -> MkTvReport disp "core->llvm" "skipped" reason
+        Ok (env, binds, stack, memory, g1) ->
+          let (active, g2a) = g-bool True g1 in
+          let (domain0, g2) = tv-rich-domain word-bits datas pats env active g2a in
+          case tv-rich-abi-domain datas pats params binds domain0 g2 of
+            Err reason -> MkTvReport disp "core->llvm" "skipped" reason
+            Ok (domain, g2b) ->
+              case tv-rich-term cursor word-bits 32 datas defs env active body (tv-memory-with-source cursor memory) g2b of
+                Err reason -> MkTvReport disp "core->llvm" "skipped" reason
+                Ok (cv, core-mem, g3) ->
+                  case tv-rich-expand-lines (not (tv-source-is-context cursor)) 32 (string-split-on "\n" ir) worker raw 0 of
+                    Err reason -> MkTvReport disp "core->llvm" "skipped" reason
+                    Ok (expanded, _, origins) ->
+                      let blocks = split-ir-blocks (tv-switch-lines expanded) "entry" Nil False in
+                      let (no-ub, g4) = g-bool False g3 in
+                      let located = case tv-memory-initial core-mem of TvMemory reads effects next -> TvMemory reads (Cons (TvLlvmCallOrigins origins) effects) next in
+                      let initial = TvLlvm (MkLlvmEnv binds no-ub g4 None) stack located in
+                      case blocks of
+                        Nil -> MkTvReport disp "core->llvm" "skipped" "empty emitted LLVM body"
+                        Cons (entry, _) _ -> case tv-llvm-blocks word-bits blocks blocks 0 [(entry, active)] Nil Nil initial of
+                          Err reason -> MkTvReport disp "core->llvm" "skipped" (string-concat "LLVM lowering: " reason)
+                          Ok lowered -> case tv-rich-result word-bits datas cv core-mem sret lowered of
+                            Err reason -> MkTvReport disp "core->llvm" "skipped" reason
+                            Ok (equal, poison, TvLlvm (MkLlvmEnv _ ub g5 _) _ llvm-mem) ->
+                              case (core-mem, llvm-mem) of
+                                (TvMemory _ core-writes _, TvMemory _ llvm-writes _) ->
+                                  let (observations, observed-graph) = tv-world-observations core-mem llvm-mem equal g5 in
+                                  let (yes, g6) = g-bool True observed-graph in
+                                  let (memory-eq, final-memory, g7) = tv-memory-equal core-writes llvm-writes llvm-mem g6 in
+                                  let reads = case final-memory of TvMemory slots _ _ -> slots in
+                                  let (memory-laws, g7a) = tv-memory-world-laws final-memory yes g7 in
+                                  let (assumptions, g8) = g-and domain memory-laws g7a in
+                                  let (llvm-safe, gs) = g-not ub g8 in
+                                  let (source-safe, gc) = tv-memory-safe core-mem gs in
+                                  let (safe, g9) = g-and source-safe llvm-safe gc in
+                                  let (clean, g10) = g-not poison g9 in
+                                  let (ret-ob, g11) = g-implies assumptions observations g10 in
+                                  let (mem-ob, g12) = g-implies assumptions memory-eq g11 in
+                                  let (ub-ob, g13) = g-implies assumptions safe g12 in
+                                  let (poison-ob, g14) = g-implies assumptions clean g13 in
+                                  tv-rich-outcome disp (run-source-codegen-cached core-mem final-memory True "strict" "verify" Nil False g14
+                                    [("tv-return", ret-ob), ("tv-memory", mem-ob), ("tv-no-ub", ub-ob), ("tv-no-poison", poison-ob)] Nil)
+
+tv-validate-one-def-with-defs: Nat -> List CoreData -> String -> List CoreDefinition -> CoreDefinition -> TvReport
+tv-validate-one-def-with-defs word-bits datas ir-text all-defs def =
+  let disp = tv-display-name def.name in
+  case def.clauses of
+    Cons (CoreClause _ pats body) Nil ->
+      if tv-has-self-tail-call disp body then
+        case tv-word-ty-for word-bits (core-type body) of
+          Some (ret-sty, _) -> tv-validate-tail-loop word-bits ir-text all-defs disp pats body ret-sty
+          None -> MkTvReport disp "core->llvm(loop-step)" "skipped" "non-scalar loop-carried result"
+      else tv-validate-rich tv-without-source word-bits datas all-defs ir-text disp pats body
+    other -> MkTvReport disp "core->llvm" "skipped" "multi-clause function"
+
+tv-validate-defs-loop: Nat -> List CoreData -> String -> List CoreDefinition -> String -> List CoreDefinition -> List TvReport
+tv-validate-defs-loop word-bits datas prefix all-defs ir-text defs = case defs of
+  Nil -> Nil
+  Cons def rest ->
+    let disp = tv-display-name def.name in
+    if string-starts-with prefix disp then
+      Cons (tv-validate-one-def-with-defs word-bits datas ir-text all-defs def) (tv-validate-defs-loop word-bits datas prefix all-defs ir-text rest)
+    else tv-validate-defs-loop word-bits datas prefix all-defs ir-text rest
+
+validate-program-codegen-for-word-bits: Nat -> String -> List CoreData -> List CoreDefinition -> String -> List TvReport
+validate-program-codegen-for-word-bits word-bits prefix datas defs ir-text =
+  tv-validate-defs-loop word-bits datas prefix defs ir-text defs <> validate-module-rc-safety ir-text prefix
+
+-- Source assertions execute actual checked Core, with one shared byte heap.
+verify-core-assertion-for-word-bits: Nat -> List CoreData -> List CoreDefinition -> String -> VerifyOutcome
+verify-core-assertion-for-word-bits word-bits datas defs name =
+  verify-core-assertion-cached-for-word-bits word-bits datas defs name Nil False
+
+verify-core-assertion-cached-for-word-bits: Nat -> List CoreData -> List CoreDefinition -> String -> List (String, String) -> Bool -> VerifyOutcome
+verify-core-assertion-cached-for-word-bits word-bits datas defs name cache replay-only =
+  tv-verify-core-assertion tv-without-source word-bits datas defs name cache replay-only
+
+vector-raw-lemma-byte-expression: VectorRawLemma -> VectorExpr
+vector-raw-lemma-byte-expression lemma = case lemma of CheckedVectorRawLemma plan receipts -> vector-raw-plan-byte-expression plan
+

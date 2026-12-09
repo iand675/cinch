@@ -1,149 +1,148 @@
-module Main where
-  import Cinch.Type.Syntax (KFun, KType, Quant, UApp, UBound, UCon, UFun, UIndex, URigid, UType, value-kind)
-  import Cinch.Type (MkScheme, Requirement, Scheme, mono, qualified)
-  import Cinch.Index
-  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CCase, CEArgument, CEArgumentsEnd, CEGiven, CEInstance, CInt, CLocal, CMethod, CPConstructor, CPDone, CPVar, CQualifiedUse, CUse, CWith, CoreGiven, CorePattern, CoreTerm)
-  import Cinch.Core.Ops (CoreClause, CoreDefinition)
-  import Cinch.Core.Reduce (core-definition-closed)
-  import Cinch.Global
-  import Algebra.Semigroup
-  import Text.Lex (Span)
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read)
+import cinch/type/syntax (KFun, KType, Quant, UApp, UBound, UCon, UFun, UIndex, URigid, UType, value-kind)
+import cinch/type (MkScheme, Requirement, Scheme, mono, qualified)
+import cinch/index
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CCase, CEArgument, CEArgumentsEnd, CEGiven, CEInstance, CInt, CLocal, CMethod, CPConstructor, CPDone, CPVar, CQualifiedUse, CUse, CWith, CoreGiven, CorePattern, CoreTerm)
+import cinch/core/ops (CoreClause, CoreDefinition)
+import cinch/core/reduce (core-definition-closed)
+import cinch/global
+import algebra/semigroup
+import text/lex (Span)
+import data/path (path-from-string)
+import effect/fs (fs-read)
 
-  sp :: Span
-  sp = Span 0 0 1 1
-  int :: UType
-  int = UCon "Int" KType
-  bool :: UType
-  bool = UCon "Bool" KType
-  dictionary :: UType -> UType
-  dictionary ty = UApp (UCon "Class" (KFun KType KType)) ty
-  definition :: String -> Scheme -> List CoreGiven -> List CorePattern -> CoreTerm -> CoreDefinition
-  definition name sc givens patterns body = CoreDefinition sp name sc Nil givens Nil [CoreClause sp patterns body]
-  result :: CoreTerm -> CoreDefinition
-  result body = definition "answer" (mono int) Nil Nil body
-  accepted :: CoreGlobals -> CoreDefinition -> Bool
-  accepted globals body = core-definition-closed body && global-definition-closed globals body
-  indexed-global-checks :: List Bool
-  indexed-global-checks =
-    let sc = mono (UFun int int) in
-    let intrinsic = GlobalValue "runtime.identity" "intrinsic" sc in
-    let initial = insert-global-declaration intrinsic empty-global-declarations in
-    let with-value = insert-global-declaration (GlobalValue "answer" "value" (mono int)) initial in
-    let merged = insert-global-declaration (GlobalIntrinsicViews "runtime.identity" [sc]) with-value in
-    let ordered = merged.global-declarations in
-    let duplicate = insert-global-declaration (GlobalValue "answer" "external" (mono int)) merged in
-    let after-duplicate = insert-global-declaration intrinsic duplicate in
-    let invalid = insert-global-declaration (GlobalValue "bad" "local" (mono int)) merged in
-    [ (case ordered of
-        [GlobalValue name _ _, GlobalIntrinsicViews symbol [_]] -> string-compare name "answer" == 0 && string-compare symbol "runtime.identity" == 0
-        _ -> False)
-    , globals-closed ordered
-    , (case close-indexed-globals None merged Nil Nil of
-        Some actual -> accepted actual (result (CApply sp int (CUse sp (UFun int int) "runtime.identity" "intrinsic" Nil) (CInt sp int "1")))
-        None -> False)
-    , (case close-indexed-globals None after-duplicate Nil Nil of None -> True; Some actual -> False)
-    , (case close-indexed-globals None invalid Nil Nil of None -> True; Some actual -> False)
-    , (case globals-refusal (duplicate.global-declarations) of
-        Some reason -> string-compare reason "answer is declared twice" == 0
-        None -> False)
-    ]
-  checks :: Nat -> List Bool
-  checks nonce =
-    let a = UBound nonce "a" KType in let q = Quant nonce "a" KType False in
-    let identity = MkScheme [q] (UFun a a) in
-    let member = qualified [q] [Requirement "self" (dictionary a)] (UFun a a) in
-    let alias-type = UBound (nonce + 2) "element" KType in
-    let alias-scheme = MkScheme [Quant (nonce + 2) "element" KType False] (UFun alias-type alias-type) in
-    let intrinsic = GlobalValue "runtime.identity" "intrinsic" identity in
-    let alias = GlobalValue "runtime.identity" "intrinsic" alias-scheme in
-    let intrinsic-declarations = add-global alias [intrinsic, GlobalValue "answer" "value" (mono int)] in
-    let locals = qualified Nil [Requirement "context" (dictionary int)] int in
-    let polymorphic = MkScheme [q, Quant (nonce + 1) "n" (value-kind a) False] (UFun a a) in
-    let declarations =
-          [ GlobalValue "answer" "value" (mono int)
-          , GlobalValue "truth" "constructor" (mono bool)
-          , GlobalValue "one" "external" (mono int)
-          , GlobalValue "identity" "external" identity
-          , GlobalValue "poly" "value" identity
-          , GlobalValue "poly2" "value" (MkScheme [q, Quant (nonce + 1) "b" KType False] (UFun a a))
-          , GlobalValue "indexed" "external" polymorphic
-          , GlobalValue "dict-int" "implicit-instance" (mono (dictionary int))
-          , GlobalValue "needs-dict" "external" (qualified Nil [Requirement "d" (dictionary int)] int)
-          , GlobalValue "with-given" "value" locals
-          , GlobalValue "local" "value" (mono (UFun int int))
-          , GlobalMethod "method" "Class" 3 member
-          ] in
-    case close-globals declarations of
-      None -> [False]
-      Some globals ->
-        let d = CEInstance sp (dictionary int) "dict-int" Nil (CEArgumentsEnd sp) in
-        let need evidence = CQualifiedUse sp int "needs-dict" "external" Nil [evidence] in
-        let use evidence owner slot = CMethod sp (UFun int int) "method" owner slot [int] [evidence] in
-        let project term = CApply sp int term (CInt sp int "1") in
-        let given = CoreGiven sp "#given" (dictionary int) in
-        let g = CEGiven sp (dictionary int) "#given" in
-        let body = definition "with-given" locals [given] Nil (need g) in
-        let x = nonce + 10 in
-        let fresh = URigid (nonce + 100) "universal" 1 KType in
-        let poly = CoreDefinition sp "poly" identity [(nonce, fresh)] Nil Nil [CoreClause sp [CPVar sp fresh x "x"] (CLocal sp fresh x "x" Nil)] in
-        [ globals-closed declarations
-        , not (globals-closed (Cons (GlobalValue "answer" "value" (mono bool)) declarations))
-        , not (globals-closed [GlobalValue "bad" "local" (mono int)])
-        , not (globals-closed [GlobalMethod "bad" "Different" 3 member])
-        , accepted globals (result (CUse sp int "one" "external" Nil))
-        , accepted globals poly
-        , not (accepted globals (CoreDefinition sp "poly" identity [(nonce, int)] Nil Nil [CoreClause sp [CPVar sp int x "x"] (CInt sp int "1")]))
-        , not (accepted globals (CoreDefinition sp "poly" identity [(nonce + 1, fresh)] Nil Nil (poly.clauses)))
-        , not (accepted globals (CoreDefinition sp "poly" identity Nil Nil Nil (poly.clauses)))
-        , not (accepted globals (CoreDefinition sp "poly2" (MkScheme [q, Quant (nonce + 1) "b" KType False] (UFun a a)) [(nonce, fresh), (nonce + 1, fresh)] Nil Nil (poly.clauses)))
-        , not (accepted globals (result (CUse sp bool "truth" "constructor" Nil)))
-        , not (accepted globals (CoreDefinition sp "answer" (mono int) Nil Nil Nil Nil))
-        , not (accepted globals (result (CUse sp int "missing" "external" Nil)))
-        , not (accepted globals (result (CUse sp int "truth" "constructor" Nil)))
-        , not (accepted globals (result (CUse sp int "one" "constructor" Nil)))
-        , accepted globals (result (project (CUse sp (UFun int int) "identity" "external" [int])))
-        , not (accepted globals (result (project (CUse sp (UFun int int) "identity" "external" [bool]))))
-        , not (accepted globals (result (project (CUse sp (UFun int int) "identity" "external" Nil))))
-        , not (accepted globals (result (project (CUse sp (UFun int int) "identity" "external" [int, int]))))
-        , accepted globals (result (project (CUse sp (UFun int int) "indexed" "external" [int, UIndex int (IInteger 1)])))
-        , not (accepted globals (result (project (CUse sp (UFun int int) "indexed" "external" [int, UIndex (UCon "Nat" KType) (IInteger 1)]))))
-        , accepted globals (result (need d))
-        , not (accepted globals (result (CUse sp int "needs-dict" "external" Nil)))
-        , not (accepted globals (result (need (CEInstance sp (dictionary int) "one" Nil (CEArgumentsEnd sp)))))
-        , not (accepted globals (result (need (CEInstance sp (dictionary bool) "dict-int" Nil (CEArgumentsEnd sp)))))
-        , not (accepted globals (result (need (CEInstance sp (dictionary int) "dict-int" [int] (CEArgumentsEnd sp)))))
-        , not (accepted globals (result (need (CEInstance sp (dictionary int) "dict-int" Nil (CEArgument sp d (CEArgumentsEnd sp))))))
-        , accepted globals (result (project (use d "Class" 3)))
-        , not (accepted globals (result (project (use d "Class" 4))))
-        , not (accepted globals (result (project (use d "Other" 3))))
-        , accepted globals body
-        , not (accepted globals (definition "answer" (mono int) [given] Nil (need g)))
-        , not (accepted globals (definition "with-given" locals Nil Nil (need d)))
-        , not (accepted globals (definition "with-given" locals [given, given] Nil (need g)))
-        , not (accepted globals (definition "with-given" locals [CoreGiven sp "#given" (dictionary bool)] Nil (need g)))
-        , not (accepted globals (result (need g)))
-        , accepted globals (result (CWith sp int given (CUse sp (dictionary int) "dict-int" "implicit-instance" Nil) (need g)))
-        , not (accepted globals (result (CWith sp int given (CInt sp int "1") (need g))))
-        , not (accepted globals (definition "with-given" locals [given] Nil (CWith sp int given (CUse sp (dictionary int) "dict-int" "implicit-instance" Nil) (need g))))
-        , accepted globals (definition "local" (mono (UFun int int)) Nil [CPVar sp int x "x"] (CLocal sp int x "different display name" Nil))
-        , not (accepted globals (definition "local" (mono (UFun int int)) Nil [CPVar sp int x "x"] (CLocal sp bool x "x" Nil)))
-        , not (accepted globals (definition "local" (mono (UFun int int)) Nil [CPVar sp int x "x"] (CUse sp int "x" "local" Nil)))
-        , accepted globals (result (CCase sp int (CUse sp bool "truth" "constructor" Nil) (CAlternative sp (CPConstructor sp bool "truth" Nil bool (CPDone sp)) (CInt sp int "1") (CAlternativesEnd sp))))
-        , not (accepted globals (result (CCase sp int (CUse sp bool "truth" "constructor" Nil) (CAlternative sp (CPConstructor sp bool "one" Nil int (CPDone sp)) (CInt sp int "1") (CAlternativesEnd sp)))))
-        , not (accepted globals (definition "unknown-definition" (mono int) Nil Nil (CInt sp int "1")))
-        , not (accepted globals (definition "answer" (mono bool) Nil Nil (CUse sp bool "truth" "constructor" Nil)))
-        , globals-closed (add-global alias [intrinsic])
-        , globals-closed (add-global intrinsic [intrinsic])
-        , not (globals-closed (add-global (GlobalValue "runtime.identity" "intrinsic" (MkScheme [q] (UFun a bool))) [intrinsic]))
-        , not (globals-closed (add-global (GlobalValue "runtime.identity" "external" alias-scheme) [intrinsic]))
-        , (case close-globals intrinsic-declarations of Some actual -> accepted actual (result (project (CUse sp (UFun int int) "runtime.identity" "intrinsic" [int]))); None -> False)
-        , (case close-globals intrinsic-declarations of Some actual -> not (accepted actual (result (project (CUse sp (UFun int int) "runtime.identity" "intrinsic" [bool])))); None -> False)
-        ]
-  verdict :: Int -> List Bool -> Int
-  verdict next values = case values of Nil -> 0; Cons True rest -> verdict (next + 1) rest; Cons False rest -> next
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in case fs-read (path-from-string "nonce.txt") of
-    Err error -> 90
-    Ok input -> verdict 1 (indexed-global-checks <> checks (340282366920938463463374607431768211456 + bytes-len input))
+sp: Span
+sp = Span 0 0 1 1
+int: UType
+int = UCon "Int" KType
+bool: UType
+bool = UCon "Bool" KType
+dictionary: UType -> UType
+dictionary ty = UApp (UCon "Class" (KFun KType KType)) ty
+definition: String -> Scheme -> List CoreGiven -> List CorePattern -> CoreTerm -> CoreDefinition
+definition name sc givens patterns body = CoreDefinition sp name sc Nil givens Nil [CoreClause sp patterns body]
+result: CoreTerm -> CoreDefinition
+result body = definition "answer" (mono int) Nil Nil body
+accepted: CoreGlobals -> CoreDefinition -> Bool
+accepted globals body = core-definition-closed body && global-definition-closed globals body
+indexed-global-checks: List Bool
+indexed-global-checks =
+  let sc = mono (UFun int int) in
+  let intrinsic = GlobalValue "runtime.identity" "intrinsic" sc in
+  let initial = insert-global-declaration intrinsic empty-global-declarations in
+  let with-value = insert-global-declaration (GlobalValue "answer" "value" (mono int)) initial in
+  let merged = insert-global-declaration (GlobalIntrinsicViews "runtime.identity" [sc]) with-value in
+  let ordered = merged.global-declarations in
+  let duplicate = insert-global-declaration (GlobalValue "answer" "external" (mono int)) merged in
+  let after-duplicate = insert-global-declaration intrinsic duplicate in
+  let invalid = insert-global-declaration (GlobalValue "bad" "local" (mono int)) merged in
+  [ (case ordered of
+      [GlobalValue name _ _, GlobalIntrinsicViews symbol [_]] -> string-compare name "answer" == 0 && string-compare symbol "runtime.identity" == 0
+      _ -> False)
+  , globals-closed ordered
+  , (case close-indexed-globals None merged Nil Nil of
+      Some actual -> accepted actual (result (CApply sp int (CUse sp (UFun int int) "runtime.identity" "intrinsic" Nil) (CInt sp int "1")))
+      None -> False)
+  , (case close-indexed-globals None after-duplicate Nil Nil of None -> True; Some actual -> False)
+  , (case close-indexed-globals None invalid Nil Nil of None -> True; Some actual -> False)
+  , (case globals-refusal (duplicate.global-declarations) of
+      Some reason -> string-compare reason "answer is declared twice" == 0
+      None -> False)
+  ]
+checks: Nat -> List Bool
+checks nonce =
+  let a = UBound nonce "a" KType in let q = Quant nonce "a" KType False in
+  let identity = MkScheme [q] (UFun a a) in
+  let member = qualified [q] [Requirement "self" (dictionary a)] (UFun a a) in
+  let alias-type = UBound (nonce + 2) "element" KType in
+  let alias-scheme = MkScheme [Quant (nonce + 2) "element" KType False] (UFun alias-type alias-type) in
+  let intrinsic = GlobalValue "runtime.identity" "intrinsic" identity in
+  let alias = GlobalValue "runtime.identity" "intrinsic" alias-scheme in
+  let intrinsic-declarations = add-global alias [intrinsic, GlobalValue "answer" "value" (mono int)] in
+  let locals = qualified Nil [Requirement "context" (dictionary int)] int in
+  let polymorphic = MkScheme [q, Quant (nonce + 1) "n" (value-kind a) False] (UFun a a) in
+  let declarations =
+        [ GlobalValue "answer" "value" (mono int)
+        , GlobalValue "truth" "constructor" (mono bool)
+        , GlobalValue "one" "external" (mono int)
+        , GlobalValue "identity" "external" identity
+        , GlobalValue "poly" "value" identity
+        , GlobalValue "poly2" "value" (MkScheme [q, Quant (nonce + 1) "b" KType False] (UFun a a))
+        , GlobalValue "indexed" "external" polymorphic
+        , GlobalValue "dict-int" "implicit-instance" (mono (dictionary int))
+        , GlobalValue "needs-dict" "external" (qualified Nil [Requirement "d" (dictionary int)] int)
+        , GlobalValue "with-given" "value" locals
+        , GlobalValue "local" "value" (mono (UFun int int))
+        , GlobalMethod "method" "Class" 3 member
+        ] in
+  case close-globals declarations of
+    None -> [False]
+    Some globals ->
+      let d = CEInstance sp (dictionary int) "dict-int" Nil (CEArgumentsEnd sp) in
+      let need evidence = CQualifiedUse sp int "needs-dict" "external" Nil [evidence] in
+      let use evidence owner slot = CMethod sp (UFun int int) "method" owner slot [int] [evidence] in
+      let project term = CApply sp int term (CInt sp int "1") in
+      let given = CoreGiven sp "#given" (dictionary int) in
+      let g = CEGiven sp (dictionary int) "#given" in
+      let body = definition "with-given" locals [given] Nil (need g) in
+      let x = nonce + 10 in
+      let fresh = URigid (nonce + 100) "universal" 1 KType in
+      let poly = CoreDefinition sp "poly" identity [(nonce, fresh)] Nil Nil [CoreClause sp [CPVar sp fresh x "x"] (CLocal sp fresh x "x" Nil)] in
+      [ globals-closed declarations
+      , not (globals-closed (Cons (GlobalValue "answer" "value" (mono bool)) declarations))
+      , not (globals-closed [GlobalValue "bad" "local" (mono int)])
+      , not (globals-closed [GlobalMethod "bad" "Different" 3 member])
+      , accepted globals (result (CUse sp int "one" "external" Nil))
+      , accepted globals poly
+      , not (accepted globals (CoreDefinition sp "poly" identity [(nonce, int)] Nil Nil [CoreClause sp [CPVar sp int x "x"] (CInt sp int "1")]))
+      , not (accepted globals (CoreDefinition sp "poly" identity [(nonce + 1, fresh)] Nil Nil (poly.clauses)))
+      , not (accepted globals (CoreDefinition sp "poly" identity Nil Nil Nil (poly.clauses)))
+      , not (accepted globals (CoreDefinition sp "poly2" (MkScheme [q, Quant (nonce + 1) "b" KType False] (UFun a a)) [(nonce, fresh), (nonce + 1, fresh)] Nil Nil (poly.clauses)))
+      , not (accepted globals (result (CUse sp bool "truth" "constructor" Nil)))
+      , not (accepted globals (CoreDefinition sp "answer" (mono int) Nil Nil Nil Nil))
+      , not (accepted globals (result (CUse sp int "missing" "external" Nil)))
+      , not (accepted globals (result (CUse sp int "truth" "constructor" Nil)))
+      , not (accepted globals (result (CUse sp int "one" "constructor" Nil)))
+      , accepted globals (result (project (CUse sp (UFun int int) "identity" "external" [int])))
+      , not (accepted globals (result (project (CUse sp (UFun int int) "identity" "external" [bool]))))
+      , not (accepted globals (result (project (CUse sp (UFun int int) "identity" "external" Nil))))
+      , not (accepted globals (result (project (CUse sp (UFun int int) "identity" "external" [int, int]))))
+      , accepted globals (result (project (CUse sp (UFun int int) "indexed" "external" [int, UIndex int (IInteger 1)])))
+      , not (accepted globals (result (project (CUse sp (UFun int int) "indexed" "external" [int, UIndex (UCon "Nat" KType) (IInteger 1)]))))
+      , accepted globals (result (need d))
+      , not (accepted globals (result (CUse sp int "needs-dict" "external" Nil)))
+      , not (accepted globals (result (need (CEInstance sp (dictionary int) "one" Nil (CEArgumentsEnd sp)))))
+      , not (accepted globals (result (need (CEInstance sp (dictionary bool) "dict-int" Nil (CEArgumentsEnd sp)))))
+      , not (accepted globals (result (need (CEInstance sp (dictionary int) "dict-int" [int] (CEArgumentsEnd sp)))))
+      , not (accepted globals (result (need (CEInstance sp (dictionary int) "dict-int" Nil (CEArgument sp d (CEArgumentsEnd sp))))))
+      , accepted globals (result (project (use d "Class" 3)))
+      , not (accepted globals (result (project (use d "Class" 4))))
+      , not (accepted globals (result (project (use d "Other" 3))))
+      , accepted globals body
+      , not (accepted globals (definition "answer" (mono int) [given] Nil (need g)))
+      , not (accepted globals (definition "with-given" locals Nil Nil (need d)))
+      , not (accepted globals (definition "with-given" locals [given, given] Nil (need g)))
+      , not (accepted globals (definition "with-given" locals [CoreGiven sp "#given" (dictionary bool)] Nil (need g)))
+      , not (accepted globals (result (need g)))
+      , accepted globals (result (CWith sp int given (CUse sp (dictionary int) "dict-int" "implicit-instance" Nil) (need g)))
+      , not (accepted globals (result (CWith sp int given (CInt sp int "1") (need g))))
+      , not (accepted globals (definition "with-given" locals [given] Nil (CWith sp int given (CUse sp (dictionary int) "dict-int" "implicit-instance" Nil) (need g))))
+      , accepted globals (definition "local" (mono (UFun int int)) Nil [CPVar sp int x "x"] (CLocal sp int x "different display name" Nil))
+      , not (accepted globals (definition "local" (mono (UFun int int)) Nil [CPVar sp int x "x"] (CLocal sp bool x "x" Nil)))
+      , not (accepted globals (definition "local" (mono (UFun int int)) Nil [CPVar sp int x "x"] (CUse sp int "x" "local" Nil)))
+      , accepted globals (result (CCase sp int (CUse sp bool "truth" "constructor" Nil) (CAlternative sp (CPConstructor sp bool "truth" Nil bool (CPDone sp)) (CInt sp int "1") (CAlternativesEnd sp))))
+      , not (accepted globals (result (CCase sp int (CUse sp bool "truth" "constructor" Nil) (CAlternative sp (CPConstructor sp bool "one" Nil int (CPDone sp)) (CInt sp int "1") (CAlternativesEnd sp)))))
+      , not (accepted globals (definition "unknown-definition" (mono int) Nil Nil (CInt sp int "1")))
+      , not (accepted globals (definition "answer" (mono bool) Nil Nil (CUse sp bool "truth" "constructor" Nil)))
+      , globals-closed (add-global alias [intrinsic])
+      , globals-closed (add-global intrinsic [intrinsic])
+      , not (globals-closed (add-global (GlobalValue "runtime.identity" "intrinsic" (MkScheme [q] (UFun a bool))) [intrinsic]))
+      , not (globals-closed (add-global (GlobalValue "runtime.identity" "external" alias-scheme) [intrinsic]))
+      , (case close-globals intrinsic-declarations of Some actual -> accepted actual (result (project (CUse sp (UFun int int) "runtime.identity" "intrinsic" [int]))); None -> False)
+      , (case close-globals intrinsic-declarations of Some actual -> not (accepted actual (result (project (CUse sp (UFun int int) "runtime.identity" "intrinsic" [bool])))); None -> False)
+      ]
+verdict: Int -> List Bool -> Int
+verdict next values = case values of Nil -> 0; Cons True rest -> verdict (next + 1) rest; Cons False rest -> next
+main: [IO r] Int
+main unit = with (io = newIO ()) in case fs-read (path-from-string "nonce.txt") of
+  Err error -> 90
+  Ok input -> verdict 1 (indexed-global-checks <> checks (340282366920938463463374607431768211456 + bytes-len input))
