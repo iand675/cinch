@@ -225,7 +225,7 @@ fn stage3_fails_fast_before_clang_link_when_ir_diverges_from_stage2() {
     ctx.provider_hook = Some(Arc::new(move || Ok(provider.clone())));
 
     let mut files = BTreeMap::new();
-    files.insert("Main.cinch".into(), b"module Main where\n  main = 0\n".to_vec());
+    files.insert("Main.cinch".into(), b"main: Int\nmain = 0\n".to_vec());
 
     let res = ctx.build_self_checked(
         &builder,
@@ -500,7 +500,7 @@ fn stale_non_pinned_roots_are_pruned_and_target_stub_is_keyed() {
 
     let graph = cinch_bootstrap::module_build::module_graph(BTreeMap::from([
         ("ModA.cinch".into(), b"module ModA where\n  keep = 42\n".to_vec()),
-        ("Main.cinch".into(), b"module Main where\n  import ModA\n  main = keep\n".to_vec()),
+        ("Main.cinch".into(), b"import mod-a\nmain: Int\nmain = keep\n".to_vec()),
     ]))
     .unwrap();
     let obj_cache = Arc::new(

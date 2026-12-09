@@ -46,7 +46,7 @@ fn rejects_noncanonical_unknown_cross_arch_and_reserved_names() {
         "__cinch.cpu_has_isa_A", "__cinch.cpu_has_isa_0x1", "__cinch.cpu_has_isa_-1",
         "__cinch.cpu_has_isa_800000000000", "__cinch.cpu_has_isa_fffffffffffffffff",
         "__cinch.cpu_has_isa_1.extra", "__cinch.cpu_has_isa_1$mv_base", "__cinch.other",
-        "Cinch.Target.cpu_has_isa_1",
+        "cinch/target.cpu_has_isa_1",
     ] {
         assert!(admitted_interface_identities(&metadata("aarch64-apple-darwin",symbol),&package()).is_err(), "{symbol}");
     }
@@ -59,7 +59,7 @@ fn requires_exact_emitted_word_abi_and_closure_identity() {
         ("arity", Json::Int(0)), ("arity", Json::Int(2)),
         ("params", Json::Array(vec![Json::Str("O".into())])),
         ("params", Json::Array(vec![])), ("result", Json::Str("O".into())),
-        ("closure_entry", Json::Str("Cinch.Core.hidden.object-closure".into())),
+        ("closure_entry", Json::Str("cinch/core.hidden.object-closure".into())),
     ] {
         let mut document=metadata("aarch64-apple-darwin","__cinch.cpu_has_isa_1");
         unit(&mut document).insert(key.into(),value);

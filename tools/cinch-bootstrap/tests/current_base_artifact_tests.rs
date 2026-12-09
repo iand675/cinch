@@ -24,7 +24,8 @@ impl Fixture {
         fs::write(root.join("seed/prelude/data/string.cinch"), source).unwrap();
         let lock = json::obj([("schema", Json::Int(1)), ("runtime_abi", Json::Int(10)), ("revision", text("a".repeat(40))), ("source_sha256", text("b".repeat(64)))]);
         bootstrap::write_json(&root.join("compiler/pins/library-provider.lock.json"), &lock).unwrap();
-        fs::write(root.join("compiler/Cinch.RuntimeAbi.cinch"), bootstrap::runtime_abi_source(10).unwrap()).unwrap();
+        fs::create_dir_all(root.join("compiler/cinch")).unwrap();
+        fs::write(root.join("compiler/cinch/runtime-abi.cinch"), bootstrap::runtime_abi_source(10).unwrap()).unwrap();
         bootstrap::write_json(&root.join("compiler/pins/library-object-roots.json"), &doc(r#"{"schema":1,"units":[]}"#)).unwrap();
         let template = doc(include_str!("fixtures/checked-interface.json"));
         let mut interfaces = Vec::new();
@@ -204,7 +205,7 @@ fn test_builder_uses_fresh_embedded_producer_without_source_shadow() {
             assert_eq!(command[1], "emit-object");
             let entry = PathBuf::from(&command[2]);
             assert_eq!(fs::read(&entry).unwrap(), ARTIFACT_ENTRY);
-            assert!(!entry.parent().unwrap().join("Data.String.cinch").exists());
+            assert!(!entry.parent().unwrap().join("data/string.cinch").exists());
             assert!(command.iter().any(|a| a == "--interface-package-only"));
             assert_eq!(command[command.iter().position(|a| a == "--interface-package-private").unwrap() + 1], "CinchBaseObject");
             fs::write(built_output.join("library.o"), b"object").unwrap();

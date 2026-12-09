@@ -2512,8 +2512,8 @@ mod tests {
             executable_sha256: "exe1".into(),
             main_ll_sha256: "main1".into(),
             module_digests: BTreeMap::from([
-                ("Cinch.A".into(), ("irA".into(), "cpkA".into())),
-                ("Cinch.B".into(), ("irB".into(), "cpkB".into())),
+                ("alpha".into(), ("irA".into(), "cpkA".into())),
+                ("beta".into(), ("irB".into(), "cpkB".into())),
             ]),
             compiled: 2,
             reused: 0,
@@ -2532,10 +2532,10 @@ mod tests {
         diverged.executable_sha256 = "exe2".into();
         diverged
             .module_digests
-            .insert("Cinch.B".into(), ("irB-changed".into(), "cpkB".into()));
+            .insert("beta".into(), ("irB-changed".into(), "cpkB".into()));
         assert_eq!(
             diff_passes(&base, &diverged),
-            vec!["Cinch.B (unit.ll differs)".to_string()]
+            vec!["beta (unit.ll differs)".to_string()]
         );
     }
 

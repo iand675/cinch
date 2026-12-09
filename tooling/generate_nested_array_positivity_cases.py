@@ -9,97 +9,96 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "seed/tests/fixtures/nested-array-positivity-vectors.json"
 
 HELPERS = r'''-- | Recheck sealed finite-payload recursion and strict positivity authority.
-module Main where
-  import Cinch.Ast
-  import Cinch.Parse (parse-program)
-  import Cinch.Resolve (resolve-program)
-  import Cinch.Infer
-  import Cinch.Core (CoreData, core-data-name, core-data-params)
-  import Cinch.Type (Quant, kind-text)
-  import Cinch.Report (Diagnostic, render-diagnostics)
-  import Text.Parse (ParseOutcome, Parsed, Failed)
-  import Data.Json
-  import Data.List
-  import Data.Option
-  import Data.String
+import cinch/ast
+import cinch/parse (parse-program)
+import cinch/resolve (resolve-program)
+import cinch/infer
+import cinch/core (CoreData, core-data-name, core-data-params)
+import cinch/type (Quant, kind-text)
+import cinch/report (Diagnostic, render-diagnostics)
+import text/parse (ParseOutcome, Parsed, Failed)
+import data/json
+import data/list
+import data/option
+import data/string
 
-  -- | Compare a diagnostic prefix without relying on a locale-specific string search.
-  starts :: List Char -> List Char -> Bool
-  starts needle haystack = case needle of
-    Nil -> True
-    Cons first rest -> case haystack of
-      Nil -> False
-      Cons actual more -> char-code first == char-code actual && starts rest more
-
-  -- | Search a finite diagnostic for a required semantic refusal category.
-  contains-chars :: List Char -> List Char -> Bool
-  contains-chars needle haystack = if starts needle haystack then True else case haystack of
+-- | Compare a diagnostic prefix without relying on a locale-specific string search.
+starts: List Char -> List Char -> Bool
+starts needle haystack = case needle of
+  Nil -> True
+  Cons first rest -> case haystack of
     Nil -> False
-    Cons first rest -> contains-chars needle rest
+    Cons actual more -> char-code first == char-code actual && starts rest more
 
-  -- | Require a named refusal rather than treating an unrelated parse failure as a successful negative test.
-  diagnosed :: String -> List Diagnostic -> Bool
-  diagnosed expected errors = case errors of
+-- | Search a finite diagnostic for a required semantic refusal category.
+contains-chars: List Char -> List Char -> Bool
+contains-chars needle haystack = if starts needle haystack then True else case haystack of
+  Nil -> False
+  Cons first rest -> contains-chars needle rest
+
+-- | Require a named refusal rather than treating an unrelated parse failure as a successful negative test.
+diagnosed: String -> List Diagnostic -> Bool
+diagnosed expected errors = case errors of
+  Nil -> False
+  Cons first rest -> contains-chars (unpack expected) (unpack first.message) || diagnosed expected rest
+
+-- | Find the exact definition-site nominal identity in checked Core data declarations.
+find-data: String -> List CoreData -> Option CoreData
+find-data identity datas = case datas of
+  Nil -> None
+  Cons first rest -> if core-data-name first == identity then Some first else find-data identity rest
+
+-- | Observe a list without relying on a precompiled element-representation variant.
+empty-list: forall a. List a -> Bool
+empty-list values = case values of Nil -> True; Cons first rest -> False
+
+-- | Inspect every actual checked parameter kind, including ordinary phantom Type parameters.
+parameter-kinds: List Quant -> List String -> Bool
+parameter-kinds params expected = case params of
+  Nil -> empty-list expected
+  Cons first rest -> case expected of
     Nil -> False
-    Cons first rest -> contains-chars (unpack expected) (unpack first.message) || diagnosed expected rest
+    Cons wanted more -> kind-text first.kind == wanted && parameter-kinds rest more
 
-  -- | Find the exact definition-site nominal identity in checked Core data declarations.
-  find-data :: String -> List CoreData -> Option CoreData
-  find-data identity datas = case datas of
-    Nil -> None
-    Cons first rest -> if core-data-name first == identity then Some first else find-data identity rest
+-- | Verify producer kinds rather than inferring success from consumer acceptance alone.
+checked-kinds: List CoreData -> List (String, List String) -> Bool
+checked-kinds datas expected = case expected of
+  Nil -> True
+  Cons first rest -> case first of
+    (identity, kinds) -> case find-data identity datas of
+      None -> False
+      Some declaration -> parameter-kinds (core-data-params declaration) kinds && checked-kinds datas rest
 
-  -- | Observe a list without relying on a precompiled element-representation variant.
-  empty-list :: forall a. List a -> Bool
-  empty-list values = case values of Nil -> True; Cons first rest -> False
+-- | Distinguish a valid producer, a required type refusal and unrelated diagnostics.
+result-ok: Bool -> String -> List (String, List String) -> Elaboration -> Bool
+result-ok accepted expected kinds result =
+  let errors = result.errors in
+  if accepted then empty-list errors && checked-kinds (elaboration-data result) kinds
+  else diagnosed expected errors
 
-  -- | Inspect every actual checked parameter kind, including ordinary phantom Type parameters.
-  parameter-kinds :: List Quant -> List String -> Bool
-  parameter-kinds params expected = case params of
-    Nil -> empty-list expected
-    Cons first rest -> case expected of
-      Nil -> False
-      Cons wanted more -> kind-text first.kind == wanted && parameter-kinds rest more
+-- | Parse and resolve a real source program before checking its typing and nominal contracts.
+evaluate: String -> Bool -> String -> List (String, List String) -> (Bool, String)
+evaluate source accepted expected kinds = case parse-program "nested-array-positivity" (string-to-bytes source) of
+  Parsed program Nil -> if program-unmodeled-count program == 0 then
+    case resolve-program program of
+      (resolved, Nil) ->
+        let result = elaborate-program "nested-array-positivity" resolved in
+        let errors = result.errors in
+        let ok = result-ok accepted expected kinds result in
+        (ok, render-diagnostics errors)
+      other -> (False, "name resolution failed")
+    else (False, "unmodeled source")
+  other -> (False, "source did not parse")
 
-  -- | Verify producer kinds rather than inferring success from consumer acceptance alone.
-  checked-kinds :: List CoreData -> List (String, List String) -> Bool
-  checked-kinds datas expected = case expected of
-    Nil -> True
-    Cons first rest -> case first of
-      (identity, kinds) -> case find-data identity datas of
-        None -> False
-        Some declaration -> parameter-kinds (core-data-params declaration) kinds && checked-kinds datas rest
+-- | Retain the first source-case failure as a small deterministic process exit status.
+first-failure: List Bool -> Nat -> Int
+first-failure values index = case values of
+  Nil -> 0
+  Cons first rest -> if first then first-failure rest (index + 1) else nat-to-int index
 
-  -- | Distinguish a valid producer, a required type refusal and unrelated diagnostics.
-  result-ok :: Bool -> String -> List (String, List String) -> Elaboration -> Bool
-  result-ok accepted expected kinds result =
-    let errors = result.errors in
-    if accepted then empty-list errors && checked-kinds (elaboration-data result) kinds
-    else diagnosed expected errors
-
-  -- | Parse and resolve a real source program before checking its typing and nominal contracts.
-  evaluate :: String -> Bool -> String -> List (String, List String) -> (Bool, String)
-  evaluate source accepted expected kinds = case parse-program "nested-array-positivity" (string-to-bytes source) of
-    Parsed program Nil -> if program-unmodeled-count program == 0 then
-      case resolve-program program of
-        (resolved, Nil) ->
-          let result = elaborate-program "nested-array-positivity" resolved in
-          let errors = result.errors in
-          let ok = result-ok accepted expected kinds result in
-          (ok, render-diagnostics errors)
-        other -> (False, "name resolution failed")
-      else (False, "unmodeled source")
-    other -> (False, "source did not parse")
-
-  -- | Retain the first source-case failure as a small deterministic process exit status.
-  first-failure :: List Bool -> Nat -> Int
-  first-failure values index = case values of
-    Nil -> 0
-    Cons first rest -> if first then first-failure rest (index + 1) else nat-to-int index
-
-  -- | Observe one checked verdict independently of its optional diagnostic payload.
-  verdict :: (Bool, String) -> Bool
-  verdict result = case result of (ok, details) -> ok
+-- | Observe one checked verdict independently of its optional diagnostic payload.
+verdict: (Bool, String) -> Bool
+verdict result = case result of (ok, details) -> ok
 '''
 
 
@@ -123,16 +122,16 @@ def source() -> str:
         ])
         declarations += [
             f"  -- | Check the {row['name']} source and its exact strict-positivity obligations.",
-            f"  check-case{index} :: Unit -> Bool",
-            f"  check-case{index} unit = verdict (evaluate {json.dumps(row['source'])} "
+            f"check-case{index}: Unit -> Bool",
+            f"check-case{index} unit = verdict (evaluate {json.dumps(row['source'])} "
             f"{'True' if row['accepted'] else 'False'} {json.dumps(row['diagnostic'])} {kinds})",
             "",
         ]
         calls.append(f"check-case{index} ()")
     return HELPERS + "\n" + "\n".join(declarations) + (
-        "\n  -- | Run every source and authority check, preserving its original case number on failure.\n"
-        "  main :: Int\n"
-        f"  main = first-failure {linked(calls)} 1\n"
+        "\n-- | Run every source and authority check, preserving its original case number on failure.\n"
+        "main: Int\n"
+        f"main = first-failure {linked(calls)} 1\n"
     )
 
 

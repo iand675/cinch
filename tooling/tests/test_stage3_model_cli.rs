@@ -18,8 +18,8 @@ fn json(args: &[&str], code: i32) -> Json { parse(&result(model(args),code)) }
 
 #[test] fn compiler_sources_include_model_cli() {
     let entry = fs::read_to_string(root().join("compiler/programs/Run.Pipeline.cinch")).unwrap();
-    contains(&entry,"Cinch.ModelCli"); contains(&entry,"\"model\"");
-    assert!(root().join("compiler/Cinch.ModelCli.cinch").is_file());
+    contains(&entry,"cinch/model-cli"); contains(&entry,"\"model\"");
+    assert!(root().join("compiler/cinch/model-cli.cinch").is_file());
 }
 #[test] fn help_and_usage() {
     for args in [&[][..], &["--help"], &["-h"], &["help"], &["inspect","--help"], &["trace","-h"], &["dot","--help"]] {

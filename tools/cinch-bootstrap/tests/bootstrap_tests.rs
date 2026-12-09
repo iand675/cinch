@@ -317,8 +317,8 @@ fn test_compiler_snapshot_excludes_neighboring_reproduction_clients() {
     for entry in fs::read_dir(original.join("compiler")).unwrap() {
         let p = entry.unwrap().path();
         let name = p.file_name().unwrap().to_string_lossy();
-        if name.starts_with("Cinch.") && name.ends_with(".cinch") && p.is_file() {
-            fs::copy(&p, root.join("compiler").join(&*name)).unwrap();
+        if name == "cinch" && p.is_dir() {
+            copy_tree(&p, &root.join("compiler/cinch"));
         }
     }
     std::os::unix::fs::symlink(original.join("compiler/programs"), root.join("compiler/programs"))
@@ -599,22 +599,24 @@ fn test_compiler_sources_keep_main_verbatim_without_synthetic_imports() {
     assert_eq!(entry, original);
     assert!(!entry.contains(" as CompilerSource"));
 
-    assert!(COMPILER_PRELUDE.contains(&"Data.Array"));
+    assert!(COMPILER_PRELUDE.contains(&"data/array"));
     let array_src = fs::read(ctx.root.join("seed/prelude/data/array.cinch")).unwrap();
-    assert_eq!(files["Data.Array.cinch"], array_src);
+    assert_eq!(files["data/array.cinch"], array_src);
     let pkg = toml::parse(
         &fs::read_to_string(ctx.root.join("seed/prelude/package.toml")).unwrap(),
     )
     .unwrap();
-    let base_names: Vec<&str> = pkg
+    let base_names: Vec<String> = pkg
         .get("modules")
         .unwrap()
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|m| m.get_str("name").or_else(|| m.get_str("path").map(|p| p.strip_suffix(".cinch").unwrap_or(p))))
+        .filter_map(|m| m.get_str("name").map(str::to_owned).or_else(|| {
+            m.get_str("path").map(|p| p.trim_end_matches(".cinch").to_owned())
+        }))
         .collect();
-    assert!(!base_names.contains(&"Data.Array"));
+    assert!(!base_names.iter().any(|n| n == "data/array"));
 }
 
 #[test]
@@ -630,7 +632,7 @@ fn test_base_interfaces_cannot_stand_in_for_compiler_fixed_point_contracts() {
     let template = checked_interface_fixture();
     let mut files = BTreeMap::new();
     files.insert("Main.cinch".into(), b"source".to_vec());
-    files.insert("Cinch.Check.cinch".into(), b"source".to_vec());
+    files.insert("cinch/check.cinch".into(), b"source".to_vec());
 
     let contract = |name: &str, abi: i64| -> (String, String, Json) {
         let mut m = template.as_object().unwrap().clone();
@@ -654,7 +656,7 @@ fn test_base_interfaces_cannot_stand_in_for_compiler_fixed_point_contracts() {
     fs::write(
         &produced,
         pack(
-            &[contract("Main", runtime_abi), contract("Cinch.Check", runtime_abi)],
+            &[contract("Main", runtime_abi), contract("cinch/check", runtime_abi)],
             None,
         )
         .unwrap(),
@@ -666,7 +668,7 @@ fn test_base_interfaces_cannot_stand_in_for_compiler_fixed_point_contracts() {
     fs::write(
         &produced,
         pack(
-            &[contract("Main", wrong_abi), contract("Cinch.Check", runtime_abi)],
+            &[contract("Main", wrong_abi), contract("cinch/check", runtime_abi)],
             None,
         )
         .unwrap(),
@@ -678,7 +680,7 @@ fn test_base_interfaces_cannot_stand_in_for_compiler_fixed_point_contracts() {
     let (name, _, doc) = contract("Main", runtime_abi);
     fs::write(
         &produced,
-        pack(&[(name, "incorrect".into(), doc), contract("Cinch.Check", runtime_abi)], None)
+        pack(&[(name, "incorrect".into(), doc), contract("cinch/check", runtime_abi)], None)
             .unwrap(),
     )
     .unwrap();
@@ -689,7 +691,7 @@ fn test_base_interfaces_cannot_stand_in_for_compiler_fixed_point_contracts() {
 #[test]
 fn test_runtime_abi_preparation_and_source_identity() {
     let ctx = BootstrapContext::from_env();
-    let live = fs::read(ctx.root.join("compiler/Cinch.RuntimeAbi.cinch")).unwrap();
+    let live = fs::read(ctx.root.join("compiler/cinch/runtime-abi.cinch")).unwrap();
     assert_eq!(live, runtime_abi_source(10).unwrap());
     let lock = ctx.library_provider_lock().unwrap();
     let mut hashes = BTreeSet::new();
@@ -701,10 +703,10 @@ fn test_runtime_abi_preparation_and_source_identity() {
         let prep = custom.collect_compiler_sources(None).unwrap();
         let expected_prefix = bootstrap::runtime_abi_source_for_root(&ctx.root, abi).unwrap();
         assert!(
-            prep["Cinch.RuntimeAbi.cinch"].starts_with(&expected_prefix),
-            "Cinch.RuntimeAbi.cinch missing runtime_abi_source_for_root prefix for ABI {abi}"
+            prep["cinch/runtime-abi.cinch"].starts_with(&expected_prefix),
+            "cinch/runtime-abi.cinch missing runtime_abi_source_for_root prefix for ABI {abi}"
         );
-        assert!(prep["Cinch.RuntimeAbi.cinch"].starts_with(&runtime_abi_source(abi).unwrap()));
+        assert!(prep["cinch/runtime-abi.cinch"].starts_with(&runtime_abi_source(abi).unwrap()));
         hashes.insert(source_hash(&prep));
     }
     assert_eq!(hashes.len(), RUNTIME_ABIS.len());
@@ -854,7 +856,7 @@ fn test_typed_self_build_and_cache_invalidation_and_error_paths() {
     let runtime = root.join("libcinchruntime.a");
     fs::write(&runtime, b"pinned runtime identity").unwrap();
     let mut files = BTreeMap::new();
-    files.insert("Main.cinch".into(), b"module Main where\n  main = 0\n".to_vec());
+    files.insert("Main.cinch".into(), b"main: Int\nmain = 0\n".to_vec());
     let directory = root.join("stage2");
 
     // Valid Main packed interface template for publish_interfaces = true
@@ -1040,7 +1042,7 @@ fn test_unchanged_compiler_behavior_cannot_pass_changed_source_gate() {
     let product = dir.join("changed-source/stage2");
     fs::create_dir_all(&product).unwrap();
     let mut files = BTreeMap::new();
-    files.insert("Cinch.Check.cinch".into(), b"  rung = \"bootstrap.check\"\n".to_vec());
+    files.insert("cinch/check.cinch".into(), b"  rung = \"bootstrap.check\"\n".to_vec());
     let ctx = ctx_in(repo_root(), dir.to_path_buf());
     let err = ctx
         .verify_changed_source_probe(&product, &compiler, &files)
@@ -1054,22 +1056,22 @@ fn test_nix_and_workflow_cover_all_compiler_prelude_sources_and_prebuilt_distinc
     let root = repo_root();
     let nix_text = fs::read_to_string(root.join("tooling/nix/default.nix")).unwrap();
     let workflow_text = fs::read_to_string(root.join(".github/workflows/ladder-cache.yml")).unwrap();
-    assert!(workflow_text.contains("compiler/Cinch.*.cinch"));
+    assert!(workflow_text.contains("compiler/cinch/**"));
     let nix_covers_all_prelude = nix_text.contains("(src + \"/seed/prelude\")");
+    let workflow_covers_all_prelude = workflow_text.contains("\"seed/prelude/**\"");
     let ctx = BootstrapContext::from_env();
     for name in ctx.collect_compiler_sources(None).unwrap().keys() {
-        if name.starts_with("Cinch.") || name == "Main.cinch" || !name.ends_with(".cinch") {
+        if name.starts_with("cinch/") || name == "Main.cinch" || !name.ends_with(".cinch") {
             continue;
         }
-        let stem = &name[..name.len() - 6];
-        let rel = format!("seed/prelude/{}.cinch", stem.replace('.', "/"));
+        let rel = format!("seed/prelude/{name}");
         assert!(root.join(&rel).is_file(), "missing prelude file {rel}");
         assert!(
             nix_covers_all_prelude || nix_text.contains(&format!("/{rel}\"")),
             "{rel} missing from tooling/nix/default.nix"
         );
         assert!(
-            workflow_text.contains(&format!("\"{rel}\"")),
+            workflow_covers_all_prelude || workflow_text.contains(&format!("\"{rel}\"")),
             "{rel} missing from .github/workflows/ladder-cache.yml"
         );
     }
@@ -1182,7 +1184,7 @@ fn test_final_consumer_uses_self_built_compiler_and_emitted_contracts() {
         doc_m.insert("runtime_abi".into(), Json::Int(runtime_abi as i128));
         let doc = Json::Object(doc_m);
         let mut dep_m = doc.as_object().unwrap().clone();
-        dep_m.insert("module".into(), Json::Str("Cinch.Check".into()));
+        dep_m.insert("module".into(), Json::Str("cinch/check".into()));
         let dep = Json::Object(dep_m);
 
         let temp = TempDir::new("consumer-").unwrap();
@@ -1193,7 +1195,7 @@ fn test_final_consumer_uses_self_built_compiler_and_emitted_contracts() {
             pack(
                 &[
                     ("Main".into(), interface_hash(&doc).unwrap(), doc.clone()),
-                    ("Cinch.Check".into(), interface_hash(&dep).unwrap(), dep.clone()),
+                    ("cinch/check".into(), interface_hash(&dep).unwrap(), dep.clone()),
                 ],
                 None,
             )
@@ -1202,8 +1204,8 @@ fn test_final_consumer_uses_self_built_compiler_and_emitted_contracts() {
         .unwrap();
         fs::write(root.join("base.cpk"), pack(&[], None).unwrap()).unwrap();
         let mut files = BTreeMap::new();
-        files.insert("Main.cinch".into(), b"module Main where\n  import Cinch.Check\n".to_vec());
-        files.insert("Cinch.Check.cinch".into(), b"checked source".to_vec());
+        files.insert("Main.cinch".into(), b"import cinch/check\n".to_vec());
+        files.insert("cinch/check.cinch".into(), b"checked source".to_vec());
 
         let mut ctx = ctx_in(repo_root(), root.to_path_buf());
         ctx.override_library_lock = Some(json::obj([("runtime_abi", Json::Int(runtime_abi as i128))]));
@@ -1213,7 +1215,7 @@ fn test_final_consumer_uses_self_built_compiler_and_emitted_contracts() {
             assert!(cmd[3].ends_with(".cpk"));
             let pkg_bytes = fs::read(&cmd[3]).unwrap();
             let docs = PackedInterfaces::parse(&pkg_bytes).unwrap().documents().unwrap();
-            assert_eq!(docs, vec![("Cinch.Check".into(), interface_hash(&dep_c).unwrap(), dep_c.clone())]);
+            assert_eq!(docs, vec![("cinch/check".into(), interface_hash(&dep_c).unwrap(), dep_c.clone())]);
             fs::write(cwd.join("entry.diagnostics"), "").unwrap();
             Ok(0)
         }));
@@ -1291,7 +1293,8 @@ fn test_library_provider_concurrent_build_and_corrupt_rebuild() {
         ("source_sha256", Json::Str("b".repeat(64))),
     ]);
     write_json(&root.join("compiler/pins/library-provider.lock.json"), &lock).unwrap();
-    fs::write(root.join("compiler/Cinch.RuntimeAbi.cinch"), runtime_abi_source(10).unwrap()).unwrap();
+    fs::create_dir_all(root.join("compiler/cinch")).unwrap();
+    fs::write(root.join("compiler/cinch/runtime-abi.cinch"), runtime_abi_source(10).unwrap()).unwrap();
     write_json(
         &root.join("compiler/pins/library-object-roots.json"),
         &json::obj([("schema", Json::Int(1)), ("units", Json::Array(vec![]))]),
@@ -1446,7 +1449,7 @@ fn test_admitted_interface_identities_and_source_pin_check() {
         .push(json::obj([("symbol", Json::Str("Tuple.Compiler.infer".into()))]));
     assert!(admitted_interface_identities(&bad_meta, &pkg).is_err());
 
-    let bad_pkg = json::obj([("modules", Json::Array(vec![json::obj([("name", Json::Str("Cinch.Check".into()))])]))]);
+    let bad_pkg = json::obj([("modules", Json::Array(vec![json::obj([("name", Json::Str("cinch/check".into()))])]))]);
     assert!(admitted_interface_identities(&metadata, &bad_pkg).is_err());
 
     // Existing snapshot checked against source_sha256
@@ -1459,4 +1462,17 @@ fn test_admitted_interface_identities_and_source_pin_check() {
     ctx.override_seed_sources = Some(fake);
     let err = source_snapshot(&ctx, &json::obj([("source_sha256", Json::Str(sha))])).unwrap_err();
     assert!(err.contains("sources changed"), "{err}");
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
 }

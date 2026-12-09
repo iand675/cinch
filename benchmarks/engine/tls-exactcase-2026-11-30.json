@@ -2448,7 +2448,7 @@
     "policy": "Reference/recovery patch only. Already included in Parentca49; do not reapply whole files over current owners. Added-block byte containment is not a fresh semantic/native test.",
     "files": [
       {
-        "path": "compiler/Cinch.PrimVerify.cinch",
+        "path": "compiler/cinch/prim-verify.cinch",
         "current_sha256": "4af3186a005987257d302db04ee4433db4d6af6a26c7a72557d0afe1eb2e2b5e",
         "added_blocks": [
           {
@@ -2480,7 +2480,7 @@
         "all_added_blocks_present": true
       },
       {
-        "path": "compiler/Cinch.RuntimeIr.cinch",
+        "path": "compiler/cinch/runtime-ir.cinch",
         "current_sha256": "91aff746a046412512b6442a7781fd84679ca4fdd79bdc3c42268bf684afb44e",
         "added_blocks": [
           {

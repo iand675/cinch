@@ -1113,11 +1113,24 @@ pub fn write_shards(
     Ok(paths)
 }
 
+/// A module name's file name: slash paths flatten to their segments joined by
+/// `.` so one module is one flat file (`data/math` -> `data.math.ll`).
+pub fn module_file_stem(module: &str) -> String {
+    module.replace('/', ".")
+}
+
 /// Extract the owning Cinch module name for an LLVM symbol, returning `"Main"`
 /// for entry-point, runtime, primitive, or unattributed symbols.
+///
+/// A symbol is `<module path>.<member>`, and a module path is the slash path
+/// under `compiler/cinch` (`cinch/ad/types`, `data/list`) or the bare entry
+/// module `Main`. Only the module path can contain `/`, so the owner is the
+/// prefix before the first `.` when that prefix is a slash path or an
+/// upper-case identifier; anything else (`cinch.runtime.natAdd`) belongs to
+/// no module and is attributed to `Main`.
 pub fn module_name_of(name: &str) -> String {
     let base = strip_generated_suffix(name);
-    // Strip specialization suffixes after `@` or `#` (e.g. `Data.List.map@Int`).
+    // Strip specialization suffixes after `@` or `#` (e.g. `data/list.map@Int`).
     let clean = base
         .split_once('@')
         .map(|(l, _)| l)
@@ -1126,32 +1139,21 @@ pub fn module_name_of(name: &str) -> String {
         .split_once('#')
         .map(|(l, _)| l)
         .unwrap_or(clean);
-    let mut segs = Vec::new();
-    for part in clean.split('.') {
-        if !part.is_empty()
-            && part.as_bytes()[0].is_ascii_uppercase()
-            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            segs.push(part);
-        } else {
-            break;
-        }
-    }
-    // A symbol like `Data.List.Nil` has its constructor capitalized as the last
-    // segment, whereas `Data.List.map` stops before `map`. If every segment
-    // matched and there are >= 2 segments, drop the trailing constructor unless
-    // the whole name is a single capitalized token like `Main`.
-    if segs.is_empty() {
+    let Some((owner, _)) = clean.split_once('.') else {
         return "Main".into();
-    }
-    let consumed_all = segs.len() == clean.split('.').count();
-    if consumed_all && segs.len() > 1 {
-        segs.pop();
-    }
-    if segs.is_empty() {
-        "Main".into()
+    };
+    let is_module_path = owner.contains('/')
+        || (owner
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_uppercase)
+            && owner
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+    if is_module_path {
+        owner.to_string()
     } else {
-        segs.join(".")
+        "Main".into()
     }
 }
 
@@ -1360,7 +1362,7 @@ fn write_per_module_from_module(
             }
         }
 
-        let filename = format!("{mod_name}.ll");
+        let filename = format!("{}.ll", module_file_stem(&mod_name));
         let dest = temp.path().join(&filename);
         let file = fs::File::create(&dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
         let mut f = std::io::BufWriter::with_capacity(256 * 1024, file);
@@ -1721,7 +1723,7 @@ pub fn write_per_module_streaming_hashed(
 
     for (mod_name, units) in grouped {
         let is_main = mod_name == "Main";
-        let filename = format!("{mod_name}.ll");
+        let filename = format!("{}.ll", module_file_stem(&mod_name));
         let dest = temp.path().join(&filename);
         let file = fs::File::create(&dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
         let mut f = HashingWriter {

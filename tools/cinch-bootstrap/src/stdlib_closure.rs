@@ -19,12 +19,12 @@ pub fn base_package_modules(root: &Path) -> Result<BTreeSet<String>, String> {
             }
         }
     }
-    out.insert("Prelude.Generated".to_string());
+    out.insert("prelude/generated".to_string());
     Ok(out)
 }
 
 /// Extract imported module names from a Cinch source file.
-/// Matches `^\s*import\s+([A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*)*)\b`.
+/// Matches `^\s*import\s+([a-z][a-z0-9-]*(?:/[a-z0-9-]+)*)`.
 pub fn imported_modules(source: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(source);
     let mut found = Vec::new();
@@ -41,31 +41,30 @@ pub fn imported_modules(source: &[u8]) -> Vec<String> {
             Some(c) if c.is_whitespace() => {}
             _ => continue,
         }
-        let after_ws = rest.trim_start();
-        if let Some(module_name) = parse_module_ident(after_ws) {
+        if let Some(module_name) = parse_module_path(rest.trim_start()) {
             found.push(module_name.to_string());
         }
     }
     found
 }
 
-fn parse_module_ident(s: &str) -> Option<&str> {
+fn parse_module_path(s: &str) -> Option<&str> {
     let bytes = s.as_bytes();
-    if bytes.is_empty() || !bytes[0].is_ascii_uppercase() {
+    if bytes.is_empty() || !bytes[0].is_ascii_lowercase() {
         return None;
     }
-    let mut i = 1;
-    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-        i += 1;
-    }
-    while i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_uppercase() {
-        i += 2;
-        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
             i += 1;
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_lowercase() {
+            i += 1;
+        } else {
+            break;
         }
     }
-    // Check word boundary (\b)
-    if i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+    if i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-') {
         return None;
     }
     Some(&s[..i])
@@ -88,7 +87,7 @@ pub fn resolve_stdlib_closure(
             if base.contains(&module) || seen.contains(&module) {
                 continue;
             }
-            let rel = format!("{}.cinch", module.replace('.', "/"));
+            let rel = format!("{module}.cinch");
             let candidate = prelude.join(&rel);
             if candidate.is_file() {
                 seen.insert(module.clone());

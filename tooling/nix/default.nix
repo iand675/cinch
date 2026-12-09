@@ -258,7 +258,7 @@ let
   pinSourceFiles = bootstrapSourceFiles ++ [
     (src + "/compiler/pins/stage0.lock.json") (src + "/compiler/pins/library-provider.lock.json")
     (src + "/compiler/pins/library-object-roots.json") (src + "/compiler/seed")
-    (src + "/compiler/Cinch.RuntimeAbi.cinch")
+    (src + "/compiler/cinch/runtime-abi.cinch")
   ];
   pinSources = select pinSourceFiles;
 
@@ -284,7 +284,7 @@ let
   ladderSources = select (pinSourceFiles ++ nativeSeedSourceFiles ++ [
     (lib.fileset.maybeMissing (src + "/compiler/pins/module-object-roots.json"))
     (lib.fileset.fileFilter
-      (file: lib.hasPrefix "Cinch." file.name && file.hasExt "cinch")
+      (file: lib.hasSuffix ".cinch" file.name)
       (src + "/compiler"))
     (src + "/compiler/programs/Run.Pipeline.cinch")
     (src + "/examples/compiler/fib.cinch")

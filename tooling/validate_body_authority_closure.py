@@ -31,17 +31,17 @@ def write_json(path: Path, value: object) -> None:
 
 def loader_sources() -> dict[str, bytes]:
     """Collect the actual loader implementation and its source dependency closure."""
-    pending = ['Cinch.Load']
+    pending = ['cinch/load']
     files: dict[str, bytes] = {}
     while pending:
         name = pending.pop()
         if name in files:
             continue
-        path = ROOT / 'compiler' / f'{name}.cinch' if name.startswith('Cinch.') else ROOT / 'seed/prelude' / Path(*name.split('.')).with_suffix('.cinch')
+        path = ROOT / 'compiler' / f'{name}.cinch' if name.startswith('cinch/') else ROOT / 'seed/prelude' / f'{name}.cinch'
         if not path.is_file():
             continue
         files[name] = path.read_bytes()
-        pending.extend(re.findall(r'^  import (Bootstrap\.[A-Za-z]+|Text\.(?:Lex|Scan|Parse|Json|Builder))', files[name].decode(), re.M))
+        pending.extend(re.findall(r'^\s*import ([a-z][a-z0-9/.-]*)', files[name].decode(), re.M))
     files['Main'] = (ROOT / 'compiler/programs/Run.BodyClosure.cinch').read_bytes()
     return files
 

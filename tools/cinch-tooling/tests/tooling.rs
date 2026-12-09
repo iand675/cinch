@@ -32,7 +32,7 @@ fn sample_markers_preserve_depth_and_self_counts(){let report="Call graph:\n    
 #[test]
 fn unresolved_sample_frames_use_link_time_symbol_offsets(){let symbols=vec![(0x100001000,"_start".into()),(0x100001100,"_work".into())];assert_eq!(profile::resolve_frame("??? (in cinch) load address 0x105000000 + 0x110",Some(&symbols)),"work");assert!(profile::parse_sample("no graph",15,None).get("error").is_some());}
 #[test]
-fn workloads_retain_all_leaves_and_definitions(){let directory=sys::TempDir::new("cinch-profile-workloads-").unwrap();for name in ["many-small","wide-graph","deep-chain","huge-module"]{let file=profile::workload(name,directory.path()).unwrap();let source=fs::read_to_string(file).unwrap();assert!(source.contains("module Main where"));assert!(source.contains("main ="));if name=="huge-module"{assert!(source.contains("def199 1"));}if name=="wide-graph"{assert!(source.contains("Leaf39.leaf39"));}}assert!(profile::workload("unknown",directory.path()).is_err());}
+fn workloads_retain_all_leaves_and_definitions(){let directory=sys::TempDir::new("cinch-profile-workloads-").unwrap();for name in ["many-small","wide-graph","deep-chain","huge-module"]{let file=profile::workload(name,directory.path()).unwrap();let source=fs::read_to_string(file).unwrap();assert!(source.contains("main: Int"));assert!(source.contains("main ="));if name=="huge-module"{assert!(source.contains("def199 1"));}if name=="wide-graph"{assert!(source.contains("leaf39/leaf39"));}}assert!(profile::workload("unknown",directory.path()).is_err());}
 #[test]
 fn staged_check_commands_require_explicit_provider(){let directory=sys::TempDir::new("cinch-check-command-").unwrap();let compiler=directory.path().join("cinch");assert!(profile::check_commands(&compiler,"pipeline",Path::new("s.cinch"),Path::new("o.ll"),Path::new("diag")).is_err());for name in ["base.cpk","base-objects.json"]{fs::write(directory.path().join(name),"").unwrap();}let commands=profile::check_commands(&compiler,"pipeline",Path::new("s.cinch"),Path::new("o.ll"),Path::new("diag")).unwrap();assert!(commands["emit-ir"].contains(&"--objects".into()));let seed=profile::check_commands(&compiler,"seed",Path::new("s.cinch"),Path::new("o.ll"),Path::new("diag")).unwrap();assert_eq!(&seed["check"][1..],["check","s.cinch"]);}
 #[test]
@@ -78,23 +78,25 @@ fn real_stage_tooling_gates_follow_fixed_point_and_share_only_tooling_cache(){
 #[test]
 fn compiler_architecture_lint_enforces_budgets_layers_and_facades(){
  let root=sys::TempDir::new("cinch-arch-lint-").unwrap();
- let comp=root.path().join("compiler");
- fs::create_dir_all(&comp).unwrap();
+ let comp=root.path().join("compiler/cinch");
+ fs::create_dir_all(comp.join("core")).unwrap();
+ fs::create_dir_all(comp.join("runtime-ir")).unwrap();
+ fs::create_dir_all(comp.join("infer")).unwrap();
  // 1. Facade module + illegal internal consumer
- fs::write(comp.join("Cinch.Core.cinch"),"module Cinch.Core where\n  export module Cinch.Core.Syntax\n").unwrap();
- fs::write(comp.join("Cinch.Core.Syntax.cinch"),"module Cinch.Core.Syntax where\n  import Cinch.Parse.Decl\n").unwrap();
- // 2. Backend -> Infer.* inversion + Infer.* -> Tv.* inversion + oversized new module
- fs::write(comp.join("Cinch.RuntimeIr.Expr.cinch"),"module Cinch.RuntimeIr.Expr where\n  import Cinch.Infer.Driver\n  import Cinch.Core\n").unwrap();
- fs::write(comp.join("Cinch.Infer.Driver.cinch"),"module Cinch.Infer.Driver where\n  import Cinch.Tv.Driver\n").unwrap();
- let big="module Cinch.TooBig where\n".to_string()+&"-- line\n".repeat(layout::DEFAULT_MODULE_MAX_LOC+5);
- fs::write(comp.join("Cinch.TooBig.cinch"),big).unwrap();
+ fs::write(comp.join("core.cinch"),"export module cinch/core/syntax\n").unwrap();
+ fs::write(comp.join("core/syntax.cinch"),"import cinch/parse/decl\n").unwrap();
+ // 2. Backend -> infer.* inversion + infer.* -> tv.* inversion + oversized new module
+ fs::write(comp.join("runtime-ir/expr.cinch"),"import cinch/infer/driver\nimport cinch/core\n").unwrap();
+ fs::write(comp.join("infer/driver.cinch"),"import cinch/tv/driver\n").unwrap();
+ let big="-- line\n".to_string()+&"-- line\n".repeat(layout::DEFAULT_MODULE_MAX_LOC+5);
+ fs::write(comp.join("too-big.cinch"),big).unwrap();
 
  let errors=layout::check_compiler_architecture(root.path()).unwrap();
- assert!(errors.iter().any(|e|e.contains("Cinch.TooBig.cinch")&&e.contains("exceeds ceiling")),"{errors:?}");
- assert!(errors.iter().any(|e|e.contains("Cinch.RuntimeIr.Expr.cinch")&&e.contains("legacy facade Cinch.Core")),"{errors:?}");
- assert!(errors.iter().any(|e|e.contains("Cinch.RuntimeIr.Expr.cinch")&&e.contains("Cinch.Infer.Driver")),"{errors:?}");
- assert!(errors.iter().any(|e|e.contains("Cinch.Core.Syntax.cinch")&&e.contains("Cinch.Parse.Decl")),"{errors:?}");
- assert!(errors.iter().any(|e|e.contains("Cinch.Infer.Driver.cinch")&&e.contains("Cinch.Tv.Driver")),"{errors:?}");
+ assert!(errors.iter().any(|e|e.contains("cinch/too-big.cinch")&&e.contains("exceeds ceiling")),"{errors:?}");
+ assert!(errors.iter().any(|e|e.contains("cinch/runtime-ir/expr.cinch")&&e.contains("legacy facade cinch/core")),"{errors:?}");
+ assert!(errors.iter().any(|e|e.contains("cinch/runtime-ir/expr.cinch")&&e.contains("cinch/infer/driver")),"{errors:?}");
+ assert!(errors.iter().any(|e|e.contains("cinch/core/syntax.cinch")&&e.contains("cinch/parse/decl")),"{errors:?}");
+ assert!(errors.iter().any(|e|e.contains("cinch/infer/driver.cinch")&&e.contains("cinch/tv/driver")),"{errors:?}");
 
  // Real repo tree must pass cleanly.
  let repo=Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();

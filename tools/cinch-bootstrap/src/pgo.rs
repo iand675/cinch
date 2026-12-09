@@ -39,16 +39,16 @@ pub fn file_digest(path: &Path) -> Result<String, String> {
 pub fn workload_source(root: &Path) -> Result<Vec<u8>, String> {
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for &name in TOOLKIT {
-        let rel = format!("seed/prelude/{}.cinch", name.replace('.', "/"));
+        let rel = format!("seed/prelude/{name}.cinch");
         let p = root.join(&rel);
         let data = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
         files.insert(format!("{name}.cinch"), data);
     }
-    let mut main_src = String::from("module Main where\n");
-    for (index, &name) in TOOLKIT.iter().enumerate() {
-        main_src.push_str(&format!("  import {name} as ToolkitModule{index}\n"));
+    let mut main_src = String::new();
+    for &name in TOOLKIT {
+        main_src.push_str(&format!("import {name}\n"));
     }
-    main_src.push_str("\n  main :: Int\n  main = 0\n");
+    main_src.push_str("\nmain: Int\nmain = 0\n");
     files.insert("Main.cinch".into(), main_src.into_bytes());
 
     let mut out = Vec::new();

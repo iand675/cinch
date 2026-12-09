@@ -1,32 +1,32 @@
-  import Cinch.Target (TargetProfile, profile-of-triple)
-  import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JBool, JNull, parse-json, canonical-bytes, json-eq)
-  import Cinch.Interface (sha256-hex)
-  import Data.Nat (nat-to-int)
-  import Data.Path (path-from-string)
-  import Data.String (string-to-bytes)
-  import Effect.Fs (fs-read)
-  import Relation.Eq (Eq)
-  import Text.Parse (Parsed)
+  import cinch/target (TargetProfile, profile-of-triple)
+  import cinch/document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JBool, JNull, parse-json, canonical-bytes, json-eq)
+  import cinch/interface (sha256-hex)
+  import data/nat (nat-to-int)
+  import data/path (path-from-string)
+  import data/string (string-to-bytes)
+  import effect/fs (fs-read)
+  import relation/eq (Eq)
+  import text/parse (Parsed)
 
   export SelectedRuntimeArtifact, read-selected-runtime-artifact, selected-runtime-matches-profile
   export selected-runtime-implementation-hash, selected-runtime-archive-hash, selected-runtime-source-hash, selected-runtime-binding-hash
 
-  data SelectedRuntimeArtifact where
-    ActualSelectedRuntimeArtifact :: TargetProfile -> Bytes -> String -> String -> String -> String -> SelectedRuntimeArtifact
+  data SelectedRuntimeArtifact
+    | ActualSelectedRuntimeArtifact: TargetProfile -> Bytes -> String -> String -> String -> String -> SelectedRuntimeArtifact
 
-  selected-runtime-texts-equal :: List String -> List String -> Bool
+  selected-runtime-texts-equal: List String -> List String -> Bool
   selected-runtime-texts-equal first second = case (first, second) of
     ([], []) -> True
     (a : first-rest, b : second-rest) -> a == b && selected-runtime-texts-equal first-rest second-rest
     other -> False
 
-  selected-runtime-optional-text-equal :: Option String -> Option String -> Bool
+  selected-runtime-optional-text-equal: Option String -> Option String -> Bool
   selected-runtime-optional-text-equal first second = case (first, second) of
     (None, None) -> True
     (Some a, Some b) -> a == b
     other -> False
 
-  selected-runtime-profile-equal :: TargetProfile -> TargetProfile -> Bool
+  selected-runtime-profile-equal: TargetProfile -> TargetProfile -> Bool
   selected-runtime-profile-equal a b =
     a.name == b.name && a.triple == b.triple && a.os == b.os && a.arch == b.arch &&
     a.libc == b.libc && a.word-size == b.word-size && a.endian == b.endian &&
@@ -34,37 +34,37 @@
     a.prim-verify == b.prim-verify && a.jpl == b.jpl && selected-runtime-optional-text-equal a.proof-cache b.proof-cache &&
     a.replay-only == b.replay-only && a.deny-todo == b.deny-todo
 
-  selected-runtime-matches-profile :: SelectedRuntimeArtifact -> TargetProfile -> Bool
+  selected-runtime-matches-profile: SelectedRuntimeArtifact -> TargetProfile -> Bool
   selected-runtime-matches-profile artifact profile = case artifact of
     ActualSelectedRuntimeArtifact selected bytes implementation archive source binding -> selected-runtime-profile-equal selected profile
 
-  selected-runtime-implementation-hash :: SelectedRuntimeArtifact -> String
+  selected-runtime-implementation-hash: SelectedRuntimeArtifact -> String
   selected-runtime-implementation-hash artifact = case artifact of
     ActualSelectedRuntimeArtifact profile bytes implementation archive source binding -> implementation
 
-  selected-runtime-archive-hash :: SelectedRuntimeArtifact -> String
+  selected-runtime-archive-hash: SelectedRuntimeArtifact -> String
   selected-runtime-archive-hash artifact = case artifact of
     ActualSelectedRuntimeArtifact profile bytes implementation archive source binding -> archive
 
-  selected-runtime-source-hash :: SelectedRuntimeArtifact -> String
+  selected-runtime-source-hash: SelectedRuntimeArtifact -> String
   selected-runtime-source-hash artifact = case artifact of
     ActualSelectedRuntimeArtifact profile bytes implementation archive source binding -> source
 
-  selected-runtime-binding-hash :: SelectedRuntimeArtifact -> String
+  selected-runtime-binding-hash: SelectedRuntimeArtifact -> String
   selected-runtime-binding-hash artifact = case artifact of
     ActualSelectedRuntimeArtifact profile bytes implementation archive source binding -> binding
 
-  selected-runtime-texts :: List String -> Json
+  selected-runtime-texts: List String -> Json
   selected-runtime-texts values = case values of
     [] -> JArrEnd
     first : rest -> JArr (JStr first) (selected-runtime-texts rest)
 
-  selected-runtime-optional-text :: Option String -> Json
+  selected-runtime-optional-text: Option String -> Json
   selected-runtime-optional-text value = case value of
     Some text -> JStr text
     None -> JNull
 
-  selected-runtime-profile-document :: TargetProfile -> Json
+  selected-runtime-profile-document: TargetProfile -> Json
   selected-runtime-profile-document profile =
     JObj "name" (JStr profile.name) (
     JObj "triple" (JStr profile.triple) (
@@ -82,7 +82,7 @@
     JObj "replay_only" (JBool profile.replay-only) (
     JObj "deny_todo" (JBool profile.deny-todo) JObjEnd))))))))))))))
 
-  selected-runtime-binding-document :: TargetProfile -> String -> String -> Json -> Json
+  selected-runtime-binding-document: TargetProfile -> String -> String -> Json -> Json
   selected-runtime-binding-document profile archive source document =
     JObj "kind" (JStr "cinch-selected-runtime-binding@1") (
     JObj "actual_profile" (selected-runtime-profile-document profile) (
@@ -90,12 +90,12 @@
     JObj "source_sha256" (JStr source) (
     JObj "build" document JObjEnd))))
 
-  selected-runtime-field :: String -> Json -> Json
+  selected-runtime-field: String -> Json -> Json
   selected-runtime-field name document = case document of
     JObj key value rest -> if name == key then value else selected-runtime-field name rest
     other -> JNull
 
-  selected-runtime-build-matches :: TargetProfile -> Nat -> String -> String -> String -> Json -> Bool
+  selected-runtime-build-matches: TargetProfile -> Nat -> String -> String -> String -> Json -> Bool
   selected-runtime-build-matches profile abi archive source implementation document =
     let actual = selected-runtime-field "profile" document in
     let cfg = selected-runtime-field "target_cfg" document in
@@ -121,7 +121,7 @@
 
   -- Only retained producer metadata and actual selected archive bytes can enter
   -- the private constructor. A source hash or native-looking profile is insufficient.
-  read-selected-runtime-artifact :: forall r. using (io :: Io r) => TargetProfile -> String ->{IO r} Option SelectedRuntimeArtifact
+  read-selected-runtime-artifact: forall r. (io: Io r) => TargetProfile -> String -> [IO r] Option SelectedRuntimeArtifact
   read-selected-runtime-artifact profile archive-file = case (runtime-selected-provider, runtime-selected-build-record, runtime-implementation-hash) of
     (Some (abi, archive, source, triple), Some build-document, Some implementation) ->
       if abi /= runtime-abi || implementation /= runtime-audited-implementation-hash || profile.triple /= triple then None else

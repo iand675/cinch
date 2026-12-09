@@ -293,7 +293,7 @@ pub fn admitted_interface_identities(
     allowed.insert("Prelude.Generated".into());
     if allowed
         .iter()
-        .any(|name| name == "Cinch" || name.starts_with("Cinch.")
+        .any(|name| name == "cinch" || name.starts_with("cinch/")
             || name == "__cinch" || name.starts_with("__cinch."))
     {
         return Err("base package contains compiler implementation modules".into());

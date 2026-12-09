@@ -50,7 +50,7 @@ pub fn verify_frontend(reference: &Path, binary: &Path) -> Result<(), String> {
         .map_err(|e| format!("create temp dir: {e}"))?;
     let root = scratch.path();
     let source = root.join("Main.cinch");
-    fs::write(&source, "module Main where\n  main :: Int\n  main = 2 + 3 * 4\n")
+    fs::write(&source, "main: Int\nmain = 2 + 3 * 4\n")
         .map_err(|e| format!("write source: {e}"))?;
     let defpath = "/bin:/usr/bin";
     let mut outputs = Vec::new();
@@ -72,7 +72,7 @@ pub fn verify_frontend(reference: &Path, binary: &Path) -> Result<(), String> {
     if outputs[0].is_empty() || outputs[0] != outputs[1] {
         return Err("published binary does not emit the checked Stage 3 IR".into());
     }
-    fs::write(&source, "module Main where\n  main :: Int\n  main = unknown-name\n")
+    fs::write(&source, "main: Int\nmain = unknown-name\n")
         .map_err(|e| format!("write refusal source: {e}"))?;
     let diagnostics = root.join("refusal");
     let refused = Command::new(binary)

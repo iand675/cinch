@@ -50,12 +50,11 @@ pub fn logical_cinch_source(abi_version: u32) -> String {
     format!(
         "-- One exact ABI per compiler build. The pinned stage builder renders this\n\
          -- module from the target library lock before hashing the complete sources.\n\
-         module Cinch.RuntimeAbi where\n\
-         \x20 export runtime-abi, runtime-abi-int\n\
-         \x20 runtime-abi :: Nat\n\
-         \x20 runtime-abi = {abi_version}\n\
-         \x20 runtime-abi-int :: Int\n\
-         \x20 runtime-abi-int = {abi_version}\n"
+         export runtime-abi, runtime-abi-int\n\
+         runtime-abi: Nat\n\
+         runtime-abi = {abi_version}\n\
+         runtime-abi-int: Int\n\
+         runtime-abi-int = {abi_version}\n"
     )
 }
 
@@ -64,17 +63,17 @@ pub fn cinch_identity_declarations(implementation: Option<&str>) -> String {
     let mut source = String::with_capacity(512);
     source.push_str(
         "  export runtime-implementation-hash, runtime-audited-implementation-hash\n\
-         \x20 -- Source identity only: a selected archive still needs its actual build receipt.\n\
-         \x20 runtime-implementation-hash :: Option String\n\
-         \x20 runtime-implementation-hash = "
+         -- Source identity only: a selected archive still needs its actual build receipt.\n\
+         runtime-implementation-hash: Option String\n\
+         runtime-implementation-hash = "
     );
     match implementation {
         Some(hash) => write!(&mut source, "Some \"{hash}\"\n"),
         None => writeln!(&mut source, "None"),
     }.expect("writing to a String cannot fail");
     source.push_str(
-        "  runtime-audited-implementation-hash :: String\n\
-         \x20 runtime-audited-implementation-hash = \""
+        "  runtime-audited-implementation-hash: String\n\
+         runtime-audited-implementation-hash = \""
     );
     for byte in AUDITED_PHYSICAL_PIN {
         write!(&mut source, "{byte:02x}").expect("writing to a String cannot fail");
@@ -93,11 +92,11 @@ pub fn cinch_selected_runtime_declarations(
     };
     let mut source = format!(
         "  export runtime-selected-provider\n\
-         \x20 -- The admitted producer epoch, not the current root's implementation digest.\n\
-         \x20 runtime-selected-provider :: Option (Nat, String, String, String)\n\
-         \x20 runtime-selected-provider = {value}\n\
-         \x20 runtime-selected-build-record :: Option String\n\
-         \x20 runtime-selected-build-record = "
+         -- The admitted producer epoch, not the current root's implementation digest.\n\
+         runtime-selected-provider: Option (Nat, String, String, String)\n\
+         runtime-selected-provider = {value}\n\
+         runtime-selected-build-record: Option String\n\
+         runtime-selected-build-record = "
     );
     match record {
         None => source.push_str("None\n"),
@@ -164,15 +163,15 @@ pub fn cinch_foreign_operation_declarations() -> String {
     }
     source.push_str("\n  export selected-runtime-foreign-operation, runtime-foreign-operation-scheme\n  export runtime-foreign-operation-parameter-width, runtime-foreign-operation-parameter-align, runtime-foreign-operation-parameter-signed\n  data RuntimeForeignOperation where\n");
     for descriptor in &FOREIGN_OPERATIONS {
-        writeln!(source, "    {} :: RuntimeForeignOperation", descriptor.source_constructor).expect("String write");
+        writeln!(source, "    {} : RuntimeForeignOperation", descriptor.source_constructor).expect("String write");
     }
-    source.push_str("\n  selected-runtime-foreign-operation :: SelectedRuntimeArtifact -> TargetProfile -> String -> Option RuntimeForeignOperation\n  selected-runtime-foreign-operation artifact profile symbol =\n    if not (selected-runtime-matches-profile artifact profile) then None else\n");
+    source.push_str("\n  selected-runtime-foreign-operation: SelectedRuntimeArtifact -> TargetProfile -> String -> Option RuntimeForeignOperation\n  selected-runtime-foreign-operation artifact profile symbol =\n    if not (selected-runtime-matches-profile artifact profile) then None else\n");
     for descriptor in &FOREIGN_OPERATIONS {
         writeln!(source, "    if symbol == \"{}\" then Some {} else", descriptor.symbol, descriptor.source_constructor).expect("String write");
     }
     source.push_str("    None\n");
     for (name, ty) in [("scheme", "String"), ("parameter-width", "Nat"), ("parameter-align", "Nat"), ("parameter-signed", "Bool")] {
-        writeln!(source, "\n  runtime-foreign-operation-{name} :: RuntimeForeignOperation -> {ty}\n  runtime-foreign-operation-{name} operation = case operation of").expect("String write");
+        writeln!(source, "\n  runtime-foreign-operation-{name} : RuntimeForeignOperation -> {ty}\n  runtime-foreign-operation-{name} operation = case operation of").expect("String write");
         for descriptor in &FOREIGN_OPERATIONS {
             let value = match name {
                 "scheme" => format!("\"{}\"", descriptor.scheme),
@@ -373,27 +372,27 @@ pub fn cinch_builtin_operation_declarations() -> String {
     for operation in BUILTIN_OPERATIONS { write!(source, ", {}", operation.descriptor().source_constructor).expect("String write"); }
     source.push_str("\n  export runtime-builtin-operation, runtime-builtin-operation-scheme, runtime-builtin-operation-runtime-symbol\n  export runtime-builtin-operation-parameters, runtime-builtin-operation-result\n  data RuntimeBuiltinOperation where\n");
     for operation in BUILTIN_OPERATIONS {
-        writeln!(source, "    {} :: RuntimeBuiltinOperation", operation.descriptor().source_constructor).expect("String write");
+        writeln!(source, "    {} : RuntimeBuiltinOperation", operation.descriptor().source_constructor).expect("String write");
     }
-    source.push_str("\n  runtime-builtin-operation :: String -> Option RuntimeBuiltinOperation\n  runtime-builtin-operation symbol =\n");
+    source.push_str("\n  runtime-builtin-operation: String -> Option RuntimeBuiltinOperation\n  runtime-builtin-operation symbol =\n");
     for operation in BUILTIN_OPERATIONS {
         let descriptor = operation.descriptor();
         writeln!(source, "    if symbol == \"{}\" then Some {} else", descriptor.symbol, descriptor.source_constructor).expect("String write");
     }
     source.push_str("    None\n");
-    source.push_str("\n  runtime-builtin-operation-parameters :: RuntimeBuiltinOperation -> List String\n  runtime-builtin-operation-parameters operation = case operation of\n");
+    source.push_str("\n  runtime-builtin-operation-parameters: RuntimeBuiltinOperation -> List String\n  runtime-builtin-operation-parameters operation = case operation of\n");
     for operation in BUILTIN_OPERATIONS {
         let descriptor = operation.descriptor();
         let parameters = descriptor.parameters.iter().map(|ty| format!("\"{}\"", ty.name())).collect::<Vec<_>>().join(", ");
         writeln!(source, "    {} -> [{parameters}]", descriptor.source_constructor).expect("String write");
     }
-    source.push_str("\n  runtime-builtin-operation-result :: RuntimeBuiltinOperation -> String\n  runtime-builtin-operation-result operation = case operation of\n");
+    source.push_str("\n  runtime-builtin-operation-result: RuntimeBuiltinOperation -> String\n  runtime-builtin-operation-result operation = case operation of\n");
     for operation in BUILTIN_OPERATIONS {
         let descriptor = operation.descriptor();
         writeln!(source, "    {} -> \"{}\"", descriptor.source_constructor, descriptor.result.name()).expect("String write");
     }
     for name in ["scheme", "runtime-symbol"] {
-        writeln!(source, "\n  runtime-builtin-operation-{name} :: RuntimeBuiltinOperation -> String\n  runtime-builtin-operation-{name} operation = case operation of").expect("String write");
+        writeln!(source, "\n  runtime-builtin-operation-{name} : RuntimeBuiltinOperation -> String\n  runtime-builtin-operation-{name} operation = case operation of").expect("String write");
         for operation in BUILTIN_OPERATIONS {
             let descriptor = operation.descriptor();
             let value = if name == "scheme" { descriptor.scheme() } else { descriptor.runtime.descriptor().symbol.into() };
@@ -405,10 +404,10 @@ pub fn cinch_builtin_operation_declarations() -> String {
 
 pub fn cinch_builtin_cabi_declarations() -> String {
     use std::fmt::Write;
-    let mut source = String::from("  export RuntimeBuiltinCAbi, selected-runtime-builtin-cabi, runtime-builtin-cabi-operation\n  export runtime-builtin-cabi-runtime-symbol, runtime-builtin-cabi-parameters, runtime-builtin-cabi-result\n  export runtime-builtin-cabi-parameter-llvm-types, runtime-builtin-cabi-result-llvm-type\n  data RuntimeBuiltinCAbi where\n    ActualRuntimeBuiltinCAbi :: RuntimeBuiltinOperation -> RuntimeBuiltinCAbi\n\n  selected-runtime-builtin-cabi :: SelectedRuntimeArtifact -> TargetProfile -> RuntimeBuiltinOperation -> Option RuntimeBuiltinCAbi\n  selected-runtime-builtin-cabi artifact profile operation =\n    if selected-runtime-matches-profile artifact profile then Some (ActualRuntimeBuiltinCAbi operation) else None\n\n  runtime-builtin-cabi-operation :: RuntimeBuiltinCAbi -> RuntimeBuiltinOperation\n  runtime-builtin-cabi-operation descriptor = case descriptor of\n    ActualRuntimeBuiltinCAbi operation -> operation\n");
+    let mut source = String::from("  export RuntimeBuiltinCAbi, selected-runtime-builtin-cabi, runtime-builtin-cabi-operation\n  export runtime-builtin-cabi-runtime-symbol, runtime-builtin-cabi-parameters, runtime-builtin-cabi-result\n  export runtime-builtin-cabi-parameter-llvm-types, runtime-builtin-cabi-result-llvm-type\n  data RuntimeBuiltinCAbi where\n    ActualRuntimeBuiltinCAbi: RuntimeBuiltinOperation -> RuntimeBuiltinCAbi\n\n  selected-runtime-builtin-cabi: SelectedRuntimeArtifact -> TargetProfile -> RuntimeBuiltinOperation -> Option RuntimeBuiltinCAbi\n  selected-runtime-builtin-cabi artifact profile operation =\n    if selected-runtime-matches-profile artifact profile then Some (ActualRuntimeBuiltinCAbi operation) else None\n\n  runtime-builtin-cabi-operation: RuntimeBuiltinCAbi -> RuntimeBuiltinOperation\n  runtime-builtin-cabi-operation descriptor = case descriptor of\n    ActualRuntimeBuiltinCAbi operation -> operation\n");
     for (name, ty) in [("runtime-symbol", "String"), ("parameters", "List String"), ("result", "String"),
         ("parameter-llvm-types", "List String"), ("result-llvm-type", "String")] {
-        writeln!(source, "\n  runtime-builtin-cabi-{name} :: RuntimeBuiltinCAbi -> {ty}\n  runtime-builtin-cabi-{name} descriptor = case runtime-builtin-cabi-operation descriptor of").expect("String write");
+        writeln!(source, "\n  runtime-builtin-cabi-{name} : RuntimeBuiltinCAbi -> {ty}\n  runtime-builtin-cabi-{name} descriptor = case runtime-builtin-cabi-operation descriptor of").expect("String write");
         for operation in BUILTIN_OPERATIONS {
             let descriptor = operation.descriptor();
             let abi = descriptor.runtime.descriptor();
@@ -431,7 +430,7 @@ pub fn cinch_builtin_cabi_declarations() -> String {
 
 pub fn cinch_builtin_result_promise_declarations() -> String {
     use std::fmt::Write;
-    let mut source = String::from("  export RuntimeBuiltinResultPromise, RuntimeNoResultPromise, RuntimeResultRange, RuntimeResultSameArgument, RuntimeResultBytesLengthRange, RuntimeResultBytesLengthEqualsArgument\n  export runtime-builtin-operation-result-promise\n  data RuntimeBuiltinResultPromise where\n    RuntimeNoResultPromise :: RuntimeBuiltinResultPromise\n    RuntimeResultRange :: Int -> Int -> RuntimeBuiltinResultPromise\n    RuntimeResultSameArgument :: Nat -> RuntimeBuiltinResultPromise\n    RuntimeResultBytesLengthRange :: Nat -> Int -> Int -> RuntimeBuiltinResultPromise\n    RuntimeResultBytesLengthEqualsArgument :: Nat -> RuntimeBuiltinResultPromise\n\n  runtime-builtin-operation-result-promise :: RuntimeBuiltinOperation -> RuntimeBuiltinResultPromise\n  runtime-builtin-operation-result-promise operation = case operation of\n");
+    let mut source = String::from("  export RuntimeBuiltinResultPromise, RuntimeNoResultPromise, RuntimeResultRange, RuntimeResultSameArgument, RuntimeResultBytesLengthRange, RuntimeResultBytesLengthEqualsArgument\n  export runtime-builtin-operation-result-promise\n  data RuntimeBuiltinResultPromise where\n    RuntimeNoResultPromise: RuntimeBuiltinResultPromise\n    RuntimeResultRange: Int -> Int -> RuntimeBuiltinResultPromise\n    RuntimeResultSameArgument: Nat -> RuntimeBuiltinResultPromise\n    RuntimeResultBytesLengthRange: Nat -> Int -> Int -> RuntimeBuiltinResultPromise\n    RuntimeResultBytesLengthEqualsArgument: Nat -> RuntimeBuiltinResultPromise\n\n  runtime-builtin-operation-result-promise: RuntimeBuiltinOperation -> RuntimeBuiltinResultPromise\n  runtime-builtin-operation-result-promise operation = case operation of\n");
     for operation in BUILTIN_OPERATIONS {
         let descriptor = operation.descriptor();
         let value = match descriptor.result_promise {
@@ -550,9 +549,9 @@ pub fn cinch_bytes_producer_declarations() -> String {
     for operation in BYTES_PRODUCERS { write!(source, ", {}", operation.name()).expect("String write"); }
     source.push_str("\n  export RuntimeBytesProducerDescriptor, selected-runtime-bytes-producer, runtime-bytes-producer-operation\n  data RuntimeBytesProducerOperation where\n");
     for operation in BYTES_PRODUCERS {
-        writeln!(source, "    {} :: RuntimeBytesProducerOperation", operation.name()).expect("String write");
+        writeln!(source, "    {} : RuntimeBytesProducerOperation", operation.name()).expect("String write");
     }
-    source.push_str("\n  -- Metadata only: select again from the actual event in the same execution context.\n  data RuntimeBytesProducerDescriptor where\n    ActualRuntimeBytesProducerDescriptor :: RuntimeBytesProducerOperation -> RuntimeBytesProducerDescriptor\n\n  selected-runtime-bytes-producer :: SelectedRuntimeArtifact -> TargetProfile -> RuntimeBytesProducerOperation -> Option RuntimeBytesProducerDescriptor\n  selected-runtime-bytes-producer artifact profile operation =\n    if selected-runtime-matches-profile artifact profile then Some (ActualRuntimeBytesProducerDescriptor operation) else None\n\n  runtime-bytes-producer-operation :: RuntimeBytesProducerDescriptor -> RuntimeBytesProducerOperation\n  runtime-bytes-producer-operation descriptor = case descriptor of\n    ActualRuntimeBytesProducerDescriptor operation -> operation\n");
+    source.push_str("\n  -- Metadata only: select again from the actual event in the same execution context.\n  data RuntimeBytesProducerDescriptor where\n    ActualRuntimeBytesProducerDescriptor: RuntimeBytesProducerOperation -> RuntimeBytesProducerDescriptor\n\n  selected-runtime-bytes-producer: SelectedRuntimeArtifact -> TargetProfile -> RuntimeBytesProducerOperation -> Option RuntimeBytesProducerDescriptor\n  selected-runtime-bytes-producer artifact profile operation =\n    if selected-runtime-matches-profile artifact profile then Some (ActualRuntimeBytesProducerDescriptor operation) else None\n\n  runtime-bytes-producer-operation: RuntimeBytesProducerDescriptor -> RuntimeBytesProducerOperation\n  runtime-bytes-producer-operation descriptor = case descriptor of\n    ActualRuntimeBytesProducerDescriptor operation -> operation\n");
     for (name, value) in [
         ("header-bytes", bytes_layout::header_bytes()),
         ("payload-bytes", bytes_layout::payload_size()),
@@ -562,7 +561,7 @@ pub fn cinch_bytes_producer_declarations() -> String {
         ("header-word-distance", bytes_layout::header_bytes()),
         ("header-word-bytes", bytes_layout::header_bytes()),
     ] {
-        writeln!(source, "\n  export runtime-bytes-producer-{name}\n  runtime-bytes-producer-{name} :: RuntimeBytesProducerDescriptor -> Nat\n  runtime-bytes-producer-{name} _ = {value}").expect("String write");
+        writeln!(source, "\n  export runtime-bytes-producer-{name}\n  runtime-bytes-producer-{name} : RuntimeBytesProducerDescriptor -> Nat\n  runtime-bytes-producer-{name} _ = {value}").expect("String write");
     }
     for (name, ty) in [
         ("runtime-symbol", "String"), ("parameters", "List String"), ("result", "String"),
@@ -572,7 +571,7 @@ pub fn cinch_bytes_producer_declarations() -> String {
         ("length-runtime-symbol", "Option String"),
         ("fresh-header-word", "U64"), ("fresh-rc", "Nat"),
     ] {
-        writeln!(source, "\n  export runtime-bytes-producer-{name}\n  runtime-bytes-producer-{name} :: RuntimeBytesProducerDescriptor -> {ty}\n  runtime-bytes-producer-{name} descriptor = case runtime-bytes-producer-operation descriptor of").expect("String write");
+        writeln!(source, "\n  export runtime-bytes-producer-{name}\n  runtime-bytes-producer-{name} : RuntimeBytesProducerDescriptor -> {ty}\n  runtime-bytes-producer-{name} descriptor = case runtime-bytes-producer-operation descriptor of").expect("String write");
         for operation in BYTES_PRODUCERS {
             let descriptor = operation.descriptor();
             let abi = descriptor.runtime.descriptor();
@@ -632,9 +631,9 @@ pub fn cinch_cabi_leaf_declarations() -> String {
     }
     source.push_str("\n  export RuntimeBuiltinCAbiLeaf, selected-runtime-builtin-cabi-leaf, runtime-builtin-cabi-leaf-operation\n  data RuntimeCAbiOperation where\n");
     for operation in CABI_OPERATIONS {
-        writeln!(source, "    {} :: RuntimeCAbiOperation", operation.source_constructor()).expect("String write");
+        writeln!(source, "    {} : RuntimeCAbiOperation", operation.source_constructor()).expect("String write");
     }
-    source.push_str("\n  -- Metadata only: no Source wrapper, scheme, promise, call linkage or permission is recovered.\n  data RuntimeBuiltinCAbiLeaf where\n    ActualRuntimeBuiltinCAbiLeaf :: RuntimeCAbiOperation -> RuntimeBuiltinCAbiLeaf\n\n  selected-runtime-builtin-cabi-leaf :: SelectedRuntimeArtifact -> TargetProfile -> String -> List String -> String -> Option RuntimeBuiltinCAbiLeaf\n  selected-runtime-builtin-cabi-leaf artifact profile symbol parameters result =\n    if not (selected-runtime-matches-profile artifact profile) then None else\n");
+    source.push_str("\n  -- Metadata only: no Source wrapper, scheme, promise, call linkage or permission is recovered.\n  data RuntimeBuiltinCAbiLeaf where\n    ActualRuntimeBuiltinCAbiLeaf: RuntimeCAbiOperation -> RuntimeBuiltinCAbiLeaf\n\n  selected-runtime-builtin-cabi-leaf: SelectedRuntimeArtifact -> TargetProfile -> String -> List String -> String -> Option RuntimeBuiltinCAbiLeaf\n  selected-runtime-builtin-cabi-leaf artifact profile symbol parameters result =\n    if not (selected-runtime-matches-profile artifact profile) then None else\n");
     for operation in CABI_OPERATIONS {
         let descriptor = operation.descriptor();
         if CABI_OPERATIONS.iter().any(|other|
@@ -644,17 +643,17 @@ pub fn cinch_cabi_leaf_declarations() -> String {
         writeln!(source, "    if symbol == \"{}\" && selected-runtime-texts-equal parameters [{parameters}] && result == \"{}\" then Some (ActualRuntimeBuiltinCAbiLeaf {}) else",
             descriptor.symbol, descriptor.result.llvm_type(), operation.source_constructor()).expect("String write");
     }
-    source.push_str("    None\n\n  runtime-builtin-cabi-leaf-operation :: RuntimeBuiltinCAbiLeaf -> RuntimeCAbiOperation\n  runtime-builtin-cabi-leaf-operation descriptor = case descriptor of\n    ActualRuntimeBuiltinCAbiLeaf operation -> operation\n");
+    source.push_str("    None\n\n  runtime-builtin-cabi-leaf-operation: RuntimeBuiltinCAbiLeaf -> RuntimeCAbiOperation\n  runtime-builtin-cabi-leaf-operation descriptor = case descriptor of\n    ActualRuntimeBuiltinCAbiLeaf operation -> operation\n");
     for (name, ty) in [
         ("runtime-symbol", "String"), ("parameters", "List String"), ("result", "String"),
         ("parameter-llvm-types", "List String"), ("result-llvm-type", "String"),
         ("llvm-declaration", "String"),
     ] {
         if name == "llvm-declaration" {
-            source.push_str("\n  export runtime-builtin-cabi-leaf-llvm-declaration\n  runtime-builtin-cabi-leaf-llvm-declaration :: RuntimeBuiltinCAbiLeaf -> String\n  runtime-builtin-cabi-leaf-llvm-declaration descriptor = runtime-cabi-operation-llvm-declaration (runtime-builtin-cabi-leaf-operation descriptor)\n");
+            source.push_str("\n  export runtime-builtin-cabi-leaf-llvm-declaration\n  runtime-builtin-cabi-leaf-llvm-declaration: RuntimeBuiltinCAbiLeaf -> String\n  runtime-builtin-cabi-leaf-llvm-declaration descriptor = runtime-cabi-operation-llvm-declaration (runtime-builtin-cabi-leaf-operation descriptor)\n");
             continue;
         }
-        writeln!(source, "\n  export runtime-builtin-cabi-leaf-{name}\n  runtime-builtin-cabi-leaf-{name} :: RuntimeBuiltinCAbiLeaf -> {ty}\n  runtime-builtin-cabi-leaf-{name} descriptor = case runtime-builtin-cabi-leaf-operation descriptor of").expect("String write");
+        writeln!(source, "\n  export runtime-builtin-cabi-leaf-{name}\n  runtime-builtin-cabi-leaf-{name} : RuntimeBuiltinCAbiLeaf -> {ty}\n  runtime-builtin-cabi-leaf-{name} descriptor = case runtime-builtin-cabi-leaf-operation descriptor of").expect("String write");
         for operation in CABI_OPERATIONS {
             let descriptor = operation.descriptor();
             let value = match name {
@@ -669,11 +668,11 @@ pub fn cinch_cabi_leaf_declarations() -> String {
             writeln!(source, "    {} -> {value}", operation.source_constructor()).expect("String write");
         }
     }
-    source.push_str("\n  export runtime-cabi-operation-llvm-declaration\n  runtime-cabi-operation-llvm-declaration :: RuntimeCAbiOperation -> String\n  runtime-cabi-operation-llvm-declaration operation = case operation of\n");
+    source.push_str("\n  export runtime-cabi-operation-llvm-declaration\n  runtime-cabi-operation-llvm-declaration: RuntimeCAbiOperation -> String\n  runtime-cabi-operation-llvm-declaration operation = case operation of\n");
     for operation in CABI_OPERATIONS {
         writeln!(source, "    {} -> {:?}", operation.source_constructor(), operation.descriptor().llvm_declaration).expect("String write");
     }
-    source.push_str("\n  -- Recognition metadata only: a known name with a wrong ABI must not fall through.\n  export runtime-cabi-operation\n  runtime-cabi-operation :: String -> Option RuntimeCAbiOperation\n  runtime-cabi-operation symbol =\n");
+    source.push_str("\n  -- Recognition metadata only: a known name with a wrong ABI must not fall through.\n  export runtime-cabi-operation\n  runtime-cabi-operation: String -> Option RuntimeCAbiOperation\n  runtime-cabi-operation symbol =\n");
     for operation in CABI_OPERATIONS {
         let descriptor = operation.descriptor();
         if CABI_OPERATIONS.iter().any(|other| other != operation && other.descriptor().symbol == descriptor.symbol) { continue; }
@@ -729,7 +728,7 @@ pub use nat_word_format::RuntimeNatWordFormat;
 pub fn cinch_nat_word_declarations() -> String {
     use std::fmt::Write;
     let format = &nat_word_format::NATIVE;
-    let mut source = String::from("  export RuntimeNatWordFormat, selected-runtime-nat-word-format\n  -- Format metadata only: derive words from actual typed roots/births in the same journal.\n  data RuntimeNatWordFormat where\n    ActualNativeNatWordFormat :: RuntimeNatWordFormat\n\n  selected-runtime-nat-word-format :: SelectedRuntimeArtifact -> TargetProfile -> Option RuntimeNatWordFormat\n  selected-runtime-nat-word-format artifact profile =\n    if profile.word-size == 64 && selected-runtime-matches-profile artifact profile then Some ActualNativeNatWordFormat else None\n");
+    let mut source = String::from("  export RuntimeNatWordFormat, selected-runtime-nat-word-format\n  -- Format metadata only: derive words from actual typed roots/births in the same journal.\n  data RuntimeNatWordFormat where\n    ActualNativeNatWordFormat: RuntimeNatWordFormat\n\n  selected-runtime-nat-word-format: SelectedRuntimeArtifact -> TargetProfile -> Option RuntimeNatWordFormat\n  selected-runtime-nat-word-format artifact profile =\n    if profile.word-size == 64 && selected-runtime-matches-profile artifact profile then Some ActualNativeNatWordFormat else None\n");
     for (name, value) in [
         ("bits", format.word_bits as u64),
         ("immediate-tag", format.immediate_tag),
@@ -739,9 +738,9 @@ pub fn cinch_nat_word_declarations() -> String {
         ("boxed-kind", format.boxed_kind as u64),
         ("boxed-alignment", format.boxed_alignment as u64),
     ] {
-        writeln!(source, "\n  export runtime-nat-word-{name}\n  runtime-nat-word-{name} :: RuntimeNatWordFormat -> Nat\n  runtime-nat-word-{name} _ = {value}").expect("String write");
+        writeln!(source, "\n  export runtime-nat-word-{name}\n  runtime-nat-word-{name} : RuntimeNatWordFormat -> Nat\n  runtime-nat-word-{name} _ = {value}").expect("String write");
     }
-    writeln!(source, "\n  export runtime-nat-word-boxed-nonzero\n  runtime-nat-word-boxed-nonzero :: RuntimeNatWordFormat -> Bool\n  runtime-nat-word-boxed-nonzero _ = {}",
+    writeln!(source, "\n  export runtime-nat-word-boxed-nonzero\n  runtime-nat-word-boxed-nonzero: RuntimeNatWordFormat -> Bool\n  runtime-nat-word-boxed-nonzero _ = {}",
         if format.boxed_nonzero { "True" } else { "False" }).expect("String write");
     source
 }
@@ -791,19 +790,19 @@ pub fn cinch_join_layout_declarations() -> String {
     for class in FIELD_CLASSES { write!(source, ", {}", class.source_constructor()).expect("String write"); }
     source.push_str("\n  export RuntimeJoinLayout, selected-runtime-join-layout\n  data RuntimeJoinFieldClass where\n");
     for class in FIELD_CLASSES {
-        writeln!(source, "    {} :: RuntimeJoinFieldClass", class.source_constructor()).expect("String write");
+        writeln!(source, "    {} : RuntimeJoinFieldClass", class.source_constructor()).expect("String write");
     }
-    source.push_str("\n  -- Metadata only: the actual emission owns its shape group and tuple identity.\n  data RuntimeJoinLayout where\n    ActualRuntimeJoinLayout :: Nat -> RuntimeJoinLayout\n\n  selected-runtime-join-layout :: SelectedRuntimeArtifact -> TargetProfile -> Nat -> Option RuntimeJoinLayout\n  selected-runtime-join-layout artifact profile width =\n    if selected-runtime-matches-profile artifact profile then Some (ActualRuntimeJoinLayout width) else None\n\n  export runtime-join-layout-width\n  runtime-join-layout-width :: RuntimeJoinLayout -> Nat\n  runtime-join-layout-width descriptor = case descriptor of\n    ActualRuntimeJoinLayout width -> width\n");
+    source.push_str("\n  -- Metadata only: the actual emission owns its shape group and tuple identity.\n  data RuntimeJoinLayout where\n    ActualRuntimeJoinLayout: Nat -> RuntimeJoinLayout\n\n  selected-runtime-join-layout: SelectedRuntimeArtifact -> TargetProfile -> Nat -> Option RuntimeJoinLayout\n  selected-runtime-join-layout artifact profile width =\n    if selected-runtime-matches-profile artifact profile then Some (ActualRuntimeJoinLayout width) else None\n\n  export runtime-join-layout-width\n  runtime-join-layout-width: RuntimeJoinLayout -> Nat\n  runtime-join-layout-width descriptor = case descriptor of\n    ActualRuntimeJoinLayout width -> width\n");
     for (name, value) in [
         ("tuple-tag", Layout::new(2).tuple_tag()), ("ok-tag", Layout::new(2).ok_tag()),
         ("shaped-max", SHAPED_MAX as u64), ("mask-bits", MASK_BITS as u64),
     ] {
-        writeln!(source, "\n  export runtime-join-layout-{name}\n  runtime-join-layout-{name} :: RuntimeJoinLayout -> Nat\n  runtime-join-layout-{name} _ = {value}").expect("String write");
+        writeln!(source, "\n  export runtime-join-layout-{name}\n  runtime-join-layout-{name} : RuntimeJoinLayout -> Nat\n  runtime-join-layout-{name} _ = {value}").expect("String write");
     }
-    writeln!(source, "\n  export runtime-join-layout-ok-field-class\n  runtime-join-layout-ok-field-class :: RuntimeJoinLayout -> RuntimeJoinFieldClass\n  runtime-join-layout-ok-field-class _ = {}", Layout::new(2).ok_field_class().source_constructor()).expect("String write");
-    writeln!(source, "\n  export runtime-join-layout-forwards-member-result, runtime-join-layout-failure-forwards-member-result\n  runtime-join-layout-forwards-member-result :: RuntimeJoinLayout -> Bool\n  runtime-join-layout-forwards-member-result descriptor = runtime-join-layout-width descriptor == 1\n  runtime-join-layout-failure-forwards-member-result :: RuntimeJoinLayout -> Bool\n  runtime-join-layout-failure-forwards-member-result _ = {}\n\n  export runtime-join-layout-mask-reports-slot\n  runtime-join-layout-mask-reports-slot :: RuntimeJoinLayout -> Nat -> Bool\n  runtime-join-layout-mask-reports-slot descriptor slot = slot < runtime-join-layout-width descriptor && slot < {MASK_BITS}",
+    writeln!(source, "\n  export runtime-join-layout-ok-field-class\n  runtime-join-layout-ok-field-class: RuntimeJoinLayout -> RuntimeJoinFieldClass\n  runtime-join-layout-ok-field-class _ = {}", Layout::new(2).ok_field_class().source_constructor()).expect("String write");
+    writeln!(source, "\n  export runtime-join-layout-forwards-member-result, runtime-join-layout-failure-forwards-member-result\n  runtime-join-layout-forwards-member-result: RuntimeJoinLayout -> Bool\n  runtime-join-layout-forwards-member-result descriptor = runtime-join-layout-width descriptor == 1\n  runtime-join-layout-failure-forwards-member-result: RuntimeJoinLayout -> Bool\n  runtime-join-layout-failure-forwards-member-result _ = {}\n\n  export runtime-join-layout-mask-reports-slot\n  runtime-join-layout-mask-reports-slot: RuntimeJoinLayout -> Nat -> Bool\n  runtime-join-layout-mask-reports-slot descriptor slot = slot < runtime-join-layout-width descriptor && slot < {MASK_BITS}",
         if Layout::new(2).failure_forwards_member_result() { "True" } else { "False" }).expect("String write");
-    source.push_str("\n  export runtime-join-layout-tuple-field-class\n  runtime-join-layout-tuple-field-class :: RuntimeJoinLayout -> Nat -> Nat -> Option RuntimeJoinFieldClass\n  runtime-join-layout-tuple-field-class descriptor slot mask =\n    let width = runtime-join-layout-width descriptor in\n    if slot >= width then None else\n");
+    source.push_str("\n  export runtime-join-layout-tuple-field-class\n  runtime-join-layout-tuple-field-class: RuntimeJoinLayout -> Nat -> Nat -> Option RuntimeJoinFieldClass\n  runtime-join-layout-tuple-field-class descriptor slot mask =\n    let width = runtime-join-layout-width descriptor in\n    if slot >= width then None else\n");
     writeln!(source, "    if width > {SHAPED_MAX} then Some {} else", FieldClass::Raw.source_constructor()).expect("String write");
     // Generate the same bounded mask enumeration that native emission uses.
     // No Source-maintained algorithm or constructor identity enters this feed.
@@ -894,17 +893,17 @@ pub fn cinch_allocator_declarations() -> String {
 
   -- Pure formatting metadata is also available for logical/cross-target emission.
   export runtime-header-word, runtime-header-format
-  runtime-header-word :: U64 -> U64 -> U64 -> U64
+  runtime-header-word: U64 -> U64 -> U64 -> U64
   runtime-header-word rc kind layout =
     bit-or-u64 (bit-or-u64 (bit-and-u64 rc {rc_mask}) (wrapping-shl-u64 (bit-and-u64 kind {kind_mask}) {kind_shift})) (wrapping-shl-u64 (bit-and-u64 layout {layout_mask}) {layout_shift})
-  runtime-header-format :: Nat -> Nat -> Nat -> Nat
+  runtime-header-format: Nat -> Nat -> Nat -> Nat
   runtime-header-format rc kind layout =
     let r = nat-rem rc {rc_modulus} in
     let k = nat-rem kind {kind_modulus} in
     let l = nat-rem layout {layout_modulus} in
     let word = runtime-header-word (wrapping-i64-to-u64 (nat-to-i64 r)) (wrapping-i64-to-u64 (nat-to-i64 k)) (wrapping-i64-to-u64 (nat-to-i64 l)) in
     runtime-u64-word-to-nat word
-  runtime-u64-word-to-nat :: U64 -> Nat
+  runtime-u64-word-to-nat: U64 -> Nat
   runtime-u64-word-to-nat word = u32-to-nat (wrapping-u64-to-u32 word) + (u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 word 32))) * 4294967296
 "#,
         rc_mask=(1u64<<b::RC_BITS)-1, kind_mask=(1u64<<b::KIND_BITS)-1,
@@ -915,19 +914,19 @@ pub fn cinch_allocator_declarations() -> String {
         ("immortal-rc", b::RC_IMMORTAL), ("fresh-rc", b::RC_FRESH),
         ("frame-rc", b::RC_FRAME), ("frame-released-rc", b::RC_FRAME_RELEASED),
     ] {
-        writeln!(source, "\n  export runtime-header-{name}\n  runtime-header-{name} :: Nat\n  runtime-header-{name} = {value}").expect("String write");
+        writeln!(source, "\n  export runtime-header-{name}\n  runtime-header-{name} : Nat\n  runtime-header-{name} = {value}").expect("String write");
     }
-    source.push_str("\n  export RuntimeAllocatorDescriptor, runtime-builtin-cabi-leaf-allocator\n  data RuntimeAllocatorDescriptor where\n    ActualRuntimeAllocatorDescriptor :: RuntimeCAbiOperation -> RuntimeAllocatorDescriptor\n  runtime-builtin-cabi-leaf-allocator :: RuntimeBuiltinCAbiLeaf -> Option RuntimeAllocatorDescriptor\n  runtime-builtin-cabi-leaf-allocator leaf = case runtime-builtin-cabi-leaf-operation leaf of\n");
+    source.push_str("\n  export RuntimeAllocatorDescriptor, runtime-builtin-cabi-leaf-allocator\n  data RuntimeAllocatorDescriptor where\n    ActualRuntimeAllocatorDescriptor: RuntimeCAbiOperation -> RuntimeAllocatorDescriptor\n  runtime-builtin-cabi-leaf-allocator: RuntimeBuiltinCAbiLeaf -> Option RuntimeAllocatorDescriptor\n  runtime-builtin-cabi-leaf-allocator leaf = case runtime-builtin-cabi-leaf-operation leaf of\n");
     for op in CABI_OPERATIONS.iter().filter(|op| op.descriptor().allocator.is_some()) {
         writeln!(source, "    {} -> Some (ActualRuntimeAllocatorDescriptor {})", op.source_constructor(), op.source_constructor()).expect("String write");
     }
-    source.push_str("    other -> None\n\n  runtime-allocator-operation :: RuntimeAllocatorDescriptor -> RuntimeCAbiOperation\n  runtime-allocator-operation descriptor = case descriptor of\n    ActualRuntimeAllocatorDescriptor operation -> operation\n");
+    source.push_str("    other -> None\n\n  runtime-allocator-operation: RuntimeAllocatorDescriptor -> RuntimeCAbiOperation\n  runtime-allocator-operation descriptor = case descriptor of\n    ActualRuntimeAllocatorDescriptor operation -> operation\n");
     for (name, ty) in [
         ("fixed-bytes", "Option Nat"), ("fixed-kind", "Option Nat"),
         ("uses-escape-descriptor", "Bool"), ("extra-word-distance", "Option Nat"),
         ("inline-field-runtime-checked", "Bool"),
     ] {
-        writeln!(source, "\n  export runtime-allocator-{name}\n  runtime-allocator-{name} :: RuntimeAllocatorDescriptor -> {ty}\n  runtime-allocator-{name} descriptor = case runtime-allocator-operation descriptor of").expect("String write");
+        writeln!(source, "\n  export runtime-allocator-{name}\n  runtime-allocator-{name} : RuntimeAllocatorDescriptor -> {ty}\n  runtime-allocator-{name} descriptor = case runtime-allocator-operation descriptor of").expect("String write");
         for op in CABI_OPERATIONS {
             let Some(a) = op.descriptor().allocator else { continue };
             let value = match name {
@@ -949,12 +948,12 @@ pub fn cinch_allocator_declarations() -> String {
         ("arena-rc", b::RC_IMMORTAL as u64), ("descriptor-tag-word", b::DESC_TAG_WORD as u64),
         ("descriptor-words-word", b::DESC_WORDS_WORD as u64), ("descriptor-mask-word", b::DESC_MASK_WORD as u64),
     ] {
-        writeln!(source, "\n  export runtime-allocator-{name}\n  runtime-allocator-{name} :: RuntimeAllocatorDescriptor -> Nat\n  runtime-allocator-{name} _ = {value}").expect("String write");
+        writeln!(source, "\n  export runtime-allocator-{name}\n  runtime-allocator-{name} : RuntimeAllocatorDescriptor -> Nat\n  runtime-allocator-{name} _ = {value}").expect("String write");
     }
     for (name, value) in [("arena-eligible", "True"), ("payload-zero-initialized", "False"), ("may-not-return", "True")] {
-        writeln!(source, "\n  export runtime-allocator-{name}\n  runtime-allocator-{name} :: RuntimeAllocatorDescriptor -> Bool\n  runtime-allocator-{name} _ = {value}").expect("String write");
+        writeln!(source, "\n  export runtime-allocator-{name}\n  runtime-allocator-{name} : RuntimeAllocatorDescriptor -> Bool\n  runtime-allocator-{name} _ = {value}").expect("String write");
     }
-    source.push_str("\n  runtime-allocator-kind-valid :: RuntimeAllocatorDescriptor -> U64 -> Bool\n  runtime-allocator-kind-valid descriptor kind = case runtime-allocator-operation descriptor of\n");
+    source.push_str("\n  runtime-allocator-kind-valid: RuntimeAllocatorDescriptor -> U64 -> Bool\n  runtime-allocator-kind-valid descriptor kind = case runtime-allocator-operation descriptor of\n");
     for op in CABI_OPERATIONS {
         let Some(a) = op.descriptor().allocator else { continue };
         let condition = match a.fixed_kind {
@@ -966,7 +965,7 @@ pub fn cinch_allocator_declarations() -> String {
     source.push_str("    other -> False\n");
     writeln!(source, r#"
   export runtime-allocator-payload-bytes
-  runtime-allocator-payload-bytes :: RuntimeAllocatorDescriptor -> Nat -> Option Nat
+  runtime-allocator-payload-bytes: RuntimeAllocatorDescriptor -> Nat -> Option Nat
   runtime-allocator-payload-bytes descriptor requested = case runtime-allocator-fixed-bytes descriptor of
     Some fixed -> Some fixed
     None -> if requested > {max_request} then None else
@@ -974,7 +973,7 @@ pub fn cinch_allocator_declarations() -> String {
 
   -- Both branches describe initialization only. Actual caller journal selects
   -- heap or arena; neither this function nor the descriptor proves that choice.
-  runtime-allocator-header-word :: RuntimeAllocatorDescriptor -> Bool -> U64 -> U64 -> Option U64
+  runtime-allocator-header-word: RuntimeAllocatorDescriptor -> Bool -> U64 -> U64 -> Option U64
   runtime-allocator-header-word descriptor arena kind field =
     if not (runtime-allocator-kind-valid descriptor kind) then None else
     let actual = bit-and-u64 field {u32_mask} in
@@ -982,9 +981,9 @@ pub fn cinch_allocator_declarations() -> String {
     let layout = if runtime-allocator-uses-escape-descriptor descriptor then {escaped_field} else actual in
     Some (runtime-header-word (if arena then {arena_rc} else {fresh_rc}) kind layout)
   export runtime-allocator-fresh-header-word, runtime-allocator-arena-header-word
-  runtime-allocator-fresh-header-word :: RuntimeAllocatorDescriptor -> U64 -> U64 -> Option U64
+  runtime-allocator-fresh-header-word: RuntimeAllocatorDescriptor -> U64 -> U64 -> Option U64
   runtime-allocator-fresh-header-word descriptor kind field = runtime-allocator-header-word descriptor False kind field
-  runtime-allocator-arena-header-word :: RuntimeAllocatorDescriptor -> U64 -> U64 -> Option U64
+  runtime-allocator-arena-header-word: RuntimeAllocatorDescriptor -> U64 -> U64 -> Option U64
   runtime-allocator-arena-header-word descriptor kind field = runtime-allocator-header-word descriptor True kind field
 "#, max_request=i64::MAX, word=b::HEADER_BYTES, round_add=b::HEADER_BYTES-1,
         u32_mask=u32::MAX, tag_mask=b::SHAPE_TAG_MASK, escaped=b::SHAPE_ESCAPED,
@@ -1181,23 +1180,23 @@ pub const RC_POINTER_TAG_MASK: u64 = 6;
 pub fn cinch_rc_declarations() -> String {
     use std::fmt::Write;
     use bytes_layout::block as b;
-    let mut source = String::from("\n  import Data.List (nth, drop, list-length)\n  import Data.Nat (nat-from-i64)\n\n  -- Metadata only: current header, lifetime/generation, custody, storage and\n  -- every scanned descriptor/payload byte require the same-world journal.\n  export RuntimeRcDescriptor, runtime-builtin-cabi-leaf-rc\n  data RuntimeRcDescriptor where\n    ActualRuntimeRcDescriptor :: RuntimeRcEntry -> RuntimeRcDescriptor\n  runtime-builtin-cabi-leaf-rc :: RuntimeBuiltinCAbiLeaf -> Option RuntimeRcDescriptor\n  runtime-builtin-cabi-leaf-rc leaf = case runtime-builtin-cabi-leaf-operation leaf of\n");
+    let mut source = String::from("\n  import Data.List (nth, drop, list-length)\n  import Data.Nat (nat-from-i64)\n\n  -- Metadata only: current header, lifetime/generation, custody, storage and\n  -- every scanned descriptor/payload byte require the same-world journal.\n  export RuntimeRcDescriptor, runtime-builtin-cabi-leaf-rc\n  data RuntimeRcDescriptor where\n    ActualRuntimeRcDescriptor: RuntimeRcEntry -> RuntimeRcDescriptor\n  runtime-builtin-cabi-leaf-rc: RuntimeBuiltinCAbiLeaf -> Option RuntimeRcDescriptor\n  runtime-builtin-cabi-leaf-rc leaf = case runtime-builtin-cabi-leaf-operation leaf of\n");
     for op in CABI_OPERATIONS {
         let Some(rc) = op.descriptor().rc else { continue };
         writeln!(source, "    {} -> Some (ActualRuntimeRcDescriptor {})", op.source_constructor(), rc.entry.source_constructor()).expect("String write");
     }
-    source.push_str("    other -> None\n  export runtime-rc-entry\n  runtime-rc-entry :: RuntimeRcDescriptor -> RuntimeRcEntry\n  runtime-rc-entry descriptor = case descriptor of\n    ActualRuntimeRcDescriptor entry -> entry\n\n  export RuntimeRcAction");
+    source.push_str("    other -> None\n  export runtime-rc-entry\n  runtime-rc-entry: RuntimeRcDescriptor -> RuntimeRcEntry\n  runtime-rc-entry descriptor = case descriptor of\n    ActualRuntimeRcDescriptor entry -> entry\n\n  export RuntimeRcAction");
     for action in RC_ACTIONS { write!(source, ", {}", action.source_constructor()).expect("String write"); }
     source.push_str("\n  data RuntimeRcAction where\n");
     for action in RC_ACTIONS {
-        writeln!(source, "    {} :: RuntimeRcAction", action.source_constructor()).expect("String write");
+        writeln!(source, "    {} : RuntimeRcAction", action.source_constructor()).expect("String write");
     }
     fn enumeration(source: &mut String, name: &str,
         constructors: impl Iterator<Item = &'static str> + Clone) {
         write!(source, "\n  export {name}").expect("String write");
         for constructor in constructors.clone() { write!(source, ", {constructor}").expect("String write"); }
         writeln!(source, "\n  data {name} where").expect("String write");
-        for constructor in constructors { writeln!(source, "    {constructor} :: {name}").expect("String write"); }
+        for constructor in constructors { writeln!(source, "    {constructor} : {name}").expect("String write"); }
     }
     enumeration(&mut source, "RuntimeRcEntry", RC_ENTRIES.iter().map(|entry| entry.source_constructor()));
     enumeration(&mut source, "RuntimeRcWordContract", RC_WORD_CONTRACTS.iter().map(|contract| contract.source_constructor()));
@@ -1205,7 +1204,7 @@ pub fn cinch_rc_declarations() -> String {
         ("word-contract", "RuntimeRcWordContract"),
         ("pointer-tag-mask", "Nat"), ("requires-detached-children", "Bool"),
     ] {
-        writeln!(source, "\n  export runtime-rc-{name}\n  runtime-rc-{name} :: RuntimeRcDescriptor -> {ty}\n  runtime-rc-{name} descriptor = case runtime-rc-entry descriptor of").expect("String write");
+        writeln!(source, "\n  export runtime-rc-{name}\n  runtime-rc-{name} : RuntimeRcDescriptor -> {ty}\n  runtime-rc-{name} descriptor = case runtime-rc-entry descriptor of").expect("String write");
         for entry in RC_ENTRIES {
             let value = match name {
                 "word-contract" => entry.word_contract().source_constructor().into(),
@@ -1229,24 +1228,24 @@ pub fn cinch_rc_declarations() -> String {
         ("descriptor-tag-word", b::DESC_TAG_WORD as u64), ("descriptor-words-word", b::DESC_WORDS_WORD as u64),
         ("descriptor-mask-word", b::DESC_MASK_WORD as u64),
     ] {
-        writeln!(source, "\n  export runtime-rc-{name}\n  runtime-rc-{name} :: RuntimeRcDescriptor -> Nat\n  runtime-rc-{name} _ = {value}").expect("String write");
+        writeln!(source, "\n  export runtime-rc-{name}\n  runtime-rc-{name} : RuntimeRcDescriptor -> Nat\n  runtime-rc-{name} _ = {value}").expect("String write");
     }
-    writeln!(source, "\n  export runtime-rc-count-field-min\n  runtime-rc-count-field-min :: RuntimeRcDescriptor -> Int\n  runtime-rc-count-field-min _ = ({})", b::RC_MIN).expect("String write");
+    writeln!(source, "\n  export runtime-rc-count-field-min\n  runtime-rc-count-field-min: RuntimeRcDescriptor -> Int\n  runtime-rc-count-field-min _ = ({})", b::RC_MIN).expect("String write");
     for (name, value) in [
         ("direct-ignores-reclaim-flag", true), ("local-increment-runtime-checked", false),
         ("atomic-increment-runtime-checked", false),
         ("frame-mark-before-children", true), ("children-before-free", true),
         ("reverse-counted-slots", true),
     ] {
-        writeln!(source, "\n  export runtime-rc-{name}\n  runtime-rc-{name} :: RuntimeRcDescriptor -> Bool\n  runtime-rc-{name} _ = {}", if value { "True" } else { "False" }).expect("String write");
+        writeln!(source, "\n  export runtime-rc-{name}\n  runtime-rc-{name} : RuntimeRcDescriptor -> Bool\n  runtime-rc-{name} _ = {}", if value { "True" } else { "False" }).expect("String write");
     }
-    source.push_str("\n  export runtime-rc-direct-action\n  runtime-rc-direct-action :: RuntimeRcDescriptor -> Bool -> Int -> Option RuntimeRcAction\n  runtime-rc-direct-action descriptor debug count = if debug then runtime-rc-direct-action-debug descriptor count else runtime-rc-direct-action-normal descriptor count\n");
+    source.push_str("\n  export runtime-rc-direct-action\n  runtime-rc-direct-action: RuntimeRcDescriptor -> Bool -> Int -> Option RuntimeRcAction\n  runtime-rc-direct-action descriptor debug count = if debug then runtime-rc-direct-action-debug descriptor count else runtime-rc-direct-action-normal descriptor count\n");
     for (name, heap_child, debug) in [
         ("direct-action-normal", false, false), ("direct-action-debug", false, true),
         ("heap-child-action", true, false),
     ] {
         if heap_child { source.push_str("\n  export runtime-rc-heap-child-action\n"); }
-        writeln!(source, "\n  runtime-rc-{name} :: RuntimeRcDescriptor -> Int -> Option RuntimeRcAction\n  runtime-rc-{name} descriptor count =\n    if count < ({}) || count > {} then None else\n    case runtime-rc-entry descriptor of", b::RC_MIN, b::RC_MAX).expect("String write");
+        writeln!(source, "\n  runtime-rc-{name} : RuntimeRcDescriptor -> Int -> Option RuntimeRcAction\n  runtime-rc-{name} descriptor count =\n    if count < ({}) || count > {} then None else\n    case runtime-rc-entry descriptor of", b::RC_MIN, b::RC_MAX).expect("String write");
         for entry in RC_ENTRIES {
             let rc = RuntimeRcDescriptor { entry: *entry };
             writeln!(source, "      {} ->", entry.source_constructor()).expect("String write");
@@ -1264,18 +1263,18 @@ pub fn cinch_rc_declarations() -> String {
     writeln!(source, r#"
   export RuntimeAllocationRequest, RuntimeAllocationInvalidSize, RuntimeAllocationImpossibleLayout, RuntimeAllocationRepresentable
   data RuntimeAllocationRequest where
-    RuntimeAllocationInvalidSize :: RuntimeAllocationRequest
-    RuntimeAllocationImpossibleLayout :: RuntimeAllocationRequest
-    RuntimeAllocationRepresentable :: Nat -> Nat -> RuntimeAllocationRequest
+    RuntimeAllocationInvalidSize: RuntimeAllocationRequest
+    RuntimeAllocationImpossibleLayout: RuntimeAllocationRequest
+    RuntimeAllocationRepresentable: Nat -> Nat -> RuntimeAllocationRequest
   export runtime-allocator-request-layout
-  runtime-allocator-request-layout :: RuntimeAllocatorDescriptor -> I64 -> RuntimeAllocationRequest
+  runtime-allocator-request-layout: RuntimeAllocatorDescriptor -> I64 -> RuntimeAllocationRequest
   runtime-allocator-request-layout descriptor requested = case runtime-allocator-fixed-bytes descriptor of
     Some fixed -> runtime-allocator-representable-layout descriptor fixed
     None -> if requested < 0 then RuntimeAllocationInvalidSize else
       case runtime-allocator-payload-bytes descriptor (nat-from-i64 requested) of
         None -> RuntimeAllocationImpossibleLayout
         Some payload -> runtime-allocator-representable-layout descriptor payload
-  runtime-allocator-representable-layout :: RuntimeAllocatorDescriptor -> Nat -> RuntimeAllocationRequest
+  runtime-allocator-representable-layout: RuntimeAllocatorDescriptor -> Nat -> RuntimeAllocationRequest
   runtime-allocator-representable-layout descriptor payload =
     let prefix = if runtime-allocator-uses-escape-descriptor descriptor then {escape_prefix} else {word} in
     if payload + prefix > {layout_max} then RuntimeAllocationImpossibleLayout else
@@ -1294,28 +1293,28 @@ fn cinch_rc_scan_declarations() -> String {
     format!(r#"
   export RuntimeRcChildRole, RuntimeRcPlainChild, RuntimeRcTaggedChild
   data RuntimeRcChildRole where
-    RuntimeRcPlainChild :: RuntimeRcChildRole
-    RuntimeRcTaggedChild :: RuntimeRcChildRole
+    RuntimeRcPlainChild: RuntimeRcChildRole
+    RuntimeRcTaggedChild: RuntimeRcChildRole
   export RuntimeRcReleaseStorage, RuntimeRcReleaseShapedStorage, RuntimeRcReleaseBytesStorage, RuntimeRcReleaseNatStorage, RuntimeRcReleaseIntStorage
   data RuntimeRcReleaseStorage where
-    RuntimeRcReleaseShapedStorage :: RuntimeRcReleaseStorage
-    RuntimeRcReleaseBytesStorage :: RuntimeRcReleaseStorage
-    RuntimeRcReleaseNatStorage :: RuntimeRcReleaseStorage
-    RuntimeRcReleaseIntStorage :: RuntimeRcReleaseStorage
+    RuntimeRcReleaseShapedStorage: RuntimeRcReleaseStorage
+    RuntimeRcReleaseBytesStorage: RuntimeRcReleaseStorage
+    RuntimeRcReleaseNatStorage: RuntimeRcReleaseStorage
+    RuntimeRcReleaseIntStorage: RuntimeRcReleaseStorage
   export RuntimeRcScanPlan, runtime-rc-scan-plan, runtime-rc-scan-children, runtime-rc-scan-release-storage
   data RuntimeRcScanPlan where
-    ActualRuntimeRcScanPlan :: Nat -> Nat -> List Nat -> Bool -> RuntimeRcReleaseStorage -> RuntimeRcScanPlan
-  runtime-rc-pow2 :: Nat -> Nat
+    ActualRuntimeRcScanPlan: Nat -> Nat -> List Nat -> Bool -> RuntimeRcReleaseStorage -> RuntimeRcScanPlan
+  runtime-rc-pow2: Nat -> Nat
   runtime-rc-pow2 exponent = if exponent == 0 then 1 else 2 * runtime-rc-pow2 (exponent - 1)
-  runtime-rc-mask-words :: Nat -> Nat
+  runtime-rc-mask-words: Nat -> Nat
   runtime-rc-mask-words mask = if mask == 0 then 0 else 1 + runtime-rc-mask-words (nat-div mask 2)
-  runtime-rc-words-valid :: List Nat -> Bool
+  runtime-rc-words-valid: List Nat -> Bool
   runtime-rc-words-valid words = case words of
     Nil -> True
     Cons word rest -> word <= {u64_max} && runtime-rc-words-valid rest
   data RuntimeShapeFormat where
-    ActualRuntimeShapeFormat :: Nat -> Nat -> Nat -> Nat -> List Nat -> Bool -> RuntimeShapeFormat
-  runtime-shape-format :: Nat -> Nat -> Nat -> List Nat -> Option RuntimeShapeFormat
+    ActualRuntimeShapeFormat: Nat -> Nat -> Nat -> Nat -> List Nat -> Bool -> RuntimeShapeFormat
+  runtime-shape-format: Nat -> Nat -> Nat -> List Nat -> Option RuntimeShapeFormat
   runtime-shape-format kind field payload-bytes escape-words =
     if payload-bytes == 0 || nat-rem payload-bytes {word} /= 0 || payload-bytes > {layout_max} || field > {layout_mask} then None else
     if kind /= {ctor} && kind /= {closure} && kind /= {dict} then None else
@@ -1335,7 +1334,7 @@ fn cinch_rc_scan_declarations() -> String {
       if limit == 0 then None else
       if payload-words < {mask_bits} && nat-div mask limit /= 0 then None else
       Some (ActualRuntimeShapeFormat prefix payload-words payload-words mask Nil False)
-  runtime-rc-scan-plan :: RuntimeRcDescriptor -> Nat -> Nat -> Nat -> List Nat -> Nat -> Option RuntimeRcScanPlan
+  runtime-rc-scan-plan: RuntimeRcDescriptor -> Nat -> Nat -> Nat -> List Nat -> Nat -> Option RuntimeRcScanPlan
   runtime-rc-scan-plan descriptor kind field payload-bytes escape-words saved-count =
     if kind == {ctor} || kind == {closure} || kind == {dict} then
       case runtime-shape-format kind field payload-bytes escape-words of
@@ -1351,13 +1350,13 @@ fn cinch_rc_scan_declarations() -> String {
     if kind == {bytes} then Some (ActualRuntimeRcScanPlan 0 0 Nil False RuntimeRcReleaseBytesStorage) else
     if kind == {nat} then Some (ActualRuntimeRcScanPlan 0 0 Nil False RuntimeRcReleaseNatStorage) else
     if kind == {int} then Some (ActualRuntimeRcScanPlan 0 0 Nil False RuntimeRcReleaseIntStorage) else None
-  runtime-rc-scan-release-storage :: RuntimeRcScanPlan -> RuntimeRcReleaseStorage
+  runtime-rc-scan-release-storage: RuntimeRcScanPlan -> RuntimeRcReleaseStorage
   runtime-rc-scan-release-storage plan = case plan of
     ActualRuntimeRcScanPlan words mask escape-words escaped storage -> storage
-  runtime-rc-scan-children :: RuntimeRcScanPlan -> Option (List (Nat, RuntimeRcChildRole))
+  runtime-rc-scan-children: RuntimeRcScanPlan -> Option (List (Nat, RuntimeRcChildRole))
   runtime-rc-scan-children plan = case plan of
     ActualRuntimeRcScanPlan words mask escape-words escaped storage -> runtime-rc-scan-below words mask escape-words escaped
-  runtime-rc-scan-below :: Nat -> Nat -> List Nat -> Bool -> Option (List (Nat, RuntimeRcChildRole))
+  runtime-rc-scan-below: Nat -> Nat -> List Nat -> Bool -> Option (List (Nat, RuntimeRcChildRole))
   runtime-rc-scan-below below mask escape-words escaped =
     if below == 0 then Some Nil else
     let slot = below - 1 in
@@ -1377,18 +1376,18 @@ fn cinch_rc_scan_declarations() -> String {
 
   export RuntimeAllocatorShapeStatus, RuntimeAllocatorCheckedShapeFault, RuntimeAllocatorUnsafeShapeMismatch, RuntimeAllocatorShapeCompatible
   data RuntimeAllocatorShapeStatus where
-    RuntimeAllocatorCheckedShapeFault :: RuntimeAllocatorShapeStatus
-    RuntimeAllocatorUnsafeShapeMismatch :: RuntimeAllocatorShapeStatus
-    RuntimeAllocatorShapeCompatible :: RuntimeAllocatorShapeStatus
+    RuntimeAllocatorCheckedShapeFault: RuntimeAllocatorShapeStatus
+    RuntimeAllocatorUnsafeShapeMismatch: RuntimeAllocatorShapeStatus
+    RuntimeAllocatorShapeCompatible: RuntimeAllocatorShapeStatus
   export runtime-allocator-checked-shape-fault
-  runtime-allocator-checked-shape-fault :: RuntimeAllocatorDescriptor -> U64 -> U64 -> Bool
+  runtime-allocator-checked-shape-fault: RuntimeAllocatorDescriptor -> U64 -> U64 -> Bool
   runtime-allocator-checked-shape-fault descriptor kind field =
     let bad-kind = case runtime-allocator-fixed-kind descriptor of
           None -> not (runtime-allocator-kind-valid descriptor kind)
           Some fixed -> False in
     bad-kind || (runtime-allocator-inline-field-runtime-checked descriptor && bit-and-u64 field {tag_mask} == {escaped})
   export runtime-allocator-shape-status
-  runtime-allocator-shape-status :: RuntimeAllocatorDescriptor -> Nat -> U64 -> U64 -> List Nat -> RuntimeAllocatorShapeStatus
+  runtime-allocator-shape-status: RuntimeAllocatorDescriptor -> Nat -> U64 -> U64 -> List Nat -> RuntimeAllocatorShapeStatus
   runtime-allocator-shape-status descriptor payload-bytes kind field escape-words =
     if runtime-allocator-checked-shape-fault descriptor kind field then RuntimeAllocatorCheckedShapeFault else
     if not (runtime-allocator-kind-valid descriptor kind) then RuntimeAllocatorUnsafeShapeMismatch else

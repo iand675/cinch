@@ -362,13 +362,13 @@ mod tests {
 
     #[test]
     fn merges_module_object_roots_maps_concurrently() {
-        let base = parse(r#"{"schema": 1, "modules": {"Cinch.A": [{"classes": "O", "symbol": "Cinch.A.f"}]}}"#);
-        let ours = parse(r#"{"schema": 1, "modules": {"Cinch.A": [{"classes": "O", "symbol": "Cinch.A.f"}], "Cinch.B": [{"classes": "R", "symbol": "Cinch.B.g"}]}}"#);
-        let theirs = parse(r#"{"schema": 1, "modules": {"Cinch.A": [{"classes": "O", "symbol": "Cinch.A.f"}, {"classes": "R", "symbol": "Cinch.A.h"}]}}"#);
+        let base = parse(r#"{"schema": 1, "modules": {"alpha": [{"classes": "O", "symbol": "alpha.f"}]}}"#);
+        let ours = parse(r#"{"schema": 1, "modules": {"alpha": [{"classes": "O", "symbol": "alpha.f"}], "beta": [{"classes": "R", "symbol": "beta.g"}]}}"#);
+        let theirs = parse(r#"{"schema": 1, "modules": {"alpha": [{"classes": "O", "symbol": "alpha.f"}, {"classes": "R", "symbol": "alpha.h"}]}}"#);
         let merged = merge_roots_json(&base, &ours, &theirs).unwrap();
         let mods = merged.get("modules").unwrap().as_object().unwrap();
-        assert_eq!(mods["Cinch.A"].as_array().unwrap().len(), 2);
-        assert_eq!(mods["Cinch.B"].as_array().unwrap().len(), 1);
+        assert_eq!(mods["alpha"].as_array().unwrap().len(), 2);
+        assert_eq!(mods["beta"].as_array().unwrap().len(), 1);
     }
 
     #[test]

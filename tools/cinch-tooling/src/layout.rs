@@ -1,39 +1,54 @@
 use crate::*;
 use cinch_bootstrap::sys;
 use std::{collections::{BTreeMap,BTreeSet},fs,path::Path};
-const TOP_DIRS:&[&str]=&["evidence","notes","patches","pins","programs","proposals","repros","seed","status-ui"];
+const TOP_DIRS:&[&str]=&["cinch","evidence","notes","patches","pins","programs","proposals","repros","seed","status-ui"];
 const TOP_FILES:&[&str]=&["AGENTS.md","README.md","CHECKPOINT.md","CONFORMANCE.md","progress.json"];
 const CATEGORIES:&[&str]=&["stdlib","current","native","runtime","other"];
 const SKIP:&[&str]=&[".git",".jj","node_modules","target","build","dist",".astro",".devenv",".direnv","result"];
 pub const DEFAULT_MODULE_MAX_LOC:usize=2000;
 const SPECIAL_MODULE_MAX_LOC:&[(&str,usize)]=&[
- // Irreducible mutual-recursion cores (all other 135+ modules are strictly <= 2,000 LOC):
- ("Cinch.Infer.Expr",2600),
- ("Cinch.Core.Reduce",4210),
- ("Cinch.RuntimeIr.Expr",7640),
+ // Irreducible mutual-recursion cores (all other 180+ modules are strictly <= 2,000 LOC):
+ ("cinch/infer/expr",2600),
+ ("cinch/core/reduce",4210),
+ ("cinch/runtime-ir/expr",7640),
 ];
 pub fn category_of(name:&str)->&'static str{for prefix in ["stdlib","current","native","runtime"]{if name.starts_with(&format!("{prefix}-")){return prefix;}}"other"}
 fn entries(path:&Path)->Result<Vec<std::path::PathBuf>>{let mut entries=io(fs::read_dir(path))?.map(|e|e.map(|e|e.path())).collect::<std::io::Result<Vec<_>>>().map_err(|e|e.to_string())?;entries.sort();Ok(entries)}
 fn module_max_loc(module:&str)->usize{SPECIAL_MODULE_MAX_LOC.iter().find(|(m,_)|*m==module).map(|(_,n)|*n).unwrap_or(DEFAULT_MODULE_MAX_LOC)}
+fn module_name_of_file(compiler:&Path,file:&Path)->Option<String>{
+ let rel=file.strip_prefix(compiler).ok()?;
+ let stem=rel.to_str()?.strip_suffix(".cinch")?;
+ Some(stem.replace('\\',"/"))
+}
 fn parse_cinch_imports_and_facade(text:&str)->(BTreeSet<String>,bool){
  let mut imports=BTreeSet::new();
  let mut is_facade=false;
  for line in text.lines(){
   let trimmed=line.trim_start();
-  if trimmed.starts_with("export module Cinch."){is_facade=true;}
-  if line.starts_with(char::is_whitespace){
-   let mut w=trimmed.split_whitespace();
-   if w.next()==Some("import"){
-    let mut dep=w.next();
-    if dep==Some("qualified"){dep=w.next();}
-    if let Some(d)=dep{
-     let d=d.trim_end_matches(|c:char|!c.is_alphanumeric()&&c!='_'&&c!='.');
-     if d.starts_with("Cinch."){imports.insert(d.to_string());}
-    }
-   }
+  if trimmed.starts_with("export module "){is_facade=true;}
+  let Some(rest)=trimmed.strip_prefix("import ")else{continue};
+  let mut w=rest.split_whitespace();
+  let mut dep=w.next();
+  if dep==Some("qualified"){dep=w.next();}
+  if let Some(d)=dep{
+   let d=d.trim_end_matches(|c:char|!c.is_alphanumeric()&&c!='_'&&c!='/');
+   if d.starts_with("cinch/"){imports.insert(d.to_string());}
   }
  }
  (imports,is_facade)
+}
+fn cinch_sources(compiler:&Path)->Result<Vec<std::path::PathBuf>>{
+ let mut found=Vec::new();
+ let mut pending=vec![compiler.join("cinch")];
+ while let Some(directory)=pending.pop(){
+  if !directory.is_dir(){continue;}
+  for entry in entries(&directory)?{
+   if entry.is_dir(){pending.push(entry);}
+   else if entry.extension().and_then(|e|e.to_str())==Some("cinch"){found.push(entry);}
+  }
+ }
+ found.sort();
+ Ok(found)
 }
 pub fn check_compiler_architecture(root:&Path)->Result<Vec<String>>{
  let compiler=root.join("compiler");
@@ -41,41 +56,38 @@ pub fn check_compiler_architecture(root:&Path)->Result<Vec<String>>{
  let mut errors=Vec::new();
  let mut mod_imports:BTreeMap<String,BTreeSet<String>>=BTreeMap::new();
  let mut facades:BTreeSet<String>=BTreeSet::new();
- for entry in entries(&compiler)?{
-  if !entry.is_file(){continue;}
-  let fname=entry.file_name().unwrap().to_string_lossy().into_owned();
-  if !fname.starts_with("Cinch.")||!fname.ends_with(".cinch"){continue;}
-  let module=fname.trim_end_matches(".cinch").to_string();
+ for entry in cinch_sources(&compiler)?{
+  let Some(module)=module_name_of_file(&compiler,&entry)else{continue};
   let text=io(fs::read_to_string(&entry))?;
   let loc=text.lines().count();
   let limit=module_max_loc(&module);
   if loc>limit{
-   errors.push(format!("compiler/{fname}: {loc} LOC exceeds ceiling of {limit} LOC (split a cohesive submodule per compiler/AGENTS.md)"));
+   errors.push(format!("compiler/{module}.cinch: {loc} LOC exceeds ceiling of {limit} LOC (split a cohesive submodule per compiler/AGENTS.md)"));
   }
   let (imports,is_facade)=parse_cinch_imports_and_facade(&text);
   if is_facade{facades.insert(module.clone());}
   mod_imports.insert(module,imports);
  }
  for (module,imports) in &mod_imports{
-  let is_backend=module.starts_with("Cinch.RuntimeIr.")||module.starts_with("Cinch.Export.")||matches!(module.as_str(),"Cinch.Object"|"Cinch.Mutate"|"Cinch.Ir");
-  let is_type_or_core=module.starts_with("Cinch.Type.")||module.starts_with("Cinch.Core.")||module=="Cinch.Nominal";
-  let is_infer_or_foreign=module.starts_with("Cinch.Foreign.")||module=="Cinch.Layout"||module.starts_with("Cinch.Infer.");
-  let is_pipeline=module=="Cinch.Pipeline"||module.starts_with("Cinch.Pipeline.");
+  let is_backend=module.starts_with("cinch/runtime-ir/")||module.starts_with("cinch/export/")||matches!(module.as_str(),"cinch/object"|"cinch/mutate"|"cinch/ir");
+  let is_type_or_core=module.starts_with("cinch/type/")||module.starts_with("cinch/core/")||module=="cinch/nominal";
+  let is_infer_or_foreign=module.starts_with("cinch/foreign/")||module=="cinch/layout"||module.starts_with("cinch/infer/");
+  let is_pipeline=module=="cinch/pipeline"||module.starts_with("cinch/pipeline/");
   for dep in imports{
    if facades.contains(dep){
     errors.push(format!("compiler/{module}.cinch: imports legacy facade {dep} (import the exact submodule instead; see compiler/AGENTS.md)"));
    }
-   if is_backend&&(dep.starts_with("Cinch.Infer.")||dep.starts_with("Cinch.Check.")){
-    errors.push(format!("compiler/{module}.cinch: layer inversion — backend/export module must not import {dep} (depend on Cinch.Elaboration instead)"));
+   if is_backend&&(dep.starts_with("cinch/infer/")||dep.starts_with("cinch/check/")){
+    errors.push(format!("compiler/{module}.cinch: layer inversion: backend/export module must not import {dep} (depend on cinch/elaboration instead)"));
    }
-   if is_type_or_core&&(dep=="Cinch.Parse.Decl"||dep=="Cinch.Parse.Expr"){
-    errors.push(format!("compiler/{module}.cinch: layer inversion — type/core/nominal module must not import {dep} (use Cinch.Parse.Type or Cinch.Builtin.Names)"));
+   if is_type_or_core&&(dep=="cinch/parse/decl"||dep=="cinch/parse/expr"){
+    errors.push(format!("compiler/{module}.cinch: layer inversion: type/core/nominal module must not import {dep} (use cinch/parse/type or cinch/builtin/names)"));
    }
-   if is_infer_or_foreign&&dep.starts_with("Cinch.Tv."){
-    errors.push(format!("compiler/{module}.cinch: layer inversion — {module} must not import verify-codegen module {dep}"));
+   if is_infer_or_foreign&&dep.starts_with("cinch/tv/"){
+    errors.push(format!("compiler/{module}.cinch: layer inversion: {module} must not import verify-codegen module {dep}"));
    }
-   if !is_pipeline&&(dep=="Cinch.Pipeline"||dep.starts_with("Cinch.Pipeline.")){
-    errors.push(format!("compiler/{module}.cinch: layer inversion — L0-L4 module must not import orchestration module {dep}"));
+   if !is_pipeline&&(dep=="cinch/pipeline"||dep.starts_with("cinch/pipeline/")){
+    errors.push(format!("compiler/{module}.cinch: layer inversion: L0-L4 module must not import orchestration module {dep}"));
    }
   }
  }

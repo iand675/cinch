@@ -337,10 +337,10 @@ fn test_a_promoted_worker_is_declared_and_not_copied() {
 
 #[test]
 fn test_split_per_module_partitions_by_cinch_module_and_promotes_thread_local_globals() {
-    assert_eq!(module_name_of("Cinch.Infer.check-expr"), "Cinch.Infer");
-    assert_eq!(module_name_of("Cinch.Infer.check-expr#tail"), "Cinch.Infer");
-    assert_eq!(module_name_of("Data.List.map@Int"), "Data.List");
-    assert_eq!(module_name_of("Data.List.Cons"), "Data.List");
+    assert_eq!(module_name_of("cinch/infer.check-expr"), "cinch/infer");
+    assert_eq!(module_name_of("cinch/infer.check-expr#tail"), "cinch/infer");
+    assert_eq!(module_name_of("data/list.map@Int"), "data/list");
+    assert_eq!(module_name_of("data/list.Cons"), "data/list");
     assert_eq!(module_name_of("Main.main"), "Main");
     assert_eq!(module_name_of("main"), "Main");
     assert_eq!(module_name_of("__apply"), "Main");
@@ -349,14 +349,14 @@ fn test_split_per_module_partitions_by_cinch_module_and_promotes_thread_local_gl
         "target triple = \"x86_64-unknown-linux-gnu\"\n",
         "@cinch.tail.argv = internal thread_local global [8 x i64] zeroinitializer\n",
         "@msg = private constant [2 x i8] c\"hi\"\n",
-        "define i64 @\"Data.Math.add\"(i64 %a, i64 %b) {\n",
+        "define i64 @\"data/math.add\"(i64 %a, i64 %b) {\n",
         "  %p = getelementptr [8 x i64], ptr @cinch.tail.argv, i64 0, i64 0\n",
         "  store i64 %a, ptr %p\n",
         "  %s = add i64 %a, %b\n",
         "  ret i64 %s\n",
         "}\n",
         "define i64 @\"Main.main\"() {\n",
-        "  %r = call i64 @\"Data.Math.add\"(i64 2, i64 3)\n",
+        "  %r = call i64 @\"data/math.add\"(i64 2, i64 3)\n",
         "  ret i64 %r\n",
         "}\n",
         "define i32 @main() {\n",
@@ -369,20 +369,20 @@ fn test_split_per_module_partitions_by_cinch_module_and_promotes_thread_local_gl
     let per_mod = split_per_module(ir).unwrap();
     assert_eq!(
         per_mod.keys().cloned().collect::<Vec<_>>(),
-        vec!["Data.Math".to_string(), "Main".to_string()]
+        vec!["Main".to_string(), "data/math".to_string()]
     );
-    let math_ir = &per_mod["Data.Math"];
-    assert!(math_ir.contains("define i64 @\"Data.Math.add\""));
+    let math_ir = &per_mod["data/math"];
+    assert!(math_ir.contains("define i64 @\"data/math.add\""));
     assert!(!math_ir.contains("define i64 @\"Main.main\""));
     // Mutable internal thread_local global must be declared external, not duplicated.
     assert!(
         math_ir.contains("@cinch.tail.argv = external thread_local global [8 x i64]"),
-        "expected external thread_local declaration in Data.Math:\n{math_ir}"
+        "expected external thread_local declaration in data/math:\n{math_ir}"
     );
     let main_ir = &per_mod["Main"];
     assert!(main_ir.contains("define i64 @\"Main.main\""));
     assert!(main_ir.contains("define i32 @main()"));
-    assert!(main_ir.contains("declare i64 @\"Data.Math.add\"(i64 %a, i64 %b)"));
+    assert!(main_ir.contains("declare i64 @\"data/math.add\"(i64 %a, i64 %b)"));
     assert!(
         main_ir.contains("@cinch.tail.argv = thread_local global [8 x i64] zeroinitializer"),
         "expected promoted external thread_local definition in Main:\n{main_ir}"
@@ -391,6 +391,6 @@ fn test_split_per_module_partitions_by_cinch_module_and_promotes_thread_local_gl
     let dir = TempDir::new("per-mod-write-").unwrap();
     let written = write_per_module_text(ir, dir.path(), None).unwrap();
     assert_eq!(written.len(), 2);
-    assert!(dir.path().join("Data.Math.ll").is_file());
+    assert!(dir.path().join("data.math.ll").is_file());
     assert!(dir.path().join("Main.ll").is_file());
 }

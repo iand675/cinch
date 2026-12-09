@@ -24,8 +24,8 @@ use crate::toml;
 #[path = "../../../seed/runtime/abi_source_manifest.rs"]
 pub mod runtime_abi_manifest;
 
-pub const TOOLKIT: &[&str] = &["Lex", "Scan", "Parse", "Json", "Builder", "StringBuilder"];
-pub const COMPILER_PRELUDE: &[&str] = &["Data.Array", "Data.Bytes.Word", "Text.Fnv"];
+pub const TOOLKIT: &[&str] = &["text/lex", "text/scan", "text/parse", "text/json", "text/builder", "text/string-builder"];
+pub const COMPILER_PRELUDE: &[&str] = &["data/array", "data/bytes/word", "text/fnv"];
 pub const PROTOCOL: i64 = 4;
 pub const RUNTIME_ABIS: &[i64] = &[5, 6, 7, 8, 9, 10];
 pub const DEFAULT_STABLE_SHARDS: usize = 24;
@@ -325,7 +325,7 @@ impl BootstrapContext {
         if !schema_ok || !abi_ok || !rev_ok || !src_ok {
             return Err("unsupported or missing library producer lock".into());
         }
-        let source_abi = self.root.join("compiler/Cinch.RuntimeAbi.cinch");
+        let source_abi = self.root.join("compiler/cinch/runtime-abi.cinch");
         let expected_abi_src = runtime_abi_source(abi.unwrap())?;
         if !source_abi.is_file() || fs::read(&source_abi).ok().as_deref() != Some(&expected_abi_src)
         {
@@ -853,19 +853,14 @@ impl BootstrapContext {
         let abi = lock.get_i64("runtime_abi").ok_or("missing runtime_abi")?;
         let mut files = BTreeMap::new();
         let compiler_dir = self.root.join("compiler");
-        let mut compiler_entries: Vec<PathBuf> = fs::read_dir(&compiler_dir)
-            .map_err(|e| format!("read {}: {e}", compiler_dir.display()))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                name.starts_with("Cinch.") && name.ends_with(".cinch") && p.is_file()
-            })
-            .collect();
-        compiler_entries.sort();
-        for p in compiler_entries {
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        for p in compiler_modules(&compiler_dir)? {
+            let rel = p
+                .strip_prefix(&compiler_dir)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .into_owned();
             let data = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
-            files.insert(name, data);
+            files.insert(rel, data);
         }
         let mut abi_source = runtime_abi_source_for_root(&self.root, abi)?;
         // A genuine origin is not permission to bind a different root's native
@@ -881,21 +876,14 @@ impl BootstrapContext {
         abi_source.extend_from_slice(runtime_abi_manifest::cinch_selected_runtime_declarations(
             runtime_identity, runtime_record.as_deref(),
         ).as_bytes());
-        files.insert("Cinch.RuntimeAbi.cinch".into(), abi_source);
+        files.insert("cinch/runtime-abi.cinch".into(), abi_source);
         let host_cinch = match target_triple {
             Some(triple) => host_source_for_triple(triple)?,
             None => host_source(&self.host)?,
         };
-        files.insert("Cinch.Host.cinch".into(), host_cinch);
-        for &module in TOOLKIT {
-            let p = self.root.join(format!("seed/prelude/Text/{module}.cinch"));
-            let data = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
-            files.insert(format!("Text.{module}.cinch"), data);
-        }
-        for &module in COMPILER_PRELUDE {
-            let p = self
-                .root
-                .join(format!("seed/prelude/{}.cinch", module.replace('.', "/")));
+        files.insert("cinch/host.cinch".into(), host_cinch);
+        for &module in TOOLKIT.iter().chain(COMPILER_PRELUDE) {
+            let p = self.root.join(format!("seed/prelude/{module}.cinch"));
             let data = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
             files.insert(format!("{module}.cinch"), data);
         }
@@ -906,10 +894,11 @@ impl BootstrapContext {
         );
         files = stdlib_closure::resolve_stdlib_closure(&self.root, &files)?;
 
-        let header = b"module Main where\n";
+        // The entry's module name is its file name (`Main.cinch` -> `Main`), so
+        // the source carries no root header of its own.
         let main_bytes = files.get("Main.cinch").ok_or("missing Main.cinch")?;
-        if count_subslice(main_bytes, header) != 1 {
-            return Err("the compiler entry must have one Main module header".into());
+        if main_bytes.is_empty() || count_subslice(main_bytes, b"\nmodule ") != 0 {
+            return Err("the compiler entry must hold the root module's declarations directly".into());
         }
 
         let mut epoch_inputs = vec![source_hash(&files), lock.to_python_default()];
@@ -920,7 +909,7 @@ impl BootstrapContext {
             );
         }
         let epoch = sha256::digest(epoch_inputs.join("\n").as_bytes());
-        let host_bytes = files.get("Cinch.Host.cinch").unwrap().clone();
+        let host_bytes = files.get("cinch/host.cinch").unwrap().clone();
         let mut updated_host = replace_once_bytes(
             &host_bytes,
             b"  export host-triple, host-os, host-arch, host-libc\n",
@@ -929,7 +918,7 @@ impl BootstrapContext {
         updated_host.extend_from_slice(
             format!("  compiler-epoch :: String\n  compiler-epoch = \"{epoch}\"\n").as_bytes(),
         );
-        files.insert("Cinch.Host.cinch".into(), updated_host);
+        files.insert("cinch/host.cinch".into(), updated_host);
         Ok(files)
     }
 
@@ -2470,13 +2459,13 @@ impl BootstrapContext {
         let mut files = self.compiler_sources(selected.runtime_artifact())?;
         let marker = b"  rung = \"bootstrap.check\"";
         let changed_marker = b"  rung = \"bootstrap.check.changed-source\"";
-        let name = "Cinch.Check.cinch";
+        let name = "cinch/check.cinch";
         let check_bytes = files
             .get(name)
-            .ok_or("update the changed-source probe for Cinch.Check's diagnostic label")?;
+            .ok_or("update the changed-source probe for cinch/check's diagnostic label")?;
         if count_subslice(check_bytes, marker) != 1 {
             return Err(
-                "update the changed-source probe for Cinch.Check's diagnostic label".into(),
+                "update the changed-source probe for cinch/check's diagnostic label".into(),
             );
         }
         let updated = replace_once_bytes(check_bytes, marker, changed_marker);
@@ -3007,6 +2996,32 @@ fn base_prelude_hash_for_stage1(root: &Path) -> Result<Option<String>, String> {
         }
     }
     base_prelude_hash(root)
+}
+
+/// Every `.cinch` source under `compiler/`, keyed by its path relative to
+/// that directory (a module's own slash path plus `.cinch`).
+pub fn compiler_modules(compiler_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut found = Vec::new();
+    let mut pending = vec![compiler_dir.join("cinch")];
+    while let Some(directory) = pending.pop() {
+        if !directory.is_dir() {
+            continue;
+        }
+        let mut entries = fs::read_dir(&directory)
+            .map_err(|e| format!("read {}: {e}", directory.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect::<Vec<_>>();
+        entries.sort();
+        for entry in entries {
+            if entry.is_dir() {
+                pending.push(entry);
+            } else if entry.extension().and_then(|e| e.to_str()) == Some("cinch") {
+                found.push(entry);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 pub fn bundle(files: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
@@ -4436,12 +4451,12 @@ mod telemetry_tests {
         let dir = sys::TempDir::new("telemetry-per-mod-").unwrap();
         let build = dir.path().join("build/bootstrap");
         let stage2 = build.join("stage2");
-        let mod_a = stage2.join("modules/Cinch.A");
+        let mod_a = stage2.join("modules/alpha");
         let mod_main = stage2.join("modules/Main");
         fs::create_dir_all(mod_a.join("objects.bk1")).unwrap();
         fs::create_dir_all(&mod_main).unwrap();
 
-        let ir_a = "@ga = global i64 0\ndefine i64 @\"Cinch.A.big\"() {\n  %1 = add i64 1, 2\n  %2 = add i64 %1, 3\n  ret i64 %2\n}\n";
+        let ir_a = "@ga = global i64 0\ndefine i64 @\"alpha.big\"() {\n  %1 = add i64 1, 2\n  %2 = add i64 %1, 3\n  ret i64 %2\n}\n";
         let ir_main = "@gm = global i64 1\ndefine i64 @main() {\n  ret i64 0\n}\n";
         fs::write(mod_a.join("unit.ll"), ir_a).unwrap();
         fs::write(mod_a.join("objects.bk1/unit.shard0.o"), vec![0u8; 321]).unwrap();
@@ -4498,7 +4513,7 @@ mod telemetry_tests {
         let ir = tele.get("ir_stats").unwrap();
         assert_eq!(ir.get_u64("define_count"), Some(2));
         assert_eq!(ir.get_u64("global_count"), Some(2));
-        assert_eq!(ir.get_str("max_fn_name"), Some("Cinch.A.big"));
+        assert_eq!(ir.get_str("max_fn_name"), Some("alpha.big"));
         assert_eq!(ir.get_u64("pgo_hash_mismatch_warnings"), Some(3));
 
         // Also check Stage 1 `ir-modules/` layout.

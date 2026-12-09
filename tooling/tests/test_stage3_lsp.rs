@@ -12,8 +12,8 @@ fn steps(g: &Json, expected: &[(&str,&str)]) { let actual: Vec<_> = g["steps"].a
 fn has_hyp(g: &Json, name: &str, status: Option<&str>) { assert!(g["hypotheses"].arr().iter().any(|h| h["name"].str() == name && status.is_none_or(|s|h["status"].str()==s)),"{g:?}"); }
 fn invalidated(g: &Json) { let hs: Vec<_> = g["hypotheses"].arr().iter().filter(|h|h["status"].str()=="invalidated").collect(); assert!(!hs.is_empty(),"{g:?}"); contains(hs[0]["invalidationDetail"].str(),"stale evidence"); }
 #[test] fn lsp_modules_and_cli_wired() {
-    for f in ["Cinch.ProofGoals.cinch","Cinch.Lsp.cinch"] { assert!(root().join("compiler").join(f).is_file()); }
-    let s = fs::read_to_string(root().join("compiler/programs/Run.Pipeline.cinch")).unwrap(); contains(&s,"Cinch.Lsp"); contains(&s,"\"lsp\"");
+    for f in ["cinch/proof-goals.cinch","cinch/lsp.cinch"] { assert!(root().join("compiler").join(f).is_file()); }
+    let s = fs::read_to_string(root().join("compiler/programs/Run.Pipeline.cinch")).unwrap(); contains(&s,"cinch/lsp"); contains(&s,"\"lsp\"");
 }
 #[test] fn initialize_capabilities_and_shutdown() {
     let mut c = Lsp::new(); let init = c.initialize(); let caps = &init["result"]["capabilities"];

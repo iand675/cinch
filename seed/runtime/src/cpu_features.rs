@@ -6,7 +6,7 @@
 //! `#[multiversion]` entry points.
 //!
 //! Each architecture owns its own independent contiguous bitspace starting at
-//! bit 0. Bit layout is 1:1 with `seed/src/isa.rs` and `compiler/Cinch.Target.cinch`.
+//! bit 0. Bit layout is 1:1 with `seed/src/isa.rs` and `compiler/cinch/target.cinch`.
 //!
 //! Environment override (`CINCH_CPU_FEATURES`):
 //! - unset / `"auto"` / `"native"` : live host hardware probe
