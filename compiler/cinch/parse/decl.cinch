@@ -31,6 +31,7 @@ import cinch/parse/pragma (derive-marker-owner, hiding-items, import-alias, impo
 import cinch/parse/data (parse-codata, parse-data-decl, parse-extend, parse-open-data, parse-opaque
   , parse-refinement-decl, parse-type-alias)
 import cinch/parse/meta (parse-fact-decl, parse-meta-decl, parse-meta-dispatch, parse-snapshot-decl, parse-use-meta)
+import cinch/parse/retired (refuse-retired, retired-message, retired-span)
 import cinch/parse/pragma (is-represent-type-head, json-marker-owner, parse-contract, parse-csv-nonempty, parse-data-or-family)
 import cinch/parse/pragma (parse-effect, parse-emitted-value, parse-field-declaration, parse-fields, parse-foreign, parse-machine)
 import cinch/parse/pragma (parse-marked-decl, parse-named-sig-or-eq, parse-opaque, parse-prop-decl, parse-record, parse-refines)
@@ -511,10 +512,14 @@ decl-step toks src fix acc = case try-parse-axiom toks src of
       PBad -> POk (reverse acc) toks
 
 parse-decl-recover: List LToken -> Bytes -> List (String, Fix) -> Ps Decl
-parse-decl-recover toks src fix = case parse-decl toks src fix of
-  POk d rest -> POk d rest
-  PBad -> case take-bal toks 0 [] of
-    consumed -> POk (DUnmodeled (run-span toks consumed) (slice-src src (run-span toks consumed))) (drop-toks toks (list-length consumed))
+parse-decl-recover toks src fix = case refuse-retired toks of
+  Some refusal ->
+    let sp = retired-span refusal in
+    POk (DUnmodeled sp (retired-message refusal)) (drop-toks toks (list-length (take-bal toks 0 [])))
+  None -> case parse-decl toks src fix of
+    POk d rest -> POk d rest
+    PBad -> case take-bal toks 0 [] of
+      consumed -> POk (DUnmodeled (run-span toks consumed) (slice-src src (run-span toks consumed))) (drop-toks toks (list-length consumed))
 
 -- ------------------------------------------------------------------
 -- Declarations.

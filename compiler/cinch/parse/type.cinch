@@ -488,6 +488,8 @@ usage-marker: String -> Bool
 usage-marker name = name == "%0" || name == "%1"
   || name == "%aff" || name == "%many"
 
+-- `->{E}` is retired: the effect row is written `[E] T`, so an arrow
+-- followed by `{` is refused by name rather than read as a refinement.
 arrow-after: TypeExpr -> List LToken -> Bytes -> Ps TypeExpr
 arrow-after lhs toks src = case toks of
   b : rest -> case lt-token b of

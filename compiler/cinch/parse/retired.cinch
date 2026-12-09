@@ -1,0 +1,117 @@
+-- The named refusals for every retired surface form.
+--
+-- A retired form must fail by naming itself and its replacement, not by
+-- falling through to a generic parse error. `Ps` carries only success or
+-- failure, so a refusal is a `DUnmodeled` declaration whose text is the
+-- diagnostic the checker raises: the span is the retired form's, and the
+-- message names the construct and the form that replaced it.
+--
+-- Every refusal here is checked before the declaration dispatch, so a
+-- retired spelling can never be read as the declaration it resembles
+-- (`record Point` is not a function named `record`, and `stage f` is not
+-- a call).
+
+import cinch/ast
+import cinch/report
+import text/lex (Span, span-start, span-end, span-line, span-col, Token, TVar, TCon, TOp, TInt, TStr
+  , TWord, TPunct, TAttr, TInnerAttr, TColon, TQualSlash, TProjDot, TOpticDot, TLArrowOpt
+  , TPrimFrag, TTickName, TTickType, TEOF, LToken, lt-virtual, lt-token)
+import data/bool
+import data/bytes
+import data/char
+import data/list
+import data/nat
+import data/option (Option, None, Some)
+import data/string
+import algebra/semigroup
+import cinch/parse/type (PBad, POk, Ps, is-colon-t, is-punct-t, sp-of)
+import cinch/parse/token (Fix, drop-toks, is-word-t, list-start-span, run-span, slice-src, take-bal)
+
+export refuse-retired, retired-refusal
+
+-- A refusal: the retired form's span and the message naming it and its
+-- replacement.
+data Retired
+  | MkRetired: Span -> String -> Retired
+
+retired-span: Retired -> Span
+retired-span r = case r of
+  MkRetired s message -> s
+
+retired-message: Retired -> String
+retired-message r = case r of
+  MkRetired s message -> message
+
+-- The refusal for the declaration at the head of `toks`, if it is a
+-- retired form. `toks` begins at the declaration's first token.
+refuse-retired: List LToken -> Option Retired
+refuse-retired toks = case toks of
+  t : rest -> case lt-token t of
+    TWord w -> refuse-word (sp-of t) w rest
+    TVar w -> refuse-word (sp-of t) w rest
+    TPunct p ->
+      if p == "import" then None
+      else None
+    _ -> None
+  [] -> None
+
+-- A word-headed retired form. `w` is the word's spelling.
+refuse-word: Span -> String -> List LToken -> Option Retired
+refuse-word sp w rest =
+  if w == "record" then Some (MkRetired sp "`record` is retired: write `data Name = { fields }`")
+  else if w == "stage" then Some (MkRetired sp "`stage` is retired: use a `meta` declaration")
+  else if w == "macro" then Some (MkRetired sp "`macro` is retired: use `meta` declarations and `quote-*` templates")
+  else if w == "generate" then Some (MkRetired sp "`generate` is retired: use `meta rule` with `insert compiler/...`")
+  else if w == "rewrite" then Some (MkRetired sp "`rewrite` is retired: put `#[rewrite]` on the equality lemma")
+  else if w == "target" then Some (MkRetired sp "`target rewrite` is retired: put `#[rewrite]` on the equality lemma")
+  else if w == "when" then Some (MkRetired sp "`when` is retired: write `#[when(<condition>)]` on the declaration")
+  else if w == "upgrade" then Some (MkRetired sp "`upgrade` is retired: write `#[hotpatch(...)]` on the declaration")
+  else if w == "contract" then Some (MkRetired sp "`contract` is retired: write `#[invariant]`, `#[liveness]`, `#[deadlock-free]` or `#[measure]`")
+  else if w == "refines" then Some (MkRetired sp "`refines` is retired: write `#[refines(...)]` on the declaration")
+  else if w == "implicit" then
+    (case rest of
+      n : more -> if is-word-t (lt-token n) "instance" then
+          Some (MkRetired sp "`implicit instance` is retired: `instance Class Type` is unnamed by default; write `named instance name: ...` to name it")
+        else None
+      [] -> None)
+  else if w == "using" then Some (MkRetired sp "`using` is retired: write the constraints as `(C1, C2) =>`")
+  else if w == "refine" then Some (MkRetired sp "`refine` is retired: write `type Name params = { x: T | P }`")
+  else if w == "quoteDecls" then Some (MkRetired sp "`quoteDecls` is retired: write `quote-decls`")
+  else if w == "data" then refuse-family sp "data" rest
+  else if w == "type" then refuse-family sp "type" rest
+  else if w == "import" then refuse-import-data sp rest
+  else None
+
+-- `import data "file"`: the retired form of a snapshot.
+refuse-import-data: Span -> List LToken -> Option Retired
+refuse-import-data sp rest = case rest of
+  t : more -> if is-word-t (lt-token t) "data" then
+      Some (MkRetired sp "`import data` is retired: write `snapshot name into Table = source`")
+    else None
+  [] -> None
+
+-- `data family` / `data instance` / `type family` / `type instance`.
+refuse-family: Span -> String -> List LToken -> Option Retired
+refuse-family sp head rest = case rest of
+  t : more -> case lt-token t of
+    TVar w ->
+      if w == "family" then Some (MkRetired sp (string-concat "`" (string-concat head " family` is retired: write `open data Name`")))
+      else None
+    TWord w ->
+      if w == "instance" then Some (MkRetired sp (string-concat "`" (string-concat head " instance` is retired: write `extend Name | ...`")))
+      else None
+    _ -> None
+  [] -> None
+
+-- `->{E}`: the retired effect annotation.
+refuse-arrow-row: Span -> List LToken -> Option Retired
+refuse-arrow-row sp rest = case rest of
+  t : more ->
+    if is-punct-t (lt-token t) "->" then
+      (case more of
+        open : inner -> if is-punct-t (lt-token open) "{" then
+            Some (MkRetired sp "`->{E}` is retired: write the effect row as `[E] T`")
+          else None
+        [] -> None)
+    else None
+  [] -> None
