@@ -146,6 +146,7 @@ expr-unmodeled-count e = case e of
   EWith s bs body -> bindings-unmodeled (bindings-of bs) + expr-unmodeled-count body
   EWithRepr s ty inst body -> type-unmodeled-count ty + expr-unmodeled-count body
   EArg s x rest -> expr-unmodeled-count x + expr-unmodeled-count rest
+  ETypeApp s fn ty -> expr-unmodeled-count fn
   EArgsEnd s -> 0
   EBinding s name rhs rest -> expr-unmodeled-count rhs + expr-unmodeled-count rest
   EBindingsEnd s -> 0

@@ -420,6 +420,10 @@ data Expr
   | ESupplied: Span -> Expr -> Expr -> Expr
   | EWith: Span -> Expr -> Expr -> Expr
   | EWithRepr: Span -> TypeExpr -> String -> Expr -> Expr
+  -- `f @T`: an explicit visible type application. The type argument is
+  -- a `TypeExpr`, so the checker reads the instantiation without parsing
+  -- the term again.
+  | ETypeApp: Span -> Expr -> TypeExpr -> Expr
   | EArg: Span -> Expr -> Expr -> Expr
   | EArgsEnd: Span -> Expr
   | EBinding: Span -> String -> Expr -> Expr -> Expr
@@ -538,6 +542,7 @@ expr-span e = case e of
   ESupplied s bs body -> s
   EWith s bs body -> s
   EWithRepr s ty inst body -> s
+  ETypeApp s fn ty -> s
   EArg s x rest -> s
   EArgsEnd s -> s
   EBinding s name rhs rest -> s

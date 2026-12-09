@@ -727,7 +727,9 @@ parse-postfix value toks src fix = case toks of
       brace : fields | is-punct-t (lt-token brace) "{" -> (case parse-record-expr-fields (expr-span value) (\at supplied -> ESupplied at value supplied) fields src fix [] of
         POk applied more -> parse-postfix applied more src fix
         PBad -> PBad)
-      other -> POk value toks)
+      other -> (case type-arg-of other src of
+        POk tyarg more -> parse-postfix (ETypeApp (span-join (expr-span value) (type-expr-span tyarg)) value tyarg) more src fix
+        PBad -> POk value toks))
     else if is-proj-dot-t (lt-token t) then (case rest of
       label : more -> (case lt-token label of
         TVar name -> if name == "_" then PBad else parse-postfix (EProject (span-join (expr-span value) (sp-of label)) value name) more src fix
@@ -823,10 +825,46 @@ parse-splice start toks src fix = case toks of
     else PBad
   [] -> PBad
 
+-- `do { ... }` or `do (Provider) { ... }`: the optional parenthesized
+-- provider selects the sequencing class the block's binds use.
 parse-do: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
-parse-do sp toks src fix = case expect-punct-t toks "{" of
-  POk at rest -> parse-do-statements sp rest src fix []
-  PBad -> PBad
+parse-do sp toks src fix = case toks of
+  open : rest ->
+    if is-punct-t (lt-token open) "{" then parse-do-statements sp rest src fix []
+    else if is-punct-t (lt-token open) "(" then
+      (case parse-do-provider rest src fix of
+        POk body tail -> POk body tail
+        PBad -> PBad)
+    else PBad
+  [] -> PBad
+
+parse-do-provider: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+parse-do-provider toks src fix = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) ")" then
+      (case parse-do-body toks src fix of
+        POk stmts tail -> POk (EDo (sp-of t) stmts) tail
+        PBad -> PBad)
+    else if is-punct-t (lt-token t) "," then parse-do-provider rest src fix
+    else parse-do-provider rest src fix
+  [] -> PBad
+
+parse-do-body: List LToken -> Bytes -> List (String, Fix) -> Ps (Expr)
+parse-do-body toks src fix = case toks of
+  open : rest -> if is-punct-t (lt-token open) "{" then do-body-statements rest src fix [] else PBad
+  [] -> PBad
+
+do-body-statements: List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps Expr
+do-body-statements toks src fix acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "}" then POk (expr-spine (sp-of t) (reverse acc)) rest
+    else if is-punct-t (lt-token t) ";" then do-body-statements rest src fix acc
+    else (case parse-do-statement toks src fix of
+      POk statement remaining -> case remaining of
+        sep : tail -> if is-punct-t (lt-token sep) ";" || is-punct-t (lt-token sep) "}" then do-body-statements remaining src fix (statement : acc) else PBad
+        [] -> PBad
+      PBad -> PBad)
+  [] -> PBad
 parse-do-statements: Span -> List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps Expr
 parse-do-statements sp toks src fix previous = case toks of
   token : rest -> if is-punct-t (lt-token token) "}" then POk (EDo sp (expr-spine sp (reverse previous))) rest
@@ -845,26 +883,78 @@ parse-do-statement toks src fix = case toks of
         POk values remaining -> POk (EDoLet (sp-of token) (simple-do-group values) (local-spine (sp-of token) values)) remaining
         PBad -> PBad)
       PBad -> PBad)
-    else (case parse-pat toks src of
-      POk pattern remaining -> (case expect-punct-t remaining "<-" of
-        POk at rhs -> (case parse-expr rhs src fix of
-          POk value tail -> (case pattern of
-            PVar sp name -> POk (EBind sp name value) tail
-            PWild sp -> POk (EBind sp "_" value) tail
-            other -> POk (EUnmodeled (pat-span pattern) "refutable do binding needs a typed provider failure operation") tail)
-          PBad -> PBad)
-        PBad -> parse-expr toks src fix)
+    else (case parse-pat toks src fix of
+      POk pattern remaining -> (case remaining of
+        arrow : rest2 ->
+          if is-punct-t (lt-token arrow) "<-" || (case lt-token arrow of TLArrowOpt -> True; other -> False) then
+            (case parse-expr rest2 src fix of
+              POk value tail -> (case pattern of
+                PVar sp name -> POk (EBind sp name value) tail
+                PWild sp -> POk (EBind sp "_" value) tail
+                other -> POk (EUnmodeled (pat-span pattern) "refutable do binding needs a typed provider failure operation") tail)
+              PBad -> PBad)
+          else parse-expr toks src fix
+        [] -> parse-expr toks src fix)
       PBad -> parse-expr toks src fix)
   [] -> PBad
--- A handled computation admits only simple strict bindings (D24).
+-- `handle e with h` (a handler value) or the inline form
+-- `handle e with Eff <clauses>`, whose effect name is followed by an
+-- explicit `{ ... }` clause block or an indented clause block.
 parse-handle: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
 parse-handle sp toks src fix = case parse-expr toks src fix of
   POk body rest -> case expect-word-t rest "with" of
-    POk _ rest2 -> case parse-expr rest2 src fix of
-      POk handled-by rest3 -> POk (EHandle sp body handled-by) rest3
-      PBad -> PBad
+    POk _ rest2 ->
+      (case inline-handler rest2 src fix of
+        POk handled tail -> POk (EHandle sp body handled) tail
+        PBad -> case parse-expr rest2 src fix of
+          POk handled-by rest3 -> POk (EHandle sp body handled-by) rest3
+          PBad -> PBad)
     PBad -> PBad
   PBad -> PBad
+
+-- An inline handler: an effect name followed by a `{ ... }` clause block
+-- or an indented clause block. The clause block is read as a handler
+-- value over that effect.
+inline-handler: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+inline-handler toks src fix = case parse-effect-path toks of
+  POk effect-name rest ->
+    (case rest of
+      open : more | is-punct-t (lt-token open) "{" ->
+        (case parse-handler-clauses (sp-of open) more src fix [] of
+          POk clauses tail -> POk (EHandler (sp-of open) effect-name clauses) tail
+          PBad -> PBad)
+      other -> PBad)
+  PBad -> PBad
+
+-- The effect name of an inline handler: `Eff` or `module/Eff`.
+parse-effect-path: List LToken -> Ps String
+parse-effect-path toks = case toks of
+  t : rest -> case lt-token t of
+    TCon s -> effect-path-more rest ([s])
+    TVar s -> effect-path-more rest ([s])
+    _ -> PBad
+  [] -> PBad
+
+effect-path-more: List LToken -> List String -> Ps String
+effect-path-more toks acc = case toks of
+  t : rest ->
+    if is-qual-slash-t (lt-token t) then
+      (case rest of
+        seg : more -> case lt-token seg of
+          TCon s -> effect-path-more more (s : acc)
+          TVar s -> effect-path-more more (s : acc)
+          _ -> POk (join-path acc) toks
+        [] -> POk (join-path acc) toks)
+    else POk (join-path acc) toks
+  [] -> POk (join-path acc) []
+
+join-path: List String -> String
+join-path rev = string-concat-all (path-segments (reverse rev) True)
+
+path-segments: List String -> Bool -> List String
+path-segments segs first = case segs of
+  [] -> []
+  s : more -> if first then s : (path-segments more False) else "/" : s : (path-segments more False)
 
 parse-with: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
 parse-with sp toks src fix = case expect-punct-t toks "(" of
@@ -1214,3 +1304,13 @@ parse-alt toks src fix = case parse-pat toks src of
 -- Types.
 -- ------------------------------------------------------------------
 
+
+-- `@T` or `@_`: the explicit type argument of a call. The type is an
+-- atom, so `f @List Int` applies `f` at `List` and then `Int` as a term.
+type-arg-of: List LToken -> Bytes -> Ps TypeExpr
+type-arg-of toks src = case toks of
+  t : rest -> case lt-token t of
+    TVar name -> if name == "_" then POk (TUnmodeled (sp-of t) "inferred type argument") rest
+      else parse-type-atom toks src
+    _ -> parse-type-atom toks src
+  [] -> PBad

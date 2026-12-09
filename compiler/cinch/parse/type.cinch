@@ -220,24 +220,133 @@ forall-rest sp toks src = case parse-params toks src [] of
     [] -> PBad
   PBad -> PBad
 
+-- A constraint prefix `(C1, C2) => T` (with optional names, `(r: Read a)
+-- =>`), a computation type `[E] T`, or an arrow type. `using` is retired:
+-- a `using` word here reaches the arrow parser, which refuses it.
 parse-type-using: List LToken -> Bytes -> Ps TypeExpr
 parse-type-using toks src = case toks of
   t : rest -> case lt-token t of
-    TWord w ->
-      if w == "using" then
-        case parse-bounds rest src of
-          POk bounds rest2 -> case rest2 of
-            a : rest3 ->
-              if is-punct-t (lt-token a) "=>" then
-                case parse-type rest3 src of
-                  POk body rest4 -> POk (TUsing (sp-of t) bounds body) rest4
-                  PBad -> PBad
-              else PBad
-            [] -> PBad
-          PBad -> PBad
+    TPunct p ->
+      if p == "(" then
+        if parens-followed-by-darrow toks then constraint-prefix (sp-of t) rest src
+        else parse-arrow toks src
+      else if p == "[" then computation-type (sp-of t) toks src
       else parse-arrow toks src
     _ -> parse-arrow toks src
   [] -> PBad
+
+-- Does the parenthesized group at the head of `toks` end at a `=>`?
+parens-followed-by-darrow: List LToken -> Bool
+parens-followed-by-darrow toks = darrow-after-parens toks 0 0
+
+darrow-after-parens: List LToken -> Nat -> Nat -> Bool
+darrow-after-parens toks idx depth = case toks of
+  [] -> False
+  t : rest ->
+    let k = lt-token t in
+    if is-punct-t k "(" || is-punct-t k "[" || is-punct-t k "{" then
+      darrow-after-parens rest (idx + 1) (depth + 1)
+    else if is-punct-t k ")" || is-punct-t k "]" || is-punct-t k "}" then
+      if depth <= 1 then
+        (case rest of
+          next : more -> is-punct-t (lt-token next) "=>"
+          [] -> False)
+      else darrow-after-parens rest (idx + 1) (depth - 1)
+    else darrow-after-parens rest (idx + 1) depth
+
+-- `(C1, C2) => T`: the constraint list, `=>`, then the constrained type.
+constraint-prefix: Span -> List LToken -> Bytes -> Ps TypeExpr
+constraint-prefix sp toks src = case constraint-items toks src [] of
+  POk items rest -> case rest of
+    darrow : rest2 | is-punct-t (lt-token darrow) "=>" -> case parse-type rest2 src of
+      POk body tail -> POk (TUsing sp (type-bound-spine sp items) body) tail
+      PBad -> PBad
+    other -> PBad
+  PBad -> PBad
+
+-- The items of a constraint list, each `C T1 ... Tn` or `name: C T1 ... Tn`,
+-- up to the closing `)`.
+constraint-items: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+constraint-items toks src acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) ")" then POk (reverse acc) toks
+    else if is-punct-t (lt-token t) "," then constraint-items rest src acc
+    else (case constraint-item toks src of
+      POk item tail -> constraint-items tail src (item : acc)
+      PBad -> PBad)
+  [] -> PBad
+
+constraint-item: List LToken -> Bytes -> Ps (String, TypeExpr)
+constraint-item toks src = case toks of
+  t : rest -> case lt-token t of
+    TVar name ->
+      case rest of
+        colon : rest2 | is-colon-t (lt-token colon) -> case parse-type-app rest2 src of
+          POk ty tail -> POk (name, ty) tail
+          PBad -> PBad
+        other -> case parse-type-app toks src of
+          POk ty tail -> POk ("", ty) tail
+          PBad -> PBad
+    other -> case parse-type-app toks src of
+      POk ty tail -> POk ("", ty) tail
+      PBad -> PBad
+  [] -> PBad
+
+-- `[E] T`: a computation type. The bracket group is the effect row and
+-- the type after it is the computation's result. A `[T]` with no row
+-- contents is the empty row.
+computation-type: Span -> List LToken -> Bytes -> Ps TypeExpr
+computation-type sp toks src = case toks of
+  open : rest | is-punct-t (lt-token open) "[" ->
+    (case effect-row-items rest src [] None of
+      POk row rest2 -> case rest2 of
+        close : rest3 | is-punct-t (lt-token close) "]" ->
+          (case parse-arrow rest3 src of
+            POk body tail -> POk (TFunEff sp (TName sp "()") row body) tail
+            PBad -> PBad)
+        other -> PBad
+      PBad -> PBad)
+  other -> PBad
+  [] -> PBad
+
+-- An effect row's labels and optional `..e` tail, up to (not including)
+-- the closing `]`. Each label is a path; a following parenthesized atom
+-- is its type argument, and a following constructor is its row argument.
+effect-row-items: List LToken -> Bytes -> List TypeExpr -> Option String -> Ps TypeExpr
+effect-row-items toks src acc tail = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "]" then POk (row-of (list-start-span toks) acc tail) toks
+    else if is-punct-t (lt-token t) "," then effect-row-items rest src acc tail
+    else if is-punct-t (lt-token t) ".." then
+      (case rest of
+        v : more -> case lt-token v of
+          TVar name -> effect-row-items more src acc (Some name)
+          other -> PBad
+        [] -> PBad)
+    else if is-punct-t (lt-token t) "|" then PBad
+    else (case parse-path toks of
+      POk label rest2 -> effect-row-label label rest2 src acc tail
+      PBad -> PBad)
+  [] -> PBad
+
+effect-row-label: String -> List LToken -> Bytes -> List TypeExpr -> Option String -> Ps TypeExpr
+effect-row-label label toks src acc tail = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "(" then
+      (case parse-type-atom toks src of
+        POk arg rest2 -> effect-row-items rest2 src (TApp (type-expr-span arg) (TName (type-expr-span arg) label) arg : acc) tail
+        PBad -> PBad)
+    else if is-punct-t (lt-token t) "," || is-punct-t (lt-token t) "]" || is-punct-t (lt-token t) ".." then
+      effect-row-items toks src (TName (list-start-span toks) label : acc) tail
+    else case starts-type-atom (lt-token t) of
+      True -> (case parse-type-atom toks src of
+        POk arg rest2 -> effect-row-items rest2 src (TApp (type-expr-span arg) (TName (type-expr-span arg) label) arg : acc) tail
+        PBad -> PBad)
+      False -> effect-row-items toks src (TName (list-start-span toks) label : acc) tail
+  [] -> POk (row-of (Span 0 0 1 1) acc tail) []
+
+row-of: Span -> List TypeExpr -> Option String -> TypeExpr
+row-of sp acc tail = TRow sp (type-arg-spine sp (reverse acc)) tail
 
 parse-bounds: List LToken -> Bytes -> Ps TypeExpr
 parse-bounds toks src = case toks of
