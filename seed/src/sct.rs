@@ -104,6 +104,7 @@ impl SizeGraph {
     }
 
     /// Compose `self : A -> B` with `next : B -> C` to yield `A -> C`.
+    #[crate::grows_stack]
     pub fn compose(&self, next: &SizeGraph) -> Option<SizeGraph> {
         if self.callee != next.caller || self.dst_arity != next.src_arity {
             return None;

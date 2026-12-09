@@ -15,7 +15,6 @@ pub(crate) use writer::{encode_interfaces, publish, publish_interfaces};
 const HEADER: usize = 88;
 const MODULE_ROW: usize = 36;
 const BODY_ROW: usize = 32;
-const MAX_DEPTH: usize = 256;
 
 type Decode<T> = Result<T, ParseError>;
 pub(crate) type Identities = BTreeMap<String, (u32, String)>;
@@ -38,6 +37,7 @@ fn words<const N: usize>(data: &[u8], at: usize) -> Decode<[u32; N]> {
     Ok(words)
 }
 
+#[crate::grows_stack]
 fn span(area: &[u8], start: u32, length: u32) -> Decode<&[u8]> {
     let start = start as usize;
     let end = start
@@ -47,6 +47,7 @@ fn span(area: &[u8], start: u32, length: u32) -> Decode<&[u8]> {
         .ok_or_else(|| invalid("package span outside its section"))
 }
 
+#[crate::grows_stack]
 fn text(area: &[u8], start: u32, length: u32) -> Decode<&str> {
     std::str::from_utf8(span(area, start, length)?)
         .map_err(|_| invalid("invalid UTF-8 in interface package"))
@@ -74,6 +75,7 @@ impl<'a> Strings<'a> {
         })
     }
 
+    #[crate::grows_stack]
     fn get(self, id: u32) -> Decode<&'a str> {
         let row = (id as usize)
             .checked_mul(8)
@@ -134,6 +136,7 @@ impl PackedBody {
 }
 
 impl<'a> Package<'a> {
+    #[crate::grows_stack]
     fn open(file: &'a [u8]) -> Decode<Self> {
         let [length, format] = words(file, 8)?;
         if file.get(..8) != Some(b"CINCHPK1") || length as usize != file.len() || format != 1 {
@@ -243,7 +246,7 @@ impl<'a> Document<'a> {
             definitions,
             at: 0,
         };
-        let value = state.value(MAX_DEPTH)?;
+        let value = state.value()?;
         if state.at != source.len() {
             return Err(invalid("trailing bytes in structured contract"));
         }
@@ -270,12 +273,9 @@ impl<'a> Document<'a> {
         self.strings.get(id)
     }
 
-    fn value(&mut self, depth: usize) -> Decode<JsonValue> {
-        if depth == 0 {
-            return Err(invalid("over-nested structured contract"));
-        }
+    #[crate::grows_stack]
+    fn value(&mut self) -> Decode<JsonValue> {
         let [tag] = self.take()?;
-        let depth = depth - 1;
         Ok(match tag {
             0 => JsonValue::Null,
             1 => JsonValue::Bool(false),
@@ -289,7 +289,7 @@ impl<'a> Document<'a> {
                 let count = self.count(4)?;
                 JsonValue::Arr(
                     (0..count)
-                        .map(|_| self.value(depth))
+                        .map(|_| self.value())
                         .collect::<Decode<_>>()?,
                 )
             }
@@ -303,7 +303,7 @@ impl<'a> Document<'a> {
                         return Err(invalid("unordered or duplicate structured contract field"));
                     }
                     previous = Some(name);
-                    fields.insert(name.to_owned(), self.value(depth)?);
+                    fields.insert(name.to_owned(), self.value()?);
                 }
                 JsonValue::Obj(fields)
             }

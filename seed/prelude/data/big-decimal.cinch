@@ -121,6 +121,7 @@ render-big-decimal-error e = case e of
 -- unscaled part move into the exponent, so `big-decimal 10 (-2)`,
 -- `big-decimal 1 (-1)` and `from-string "0.10"` are one value. Zero
 -- is `BigDecimal 0 0` whatever exponent it arrived with.
+#[diverges]
 big-decimal: Int -> Int -> BigDecimal
 big-decimal u e =
   if u == 0 then BigDecimal 0 0
@@ -145,6 +146,7 @@ exponent x = case x of
 -- The alignment scale: ten to a non-negative `Int` power. Callers
 -- pass a non-negative power only: a negative scale is a fraction,
 -- and this representation keeps fractions in the exponent.
+#[diverges]
 int-pow10: Int -> Int
 int-pow10 k = if k == 0 then 1 else int-mul 10 (int-pow10 (int-sub k 1))
 
@@ -293,6 +295,7 @@ round p mode x = case x of
     else rounded mode p positive (abs-int (scale u k)) 0 1
 
 -- `n` divided by `10^j`, one numeral division per digit.
+#[diverges]
 int-div-pow10: Int -> Int -> Int
 int-div-pow10 n j = if j <= 0 then n else int-div-pow10 (int-div n 10) (int-sub j 1)
 
@@ -309,7 +312,7 @@ round-quotient mode decimals n d =
   case decide (NonZero magnitude) of
     No _ -> None
     Yes w ->
-      let divisor = NonZero magnitude w in
+      let divisor = (magnitude: NonZero Int) in
       let q = int-div (abs-int n) divisor in
       let r = int-rem (abs-int n) divisor in
       Some (rounded mode decimals (quotient-positive n d) q r magnitude)

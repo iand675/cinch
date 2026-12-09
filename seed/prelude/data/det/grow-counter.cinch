@@ -17,7 +17,7 @@ data GrowCounter
 
 -- | Allocate a `GrowCounter` starting at `0`.
 grow-counter-new: [MVar] GrowCounter
-grow-counter-new u = MkGrowCounter (atomic-new (0: U64)) (atomic-new False)
+grow-counter-new = MkGrowCounter (atomic-new (0: U64)) (atomic-new False)
 
 -- | Monotonically add `delta` to the counter.
 grow-counter-add: GrowCounter -> U64 -> [MVar] Result DetError Unit
@@ -29,6 +29,7 @@ grow-counter-add (MkGrowCounter val frozen) delta =
       _ -> Ok ()
 
 -- | Wait until the counter reaches at least `want`.
+#[diverges]
 grow-counter-await-at-least: GrowCounter -> U64 -> [MVar] Unit
 grow-counter-await-at-least (MkGrowCounter val frozen) want =
   if atomic-load val Acquire >= want then ()

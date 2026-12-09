@@ -44,7 +44,9 @@ impl<'a> CountedPrimitiveOccurrence<'a> {
         let crate::core::Core::App(_, args) = self.site else { unreachable!("private witness retains a checked App") };
         args
     }
+    #[crate::grows_stack]
     pub fn operation(&self) -> crate::core::ConcOp { self.emission.operation() }
+    #[crate::grows_stack]
     pub fn parameter_class(&self, slot: usize) -> Option<crate::core::Class> { self.emission.parameter_class(slot) }
     pub fn consumes_parameter(&self, slot: usize) -> bool { self.emission.consumes(slot) }
     /// A source-call lookup must use this actual result edge and the original
@@ -141,6 +143,7 @@ impl<'a> RuntimeAbi<'a> {
 
     /// Classify the actual LLVM call's ABI, not its presence, linkage, Source
     /// wrapper or permission. Those remain obligations of the same execution.
+    #[crate::grows_stack]
     pub fn cabi_leaf(&self, symbol: &str, parameters: &[&str], result: &str)
         -> Result<Option<&'static RuntimeCAbiDescriptor>, String> {
         self.physical_runtime()?;
@@ -232,6 +235,7 @@ impl<'a> RuntimeAbi<'a> {
         Ok(self.concurrent_occurrence(occurrence)?.and_then(JoinLayout::from_selected_operation))
     }
 
+    #[crate::grows_stack]
     pub fn header_bytes(&self) -> usize { source_manifest::bytes_layout::header_bytes() }
     pub fn bytes_length_offset(&self) -> usize { source_manifest::bytes_layout::length_offset() }
     pub fn bytes_data_offset(&self) -> usize { source_manifest::bytes_layout::data_offset() }
@@ -329,7 +333,9 @@ impl SelectedRuntimeArtifact {
     }
 
     pub fn authority(&self) -> &RuntimeArtifactAuthority { &self.inner.authority }
+    #[crate::grows_stack]
     pub fn receipt(&self) -> &RuntimeBuildReceipt { self.authority().receipt() }
+    #[crate::grows_stack]
     pub fn archive_path(&self) -> &std::path::Path { self.authority().archive_path() }
     pub fn archive_digest(&self) -> &[u8; 32] { &self.inner.archive_digest }
 
@@ -370,14 +376,22 @@ impl JoinLayout {
         let crate::core::ConcOp::JoinN(width) = operation else { return None };
         Some(Self { layout: source_manifest::join_layout::Layout::new(width) })
     }
+    #[crate::grows_stack]
     pub fn width(self) -> usize { self.layout.width() }
+    #[crate::grows_stack]
     pub fn tuple_tag(self) -> u64 { self.layout.tuple_tag() }
+    #[crate::grows_stack]
     pub fn ok_tag(self) -> u64 { self.layout.ok_tag() }
+    #[crate::grows_stack]
     pub fn ok_field_class(self) -> crate::repr::Class { native_join_class(self.layout.ok_field_class()) }
+    #[crate::grows_stack]
     pub fn forwards_member_result(self) -> bool { self.layout.forwards_member_result() }
+    #[crate::grows_stack]
     pub fn failure_forwards_member_result(self) -> bool { self.layout.failure_forwards_member_result() }
     pub fn reported_mask_bits(self) -> usize { source_manifest::join_layout::MASK_BITS }
+    #[crate::grows_stack]
     pub fn mask_reports_slot(self, slot: usize) -> bool { self.layout.mask_reports_slot(slot) }
+    #[crate::grows_stack]
     pub fn tuple_field_class(self, slot: usize, actual_runtime_mask: u64) -> Result<crate::repr::Class, String> {
         self.layout.tuple_field_class(slot, actual_runtime_mask).map(native_join_class)
             .ok_or_else(|| "JoinN tuple slot is outside the actual width".into())

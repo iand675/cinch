@@ -310,19 +310,19 @@ machine TimerWheelMachine
   max_states = 65536
 
 #[invariant(TimerWheelMachine)]
-noEarlyFireAndExactCount: TimerWheelMachine -> Bool
+noEarlyFireAndExactCount: WheelState -> Bool
 noEarlyFireAndExactCount = (\s -> not s.earlyFire && not s.lateFire && not s.cancelledFire && s.activeCount == count-armed s && s.wheelLinks == s.activeCount && timer-inv-ok s.now s.t0 && timer-inv-ok s.now s.t1)
 -- | `deadlock_free (True)`: every reachable state has an enabled action.
 #[deadlock-free(TimerWheelMachine)]
-timerDeadlockFree: TimerWheelMachine -> Bool
+timerDeadlockFree: WheelState -> Bool
 timerDeadlockFree = (\s -> True)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(TimerWheelMachine, from = (\s -> is-armed s.t0), to = (\s -> not (is-armed s.t0)))]
-allTimersFire: TimerWheelMachine -> Bool
+#[liveness(TimerWheelMachine, to = (\s -> not (is-armed s.t0)), fair = [tw-step-tick])]
+allTimersFire: WheelState -> Bool
 allTimersFire = (\s -> is-armed s.t0)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(TimerWheelMachine, from = (\s -> s.activeCount > 0), to = (\s -> s.activeCount == 0))]
-allActiveDrain: TimerWheelMachine -> Bool
+#[liveness(TimerWheelMachine, to = (\s -> s.activeCount == 0), fair = [tw-step-tick])]
+allActiveDrain: WheelState -> Bool
 allActiveDrain = (\s -> s.activeCount > 0)
 -- =========================================================================
 -- Abstract reference specification: `AbstractTimerSet` + refinement proof

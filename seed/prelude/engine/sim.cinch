@@ -453,15 +453,15 @@ sim-world-new seed faults =
   let trace-v = var-new (sim-mix-u64 (bit-xor-u64 seed 0x53494D574F524C44)) in
   let done-v = var-new (0: U64) in
   let closed-v = var-new False in
-  let hp = heap-new () in
-  let sqes = deque-new () in
-  let cqes = deque-new () in
-  let canceled = hash-table-new () in
-  let tcps = hash-table-new () in
-  let udps = hash-table-new () in
-  let udp-map = hash-table-new () in
-  let disks = hash-table-new () in
-  let recvs = hash-table-new () in
+  let hp = heap-new in
+  let sqes = deque-new in
+  let cqes = deque-new in
+  let canceled = hash-table-new in
+  let tcps = hash-table-new in
+  let udps = hash-table-new in
+  let udp-map = hash-table-new in
+  let disks = hash-table-new in
+  let recvs = hash-table-new in
   SimWorld now-v wall-v seq-v fd-v faults-v rng-v ent-v trace-v done-v closed-v hp sqes cqes canceled tcps udps udp-map disks recvs
 
 -- | Fold a tagged event record into the world's deterministic trace digest.
@@ -617,8 +617,8 @@ sim-tcp-pair: forall r. SimWorld r -> U8 -> U8 -> [Mut r] (Fd, Fd)
 sim-tcp-pair w node-a node-b =
   let fd-a = alloc-fd w in
   let fd-b = alloc-fd w in
-  let end-a = SimTcpEnd fd-a fd-b node-a node-b (deque-new ()) (var-new False) (var-new False) (var-new False) (var-new False) (var-new 0) in
-  let end-b = SimTcpEnd fd-b fd-a node-b node-a (deque-new ()) (var-new False) (var-new False) (var-new False) (var-new False) (var-new 0) in
+  let end-a = SimTcpEnd fd-a fd-b node-a node-b (deque-new) (var-new False) (var-new False) (var-new False) (var-new False) (var-new 0) in
+  let end-b = SimTcpEnd fd-b fd-a node-b node-a (deque-new) (var-new False) (var-new False) (var-new False) (var-new False) (var-new 0) in
   let _ = ht-put w.sim-tcps (fd-to-nat fd-a) end-a in
   let _ = ht-put w.sim-tcps (fd-to-nat fd-b) end-b in
   let _ = record-trace w 200 (wrapping-i64-to-u64 (i32-to-i64 fd-a.fd-raw)) (wrapping-i64-to-u64 (i32-to-i64 fd-b.fd-raw)) in
@@ -821,7 +821,7 @@ sim-udp-bind w node port =
   if ht-has w.sim-udp-by-addr key then wrap-fd-err IoAddrInUse
   else
     let fd = alloc-fd w in
-    let ep = SimUdpEnd fd (var-new addr) (deque-new ()) (var-new False) in
+    let ep = SimUdpEnd fd (var-new addr) (deque-new) (var-new False) in
     let _ = ht-put w.sim-udps (fd-to-nat fd) ep in
     let _ = ht-put w.sim-udp-by-addr key fd.fd-raw in
     let _ = record-trace w 300 (wrapping-i64-to-u64 (i32-to-i64 fd.fd-raw)) (u32-to-u64 (sim-udp-addr-pack addr)) in
@@ -980,7 +980,7 @@ sim-disk-open: forall r. SimWorld r -> U32 -> U64 -> [Mut r] Fd
 sim-disk-open w req-sec-size sec-count =
   let sec-size = if eq-u32 req-sec-size 0 then (4096: U32) else if lt-u32 req-sec-size 512 then (512: U32) else req-sec-size in
   let fd = alloc-fd w in
-  let disk = SimDisk fd sec-size sec-count (hash-table-new ()) (hash-table-new ()) (vec-new ()) (var-new 0) (var-new False) in
+  let disk = SimDisk fd sec-size sec-count (hash-table-new) (hash-table-new) (vec-new) (var-new 0) (var-new False) in
   let _ = ht-put w.sim-disks (fd-to-nat fd) disk in
   let _ = record-trace w 400 (wrapping-i64-to-u64 (i32-to-i64 fd.fd-raw)) (wrapping-add-u64 (wrapping-shl-u64 (u32-to-u64 sec-size) 32) sec-count) in
   fd
@@ -1319,7 +1319,7 @@ park-recv w fd sqe =
   case ht-get w.sim-pending-recvs key of
     Some q -> deque-push-back q boxed
     None ->
-      let q = deque-new () in
+      let q = deque-new in
       let _ = deque-push-back q boxed in
       ht-put w.sim-pending-recvs key q
 

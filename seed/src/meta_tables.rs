@@ -119,7 +119,7 @@ pub fn deterministic_synthetic_symbol(
 }
 
 /// Runtime value universe for relational `meta table` and `meta lattice` cells.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum MetaValue {
     Unit,
     Bool(bool),
@@ -170,6 +170,7 @@ impl MetaValue {
     }
 
     /// Construct a canonically key-sorted `MetaValue::Map` (last value wins on duplicate keys).
+    #[crate::grows_stack]
     pub fn map(mut entries: Vec<(MetaValue, MetaValue)>) -> Self {
         entries.sort_by(|(ka, _), (kb, _)| ka.meta_compare(kb));
         let mut out: Vec<(MetaValue, MetaValue)> = Vec::with_capacity(entries.len());
@@ -270,12 +271,14 @@ impl PartialOrd for MetaValue {
 }
 
 impl Ord for MetaValue {
+    #[crate::grows_stack]
     fn cmp(&self, other: &Self) -> Ordering {
         self.meta_compare(other)
     }
 }
 
 impl std::hash::Hash for MetaValue {
+    #[crate::grows_stack]
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.meta_hash().hash(state);
     }
@@ -360,6 +363,7 @@ fn dec_str(input: &[u8], cursor: &mut usize) -> Result<String, String> {
     String::from_utf8(slice.to_vec()).map_err(|e| format!("invalid UTF-8 in MetaValue: {e}"))
 }
 
+#[crate::grows_stack]
 pub fn cmp_meta_slice(a: &[MetaValue], b: &[MetaValue]) -> Ordering {
     for (x, y) in a.iter().zip(b.iter()) {
         let ord = x.meta_compare(y);
@@ -371,15 +375,18 @@ pub fn cmp_meta_slice(a: &[MetaValue], b: &[MetaValue]) -> Ordering {
 }
 
 #[inline]
+#[crate::grows_stack]
 fn cmp_slice(a: &[MetaValue], b: &[MetaValue]) -> Ordering {
     cmp_meta_slice(a, b)
 }
 
 impl MetaData for MetaValue {
+    #[crate::grows_stack]
     fn meta_eq(&self, other: &Self) -> bool {
         self.meta_compare(other) == Ordering::Equal
     }
 
+    #[crate::grows_stack]
     fn meta_compare(&self, other: &Self) -> Ordering {
         let ta = self.tag_id();
         let tb = other.tag_id();
@@ -480,6 +487,7 @@ impl MetaData for MetaValue {
         Ok(v.clone())
     }
 
+    #[crate::grows_stack]
     fn encode_canonical_bytes(&self, out: &mut Vec<u8>) {
         out.push(self.tag_id());
         match self {
@@ -563,6 +571,7 @@ impl MetaData for MetaValue {
         }
     }
 
+    #[crate::grows_stack]
     fn decode_canonical_bytes(input: &[u8], cursor: &mut usize) -> Result<Self, String> {
         let tag = dec_u8(input, cursor)?;
         Ok(match tag {
@@ -669,6 +678,7 @@ impl MetaData for MetaValue {
         })
     }
 
+    #[crate::grows_stack]
     fn to_canonical_json(&self) -> JsonValue {
         match self {
             MetaValue::Unit => json!({"t": "Unit"}),
@@ -730,6 +740,7 @@ impl MetaData for MetaValue {
         }
     }
 
+    #[crate::grows_stack]
     fn from_canonical_json(v: &JsonValue) -> Result<Self, String> {
         let obj = v
             .as_object()
@@ -910,6 +921,7 @@ pub struct AdtMetaCheck {
 /// Verify whether `ty` satisfies the `MetaData` constraint (§3.1).
 /// Excludes closures (`Ty::Fun`), suspended effects/thunks (`Ty::Thunk`),
 /// `Mut`, `Ref`, `Ptr`, `Handler`, `Later`, `Lazy`, and `codata` ADTs.
+#[crate::grows_stack]
 pub fn is_metadata_ty(
     ty: &Ty,
     lookup_adt: &dyn Fn(&str) -> Option<&AdtMetaCheck>,
@@ -1028,7 +1040,7 @@ pub fn is_metadata_ty(
 ///
 /// HARD INVARIANT: MUST NEVER contain `DerivationId` or `DerivationTrace`,
 /// ensuring Shake/Salsa early cutoff (`query.rs`) depends strictly on semantic row content.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub struct CanonicalRows {
     pub table: TableId,
     pub scope: MetaScope,
@@ -1235,6 +1247,7 @@ impl SparseBitset {
         }
     }
 
+    #[crate::grows_stack]
     pub fn insert(&mut self, bit: u32) {
         let word_idx = bit >> 6;
         let mask = 1u64 << (bit & 63);
@@ -1297,6 +1310,7 @@ impl SparseBitset {
         SparseBitset { chunks: out }
     }
 
+    #[crate::grows_stack]
     pub fn len(&self) -> usize {
         self.chunks.iter().map(|(_, m)| m.count_ones() as usize).sum()
     }
@@ -1317,7 +1331,7 @@ pub enum LatticeCertTier {
 }
 
 /// Column type descriptors for schemas and lattices.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum MetaColType {
     Unit,
     Bool,
@@ -1349,6 +1363,7 @@ pub enum MetaColType {
 }
 
 impl MetaColType {
+    #[crate::grows_stack]
     pub fn display_name(&self) -> String {
         match self {
             MetaColType::Unit => "Unit".into(),
@@ -1385,7 +1400,7 @@ impl MetaColType {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum LatticeKind {
     BoolOr,
     BoolAnd,
@@ -1423,6 +1438,7 @@ pub enum LatticeKind {
 }
 
 impl LatticeKind {
+    #[crate::grows_stack]
     pub fn contains_const(&self) -> bool {
         match self {
             LatticeKind::Const { .. } => true,
@@ -1441,6 +1457,7 @@ impl LatticeKind {
         }
     }
 
+    #[crate::grows_stack]
     pub fn bottom_value(&self) -> MetaValue {
         match self {
             LatticeKind::BoolOr => MetaValue::Bool(false),
@@ -1461,6 +1478,7 @@ impl LatticeKind {
         }
     }
 
+    #[crate::grows_stack]
     pub fn join_values(&self, a: &MetaValue, b: &MetaValue) -> MetaValue {
         match self {
             LatticeKind::BoolOr => {
@@ -1685,6 +1703,7 @@ impl LatticeKind {
         }
     }
 
+    #[crate::grows_stack]
     pub fn widen_values(&self, old: &MetaValue, next: &MetaValue) -> MetaValue {
         match self {
             LatticeKind::Interval => match (old, next) {
@@ -2019,6 +2038,7 @@ fn col(name: &str, col_type: MetaColType, index: u16, indexed: bool) -> ColumnSc
     }
 }
 
+#[crate::grows_stack]
 pub fn ast_type_to_meta_col_type(ty: &AstType) -> MetaColType {
     match ty {
         AstType::Unit(_) => MetaColType::Unit,
@@ -2062,6 +2082,7 @@ pub fn ast_type_to_meta_col_type(ty: &AstType) -> MetaColType {
     }
 }
 
+#[crate::grows_stack]
 pub fn ast_type_to_lattice_kind(ty: &AstType, spec_attrs: &MetaTableAttrSpec) -> LatticeKind {
     match ty {
         AstType::Con(p, _) => match p.parts().last().copied().unwrap_or("") {
@@ -2166,6 +2187,7 @@ pub fn rel_meta_eq(l: &MetaValue, r: &MetaValue) -> bool {
 
 /// Canonicalize a `MetaValue` to match a declared `MetaColType` (e.g. `Int(42)` -> `Nat(42)`
 /// for `Nat`-typed columns so `fact` rows, `insert` rows, and `BytecodeProgram::CmpU32` agree).
+#[crate::grows_stack]
 pub fn coerce_meta_value_for_col(val: MetaValue, col_ty: &MetaColType) -> MetaValue {
     match (val, col_ty) {
         (MetaValue::Int(i), MetaColType::Nat) if i >= 0 => MetaValue::Nat(i as u128),
@@ -2237,6 +2259,7 @@ impl TableRegistry {
             .and_then(|id| self.schemas.get(id.0 as usize))
     }
 
+    #[crate::grows_stack]
     pub fn get(&self, id: TableId) -> Option<&TableSchema> {
         self.schemas.get(id.0 as usize)
     }

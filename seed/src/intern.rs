@@ -69,21 +69,25 @@ impl Interned {
     }
 
     /// The number of bytes in the spelling.
+    #[crate::grows_stack]
     pub fn len(self) -> usize {
         self.0.len()
     }
 
     /// Whether the spelling is empty.
+    #[crate::grows_stack]
     pub fn is_empty(self) -> bool {
         self.0.is_empty()
     }
 
     /// Whether the spelling starts with `prefix`.
+    #[crate::grows_stack]
     pub fn starts_with(self, prefix: &str) -> bool {
         self.0.starts_with(prefix)
     }
 
     /// The spelling as raw bytes, for interface encoding.
+    #[crate::grows_stack]
     pub fn as_bytes(self) -> &'static [u8] {
         self.0.as_bytes()
     }
@@ -133,6 +137,7 @@ impl PartialOrd for Interned {
 }
 
 impl Ord for Interned {
+    #[crate::grows_stack]
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.0.cmp(other.0)
     }
@@ -147,6 +152,7 @@ impl fmt::Display for Interned {
 /// Spelled as a quoted string, so a debug print of a type or an IR node
 /// reads as it did when the field was a `String`.
 impl fmt::Debug for Interned {
+    #[crate::grows_stack]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self.0, f)
     }

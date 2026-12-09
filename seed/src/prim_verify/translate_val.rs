@@ -473,6 +473,7 @@ pub(crate) struct UfRegistry {
 }
 
 impl UfRegistry {
+    #[crate::grows_stack]
     fn new(start_param_idx: usize) -> Self {
         Self {
             next_param_idx: start_param_idx,
@@ -665,6 +666,7 @@ enum DmaWrite {
 include!("core_loop_journal.rs");
 
 impl DmaWrite {
+    #[crate::grows_stack]
     fn remap(&self, nodes: &[NodeId]) -> Self {
         let n = |id: NodeId| nodes[id.0 as usize];
         match *self {
@@ -738,6 +740,7 @@ impl DmaMem {
         self.read_byte_before(g, uf, addr64, self.writes.len())
     }
 
+    #[crate::grows_stack]
     fn read_byte_before(&self, g: &mut SemGraph, uf: &mut UfRegistry, address: NodeId, before: usize) -> Result<NodeId, String> {
         check_physical_task_byte_observation(uf)?;
         let address = super::sem::normalize_modular64(g, address, None);
@@ -858,7 +861,7 @@ impl DmaMem {
 
 /// Core TV value: either a scalar bitvector/bool or an unboxed `#[repr(C, value)]` POD struct
 /// decomposed into its flat leaf scalar fields `(byte_offset, bit_width, node)`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 enum CoreVal {
     Scalar(NodeId),
     Bytes(NodeId),
@@ -1118,6 +1121,7 @@ fn record_checked_ordinary_instantiation(uf: &mut UfRegistry,
 // def-use edge even when a nested RHS has no separate Source alias-table row.
 fn actual_core_returns_local(view: &crate::driver::CountedProgramView<'_>,
     owner: &FnDef, local: LocalId) -> bool {
+    #[crate::grows_stack]
     fn tail(body: &Core, same_value: &dyn Fn(LocalId) -> bool) -> bool {
         match body {
             Core::Var(returned) => same_value(*returned),
@@ -1277,6 +1281,7 @@ fn source_scalar_domain(
     }
 }
 
+#[crate::grows_stack]
 fn flatten_pod_layout(layout: &ValueLayout, base_off: u64, out: &mut Vec<(u64, u16)>) -> bool {
     match &layout.kind {
         ValueLayoutKind::Scalar { is_float: true, .. } => false,
@@ -1315,6 +1320,7 @@ fn flatten_pod_layout_id(layouts: &[ValueLayout], layout_id: u32) -> Option<(u64
     }
 }
 
+#[crate::grows_stack]
 fn scan_val_param_layouts(expr: &Core, out: &mut HashMap<usize, u32>) {
     match expr {
         Core::App(head, args) => {
@@ -1900,6 +1906,7 @@ fn lower_core_fn_rich(
     }
 }
 
+#[crate::grows_stack]
 fn ite_core_val(
     g: &mut SemGraph,
     cond: NodeId,
@@ -2612,6 +2619,7 @@ fn actual_core_primitive<'a>(pod: PodContext<'a>, operation: PrimOp) -> Result<&
     Ok(definition)
 }
 
+#[crate::grows_stack]
 fn project_actual_core_field(g: &mut SemGraph, uf: &mut UfRegistry, value: &CoreVal,
     field: &crate::core::ProjField, reach: NodeId, memory: &DmaMem, pod: PodContext<'_>)
     -> Result<CoreVal, String> {
@@ -2829,6 +2837,7 @@ fn lower_core_callable_call(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn lower_core_closure_call(g: &mut SemGraph, closure: &CoreVal, arguments: &[CoreVal],
     reach: NodeId, memory: &mut DmaMem,
     primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
@@ -3604,6 +3613,7 @@ fn rename_llvm_locals(text: &str, names: &HashMap<String, String>) -> String {
 
 /// Inline straight-line (or trivial linear-chain) direct calls `%dst = call <ty> @"<callee>"(<args...>)`
 /// whose definition is present in the same emitted LLVM IR module.
+#[crate::grows_stack]
 fn inline_direct_calls(
     ir: &str,
     lines: Vec<String>,
@@ -5644,6 +5654,7 @@ fn import_graph_preserving_extra_params(
 // Tail-Recursive Loop-Step Bisimulation (Inductive Loop Translation Validation)
 // =========================================================================
 
+#[crate::grows_stack]
 fn core_has_self_tail_call(expr: &Core, self_id: &str) -> bool {
     match expr {
         Core::Let(_, _, _, body) => core_has_self_tail_call(body, self_id),
@@ -5662,6 +5673,7 @@ struct CoreStep {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn lower_core_tail_step(
     g: &mut SemGraph,
     expr: &Core,
@@ -6998,6 +7010,7 @@ mod source_context_tests {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn lower_core_case_value(
     g: &mut SemGraph, value: CoreVal, scrutinee: &Core, alts: &[crate::core::CAlt<Core>],
     env: &HashMap<LocalId, CoreVal>, cond: NodeId, dma: &mut DmaMem,
@@ -7112,6 +7125,7 @@ fn lower_core_case_value(
     Ok(result)
 }
 
+#[crate::grows_stack]
 fn checked_raw_aggregate_carrier(pod: PodContext<'_>, value: &CoreVal, expected: &Ty) -> Result<bool, String> {
     match value {
         CoreVal::Conditional { yes, no, .. } =>

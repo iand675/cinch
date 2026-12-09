@@ -113,6 +113,7 @@ select-byte mask left right =
   bit-or-u8 (bit-and-u8 left mask) (bit-and-u8 right (bit-xor-u8 mask (wrapping-sub-u8 0 1)))
 
 -- | Accumulate XOR differences across all complete 16-byte blocks without inspecting contents.
+#[diverges]
 compare-blocks: (size <= bytes-len left, size <= bytes-len right) => (left: Bytes) -> (right: Bytes) -> (size: Nat) -> Nat -> U128 -> U128
 compare-blocks left right size position acc =
   let next = position + 16 in
@@ -125,6 +126,7 @@ compare-blocks left right size position acc =
   else if position <= size then compare-tail left right (nat-to-i64 position) acc else acc
 
 -- | Accumulate XOR differences across each remaining byte after the final complete 16-byte block.
+#[diverges]
 compare-tail: Bytes -> Bytes -> I64 -> U128 -> U128
 compare-tail left right position acc =
   with (add = WrappingAddI64) in
@@ -137,6 +139,7 @@ compare-tail left right position acc =
   else acc
 
 -- | Conditionally copy complete 16-byte blocks with a precomputed wide selection mask.
+#[diverges]
 copy-blocks: (size <= bytes-len destination, size <= bytes-len source) => U128 -> U64 -> U8 -> (destination: Bytes) -> (source: Bytes) -> (size: Nat) -> Nat -> Unit
 copy-blocks mask128 mask64 mask8 destination source size position =
   let next = position + 16 in
@@ -161,6 +164,7 @@ copy-words mask64 mask8 destination source size position =
   else if position <= size then copy-tail mask8 destination source (nat-to-i64 position) else ()
 
 -- | Conditionally copy each remaining tail byte with a precomputed byte selection mask.
+#[diverges]
 copy-tail: U8 -> Bytes -> Bytes -> I64 -> Unit
 copy-tail mask8 destination source position =
   with (add = WrappingAddI64) in
@@ -173,6 +177,7 @@ copy-tail mask8 destination source position =
   else ()
 
 -- | Read both 16-byte source blocks before writing, preserving exact in-place aliases.
+#[diverges]
 xor-blocks: (count <= bytes-len destination, count <= bytes-len left, count <= bytes-len right) => (destination: Bytes) -> (left: Bytes) -> (right: Bytes) -> (count: Nat) -> Nat -> Unit
 xor-blocks destination left right count position =
   let next = position + 16 in
@@ -197,6 +202,7 @@ xor-words destination left right count position =
   else if position <= count then xor-tail destination left right (nat-to-i64 count) (nat-to-i64 position) else ()
 
 -- | Read each remaining tail byte from both sources before writing into the destination.
+#[diverges]
 xor-tail: (limit <= bytes-len-i64 destination, limit <= bytes-len-i64 left, limit <= bytes-len-i64 right) => (destination: Bytes) -> (left: Bytes) -> (right: Bytes) -> (limit: I64) -> I64 -> Unit
 xor-tail destination left right limit position =
   with (add = WrappingAddI64) in

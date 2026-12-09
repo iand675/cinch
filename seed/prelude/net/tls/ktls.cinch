@@ -16,6 +16,7 @@ import data/machine
 import data/nat
 import data/result
 import engine/types
+#[when(target/os == Linux)]
 import prim/sys/io/linux
 
 -- Linux kTLS ABI constants

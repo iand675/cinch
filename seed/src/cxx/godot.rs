@@ -264,6 +264,7 @@ pub fn initial(ty_name: &str, value: &serde_json::Value) -> Result<String> {
         _ => return Err(fail("collection initializer has the wrong JSON shape")),
     })
 }
+#[crate::grows_stack]
 fn json_variant(v: &serde_json::Value) -> Result<String> {
     Ok(match v {
         serde_json::Value::Null => "godot::Variant()".into(),

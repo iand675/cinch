@@ -344,7 +344,7 @@ kv-xcore-pool-new num-cores slots-per-core =
       let base = wrapping-u64-to-i64 raw in
       let next-base = wrapping-add-i64 base (wrapping-u64-to-i64 next-off) in
       let _init = init-xcore-all-cores base next-base 0 num-cores slots-per-core in
-      let _f = atomic-fence-release () in
+      let _f = atomic-fence-release in
       Some (KvXCorePool base total-bytes next-off slots-off num-cores slots-per-core)
 
 -- | Release the DMA slab owned by `pool`.
@@ -601,7 +601,7 @@ push-reply-spin mesh src dst reply budget =
   if core-mesh-send mesh src dst reply then sv-true
   else if eq-u32 budget 0 then sv-false
   else
-    let _p = cpu-pause () in
+    let _p = cpu-pause in
     push-reply-spin mesh src dst reply (wrapping-sub-u32 budget 1)
 
 -- | Drain inbound `kv-msg-req` envelopes from peer core `peer` up to `rem`
@@ -662,7 +662,7 @@ await-reply-loop srv owner-raw slot-id spins =
   else if eq-u32 spins 0 then pop-envelope-empty ()
   else
     -- Service any requests from other cores while waiting
-    let _p = cpu-pause () in
+    let _p = cpu-pause in
     await-reply-loop srv owner-raw slot-id (wrapping-sub-u32 spins 1)
 
 -- | Synchronously forward one single-key operation to `owner-raw` over
@@ -1026,7 +1026,7 @@ send-all-dma fd buf sent total budget =
     let nw = darwin-send-dma fd (wrapping-add-i64 buf (u32-to-i64 sent)) rem in
     if gt-i32 nw 0 then send-all-dma fd buf (wrapping-add-u32 sent (wrapping-i32-to-u32 nw)) total budget
     else if sv-or (eq-i32 nw (-35)) (eq-i32 nw (-4)) then
-      let _p = cpu-pause () in
+      let _p = cpu-pause in
       send-all-dma fd buf sent total (wrapping-sub-u32 budget 1)
     else sv-false
 

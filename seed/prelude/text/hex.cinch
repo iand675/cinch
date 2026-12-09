@@ -186,6 +186,7 @@ encode-buffer-from b i out oi =
   else ()
 
 -- | Tail-recursive 128-bit SIMD encoding loop: eight input bytes to sixteen hex bytes.
+#[diverges]
 encode-loop8: Bytes -> I64 -> Bytes -> I64 -> Unit
 encode-loop8 b i out oi =
   let nb = bytes-len-i64 b in
@@ -222,6 +223,7 @@ encode-loop4 b i out oi =
   else encode-loop-tail b i out oi
 
 -- | Encode the remaining zero to three bytes with exact scalar stores.
+#[diverges]
 encode-loop-tail: Bytes -> I64 -> Bytes -> I64 -> Unit
 encode-loop-tail b i out oi =
   if 0 <= i && i < bytes-len-i64 b && 0 <= oi && oi < bytes-len-i64 out then
@@ -243,6 +245,7 @@ decode-buffer-from input i out oi =
   else (oi, None)
 
 -- | Tail-recursive 128-bit SIMD decoding loop; falls back to scalar for tails or errors.
+#[diverges]
 decode-loop: Bytes -> I64 -> Bytes -> I64 -> (Nat, Option HexError)
 decode-loop input i out oi =
   let ni-len = bytes-len-i64 input in
@@ -272,6 +275,7 @@ decode-loop input i out oi =
   else decode-scalar input i out oi
 
 -- | Store valid pairs or stop at the first invalid byte, preferring an invalid tail to odd length.
+#[diverges]
 decode-scalar: Bytes -> I64 -> Bytes -> I64 -> (Nat, Option HexError)
 decode-scalar input i out oi =
   if 0 <= i && i < bytes-len-i64 input && 0 <= oi then
@@ -314,6 +318,7 @@ hex-dump-bytes offset input =
     let filled = dump-lines input digits template 0 out 0 offset in out
 
 -- | Render checked complete or short rows without recopying their already formatted prefix.
+#[diverges]
 dump-lines: Bytes -> Bytes -> Bytes -> Nat -> Bytes -> Nat -> U32 -> Unit
 dump-lines input digits template i out oi offset =
   if i < bytes-len input then

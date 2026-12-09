@@ -195,6 +195,7 @@ impl Checker {
         })
     }
 
+    #[crate::grows_stack]
     fn compile_promoted_body_with_locals(
         &self,
         module: &str,
@@ -255,6 +256,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn compile_promoted_lambda(
         &self,
         module: &str,
@@ -316,6 +318,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn compile_promoted_pat(
         &self,
         module: &str,
@@ -429,6 +432,7 @@ impl Checker {
         })
     }
 
+    #[crate::grows_stack]
     fn compile_promoted_term(
         &self,
         module: &str,
@@ -737,6 +741,7 @@ impl Checker {
         })
     }
 
+    #[crate::grows_stack]
     fn compile_promoted_type_as_pexpr(
         &self,
         ty: &ast::Type,
@@ -885,6 +890,7 @@ impl Checker {
     }
 
     /// Convert and evaluate a promoted function call in type or index position.
+    #[crate::grows_stack]
     fn conv_promoted_fn_call(
         &self,
         pfn: &crate::promote::PromotedFn,
@@ -942,7 +948,17 @@ impl Checker {
                     }
                     self.conv_promoted(arg, vars, None)?
                 }
-                Some(Ty::Bool) => self.conv_promoted(arg, vars, Some(&Ty::Bool))?,
+                // A Bool argument may be a call to a primitive comparison
+                // (`eq-u32 x 0`) that has no type-level promotion; it is an
+                // index term over the `Bool` carrier, as it is at the top of
+                // a proposition.
+                Some(Ty::Bool) => match self.conv_promoted(arg, vars, Some(&Ty::Bool)) {
+                    Ok(t) => t,
+                    Err(e) => match self.conv_idx(arg, vars, &Ty::Bool) {
+                        Ok(it) => Ty::Idx(Box::new(it)),
+                        Err(_) => return Err(e),
+                    },
+                },
                 Some(ek) if Self::is_scalar_idx_ty(ek) => {
                     Ty::Idx(Box::new(self.conv_idx(arg, vars, ek)?))
                 }
@@ -1011,6 +1027,7 @@ impl Checker {
         Ok(carrier)
     }
 
+    #[crate::grows_stack]
     fn ty_contains_erased_universe(ty: &Ty) -> bool {
         match ty {
             Ty::Sort(_) | Ty::Prp(_) => true,
@@ -1026,6 +1043,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn infer_sing_carrier_inner(&self, z: &Ty, span: ast::Span) -> Result<Ty> {
         match z {
             Ty::Unit => Ok(Ty::Unit),
@@ -1142,6 +1160,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn infer_idx_sing_carrier(&self, it: &ITerm, span: ast::Span) -> Result<Ty> {
         match it {
             ITerm::Num(s) => {
@@ -1197,6 +1216,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn match_carrier_params(
         pat: &Ty,
         actual: &Ty,

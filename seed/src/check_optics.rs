@@ -1,13 +1,13 @@
 // Deep record updates (§5.1/§5.4) and native concrete Optic/IxOptic lattice (§5.3).
 
-#[derive(Clone)]
+#[derive(crate::StackClone)]
 struct UpdateChild<'a> {
     seg: &'a ast::OpticSeg,
     span: ast::Span,
     sub: UpdateFieldTree<'a>,
 }
 
-#[derive(Clone, Default)]
+#[derive(crate::StackClone, Default)]
 struct UpdateFieldTree<'a> {
     leaf: Option<(ast::Span, ast::Term)>,
     children: Vec<UpdateChild<'a>>,
@@ -233,6 +233,7 @@ impl Checker {
         if opt_id.is_none() && list_id.is_none() {
             return ty.clone();
         }
+        #[crate::grows_stack]
         fn walk(t: &Ty, opt_id: Option<&str>, list_id: Option<&str>) -> Ty {
             match t {
                 Ty::Adt(n, args) => {
@@ -267,6 +268,7 @@ impl Checker {
         self.remap_optic_scheme_parts(ty, ctx, val_args, ptys)
     }
 
+    #[crate::grows_stack]
     fn instantiate_optic_value_scheme_with(
         &mut self,
         env: &Env,
@@ -395,6 +397,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn pack_ix_tuple_type(items: &[Ty]) -> Ty {
         match items {
             [] => Ty::Unit,
@@ -406,6 +409,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn pack_ix_tuple_ecore(&mut self, items: Vec<(ECore, Ty)>, span: ast::Span) -> Result<(ECore, Ty)> {
         match items.as_slice() {
             [] => Ok((ECore::Unit, Ty::Unit)),
@@ -609,6 +613,7 @@ impl Checker {
         Ok((info, v))
     }
 
+    #[crate::grows_stack]
     fn insert_update_path<'a>(
         tree: &mut UpdateFieldTree<'a>,
         path: &'a [ast::OpticSeg],
@@ -654,6 +659,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn elab_record_update(
         &mut self,
         env: &mut Env,
@@ -746,6 +752,7 @@ impl Checker {
         Ok((core, res_ty))
     }
 
+    #[crate::grows_stack]
     fn apply_field_update_tree(
         &mut self,
         env: &mut Env,
@@ -1004,6 +1011,7 @@ impl Checker {
         Ok((wrap_lets(pre_lets, body_core), self.uni.zonk(&cur_new)))
     }
 
+    #[crate::grows_stack]
     fn apply_sub_update_on_value(
         &mut self,
         env: &mut Env,
@@ -1129,6 +1137,7 @@ impl Checker {
     }
 
     // Track pre-evaluated ix keys temporarily per optic call, drained cleanly.
+    #[crate::grows_stack]
     fn eval_ix_keys_binds(
         &mut self,
         env: &mut Env,
@@ -1890,6 +1899,7 @@ impl Checker {
         Ok(cur)
     }
 
+    #[crate::grows_stack]
     fn emit_optic_collect_seq_steps(
         &mut self,
         steps: &[OpticStep],
@@ -2346,6 +2356,7 @@ impl Checker {
         self.emit_optic_modify_steps(&plan.steps, Vec::new(), leaf_fn, cur_core, span)
     }
 
+    #[crate::grows_stack]
     fn emit_optic_modify_steps<F>(
         &mut self,
         steps: &[OpticStep],
@@ -2926,6 +2937,7 @@ impl Checker {
         ))
     }
 
+    #[crate::grows_stack]
     fn infer_optic_term(
         &mut self,
         env: &mut Env,
@@ -2979,6 +2991,7 @@ impl Checker {
         Ok((wrap_lets(binds, placeholder), optic_ty))
     }
 
+    #[crate::grows_stack]
     fn check_optic_term(
         &mut self,
         env: &mut Env,
@@ -3114,6 +3127,7 @@ impl Checker {
         Ok(wrap_lets(binds, placeholder))
     }
 
+    #[crate::grows_stack]
     fn subst_pending_core(
         node: &mut ECore,
         replacements: &HashMap<String, (Vec<LocalId>, ECore)>,
@@ -3527,6 +3541,7 @@ impl Checker {
         res
     }
 
+    #[crate::grows_stack]
     fn elab_optic_builtin_value(
         &mut self,
         env: &Env,
@@ -4522,6 +4537,7 @@ impl Checker {
         Ok(acc)
     }
 
+    #[crate::grows_stack]
     fn extract_literal_optic_chain(env: &Env, term: &ast::Term) -> Option<(Vec<ast::OpticSeg>, ast::Span)> {
         match term {
             ast::Term::Optic(segs, span) => Some((segs.clone(), *span)),
@@ -4544,6 +4560,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn elab_optic_builtin_app(
         &mut self,
         env: &mut Env,
@@ -5098,6 +5115,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn apply_trailing_optic_args(
         &mut self,
         env: &mut Env,

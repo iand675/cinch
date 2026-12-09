@@ -206,6 +206,7 @@ array-eytzinger-from-sorted sorted =
             EytzIndex elems orig-map n
 
 -- | Inorder DFS filling `orig-map[k] = sorted_index` linearly (`Bytes %1`) in O(n) time, O(log n) stack.
+#[diverges]
 eytz-fill-map: I64 -> I64 -> I64 -> Bytes %1 -> (I64, Bytes)
 eytz-fill-map k n i orig-map =
   if le-i64 k n then
@@ -217,6 +218,7 @@ eytz-fill-map k n i orig-map =
   else (i, orig-map)
 
 -- | Build the 1-indexed BFS element list backwards from `k = n` down to `1`, prepending `dummy` at slot 0.
+#[diverges]
 eytz-build-list: forall a. Array a -> Bytes -> I64 -> a -> List a -> List a
 eytz-build-list sorted orig-map k dummy acc =
   if eq-i64 k 0 then Cons dummy acc
@@ -227,6 +229,7 @@ eytz-build-list sorted orig-map k dummy acc =
     eytz-build-list sorted orig-map (wrapping-sub-i64 k 1) dummy (Cons elem acc)
 
 -- | Traverse the 1-indexed Eytzinger tree branchlessly and return the lower-bound slot (0 if past end).
+#[diverges]
 eytz-descend: forall a b. (a -> b -> Ordering) -> Array a -> I64 -> b -> I64 -> I64
 eytz-descend order elems n key k =
   if le-i64 k n then

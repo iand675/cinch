@@ -41,6 +41,7 @@ impl Checker {
         self.mutation_laws_ready = true;
         Ok(())
     }
+    #[crate::grows_stack]
     fn mutation_finite_values(&mut self, cx: &mut StageCx, ty: &Ty, active: &mut Vec<Ty>) -> Result<Option<Vec<Value>>> {
         let ty = self.uni.zonk(ty);
         if active.contains(&ty) { return Ok(None); }
@@ -167,6 +168,7 @@ impl Checker {
 
     // Checked pre-erasure bodies provide the runtime dependency cone; the
     // existing checked reference graph supplies erased proof dependencies.
+    #[crate::grows_stack]
     fn mutation_law_proof_dependencies<'a>(&'a self, term: &'a ECore, pending: &mut Vec<std::borrow::Cow<'a, GlobalId>>) -> Result<()> {
         match term {
             ECore::Global(id, _) => pending.push(std::borrow::Cow::Borrowed(id)),

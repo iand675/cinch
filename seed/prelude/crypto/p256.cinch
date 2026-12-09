@@ -682,6 +682,7 @@ load-table-point tbl idx =
   else identity
 
 -- | Populate slots 0..15 of the flat window table with 0P .. 15P.
+#[diverges]
 fill-multiples: Bytes -> Point -> Nat -> Point -> Unit
 fill-multiples tbl p i cur =
   if i >= 16 then ()
@@ -698,6 +699,7 @@ point-mult k p = do
   windows k table 0 identity
 
 -- | Process nibbles from index i (0 is the most significant).
+#[diverges]
 windows: Bytes -> Bytes -> Nat -> Point -> Point
 windows k table i acc =
   if i >= 64 then acc
@@ -708,6 +710,7 @@ windows k table i acc =
     in windows k table (i + 1) (point-add shifted (lookup-point table nibble 0 identity))
 
 -- | The table entry at an index, scanning every slot in constant time.
+#[diverges]
 lookup-point: Bytes -> Nat -> Nat -> Point -> Point
 lookup-point table index i acc =
   if i >= 16 then acc

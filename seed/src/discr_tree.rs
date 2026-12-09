@@ -94,6 +94,7 @@ impl DiscrTreeBuilder {
         }
     }
 
+    #[crate::grows_stack]
     fn pack_node(
         node_idx: usize,
         mut b: BuildNode,
@@ -159,6 +160,7 @@ impl DiscrTree {
         b.freeze()
     }
 
+    #[crate::grows_stack]
     pub fn is_empty(&self) -> bool {
         self.leaf_row_ids.is_empty()
     }
@@ -186,6 +188,7 @@ impl DiscrTree {
             .map(|off| start + off)
     }
 
+    #[crate::grows_stack]
     fn query_rec(&self, node_idx: usize, keys: &[DiscrKey], pos: usize, out: &mut Vec<u32>) {
         let node = &self.nodes[node_idx];
         if pos >= keys.len() {
@@ -216,6 +219,7 @@ impl DiscrTree {
         }
     }
 
+    #[crate::grows_stack]
     fn skip_trie_subtrees(
         &self,
         node_idx: usize,
@@ -252,6 +256,7 @@ pub fn flatten_iterm(
     out
 }
 
+#[crate::grows_stack]
 fn flatten_iterm_into(
     term: &ITerm,
     pattern_vars: &HashSet<String>,
@@ -373,6 +378,7 @@ pub fn flatten_ty(
     out
 }
 
+#[crate::grows_stack]
 fn flatten_ty_into(
     ty: &Ty,
     pattern_vars: &HashSet<String>,
@@ -470,6 +476,7 @@ pub fn flatten_core(
     out
 }
 
+#[crate::grows_stack]
 fn flatten_core_into(
     core: &Core,
     holes: &HashSet<LocalId>,
@@ -573,6 +580,7 @@ pub fn flatten_meta_expr(
     out
 }
 
+#[crate::grows_stack]
 fn flatten_meta_expr_into(
     expr: &MetaExpr,
     pattern_vars: &HashSet<VarId>,
@@ -647,6 +655,7 @@ pub fn flatten_ast_term(
     out
 }
 
+#[crate::grows_stack]
 fn flatten_ast_term_into(
     term: &ast::Term,
     pattern_vars: &HashSet<String>,
@@ -716,6 +725,7 @@ fn flatten_ast_term_into(
             }
         }
         ast::Term::Infix(terms, ops, _) if terms.len() >= 2 && ops.len() == terms.len() - 1 => {
+            #[crate::grows_stack]
             fn fold_infix(
                 terms: &[ast::Term],
                 ops: &[ast::Name],

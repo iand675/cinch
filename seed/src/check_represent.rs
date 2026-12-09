@@ -80,6 +80,7 @@ struct PolyReprTemplate {
 
 impl Checker {
     /// Replace occurrences of `target` (stripped of `Via`) with `carrier`.
+    #[crate::grows_stack]
     fn repr_replace_ty(ty: &Ty, target_key: &str, carrier: &Ty) -> Ty {
         if crate::types::repr_type_key(ty) == target_key {
             return carrier.clone();
@@ -436,6 +437,7 @@ impl Checker {
     /// mandatory `justify` clauses on every constructor and `view`, fast-path
     /// `specialize` clauses (with mandatory `justify`), and synthesize
     /// `Inst$View` ctor units, `Inst$proxy_step`, `Inst$inject`, and dictionary.
+    #[crate::grows_stack]
     fn check_represent_instance(
         &mut self,
         module: &str,
@@ -478,6 +480,7 @@ impl Checker {
         result
     }
 
+    #[crate::grows_stack]
     fn check_represent_instance_inner(
         &mut self,
         module: &str,
@@ -1009,6 +1012,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn subst_ast_term(t: &ast::Term, env: &HashMap<String, ast::Term>) -> ast::Term {
         match t {
             ast::Term::Var(vp) if vp.quals.is_empty() => {
@@ -1104,6 +1108,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn remove_pat_vars(p: &ast::Pat, env: &mut HashMap<String, ast::Term>) {
         match p {
             ast::Pat::Var(n, _) => {
@@ -1135,6 +1140,7 @@ impl Checker {
 
     /// Replace every view constructor leaf (`Nil`, `Cons b bs`, ...) in the
     /// result positions of `view`'s body with the corresponding builder body.
+    #[crate::grows_stack]
     fn reconstruct_view_ast(
         t: &ast::Term,
         info: &RepresentInfo,
@@ -1216,6 +1222,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn flatten_ast_app<'a>(t: &'a ast::Term, args: &mut Vec<&'a ast::Term>) -> &'a ast::Term {
         match t {
             ast::Term::App(f, a, _) => {
@@ -1230,6 +1237,7 @@ impl Checker {
     }
 
     /// Structurally compare two AST terms up to currying and alpha-renaming.
+    #[crate::grows_stack]
     fn ast_term_eq(a: &ast::Term, b: &ast::Term) -> bool {
         if matches!(a, ast::Term::App(..)) || matches!(b, ast::Term::App(..)) {
             let mut a_args = Vec::new();
@@ -1279,6 +1287,7 @@ impl Checker {
     }
 
     /// Rewrite occurrences of `from` -> `to` inside `term` (one-step congruence).
+    #[crate::grows_stack]
     fn ast_rewrite(term: &ast::Term, from: &ast::Term, to: &ast::Term) -> ast::Term {
         if Self::ast_term_eq(term, from) {
             return to.clone();
@@ -1370,6 +1379,7 @@ impl Checker {
 
     /// Perform beta/case-iota/if-reduction on an AST term (and unfold simple
     /// single-equation pure top-level definitions up to `fuel` steps).
+    #[crate::grows_stack]
     fn ast_reduce(&self, term: &ast::Term, fuel: usize) -> ast::Term {
         if fuel == 0 {
             return term.clone();
@@ -1452,6 +1462,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn match_ast_pat(pat: &ast::Pat, term: &ast::Term) -> Option<HashMap<String, ast::Term>> {
         match pat {
             ast::Pat::Wild(_) => Some(HashMap::new()),
@@ -1500,6 +1511,7 @@ impl Checker {
 
     /// Convert a checked `ITerm` back to an approximate AST term for congruence
     /// matching against `view` / `reconstruct` bodies.
+    #[crate::grows_stack]
     fn iterm_to_ast(it: &ITerm, env: &Env, span: ast::Span) -> Option<ast::Term> {
         match it {
             ITerm::Var(v) => Some(ast::Term::Var(ast::VarPath {
@@ -1584,6 +1596,7 @@ impl Checker {
 
     /// Check a `justify` clause (`justify Nil = ...`, `justify Cons b bs = ...`,
     /// or `justify view xs = ...`) proving `Eq lhs_ast rhs_ast`.
+    #[crate::grows_stack]
     fn check_repr_justify_clause(
         &mut self,
         info: &RepresentInfo,
@@ -1604,6 +1617,7 @@ impl Checker {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[crate::grows_stack]
     fn check_repr_justify_clause_inner(
         &mut self,
         info: &RepresentInfo,
@@ -1804,6 +1818,7 @@ impl Checker {
     }
 
     /// Instantiate a cited law (`Sig.law args...`) and extract its `PTerm`.
+    #[crate::grows_stack]
     fn extract_law_prop(
         &mut self,
         env: &mut Env,
@@ -1874,6 +1889,7 @@ impl Checker {
 
     /// Check the mandatory `justify` clause on `specialize f = fast justify pf`.
     #[allow(clippy::too_many_arguments)]
+    #[crate::grows_stack]
     fn check_specialize_justify(
         &mut self,
         info: &RepresentInfo,
@@ -2329,6 +2345,7 @@ impl Checker {
             .as_ref()
             .map(|t| self.uni.zonk(t))
             .unwrap_or(Ty::Unit);
+        #[crate::grows_stack]
         fn collect_ecore_locals(e: &ECore, out: &mut HashSet<LocalId>) {
             match e {
                 ECore::Var(l) => { out.insert(*l); }
@@ -2411,6 +2428,7 @@ impl Checker {
     /// Lower `Represent` constructors, `case` views, `specialize` fast paths,
     /// `with (T via Inst)` scopes, demand-driven polymorphic specializations,
     /// and lazy 1-step view proxy boundaries in `body` (and any `letrec` recs).
+    #[crate::grows_stack]
     fn lower_represent_in_fn(
         &mut self,
         id: &GlobalId,
@@ -2428,6 +2446,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn lower_represent_ecore(
         &mut self,
         enclosing: &GlobalId,
@@ -2748,6 +2767,7 @@ impl Checker {
             .map(|c| c.builder_id.clone())
     }
 
+    #[crate::grows_stack]
     fn ecore_ty_of(&self, e: &ECore) -> Option<Ty> {
         match e {
             ECore::Var(l) => self.local_tys.get(l).map(|t| self.uni.zonk(t)),
@@ -2850,6 +2870,7 @@ impl Checker {
     /// Demand-driven Tier 2 specialization of a polymorphic function `gid`
     /// instantiated at concrete `targs` when at least one instantiated type
     /// has an active `Represent` instance in `scope`.
+    #[crate::grows_stack]
     fn try_specialize_poly_for_represent(
         &mut self,
         gid: &GlobalId,
@@ -3017,6 +3038,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn ty_has_param(ty: &Ty) -> bool {
         match ty {
             Ty::Param(_) => true,
@@ -3034,6 +3056,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn subst_ecore_tys(&self, e: &ECore, sub: &HashMap<String, Ty>) -> ECore {
         let st = |t: &Ty| Self::subst_ty(&self.uni.zonk(t), sub);
         let go = |x: &ECore| self.subst_ecore_tys(x, sub);

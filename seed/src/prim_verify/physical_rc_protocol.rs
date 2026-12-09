@@ -42,6 +42,7 @@ struct PhysicalFrameEntry {
     callback: bool,
 }
 
+#[crate::grows_stack]
 fn physical_counted_children(g: &mut SemGraph, uf: &UfRegistry, value: &CoreVal, class: Class,
     reach: NodeId, children: &mut Vec<PhysicalCountedChild>) -> Result<(), String> {
     if class.is_param() {
@@ -287,6 +288,7 @@ fn physical_rc_step(g: &mut SemGraph, uf: &mut UfRegistry,
     physical_rc_handles(g, uf, children, increment, dma, &origin)
 }
 
+#[crate::grows_stack]
 fn physical_rc_release(g: &mut SemGraph, uf: &mut UfRegistry,
     value: &CoreVal, moved: &[(&CoreVal, Class)], rest: &[(&CoreVal, Class)],
     reuse: bool, reach: NodeId, production: &crate::driver::CountedProgramView<'_>, dma: &DmaMem)
@@ -446,6 +448,7 @@ fn exit_physical_frame(g: &mut SemGraph, uf: &mut UfRegistry,
 
 // Only an actual private owner aggregate may carry its own addresses out.
 // Merely returning an unrelated header beside a raw pointer is not a loan.
+#[crate::grows_stack]
 fn physical_contains_header(value: &CoreVal, index: usize) -> bool {
     match value {
         CoreVal::PhysicalAtomic(actual) => *actual == index,
@@ -457,6 +460,7 @@ fn physical_contains_header(value: &CoreVal, index: usize) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn physical_escaping_values(uf: &UfRegistry, value: &CoreVal,
     addresses: &mut Vec<NodeId>, headers: &mut Vec<usize>) {
     match value {
@@ -824,6 +828,7 @@ fn physical_observed_entry_policy(events: &[PhysicalEvent], generation: u64)
     })
 }
 
+#[crate::grows_stack]
 fn physical_backedge_argument(g: &mut SemGraph, expected: &CoreVal, actual: &CoreVal)
     -> Result<NodeId, String> {
     match (expected, actual) {
@@ -1576,6 +1581,7 @@ fn grow_physical_closure(g: &mut SemGraph, registry: &mut UfRegistry,
     Ok(block)
 }
 
+#[crate::grows_stack]
 fn physical_protocol_type_contains(ty: &Ty, owner: &Ty) -> bool {
     if ty == owner { return true; }
     match ty {

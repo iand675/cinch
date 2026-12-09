@@ -95,7 +95,7 @@ pub enum NativeBuiltin {
 }
 
 /// Pattern in a promoted `case` expression.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum PPat {
     Wild,
     /// Binds the matched value into the next local stack slot.
@@ -115,7 +115,7 @@ pub enum PPat {
 }
 
 /// One arm of a promoted `case` expression.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub struct PCaseArm {
     pub pat: PPat,
     pub guard: Option<PExpr>,
@@ -123,7 +123,7 @@ pub struct PCaseArm {
 }
 
 /// Compact, slot-indexed compile-time expression IR.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum PExpr {
     /// Lexical slot index into the evaluation stack (`0..params`, then lets/patterns).
     Var(usize),
@@ -207,7 +207,7 @@ impl PromotedFn {
 }
 
 /// Value domain of the compile-time evaluator.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum PVal {
     Nat(u128),
     Int(i128),
@@ -289,6 +289,7 @@ impl PVal {
     }
 
     /// Convert an evaluated `PVal` back into a `Ty`.
+    #[crate::grows_stack]
     pub fn to_ty(&self) -> Option<Ty> {
         match self {
             PVal::Nat(n) => Some(Ty::Idx(Box::new(ITerm::Num(n.to_string().into())))),
@@ -361,6 +362,7 @@ impl PVal {
 
     /// Symbolic data may also be captured by a known function value.
     /// Unlike `is_concrete`, this permits closed closures and partial calls.
+    #[crate::grows_stack]
     fn contains_neutral(&self) -> bool {
         match self {
             PVal::Neutral(_) => true,
@@ -642,6 +644,7 @@ impl PromotedEnv {
         }
     }
 
+    #[crate::grows_stack]
     pub fn get(&self, identity: &str) -> Option<&PromotedFn> {
         self.fns.get(identity)
     }
@@ -650,6 +653,7 @@ impl PromotedEnv {
         self.fns.contains_key(identity)
     }
 
+    #[crate::grows_stack]
     pub fn is_empty(&self) -> bool {
         self.fns.is_empty()
     }
@@ -694,6 +698,7 @@ impl PromotedEnv {
         res.to_iterm()
     }
 
+    #[crate::grows_stack]
     fn apply_fn(&self, fn_id: &str, args: Vec<PVal>, fuel: &mut usize, depth: usize) -> Option<PVal> {
         let def = self.fns.get(fn_id)?;
         let arity = def.arity();
@@ -733,6 +738,7 @@ impl PromotedEnv {
         }
     }
 
+    #[crate::grows_stack]
     fn apply_val(&self, func: PVal, args: Vec<PVal>, fuel: &mut usize, depth: usize) -> Option<PVal> {
         if args.is_empty() {
             return Some(func);
@@ -790,6 +796,7 @@ impl PromotedEnv {
         }
     }
 
+    #[crate::grows_stack]
     fn eval_expr(&self, expr: &PExpr, stack: &mut Vec<PVal>, fuel: &mut usize, depth: usize) -> Option<PVal> {
         if *fuel == 0 || depth >= MAX_PROMOTE_CALL_DEPTH {
             return None;
@@ -925,6 +932,7 @@ impl PromotedEnv {
         }
     }
 
+    #[crate::grows_stack]
     fn eval_native(&self, builtin: NativeBuiltin, args: Vec<PVal>, fuel: &mut usize, depth: usize) -> Option<PVal> {
         match builtin {
             NativeBuiltin::BinOp(op) => {
@@ -1175,6 +1183,7 @@ enum PatMatch {
     Stuck,
 }
 
+#[crate::grows_stack]
 fn match_pat(pat: &PPat, val: &PVal, stack: &mut Vec<PVal>) -> PatMatch {
     match pat {
         PPat::Wild => PatMatch::Matched,

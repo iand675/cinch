@@ -153,7 +153,7 @@ impl Query {
 
 /// A query value. Covers text, instance sets, packed SoA `CanonicalRows`
 /// (with zero provenance), and evicted heavy facts with intact digests.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum Value {
     Text(String),
     Instances(Vec<String>),
@@ -300,12 +300,14 @@ pub struct Engine<V: QueryValue> {
 }
 
 impl<V: QueryValue> Default for Engine<V> {
+    #[crate::grows_stack]
     fn default() -> Self {
         Engine::new()
     }
 }
 
 impl<V: QueryValue> Engine<V> {
+    #[crate::grows_stack]
     pub fn new() -> Engine<V> {
         Engine {
             revision: 1,

@@ -452,7 +452,7 @@ lsm-engine-new-raw wal-fd-raw manifest-fd-raw cfg =
   else
     let active-mt = memtable-new-seeded cfg.cfg-memtable-bytes 0x534B49504C495354 in
     let imm-mt = memtable-new-seeded cfg.cfg-memtable-bytes 0x534B49504C495355 in
-    let vm = version-manifest-new () in
+    let vm = version-manifest-new in
     let pool = s3fifo-pool-new cfg.cfg-pool-pages in
     if not (memtable-is-valid active-mt) || not (memtable-is-valid imm-mt)
       || not (version-manifest-is-valid vm) || not (s3fifo-pool-is-valid pool) then

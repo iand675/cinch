@@ -274,17 +274,17 @@ machine WebSocketMachine
   max_states = 4096
 
 #[invariant(WebSocketMachine)]
-wsFramingAndUpgradeSafety: WebSocketMachine -> Bool
+wsFramingAndUpgradeSafety: WsState -> Bool
 wsFramingAndUpgradeSafety = (\s -> ws-safety-ok s)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(WebSocketMachine)]
-wsTerminalAbsorbing: WebSocketMachine -> Bool
+#[stable(WebSocketMachine)]
+wsTerminalAbsorbing: WsState -> Bool
 wsTerminalAbsorbing = (\s -> (not s.error-entered || ws-phase-eq s.phase WsProtoError) && (not s.closed-entered || ws-phase-eq s.phase WsClosed))
 -- | `deadlock_free (True)`: every reachable state has an enabled action.
 #[deadlock-free(WebSocketMachine)]
-wsDeadlockFree: WebSocketMachine -> Bool
+wsDeadlockFree: WsState -> Bool
 wsDeadlockFree = (\s -> True)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(WebSocketMachine, from = (\s -> s.honest-peer && ws-phase-eq s.phase WsClosing), to = (\s -> ws-phase-eq s.phase WsClosed), assume = (\s -> s.honest-peer))]
-wsClosingCompletes: WebSocketMachine -> Bool
+#[liveness(WebSocketMachine, to = (\s -> ws-phase-eq s.phase WsClosed), assume = (\s -> s.honest-peer))]
+wsClosingCompletes: WsState -> Bool
 wsClosingCompletes = (\s -> s.honest-peer && ws-phase-eq s.phase WsClosing)

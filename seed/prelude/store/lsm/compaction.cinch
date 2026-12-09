@@ -810,7 +810,7 @@ sst-block-iter-invalid _ = SstBlockIter 0
 
 -- | Allocate a reusable 4 KiB DMA workspace for `SstBlockIter`.
 sst-block-iter-new: [IO, MVar] SstBlockIter
-sst-block-iter-new _ =
+sst-block-iter-new =
   let u = engine-dma-alloc 4096 4096 in
   if eq-u64 u 0 then sst-block-iter-invalid ()
   else SstBlockIter (wrapping-u64-to-i64 u)
@@ -1475,7 +1475,7 @@ version-manifest-is-valid vm =
 
 -- | Allocate an empty `VersionManifest` (generation `0`, `next-file-id = 1`).
 version-manifest-new: [IO, MVar] VersionManifest
-version-manifest-new _ =
+version-manifest-new =
   let u = engine-dma-alloc 8192 4096 in
   if eq-u64 u 0 then version-manifest-invalid ()
   else
@@ -2055,7 +2055,7 @@ kway-merge-loop ops open-sst alloc-fid runner target-level is-bottommost n-input
                 if ge-u32 oc max-out then
                   let _ = raw-store-u32 (wrapping-add-i64 mst 20) compact-err-invalid in w1
                 else
-                  let nfid = alloc-fid () in
+                  let nfid = alloc-fid in
                   let nfd = open-sst nfid in
                   if not (fd-is-valid nfd) then
                     let _ = raw-store-u32 (wrapping-add-i64 mst 20) compact-err-io in w1

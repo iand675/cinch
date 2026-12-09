@@ -14,6 +14,7 @@ struct BindingRegion<'a> {
     scope: Vec<(LocalId, &'a Class)>,
 }
 
+#[crate::grows_stack]
 fn find_binding_regions<'a>(
     term: &'a Core, wanted: LocalId, scope: &mut Vec<(LocalId, &'a Class)>,
     found: &mut Vec<BindingRegion<'a>>,

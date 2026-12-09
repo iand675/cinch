@@ -58,6 +58,7 @@ bytes-clone input =
 
 -- | Fill the remaining repeated output by copying its complete initialized prefix.
 -- Each source/destination interval is checked explicitly; the final fringe is exact.
+#[diverges]
 repeat-prefix: Bytes -> U64 -> Unit
 repeat-prefix out filled =
   let total = wrapping-i64-to-u64 (bytes-len-i64 out) in

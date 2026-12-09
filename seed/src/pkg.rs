@@ -1220,6 +1220,7 @@ struct InstallContext<'a> {
 }
 
 impl<'a> InstallContext<'a> {
+    #[crate::grows_stack]
     fn new(
         project: &'a Path,
         registry: &'a str,
@@ -1290,6 +1291,7 @@ impl<'a> InstallContext<'a> {
     }
 
     /// Install one registry release and its registry dependencies.
+    #[crate::grows_stack]
     fn install_registry(
         &mut self,
         name: &str,
@@ -1708,6 +1710,7 @@ impl LocalPlanner<'_> {
     /// Read one local package, verify its identity, and plan its dependencies.
     /// Returns the index of the package in the plan (an already planned
     /// identical package keeps its earlier index).
+    #[crate::grows_stack]
     fn visit(&mut self, source: &LocalSource) -> Result<usize> {
         let manifest = read_manifest(&source.dir)
             .map_err(|e| Error::plain(format!("{}: {}", source.label(), e.message)))?;
@@ -1796,6 +1799,7 @@ impl LocalPlanner<'_> {
         Ok(index)
     }
 
+    #[crate::grows_stack]
     fn visit_dependencies(&mut self, manifest: &Value, base: &Path, owner: &str) -> Result<()> {
         for dependency in parse_dependencies(manifest, owner)? {
             match &dependency.source {
@@ -2942,6 +2946,7 @@ fn manifest_files(project: &Path, manifest: &Value) -> Result<BTreeMap<String, V
 /// artifacts and the registry wrapper metadata. The registry identity covers
 /// every bundle file, including files beyond the manifest's module list.
 fn installed_source_files(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    #[crate::grows_stack]
     fn walk(base: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
         let entries =
             std::fs::read_dir(dir).map_err(|e| Error::plain(format!("{}: {e}", dir.display())))?;

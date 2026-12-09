@@ -195,6 +195,7 @@ fn entry_shape(scheme: &Scheme) -> Option<(bool, ReturnKind)> {
     Some((takes_unit, kind))
 }
 
+#[crate::grows_stack]
 fn collect(decl: &Decl, inherited: &[Attribute], order: &mut Vec<String>, declarations: &mut HashMap<String, Discovery>) {
     match decl {
         Decl::Attributed { attrs, inner } => {

@@ -111,6 +111,7 @@ mod tests {
     }
 
     impl Section {
+        #[crate::grows_stack]
         fn new() -> Self {
             Section { next: Cell::new(3), defs: RefCell::new(Vec::new()) }
         }

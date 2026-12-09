@@ -174,7 +174,7 @@ impl Widen {
 }
 
 /// What a frame slot holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum Shape {
     /// A saturated constructor call of `ctor`.
     Ctor { ctor: GlobalId, arity: u32 },
@@ -229,6 +229,7 @@ impl Plan {
     }
 
     /// Whether the unit reserves no frame slot at all.
+    #[crate::grows_stack]
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }
@@ -659,7 +660,9 @@ pub fn allocate(program: &mut Program, profile: &crate::core::TargetProfile, opt
 /// moving it ahead of its sibling arguments changes no observable order.
 /// `tail` follows the same forms `Scan::go` threads it through; a call in
 /// tail position is left alone, since its arguments never take a slot.
+#[crate::grows_stack]
 fn name_closure_args(e: &mut Core, facts: &Facts, tail: bool, next: &mut usize) {
+    #[crate::grows_stack]
     fn simple(e: &Core) -> bool {
         match e {
             Core::Var(_) | Core::Int(_) | Core::Bool(_) | Core::Unit => true,
@@ -953,6 +956,7 @@ impl Facts {
     /// reference a read, a death, or a forward to a consuming callee, no `Dup`,
     /// and at least one consumption. Also returns the downstream callees that
     /// receive any consumed parameter.
+    #[crate::grows_stack]
     fn summary(&self, f: &FnDef, widen: Widen) -> (Vec<bool>, BTreeSet<String>) {
         let mut s = Scan::with_frames(self, BTreeSet::new(), widen);
         s.summary = Some((&f.id.0, f.arity()));
@@ -1102,6 +1106,7 @@ fn primitive_requires_heap_argument(op: PrimOp, position: usize) -> bool {
 
 /// Recover primitive authority from actual typed operations, not imported
 /// lending metadata or a function's spelling.
+#[crate::grows_stack]
 fn collect_frame_primitives(body: &Core, out: &mut BTreeMap<String, PrimOp>) {
     if let Core::Prim(op) = body { out.insert(op.symbol(), *op); }
     // The generic child iterator deliberately excludes application heads.
@@ -1110,6 +1115,7 @@ fn collect_frame_primitives(body: &Core, out: &mut BTreeMap<String, PrimOp>) {
 }
 
 /// Build the dependency worklist for transitive ordinary-function capture.
+#[crate::grows_stack]
 fn collect_frame_callees(body: &Core, out: &mut BTreeSet<String>) {
     if let Core::App(head, _) = body {
         if let Core::Global(unit, _) = &**head { out.insert(unit.0.to_string()); }
@@ -1156,6 +1162,7 @@ impl Cand {
 /// One unit's plan, and the units it hands a frame block to: those need
 /// the runtime's frame arms even when they build no frame block
 /// themselves (`codegen::Registry::any_frame`).
+#[crate::grows_stack]
 fn unit(f: &FnDef, facts: &Facts, opts: &Options, report: &mut Report) -> (Plan, BTreeSet<String>) {
     let mut cands: BTreeMap<usize, Cand> = BTreeMap::new();
     candidates(&f.body, facts, &mut cands);
@@ -1259,6 +1266,7 @@ fn unit(f: &FnDef, facts: &Facts, opts: &Options, report: &mut Report) -> (Plan,
 /// shrink of the fixpoint instead, and the fixpoint is re-run under the
 /// shrunk set, which only removes further binders, so that loop terminates
 /// too.
+#[crate::grows_stack]
 fn decide<'f>(f: &FnDef, cands: &BTreeMap<usize, Cand>, facts: &'f Facts, opts: &Options) -> (BTreeSet<usize>, Scan<'f>) {
     let (mut frames, _) = fixpoint(f, cands, facts, opts, None);
     loop {
@@ -1273,6 +1281,7 @@ fn decide<'f>(f: &FnDef, cands: &BTreeMap<usize, Cand>, facts: &'f Facts, opts: 
 
 /// [`decide`]'s structural iteration under an optional set the result may
 /// not leave (`cap`).
+#[crate::grows_stack]
 fn fixpoint<'f>(
     f: &FnDef,
     cands: &BTreeMap<usize, Cand>,
@@ -1374,6 +1383,7 @@ fn eligible(x: usize, cand: &Cand, scan: &Scan<'_>) -> Result<(), Refusal> {
 /// counted at all. A `let` whose value is not an allocation (a `Var`, a
 /// primitive, a string literal) is not a candidate: nothing here allocates
 /// a block.
+#[crate::grows_stack]
 fn candidates(e: &Core, facts: &Facts, out: &mut BTreeMap<usize, Cand>) {
     match e {
         Core::Let(x, c, v, body) => {
@@ -1667,11 +1677,13 @@ impl<'a> Scan<'a> {
 
     /// Scan the unit's whole body. The body is the unit's result, so it
     /// sits in tail position and is the value the activation hands back.
+    #[crate::grows_stack]
     fn unit(&mut self, body: &Core) {
         self.go(body, Role::Return, None, true);
     }
 
     /// Scan one branch of a decision point: the path records which side.
+    #[crate::grows_stack]
     fn branch(&mut self, e: &Core, side: u32, role: Role, owner: Option<usize>, tail: bool) {
         self.path.push(side);
         self.go(e, role, owner, tail);
@@ -1690,6 +1702,7 @@ impl<'a> Scan<'a> {
     /// branch, a `case` alternative body and a `Join`'s two bodies:
     /// `CoreEmitter::emit_to` settles all of them into the same
     /// destination).
+    #[crate::grows_stack]
     fn go(&mut self, e: &Core, role: Role, owner: Option<usize>, tail: bool) {
         match e {
             Core::Var(x) => self.note(x.0, role, owner),
@@ -2048,6 +2061,7 @@ mod frame_capture_tests {
     use crate::core::{FnHints, FnMeta, UnitRepr};
 
     /// Construct an analyzed Core function with counted parameters.
+    #[crate::grows_stack]
     fn unit(name: &str, parameters: Vec<Class>, body: Core) -> FnDef {
         FnDef { id: GlobalId(name.into()), params: (0..parameters.len()).map(|i| format!("p{i}")).collect(),
             body, prim: None, ctor: None, hints: FnHints::default(), meta: FnMeta::default(),

@@ -338,19 +338,19 @@ machine RingSyncMachine
 
   fair = [ring-step-consume, ring-step-publish, ring-step-wake]
 #[invariant(RingSyncMachine)]
-ringBoundsAndOrder: RingSyncMachine -> Bool
+ringBoundsAndOrder: RingState -> Bool
 ringBoundsAndOrder = (\s -> ring-bounds-ok s)
 -- | `deadlock_free (True)`: every reachable state has an enabled action.
 #[deadlock-free(RingSyncMachine)]
-noLostWakeup: RingSyncMachine -> Bool
+noLostWakeup: RingState -> Bool
 noLostWakeup = (\s -> True)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(RingSyncMachine, from = (\s -> s.cons == 0 && (s.inflight || s.prod-pub /= 0)), to = (\s -> s.cons == 1))]
-ringDelivery: RingSyncMachine -> Bool
+#[liveness(RingSyncMachine, to = (\s -> s.cons == 1), fair = [ring-step-consume, ring-step-publish, ring-step-wake])]
+ringDelivery: RingState -> Bool
 ringDelivery = (\s -> s.cons == 0 && (s.inflight || s.prod-pub /= 0))
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(RingSyncMachine, from = (\s -> s.cons == 4 && (s.inflight || s.prod-pub /= 4)), to = (\s -> s.cons == 5))]
-ringWrapDelivery: RingSyncMachine -> Bool
+#[liveness(RingSyncMachine, to = (\s -> s.cons == 5), fair = [ring-step-consume, ring-step-publish, ring-step-wake])]
+ringWrapDelivery: RingState -> Bool
 ringWrapDelivery = (\s -> s.cons == 4 && (s.inflight || s.prod-pub /= 4))
 -- | Abstraction map from concrete `RingSyncMachine` to `AbstractFifoQueue`.
 #[refines(AbstractFifoQueue)]

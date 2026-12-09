@@ -161,6 +161,7 @@ get128 b o =
   else tail128 b o 0 (0: U128)
 
 -- | The bytes from o + i onwards (below the buffer end and o + 16) placed into an accumulator.
+#[diverges]
 tail128: Bytes -> Nat -> Nat -> U128 -> U128
 tail128 b o i acc =
   if i >= 16 || o + i >= bytes-len b then acc
@@ -178,6 +179,7 @@ put128 b o v n =
   else put-bytes b o v 0 n
 
 -- | Store bytes i onwards (below n) of a U128 one at a time.
+#[diverges]
 put-bytes: Bytes -> Nat -> U128 -> Nat -> Nat -> Unit
 put-bytes b o v i n = if i >= n || i >= 16 then ()
   else do
@@ -333,6 +335,7 @@ c8-diag-b rem k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o x0 x1 x2 x3
 -- | Diagonal round for stream A of the 2x4-way transposed ChaCha20 kernel.
 #[inline(always)]
 #[no-alloc]
+#[diverges]
 c8-diag-a: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out) => U32 -> U64 -> U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> U32 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Unit
 c8-diag-a rem k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 =
   let e0 = simd-u32x4-add v0 v5 in let h3 = simd-u32x4-rotl (chacha-xor-v4 v15 e0) 16 in let g2 = simd-u32x4-add v10 h3 in let f1 = simd-u32x4-rotl (chacha-xor-v4 v5 g2) 12 in
@@ -384,6 +387,7 @@ c8-col-a rem k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o v0 v1 v2 v3 
 #[inline(never)]
 #[no-alloc]
 #[unroll(0)]
+#[diverges]
 xor-blocks-x8: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out) => U64 -> U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> U32 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> I64 -> Unit
 xor-blocks-x8 k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 lim512 o end =
   if le-i64 0 o then
@@ -494,6 +498,7 @@ xor-blocks-s2 k0 k1 i3 a b c d input out lim16-n lim16 o o1 o2 o3 end =
 
 -- | Final stage (double rounds 9 through 10, feed-forward, and 64-byte XOR store) of the ChaCha20 full-block loop.
 #[inline(always)]
+#[diverges]
 xor-blocks-s3: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out, 0 <= o, o <= lim16, 0 <= o1, o1 <= lim16, 0 <= o2, o2 <= lim16, 0 <= o3, o3 <= lim16) => U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> (o: I64) -> (o1: I64) -> (o2: I64) -> (o3: I64) -> I64 -> Unit
 xor-blocks-s3 k0 k1 i3 a b c d input out lim16-n lim16 o o1 o2 o3 end =
   -- Double round 9
@@ -625,6 +630,7 @@ chacha-xor-tail-write input out o end s0 s1 s2 s3 =
     xor-row-i64 input out (o + 48) end s3 0
 
 -- | XOR up to 16 bytes of one keystream row into `out` at unboxed I64 offset `o`.
+#[diverges]
 xor-row-i64: Bytes -> Bytes -> I64 -> I64 -> U128 -> I64 -> Unit
 xor-row-i64 input out o end ks i =
   if i >= 16 then ()
@@ -655,6 +661,7 @@ subkey key nonce = do
   out
 
 -- | Run remaining ChaCha20 double-rounds for HChaCha20 and store rows 0 and 3 into a 32-byte subkey.
+#[diverges]
 hchacha-rounds: (bytes-len out == 32) => I64 -> U128 -> U128 -> U128 -> U128 -> (out: Bytes) -> Unit
 hchacha-rounds rem a b c d out =
   if rem == 0 then do
@@ -930,6 +937,7 @@ poly-step4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 h0 h1 h2 m0 m1
 -- | Absorb all complete 64-byte chunks via 4-way radix-2^64 Poly1305, then finish remaining 16-byte blocks for `mac`.
 #[inline(never)]
 #[unroll(0)]
+#[diverges]
 absorb-mac-x4: (lim16-n + 16 <= bytes-len message) => U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U128 -> (message: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> U64 -> U64 -> U64 -> U128
 absorb-mac-x4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 s1 s message lim16-n lim16 o end h0 h1 h2 =
   let o1 = with (add = WrappingAddI64) in o + 16
@@ -949,6 +957,7 @@ absorb-mac-x4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 s1 s messag
 -- | Absorb all complete 64-byte chunks via 4-way radix-2^64 Poly1305, then finish remaining padded blocks for AEAD.
 #[inline(never)]
 #[unroll(0)]
+#[diverges]
 absorb-padded-x4: (lim16-n + 16 <= bytes-len msg) => U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> (msg: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> U64 -> U64 -> U64 -> PolyAcc
 absorb-padded-x4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 s1 msg lim16-n lim16 o end h0 h1 h2 =
   let o1 = with (add = WrappingAddI64) in o + 16
@@ -989,6 +998,7 @@ mac key message =
 
 -- | Absorb all complete 16-byte blocks with unboxed I64 offsets (zero Nat ops), then finalize with any partial tail.
 #[inline(never)]
+#[diverges]
 absorb-mac-blocks: (lim16-n + 16 <= bytes-len message) => U64 -> U64 -> U64 -> U128 -> (message: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> U64 -> U64 -> U64 -> U128
 absorb-mac-blocks r0 r1 s1 s message lim16-n lim16 o end h0 h1 h2 =
   if 0 <= o && o <= lim16 then
@@ -1049,6 +1059,7 @@ poly-step r0 r1 s1 h0 h1 h2 m0 m1 hibit =
   in PolyAcc nh0 nh1 nh2
 
 -- | Read a partial 1..15 byte prefix tail `msg[o..end)` as a zero-padded U128 using pure I64.
+#[diverges]
 tail128-end: Bytes -> I64 -> I64 -> I64 -> U128 -> U128
 tail128-end b o end i acc =
   if i >= 16 then acc
@@ -1083,6 +1094,7 @@ absorb-padded-prefix r0 r1 s1 msg len h0 h1 h2 =
 
 -- | Absorb complete 16-byte blocks with unboxed I64 offsets (zero Nat ops), then one zero-padded tail if present.
 #[inline(never)]
+#[diverges]
 absorb-padded-blocks: (lim16-n + 16 <= bytes-len msg) => U64 -> U64 -> U64 -> (msg: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> U64 -> U64 -> U64 -> PolyAcc
 absorb-padded-blocks r0 r1 s1 msg lim16-n lim16 o end h0 h1 h2 =
   if 0 <= o && o <= lim16 then
@@ -1140,6 +1152,7 @@ aead-tag-prefix k0 k1 nonce no aad ct ct-len =
   aead-otk-rounds 10 sigma-row k0 k1 row0 sigma-row k0 k1 row0 aad ct ct-len
 
 -- | Run remaining ChaCha20 double-rounds for AEAD block 0, derive one-time Poly1305 key (r, s), and compute tag.
+#[diverges]
 aead-otk-rounds: (ct-len <= bytes-len ct) => I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Bytes -> (ct: Bytes) -> (ct-len: Nat) -> U128
 aead-otk-rounds rem i0 i1 i2 i3 a b c d aad ct ct-len =
   if rem == 0 then

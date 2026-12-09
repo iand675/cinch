@@ -26,6 +26,7 @@ tabulate-from i n f = if i < n then Cons (f i) (tabulate-from (i + 1) n f) else 
 array-to-list: forall a. Array a -> List a
 array-to-list a = list-from a 0
 
+#[diverges]
 list-from: forall a. Array a -> Nat -> List a
 list-from a i = case array-get a i of
   None -> Nil

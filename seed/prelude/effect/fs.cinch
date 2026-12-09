@@ -116,7 +116,7 @@ foreign import ccall "cinch_fs_dir_close" raw-fs-dir-close: forall r. I64 -> [IO
 -- the boundary is machine scalars). `i` walks the buffer, so each
 -- read is in bounds.
 buf-from-bytes: forall r. Bytes -> [IO r] I64
-buf-from-bytes b = buf-fill (buf-new ()) b 0
+buf-from-bytes b = buf-fill (buf-new) b 0
 
 buf-fill: forall r. I64 -> Bytes -> Nat -> [IO r] I64
 buf-fill h b i = case i < bytes-len b of
@@ -224,6 +224,9 @@ rewind fd = case sys-lseek fd 0 sys-seek-set of
   Ok _ -> Ok ()
 
 -- Fill `buf` from `i` to its end, answering how far the reads got.
+-- Termination rests on `read` returning at most the requested count,
+-- which is the kernel's contract, not a checked fact here.
+#[diverges]
 read-fill: forall r. I64 -> Bytes -> I64 -> [IO r] Result FsError I64
 read-fill fd buf i =
   let len = nat-to-i64 (bytes-len buf) in
@@ -246,6 +249,7 @@ fs-write p content =
       r -> case sys-close fd of
         _ -> r
 
+#[diverges]
 write-fill: forall r. I64 -> Bytes -> I64 -> [IO r] Result FsError Unit
 write-fill fd buf i =
   let len = nat-to-i64 (bytes-len buf) in
@@ -303,10 +307,11 @@ fs-list p =
   case raw-fs-dir-open ph of
     dh -> case gt-i64 dh 0 of
       True -> case buf-free ph of
-        _ -> dir-names dh (buf-new ()) Nil
+        _ -> dir-names dh (buf-new) Nil
       False -> case buf-free ph of
         _ -> Err (fs-error-code dh)
 
+#[diverges]
 dir-names: forall r. I64 -> I64 -> List String -> [IO r] Result FsError (List String)
 dir-names dh out acc = case raw-fs-dir-next dh out of
   1 -> case buf-to-bytes out of

@@ -192,7 +192,7 @@ temp-base = case string-from-bytes (raw-temp-dir ()) of
 -- function to an intrinsic's result in, which miscompiles today (a
 -- compiler-side bug, reported; the bound form is verified good).
 temp-name: forall r. [IO r] String
-temp-name u =
+temp-name =
   let b = random-bytes 16 in
   string-concat "cinch-" (hex-of-bytes b)
 
@@ -202,13 +202,13 @@ temp-name u =
 -- the OS already knows is reported as `FileUtilsAlreadyExists`
 -- rather than reused.
 temp-dir: forall r. [IO r] Result FileUtilsError Path
-temp-dir u = case temp-base of
+temp-dir = case temp-base of
   Err e -> Err e
   Ok base -> temp-dir-under base
 
 temp-dir-under: forall r. Path -> [IO r] Result FileUtilsError Path
 temp-dir-under base =
-  let p = path-normalize (path-join base (path-from-string (temp-name ()))) in
+  let p = path-normalize (path-join base (path-from-string (temp-name))) in
   case raw-mkdir (path-bytes p) False of
     0 -> Ok p
     c -> Err (file-utils-code c)
@@ -224,13 +224,13 @@ temp-dir-under base =
 -- check, is what makes a collision negligible, and the refusal is
 -- named rather than guessed away by a retry loop.
 temp-file: forall r. [IO r] Result FileUtilsError Path
-temp-file u = case temp-base of
+temp-file = case temp-base of
   Err e -> Err e
   Ok base -> temp-file-under base
 
 temp-file-under: forall r. Path -> [IO r] Result FileUtilsError Path
 temp-file-under base =
-  let p = path-normalize (path-join base (path-from-string (temp-name ()))) in
+  let p = path-normalize (path-join base (path-from-string (temp-name))) in
   case fs-metadata p of
     Ok _ -> Err FileUtilsAlreadyExists
     Err e -> case e of

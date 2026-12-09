@@ -24,29 +24,33 @@ data GrowMap k v
 
 -- | Allocate an empty `GrowMap`.
 grow-map-new: forall k v. [MVar] GrowMap k v
-grow-map-new u = MkGrowMap (cmap-new ()) (atomic-new False)
+grow-map-new = MkGrowMap (cmap-new) (atomic-new False)
 
 -- | Monotonically insert `key -> val`.
 -- Fails with `DetFreezeConflict` if the map has been frozen, or `DetConflict`
 -- if `key` is already bound to a different value.
+#[diverges]
 grow-map-insert: forall k v. (h: Hash k, eqk: Eq k, eqv: Eq v) => GrowMap k v -> k -> v -> [MVar] Result DetError Unit
 grow-map-insert (MkGrowMap tbl frozen) key val =
   if atomic-load frozen Acquire then
     Err (DetFreezeConflict "Data.Det.GrowMap: insert after freeze")
   else
-    let existing = cmap-get-or-insert tbl key (\() -> val) in
+    let existing = cmap-get-or-insert tbl key val in
     if existing == val then Ok ()
     else Err (DetConflict "Data.Det.GrowMap: conflicting value for key")
 
 -- | Look up `key` in the map.
+#[diverges]
 grow-map-lookup: forall k v. (h: Hash k, eqk: Eq k) => GrowMap k v -> k -> [MVar] Option v
 grow-map-lookup (MkGrowMap tbl _) key = cmap-get tbl key
 
 -- | Number of entries currently in the map.
+#[diverges]
 grow-map-size: forall k v. GrowMap k v -> [MVar] Nat
 grow-map-size (MkGrowMap tbl _) = cmap-size tbl
 
 -- | Freeze the map (rejecting future inserts) and snapshot all entries.
+#[diverges]
 grow-map-freeze: forall k v. GrowMap k v -> [MVar] List (k, v)
 grow-map-freeze (MkGrowMap tbl frozen) =
   case atomic-store frozen True SeqCst of

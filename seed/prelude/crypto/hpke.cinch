@@ -237,6 +237,7 @@ pad key c = do
   out
 
 -- | Pad bytes i onwards.
+#[diverges]
 pad-from: Bytes -> Nat -> Bytes -> Nat -> Unit
 pad-from key c out i = if i >= 128 then ()
   else do
@@ -277,6 +278,7 @@ i2osp n width = do
   out
 
 -- | Fill the last i bytes of out with the low bytes of n.
+#[diverges]
 i2osp-from: Bytes -> Nat -> Nat -> Unit
 i2osp-from out n i = if i == 0 then ()
   else do
@@ -384,6 +386,7 @@ derive-key-pair-go kem ikm =
       Ok (HpkePrivateKey kem seed)
 
 -- | P-256 candidates from a counter onwards.
+#[diverges]
 candidates: (seq: ResultSequencing HpkeError) => Bytes -> Bytes -> Nat -> Result HpkeError HpkePrivateKey
 candidates suite prk counter =
   if counter > 255 then Err HpkeDerivationFailed
@@ -394,6 +397,7 @@ candidates suite prk counter =
       Err _ -> candidates suite prk (counter + 1)
 
 -- | P-384 candidates from a counter onwards (RFC 9180 section 7.1.3, 48-byte big-endian scalar).
+#[diverges]
 candidates-p384: (seq: ResultSequencing HpkeError) => KdfPrf -> Bytes -> Bytes -> Nat -> Result HpkeError HpkePrivateKey
 candidates-p384 prf suite prk counter =
   if counter > 255 then Err HpkeDerivationFailed
@@ -684,6 +688,7 @@ nonce-for base seq = do
   out
 
 -- | XOR bytes i onwards.
+#[diverges]
 xor-into: Bytes -> Bytes -> Bytes -> Nat -> Unit
 xor-into out a b i = if i >= bytes-len out then ()
   else do
@@ -695,6 +700,7 @@ seq-limit: Nat -> Nat
 seq-limit n = if n == 0 then 0 else minus (256 * seq-limit-from n) 1
 
 -- | 256^(n - 1).
+#[diverges]
 seq-limit-from: Nat -> Nat
 seq-limit-from n = if n <= 1 then 1 else 256 * seq-limit-from (minus n 1)
 

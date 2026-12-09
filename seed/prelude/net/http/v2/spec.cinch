@@ -749,21 +749,21 @@ machine Http2Machine
   max_states = 8192
 
 #[invariant(Http2Machine)]
-h2SafetyInvariants: Http2Machine -> Bool
+h2SafetyInvariants: H2ModelState -> Bool
 h2SafetyInvariants = (\s -> h2-safety-ok s)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(Http2Machine)]
-goawayAbsorbing: Http2Machine -> Bool
+#[stable(Http2Machine)]
+goawayAbsorbing: H2ModelState -> Bool
 goawayAbsorbing = (\s -> not s.goaway-entered || h2-mphase-eq s.conn-phase MGoAway || h2-mphase-eq s.conn-phase MClosed)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(Http2Machine)]
-closedAbsorbing: Http2Machine -> Bool
+#[stable(Http2Machine)]
+closedAbsorbing: H2ModelState -> Bool
 closedAbsorbing = (\s -> not s.closed-entered || h2-mphase-eq s.conn-phase MClosed)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(Http2Machine, from = (\s -> stream-is-active s.s1), to = (\s -> h2-ms-eq s.s1 MSClosed || h2-mphase-eq s.conn-phase MGoAway || h2-mphase-eq s.conn-phase MClosed))]
-stream1CompletesOrGoAway: Http2Machine -> Bool
+#[liveness(Http2Machine, to = (\s -> h2-ms-eq s.s1 MSClosed || h2-mphase-eq s.conn-phase MGoAway || h2-mphase-eq s.conn-phase MClosed), fair = [h2-step-continuation, h2-step-window-update], fair_each = [h2-step-send-response])]
+stream1CompletesOrGoAway: H2ModelState -> Bool
 stream1CompletesOrGoAway = (\s -> stream-is-active s.s1)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(Http2Machine, from = (\s -> stream-is-active s.s2), to = (\s -> h2-ms-eq s.s2 MSClosed || h2-mphase-eq s.conn-phase MGoAway || h2-mphase-eq s.conn-phase MClosed))]
-stream2CompletesOrGoAway: Http2Machine -> Bool
+#[liveness(Http2Machine, to = (\s -> h2-ms-eq s.s2 MSClosed || h2-mphase-eq s.conn-phase MGoAway || h2-mphase-eq s.conn-phase MClosed), fair = [h2-step-continuation, h2-step-window-update], fair_each = [h2-step-send-response])]
+stream2CompletesOrGoAway: H2ModelState -> Bool
 stream2CompletesOrGoAway = (\s -> stream-is-active s.s2)

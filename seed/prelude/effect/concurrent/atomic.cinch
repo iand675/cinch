@@ -246,7 +246,8 @@ instance AtomicBits_Bool: AtomicBits Bool
 
 -- | Generic CAS-loop update working for any `AtomicValue a`, returning the
 -- previous value replaced by `f prev`.
-atomic-update: forall a. (av: AtomicValue a) => Atomic a -> (a -> a) -> [MVar] a
+#[diverges]
+atomic-update: forall a. (av: AtomicValue a, Nonempty a) => Atomic a -> (a -> a) -> [MVar] a
 atomic-update cell f =
   let cur = atomic-load cell Acquire in
   let next = f cur in

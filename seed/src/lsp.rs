@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 // --------------------------------------------------------------- JSON
 
 /// A minimal JSON value (the protocol's wire format).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum Json {
     Null,
     Bool(bool),
@@ -35,6 +35,7 @@ pub enum Json {
 }
 
 impl Json {
+    #[crate::grows_stack]
     pub fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Obj(m) => m.get(key),
@@ -79,6 +80,7 @@ impl Json {
         out
     }
 
+    #[crate::grows_stack]
     fn write(&self, out: &mut String) {
         match self {
             Json::Null => out.push_str("null"),
@@ -162,6 +164,7 @@ impl<'a> JsonParser<'a> {
         self.cs.get(self.i).copied()
     }
 
+    #[crate::grows_stack]
     fn value(&mut self) -> Result<Json, String> {
         match self.peek() {
             None => Err("unexpected end of JSON".to_string()),
@@ -246,6 +249,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn array(&mut self) -> Result<Json, String> {
         self.i += 1;
         let mut items = Vec::new();
@@ -269,6 +273,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn object(&mut self) -> Result<Json, String> {
         self.i += 1;
         let mut m = BTreeMap::new();
@@ -389,6 +394,7 @@ impl Default for LspServer {
 
 impl LspServer {
     /// A server whose workspace root comes from `initialize`.
+    #[crate::grows_stack]
     pub fn new() -> LspServer {
         LspServer {
             analysis: Analysis::new(std::path::Path::new("")),
@@ -1186,6 +1192,7 @@ fn core_symbols(syn: &Syntax) -> Vec<Json> {
     out
 }
 
+#[crate::grows_stack]
 fn form_symbol(form: &Form) -> Json {
     let mut nested = Vec::new();
     form_symbols(form, &mut nested);
@@ -1199,6 +1206,7 @@ fn form_symbol(form: &Form) -> Json {
     ])
 }
 
+#[crate::grows_stack]
 fn form_symbols(form: &Form, out: &mut Vec<Json>) {
     for child in &form.children {
         let Item::Form(child) = child else { continue };
@@ -1219,6 +1227,7 @@ fn core_folding(syn: &Syntax) -> Vec<Json> {
     out
 }
 
+#[crate::grows_stack]
 fn fold_forms(form: &Form, out: &mut Vec<Json>) {
     if form.head == "lam" {
         folding(out, &form.range, "region");

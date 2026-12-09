@@ -97,6 +97,7 @@ impl<'a> FlatBodies<'a> {
     }
 
     // Called only on tables that have passed the shape and depth checks.
+    #[crate::grows_stack]
     fn materialize(&self, id: u32) -> Expr {
         let child = |node| self.materialize(node);
         match self.node(id).expect("checked body node") {

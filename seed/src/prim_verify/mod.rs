@@ -148,7 +148,7 @@ pub trait IrSemantics: Send + Sync {
 }
 
 /// Serialized proof artifact crossing the untrusted-prover / trusted-checker seam.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(crate::StackClone, Debug, Serialize, Deserialize)]
 pub struct Evidence {
     /// Extensible format tag (e.g. `"lrat/v1"`, `"smt-attestation/v1"`, `"alethe/v1"`).
     pub format: String,
@@ -310,12 +310,14 @@ impl EvidenceStore {
         Some(dir.join(format!("{safe_hash}.{safe_fmt}.json")))
     }
 
+    #[crate::grows_stack]
     pub fn get(&mut self, goal_hash: &str, format: &str) -> Option<Evidence> {
         self.get_checked(goal_hash, format).ok().flatten()
     }
 
     /// Look up cached evidence, distinguishing a cache miss (`Ok(None)`) from a
     /// corrupted/unparseable disk entry (`Err(reason)`).
+    #[crate::grows_stack]
     pub fn get_checked(&mut self, goal_hash: &str, format: &str) -> Result<Option<Evidence>, String> {
         let key = (goal_hash.to_string(), evidence_cache_format(format));
         if let Some(ev) = self.memory.get(&key) {

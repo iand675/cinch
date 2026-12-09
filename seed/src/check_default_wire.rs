@@ -28,6 +28,7 @@ impl Checker {
         MethodDefault::from_value(DefaultJson::Arr(clauses)).ok()
     }
 
+    #[crate::grows_stack]
     fn portable_law_syntax(&self, source: &ast::Type, checked: &Ty, binders: &[&str]) -> Option<DefaultJson> {
         match (source, checked) {
             (ast::Type::Forall(parameters, body, _), _) => {
@@ -88,6 +89,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn portable_law_operand(&self, operand: &ITerm, binders: &[&str]) -> Option<DefaultJson> {
         match operand {
             ITerm::Var(name) if binders.contains(&name.as_str()) =>
@@ -158,6 +160,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn default_pattern<'a>(
         &self,
         pattern: &'a ast::Pat,
@@ -204,6 +207,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn default_term(&self, term: &ast::Term, locals: &[&str]) -> Option<DefaultJson> {
         match term {
             ast::Term::Var(path) => {
@@ -300,6 +304,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn default_type(&self, annotation: &ast::Type) -> Option<DefaultJson> {
         match annotation {
             ast::Type::Var(name, _) => Some(default_node("TName", [(&name.text).into()])),

@@ -48,6 +48,7 @@ identity s i =
   else ()
 
 -- | Mix the key into the permutation.
+#[diverges]
 schedule: Bytes -> Bytes -> Nat -> Nat -> Unit
 schedule s key i j =
   if i >= 256 then ()
@@ -87,6 +88,7 @@ rc4-xor stream input = case stream of
     case run s input out 0 i j of (ni, nj) -> (Rc4 s ni nj, out)
 
 -- | The pseudo-random generation algorithm over the input from an offset; returns the final indices.
+#[diverges]
 run: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> (Nat, Nat)
 run s input out at-index i j =
   if at-index >= bytes-len input || at-index >= bytes-len out then (i, j)

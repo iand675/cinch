@@ -926,6 +926,7 @@ pub fn build_core_vector_assertion_obligation_with_context(
         Some(context), None, physical, requests, None, None, CoreActivationContract::AllAmbientStates)
 }
 
+#[crate::grows_stack]
 fn physical_type_contains(ty: &Ty, owner: &Ty) -> bool {
     if ty == owner { return true; }
     match ty {
@@ -935,6 +936,7 @@ fn physical_type_contains(ty: &Ty, owner: &Ty) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn physical_handles(value: &CoreVal, headers: &mut Vec<usize>, addresses: &mut Vec<NodeId>) {
     match value {
         CoreVal::PhysicalAtomic(index) => headers.push(*index),

@@ -119,7 +119,7 @@ room-for v need =
 -- ------------------------------------------------------------------
 
 vec-new: forall r a. [Mut r] Vec r a
-vec-new u = vec-with-capacity 0
+vec-new = vec-with-capacity 0
 
 -- An empty vector with room for `n` elements before its first
 -- reallocation.
@@ -302,7 +302,7 @@ vec-truncate v k =
 
 vec-from-list: forall r a. List a -> [Mut r] Vec r a
 vec-from-list xs =
-  let v = vec-new () in
+  let v = vec-new in
   let pushed = vec-push-all v xs in
   v
 

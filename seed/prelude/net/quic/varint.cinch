@@ -96,20 +96,20 @@ varint-bool-not a = if a then eq-u32 0 1 else eq-u32 0 0
 -- | Universally proved over all 2^64 U64 inputs via LRAT KernelCert directly
 -- against `quic-varint-len`: every output is strictly in {0, 1, 2, 4, 8}.
 #[rewrite]
-proof quic-varint-len-valid-width: forall (v: U64). (varint-bool-or (eq-u32 (quic-varint-len v) 0) (varint-bool-or (eq-u32 (quic-varint-len v) 1) (varint-bool-or (eq-u32 (quic-varint-len v) 2) (varint-bool-or (eq-u32 (quic-varint-len v) 4) (eq-u32 (quic-varint-len v) 8))))) == True
-quic-varint-len-valid-width = by bv_decide
+proof quic-varint-len-valid-width: (v: U64) -> varint-bool-or (eq-u32 (quic-varint-len v) 0) (varint-bool-or (eq-u32 (quic-varint-len v) 1) (varint-bool-or (eq-u32 (quic-varint-len v) 2) (varint-bool-or (eq-u32 (quic-varint-len v) 4) (eq-u32 (quic-varint-len v) 8)))) == True
+quic-varint-len-valid-width v = by bv_decide
 
 -- | Universally proved via LRAT KernelCert: every RFC 9000 §16 representable
 -- value (`v <= quic-varint-max`) yields a non-zero encoded byte length.
 #[rewrite]
-proof quic-varint-len-representable-nonzero: forall (v: U64). (varint-bool-and (le-u64 v quic-varint-max) (eq-u32 (quic-varint-len v) 0)) == False
-quic-varint-len-representable-nonzero = by bv_decide
+proof quic-varint-len-representable-nonzero: (v: U64) -> varint-bool-and (le-u64 v quic-varint-max) (eq-u32 (quic-varint-len v) 0) == False
+quic-varint-len-representable-nonzero v = by bv_decide
 
 -- | Universally proved via LRAT KernelCert: every overflowing value
 -- (`v > quic-varint-max`) is strictly rejected with length `0`.
 #[rewrite]
-proof quic-varint-len-overflow-zero: forall (v: U64). (varint-bool-and (gt-u64 v quic-varint-max) (varint-bool-not (eq-u32 (quic-varint-len v) 0))) == False
-quic-varint-len-overflow-zero = by bv_decide
+proof quic-varint-len-overflow-zero: (v: U64) -> varint-bool-and (gt-u64 v quic-varint-max) (varint-bool-not (eq-u32 (quic-varint-len v) 0)) == False
+quic-varint-len-overflow-zero v = by bv_decide
 
 -- =========================================================================
 -- 2b. Pure Scalar RFC 9000 Wire Pack/Unpack Core & Formal Proofs

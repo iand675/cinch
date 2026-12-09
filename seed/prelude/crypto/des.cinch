@@ -241,6 +241,7 @@ whole: Bytes -> Bytes -> Result DesError Bytes
 whole input out = if nat-rem (bytes-len input) 8 == 0 then Ok out else Err (DesInvalidInputSize (bytes-len input))
 
 -- | Transform blocks independently from an offset.
+#[diverges]
 ecb: DesCipher -> Bool -> Bytes -> Bytes -> Nat -> Unit
 ecb c enc input out at =
   if at + 8 > bytes-len input then ()
@@ -259,6 +260,7 @@ des-cbc-encrypt c iv input =
     out)
 
 -- | CBC encryption from an offset with the chaining word.
+#[diverges]
 cbc-enc: DesCipher -> Bytes -> Bytes -> Nat -> U64 -> Unit
 cbc-enc c input out at chain =
   if at + 8 > bytes-len input then ()
@@ -277,6 +279,7 @@ des-cbc-decrypt c iv input =
     out)
 
 -- | CBC decryption from an offset with the chaining word.
+#[diverges]
 cbc-dec: DesCipher -> Bytes -> Bytes -> Nat -> U64 -> Unit
 cbc-dec c input out at chain =
   if at + 8 > bytes-len input then ()
@@ -296,6 +299,7 @@ des-ctr-xor c iv input =
     Ok out
 
 -- | CTR from an offset; the counter is held as its big-endian value.
+#[diverges]
 ctr: DesCipher -> Bytes -> Bytes -> Nat -> U64 -> Unit
 ctr c input out at counter =
   with (add = WrappingAddU64) in
@@ -311,6 +315,7 @@ ctr c input out at counter =
     else tail-xor input out at (word-bytes pad) 0
 
 -- | XOR the final partial block with the leading pad bytes.
+#[diverges]
 tail-xor: Bytes -> Bytes -> Nat -> Bytes -> Nat -> Unit
 tail-xor input out at pad i =
   if at + i >= bytes-len input || i >= bytes-len pad || at + i >= bytes-len out then ()

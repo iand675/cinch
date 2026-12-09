@@ -41,7 +41,7 @@ new-shard8-stm =
   stm-map (\s7 -> MkTShard8 s0 s1 s2 s3 s4 s5 s6 s7) (tvar-new hash-map-empty))))))))
 
 new-shard8-io: forall k v. [STM] TShard8 (TVar (HashMap k v))
-new-shard8-io u =
+new-shard8-io =
   let s0 = tvar-new-io hash-map-empty in
   let s1 = tvar-new-io hash-map-empty in
   let s2 = tvar-new-io hash-map-empty in
@@ -66,15 +66,15 @@ tmap-new =
 
 -- | Allocate an empty `TMap` directly in `{STM}`.
 tmap-new-io: forall k v. [STM] TMap k v
-tmap-new-io u =
-  let g0 = new-shard8-io () in
-  let g1 = new-shard8-io () in
-  let g2 = new-shard8-io () in
-  let g3 = new-shard8-io () in
-  let g4 = new-shard8-io () in
-  let g5 = new-shard8-io () in
-  let g6 = new-shard8-io () in
-  let g7 = new-shard8-io () in
+tmap-new-io =
+  let g0 = new-shard8-io in
+  let g1 = new-shard8-io in
+  let g2 = new-shard8-io in
+  let g3 = new-shard8-io in
+  let g4 = new-shard8-io in
+  let g5 = new-shard8-io in
+  let g6 = new-shard8-io in
+  let g7 = new-shard8-io in
   MkTMap (MkTShard64 g0 g1 g2 g3 g4 g5 g6 g7)
 
 pick8: forall a. TShard8 a -> Nat -> a

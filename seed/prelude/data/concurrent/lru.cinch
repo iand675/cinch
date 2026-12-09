@@ -37,7 +37,7 @@ lru-new cap =
   let cap-i64 = case checked-nat-to-i64 cap of Some n -> n; None -> 9223372036854775807 in
   let clk = atomic-u64-new (1: U64) in
   let cnt = atomic-i64-new (0: I64) in
-  let tbl = cmap-new () in
+  let tbl = cmap-new in
   MkConcurrentLru cap cap-i64 clk cnt tbl
 
 -- | Return the configured maximum entry capacity.
@@ -45,6 +45,7 @@ lru-capacity: forall k v. ConcurrentLru k v -> Nat
 lru-capacity (MkConcurrentLru cap _ _ _ _) = cap
 
 -- | Return the current number of cached entries in O(1).
+#[diverges]
 lru-size: forall k v. ConcurrentLru k v -> [MVar] Nat
 lru-size (MkConcurrentLru _ _ _ cnt _) =
   case checked-nat-from-i64 (atomic-i64-load cnt Relaxed) of
@@ -53,6 +54,7 @@ lru-size (MkConcurrentLru _ _ _ cnt _) =
 
 -- | Look up `key`, refreshing its access timestamp on a hit without taking
 -- a global write lock or performing an atomic RMW on the shared clock.
+#[diverges]
 lru-get: forall k v. (h: Hash k, eq: Eq k) => ConcurrentLru k v -> k -> [MVar] Option v
 lru-get (MkConcurrentLru _ _ clk _ tbl) key =
   case cmap-get tbl key of
@@ -77,6 +79,7 @@ find-oldest entries best = case entries of
         if t < bt then find-oldest rest (Some (k, t))
         else find-oldest rest best
 
+#[diverges]
 evict-to-capacity: forall k v. (h: Hash k, eq: Eq k) => I64 -> AtomicI64 -> ConcurrentHashMap k (LruEntry v) -> [MVar] Unit
 evict-to-capacity cap-i64 cnt tbl =
   if atomic-i64-load cnt Relaxed <= cap-i64 then ()
@@ -92,6 +95,7 @@ evict-to-capacity cap-i64 cnt tbl =
 
 -- | Insert `key -> val`, evicting least-recently-used entries if `capacity`
 -- is exceeded. If `capacity == 0`, the insertion is a no-op.
+#[diverges]
 lru-insert: forall k v. (h: Hash k, eq: Eq k) => ConcurrentLru k v -> k -> v -> [MVar] Unit
 lru-insert (MkConcurrentLru cap cap-i64 clk cnt tbl) key val =
   if cap == 0 then ()
@@ -106,6 +110,7 @@ lru-insert (MkConcurrentLru cap cap-i64 clk cnt tbl) key val =
         else ()
 
 -- | Remove `key`, returning its previous cached value if present.
+#[diverges]
 lru-remove: forall k v. (h: Hash k, eq: Eq k) => ConcurrentLru k v -> k -> [MVar] Option v
 lru-remove (MkConcurrentLru _ _ _ cnt tbl) key =
   case cmap-remove tbl key of
@@ -115,6 +120,7 @@ lru-remove (MkConcurrentLru _ _ _ cnt tbl) key =
       Some val
 
 -- | Remove all entries from the cache.
+#[diverges]
 lru-clear: forall k v. ConcurrentLru k v -> [MVar] Unit
 lru-clear (MkConcurrentLru _ _ _ cnt tbl) =
   case cmap-clear tbl of

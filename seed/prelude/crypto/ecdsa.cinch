@@ -98,6 +98,7 @@ ecdsa-rfc6979-nonce key digest entropy =
   in draw-nonce k2 v2
 
 -- | Draw P-256 candidates until one lies in [1, n - 1].
+#[diverges]
 draw-nonce: Bytes -> Bytes -> P256Scalar
 draw-nonce k v =
   let t = mac k v in
@@ -186,6 +187,7 @@ draw-nonce-p384 k v =
     Err e -> retry-p384 k t
 
 -- | Reseed after a rejected P-384 candidate.
+#[diverges]
 retry-p384: Bytes -> Bytes -> P384Scalar
 retry-p384 k v = let k2 = mac384 k (bytes-concat [v, bytes-from-u8s [0]]) in draw-nonce-p384 k2 (mac384 k2 v)
 
@@ -230,6 +232,7 @@ der-integer value =
   in bytes-concat [bytes-from-u8s [2], der-length (bytes-len content), content]
 
 -- | Leading zero bytes removed.
+#[diverges]
 trim-zeros: Bytes -> Nat -> Bytes
 trim-zeros b i = if i < bytes-len b && at b i == 0 then trim-zeros b (i + 1) else slice b i (bytes-len b)
 

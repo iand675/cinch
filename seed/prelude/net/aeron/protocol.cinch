@@ -565,40 +565,40 @@ aeron-term-offset-from-position pos term-length =
 -- | Universally proved over all 2^32 U32 inputs via LRAT KernelCert directly
 -- against `aeron-align32`: aligning an already-aligned length is idempotent.
 #[rewrite]
-proof aeron-align32-idempotent: forall (n: U32). (aeron-align32 (aeron-align32 n)) == (aeron-align32 n)
-aeron-align32-idempotent = by bv_decide
+proof aeron-align32-idempotent: (n: U32) -> aeron-align32 (aeron-align32 n) == (aeron-align32 n)
+aeron-align32-idempotent n = by bv_decide
 
 -- | Universally proved over all 2^32 U32 inputs via LRAT KernelCert:
 -- `aeron-align32 n` always clears the low 5 bits (multiple of 32 bytes).
 #[rewrite]
-proof aeron-align32-aligned: forall (n: U32). (bit-and-u32 (aeron-align32 n) 31) == 0
-aeron-align32-aligned = by bv_decide
+proof aeron-align32-aligned: (n: U32) -> bit-and-u32 (aeron-align32 n) 31 == 0
+aeron-align32-aligned n = by bv_decide
 
 -- | Universally proved over all 2^32 I32 inputs via LRAT KernelCert:
 -- signed `aeron-align32-i32 n` is also always 32-byte aligned.
 #[rewrite]
-proof aeron-align32-i32-aligned: forall (n: I32). (bit-and-u32 (aeron-align32-i32 n) 31) == 0
-aeron-align32-i32-aligned = by bv_decide
+proof aeron-align32-i32-aligned: (n: I32) -> bit-and-u32 (aeron-align32-i32 n) 31 == 0
+aeron-align32-i32-aligned n = by bv_decide
 
 -- | Universally proved over all 2^32 U32 inputs via LRAT KernelCert:
 -- `aeron-is-power-of-two-u32 0` is strictly `False`.
 #[rewrite]
-proof aeron-pow2-rejects-zero: forall (n: U32). (na-and (aeron-is-power-of-two-u32 n) (eq-u32 n 0)) == False
-aeron-pow2-rejects-zero = by bv_decide
+proof aeron-pow2-rejects-zero: (n: U32) -> na-and (aeron-is-power-of-two-u32 n) (eq-u32 n 0) == False
+aeron-pow2-rejects-zero n = by bv_decide
 
 -- | Universally proved over all 2^96 `(tid, off, init)` triples via LRAT KernelCert
 -- directly against `aeron-compute-position` & `aeron-term-id-from-position`:
 -- encoding and decoding a 64KB-term stream position recovers the exact `term-id`.
 #[rewrite]
-proof aeron-position-roundtrip-term-id: forall (tid: I32) (off: U32) (init: I32). (aeron-term-id-from-position (aeron-compute-position tid (bit-and-u32 off 65535) 16 init) 16 init) == tid
-aeron-position-roundtrip-term-id = by bv_decide
+proof aeron-position-roundtrip-term-id: (tid: I32) -> (off: U32) -> (init: I32) -> aeron-term-id-from-position (aeron-compute-position tid (bit-and-u32 off 65535) 16 init) 16 init == tid
+aeron-position-roundtrip-term-id tid off init = by bv_decide
 
 -- | Universally proved over all 2^96 `(tid, off, init)` triples via LRAT KernelCert
 -- directly against `aeron-compute-position` & `aeron-term-offset-from-position`:
 -- encoding and decoding a 64KB-term stream position recovers the exact `term-offset`.
 #[rewrite]
-proof aeron-position-roundtrip-term-offset: forall (tid: I32) (off: U32) (init: I32). (aeron-term-offset-from-position (aeron-compute-position tid (bit-and-u32 off 65535) 16 init) 65536) == (bit-and-u32 off 65535)
-aeron-position-roundtrip-term-offset = by bv_decide
+proof aeron-position-roundtrip-term-offset: (tid: I32) -> (off: U32) -> (init: I32) -> aeron-term-offset-from-position (aeron-compute-position tid (bit-and-u32 off 65535) 16 init) 65536 == (bit-and-u32 off 65535)
+aeron-position-roundtrip-term-offset tid off init = by bv_decide
 
 -- | Byte-copy tail helper for `aeron-copy-dma`.
 #[no-alloc]

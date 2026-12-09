@@ -287,6 +287,7 @@ fn bool_of_value(v: &crate::meta_tables::MetaValue) -> Option<bool> {
 /// A canonical, order-stable textual spelling of a `static_meta` value. It
 /// is the constant baked into the wrapper body and the last tie-break of
 /// the canonical order, so it must be deterministic for equal values.
+#[crate::grows_stack]
 fn meta_spelling(v: &crate::meta_tables::MetaValue) -> String {
     use crate::meta_tables::MetaValue;
     match v {
@@ -409,6 +410,7 @@ fn flatten_arrows(ty: &Ty) -> (Vec<(Mult, &Ty)>, &Ty) {
 /// Structural equality of two function shapes: domain, codomain and the
 /// arrow's multiplicity, ignoring the effect row (which is checked
 /// separately by `effects_compatible`). Nested arrows compare recursively.
+#[crate::grows_stack]
 fn arrow_shape_eq(a: &Ty, b: &Ty) -> bool {
     match (strip(a), strip(b)) {
         (Ty::Fun(d1, m1, _, c1), Ty::Fun(d2, m2, _, c2)) => {
@@ -419,6 +421,7 @@ fn arrow_shape_eq(a: &Ty, b: &Ty) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn strip(ty: &Ty) -> &Ty {
     match ty {
         Ty::Forall(s) => strip(&s.ty),
@@ -434,6 +437,7 @@ fn mult_compatible(a: Mult, b: Mult) -> bool {
 
 /// Type equality that treats any two effect rows as equal: used only where
 /// the row is compared separately.
+#[crate::grows_stack]
 fn ty_eq_modulo_rows(a: &Ty, b: &Ty) -> bool {
     match (strip(a), strip(b)) {
         (Ty::Int, Ty::Int) | (Ty::Nat, Ty::Nat) | (Ty::Bool, Ty::Bool) | (Ty::Unit, Ty::Unit)
@@ -1163,6 +1167,7 @@ fn max_local_in(program: &Program) -> usize {
     max
 }
 
+#[crate::grows_stack]
 fn max_local_core(e: &Core, max: &mut usize) {
     match e {
         Core::Var(l) => *max = (*max).max(l.0),
@@ -1230,6 +1235,7 @@ fn retarget_self_calls(body: Core, target: &str, inner: &str) -> Core {
     body
 }
 
+#[crate::grows_stack]
 fn retarget_in_place(e: &mut Core, target: &str, inner: &str) {
     match e {
         Core::Global(g, _) if g.0.as_str() == target => {

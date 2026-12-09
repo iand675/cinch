@@ -19,6 +19,7 @@ jit = []
 
 [dependencies]
 cinch-bootstrap = { path = "../tools/cinch-bootstrap" }
+cinch-seed-macros = { path = "macros" }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
@@ -33,7 +34,9 @@ unicode-width = "0.2"
 crossterm = "0.28"
 mimalloc = { version = "0.1", default-features = false }
 ratatui = "0.29"
+psm = "0.1"
 rayon = "1"
+stacker = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

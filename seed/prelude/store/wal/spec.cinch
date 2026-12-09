@@ -381,17 +381,17 @@ machine WalMachine
   max_states = 65536
 
 #[invariant(WalMachine)]
-walDurabilityAndSafety: WalMachine -> Bool
+walDurabilityAndSafety: WalModelState -> Bool
 walDurabilityAndSafety = (\s -> wal-model-invariants s)
 -- | `deadlock_free (True)`: every reachable state has an enabled action.
 #[deadlock-free(WalMachine)]
-walDeadlockFree: WalMachine -> Bool
+walDeadlockFree: WalModelState -> Bool
 walDeadlockFree = (\s -> True)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(WalMachine, from = (\s -> s.appended-lsn > s.durable-lsn), to = (\s -> s.appended-lsn == s.durable-lsn && wal-is-running s.phase))]
-stagedEventuallyResolves: WalMachine -> Bool
+#[liveness(WalMachine, to = (\s -> s.appended-lsn == s.durable-lsn && wal-is-running s.phase))]
+stagedEventuallyResolves: WalModelState -> Bool
 stagedEventuallyResolves = (\s -> s.appended-lsn > s.durable-lsn)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(WalMachine, from = (\s -> wal-is-crashed s.phase), to = (\s -> wal-is-running s.phase && not s.torn-tail))]
-crashedEventuallyRecovers: WalMachine -> Bool
+#[liveness(WalMachine, to = (\s -> wal-is-running s.phase && not s.torn-tail))]
+crashedEventuallyRecovers: WalModelState -> Bool
 crashedEventuallyRecovers = (\s -> wal-is-crashed s.phase)

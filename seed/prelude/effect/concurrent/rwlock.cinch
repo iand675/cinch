@@ -25,15 +25,18 @@ rwlock-new: forall a. a -> [MVar] RwLock a
 rwlock-new x = MkRwLock (cell-new x)
 
 -- | Acquire shared read access and return a caller-owned reference to the stored value.
-rwlock-read: forall a. RwLock a -> [MVar] a
+#[diverges]
+rwlock-read: forall a. (Nonempty a) => RwLock a -> [MVar] a
 rwlock-read (MkRwLock cell) = cell-read cell
 
 -- | Acquire exclusive write access and replace the stored value.
+#[diverges]
 rwlock-write: forall a. RwLock a -> a -> [MVar] Unit
 rwlock-write (MkRwLock cell) x = cell-write cell x
 
 -- | Acquire exclusive write access, replace the stored value, and return the previous value.
-rwlock-swap: forall a. RwLock a -> a -> [MVar] a
+#[diverges]
+rwlock-swap: forall a. (Nonempty a) => RwLock a -> a -> [MVar] a
 rwlock-swap (MkRwLock cell) x = cell-swap cell x
 
 -- | Non-blocking shared read: returns `Some value` if not write-locked, or `None` if contended.

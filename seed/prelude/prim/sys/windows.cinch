@@ -66,7 +66,7 @@ sys-create-mode: I64
 sys-create-mode = 384
 
 sys-errno: forall r. [IO r] I32
-sys-errno u = load-i32 (c-errno-slot ())
+sys-errno = load-i32 (c-errno-slot)
 
 -- Windows UCRT uses the same POSIX errno codes for ENOENT(2), EACCES(13),
 -- EEXIST(17), ENOTDIR(20), EISDIR(21), EINVAL(22).
@@ -103,7 +103,7 @@ sys-open-read path =
   let r = sys-held b (c-open (bytes-data b) sys-o-rdonly) in
   case 0 <= r of
     True -> Ok r
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 sys-create: forall r. String -> [IO r] Result SysError I64
 sys-create path =
@@ -111,7 +111,7 @@ sys-create path =
   let r = sys-held b (c-creat (bytes-data b) sys-create-mode) in
   case 0 <= r of
     True -> Ok r
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 sys-read: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
 sys-read fd buf at count =
@@ -119,7 +119,7 @@ sys-read fd buf at count =
   let r = sys-held buf (c-read fd addr count) in
   case 0 <= r of
     True -> Ok r
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 sys-write: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
 sys-write fd buf at count =
@@ -127,21 +127,21 @@ sys-write fd buf at count =
   let r = sys-held buf (c-write fd addr count) in
   case 0 <= r of
     True -> Ok r
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 sys-close: forall r. I64 -> [IO r] Result SysError Unit
 sys-close fd =
   let r = c-close fd in
   case 0 <= r of
     True -> Ok ()
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 sys-lseek: forall r. I64 -> I64 -> I64 -> [IO r] Result SysError I64
 sys-lseek fd off whence =
   let r = c-lseek fd off whence in
   case 0 <= r of
     True -> Ok r
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 sys-rename: forall r. String -> String -> [IO r] Result SysError Unit
 sys-rename from dst =
@@ -150,7 +150,7 @@ sys-rename from dst =
   let r = sys-held f (sys-held t (c-rename (bytes-data f) (bytes-data t))) in
   case 0 <= r of
     True -> Ok ()
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 sys-mkdir: forall r. String -> I64 -> [IO r] Result SysError Unit
 sys-mkdir path mode =
@@ -158,7 +158,7 @@ sys-mkdir path mode =
   let r = sys-held b (c-mkdir (bytes-data b)) in
   case 0 <= r of
     True -> Ok ()
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 sys-unlink: forall r. String -> [IO r] Result SysError Unit
 sys-unlink path =
@@ -166,21 +166,21 @@ sys-unlink path =
   let r = sys-held b (c-unlink (bytes-data b)) in
   case 0 <= r of
     True -> Ok ()
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 sys-fsync: forall r. I64 -> [IO r] Result SysError Unit
 sys-fsync fd =
   let r = c-commit fd in
   case 0 <= r of
     True -> Ok ()
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 sys-fstat-into: forall r. I64 -> Bytes -> [IO r] Result SysError Unit
 sys-fstat-into fd buf =
   let r = sys-held buf (c-fstat fd (bytes-data buf)) in
   case 0 <= r of
     True -> Ok ()
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 sys-getpid: forall r. [IO r] I64
-sys-getpid u = c-getpid ()
+sys-getpid = c-getpid

@@ -49,6 +49,7 @@ struct ProofSiteEvaluation<'a, 'b> {
 }
 
 impl ProofSiteEvaluation<'_, '_> {
+    #[crate::grows_stack]
     fn index_primitive(&self, name: &str) -> Result<Option<(PrimOp, &crate::types::Scheme)>, String> {
         proof_index_primitive(self.pod, name)
     }
@@ -62,6 +63,7 @@ impl ProofSiteEvaluation<'_, '_> {
         result.map_err(|error| format!("{error} (source index identity={})", identity.0))
     }
 
+    #[crate::grows_stack]
     fn boolean_literal(&self, head: &str) -> Result<Option<(bool, &crate::types::Scheme)>, String> {
         let Some((module, name)) = head.rsplit_once('.') else { return Ok(None); };
         let declaration = if let Some(view) = self.pod.production {
@@ -87,6 +89,7 @@ impl ProofSiteEvaluation<'_, '_> {
         }
     }
 
+    #[crate::grows_stack]
     fn carrier(&self, term: &crate::types::ITerm) -> Result<Option<Ty>, String> {
         use crate::types::{ITerm, IndexHead};
         let ty = match term {
@@ -149,6 +152,7 @@ impl ProofSiteEvaluation<'_, '_> {
         }
     }
 
+    #[crate::grows_stack]
     fn value(&mut self, term: &crate::types::ITerm, expected: Option<&Ty>) -> Result<CoreVal, String> {
         use crate::types::{ITerm, IndexHead};
         match term {
@@ -206,6 +210,7 @@ impl ProofSiteEvaluation<'_, '_> {
         }
     }
 
+    #[crate::grows_stack]
     fn proposition(&mut self, prop: &crate::types::PTerm) -> Result<NodeId, String> {
         use crate::types::{PTerm, IdxCmp};
         match prop {
@@ -306,6 +311,7 @@ fn check_core_proof_checkpoint<'a>(
     result
 }
 
+#[crate::grows_stack]
 fn proof_index_primitive<'a>(pod: PodContext<'a>, name: &str)
     -> Result<Option<(PrimOp, &'a crate::types::Scheme)>, String> {
     if let Some(view) = pod.production {
@@ -315,6 +321,7 @@ fn proof_index_primitive<'a>(pod: PodContext<'a>, name: &str)
     }
 }
 
+#[crate::grows_stack]
 fn proof_entry_term_is_total(
     term: &crate::types::ITerm, pod: PodContext<'_>,
 ) -> Result<bool, String> {
@@ -344,6 +351,7 @@ fn proof_entry_term_is_total(
     })
 }
 
+#[crate::grows_stack]
 fn proof_entry_prop_is_total(
     proposition: &crate::types::PTerm, pod: PodContext<'_>,
 ) -> Result<bool, String> {

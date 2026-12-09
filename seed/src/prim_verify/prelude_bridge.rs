@@ -107,6 +107,7 @@ pub fn extract_source_obligations_for_word_bits(
     Ok(out)
 }
 
+#[crate::grows_stack]
 fn collect_equations(
     module: &str,
     decls: &[Decl],
@@ -125,6 +126,7 @@ fn collect_equations(
     }
 }
 
+#[crate::grows_stack]
 fn collect_decls(
     module: &str,
     decls: &[Decl],
@@ -822,6 +824,7 @@ fn build_refinement_obligation(
     ))
 }
 
+#[crate::grows_stack]
 fn lower_refinement_fp(
     g: &mut SemGraph,
     expr: &Type,
@@ -850,6 +853,7 @@ fn lower_refinement_fp(
     }
 }
 
+#[crate::grows_stack]
 fn lower_refinement_pred(
     g: &mut SemGraph,
     pred: &Type,
@@ -982,6 +986,7 @@ fn lower_refinement_pred(
     None
 }
 
+#[crate::grows_stack]
 fn lower_refinement_int(
     g: &mut SemGraph,
     expr: &Type,
@@ -1009,6 +1014,7 @@ fn lower_refinement_int(
     }
 }
 
+#[crate::grows_stack]
 fn render_type_pred(ty: &Type) -> String {
     match ty {
         Type::Var(n, _) => n.text.clone(),
@@ -1047,7 +1053,7 @@ pub struct SpecRecordDef {
     pub fields: Vec<(String, SpecTypeShape)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 enum SpecVal {
     Scalar { node: NodeId, signed: bool },
     Record { ctor: String, fields: Vec<(String, SpecVal)> },
@@ -1078,6 +1084,7 @@ struct SpecMem {
 }
 
 impl SpecMem {
+    #[crate::grows_stack]
     fn new(next_param: usize) -> Self {
         Self {
             bytes: HashMap::new(),
@@ -1086,6 +1093,7 @@ impl SpecMem {
         }
     }
 
+    #[crate::grows_stack]
     fn split_base_offset(g: &SemGraph, id: NodeId) -> (NodeId, i64) {
         match g.op(id) {
             SemOp::BvAdd(a, b) => {
@@ -1190,6 +1198,7 @@ struct SpecCtx<'a> {
 }
 
 impl<'a> SpecCtx<'a> {
+    #[crate::grows_stack]
     fn new(
         word_bits: u16,
         fn_defs: &'a HashMap<String, SpecFnDef<'a>>,
@@ -1222,6 +1231,7 @@ impl<'a> SpecCtx<'a> {
     }
 }
 
+#[crate::grows_stack]
 fn alloc_shape_param(
     g: &mut SemGraph,
     prefix: &str,
@@ -1272,6 +1282,7 @@ fn alloc_shape_param(
     }
 }
 
+#[crate::grows_stack]
 fn spec_val_eq(g: &mut SemGraph, a: &SpecVal, b: &SpecVal) -> Result<NodeId, String> {
     match (a, b) {
         (SpecVal::Unit, SpecVal::Unit) => Ok(g.bool_const(true)),
@@ -1303,6 +1314,7 @@ fn spec_val_eq(g: &mut SemGraph, a: &SpecVal, b: &SpecVal) -> Result<NodeId, Str
     }
 }
 
+#[crate::grows_stack]
 fn spec_val_ite(g: &mut SemGraph, cond: NodeId, th: &SpecVal, el: &SpecVal) -> Result<SpecVal, String> {
     match (th, el) {
         (SpecVal::Unit, SpecVal::Unit) => Ok(SpecVal::Unit),
@@ -1519,6 +1531,7 @@ pub fn build_prop_bv_obligation(
     Ok((ob, used))
 }
 
+#[crate::grows_stack]
 fn lower_pterm_bv(
     g: &mut SemGraph,
     p: &PTerm,
@@ -1604,6 +1617,7 @@ fn lower_iterm_pair_bv(
     }
 }
 
+#[crate::grows_stack]
 fn lower_iterm_bv(
     g: &mut SemGraph,
     it: &ITerm,
@@ -1898,6 +1912,7 @@ fn lower_spec_term(
     lower_spec_term_ctx(g, term, env, shape_hint.as_ref(), &mut ctx, 0)
 }
 
+#[crate::grows_stack]
 fn bind_spec_pat(pat: &Pat, val: &SpecVal, env: &mut HashMap<String, SpecVal>) -> Result<(), String> {
     match pat {
         Pat::Wild(_) | Pat::Unit(_) => Ok(()),
@@ -1923,6 +1938,7 @@ fn bind_spec_pat(pat: &Pat, val: &SpecVal, env: &mut HashMap<String, SpecVal>) -
     }
 }
 
+#[crate::grows_stack]
 fn lower_spec_term_ctx(
     g: &mut SemGraph,
     term: &Term,
@@ -2229,6 +2245,7 @@ fn lower_spec_term_ctx(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn lower_spec_app_ctx(
     g: &mut SemGraph,
     raw_op: &str,

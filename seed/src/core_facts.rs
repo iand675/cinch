@@ -292,6 +292,7 @@ impl DomTree {
         let mut bucket: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
         let mut idom_dfs = vec![0usize; n + 1];
 
+        #[crate::grows_stack]
         fn compress(v: usize, ancestor: &mut [usize], best: &mut [usize], semi: &[usize]) {
             let a = ancestor[v];
             if ancestor[a] != 0 {
@@ -621,6 +622,7 @@ struct FnExtractCx<'a> {
 }
 
 impl<'a> FnExtractCx<'a> {
+    #[crate::grows_stack]
     fn new(
         fn_sym: &'a str,
         def_span: Span,
@@ -784,6 +786,7 @@ impl<'a> FnExtractCx<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn find_tested_var(&self, expr: &Core) -> Option<u32> {
         match expr {
             Core::Var(lid) => self.local_to_var.get(&lid.0).copied(),
@@ -802,6 +805,7 @@ impl<'a> FnExtractCx<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn visit_expr(
         &mut self,
         expr: &Core,

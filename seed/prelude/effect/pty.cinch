@@ -193,7 +193,7 @@ pty-error-code c = case c of
 -- or the named error. The slave belongs to the handle until a spawn
 -- hands it to the child.
 pty-open: forall r. [IO r] Result PtyError Pty
-pty-open u = case raw-pty-open u of
+pty-open = case raw-pty-open of
   Err c -> Err (pty-error-code c)
   Ok h -> Ok (Pty h)
 

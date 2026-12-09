@@ -308,7 +308,7 @@ init-spsc-header-at base cap =
   let _4 = raw-store-u64 (wrapping-add-i64 base spsc-off-mask) mask in
   let _5 = raw-store-u64 (wrapping-add-i64 base spsc-off-cap) cap in
   let _6 = raw-store-u64 (wrapping-add-i64 base spsc-off-stride) 64 in
-  atomic-fence-release ()
+  atomic-fence-release
 
 -- | Allocate a new DMA-backed power-of-two SPSC ring holding `cap` 64-byte
 -- `MsgEnvelope` slots. Returns `None` if `cap` is not a power of two `>= 2`

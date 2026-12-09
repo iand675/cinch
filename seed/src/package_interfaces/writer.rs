@@ -1,5 +1,5 @@
 //! Publish a CINCHPK1 interface set from checked compiler artifacts.
-use super::{invalid, Decode, HEADER, MAX_DEPTH};
+use super::{invalid, Decode, HEADER};
 use crate::interface::{Iface, JsonValue as Value};
 use crate::total::{CheckedGraph, Definition, Expr};
 use std::borrow::Cow;
@@ -63,6 +63,7 @@ impl<'a> Strings<'a> {
     }
 }
 
+#[crate::grows_stack]
 fn collect_definitions<'a>(
     value: &'a Value,
     definitions: &mut HashMap<&'a str, &'a Definition>,
@@ -116,11 +117,8 @@ impl<'a> Writer<'a> {
             .ok_or_else(|| invalid("checked body references a missing definition"))
     }
 
-    fn expr(&mut self, expression: &'a Expr, edges: &mut BTreeSet<u32>, depth: usize) -> Decode<u32> {
-        if depth >= MAX_DEPTH {
-            return Err(invalid("over-nested packed body"));
-        }
-        let next = depth + 1;
+    #[crate::grows_stack]
+    fn expr(&mut self, expression: &'a Expr, edges: &mut BTreeSet<u32>) -> Decode<u32> {
         let node = match expression {
             Expr::Local(slot) => [0, word(*slot)?, 0, 0],
             Expr::Number { sort, decimal } => [
@@ -131,26 +129,26 @@ impl<'a> Writer<'a> {
             ],
             Expr::Bool(value) => [2, u32::from(*value), 0, 0],
             Expr::Primitive(op, arguments) => {
-                let (at, len) = self.arguments(arguments, edges, next)?;
+                let (at, len) = self.arguments(arguments, edges)?;
                 [3, self.strings.id(op.name())?, at, len]
             }
             Expr::Call { target, arguments } => {
                 let callee = self.body_id(target)?;
                 edges.insert(callee);
-                let (at, len) = self.arguments(arguments, edges, next)?;
+                let (at, len) = self.arguments(arguments, edges)?;
                 [4, callee, at, len]
             }
             Expr::Let { value, body } => [
                 5,
-                self.expr(value, edges, next)?,
-                self.expr(body, edges, next)?,
+                self.expr(value, edges)?,
+                self.expr(body, edges)?,
                 0,
             ],
             Expr::If { condition, yes, no } => [
                 6,
-                self.expr(condition, edges, next)?,
-                self.expr(yes, edges, next)?,
-                self.expr(no, edges, next)?,
+                self.expr(condition, edges)?,
+                self.expr(yes, edges)?,
+                self.expr(no, edges)?,
             ],
         };
         let id = word(self.nodes.len() / 16)?;
@@ -158,17 +156,17 @@ impl<'a> Writer<'a> {
         Ok(id)
     }
 
+    #[crate::grows_stack]
     fn arguments(
         &mut self,
         arguments: &'a [Expr],
         edges: &mut BTreeSet<u32>,
-        depth: usize,
     ) -> Decode<(u32, u32)> {
         // A nested expression drains only its own suffix. The earlier
         // sibling roots stay in place until this argument list is complete.
         let start = self.argument_ids.len();
         for argument in arguments {
-            let id = self.expr(argument, edges, depth)?;
+            let id = self.expr(argument, edges)?;
             self.argument_ids.push(id);
         }
         let at = word(self.operands.len() / 4)?;
@@ -184,7 +182,7 @@ impl<'a> Writer<'a> {
             put(&mut self.operands, [self.strings.id(sort.name())?]);
         }
         let mut edges = BTreeSet::new();
-        let root = self.expr(&definition.body, &mut edges, 0)?;
+        let root = self.expr(&definition.body, &mut edges)?;
         put(
             rows,
             [
@@ -214,18 +212,14 @@ impl<'a> Writer<'a> {
         self.body_id(name)
     }
 
+    #[crate::grows_stack]
     fn value<'text>(
         &mut self,
         value: &'text Value,
         out: &mut Vec<u8>,
         use_body_ids: bool,
-        depth: usize,
         intern: impl Fn(&mut Strings<'a>, &'text str) -> Decode<u32> + Copy,
     ) -> Decode<()> {
-        if depth > MAX_DEPTH {
-            return Err(invalid("over-nested interface document"));
-        }
-        let next = depth + 1;
         match value {
             Value::Null => put(out, [0]),
             Value::Bool(value) => put(out, [1 + u32::from(*value)]),
@@ -234,7 +228,7 @@ impl<'a> Writer<'a> {
             Value::Arr(items) => {
                 put(out, [5, word(items.len())?]);
                 for item in items {
-                    self.value(item, out, use_body_ids, next, intern)?;
+                    self.value(item, out, use_body_ids, intern)?;
                 }
             }
             Value::Obj(fields) => {
@@ -254,12 +248,12 @@ impl<'a> Writer<'a> {
                             continue;
                         }
                     }
-                    self.value(field, out, use_body_ids, next, intern)?;
+                    self.value(field, out, use_body_ids, intern)?;
                 }
             }
             Value::PackedGraph(graph) if !use_body_ids => {
                 // Temporary ABI graph documents cannot borrow their strings.
-                self.value(&graph.materialized_json_value(), out, false, depth, Strings::copied_id)?;
+                self.value(&graph.materialized_json_value(), out, false, Strings::copied_id)?;
             }
             Value::CanonicalBodyRow(raw) => {
                 // Compacted canonical JSON document: materialize one row at a
@@ -267,7 +261,7 @@ impl<'a> Writer<'a> {
                 // encoding.
                 let parsed = crate::interface::parse_json(raw)
                     .map_err(|err| invalid(&err.to_string()))?;
-                self.value(&parsed, out, use_body_ids, depth, Strings::copied_id)?;
+                self.value(&parsed, out, use_body_ids, Strings::copied_id)?;
             }
             _ => return Err(invalid("unsupported value in packed interface document")),
         }
@@ -335,7 +329,7 @@ fn encode(rows: &[(&Iface, &str)], abi: Option<&Value>) -> Decode<EncodedPackage
     let mut contracts = Vec::new();
     for (pos, ((_, (iface, digest)), document)) in ordered.iter().zip(&documents).enumerate() {
         let start = word(contracts.len())?;
-        writer.value(document, &mut contracts, true, 0, Strings::id)?;
+        writer.value(document, &mut contracts, true, Strings::id)?;
         let mut values: Vec<_> = iface.exports.values.iter().collect();
         values.sort_unstable_by_key(|value| &value.name);
         if values.windows(2).any(|pair| pair[0].name == pair[1].name) {
@@ -379,7 +373,7 @@ fn encode(rows: &[(&Iface, &str)], abi: Option<&Value>) -> Decode<EncodedPackage
     let mut packed_abi = Vec::new();
     if let Some(abi) = abi {
         put(&mut packed_abi, [word(writer.strings.spans.len())?]);
-        writer.value(abi, &mut packed_abi, true, 0, Strings::id)?;
+        writer.value(abi, &mut packed_abi, true, Strings::id)?;
     }
     let sections = [
         writer.strings.section()?,

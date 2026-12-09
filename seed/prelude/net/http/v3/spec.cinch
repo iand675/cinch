@@ -649,25 +649,25 @@ machine Http3Machine
   max_states = 8192
 
 #[invariant(Http3Machine)]
-h3SafetyInvariants: Http3Machine -> Bool
+h3SafetyInvariants: H3ModelState -> Bool
 h3SafetyInvariants = (\s -> h3-safety-ok s)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(Http3Machine)]
-errorAbsorbing: Http3Machine -> Bool
+#[stable(Http3Machine)]
+errorAbsorbing: H3ModelState -> Bool
 errorAbsorbing = (\s -> not s.error-entered || h3-mphase-eq s.conn-phase H3MError)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(Http3Machine)]
-closedAbsorbing: Http3Machine -> Bool
+#[stable(Http3Machine)]
+closedAbsorbing: H3ModelState -> Bool
 closedAbsorbing = (\s -> not s.closed-entered || h3-mphase-eq s.conn-phase H3MClosed)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(Http3Machine)]
-terminalAbsorbing: Http3Machine -> Bool
+#[stable(Http3Machine)]
+terminalAbsorbing: H3ModelState -> Bool
 terminalAbsorbing = (\s -> not (s.error-entered || s.closed-entered) || h3-mphase-eq s.conn-phase H3MError || h3-mphase-eq s.conn-phase H3MClosed)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(Http3Machine, from = (\s -> req-is-active s.r1), to = (\s -> h3-req-eq s.r1 H3RDone || h3-mphase-eq s.conn-phase H3MError || h3-mphase-eq s.conn-phase H3MClosed))]
-req1CompletesOrTerminates: Http3Machine -> Bool
+#[liveness(Http3Machine, to = (\s -> h3-req-eq s.r1 H3RDone || h3-mphase-eq s.conn-phase H3MError || h3-mphase-eq s.conn-phase H3MClosed), fair = [h3-step-close], fair_each = [h3-step-send-response])]
+req1CompletesOrTerminates: H3ModelState -> Bool
 req1CompletesOrTerminates = (\s -> req-is-active s.r1)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(Http3Machine, from = (\s -> req-is-active s.r2), to = (\s -> h3-req-eq s.r2 H3RDone || h3-mphase-eq s.conn-phase H3MError || h3-mphase-eq s.conn-phase H3MClosed))]
-req2CompletesOrTerminates: Http3Machine -> Bool
+#[liveness(Http3Machine, to = (\s -> h3-req-eq s.r2 H3RDone || h3-mphase-eq s.conn-phase H3MError || h3-mphase-eq s.conn-phase H3MClosed), fair = [h3-step-close], fair_each = [h3-step-send-response])]
+req2CompletesOrTerminates: H3ModelState -> Bool
 req2CompletesOrTerminates = (\s -> req-is-active s.r2)

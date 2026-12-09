@@ -198,7 +198,7 @@ expvar-new-func f = VarFunc f
 
 -- | Create a new empty metric map in region r.
 expvar-new-map: forall (r: Region). [Mut r] ExpvarMap r
-expvar-new-map u =
+expvar-new-map =
   let c = slots-new 1 in
   let written = slots-write c 0 ExpvarEntriesNil in
   MkExpvarMap c
@@ -338,7 +338,7 @@ data ExpvarRegistry (r: Region)
 
 -- | Create a fresh empty metric registry in region r.
 expvar-registry-new: forall (r: Region). [Mut r] ExpvarRegistry r
-expvar-registry-new u =
+expvar-registry-new =
   let cell = var-new (Nil: List (String, ExpvarVar r)) in
   MkExpvarRegistry cell
 
@@ -409,7 +409,7 @@ expvar-publish-string reg name =
 -- | Create an empty metric map and publish it under name.
 expvar-publish-map: forall (r: Region). ExpvarRegistry r -> String -> [Mut r] Result ExpvarError (ExpvarMap r)
 expvar-publish-map reg name =
-  let v = expvar-new-map () in
+  let v = expvar-new-map in
   case expvar-publish reg name (VarMap v) of
     Err e -> Err e
     Ok _ -> Ok v

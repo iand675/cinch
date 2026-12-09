@@ -30,7 +30,7 @@ tqueue-new: forall a. STM (TQueue a)
 tqueue-new = stm-bind (tvar-new Nil) (\front -> stm-map (\back -> MkTQueue front back) (tvar-new Nil))
 
 tqueue-new-io: forall a. [STM] TQueue a
-tqueue-new-io u = MkTQueue (tvar-new-io Nil) (tvar-new-io Nil)
+tqueue-new-io = MkTQueue (tvar-new-io Nil) (tvar-new-io Nil)
 
 -- Append `x`. Never waits.
 tqueue-write: forall a. TQueue a -> a -> STM Unit

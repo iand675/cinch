@@ -1,7 +1,7 @@
 // Lexical, source-ordered pattern fallthroughs. These are decision-graph
 // continuations, not runtime closures or a cache across checker contexts.
 
-#[derive(Clone)]
+#[derive(crate::StackClone)]
 enum RowBody<'a> {
     Source(std::borrow::Cow<'a, ast::Term>),
     Fallthrough {
@@ -26,7 +26,7 @@ enum RowBody<'a> {
     },
 }
 
-#[derive(Clone)]
+#[derive(crate::StackClone)]
 enum MatrixFallbackFact {
     Column { column: ECore, key: BranchKey, span: ast::Span },
     Guard { facts: Vec<Fact>, end: usize, span: ast::Span },
@@ -65,6 +65,7 @@ impl Checker {
                 _ => false,
             }
         }
+        #[crate::grows_stack]
         fn owned_argument(ty: &Ty, uni: &Unifier, owned: &[std::ops::Range<usize>]) -> bool {
             match ty {
                 Ty::Meta(id) => uni.type_meta_is_owned(*id, owned),
@@ -72,6 +73,7 @@ impl Checker {
                 _ => closed(ty),
             }
         }
+        #[crate::grows_stack]
         fn selected_closed(selected: &DictExpr, uni: &ResolverUni<'_>) -> bool {
             match selected {
                 DictExpr::Instance(_, dictionaries, types) => types.iter().all(|ty| closed(&uni.zonk(ty)))
@@ -149,6 +151,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn compile_rows<'a>(
         &mut self, mut rows: Vec<Row<'a>>, cols: Vec<ECore>, types: Vec<Ty>,
         expected: &Ty, span: ast::Span, uncovered: &CoveragePath<'_>,
@@ -245,6 +248,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn compile_matrix_fallback(
         &mut self, frame: &std::rc::Rc<RefCell<MatrixFallback<'_>>>,
         facts: &[MatrixFallbackFact], effects_dirty: bool,
@@ -311,6 +315,7 @@ impl Checker {
     // after the observation scope has closed. Ordinary dictionary holes whose
     // scope is confined to outer or fallback-local binders (with no evidence
     // index) resolve identically from every branch and can share one Join.
+    #[crate::grows_stack]
     fn matrix_body_is_settled(&self, body: &ECore, outer: &HashSet<LocalId>, usage_boundary: usize) -> bool {
         match body {
             ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_)
@@ -362,6 +367,7 @@ impl Checker {
 
 // Unknown calls in guards can observe or mutate state even when their result
 // supplies no proposition. Never carry a clean continuation across one.
+#[crate::grows_stack]
 fn matrix_guard_may_observe_write(body: &ECore) -> bool {
     match body {
         ECore::Var(_) | ECore::Bool(_) | ECore::Unit | ECore::Int(_) | ECore::Wide(_)

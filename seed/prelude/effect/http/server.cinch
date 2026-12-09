@@ -300,7 +300,7 @@ http-serve-accept cfg accept-fn hdl = accept-loop cfg accept-fn hdl 0
 
 -- | Tail-recursive accept loop counting total served requests.
 accept-loop: forall r. HttpServerConfig -> ( [IO r] Result NetError (Option Socket)) -> HttpHandler r -> Nat -> [IO r] Result HttpServerError Nat
-accept-loop cfg accept-fn hdl total = case accept-fn () of
+accept-loop cfg accept-fn hdl total = case accept-fn of
   Err ne -> Err (ServerNetError ne)
   Ok None -> Ok total
   Ok (Some sock) ->
@@ -624,7 +624,7 @@ has-scheme-prefix s =
 client-now: forall r. HttpClient -> [IO r] Int
 client-now client = case client of
   HttpClient _ _ _ (Some ts) _ -> ts
-  HttpClient _ _ _ None _ -> case checked-nat-from-i64 (wrapping-u64-to-i64 (div-u64 (clock-wall-ns ()) 1000000000)) of Some n -> nat-to-int n; None -> 0
+  HttpClient _ _ _ None _ -> case checked-nat-from-i64 (wrapping-u64-to-i64 (div-u64 (clock-wall-ns) 1000000000)) of Some n -> nat-to-int n; None -> 0
 
 -- | Format a list of cookies into a Cookie request header value.
 format-cookie-header: List Cookie -> String

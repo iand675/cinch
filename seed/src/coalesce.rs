@@ -123,6 +123,7 @@ struct Run {
 }
 
 /// Rewrite `e`'s runs.
+#[crate::grows_stack]
 fn run(e: &Core) -> Core {
     let Run { steps, tail } = split(e);
     rebuild(&steps, tail)
@@ -135,6 +136,7 @@ fn has_bubble(e: &Core) -> bool {
     crate::core::child_slots_imm(e).into_iter().any(has_bubble)
 }
 
+#[crate::grows_stack]
 fn split(e: &Core) -> Run {
     let mut steps = Vec::new();
     let mut cur = e;
@@ -158,6 +160,7 @@ fn split(e: &Core) -> Run {
 }
 
 /// The node that ends a run, with every run nested inside it rewritten.
+#[crate::grows_stack]
 fn nested(e: &Core) -> Core {
     match e {
         Core::Let(x, c, v, b) => Core::Let(*x, *c, Box::new(run(v)), Box::new(run(b))),
@@ -197,6 +200,7 @@ fn nested(e: &Core) -> Core {
 
 /// Rewrite the runs inside a node that is not itself a run spine: every
 /// subexpression is a value of its own, so each is a run.
+#[crate::grows_stack]
 fn rewrite_children(e: &Core) -> Core {
     let mut out = e.clone();
     for slot in crate::core::child_slots(&mut out) {
@@ -353,6 +357,7 @@ pub fn count_operations(program: &Program) -> (usize, usize) {
     (dups, drops)
 }
 
+#[crate::grows_stack]
 fn walk(e: &Core, dups: &mut usize, drops: &mut usize) {
     match e {
         Core::Dup(_, _, b) => {
@@ -393,6 +398,7 @@ mod tests {
     }
 
     /// The order of a run's count operations, as `(dup|drop, local)`.
+    #[crate::grows_stack]
     fn order(e: &Core, out: &mut Vec<(char, usize)>) {
         match e {
             Core::Dup(x, _, b) => {

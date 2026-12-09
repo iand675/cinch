@@ -176,6 +176,7 @@ pub struct FactRef {
 }
 
 impl Ord for FactRef {
+    #[crate::grows_stack]
     fn cmp(&self, other: &Self) -> Ordering {
         self.table
             .cmp(&other.table)
@@ -192,6 +193,7 @@ impl PartialOrd for FactRef {
 }
 
 impl std::hash::Hash for FactRef {
+    #[crate::grows_stack]
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.table.hash(state);
         self.row_id.hash(state);
@@ -338,6 +340,7 @@ pub struct FlatTable {
 }
 
 impl FlatTable {
+    #[crate::grows_stack]
     pub fn new(table_id: TableId, arity: usize) -> Self {
         FlatTable {
             table_id,
@@ -511,6 +514,7 @@ pub struct IntrusiveHashIndex {
 }
 
 impl IntrusiveHashIndex {
+    #[crate::grows_stack]
     pub fn new(cols: Vec<usize>) -> Self {
         IntrusiveHashIndex {
             cols,
@@ -635,6 +639,7 @@ pub struct LatticeStore {
 }
 
 impl LatticeStore {
+    #[crate::grows_stack]
     pub fn new(table_id: TableId, key_arity: usize, spec: LatticeSpec) -> Self {
         let payload = match &spec.kind {
             LatticeKind::BoolOr => LatticePayload::BoolOr(Vec::new()),
@@ -897,6 +902,7 @@ impl NaryTrie {
         }
 
         // Build each level in DFS order over sorted unique tuples.
+        #[crate::grows_stack]
         fn build_level(
             tuples: &[(Vec<u32>, u32)],
             depth: usize,
@@ -1090,6 +1096,7 @@ fn eval_wcoj_resolved(
     let mut assigned = vec![0u32; join_vars.len()];
     let mut active_nodes = vec![0usize; preps.len()];
 
+    #[crate::grows_stack]
     fn dfs(
         depth: usize,
         join_vars: &[VarId],
@@ -1461,6 +1468,7 @@ impl<'a> BytecodeBuilder<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn compile_filter(
         &mut self,
         pred: &MetaExpr,
@@ -1575,6 +1583,7 @@ impl<'a> BytecodeBuilder<'a> {
         Some(loop_frames)
     }
 
+    #[crate::grows_stack]
     fn compile_producer_rec(
         &mut self,
         plan: &RelPlan,
@@ -2072,6 +2081,7 @@ pub struct MetaEngine<'a> {
 }
 
 impl<'a> MetaEngine<'a> {
+    #[crate::grows_stack]
     pub fn new(registry: &'a TableRegistry, limits: MetaLimits) -> Self {
         let mut engine = MetaEngine {
             registry,
@@ -2527,6 +2537,7 @@ impl<'a> MetaEngine<'a> {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn materialize_subplan_now(
         &mut self,
         mat_id: u32,
@@ -3138,6 +3149,7 @@ impl<'a> MetaEngine<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn eval_subquery_rows(
         &mut self,
         plan: &RelPlan,
@@ -3148,6 +3160,7 @@ impl<'a> MetaEngine<'a> {
         self.eval_subquery_rows_with_env_out(plan, deltas, delta_tid, evaluator, None, None)
     }
 
+    #[crate::grows_stack]
     fn eval_subquery_rows_with_env(
         &mut self,
         plan: &RelPlan,
@@ -3287,6 +3300,7 @@ impl<'a> MetaEngine<'a> {
             .collect()
     }
 
+    #[crate::grows_stack]
     fn eval_subquery_rows_with_env_out(
         &mut self,
         plan: &RelPlan,
@@ -4383,6 +4397,7 @@ impl<'a> MetaEngine<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn eval_expr(
         &mut self,
         expr: &MetaExpr,
@@ -4955,6 +4970,7 @@ impl<'a> MetaEngine<'a> {
     }
 }
 
+#[crate::grows_stack]
 fn find_nested_conflict(v: &MetaValue) -> Option<(MetaValue, MetaValue)> {
     match v {
         MetaValue::Conflict(l, r) => Some(((**l).clone(), (**r).clone())),
@@ -4969,6 +4985,7 @@ fn find_nested_conflict(v: &MetaValue) -> Option<(MetaValue, MetaValue)> {
     }
 }
 
+#[crate::grows_stack]
 fn probe_ids_for_col(
     interner: &TwoTierInterner,
     kv: &MetaValue,
@@ -5071,6 +5088,7 @@ fn eval_meta_diag_target(v: &MetaValue) -> MetaValue {
     MetaValue::Unit
 }
 
+#[crate::grows_stack]
 fn unwrap_target_str(v: &MetaValue) -> Option<String> {
     match v {
         MetaValue::Unit | MetaValue::Bottom => None,
@@ -5192,6 +5210,7 @@ fn eval_check_expr_text(expr_text: &str, col_env: &HashMap<String, MetaValue>) -
         };
         Some(eval_binop(bop, lhs, rhs))
     }
+    #[crate::grows_stack]
     fn eval_term(t: &crate::ast::Term, col_env: &HashMap<String, MetaValue>) -> Option<MetaValue> {
         use crate::ast::Term;
         match t {
@@ -5317,6 +5336,7 @@ fn sym_slash_dot_eq(a: &str, b: &str) -> bool {
     false
 }
 
+#[crate::grows_stack]
 fn rel_meta_eq(l: &MetaValue, r: &MetaValue) -> bool {
     if l.meta_eq(r) {
         return true;
@@ -5400,6 +5420,7 @@ fn eval_binop(op: MetaBinOp, l: MetaValue, r: MetaValue) -> MetaValue {
     }
 }
 
+#[crate::grows_stack]
 fn match_meta_pat(pat: &MetaPat, val: &MetaValue, env: &mut HashMap<VarId, BindVal>) -> bool {
     match pat {
         MetaPat::Wild => true,
@@ -5564,6 +5585,7 @@ fn collect_scanned_tables_with_mats(
 ) -> Vec<TableId> {
     let mut out = Vec::new();
     let mut visited_mats: HashSet<u32> = HashSet::new();
+    #[crate::grows_stack]
     fn rec(
         p: &RelPlan,
         mats: &HashMap<u32, RelPlan>,
@@ -5634,6 +5656,7 @@ fn can_run_parallel_plan(plan: &RelPlan) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn is_parallel_safe_query(plan: &RelPlan) -> bool {
     match plan {
         RelPlan::Scan { filters, .. } => filters.iter().all(is_parallel_safe_expr),
@@ -5657,6 +5680,7 @@ fn is_parallel_safe_query(plan: &RelPlan) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn is_parallel_safe_expr(expr: &MetaExpr) -> bool {
     match expr {
         MetaExpr::CallFn { fn_name, args } => {
@@ -5690,6 +5714,7 @@ fn is_parallel_safe_expr(expr: &MetaExpr) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn plan_reads_table(plan: &RelPlan, tid: TableId) -> bool {
     match plan {
         RelPlan::Scan { table, .. } | RelPlan::LatticeProbe { table, .. } => *table == tid,
@@ -5804,6 +5829,7 @@ impl<'a> ReadOnlyEvalCtx<'a> {
         self.eval_query_ro_with(plan, self.delta_tid, self.delta_slice)
     }
 
+    #[crate::grows_stack]
     fn eval_query_ro_with(
         &self,
         plan: &RelPlan,
@@ -6214,6 +6240,7 @@ impl<'a> ReadOnlyEvalCtx<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn eval_expr_ro(&self, expr: &MetaExpr, env: &HashMap<VarId, BindVal>) -> Result<MetaValue, EvalError> {
         match expr {
             MetaExpr::Var(v) => Ok(match env.get(v) {

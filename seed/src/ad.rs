@@ -33,7 +33,7 @@ use crate::{Error, Result};
 // Differentiable type structure (inferred over specialized Core IR)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq, Hash)]
 pub enum AdType {
     /// Non-differentiable value (Int, Nat, Bool, Unit, I32, U8, ShapeWitness, etc.).
     NonDiff,
@@ -61,6 +61,7 @@ pub enum AdType {
 }
 
 impl AdType {
+    #[crate::grows_stack]
     pub fn is_active(&self) -> bool {
         match self {
             AdType::NonDiff => false,
@@ -86,6 +87,7 @@ impl AdType {
         }
     }
 
+    #[crate::grows_stack]
     fn merge(&self, other: &AdType) -> AdType {
         match (self, other) {
             (AdType::NonDiff, x) | (x, AdType::NonDiff) => x.clone(),
@@ -408,6 +410,7 @@ fn program_has_ad(program: &Program) -> bool {
         .any(|f| !ad_stubs.contains(&f.id) && expr_contains_ad(&f.body, &ad_stubs))
 }
 
+#[crate::grows_stack]
 fn expr_contains_ad(e: &Core, ad_stubs: &HashSet<GlobalId>) -> bool {
     match e {
         Core::Prim(PrimOp::Ad { .. }) => true,
@@ -500,6 +503,7 @@ fn inline_ad_wrappers(program: &mut Program) -> bool {
     changed
 }
 
+#[crate::grows_stack]
 fn expr_calls_global(e: &Core, target: &GlobalId) -> bool {
     match e {
         Core::Global(g, _) => g == target,
@@ -532,6 +536,7 @@ fn expr_calls_global(e: &Core, target: &GlobalId) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn inline_calls_in_expr(
     e: &Core,
     wrappers: &HashMap<GlobalId, FnDef>,
@@ -651,6 +656,7 @@ struct AdContext {
 }
 
 impl AdContext {
+    #[crate::grows_stack]
     fn new(program: &Program) -> Self {
         let mut fns = HashMap::new();
         let mut fn_order = Vec::new();
@@ -853,6 +859,7 @@ impl AdContext {
     }
 
     /// Build a zero tangent / cotangent matching the shape of `primal`.
+    #[crate::grows_stack]
     fn zero_like(&mut self, primal: Core, ty: &AdType, next_local: &mut usize) -> Core {
         match ty {
             AdType::NonDiff => primal,
@@ -947,6 +954,7 @@ impl AdContext {
     }
 
     /// Add two cotangents of the same `AdType`.
+    #[crate::grows_stack]
     fn add_cotangents(&mut self, a: Core, b: Core, ty: &AdType, next_local: &mut usize) -> Core {
         match ty {
             AdType::NonDiff | AdType::Closure => a,
@@ -1106,6 +1114,7 @@ impl AdContext {
         }
     }
 
+    #[crate::grows_stack]
     fn resolve_target_fn(&self, func: &Core) -> Option<(GlobalId, Vec<Core>)> {
         match func {
             Core::Global(g, _) => Some((g.clone(), Vec::new())),
@@ -1130,6 +1139,7 @@ impl AdContext {
         self.lower_ad_calls_rec(expr, local_classes, &mut let_bindings, next_local, changed)
     }
 
+    #[crate::grows_stack]
     fn lower_ad_calls_rec(
         &mut self,
         expr: &Core,
@@ -1391,6 +1401,7 @@ impl AdContext {
     // AdType Inference over Specialized Core IR
     // -----------------------------------------------------------------------
 
+    #[crate::grows_stack]
     fn infer_expr_ad_hint(
         &self,
         e: &Core,
@@ -1519,6 +1530,7 @@ impl AdContext {
         (params, ret_ty)
     }
 
+    #[crate::grows_stack]
     fn infer_expr_types(
         &self,
         expr: &Core,
@@ -1799,6 +1811,7 @@ impl AdContext {
         }
     }
 
+    #[crate::grows_stack]
     fn infer_array_compute_types(
         &self,
         op: ArrayComputeOp,
@@ -1846,6 +1859,7 @@ impl AdContext {
     // FORWARD-MODE AD: Jacobian-Vector Product (JVP)
     // -----------------------------------------------------------------------
 
+    #[crate::grows_stack]
     fn gen_jvp_fn(
         &mut self,
         fn_id: &GlobalId,
@@ -1986,6 +2000,7 @@ impl AdContext {
 
     /// Transform `expr` in forward mode, appending any single-evaluation bindings
     /// into `binds` and returning `(primal_core, tangent_core)`.
+    #[crate::grows_stack]
     fn jvp_expr(
         &mut self,
         expr: &Core,
@@ -2352,6 +2367,7 @@ impl AdContext {
         }
     }
 
+    #[crate::grows_stack]
     fn jvp_app(
         &mut self,
         head: &Core,
@@ -2505,6 +2521,7 @@ impl AdContext {
         Ok((lp, z))
     }
 
+    #[crate::grows_stack]
     fn jvp_scalar_op(
         &mut self,
         op: ScalarFloatOp,
@@ -2645,6 +2662,7 @@ impl AdContext {
         }
     }
 
+    #[crate::grows_stack]
     fn jvp_array_compute(
         &mut self,
         op: ArrayComputeOp,
@@ -3053,6 +3071,7 @@ impl AdContext {
         }
     }
 
+    #[crate::grows_stack]
     fn expr_ad_type_quick(&self, e: &Core, env: &JvpEnv) -> AdType {
         match e {
             Core::Var(l) => env.local_tys.get(l).cloned().unwrap_or(AdType::NonDiff),
@@ -3133,6 +3152,7 @@ impl AdContext {
     /// - `Unit` if `f` has 0 active parameters
     /// - `d_p` if `f` has 1 active parameter
     /// - `(d_p0, d_p1, ...)` tuple if `f` has `k >= 2` active parameters.
+    #[crate::grows_stack]
     fn gen_vjp_fn(
         &mut self,
         fn_id: &GlobalId,
@@ -3326,6 +3346,7 @@ impl AdContext {
     /// `direct_dy` is `Some(dy_local)`, directly calling the pullback function via
     /// `Core::Global` and returning `(primal_res, dx)`.
     #[allow(clippy::too_many_arguments)]
+    #[crate::grows_stack]
     fn vjp_block(
         &mut self,
         expr: &Core,
@@ -3465,6 +3486,7 @@ impl AdContext {
         Ok(body)
     }
 
+    #[crate::grows_stack]
     fn anf_flatten(
         &self,
         expr: &Core,
@@ -3547,6 +3569,7 @@ impl AdContext {
         }
     }
 
+    #[crate::grows_stack]
     fn anf_flatten_rhs(
         &self,
         expr: &Core,
@@ -3569,6 +3592,7 @@ impl AdContext {
         }
     }
 
+    #[crate::grows_stack]
     fn anf_flatten_arg(
         &self,
         arg: &Core,
@@ -3601,6 +3625,7 @@ impl AdContext {
         }
     }
 
+    #[crate::grows_stack]
     fn infer_expr_class(
         &self,
         e: &Core,
@@ -3642,6 +3667,7 @@ impl AdContext {
         }
     }
 
+    #[crate::grows_stack]
     fn infer_single_expr_ty(&self, e: &Core, local_tys: &HashMap<LocalId, AdType>) -> AdType {
         match e {
             Core::Var(l) => local_tys.get(l).cloned().unwrap_or(AdType::NonDiff),
@@ -3754,6 +3780,7 @@ impl AdContext {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[crate::grows_stack]
     fn vjp_emit_step(
         &mut self,
         out_var: LocalId,
@@ -4373,6 +4400,7 @@ impl AdContext {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[crate::grows_stack]
     fn vjp_emit_app(
         &mut self,
         out_var: LocalId,
@@ -4523,6 +4551,7 @@ impl AdContext {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[crate::grows_stack]
     fn vjp_emit_array_compute(
         &mut self,
         out_var: LocalId,
@@ -5456,6 +5485,7 @@ fn max_local_in_fn(f: &FnDef) -> usize {
     m
 }
 
+#[crate::grows_stack]
 fn max_local_in_expr(e: &Core, out: &mut usize) {
     match e {
         Core::Var(l) => *out = (*out).max(l.0),
@@ -5538,6 +5568,7 @@ fn max_local_in_expr(e: &Core, out: &mut usize) {
 
 fn max_join_in_expr(e: &Core) -> usize {
     let mut m = 0usize;
+    #[crate::grows_stack]
     fn walk(e: &Core, m: &mut usize) {
         match e {
             Core::Join { id, body, rest, .. } => {
@@ -5579,6 +5610,7 @@ fn max_join_in_expr(e: &Core) -> usize {
     m
 }
 
+#[crate::grows_stack]
 fn collect_let_classes(e: &Core, out: &mut HashMap<LocalId, Class>) {
     match e {
         Core::Let(x, c, r, b) => {
@@ -5625,6 +5657,7 @@ fn collect_let_classes(e: &Core, out: &mut HashMap<LocalId, Class>) {
     }
 }
 
+#[crate::grows_stack]
 fn collect_callees(e: &Core, out: &mut Vec<GlobalId>) {
     match e {
         Core::Global(g, _) => out.push(g.clone()),
@@ -5673,6 +5706,7 @@ fn collect_callees(e: &Core, out: &mut Vec<GlobalId>) {
     }
 }
 
+#[crate::grows_stack]
 fn collect_all_vars(e: &Core, add: &mut impl FnMut(LocalId)) {
     match e {
         Core::Var(l) => add(*l),
@@ -5691,6 +5725,7 @@ fn collect_all_vars(e: &Core, add: &mut impl FnMut(LocalId)) {
     }
 }
 
+#[crate::grows_stack]
 fn collect_free_locals(e: &Core, bound: &HashSet<LocalId>, out: &mut Vec<LocalId>) {
     match e {
         Core::Var(l) => {
@@ -5768,6 +5803,7 @@ fn collect_free_locals(e: &Core, bound: &HashSet<LocalId>, out: &mut Vec<LocalId
     }
 }
 
+#[crate::grows_stack]
 fn remap_locals(e: &Core, map: &HashMap<LocalId, LocalId>) -> Core {
     match e {
         Core::Var(l) => Core::Var(map.get(l).copied().unwrap_or(*l)),
@@ -5846,6 +5882,7 @@ fn remap_locals(e: &Core, map: &HashMap<LocalId, LocalId>) -> Core {
     }
 }
 
+#[crate::grows_stack]
 fn subst_local_in_expr(e: &Core, target: LocalId, by: &Core) -> Core {
     match e {
         Core::Var(l) if *l == target => by.clone(),
@@ -5914,6 +5951,7 @@ fn subst_local_in_expr(e: &Core, target: LocalId, by: &Core) -> Core {
 fn freshen_expr(e: &Core, next_local: &mut usize, next_join: &mut usize) -> Core {
     let mut lmap = HashMap::new();
     let mut jmap = HashMap::new();
+    #[crate::grows_stack]
     fn go(
         e: &Core,
         lmap: &mut HashMap<LocalId, LocalId>,
@@ -6016,6 +6054,7 @@ fn freshen_expr(e: &Core, next_local: &mut usize, next_join: &mut usize) -> Core
     go(e, &mut lmap, &mut jmap, next_local, next_join)
 }
 
+#[crate::grows_stack]
 fn replace_jump_with_call(
     e: &Core,
     target_join: JoinId,
@@ -6111,6 +6150,7 @@ fn freshen_with_seed(
 ) -> Core {
     let mut lmap = seed.clone();
     let mut jmap = HashMap::new();
+    #[crate::grows_stack]
     fn go(
         e: &Core,
         lmap: &mut HashMap<LocalId, LocalId>,
@@ -6232,6 +6272,7 @@ fn beta_reduce_program(program: &mut Program) -> bool {
     changed
 }
 
+#[crate::grows_stack]
 fn beta_reduce_expr(
     e: &Core,
     known_lams: &mut HashMap<LocalId, (GlobalId, Vec<Core>)>,
@@ -6411,6 +6452,7 @@ fn resolve_known_fn_expr(e: &Core, bindings: &HashMap<LocalId, Core>) -> Option<
 }
 
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn specialize_ad_lams_in_expr(
     e: &Core,
     fn_map: &HashMap<GlobalId, FnDef>,
@@ -6623,6 +6665,7 @@ fn specialize_ho_array_helpers(program: &mut Program) -> bool {
     changed
 }
 
+#[crate::grows_stack]
 fn expr_calls_any(e: &Core, targets: &HashSet<GlobalId>) -> bool {
     match e {
         Core::Global(g, _) => targets.contains(g),
@@ -6653,6 +6696,7 @@ fn expr_calls_any(e: &Core, targets: &HashSet<GlobalId>) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn specialize_ho_calls_in_expr(
     e: &Core,
     fn_map: &HashMap<GlobalId, FnDef>,

@@ -222,6 +222,7 @@ pub(crate) enum CorePrefixDependency {
     ByteObject(VerifiedByteObjectCorePrefix),
 }
 impl CorePrefixDependency {
+    #[crate::grows_stack]
     fn matches(&self, definition: &FnDef, abi: &CorePrefixAbi, semantics: CoreMemorySemantics) -> bool {
         match self {
             Self::Physical(cert) => semantics == CoreMemorySemantics::PhysicalSpan && cert.matches(definition, abi),
@@ -519,6 +520,7 @@ pub struct CorePrefixPlan { inner: CoreProofPlan }
 impl CorePrefixPlan {
     pub fn binding(&self) -> &str { &self.inner.binding }
     pub fn obligations(&self) -> &[Obligation] { &self.inner.obligations }
+    #[crate::grows_stack]
     pub(crate) fn certify(&self, evidence: &[Evidence]) -> Result<VerifiedCorePrefix> {
         Ok(VerifiedCorePrefix { inner: self.inner.certify(evidence)? })
     }
@@ -527,6 +529,7 @@ pub struct RawCorePrefixPlan { inner: CoreProofPlan }
 impl RawCorePrefixPlan {
     pub fn binding(&self) -> &str { &self.inner.binding }
     pub fn obligations(&self) -> &[Obligation] { &self.inner.obligations }
+    #[crate::grows_stack]
     pub(crate) fn certify(&self, evidence: &[Evidence]) -> Result<VerifiedRawCorePrefix> {
         Ok(VerifiedRawCorePrefix { inner: self.inner.certify(evidence)? })
     }
@@ -538,6 +541,7 @@ pub(crate) struct ByteObjectCorePrefixPlan {
 }
 impl ByteObjectCorePrefixPlan {
     pub(crate) fn obligations(&self) -> &[Obligation] { &self.inner.obligations }
+    #[crate::grows_stack]
     pub(crate) fn certify(&self, evidence: &[Evidence]) -> Result<VerifiedByteObjectCorePrefix> {
         Ok(VerifiedByteObjectCorePrefix { inner: self.inner.certify(evidence)?, scope: self.scope.clone() })
     }
@@ -564,6 +568,7 @@ impl VerifiedByteObjectCorePrefix {
         application.required_arguments = g.and(application.required_arguments, required);
         Ok(application)
     }
+    #[crate::grows_stack]
     pub(crate) fn remap(&self, nodes: &[NodeId]) -> Self {
         Self { inner: self.inner.clone(), scope: self.scope.remap(nodes) }
     }

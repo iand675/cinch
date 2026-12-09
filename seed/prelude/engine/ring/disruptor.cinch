@@ -202,7 +202,7 @@ disruptor-new cap mode =
       let _7 = raw-store-i64 (wrapping-add-i64 base off-meta-cap) cap-i in
       let _8 = raw-store-i64 (wrapping-add-i64 base off-meta-slots) slots-off in
       let _9 = init-avail-loop (wrapping-add-i64 base off-avail-array) 0 cap-i in
-      let _f = atomic-fence-release () in
+      let _f = atomic-fence-release in
       Some (Disruptor base mask-i cap-i slots-off mode-i total-bytes)
 
 -- | Reconstruct an unboxed `Disruptor` handle from an initialized DMA slab
@@ -229,7 +229,7 @@ pause-n: U64 -> [MVar] Unit
 pause-n n =
   if eq-u64 n 0 then ()
   else
-    let _ = cpu-pause () in
+    let _ = cpu-pause in
     pause-n (wrapping-sub-u64 n 1)
 
 -- | Execute one backoff step for `strat` (used by spin loops).
@@ -268,9 +268,10 @@ try-claim-mp-cas prod-addr cons-addr cap =
   if gt-i64 (wrapping-sub-i64 cur cons) cap then -1
   else if atomic-cas-acqrel-i64 prod-addr cur (wrapping-add-i64 cur 1) then cur
   else
-    let _ = cpu-pause () in
+    let _ = cpu-pause in
     try-claim-mp-cas prod-addr cons-addr cap
 
+#[diverges]
 wait-for-wrap-space: I64 -> I64 -> I64 -> WaitStrategy -> [MVar] Unit
 wait-for-wrap-space cons-addr seq cap strat =
   let cons = atomic-load-acquire-i64 cons-addr in
@@ -283,6 +284,7 @@ wait-for-wrap-space cons-addr seq cap strat =
 -- `atomic-fetch-add-acqrel-i64` (multi-producer) or relaxed increment
 -- (single-producer), then waits with `strat` until the gating consumer frees
 -- the slot (`seq - cons <= cap`). Zero heap allocation.
+#[diverges]
 disruptor-claim-seq-blocking: Disruptor -> WaitStrategy -> [MVar] I64
 disruptor-claim-seq-blocking d strat =
   let prod-addr = wrapping-add-i64 d.dis-base off-prod-cursor in
@@ -299,6 +301,7 @@ disruptor-try-claim d =
   else Some (ClaimToken seq (disruptor-slot-addr d seq) d.dis-base d.dis-mask d.dis-mode)
 
 -- | Blocking claim returning a `ClaimToken` via `atomic-fetch-add-acqrel-i64`.
+#[diverges]
 disruptor-claim-blocking: Disruptor -> WaitStrategy -> [MVar] ClaimToken
 disruptor-claim-blocking d strat =
   let seq = disruptor-claim-seq-blocking d strat in
@@ -338,7 +341,7 @@ disruptor-publish-seq d seq =
   let _a = atomic-store-release-i64 avail-addr seq in
   let _p = if eq-i64 d.dis-mode 0 then atomic-store-release-i64 (wrapping-add-i64 d.dis-base off-pub-cursor) seq else () in
   -- SeqCst Dekker wake protocol: fence after publish, then check parked flag
-  let _f = atomic-fence-seqcst () in
+  let _f = atomic-fence-seqcst in
   let parked = atomic-load-seqcst-i64 (wrapping-add-i64 d.dis-base off-parked-flag) in
   if ne-i64 parked 0 then
     atomic-store-seqcst-i64 (wrapping-add-i64 d.dis-base off-wake-flag) 1
@@ -429,6 +432,7 @@ barrier-ready-seq b target-seq =
   if lt-i64 upper target-seq then wrapping-sub-i64 target-seq 1
   else disruptor-highest-published d target-seq upper
 
+#[diverges]
 dekker-wait-wake: SequenceBarrier -> I64 -> [MVar] I64
 dekker-wait-wake b target-seq =
   let d = b.barrier-disruptor in
@@ -436,7 +440,7 @@ dekker-wait-wake b target-seq =
   let wake-addr = wrapping-add-i64 d.dis-base off-wake-flag in
   -- SeqCst Dekker phase 1: publish `consumer_parked = 1` + SeqCst fence
   let _p1 = atomic-store-seqcst-i64 parked-addr 1 in
-  let _f1 = atomic-fence-seqcst () in
+  let _f1 = atomic-fence-seqcst in
   -- SeqCst Dekker phase 2: re-check condition before parking
   let r1 = barrier-ready-seq b target-seq in
   if ge-i64 r1 target-seq then
@@ -447,6 +451,7 @@ dekker-wait-wake b target-seq =
     -- Spin/yield until producer sets `wake-flag` (guaranteed by Dekker)
     dekker-park-loop b target-seq parked-addr wake-addr
 
+#[diverges]
 dekker-park-loop: SequenceBarrier -> I64 -> I64 -> I64 -> [MVar] I64
 dekker-park-loop b target-seq parked-addr wake-addr =
   let woke = atomic-load-seqcst-i64 wake-addr in
@@ -460,18 +465,20 @@ dekker-park-loop b target-seq parked-addr wake-addr =
     let _u = atomic-store-seqcst-i64 parked-addr 0 in
     dekker-wait-wake b target-seq
   else
-    let _p = cpu-pause () in
+    let _p = cpu-pause in
     dekker-park-loop b target-seq parked-addr wake-addr
 
+#[diverges]
 adaptive-spin-then-park: SequenceBarrier -> I64 -> U64 -> [MVar] I64
 adaptive-spin-then-park b target-seq rem-spins =
   let r = barrier-ready-seq b target-seq in
   if ge-i64 r target-seq then r
   else if eq-u64 rem-spins 0 then dekker-wait-wake b target-seq
   else
-    let _ = cpu-pause () in
+    let _ = cpu-pause in
     adaptive-spin-then-park b target-seq (wrapping-sub-u64 rem-spins 1)
 
+#[diverges]
 spin-barrier-loop: SequenceBarrier -> WaitStrategy -> I64 -> [MVar] I64
 spin-barrier-loop b strat target-seq =
   let r = barrier-ready-seq b target-seq in
@@ -483,6 +490,7 @@ spin-barrier-loop b strat target-seq =
 -- | Wait according to `strat` until `target-seq` is both published in the
 -- Disruptor and cleared by all upstream gating cursors in `b`. Returns the
 -- highest contiguous available sequence `>= target-seq`.
+#[diverges]
 barrier-wait-for: SequenceBarrier -> WaitStrategy -> I64 -> [MVar] I64
 barrier-wait-for b strat target-seq = case strat of
   WaitAdaptivePark spins -> adaptive-spin-then-park b target-seq spins

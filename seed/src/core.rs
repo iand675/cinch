@@ -60,6 +60,7 @@ impl InternedStr {
         &SLABS
     }
 
+    #[crate::grows_stack]
     pub fn intern(s: &str) -> Self {
         struct Table {
             map: HashMap<&'static str, u32>,
@@ -137,6 +138,7 @@ impl Borrow<str> for InternedStr {
 
 impl Hash for InternedStr {
     #[inline]
+    #[crate::grows_stack]
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.as_str().hash(state);
     }
@@ -151,6 +153,7 @@ impl PartialOrd for InternedStr {
 
 impl Ord for InternedStr {
     #[inline]
+    #[crate::grows_stack]
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         if self.0 == other.0 {
             std::cmp::Ordering::Equal
@@ -167,6 +170,7 @@ impl fmt::Display for InternedStr {
 }
 
 impl fmt::Debug for InternedStr {
+    #[crate::grows_stack]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self.as_str(), f)
     }
@@ -247,6 +251,7 @@ pub struct GlobalId(pub InternedStr);
 
 impl GlobalId {
     #[inline]
+    #[crate::grows_stack]
     pub fn new(s: impl AsRef<str>) -> Self {
         Self(InternedStr::intern(s.as_ref()))
     }
@@ -304,14 +309,17 @@ impl<T> Default for CompactVec<T> {
 }
 
 impl<T> CompactVec<T> {
+    #[crate::grows_stack]
     pub fn new() -> Self {
         Self(None)
     }
 
+    #[crate::grows_stack]
     pub fn push(&mut self, value: T) {
         self.0.get_or_insert_with(|| Box::new(Vec::new())).push(value);
     }
 
+    #[crate::grows_stack]
     pub fn pop(&mut self) -> Option<T> {
         self.0.as_mut().and_then(|v| v.pop())
     }
@@ -350,6 +358,7 @@ impl<T> CompactVec<T> {
         self.0.map(|b| *b).unwrap_or_default()
     }
 
+    #[crate::grows_stack]
     pub fn shrink_to_fit(&mut self) {
         if let Some(v) = self.0.as_mut() {
             if v.is_empty() {
@@ -360,6 +369,7 @@ impl<T> CompactVec<T> {
         }
     }
 
+    #[crate::grows_stack]
     pub fn reserve(&mut self, additional: usize) {
         if additional > 0 {
             self.0.get_or_insert_with(|| Box::new(Vec::new())).reserve(additional);
@@ -400,6 +410,7 @@ impl<T> std::ops::DerefMut for CompactVec<T> {
 impl<T> IntoIterator for CompactVec<T> {
     type Item = T;
     type IntoIter = std::vec::IntoIter<T>;
+    #[crate::grows_stack]
     fn into_iter(self) -> Self::IntoIter {
         self.into_vec().into_iter()
     }
@@ -1854,14 +1865,14 @@ impl AdOp {
 
 /// Layout of a POD unboxed value type (`#[repr(value)]` record, `FixedArray n a`,
 /// or a POD scalar/pointer leaf used inside `withLocal` or field/element access).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq, Hash)]
 pub struct ValueLayout {
     pub size: u64,
     pub align: u64,
     pub kind: ValueLayoutKind,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq, Hash)]
 pub enum ValueLayoutKind {
     /// A POD scalar, `Bool`, `Unit`, or native `Ptr` leaf.
     Scalar { signed: bool, is_ptr: bool, is_float: bool },
@@ -1871,7 +1882,7 @@ pub enum ValueLayoutKind {
     Array { len: u64, stride: u64, elem: Box<ValueLayout> },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq, Hash)]
 pub struct ValueField {
     pub name: String,
     pub offset: u64,
@@ -2520,6 +2531,7 @@ impl PrimOp {
         (descriptor.parameters.iter().copied().map(convert).collect(), convert(descriptor.result))
     }
 
+    #[crate::grows_stack]
     pub fn symbol(self) -> String {
         if let Some(descriptor) = self.runtime_builtin_descriptor() { return descriptor.symbol.into(); }
 
@@ -2651,6 +2663,7 @@ impl PrimOp {
         }
     }
 
+    #[crate::grows_stack]
     pub fn arity(self) -> usize {
         use PrimOp::*;
         match self {
@@ -2717,6 +2730,7 @@ impl PrimOp {
 
     /// Does the operation return `Option t` (so its unit needs a `None`
     /// block and boxes `Some`)?
+    #[crate::grows_stack]
     pub fn returns_option(self) -> bool {
         use PrimOp::*;
         match self {
@@ -2745,6 +2759,7 @@ impl PrimOp {
 
     /// The argument types and result type of the primitive (the prelude
     /// `foreign import` declaration must match this exactly).
+    #[crate::grows_stack]
     pub fn sig(self) -> (Vec<Ty>, Ty) {
         use PrimOp::*;
         let prim = |s: Scalar| Ty::Prim(s);
@@ -3216,7 +3231,7 @@ impl<B> std::ops::DerefMut for CBranch<B> {
 }
 
 /// Boxed payload for [`Core::Release`] so `sizeof(Core)` stays at 40 bytes.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct CoreRelease {
     pub block: LocalId,
     pub moved: CompactVec<(LocalId, Class)>,
@@ -3236,6 +3251,7 @@ pub struct CAlt<B> {
 
 impl<B> CBranch<B> {
     /// An unweighted branch.
+    #[crate::grows_stack]
     pub fn new(body: B) -> Self {
         CBranch(Box::new(CBranchInner { weight: None, body: Box::new(body) }))
     }
@@ -3249,6 +3265,7 @@ impl<B> CBranch<B> {
 
 impl<B> CAlt<B> {
     /// An unweighted alternative.
+    #[crate::grows_stack]
     pub fn new(pat: CPat, body: B) -> Self {
         CAlt { pat, weight: None, body: Box::new(body) }
     }
@@ -3260,7 +3277,7 @@ impl<B> CAlt<B> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum Core {
     /// Raw `i64` word constant (machine scalar values and words).
     Int(i64),
@@ -3826,7 +3843,7 @@ pub struct SchemaColumn {
 /// during compilation. Compile-time-only types (`Code`, `Syntax`,
 /// `Declarations`, `Name`, `String`, `Secret`, capabilities) never reach
 /// target code.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum Value {
     /// Machine scalar and `Char` words.
     Word(i64),
@@ -4013,6 +4030,7 @@ pub mod big {
             Some(Big { neg, mag })
         }
 
+        #[crate::grows_stack]
         fn cmp_abs(a: &[u32], b: &[u32]) -> std::cmp::Ordering {
             use std::cmp::Ordering;
             if a.len() != b.len() {
@@ -4027,6 +4045,7 @@ pub mod big {
             Ordering::Equal
         }
 
+        #[crate::grows_stack]
         pub fn cmp(&self, other: &Big) -> std::cmp::Ordering {
             use std::cmp::Ordering;
             match (self.is_zero(), other.is_zero()) {
@@ -4310,6 +4329,7 @@ pub struct FnMeta {
 }
 
 impl Default for FnMeta {
+    #[crate::grows_stack]
     fn default() -> Self {
         // Units the checker does not annotate (builtins and synthesized
         // helpers) are pure unless their body says otherwise; the
@@ -4425,7 +4445,7 @@ pub struct FnContract {
 /// annotations specification section 4.3). `class` is the projected
 /// field's representation class: the projection hands out an owned
 /// reference to the field, so code generation counts it by this class.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub struct ProjField {
     pub slot: usize,
     pub access: Option<Box<FieldAccess>>,
@@ -4466,7 +4486,7 @@ impl ProjField {
 /// annotations specification section 4.3): the recorded offset and size
 /// from the interface ABI table, plus how the stored bytes convert to
 /// and from the value word.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub struct FieldAccess {
     /// Byte offset from the payload base (the recorded layout offset).
     pub offset: u64,
@@ -4480,7 +4500,7 @@ pub struct FieldAccess {
 }
 
 /// The stored shape of a boundary-layout field.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum FieldShape {
     /// A machine scalar stored in `size` bytes (including `Bool` and
     /// `Unit` at their recorded widths): `signed` selects sign
@@ -4601,7 +4621,7 @@ pub enum CanonStep {
 /// return area: how the adapter stores it on the way out and rebuilds
 /// the safe word on the way in. `offset` is relative to the value's
 /// base (the return-area base plus the case payload offset).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum CanonShape {
     /// A machine scalar stored in `size` bytes.
     Scalar { offset: u64, size: u64, signed: bool },
@@ -4806,6 +4826,7 @@ pub struct FnDef {
 }
 
 impl CPat {
+    #[crate::grows_stack]
     pub fn shrink_to_fit(&mut self) {
         if let CPat::Con { fields, classes, .. } = self {
             fields.shrink_to_fit();
@@ -4816,6 +4837,7 @@ impl CPat {
 
 impl Core {
     /// Recursively release spare capacity in all inner `Vec`/`String`/`CompactVec` buffers.
+    #[crate::grows_stack]
     pub fn shrink_to_fit(&mut self) {
         match self {
             Core::ConstBig { digits, .. } => digits.shrink_to_fit(),
@@ -4947,6 +4969,7 @@ impl FnDef {
     }
 
     /// Release spare heap capacity across the function's body and metadata vectors.
+    #[crate::grows_stack]
     pub fn shrink_to_fit(&mut self) {
         self.body.shrink_to_fit();
         self.params.shrink_to_fit();
@@ -5384,7 +5407,7 @@ pub struct RewriteRule {
 /// where its condition holds (platform proofs and SIMD specification
 /// section 3: a target rule applies only in a region where the required
 /// capability is valid).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum RequireCond {
     /// No `require` clause (or one that is statically true).
     Always,
@@ -5753,6 +5776,7 @@ pub(crate) fn tail_groups(program: &Program) -> Vec<(TailGroup, Option<usize>)> 
     let index: HashMap<_, _> = functions.iter().enumerate()
         .map(|(id, f)| (f.id.0.as_str(), id)).collect();
 
+    #[crate::grows_stack]
     fn collect_edges(e: &Core, index: &HashMap<&str, usize>, out: &mut Vec<usize>) {
         match e {
             Core::App(head, _) => {
@@ -5777,6 +5801,7 @@ pub(crate) fn tail_groups(program: &Program) -> Vec<(TailGroup, Option<usize>)> 
         out
     }).collect();
 
+    #[crate::grows_stack]
     fn visit_tail_calls(e: &Core, apply: &mut impl FnMut(&str, usize)) {
         match e {
             Core::Let(_, _, _, body) => visit_tail_calls(body, apply),
@@ -5890,6 +5915,7 @@ pub fn calls_to(
 /// an application), and every other subterm is scanned in non-tail
 /// position. A hoisted lambda's body is another unit's body, so only
 /// its captured environment is scanned here.
+#[crate::grows_stack]
 fn calls_walk(
     e: &Core,
     tail: bool,
@@ -6647,6 +6673,7 @@ pub(crate) struct WhenAtom {
 impl WhenAtom {
     /// One clause, read off its surface term: `<atom> <name>`, or
     /// `not (<atom>)` for the negation.
+    #[crate::grows_stack]
     pub(crate) fn lower(t: &crate::ast::Term) -> Result<WhenAtom> {
         let bad = |span: crate::ast::Span| Error::at(span, WHEN_VOCABULARY.to_string());
         let (head, args, span) = match t {
@@ -6718,6 +6745,7 @@ impl WhenAtom {
         Ok(WhenAtom { negated: false, kind })
     }
 
+    #[crate::grows_stack]
     pub(crate) fn render(&self) -> String {
         if self.negated {
             format!("not ({})", self.kind.render())
@@ -6726,6 +6754,7 @@ impl WhenAtom {
         }
     }
 
+    #[crate::grows_stack]
     pub(crate) fn holds(&self, target: &TargetProfile) -> bool {
         self.kind.holds(target) != self.negated
     }
@@ -6842,6 +6871,7 @@ impl WhenClauseReader<'_> {
         Ok(out)
     }
 
+    #[crate::grows_stack]
     fn read_conjunction(&mut self) -> Result<Vec<WhenAtom>> {
         let mut out = self.read_unary()?;
         while self.at_op("&&") {
@@ -6851,6 +6881,7 @@ impl WhenClauseReader<'_> {
         Ok(out)
     }
 
+    #[crate::grows_stack]
     fn read_unary(&mut self) -> Result<Vec<WhenAtom>> {
         if matches!(self.peek(), Some(crate::lexer::Tok::Bang)) {
             let _ = self.bump();
@@ -6952,6 +6983,7 @@ pub(crate) struct WhenCond {
 impl WhenCond {
     /// The condition a clause list spells. Repeated clauses are a
     /// conjunction, so one clause list is one condition.
+    #[crate::grows_stack]
     pub(crate) fn lower(clauses: &[crate::ast::Term]) -> Result<WhenCond> {
         let mut cond = WhenCond::default();
         for clause in clauses {
@@ -6960,6 +6992,7 @@ impl WhenCond {
         Ok(cond)
     }
 
+    #[crate::grows_stack]
     pub(crate) fn is_empty(&self) -> bool {
         self.atoms.is_empty()
     }
@@ -6985,6 +7018,7 @@ impl WhenCond {
     }
 
     /// Does every atom hold in the target profile?
+    #[crate::grows_stack]
     pub(crate) fn holds(&self, target: &TargetProfile) -> bool {
         self.atoms.iter().all(|a| a.holds(target))
     }
@@ -7103,6 +7137,7 @@ pub struct BuildProfiles {
 impl BuildProfiles {
     /// The build this compiler runs by default: host and target are the
     /// machine's own profile.
+    #[crate::grows_stack]
     pub fn native() -> Self {
         let host = TargetProfile::native();
         BuildProfiles { target: host.clone(), host }
@@ -7161,6 +7196,7 @@ pub fn condition_context(build: &BuildProfiles, context: BuildContext) -> &Targe
 
 /// Structural equality of core terms (pattern matching needs it for a
 /// repeated pattern variable).
+#[crate::grows_stack]
 fn core_eq(a: &Core, b: &Core) -> bool {
     match (a, b) {
         (Core::Int(x), Core::Int(y)) => x == y,
@@ -7254,6 +7290,7 @@ pub fn walk_locals(e: &Core, f: &mut impl FnMut(LocalId)) {
     walk_identities(e, f, &mut |_| {});
 }
 
+#[crate::grows_stack]
 fn walk_identities(e: &Core, f: &mut impl FnMut(LocalId), join: &mut impl FnMut(JoinId)) {
     match e {
         Core::Var(l) => f(*l),
@@ -7363,6 +7400,7 @@ fn walk_identities(e: &Core, f: &mut impl FnMut(LocalId), join: &mut impl FnMut(
 
 /// Per-path use counts of one local: `(min, max)` over the evaluation
 /// paths (a branch contributes the sum across its taken side only).
+#[crate::grows_stack]
 fn use_range(e: &Core, l: LocalId) -> (usize, usize) {
     let seq = |parts: &[(usize, usize)]| {
         (
@@ -7523,6 +7561,7 @@ fn renumber_core_projected(e: &Core, nparams: usize, actual_map: Option<&mut Has
     };
     // First assign, then rewrite (a body use may precede its binder's
     // textual position in the id order).
+    #[crate::grows_stack]
     fn assign(e: &Core, map: &mut HashMap<LocalId, LocalId>, next: &mut usize) {
         let mut note = |l: LocalId, map: &mut HashMap<LocalId, LocalId>, next: &mut usize| {
             map.entry(l).or_insert_with(|| {
@@ -7641,6 +7680,7 @@ fn renumber_core_projected(e: &Core, nparams: usize, actual_map: Option<&mut Has
     body
 }
 
+#[crate::grows_stack]
 pub(crate) fn rename_core_locals(e: &Core, map: &HashMap<LocalId, LocalId>) -> Core {
     let rw = |x: &Core| rename_core_locals(x, map);
     match e {
@@ -7803,6 +7843,7 @@ fn instantiate_projected(
         &substituted
     };
     let mut ren: HashMap<LocalId, LocalId> = HashMap::new();
+    #[crate::grows_stack]
     fn go(
         e: &Core,
         holes: &std::collections::HashSet<LocalId>,
@@ -8028,6 +8069,7 @@ fn instantiate_projected(
 /// structurally equal subterms. The pattern's classes are in the rule's
 /// own parameter space: a parameter class binds to the subterm's class
 /// (into `cb`), and a concrete one must be equal.
+#[crate::grows_stack]
 fn match_pat(
     pat: &Core,
     holes: &std::collections::HashSet<LocalId>,
@@ -8336,6 +8378,7 @@ fn fold_sym(op: SymOp, args: &[Core]) -> Option<Core> {
 /// primitives, with the defined fault behavior for out-of-domain results:
 /// a folded `checkedDiv` on zero folds to `None` and a division that
 /// faults is never silently dropped).
+#[crate::grows_stack]
 fn fold_prim(op: PrimOp, args: &[Core], ctors: &FoldCtors) -> Option<Core> {
     use self::big::Big;
     if let PrimOp::Sym(sop) = op {
@@ -8698,6 +8741,7 @@ fn prim_is_pure(op: PrimOp) -> bool {
 /// fusion barrier when it appears inside a callback.
 fn has_alloc(e: &Core) -> bool {
     let mut found = false;
+    #[crate::grows_stack]
     fn go(e: &Core, found: &mut bool) {
         if *found {
             return;
@@ -8778,6 +8822,7 @@ struct OptCx {
     fn_effects: HashMap<String, std::collections::BTreeSet<String>>,
 }
 
+#[crate::grows_stack]
 fn scan_calls(e: &Core, f: &mut impl FnMut(&GlobalId)) {
     match e {
         Core::Global(g, _) => f(g),
@@ -8858,6 +8903,7 @@ fn memo_count(e: &Core) -> usize {
     n
 }
 
+#[crate::grows_stack]
 fn scan_memo(e: &Core, n: &mut usize) {
     match e {
         Core::LazyAlloc | Core::LazyInit(_, _) | Core::BoxAlloc | Core::BoxInit(..)
@@ -8927,6 +8973,7 @@ fn scan_memo(e: &Core, n: &mut usize) {
 /// all-or-nothing rule (attribute annotations specification section 2.1).
 fn weights_ok(e: &Core) -> bool {
     let mut ok = true;
+    #[crate::grows_stack]
     fn go(e: &Core, ok: &mut bool) {
         match e {
             Core::Reuse { args, .. } => {
@@ -9006,6 +9053,7 @@ fn weights_ok(e: &Core) -> bool {
 /// Scope well-formedness of a residual body (every local bound).
 fn scope_ok(e: &Core, nparams: usize) -> bool {
     let mut bound: std::collections::HashSet<LocalId> = (0..nparams).map(LocalId).collect();
+    #[crate::grows_stack]
     fn go(e: &Core, bound: &mut std::collections::HashSet<LocalId>) -> bool {
         match e {
             Core::Var(l) => bound.contains(l),
@@ -9156,6 +9204,7 @@ fn build_purity(program: &Program) -> HashMap<String, bool> {
 
 fn body_impure(e: &Core) -> bool {
     let mut bad = false;
+    #[crate::grows_stack]
     fn go(e: &Core, bad: &mut bool) {
         if *bad {
             return;
@@ -9244,6 +9293,7 @@ struct DefTable<'a> {
 }
 
 impl<'a> DefTable<'a> {
+    #[crate::grows_stack]
     fn get(self, name: &str) -> Option<&'a FnDef> {
         self.index.get(name).and_then(|&i| self.fns.get(i))
     }
@@ -9252,6 +9302,7 @@ impl<'a> DefTable<'a> {
 /// A callback argument is usable in a fused or rewritten position when it
 /// is an honest pure function and allocates no memo cells (modules and
 /// compilation specification section 5; supercompilation section 3).
+#[crate::grows_stack]
 fn pure_value(
     v: &Core,
     cx: &OptCx,
@@ -9615,6 +9666,7 @@ impl<'a> Driver<'a> {
         self.dead_alts_in(e, &mut syn);
     }
 
+    #[crate::grows_stack]
     fn dead_alts_in(&mut self, e: &mut Core, syn: &mut HashMap<LocalId, LocalId>) {
         match e {
             Core::Let(l, _, v, _) => {
@@ -9666,6 +9718,7 @@ impl<'a> Driver<'a> {
         self.merge_cases_in(e, &mut syn);
     }
 
+    #[crate::grows_stack]
     fn merge_cases_in(&mut self, e: &mut Core, syn: &mut HashMap<LocalId, LocalId>) {
         if let Core::Let(l, _, v, _) = e {
             if let Core::Var(src) = &**v {
@@ -9688,6 +9741,7 @@ impl<'a> Driver<'a> {
     /// Decision-of-decision independence: a decision on a value produced
     /// by another decision is pushed inward; every duplicated decision
     /// keeps its original weights.
+    #[crate::grows_stack]
     fn push_cases(&mut self, e: &mut Core) {
         if let Core::Case { scrut, alts } = e {
             if let Core::If(c, t, fe) = &**scrut {
@@ -9734,6 +9788,7 @@ impl<'a> Driver<'a> {
         e
     }
 
+    #[crate::grows_stack]
     fn decompose_guard(
         cond: &Core,
         aliases: &HashMap<LocalId, Core>,
@@ -9841,6 +9896,7 @@ impl<'a> Driver<'a> {
     /// One driving pass over a term: rewrite rules and fusion see the
     /// pipeline as written (before its children are driven), then the
     /// children, then the local managed transformations.
+    #[crate::grows_stack]
     fn drive(&mut self, e: &mut Core) {
         if self.try_rules(e) {
             let mut kids = child_slots(e);
@@ -9991,6 +10047,7 @@ impl<'a> Driver<'a> {
         false
     }
 
+    #[crate::grows_stack]
     fn node(&mut self, e: &mut Core) {
         // Constant folding of total primitives on known arguments.
         if let Core::App(h, args) = e {
@@ -10114,6 +10171,7 @@ impl<'a> Driver<'a> {
             .cloned()
     }
 
+    #[crate::grows_stack]
     fn expr_effects(
         v: &Core,
         cx: &OptCx,
@@ -10187,6 +10245,7 @@ impl<'a> Driver<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn check_cond(&self, cond: &RequireCond, binds: &HashMap<LocalId, Core>) -> Result<(), String> {
         match cond {
             RequireCond::Always => Ok(()),
@@ -10368,6 +10427,7 @@ impl<'a> Driver<'a> {
 
     /// Unfold a saturated call of `g` at instantiation vector `v`: the
     /// callee's body is copied into the caller's parameter space.
+    #[crate::grows_stack]
     fn try_unfold(&mut self, g: &GlobalId, v: &[Class], args: &[Core]) -> Option<Core> {
         if self.cx.opaque.contains(g.0.as_str()) {
             self.site("unfold", Some("opaque boundary: a replaceable dispatch boundary residualizes".to_string()));
@@ -10478,6 +10538,7 @@ impl<'a> Driver<'a> {
 /// Dead-alternative pruning inside `e`: the nested decision on `v` drops
 /// the alternatives the enclosing decision excluded (`impossible`),
 /// conditioning on their negation without rescaling the survivors.
+#[crate::grows_stack]
 fn drop_dead(
     e: &mut Core,
     v: LocalId,
@@ -10583,6 +10644,7 @@ pub(crate) fn child_slots(e: &mut Core) -> Vec<&mut Core> {
 
 /// Resolve every parameter class in `e` (binders, pattern fields,
 /// instantiation vectors, method sites) against `cv`.
+#[crate::grows_stack]
 pub fn subst_classes(e: &mut Core, cv: &[Class]) {
     let sub = |cs: &mut [Class]| {
         for c in cs.iter_mut() {
@@ -10637,6 +10699,7 @@ pub fn subst_classes(e: &mut Core, cv: &[Class]) {
 /// Every representation class written in `e`, at exactly the sites
 /// [`subst_classes`] rewrites: the read-only twin, so a check over the
 /// classes a body uses cannot miss a site the collector substitutes.
+#[crate::grows_stack]
 pub fn for_each_class(e: &Core, f: &mut impl FnMut(Class)) {
     let all = |cs: &[Class], f: &mut dyn FnMut(Class)| cs.iter().for_each(|c| f(*c));
     match e {
@@ -10714,6 +10777,7 @@ fn ctor_shape(e: &Core, defs: DefTable<'_>) -> (Option<usize>, Vec<Core>) {
 /// alternative's body once per uncovered constructor, renaming its local
 /// binders.
 pub(crate) fn alpha_eq(a: &Core, b: &Core) -> bool {
+    #[crate::grows_stack]
     fn go(a: &Core, b: &Core, map: &mut HashMap<LocalId, LocalId>) -> bool {
         match (a, b) {
             (Core::Var(x), Core::Var(y)) => match map.get(x) {
@@ -10859,6 +10923,7 @@ fn shared_inner_case<'a>(
 fn contains_case_on(e: &Core, syn: &HashMap<LocalId, LocalId>, root: LocalId) -> bool {
     let mut syn = syn.clone();
     let mut found = false;
+    #[crate::grows_stack]
     fn go(e: &Core, syn: &mut HashMap<LocalId, LocalId>, root: LocalId, found: &mut bool) {
         if *found {
             return;
@@ -11031,6 +11096,7 @@ fn try_merge_case(e: &Core, syn: &HashMap<LocalId, LocalId>) -> Option<Core> {
     Some(Core::Case { scrut: scrut.clone(), alts: out })
 }
 
+#[crate::grows_stack]
 fn gcd(a: u128, b: u128) -> u128 {
     if b == 0 {
         a
@@ -11046,6 +11112,7 @@ fn subst_var(e: &Core, from: LocalId, to: &Core) -> Core {
     out
 }
 
+#[crate::grows_stack]
 fn subst_in_place(e: &mut Core, from: LocalId, to: &Core) {
     for slot in child_slots(e) {
         subst_in_place(slot, from, to);
@@ -11258,6 +11325,7 @@ pub(crate) fn optimize_with_projection_owned(mut program: Program, profile: &Tar
 
 /// Node count for the whistle's measure bound.
 pub(crate) fn size_of(e: &Core) -> usize {
+    #[crate::grows_stack]
     fn count(e: &Core, n: &mut usize) {
         *n += 1;
         each_child(e, &mut |slot| count(slot, n));
@@ -11536,6 +11604,7 @@ fn share_in_unit(f: &FnDef, taken: &mut std::collections::HashSet<String>, wide_
 
 /// Whether every returned path is an unboxed wide scalar. Unknown result
 /// shapes keep the existing word convention; only proved-wide paths specialize.
+#[crate::grows_stack]
 fn share_returns_wide(e: &Core, classes: &HashMap<usize, Class>, units: &HashMap<String, usize>) -> bool {
     let wide = |body: &Core| share_returns_wide(body, classes, units);
     match e {
@@ -11558,6 +11627,7 @@ fn share_returns_wide(e: &Core, classes: &HashMap<usize, Class>, units: &HashMap
 }
 
 /// Whether `e` contains a direct reference to unit `target`.
+#[crate::grows_stack]
 fn subterm_calls_unit(e: &Core, target: &GlobalId) -> bool {
     if matches!(e, Core::Global(id, _) if id == target) {
         return true;
@@ -11580,6 +11650,7 @@ fn each_operand<'a>(e: &'a Core, visit: &mut impl FnMut(&'a Core)) {
     each_child(e, visit);
 }
 
+#[crate::grows_stack]
 fn share_scan<'a>(e: &'a Core, nodes: &mut Vec<ShareNode>, refs: &mut Vec<&'a Core>, classes: &mut HashMap<usize, Class>) -> usize {
     use std::hash::{Hash, Hasher};
     let pre = nodes.len();
@@ -11716,6 +11787,7 @@ impl ShareLocals {
         }
     }
 
+    #[crate::grows_stack]
     fn scan(&mut self, e: &Core) {
         match e {
             Core::Var(l) | Core::LazyInit(l, _) | Core::BoxInit(l, ..) | Core::RefSet(l, ..) | Core::Dup(l, ..) | Core::Drop(l, ..) => {
@@ -11758,6 +11830,7 @@ fn share_rename(e: &mut Core, free: &[LocalId]) -> HashMap<usize, usize> {
             map.insert(l, next);
         }
     }
+    #[crate::grows_stack]
     fn go(e: &mut Core, map: &HashMap<usize, usize>) {
         let m = |l: &mut LocalId| *l = LocalId(map[&l.0]);
         match e {
@@ -11791,6 +11864,7 @@ fn share_rename(e: &mut Core, free: &[LocalId]) -> HashMap<usize, usize> {
 }
 
 fn has_free_joins(e: &Core) -> bool {
+    #[crate::grows_stack]
     fn go(e: &Core, bound: &mut std::collections::HashSet<JoinId>) -> bool {
         match e {
             Core::Join { id, body, rest, .. } => {
@@ -11868,9 +11942,11 @@ fn share_match(a: &Core, b: &Core, classes: &HashMap<usize, Class>) -> Option<Ha
             }
             a == b
         }
+        #[crate::grows_stack]
         fn all(&mut self, a: &[Core], b: &[Core]) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| self.go(x, y))
         }
+        #[crate::grows_stack]
         fn go(&mut self, a: &Core, b: &Core) -> bool {
             match (a, b) {
                 (Core::Int(x), Core::Int(y)) => x == y,
@@ -11964,6 +12040,7 @@ fn share_match(a: &Core, b: &Core, classes: &HashMap<usize, Class>) -> Option<Ha
 
 /// Replace the planned subterms by their shared calls, walking in the
 /// preorder [`share_scan`] numbered.
+#[crate::grows_stack]
 fn share_rewrite(e: &mut Core, pre: &mut usize, nodes: &[ShareNode], plan: &mut HashMap<usize, Core>) {
     let here = *pre;
     if let Some(call) = plan.remove(&here) {
@@ -11985,6 +12062,7 @@ mod word_folding_tests {
     use super::*;
 
     /// Fold raw scalar operands with explicit test-only Option identities.
+    #[crate::grows_stack]
     fn folded(op: PrimOp, values: &[i64]) -> Core {
         let args = values.iter().copied().map(Core::Int).collect::<Vec<_>>();
         fold_prim(op, &args, &FoldCtors {
@@ -12694,6 +12772,7 @@ mod join_instantiation_tests {
     use super::*;
     use std::collections::HashSet;
 
+    #[crate::grows_stack]
     fn targets(body: &Core, scope: &mut Vec<(JoinId, usize)>, seen: &mut HashSet<JoinId>) {
         match body {
             Core::Join { id, params, body, rest } => {

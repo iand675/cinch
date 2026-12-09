@@ -352,6 +352,7 @@ struct Tables {
 }
 
 impl Tables {
+    #[crate::grows_stack]
     fn new(program: &Program) -> Tables {
         let mut tables = Tables {
             ctors: HashMap::new(),
@@ -438,7 +439,7 @@ impl Tables {
 /// Canonical operand atom for scoped acyclic e-graph (aegraph) GVN/CSE
 /// (Chris Fallin, cfallin.org/blog/2023/01/18/aegraph/; Andy Wingo,
 /// wingolog.org/archives/2014/08/25/revisiting-common-subexpression-elimination-in-guile).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum GvnAtom {
     Var(usize),
     Int(i64),
@@ -773,6 +774,7 @@ impl IntDomain {
         umax: u64::MAX,
     };
 
+    #[crate::grows_stack]
     fn from_const(v: i64) -> Self {
         Self {
             bits: KnownBits::from_const(v as u64),
@@ -933,6 +935,7 @@ impl IntDomain {
         }
     }
 
+    #[crate::grows_stack]
     fn is_const(self) -> Option<i64> {
         if self.smin == self.smax {
             Some(self.smin)
@@ -1114,6 +1117,7 @@ fn eval_domain(e: &Core, scope: &Scope, tables: &Tables) -> Option<IntDomain> {
     eval_domain_depth(e, scope, tables, 12)
 }
 
+#[crate::grows_stack]
 fn eval_domain_depth(e: &Core, scope: &Scope, tables: &Tables, depth: u8) -> Option<IntDomain> {
     if depth == 0 {
         return None;
@@ -1158,6 +1162,7 @@ fn eval_domain_depth(e: &Core, scope: &Scope, tables: &Tables, depth: u8) -> Opt
     }
 }
 
+#[crate::grows_stack]
 fn eval_prim_domain(
     op: PrimOp,
     args: &[Core],
@@ -1692,6 +1697,7 @@ fn extract_branch_domains(
     (then_doms, else_doms)
 }
 
+#[crate::grows_stack]
 fn droppable_in_domain(e: &Core, scope: &Scope, tables: &Tables, depth: u8) -> bool {
     if depth == 0 {
         return false;
@@ -2018,6 +2024,7 @@ fn gvn_atom(e: &Core, scope: &Scope, tables: &Tables) -> Option<GvnAtom> {
     gvn_atom_depth(e, scope, tables, 1)
 }
 
+#[crate::grows_stack]
 fn gvn_atom_depth(e: &Core, scope: &Scope, tables: &Tables, depth: u8) -> Option<GvnAtom> {
     match e {
         Core::Var(l) => {
@@ -2097,6 +2104,7 @@ fn gvn_key_with(e: &Core, scope: &Scope, tables: &Tables, allow_let_only: bool) 
 
 /// Flatten short-circuit conjunctions (`if a then b else false`, `AndBool(a, b)`)
 /// so all conjuncts propagate into the dominating `then` branch.
+#[crate::grows_stack]
 fn collect_conjuncts<'a>(e: &'a Core, tables: &Tables, out: &mut Vec<&'a Core>, depth: u8) {
     if depth == 0 {
         out.push(e);
@@ -2119,6 +2127,7 @@ fn collect_conjuncts<'a>(e: &'a Core, tables: &Tables, out: &mut Vec<&'a Core>, 
 
 /// Flatten short-circuit disjunctions (`if a then true else b`, `OrBool(a, b)`)
 /// so all negated disjuncts propagate into the dominating `else` branch.
+#[crate::grows_stack]
 fn collect_disjuncts<'a>(e: &'a Core, tables: &Tables, out: &mut Vec<&'a Core>, depth: u8) {
     if depth == 0 {
         out.push(e);
@@ -2474,6 +2483,7 @@ fn extract_branch_aliases(
 /// constructor application whose arguments are all values is a value too
 /// (its block allocation is unobservable), which is what makes the
 /// known-constructor substitution safe in a strict language.
+#[crate::grows_stack]
 fn is_value(e: &Core, tables: &Tables) -> bool {
     match e {
         Core::Int(_) | Core::Wide(_)
@@ -2561,6 +2571,7 @@ fn ctor_args(e: &Core) -> Vec<Core> {
 /// closure position would otherwise stay behind as an unbound local. A
 /// quotation's retained body is not walked: it is a separate binding
 /// scope, and [`known_constructor`] refuses a body that carries one.
+#[crate::grows_stack]
 fn subst(e: &mut Core, from: LocalId, to: &Core) {
     match e {
         Core::Var(l) if *l == from => *e = to.clone(),
@@ -2619,6 +2630,7 @@ fn visit_children<'a>(e: &'a Core, f: &mut impl FnMut(&'a Core)) {
 }
 
 /// Whether the term mentions `l`.
+#[crate::grows_stack]
 fn mentions(e: &Core, l: LocalId) -> bool {
     if matches!(
         e,
@@ -2673,6 +2685,7 @@ struct Occ {
 /// position, an application's head and a quotation's retained body included:
 /// missing a read makes a live binder look dead, and the dead-binder rule
 /// then removes it.
+#[crate::grows_stack]
 fn occurrences(e: &Core, in_join: bool, out: &mut HashMap<LocalId, Occ>) {
     let read = |x: &LocalId, out: &mut HashMap<LocalId, Occ>| {
         let entry = out.entry(*x).or_default();
@@ -2757,6 +2770,7 @@ fn occurrences(e: &Core, in_join: bool, out: &mut HashMap<LocalId, Occ>) {
 /// quotation, any of which may be skipped or repeated. The walk covers the
 /// same positions as [`occurrences`], so a read can never be counted as
 /// spine-free by one and missed by the other.
+#[crate::grows_stack]
 fn spine_only(e: &Core, l: LocalId, spine: bool) -> bool {
     match e {
         Core::Var(x) => *x != l || spine,
@@ -2789,6 +2803,7 @@ fn spine_only(e: &Core, l: LocalId, spine: bool) -> bool {
 /// a projection from one, or a dictionary/closure allocation over values.
 /// Pure primitive applications are deliberately excluded so `PreInline` keeps
 /// ANF bindings intact for GVN and Perceus RC move/borrow analysis.
+#[crate::grows_stack]
 fn speculatable(e: &Core, tables: &Tables) -> bool {
     match e {
         Core::Proj(inner, _) => speculatable(inner, tables) || is_value(inner, tables),
@@ -2843,6 +2858,7 @@ fn is_keepalive_len_gvn_op(op: &GvnOp) -> bool {
 /// (used by `Rule::DeadBinder` and absorbing/same-branch rewrites in
 /// `simplify_prim`). Extends `speculatable` with pure total scalar-only
 /// primitive calls over droppable arguments.
+#[crate::grows_stack]
 fn droppable(e: &Core, tables: &Tables) -> bool {
     match e {
         Core::App(head, args)
@@ -2856,6 +2872,7 @@ fn droppable(e: &Core, tables: &Tables) -> bool {
 
 /// Whether the term carries a quotation, whose retained body is a binding
 /// scope of its own.
+#[crate::grows_stack]
 fn carries_quote(e: &Core) -> bool {
     if matches!(e, Core::Quote { .. } | Core::DeclsQuote { .. }) {
         return true;
@@ -2978,6 +2995,7 @@ impl Ticks {
 /// `scope` maps a local to the constructor application a surrounding
 /// `let` bound it to, which is the only form of scrutinee knowledge the
 /// pass uses (the analysis-free version of GHC's occurrence information).
+#[crate::grows_stack]
 fn pass(
     e: &mut Core,
     scope: &mut Scope,
@@ -3599,6 +3617,7 @@ fn split_wrapping_add_const<'a>(
 /// `sub(x, x) -> 0`, `xor(x, x) -> 0`, `and(x, x) -> x`, `or(x, x) -> x`,
 /// `cmp(x, x)`) require `speculatable(x, tables)` so no effect or trap in `x`
 /// can ever be dropped.
+#[crate::grows_stack]
 fn expr_mentions_any(e: &Core, ids: &[LocalId]) -> bool {
     if ids.is_empty() {
         return false;
@@ -4425,6 +4444,7 @@ impl Fresh<'_> {
 }
 
 /// The node count of a term, the size the duplication threshold is in.
+#[crate::grows_stack]
 fn nodes(e: &Core) -> usize {
     let mut n = 1;
     visit_children(e, &mut |child| n += nodes(child));
@@ -4435,6 +4455,7 @@ fn nodes(e: &Core) -> usize {
 /// a node; design/inline-unfolding-policy.md section 10). An allocation is
 /// the expensive thing a copy can duplicate, so it is priced six times a
 /// call; a zero-field constructor is a static block and costs nothing.
+#[crate::grows_stack]
 fn weighted(e: &Core, tables: &Tables) -> usize {
     let here = match e {
         Core::Prim(_) => 10,
@@ -4518,6 +4539,7 @@ fn concrete(c: Class) -> Class {
 /// give the join points it makes parameters of the right class, because
 /// `crate::rc` decides counted-ness from the class alone.
 fn unit_classes(f: &FnDef) -> HashMap<LocalId, Class> {
+    #[crate::grows_stack]
     fn walk(e: &Core, out: &mut HashMap<LocalId, Class>) {
         match e {
             Core::Let(x, c, v, body) => {
@@ -4581,6 +4603,7 @@ fn free_locals(e: &Core, out: &mut Vec<LocalId>) {
 /// local an application could evaluate, head included.
 fn free_locals_in(e: &Core, out: &mut Vec<LocalId>, heads: bool) {
     let mut bound: HashSet<LocalId> = HashSet::new();
+    #[crate::grows_stack]
     fn go(e: &Core, bound: &mut HashSet<LocalId>, out: &mut Vec<LocalId>, heads: bool) {
         let use_local = |x: LocalId, bound: &HashSet<LocalId>, out: &mut Vec<LocalId>| {
             if !bound.contains(&x) && !out.contains(&x) {
@@ -4663,6 +4686,7 @@ fn free_locals_in(e: &Core, out: &mut Vec<LocalId>, heads: bool) {
 /// duplicates nor lifts such a body: a copy would share the join's id, and
 /// `crate::rc`'s join convention places the body's releases before its
 /// value, which a jump as the value would bypass.
+#[crate::grows_stack]
 fn carries_join(e: &Core) -> bool {
     if matches!(e, Core::Join { .. } | Core::Jump { .. } | Core::Bubble) {
         return true;
@@ -4921,6 +4945,7 @@ fn case_of_case(
 }
 
 /// How many times `e` reads the local `l`, application heads included.
+#[crate::grows_stack]
 fn uses_of(e: &Core, l: LocalId) -> usize {
     let mut n = usize::from(matches!(e, Core::Var(x) if *x == l));
     visit_children(e, &mut |child| n += uses_of(child, l));
@@ -5411,6 +5436,7 @@ fn is_identity_bearing(name: &str) -> bool {
 /// Whether the term carries a count operation or a `Release`/`Reuse`, which
 /// means `crate::rc` has already run: those nodes name binders by identity and
 /// a rewrite that deletes a block must not leave them behind.
+#[crate::grows_stack]
 fn carries_count_ops(e: &Core) -> bool {
     if matches!(e, Core::Dup(..) | Core::Drop(..) | Core::Release(_) | Core::Reuse { .. }) {
         return true;
@@ -5541,6 +5567,7 @@ fn arg_shape(
     program_fns: &HashMap<String, (Vec<Class>, Vec<Class>)>,
     base: usize,
 ) -> Option<ArgShape> {
+    #[crate::grows_stack]
     fn go(
         e: &Core,
         local_env: &HashMap<LocalId, Core>,
@@ -5743,6 +5770,7 @@ fn interesting_param(e: &Core, p: LocalId, unit: &str, position: usize, kind: Sh
 
 /// Redirect self-calls that pass parameter `position` through unchanged to
 /// the copy, with the copy's own free-part parameters.
+#[crate::grows_stack]
 fn redirect_self_calls(e: &mut Core, unit: &str, arity: usize, position: usize, p: LocalId, copy: &GlobalId, free: &[Core]) {
     if let Core::App(head, args) = e {
         if args.len() == arity && matches!(&**head, Core::Global(g, _) if g.0 == unit) && matches!(args.get(position), Some(Core::Var(x)) if *x == p) {
@@ -5761,6 +5789,7 @@ fn redirect_self_calls(e: &mut Core, unit: &str, arity: usize, position: usize, 
 
 /// Whether `e` can be recorded in the caller's lexical static-shape map for
 /// downstream argument specialization.
+#[crate::grows_stack]
 fn is_bindable_shape(e: &Core, tables: &Tables) -> bool {
     match e {
         Core::Var(_) | Core::Bool(_) | Core::Int(_) => true,
@@ -5779,6 +5808,7 @@ fn is_bindable_shape(e: &Core, tables: &Tables) -> bool {
 /// shapes bound by enclosing `let`s. Picks the highest-priority argument that
 /// the callee actually inspects/calls/branches on and that passes the
 /// anti-unrolling guard.
+#[crate::grows_stack]
 fn collect_spec_sites(
     e: &Core,
     ui: usize,
@@ -5913,6 +5943,7 @@ fn used_for_func_spec(
 /// `ShapeKind::Func` shapes (closures or records of functions) so each branch
 /// exposes its static shape to `specialise-arguments` and `known-closure-call`,
 /// preserving strict left-to-right evaluation order.
+#[crate::grows_stack]
 fn split_func_branches_in(
     e: &mut Core,
     local_env: &mut HashMap<LocalId, Core>,
@@ -6258,6 +6289,7 @@ fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut 
     program.fns.extend(new_fns);
 }
 
+#[crate::grows_stack]
 fn rewrite_sites(
     e: &mut Core,
     callee: &str,
@@ -6392,6 +6424,7 @@ fn closed_lambda(e: &mut Core, arity: &HashMap<String, usize>) -> bool {
     true
 }
 
+#[crate::grows_stack]
 fn close_lambdas(e: &mut Core, arity: &HashMap<String, usize>) {
     if closed_lambda(e, arity) {
         return;
@@ -6568,6 +6601,7 @@ fn capture_value(e: &Core) -> bool {
 /// The number of occurrences of `k` in `e` when every one is a saturated
 /// call `k a1 .. a_arity` in tail position (the join point positions of
 /// [`Core::Join`]), and `None` when any occurrence is anything else.
+#[crate::grows_stack]
 fn tail_calls(e: &Core, k: LocalId, arity: usize, tail: bool) -> Option<usize> {
     let sum = |parts: &[(&Core, bool)]| -> Option<usize> {
         let mut n = 0;
@@ -6623,6 +6657,7 @@ fn mentions_local(e: &Core, k: LocalId) -> bool {
 
 /// Replace every tail call of `k` by a jump to `id` ([`tail_calls`] has
 /// established that no other occurrence exists).
+#[crate::grows_stack]
 fn jumpify(e: &mut Core, k: LocalId, id: JoinId, passed: &[Core], tail: bool) {
     if tail {
         if let Core::App(head, args) = e {
@@ -6861,6 +6896,7 @@ fn saturate_partial(
 /// supplied, up to the callee's arity. Arguments beyond it stay applied to
 /// the result. Answers `false` without touching `e` when the read is not in
 /// head position or the merge would not reach saturation.
+#[crate::grows_stack]
 fn merge_in_head(e: &mut Core, l: LocalId, function: &Core, given: &[Core], arity: usize) -> bool {
     match e {
         Core::App(head, args) => {
@@ -6996,6 +7032,7 @@ struct SpecTarget {
 /// A closed static value: what an argument is when every word it is built
 /// from is known at compile time. Locals resolve through the bindings in
 /// scope (`env`), so a value let-bound before the call counts.
+#[crate::grows_stack]
 fn resolve_static(e: &Core, env: &[(LocalId, Core)], tables: &Tables) -> Option<Core> {
     match e {
         Core::Var(x) => env.iter().rev().find(|(l, _)| l == x).map(|(_, v)| v.clone()),
@@ -7024,6 +7061,7 @@ fn holds_dict(e: &Core) -> bool {
 /// Rewrite calls to clones in `e`, requesting the clones that do not exist
 /// yet. One argument per call per round: the next round sees the clone's
 /// call and may clone it on another position.
+#[crate::grows_stack]
 fn spec_walk(
     e: &mut Core,
     env: &mut Vec<(LocalId, Core)>,
@@ -7707,6 +7745,7 @@ impl Refusal {
 /// arm, a projection 1, a closure 5 plus its environment. A literal, a
 /// variable and a value binder cost nothing, because the code generator
 /// emits no instruction for them.
+#[crate::grows_stack]
 fn code_size(e: &Core, tables: &Tables) -> usize {
     match e {
         Core::Int(_) | Core::Wide(_)
@@ -7830,6 +7869,7 @@ fn fold_credit(body: &Core, tables: &Tables) -> usize {
 }
 
 fn fold_credit_with_params(body: &Core, known_params: &[usize], tables: &Tables) -> usize {
+    #[crate::grows_stack]
     fn go(e: &Core, bound: &mut HashMap<LocalId, usize>, tables: &Tables, credit: &mut usize) {
         match e {
             Core::Let(l, _, value, rest) => {
@@ -7982,14 +8022,17 @@ struct InlineBody {
 }
 
 impl InlineTable {
+    #[crate::grows_stack]
     fn get(&self, unit: &str) -> Option<&InlineBody> {
         self.bodies.get(unit)
     }
 
+    #[crate::grows_stack]
     fn insert(&mut self, unit: String, body: InlineBody) {
         self.bodies.insert(unit, body);
     }
 
+    #[crate::grows_stack]
     fn is_empty(&self) -> bool {
         self.bodies.is_empty()
     }
@@ -8484,6 +8527,7 @@ fn copy_free_locals(e: &Core) -> Vec<LocalId> {
 /// application, or anything inside a quotation's retained body, where the
 /// evaluator applies closures). `edges` collects every unit reference for
 /// the recursion test.
+#[crate::grows_stack]
 fn collect_refs(
     e: &Core,
     arity: &HashMap<String, usize>,
@@ -8574,6 +8618,7 @@ struct Shape {
 
 /// Whether a body is in the unfoldable class, given `admit` for its
 /// callees. `scrutinee` marks a position the decision over it folds.
+#[crate::grows_stack]
 fn unfold_body(
     e: &Core,
     tables: &Tables,
@@ -8641,6 +8686,7 @@ fn unfold_body(
 /// The parameters a body scrutinizes in a `Case`, in order. A copy of a
 /// decision is admitted at a site only when each of these arguments is a
 /// known constructor, so the copy folds in the same pass.
+#[crate::grows_stack]
 fn case_scrutinee_params(e: &Core, out: &mut Vec<usize>) {
     if let Core::Case { scrut, alts } = e {
         if let Core::Var(v) = &**scrut {
@@ -8699,6 +8745,7 @@ fn unfoldable_units(
 /// Every unit a body applies at the head of a saturated call, in order. The
 /// class walk follows these and no other node, so this is the dependency
 /// list it needs.
+#[crate::grows_stack]
 fn body_callees(e: &Core, out: &mut Vec<String>) {
     if let Core::App(head, args) = e {
         if let Core::Global(g, _) = &**head {
@@ -8722,6 +8769,7 @@ fn body_callees(e: &Core, out: &mut Vec<String>) {
 /// `None` a name gets while it is being classified makes the walk total if
 /// that ever stops being true: a cycle reads as not admitted instead of
 /// recursing forever.
+#[crate::grows_stack]
 fn classify(
     name: &str,
     bodies: &HashMap<&str, &Core>,
@@ -8848,6 +8896,7 @@ fn known_constructor_value_in(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn inline_unit(
     e: &mut Core,
     table: &InlineTable,
@@ -9165,6 +9214,7 @@ fn rename_binders(e: &mut Core, renames: &mut HashMap<LocalId, LocalId>, fresh: 
     rename_binders_scoped(e, renames, fresh, &mut Vec::new());
 }
 
+#[crate::grows_stack]
 fn rename_binders_scoped(
     e: &mut Core,
     renames: &mut HashMap<LocalId, LocalId>,
@@ -9312,6 +9362,7 @@ fn rename_binders_scoped(
 /// True when every mention of `l` inside `e` is only as the scrutinee of a
 /// `Case` or the container of a `Proj` (so sinking `let l = Ctor a1..ak` into
 /// `e` lets `known_constructor` / `projection` fold away the allocation).
+#[crate::grows_stack]
 fn only_scrutinized_or_proj(e: &Core, l: LocalId) -> bool {
     match e {
         Core::Var(x) => *x != l,
@@ -9441,6 +9492,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
         classes: Vec<Class>,
     }
 
+    #[crate::grows_stack]
     fn collect_ctor_call_sites(
         e: &Core,
         tables: &Tables,
@@ -9525,6 +9577,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
         }
     }
 
+    #[crate::grows_stack]
     fn rewrite_direct_calls_batch(
         e: &mut Core,
         self_id: &GlobalId,
@@ -9877,6 +9930,7 @@ fn max_local(program: &Program) -> usize {
 
 /// One past the largest join id any unit mentions.
 fn max_join(program: &Program) -> usize {
+    #[crate::grows_stack]
     fn go(e: &Core, next: &mut usize) {
         if let Core::Join { id, .. } | Core::Jump { id, .. } = e {
             *next = (*next).max(id.0 + 1);
@@ -10118,6 +10172,7 @@ pub fn units_mentioned(e: &Core, out: &mut Vec<String>) {
 /// value position, a constructor unit, and the unit behind a `Lam`'s code
 /// pointer. Recurses through every child, including a quotation's retained
 /// body, which code generation emits inline.
+#[crate::grows_stack]
 fn unit_mentions(e: &Core, out: &mut Vec<String>) {
     match e {
         Core::Global(g, _) | Core::Ctor(g, _) => out.push(g.0.to_string()),
@@ -10206,6 +10261,7 @@ fn strip_dead_ev_checks(program: &mut Program, foreign: &[FnDef]) -> bool {
     changed
 }
 
+#[crate::grows_stack]
 fn collect_yield_info(
     e: &Core,
     defined: &HashSet<String>,
@@ -10260,6 +10316,7 @@ fn collect_yield_info(
     }
 }
 
+#[crate::grows_stack]
 fn expr_may_yield(e: &Core, may_yield: &HashSet<String>, defined: &HashSet<String>) -> bool {
     match e {
         Core::Prim(PrimOp::Ev { op, .. }) if *op != crate::core::EvOp::IsYielding => return true,
@@ -10303,6 +10360,7 @@ fn is_ev_is_yielding_call(e: &Core) -> bool {
     )
 }
 
+#[crate::grows_stack]
 fn strip_yield_guards_in(
     e: &mut Core,
     may_yield: &HashSet<String>,
@@ -10366,6 +10424,7 @@ fn strip_yield_guards_in(
     changed
 }
 
+#[crate::grows_stack]
 fn core_has_ev_or_bubble(e: &Core) -> bool {
     match e {
         Core::Prim(PrimOp::Ev { .. }) | Core::EvAllocEntry | Core::Bubble => return true,
@@ -11525,6 +11584,7 @@ mod int_domain_tests {
                     let Core::App(cmp_head, cmp_args) = &rw else { panic!("expected Cmp") };
                     let Core::Prim(PrimOp::Cmp { ty: Scalar::U8, op: rw_op }) = cmp_head.as_ref() else { panic!() };
                     let Core::Int(limit) = cmp_args[1] else { panic!() };
+                    #[crate::grows_stack]
                     fn ev(t: &Core, xv: u8) -> u8 {
                         match t {
                             Core::Var(_) => xv,
@@ -11594,6 +11654,7 @@ mod join_copy_tests {
         validate_targets_in(body, scope, bound, "legitimate copy");
     }
 
+    #[crate::grows_stack]
     fn validate_targets_in(
         body: &Core,
         scope: &mut Vec<JoinId>,

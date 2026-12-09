@@ -393,6 +393,7 @@ pub fn classify_error_category(message: &str) -> CompileFailCategory {
     CompileFailCategory::Type
 }
 
+#[crate::grows_stack]
 fn decl_subject_name(decl: &ast::Decl) -> Option<String> {
     match decl {
         ast::Decl::Attributed { inner, .. } => decl_subject_name(inner),
@@ -404,6 +405,7 @@ fn decl_subject_name(decl: &ast::Decl) -> Option<String> {
     }
 }
 
+#[crate::grows_stack]
 fn decl_allows_compile_fail(decl: &ast::Decl) -> bool {
     match decl {
         ast::Decl::Attributed { inner, .. } => decl_allows_compile_fail(inner),
@@ -415,6 +417,7 @@ fn decl_allows_compile_fail(decl: &ast::Decl) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn strip_compile_fail_attrs(decl: &ast::Decl) -> Result<(Option<CompileFailSpec>, ast::Decl)> {
     match decl {
         ast::Decl::Attributed { attrs, inner } => {
@@ -846,15 +849,17 @@ pub fn collect_mutation_metadata(
 }
 
 
+#[crate::grows_stack]
 fn unwrap_decl_equation(d: &ast::Decl) -> Option<&ast::Equation> {
     match d {
         ast::Decl::Attributed { inner, .. } => unwrap_decl_equation(inner),
-        ast::Decl::Equation { modifier: None, eq } => Some(eq),
+        ast::Decl::Equation { modifier: None, eq } => Some(&**eq),
         _ => None,
     }
 }
 
 
+#[crate::grows_stack]
 fn replace_decl_equation_body(d: &mut ast::Decl, new_body: ast::Term) {
     match d {
         ast::Decl::Attributed { inner, .. } => replace_decl_equation_body(inner, new_body),
@@ -1256,6 +1261,7 @@ fn load_mutate_sources(
 
 // A CLI run owns the mutation gate; recursively invoking the source attribute
 // while checking a mutant would measure mutations of mutations instead.
+#[crate::grows_stack]
 fn strip_mutation_gates(decl: &ast::Decl) -> ast::Decl {
     match decl {
         ast::Decl::Attributed { attrs, inner } => {

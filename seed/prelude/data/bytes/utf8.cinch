@@ -303,6 +303,7 @@ utf8-last: Bytes -> Utf8Step
 utf8-last source = utf8-last-before source (bytes-len source)
 
 -- | Skip complete 16-byte SIMD ASCII blocks and valid non-ASCII scalars until the first malformed byte or end.
+#[diverges]
 invalid-from: Bytes -> I64 -> I64 -> I64
 invalid-from bs end at =
   if 0 <= at && at < end && end <= bytes-len-i64 bs then
@@ -341,6 +342,7 @@ invalid-from-eight bs end at =
   else at
 
 -- | Validate remaining tail scalars one by one until the first malformed byte or end.
+#[diverges]
 invalid-from-tail: Bytes -> I64 -> I64 -> I64
 invalid-from-tail bs end at =
   if 0 <= at && at < end && end <= bytes-len-i64 bs then
@@ -364,6 +366,7 @@ utf8-first-invalid source =
 
 -- | Reject malformed leading scalars cheaply before calling the bulk validator.
 -- This worker is called only with at least 32 bytes; the prefix ends at a scalar boundary.
+#[diverges]
 valid-after-prefix: Bytes -> I64 -> I64 -> Bool
 valid-after-prefix source limit at =
   if lt-i64 at 4 then
@@ -383,6 +386,7 @@ utf8-valid source =
   else valid-after-prefix source limit 0
 
 -- | Count decoded scalars with 16-byte SIMD ASCII blocks, treating each malformed byte as one replacement scalar.
+#[diverges]
 count-from: Bytes -> I64 -> I64 -> I64 -> I64
 count-from bs end at count =
   if 0 <= at && at < end && end <= bytes-len-i64 bs then
@@ -421,6 +425,7 @@ count-from-eight bs end at count =
   else count
 
 -- | Count remaining tail scalars one by one without allocating a Char or step object.
+#[diverges]
 count-from-tail: Bytes -> I64 -> I64 -> I64 -> I64
 count-from-tail bs end at count =
   if 0 <= at && at < end && end <= bytes-len-i64 bs then
@@ -530,6 +535,7 @@ invalid-end bs end at =
   else at
 
 -- | Calculate exact fresh repair size from valid spans and grouped or individual malformed bytes.
+#[diverges]
 repair-size: Bytes -> I64 -> I64 -> Nat -> Nat -> Bool -> Nat
 repair-size source limit at total replacement each =
   let bad = invalid-from source limit at in
@@ -541,6 +547,7 @@ repair-size source limit at total replacement each =
   else total + span
 
 -- | Copy exact valid spans and arbitrary replacement bytes through checked bulk mutations.
+#[diverges]
 repair-copy: Bytes -> Bytes -> Bytes -> I64 -> I64 -> Nat -> Bool -> Unit
 repair-copy source replacement out limit at cursor each =
   let bad = invalid-from source limit at in

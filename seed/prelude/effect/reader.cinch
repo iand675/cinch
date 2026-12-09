@@ -37,16 +37,16 @@ asks f = case r of
 -- | Run an action with a lexically transformed environment of the same type.
 local: forall a b (e: Row). (r: Read a) => (a -> a) -> ((inner: Read a) => [..e] b) -> [..e] b
 local f action = case r of
-  Read x -> with (env = Read (f x)) in action ()
+  Read x -> with (env = Read (f x)) in action
 
 -- | Run an action with a lexically transformed environment of a new type.
 with-reader: forall a b c (e: Row). (r: Read a) => (a -> b) -> ((inner: Read b) => [..e] c) -> [..e] c
 with-reader f action = case r of
-  Read x -> with (env = Read (f x)) in action ()
+  Read x -> with (env = Read (f x)) in action
 
 -- | Supply an initial reader environment and run an action.
 run-reader: forall a b (e: Row). a -> ((inner: Read a) => [..e] b) -> [..e] b
-run-reader val action = with (env = Read val) in action ()
+run-reader val action = with (env = Read val) in action
 
 -- | Read the current lexical environment value for a specific tag.
 ask-tagged: forall tag a. (r: TaggedRead tag a) => a
@@ -61,13 +61,13 @@ asks-tagged f = case r of
 -- | Run an action with a lexically transformed tagged environment.
 local-tagged: forall tag a b (e: Row). (r: TaggedRead tag a) => (a -> a) -> ((inner: TaggedRead tag a) => [..e] b) -> [..e] b
 local-tagged f action = case r of
-  TaggedRead x -> with (env = TaggedRead (f x)) in action ()
+  TaggedRead x -> with (env = TaggedRead (f x)) in action
 
 -- | Run an action with a lexically transformed tagged environment of a new type.
 with-tagged-reader: forall tag1 tag2 a b c (e: Row). (r: TaggedRead tag1 a) => (a -> b) -> ((inner: TaggedRead tag2 b) => [..e] c) -> [..e] c
 with-tagged-reader f action = case r of
-  TaggedRead x -> with (env = TaggedRead (f x)) in action ()
+  TaggedRead x -> with (env = TaggedRead (f x)) in action
 
 -- | Supply an initial tagged reader environment and run an action.
 run-tagged-reader: forall tag a b (e: Row). a -> ((inner: TaggedRead tag a) => [..e] b) -> [..e] b
-run-tagged-reader val action = with (env = TaggedRead val) in action ()
+run-tagged-reader val action = with (env = TaggedRead val) in action

@@ -1075,7 +1075,7 @@ hpack-encoder-new-with-huff max-table-size str-mode huff =
 -- Check validity with `hpack-encoder-valid`.
 hpack-encoder-new: U32 -> U8 -> [IO, MVar] HpackEncoder
 hpack-encoder-new max-table-size str-mode =
-  let huff = hpack-huffman-table-new () in
+  let huff = hpack-huffman-table-new in
   if hpack-huffman-table-valid huff then
     let enc = hpack-encoder-new-with-huff max-table-size str-mode huff in
     if hpack-encoder-valid enc then
@@ -1361,7 +1361,7 @@ hpack-decoder-new-with-huff protocol-max-size huff =
 -- Check validity with `hpack-decoder-valid`.
 hpack-decoder-new: U32 -> [IO, MVar] HpackDecoder
 hpack-decoder-new protocol-max-size =
-  let huff = hpack-huffman-table-new () in
+  let huff = hpack-huffman-table-new in
   if hpack-huffman-table-valid huff then
     let dec = hpack-decoder-new-with-huff protocol-max-size huff in
     if hpack-decoder-valid dec then

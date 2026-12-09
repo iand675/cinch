@@ -304,6 +304,7 @@ fn parse_align(line: &str) -> Option<usize> {
     None
 }
 
+#[crate::grows_stack]
 fn prim_sig_is_pure(ty: &Type) -> bool {
     match ty {
         Type::Fun { res, .. } => !matches!(res.as_ref(), Type::Comp(..)) && prim_sig_is_pure(res),
@@ -868,6 +869,7 @@ pub fn audit_source_contracts_for_word_bits(
     let parsed = crate::parser::parse_modules(&tokens, &base_fixities, &HashMap::new())
         .map_err(|e| format!("parse error: {e}"))?;
     let mut report = BoundaryAuditReport::default();
+    #[crate::grows_stack]
     fn visit(module: &str, decls: &[Decl], default_word_bits: u16, report: &mut BoundaryAuditReport) {
         for d in decls {
             match d {

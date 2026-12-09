@@ -55,6 +55,7 @@ finite-sum xss = case xss of
   Cons xs rest -> append-list xs (finite-sum rest)
 
 -- | Inclusive finite range of natural numbers `[lo .. hi]`.
+#[diverges]
 finite-range: Nat -> Nat -> List Nat
 finite-range lo hi =
   if lo > hi then Nil

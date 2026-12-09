@@ -33,6 +33,7 @@ impl Checker {
         result
     }
 
+    #[crate::grows_stack]
     fn native_law_equality_source(
         &mut self, carrier: &Ty, span: ast::Span,
         definitions: &mut Vec<(GlobalId, Scheme, Vec<ast::Equation>)>,

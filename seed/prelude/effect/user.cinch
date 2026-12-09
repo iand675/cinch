@@ -206,7 +206,7 @@ read-file-text file-path =
 
 -- | Attempt to read and parse `/proc/self/status` into a `ProcIdentity`.
 read-proc-identity: forall r. [IO r] Option ProcIdentity
-read-proc-identity unit =
+read-proc-identity =
   let res = read-streaming-bytes "/proc/self/status" in
   case res of
     Err _ -> None
@@ -357,7 +357,7 @@ read-env-via-process key =
 
 -- | Fallback current-user resolution for systems without `/proc/self/status`.
 current-user-fallback: forall r. [IO r] Result UserError UserInfo
-current-user-fallback unit =
+current-user-fallback =
   let uid-opt = run-helper-stdout "id" (Cons "-u" Nil) in
   case uid-opt of
     Some uid ->
@@ -366,13 +366,13 @@ current-user-fallback unit =
         case by-uid of
           Ok info -> Ok info
           Err err -> current-user-from-env-or-err (Some uid) err
-      else current-user-by-env-name ()
-    None -> current-user-by-env-name ()
+      else current-user-by-env-name
+    None -> current-user-by-env-name
 
 -- | Resolve the current user via `USER`/`LOGNAME` against `/etc/passwd`, or synthesize from environment variables.
 current-user-by-env-name: forall r. [IO r] Result UserError UserInfo
-current-user-by-env-name unit =
-  let uname-opt = first-env-username () in
+current-user-by-env-name =
+  let uname-opt = first-env-username in
   case uname-opt of
     None -> Err (UserIoError "unable to determine current user")
     Some uname ->
@@ -391,7 +391,7 @@ current-user-by-env-name unit =
 -- | Try to synthesize a `UserInfo` when a known UID is absent from `/etc/passwd`.
 current-user-from-env-or-err: forall r. Option String -> UserError -> [IO r] Result UserError UserInfo
 current-user-from-env-or-err uid-opt fallback-err =
-  let uname-opt = first-env-username () in
+  let uname-opt = first-env-username in
   case uname-opt of
     None -> Err fallback-err
     Some uname ->
@@ -416,7 +416,7 @@ current-user-from-env-or-err uid-opt fallback-err =
 
 -- | Read the first non-empty username from `USER`, `LOGNAME`, or `id -un`.
 first-env-username: forall r. [IO r] Option String
-first-env-username unit =
+first-env-username =
   let user-val = read-env-via-process "USER" in
   case user-val of
     Some u -> Some u
@@ -464,10 +464,10 @@ merge-unique-acc extra rev-acc = case extra of
 -- falling back to `/proc/self/environ` synthesis when the UID is absent from `/etc/passwd`.
 -- On platforms without `/proc/self/status`, falls back to `id` / `printenv` and `/etc/passwd`.
 user-current: forall r. [IO r] Result UserError UserInfo
-user-current unit =
-  let ident-opt = read-proc-identity () in
+user-current =
+  let ident-opt = read-proc-identity in
   case ident-opt of
-    None -> current-user-fallback ()
+    None -> current-user-fallback
     Some ident ->
       let uid = proc-real-uid ident in
       let gid = proc-real-gid ident in
@@ -505,7 +505,7 @@ user-group-ids info =
   case from-file of
     Err err -> Err err
     Ok base-gids ->
-      let ident-opt = read-proc-identity () in
+      let ident-opt = read-proc-identity in
       case ident-opt of
         None -> Ok base-gids
         Some ident ->

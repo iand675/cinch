@@ -210,7 +210,7 @@ pub fn family_source_hashes() -> Vec<(String, String)> {
 /// check ORDER a package ships as data, instead of the compiler
 /// holding either in code (design/base-library.md, "Packages and the
 /// manifest").
-#[derive(Debug, Clone)]
+#[derive(Debug, crate::StackClone)]
 pub struct Package {
     pub name: String,
     pub version: String,
@@ -252,6 +252,7 @@ impl Package {
     /// read with the parser the `.cinchif` reader uses. The `Num`
     /// variant is unsigned, so every field is a string, a boolean or an
     /// array.
+    #[crate::grows_stack]
     pub fn parse(text: &str) -> Result<Package> {
         use crate::interface::{parse_json, JsonValue};
         let wrap = |e: crate::interface::ParseError| Error::plain(format!("package manifest: {e}"));
@@ -445,7 +446,7 @@ impl Package {
 }
 
 /// A package's prelude setting (design/base-as-a-package.md section 3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, crate::StackClone, PartialEq, Eq)]
 pub enum PreludeSpec {
     /// No `prelude` field: the compiler's built-in prelude, which is the
     /// embedded facade today and `cinch/base`'s facade after the cut.
@@ -651,6 +652,7 @@ impl LinkSpec {
     }
 
     /// Whether this contribution is empty in every tier.
+    #[crate::grows_stack]
     pub fn is_empty(&self) -> bool {
         self.libs.is_empty()
             && self.frameworks.is_empty()
@@ -2897,6 +2899,7 @@ fn compile_time_roots(
     // A `stage` or `macro` definition, wherever conditions wrap it. A
     // conditional definition counts where its condition holds for the
     // target, because that is the program this build compiles.
+    #[crate::grows_stack]
     fn staged(d: &crate::ast::Decl, _profile: &crate::core::TargetProfile) -> bool {
         match d {
             crate::ast::Decl::Attributed { inner, .. } => staged(inner, _profile),
@@ -2937,6 +2940,7 @@ fn compile_time_roots(
 /// resolve, and no code this target runs can reach them.
 fn unselected_backends<'a>(modules: impl Iterator<Item = &'a crate::ast::Module>, build: &crate::core::BuildProfiles) -> HashSet<String> {
     let _profile = crate::core::condition_context(build, crate::core::BuildContext::Emitted);
+    #[crate::grows_stack]
     fn walk(d: &crate::ast::Decl, holds: bool,
             selected: &mut HashSet<String>, gated: &mut HashSet<String>) {
         match d {
@@ -6143,6 +6147,7 @@ impl<'a> CoreDump<'a> {
         )
     }
 
+    #[crate::grows_stack]
     fn write(
         &self,
         program: &crate::core::Program,
@@ -6182,6 +6187,7 @@ impl<'a> CoreDump<'a> {
         self.save(&text, crate::coretext::Stage::Lowered, rows)
     }
 
+    #[crate::grows_stack]
     fn save(
         &self,
         text: &str,
@@ -6847,6 +6853,7 @@ impl<'a> CountedProgramView<'a> {
     }
     /// Map an actual original positional binder to its unique retained ABI slot.
     /// Formal types and coincident slot numbers cannot supply a missing edge.
+    #[crate::grows_stack]
     pub fn source_parameter(&self, identity: &crate::core::GlobalId, index: usize)
         -> std::result::Result<Option<(crate::core::LocalId, usize)>, String> {
         let input = self.original_unit(identity)?;
@@ -6878,12 +6885,14 @@ impl<'a> CountedProgramView<'a> {
         crate::runtime_abi::RuntimeAbi::from_counted_program(self)?.physical_runtime()?;
         Ok(crate::codegen::native_big_literal_emission(caller, site, self.profile)?.immediate_word())
     }
+    #[crate::grows_stack]
     pub(crate) fn native_primitive_body_emission(&self, primitive: &crate::core::PrimPlan,
         body_index: usize, required_isa: u64, runtime_variant: bool)
         -> std::result::Result<crate::codegen::NativePrimitiveBodyEmission, String> {
         crate::codegen::native_primitive_body_emission(self.program, primitive,
             body_index, required_isa, runtime_variant, self.profile).map_err(|error| error.to_string())
     }
+    #[crate::grows_stack]
     pub fn is_dead_scalar_parameter(&self, definition: &crate::core::FnDef, slot: usize)
         -> std::result::Result<bool, String> {
         if !std::ptr::eq(self.definition(&definition.id)?, definition)
@@ -7021,12 +7030,14 @@ impl<'a> CountedProgramView<'a> {
         let (input, lowered) = self.origins.projection().source_local(identity, local)?;
         self.source_header.checked_local_type(input, lowered)
     }
+    #[crate::grows_stack]
     pub fn original_unit(&self, identity: &crate::core::GlobalId)
         -> std::result::Result<&'a crate::core::GlobalId, String> {
         self.definition(identity)?;
         self.origins.projection().original_unit(identity)
             .ok_or("actual residual unit has no checked input-unit origin".into())
     }
+    #[crate::grows_stack]
     pub fn scheme(&self, identity: &crate::core::GlobalId)
         -> std::result::Result<&'a crate::types::Scheme, String> {
         self.source_header.scheme(self.original_unit(identity)?)
@@ -7311,6 +7322,7 @@ fn checked_package_execution(
     use crate::interface::JsonValue as Contract;
     use serde_json::Value;
 
+    #[crate::grows_stack]
     fn metadata(value: Contract) -> Result<Value> {
         Ok(match value {
             Contract::Null => Value::Null,
@@ -8378,6 +8390,7 @@ fn driver_with_profile_opts_impl(
         let mut calts = 0usize;
         let mut cpat_fields = 0usize;
         let mut str_bytes = 0usize;
+        #[crate::grows_stack]
         fn walk_stats(e: &crate::core::Core, cn: &mut usize, aa: &mut usize, ca: &mut usize, cf: &mut usize, sb: &mut usize) {
             *cn += 1;
             match e {
@@ -8849,11 +8862,13 @@ fn driver_with_profile_opts_impl(
                 hasher: sha2::Sha256,
             }
             impl<W: std::io::Write> std::io::Write for HashingWriter<W> {
+                #[crate::grows_stack]
                 fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
                     let n = self.inner.write(buf)?;
                     sha2::Digest::update(&mut self.hasher, &buf[..n]);
                     Ok(n)
                 }
+                #[crate::grows_stack]
                 fn flush(&mut self) -> std::io::Result<()> {
                     self.inner.flush()
                 }

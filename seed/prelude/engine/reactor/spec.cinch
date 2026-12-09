@@ -373,17 +373,17 @@ machine ReactorBufMachine
   fair_each = [rbuf-kernel-complete, rbuf-app-reap]
   strong_fair_each = [rbuf-kernel-complete, rbuf-app-reap, rbuf-app-release]
 #[invariant(ReactorBufMachine)]
-zeroUseAfterFree: ReactorBufMachine -> Bool
+zeroUseAfterFree: ReactorBufState -> Bool
 zeroUseAfterFree = (\s -> rbuf-invariants s)
 -- | `deadlock_free (True)`: every reachable state has an enabled action.
 #[deadlock-free(ReactorBufMachine)]
-reactorBufDeadlockFree: ReactorBufMachine -> Bool
+reactorBufDeadlockFree: ReactorBufState -> Bool
 reactorBufDeadlockFree = (\s -> True)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(ReactorBufMachine, from = (\s -> rbuf-is-kernel-owned s.b0), to = (\s -> rbuf-is-app-owned s.b0 || rbuf-is-free s.b0))]
-zeroKernelStuck: ReactorBufMachine -> Bool
+#[liveness(ReactorBufMachine, to = (\s -> rbuf-is-app-owned s.b0 || rbuf-is-free s.b0), fair_each = [rbuf-kernel-complete, rbuf-app-reap])]
+zeroKernelStuck: ReactorBufState -> Bool
 zeroKernelStuck = (\s -> rbuf-is-kernel-owned s.b0)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(ReactorBufMachine, from = (\s -> rbuf-is-kernel-owned s.b0), to = (\s -> rbuf-is-free s.b0))]
-zeroBufferLeaks: ReactorBufMachine -> Bool
+#[liveness(ReactorBufMachine, to = (\s -> rbuf-is-free s.b0), strong_fair_each = [rbuf-kernel-complete, rbuf-app-reap, rbuf-app-release])]
+zeroBufferLeaks: ReactorBufState -> Bool
 zeroBufferLeaks = (\s -> rbuf-is-kernel-owned s.b0)

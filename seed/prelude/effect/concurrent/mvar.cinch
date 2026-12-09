@@ -71,22 +71,26 @@ mvar-new x = MkMVar (cell-new x)
 
 -- | Create an empty shared variable; a take or read waits until a value arrives.
 mvar-new-empty: forall a. [MVar] MVar a
-mvar-new-empty u = MkMVar (cell-new-empty u)
+mvar-new-empty = MkMVar (cell-new-empty)
 
 -- | Wait until a value is available, remove it, and return it. Registered takers are served in FIFO order.
-mvar-take: forall a. MVar a -> [MVar] a
+#[diverges]
+mvar-take: forall a. (Nonempty a) => MVar a -> [MVar] a
 mvar-take (MkMVar cell) = cell-take cell
 
 -- | Wait until space is available and store the supplied value. Registered putters are served in FIFO order.
+#[diverges]
 mvar-put: forall a. MVar a -> a -> [MVar] Unit
 mvar-put (MkMVar cell) x = cell-put cell x
 
 -- | Wait until a value is available and return it without emptying the variable.
-mvar-read: forall a. MVar a -> [MVar] a
+#[diverges]
+mvar-read: forall a. (Nonempty a) => MVar a -> [MVar] a
 mvar-read (MkMVar cell) = cell-read cell
 
 -- | Wait until a value is available, replace it atomically, and return the previous value.
-mvar-swap: forall a. MVar a -> a -> [MVar] a
+#[diverges]
+mvar-swap: forall a. (Nonempty a) => MVar a -> a -> [MVar] a
 mvar-swap (MkMVar cell) x = cell-swap cell x
 
 -- | Remove and return an immediately available value, or return None without waiting.
@@ -106,17 +110,21 @@ mvar-is-empty: forall a. MVar a -> [MVar] Bool
 mvar-is-empty (MkMVar cell) = cell-is-empty cell
 
 -- | Take a value or return None if cancellation wins before handoff. An already committed handoff succeeds.
+#[diverges]
 mvar-take-or-cancel: forall r a. MVar a -> [MVar, Cancel r] Option a
 mvar-take-or-cancel (MkMVar cell) = cell-take-or-cancel cell
 
 -- | Read a value without removal, or return None if cancellation wins before delivery. Immediate reads succeed despite prior cancellation.
+#[diverges]
 mvar-read-or-cancel: forall r a. MVar a -> [MVar, Cancel r] Option a
 mvar-read-or-cancel (MkMVar cell) = cell-read-or-cancel cell
 
 -- | Exchange values or return None if cancellation wins before handoff. A committed exchange returns the previous value.
+#[diverges]
 mvar-swap-or-cancel: forall r a. MVar a -> a -> [MVar, Cancel r] Option a
 mvar-swap-or-cancel (MkMVar cell) x = cell-swap-or-cancel cell x
 
 -- | Store the value and return True, or return False if cancellation wins before handoff. A committed put succeeds.
+#[diverges]
 mvar-put-or-cancel: forall r a. MVar a -> a -> [MVar, Cancel r] Bool
 mvar-put-or-cancel (MkMVar cell) x = cell-put-or-cancel cell x

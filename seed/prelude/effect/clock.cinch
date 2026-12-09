@@ -78,11 +78,11 @@ foreign import ccall "cinch_clock_wall_ns" raw-wall-ns: forall r. [IO r] InRange
 -- Nanoseconds since an arbitrary origin: non-decreasing across
 -- calls (two readings never go backwards).
 clock-monotonic-ns: forall r. [IO r] U64
-clock-monotonic-ns u = wrapping-i64-to-u64 (raw-monotonic-ns u)
+clock-monotonic-ns = wrapping-i64-to-u64 (raw-monotonic-ns)
 
 -- Nanoseconds since the Unix epoch (the clamped range above).
 clock-wall-ns: forall r. [IO r] U64
-clock-wall-ns u = wrapping-i64-to-u64 (raw-wall-ns u)
+clock-wall-ns = wrapping-i64-to-u64 (raw-wall-ns)
 
 -- Exact private conversion from `U64` to `Nat` for Stage-0 `ioSleep`.
 nat-from-u64: U64 -> Nat
@@ -105,8 +105,9 @@ data Timeout a
 -- is what cancels the watchdog sibling); if cancellation was
 -- observed during the run, the value is discarded and the timeout
 -- is reported instead.
+#[diverges]
 worker-body: forall r a. ( [IO r, Cancel r] a) %1 -> [IO r, Cancel r] Result (Timeout a) Unit
-worker-body work u = case work () of
+worker-body work = case work of
   x -> case pollCancel () of
     True -> Err TimedOut
     False -> Err (Finished x)
@@ -117,21 +118,23 @@ worker-body work u = case work () of
 -- cancelled this task, so its early return is never observed as a
 -- completion.
 watchdog-body: forall r a. Duration -> [IO r, Cancel r] Result (Timeout a) Unit
-watchdog-body d u = case ioSleep (nat-from-u64 (duration-millis d)) of
+watchdog-body d = case ioSleep (nat-from-u64 (duration-millis d)) of
   _ -> Err TimedOut
 
 -- Both task bodies end in `Err`, so the join can only report the
 -- first one observed: the computation's `Finished` or the watchdog's
 -- `TimedOut`.
+#[diverges]
 run-timeout: forall r a. Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r] Result (Timeout a) (Unit, Unit)
 run-timeout d work = withScope $ \s -> do
-  h <- spawn s (\() -> worker-body work ())
-  h2 <- spawn s (\() -> watchdog-body d ())
+  h <- spawn s (\() -> worker-body work)
+  h2 <- spawn s (\() -> watchdog-body d)
   joinAllOrCancel s h h2
 
 -- Run `work` under the deadline `d`: `Finished` its value when it
 -- ran first, `TimedOut` when the deadline fired first and cancelled
 -- it (the worked shape and its boundary above).
+#[diverges]
 timeout: forall r a. Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r] Timeout a
 timeout d work = case run-timeout d work of
   Ok _ -> TimedOut

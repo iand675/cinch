@@ -90,14 +90,14 @@ key-equal map first second = case policy-of map of KeyPolicy digest equal -> equ
 
 -- | Allocate fresh container cells with an explicit immutable key policy.
 mutable-map-new-with: forall r k v. MapKeyPolicy k -> [Mut r] MutableMap r k v
-mutable-map-new-with policy unit =
-  let index = hash-table-new () in
-  let entries = list-new () in
+mutable-map-new-with policy =
+  let index = hash-table-new in
+  let entries = list-new in
   MapState policy index entries
 
 -- | Capture the current hashing and equality methods once in a fresh map.
 mutable-map-new: forall r k v. (h: Hash k, eq: Eq k) => [Mut r] MutableMap r k v
-mutable-map-new unit = mutable-map-new-with (map-key-policy hash-u64 (==)) ()
+mutable-map-new = mutable-map-new-with (map-key-policy hash-u64 (==))
 
 -- | Observe the number of live bindings, including distinct non-reflexive keys.
 mutable-map-size: forall r k v. MutableMap r k v -> [Mut r] U64
@@ -256,7 +256,7 @@ mutable-map-insert map source =
 -- | Collect a pair source into fresh storage under an explicit captured policy, with last binding wins.
 mutable-map-collect-with: forall r k v ef. MapKeyPolicy k -> ((k -> v -> [Mut r, ..ef] Bool) -> [Mut r, ..ef] Unit) -> [Mut r, ..ef] Result MapError (MutableMap r k v)
 mutable-map-collect-with policy source =
-  let map = mutable-map-new-with policy () in
+  let map = mutable-map-new-with policy in
   case mutable-map-insert map source of Err error -> Err error; Ok unit -> Ok map
 
 -- | Collect a pair source while capturing the current hashing and equality methods once.
@@ -292,7 +292,7 @@ mutable-map-copy destination source =
 -- | Shallowly clone every entry into independent container cells, preserving non-reflexive key multiplicity.
 mutable-map-clone: forall r k v. MutableMap r k v -> [Mut r] Result MapError (MutableMap r k v)
 mutable-map-clone source =
-  let copy = mutable-map-new-with (policy-of source) () in
+  let copy = mutable-map-new-with (policy-of source) in
   case mutable-map-copy copy source of Err error -> Err error; Ok unit -> Ok copy
 
 -- | Run a predicate, then delete its key from the current map when selected.

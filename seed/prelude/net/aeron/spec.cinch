@@ -283,17 +283,17 @@ machine AeronTransportMachine
   max_states = 4096
 
 #[invariant(AeronTransportMachine)]
-aeronFlowAndPartitionSafety: AeronTransportMachine -> Bool
+aeronFlowAndPartitionSafety: AeronState -> Bool
 aeronFlowAndPartitionSafety = (\s -> aeron-safety-ok s)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(AeronTransportMachine)]
-aeronClosedAbsorbing: AeronTransportMachine -> Bool
+#[stable(AeronTransportMachine)]
+aeronClosedAbsorbing: AeronState -> Bool
 aeronClosedAbsorbing = (\s -> not (aeron-phase-eq s.phase AeronClosed) || aeron-phase-eq s.phase AeronClosed)
 -- | `deadlock_free (True)`: every reachable state has an enabled action.
 #[deadlock-free(AeronTransportMachine)]
-aeronDeadlockFree: AeronTransportMachine -> Bool
+aeronDeadlockFree: AeronState -> Bool
 aeronDeadlockFree = (\s -> True)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(AeronTransportMachine, from = (\s -> aeron-phase-eq s.phase AeronActive && s.sub-pos < s.pub-pos), to = (\s -> s.sub-pos == s.pub-pos))]
-aeronDeliveryLiveness: AeronTransportMachine -> Bool
+#[liveness(AeronTransportMachine, to = (\s -> s.sub-pos == s.pub-pos))]
+aeronDeliveryLiveness: AeronState -> Bool
 aeronDeliveryLiveness = (\s -> aeron-phase-eq s.phase AeronActive && s.sub-pos < s.pub-pos)

@@ -9,6 +9,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn erased_computation(
         &self, expression: &ECore, locals: &HashMap<LocalId, ECore>,
         visiting: &mut Vec<GlobalId>, span: ast::Span,
@@ -16,6 +17,7 @@ impl Checker {
         self.erased_computation_in(expression, locals, visiting, span, &[], &mut Vec::new())
     }
 
+    #[crate::grows_stack]
     fn erased_computation_in<'a>(
         &self, expression: &'a ECore, locals: &HashMap<LocalId, ECore>,
         visiting: &mut Vec<GlobalId>, span: ast::Span,
@@ -186,6 +188,7 @@ impl Checker {
         Some(cur)
     }
 
+    #[crate::grows_stack]
     fn ecore_result_ty(&self, expr: &ECore) -> Option<Ty> {
         match expr {
             ECore::Proj(_, _, ty, _) => Some(self.uni.zonk(ty)),
@@ -205,6 +208,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn erased_call(
         &self, id: &GlobalId, arguments: &[&ECore], locals: &HashMap<LocalId, ECore>,
         visiting: &mut Vec<GlobalId>, span: ast::Span,

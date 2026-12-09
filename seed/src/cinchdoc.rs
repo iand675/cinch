@@ -155,7 +155,7 @@ pub struct TestCase {
     pub fence: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(crate::StackClone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Doc {
     pub summary: String,
@@ -168,7 +168,7 @@ pub struct Doc {
     pub line: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Decl {
     pub id: String,
     pub kind: String,
@@ -228,6 +228,7 @@ impl Decl {
         found
     }
 
+    #[crate::grows_stack]
     fn to_value(&self) -> Value {
         let type_parameters = self
             .doc
@@ -257,6 +258,7 @@ impl Decl {
 }
 
 impl ModuleDoc {
+    #[crate::grows_stack]
     pub fn to_value(&self) -> Value {
         json!({
             "schema": SCHEMA,
@@ -1505,6 +1507,7 @@ pub fn parse_source(
     })
 }
 
+#[crate::grows_stack]
 fn build_forest(nodes: &[FlatNode], parent: Option<usize>, out: &mut Vec<Decl>) {
     for (index, node) in nodes.iter().enumerate() {
         if node.parent == parent {
@@ -1516,6 +1519,7 @@ fn build_forest(nodes: &[FlatNode], parent: Option<usize>, out: &mut Vec<Decl>) 
 }
 
 /// Flatten a declaration forest in source order.
+#[crate::grows_stack]
 pub fn flatten<'a>(declarations: &'a [Decl], out: &mut Vec<&'a Decl>) {
     for decl in declarations {
         out.push(decl);
@@ -1597,6 +1601,7 @@ fn doc_lines(doc: &Doc, plain: bool) -> Vec<String> {
     lines
 }
 
+#[crate::grows_stack]
 fn render_decl(decl: &Decl, level: usize, plain: bool, out: &mut Vec<String>) {
     let anchor = doc_html::decl_anchor(&decl.kind, &decl.name);
     let heading = "#".repeat(level);

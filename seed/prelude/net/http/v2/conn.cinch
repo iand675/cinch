@@ -536,7 +536,7 @@ h2-conn-new role max-streams =
         let _ = h2-stream-table-destroy st in
         h2-conn-empty ()
       Some ps ->
-        let huff = hpack-huffman-table-new () in
+        let huff = hpack-huffman-table-new in
         if not (hpack-huffman-table-valid huff) then
           let _ = prio-sched-destroy ps in
           let _ = h2-stream-table-destroy st in

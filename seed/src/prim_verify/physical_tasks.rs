@@ -81,7 +81,7 @@ struct PhysicalTaskScope {
     callback: CoreVal,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 struct PhysicalTask {
     word: NodeId,
     scope: usize,
@@ -127,6 +127,7 @@ struct PhysicalNativeJoin {
     tasks: Vec<usize>,
 }
 
+#[crate::grows_stack]
 fn validate_physical_native_aggregate(registry: &UfRegistry, value: &CoreVal,
     production: &crate::driver::CountedProgramView<'_>) -> Result<(), String> {
     if let CoreVal::Conditional { yes, no, .. } = value {
@@ -227,6 +228,7 @@ fn register_physical_native_aggregate(g: &mut SemGraph, registry: &mut UfRegistr
     Ok(CoreVal::NativeAggregate { origin: identity, tag, fields, block: Some(block) })
 }
 
+#[crate::grows_stack]
 fn checked_physical_native_parameter(registry: &UfRegistry, value: &CoreVal,
     expected: &Ty, production: &crate::driver::CountedProgramView<'_>)
     -> Result<bool, String> {
@@ -293,6 +295,7 @@ fn check_physical_task_byte_observation(registry: &UfRegistry) -> Result<(), Str
     Ok(())
 }
 
+#[crate::grows_stack]
 fn physical_task_reach_covered(g: &SemGraph, reach: NodeId, completed: NodeId) -> bool {
     use super::sem::SemOp;
     if reach == completed || matches!(g.op(completed), SemOp::BoolConst(true))
@@ -319,6 +322,7 @@ fn physical_task_reach_covered(g: &SemGraph, reach: NodeId, completed: NodeId) -
     }
 }
 
+#[crate::grows_stack]
 fn bind_physical_task_type(registry: &mut UfRegistry, value: &CoreVal,
     local: LocalId, pod: PodContext<'_>) -> Result<(), String> {
     if !registry.physical.enabled { return Ok(()); }
@@ -402,6 +406,7 @@ fn bind_physical_task_type(registry: &mut UfRegistry, value: &CoreVal,
     }
 }
 
+#[crate::grows_stack]
 fn validate_physical_task_parameter(registry: &UfRegistry, value: &CoreVal,
     expected: &Ty, production: &crate::driver::CountedProgramView<'_>)
     -> Result<bool, String> {
@@ -432,6 +437,7 @@ fn validate_physical_task_parameter(registry: &UfRegistry, value: &CoreVal,
     }
 }
 
+#[crate::grows_stack]
 fn physical_find_core_site<'a>(expression: &'a Core, address: usize) -> Option<&'a Core> {
     if expression as *const Core as usize == address { return Some(expression); }
     let find = |child: &'a Core| physical_find_core_site(child, address);
@@ -468,6 +474,7 @@ fn record_physical_runtime_site(_registry: &mut UfRegistry,
         address: site as *const Core as usize })
 }
 
+#[crate::grows_stack]
 fn physical_callback_type(registry: &UfRegistry, closure: &CoreVal,
     production: &crate::driver::CountedProgramView<'_>) -> Result<Ty, String> {
     let ty = match closure {
@@ -534,6 +541,7 @@ fn physical_callback_arrow(ty: &Ty) -> Result<(&Ty, &Ty), String> {
     }
 }
 
+#[crate::grows_stack]
 fn physical_result_value(registry: &UfRegistry, value: &CoreVal, expected: &Ty,
     production: &crate::driver::CountedProgramView<'_>) -> Result<(), String> {
     match value {
@@ -565,6 +573,7 @@ fn physical_result_value(registry: &UfRegistry, value: &CoreVal, expected: &Ty,
 }
 
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn physical_apply_callback(g: &mut SemGraph, closure: &CoreVal, argument: CoreVal,
     output_type: &Ty, site: &PhysicalRuntimeSite, reach: NodeId, dma: &mut DmaMem,
     primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
@@ -773,6 +782,7 @@ fn lower_physical_concurrent_occurrence(g: &mut SemGraph,
 }
 
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn lower_physical_task_operation(g: &mut SemGraph, operation: crate::core::ConcOp,
     site: PhysicalRuntimeSite, arguments: &[CoreVal], reach: NodeId, dma: &mut DmaMem,
     primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
@@ -896,6 +906,7 @@ fn lower_physical_task_operation(g: &mut SemGraph, operation: crate::core::ConcO
     }
 }
 
+#[crate::grows_stack]
 fn physical_task_has_bytes(value: &CoreVal) -> bool {
     match value {
         CoreVal::Bytes(_) => true,
@@ -938,6 +949,7 @@ fn physical_result_payload<'a>(registry: &UfRegistry, value: &'a CoreVal,
     }
 }
 
+#[crate::grows_stack]
 fn physical_result_alternatives<'a>(g: &mut SemGraph, value: &'a CoreVal,
     reach: NodeId, alternatives: &mut Vec<(NodeId, &'a CoreVal)>) {
     if matches!(g.op(reach), super::sem::SemOp::BoolConst(false)) { return; }
@@ -953,6 +965,7 @@ fn physical_result_alternatives<'a>(g: &mut SemGraph, value: &'a CoreVal,
 }
 
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn physical_join_handover<'a>(g: &mut SemGraph, registry: &mut UfRegistry,
     site: &PhysicalRuntimeSite, layout: crate::runtime_abi::JoinLayout,
     tasks: &[usize], ranks: &[NodeId], alternatives: &[Vec<(NodeId, &'a CoreVal)>],
@@ -1023,6 +1036,7 @@ fn physical_join_handover<'a>(g: &mut SemGraph, registry: &mut UfRegistry,
         PhysicalNativeAggregateKind::Ok, vec![tuple], reach, memory, production)
 }
 
+#[crate::grows_stack]
 fn physical_result_failure(g: &mut SemGraph, registry: &UfRegistry, value: &CoreVal,
     layout: crate::runtime_abi::JoinLayout,
     production: &crate::driver::CountedProgramView<'_>) -> Result<NodeId, String> {

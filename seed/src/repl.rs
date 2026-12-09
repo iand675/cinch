@@ -162,11 +162,13 @@ impl Default for Repl {
 
 impl Repl {
     /// A REPL over the current directory.
+    #[crate::grows_stack]
     pub fn new() -> Repl {
         Repl::with_root(std::env::current_dir().unwrap_or_default())
     }
 
     /// A REPL whose paths resolve against `root`.
+    #[crate::grows_stack]
     pub fn with_root(root: impl AsRef<std::path::Path>) -> Repl {
         let compiler = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("cinch"));
         Repl::with_compiler(root, compiler)
@@ -175,6 +177,7 @@ impl Repl {
     /// A REPL that uses `compiler` for runtime-backed probes. Embedders and
     /// integration tests point this at the built `cinch` binary; the CLI
     /// uses its own executable.
+    #[crate::grows_stack]
     pub fn with_compiler(root: impl AsRef<std::path::Path>, compiler: impl Into<PathBuf>) -> Repl {
         let root = root.as_ref().to_path_buf();
         static STORE_COUNTER: std::sync::atomic::AtomicUsize =
@@ -217,6 +220,7 @@ impl Repl {
     }
 
     /// The session source the analysis sees (for tests and debugging).
+    #[crate::grows_stack]
     pub fn session_source(&self) -> String {
         session_source(&self.entries)
     }
@@ -1178,6 +1182,7 @@ fn render_session_diag(
 }
 
 /// A declaration's start span (its first line).
+#[crate::grows_stack]
 fn decl_span(d: &ast::Decl) -> Span {
     match d {
         ast::Decl::ValueSig { span, .. } => *span,
@@ -1416,6 +1421,7 @@ fn render_error(message: &str, block: &str, at: (u32, u32)) -> String {
 /// Start the REPL. A terminal gets the full-screen TUI; a pipe gets the
 /// same session loop without prompts, which keeps scripted transcripts
 /// usable and testable.
+#[crate::grows_stack]
 pub fn run() -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();

@@ -28,6 +28,7 @@ impl Example {
         }
     }
 
+    #[crate::grows_stack]
     fn check(self) -> Decode<Arc<CheckedTable>> {
         let mut words = Vec::new();
         let mut strings = Vec::new();

@@ -1,6 +1,7 @@
 // Included in the existing Core evaluator. This wraps its SAME event vector;
 // it adds immutable prefix identity, not byte semantics, a heap, or an evaluator.
 
+#[crate::grows_stack]
 fn next_core_journal_identity() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_update(std::sync::atomic::Ordering::Relaxed,
@@ -29,12 +30,14 @@ impl Default for CoreDmaJournal {
     }
 }
 impl Clone for CoreDmaJournal {
+    #[crate::grows_stack]
     fn clone(&self) -> Self {
         Self { events: self.events.clone(), root: self.root,
             append_namespace: next_core_journal_identity(), last: self.last }
     }
 }
 impl CoreDmaJournal {
+    #[crate::grows_stack]
     fn push(&mut self, event: DmaWrite) {
         self.events.push(event);
         self.last = Some((self.append_namespace, self.events.len()));
@@ -58,6 +61,7 @@ impl<'a> IntoIterator for &'a CoreDmaJournal {
 impl IntoIterator for CoreDmaJournal {
     type Item = DmaWrite;
     type IntoIter = std::vec::IntoIter<DmaWrite>;
+    #[crate::grows_stack]
     fn into_iter(self) -> Self::IntoIter { self.events.into_iter() }
 }
 impl FromIterator<DmaWrite> for CoreDmaJournal {
@@ -74,6 +78,7 @@ struct CoreInductionArena {
     definition: usize,
 }
 impl CoreInductionArena {
+    #[crate::grows_stack]
     fn new(definition: &FnDef) -> Self {
         Self { identity: next_core_journal_identity(), definition: definition as *const FnDef as usize }
     }

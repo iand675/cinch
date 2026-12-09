@@ -226,6 +226,7 @@ pub struct ArrayOptReport {
 }
 
 impl ArrayOptReport {
+    #[crate::grows_stack]
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
             && self.fusions.is_empty()
@@ -417,6 +418,7 @@ fn flatten_app<'a>(expr: &'a Core) -> (&'a Core, Vec<&'a Core>) {
     (cur, flat)
 }
 
+#[crate::grows_stack]
 fn const_int(expr: &Core) -> Option<i64> {
     match expr {
         Core::Int(n) => Some(*n),
@@ -432,6 +434,7 @@ fn const_int(expr: &Core) -> Option<i64> {
     }
 }
 
+#[crate::grows_stack]
 fn count_uses(expr: &Core, id: LocalId) -> usize {
     match expr {
         Core::Var(v) => usize::from(*v == id),
@@ -478,6 +481,7 @@ fn count_uses(expr: &Core, id: LocalId) -> usize {
     }
 }
 
+#[crate::grows_stack]
 fn core_eq_simple(a: &Core, b: &Core) -> bool {
     match (a, b) {
         (Core::Int(x), Core::Int(y)) => x == y,
@@ -689,6 +693,7 @@ impl OpIndex {
     }
 }
 
+#[crate::grows_stack]
 fn subst_locals(expr: &Core, map: &HashMap<LocalId, &Core>) -> Core {
     match expr {
         Core::Var(x) => map.get(x).map(|e| (*e).clone()).unwrap_or_else(|| expr.clone()),
@@ -794,6 +799,7 @@ struct FusionRewriter<'a> {
 }
 
 impl<'a> FusionRewriter<'a> {
+    #[crate::grows_stack]
     fn rewrite(&mut self, expr: Core) -> Core {
         match expr {
             Core::Let(var, cls, rhs, body) => {
@@ -1072,6 +1078,7 @@ impl<'a> FusionRewriter<'a> {
 // Analysis: Extract Typed Array IR Nodes, Schedules, Storage, GPU Checks & MSL
 // ---------------------------------------------------------------------------
 
+#[crate::grows_stack]
 fn analyze_expr(
     unit: &str,
     expr: &Core,
@@ -1340,6 +1347,7 @@ fn check_closure_for_gpu(
     report: &mut ArrayOptReport,
 ) {
     let mut visited = BTreeSet::new();
+    #[crate::grows_stack]
     fn walk(
         unit: &str,
         op_name: &str,

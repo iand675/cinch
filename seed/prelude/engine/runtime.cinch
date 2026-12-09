@@ -807,7 +807,7 @@ worker-state-new-raw cid-raw cfg mesh ctrl-shut-addr start-now-ms =
             let _p = dma-pool-destroy pool in
             None
           Some tw ->
-            case coarse-clock-new () of
+            case coarse-clock-new of
               None ->
                 let _t = timer-wheel-destroy tw in
                 let _a = bump-arena-destroy arena in
@@ -1098,7 +1098,7 @@ noop-timer-r _ = ()
 
 -- | No-op flush callback for `tick-handler-noop`.
 noop-flush-r: forall (r: Region). [IO r, Mut r, MVar] Unit
-noop-flush-r _ = ()
+noop-flush-r = ()
 
 -- | Construct a no-op `TickHandler r` suitable as a template or idle benchmark.
 tick-handler-noop: forall (r: Region). Unit -> TickHandler r
@@ -1136,11 +1136,11 @@ noop-raw-timer _ = ()
 
 -- | No-op raw flush callback.
 noop-raw-flush: [IO, MVar] U32
-noop-raw-flush _ = 0
+noop-raw-flush = 0
 
 -- | No-op raw clock callback returning zero.
 noop-raw-clock: [IO, MVar] TimeNs
-noop-raw-clock _ = time-ns-zero ()
+noop-raw-clock = time-ns-zero ()
 
 -- | Construct a no-op `RawTickHandler`.
 raw-tick-handler-noop: Unit -> RawTickHandler
@@ -1221,10 +1221,10 @@ reap-cqes-loop: forall (r: Region). (rx: ReactorOps r) => WorkerState -> TickHan
 reap-cqes-loop ws hdl reaped budget =
   if ge-u32 reaped budget then reaped
   else
-    let avail = engine-reactor-cqe-count () in
+    let avail = engine-reactor-cqe-count in
     if eq-u32 avail 0 then reaped
     else
-      let cqe = engine-reactor-pop-cqe () in
+      let cqe = engine-reactor-pop-cqe in
       let _h = hdl.tick-on-cqe cqe in
       reap-cqes-loop ws hdl (wrapping-add-u32 reaped 1) budget
 
@@ -1232,7 +1232,7 @@ reap-cqes-loop ws hdl reaped budget =
 -- deadline) and reap up to `ws-cqe-batch` completions to `hdl.tick-on-cqe`.
 runtime-phase-reap-cqes: forall (r: Region). (rx: ReactorOps r) => WorkerState -> TickHandler r -> TimeNs -> U32 -> [IO r, Mut r, MVar] U32
 runtime-phase-reap-cqes ws hdl requested-wait drained-msgs =
-  let queued = engine-reactor-cqe-count () in
+  let queued = engine-reactor-cqe-count in
   let next-dl = timer-wheel-next-deadline-raw ws.ws-timers in
   let eff-wait = runtime-compute-wait-ns ws requested-wait drained-msgs queued next-dl in
   let _w = engine-reactor-wait eff-wait in
@@ -1254,8 +1254,8 @@ dispatch-expired-loop ws hdl i count =
 -- boundary, advance `TimerWheel`, and dispatch expired timers to `hdl.tick-on-timer`.
 runtime-phase-timers-clock: forall (r: Region). (clk: ClockOps r) => WorkerState -> TickHandler r -> [IO r, Mut r, MVar] U32
 runtime-phase-timers-clock ws hdl =
-  let mono = engine-clock-mono-ns () in
-  let wall = engine-clock-wall-ns () in
+  let mono = engine-clock-mono-ns in
+  let wall = engine-clock-wall-ns in
   let mono-u = time-ns-value mono in
   let wall-u = time-ns-value wall in
   let _s0 = raw-store-u64 (wrapping-add-i64 ws.ws-slab off-last-mono) mono-u in
@@ -1308,7 +1308,7 @@ runtime-phase-flush: forall (r: Region). (rx: ReactorOps r) => WorkerState -> Ti
 runtime-phase-flush ws hdl =
   let _pre = hdl.tick-on-flush () in
   let sent = flush-outbound-mesh ws in
-  let flushed-sqes = engine-reactor-flush () in
+  let flushed-sqes = engine-reactor-flush in
   let _ms = if gt-i32 flushed-sqes 0 then add-metric-u64 ws.ws-slab off-sqes-flushed (u32-to-u64 (wrapping-i32-to-u32 flushed-sqes)) else () in
   let _mf = add-metric-u64 ws.ws-slab off-flushes 1 in
   sent
@@ -1613,7 +1613,7 @@ runtime-spawn-workers cfg worker-entry-closure =
           let _ce = raw-store-u64 (wrapping-add-i64 ctrl ctrl-off-wait-ns) cfg.cfg-wait-timeout-ns in
           let _cf = raw-store-i64 (wrapping-add-i64 ctrl ctrl-off-user-ctx) cfg.cfg-user-ctx in
           let _sl = init-boot-slots ctrl 0 wc in
-          let _fn = atomic-fence-release () in
+          let _fn = atomic-fence-release in
           if spawn-workers-loop ctrl worker-entry-closure 0 wc then
             Some (RuntimeHandle ctrl ctrl-bytes wc mesh)
           else
@@ -1662,7 +1662,7 @@ wait-ready-loop rt rem =
   if ge-u32 (runtime-ready-count rt) rt.rt-worker-count then True
   else if eq-u64 rem 0 then False
   else
-    let _p = cpu-pause () in
+    let _p = cpu-pause in
     wait-ready-loop rt (wrapping-sub-u64 rem 1)
 
 -- | Wait until all workers in `rt` report ready, spinning with `cpu-pause ()`
@@ -1788,7 +1788,7 @@ runtime-boot-init: I64 -> U64 -> [IO, MVar] Option WorkerState
 runtime-boot-init slot-addr start-now-ms =
   if eq-i64 slot-addr 0 then None
   else
-    let _fa = atomic-fence-acquire () in
+    let _fa = atomic-fence-acquire in
     let ctrl = raw-load-i64 (wrapping-add-i64 slot-addr slot-off-ctrl) in
     if eq-i64 ctrl 0 then None
     else

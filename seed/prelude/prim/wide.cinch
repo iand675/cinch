@@ -327,8 +327,8 @@ prim bit-and-u128: U128 -> U128 -> U128
   } justify verify
 
 #[rewrite]
-proof bit-and-u128-zero: forall (x: U128). (bit-and-u128 x 0) == 0
-bit-and-u128-zero = by bv_decide
+proof bit-and-u128-zero: (x: U128) -> bit-and-u128 x 0 == 0
+bit-and-u128-zero x = by bv_decide
 
 -- | Bitwise select across 128 bits: (mask & when-one) | (~mask & when-zero).
 prim simd-bitselect: U128 -> U128 -> U128 -> U128

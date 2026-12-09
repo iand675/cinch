@@ -32,7 +32,7 @@ data ConcurrentHashMap k v
   | MkConcurrentHashMap: Shard64 (MVar (HashMap k v)) -> ConcurrentHashMap k v
 
 new-shard8: forall k v. [MVar] Shard8 (MVar (HashMap k v))
-new-shard8 u =
+new-shard8 =
   let s0 = mvar-new hash-map-empty in
   let s1 = mvar-new hash-map-empty in
   let s2 = mvar-new hash-map-empty in
@@ -45,15 +45,15 @@ new-shard8 u =
 
 -- | Create an empty 64-shard `ConcurrentHashMap`.
 cmap-new: forall k v. [MVar] ConcurrentHashMap k v
-cmap-new u =
-  let g0 = new-shard8 () in
-  let g1 = new-shard8 () in
-  let g2 = new-shard8 () in
-  let g3 = new-shard8 () in
-  let g4 = new-shard8 () in
-  let g5 = new-shard8 () in
-  let g6 = new-shard8 () in
-  let g7 = new-shard8 () in
+cmap-new =
+  let g0 = new-shard8 in
+  let g1 = new-shard8 in
+  let g2 = new-shard8 in
+  let g3 = new-shard8 in
+  let g4 = new-shard8 in
+  let g5 = new-shard8 in
+  let g6 = new-shard8 in
+  let g7 = new-shard8 in
   MkConcurrentHashMap (MkShard64 g0 g1 g2 g3 g4 g5 g6 g7)
 
 pick8: forall a. Shard8 a -> Nat -> a
@@ -87,17 +87,20 @@ shard-for (MkConcurrentHashMap shards) key =
   pick64 shards (hash key)
 
 -- | Look up `key` via a non-destructive shard read.
+#[diverges]
 cmap-get: forall k v. (h: Hash k, eq: Eq k) => ConcurrentHashMap k v -> k -> [MVar] Option v
 cmap-get m key =
   hash-map-lookup key (mvar-read (shard-for m key))
 
 -- | Return `True` iff `key` is currently present in the map.
+#[diverges]
 cmap-contains: forall k v. (h: Hash k, eq: Eq k) => ConcurrentHashMap k v -> k -> [MVar] Bool
 cmap-contains m key = case cmap-get m key of
   Some _ -> True
   None -> False
 
 -- | Atomically insert or overwrite `key -> value`, returning the previous value if any.
+#[diverges]
 cmap-insert: forall k v. (h: Hash k, eq: Eq k) => ConcurrentHashMap k v -> k -> v -> [MVar] Option v
 cmap-insert m key value =
   let cell = shard-for m key in
@@ -107,6 +110,7 @@ cmap-insert m key value =
     _ -> prev
 
 -- | Atomically remove `key`, returning the removed value if present.
+#[diverges]
 cmap-remove: forall k v. (h: Hash k, eq: Eq k) => ConcurrentHashMap k v -> k -> [MVar] Option v
 cmap-remove m key =
   let cell = shard-for m key in
@@ -119,6 +123,7 @@ cmap-remove m key =
     _ -> prev
 
 -- | Atomically update `key` by applying `f` to its current `Option v`, returning the new `Option v`.
+#[diverges]
 cmap-modify: forall k v. (h: Hash k, eq: Eq k) => ConcurrentHashMap k v -> k -> (Option v -> Option v) -> [MVar] Option v
 cmap-modify m key f =
   let cell = shard-for m key in
@@ -133,11 +138,12 @@ cmap-modify m key f =
 -- | Look up `key`; if absent, compute `mk ()` outside the shard lock and
 -- atomically insert if still absent (if another task inserted first, keep
 -- and return the existing value).
-cmap-get-or-insert: forall k v. (h: Hash k, eq: Eq k) => ConcurrentHashMap k v -> k -> ( [MVar] v) -> [MVar] v
+#[diverges]
+cmap-get-or-insert: forall k v. (h: Hash k, eq: Eq k, Nonempty v) => ConcurrentHashMap k v -> k -> ( [MVar] v) -> [MVar] v
 cmap-get-or-insert m key mk = case cmap-get m key of
   Some existing -> existing
   None ->
-    let candidate = mk () in
+    let candidate = mk in
     let cell = shard-for m key in
     let cur = mvar-take cell in
     case hash-map-lookup key cur of
@@ -153,12 +159,14 @@ all-shards: forall a. Shard64 a -> List a
 all-shards (MkShard64 g0 g1 g2 g3 g4 g5 g6 g7) =
   shards8-list g0 (shards8-list g1 (shards8-list g2 (shards8-list g3 (shards8-list g4 (shards8-list g5 (shards8-list g6 (shards8-list g7 Nil)))))))
 
+#[diverges]
 sum-cells: forall k v. List (MVar (HashMap k v)) -> Nat -> [MVar] Nat
 sum-cells cells acc = case cells of
   Nil -> acc
   Cons cell rest -> sum-cells rest (acc + hash-map-size (mvar-read cell))
 
 -- | Approximate total entry count across all shards (snapshot sum).
+#[diverges]
 cmap-size: forall k v. ConcurrentHashMap k v -> [MVar] Nat
 cmap-size (MkConcurrentHashMap shards) =
   sum-cells (all-shards shards) 0
@@ -168,16 +176,19 @@ prepend-pairs xs acc = case xs of
   Nil -> acc
   Cons p rest -> prepend-pairs rest (Cons p acc)
 
+#[diverges]
 collect-cells: forall k v. List (MVar (HashMap k v)) -> List (k, v) -> [MVar] List (k, v)
 collect-cells cells acc = case cells of
   Nil -> reverse acc
   Cons cell rest -> collect-cells rest (prepend-pairs (hash-map-to-list (mvar-read cell)) acc)
 
 -- | Snapshot all `(key, value)` pairs across shards.
+#[diverges]
 cmap-to-list: forall k v. ConcurrentHashMap k v -> [MVar] List (k, v)
 cmap-to-list (MkConcurrentHashMap shards) =
   collect-cells (all-shards shards) Nil
 
+#[diverges]
 clear-cells: forall k v. List (MVar (HashMap k v)) -> [MVar] Unit
 clear-cells cells = case cells of
   Nil -> ()
@@ -187,6 +198,7 @@ clear-cells cells = case cells of
       _ -> clear-cells rest
 
 -- | Clear all shards.
+#[diverges]
 cmap-clear: forall k v. ConcurrentHashMap k v -> [MVar] Unit
 cmap-clear (MkConcurrentHashMap shards) =
   clear-cells (all-shards shards)

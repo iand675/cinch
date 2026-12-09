@@ -22,7 +22,7 @@ table s = case s of
   MkHashSet t -> t
 
 hash-set-new: forall r a. [Mut r] HashSet r a
-hash-set-new u = MkHashSet (hash-table-new ())
+hash-set-new = MkHashSet (hash-table-new)
 
 hash-set-with-capacity: forall r a. U64 -> [Mut r] HashSet r a
 hash-set-with-capacity n = MkHashSet (hash-table-with-capacity n)
@@ -54,7 +54,7 @@ hash-set-reserve s n = hash-table-reserve (table s) n
 
 hash-set-from-list: forall r a. (h: Hash a, eq: Eq a) => List a -> [Mut r] HashSet r a
 hash-set-from-list xs =
-  let s = hash-set-new () in
+  let s = hash-set-new in
   let added = insert-all s xs in
   s
 

@@ -124,12 +124,12 @@ prim ov-mul-i128: I128 -> I128 -> Bool
   } justify verify
 -- Signed 128-bit division/remainder: precondition rules out LLVM immediate UB
 -- (`%1 == 0` or `%0 == MIN && %1 == -1`), so no `unsafe` trust boundary is needed.
-prim raw-sdiv-i128: (a: I128) -> { r: I128 | r /= 0 && Not (a == -170141183460469231731687303715884105728 && r == -1) }-> I128
+prim raw-sdiv-i128: (a: I128) -> { r: I128 | r /= 0 && Not (a == -170141183460469231731687303715884105728 && r == -1) } -> I128
   llvm {
     %r = sdiv i128 %0, %1
     ret i128 %r
   } justify verify
-prim raw-srem-i128: (a: I128) -> { r: I128 | r /= 0 && Not (a == -170141183460469231731687303715884105728 && r == -1) }-> I128
+prim raw-srem-i128: (a: I128) -> { r: I128 | r /= 0 && Not (a == -170141183460469231731687303715884105728 && r == -1) } -> I128
   llvm {
     %r = srem i128 %0, %1
     ret i128 %r
@@ -339,12 +339,12 @@ prim ov-mul-u128: U128 -> U128 -> Bool
 -- when `%1 == 0`, so the underlying prims require a `refined (r /= 0) U128`
 -- divisor (verifiable without `unsafe`) and `div-u128`/`rem-u128` expose
 -- the same `using (b /= 0)` interface as `Data.Machine.div-u64`.
-prim raw-div-u128: U128 -> { r: U128 | r /= 0 }-> U128
+prim raw-div-u128: U128 -> { r: U128 | r /= 0 } -> U128
   llvm {
     %r = udiv i128 %0, %1
     ret i128 %r
   } justify verify
-prim raw-rem-u128: U128 -> { r: U128 | r /= 0 }-> U128
+prim raw-rem-u128: U128 -> { r: U128 | r /= 0 } -> U128
   llvm {
     %r = urem i128 %0, %1
     ret i128 %r
@@ -1066,29 +1066,29 @@ named instance SaturatingNegU128: Neg U128
 
 -- Kernel-verified algebraic rewrite rules (`justify verify`, LRAT-checked).
 #[rewrite]
-proof wrapping-add-u128-zero: forall (x: U128). (wrapping-add-u128 x 0) == x
-wrapping-add-u128-zero = by bv_decide
+proof wrapping-add-u128-zero: (x: U128) -> wrapping-add-u128 x 0 == x
+wrapping-add-u128-zero x = by bv_decide
 
 #[rewrite]
-proof wrapping-add-u128-self: forall (x: U128). (wrapping-add-u128 x x) == (wrapping-shl-u128 x 1)
-wrapping-add-u128-self = by bv_decide
+proof wrapping-add-u128-self: (x: U128) -> wrapping-add-u128 x x == (wrapping-shl-u128 x 1)
+wrapping-add-u128-self x = by bv_decide
 
 #[rewrite]
-proof wrapping-sub-u128-self: forall (x: U128). (wrapping-sub-u128 x x) == 0
-wrapping-sub-u128-self = by bv_decide
+proof wrapping-sub-u128-self: (x: U128) -> wrapping-sub-u128 x x == 0
+wrapping-sub-u128-self x = by bv_decide
 
 #[rewrite]
-proof bit-xor-u128-self: forall (x: U128). (bit-xor-u128 x x) == 0
-bit-xor-u128-self = by bv_decide
+proof bit-xor-u128-self: (x: U128) -> bit-xor-u128 x x == 0
+bit-xor-u128-self x = by bv_decide
 
 #[rewrite]
-proof bit-xor-u128-cancel: forall (x: U128) (y: U128). (bit-xor-u128 (bit-xor-u128 x y) y) == x
-bit-xor-u128-cancel = by bv_decide
+proof bit-xor-u128-cancel: (x: U128) -> (y: U128) -> bit-xor-u128 (bit-xor-u128 x y) y == x
+bit-xor-u128-cancel x y = by bv_decide
 
 #[rewrite]
-proof bit-not-u128-involution: forall (x: U128). (bit-not-u128 (bit-not-u128 x)) == x
-bit-not-u128-involution = by bv_decide
+proof bit-not-u128-involution: (x: U128) -> bit-not-u128 (bit-not-u128 x) == x
+bit-not-u128-involution x = by bv_decide
 
 #[rewrite]
-proof bit-or-u128-zero: forall (x: U128). (bit-or-u128 x 0) == x
-bit-or-u128-zero = by bv_decide
+proof bit-or-u128-zero: (x: U128) -> bit-or-u128 x 0 == x
+bit-or-u128-zero x = by bv_decide

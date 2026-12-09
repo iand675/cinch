@@ -614,6 +614,7 @@ impl SourceProgramParts {
     }
     pub(crate) fn program(&self) -> &Program { &self.program }
     pub(crate) fn program_mut(&mut self) -> &mut Program { &mut self.program }
+    #[crate::grows_stack]
     pub(crate) fn into_program(self) -> Result<Program, String> { Ok(self.seal()?.into_program()) }
     pub(crate) fn seal(self) -> Result<CheckedSourceProgram, String> {
         let mut checked = CheckedSourceProgram::from_checker(self.program, self.schemes, self.locals,
@@ -641,6 +642,7 @@ pub struct CheckedSourceHeader {
 }
 
 impl CheckedSourceHeader {
+    #[crate::grows_stack]
     pub fn declarations(&self) -> impl Iterator<Item = crate::check::CheckedValueDeclaration<'_>> {
         self.declarations.declarations()
     }
@@ -686,6 +688,7 @@ impl CheckedSourceHeader {
             _ => Err("input local has no original checked binding".into()),
         }
     }
+    #[crate::grows_stack]
     pub(crate) fn checked_ordinary_call(&self, unit: &GlobalId, lowered_result: LocalId)
         -> Result<CheckedOrdinaryCall<'_>, String> {
         checked_ordinary_call(&self.functions, &self.locals, unit, lowered_result)
@@ -727,6 +730,7 @@ impl CheckedSourceHeader {
         borrow_selected_original_type(source, &self.locals, original)?;
         Ok(original)
     }
+    #[crate::grows_stack]
     pub fn checked_closure_type(&self, original_lifted: &GlobalId) -> Result<&Ty, String> {
         checked_closure_type(&self.functions, &self.locals, original_lifted)
     }
@@ -736,6 +740,7 @@ impl CheckedSourceHeader {
         }
         self.checked_local_type(unit, LocalId(slot))
     }
+    #[crate::grows_stack]
     pub fn checked_primitive_call(&self, unit: &GlobalId, lowered_result: LocalId)
         -> Result<CheckedPrimitiveCall<'_>, String> {
         checked_primitive_call(&self.functions, &self.locals, &self.declarations, unit, lowered_result)
@@ -798,12 +803,15 @@ impl CheckedSourceHeader {
         }
         borrow_selected_original_type(declaration, &self.locals, original)
     }
+    #[crate::grows_stack]
     pub fn datatype(&self, identity: &str) -> Result<crate::check::CheckedDatatype<'_>, String> {
         self.declarations.datatype(identity).map_err(|error| error.to_string())
     }
+    #[crate::grows_stack]
     pub fn is_exported(&self, identity: &GlobalId) -> Result<bool, String> {
         self.declarations.is_exported(identity).map_err(|error| error.to_string())
     }
+    #[crate::grows_stack]
     pub fn index_primitive(&self, head: &str)
         -> Result<Option<(crate::core::PrimOp, &Scheme)>, String> {
         self.declarations.index_primitive(head).map_err(|error| error.to_string())
@@ -949,6 +957,7 @@ pub struct CheckedCoreAssertionContext<'a> {
 
 impl<'a> CheckedCoreAssertionContext<'a> {
     pub fn program(&self) -> &'a Program { &self.source.program }
+    #[crate::grows_stack]
     pub fn declarations(&self) -> impl Iterator<Item = crate::check::CheckedValueDeclaration<'a>> {
         self.source.declarations.declarations()
     }
@@ -958,21 +967,25 @@ impl<'a> CheckedCoreAssertionContext<'a> {
         self.source.runtime_artifact.as_ref()
     }
 
+    #[crate::grows_stack]
     pub fn index_primitive(&self, head: &str)
         -> Result<Option<(crate::core::PrimOp, &'a Scheme)>, String> {
         self.source.declarations.index_primitive(head).map_err(|error| error.to_string())
     }
 
+    #[crate::grows_stack]
     pub fn datatype(&self, identity: &str) -> Result<crate::check::CheckedDatatype<'a>, String> {
         self.source.declarations.datatype(identity).map_err(|error| error.to_string())
     }
 
+    #[crate::grows_stack]
     pub fn constructor(&self, identity: &GlobalId) -> Result<crate::check::CheckedConstructor<'a>, String> {
         self.source.declarations.constructor(&self.source.program, identity).map_err(|error| error.to_string())
     }
 
     /// Visibility from the original checked module surface, not a declaration
     /// spelling, interface document or reconstructed export list.
+    #[crate::grows_stack]
     pub fn is_exported(&self, identity: &GlobalId) -> Result<bool, String> {
         self.source.declarations.is_exported(identity).map_err(|error| error.to_string())
     }
@@ -1090,14 +1103,17 @@ impl<'a> CheckedCoreAssertionContext<'a> {
         Ok(source.capture_prefix)
     }
 
+    #[crate::grows_stack]
     pub fn checked_closure_type(&self, original_lifted: &GlobalId) -> Result<&'a Ty, String> {
         checked_closure_type(&self.source.functions, &self.source.locals, original_lifted)
     }
+    #[crate::grows_stack]
     pub fn checked_primitive_call(&self, unit: &GlobalId, lowered_result: LocalId)
         -> Result<CheckedPrimitiveCall<'a>, String> {
         checked_primitive_call(&self.source.functions, &self.source.locals,
             &self.source.declarations, unit, lowered_result)
     }
+    #[crate::grows_stack]
     pub fn checked_ordinary_call(&self, unit: &GlobalId, lowered_result: LocalId)
         -> Result<CheckedOrdinaryCall<'a>, String> {
         checked_ordinary_call(&self.source.functions, &self.source.locals, unit, lowered_result)

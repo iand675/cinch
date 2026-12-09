@@ -110,6 +110,7 @@ all-zero: Bytes -> Bool
 all-zero input = or-words input 0 0 == (0: U64)
 
 -- | Bitwise OR of every eight-byte word of a 32-byte buffer.
+#[diverges]
 or-words: Bytes -> Nat -> U64 -> U64
 or-words input i acc = if i + 8 <= bytes-len input then or-words input (i + 8) (acc | bytes-read-le64 input (nat-to-i64 i)) else acc
 

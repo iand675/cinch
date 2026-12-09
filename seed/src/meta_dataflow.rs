@@ -51,6 +51,7 @@ pub struct ParameterizedMetaResolution {
 
 /// Stamp table references & substitute module parameters inside an `ast::Term` for
 /// a parameterized `meta` module instantiation `use meta mod (args) as alias`.
+#[crate::grows_stack]
 fn rewrite_term_for_instantiation(
     term: &ast::Term,
     param_subst: &HashMap<String, ast::Term>,
@@ -526,6 +527,7 @@ pub fn instantiate_parameterized_meta_state(
     Ok(res)
 }
 
+#[crate::grows_stack]
 pub fn term_symbol_name(t: &ast::Term) -> Option<String> {
     match t {
         ast::Term::Ann(i, _, _) => term_symbol_name(i),
@@ -784,6 +786,7 @@ struct ConfigHints {
     sink_arg_index: Option<u32>,
 }
 
+#[crate::grows_stack]
 fn collect_term_hints(term: &ast::Term, hints: &mut ConfigHints, role: &str) {
     use ast::Term;
     match term {
@@ -1063,6 +1066,7 @@ pub fn run_ifds_dataflow_instances(
     for spec in specs {
         let mut hints = ConfigHints::default();
         if let Some(cfg_term) = &spec.config_arg {
+            #[crate::grows_stack]
             fn extract_inline_record_hints(t: &ast::Term, hints: &mut ConfigHints) {
                 match t {
                     ast::Term::Ann(inner, _, _) => extract_inline_record_hints(inner, hints),

@@ -29,5 +29,5 @@ to-ascii s = case decide (Ascii s) of
   Yes w -> Some s
   No _ -> None
 
-instance Semigroup_Ascii: Semigroup Ascii
+named instance Semigroup_Ascii: Semigroup Ascii
   (<>) p q = (<>) p q

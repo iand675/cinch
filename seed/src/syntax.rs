@@ -36,6 +36,7 @@ impl SyntaxScope {
             declarations: Vec::new(),
         }))
     }
+    #[crate::grows_stack]
     pub fn new(module: impl Into<String>) -> Self {
         Self(Arc::new(SyntaxScopeInner {
             module: module.into(),
@@ -148,7 +149,7 @@ impl Eq for SyntaxScope {}
 
 /// A newly introduced binder and its structural introduction operation.
 /// Wrapping existing syntax never retargets references inside that syntax.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct ScopedValue {
     name: ast::Name,
     outer: SyntaxScope,
@@ -341,6 +342,7 @@ fn validate_slots(term: &Term, count: usize) -> Result<()> {
     })
 }
 
+#[crate::grows_stack]
 fn walk_optic_segs(segs: &[ast::OpticSeg], visit: &mut impl FnMut(&Term) -> Result<()>) -> Result<()> {
     for seg in segs {
         if let ast::OpticSeg::Ix(idx, _) = seg {
@@ -350,6 +352,7 @@ fn walk_optic_segs(segs: &[ast::OpticSeg], visit: &mut impl FnMut(&Term) -> Resu
     Ok(())
 }
 
+#[crate::grows_stack]
 fn walk_field_inits(fields: &[ast::RecordFieldInit], visit: &mut impl FnMut(&Term) -> Result<()>) -> Result<()> {
     for field in fields {
         match field {
@@ -365,6 +368,7 @@ fn walk_field_inits(fields: &[ast::RecordFieldInit], visit: &mut impl FnMut(&Ter
     Ok(())
 }
 
+#[crate::grows_stack]
 fn walk_pat(pat: &ast::Pat, visit: &mut impl FnMut(&Term) -> Result<()>) -> Result<()> {
     match pat {
         ast::Pat::Con(_, ps, _) | ast::Pat::Tuple(ps, _) | ast::Pat::List(ps, _) => {
@@ -393,6 +397,7 @@ fn walk_pat(pat: &ast::Pat, visit: &mut impl FnMut(&Term) -> Result<()>) -> Resu
 
 /// Complete read-only traversal of expression positions, including nested
 /// declaration quotations. It also supports later syntax provenance queries.
+#[crate::grows_stack]
 pub fn walk_term(term: &Term, visit: &mut impl FnMut(&Term) -> Result<()>) -> Result<()> {
     visit(term)?;
     match term {
@@ -563,6 +568,7 @@ pub fn walk_term(term: &Term, visit: &mut impl FnMut(&Term) -> Result<()>) -> Re
     Ok(())
 }
 
+#[crate::grows_stack]
 fn walk_local(decl: &LocalDecl, visit: &mut impl FnMut(&Term) -> Result<()>) -> Result<()> {
     match decl {
         LocalDecl::Sig { .. } => Ok(()),
@@ -580,6 +586,7 @@ fn walk_local(decl: &LocalDecl, visit: &mut impl FnMut(&Term) -> Result<()>) -> 
     }
 }
 
+#[crate::grows_stack]
 fn walk_equation(eq: &ast::Equation, visit: &mut impl FnMut(&Term) -> Result<()>) -> Result<()> {
     for p in &eq.pats {
         walk_pat(p, visit)?;
@@ -591,6 +598,7 @@ fn walk_equation(eq: &ast::Equation, visit: &mut impl FnMut(&Term) -> Result<()>
     Ok(())
 }
 
+#[crate::grows_stack]
 fn walk_field_decls(fields: &[ast::FieldDecl], visit: &mut impl FnMut(&Term) -> Result<()>) -> Result<()> {
     for f in fields {
         if let ast::FieldDecl::Splice(tm, _) = f {
@@ -600,6 +608,7 @@ fn walk_field_decls(fields: &[ast::FieldDecl], visit: &mut impl FnMut(&Term) -> 
     Ok(())
 }
 
+#[crate::grows_stack]
 fn walk_decl(decl: &Decl, visit: &mut impl FnMut(&Term) -> Result<()>) -> Result<()> {
     match decl {
         Decl::Module(m) => {

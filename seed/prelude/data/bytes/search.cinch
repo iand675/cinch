@@ -34,6 +34,7 @@ index-backward bs byte =
   else -1
 
 -- | Find the last matching byte by reading complete sixteen-byte suffix blocks before the leading fringe.
+#[diverges]
 index-backward-blocks: Bytes -> I64 -> U8 -> I64
 index-backward-blocks bs end byte =
   let n = bytes-len-i64 bs in
@@ -52,6 +53,7 @@ index-backward-blocks bs end byte =
   else index-backward-tail bs end byte
 
 -- | Read only the leading scalar fringe while searching backward.
+#[diverges]
 index-backward-tail: Bytes -> I64 -> U8 -> I64
 index-backward-tail bs end byte =
   if 0 < end && end <= bytes-len-i64 bs then
@@ -63,6 +65,7 @@ index-backward-tail bs end byte =
   else -1
 
 -- | Count matching lanes across complete sixteen-byte SIMD blocks with an unboxed accumulator.
+#[diverges]
 count-forward: Bytes -> I64 -> U8 -> I64 -> I64
 count-forward bs at byte total =
   let n = bytes-len-i64 bs in

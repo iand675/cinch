@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 /// A binder inside a `forall` quantifier or type header.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub struct Binder {
     pub name: String,
     pub kind: Option<Box<TypeExpr>>,
@@ -17,14 +17,14 @@ pub struct Binder {
 }
 
 /// A constraint inside `using (...) =>` or Haskell-style `C a =>`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub struct Constraint {
     pub binder: Option<String>,
     pub ty: TypeExpr,
 }
 
 /// Parsed Cinch type expression for pretty-printing and Hoogle-style matching.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum TypeExpr {
     Forall {
         binders: Vec<Binder>,
@@ -79,7 +79,7 @@ pub struct SearchHit<'a> {
     pub score: i32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 enum Tok {
     LParen,
     RParen,
@@ -287,6 +287,7 @@ impl Parser {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_type(&mut self) -> Option<TypeExpr> {
         match self.peek() {
             Some(Tok::KwForall) => self.parse_forall(),
@@ -295,6 +296,7 @@ impl Parser {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_forall(&mut self) -> Option<TypeExpr> {
         self.next(); // consume forall
         let mut binders = Vec::new();
@@ -374,6 +376,7 @@ impl Parser {
         }
     }
 
+    #[crate::grows_stack]
     fn try_parse_constraint_group(&mut self) -> Option<Vec<Constraint>> {
         if !matches!(self.peek(), Some(Tok::LParen)) {
             return None;
@@ -419,6 +422,7 @@ impl Parser {
         Some(constraints)
     }
 
+    #[crate::grows_stack]
     fn parse_sigma(&mut self) -> Option<TypeExpr> {
         self.next(); // consume Sigma
         let mut name = "_".to_string();
@@ -447,6 +451,7 @@ impl Parser {
         })
     }
 
+    #[crate::grows_stack]
     fn parse_brace_refine(&mut self) -> Option<TypeExpr> {
         let save = self.pos;
         self.next(); // consume LBrace
@@ -534,6 +539,7 @@ impl Parser {
         Some(TypeExpr::Raw(join_raw_tokens(&raw_parts)))
     }
 
+    #[crate::grows_stack]
     fn parse_qual_or_arrow(&mut self) -> Option<TypeExpr> {
         // Check for constraint list `(C a, d: D b) => Body`
         if let Some(constraints) = self.try_parse_constraint_group() {
@@ -616,6 +622,7 @@ impl Parser {
         Some(lhs)
     }
 
+    #[crate::grows_stack]
     fn try_parse_named_param(&mut self) -> Option<(String, TypeExpr)> {
         if !matches!(self.next(), Some(Tok::LParen)) {
             return None;
@@ -634,6 +641,7 @@ impl Parser {
         Some((name, ty))
     }
 
+    #[crate::grows_stack]
     fn parse_app(&mut self) -> Option<TypeExpr> {
         let mut items = Vec::new();
         while let Some(atom) = self.parse_atom() {
@@ -646,6 +654,7 @@ impl Parser {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_atom(&mut self) -> Option<TypeExpr> {
         match self.peek()? {
             Tok::LParen => {
@@ -771,6 +780,7 @@ pub fn format_type(expr: &TypeExpr, shorten_qualifiers: bool) -> String {
     format_type_prec(expr, Prec::Top, shorten_qualifiers)
 }
 
+#[crate::grows_stack]
 fn format_type_prec(expr: &TypeExpr, ctx: Prec, shorten: bool) -> String {
     let inner = match expr {
         TypeExpr::Forall { binders, body } => {
@@ -1066,6 +1076,7 @@ pub fn referenced_types(expr: &TypeExpr) -> Vec<String> {
     out
 }
 
+#[crate::grows_stack]
 fn collect_types(expr: &TypeExpr, out: &mut Vec<String>) {
     match expr {
         TypeExpr::Forall { binders, body } => {
@@ -1288,6 +1299,7 @@ struct MatchEnv {
 
 /// Structural similarity cost between a query type `q` and candidate type `c`.
 /// `None` means structurally incompatible. Lower cost is a closer match.
+#[crate::grows_stack]
 fn type_distance(q: &TypeExpr, c: &TypeExpr, env: &mut MatchEnv) -> Option<i32> {
     // Unwrap top-level forall/qual/refine inside nested arguments
     if let TypeExpr::Forall { body, .. } = q {

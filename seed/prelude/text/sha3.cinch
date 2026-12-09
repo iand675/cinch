@@ -597,6 +597,7 @@ shake-reader-read reader count =
   in (out, next)
 
 -- | Fill the destination from successive output blocks and return the advanced reader.
+#[diverges]
 squeeze-into: Bytes -> U64 -> ShakeReader -> ShakeReader
 squeeze-into out pos reader = case reader of
   Squeeze variant offset lanes ->
@@ -784,6 +785,7 @@ keccak-permute: KeccakLanes -> KeccakLanes
 keccak-permute lanes = keccak-rounds 0 lanes
 
 -- | Absorb every complete rate-sized block starting at offset.
+#[diverges]
 absorb-blocks: I64 -> KeccakLanes -> Bytes -> I64 -> KeccakLanes
 absorb-blocks width lanes input offset =
   with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
@@ -837,6 +839,7 @@ xor-block width lanes input offset =
               in Lanes x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 l21 l22 l23 l24
 
 -- | Keccak-f[1600] twenty-four-round portable loop over twenty-five lanes.
+#[diverges]
 keccak-rounds: U32 -> KeccakLanes -> KeccakLanes
 keccak-rounds r lanes =
   if ge-u32 r 24 then lanes

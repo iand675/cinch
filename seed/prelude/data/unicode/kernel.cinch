@@ -119,6 +119,7 @@ mapped-char original cp = if eq-i32 cp (wrapping-u32-to-i32 (char-to-u32 origina
   let raw = wrapping-i32-to-u32 cp in case u32-to-char raw of Some value -> value; None -> original
 
 -- | Find a simple-case range, packing its index and lower bound into one machine word.
+#[diverges]
 find-case: U32 -> U32 -> U32 -> U64
 find-case low high cp = if lt-u32 low high then
   let middle = wrapping-shr-u32 (wrapping-add-u32 low high) 1 in
@@ -169,6 +170,7 @@ unicode-to: UnicodeCase -> Char -> Char
 unicode-to which cp = mapped-char cp (case-code (unicode-case-index which) (wrapping-u32-to-i32 (char-to-u32 cp)))
 
 -- | Return the next exceptional fold edge, or the supplied scalar when absent.
+#[diverges]
 find-fold: U32 -> U32 -> U32 -> U32
 find-fold low high cp = if lt-u32 low high then
   let middle = wrapping-shr-u32 (wrapping-add-u32 low high) 1 in
@@ -194,6 +196,7 @@ unicode-simple-fold: Char -> Char
 unicode-simple-fold cp = mapped-char cp (unicode-simple-fold-code (wrapping-u32-to-i32 (char-to-u32 cp)))
 
 -- | Walk only the increasing part of a canonical fold cycle before it wraps.
+#[diverges]
 fold-equal-from: I32 -> I32 -> I32 -> Bool
 fold-equal-from first wanted current = if eq-i32 current wanted then True
   else if le-i32 current first || gt-i32 current wanted then False
@@ -488,6 +491,7 @@ load-case-delta rules offset =
   else 0
 
 -- | Find a custom record with machine-only state, returning the supplied count when absent.
+#[diverges]
 custom-case-find: Bytes -> U64 -> U64 -> U64 -> U32 -> U64
 custom-case-find rules count low high cp = if lt-u64 low high then
   let middle = wrapping-shr-u64 (wrapping-add-u64 low high) 1 in

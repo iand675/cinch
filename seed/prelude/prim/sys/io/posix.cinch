@@ -277,7 +277,7 @@ foreign import ccall "_Errno" c-errno-slot: forall r. [IO r] I64
 #[when(!(target/os == Freebsd) && !(target/os == Dragonfly) && !(target/os == Openbsd) && !(target/os == Netbsd) && !(target/os == Illumos) && !(target/os == Solaris) && !(target/os == Aix))]
 c-errno-slot: forall r. [IO r] I64
 #[when(!(target/os == Freebsd) && !(target/os == Dragonfly) && !(target/os == Openbsd) && !(target/os == Netbsd) && !(target/os == Illumos) && !(target/os == Solaris) && !(target/os == Aix))]
-c-errno-slot u = 0
+c-errno-slot = 0
 
 foreign import ccall "socket" c-socket: forall r. I64 -> I64 -> I64 -> [IO r] I64
 foreign import ccall "bind" c-bind: forall r. I64 -> I64 -> I64 -> [IO r] I64
@@ -311,14 +311,14 @@ prim load-i32: I64 -> I32
   }
 
 sys-errno: forall r. [IO r] I64
-sys-errno u =
-  let slot = c-errno-slot () in
+sys-errno =
+  let slot = c-errno-slot in
   case slot == 0 of
     True -> 5
     False -> i32-to-i64 (load-i32 slot)
 
 wrap-ret: forall r. I64 -> [IO r] I64
-wrap-ret r = if lt-i64 r 0 then wrapping-neg-i64 (sys-errno ()) else r
+wrap-ret r = if lt-i64 r 0 then wrapping-neg-i64 (sys-errno) else r
 
 io-is-err: I64 -> Bool
 io-is-err r = lt-i64 r 0 && le-i64 -4095 r
@@ -398,7 +398,7 @@ sys-recvmsg fd msg flags = wrap-ret (c-recvmsg fd msg flags)
 sys-mmap: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-mmap addr len prot flags fd offset =
   let r = c-mmap addr len prot flags fd offset in
-  if eq-i64 r -1 then wrapping-neg-i64 (sys-errno ()) else r
+  if eq-i64 r -1 then wrapping-neg-i64 (sys-errno) else r
 
 sys-munmap: forall r. I64 -> I64 -> [IO r] I64
 sys-munmap addr len = wrap-ret (c-munmap addr len)
@@ -477,7 +477,7 @@ foreign import ccall "kqueue" c-kqueue: forall r. [IO r] I64
 #[when(!(target/os == Freebsd) && !(target/os == Openbsd) && !(target/os == Netbsd) && !(target/os == Dragonfly))]
 c-kqueue: forall r. [IO r] I64
 #[when(!(target/os == Freebsd) && !(target/os == Openbsd) && !(target/os == Netbsd) && !(target/os == Dragonfly))]
-c-kqueue u = -1
+c-kqueue = -1
 
 #[when(target/os == Freebsd)]
 foreign import ccall "kevent" c-kevent: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
@@ -493,7 +493,7 @@ c-kevent: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 c-kevent kq ch nch ev nev ts = -1
 
 sys-kqueue: forall r. [IO r] I64
-sys-kqueue u = wrap-ret (c-kqueue ())
+sys-kqueue = wrap-ret (c-kqueue)
 
 sys-kevent: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-kevent kq changelist nchanges eventlist nevents timeout =

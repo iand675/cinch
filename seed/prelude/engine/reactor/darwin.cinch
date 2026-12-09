@@ -243,8 +243,8 @@ foreign import ccall "__error" io-errno-slot: [IO] I64
 -- | Read Darwin's thread-local `errno` and return its negated `I64` value.
 #[inline(always)]
 neg-errno-io: [IO, MVar] I64
-neg-errno-io _ =
-  let ptr = io-errno-slot () in
+neg-errno-io =
+  let ptr = io-errno-slot in
   let e = i32-to-i64 (wrapping-u32-to-i32 (raw-load-u32 ptr)) in
   if lt-i64 0 e then wrapping-neg-i64 e else -5
 
@@ -253,13 +253,13 @@ neg-errno-io _ =
 res-i32-io: I32 -> [IO, MVar] I64
 res-i32-io r =
   let v = i32-to-i64 r in
-  if lt-i64 v 0 then neg-errno-io () else v
+  if lt-i64 v 0 then neg-errno-io else v
 
 -- | Convert a Darwin `I64` syscall return value into `>= 0` or `-errno`.
 #[inline(always)]
 res-i64-io: I64 -> [IO, MVar] I64
 res-i64-io r =
-  if lt-i64 r 0 then neg-errno-io () else r
+  if lt-i64 r 0 then neg-errno-io else r
 
 -- | Convert a positive Darwin `errno` into `Engine.Types.IoError`.
 darwin-errno-to-io-error: I64 -> IoError
@@ -439,7 +439,7 @@ darwin-reactor-new: U32 -> [IO, MVar] Result IoError DarwinReactor
 darwin-reactor-new cap =
   let cl-cap = if eq-u32 cap 0 then 256 else cap in
   let ev-cap = if lt-u32 cl-cap 256 then 256 else cl-cap in
-  let kq = res-i32-io (io-kqueue ()) in
+  let kq = res-i32-io (io-kqueue) in
   if io-is-err kq then wrap-err-reactor (darwin-errno-to-io-error (io-errno kq))
   else
     let cl-bytes = wrapping-shl-u64 (u32-to-u64 cl-cap) 5 in
@@ -1106,15 +1106,15 @@ darwin-ftruncate-fd fd len =
 -- | Read the monotonic clock in nanoseconds. Zero heap allocations.
 #[inline(always)]
 darwin-clock-monotonic-ns: [IO, MVar] U64
-darwin-clock-monotonic-ns u =
-  let ns = raw-mono-ns-io u in
+darwin-clock-monotonic-ns =
+  let ns = raw-mono-ns-io in
   if lt-i64 ns 0 then 0 else wrapping-i64-to-u64 ns
 
 -- | Read the wall-clock Unix epoch timestamp in nanoseconds. Zero heap allocations.
 #[inline(always)]
 darwin-clock-wall-ns: [IO, MVar] U64
-darwin-clock-wall-ns u =
-  let ns = raw-wall-ns-io u in
+darwin-clock-wall-ns =
+  let ns = raw-wall-ns-io in
   if lt-i64 ns 0 then 0 else wrapping-i64-to-u64 ns
 
 -- =========================================================================
@@ -1300,7 +1300,7 @@ ops-wait-loop st deadline-ns =
   else if deque-is-empty st.ops-parked then
     0
   else
-    let now = raw-mono-ns-r () in
+    let now = raw-mono-ns-r in
     let now-u = if lt-i64 now 0 then 0 else wrapping-i64-to-u64 now in
     if ge-u64 now-u deadline-ns then 0
     else
@@ -1323,7 +1323,7 @@ ops-wait-loop st deadline-ns =
 -- of generic protocol code across live macOS I/O and `Engine.Sim`.
 darwin-reactor-ops: forall (r: Region). DarwinReactor -> [Mut r] ReactorOps r
 darwin-reactor-ops rx =
-  let st = DarwinOpsState rx.kq-fd (deque-new ()) (deque-new ()) (deque-new ()) (var-new False) in
+  let st = DarwinOpsState rx.kq-fd (deque-new) (deque-new) (deque-new) (var-new False) in
   ReactorOps {
     reactor-submit = (\sqe ->
       if var-read st.ops-closed then IoBadFd
@@ -1339,7 +1339,7 @@ darwin-reactor-ops rx =
         if not (deque-is-empty st.ops-cqes) then
           wrapping-u32-to-i32 (ops-u64-to-u32 (deque-length st.ops-cqes))
         else
-          let now = raw-mono-ns-r () in
+          let now = raw-mono-ns-r in
           let now-u = if lt-i64 now 0 then 0 else wrapping-i64-to-u64 now in
           let deadline = saturating-add-u64 now-u (time-ns-value timeout-ns) in
           ops-wait-loop st deadline),

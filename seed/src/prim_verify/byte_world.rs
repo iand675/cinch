@@ -328,6 +328,7 @@ struct ByteComparison {
     witness: NodeId,
 }
 
+#[crate::grows_stack]
 fn relative_byte_address(g: &mut SemGraph, address: NodeId, base: NodeId) -> Option<NodeId> {
     if address == base { return Some(g.bv_const(64, 0)) }
     match g.op(address).clone() {

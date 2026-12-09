@@ -100,6 +100,7 @@ impl LamSet {
         LamSet::Finite(s)
     }
 
+    #[crate::grows_stack]
     fn insert(&mut self, t: ClosureTarget) -> bool {
         match self {
             LamSet::Unknown => false,
@@ -267,6 +268,7 @@ struct AbsVal {
 }
 
 impl AbsVal {
+    #[crate::grows_stack]
     fn bottom() -> Self {
         AbsVal { lams: LamSet::bottom(), ctors: CtorSet::bottom(), dicts: DictSet::bottom() }
     }
@@ -287,6 +289,7 @@ impl AbsVal {
         AbsVal { lams: LamSet::bottom(), ctors: CtorSet::bottom(), dicts: DictSet::singleton(t) }
     }
 
+    #[crate::grows_stack]
     fn join_from(&mut self, other: &AbsVal) -> bool {
         let a = self.lams.join_from(&other.lams);
         let b = self.ctors.join_from(&other.ctors);
@@ -404,6 +407,7 @@ struct Analyzer {
 const EV_ID_TARGET: &str = "#ev$id";
 
 impl Analyzer {
+    #[crate::grows_stack]
     fn new(program: &Program) -> Self {
         let mut fns = HashMap::new();
         let mut ctors = HashMap::new();
@@ -597,6 +601,7 @@ impl Analyzer {
         res
     }
 
+    #[crate::grows_stack]
     fn register_sites(&mut self, e: &Core) {
         let ptr = e as *const Core as usize;
         match e {
@@ -806,6 +811,7 @@ impl Analyzer {
     /// Soundly mark a value as escaping to an opaque sink (unknown call,
     /// primitive/foreign, mutable cell, dictionary, quotation). Any closure
     /// reachable from `val` may be invoked externally with unknown arguments.
+    #[crate::grows_stack]
     fn mark_escape(&mut self, val: &AbsVal) {
         if let LamSet::Finite(targets) | LamSet::OpenWith(targets) = &val.lams {
             let targets: Vec<ClosureTarget> = targets.iter().cloned().collect();
@@ -963,6 +969,7 @@ impl Analyzer {
         Some((then_narrowed, else_narrowed))
     }
 
+    #[crate::grows_stack]
     fn eval_indirect_app(&mut self, hv: &AbsVal, arg_vals: &[AbsVal], depth: usize) -> AbsVal {
         if depth > 4 {
             for a in arg_vals {
@@ -1083,6 +1090,7 @@ impl Analyzer {
         self.eval_with_narrowing(unit, e, &empty)
     }
 
+    #[crate::grows_stack]
     fn eval_with_narrowing(
         &mut self,
         unit: &str,
@@ -1517,6 +1525,7 @@ impl Analyzer {
         self.eval_readonly_with_narrowing(unit, e, &empty)
     }
 
+    #[crate::grows_stack]
     fn eval_readonly_with_narrowing(
         &self,
         unit: &str,
@@ -1724,7 +1733,9 @@ fn narrowed_without(
     }
 }
 
+#[crate::grows_stack]
 fn collect_quoted_units(e: &Core, out: &mut HashSet<String>) {
+    #[crate::grows_stack]
     fn walk_all(e: &Core, out: &mut HashSet<String>) {
         match e {
             Core::Global(id, _) => {
@@ -1873,6 +1884,7 @@ fn is_trivial_arg(e: &Core) -> bool {
     matches!(e, Core::Var(_) | Core::Int(_) | Core::Bool(_) | Core::Unit)
 }
 
+#[crate::grows_stack]
 fn approx_word_class(e: &Core, fns: &HashMap<String, FnInfo>) -> Option<Class> {
     match e {
         Core::Int(_) | Core::Bool(_) | Core::Unit => Some(Class::Raw),
@@ -2097,6 +2109,7 @@ fn plan_devirt_inner(
     })
 }
 
+#[crate::grows_stack]
 fn collect_plans(
     unit: &str,
     e: &Core,
@@ -2340,6 +2353,7 @@ fn known_envs_without_shadow(
         .collect()
 }
 
+#[crate::grows_stack]
 fn rewrite_plans(
     e: &mut Core,
     plans: &HashMap<usize, Plan>,
@@ -2556,6 +2570,7 @@ fn rewrite_plans(
     }
 }
 
+#[crate::grows_stack]
 fn normalize_partial_global_apps(
     e: &mut Core,
     fns: &HashMap<String, FnInfo>,
@@ -2642,6 +2657,7 @@ fn normalize_partial_global_apps(
     }
 }
 
+#[crate::grows_stack]
 fn count_indirect_in_expr(e: &Core) -> usize {
     match e {
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
@@ -2710,6 +2726,7 @@ fn is_lifted_lambda_name(name: &str) -> bool {
     })
 }
 
+#[crate::grows_stack]
 fn collect_disallowed_lam_dedup(e: &Core, in_quote: bool, out: &mut HashSet<String>) {
     match e {
         Core::Quote { holes, body, .. } => {
@@ -2795,6 +2812,7 @@ fn collect_disallowed_lam_dedup(e: &Core, in_quote: bool, out: &mut HashSet<Stri
     }
 }
 
+#[crate::grows_stack]
 fn body_mentions_global(e: &Core, target: &str) -> bool {
     match e {
         Core::Global(id, _) => id.0 == target,
@@ -2869,6 +2887,7 @@ fn lam_alpha_hash(arity: usize, e: &Core) -> Option<u64> {
             idx.hash(&mut self.h);
             idx
         }
+        #[crate::grows_stack]
         fn go(&mut self, e: &Core) -> bool {
             std::mem::discriminant(e).hash(&mut self.h);
             match e {
@@ -3078,9 +3097,11 @@ fn alpha_eq_fn_bodies(arity: usize, a: &Core, b: &Core) -> bool {
                 self.b_bound.remove(&bk);
             }
         }
+        #[crate::grows_stack]
         fn all(&mut self, a: &[Core], b: &[Core]) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| self.go(x, y))
         }
+        #[crate::grows_stack]
         fn go(&mut self, a: &Core, b: &Core) -> bool {
             match (a, b) {
                 (Core::Int(x), Core::Int(y)) => x == y,
@@ -3255,6 +3276,7 @@ fn alpha_eq_fn_bodies(arity: usize, a: &Core, b: &Core) -> bool {
     cx.go(a, b)
 }
 
+#[crate::grows_stack]
 fn rewrite_lam_aliases_expr(e: &mut Core, aliases: &HashMap<String, String>) {
     match e {
         Core::Quote { .. } | Core::DeclsQuote { .. } => {}
@@ -3537,6 +3559,7 @@ pub fn devirtualize(program: &mut Program, next_local: &mut usize) -> (usize, Ls
 }
 
 fn core_node_count(e: &Core, limit: usize) -> usize {
+    #[crate::grows_stack]
     fn go(e: &Core, acc: &mut usize, limit: usize) {
         if *acc > limit {
             return;
@@ -3604,6 +3627,7 @@ fn core_node_count(e: &Core, limit: usize) -> usize {
     acc
 }
 
+#[crate::grows_stack]
 fn has_indirect_app(e: &Core) -> bool {
     match e {
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
@@ -3707,6 +3731,7 @@ fn dict_set_sig(dicts: &DictSet) -> String {
     }
 }
 
+#[crate::grows_stack]
 fn abs_sig(analyzer: &Analyzer, val: &AbsVal, depth: usize) -> String {
     let lam_s = lam_set_sig(&val.lams);
     let dict_s = dict_set_sig(&val.dicts);
@@ -3745,6 +3770,7 @@ fn sig_is_useful(sig: &str) -> bool {
     sig != "_"
 }
 
+#[crate::grows_stack]
 fn collect_poly_sites(
     caller: &str,
     e: &Core,
@@ -3856,6 +3882,7 @@ fn collect_poly_sites(
     }
 }
 
+#[crate::grows_stack]
 fn rewrite_self_calls(e: &mut Core, from: &str, to: &str, arity: usize) {
     match e {
         Core::Quote { .. } | Core::DeclsQuote { .. } => {}
@@ -3916,6 +3943,7 @@ fn rewrite_self_calls(e: &mut Core, from: &str, to: &str, arity: usize) {
     }
 }
 
+#[crate::grows_stack]
 fn rewrite_poly_redirects(e: &mut Core, redirects: &HashMap<usize, String>) {
     let ptr = e as *const Core as usize;
     match e {
@@ -4109,6 +4137,7 @@ fn polyvariant_specialize(
 // Phase 8: Multi-Target Continuation Contification (#5)
 // =========================================================================
 
+#[crate::grows_stack]
 fn collect_non_saturated_globals(e: &Core, arities: &HashMap<String, usize>, out: &mut HashSet<String>) {
     match e {
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
@@ -4189,6 +4218,7 @@ fn collect_non_saturated_globals(e: &Core, arities: &HashMap<String, usize>, out
     }
 }
 
+#[crate::grows_stack]
 fn collect_cont_tail_uses(
     e: &Core,
     k_id: LocalId,
@@ -4264,6 +4294,7 @@ fn collect_cont_tail_uses(
     }
 }
 
+#[crate::grows_stack]
 fn rewrite_cont_tail(e: &mut Core, specs: &HashMap<String, ContifySpec>, k_idx: usize) {
     match e {
         Core::Let(_, _, _, b) => rewrite_cont_tail(b, specs, k_idx),
@@ -4330,6 +4361,7 @@ fn shift_pat_locals(pat: &mut CPat, dropped: usize) {
     }
 }
 
+#[crate::grows_stack]
 fn shift_locals_after_drop(e: &mut Core, dropped: usize) {
     match e {
         Core::Var(l) => shift_local_id(l, dropped),
@@ -4423,6 +4455,7 @@ struct ContifySpec {
     arg_class: Class,
 }
 
+#[crate::grows_stack]
 fn rewrite_cont_callers(
     e: &mut Core,
     specs: &HashMap<String, ContifySpec>,
@@ -4817,6 +4850,7 @@ fn contify_continuations(program: &mut Program, analyzer: &Analyzer, next_local:
 // Phase 8: 1-CFA Factory-Site Cloning (#7a)
 // =========================================================================
 
+#[crate::grows_stack]
 fn collect_global_and_lam_refs(e: &Core, out: &mut HashSet<String>) {
     match e {
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
@@ -4885,6 +4919,7 @@ fn collect_global_and_lam_refs(e: &Core, out: &mut HashSet<String>) {
     }
 }
 
+#[crate::grows_stack]
 fn rewrite_global_and_lam_refs(e: &mut Core, renames: &HashMap<String, String>) {
     match e {
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
@@ -4957,6 +4992,7 @@ fn rewrite_global_and_lam_refs(e: &mut Core, renames: &HashMap<String, String>) 
     }
 }
 
+#[crate::grows_stack]
 fn subst_const_params(e: &mut Core, substs: &HashMap<LocalId, Core>) {
     if substs.is_empty() {
         return;
@@ -5038,6 +5074,7 @@ fn subst_const_params(e: &mut Core, substs: &HashMap<LocalId, Core>) {
     }
 }
 
+#[crate::grows_stack]
 fn fold_trivial_factory_consts(e: &mut Core, ctors: &HashMap<String, (usize, usize)>) {
     match e {
         Core::Let(_, _, v, b) => {
@@ -5152,6 +5189,7 @@ struct FactorySite {
     const_args: Vec<Option<Core>>,
 }
 
+#[crate::grows_stack]
 fn collect_factory_sites(
     caller: &str,
     e: &Core,
@@ -5676,6 +5714,7 @@ fn expr_intersects_web(e: &Core, unit: &str, analyzer: &Analyzer, member_set: &H
     lamset_intersects(&av.lams, member_set)
 }
 
+#[crate::grows_stack]
 fn check_mono_unbox_expr(
     e: &Core,
     unit: &str,
@@ -6397,6 +6436,7 @@ fn check_mono_unboxable(
     Some(carriers)
 }
 
+#[crate::grows_stack]
 fn apply_container_unbox_in_place_expr(e: &mut Core, carriers: &MonoUnboxCarriers) {
     let ptr = e as *const Core as usize;
     match e {
@@ -6502,6 +6542,7 @@ fn apply_container_unbox_in_place_expr(e: &mut Core, carriers: &MonoUnboxCarrier
     }
 }
 
+#[crate::grows_stack]
 fn apply_mono_unbox_to_expr(
     e: &mut Core,
     lets: Option<&HashSet<LocalId>>,
@@ -6680,6 +6721,7 @@ fn pat_binds_local(pat: &CPat, target: LocalId) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn local_id_used(target: LocalId, e: &Core) -> bool {
     match e {
         Core::Var(v) => *v == target,
@@ -6805,6 +6847,7 @@ struct WebDisjointSet {
 }
 
 impl WebDisjointSet {
+    #[crate::grows_stack]
     fn new() -> Self {
         Self {
             parent: Vec::new(),
@@ -7009,6 +7052,7 @@ impl WebDisjointSet {
     }
 }
 
+#[crate::grows_stack]
 fn has_closure_ops(e: &Core) -> bool {
     match e {
         Core::ClosureIs { .. } | Core::ClosureEnv { .. } | Core::Lam { .. } => true,
@@ -7118,6 +7162,7 @@ fn match_exhaustive_cascade<'a>(
     Some((*clo_var, branches))
 }
 
+#[crate::grows_stack]
 fn scan_webs_expr(
     unit: &str,
     e: &Core,
@@ -7515,6 +7560,7 @@ fn scan_webs_expr(
     }
 }
 
+#[crate::grows_stack]
 fn scan_branch_without_tainting_own_env(
     unit: &str,
     e: &Core,
@@ -7529,6 +7575,7 @@ fn scan_branch_without_tainting_own_env(
     scan_webs_expr(unit, e, false, in_tail, ctx, known_ctors, uf, handled_ptrs);
 }
 
+#[crate::grows_stack]
 fn mark_branch_closure_envs(e: &Core, clo_var: LocalId, handled_ptrs: &mut HashSet<usize>) {
     match e {
         Core::ClosureEnv { closure, .. } if matches!(&**closure, Core::Var(v) if *v == clo_var) => {
@@ -7584,6 +7631,7 @@ fn mark_branch_closure_envs(e: &Core, clo_var: LocalId, handled_ptrs: &mut HashS
     }
 }
 
+#[crate::grows_stack]
 fn verify_branch_closure_envs(e: &Core, clo_var: LocalId, env_len: usize) -> bool {
     match e {
         Core::ClosureEnv { closure, index, .. } if matches!(&**closure, Core::Var(v) if *v == clo_var) => {
@@ -7631,6 +7679,7 @@ fn verify_branch_closure_envs(e: &Core, clo_var: LocalId, env_len: usize) -> boo
     }
 }
 
+#[crate::grows_stack]
 fn scan_webs_hole_taint(unit: &str, e: &Core, analyzer: &Analyzer, uf: &mut WebDisjointSet) {
     let v = analyzer.eval_readonly(unit, e);
     uf.taint_absval(analyzer, &v);
@@ -7663,6 +7712,7 @@ fn scan_webs_hole_taint(unit: &str, e: &Core, analyzer: &Analyzer, uf: &mut WebD
     }
 }
 
+#[crate::grows_stack]
 fn subst_closure_envs_with_replacements(e: &mut Core, clo_var: LocalId, replacements: &[Core]) {
     match e {
         Core::ClosureEnv { closure, index, .. }
@@ -7769,6 +7819,7 @@ fn build_variant_replacements(
     (field_vars, replacements)
 }
 
+#[crate::grows_stack]
 fn check_only_deconstructed(
     target: LocalId,
     expected_tag: usize,
@@ -7870,6 +7921,7 @@ fn check_only_deconstructed(
     }
 }
 
+#[crate::grows_stack]
 fn rewrite_flattened_body(
     e: &Core,
     flat_slots: &HashMap<LocalId, Vec<(LocalId, Class)>>,
@@ -8109,6 +8161,7 @@ fn build_flattened_worker_fn(
     }
 }
 
+#[crate::grows_stack]
 fn rewrite_arm_flat_calls(
     e: &mut Core,
     clo_var: LocalId,
@@ -8443,6 +8496,7 @@ struct WebRewriteCtx<'a> {
     single_ctors: &'a HashMap<String, SingleCtorInfo>,
 }
 
+#[crate::grows_stack]
 fn rewrite_webs_expr(
     e: &mut Core,
     unit: &str,
@@ -9658,6 +9712,7 @@ impl<'a> SumAnalyzer<'a> {
         res
     }
 
+    #[crate::grows_stack]
     fn eval_indirect(
         &mut self,
         caller: &'a str,
@@ -9701,6 +9756,7 @@ impl<'a> SumAnalyzer<'a> {
         res
     }
 
+    #[crate::grows_stack]
     fn eval(&mut self, unit: &'a str, e: &Core) -> SumAbsVal {
         match e {
             Core::Int(_)

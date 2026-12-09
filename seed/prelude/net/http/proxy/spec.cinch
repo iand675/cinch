@@ -267,13 +267,13 @@ machine ProxyPoolMachine
   max_states = 4096
 
 #[invariant(ProxyPoolMachine)]
-poolConservationAndBreakerSafety: ProxyPoolMachine -> Bool
+poolConservationAndBreakerSafety: ProxyPoolState -> Bool
 poolConservationAndBreakerSafety = (\s -> proxy-safety-ok s)
 -- | `deadlock_free (True)`: every reachable state has an enabled action.
 #[deadlock-free(ProxyPoolMachine)]
-poolDeadlockFree: ProxyPoolMachine -> Bool
+poolDeadlockFree: ProxyPoolState -> Bool
 poolDeadlockFree = (\s -> True)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(ProxyPoolMachine, from = (\s -> s.upstream-healthy && br-phase-eq s.cb BrHalfOpen), to = (\s -> br-phase-eq s.cb BrClosed), assume = (\s -> s.upstream-healthy))]
-breakerRecoveryLiveness: ProxyPoolMachine -> Bool
+#[liveness(ProxyPoolMachine, to = (\s -> br-phase-eq s.cb BrClosed), assume = (\s -> s.upstream-healthy))]
+breakerRecoveryLiveness: ProxyPoolState -> Bool
 breakerRecoveryLiveness = (\s -> s.upstream-healthy && br-phase-eq s.cb BrHalfOpen)

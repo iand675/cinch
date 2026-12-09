@@ -198,15 +198,15 @@ prim prim-fence-seqcst: I64 -> [MVar] Unit
 
 -- | Hardware/compiler `acquire` memory fence.
 atomic-fence-acquire: [MVar] Unit
-atomic-fence-acquire _ = prim-fence-acquire 0
+atomic-fence-acquire = prim-fence-acquire 0
 
 -- | Hardware/compiler `release` memory fence.
 atomic-fence-release: [MVar] Unit
-atomic-fence-release _ = prim-fence-release 0
+atomic-fence-release = prim-fence-release 0
 
 -- | Hardware/compiler `seq_cst` memory fence.
 atomic-fence-seqcst: [MVar] Unit
-atomic-fence-seqcst _ = prim-fence-seqcst 0
+atomic-fence-seqcst = prim-fence-seqcst 0
 
 -- ---------------------------------------------------------------------
 -- Non-atomic raw memory access (DMA slabs, SHM, ring payload slots)
@@ -312,7 +312,7 @@ prim prim-cpu-pause: I64 -> [MVar] Unit
 -- | Emit a CPU spin-wait pause hint (`pause` on x86_64, `yield` on aarch64,
 -- portable no-op fallback).
 cpu-pause: [MVar] Unit
-cpu-pause _ = prim-cpu-pause 0
+cpu-pause = prim-cpu-pause 0
 
 -- | Prefetch cache line at `addr` for upcoming reads (`prefetcht0` on x86_64,
 -- `prfm pldl1keep` on aarch64, portable no-op fallback).

@@ -52,6 +52,7 @@ fn interface_arrow(mult: Option<&ast::Name>, checked: Option<Mult>, effects: &st
 }
 
 impl Checker {
+    #[crate::grows_stack]
     fn interface_index_sort(&self, ty: &Ty, seen: &mut Vec<Ty>) -> Option<InterfaceIndexSort> {
         use InterfaceIndexSort::*;
         let direct = match ty {
@@ -98,6 +99,7 @@ impl Checker {
         Some((parameters, result))
     }
 
+    #[crate::grows_stack]
     fn portable_index(&self, term: &ITerm, scope: &InterfaceIndexScope) -> Option<(ITerm, InterfaceIndexSort)> {
         use InterfaceIndexSort::*;
         Some(match term {
@@ -138,6 +140,7 @@ impl Checker {
         })
     }
 
+    #[crate::grows_stack]
     fn portable_predicate(&self, term: &PTerm, scope: &InterfaceIndexScope, negation: bool) -> Option<PTerm> {
         Some(match term {
             PTerm::Lit(_) => term.clone(),
@@ -170,6 +173,7 @@ impl Checker {
 
     // Inspect supported kind syntax without calling conversion again:
     // metadata capture must not add new native inference constraints.
+    #[crate::grows_stack]
     fn source_contract_kind(&self, kind: &ast::Type) -> Option<ParamKind> {
         match kind {
             ast::Type::Con(path, _) if path.parts().as_slice() == ["Type"] => Some(ParamKind::Type),
@@ -426,6 +430,7 @@ impl Checker {
         });
     }
 
+    #[crate::grows_stack]
     fn resolved_source_constraint(
         &self, bound: &ast::Constraint, scheme: &Scheme, vars: &[String],
         references: &mut std::collections::BTreeSet<(String, String)>,
@@ -449,6 +454,7 @@ impl Checker {
         self.resolved_source_class_application(class, &args, scheme, vars, references)
     }
 
+    #[crate::grows_stack]
     fn resolved_source_class_application(
         &self, path: &ast::ConPath, arguments: &[ast::Type], scheme: &Scheme, vars: &[String],
         references: &mut std::collections::BTreeSet<(String, String)>,
@@ -501,6 +507,7 @@ impl Checker {
         Some(out)
     }
 
+    #[crate::grows_stack]
     fn resolved_source_type(
         &self, source: &ast::Type, scheme: &Scheme, vars: &[String],
         references: &mut std::collections::BTreeSet<(String, String)>, display: bool,
@@ -606,6 +613,7 @@ impl Checker {
     }
 
     /// Find kernel MVar, Channel, and STM effects in checked types, including latent callback rows.
+    #[crate::grows_stack]
     fn interface_type_mentions_cell_effect(ty: &Ty) -> bool {
         let row = |effects: &EffRow| effects.labels.iter().any(|label| matches!(label.head.as_str(), "MVar" | "Channel" | "STM"));
         match ty {
@@ -797,11 +805,13 @@ impl Checker {
     // Keep the original syntax's defining identities, but read anonymous
     // predicates from the checked type. Conversion must never run again
     // during interface emission: it can mutate inference and kind state.
+    #[crate::grows_stack]
     fn resolved_checked_source_type(
         &self, source: &ast::Type, checked: &Ty, scheme: &Scheme, vars: &[String],
         references: &mut std::collections::BTreeSet<(String, String)>,
         arguments: &[(Option<String>, Ty)], display: bool,
     ) -> Option<String> {
+        #[crate::grows_stack]
         fn needs_checked_walk(ty: &Ty) -> bool {
             match ty {
                 Ty::Prp(_) | Ty::Forall(_) | Ty::Qual(..) | Ty::Row(_) => true,
@@ -1103,6 +1113,7 @@ impl Checker {
         self.interface_usage_field_refs(ty, parameters, false, &mut std::collections::BTreeSet::new())
     }
 
+    #[crate::grows_stack]
     fn interface_usage_field_refs(
         &self,
         ty: &Ty,
@@ -1222,6 +1233,7 @@ impl Checker {
         })
     }
 
+    #[crate::grows_stack]
     fn resolved_interface_scheme(&self, module: &str, name: &str) -> Option<crate::interface::ResolvedScheme> {
         let scheme_owner = module;
         let source = self.interface_source_schemes.get(&(module.to_string(), name.to_string()))?;

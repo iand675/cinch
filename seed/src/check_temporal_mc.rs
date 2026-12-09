@@ -10,7 +10,7 @@
 // - Checked stuttering-aware simulation refinement (`refines Concrete Abstract where { view = f; [measure = r] }`)
 
 /// Canonical hashable/comparable structural key for a compile-time `Value`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum StateKey {
     Word(i64),
     Big { nat: bool, digits: String },
@@ -24,6 +24,7 @@ enum StateKey {
 }
 
 impl StateKey {
+    #[crate::grows_stack]
     fn from_value(v: &Value) -> Result<Self> {
         match v {
             Value::Word(w) => Ok(StateKey::Word(*w)),
@@ -67,6 +68,7 @@ impl StateKey {
         self.canon_rec(sym_ctors, &mut maps)
     }
 
+    #[crate::grows_stack]
     fn canon_rec(
         &self,
         sym_ctors: &HashMap<String, Vec<String>>,
@@ -128,6 +130,7 @@ impl StateKey {
 }
 
 /// Human-readable Cinch rendering of a `Value` for counterexample traces.
+#[crate::grows_stack]
 fn format_mc_value(v: &Value, record_fields: &HashMap<String, Vec<String>>) -> String {
     match v {
         Value::Word(w) => w.to_string(),
@@ -869,6 +872,7 @@ impl ExploredMachine {
 /// Tracks `let t = s.slot` pass-through bindings so unchanged record copy fields
 /// (`Sys { owner = s.owner, left = 1, right = s.right }`) are not spuriously counted
 /// as reads or writes, enabling exact footprint Partial Order Reduction.
+#[crate::grows_stack]
 fn analyze_core_footprint(
     body: &Core,
     state_param: Option<LocalId>,
@@ -975,6 +979,7 @@ struct TarjanScratch {
 }
 
 impl TarjanScratch {
+    #[crate::grows_stack]
     fn new(n: usize) -> Self {
         Self {
             allowed_gen: vec![0; n],
@@ -1343,23 +1348,18 @@ impl Checker {
     ) -> Result<()> {
         let pending_machines = std::mem::take(&mut self.pending_machines);
         if pending_machines.is_empty() {
-            // An attribute with no machine to check would otherwise verify nothing.
-            if let Some((_, name, target, _, span)) = self.pending_machine_invariants.first() {
+            // An attribute with no machine to check would otherwise verify
+            // nothing: the attribute names a machine in this build or it is an
+            // error, never silently unchecked.
+            if let Some(attr) = self.pending_temporal_attrs.first() {
                 return Err(Error::at(
-                    *span,
-                    format!("E-MACHINE-NOT-FOUND: `#[invariant({target})]` on `{name}` names no machine in this build"),
-                ));
-            }
-            if let Some((_, name, target, _, span)) = self.pending_machine_liveness.first() {
-                return Err(Error::at(
-                    *span,
-                    format!("E-MACHINE-NOT-FOUND: `#[liveness({target})]` on `{name}` names no machine in this build"),
-                ));
-            }
-            if let Some((_, name, target, _, _, span)) = self.pending_machine_refines.first() {
-                return Err(Error::at(
-                    *span,
-                    format!("E-MACHINE-NOT-FOUND: `#[refines({target})]` on `{name}` names no machine in this build"),
+                    attr.span,
+                    format!(
+                        "E-MACHINE-NOT-FOUND: `#[{}]` on `{}.{}` names no machine in this build",
+                        attr.kind.attr_name(),
+                        attr.module,
+                        attr.function
+                    ),
                 ));
             }
             return Ok(());
@@ -1422,183 +1422,33 @@ impl Checker {
             }
         }
 
-        // Evaluate Lean-style `#[invariant(M)]`, `#[liveness(M)]`, and `#[refines(Spec)]` attributes
-        let inv_checks = std::mem::take(&mut self.pending_machine_invariants);
-        for (fn_mod, fn_name, target_machine, fn_term, span) in inv_checks {
-            let mkey = resolve_machine_target(&order, &target_machine, span, "invariant")?;
-            let m = explored.get(&mkey).unwrap();
-            self.current_module = fn_mod.clone();
-            let preds = self.eval_machine_predicate(m, &fn_term, &fn_name)?;
-            let bad_idx = preds.iter().position(|&ok| !ok);
-            let passed = bad_idx.is_none();
-            let detail = match bad_idx {
-                None => format!("verified across {} states", m.states.len()),
-                Some(idx) => format!(
-                    "invariant `{fn_name}` violated at state #{idx}:\n{}",
-                    m.trace_to(idx).join(" -> ")
-                ),
-            };
-            if let Some(m_mut) = explored.get_mut(&mkey) {
-                m_mut.contract_reports.push(MachineContractReport {
-                    name: fn_name.clone(),
-                    kind: "Invariant".to_string(),
-                    formula: format!("{fn_mod}.{fn_name}"),
-                    assumptions: Vec::new(),
-                    passed,
-                    detail: detail.clone(),
-                    span,
-                });
-            }
-            if fail_fast && !passed {
-                self.current_module = saved_module;
-                self.visible = saved_visible;
-                return Err(Error::at(span, detail));
-            }
-        }
-
-        let live_checks = std::mem::take(&mut self.pending_machine_liveness);
-        for (fn_mod, fn_name, target_machine, fn_term, span) in live_checks {
-            let mkey = resolve_machine_target(&order, &target_machine, span, "liveness")?;
-            let m = explored.get(&mkey).unwrap();
-            self.current_module = fn_mod.clone();
-            let preds = self.eval_machine_predicate(m, &fn_term, &fn_name)?;
-            // Liveness (`eventually` / `GF P`): find any fair accepting cycle avoiding `P`, or deadlock avoiding `P`.
-            let allowed_avoid_p: Vec<bool> = preds.iter().map(|&p| !p).collect();
-            let mut starts: Vec<usize> = Vec::new();
-            for s in 0..m.states.len() {
-                if allowed_avoid_p[s] {
-                    starts.push(s);
+        // Verify the temporal contract attributes. Each is verified exactly as
+        // the retired `contract`/`refines` declarations were: the predicate is
+        // the annotated function's own body, and the machine is the one the
+        // attribute names.
+        let temporal_attrs = std::mem::take(&mut self.pending_temporal_attrs);
+        for attr in &temporal_attrs {
+            let res = match &attr.kind {
+                TemporalAttrKind::Invariant => self.check_invariant_attr(&mut explored, &order, attr),
+                TemporalAttrKind::DeadlockFree => {
+                    self.check_deadlock_free_attr(&mut explored, &order, attr)
                 }
-            }
-            let violating_cycle = find_fair_violating_lasso(
-                m,
-                &starts,
-                &allowed_avoid_p,
-                &m.fair,
-                &m.strong_fair,
-                &m.fair_each,
-                &m.strong_fair_each,
-            );
-            let deadlock_viol = m.edges.iter().enumerate().find(|(u, es)| es.is_empty() && !preds.get(*u).copied().unwrap_or(false)).map(|(u, _)| u);
-            let passed = violating_cycle.is_none() && deadlock_viol.is_none();
-            let detail = if passed {
-                format!("liveness `{fn_name}` verified across {} states", m.states.len())
-            } else if let Some((entry, _)) = violating_cycle {
-                format!("liveness `{fn_name}` violated by fair cycle at state #{entry}")
-            } else {
-                format!("liveness `{fn_name}` violated at deadlock state #{}", deadlock_viol.unwrap_or(0))
-            };
-            if let Some(m_mut) = explored.get_mut(&mkey) {
-                m_mut.contract_reports.push(MachineContractReport {
-                    name: fn_name.clone(),
-                    kind: "Liveness".to_string(),
-                    formula: format!("{fn_mod}.{fn_name}"),
-                    assumptions: Vec::new(),
-                    passed,
-                    detail: detail.clone(),
-                    span,
-                });
-            }
-            if fail_fast && !passed {
-                self.current_module = saved_module;
-                self.visible = saved_visible;
-                return Err(Error::at(span, detail));
-            }
-        }
-
-        let ref_checks = std::mem::take(&mut self.pending_machine_refines);
-        for (fn_mod, fn_name, target_abs, view_term, _measure_opt, span) in ref_checks {
-            let abs_key = resolve_machine_target(&order, &target_abs, span, "refines")?;
-            // The concrete machine is the one declared where the view function lives;
-            // the abstract one is the annotated target. Nothing is guessed at: no
-            // machine in that module refuses, and several are ambiguous.
-            let conc_candidates: Vec<&(String, String)> = order
-                .iter()
-                .filter(|k| k.0 == fn_mod && **k != abs_key)
-                .collect();
-            let conc_key = match conc_candidates.as_slice() {
-                [one] => (*one).clone(),
-                [] => {
-                    return Err(Error::at(
-                        span,
-                        format!(
-                            "E-MACHINE-NOT-FOUND: `#[refines({target_abs})]` on `{fn_mod}.{fn_name}` has no machine in `{fn_mod}` to be the concrete system"
-                        ),
-                    ))
+                TemporalAttrKind::Stable => {
+                    self.check_stable_attr(&mut explored, &order, attr)
                 }
-                _ => {
-                    return Err(Error::at(
-                        span,
-                        format!(
-                            "E-MACHINE-AMBIGUOUS: `#[refines({target_abs})]` on `{fn_mod}.{fn_name}` has {} machines in `{fn_mod}`; move the view beside the concrete machine it refines",
-                            conc_candidates.len()
-                        ),
-                    ))
+                TemporalAttrKind::Liveness { .. } => {
+                    self.check_liveness_attr(&mut explored, &order, attr)
+                }
+                TemporalAttrKind::Refines { .. } => {
+                    self.check_refines_attr(&mut explored, &order, attr)
                 }
             };
-            let (conc_state_ty, conc_states, conc_edges, abs_state_ty, abs_sym_ctors, abs_index, abs_edges) = {
-                let conc = explored.get(&conc_key).unwrap();
-                let abs = explored.get(&abs_key).unwrap();
-                (
-                    conc.state_ty.clone(),
-                    conc.states.clone(),
-                    conc.edges.clone(),
-                    abs.state_ty.clone(),
-                    abs.sym_ctors.clone(),
-                    abs.index.clone(),
-                    abs.edges.clone(),
-                )
-            };
-            self.current_module = fn_mod.clone();
-            let view_ty = Ty::fun_eff(conc_state_ty, EffRow::pure(), abs_state_ty);
-            let mut env = Env::default();
-            let view_ecore = self.check(&mut env, &view_term, &view_ty)?;
-            let scx = self.fold_scx.clone().unwrap_or_default();
-            let mut cx = StageCx::new(&scx);
-            let view_val = self.eval_checked_ecore(&mut cx, &format!("{fn_mod}.refines.{fn_name}"), view_ecore)?;
-            let mut mapped_abs: Vec<Option<usize>> = Vec::with_capacity(conc_states.len());
-            for s in &conc_states {
-                let abs_v = self.apply_value(&mut cx, view_val.clone(), vec![s.clone()])?;
-                let ak = StateKey::from_value(&abs_v)?.canonicalize_symmetry(&abs_sym_ctors);
-                mapped_abs.push(abs_index.get(&ak).copied());
-            }
-            let mut failure: Option<String> = None;
-            if mapped_abs.first().copied().flatten() != Some(0) {
-                failure = Some(format!("refinement `{fn_name}`: concrete init does not map to abstract init state 0"));
-            } else {
-                'edge_chk: for (u, es) in conc_edges.iter().enumerate() {
-                    let Some(au) = mapped_abs[u] else {
-                        failure = Some(format!("refinement `{fn_name}`: concrete state #{u} maps outside abstract state space"));
-                        break 'edge_chk;
-                    };
-                    for (_, lbl, v) in es {
-                        let Some(av) = mapped_abs[*v] else {
-                            failure = Some(format!("refinement `{fn_name}`: successor state #{v} maps outside abstract state space"));
-                            break 'edge_chk;
-                        };
-                        if au != av && !abs_edges[au].iter().any(|(_, _, target)| *target == av) {
-                            failure = Some(format!("refinement `{fn_name}`: concrete step {u} -[{lbl}]-> {v} has no abstract step {au} -> {av}"));
-                            break 'edge_chk;
-                        }
-                    }
+            if let Err(e) = res {
+                if fail_fast {
+                    self.current_module = saved_module;
+                    self.visible = saved_visible;
+                    return Err(e);
                 }
-            }
-            let passed = failure.is_none();
-            let detail = failure.unwrap_or_else(|| format!("refinement `{}` verified", abs_key.1));
-            if let Some(m_mut) = explored.get_mut(&conc_key) {
-                m_mut.refines_reports.push(MachineRefinesReport {
-                    concrete: conc_key.1.clone(),
-                    abstract_target: abs_key.1.clone(),
-                    has_measure: false,
-                    passed,
-                    detail: detail.clone(),
-                    span,
-                });
-            }
-            if fail_fast && !passed {
-                self.current_module = saved_module;
-                self.visible = saved_visible;
-                return Err(Error::at(span, detail));
             }
         }
 
@@ -1611,6 +1461,869 @@ impl Checker {
         self.current_module = saved_module;
         self.visible = saved_visible;
         Ok(())
+    }
+
+    /// The predicate a temporal attribute attaches to: the annotated function
+    /// itself, as a term. The surface retired `from = ...` (and the `contract`
+    /// block's `always = ...`), so the body is the only spelling of the
+    /// predicate and there is nothing to keep in sync.
+    fn temporal_predicate_term(&self, attr: &PendingTemporalAttr) -> ast::Term {
+        ast::Term::Var(ast::VarPath {
+            quals: Vec::new(),
+            name: ast::Name::new(&attr.function, attr.span),
+        })
+    }
+
+    /// Evaluate the predicate of one temporal attribute over every explored
+    /// state of its machine.
+    fn eval_attr_predicate(
+        &mut self,
+        machine: &ExploredMachine,
+        attr: &PendingTemporalAttr,
+        term: &ast::Term,
+    ) -> Result<Vec<bool>> {
+        self.eval_machine_predicate(machine, term, &attr.function)
+    }
+
+    /// Record a passed contract on the machine and in the manifest rows /
+    /// interface contract facts.
+    fn record_temporal_pass(
+        &mut self,
+        machine: &mut ExploredMachine,
+        attr: &PendingTemporalAttr,
+        kind: &str,
+        formula: String,
+        assumptions: Vec<String>,
+        detail: String,
+    ) {
+        let display = format!("{}.{}", machine.module, machine.name);
+        machine.contract_reports.push(MachineContractReport {
+            name: attr.function.clone(),
+            kind: kind.to_string(),
+            formula: formula.clone(),
+            assumptions: assumptions.clone(),
+            passed: true,
+            detail: detail.clone(),
+            span: attr.span,
+        });
+        let mut sorted = assumptions.clone();
+        sorted.sort();
+        sorted.dedup();
+        self.temporal_rows.push(TemporalRow {
+            definition: format!("{}.{}", attr.module, attr.function),
+            contract: attr.function.clone(),
+            kind: kind.to_string(),
+            formula: formula.clone(),
+            result: detail,
+            assumptions,
+        });
+        self.contract_facts
+            .entry(display)
+            .or_default()
+            .push(crate::interface::ContractFact {
+                name: attr.function.clone(),
+                kind: kind.to_string(),
+                formula,
+                assumptions: sorted,
+            });
+    }
+
+    /// Record a failed contract on the machine (so non-fail-fast inspection
+    /// shows the violation) and build the error.
+    fn temporal_failure(
+        &mut self,
+        explored: &mut HashMap<(String, String), ExploredMachine>,
+        mkey: &(String, String),
+        attr: &PendingTemporalAttr,
+        kind: &str,
+        formula: String,
+        assumptions: Vec<String>,
+        message: String,
+    ) -> Error {
+        if let Some(m) = explored.get_mut(mkey) {
+            m.contract_reports.push(MachineContractReport {
+                name: attr.function.clone(),
+                kind: kind.to_string(),
+                formula,
+                assumptions,
+                passed: false,
+                detail: message.clone(),
+                span: attr.span,
+            });
+        }
+        Error::at(attr.span, message)
+    }
+
+    /// `#[invariant(M)] n: S -> Bool`: `always P` over every reachable state.
+    fn check_invariant_attr(
+        &mut self,
+        explored: &mut HashMap<(String, String), ExploredMachine>,
+        order: &[(String, String)],
+        attr: &PendingTemporalAttr,
+    ) -> Result<()> {
+        let mkey = resolve_machine_target(order, &attr.target, attr.span, "invariant")?;
+        self.current_module = attr.module.clone();
+        let term = self.temporal_predicate_term(attr);
+        let (preds, states_len, machine_module) = {
+            let m = explored.get(&mkey).unwrap();
+            let preds = self.eval_attr_predicate(m, attr, &term)?;
+            (preds, m.states.len(), m.module.clone())
+        };
+        let bad = preds.iter().position(|&ok| !ok);
+        let formula = format!("always ({})", attr.function);
+        let detail = match bad {
+            None => format!("verified across {states_len} states"),
+            Some(idx) => {
+                let trace = explored.get(&mkey).unwrap().trace_to(idx).join(" -> ");
+                format!(
+                    "temporal safety violation in `{machine_module}.{}` (invariant `{}`): `{formula}` is falsified at State {idx}:\n{trace}",
+                    mkey.1, attr.function
+                )
+            }
+        };
+        if let Some(idx) = bad {
+            let _ = idx;
+            return Err(self.temporal_failure(
+                explored,
+                &mkey,
+                attr,
+                "Invariant",
+                formula,
+                Vec::new(),
+                detail,
+            ));
+        }
+        let m = explored.get_mut(&mkey).unwrap();
+        self.record_temporal_pass(m, attr, "Invariant", formula, Vec::new(), detail);
+        Ok(())
+    }
+
+    /// `#[deadlock-free(M)] n: S -> Bool`: every reachable state where the
+    /// function holds has an enabled action. (`deadlock_free (P)` of the
+    /// retired contract surface, with `P` the annotated predicate.)
+    fn check_deadlock_free_attr(
+        &mut self,
+        explored: &mut HashMap<(String, String), ExploredMachine>,
+        order: &[(String, String)],
+        attr: &PendingTemporalAttr,
+    ) -> Result<()> {
+        let mkey = resolve_machine_target(order, &attr.target, attr.span, "deadlock-free")?;
+        self.current_module = attr.module.clone();
+        let term = self.temporal_predicate_term(attr);
+        let (preds, deadlocked, states_len, machine_module) = {
+            let m = explored.get(&mkey).unwrap();
+            let preds = self.eval_attr_predicate(m, attr, &term)?;
+            let deadlocked: Option<usize> = (0..m.states.len())
+                .find(|&s| m.edges[s].is_empty() && preds[s]);
+            (preds, deadlocked, m.states.len(), m.module.clone())
+        };
+        let _ = preds;
+        let formula = format!("deadlock_free ({})", attr.function);
+        let detail = match deadlocked {
+            None => format!("verified across {states_len} states"),
+            Some(s) => {
+                let trace = explored.get(&mkey).unwrap().trace_to(s).join("\n");
+                format!(
+                    "temporal safety (deadlock): `#[deadlock-free]` on `{machine_module}.{}` (predicate `{}`) found a deadlocked state where the predicate holds (no enabled actions):\n{trace}",
+                    mkey.1, attr.function
+                )
+            }
+        };
+        if deadlocked.is_some() {
+            return Err(self.temporal_failure(
+                explored,
+                &mkey,
+                attr,
+                "DeadlockFree",
+                formula,
+                Vec::new(),
+                detail,
+            ));
+        }
+        let m = explored.get_mut(&mkey).unwrap();
+        self.record_temporal_pass(m, attr, "DeadlockFree", formula, Vec::new(), detail);
+        Ok(())
+    }
+
+    /// `#[stable(M)] n: S -> Bool`: `<>[] P`, the predicate once true survives
+    /// every fair step. Verified as no reachable fair cycle visits a state
+    /// where `P` is false (the stability check of the retired contract
+    /// surface).
+    fn check_stable_attr(
+        &mut self,
+        explored: &mut HashMap<(String, String), ExploredMachine>,
+        order: &[(String, String)],
+        attr: &PendingTemporalAttr,
+    ) -> Result<()> {
+        let mkey = resolve_machine_target(order, &attr.target, attr.span, "stable")?;
+        self.current_module = attr.module.clone();
+        let term = self.temporal_predicate_term(attr);
+        let preds = {
+            let m = explored.get(&mkey).unwrap();
+            self.eval_attr_predicate(m, attr, &term)?
+        };
+        let formula = format!("stable ({})", attr.function);
+        let violation = {
+            let m = explored.get(&mkey).unwrap();
+            let n = m.states.len();
+            let all = vec![true; n];
+            let sccs = tarjan_sccs(n, &m.edges, &all);
+            let mut found: Option<(usize, Vec<(String, usize)>)> = None;
+            for scc in sccs {
+                if !scc.iter().any(|&s| !preds[s]) {
+                    continue;
+                }
+                let mut sub = vec![false; n];
+                for &u in &scc {
+                    sub[u] = true;
+                }
+                if let Some(hit) = find_fair_violating_lasso(
+                    m,
+                    &scc,
+                    &sub,
+                    &m.fair,
+                    &m.strong_fair,
+                    &m.fair_each,
+                    &m.strong_fair_each,
+                ) {
+                    found = Some(hit);
+                    break;
+                }
+            }
+            found.map(|(entry, cycle)| self.format_lasso_trace(m, entry, &cycle))
+        };
+        if let Some(trace) = violation {
+            let message = format!(
+                "temporal stability violation in `{}.{}` (stable `{}`): `{formula}` fails because `!P` recurs along a fair execution:\n{trace}",
+                attr.module, mkey.1, attr.function
+            );
+            return Err(self.temporal_failure(
+                explored,
+                &mkey,
+                attr,
+                "Stability",
+                formula,
+                Vec::new(),
+                message,
+            ));
+        }
+        let detail = {
+            let m = explored.get(&mkey).unwrap();
+            format!("model-checked stability ({} states; 0 violations)", m.states.len())
+        };
+        let m = explored.get_mut(&mkey).unwrap();
+        self.record_temporal_pass(m, attr, "Stability", formula, Vec::new(), detail);
+        Ok(())
+    }
+
+    /// `#[liveness(M, to = Q)] n: S -> Bool`: `leads_to P ~> Q` under the
+    /// machine's fairness, with an optional assume-guarantee environment
+    /// predicate. Without `to`, the contract is `eventually P`.
+    ///
+    /// The optional `fair` / `strong_fair` / `fair_each` / `strong_fair_each`
+    /// clauses add fairness obligations to the machine's own; `assume = A`
+    /// restricts reachability to paths whose every state satisfies `A`, and a
+    /// contract whose `assume` no reachable state satisfies is vacuous and
+    /// refused rather than passed.
+    fn check_liveness_attr(
+        &mut self,
+        explored: &mut HashMap<(String, String), ExploredMachine>,
+        order: &[(String, String)],
+        attr: &PendingTemporalAttr,
+    ) -> Result<()> {
+        let TemporalAttrKind::Liveness {
+            to,
+            assume,
+            fair,
+            strong_fair,
+            fair_each,
+            strong_fair_each,
+        } = &attr.kind
+        else {
+            unreachable!("check_liveness_attr on a non-liveness attribute")
+        };
+        let mkey = resolve_machine_target(order, &attr.target, attr.span, "liveness")?;
+        self.current_module = attr.module.clone();
+
+        let mut weak_fair = explored.get(&mkey).unwrap().fair.clone();
+        let mut strong = explored.get(&mkey).unwrap().strong_fair.clone();
+        let mut weak_each = explored.get(&mkey).unwrap().fair_each.clone();
+        let mut strong_each = explored.get(&mkey).unwrap().strong_fair_each.clone();
+        let mut assumptions: Vec<String> = Vec::new();
+        let mut add_fair = |names: &[ast::Name],
+                            set: &mut HashSet<usize>,
+                            label: &str,
+                            actions: &[String],
+                            assumptions: &mut Vec<String>|
+         -> Result<()> {
+            for a in names {
+                let Some(idx) = actions.iter().position(|act| act == &a.text) else {
+                    return Err(Error::at(
+                        a.span,
+                        format!(
+                            "`#[liveness]` on `{}.{}`: unknown `{label}` action `{}`",
+                            attr.module, attr.function, a.text
+                        ),
+                    ));
+                };
+                set.insert(idx);
+                assumptions.push(format!("{label} {}", a.text));
+            }
+            Ok(())
+        };
+        let action_names: Vec<String> = explored
+            .get(&mkey)
+            .unwrap()
+            .actions
+            .iter()
+            .map(|a| a.name.clone())
+            .collect();
+        add_fair(fair, &mut weak_fair, "weak_fair", &action_names, &mut assumptions)?;
+        add_fair(strong_fair, &mut strong, "strong_fair", &action_names, &mut assumptions)?;
+        add_fair(fair_each, &mut weak_each, "fair_each", &action_names, &mut assumptions)?;
+        add_fair(
+            strong_fair_each,
+            &mut strong_each,
+            "strong_fair_each",
+            &action_names,
+            &mut assumptions,
+        )?;
+
+        let pred_term = self.temporal_predicate_term(attr);
+        let p_vals = {
+            let m = explored.get(&mkey).unwrap();
+            self.eval_attr_predicate(m, attr, &pred_term)?
+        };
+        let q_vals = match to {
+            Some(q) => {
+                let m = explored.get(&mkey).unwrap();
+                self.eval_attr_predicate(m, attr, q)?
+            }
+            None => p_vals.clone(),
+        };
+        let assume_vals = match assume {
+            Some(a) => {
+                let m = explored.get(&mkey).unwrap();
+                let vals = self.eval_attr_predicate(m, attr, a)?;
+                assumptions.push(format!("assume ({})", render_formula_term(a)));
+                Some(vals)
+            }
+            None => None,
+        };
+
+        // Assume-guarantee environment: the states reachable along paths
+        // whose every state satisfies the environment predicate.
+        let n = p_vals.len();
+        let env_ok: Vec<bool> = match &assume_vals {
+            Some(v) => v.clone(),
+            None => vec![true; n],
+        };
+        let env_reachable: Vec<bool> = {
+            let m = explored.get(&mkey).unwrap();
+            let mut reach = vec![false; n];
+            if n > 0 && env_ok[0] {
+                let mut q = std::collections::VecDeque::from([0usize]);
+                reach[0] = true;
+                while let Some(u) = q.pop_front() {
+                    for &(_, _, v) in &m.edges[u] {
+                        if env_ok[v] && !reach[v] {
+                            reach[v] = true;
+                            q.push_back(v);
+                        }
+                    }
+                }
+            }
+            reach
+        };
+        if assume_vals.is_some() && !env_reachable.iter().any(|&b| b) {
+            let formula = match to {
+                Some(q) => format!(
+                    "leads_to ({}) ~> ({})",
+                    render_formula_term(&pred_term),
+                    render_formula_term(q)
+                ),
+                None => format!("eventually ({})", render_formula_term(&pred_term)),
+            };
+            return Err(self.temporal_failure(
+                explored,
+                &mkey,
+                attr,
+                "Liveness",
+                formula,
+                assumptions,
+                format!(
+                    "vacuous temporal contract `{}` on `{}.{}`: `assume` predicate is satisfied by 0 reachable states",
+                    attr.function, attr.module, mkey.1
+                ),
+            ));
+        }
+
+        let formula = match to {
+            Some(q) => format!(
+                "leads_to ({}) ~> ({})",
+                render_formula_term(&pred_term),
+                render_formula_term(q)
+            ),
+            None => format!("eventually ({})", render_formula_term(&pred_term)),
+        };
+
+        let (violation, states_len) = {
+            let m = explored.get(&mkey).unwrap();
+            if to.is_none() {
+                // `eventually P` from init: a fair cycle or fair deadlock that
+                // never reaches P.
+                let allowed: Vec<bool> = (0..n).map(|s| env_reachable[s] && !p_vals[s]).collect();
+                let starts: Vec<usize> = if !allowed.is_empty() && allowed[0] { vec![0] } else { Vec::new() };
+                let found = find_fair_violating_lasso(
+                    m,
+                    &starts,
+                    &allowed,
+                    &weak_fair,
+                    &strong,
+                    &weak_each,
+                    &strong_each,
+                );
+                let viol = found.map(|(entry, cycle)| self.format_lasso_trace(m, entry, &cycle));
+                (viol, m.states.len())
+            } else {
+                // `P ~> Q`: a fair execution where P holds without ever
+                // reaching Q.
+                if !env_reachable.iter().zip(p_vals.iter()).any(|(&er, &pv)| er && pv) {
+                    // A `leads_to` whose antecedent no reachable state
+                    // satisfies verifies nothing: it is vacuous, and a
+                    // vacuous contract is refused, never passed.
+                    let message = format!(
+                        "vacuous temporal contract `{}` on `{}.{}`: `leads_to` antecedent is unreachable in all {} explored states",
+                        attr.function,
+                        attr.module,
+                        mkey.1,
+                        m.states.len()
+                    );
+                    return Err(self.temporal_failure(
+                        explored,
+                        &mkey,
+                        attr,
+                        "Liveness",
+                        formula,
+                        assumptions,
+                        message,
+                    ));
+                } else {
+                    let allowed: Vec<bool> = (0..n).map(|s| env_reachable[s] && !q_vals[s]).collect();
+                    let starts: Vec<usize> = (0..n)
+                        .filter(|&s| env_reachable[s] && p_vals[s] && !q_vals[s])
+                        .collect();
+                    let found = find_fair_violating_lasso(
+                        m,
+                        &starts,
+                        &allowed,
+                        &weak_fair,
+                        &strong,
+                        &weak_each,
+                        &strong_each,
+                    );
+                    let viol = found.map(|(entry, cycle)| self.format_lasso_trace(m, entry, &cycle));
+                    (viol, m.states.len())
+                }
+            }
+        };
+        if let Some(trace) = violation {
+            let message = format!(
+                "temporal liveness violation in `{}.{}` (liveness `{}`): `{formula}` fails along a fair execution:\n{trace}",
+                attr.module, mkey.1, attr.function
+            );
+            return Err(self.temporal_failure(
+                explored,
+                &mkey,
+                attr,
+                "Liveness",
+                formula,
+                assumptions,
+                message,
+            ));
+        }
+        let detail = format!("model-checked liveness ({states_len} states; 0 violations)");
+        let m = explored.get_mut(&mkey).unwrap();
+        self.record_temporal_pass(m, attr, "Liveness", formula, assumptions, detail);
+        Ok(())
+    }
+
+    /// `#[refines(A)]` + `#[measure(g)]` on the view function: checked
+    /// stuttering simulation, with the stuttering rank when given.
+    fn check_refines_attr(
+        &mut self,
+        explored: &mut HashMap<(String, String), ExploredMachine>,
+        order: &[(String, String)],
+        attr: &PendingTemporalAttr,
+    ) -> Result<()> {
+        let TemporalAttrKind::Refines { measure } = &attr.kind else {
+            unreachable!("check_refines_attr on a non-refines attribute")
+        };
+        let abs_key = resolve_machine_target(order, &attr.target, attr.span, "refines")?;
+        self.current_module = attr.module.clone();
+        let view_term = self.temporal_predicate_term(attr);
+        // The concrete machine is the one whose state type is the view's
+        // domain: `tls-view: TlsState -> AbsChannelState` refines from the
+        // machine whose `state = TlsState`, in a module that may hold several
+        // machines and several refinements. Nothing is guessed at: no machine
+        // of that state type refuses, and several are ambiguous.
+        let mut conc_candidates: Vec<(String, String)> = Vec::new();
+        {
+            let mut venv = Env::default();
+            let (_, view_ty) = self.infer(&mut venv, &view_term)?;
+            let view_ty = self.uni.zonk(&view_ty);
+            if let Ty::Fun(dom, _, _, _) = &view_ty {
+                let dom = self.uni.zonk(dom);
+                for key in order.iter().filter(|k| k.0 == attr.module && **k != abs_key) {
+                    if let Some(m) = explored.get(key) {
+                        if crate::types::ty_eq(&self.uni.zonk(&m.state_ty), &dom) {
+                            conc_candidates.push(key.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if conc_candidates.is_empty() {
+            conc_candidates = order
+                .iter()
+                .filter(|k| k.0 == attr.module && **k != abs_key)
+                .cloned()
+                .collect();
+        }
+        let conc_key = match conc_candidates.as_slice() {
+            [one] => one.clone(),
+            [] => {
+                return Err(Error::at(
+                    attr.span,
+                    format!(
+                        "E-MACHINE-NOT-FOUND: `#[refines({})]` on `{}.{}` has no machine in `{}` to be the concrete system",
+                        attr.target, attr.module, attr.function, attr.module
+                    ),
+                ))
+            }
+            _ => {
+                return Err(Error::at(
+                    attr.span,
+                    format!(
+                        "E-MACHINE-AMBIGUOUS: `#[refines({})]` on `{}.{}` has {} machines in `{}` with the view's domain type; move the view beside the concrete machine it refines",
+                        attr.target,
+                        attr.module,
+                        attr.function,
+                        conc_candidates.len(),
+                        attr.module
+                    ),
+                ))
+            }
+        };
+        let report = self.check_refines_decl(
+            &attr.module,
+            &conc_key.1,
+            &abs_key.1,
+            &view_term,
+            measure.as_ref(),
+            attr.span,
+            &attr.function,
+            explored,
+        )?;
+        if let Some(m) = explored.get_mut(&conc_key) {
+            m.refines_reports.push(report);
+        }
+        Ok(())
+    }
+
+    /// Verify a stuttering simulation from the concrete machine named
+    /// `concrete` to the abstract machine named `abs_name` through `view`:
+    /// 1. `view :: ConcreteState -> AbstractState`
+    /// 2. `view Concrete.init == Abstract.init`
+    /// 3. Every reachable concrete step `c --[act]--> c'` either stutters
+    ///    (`view c' == view c`) or simulates an enabled abstract step.
+    /// 4. With a `measure`, every stuttering step strictly decreases it.
+    /// 5. Without a `measure`, no fair concrete cycle stutters forever while
+    ///    the abstract machine has an enabled action (safety refinement alone
+    ///    does not preserve liveness).
+    #[allow(clippy::too_many_arguments)]
+    fn check_refines_decl(
+        &mut self,
+        module: &str,
+        concrete: &str,
+        abs_name: &str,
+        view_term: &ast::Term,
+        measure: Option<&ast::Term>,
+        span: ast::Span,
+        display_name: &str,
+        explored: &HashMap<(String, String), ExploredMachine>,
+    ) -> Result<MachineRefinesReport> {
+        let conc = explored
+            .get(&(module.to_string(), concrete.to_string()))
+            .ok_or_else(|| {
+                Error::at(
+                    span,
+                    format!("`#[refines]`: unknown concrete machine `{concrete}` in module `{module}`"),
+                )
+            })?;
+        let abs = explored
+            .get(&(module.to_string(), abs_name.to_string()))
+            .or_else(|| {
+                explored
+                    .iter()
+                    .find(|((_, n), _)| n == abs_name)
+                    .map(|(_, m)| m)
+            })
+            .ok_or_else(|| {
+                Error::at(
+                    span,
+                    format!("`#[refines]`: unknown abstract machine `{abs_name}` in module `{module}`"),
+                )
+            })?;
+
+        // `view :: ConcreteState -> AbstractState`.
+        let view_ty = Ty::fun_eff(conc.state_ty.clone(), EffRow::pure(), abs.state_ty.clone());
+        let mut env = Env::default();
+        let view_ecore = self.check(&mut env, view_term, &view_ty).map_err(|e| {
+            Error::at(
+                view_term.span(),
+                format!(
+                    "`#[refines {abs_name}]` on `{module}.{display_name}`: the view must have type `{} -> {}`: {e}",
+                    conc.state_ty, abs.state_ty
+                ),
+            )
+        })?;
+        let scx = self.fold_scx.clone().unwrap_or_default();
+        let mut cx = StageCx::new(&scx);
+        let view_prefix = format!("{module}.refines.{display_name}.view");
+        let view_val = self.eval_checked_ecore(&mut cx, &view_prefix, view_ecore)?;
+
+        // Optional stuttering measure `measure :: ConcreteState -> Nat`.
+        let measure_val = if let Some(m_tm) = measure {
+            let mut menv = Env::default();
+            let (m_ecore, m_ty) = self.infer(&mut menv, m_tm)?;
+            let m_ty = self.uni.zonk(&m_ty);
+            let ok_ty = matches!(
+                &m_ty,
+                Ty::Fun(d, _, e, c)
+                    if e.is_pure()
+                        && crate::types::ty_eq(&self.uni.zonk(d), &conc.state_ty)
+                        && matches!(self.uni.zonk(c), Ty::Nat | Ty::Int | Ty::Prim(_))
+            );
+            if !ok_ty {
+                return Err(Error::at(
+                    m_tm.span(),
+                    crate::diagnostic!(
+                        "`#[refines {abs_name}]`: `#[measure]` must be a pure function `{} -> Nat` (or `Int`), found `{}`",
+                        conc.state_ty,
+                        m_ty
+                    ),
+                ));
+            }
+            let measure_prefix = format!("{module}.refines.{display_name}.measure");
+            Some(self.eval_checked_ecore(&mut cx, &measure_prefix, m_ecore)?)
+        } else {
+            None
+        };
+
+        // Project every reachable concrete state through the view.
+        let mut projected_vals = Vec::with_capacity(conc.states.len());
+        let mut projected_keys = Vec::with_capacity(conc.states.len());
+        for s in &conc.states {
+            let av = self.apply_value(&mut cx, view_val.clone(), vec![s.clone()])?;
+            let ak = StateKey::from_value(&av)?.canonicalize_symmetry(&abs.sym_ctors);
+            projected_vals.push(av);
+            projected_keys.push(ak);
+        }
+
+        // 1. Init simulation.
+        if projected_keys[0] != abs.keys[0] {
+            return Err(Error::at(
+                span,
+                format!(
+                    "refinement violation (`refines {} {}`): initial state mismatch: `view {}.init` is `{}`, but `{}.init` is `{}`",
+                    concrete,
+                    abs_name,
+                    concrete,
+                    format_mc_value(&projected_vals[0], &abs.record_fields),
+                    abs_name,
+                    format_mc_value(&abs.init_val, &abs.record_fields),
+                ),
+            ));
+        }
+
+        // 2. Stuttering-aware step simulation over every reachable step.
+        let mut simulated_steps = 0usize;
+        let mut stuttering_steps = 0usize;
+        for u in 0..conc.states.len() {
+            let a_u_key = &projected_keys[u];
+            let a_u_idx = abs.index.get(a_u_key).copied();
+            for &(_, ref lbl, v) in &conc.edges[u] {
+                let a_v_key = &projected_keys[v];
+                let explicit_allowed = match a_u_idx {
+                    Some(au) => abs.edges[au].iter().any(|&(_, _, av)| &abs.keys[av] == a_v_key),
+                    None => false,
+                };
+                if explicit_allowed {
+                    simulated_steps += 1;
+                } else if a_u_key == a_v_key {
+                    stuttering_steps += 1;
+                    if let Some(mfn) = &measure_val {
+                        let r_u = self.apply_value(&mut cx, mfn.clone(), vec![conc.states[u].clone()])?;
+                        let r_v = self.apply_value(&mut cx, mfn.clone(), vec![conc.states[v].clone()])?;
+                        let (Some(nu), Some(nv)) = (value_num(&r_u), value_num(&r_v)) else {
+                            return Err(Error::at(
+                                span,
+                                format!("refinement measure on `{concrete}` did not return a number"),
+                            ));
+                        };
+                        if nv >= nu {
+                            let trace = conc.trace_to(u).join("\n");
+                            return Err(Error::at(
+                                span,
+                                format!(
+                                    "refinement liveness violation (`refines {concrete} {abs_name}`): stuttering step `--[{lbl}]-->` did not decrease `measure` ({nu} -> {nv}), allowing infinite silent stuttering:\n{trace}"
+                                ),
+                            ));
+                        }
+                    }
+                } else {
+                    let trace = conc.trace_to(u).join("\n");
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "refinement violation (`refines {concrete} {abs_name}`): concrete transition `--[{lbl}]-->` maps `{}` -> `{}`, which is NOT an allowed transition of `{abs_name}`:\n{trace}\n  --[{lbl}]-->\n  Concrete next: {}",
+                            format_mc_value(&projected_vals[u], &abs.record_fields),
+                            format_mc_value(&projected_vals[v], &abs.record_fields),
+                            format_mc_value(&conc.states[v], &conc.record_fields),
+                        ),
+                    ));
+                }
+            }
+        }
+
+        // 3. Liveness preservation: with no explicit measure, no fair concrete
+        // cycle may stutter forever while the abstract machine has an action.
+        if abs.has_liveness && measure_val.is_none() {
+            let mut stutter_edges: Vec<Vec<(usize, String, usize)>> = vec![Vec::new(); conc.states.len()];
+            let mut has_abs_enabled = vec![false; conc.states.len()];
+            for u in 0..conc.states.len() {
+                if let Some(&au) = abs.index.get(&projected_keys[u]) {
+                    if !abs.edges[au].is_empty() {
+                        has_abs_enabled[u] = true;
+                    }
+                }
+                for &(act_idx, ref lbl, v) in &conc.edges[u] {
+                    if projected_keys[u] == projected_keys[v] {
+                        stutter_edges[u].push((act_idx, lbl.clone(), v));
+                    }
+                }
+            }
+            let sccs = tarjan_sccs(conc.states.len(), &stutter_edges, &has_abs_enabled);
+            for scc in sccs {
+                let in_scc: HashSet<usize> = scc.iter().copied().collect();
+                let is_cycle = scc
+                    .iter()
+                    .any(|&u| stutter_edges[u].iter().any(|&(_, _, v)| in_scc.contains(&v)));
+                if !is_cycle {
+                    continue;
+                }
+                let mut taken_in_scc: HashSet<usize> = HashSet::new();
+                let mut taken_inst_in_scc: HashSet<(usize, &str)> = HashSet::new();
+                for &u in &scc {
+                    for (act, lbl, v) in &stutter_edges[u] {
+                        if in_scc.contains(v) {
+                            taken_in_scc.insert(*act);
+                            taken_inst_in_scc.insert((*act, lbl.as_str()));
+                        }
+                    }
+                }
+                let wf_ok = conc.fair.iter().all(|&a| {
+                    taken_in_scc.contains(&a)
+                        || !scc.iter().all(|&u| conc.action_enabled_at(u, a))
+                });
+                let sf_ok = conc.strong_fair.iter().all(|&a| {
+                    taken_in_scc.contains(&a)
+                        || !scc.iter().any(|&u| conc.action_enabled_at(u, a))
+                });
+                let wf_each_ok = if conc.fair_each.is_empty() {
+                    true
+                } else {
+                    let first = scc[0];
+                    !conc.edges[first].iter().any(|(act, lbl, _)| {
+                        conc.fair_each.contains(act)
+                            && !taken_inst_in_scc.contains(&(*act, lbl.as_str()))
+                            && scc[1..].iter().all(|&u| conc.instance_enabled_at(u, *act, lbl))
+                    })
+                };
+                let sf_each_ok = if conc.strong_fair_each.is_empty() {
+                    true
+                } else {
+                    !scc.iter().any(|&u| {
+                        conc.edges[u].iter().any(|(act, lbl, _)| {
+                            conc.strong_fair_each.contains(act)
+                                && !taken_inst_in_scc.contains(&(*act, lbl.as_str()))
+                        })
+                    })
+                };
+                if wf_ok && sf_ok && wf_each_ok && sf_each_ok {
+                    let trace = conc.trace_to(scc[0]).join("\n");
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "refinement liveness violation (`refines {concrete} {abs_name}`): concrete machine has a fair infinite stuttering cycle while `{abs_name}` has enabled actions (add a decreasing `#[measure]` or strengthen fairness):\n{trace}"
+                        ),
+                    ));
+                }
+            }
+        }
+
+        let detail = format!(
+            "model-checked stuttering simulation ({} states, {} simulated steps, {} stuttering steps{})",
+            conc.states.len(),
+            simulated_steps,
+            stuttering_steps,
+            if measure_val.is_some() { ", measure strictly decreasing" } else { "" }
+        );
+        self.temporal_rows.push(TemporalRow {
+            definition: format!("{module}.{display_name}"),
+            contract: format!("refines_{abs_name}"),
+            kind: "refinement".to_string(),
+            formula: format!("refines {concrete} {abs_name}"),
+            result: detail.clone(),
+            assumptions: Vec::new(),
+        });
+        Ok(MachineRefinesReport {
+            concrete: conc.name.clone(),
+            abstract_target: abs.name.clone(),
+            has_measure: measure_val.is_some(),
+            passed: true,
+            detail,
+            span,
+        })
+    }
+
+    /// The fair-cycle lasso trace of a liveness counterexample.
+    fn format_lasso_trace(
+        &self,
+        machine: &ExploredMachine,
+        entry: usize,
+        cycle: &[(String, usize)],
+    ) -> String {
+        let mut lines = machine.trace_to(entry);
+        if cycle.is_empty() {
+            lines.push("  (deadlock / stuttering forever at this state)".into());
+        } else {
+            lines.push("  --- fair cycle (repeats forever) ---".into());
+            let mut prev = entry;
+            for (lbl, next) in cycle {
+                match format_state_diff(&machine.states[prev], &machine.states[*next], &machine.record_fields) {
+                    Some(diff) => lines.push(format!("  --[{lbl}]-->  {diff}")),
+                    None => lines.push(format!("  --[{lbl}]-->")),
+                }
+                lines.push(format!(
+                    "  State: {}",
+                    format_mc_value(&machine.states[*next], &machine.record_fields)
+                ));
+                prev = *next;
+            }
+        }
+        lines.join("\n")
     }
 
     /// Check whether a type identity has an instance of `class_short` (e.g. `Ord`
@@ -1788,6 +2501,7 @@ impl Checker {
         self.enumerate_finite_domain_rec(cx, module, ty, span, &mut visiting)
     }
 
+    #[crate::grows_stack]
     fn enumerate_finite_domain_rec(
         &mut self,
         cx: &mut StageCx,

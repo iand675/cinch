@@ -25,6 +25,7 @@ pub struct FixityTable {
 }
 
 impl FixityTable {
+    #[crate::grows_stack]
     pub fn new() -> Self {
         let mut map = BTreeMap::new();
         map.insert(">>>".to_string(), Some((Assoc::Right, 9)));
@@ -32,12 +33,14 @@ impl FixityTable {
     }
 
     /// Fixity of `op` if it is declared.
+    #[crate::grows_stack]
     pub fn get(&self, op: &str) -> Option<Fixity> {
         self.map.get(op).copied().flatten()
     }
 
     /// Declare `op`'s fixity. Redeclaring the same fixity is accepted;
     /// a conflicting redeclaration is an error.
+    #[crate::grows_stack]
     pub fn insert(&mut self, op: &str, assoc: Assoc, prec: u8) -> Result<()> {
         if prec > 9 {
             return Err(Error::plain(format!(
@@ -77,6 +80,7 @@ enum SigItem {
 }
 
 /// The declared name of a signature's type member.
+#[crate::grows_stack]
 fn sig_member_name(d: &Decl) -> Name {
     match d {
         Decl::OpaqueType(o) => o.name.clone(),
@@ -113,6 +117,7 @@ pub struct ParsedModules {
 /// Parse one module from a layout-processed token stream without expanding
 /// `deriving` clauses yet (allowing callers like `SyntaxParseDeclarations` to
 /// supply the enclosing module path).
+#[crate::grows_stack]
 pub(crate) fn parse_module_raw(tokens: &[Token], imported: &FixityTable) -> Result<ParsedModule> {
     let mut p = Parser::new(tokens);
     let mut module = p.parse_file_module()?;
@@ -137,6 +142,7 @@ pub(crate) fn parse_module_raw(tokens: &[Token], imported: &FixityTable) -> Resu
 
 /// Parse one module from a layout-processed token stream (preserving `deriving` clauses
 /// for relational Step 2 deriving).
+#[crate::grows_stack]
 pub fn parse_module(tokens: &[Token], imported: &FixityTable) -> Result<ParsedModule> {
     let mut parsed = parse_module_raw(tokens, imported)?;
     parsed.module.imports = parsed
@@ -271,6 +277,7 @@ fn collect_fixity_decls(decls: &[Decl], out: &mut FixityTable) -> Result<()> {
     Ok(())
 }
 
+#[crate::grows_stack]
 fn flatten_nested_modules(
     mut module: Module,
     parent_name: Option<&str>,
@@ -339,6 +346,7 @@ fn unwrap_module_decl(d: Decl) -> std::result::Result<Module, Decl> {
     }
 }
 
+#[crate::grows_stack]
 fn is_module_decl_ref(d: &Decl) -> bool {
     match d {
         Decl::Module(_) => true,
@@ -395,6 +403,7 @@ fn is_operator_spelling(name: &str) -> bool {
     name.chars().next().is_some_and(|c| "!#$%&*+./<=>?@\\^|-~:".contains(c))
 }
 
+#[crate::grows_stack]
 fn declared_operators(decl: &Decl, out: &mut FixityTable) {
     let mut add = |name: &Name| {
         if is_operator_spelling(&name.text) {
@@ -420,6 +429,7 @@ fn declared_operators(decl: &Decl, out: &mut FixityTable) {
     }
 }
 
+#[crate::grows_stack]
 fn owned_fixities(module: &Module, declared: &FixityTable) -> Result<FixityTable> {
     let mut own = FixityTable::new();
     for decl in &module.decls { declared_operators(decl, &mut own); }
@@ -467,6 +477,7 @@ pub fn export_fixity_headers<'a>(
     modules: impl IntoIterator<Item = &'a (Module, FixityTable)>,
     external: &std::collections::HashMap<String, FixityTable>,
 ) -> Result<std::collections::HashMap<String, FixityTable>> {
+    #[crate::grows_stack]
     pub fn publish(
         name: &str,
         modules: &std::collections::HashMap<&str, &(Module, FixityTable)>,
@@ -593,6 +604,7 @@ pub fn export_fixity_headers<'a>(
 
 // ----------------------------------------------------------------- helpers
 
+#[crate::grows_stack]
 fn describe(tok: &Tok) -> String {
     match tok {
         Tok::Eof => "end of input".into(),
@@ -725,6 +737,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
+    #[crate::grows_stack]
     fn new(toks: &'a [Token]) -> Self {
         Parser {
             toks,
@@ -747,6 +760,7 @@ impl<'a> Parser<'a> {
         self.toks.get(self.pos + n).map(|t| &t.tok)
     }
 
+    #[crate::grows_stack]
     fn at(&self, t: &Tok) -> bool {
         self.peek_tok() == t
     }
@@ -767,6 +781,7 @@ impl<'a> Parser<'a> {
         Error::at(self.peek().span, message)
     }
 
+    #[crate::grows_stack]
     fn expect(&mut self, t: &Tok, what: &str) -> Result<Token> {
         if self.at(t) {
             Ok(self.bump())
@@ -790,6 +805,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn expect_eof(&mut self) -> Result<()> {
         if self.at(&Tok::Eof) {
             Ok(())
@@ -800,6 +816,7 @@ impl<'a> Parser<'a> {
 
     // ------------------------------------------------------------- modules
 
+    #[crate::grows_stack]
     fn parse_inner_attr_list_impl(&mut self, allow_explicit_semi: bool) -> Result<Vec<Attribute>> {
         let mut attrs = Vec::new();
         loop {
@@ -830,10 +847,12 @@ impl<'a> Parser<'a> {
         Ok(attrs)
     }
 
+    #[crate::grows_stack]
     fn parse_inner_attr_list(&mut self) -> Result<Vec<Attribute>> {
         self.parse_inner_attr_list_impl(false)
     }
 
+    #[crate::grows_stack]
     fn parse_module_params(&mut self) -> Result<Vec<ParamDecl>> {
         let mut params = Vec::new();
         if self.at(&Tok::LParen) {
@@ -883,6 +902,7 @@ impl<'a> Parser<'a> {
         Ok((imports, decls))
     }
 
+    #[crate::grows_stack]
     fn parse_file_module(&mut self) -> Result<Module> {
         let inner_attrs = self.parse_inner_attr_list()?;
         let start = self.peek().span;
@@ -959,6 +979,7 @@ impl<'a> Parser<'a> {
         })
     }
 
+    #[crate::grows_stack]
     fn parse_nested_module_decl(&mut self, attrs: Vec<Attribute>) -> Result<Module> {
         let start = self.expect(&Tok::Module, "`module`")?.span;
         let path = self.parse_mod_path("a nested module name")?;
@@ -1030,6 +1051,7 @@ impl<'a> Parser<'a> {
         })
     }
 
+    #[crate::grows_stack]
     fn parse_block_items<T>(
         &mut self,
         what: &str,
@@ -1064,6 +1086,7 @@ impl<'a> Parser<'a> {
 
     // ------------------------------------------------------- declarations
 
+    #[crate::grows_stack]
     fn parse_attr_list(&mut self) -> Result<Vec<Attribute>> {
         let mut attrs = Vec::new();
         loop {
@@ -1097,6 +1120,7 @@ impl<'a> Parser<'a> {
         Ok(attrs)
     }
 
+    #[crate::grows_stack]
     fn parse_declaration(&mut self) -> Result<Decl> {
         if matches!(self.peek_tok(), Tok::Attr { .. })
             || (self.at(&Tok::Semicolon)
@@ -1227,6 +1251,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `static name: Type`: a zero-initialized POD static or thread-local declaration.
+    #[crate::grows_stack]
     fn parse_static(&mut self) -> Result<StaticDecl> {
         let span = self.bump().span;
         let name = self.parse_value_name()?;
@@ -1237,6 +1262,7 @@ impl<'a> Parser<'a> {
 
     /// `prim name: type { target_body ... }` and its bodies
     /// `family { fragment } [when cond] [justify e] [uses ...] [immarg ...]`.
+    #[crate::grows_stack]
     fn parse_prim(&mut self, all_unsafe: bool) -> Result<Decl> {
         let span = self.expect(&Tok::Prim, "`prim`")?.span;
         let name = self.parse_value_name()?;
@@ -1270,6 +1296,7 @@ impl<'a> Parser<'a> {
     }
 
     /// One target-IR body: `family { fragment }` followed by its clauses.
+    #[crate::grows_stack]
     fn parse_prim_body(&mut self) -> Result<PrimBody> {
         let span = self.peek().span;
         let unverified = match self.peek_tok() {
@@ -1393,6 +1420,7 @@ impl<'a> Parser<'a> {
         })
     }
 
+    #[crate::grows_stack]
     fn parse_prim_condition(&mut self) -> Result<Term> {
         for (end, token) in self.toks.iter().enumerate().skip(self.pos + 1) {
             let boundary = match &token.tok {
@@ -1420,6 +1448,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse `[a, b, c]` of value names (used in `machine` fairness clauses).
+    #[crate::grows_stack]
     fn parse_name_list(&mut self, what: &str) -> Result<Vec<Name>> {
         self.expect(&Tok::LBracket, &format!("`[` opening {what}"))?;
         let mut names = Vec::new();
@@ -1441,6 +1470,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse `[T1, T2]` of constructor/type paths (used in `symmetry = [...]`).
+    #[crate::grows_stack]
     fn parse_con_path_list(&mut self, what: &str) -> Result<Vec<ConPath>> {
         self.expect(&Tok::LBracket, &format!("`[` opening {what}"))?;
         let mut paths = Vec::new();
@@ -1463,6 +1493,7 @@ impl<'a> Parser<'a> {
 
     /// `machine Name { state = StateTy; init = initExpr; actions = [a1, ...]; ... }`:
     /// an explicit-state temporal coalgebra.
+    #[crate::grows_stack]
     fn parse_machine(&mut self) -> Result<Decl> {
         let span = self.bump().span; // contextual `machine`
         let name = match self.peek_tok().clone() {
@@ -1607,6 +1638,7 @@ impl<'a> Parser<'a> {
 
 
 
+    #[crate::grows_stack]
     fn parse_sig_or_equation(&mut self) -> Result<Decl> {
         let modifier = self.parse_modifier()?;
         let name = self.parse_value_name()?;
@@ -1627,6 +1659,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_modifier(&mut self) -> Result<Option<Name>> {
         let span = self.peek().span;
         match modifier_name(self.peek_tok()) {
@@ -1644,6 +1677,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `var_id` or `( operator )`.
+    #[crate::grows_stack]
     fn parse_value_name(&mut self) -> Result<Name> {
         let span = self.peek().span;
         if self.at_splice() {
@@ -1683,6 +1717,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `name [clause attrs] pats [| guard] = body [where locals]`.
+    #[crate::grows_stack]
     fn parse_equation_rest(&mut self, name: Name, allow_where: bool) -> Result<Equation> {
         let span = name.span;
         let attrs = self.parse_attr_list()?;
@@ -1716,6 +1751,7 @@ impl<'a> Parser<'a> {
         Ok(Equation { attrs, name, pats, guard, body, locals, span })
     }
 
+    #[crate::grows_stack]
     fn parse_mod_path(&mut self, what: &str) -> Result<ModPath> {
         let mut segments = Vec::new();
         let span = self.peek().span;
@@ -1763,6 +1799,7 @@ impl<'a> Parser<'a> {
         Ok(ModPath { segments })
     }
 
+    #[crate::grows_stack]
     fn parse_import(&mut self) -> Result<Import> {
         let span = self.expect(&Tok::Import, "`import`")?.span;
         if self.at(&Tok::Data) {
@@ -1945,6 +1982,7 @@ impl<'a> Parser<'a> {
         Ok(Import { path, alias, args, members, hidden, span })
     }
 
+    #[crate::grows_stack]
     fn parse_export(&mut self) -> Result<ExportDecl> {
         let span = self.expect(&Tok::Export, "`export`")?.span;
         let mut items = Vec::new();
@@ -1959,6 +1997,7 @@ impl<'a> Parser<'a> {
         Ok(ExportDecl { items, span })
     }
 
+    #[crate::grows_stack]
     fn parse_export_item(&mut self) -> Result<ExportItem> {
         if self.at(&Tok::Module) {
             self.bump();
@@ -2017,6 +2056,7 @@ impl<'a> Parser<'a> {
 
     /// One module argument: a static name (an `instance` dictionary or a
     /// top-level value) or a literal.
+    #[crate::grows_stack]
     fn parse_module_arg(&mut self) -> Result<ModuleArg> {
         let span = self.peek().span;
         match self.peek_tok().clone() {
@@ -2070,6 +2110,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_signature(&mut self) -> Result<SigDecl> {
         let span = self.expect(&Tok::Signature, "`signature`")?.span;
         let name = self.parse_ctor_name("a signature name")?;
@@ -2099,6 +2140,7 @@ impl<'a> Parser<'a> {
         Ok(SigDecl { name, params, type_members, member_decls, methods, defaults, laws, span })
     }
 
+    #[crate::grows_stack]
     fn parse_sig_item(&mut self) -> Result<SigItem> {
         if self.at(&Tok::Opaque) {
             return Ok(SigItem::Member(Decl::OpaqueType(self.parse_opaque_type()?)));
@@ -2168,6 +2210,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `type family Name params [: Kind] [{ Name pats = rhs; ... } | = rhs]`
+    #[crate::grows_stack]
     fn parse_type_family(&mut self) -> Result<TypeFamilyDecl> {
         let span = self.expect(&Tok::TypeKw, "`type`")?.span;
         match self.peek_tok().clone() {
@@ -2252,6 +2295,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `type instance Family pat1 ... = rhs`
+    #[crate::grows_stack]
     fn parse_type_instance(&mut self) -> Result<TypeInstanceDecl> {
         let span = self.expect(&Tok::TypeKw, "`type`")?.span;
         self.expect(&Tok::Instance, "`instance` after `type`")?;
@@ -2265,6 +2309,7 @@ impl<'a> Parser<'a> {
         Ok(TypeInstanceDecl { family, lhs_args, rhs, span })
     }
 
+    #[crate::grows_stack]
     fn parse_opaque_type(&mut self) -> Result<OpaqueTypeDecl> {
         let span = self.expect(&Tok::Opaque, "`opaque`")?.span;
         self.expect(&Tok::TypeKw, "`type` after `opaque`")?;
@@ -2275,6 +2320,7 @@ impl<'a> Parser<'a> {
         Ok(OpaqueTypeDecl { name, params, kind, span })
     }
 
+    #[crate::grows_stack]
     fn parse_method_signature(&mut self) -> Result<(Name, Type)> {
         if self.parse_modifier()?.is_some() {
             return Err(self.err(
@@ -2288,6 +2334,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `effect L [params]` followed by an indented or `{ ; }` operation block.
+    #[crate::grows_stack]
     fn parse_effect_decl(&mut self) -> Result<EffectDecl> {
         let span = self.expect(&Tok::Effect, "`effect`")?.span;
         let name = self.parse_ctor_name("an effect name")?;
@@ -2373,6 +2420,7 @@ impl<'a> Parser<'a> {
         Ok(EffectDecl { name, params, param_kinds, ops, op_multishot, span })
     }
 
+    #[crate::grows_stack]
     fn parse_instance(&mut self, named: bool) -> Result<InstDecl> {
         let start = self.peek().span;
         self.expect(&Tok::Instance, "`instance`")?;
@@ -2596,6 +2644,7 @@ impl<'a> Parser<'a> {
         self.at_deriving_clause_at(0)
     }
 
+    #[crate::grows_stack]
     fn starts_deriving_strategy_atom(&self) -> bool {
         matches!(
             self.peek_tok(),
@@ -2616,6 +2665,7 @@ impl<'a> Parser<'a> {
         )
     }
 
+    #[crate::grows_stack]
     fn parse_deriving_item(&mut self) -> Result<DerivingItem> {
         let span = self.peek().span;
         let class = self.parse_con_path()?;
@@ -2627,6 +2677,7 @@ impl<'a> Parser<'a> {
         Ok(DerivingItem { class, strategy, span })
     }
 
+    #[crate::grows_stack]
     fn parse_deriving_clause(&mut self) -> Result<Vec<DerivingItem>> {
         match self.peek_tok() {
             Tok::VarId(s) if s == "deriving" => {
@@ -2657,6 +2708,7 @@ impl<'a> Parser<'a> {
         Ok(items)
     }
 
+    #[crate::grows_stack]
     fn parse_trailing_deriving(&mut self, deriving: &mut Vec<DerivingItem>) -> Result<()> {
         loop {
             if self.at_deriving_clause() {
@@ -2675,6 +2727,7 @@ impl<'a> Parser<'a> {
     }
 
     fn expand_axiom_decls(decls: Vec<Decl>) -> Vec<Decl> {
+        #[crate::grows_stack]
         fn count_value_arrows(ty: &Type) -> usize {
             match ty {
                 Type::Forall(_, body, _) | Type::Constraint(_, body, _) => {
@@ -2732,6 +2785,7 @@ impl<'a> Parser<'a> {
         out
     }
 
+    #[crate::grows_stack]
     fn parse_prop_decl(&mut self) -> Result<PropDecl> {
         let span = self.bump().span;
         let name = match self.peek_tok().clone() {
@@ -2752,6 +2806,7 @@ impl<'a> Parser<'a> {
         Ok(PropDecl { name, params, body, span })
     }
 
+    #[crate::grows_stack]
     fn parse_pipe_ctors(
         &mut self,
         result_head: ConPath,
@@ -2804,6 +2859,7 @@ impl<'a> Parser<'a> {
         Ok(ctors)
     }
 
+    #[crate::grows_stack]
     fn parse_field_list(&mut self, what: &str, allow_erased: bool) -> Result<Vec<FieldDecl>> {
         self.expect(&Tok::LBrace, &format!("`{{` starting {what}"))?;
         let mut fields = Vec::new();
@@ -2852,6 +2908,7 @@ impl<'a> Parser<'a> {
         Ok(fields)
     }
 
+    #[crate::grows_stack]
     fn parse_data(&mut self) -> Result<DataDecl> {
         let span = self.expect(&Tok::Data, "`data`")?.span;
         let name = self.parse_ctor_name("a data type name")?;
@@ -2906,6 +2963,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `type Alias params [: Kind] = Type`
+    #[crate::grows_stack]
     fn parse_type_alias(&mut self) -> Result<TypeAliasDecl> {
         let span = self.expect(&Tok::TypeKw, "`type`")?.span;
         let name = self.parse_ctor_name("a type alias name")?;
@@ -2926,6 +2984,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `open data Con [(scope = package | world)] params [: Kind] [deriving ...] [| ctors ...]`
+    #[crate::grows_stack]
     fn parse_open_data(&mut self) -> Result<OpenDataDecl> {
         let span = self.bump().span; // contextual `open`
         self.expect(&Tok::Data, "`data` after `open`")?;
@@ -2985,6 +3044,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `extend Target | ctors ...`
+    #[crate::grows_stack]
     fn parse_extend(&mut self) -> Result<ExtendDecl> {
         let span = self.bump().span; // contextual `extend`
         let target = self.parse_con_path()?;
@@ -2996,6 +3056,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `codata C params = { obs: T, ... } [deriving ...]`
+    #[crate::grows_stack]
     fn parse_codata(&mut self) -> Result<CodataDecl> {
         let span = self.expect(&Tok::Codata, "`codata`")?.span;
         let name = self.parse_ctor_name("a codata type name")?;
@@ -3020,6 +3081,7 @@ impl<'a> Parser<'a> {
         Ok(CodataDecl { name, params, fields, deriving, span })
     }
 
+    #[crate::grows_stack]
     fn parse_table_ref(&mut self) -> Result<TableRef> {
         let span = self.peek().span;
         let scope = if matches!(self.peek_tok_at(1), Some(Tok::QualSlash)) {
@@ -3052,6 +3114,7 @@ impl<'a> Parser<'a> {
         })
     }
 
+    #[crate::grows_stack]
     fn parse_record_field_inits(&mut self) -> Result<(Option<Term>, Vec<RecordFieldInit>)> {
         self.expect(&Tok::LBrace, "`{` starting record fields")?;
         let mut spread = None;
@@ -3110,6 +3173,7 @@ impl<'a> Parser<'a> {
         Ok((spread, fields))
     }
 
+    #[crate::grows_stack]
     fn parse_meta_param_list(&mut self) -> Result<Vec<TypeBinder>> {
         self.expect(&Tok::LParen, "`(` starting parameter list")?;
         let mut params = Vec::new();
@@ -3139,6 +3203,7 @@ impl<'a> Parser<'a> {
         Ok(params)
     }
 
+    #[crate::grows_stack]
     fn parse_meta_decl(&mut self, scoped: bool) -> Result<MetaDecl> {
         let span = self.expect(&Tok::Meta, "`meta`")?.span;
         match self.peek_tok().clone() {
@@ -3278,6 +3343,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_fact_decl(&mut self, scoped: bool) -> Result<MetaDecl> {
         let span = self.expect(&Tok::Fact, "`fact`")?.span;
         let table = self.parse_table_ref()?;
@@ -3320,6 +3386,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_use_meta_decl(&mut self) -> Result<MetaDecl> {
         let span = self.bump().span; // contextual `use`
         self.expect(&Tok::Meta, "`meta` after `use`")?;
@@ -3363,6 +3430,7 @@ impl<'a> Parser<'a> {
         Ok(MetaDecl::UseMeta { path, args, alias, span })
     }
 
+    #[crate::grows_stack]
     fn parse_snapshot_decl(&mut self) -> Result<MetaDecl> {
         let span = self.bump().span; // contextual `snapshot`
         let (name, is_string_source) = match self.peek_tok().clone() {
@@ -3418,6 +3486,7 @@ impl<'a> Parser<'a> {
         Ok(MetaDecl::Snapshot { name, options, table, source, span })
     }
 
+    #[crate::grows_stack]
     fn parse_foreign(&mut self) -> Result<ForeignDecl> {
         let span = self.expect(&Tok::Foreign, "`foreign`")?.span;
         let is_import = match self.peek_tok() {
@@ -3470,6 +3539,7 @@ impl<'a> Parser<'a> {
         Ok(ForeignDecl { is_import, abi, symbol, name, ty, span })
     }
 
+    #[crate::grows_stack]
     fn parse_fixity(&mut self) -> Result<FixityDecl> {
         let span = self.peek().span;
         let assoc = match self.bump().tok {
@@ -3535,6 +3605,7 @@ impl<'a> Parser<'a> {
 
     /// Distinguish `{x [: T]}` implicit header parameter binders from an
     /// explicit SPJ `{ item ; ... }` block body.
+    #[crate::grows_stack]
     fn looks_like_implicit_param_brace(&self, before_block: bool) -> bool {
         if !self.at(&Tok::LBrace) || self.peek().virtual_ {
             return false;
@@ -3592,15 +3663,18 @@ impl<'a> Parser<'a> {
     }
 
     /// Parameters of `data`, `codata`, `type`, `signature`, and `instance`.
+    #[crate::grows_stack]
     fn parse_params(&mut self) -> Result<Vec<TypeBinder>> {
         self.parse_params_impl(false)
     }
 
     /// Parameters of declarations that must be followed by a `{ ... }` block.
+    #[crate::grows_stack]
     fn parse_params_before_block(&mut self) -> Result<Vec<TypeBinder>> {
         self.parse_params_impl(true)
     }
 
+    #[crate::grows_stack]
     fn parse_params_impl(&mut self, before_block: bool) -> Result<Vec<TypeBinder>> {
         let mut binders = Vec::new();
         loop {
@@ -3637,6 +3711,7 @@ impl<'a> Parser<'a> {
         Ok(binders)
     }
 
+    #[crate::grows_stack]
     fn parse_ctor_name(&mut self, what: &str) -> Result<Name> {
         let span = self.peek().span;
         if self.at_splice() && !matches!(self.peek_tok_at(2), Some(Tok::Op(s)) if s == "#") {
@@ -3657,6 +3732,7 @@ impl<'a> Parser<'a> {
 
     // ------------------------------------------------------ local blocks
 
+    #[crate::grows_stack]
     fn parse_local_decl(&mut self) -> Result<LocalDecl> {
         if self.parse_modifier()?.is_some() {
             return Err(self.err(
@@ -3769,6 +3845,7 @@ impl<'a> Parser<'a> {
 
     // ---------------------------------------------------------- patterns
 
+    #[crate::grows_stack]
     fn starts_atomic_pattern(&self) -> bool {
         matches!(
             self.peek_tok(),
@@ -3778,6 +3855,7 @@ impl<'a> Parser<'a> {
         ) || matches!(self.peek_tok(), Tok::Op(s) if s == "-")
     }
 
+    #[crate::grows_stack]
     fn parse_pattern(&mut self) -> Result<Pat> {
         let pat = self.parse_pattern_cons()?;
         if self.at(&Tok::Colon) {
@@ -3788,6 +3866,7 @@ impl<'a> Parser<'a> {
         Ok(pat)
     }
 
+    #[crate::grows_stack]
     fn parse_pattern_cons(&mut self) -> Result<Pat> {
         let head = self.parse_pattern_app()?;
         if matches!(self.peek_tok(), Tok::Op(s) if s == ":") {
@@ -3800,6 +3879,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_pattern_app(&mut self) -> Result<Pat> {
         if self.starts_slash_con_path() || matches!(self.peek_tok(), Tok::ConId(_)) {
             let path = self.parse_con_path()?;
@@ -3819,6 +3899,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `{ x = p, y, $(#fields fs), .. }` after a constructor path; supports punning, splices, and trailing `..`.
+    #[crate::grows_stack]
     fn parse_pattern_fields(&mut self) -> Result<(Vec<PatRecordField>, bool)> {
         self.expect(&Tok::LBrace, "`{`")?;
         let mut fields = Vec::new();
@@ -3865,6 +3946,7 @@ impl<'a> Parser<'a> {
         Ok((fields, rest))
     }
 
+    #[crate::grows_stack]
     fn parse_atomic_pattern(&mut self) -> Result<Pat> {
         let span = self.peek().span;
         if self.starts_slash_con_path() {
@@ -3974,6 +4056,7 @@ impl<'a> Parser<'a> {
 
     // ------------------------------------------------------------ terms
 
+    #[crate::grows_stack]
     fn starts_postfix(&self) -> bool {
         self.at_splice()
             || matches!(
@@ -3997,18 +4080,21 @@ impl<'a> Parser<'a> {
     /// Is the token pair here a splice opener `$(`? The lexer emits
     /// `Dollar` + `LParen` sharing one span for the reserved `$(` token;
     /// a spaced `$ (` is ordinary reserved application (surface grammar).
+    #[crate::grows_stack]
     fn at_splice(&self) -> bool {
         matches!(self.peek_tok(), Tok::Dollar)
             && matches!(self.peek_tok_at(1), Some(Tok::LParen))
             && self.toks.get(self.pos).map(|t| t.span) == self.toks.get(self.pos + 1).map(|t| t.span)
     }
 
+    #[crate::grows_stack]
     fn at_splice_slot(&self, slot: &str) -> bool {
         self.at_splice()
             && matches!(self.peek_tok_at(2), Some(Tok::Op(s)) if s == "#")
             && matches!(self.peek_tok_at(3), Some(Tok::VarId(k)) if k == slot)
     }
 
+    #[crate::grows_stack]
     fn parse_splice_slot(&mut self, slot: &str) -> Result<(Span, Term)> {
         let span = self.bump().span; // Dollar
         self.bump(); // LParen
@@ -4026,6 +4112,7 @@ impl<'a> Parser<'a> {
         Ok((span, body))
     }
 
+    #[crate::grows_stack]
     fn parse_term(&mut self) -> Result<Term> {
         match self.peek_tok() {
             Tok::Backslash => self.parse_lambda(),
@@ -4059,6 +4146,7 @@ impl<'a> Parser<'a> {
     /// `forget p from e` / `forget [p1, p2] from e` (refinement types
     /// design, "partial weakening"): the value at its refinement's
     /// predicate minus the named top-level conjuncts.
+    #[crate::grows_stack]
     fn parse_forget(&mut self) -> Result<Term> {
         let span = self.peek().span;
         self.bump();
@@ -4123,6 +4211,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `assert <Prop> by <tactic> in <rest>` (Verus-style inline erased assertion).
+    #[crate::grows_stack]
     fn parse_assert_by(&mut self) -> Result<Term> {
         let span = self.bump().span;
         let prev = self.stop_at_by;
@@ -4157,6 +4246,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `have <name> :: <Prop> by <tactic> in <rest>` (Lean-style local lemma).
+    #[crate::grows_stack]
     fn parse_have_by(&mut self) -> Result<Term> {
         let span = self.bump().span;
         let name = match self.peek_tok().clone() {
@@ -4202,6 +4292,7 @@ impl<'a> Parser<'a> {
         ))
     }
 
+    #[crate::grows_stack]
     fn starts_calc(&self) -> bool {
         let cur = self.peek();
         let Some(next) = self.toks.get(self.pos + 1) else {
@@ -4212,6 +4303,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `calc` (braced or indentation-laid-out calculational proof chain, no semicolons required).
+    #[crate::grows_stack]
     fn parse_calc(&mut self) -> Result<Term> {
         let span = self.bump().span;
         let in_braces = matches!(self.peek_tok(), Tok::LBrace) && !self.peek().virtual_;
@@ -4299,6 +4391,7 @@ impl<'a> Parser<'a> {
 
     /// Parse one side (LHS or RHS) of a `calc` step: stops before a relation
     /// operator (`==`, `<=`, `<`, `>=`, `>`, `==>`, `<->`) or `by` or `;` / `}`.
+    #[crate::grows_stack]
     fn parse_calc_side(&mut self) -> Result<Type> {
         let prev = self.stop_at_by;
         self.stop_at_by = true;
@@ -4422,6 +4515,7 @@ impl<'a> Parser<'a> {
         parts.join(" ")
     }
 
+    #[crate::grows_stack]
     fn parse_tactic_lemma_list(tokens: &[Token], tactic: &str, span: Span) -> Result<Vec<String>> {
         if tokens.len() < 2
             || !matches!(tokens.first().map(|t| &t.tok), Some(Tok::LBracket))
@@ -4509,6 +4603,7 @@ impl<'a> Parser<'a> {
         Ok(items)
     }
 
+    #[crate::grows_stack]
     fn starts_tactic_arg_atom(&self) -> bool {
         match self.peek_tok() {
             Tok::VarId(_)
@@ -4525,6 +4620,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_tactic_arg_tokens(&mut self) -> Result<Vec<Token>> {
         if matches!(self.peek_tok(), Tok::LParen | Tok::LBracket)
             || (matches!(self.peek_tok(), Tok::LBrace) && !self.peek().virtual_)
@@ -4545,6 +4641,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse `[item1, <- item2, ...]` for `by simp [...]` / `by rewrite [...]` / `by rw [...]`.
+    #[crate::grows_stack]
     fn parse_by_lemma_list(&mut self) -> Result<Vec<Term>> {
         self.expect(&Tok::LBracket, "`[` starting tactic lemma list")?;
         let mut items = Vec::new();
@@ -4592,12 +4689,14 @@ impl<'a> Parser<'a> {
     /// plans lower to `Proof.simp` / `Proof.rewriteIn`; pluggable user/library
     /// tactics lower to macro calls `t!(args...)` composed via `Proof.orElse`,
     /// with every emitted proof term independently checked by the trusted kernel.
+    #[crate::grows_stack]
     fn parse_by_tactic(&mut self) -> Result<Term> {
         let by_span = self.peek().span;
         self.bump(); // consume `by`
         self.parse_by_tactic_body(by_span, true)
     }
 
+    #[crate::grows_stack]
     fn parse_by_tactic_body(&mut self, by_span: Span, allow_alt: bool) -> Result<Term> {
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum StepSep {
@@ -4976,6 +5075,7 @@ impl<'a> Parser<'a> {
     /// `narrow e to T with w` (refinement types design, "narrowings"):
     /// the checked strengthening cast, carrying its `Dec` (a missing
     /// `with w` is refused by the checker naming the evidence it needs).
+    #[crate::grows_stack]
     fn parse_narrow(&mut self) -> Result<Term> {
         let span = self.peek().span;
         self.bump();
@@ -5004,6 +5104,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `infix_expr [ ":" type ]` (tight colon).
+    #[crate::grows_stack]
     fn parse_annotation(&mut self) -> Result<Term> {
         let t = self.parse_infix_chain()?;
         if self.at(&Tok::Colon) {
@@ -5020,6 +5121,7 @@ impl<'a> Parser<'a> {
     /// blocks act as operands directly, and other term-starting forms
     /// (`\`, `let`, `letrec`, `if`, `handle`, `with`) are accepted as the
     /// final right operand of any infix operator without extra parentheses.
+    #[crate::grows_stack]
     fn parse_infix_chain(&mut self) -> Result<Term> {
         let first = match self.peek_tok() {
             Tok::Case => self.parse_case()?,
@@ -5080,6 +5182,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_type_arg(&mut self) -> Result<TypeArg> {
         let span = self.peek().span;
         if matches!(self.peek_tok(), Tok::Underscore)
@@ -5107,6 +5210,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `prefix { type_arg | named_supply | postfix }`, left-associative.
+    #[crate::grows_stack]
     fn parse_application(&mut self) -> Result<Term> {
         let mut cur = self.parse_prefix()?;
         let mut args = Vec::new();
@@ -5219,6 +5323,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `{ "-" }, postfix`; `- f x` is `App(Neg(f), [x])`.
+    #[crate::grows_stack]
     fn parse_prefix(&mut self) -> Result<Term> {
         let mut negs = Vec::new();
         while let Tok::Op(s) = self.peek_tok() {
@@ -5236,6 +5341,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `atomic_term { projection | macro_call }`.
+    #[crate::grows_stack]
     fn parse_postfix(&mut self) -> Result<Term> {
         let mut t = self.parse_atom()?;
         loop {
@@ -5321,6 +5427,7 @@ impl<'a> Parser<'a> {
         Ok(t)
     }
 
+    #[crate::grows_stack]
     fn parse_optic_segment(&mut self) -> Result<OpticSeg> {
         let span = self.peek().span;
         if let Some(s) = token_as_field_name(self.peek_tok()) {
@@ -5347,6 +5454,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_lattice_index_keys(&mut self) -> Result<Vec<Term>> {
         self.expect(&Tok::LBracket, "`[` starting lattice index query")?;
         let mut keys = Vec::new();
@@ -5367,6 +5475,7 @@ impl<'a> Parser<'a> {
         Ok(keys)
     }
 
+    #[crate::grows_stack]
     fn is_tight_lbracket(&self) -> bool {
         if !self.at(&Tok::LBracket) || self.pos == 0 {
             return false;
@@ -5380,6 +5489,7 @@ impl<'a> Parser<'a> {
             && prev.span.col() + (name.len() as u32) == cur.span.col()
     }
 
+    #[crate::grows_stack]
     fn parse_atom(&mut self) -> Result<Term> {
         let span = self.peek().span;
         // Scoped table queries: `local/Table { ... }`, `package/meta/functions { ... }`,
@@ -5799,6 +5909,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_lambda(&mut self) -> Result<Term> {
         let span = self.expect(&Tok::Backslash, "`\\`")?.span;
         let mut pats = Vec::new();
@@ -5813,6 +5924,7 @@ impl<'a> Parser<'a> {
         Ok(Term::Lam(pats, Box::new(body), span))
     }
 
+    #[crate::grows_stack]
     fn parse_let(&mut self) -> Result<Term> {
         let span = self.expect(&Tok::Let, "`let`")?.span;
         let decls = self.parse_block_items("the local block", |p| p.parse_local_decl())?;
@@ -5821,6 +5933,7 @@ impl<'a> Parser<'a> {
         Ok(Term::Let(decls, Box::new(body), span))
     }
 
+    #[crate::grows_stack]
     fn parse_letrec(&mut self) -> Result<Term> {
         let span = self.expect(&Tok::Letrec, "`letrec`")?.span;
         self.expect(&Tok::Let, "`let` after `letrec`")?;
@@ -5832,6 +5945,7 @@ impl<'a> Parser<'a> {
         Ok(Term::Letrec(decls, Box::new(body), span))
     }
 
+    #[crate::grows_stack]
     fn parse_if(&mut self) -> Result<Term> {
         let span = self.expect(&Tok::If, "`if`")?.span;
         let cond_attrs = self.parse_attr_list()?;
@@ -5853,6 +5967,7 @@ impl<'a> Parser<'a> {
         })
     }
 
+    #[crate::grows_stack]
     fn parse_case(&mut self) -> Result<Term> {
         let span = self.expect(&Tok::Case, "`case`")?.span;
         let scrut = self.parse_term()?;
@@ -5881,6 +5996,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `do [(Provider)] { stmts }`.
+    #[crate::grows_stack]
     fn parse_do(&mut self) -> Result<Term> {
         let span = self.expect(&Tok::Do, "`do`")?.span;
         let provider = if self.at(&Tok::LParen) {
@@ -5898,6 +6014,7 @@ impl<'a> Parser<'a> {
         Ok(Term::Do { provider, stmts, span })
     }
 
+    #[crate::grows_stack]
     fn parse_token_tree(&mut self) -> Result<TokenTree> {
         let start = self.peek().span;
         if !matches!(self.peek_tok(), Tok::LParen | Tok::LBracket | Tok::LBrace) {
@@ -5944,6 +6061,7 @@ impl<'a> Parser<'a> {
         Ok(TokenTree::new(tokens, start))
     }
 
+    #[crate::grows_stack]
     fn parse_do_stmt(&mut self) -> Result<DoStmt> {
         let span = self.peek().span;
         if self.at(&Tok::Let) {
@@ -5974,6 +6092,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `handle e with Eff [arg] { ... }` or `handle e with h`.
+    #[crate::grows_stack]
     fn parse_handle(&mut self) -> Result<Term> {
         let span = self.expect(&Tok::Handle, "`handle`")?.span;
         let handled = self.parse_term()?;
@@ -5989,6 +6108,7 @@ impl<'a> Parser<'a> {
         Ok(Term::Handle(Box::new(handled), Box::new(handler), span))
     }
 
+    #[crate::grows_stack]
     fn parse_with(&mut self) -> Result<Term> {
         let span = self.expect(&Tok::With, "`with`")?.span;
         self.expect(&Tok::LParen, "`(` opening the capability supply or representation scope")?;
@@ -6033,6 +6153,7 @@ impl<'a> Parser<'a> {
         ))
     }
 
+    #[crate::grows_stack]
     fn parse_inline_handler(&mut self, span: Span) -> Result<Option<Term>> {
         let Ok(effect) = self.parse_con_path() else {
             return Ok(None);
@@ -6089,6 +6210,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `handler L [r | T] { [return p -> e;] op pats [resume k] -> e }`.
+    #[crate::grows_stack]
     fn parse_handler_expr(&mut self) -> Result<Term> {
         let span = self.bump().span;
         let effect = self.parse_con_path()?;
@@ -6113,6 +6235,7 @@ impl<'a> Parser<'a> {
         self.parse_handler_clauses(span, effect, region, type_arg)
     }
 
+    #[crate::grows_stack]
     fn parse_handler_clauses(
         &mut self,
         span: Span,
@@ -6188,6 +6311,7 @@ impl<'a> Parser<'a> {
 
     // ------------------------------------------------------------ types
 
+    #[crate::grows_stack]
     fn parse_type(&mut self) -> Result<Type> {
         match self.peek_tok() {
             Tok::Forall => self.parse_forall(),
@@ -6223,6 +6347,7 @@ impl<'a> Parser<'a> {
         false
     }
 
+    #[crate::grows_stack]
     fn parse_constraint_or_arrow_type(&mut self) -> Result<Type> {
         if self.at_splice_slot("constraints") {
             let (sspan, body) = self.parse_splice_slot("constraints")?;
@@ -6249,6 +6374,7 @@ impl<'a> Parser<'a> {
 
     /// An infix chain of type applications (`n + 1`, `length bytes <=
     /// limit`). Arrows and computation prefixes bind looser than operators.
+    #[crate::grows_stack]
     fn parse_infix_type(&mut self) -> Result<Type> {
         let first = if self.at(&Tok::LBracket) {
             let save = self.pos;
@@ -6295,6 +6421,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_forall(&mut self) -> Result<Type> {
         let span = self.expect(&Tok::Forall, "`forall`")?.span;
         let mut binders = Vec::new();
@@ -6312,6 +6439,7 @@ impl<'a> Parser<'a> {
         Ok(Type::Forall(binders, Box::new(body), span))
     }
 
+    #[crate::grows_stack]
     fn parse_sigma(&mut self) -> Result<Type> {
         let span = self.expect(&Tok::Sigma, "`Sigma`")?.span;
         if !self.is_typed_binder_head() {
@@ -6325,6 +6453,7 @@ impl<'a> Parser<'a> {
         Ok(Type::Sigma(name, Box::new(ann), Box::new(body), span))
     }
 
+    #[crate::grows_stack]
     fn parse_exists(&mut self) -> Result<Type> {
         let span = self.bump().span;
         let mut binders: Vec<(Name, Type)> = Vec::new();
@@ -6344,6 +6473,7 @@ impl<'a> Parser<'a> {
         Ok(body)
     }
 
+    #[crate::grows_stack]
     fn parse_single_constraint_item(&mut self, ty: Type) -> Result<Oblig> {
         let span = ty.span();
         match &ty {
@@ -6363,6 +6493,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn peek_block_looks_like_type_decl(&self) -> bool {
         if !self.at(&Tok::LBrace) {
             return false;
@@ -6379,6 +6510,7 @@ impl<'a> Parser<'a> {
         false
     }
 
+    #[crate::grows_stack]
     fn peek_block_looks_like_value_decls(&self) -> bool {
         if !self.at(&Tok::LBrace) {
             return false;
@@ -6432,6 +6564,7 @@ impl<'a> Parser<'a> {
         false
     }
 
+    #[crate::grows_stack]
     fn parse_constraint_items(&mut self) -> Result<Vec<Oblig>> {
         let mut cs = Vec::new();
         loop {
@@ -6533,6 +6666,7 @@ impl<'a> Parser<'a> {
         Ok(cs)
     }
 
+    #[crate::grows_stack]
     fn parse_arrow_type(&mut self) -> Result<Type> {
         let span = self.peek().span;
         if self.is_typed_binder_head() {
@@ -6570,6 +6704,7 @@ impl<'a> Parser<'a> {
         Ok(arg)
     }
 
+    #[crate::grows_stack]
     fn parse_type_app(&mut self) -> Result<Type> {
         let head = self.parse_type_atom()?;
         let mut ty = head;
@@ -6587,6 +6722,7 @@ impl<'a> Parser<'a> {
         Ok(ty)
     }
 
+    #[crate::grows_stack]
     fn at_refinement_brace(&self) -> bool {
         if !self.at(&Tok::LBrace) || self.peek().virtual_ {
             return false;
@@ -6617,6 +6753,7 @@ impl<'a> Parser<'a> {
         false
     }
 
+    #[crate::grows_stack]
     fn at_effect_row_in_brackets(&self) -> bool {
         if !self.at(&Tok::LBracket) {
             return false;
@@ -6641,6 +6778,7 @@ impl<'a> Parser<'a> {
         false
     }
 
+    #[crate::grows_stack]
     fn parse_type_without_on_stop(&mut self) -> Result<Type> {
         let prev = self.stop_at_on;
         self.stop_at_on = false;
@@ -6649,6 +6787,7 @@ impl<'a> Parser<'a> {
         res
     }
 
+    #[crate::grows_stack]
     fn starts_type_atom(&self) -> bool {
         !matches!(self.peek_tok(), Tok::VarId(s) if s == "from" || s == "via")
             && !(self.stop_at_by && matches!(self.peek_tok(), Tok::VarId(s) if s == "by"))
@@ -6671,6 +6810,7 @@ impl<'a> Parser<'a> {
                     && !self.at_splice_slot("stmts")))
     }
 
+    #[crate::grows_stack]
     fn parse_type_atom(&mut self) -> Result<Type> {
         let mut atom = self.parse_type_atom_base()?;
         while self.at(&Tok::ProjDot) {
@@ -6687,6 +6827,7 @@ impl<'a> Parser<'a> {
         Ok(atom)
     }
 
+    #[crate::grows_stack]
     fn parse_type_atom_base(&mut self) -> Result<Type> {
         let span = self.peek().span;
         if self.starts_slash_path() {
@@ -6854,6 +6995,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_mult_opt(&mut self) -> Result<Option<Name>> {
         let span = self.peek().span;
         match mult_name(self.peek_tok()) {
@@ -6866,6 +7008,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `[ ... ]` effect row.
+    #[crate::grows_stack]
     fn parse_effect_row(&mut self) -> Result<EffectRow> {
         let span = self.expect(&Tok::LBracket, "`[` starting effect row")?.span;
         let mut labels = Vec::new();
@@ -6956,6 +7099,7 @@ impl<'a> Parser<'a> {
         Ok(EffectRow { labels, label_tys, tail, span })
     }
 
+    #[crate::grows_stack]
     fn is_typed_binder_head(&self) -> bool {
         if !self.at(&Tok::LParen) {
             return false;
@@ -6978,6 +7122,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `( [erased|own] x: t )`.
+    #[crate::grows_stack]
     fn parse_typed_binder(&mut self) -> Result<(Name, Type)> {
         self.expect(&Tok::LParen, "`(`")?;
         if matches!(self.peek_tok(), Tok::Erased | Tok::Own) {
@@ -7000,6 +7145,7 @@ impl<'a> Parser<'a> {
     }
 
     /// A `forall` / declaration parameter binder: `x`, `(x: t)`, or `{x [: t]}`.
+    #[crate::grows_stack]
     fn parse_type_binder(&mut self) -> Result<TypeBinder> {
         let span = self.peek().span;
         match self.peek_tok().clone() {
@@ -7062,6 +7208,7 @@ impl<'a> Parser<'a> {
 
     // ------------------------------------------------------------ paths
 
+    #[crate::grows_stack]
     fn starts_slash_path(&self) -> bool {
         matches!(self.peek_tok(), Tok::ConId(_))
             || (token_as_ident_segment(self.peek_tok()).is_some()
@@ -7081,6 +7228,7 @@ impl<'a> Parser<'a> {
         self.starts_slash_con_path_at(0)
     }
 
+    #[crate::grows_stack]
     fn parse_slash_term_path(&mut self) -> Result<SlashTail> {
         let mut quals = Vec::new();
         while token_as_ident_segment(self.peek_tok()).is_some()
@@ -7113,6 +7261,7 @@ impl<'a> Parser<'a> {
         Ok(SlashTail::Var(VarPath { quals, name }))
     }
 
+    #[crate::grows_stack]
     fn parse_var_path(&mut self) -> Result<VarPath> {
         match self.parse_slash_term_path()? {
             SlashTail::Var(vp) => Ok(vp),
@@ -7123,6 +7272,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_con_path(&mut self) -> Result<ConPath> {
         if self.starts_slash_con_path() {
             match self.parse_slash_term_path()? {
@@ -7155,6 +7305,7 @@ fn token_as_ident_segment_tok(tok: Option<&Tok>) -> Option<String> {
     tok.and_then(token_as_ident_segment)
 }
 
+#[crate::grows_stack]
 fn decompose_constraint(name: Option<Name>, ty: Type, span: Span) -> Result<Constraint> {
     let mut args = Vec::new();
     let mut t = ty;
@@ -7176,6 +7327,7 @@ fn decompose_constraint(name: Option<Name>, ty: Type, span: Span) -> Result<Cons
 
 // ------------------------------------------------------- fixity resolution
 
+#[crate::grows_stack]
 fn resolve_module(m: &mut Module, fix: &FixityTable) -> Result<()> {
     for p in &mut m.params {
         resolve_type(&mut p.ty, fix)?;
@@ -7186,6 +7338,7 @@ fn resolve_module(m: &mut Module, fix: &FixityTable) -> Result<()> {
     Ok(())
 }
 
+#[crate::grows_stack]
 fn resolve_inst_decl(inst: &mut InstDecl, fix: &FixityTable) -> Result<()> {
     for b in &mut inst.forall_binders {
         if let Some(ann) = &mut b.ann {
@@ -7226,6 +7379,7 @@ fn resolve_inst_decl(inst: &mut InstDecl, fix: &FixityTable) -> Result<()> {
     Ok(())
 }
 
+#[crate::grows_stack]
 fn resolve_field_decls(fields: &mut [FieldDecl], fix: &FixityTable) -> Result<()> {
     for f in fields {
         match f {
@@ -7236,6 +7390,7 @@ fn resolve_field_decls(fields: &mut [FieldDecl], fix: &FixityTable) -> Result<()
     Ok(())
 }
 
+#[crate::grows_stack]
 fn resolve_deriving_items(items: &mut [DerivingItem], fix: &FixityTable) -> Result<()> {
     for item in items {
         if let Some(strat) = &mut item.strategy {
@@ -7245,6 +7400,7 @@ fn resolve_deriving_items(items: &mut [DerivingItem], fix: &FixityTable) -> Resu
     Ok(())
 }
 
+#[crate::grows_stack]
 fn resolve_optic_segs(segs: &mut [OpticSeg], fix: &FixityTable) -> Result<()> {
     for seg in segs {
         if let OpticSeg::Ix(idx, _) = seg {
@@ -7254,6 +7410,7 @@ fn resolve_optic_segs(segs: &mut [OpticSeg], fix: &FixityTable) -> Result<()> {
     Ok(())
 }
 
+#[crate::grows_stack]
 fn resolve_field_inits(fields: &mut [RecordFieldInit], fix: &FixityTable) -> Result<()> {
     for f in fields {
         match f {
@@ -7269,6 +7426,7 @@ fn resolve_field_inits(fields: &mut [RecordFieldInit], fix: &FixityTable) -> Res
     Ok(())
 }
 
+#[crate::grows_stack]
 fn resolve_pat(p: &mut Pat, fix: &FixityTable) -> Result<()> {
     match p {
         Pat::Con(_, ps, _) | Pat::Tuple(ps, _) | Pat::List(ps, _) => {
@@ -7295,6 +7453,7 @@ fn resolve_pat(p: &mut Pat, fix: &FixityTable) -> Result<()> {
     Ok(())
 }
 
+#[crate::grows_stack]
 fn resolve_name_splice(name: &mut Name, fix: &FixityTable) -> Result<()> {
     if let Some(expr) = name.splice_expr_mut() {
         resolve_term(expr, fix)?;
@@ -7304,6 +7463,7 @@ fn resolve_name_splice(name: &mut Name, fix: &FixityTable) -> Result<()> {
 
 /// Fixity resolution of one declaration (shared by module and generated
 /// declaration resolution).
+#[crate::grows_stack]
 fn resolve_module_decl(d: &mut Decl, fix: &FixityTable) -> Result<()> {
     match d {
         Decl::Module(m) => resolve_module(m, fix)?,
@@ -7524,6 +7684,7 @@ pub fn parse_term_tokens(tokens: &[Token], fix: &FixityTable) -> Result<Term> {
 
 /// Parse a captured type with its source fixities, without printing or
 /// reparsing any declaration surrounding it.
+#[crate::grows_stack]
 pub(crate) fn parse_type_tokens(tokens: &[Token], fix: &FixityTable) -> Result<Type> {
     let mut toks = tokens.to_vec();
     let span = toks.last().map(|t| t.span).unwrap_or(Span::new(0, 0));
@@ -7536,6 +7697,7 @@ pub(crate) fn parse_type_tokens(tokens: &[Token], fix: &FixityTable) -> Result<T
 }
 
 /// Parse a standalone type expression from source text.
+#[crate::grows_stack]
 pub(crate) fn parse_type(src: &str, fix: &FixityTable) -> Result<Type> {
     let tokens = crate::lexer::lex(src)?;
     parse_type_tokens(&tokens, fix)
@@ -7581,6 +7743,7 @@ pub(crate) fn parse_record_declaration_fields_tokens(
     Ok(fields)
 }
 
+#[crate::grows_stack]
 fn resolve_equation(eq: &mut Equation, fix: &FixityTable) -> Result<()> {
     for p in &mut eq.pats { resolve_pat(p, fix)?; }
     for term in eq.terms_mut() { resolve_term(term, fix)?; }
@@ -7601,6 +7764,7 @@ fn resolve_equation(eq: &mut Equation, fix: &FixityTable) -> Result<()> {
     Ok(())
 }
 
+#[crate::grows_stack]
 fn resolve_term(t: &mut Term, fix: &FixityTable) -> Result<()> {
     match t {
         Term::App(f, args, _) => {
@@ -7817,6 +7981,7 @@ fn resolve_term(t: &mut Term, fix: &FixityTable) -> Result<()> {
     Ok(())
 }
 
+#[crate::grows_stack]
 fn op_fixity(op: &Name, fix: &FixityTable) -> Result<(i8, Assoc)> {
     if op.text == "$" {
         // Reserved right-associative application, looser than every ordinary
@@ -7835,6 +8000,7 @@ fn op_fixity(op: &Name, fix: &FixityTable) -> Result<(i8, Assoc)> {
     }
 }
 
+#[crate::grows_stack]
 fn reduce(vals: &mut Vec<Term>, op: Name, span: Span) -> Result<()> {
     let rhs = vals.pop().expect("right operand");
     if vals.is_empty() {
@@ -7875,6 +8041,7 @@ fn reduce(vals: &mut Vec<Term>, op: Name, span: Span) -> Result<()> {
     Ok(())
 }
 
+#[crate::grows_stack]
 fn resolve_chain(
     terms: Vec<Term>,
     ops: Vec<Name>,
@@ -7941,6 +8108,7 @@ fn resolve_chain(
 
 // ------------------------------------------------- type-level fixity
 
+#[crate::grows_stack]
 fn reduce_ty(vals: &mut Vec<Type>, op: Name, span: Span) -> Result<()> {
     let rhs = vals.pop().expect("right operand");
     if vals.is_empty() {
@@ -8012,6 +8180,7 @@ fn reduce_ty(vals: &mut Vec<Type>, op: Name, span: Span) -> Result<()> {
 /// vocabulary (`+ - *` and the comparisons) otherwise (decision D34: a
 /// refinement like `length bytes <= limit` needs no fixity declaration;
 /// these spellings mean the mathematical operations in index position).
+#[crate::grows_stack]
 fn type_op_fixity(op: &Name, fix: &FixityTable) -> Result<(i8, Assoc)> {
     if op.text == "^" {
         return Ok((10, Assoc::Right));
@@ -8045,6 +8214,7 @@ fn type_op_fixity(op: &Name, fix: &FixityTable) -> Result<(i8, Assoc)> {
 }
 
 /// Resolve a type-level infix chain with the same fixity rules as terms.
+#[crate::grows_stack]
 fn resolve_type_chain(
     terms: Vec<Type>,
     ops: Vec<Name>,
@@ -8103,6 +8273,7 @@ fn resolve_type_chain(
 /// Fixity resolution over the type grammar: type-level infix chains are
 /// resolved into `App` spines over the operator names, and nested types
 /// are walked.
+#[crate::grows_stack]
 fn resolve_type(t: &mut Type, fix: &FixityTable) -> Result<()> {
     match t {
         Type::Elaborated(_, _) | Type::IndexOperand(..) | Type::Con(_, _) | Type::Var(_, _) | Type::Unit(_) | Type::Num(_, _) | Type::StrLit(_, _) => {}
@@ -8189,16 +8360,19 @@ fn resolve_type(t: &mut Type, fix: &FixityTable) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[crate::grows_stack]
     fn parse(src: &str) -> Result<ParsedModule> {
         let toks = crate::lexer::lex(src)?;
         let toks = crate::layout::layout(toks)?;
         parse_module(&toks, &FixityTable::new())
     }
 
+    #[crate::grows_stack]
     fn ok(src: &str) -> ParsedModule {
         parse(src).expect("parse should succeed")
     }
 
+    #[crate::grows_stack]
     fn err(src: &str) -> String {
         parse(src).expect_err("parse should fail").message
     }
@@ -9967,10 +10141,12 @@ struct WitParser<'a> {
 }
 
 impl<'a> WitParser<'a> {
+    #[crate::grows_stack]
     fn peek(&self) -> Option<&WitTok> {
         self.toks.get(self.pos)
     }
 
+    #[crate::grows_stack]
     fn span(&self) -> Span {
         match self.peek() {
             Some(t) => Span::new(t.line, t.col),
@@ -9982,10 +10158,12 @@ impl<'a> WitParser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn err<T>(&self, msg: impl Into<String>) -> Result<T> {
         Err(Error::at(self.span(), msg))
     }
 
+    #[crate::grows_stack]
     fn bump(&mut self) -> Option<WitTok> {
         let t = self.toks.get(self.pos).cloned();
         if t.is_some() {
@@ -9994,10 +10172,12 @@ impl<'a> WitParser<'a> {
         t
     }
 
+    #[crate::grows_stack]
     fn at_ident(&self, kw: &str) -> bool {
         matches!(self.peek(), Some(t) if t.kind == WitTokKind::Ident(kw.to_string()))
     }
 
+    #[crate::grows_stack]
     fn eat_ident(&mut self, kw: &str) -> bool {
         if self.at_ident(kw) {
             self.pos += 1;
@@ -10007,6 +10187,7 @@ impl<'a> WitParser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn expect_ident(&mut self, kw: &str) -> Result<()> {
         if self.eat_ident(kw) {
             Ok(())
@@ -10015,10 +10196,12 @@ impl<'a> WitParser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn at_punct(&self, k: &WitTokKind) -> bool {
         matches!(self.peek(), Some(t) if &t.kind == k)
     }
 
+    #[crate::grows_stack]
     fn eat_punct(&mut self, k: &WitTokKind) -> bool {
         if self.at_punct(k) {
             self.pos += 1;
@@ -10028,6 +10211,7 @@ impl<'a> WitParser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn expect_punct(&mut self, k: &WitTokKind) -> Result<()> {
         if self.eat_punct(k) {
             Ok(())
@@ -10036,6 +10220,7 @@ impl<'a> WitParser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn describe(&self) -> String {
         match self.peek() {
             None => "end of input".to_string(),
@@ -10048,6 +10233,7 @@ impl<'a> WitParser<'a> {
     }
 
     /// A kebab-case or snake_case name: any identifier, including `_`.
+    #[crate::grows_stack]
     fn name(&mut self, what: &str) -> Result<(String, Span)> {
         let span = self.span();
         match self.bump() {
@@ -10146,6 +10332,7 @@ impl<'a> WitParser<'a> {
         Ok(WitInterface { name, items, span })
     }
 
+    #[crate::grows_stack]
     fn item(&mut self) -> Result<WitItem> {
         if self.at_ident("type") {
             self.pos += 1;
@@ -10237,6 +10424,7 @@ impl<'a> WitParser<'a> {
     }
 
     /// `enum e { a, b }` or `variant v { a(t), b }`.
+    #[crate::grows_stack]
     fn typedef_cases(&mut self, _kw: WitTokKind, payloads: bool) -> Result<WitTypeDef> {
         let span = self.span();
         let kw = if payloads { "variant" } else { "enum" };
@@ -10284,6 +10472,7 @@ impl<'a> WitParser<'a> {
         })
     }
 
+    #[crate::grows_stack]
     fn resource(&mut self) -> Result<WitResource> {
         let span = self.span();
         self.expect_ident("resource")?;
@@ -10319,6 +10508,7 @@ impl<'a> WitParser<'a> {
     }
 
     /// `(x: t, y: u) -> v`, the parameter and result list of a `func`.
+    #[crate::grows_stack]
     fn func_sig(&mut self) -> Result<(Vec<WitParam>, Option<WitType>)> {
         self.expect_punct(&WitTokKind::LParen)?;
         let mut params = Vec::new();
@@ -10336,6 +10526,7 @@ impl<'a> WitParser<'a> {
         Ok((params, result))
     }
 
+    #[crate::grows_stack]
     fn ty(&mut self) -> Result<WitType> {
         let span = self.span();
         let t = match self.bump() {
@@ -10418,6 +10609,7 @@ impl<'a> WitParser<'a> {
     }
 
     /// A `result` payload slot: `_` or a type.
+    #[crate::grows_stack]
     fn underscore_ty(&mut self) -> Result<Option<Box<WitType>>> {
         if self.at_ident("_") {
             self.pos += 1;

@@ -536,7 +536,7 @@ format-for-writer w sev now-ns msg = case w of
 -- | Format and deliver a message at the given severity through a syslog writer.
 syslog-write: forall (r: Region). SyslogWriter r -> SyslogSeverity -> String -> [IO r] Result SyslogError Unit
 syslog-write w sev msg =
-  let now-ns = clock-wall-ns () in
+  let now-ns = clock-wall-ns in
   let line = format-for-writer w sev now-ns msg in
   case w of
     MkSyslogWriter _ _ _ _ _ _ tr -> case tr of

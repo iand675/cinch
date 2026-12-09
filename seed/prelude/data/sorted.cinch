@@ -26,7 +26,7 @@ type Sorted = { xs: List Nat | Ordered xs }
 -- The total constructor (refinement types design: the total API).
 to-sorted: List Nat -> Option Sorted
 to-sorted xs = case decide (Ordered xs) of
-  Yes w -> Some (Sorted xs w)
+  Yes _ -> Some xs
   No _ -> None
 
 -- The sorted merge: the output of merging sorted lists is sorted
@@ -39,5 +39,5 @@ merge a b = case a of
     Nil -> a
     Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
 
-instance Semigroup_Sorted: Semigroup Sorted
+named instance Semigroup_Sorted: Semigroup Sorted
   (<>) p q = merge p q

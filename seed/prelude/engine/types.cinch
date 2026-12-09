@@ -661,15 +661,15 @@ data EntropyOps (r: Region) = {
 }
 -- | Supply a `ReactorOps r` capability lexically to `action`.
 with-reactor-ops: forall (r: Region) a. ReactorOps r -> ((rx: ReactorOps r) => [IO r, Mut r] a) -> [IO r, Mut r] a
-with-reactor-ops ops action = with (rx = ops) in action ()
+with-reactor-ops ops action = with (rx = ops) in action
 
 -- | Supply a `ClockOps r` capability lexically to `action`.
 with-clock-ops: forall (r: Region) a. ClockOps r -> ((clk: ClockOps r) => [IO r, Mut r] a) -> [IO r, Mut r] a
-with-clock-ops ops action = with (clk = ops) in action ()
+with-clock-ops ops action = with (clk = ops) in action
 
 -- | Supply an `EntropyOps r` capability lexically to `action`.
 with-entropy-ops: forall (r: Region) a. EntropyOps r -> ((rng: EntropyOps r) => [IO r, Mut r] a) -> [IO r, Mut r] a
-with-entropy-ops ops action = with (rng = ops) in action ()
+with-entropy-ops ops action = with (rng = ops) in action
 
 -- | Supply `ReactorOps r`, `ClockOps r`, and `EntropyOps r` together for
 -- zero-drift execution across live OS reactors and DST simulators.
@@ -689,31 +689,31 @@ engine-reactor-submit: forall (r: Region). (rx: ReactorOps r) => IoSqe -> [IO r,
 engine-reactor-submit sqe = rx.reactor-submit sqe
 
 engine-reactor-flush: forall (r: Region). (rx: ReactorOps r) => [IO r, Mut r] I32
-engine-reactor-flush u = rx.reactor-flush u
+engine-reactor-flush = rx.reactor-flush
 
 engine-reactor-wait: forall (r: Region). (rx: ReactorOps r) => TimeNs -> [IO r, Mut r] I32
 engine-reactor-wait timeout-ns = rx.reactor-wait timeout-ns
 
 engine-reactor-cqe-count: forall (r: Region). (rx: ReactorOps r) => [IO r, Mut r] U32
-engine-reactor-cqe-count u = rx.reactor-cqe-count u
+engine-reactor-cqe-count = rx.reactor-cqe-count
 
 engine-reactor-pop-cqe: forall (r: Region). (rx: ReactorOps r) => [IO r, Mut r] Completion
-engine-reactor-pop-cqe u = rx.reactor-pop-cqe u
+engine-reactor-pop-cqe = rx.reactor-pop-cqe
 
 engine-reactor-close: forall (r: Region). (rx: ReactorOps r) => [IO r, Mut r] IoError
-engine-reactor-close u = rx.reactor-close u
+engine-reactor-close = rx.reactor-close
 
 engine-clock-mono-ns: forall (r: Region). (clk: ClockOps r) => [IO r, Mut r] TimeNs
-engine-clock-mono-ns u = clk.clock-mono-ns u
+engine-clock-mono-ns = clk.clock-mono-ns
 
 engine-clock-wall-ns: forall (r: Region). (clk: ClockOps r) => [IO r, Mut r] TimeNs
-engine-clock-wall-ns u = clk.clock-wall-ns u
+engine-clock-wall-ns = clk.clock-wall-ns
 
 engine-entropy-next-u64: forall (r: Region). (rng: EntropyOps r) => [IO r, Mut r] U64
-engine-entropy-next-u64 u = rng.entropy-next-u64 u
+engine-entropy-next-u64 = rng.entropy-next-u64
 
 engine-entropy-next-u32: forall (r: Region). (rng: EntropyOps r) => [IO r, Mut r] U32
-engine-entropy-next-u32 u = rng.entropy-next-u32 u
+engine-entropy-next-u32 = rng.entropy-next-u32
 
 -- =========================================================================
 -- 6. Wave 0A runtime worker, DMA, and telemetry FFI wrappers
@@ -730,8 +730,8 @@ foreign import ccall "cinch_engine_thread_counters_reset" raw-engine-thread-coun
 
 -- | Return the number of available logical CPUs (`>= 1`).
 engine-cpu-count: [IO] U32
-engine-cpu-count u =
-  let n = raw-engine-cpu-count u in
+engine-cpu-count =
+  let n = raw-engine-cpu-count in
   if lt-i64 n 1 then 1 else wrapping-i64-to-u32 n
 
 -- | Spawn a dedicated OS worker thread pinned to `core`, invoking the Cinch
@@ -760,14 +760,14 @@ engine-dma-free addr size-bytes =
 
 -- | Return the calling OS thread's cumulative heap allocation count.
 engine-thread-alloc-count: [IO] U64
-engine-thread-alloc-count u = wrapping-i64-to-u64 (raw-engine-thread-alloc-count u)
+engine-thread-alloc-count = wrapping-i64-to-u64 (raw-engine-thread-alloc-count)
 
 -- | Return the calling OS thread's cumulative atomic RC operation count.
 engine-thread-atomic-rc-count: [IO] U64
-engine-thread-atomic-rc-count u = wrapping-i64-to-u64 (raw-engine-thread-atomic-rc-count u)
+engine-thread-atomic-rc-count = wrapping-i64-to-u64 (raw-engine-thread-atomic-rc-count)
 
 -- | Reset the calling OS thread's heap allocation and atomic RC counters to `0`.
 engine-thread-counters-reset: [IO] Unit
-engine-thread-counters-reset u =
-  let _ = raw-engine-thread-counters-reset u in
+engine-thread-counters-reset =
+  let _ = raw-engine-thread-counters-reset in
   ()

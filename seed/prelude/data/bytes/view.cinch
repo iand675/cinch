@@ -223,6 +223,7 @@ prefix-store table index value =
   else ()
 
 -- | Follow already computed proper prefixes until the next needle byte can extend them.
+#[diverges]
 prefix-fallback: Bytes -> Bytes -> I64 -> U8 -> I64
 prefix-fallback needle table matched byte =
   if 0 < matched && matched < bytes-len-i64 needle then
@@ -234,6 +235,7 @@ prefix-fallback needle table matched byte =
   else 0
 
 -- | Build the proper-prefix table in linear time without recursive return frames.
+#[diverges]
 prefix-fill: Bytes -> Bytes -> I64 -> I64 -> Unit
 prefix-fill needle table at matched =
   if 0 <= at && at < bytes-len-i64 needle then
@@ -281,6 +283,7 @@ index-forward bs at end byte =
   else -1
 
 -- | Find the first matching sixteen-byte SIMD block or fall through to the exact scalar fringe.
+#[diverges]
 index-forward-blocks: Bytes -> I64 -> I64 -> U8 -> I64
 index-forward-blocks bs at end byte =
   if 16 <= end && end <= bytes-len-i64 bs then
@@ -310,6 +313,7 @@ index-forward-tail bs at end byte =
   else -1
 
 -- | Search complete sixteen-byte suffix blocks without reading before the view's starting bound.
+#[diverges]
 last-byte-range: Bytes -> I64 -> I64 -> U8 -> I64
 last-byte-range bs begin end byte =
   if 0 <= begin && 16 <= end && end <= bytes-len-i64 bs && le-i64 begin (wrapping-sub-i64 end 16) then
@@ -328,6 +332,7 @@ last-byte-range bs begin end byte =
   else last-byte-tail bs begin end byte
 
 -- | Search only the exact leading bytes remaining inside a bounded suffix scan.
+#[diverges]
 last-byte-tail: Bytes -> I64 -> I64 -> U8 -> I64
 last-byte-tail bs begin end byte =
   if 0 <= begin && begin < end && end <= bytes-len-i64 bs then
@@ -339,6 +344,7 @@ last-byte-tail bs begin end byte =
   else -1
 
 -- | Count matching lanes across complete sixteen-byte SIMD blocks with an unboxed accumulator.
+#[diverges]
 count-forward: Bytes -> I64 -> I64 -> U8 -> I64 -> I64
 count-forward bs at end byte total =
   if 16 <= end && end <= bytes-len-i64 bs then
@@ -428,6 +434,7 @@ endpoint-first bs at limit delta first-byte last-byte =
 
 -- | Skip sixteen possible starts using exact first/final-byte SIMD lane intersections.
 -- The exclusive start limit includes the final-byte displacement, bounding both complete loads.
+#[diverges]
 endpoint-blocks: Bytes -> I64 -> I64 -> I64 -> U8 -> U8 -> I64
 endpoint-blocks bs at limit delta first-byte last-byte =
   let n = bytes-len-i64 bs in
@@ -490,6 +497,7 @@ search-first-candidates bs begin end needle table =
   else -1
 
 -- | Extend a matched prefix or follow strictly smaller failure links for one current byte.
+#[diverges]
 search-step: Bytes -> Bytes -> I64 -> U8 -> I64
 search-step needle table matched byte =
   if 0 <= matched && matched < bytes-len-i64 needle then
@@ -502,6 +510,7 @@ search-step needle table matched byte =
   else 0
 
 -- | Find the first complete match with SIMD skipping and wide prefix comparisons.
+#[diverges]
 search-first: Bytes -> I64 -> I64 -> Bytes -> Bytes -> I64 -> I64
 search-first bs at end needle table matched =
   let size = bytes-len-i64 needle in
@@ -530,6 +539,7 @@ search-first bs at end needle table matched =
   else -1
 
 -- | Find the final complete match with wide prefix comparisons, retaining overlaps.
+#[diverges]
 search-last: Bytes -> I64 -> I64 -> Bytes -> Bytes -> I64 -> I64 -> I64
 search-last bs at end needle table matched best =
   let size = bytes-len-i64 needle in
@@ -567,6 +577,7 @@ search-last bs at end needle table matched best =
   else best
 
 -- | Compare sixteen-byte SIMD blocks across two fixed buffer intervals before falling to the tail.
+#[diverges]
 search-equal: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
 search-equal left at right pos end =
   let nl = bytes-len-i64 left in
@@ -719,6 +730,7 @@ byte-view-cut-suffix-pattern view pattern = let size = byte-view-length view in 
   else None
 
 -- | Count nonoverlapping complete matches with SIMD skipping and wide prefix comparisons.
+#[diverges]
 search-count: Bytes -> I64 -> I64 -> Bytes -> Bytes -> I64 -> I64 -> I64
 search-count bs at end needle table matched count =
   let size = bytes-len-i64 needle in
@@ -779,6 +791,7 @@ byte-view-equal a b = case a of
       else False
 
 -- | Find the first unequal byte relative to two bounded intervals using 16-byte SIMD, or their common length.
+#[diverges]
 compare-prefix: Bytes -> I64 -> Bytes -> I64 -> I64 -> I64 -> I64
 compare-prefix a begin b start at size =
   let na = bytes-len-i64 a in
@@ -811,6 +824,7 @@ compare-prefix a begin b start at size =
   else compare-prefix-tail a begin b start at size
 
 -- | Compare only available bytes until the first mismatch or the bounded common end.
+#[diverges]
 compare-prefix-tail: Bytes -> I64 -> Bytes -> I64 -> I64 -> I64 -> I64
 compare-prefix-tail a begin b start at size =
   if 0 <= at && at < size then
@@ -962,6 +976,7 @@ ascii-space-tail bs at end spaces =
   else at
 
 -- | Skip complete matching 16-byte SIMD blocks, finding any in-block mismatch directly via bitmask.
+#[diverges]
 ascii-space-blocks: Bytes -> I64 -> I64 -> Bool -> I64
 ascii-space-blocks bs at end spaces =
   if 16 <= end && end <= bytes-len-i64 bs then

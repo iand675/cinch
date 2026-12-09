@@ -695,7 +695,7 @@ conn-alloc-init is-srv scid dcid peer-addr req-mtu now-ns seed =
         quic-conn-empty ()
       else
         let bbr = bbr-init-at (addr-at base 49152) mtu now-ns in
-        let rkey = quic-retry-key-v1-new () in
+        let rkey = quic-retry-key-v1-new in
         let _ = raw-store-u64 (addr-at base c-off-slab) qc-slab-size in
         let _ = raw-store-u8 (addr-at base c-off-is-srv) is-srv in
         let _ = raw-store-u8 (addr-at base c-off-state) conn-state-initial in

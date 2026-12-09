@@ -1,7 +1,7 @@
 //! Verified flat bodies retain byte ranges in the package backing.
 use super::{indices, row_offset, word_range, FlatBodies, Node, BODY_ROW, NODE_ROW};
 use crate::interface::write_canonical_str;
-use crate::package_interfaces::{invalid, words, Decode, PackageBytes, Strings, MAX_DEPTH};
+use crate::package_interfaces::{invalid, words, Decode, PackageBytes, Strings};
 use crate::total::{valid_number, CheckedGraph, Definition, Invalid, Sort};
 use std::collections::HashSet;
 use std::fmt;
@@ -113,7 +113,7 @@ impl FlatBodies<'_> {
         };
         for (id, row) in rows.iter().enumerate() {
             check.parameters = &row.parameters;
-            let result = check.expression(row.root, u32::MAX, MAX_DEPTH)?;
+            let result = check.expression(row.root, u32::MAX)?;
             if result != row.result {
                 return Err(invalid(&format!(
                     "{}: body result sort disagrees with its declaration",
@@ -153,17 +153,14 @@ struct BodyCheck<'a, 'b> {
 }
 
 impl BodyCheck<'_, '_> {
-    fn expression(&mut self, id: u32, parent: u32, depth: usize) -> Decode<Sort> {
-        if depth == 0 {
-            return Err(invalid("over-nested packed body"));
-        }
+    #[crate::grows_stack]
+    fn expression(&mut self, id: u32, parent: u32) -> Decode<Sort> {
         if id as usize >= self.table.nodes.len() / NODE_ROW {
             return Err(invalid("packed body node outside its section"));
         }
         if id < self.next || id >= parent {
             return Err(invalid("packed body child is not in postorder"));
         }
-        let depth = depth - 1;
         let mismatch = || invalid("ill-scoped or ill-sorted total body");
         let sort = match self.table.node(id)? {
             Node::Local(slot) => {
@@ -183,7 +180,7 @@ impl BodyCheck<'_, '_> {
             Node::Bool(_) => Sort::Bool,
             Node::Primitive(op, args) => {
                 let (parameters, result) = op.signature();
-                self.arguments(id, depth, args, parameters)?;
+                self.arguments(id, args, parameters)?;
                 result
             }
             Node::Call(target, args) => {
@@ -191,23 +188,23 @@ impl BodyCheck<'_, '_> {
                 let callee = rows
                     .get(target as usize)
                     .ok_or_else(|| invalid("packed body definition outside its section"))?;
-                self.arguments(id, depth, args, &callee.parameters)?;
+                self.arguments(id, args, &callee.parameters)?;
                 self.targets.push(target);
                 callee.result
             }
             Node::Let(value, body) => {
-                let sort = self.expression(value, id, depth)?;
+                let sort = self.expression(value, id)?;
                 self.locals.push(sort);
-                let body_sort = self.expression(body, id, depth)?;
+                let body_sort = self.expression(body, id)?;
                 self.locals.pop();
                 body_sort
             }
             Node::If(condition, yes, no) => {
-                if self.expression(condition, id, depth)? != Sort::Bool {
+                if self.expression(condition, id)? != Sort::Bool {
                     return Err(mismatch());
                 }
-                let yes = self.expression(yes, id, depth)?;
-                if self.expression(no, id, depth)? != yes {
+                let yes = self.expression(yes, id)?;
+                if self.expression(no, id)? != yes {
                     return Err(mismatch());
                 }
                 yes
@@ -220,12 +217,13 @@ impl BodyCheck<'_, '_> {
         Ok(sort)
     }
 
-    fn arguments(&mut self, id: u32, depth: usize, args: &[u8], parameters: &[Sort]) -> Decode<()> {
+    #[crate::grows_stack]
+    fn arguments(&mut self, id: u32, args: &[u8], parameters: &[Sort]) -> Decode<()> {
         if args.len() / 4 != parameters.len() {
             return Err(invalid("total call/primitive arity mismatch"));
         }
         for (node, expected) in indices(args).zip(parameters) {
-            if self.expression(node, id, depth)? != *expected {
+            if self.expression(node, id)? != *expected {
                 return Err(invalid("total call/primitive argument sort mismatch"));
             }
         }
@@ -272,10 +270,12 @@ fn verify_acyclic(table: &FlatBodies<'_>, rows: &[BodyRow]) -> Decode<()> {
 }
 
 impl CheckedTable {
+    #[crate::grows_stack]
     fn view(&self) -> FlatBodies<'_> {
         self.layout.view(self.bytes.bytes())
     }
 
+    #[crate::grows_stack]
     pub(in crate::package_interfaces) fn definition_name(&self, id: u32) -> Decode<&str> {
         self.view().definition_name(id)
     }
@@ -314,6 +314,7 @@ impl CheckedTable {
 }
 
 impl PackedClosure {
+    #[crate::grows_stack]
     fn new(table: &Arc<CheckedTable>, definitions: Vec<u32>) -> Self {
         Self {
             table: Arc::clone(table),
@@ -410,6 +411,7 @@ impl PackedClosure {
 }
 
 impl FlatBodies<'_> {
+    #[crate::grows_stack]
     fn write_expression(&self, out: &mut impl fmt::Write, id: u32) -> fmt::Result {
         match self.node(id).map_err(|_| fmt::Error)? {
             Node::Local(slot) => write!(out, "{{\"node\":\"local\",\"slot\":{slot}}}"),
@@ -448,6 +450,7 @@ impl FlatBodies<'_> {
         }
     }
 
+    #[crate::grows_stack]
     fn write_arguments(&self, out: &mut impl fmt::Write, args: &[u8]) -> fmt::Result {
         out.write_str("{\"arguments\":[")?;
         for (i, id) in indices(args).enumerate() {

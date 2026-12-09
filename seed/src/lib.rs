@@ -79,6 +79,8 @@ pub mod simplify;
 pub mod specialize;
 pub mod spelling;
 pub mod stack;
+pub mod stack_growth;
+pub(crate) use cinch_seed_macros::{grows_stack, StackClone};
 pub mod structural;
 pub mod stm;
 pub mod slots;

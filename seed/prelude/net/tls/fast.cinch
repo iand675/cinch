@@ -1705,14 +1705,14 @@ ghash-block-hi-u64 blk = wrapping-u128-to-u64 (wrapping-shr-u128 blk 64)
 -- | Universally proved over all 2^64 `(aad, ct)` pairs via LRAT KernelCert
 -- directly against `ghash-length-block`: the low 64-bit lane encodes `aad * 8` big-endian.
 #[rewrite]
-proof ghash-length-block-aad-bits: forall (aad: U32) (ct: U32). (swap-bytes-u64 (ghash-block-lo-u64 (ghash-length-block aad ct))) == (wrapping-shl-u64 (u32-to-u64 aad) 3)
-ghash-length-block-aad-bits = by bv_decide
+proof ghash-length-block-aad-bits: (aad: U32) -> (ct: U32) -> swap-bytes-u64 (ghash-block-lo-u64 (ghash-length-block aad ct)) == (wrapping-shl-u64 (u32-to-u64 aad) 3)
+ghash-length-block-aad-bits aad ct = by bv_decide
 
 -- | Universally proved over all 2^64 `(aad, ct)` pairs via LRAT KernelCert
 -- directly against `ghash-length-block`: the high 64-bit lane encodes `ct * 8` big-endian.
 #[rewrite]
-proof ghash-length-block-ct-bits: forall (aad: U32) (ct: U32). (swap-bytes-u64 (ghash-block-hi-u64 (ghash-length-block aad ct))) == (wrapping-shl-u64 (u32-to-u64 ct) 3)
-ghash-length-block-ct-bits = by bv_decide
+proof ghash-length-block-ct-bits: (aad: U32) -> (ct: U32) -> swap-bytes-u64 (ghash-block-hi-u64 (ghash-length-block aad ct)) == (wrapping-shl-u64 (u32-to-u64 ct) 3)
+ghash-length-block-ct-bits aad ct = by bv_decide
 
 -- | Pure portable in-place GCTR encryption/decryption over `[buf-addr .. buf-addr + len)`.
 #[no-alloc]

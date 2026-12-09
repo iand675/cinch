@@ -26,6 +26,7 @@ enum CoreLoopTarget {
 }
 
 impl CoreLoopCut {
+    #[crate::grows_stack]
     fn new(definition: &FnDef, arguments: Vec<CoreVal>) -> Result<Self, String> {
         let mut terminal_expressions = HashSet::new();
         collect_core_loop_terminals(&definition.body, &mut Vec::new(), &mut terminal_expressions)?;
@@ -36,6 +37,7 @@ impl CoreLoopCut {
 
 // This is lexical control-flow discovery, not execution. Join targets borrow
 // the actual tree, and are visible only in their rest (as in the evaluator).
+#[crate::grows_stack]
 fn collect_core_loop_terminals<'a>(expression: &'a Core,
     joins: &mut Vec<(crate::core::JoinId, &'a Core)>, terminals: &mut HashSet<usize>)
     -> Result<(), String> {
@@ -177,6 +179,7 @@ enum CoreLoopProof {
     ByteObject(loop_prefix::VerifiedByteObjectCorePrefix),
 }
 impl CoreLoopProof {
+    #[crate::grows_stack]
     fn binding(&self) -> &str {
         match self { Self::Raw(proof) => proof.binding(), Self::ByteObject(proof) => proof.binding() }
     }
@@ -186,6 +189,7 @@ impl CoreLoopProof {
             Self::ByteObject(proof) => loop_prefix::CorePrefixDependency::ByteObject(proof.clone()),
         }
     }
+    #[crate::grows_stack]
     fn instantiate_byte(&self, g: &mut SemGraph, reach: NodeId,
         domain: &loop_prefix::RawCorePrefixDomain, arguments: &[NodeId], previous: NodeId)
         -> Result<loop_prefix::RawCorePrefixApplication, String> {
@@ -194,6 +198,7 @@ impl CoreLoopProof {
             Self::ByteObject(proof) => proof.instantiate_byte(g, reach, domain, arguments, previous),
         }
     }
+    #[crate::grows_stack]
     fn remap(&self, nodes: &[NodeId]) -> Self {
         match self {
             Self::Raw(proof) => Self::Raw(proof.clone()),
@@ -228,6 +233,7 @@ impl CoreLoopCertificate {
         if let Some(snapshot) = &self.snapshot { snapshot.validate(g, memory)?; }
         Ok(())
     }
+    #[crate::grows_stack]
     fn remap(&self, nodes: &[NodeId]) -> Self {
         // An already-recorded event is substituted together with its complete
         // earlier journal. Its scope nodes must undergo the SAME substitution.
@@ -246,6 +252,7 @@ struct ActualCoreLoopPlan {
     snapshot: Option<CoreLoopMemoryBinding>,
 }
 impl ActualCoreLoopPlan {
+    #[crate::grows_stack]
     fn obligations(&self) -> &[Obligation] {
         match &self.plan { CoreLoopPlan::Raw(plan) => plan.obligations(),
             CoreLoopPlan::ByteObject(plan) => plan.obligations() }
@@ -338,6 +345,7 @@ fn actual_core_loop_incoming(g: &mut SemGraph, memory: &mut DmaMem, registry: &m
         memory: memory.clone(), objects, binding }))
 }
 
+#[crate::grows_stack]
 fn actual_core_recursion(expression: &Core, owner: &crate::core::GlobalId) -> bool {
     match expression {
         Core::App(head, arguments) => matches!(head.as_ref(), Core::Global(id, _) if id == owner)
@@ -380,6 +388,7 @@ fn loop_fresh(g: &mut SemGraph, parameters: &mut Vec<SemParam>, name: &str, bits
     g.param(index, name.to_owned(), SemTy::Bv(bits))
 }
 
+#[crate::grows_stack]
 fn loop_strip_carrier(g: &SemGraph, node: NodeId) -> NodeId {
     match g.op(node) {
         super::sem::SemOp::BvZExt { x: value, .. } | super::sem::SemOp::BvExtract { x: value, lo: 0, .. } =>
@@ -590,6 +599,7 @@ impl<'a> loop_prefix::CorePrefixLowering<'a> for ActualCorePrefixLowering<'a> {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn read_byte(&mut self, graph: &mut SemGraph, memory: &DmaMem, registry: &mut UfRegistry,
         address: NodeId) -> Result<NodeId, String> {
         memory.read_byte(graph, registry, address)
@@ -752,6 +762,7 @@ fn actual_core_loop_entry_domain<'a>(graph: &mut SemGraph, definition: &'a FnDef
 }
 
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn plan_actual_core_prefix<'a>(definition: &'a FnDef,
     primitives: &'a HashMap<String, (Vec<SemParam>, SemTy, String)>,
     definitions: &'a HashMap<String, &'a FnDef>,

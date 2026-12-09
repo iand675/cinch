@@ -199,6 +199,7 @@ fn direct_declaration(import: &DirectImport) -> Result<String> {
 /// Generate a native module and, when requested, a C++17 shim. Direct imports
 /// preserve exact linker identities and native signatures. Only shim calls
 /// catch exceptions; direct imports require a no-unwind contract.
+#[crate::grows_stack]
 pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
     if !bindings
         .module
@@ -356,6 +357,7 @@ pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
     Ok((cinch, cpp))
 }
 
+#[crate::grows_stack]
 pub fn cli(args: &[String]) -> i32 {
     if args.first().map(String::as_str) == Some("build") {
         return build::cli(&args[1..]);

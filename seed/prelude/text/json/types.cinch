@@ -1660,18 +1660,16 @@ instance ToJSON_List a: (t: ToJSON a) => ToJSON (List a)
 instance FromJSON_List a: (f: FromJSON a) => FromJSON (List a)
   parse-json v = parse-json-list v
 
-instance ToJSON_NonEmpty a: (t: ToJSON a) => ToJSON (NonEmpty a)
-  to-json ne = to-json-list (unrefine ne)
-  to-encoding ne = to-encoding-list (unrefine ne)
-
+-- `NonEmpty a` is `List a` refined, so it encodes through `ToJSON (List a)`.
+-- Decoding one checks the refinement: parse the list, then decide it.
 parse-nonempty-list: forall a. List a -> Parser (NonEmpty a)
 parse-nonempty-list ys =
   case decide (NotNull ys) of
-    Yes w -> parser-pure (NonEmpty ys w)
+    Yes _ -> parser-pure ys
     No _ -> parser-fail "parsing NonEmpty failed, unexpected empty list"
 
-instance FromJSON_NonEmpty a: (f: FromJSON a) => FromJSON (NonEmpty a)
-  parse-json v = parser-bind (list-parser parse-json v) parse-nonempty-list
+parse-json-non-empty: forall a. (f: FromJSON a) => Value -> Parser (NonEmpty a)
+parse-json-non-empty v = parser-bind (list-parser parse-json v) parse-nonempty-list
 
 instance ToJSON_Array a: (t: ToJSON a) => ToJSON (Array a)
   to-json a = list-value to-json (array-to-list-data a)

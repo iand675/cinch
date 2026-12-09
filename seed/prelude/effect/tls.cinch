@@ -104,7 +104,7 @@ join2 a b =
 populate-now: forall (r: Region). TlsConfig -> [IO r] TlsConfig
 populate-now cfg =
   if eq-i64 (tls-config-now cfg) 0 then
-    let wall-sec = div-u64 (clock-wall-ns ()) 1000000000 in
+    let wall-sec = div-u64 (clock-wall-ns) 1000000000 in
     case checked-u64-to-i64 wall-sec of
       Some s -> tls-config-with-now s cfg
       None -> cfg
@@ -325,7 +325,7 @@ tls-server sock cfg =
 -- | Accept one socket from an acceptor callback and upgrade it to a TLS 1.3 server connection.
 -- Returns `Ok None` when the acceptor signals graceful shutdown.
 tls-accept: forall (r: Region). TlsConfig -> ( [IO r] Result NetError (Option Socket)) -> [IO r] Result TlsIoError (Option (TlsConn r))
-tls-accept cfg accept-fn = case accept-fn () of
+tls-accept cfg accept-fn = case accept-fn of
   Err ne -> Err (TlsIoNet ne)
   Ok None -> Ok None
   Ok (Some sock) -> case tls-server sock cfg of

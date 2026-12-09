@@ -719,21 +719,21 @@ machine QuicMachine
   max_states = 65536
 
 #[invariant(QuicMachine)]
-quicSafetyAll: QuicMachine -> Bool
+quicSafetyAll: QuicModelState -> Bool
 quicSafetyAll = (\s -> quic-safety-ok s)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(QuicMachine)]
-drainingAndClosedAbsorbing: QuicMachine -> Bool
+#[stable(QuicMachine)]
+drainingAndClosedAbsorbing: QuicModelState -> Bool
 drainingAndClosedAbsorbing = (\s -> not s.draining-entered || quic-phase-eq s.phase QDraining || quic-phase-eq s.phase QClosed)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(QuicMachine)]
-closedAbsorbing: QuicMachine -> Bool
+#[stable(QuicMachine)]
+closedAbsorbing: QuicModelState -> Bool
 closedAbsorbing = (\s -> not s.closed-entered || quic-phase-eq s.phase QClosed)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(QuicMachine, from = (\s -> not s.validated && not (quic-phase-eq s.phase QDraining) && not (quic-phase-eq s.phase QClosed)), to = (\s -> s.validated || quic-phase-eq s.phase QDraining || quic-phase-eq s.phase QClosed))]
-unvalidatedPeerResolves: QuicMachine -> Bool
+#[liveness(QuicMachine, to = (\s -> s.validated || quic-phase-eq s.phase QDraining || quic-phase-eq s.phase QClosed), fair = [quic-step-recv-initial, quic-step-validate-and-handshake, quic-step-close])]
+unvalidatedPeerResolves: QuicModelState -> Bool
 unvalidatedPeerResolves = (\s -> not s.validated && not (quic-phase-eq s.phase QDraining) && not (quic-phase-eq s.phase QClosed))
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(QuicMachine, from = (\s -> quic-phase-eq s.phase QEstablished && s.delivered < s.stream-sent), to = (\s -> s.delivered == s.stream-sent || quic-phase-eq s.phase QDraining || quic-phase-eq s.phase QClosed))]
-sentStreamDeliversReliably: QuicMachine -> Bool
+#[liveness(QuicMachine, to = (\s -> s.delivered == s.stream-sent || quic-phase-eq s.phase QDraining || quic-phase-eq s.phase QClosed), fair = [quic-step-wire-deliver, quic-step-retransmit, quic-step-app-deliver])]
+sentStreamDeliversReliably: QuicModelState -> Bool
 sentStreamDeliversReliably = (\s -> quic-phase-eq s.phase QEstablished && s.delivered < s.stream-sent)

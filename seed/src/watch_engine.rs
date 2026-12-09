@@ -81,6 +81,7 @@ mod linux_libc {
     }
 
     impl LibcInotifyDriver {
+        #[crate::grows_stack]
         pub fn new() -> Result<Self, String> {
             let ifd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
             if ifd < 0 {
@@ -379,6 +380,7 @@ mod darwin_libc {
     }
 
     impl LibcKqueueDriver {
+        #[crate::grows_stack]
         pub fn new() -> Result<Self, String> {
             let kq = unsafe { libc::kqueue() };
             if kq < 0 {

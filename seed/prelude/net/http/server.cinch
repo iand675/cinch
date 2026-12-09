@@ -1050,10 +1050,10 @@ init-h3-slots-loop base i =
 
 init-server-common: HttpServerConfig -> RouterFrozen -> U8 -> Fd -> Fd -> U16 -> [IO, MVar] Result IoError HttpServer
 init-server-common cfg router live-net tcp-fd udp-fd bound-port =
-  case coarse-clock-new () of
+  case coarse-clock-new of
     None -> wrap-err-srv IoNoMem
     Some clk ->
-      let wall-ns = darwin-clock-wall-ns () in
+      let wall-ns = darwin-clock-wall-ns in
       let _rclk = coarse-date-refresh clk (div-u64 wall-ns 1000000000) in
       case darwin-reactor-new 256 of
         Err e ->
@@ -2267,8 +2267,8 @@ http-server-worker-tick-with-compat srv timeout-ns wall-ns-opt compat-fn =
   if eq-u64 base 0 then 0
   else
     let _tk = stat-inc base s-off-stat-ticks in
-    let now-ns = darwin-clock-monotonic-ns () in
-    let wall-ns = if ne-u64 wall-ns-opt 0 then wall-ns-opt else darwin-clock-wall-ns () in
+    let now-ns = darwin-clock-monotonic-ns in
+    let wall-ns = if ne-u64 wall-ns-opt 0 then wall-ns-opt else darwin-clock-wall-ns in
     let _rc = coarse-date-refresh srv.srv-clock (div-u64 wall-ns 1000000000) in
     let cqe-buf = addr-at base s-off-cqe-scratch in
     let _nev = darwin-reactor-poll srv.srv-reactor timeout-ns cqe-buf 64 in

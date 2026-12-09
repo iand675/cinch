@@ -36,23 +36,35 @@ impl ResolverUni<'_> {
         }
     }
 
+    #[crate::grows_stack]
     fn zonk(&self, ty: &Ty) -> Ty { self.with_ref(|u| u.zonk(ty)) }
     fn zonk_class(&self, class: &ClassApp) -> ClassApp { self.with_ref(|u| u.zonk_class(class)) }
     fn zonk_row(&self, r: &EffRow) -> EffRow { self.with_ref(|u| u.zonk_row(r)) }
+    #[crate::grows_stack]
     fn free_metas(&self, ty: &Ty) -> Vec<EitherMeta> { self.with_ref(|u| u.free_metas(ty)) }
+    #[crate::grows_stack]
     fn resolve_prop(&self, p: &PTerm) -> PTerm { self.with_ref(|u| u.resolve_prop(p)) }
     fn snapshot(&mut self) -> crate::types::Snapshot { self.with_mut(|u| u.snapshot()) }
     fn commit(&mut self, s: crate::types::Snapshot) { self.with_mut(|u| u.commit(s)) }
+    #[crate::grows_stack]
     fn rollback_to(&mut self, s: crate::types::Snapshot) { self.with_mut(|u| u.rollback_to(s)) }
+    #[crate::grows_stack]
     fn unify(&mut self, a: &Ty, b: &Ty) -> std::result::Result<(), String> { self.with_mut(|u| u.unify(a, b)) }
     fn unify_rows(&mut self, a: &EffRow, b: &EffRow) -> std::result::Result<(), String> { self.with_mut(|u| u.unify_rows(a, b)) }
+    #[crate::grows_stack]
     fn unify_idx(&mut self, a: &ITerm, b: &ITerm) -> std::result::Result<(), String> { self.with_mut(|u| u.unify_idx(a, b)) }
     fn fresh(&mut self) -> Ty { self.with_mut(|u| u.fresh()) }
+    #[crate::grows_stack]
     fn fresh_idx(&mut self) -> Ty { self.with_mut(|u| u.fresh_idx()) }
+    #[crate::grows_stack]
     fn fresh_prop(&mut self) -> Ty { self.with_mut(|u| u.fresh_prop()) }
+    #[crate::grows_stack]
     fn fresh_row(&mut self) -> EffRow { self.with_mut(|u| u.fresh_row()) }
+    #[crate::grows_stack]
     fn note_flex_region(&mut self, name: impl Into<crate::intern::Interned>) { self.with_mut(|u| u.note_flex_region(name)); }
+    #[crate::grows_stack]
     fn defer_stuck_families(&self) -> bool { self.with_ref(|u| u.defer_stuck_families()) }
+    #[crate::grows_stack]
     fn set_defer_stuck_families(&mut self, enabled: bool) { self.with_mut(|u| u.set_defer_stuck_families(enabled)); }
 }
 

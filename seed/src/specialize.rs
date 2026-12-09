@@ -58,6 +58,7 @@ pub struct CollectorOrigins {
 }
 
 impl CollectorOrigins {
+    #[crate::grows_stack]
     fn new(program: &Program) -> Self { Self { entries: Vec::new(), projection: crate::production_provenance::ProductionSourceProjection::from_input(program) } }
     pub fn projection(&self) -> &crate::production_provenance::ProductionSourceProjection { &self.projection }
     pub fn projection_mut(&mut self) -> &mut crate::production_provenance::ProductionSourceProjection { &mut self.projection }
@@ -293,6 +294,7 @@ impl<'a> Cx<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn scan(&mut self, e: &Core) {
         match e {
             Core::Global(g, v) => {
@@ -429,6 +431,7 @@ impl<'a> Cx<'a> {
     }
 
     /// Rename every reference to the copy it reaches.
+    #[crate::grows_stack]
     fn rename(&self, e: &mut Core, slots: &HashMap<&str, MethodSlots>) {
         match e {
             Core::Global(g, v) | Core::Ctor(g, v) => {
@@ -479,6 +482,7 @@ struct RenameInfo {
 }
 
 impl RenameInfo {
+    #[crate::grows_stack]
     fn rename(&self, e: &mut Core) {
         match e {
             Core::Global(g, v) | Core::Ctor(g, v) => {
@@ -540,6 +544,7 @@ fn inst_name(id: &str, iv: &[Class]) -> String {
     }
 }
 
+#[crate::grows_stack]
 fn max_local_id(e: &Core, acc: &mut usize) {
     match e {
         Core::Var(l) => *acc = (*acc).max(l.0),
@@ -594,6 +599,7 @@ fn lower_poly_niche_fn(f: &mut FnDef, program: &Program) {
     rewrite_poly_niche(&mut f.body, program, &mut next_local);
 }
 
+#[crate::grows_stack]
 fn rewrite_poly_niche(
     e: &mut Core,
     program: &Program,

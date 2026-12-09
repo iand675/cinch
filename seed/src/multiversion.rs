@@ -531,6 +531,7 @@ fn build_cpu_check_prim(unit: &str, mask: u64) -> (PrimPlan, FnDef) {
     (plan, fndef)
 }
 
+#[crate::grows_stack]
 fn collect_global_refs(e: &Core, out: &mut Vec<String>) {
     match e {
         Core::Global(g, _) => out.push(g.0.to_string()),
@@ -610,6 +611,7 @@ fn collect_global_refs(e: &Core, out: &mut Vec<String>) {
     }
 }
 
+#[crate::grows_stack]
 fn count_nodes(e: &Core) -> usize {
     1 + match e {
         Core::App(f, args) => count_nodes(f) + args.iter().map(count_nodes).sum::<usize>(),

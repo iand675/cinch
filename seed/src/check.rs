@@ -44,7 +44,7 @@ pub(crate) fn literal_wide(s: Scalar, digits: &str, span: ast::Span) -> Result<u
     Ok(if negative { m.wrapping_neg() } else { m })
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 enum ECore {
     /// A raw `i64` word constant (machine scalar values).
     Int(i64),
@@ -217,7 +217,7 @@ enum ECore {
     EffCheck(Box<ECore>, Ty),
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 enum DictExpr<B = LocalId> {
     Binder(B),
     /// An instance dictionary: the instance, its sub-dictionaries, and
@@ -251,6 +251,7 @@ fn dictionary_parameter(name: &str) -> IndexEvidence {
 }
 
 impl<B> DictExpr<B> {
+    #[crate::grows_stack]
     fn index_with(&self, uni: &Unifier, binder: &dyn Fn(&B) -> ITerm) -> ITerm {
         let (head, types, dictionaries) = match self {
             Self::Binder(binding) => return binder(binding),
@@ -311,20 +312,24 @@ impl Drop for UniRollbackGuard<'_> {
 struct CheckerUnifier(RefCell<Unifier>);
 
 impl Default for CheckerUnifier {
+    #[crate::grows_stack]
     fn default() -> Self {
         Self(RefCell::new(Unifier::new()))
     }
 }
 
 impl CheckerUnifier {
+    #[crate::grows_stack]
     fn new() -> Self {
         Self::default()
     }
 
+    #[crate::grows_stack]
     fn borrow(&self) -> std::cell::Ref<'_, Unifier> {
         self.0.borrow()
     }
 
+    #[crate::grows_stack]
     fn borrow_mut(&self) -> std::cell::RefMut<'_, Unifier> {
         self.0.borrow_mut()
     }
@@ -333,6 +338,7 @@ impl CheckerUnifier {
         self.0.borrow().clone()
     }
 
+    #[crate::grows_stack]
     fn take(&self) -> Unifier {
         std::mem::take(&mut *self.0.borrow_mut())
     }
@@ -341,10 +347,12 @@ impl CheckerUnifier {
         *self.0.borrow_mut() = uni;
     }
 
+    #[crate::grows_stack]
     fn watermarks(&self) -> crate::types::MetaWatermarks {
         self.0.borrow().watermarks()
     }
 
+    #[crate::grows_stack]
     fn reclaim_to(&self, wm: &crate::types::MetaWatermarks) {
         self.0.borrow_mut().reclaim_to(wm);
     }
@@ -370,81 +378,134 @@ impl CheckerUnifier {
         f(&mut uni)
     }
 
+    #[crate::grows_stack]
     fn snapshot(&self) -> crate::types::Snapshot { self.0.borrow_mut().snapshot() }
+    #[crate::grows_stack]
     fn rollback_to(&self, snapshot: crate::types::Snapshot) { self.0.borrow_mut().rollback_to(snapshot); }
+    #[crate::grows_stack]
     fn commit(&self, snapshot: crate::types::Snapshot) { self.0.borrow_mut().commit(snapshot); }
+    #[crate::grows_stack]
     fn type_meta_watermark(&self) -> usize { self.0.borrow().type_meta_watermark() }
+    #[crate::grows_stack]
     fn type_meta_is_owned(&self, id: MetaId, owned: &[std::ops::Range<usize>]) -> bool { self.0.borrow().type_meta_is_owned(id, owned) }
+    #[crate::grows_stack]
     fn snapshot_changes_confined(&self, snapshot: &crate::types::Snapshot, owned: &[std::ops::Range<usize>], type_watermark: usize, evidence_index: Option<usize>) -> bool {
         self.0.borrow().snapshot_changes_confined(snapshot, owned, type_watermark, evidence_index)
     }
+    #[crate::grows_stack]
     fn provisional_declarations(&self, enabled: bool) { self.0.borrow_mut().provisional_declarations(enabled); }
+    #[crate::grows_stack]
     fn has_declaration_pending(&self) -> bool { self.0.borrow().has_declaration_pending() }
+    #[crate::grows_stack]
     fn fresh(&self) -> Ty { self.0.borrow_mut().fresh() }
+    #[crate::grows_stack]
     fn fresh_idx(&self) -> Ty { self.0.borrow_mut().fresh_idx() }
+    #[crate::grows_stack]
     fn fresh_prop(&self) -> Ty { self.0.borrow_mut().fresh_prop() }
+    #[crate::grows_stack]
     fn fresh_idx_term(&self) -> ITerm { self.0.borrow_mut().fresh_idx_term() }
+    #[crate::grows_stack]
     fn fresh_row(&self) -> EffRow { self.0.borrow_mut().fresh_row() }
+    #[crate::grows_stack]
     fn note_flex_region(&self, name: impl Into<crate::intern::Interned>) { self.0.borrow_mut().note_flex_region(name); }
+    #[crate::grows_stack]
     fn is_flex_region(&self, name: impl Into<crate::intern::Interned>) -> bool { self.0.borrow().is_flex_region(name) }
+    #[crate::grows_stack]
     fn resolve_region(&self, r: impl Into<crate::intern::Interned>) -> crate::intern::Interned { self.0.borrow().resolve_region(r) }
+    #[crate::grows_stack]
     fn unify_regions(&self, a: impl Into<crate::intern::Interned>, b: impl Into<crate::intern::Interned>) -> std::result::Result<(), String> { self.0.borrow_mut().unify_regions(a, b) }
+    #[crate::grows_stack]
     fn register_type_family(&self, set: crate::types::TypeFamilyRuleSet) { self.0.borrow_mut().register_type_family(set); }
+    #[crate::grows_stack]
     fn add_type_family_rule(&self, identity: &str, rule: crate::types::TypeFamilyRule) -> std::result::Result<(), String> {
         self.0.borrow_mut().add_type_family_rule(identity, rule)
     }
+    #[crate::grows_stack]
     fn is_type_family(&self, identity: &str) -> bool { self.0.borrow().is_type_family(identity) }
+    #[crate::grows_stack]
     fn is_stuck_family_ty(&self, ty: &Ty) -> bool { self.0.borrow().is_stuck_family_ty(ty) }
     fn defer_stuck_families(&self) -> bool { self.0.borrow().defer_stuck_families() }
     fn set_defer_stuck_families(&self, enabled: bool) { self.0.borrow_mut().set_defer_stuck_families(enabled); }
+    #[crate::grows_stack]
     fn family_eq_span(&self) -> Option<crate::lexer::Span> { self.0.borrow().family_eq_span() }
+    #[crate::grows_stack]
     fn set_family_eq_span(&self, span: Option<crate::lexer::Span>) -> Option<crate::lexer::Span> {
         self.0.borrow_mut().set_family_eq_span(span)
     }
+    #[crate::grows_stack]
     fn take_pending_family_eqs(&self) -> Vec<(Ty, Ty, Option<crate::lexer::Span>)> { self.0.borrow_mut().take_pending_family_eqs() }
+    #[crate::grows_stack]
     fn pending_family_eqs_empty(&self) -> bool { self.0.borrow().pending_family_eqs_empty() }
+    #[crate::grows_stack]
     fn set_pending_family_eqs(&self, eqs: Vec<(Ty, Ty, Option<crate::lexer::Span>)>) { self.0.borrow_mut().set_pending_family_eqs(eqs); }
     fn register_promoted_fn(&self, func: crate::promote::PromotedFn) { self.0.borrow_mut().register_promoted_fn(func); }
+    #[crate::grows_stack]
     fn unregister_promoted_fn(&self, identity: &str) { self.0.borrow_mut().unregister_promoted_fn(identity); }
     fn promoted_fn_cloned(&self, identity: &str) -> Option<crate::promote::PromotedFn> { self.0.borrow().promoted_fn(identity).cloned() }
     fn has_promoted_fn(&self, identity: &str) -> bool { self.0.borrow().promoted_fn(identity).is_some() }
     fn promoted_env_cloned(&self) -> crate::promote::PromotedEnv { self.0.borrow().promoted_env().clone() }
+    #[crate::grows_stack]
     fn eval_pvals_to_iterm(&self, id: &str, args: Vec<crate::promote::PVal>) -> Option<ITerm> {
         self.0.borrow().promoted_env().eval_pvals_to_iterm(id, args)
     }
+    #[crate::grows_stack]
     fn eval_pvals_to_ty(&self, id: &str, args: Vec<crate::promote::PVal>) -> Option<Ty> {
         self.0.borrow().promoted_env().eval_pvals_to_ty(id, args)
     }
+    #[crate::grows_stack]
     fn resolve_idx(&self, t: &ITerm) -> ITerm { self.0.borrow().resolve_idx(t) }
+    #[crate::grows_stack]
     fn resolve_prop(&self, p: &PTerm) -> PTerm { self.0.borrow().resolve_prop(p) }
+    #[crate::grows_stack]
     fn bind_idx(&self, id: usize, t: ITerm) -> std::result::Result<(), String> { self.0.borrow_mut().bind_idx(id, t) }
+    #[crate::grows_stack]
     fn bind_prop(&self, id: usize, p: PTerm) -> std::result::Result<(), String> { self.0.borrow_mut().bind_prop(id, p) }
+    #[crate::grows_stack]
     fn unify_idx(&self, a: &ITerm, b: &ITerm) -> std::result::Result<(), String> { self.0.borrow_mut().unify_idx(a, b) }
+    #[crate::grows_stack]
     fn unify_prop(&self, a: &PTerm, b: &PTerm) -> std::result::Result<(), String> { self.0.borrow_mut().unify_prop(a, b) }
+    #[crate::grows_stack]
     fn conv_eq(&self, a: &Ty, b: &Ty) -> bool { self.0.borrow().conv_eq(a, b) }
     fn resolve_row(&self, row: &EffRow) -> EffRow { self.0.borrow().resolve_row(row) }
     fn split_rows(&self, ra: &EffRow, rb: &EffRow) -> (Vec<EffLabel>, Vec<EffLabel>) { self.0.borrow_mut().split_rows(ra, rb) }
+    #[crate::grows_stack]
     fn union_rows(&self, a: &EffRow, b: &EffRow) -> std::result::Result<EffRow, String> { self.0.borrow_mut().union_rows(a, b) }
+    #[crate::grows_stack]
     fn require_lacks(&self, row: &EffRow, label: EffLabel) -> std::result::Result<(), String> { self.0.borrow_mut().require_lacks(row, label) }
+    #[crate::grows_stack]
     fn owns_type_metas(&self, ty: &Ty) -> bool { self.0.borrow().owns_type_metas(ty) }
+    #[crate::grows_stack]
     fn owns_all_metas(&self, ty: &Ty) -> bool { self.0.borrow().owns_all_metas(ty) }
+    #[crate::grows_stack]
     fn owns_type_metas_before(&self, ty: &Ty, wm: &crate::types::MetaWatermarks) -> bool { self.0.borrow().owns_type_metas_before(ty, wm) }
+    #[crate::grows_stack]
     fn owns_all_metas_before(&self, ty: &Ty, wm: &crate::types::MetaWatermarks) -> bool { self.0.borrow().owns_all_metas_before(ty, wm) }
+    #[crate::grows_stack]
     fn zonk(&self, ty: &Ty) -> Ty { self.0.borrow().zonk(ty) }
+    #[crate::grows_stack]
     fn zonk_arrow_head(&self, ty: Ty) -> Ty { self.0.borrow().zonk_arrow_head(ty) }
     fn zonk_class(&self, c: &ClassApp) -> ClassApp { self.0.borrow().zonk_class(c) }
     fn zonk_row(&self, r: &EffRow) -> EffRow { self.0.borrow().zonk_row(r) }
+    #[crate::grows_stack]
     fn generalize(&self, ty: &Ty, metas: &[EitherMeta]) -> (Ty, Vec<String>, Vec<String>) { self.0.borrow().generalize(ty, metas) }
+    #[crate::grows_stack]
     fn generalize_quantified(&self, ty: &Ty, metas: &[EitherMeta]) -> (Ty, Vec<String>, Vec<String>, Vec<QuantParam>) {
         self.0.borrow().generalize_quantified(ty, metas)
     }
+    #[crate::grows_stack]
     fn generalize_for_code(&self, ty: &Ty) -> (Ty, Vec<String>, Vec<String>) { self.0.borrow().generalize_for_code(ty) }
+    #[crate::grows_stack]
     fn subst_metas(&self, ty: &Ty, map: &HashMap<MetaId, Ty>) -> Ty { self.0.borrow().subst_metas(ty, map) }
+    #[crate::grows_stack]
     fn free_metas(&self, ty: &Ty) -> Vec<EitherMeta> { self.0.borrow().free_metas(ty) }
+    #[crate::grows_stack]
     fn free_metas_ordered(&self, ty: &Ty) -> Vec<EitherMeta> { self.0.borrow().free_metas_ordered(ty) }
+    #[crate::grows_stack]
     fn unify(&self, a: &Ty, b: &Ty) -> std::result::Result<(), String> { self.0.borrow_mut().unify(a, b) }
     fn unify_rows(&self, a: &EffRow, b: &EffRow) -> std::result::Result<(), String> { self.0.borrow_mut().unify_rows(a, b) }
+    #[crate::grows_stack]
     fn enter_skolems(&self, names: Vec<String>) -> usize { self.0.borrow_mut().enter_skolems(names) }
+    #[crate::grows_stack]
     fn exit_skolems(&self, mark: usize) { self.0.borrow_mut().exit_skolems(mark); }
 }
 
@@ -461,6 +522,7 @@ struct IndexInference<'a> {
 impl<'a> IndexInference<'a> {
     /// Speculative index inference opens a snapshot on the checker's unifier
     /// and rolls back on drop; only fully resolved results leave the scope.
+    #[crate::grows_stack]
     fn new(uni: &'a CheckerUnifier) -> Self {
         let (watermarks, _guard) = uni.enter_snapshot();
         Self { uni, watermarks, _guard, dictionaries: Vec::new(), proofs: Vec::new(), transfers: Vec::new(), regions: Vec::new() }
@@ -533,6 +595,7 @@ impl Checker {
     }
 }
 
+#[crate::grows_stack]
 fn free_locals(e: &ECore, bound: &mut Vec<LocalId>, out: &mut Vec<LocalId>) {
     match e {
         ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
@@ -706,6 +769,7 @@ fn identity_let_value(mut expression: &ECore) -> &ECore {
 }
 
 /// Follow only the actual value returned by a hoisted expression.
+#[crate::grows_stack]
 fn hoisted_result_unit(expression: &ECore) -> Option<&GlobalId> {
     match expression {
         ECore::MkClos { fn_id, .. } => Some(fn_id),
@@ -726,6 +790,7 @@ fn hoist_lambdas(e: &mut ECore, hint: &str, counter: &mut usize, fns: &mut Vec<H
 /// the method unit of an anonymous instance of its family, built by an
 /// `InstDict` over its captured locals at the enclosing unit's identity
 /// vector (design/rank-n-polymorphism.md section 4).
+#[crate::grows_stack]
 fn hoist_lambdas_in(e: &mut ECore, hint: &str, counter: &mut usize, fns: &mut Vec<HoistedFn>, tparams: &[String], scope: &mut Vec<String>) {
     match e {
         ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
@@ -910,6 +975,7 @@ fn note_local(l: LocalId, map: &mut HashMap<LocalId, LocalId>, next: &mut usize)
     });
 }
 
+#[crate::grows_stack]
 fn assign_locals(e: &ECore, map: &mut HashMap<LocalId, LocalId>, next: &mut usize) {
     match e {
         ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
@@ -1111,6 +1177,7 @@ impl Remap<'_> {
     }
 }
 
+#[crate::grows_stack]
 fn remap_ecore(e: &ECore, r: &Remap) -> ECore {
     let map = r.locals;
     let m = |l: &LocalId| *map.get(l).unwrap_or(l);
@@ -1311,6 +1378,7 @@ struct CopyDeferred {
     joins: HashMap<crate::core::JoinId, crate::core::JoinId>,
 }
 
+#[crate::grows_stack]
 fn def_parts(e: &ECore, parts: &mut CopyParts) {
     match e {
         ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_)
@@ -1402,6 +1470,7 @@ fn def_parts(e: &ECore, parts: &mut CopyParts) {
 }
 
 /// Replace deferred literal nodes by their resolved constants.
+#[crate::grows_stack]
 fn resolve_lit_words(e: &mut ECore, lits: &[ECore]) {
     match e {
         ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
@@ -1479,6 +1548,7 @@ fn resolve_lit_words(e: &mut ECore, lits: &[ECore]) {
 
 /// Replace resolved implicit index arguments (parallel to
 /// [`resolve_lit_words`]).
+#[crate::grows_stack]
 fn resolve_idx_words(e: &mut ECore, vals: &[ECore]) {
     match e {
         ECore::LitFold { body, .. } | ECore::WithRepr { body, .. } | ECore::At(_, body) => {
@@ -1574,6 +1644,7 @@ fn resolve_idx_words(e: &mut ECore, vals: &[ECore]) {
 /// immutable `String` value (the `string_ctor` representation) reifies
 /// to the shared constant: its content is its identity, so a computed
 /// string folds to the same constant form a literal takes.
+#[crate::grows_stack]
 fn reify_value(v: &crate::core::Value, string_ctor: &str) -> Option<ECore> {
     use crate::core::Value;
     Some(match v {
@@ -1615,6 +1686,7 @@ fn reify_value(v: &crate::core::Value, string_ctor: &str) -> Option<ECore> {
 /// (foreign code, lazy and fixpoint machinery, the fault path, quotation
 /// machinery, compile-time-only values, or an unresolved placeholder): a
 /// collection literal around one keeps its runtime class call.
+#[crate::grows_stack]
 fn fold_blocked(e: &ECore) -> bool {
     match e {
         ECore::Int(_) | ECore::Wide(_)
@@ -1702,6 +1774,7 @@ pub(crate) struct LowerCx<'a> {
 }
 
 impl<'a> LowerCx<'a> {
+    #[crate::grows_stack]
     pub(crate) fn new(ck: &'a Checker, tparams: &'a [String], own: &'a HashSet<GlobalId>) -> Self {
         LowerCx {
             ck,
@@ -1757,6 +1830,7 @@ impl<'a> LowerCx<'a> {
 
     /// What lowering refused (compiler bugs, and representation
     /// conflicts it cannot compile), as one error.
+    #[crate::grows_stack]
     pub(crate) fn finish(&self) -> Result<()> {
         let bugs = self.bugs.borrow();
         match bugs.first() {
@@ -1789,6 +1863,7 @@ impl<'a> LowerCx<'a> {
     /// each use runs its own copy of the definition, typed at that use's
     /// instantiation ([`Checker::gen_copy`]), and the definition itself is
     /// never run at them.
+    #[crate::grows_stack]
     fn class(&self, ty: &Ty) -> crate::repr::Class {
         use crate::repr::Class;
         let z = self.ck.uni.zonk(ty);
@@ -1855,12 +1930,14 @@ impl<'a> LowerCx<'a> {
     /// the elaboration introduced without one (match compilation's
     /// scrutinee temporaries, desugaring's intermediates), the class of
     /// the word it is bound to.
+    #[crate::grows_stack]
     fn let_class(&self, l: LocalId, v: &ECore) -> crate::repr::Class {
         self.known(l).or_else(|| self.expr_class(v)).unwrap_or_else(|| self.missing(l))
     }
 
     /// The class of an elaborated expression's word, where its shape
     /// shows it.
+    #[crate::grows_stack]
     fn expr_class(&self, e: &ECore) -> Option<crate::repr::Class> {
         use crate::repr::Class;
         match e {
@@ -2015,6 +2092,7 @@ pub(crate) fn row_can_yield(row: &EffRow) -> bool {
 /// Whether `e` contains any evidence-passing effect node (`HandleEvidence`,
 /// `Perform`, `EffCheck`) within the current function frame (not crossing into
 /// a nested lambda/closure/quote).
+#[crate::grows_stack]
 fn ecore_has_ev(e: &ECore) -> bool {
     match e {
         ECore::HandleEvidence { .. } | ECore::Perform { .. } | ECore::EffCheck(..) => true,
@@ -2038,6 +2116,7 @@ fn ecore_has_ev(e: &ECore) -> bool {
 
 /// Whether `e` (or a transitive call to `poly_defs`) contains a type-parameterized
 /// effect label mentioning one of `tparams`.
+#[crate::grows_stack]
 fn ecore_uses_poly_ev(e: &ECore, tparams: &[String], poly_defs: &HashMap<GlobalId, Arc<EvPolyDef>>, uni: &Unifier) -> bool {
     let label_poly = |l: &EffLabel| {
         l.ty_arg.as_ref().is_some_and(|t| tparams.iter().any(|p| uni.zonk(t).mentions_param(p)))
@@ -2107,6 +2186,7 @@ fn effect_decl_is_type_param(eff: &ast::EffectDecl) -> bool {
     if let Some(Some(kind)) = eff.param_kinds.first() {
         return kind == "Type";
     }
+    #[crate::grows_stack]
     fn mentions_var_as_type(ty: &ast::Type, name: &str) -> bool {
         match ty {
             ast::Type::Var(n, _) => n.text == name,
@@ -2141,6 +2221,7 @@ fn effect_decl_is_type_param(eff: &ast::EffectDecl) -> bool {
     eff.ops.iter().any(|(_, ty)| mentions_var_as_type(ty, &param.text))
 }
 
+#[crate::grows_stack]
 fn subst_ev_ecore(
     e: &ECore,
     map: &HashMap<String, Ty>,
@@ -2263,6 +2344,7 @@ fn subst_ev_ecore(
     }
 }
 
+#[crate::grows_stack]
 fn collect_ecore_locals(e: &ECore, out: &mut HashSet<LocalId>) {
     match e {
         ECore::Var(l) => { out.insert(*l); }
@@ -2332,6 +2414,7 @@ fn collect_ecore_locals(e: &ECore, out: &mut HashSet<LocalId>) {
 }
 
 fn ecore_node_count_bounded(e: &ECore, limit: usize) -> usize {
+    #[crate::grows_stack]
     fn go(e: &ECore, limit: usize, count: &mut usize) {
         if *count > limit {
             return;
@@ -2381,6 +2464,7 @@ fn ecore_node_count_bounded(e: &ECore, limit: usize) -> usize {
     count
 }
 
+#[crate::grows_stack]
 fn zonk_ecore(e: &mut ECore, uni: &Unifier) {
     match e {
         ECore::Global(_, tys) | ECore::Ctor(_, tys) => {
@@ -2479,6 +2563,7 @@ fn zonk_ecore(e: &mut ECore, uni: &Unifier) {
     }
 }
 
+#[crate::grows_stack]
 fn max_local_in_ecore(e: &ECore, acc: &mut usize) {
     fn note(l: LocalId, acc: &mut usize) {
         if l.0 >= *acc {
@@ -2927,6 +3012,7 @@ fn materialize_source_calls(captures: &HashMap<GlobalId, SourceCapture>,
     let owner = source.owner.as_ref().and_then(|owner| captures.get(owner)).unwrap_or(source);
     let calls = owner.primitive_calls.borrow();
     let Some(calls) = calls.as_ref() else { return };
+    #[crate::grows_stack]
     fn visit(expression: &mut crate::check::ECore, calls: &HashMap<LocalId, SourcePrimitiveCall>) {
         use crate::check::ECore as E;
         match expression {
@@ -2992,6 +3078,7 @@ impl SpanTree {
     }
 }
 
+#[crate::grows_stack]
 fn build_span_tree(e: &ECore, cx: &LowerCx, cur_sp: ast::Span) -> SpanTree {
     match e {
         ECore::At(sp, inner) => build_span_tree(inner, cx, *sp),
@@ -3063,6 +3150,7 @@ fn build_span_tree(e: &ECore, cx: &LowerCx, cur_sp: ast::Span) -> SpanTree {
     }
 }
 
+#[crate::grows_stack]
 fn flatten_spans_for_core_facts(
     c: &crate::core::Core,
     st: Option<&SpanTree>,
@@ -3140,6 +3228,7 @@ fn flatten_spans_for_core_facts(
     }
 }
 
+#[crate::grows_stack]
 fn finalize_fn(
     id: GlobalId,
     params: Vec<LocalId>,
@@ -3247,6 +3336,7 @@ fn ev_cmp_i64(op: crate::core::CmpOp, a: crate::core::Core, b: crate::core::Core
 }
 
 /// Collect all free `LocalId` references in a lowered `Core` tree.
+#[crate::grows_stack]
 fn free_locals_core(e: &crate::core::Core, bound: &mut HashSet<LocalId>, out: &mut Vec<LocalId>) {
     use crate::core::Core as C;
     match e {
@@ -3379,6 +3469,7 @@ fn free_locals_core(e: &crate::core::Core, bound: &mut HashSet<LocalId>, out: &m
 /// `params[0..params.len()]` mapped to `LocalId(0)..LocalId(params.len())`.
 fn renumber_core(e: &crate::core::Core, params: &[LocalId]) -> crate::core::Core {
     use crate::core::Core as C;
+    #[crate::grows_stack]
     fn go(e: &C, env: &mut HashMap<LocalId, LocalId>, next: &mut usize) -> C {
         let lookup = |l: LocalId, env: &HashMap<LocalId, LocalId>| -> LocalId {
             *env.get(&l).unwrap_or(&l)
@@ -3756,6 +3847,7 @@ fn hoist_ev_dispatch(
 
 /// Lower an ECore expression containing evidence-passing effect handlers,
 /// cross-call performs, or potentially-yielding calls.
+#[crate::grows_stack]
 fn lower_ev(
     e: &ECore,
     cx: &LowerCx,
@@ -4437,6 +4529,7 @@ fn lower_ev(
     }
 }
 
+#[crate::grows_stack]
 fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
     use crate::core::Core as C;
     let low = |x: &ECore| lower_plain(x, cx);
@@ -4680,6 +4773,7 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
 /// A computational %0 binder creates a call boundary but takes no word.
 /// Group adjacent runtime binders so ordinary saturated calls keep their
 /// existing ABI. The erased stage itself is a zero-parameter lambda.
+#[crate::grows_stack]
 fn erased_parameter_stages(parameters: &[Option<LocalId>], body: ECore) -> ECore {
     match parameters.split_first() {
         None => body,
@@ -4978,7 +5072,7 @@ struct PropCall {
 /// means to the linear procedure), and the predicates of refined
 /// locals, stated of the local (they hold of every value of the type,
 /// so they never go stale).
-#[derive(Clone, Debug, Default)]
+#[derive(crate::StackClone, Debug, Default)]
 pub(crate) struct Evidence {
     /// Strict evaluation point, retained even for obligations discharged
     /// after dictionary/region solving.
@@ -5125,6 +5219,7 @@ impl<'a> CheckedValueDeclaration<'a> {
     pub fn module(&self) -> &'a str { &self.value.module }
     pub fn name(&self) -> &'a str { &self.value.name }
     pub fn scheme(&self) -> &'a Scheme { &self.value.scheme }
+    #[crate::grows_stack]
     pub fn is_exported(&self) -> Result<bool> {
         self.declarations.is_exported(&self.identity())
     }
@@ -5172,6 +5267,7 @@ pub struct CheckedConstructor<'a> {
 }
 
 impl<'a> CheckedConstructor<'a> {
+    #[crate::grows_stack]
     pub fn definition(&self) -> &'a FnDef { self.definition }
     pub fn scheme(&self) -> &'a Scheme { &self.value.scheme }
     pub fn runtime_field_type(&self, slot: usize) -> Result<&'a Ty> {
@@ -5380,6 +5476,7 @@ struct DeclarationInstanceSeed {
 }
 
 impl DeclarationInstanceSeed {
+    #[crate::grows_stack]
     fn new(instances: Vec<InstanceInfo>) -> Self {
         let mut classes = HashMap::<String, Vec<usize>>::new();
         for (index, instance) in instances.iter().enumerate() {
@@ -5559,7 +5656,7 @@ pub(crate) struct EvWrite {
     pub call: Option<(GlobalId, Vec<Option<ITerm>>)>,
 }
 
-#[derive(Clone, Default)]
+#[derive(crate::StackClone, Default)]
 struct Env {
     locals: Vec<(String, LocalId, Scheme)>,
     dicts: Vec<(LocalId, ClassApp)>,
@@ -5684,7 +5781,7 @@ struct ContFrame {
 /// (`ContFrame` at index `frame` recorded its body), whose parameter has
 /// type `ty`. Continuation-passing elaboration flows every computed value
 /// into it.
-#[derive(Clone)]
+#[derive(crate::StackClone)]
 struct Cont {
     kv: LocalId,
     ty: Ty,
@@ -5722,7 +5819,7 @@ const SEQ_CLASSES: [&str; 4] = [
 ];
 
 /// Resolved sequencing mode for a `do` block (`surface-syntax-v2-proposal.md` §7.8).
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 enum DoMode {
     Plain,
     FlatResult,
@@ -5730,13 +5827,6 @@ enum DoMode {
     Class(ClassApp),
     Ambient,
 }
-
-/// The maximum `let`/`letrec` nesting the elaborator recurses into.
-/// A deeper nesting gets the named let-nesting depth-limit diagnostic
-/// (`in_let`) instead of a stack overflow or a silent pass: the limit
-/// is the hardening, wide test stacks remain how deep-but-legal
-/// programs run.
-const LET_DEPTH_LIMIT: usize = 128;
 
 /// The selected sequencing provider of the definition being checked
 /// (`design/effects-capabilities-sequencing.md` section 5): the nearest
@@ -5766,6 +5856,7 @@ fn is_capability_class(class: &str) -> bool {
 
 /// Is this expression a syntactic value? Let-generalization is restricted
 /// to these (the value restriction).
+#[crate::grows_stack]
 fn is_syntactic_value(t: &ast::Term) -> bool {
     match t {
         ast::Term::Lam(_, _, _)
@@ -5814,6 +5905,7 @@ fn env_free_metas(uni: &Unifier, env: &Env) -> Vec<EitherMeta> {
 /// expectation would re-evaluate a producer when the stored object is used.
 /// Function bodies may produce fresh Code on each invocation, so arrows stop
 /// this walk; containers of already-created Code do not.
+#[crate::grows_stack]
 fn stored_code_metas(ty: &Ty, out: &mut Vec<EitherMeta>) {
     match ty {
         Ty::Adt(name, _) if name == "Code" => ty.free_metas(out),
@@ -5901,13 +5993,14 @@ impl Count {
 /// places fuse into one consumption of the root (a split of the value);
 /// repeated or nested places are separate consumptions (ownership and
 /// usage design, section 2).
-#[derive(Clone, Debug, Default)]
+#[derive(crate::StackClone, Debug, Default)]
 struct UseNode {
     occ: Count,
     kids: Vec<(String, UseNode)>,
 }
 
 impl UseNode {
+    #[crate::grows_stack]
     fn add(&mut self, path: &[String], c: Count) {
         if path.is_empty() {
             self.occ = self.occ.seq(c);
@@ -5924,6 +6017,7 @@ impl UseNode {
     }
 
     /// Sequential composition along one path.
+    #[crate::grows_stack]
     fn seq_add(&mut self, other: &UseNode) {
         self.occ = self.occ.seq(other.occ);
         for (n, k) in &other.kids {
@@ -5936,6 +6030,7 @@ impl UseNode {
 
     /// Branch composition: each path takes one side; a place absent from
     /// one side counts zero there.
+    #[crate::grows_stack]
     fn join(&mut self, other: &UseNode) {
         self.occ = self.occ.join(other.occ);
         let mut names: Vec<String> = self.kids.iter().map(|(n, _)| n.clone()).collect();
@@ -5962,6 +6057,7 @@ impl UseNode {
     /// The consumptions of the root this subtree implies: the root's own
     /// occurrences, plus one split per path fusing the disjoint places
     /// below it.
+    #[crate::grows_stack]
     fn consumptions(&self) -> Count {
         let mut fused: Option<Count> = None;
         for (_, k) in &self.kids {
@@ -6004,6 +6100,7 @@ pub struct CheckedLocalBinding<'a> {
 }
 
 impl<'a> CheckedLocalBinding<'a> {
+    #[crate::grows_stack]
     pub(crate) fn new(original: LocalId, obligation: &'a Obligation) -> Self {
         Self { original, obligation }
     }
@@ -6098,6 +6195,7 @@ enum StructuralUsage {
 
 /// Region names a type mentions in `Ref`/`Mut` borrow positions, with
 /// whether each is an exclusive borrow.
+#[crate::grows_stack]
 fn borrow_regions(ty: &Ty, out: &mut Vec<(String, bool)>) {
     match ty {
         Ty::Ref(r, inner) => {
@@ -6125,6 +6223,7 @@ fn borrow_regions(ty: &Ty, out: &mut Vec<(String, bool)>) {
 /// Every region name a type mentions: `Ref`/`Mut`/`Lazy` region fields and
 /// effect label arguments (`Eval r`). A value whose type mentions a region
 /// cannot outlive that region (ownership and usage design, section 4).
+#[crate::grows_stack]
 fn escape_regions(ty: &Ty, out: &mut Vec<String>) {
     let note = |r: &str, out: &mut Vec<String>| {
         if !out.iter().any(|x| x == r) {
@@ -6189,6 +6288,7 @@ fn collect_idx_reads(t: &ITerm, out: &mut Vec<String>) {
 /// primitive over an actual Bytes carrier: a measure atom over a non-numeric container reads the
 /// binder's value through the measure, never bare and never through a
 /// source function a shadowing module could lie with.
+#[crate::grows_stack]
 fn measure_covers(t: &ITerm, binder: &str, byte_length: bool) -> bool {
     match t {
         ITerm::Var(n) => n != binder,
@@ -6213,6 +6313,7 @@ fn is_binder(t: &ITerm, binder: &str) -> bool {
 }
 
 /// The value variables a proposition reads across all its index terms.
+#[crate::grows_stack]
 fn collect_prop_reads(p: &PTerm, out: &mut Vec<String>) {
     match p {
         PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) | PTerm::Bisim(_, a, b) => {
@@ -6287,6 +6388,7 @@ fn callee_writes_opaque(core: &ECore) -> bool {
 /// definition. A temporal contract's own recursion discharges its step by
 /// the inductive hypothesis; anything else has no contract to discharge
 /// against.
+#[crate::grows_stack]
 fn call_step(
     checker: &Checker,
     callee: &ECore,
@@ -6307,6 +6409,7 @@ fn call_step(
 /// structured-scope regions (`Io r`, `Scope r s`, `Task s x a`) that
 /// [`escape_regions`] deliberately skips. Used for task-handle and scope
 /// confinement (concurrency specification, section 2).
+#[crate::grows_stack]
 fn all_regions(ty: &Ty, out: &mut Vec<String>) {
     let note = |r: &str, out: &mut Vec<String>| {
         if !out.iter().any(|x| x == r) {
@@ -6579,6 +6682,70 @@ struct PendingOpticCombinator {
     mapped_a: Option<Ty>,
     mapped_b: Option<Ty>,
     span: ast::Span,
+}
+
+/// One `#[invariant(M)]` / `#[deadlock-free(M)]` / `#[liveness(M, ...)]` /
+/// `#[refines(A)]` + `#[measure(g)]` attachment awaiting verification against
+/// the machine it names. A predicate or view function's body is the predicate
+/// itself (the surface retired the redundant `from = ...` spelling), so the
+/// record carries the function's name and the attribute's own arguments.
+struct PendingTemporalAttr {
+    module: String,
+    /// The annotated function (the predicate, or the refinement view).
+    function: String,
+    /// The machine the attribute names, as written.
+    target: String,
+    kind: TemporalAttrKind,
+    span: ast::Span,
+}
+
+#[derive(Clone, Debug)]
+enum TemporalAttrKind {
+    /// `#[invariant(M)]`.
+    Invariant,
+    /// `#[deadlock-free(M)]`.
+    DeadlockFree,
+    /// `#[stable(M)]`: `<>[] P`, once the predicate holds it survives every
+    /// fair step.
+    Stable,
+    /// `#[liveness(M)]`: `eventually P`, or `P ~> Q` when `to` is given.
+    Liveness {
+        to: Option<ast::Term>,
+        assume: Option<ast::Term>,
+        fair: Vec<ast::Name>,
+        strong_fair: Vec<ast::Name>,
+        fair_each: Vec<ast::Name>,
+        strong_fair_each: Vec<ast::Name>,
+    },
+    /// `#[refines(A)]`, with the measure from `#[measure(g)]` when present.
+    Refines { measure: Option<ast::Term> },
+}
+
+impl TemporalAttrKind {
+    /// The attribute spelling this record came from, for diagnostics.
+    fn attr_name(&self) -> &'static str {
+        match self {
+            TemporalAttrKind::Invariant => "invariant",
+            TemporalAttrKind::DeadlockFree => "deadlock-free",
+            TemporalAttrKind::Stable => "stable",
+            TemporalAttrKind::Liveness { .. } => "liveness",
+            TemporalAttrKind::Refines { .. } => "refines",
+        }
+    }
+
+    /// Whether two records claim the same contract slot on one function: a
+    /// signature and its equation each carry the declaration's attributes,
+    /// so the same attachment is recorded twice and kept once.
+    fn same_slot(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (TemporalAttrKind::Invariant, TemporalAttrKind::Invariant)
+                | (TemporalAttrKind::DeadlockFree, TemporalAttrKind::DeadlockFree)
+                | (TemporalAttrKind::Stable, TemporalAttrKind::Stable)
+                | (TemporalAttrKind::Liveness { .. }, TemporalAttrKind::Liveness { .. })
+                | (TemporalAttrKind::Refines { .. }, TemporalAttrKind::Refines { .. })
+        )
+    }
 }
 
 struct Checker {
@@ -6984,9 +7151,6 @@ struct Checker {
     lam_depth: usize,
     /// Lazy-position nesting: memo cell bodies.
     memo_depth: usize,
-    /// `let`/`letrec` nesting being elaborated, bounded by
-    /// [`LET_DEPTH_LIMIT`] (`in_let`).
-    let_depth: usize,
     /// Memo-group regions currently in scope (region escape checking).
     active_regions: Vec<String>,
     /// One-shot frames: task bodies and `withScope` bodies being
@@ -7312,12 +7476,10 @@ struct Checker {
     law_rows: Vec<crate::core::LawRow>,
     /// Explicit-state temporal machines (`machine Name ...`) awaiting exploration.
     pending_machines: Vec<(String, ast::MachineDecl)>,
-    /// Lean-style `#[invariant(M)]` checks: `(fn_mod, fn_name, machine_name, fn_term, span)`.
-    pending_machine_invariants: Vec<(String, String, String, ast::Term, ast::Span)>,
-    /// Lean-style `#[liveness(M)]` checks: `(fn_mod, fn_name, machine_name, fn_term, span)`.
-    pending_machine_liveness: Vec<(String, String, String, ast::Term, ast::Span)>,
-    /// Lean-style `#[refines(Spec)]` checks: `(fn_mod, fn_name, abstract_machine, view_term, measure_opt, span)`.
-    pending_machine_refines: Vec<(String, String, String, ast::Term, Option<ast::Term>, ast::Span)>,
+    /// Temporal attribute attachments (`#[invariant]`, `#[deadlock-free]`,
+    /// `#[liveness]`, `#[refines]` + `#[measure]`) awaiting verification
+    /// against the machine each names, in declaration order.
+    pending_temporal_attrs: Vec<PendingTemporalAttr>,
     /// Machines marked `#[critical]` (uncapped exploration enforced unconditionally).
     critical_machines: HashSet<String>,
     /// Schema compatibility evidence from checked upgrades, for the
@@ -7581,7 +7743,7 @@ struct SurfaceName {
 /// constant values and which stayed runtime `from-list`/`from-map`
 /// calls. The list is the compiler report item; the artifact manifest
 /// records it beside the staging identity.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct LitFold {
     /// The code generation unit the literal lives in (the enclosing
     /// definition, filled when the fold runs).
@@ -7665,6 +7827,7 @@ fn index_value_label(value: &ValueInfo) -> String {
 }
 
 /// Collect checked function heads and arities without copying the index term.
+#[crate::grows_stack]
 fn index_term_heads(t: &ITerm, out: &mut Vec<(String, usize)>) {
     let mut push = |h: &str, k: usize| {
         if !out.iter().any(|(g, j)| g == h && *j == k) {
@@ -7703,6 +7866,7 @@ fn index_term_heads(t: &ITerm, out: &mut Vec<(String, usize)>) {
 }
 
 /// The named functions a proposition's index terms apply.
+#[crate::grows_stack]
 fn index_heads(p: &PTerm, out: &mut Vec<(String, usize)>) {
     match p {
         PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) | PTerm::Bisim(_, a, b) => {
@@ -7753,6 +7917,7 @@ fn subst_row_full(
     subst_row_exprs(r, types, rows, &HashMap::new(), regions, evidence)
 }
 
+#[crate::grows_stack]
 fn subst_row_exprs(
     r: &EffRow,
     types: &HashMap<String, Ty>,
@@ -7789,6 +7954,7 @@ fn subst_row_exprs(
 }
 
 impl Checker {
+    #[crate::grows_stack]
     fn new() -> Self {
         Checker {
             uni: CheckerUnifier::new(),
@@ -7962,7 +8128,6 @@ impl Checker {
             obligations: HashMap::new(),
             lam_depth: 0,
             memo_depth: 0,
-            let_depth: 0,
             active_regions: Vec::new(),
             oneshot_frames: Vec::new(),
             scope_frames: Vec::new(),
@@ -8092,9 +8257,7 @@ impl Checker {
             pres_obligations: Vec::new(),
             law_rows: Vec::new(),
             pending_machines: Vec::new(),
-            pending_machine_invariants: Vec::new(),
-            pending_machine_liveness: Vec::new(),
-            pending_machine_refines: Vec::new(),
+            pending_temporal_attrs: Vec::new(),
             critical_machines: HashSet::new(),
             upgrade_evidence: Vec::new(),
             hotpatch_entries: Vec::new(),
@@ -8216,6 +8379,7 @@ impl Checker {
         id.rsplit_once('.').map(|(_, n)| n).unwrap_or(id)
     }
 
+    #[crate::grows_stack]
     fn validate_iterm_opacity(&self, it: &ITerm, context: &str) -> Result<()> {
         match it {
             ITerm::Fn(h) => {
@@ -8288,6 +8452,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn validate_pterm_opacity(&self, pt: &PTerm, context: &str) -> Result<()> {
         match pt {
             PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => {
@@ -8325,6 +8490,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn validate_eff_row_opacity(&self, row: &EffRow, context: &str) -> Result<()> {
         for l in &row.labels {
             if let Some(ty_arg) = &l.ty_arg {
@@ -8334,6 +8500,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn validate_ty_opacity(&self, ty: &Ty, context: &str) -> Result<()> {
         match ty {
             Ty::Idx(it) => self.validate_iterm_opacity(it, context)?,
@@ -8401,6 +8568,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn validate_scheme_opacity(&self, scheme: &Scheme, context: &str) -> Result<()> {
         for (_, c) in &scheme.ctx {
             for a in &c.args {
@@ -8813,7 +8981,6 @@ impl Checker {
         self.inline_cols.clear();
         self.lam_depth = 0;
         self.memo_depth = 0;
-        self.let_depth = 0;
         self.active_regions.clear();
         self.oneshot_frames.clear();
         self.scope_frames.clear();
@@ -8893,6 +9060,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn ev_carrier_local(&self, core: &ECore, byte_branches: bool) -> Option<LocalId> {
         let oldest = |left: Option<LocalId>, right: Option<LocalId>| match (left, right) {
             (Some(left), Some(right)) =>
@@ -9014,6 +9182,7 @@ impl Checker {
         })
     }
 
+    #[crate::grows_stack]
     fn ev_index_observes_bytes_with_pending(&self, term: &ITerm, env: &Env,
         pending: &mut Option<Vec<String>>) -> bool {
         match term {
@@ -9060,6 +9229,7 @@ impl Checker {
         self.ev_prop_observes_bytes_with_pending(prop, env, &mut None)
     }
 
+    #[crate::grows_stack]
     fn ev_prop_observes_bytes_with_pending(&self, prop: &PTerm, env: &Env,
         pending: &mut Option<Vec<String>>) -> bool {
         match prop {
@@ -9289,6 +9459,7 @@ impl Checker {
     /// A value type's integer sort, looking through a mutable or borrowed
     /// place (`copyOut m` reads the contents) and a refinement (its
     /// view is returned with the sort: its predicate holds of the value).
+    #[crate::grows_stack]
     fn int_view(&self, t: &Ty) -> Option<(IntSort, Option<RefineView>)> {
         match t {
             Ty::Nat => Some((IntSort::Nat, None)),
@@ -9370,6 +9541,7 @@ impl Checker {
     /// Whether an index term denotes one value wherever it is read: a
     /// numeral, a local, arithmetic over such terms, or a pure arithmetic
     /// intrinsic applied to all of its arguments (`PrimOp::is_pure_arith`).
+    #[crate::grows_stack]
     fn stable_reading(&self, t: &ITerm) -> bool {
         match t {
             ITerm::Num(_) | ITerm::Var(_) => true,
@@ -9419,6 +9591,7 @@ impl Checker {
     /// at the call and in the fact.
     fn app_result_facts(&self, p: &PTerm, out: &mut Vec<PTerm>) {
         let simple = |t: &ITerm| self.stable_reading(t);
+        #[crate::grows_stack]
         fn terms<'a>(t: &'a ITerm, out: &mut Vec<(&'a str, &'a [ITerm], &'a ITerm)>) {
             match t {
                 ITerm::Fn(h) => out.push((h, &[], t)),
@@ -9444,6 +9617,7 @@ impl Checker {
                 ITerm::Lam(..) | ITerm::Var(_) | ITerm::LocalValue(_) | ITerm::Evidence(_) | ITerm::Num(_) | ITerm::MVar(_) | ITerm::TyFamily(..) => {}
             }
         }
+        #[crate::grows_stack]
         fn preds<'a>(p: &'a PTerm, out: &mut Vec<(&'a str, &'a [ITerm], &'a ITerm)>) {
             match p {
                 PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) | PTerm::Bisim(_, a, b) => {
@@ -9813,6 +9987,7 @@ impl Checker {
     /// arguments (the temporal contracts' per-step obligations: a
     /// self-recursive call discharges its step by the inductive
     /// hypothesis, core specification section 10).
+    #[crate::grows_stack]
     fn note_call_arg_writes(
         &mut self,
         env: &Env,
@@ -10177,30 +10352,6 @@ impl Checker {
         Ok(())
     }
 
-    /// Elaborate one `let`/`letrec` nesting level deeper (`f` runs the
-    /// whole nested elaboration): past [`LET_DEPTH_LIMIT`] the named
-    /// let-nesting depth-limit diagnostic fires at the offending
-    /// binding's span instead of the recursion consuming stack.
-    fn in_let<T>(
-        &mut self,
-        span: ast::Span,
-        f: impl FnOnce(&mut Self) -> Result<T>,
-    ) -> Result<T> {
-        self.let_depth += 1;
-        let out = if self.let_depth > LET_DEPTH_LIMIT {
-            Err(Error::at(
-                span,
-                format!(
-                    "let nesting depth limit ({LET_DEPTH_LIMIT}) exceeded: at most {LET_DEPTH_LIMIT} nested `let`/`letrec` bodies elaborate; deeper nesting is refused rather than risking the elaborator's stack"
-                ),
-            ))
-        } else {
-            f(self)
-        };
-        self.let_depth -= 1;
-        out
-    }
-
     /// Run `f` with an isolated use accumulator: one arm of a branch. Each
     /// path through a branch takes exactly one arm, so arm accumulators
     /// merge with [`Count::join`] and the merge composes sequentially with
@@ -10519,6 +10670,7 @@ impl Checker {
     /// without carrying any pointer into the arena's freed bump chunks:
     /// machine scalars, `Bool`, `Unit`, `Int`, `Nat`, and nullary-only enums
     /// (`BudgetError`, `Ordering`, etc.).
+    #[crate::grows_stack]
     fn is_arena_escape_safe(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Prim(_) | Ty::Bool | Ty::Unit | Ty::Int | Ty::Nat | Ty::Sym | Ty::Meta(_) => true,
@@ -10547,6 +10699,7 @@ impl Checker {
     /// The `Share`-like evidence for a task capture (concurrency
     /// specification, section 3): structural `Copy`, or a class
     /// dictionary over shareable evidence (an immutable method record).
+    #[crate::grows_stack]
     fn share_safe(&self, t: &Ty, dicts: &[(LocalId, ClassApp)]) -> bool {
         match t {
             Ty::Adt(name, args)
@@ -10596,6 +10749,7 @@ impl Checker {
     /// Can a value retain a closure whose captured regions are absent
     /// from its visible type? Follow actual constructor field types, not
     /// just type arguments: a monomorphic wrapper can hold a function too.
+    #[crate::grows_stack]
     fn value_may_hide_scope(&self, ty: &Ty, seen: &mut Vec<Ty>, fuel: usize) -> bool {
         if fuel == 0 { return true; }
         let ty = self.uni.zonk(ty);
@@ -10659,6 +10813,7 @@ impl Checker {
         self.structural_usage(ty, scope, seen, StructuralUsage::Share)
     }
 
+    #[crate::grows_stack]
     fn structural_usage<B>(
         &self,
         ty: &Ty,
@@ -10883,6 +11038,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn float_literal_const(&self, ty: &Ty, raw: &str, span: ast::Span) -> Result<ECore> {
         let cleaned = raw.replace('_', "");
         match ty {
@@ -10959,6 +11115,7 @@ impl Checker {
     /// the interned cell of the spelling (primitive types specification
     /// section 9). Every other type range-checks to a canonical `i64` word
     /// (section 7: out-of-range literals are compile errors).
+    #[crate::grows_stack]
     fn literal_const(&self, ty: &Ty, digits: &str, span: ast::Span) -> Result<ECore> {
         match ty {
             Ty::Nat => {
@@ -10987,6 +11144,7 @@ impl Checker {
     /// no witness and no runtime check; one that refutes it (`0` at
     /// `NonZero Nat`) is a compile error naming the predicate, never a
     /// refined value.
+    #[crate::grows_stack]
     fn literal_refined(&self, ty: &Ty, digits: &str, span: ast::Span) -> Result<ECore> {
         let not_numeric = || {
             Error::at(span, crate::diagnostic!("integer literal cannot have type {}", ty))
@@ -11199,6 +11357,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     pub(crate) fn optic_join_kind(k1: &str, k2: &str) -> Option<&'static str> {
         if k1 == "K_Iso" {
             return Some(match k2 {
@@ -11318,6 +11477,7 @@ impl Checker {
     /// quotation's retained body: its reification cannot carry a constant
     /// buffer yet, so those sites keep their class calls and record the
     /// boundary.
+    #[crate::grows_stack]
     fn fold_pass(&mut self, e: &mut ECore, unit: &str, fold: bool) {
         match e {
             ECore::LitFold { idx, body } => {
@@ -11426,6 +11586,7 @@ impl Checker {
     /// it is stage-known and evaluates to a constant value. Anything
     /// else (free runtime values, code the evaluator cannot run, a value
     /// with no constant form) keeps the runtime class call.
+    #[crate::grows_stack]
     fn fold_constant(&mut self, body: &ECore, ty: &Ty) -> Option<ECore> {
         let mut free = Vec::new();
         free_locals(body, &mut Vec::new(), &mut free);
@@ -11449,6 +11610,7 @@ impl Checker {
     /// Preserve constructor instantiations when folding a collection. A
     /// type-erased constructor defaults its fields to Raw, which leaks
     /// bignums and objects that the list or map owns.
+    #[crate::grows_stack]
     fn reify_constant(&self, value: &crate::core::Value, ty: &Ty, string_ctor: &str) -> Option<ECore> {
         // A generalized literal can still carry an unsolved original
         // metavariable. Preserve its typed runtime construction instead
@@ -11481,6 +11643,7 @@ impl Checker {
         Some(out)
     }
 
+    #[crate::grows_stack]
     fn reify_index_value(&self, value: &ITerm, names: &IndexRuntimeScope, carrier: &Ty, span: ast::Span) -> Result<ECore> {
         let carrier = self.uni.zonk(carrier);
         let carrier = self.refine_base(&carrier).unwrap_or(carrier);
@@ -11569,6 +11732,7 @@ impl Checker {
         Ok(ty)
     }
 
+    #[crate::grows_stack]
     fn index_function_carrier(&self, term: &ITerm, span: ast::Span) -> Result<Option<Ty>> {
         match self.uni.resolve_idx(term) {
             ITerm::LocalValue(local) => Ok(self.local_tys.get(&local).map(|ty| self.uni.zonk(ty))),
@@ -11606,6 +11770,7 @@ impl Checker {
     /// An index term as runtime code (core specification section 3:
     /// witnesses execution needs are retained, and only executable
     /// definitions can be reified).
+    #[crate::grows_stack]
     fn reify_idx(
         &self,
         it: &ITerm,
@@ -11774,6 +11939,7 @@ impl Checker {
     /// local amendments section 11). A module with `export` declarations
     /// exposes exactly the names they resolve to; one without exposes
     /// its declared names as before.
+    #[crate::grows_stack]
     fn surface_def(&self, module: &str, name: &str) -> Option<SurfaceName> {
         if let Some(m) = self.module_surface.get(module) {
             return m.get(name).cloned();
@@ -11785,6 +11951,7 @@ impl Checker {
     /// public surface. Surface rebuilding must be able to add new outputs.
     /// Actual effect bindings are members too; symbolic kernel labels without
     /// a declaration cannot become export/import authority through this lookup.
+    #[crate::grows_stack]
     fn declared_surface_def(&self, module: &str, name: &str) -> Option<SurfaceName> {
         let declared = self
             .values
@@ -11854,6 +12021,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn parent_chain(&self, module: &str) -> Vec<String> {
         let mut out = Vec::new();
         let mut cur = module;
@@ -11921,6 +12089,7 @@ impl Checker {
     /// The definitions a bare name may name, in scope order: the
     /// checking module's own, then each import's contribution (renaming
     /// and selection applied), then inherited parent scopes, then the prelude's.
+    #[crate::grows_stack]
     fn scope_candidates(&self, name: &str) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> =
             vec![(self.current_module.clone(), name.to_string())];
@@ -12216,6 +12385,7 @@ impl Checker {
         crate::repr::is_value_ty(&z, self)
     }
 
+    #[crate::grows_stack]
     pub(crate) fn pod_value_layout(&self, ty: &Ty) -> Option<crate::core::ValueLayout> {
         use crate::core::{ValueLayout, ValueLayoutKind};
         let z = self.uni.zonk(ty);
@@ -12303,6 +12473,7 @@ impl Checker {
         self.intern_pod_layout(ty)
     }
 
+    #[crate::grows_stack]
     pub(crate) fn field_shape(&self, ty: &Ty, size: u64) -> FieldShape {
         match ty {
             // `Unit` and `Bool` fill their recorded scalar width (the
@@ -12342,6 +12513,7 @@ impl Checker {
 
     /// The inline plan for a nested boundary-layout aggregate (its own
     /// recorded layout, boxed out by `tag` when projected).
+    #[crate::grows_stack]
     fn inline_layout(&self, name: &str) -> Option<FieldShape> {
         let info = self.lookup_known_type(name).ok()?;
         let layout = self
@@ -12381,6 +12553,7 @@ impl Checker {
     /// integer leaf at its recorded width, `Unit` nothing, a nested
     /// boundary-layout aggregate its own fields flattened at its offset,
     /// and every boxed or pointer word one integer leaf.
+    #[crate::grows_stack]
     pub(crate) fn c_leaves(&self, ty: &Ty, offset: u64, size: u64, out: &mut Vec<crate::core::CLeaf>) {
         use crate::core::CLeaf;
         if let Ty::Adt(n, _) = ty {
@@ -12785,6 +12958,7 @@ impl Checker {
     /// A private type can occur in checked generated code without becoming
     /// an import. AST names must still go through `lookup_type_path` (or the
     /// surface-gated `lookup_type`), so raw captured names gain no access.
+    #[crate::grows_stack]
     fn lookup_known_type(&self, name: &str) -> Result<TypeKind> {
         self.known_type(name).cloned().ok_or_else(|| Error::plain(format!("checked type {name} has no unambiguous definition")))
     }
@@ -12821,6 +12995,7 @@ impl Checker {
     /// True when `ty` is a closed, uniform, non-opaque `data` enum whose every
     /// constructor has runtime arity 0 (every inhabitant is an immortal static
     /// block, so dup/drop are no-ops).
+    #[crate::grows_stack]
     pub(crate) fn is_immortal_enum_ty(&self, ty: &Ty) -> bool {
         let ty = self.uni.zonk(ty);
         match ty {
@@ -12858,6 +13033,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn known_type(&self, identity: &str) -> Option<&TypeKind> {
         // Dictionary families use the declaring signature's identity, just as
         // ordinary nominal types use their defining owner below. A local data
@@ -13175,6 +13351,7 @@ impl Checker {
     /// closures, and builtin single-slot scalars/pointers; rejects unboxed
     /// value aggregates (`#[repr(value)]` records and `FixedArray n a`)
     /// target-independently so accidental heap boxing cannot happen silently.
+    #[crate::grows_stack]
     pub(crate) fn boxed_structural<B>(
         &self,
         ty: &Ty,
@@ -13626,6 +13803,7 @@ impl Checker {
     /// obligation (refinement types design, "instance heads at
     /// refinements": the caller discharges it through the `Dec`
     /// evidence path).
+    #[crate::grows_stack]
     fn conv_oblig(&self, o: &ast::Oblig, vars: &[String]) -> Result<ConvOblig> {
         Ok(match o {
             ast::Oblig::Class(c) => {
@@ -13669,6 +13847,7 @@ impl Checker {
         })
     }
 
+    #[crate::grows_stack]
     fn conv_class(&self, c: &ast::Constraint, vars: &[String]) -> Result<(String, ClassApp)> {
         let sig = self.lookup_sig(&c.class)?;
         if sig.params.len() != c.args.len() {
@@ -13719,6 +13898,7 @@ impl Checker {
         Ok((dict_name, app))
     }
 
+    #[crate::grows_stack]
     fn conv_type(&self, ty: &ast::Type, vars: &[String]) -> Result<Ty> {
         self.conv_kind(ty, vars, Some(&ParamKind::Type))
     }
@@ -13730,10 +13910,12 @@ impl Checker {
         result
     }
 
+    #[crate::grows_stack]
     fn conv_type_in_env(&self, env: &Env, ty: &ast::Type, vars: &[String]) -> Result<Ty> {
         self.with_type_values(env, |checker| checker.conv_type(ty, vars))
     }
 
+    #[crate::grows_stack]
     fn conv_scheme_in_env(&self, env: &Env, ty: &ast::Type) -> Result<Scheme> {
         self.with_type_values(env, |checker| checker.conv_scheme(ty))
     }
@@ -13742,6 +13924,7 @@ impl Checker {
     /// kind notes: an argument slot whose kind is not yet known (an
     /// unannotated parameter of the type being declared) carries no
     /// information about the argument's kind.
+    #[crate::grows_stack]
     fn conv_effect_label_type(&self, item: &ast::Type, vars: &[String]) -> Result<EffLabel> {
         let mut head_ast = item;
         let mut args: Vec<&ast::Type> = Vec::new();
@@ -13800,6 +13983,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn conv_kind(
         &self,
         ty: &ast::Type,
@@ -13971,6 +14155,7 @@ impl Checker {
     /// own right-hand side is still being converted (its predicate names
     /// itself: `{ n: a | NonZero n }`), which the expanded table cannot
     /// answer yet.
+    #[crate::grows_stack]
     fn alias_refinement_predicate(
         &self,
         alias: &crate::check::TypeAliasInfo,
@@ -14022,6 +14207,7 @@ impl Checker {
     /// with `$it` in the binder's place. `None` means the name is not a
     /// refinement predicate of this arity, so the caller reports its own
     /// diagnostic.
+    #[crate::grows_stack]
     fn named_refinement_predicate(
         &self,
         p: &ast::ConPath,
@@ -14316,6 +14502,7 @@ impl Checker {
         format!("$index-lambda:{next}")
     }
 
+    #[crate::grows_stack]
     fn with_index_lambda<T>(&self, binder: IndexLambdaBinder,
         check: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         let start = self.index_lambda_binders.borrow().len();
@@ -14325,10 +14512,12 @@ impl Checker {
         result
     }
 
+    #[crate::grows_stack]
     fn conv_idx(&self, ty: &ast::Type, vars: &[String], kind: &Ty) -> Result<ITerm> {
         self.conv_idx_expected(ty, vars, Some(kind))
     }
 
+    #[crate::grows_stack]
     fn conv_idx_expected(&self, ty: &ast::Type, vars: &[String], expected: Option<&Ty>) -> Result<ITerm> {
         let fallback = Ty::Nat;
         let kind = expected.unwrap_or(&fallback);
@@ -14686,6 +14875,7 @@ impl Checker {
     /// Numeric predicates read the contents of a borrowed place, retaining
     /// that place's identity for the existing write-invalidation checks.
     /// Generic function argument inference still checks the complete carrier.
+    #[crate::grows_stack]
     fn numeric_index_read_carrier(&self, ty: &Ty) -> Ty {
         match ty {
             Ty::Mut(_, inner) | Ty::Ref(_, inner) if self.int_view(inner).is_some() => self.numeric_index_read_carrier(inner),
@@ -14818,6 +15008,7 @@ impl Checker {
         result
     }
 
+    #[crate::grows_stack]
     fn index_signature(
         &self,
         scheme: &Scheme,
@@ -14877,6 +15068,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn index_signature_in(
         &self,
         inference: &mut IndexInference,
@@ -15054,6 +15246,7 @@ impl Checker {
         Ok(Some(IndexSignature { ty: signature, types, dictionaries, arguments }))
     }
 
+    #[crate::grows_stack]
     fn finish_index_inference(&self, inference: &mut IndexInference) -> Result<()> {
         // Run dictionary resolution on a nested snapshot of the checker's
         // unifier rather than cloning it. A failed resolution rolls back its
@@ -15190,6 +15383,7 @@ impl Checker {
     /// Index applications use the same proposition checker as ordinary term
     /// applications. Proofs are erased, but their obligations are never erased
     /// before checking. Positional arguments retain their actual lexical names.
+    #[crate::grows_stack]
     fn check_index_obligations(
         &self, uni: &CheckerUnifier, scheme: &Scheme, substitutions: &HashMap<String, Ty>, rows: &HashMap<String, RowTail>, regions: &HashMap<String, String>, evidence: &HashMap<IndexEvidence, ITerm>, signature: &Ty,
         args: &[&ast::Type], vars: &[String], span: ast::Span,
@@ -15228,6 +15422,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn captured_index_carrier(&self, ty: &ast::Type, vars: &[String]) -> Result<Option<Ty>> {
         let mut inference = IndexInference::new(&self.uni);
         let result = self.captured_index_carrier_in(&mut inference, ty, vars, None)?;
@@ -15273,6 +15468,7 @@ impl Checker {
         empty && cons
     }
 
+    #[crate::grows_stack]
     fn builtin_length_domain_in(&self, inference: &mut IndexInference, argument: &ast::Type, vars: &[String]) -> Result<Option<Ty>> {
         let Some(carrier) = self.captured_index_carrier_in(inference, argument, vars, None)? else { return Ok(None) };
         let carrier = inference.uni.zonk(&carrier);
@@ -15284,6 +15480,7 @@ impl Checker {
         Ok(Some(carrier))
     }
 
+    #[crate::grows_stack]
     fn captured_index_carrier_in(&self, inference: &mut IndexInference, ty: &ast::Type, vars: &[String], expected: Option<&Ty>) -> Result<Option<Ty>> {
         if let ast::Type::IndexAnnotated(value, annotation, _) = ty {
             let carrier = self.conv_type(annotation, vars)?;
@@ -15553,6 +15750,7 @@ impl Checker {
         Ok(Some(inference.uni.zonk(&result)))
     }
 
+    #[crate::grows_stack]
     fn index_arguments(
         &self,
         mut signature: Option<Ty>,
@@ -15598,6 +15796,7 @@ impl Checker {
 
     /// An application in index position: `toNat limit`, `length bytes`,
     /// or a named total definition.
+    #[crate::grows_stack]
     fn idx_app(
         &self,
         name: &str,
@@ -15613,6 +15812,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn idx_app_in_scope(
         &self,
         name: &str,
@@ -15833,6 +16033,7 @@ impl Checker {
         field_tys.get(idx).map(|fty| Self::subst_full(fty, &map, &HashMap::new(), &regions))
     }
 
+    #[crate::grows_stack]
     fn proposition_indices_with_carrier(&self, left: &ast::Type, right: &ast::Type, vars: &[String], numeric_order: bool) -> Result<(Option<Ty>, ITerm, ITerm)> {
         let mut inference = IndexInference::new(&self.uni);
         let left_ty = self.captured_index_carrier_in(&mut inference, left, vars, None)?.map(|ty| self.numeric_index_read_carrier(&ty));
@@ -16197,6 +16398,7 @@ impl Checker {
         });
     }
 
+    #[crate::grows_stack]
     fn proposition_indices(&self, left: &ast::Type, right: &ast::Type, vars: &[String], numeric_order: bool) -> Result<(ITerm, ITerm)> {
         let (_, lhs, rhs) = self.proposition_indices_with_carrier(left, right, vars, numeric_order)?;
         Ok((lhs, rhs))
@@ -16205,6 +16407,7 @@ impl Checker {
     /// Convert a proposition: a comparison over index values, `Eq x y`,
     /// `Bisim x y`, `Not p`, a decidable predicate of the refinement vocabulary, or a
     /// bound proposition variable.
+    #[crate::grows_stack]
     fn conv_prop(&self, ty: &ast::Type, vars: &[String]) -> Result<PTerm> {
         // First handle quantifiers directly in `Prop` position.
         match ty {
@@ -16459,6 +16662,7 @@ impl Checker {
     /// `length`/`toNat` vocabulary (never source a shadowing module could
     /// lie with), and proposition variables (their truth is assumed,
     /// never decided).
+    #[crate::grows_stack]
     fn check_pred_admissible(
         &self,
         pred: &PTerm,
@@ -16674,6 +16878,7 @@ impl Checker {
     /// such a value enters a stronger refinement of the same kind by the
     /// facts in scope (see `check_subsume`).
     pub(crate) fn is_comparison_refinement(rv: &RefineView) -> bool {
+        #[crate::grows_stack]
         fn ranges(p: &PTerm) -> bool {
             match p {
                 PTerm::Cmp(..) | PTerm::Eq(..) => true,
@@ -16687,6 +16892,7 @@ impl Checker {
     /// `refined P T` (the anonymous lattice point of `T` by `P`), and
     /// `refined P` where the container is left to the ascription (the
     /// everyday form of partial weakening, refinement types design).
+    #[crate::grows_stack]
     fn conv_refine_former(
         &self,
         args: &[&ast::Type],
@@ -16734,6 +16940,7 @@ impl Checker {
     /// refinement (`refined Ascii`, `refined Sorted`) is the predicate
     /// over the implicit binder, and a compound predicate binds its free
     /// names (`refined (length xs > 100 && Ascii xs)` binds `xs`).
+    #[crate::grows_stack]
     fn conv_pred_former(&self, ty: &ast::Type, vars: &[String]) -> Result<PTerm> {
         let mut args: Vec<&ast::Type> = Vec::new();
         let mut cur = ty;
@@ -16814,6 +17021,7 @@ impl Checker {
     /// The names a predicate's index expressions introduce (anything
     /// that is not the built-in measure vocabulary or a resolvable
     /// value): the `refined` former's implicit binder.
+    #[crate::grows_stack]
     fn pred_binder_names(&self, ty: &ast::Type, out: &mut Vec<String>) {
         match ty {
             ast::Type::App(f, a, _) => {
@@ -16848,6 +17056,7 @@ impl Checker {
 
     /// An arrow chain's final result with its refinement erased to the
     /// container, and the refinement's view (`None` for a plain result).
+    #[crate::grows_stack]
     fn split_result_refinement(&self, t: &Ty) -> (Ty, Option<RefineView>) {
         match t {
             Ty::Fun(d, m, e, c) => {
@@ -16861,6 +17070,48 @@ impl Checker {
                 _ => (other.clone(), None),
             },
         }
+    }
+
+    /// The result refinement a named function's declaration states, with
+    /// its parameter names substituted by the given argument terms and its
+    /// refined binder by the bound name. `None` when the callee has no
+    /// result refinement or the arity does not match.
+    ///
+    /// The refinement is already checked at the callee, so reading it as a
+    /// fact about the call's result is sound (a caller's measure may rely
+    /// on a callee's postcondition, exactly as it may rely on an
+    /// argument's precondition).
+    pub(crate) fn call_result_refinement(
+        &self,
+        callee: &str,
+        args: &[ITerm],
+        binder: &str,
+    ) -> Option<PTerm> {
+        let (module, name) = match callee.rsplit_once('.') {
+            Some((m, n)) => (m, n),
+            None => (self.current_module.as_str(), callee),
+        };
+        let value = self
+            .qualified
+            .get(&(module.to_string(), name.to_string()))
+            .or_else(|| self.values.get(name).and_then(|vs| vs.iter().find(|v| v.module == module)))?;
+        let scheme = &value.scheme;
+        if args.len() != scheme.params.len().max(0) + arity_of_arrows(&scheme.ty) - scheme.params.len() {
+            // Fall through to the length check below; the count of arrows is
+            // what the substitution needs.
+        }
+        let (plain, rv) = self.split_result_refinement(&scheme.ty);
+        let _ = plain;
+        let rv = rv?;
+        // The declaration's parameters, in the order the arrows take them.
+        let mut params: Vec<String> = scheme.params.clone();
+        params.extend(scheme.val_params.iter().map(|(n, _)| n.clone()));
+        let mut pred = rv.pred.clone();
+        for (param, arg) in params.iter().zip(args) {
+            pred = pred.subst(param, arg);
+        }
+        pred = pred.subst(&rv.binder, &ITerm::Var(binder.to_string().into()));
+        Some(pred)
     }
 
     /// Whether an intrinsic's promise (`prim_result_promise`) entails the
@@ -16921,6 +17172,7 @@ impl Checker {
     /// compared against its known signature through this view and
     /// `split_result_refinement`, so a declaration may add a
     /// precondition, and a promise only where the intrinsic keeps it.
+    #[crate::grows_stack]
     fn erase_param_refinements(&self, t: &Ty) -> Ty {
         match t {
             Ty::Fun(dom, m, eff, cod) => Ty::Fun(
@@ -16974,6 +17226,7 @@ impl Checker {
 
     /// The first refinement type name a type mentions (anywhere in its
     /// structure), for the preservation obligation's result scan.
+    #[crate::grows_stack]
     fn ty_refine_mention(&self, t: &Ty) -> Option<String> {
         if let Ty::Adt(n, args) = t {
             if self.known_type(n).is_some_and(|tk| tk.refine.is_some())
@@ -17054,6 +17307,7 @@ impl Checker {
         Err(Error::at(name.span, format!("unknown effect {}", path.parts().join("/"))))
     }
 
+    #[crate::grows_stack]
     fn conv_row(&self, e: &ast::EffectRow, vars: &[String]) -> Result<EffRow> {
         let mut labels = Vec::new();
         for (idx, (path, args)) in e.labels.iter().enumerate() {
@@ -17138,6 +17392,7 @@ impl Checker {
 
     /// Convert a possibly applied type. `Thunk {e} a` and `Lazy {e} r a`
     /// are builtin type constructors taking an effect-row argument first.
+    #[crate::grows_stack]
     fn conv_spine(
         &self,
         ty: &ast::Type,
@@ -17756,6 +18011,7 @@ impl Checker {
         Ok(result)
     }
 
+    #[crate::grows_stack]
     fn conv_raw(
         &self,
         ty: &ast::Type,
@@ -18292,6 +18548,7 @@ impl Checker {
     /// a type constructor parameter of that arity, a nominal data/tuple type
     /// (`List (Nat, Type)`, `Layout`, `String`, ...) binds a promoted data
     /// kind, and scalar/function carriers bind index values (`(n :: Nat)`).
+    #[crate::grows_stack]
     fn binder_kind(&self, ann: &ast::Type, vars: &[String]) -> Result<ParamKind> {
         if let ast::Type::Con(p, _) = ann {
             match p.parts().as_slice() {
@@ -18378,6 +18635,7 @@ impl Checker {
         })
     }
 
+    #[crate::grows_stack]
     fn subst_promoted_params(ty: &Ty, env: &HashMap<String, Ty>) -> Ty {
         if env.is_empty() {
             return ty.clone();
@@ -18401,6 +18659,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn conv_promoted_ctor(
         &self,
         ci: &PromotedCtorInfo,
@@ -18471,6 +18730,7 @@ impl Checker {
         Ok(Ty::Adt(ci.identity.clone().into(), conv_args))
     }
 
+    #[crate::grows_stack]
     fn conv_promoted_elem(
         &self,
         arg: &ast::Type,
@@ -18504,6 +18764,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn conv_promoted(
         &self,
         ty: &ast::Type,
@@ -18868,6 +19129,7 @@ impl Checker {
     /// binders classify as rows, regions, types or type constructors from
     /// their use in the body, exactly as a signature's do, and are renamed
     /// apart so no later substitution can capture them.
+    #[crate::grows_stack]
     fn conv_nested_forall(&self, binders: &[ast::TypeBinder], body: &ast::Type, vars: &[String], span: ast::Span) -> Result<Ty> {
         let mut bound: Vec<String> = binders.iter().map(|binder| binder.name.text.clone()).collect();
         let mut rest = body;
@@ -18887,6 +19149,7 @@ impl Checker {
     }
 
     /// Classify nested binders using only their scope's own kind-use notes.
+    #[crate::grows_stack]
     fn conv_nested_forall_scoped(&self, binders: &[ast::TypeBinder], body: &ast::Type, vars: &[String], span: ast::Span) -> Result<Ty> {
         let mut names: Vec<String> = Vec::new();
         let mut all_binders = binders.to_vec();
@@ -19075,6 +19338,7 @@ impl Checker {
     }
 
     fn count_var_occurrences_outside_refined(ty: &ast::Type, target: &str) -> usize {
+        #[crate::grows_stack]
         fn walk_row(row: &ast::EffectRow, target: &str) -> usize {
             let mut count = 0;
             for (i, (_, args)) in row.labels.iter().enumerate() {
@@ -19095,6 +19359,7 @@ impl Checker {
             }
             count
         }
+        #[crate::grows_stack]
         fn walk(ty: &ast::Type, target: &str) -> usize {
             match ty {
                 ast::Type::Var(n, _) => usize::from(n.text == target),
@@ -19154,6 +19419,7 @@ impl Checker {
 
     /// Collect free lowercase identifiers in canonical left-to-right §6.3 Rule 2 order
     /// when `forall` is omitted (`prebound` contains header/outer-scope names).
+    #[crate::grows_stack]
     fn collect_free_auto_binders(&self, root_ty: &ast::Type, prebound: &[String]) -> Vec<ast::TypeBinder> {
         let mut top_dep = Vec::new();
         Self::collect_top_dep_binders(root_ty, &mut top_dep);
@@ -19163,6 +19429,7 @@ impl Checker {
         out
     }
 
+    #[crate::grows_stack]
     fn scan_auto_binders_in_row(
         &self,
         root_ty: &ast::Type,
@@ -19205,6 +19472,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn scan_auto_binders_in_ty(
         &self,
         root_ty: &ast::Type,
@@ -19443,6 +19711,7 @@ impl Checker {
     }
 
     /// Convert a signature with its explicit roles scoped over both constraints and body.
+    #[crate::grows_stack]
     fn conv_scheme(&self, ty: &ast::Type) -> Result<Scheme> {
         // A source signature starts a new note set, as before explicit nominal
         // roles were introduced. Earlier declarations cannot classify its binders.
@@ -19460,6 +19729,7 @@ impl Checker {
     }
 
     /// Check a signature after installing its explicit lexical binder roles.
+    #[crate::grows_stack]
     fn conv_scheme_scoped(&self, ty: &ast::Type) -> Result<Scheme> {
         self.kind_constraints.borrow_mut().clear();
         let mut params: Vec<String> = Vec::new();
@@ -19801,6 +20071,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn resolve_instance_header(&self, inst: &ast::InstDecl) -> Result<ResolvedInstanceHeader> {
         let mut binders: Vec<ast::TypeBinder> = Vec::new();
         for p in &inst.params {
@@ -20117,6 +20388,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn check_length_type(&self, t: &Ty, env: &HashMap<String, Ty>, pos: usize, span: ast::Span) -> Result<()> {
         match t {
             Ty::Fun(d, _, _, c) | Ty::Pi { dom: d, cod: c, .. } => {
@@ -20178,6 +20450,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn check_length_prop(&self, p: &PTerm, env: &HashMap<String, Ty>, span: ast::Span) -> Result<()> {
         match p {
             PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) | PTerm::Bisim(_, a, b) => {
@@ -20194,6 +20467,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn length_in_index(it: &ITerm) -> bool {
         match it {
             ITerm::Fn(n) => n == BYTE_LENGTH_INDEX,
@@ -20225,6 +20499,7 @@ impl Checker {
         uni.unify(&actual, want).map_err(|e| Error::at(span, format!("byte-length index operand/result type: {e}")))
     }
 
+    #[crate::grows_stack]
     fn length_index_type(&self, it: &ITerm, expected: Option<&Ty>, env: &HashMap<String, Ty>, uni: &mut Unifier, span: ast::Span) -> Result<Ty> {
         match it {
             ITerm::Var(n) => env.get(n.as_str()).cloned().ok_or_else(|| Error::at(span, format!("byte-length index operand `{n}` has no checked carrier in scope"))),
@@ -20330,6 +20605,7 @@ impl Checker {
     /// drops to the container where it has none). An arrow whose name
     /// reaches anywhere else (a later parameter, the container) stays a
     /// dependent `Pi`.
+    #[crate::grows_stack]
     fn positional_results(t: &Ty, i: usize) -> Ty {
         match t {
             Ty::Fun(d, m, e, c) => Ty::Fun(d.clone(), *m, e.clone(), Box::new(Self::positional_results(c, i + 1))),
@@ -20375,6 +20651,7 @@ impl Checker {
 
     /// Whether an arrow chain's final result is a refinement (a function
     /// whose result weakens covariantly, see `unify_arg`).
+    #[crate::grows_stack]
     pub(crate) fn final_result_refined(&self, t: &Ty) -> bool {
         match self.uni.zonk(t) {
             Ty::Fun(_, _, _, c) | Ty::Pi { cod: c, .. } => self.final_result_refined(&c),
@@ -20384,6 +20661,7 @@ impl Checker {
 
     /// Whether an arrow chain's final result is a refinement naming a
     /// positional argument.
+    #[crate::grows_stack]
     pub(crate) fn has_positional_result(t: &Ty) -> bool {
         match t {
             Ty::Fun(_, _, _, c) | Ty::Pi { cod: c, .. } => Self::has_positional_result(c),
@@ -20395,6 +20673,7 @@ impl Checker {
     /// (a call elaborated in continuation-passing style): a result
     /// refinement's conjuncts naming an argument have no argument to
     /// name, so they drop (a weakening, always sound); the rest stay.
+    #[crate::grows_stack]
     pub(crate) fn strip_positional_results(t: &Ty) -> Ty {
         match t {
             Ty::Fun(d, m, e, c) => Ty::Fun(d.clone(), *m, e.clone(), Box::new(Self::strip_positional_results(c))),
@@ -20416,6 +20695,7 @@ impl Checker {
     /// argument it names has no reading or was not supplied (a partial
     /// application); with every conjunct dropped the result is the
     /// container.
+    #[crate::grows_stack]
     pub(crate) fn resolve_positional_result(t: &Ty, args: &[Option<ITerm>]) -> Ty {
         if matches!(t, Ty::Fun(..) | Ty::Pi { .. }) {
             return Self::strip_positional_results(t);
@@ -20453,6 +20733,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn subst_ty(t: &Ty, map: &HashMap<String, Ty>) -> Ty {
         // A nominal family argument can be a runtime identity. Destructuring
         // such a family must substitute the identity in callback effect labels
@@ -20468,6 +20749,7 @@ impl Checker {
     /// Substitute type parameters (by type), row variables (by tail) and
     /// region names (by fresh name). Index-level variables substitute from
     /// the same map: an index parameter's entry is a `Ty::Idx` value.
+    #[crate::grows_stack]
     fn subst_full(t: &Ty, types: &HashMap<String, Ty>, rows: &HashMap<String, RowTail>, regions: &HashMap<String, String>) -> Ty {
         Self::subst_namespaces(t, types, rows, regions, &HashMap::new())
     }
@@ -20484,6 +20766,7 @@ impl Checker {
         ClassApp { class: class.class.clone(), args: class.args.iter().map(|ty| Self::subst_namespaces(ty, types, rows, regions, evidence)).collect() }
     }
 
+    #[crate::grows_stack]
     fn subst_namespaces(
         t: &Ty,
         types: &HashMap<String, Ty>,
@@ -20508,6 +20791,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn subst_namespaces_rows(
         t: &Ty,
         types: &HashMap<String, Ty>,
@@ -20647,6 +20931,7 @@ impl Checker {
         Self::subst_under_forall_rows(scheme, types, rows, &HashMap::new(), regions, evidence)
     }
 
+    #[crate::grows_stack]
     fn subst_under_forall_rows(
         scheme: &Scheme, types: &HashMap<String, Ty>, rows: &HashMap<String, RowTail>,
         row_exprs: &HashMap<String, EffRow>,
@@ -20713,6 +20998,7 @@ impl Checker {
         Ty::Forall(Box::new(inner))
     }
 
+    #[crate::grows_stack]
     fn subst_bound_type_rows(
         name: &str, cod: &Ty, types: &HashMap<String, Ty>,
         rows: &HashMap<String, RowTail>, row_exprs: &HashMap<String, EffRow>,
@@ -20737,6 +21023,7 @@ impl Checker {
         Self::subst_index_full(t, map, &HashMap::new(), &HashMap::new())
     }
 
+    #[crate::grows_stack]
     fn subst_index_namespaces(t: &ITerm, map: &HashMap<String, Ty>, rows: &HashMap<String, RowTail>, regions: &HashMap<String, String>, evidence: &HashMap<IndexEvidence, ITerm>) -> ITerm {
         match t {
             ITerm::Inst(call) => ITerm::Inst(Box::new(call.map(
@@ -20803,6 +21090,7 @@ impl Checker {
         Self::subst_prop_full(p, map, &HashMap::new(), &HashMap::new())
     }
 
+    #[crate::grows_stack]
     fn subst_prop_namespaces(p: &PTerm, map: &HashMap<String, Ty>, rows: &HashMap<String, RowTail>, regions: &HashMap<String, String>, evidence: &HashMap<IndexEvidence, ITerm>) -> PTerm {
         match p {
             PTerm::Var(n) => match map.get(n) {
@@ -21327,14 +21615,17 @@ impl Checker {
         id
     }
 
+    #[crate::grows_stack]
     fn solve_wants(&mut self) -> Result<HashMap<usize, DictExpr>> {
         Ok(self.solve_wants_inner(false)?.expect("strict solve_wants must return solutions"))
     }
 
+    #[crate::grows_stack]
     fn solve_wants_or_defer(&mut self) -> Result<Option<HashMap<usize, DictExpr>>> {
         self.solve_wants_inner(true)
     }
 
+    #[crate::grows_stack]
     fn solve_wants_inner(&mut self, allow_defer: bool) -> Result<Option<HashMap<usize, DictExpr>>> {
         let mut wants = std::mem::take(&mut self.wants);
         let mut solutions = HashMap::new();
@@ -21456,6 +21747,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn solve(
         &mut self,
         wanted: &ClassApp,
@@ -21484,6 +21776,7 @@ impl Checker {
     /// (`refined p T`'s `p`): they bind by proposition unification, not
     /// as type metavariables.
     fn prop_param_names(params: &[String], target: &ClassApp) -> Vec<String> {
+        #[crate::grows_stack]
         fn walk(t: &Ty, out: &mut Vec<String>) {
             match t {
                 Ty::Prp(p) => {
@@ -21617,6 +21910,7 @@ impl Checker {
     /// caller's `Dec` evidence otherwise. A method call whose call form
     /// did not record its arguments is refused: the obligations of an
     /// instance are the caller's to establish.
+    #[crate::grows_stack]
     fn discharge_prop_calls(
         &mut self,
         wants: &[Want],
@@ -21813,6 +22107,7 @@ impl Checker {
 
     /// The refusal for an indirect use of an instance whose methods
     /// carry obligations over their own arguments.
+    #[crate::grows_stack]
     fn method_oblig_refusal(inst: &InstanceInfo, wanted: &dyn crate::spelling::Spell) -> String {
         let stated: Vec<String> = inst
             .method_obligs
@@ -22101,6 +22396,7 @@ impl Checker {
 /// construction unit over its sub-dictionaries, or a value's unit or
 /// source rendering. Two instantiations at differently identified
 /// arguments are distinct units.
+#[crate::grows_stack]
 fn arg_identity(core: &crate::core::Core, text: &str) -> String {
     match core {
         crate::core::Core::InstDict(id, subs, _) => {
@@ -22648,6 +22944,7 @@ mod signature_scope_tests {
             param_kinds: vec![ParamKind::Type], methods: vec![], defaults: vec![], laws: vec![] }
     }
 
+    #[crate::grows_stack]
     fn captured(path: ast::ConPath, scope: ast::GlobalScope) -> ast::ConPath {
         let span = path.span();
         let ty = ast::capture_type_in_declaration_scope(&ast::Type::Con(path, span), &[],

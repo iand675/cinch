@@ -95,6 +95,7 @@ next-space state = case state of
 
 -- | Scan default Unicode whitespace with full ASCII blocks and exact scalar fallback.
 -- No block result survives a yielded field, so future input mutations are observed on the next advance.
+#[diverges]
 scan-space: ByteView -> U64 -> Option U64 -> NextSpace
 scan-space input position start = let end = byte-view-length input in
   if ge-u64 position end then case start of
@@ -124,6 +125,7 @@ byte-fields-next state = case next-space state of
   OneField part next -> Yield part next
 
 -- | Materialize default fields with an accumulator and bounded tail recursion.
+#[diverges]
 collect-space: ByteFieldsState -> List ByteView -> List ByteView
 collect-space state reversed = case next-space state of
   NoField -> reverse reversed

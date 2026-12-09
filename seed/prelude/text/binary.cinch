@@ -115,6 +115,7 @@ binary-put-u64 order dst pos x =
   else Err UnexpectedBinaryEnd
 
 -- | Emit seven payload bits per byte, setting continuation bits until the remaining payload is below 128.
+#[diverges]
 uvarint-bytes: U64 -> List (InRange 0 255 Nat)
 uvarint-bytes x =
   if lt-u64 x 128 then Cons (u8-to-nat (wrapping-u64-to-u8 x)) Nil

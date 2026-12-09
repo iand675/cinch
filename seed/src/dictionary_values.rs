@@ -5,6 +5,7 @@ use crate::repr::Class;
 use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+#[crate::grows_stack]
 fn visit(e: &Core, f: &mut dyn FnMut(&Core)) {
     f(e);
     match e {
@@ -55,6 +56,7 @@ fn hidden_args(slots: &[usize], environment: &BTreeMap<usize, LocalId>) -> Resul
     slots.iter().map(|slot| environment.get(slot).copied().map(Core::Var)
         .ok_or_else(|| Error::plain(format!("dictionary value slot {slot} is absent from its initialized environment")))).collect()
 }
+#[crate::grows_stack]
 fn rewrite(e: &mut Core, owner: Option<usize>, factories: &[Factory], owners: &HashMap<String, usize>, dependencies: &HashMap<String, Vec<usize>>, environment: &BTreeMap<usize, LocalId>) -> Result<()> {
     if let Some((name, slot, args, classes)) = self_projection(e) {
         let factory = owner.and_then(|i| factories.get(i)).filter(|f| f.name == name)

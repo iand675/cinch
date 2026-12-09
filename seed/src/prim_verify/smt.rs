@@ -60,6 +60,7 @@ pub fn emit_smtlib2(obligation: &Obligation) -> String {
     // so shared subexpressions never blow up exponentially!
     let mut visited = HashMap::new();
     let mut order = Vec::new();
+    #[crate::grows_stack]
     fn dfs(
         id: NodeId,
         g: &SemGraph,
@@ -786,7 +787,7 @@ pub struct AletheCertificate {
     pub proof: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 enum SExpr {
     Atom(String),
     List(Vec<SExpr>),
@@ -851,6 +852,7 @@ fn parse_sexprs(src: &str) -> Result<Vec<SExpr>, String> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_one(tokens: &[String], pos: &mut usize) -> Result<SExpr, String> {
         if *pos >= tokens.len() {
             return Err("unexpected end of Alethe S-expression".to_string());

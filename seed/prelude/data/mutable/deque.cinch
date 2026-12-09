@@ -118,7 +118,7 @@ install q fresh = case q of
   MkDeque m c -> slots-write c 0 fresh
 
 deque-new: forall r a. [Mut r] Deque r a
-deque-new u = deque-with-capacity 0
+deque-new = deque-with-capacity 0
 
 -- An empty deque with room for `n` elements (rounded up to a power of
 -- two) before its first growth.
@@ -226,7 +226,7 @@ drop-from s h n cap =
 
 deque-from-list: forall r a. List a -> [Mut r] Deque r a
 deque-from-list xs =
-  let q = deque-new () in
+  let q = deque-new in
   let pushed = push-all q xs in
   q
 

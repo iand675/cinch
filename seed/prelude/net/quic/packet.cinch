@@ -968,7 +968,7 @@ quic-packet-unprotect-in-place key pkt-addr pkt-len short-dcid-len largest-pn =
 --   key   = 0xbe0c690b9f66575a1d766b54e368c84e
 --   nonce = 0x461599d35d632bf2239825bb
 quic-retry-key-v1-new: [IO, MVar] TlsAeadKey
-quic-retry-key-v1-new _ =
+quic-retry-key-v1-new =
   let key = bytes-from-u8s [
     0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a,
     0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e
@@ -983,7 +983,7 @@ quic-retry-key-v1-new _ =
 --   key   = 0x8fb4b01b56ac48e260fbcbcead7ccc92
 --   nonce = 0xd86969bc2d7c6d9990efb04a
 quic-retry-key-v2-new: [IO, MVar] TlsAeadKey
-quic-retry-key-v2-new _ =
+quic-retry-key-v2-new =
   let key = bytes-from-u8s [
     0x8f, 0xb4, 0xb0, 0x1b, 0x56, 0xac, 0x48, 0xe2,
     0x60, 0xfb, 0xcb, 0xce, 0xad, 0x7c, 0xcc, 0x92
@@ -1042,7 +1042,7 @@ quic-retry-compute-tag ver odcid retry-without-tag =
   let n = bytes-len retry-without-tag in
   if n > 4000 then bytes-new 0
   else
-    let rkey = if quic-version-is-v2 ver then quic-retry-key-v2-new () else quic-retry-key-v1-new () in
+    let rkey = if quic-version-is-v2 ver then quic-retry-key-v2-new else quic-retry-key-v1-new in
     if not (tls-aead-key-is-valid rkey) then bytes-new 0
     else
       let slab-u64 = engine-dma-alloc 8192 4096 in
@@ -1069,7 +1069,7 @@ quic-retry-verify-packet ver odcid retry-pkt =
   let n = bytes-len retry-pkt in
   if n < 16 || n > 4000 then False
   else
-    let rkey = if quic-version-is-v2 ver then quic-retry-key-v2-new () else quic-retry-key-v1-new () in
+    let rkey = if quic-version-is-v2 ver then quic-retry-key-v2-new else quic-retry-key-v1-new in
     if not (tls-aead-key-is-valid rkey) then False
     else
       let slab-u64 = engine-dma-alloc 8192 4096 in

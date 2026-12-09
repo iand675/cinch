@@ -284,7 +284,7 @@ quic-endpoint-new core max-conns req-mtu cid-mask-key retry-secret =
     let base = engine-dma-alloc aligned 4096 in
     if eq-u64 base 0 then quic-endpoint-empty ()
     else
-      let rkey = quic-retry-key-v1-new () in
+      let rkey = quic-retry-key-v1-new in
       let _0 = raw-store-u64 (addr-at base e-off-slab) aligned in
       let _1 = raw-store-u32 (addr-at base e-off-max-conns) max-conns in
       let _2 = raw-store-u32 (addr-at base e-off-ht-cap) ht-cap in

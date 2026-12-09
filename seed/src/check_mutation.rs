@@ -74,6 +74,7 @@ fn mutation_symbol(value: &Value) -> Result<String> {
 }
 
 
+#[crate::grows_stack]
 fn mutation_closed(core: &ECore) -> bool {
     match identity_let_value(core) {
         ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::Bool(_) | ECore::Unit
@@ -103,6 +104,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn infer_mutation_quote(&mut self, env: &mut Env, arguments: &[ast::Term], span: &ast::Span) -> Result<(ECore, Ty)> {
         if arguments.len() != 1 { return Err(Error::at(*span, "core-value requires one checked expression")); }
         let saved_capture = self.mutation_capture.take();
@@ -129,6 +131,7 @@ impl Checker {
         Ok((reflected, Ty::Adt("effect/test/mutate.CoreExpr".into(), Vec::new())))
     }
 
+    #[crate::grows_stack]
     fn mutation_type(&self, ty: &Ty, arena: &mut MutationArena) -> ECore {
         let ty = self.uni.zonk(ty);
         if ty == Ty::Bool { return mutation_ctor("CTBool", Vec::new()); }
@@ -174,6 +177,7 @@ impl Checker {
         })
     }
 
+    #[crate::grows_stack]
     fn mutation_decode_type(&self, value: &Value, arena: &MutationArena) -> Result<Ty> {
         if mutation_fields(value, "CTBool", 0).is_ok() { return Ok(Ty::Bool); }
         if let Ok(fields) = mutation_fields(value, "CTFunction", 3) {
@@ -219,6 +223,7 @@ impl Checker {
     }
 
     fn mutation_same_core(&self, left: &ECore, right: &ECore) -> bool {
+        #[crate::grows_stack]
         fn same(left: &ECore, right: &ECore, depth: usize) -> bool {
             if depth > 256 { return false; }
             let (left, right) = (identity_let_value(left), identity_let_value(right));
@@ -241,6 +246,7 @@ impl Checker {
         same(left, right, 0)
     }
 
+    #[crate::grows_stack]
     fn mutation_selected_global(&self, core: &ECore) -> Option<GlobalId> {
         match identity_let_value(core) {
             ECore::Global(id, _) | ECore::Ctor(id, _) => Some(id.clone()),
@@ -266,6 +272,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn mutation_lift(&self, site: &MutationSite, sites: &[MutationSite], arena: &mut MutationArena, depth: usize) -> Result<ECore> {
         if depth > 256 { return Err(Error::at(site.source.span(), "typed mutation expression exceeds its depth budget")); }
         let ty = self.mutation_type(&site.ty, arena);
@@ -354,6 +361,7 @@ impl Checker {
 
     // Called after decoding, which checks every constructor, type and call row.
     // Opaque handles still need their actual retained evaluation checked here.
+    #[crate::grows_stack]
     fn mutation_condition_pure(&self, expression: &Value, sites: &[MutationSite], depth: usize) -> bool {
         if depth > 256 { return false; }
         if let Ok(fields) = mutation_fields(expression, "COpaque", 2) {
@@ -385,6 +393,7 @@ impl Checker {
             || mutation_fields(expression, "CBool", 1).is_ok()
     }
 
+    #[crate::grows_stack]
     fn mutation_pure(&self, core: &ECore, sites: &[MutationSite], depth: usize) -> bool {
         if depth > 256 { return false; }
         match identity_let_value(core) {
@@ -499,6 +508,7 @@ impl Checker {
         Ok(mutation_ctor("COpaque", vec![ty, mutation_nat(index)]))
     }
 
+    #[crate::grows_stack]
     fn mutation_decode(&self, value: &Value, site: &MutationSite, arena: &MutationArena, depth: usize) -> Result<(ast::Term, Ty)> {
         if depth > 256 { return Err(Error::at(site.source.span(), "plugin candidate exceeds its depth budget")); }
         let span = site.source.span();
@@ -687,6 +697,7 @@ impl Checker {
     }
 }
 
+#[crate::grows_stack]
 fn mutation_project_decl(decl: &mut ast::Decl, function: &str, original: &ast::Term, replacement: &ast::Term, replaced: &mut bool) {
     match decl {
         ast::Decl::Attributed { inner, .. } => mutation_project_decl(inner, function, original, replacement, replaced),
@@ -704,6 +715,7 @@ fn mutation_project_local(local: &mut ast::LocalDecl, original: &ast::Term, repl
         _ => {}
     }
 }
+#[crate::grows_stack]
 fn mutation_project(term: &mut ast::Term, original: &ast::Term, replacement: &ast::Term, replaced: &mut bool) {
     if *replaced { return; }
     if term.span() == original.span() && std::mem::discriminant(term) == std::mem::discriminant(original) { *term = replacement.clone(); *replaced = true; return; }

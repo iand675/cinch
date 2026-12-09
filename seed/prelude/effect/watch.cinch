@@ -164,7 +164,7 @@ decode-written buf written =
         No _ -> ""
 
 read-last-error: [Global, IO] WatchError
-read-last-error u =
+read-last-error =
   let buf = bytes-new 1024 in
   let n = hold-bytes buf (raw-watch-last-error (bytes-data buf) 1024) in
   let msg = decode-written buf n in
@@ -202,7 +202,7 @@ watch-open root-path cfg =
   let rb = string-to-bytes root-path in
   let cb = string-to-bytes (config-to-json cfg) in
   let h = hold-bytes2 rb cb (raw-watch-open (bytes-data rb) (bytes-len-i64 rb) (bytes-data cb) (bytes-len-i64 cb)) in
-  if lt-i64 h 0 then Err (read-last-error ())
+  if lt-i64 h 0 then Err (read-last-error)
   else Ok (MkWatchRoot h)
 
 watch-open-default: String -> [Global, IO] Result WatchError WatchRoot
@@ -217,21 +217,21 @@ watch-clock: WatchRoot -> [Global, IO] Result WatchError WatchClock
 watch-clock r =
   let buf = bytes-new 256 in
   let n = hold-bytes buf (raw-watch-clock (root-raw r) (bytes-data buf) 256) in
-  if lt-i64 n 0 then Err (read-last-error ())
+  if lt-i64 n 0 then Err (read-last-error)
   else Ok (MkWatchClock (decode-written buf n))
 
 watch-sync: WatchRoot -> I64 -> [Global, IO] Result WatchError WatchClock
 watch-sync r timeout-ms =
   let buf = bytes-new 256 in
   let n = hold-bytes buf (raw-watch-sync (root-raw r) timeout-ms (bytes-data buf) 256) in
-  if lt-i64 n 0 then Err (read-last-error ())
+  if lt-i64 n 0 then Err (read-last-error)
   else Ok (MkWatchClock (decode-written buf n))
 
 watch-recrawl: WatchRoot -> [Global, IO] Result WatchError WatchClock
 watch-recrawl r =
   let buf = bytes-new 256 in
   let n = hold-bytes buf (raw-watch-recrawl (root-raw r) (bytes-data buf) 256) in
-  if lt-i64 n 0 then Err (read-last-error ())
+  if lt-i64 n 0 then Err (read-last-error)
   else Ok (MkWatchClock (decode-written buf n))
 
 watch-query-since: WatchRoot -> WatchClock -> String -> [Global, IO] Result WatchError WatchBatch
@@ -240,7 +240,7 @@ watch-query-since r since filter-spec =
   let fb = string-to-bytes filter-spec in
   let out = bytes-new 65536 in
   let n = hold-bytes3 sb fb out (raw-watch-query (root-raw r) (bytes-data sb) (bytes-len-i64 sb) (bytes-data fb) (bytes-len-i64 fb) (bytes-data out) 65536) in
-  if lt-i64 n 0 then Err (read-last-error ())
+  if lt-i64 n 0 then Err (read-last-error)
   else Ok (parse-batch (decode-written out n))
 
 watch-wait: WatchRoot -> WatchClock -> String -> I64 -> [Global, IO] Result WatchError (Option WatchBatch)
@@ -249,7 +249,7 @@ watch-wait r since filter-spec timeout-ms =
   let fb = string-to-bytes filter-spec in
   let out = bytes-new 65536 in
   let n = hold-bytes3 sb fb out (raw-watch-wait (root-raw r) (bytes-data sb) (bytes-len-i64 sb) (bytes-data fb) (bytes-len-i64 fb) timeout-ms (bytes-data out) 65536) in
-  if lt-i64 n 0 then Err (read-last-error ())
+  if lt-i64 n 0 then Err (read-last-error)
   else if eq-i64 n 0 then Ok None
   else Ok (Some (parse-batch (decode-written out n)))
 
@@ -257,19 +257,19 @@ watch-state-enter: WatchRoot -> String -> [Global, IO] Result WatchError Unit
 watch-state-enter r name =
   let nb = string-to-bytes name in
   let rc = hold-bytes nb (raw-watch-state-enter (root-raw r) (bytes-data nb) (bytes-len-i64 nb)) in
-  if lt-i64 rc 0 then Err (read-last-error ())
+  if lt-i64 rc 0 then Err (read-last-error)
   else Ok ()
 
 watch-state-leave: WatchRoot -> String -> [Global, IO] Result WatchError Unit
 watch-state-leave r name =
   let nb = string-to-bytes name in
   let rc = hold-bytes nb (raw-watch-state-leave (root-raw r) (bytes-data nb) (bytes-len-i64 nb)) in
-  if lt-i64 rc 0 then Err (read-last-error ())
+  if lt-i64 rc 0 then Err (read-last-error)
   else Ok ()
 
 watch-stats-json: WatchRoot -> [Global, IO] Result WatchError String
 watch-stats-json r =
   let out = bytes-new 4096 in
   let n = hold-bytes out (raw-watch-stats (root-raw r) (bytes-data out) 4096) in
-  if lt-i64 n 0 then Err (read-last-error ())
+  if lt-i64 n 0 then Err (read-last-error)
   else Ok (decode-written out n)

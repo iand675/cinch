@@ -175,6 +175,7 @@ fn check_group_positivity(
     } else {
         format!("the recursive group {{{}}}", group.join(", "))
     };
+    #[crate::grows_stack]
     fn positive_argument<'a>(
         types: &'a HashMap<String, Vec<TypeKind>>,
         constructors: &HashMap<(String, String), ValueInfo>,
@@ -230,6 +231,7 @@ fn check_group_positivity(
         active.pop();
         accepted
     }
+    #[crate::grows_stack]
     fn go<'a>(
         types: &'a HashMap<String, Vec<TypeKind>>,
         constructors: &HashMap<(String, String), ValueInfo>,
@@ -351,6 +353,7 @@ fn check_group_positivity(
 /// Find recursive occurrences in every runtime type former used by positivity.
 /// This walk is deliberately independent from ordinary source-name occurrence
 /// queries: higher-kinded applications and pointer payloads cannot be skipped.
+#[crate::grows_stack]
 fn mentions_group(t: &Ty, group: &[String]) -> bool {
     match t {
         Ty::Param(name) => group.iter().any(|owner| owner.as_str() == name.as_str()),
@@ -412,6 +415,7 @@ fn data_type_references(ty: &ast::Type, module: &str) -> Vec<String> {
 
 /// Does this type mention the name (as a type constructor head, a type
 /// parameter, or an index-level variable)?
+#[crate::grows_stack]
 fn ty_mentions(t: &Ty, name: &str) -> bool {
     if t.mentions_idx(name) {
         return true;
@@ -619,6 +623,7 @@ fn iface_param(p: &crate::core::AbiParam, result: bool) -> crate::interface::For
 // ------------------------------------------------------------ productivity helpers (P8)
 
 /// The names a pattern binds (for the guard walk's shadowing).
+#[crate::grows_stack]
 fn pat_names(p: &ast::Pat, out: &mut Vec<String>) {
     match p {
         ast::Pat::Var(n, _) => out.push(n.text.clone()),
@@ -656,6 +661,7 @@ fn pat_names(p: &ast::Pat, out: &mut Vec<String>) {
 }
 
 /// Visit every subterm of `t`, `t` included.
+#[crate::grows_stack]
 fn for_each_subterm(t: &ast::Term, f: &mut dyn FnMut(&ast::Term)) {
     f(t);
     match t {
@@ -829,6 +835,7 @@ fn for_each_subterm(t: &ast::Term, f: &mut dyn FnMut(&ast::Term)) {
     }
 }
 
+#[crate::grows_stack]
 fn for_each_handler(h: &ast::HandlerExpr, f: &mut dyn FnMut(&ast::Term)) {
     if let Some((_, ret_body)) = &h.ret_clause {
         for_each_subterm(ret_body, f);
@@ -889,6 +896,7 @@ struct ModuleEquations {
 }
 
 impl ModuleEquations {
+    #[crate::grows_stack]
     fn push(&mut self, name: &str, position: usize) {
         let group = match self.by_name.get(name) {
             Some(&group) => group,
@@ -1872,6 +1880,7 @@ impl Checker {
         use crate::interface::SurfaceTy;
         use crate::types::{EffLabel, EffRow, Mult, RowTail, Ty};
 
+        #[crate::grows_stack]
         fn surface_ty(s: &SurfaceTy, facade: &str) -> Ty {
             match s {
                 SurfaceTy::Named(n) => match n.as_str() {
@@ -4635,6 +4644,7 @@ impl Checker {
     /// or `Functor ((->) r)`: arguments check against the signature's
     /// parameter kinds, so a class over type constructors takes a
     /// partially applied type constructor.
+    #[crate::grows_stack]
     fn class_app_of(&self, ty: &ast::Type, vars: &[String]) -> Result<(String, Vec<Ty>)> {
         let mut args = Vec::new();
         let mut cur = ty;
@@ -4882,42 +4892,10 @@ impl Checker {
                         self.pending_rewrite_attrs.push((module.clone(), name.text.clone(), target_opt, a.span));
                     }
                 }
-                "invariant" => {
-                    if let Some(mname) = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        let tm = ast::Term::Var(ast::VarPath {
-                            quals: Vec::new(),
-                            name: ast::Name::new(&name.text, *span),
-                        });
-                        if !self.pending_machine_invariants.iter().any(|(mm, nn, _, _, _)| mm == &module && nn == &name.text) {
-                            self.pending_machine_invariants.push((module.clone(), name.text.clone(), mname.to_string(), tm, a.span));
-                        }
-                    }
-                }
-                "liveness" => {
-                    if let Some(mname) = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        let tm = ast::Term::Var(ast::VarPath {
-                            quals: Vec::new(),
-                            name: ast::Name::new(&name.text, *span),
-                        });
-                        if !self.pending_machine_liveness.iter().any(|(mm, nn, _, _, _)| mm == &module && nn == &name.text) {
-                            self.pending_machine_liveness.push((module.clone(), name.text.clone(), mname.to_string(), tm, a.span));
-                        }
-                    }
-                }
-                "refines" => {
-                    if let Some(spec) = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        let tm = ast::Term::Var(ast::VarPath {
-                            quals: Vec::new(),
-                            name: ast::Name::new(&name.text, *span),
-                        });
-                        if !self.pending_machine_refines.iter().any(|(mm, nn, _, _, _, _)| mm == &module && nn == &name.text) {
-                            self.pending_machine_refines.push((module.clone(), name.text.clone(), spec.to_string(), tm, None, a.span));
-                        }
-                    }
-                }
                 _ => {}
             }
         }
+        self.record_temporal_attrs(&module, &name.text, decl_attrs)?;
         let s = self.conv_scheme(ty)?;
         let mut conclusion = &s.ty;
         while let Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } = conclusion {
@@ -5039,6 +5017,29 @@ impl Checker {
     fn computation_to_arrow(ty: Ty) -> Ty {
         match ty {
             Ty::Thunk { eff, inner } => Ty::fun_eff(Ty::Unit, eff, *inner),
+            other => other,
+        }
+    }
+
+    /// An intrinsic's declared type in the runtime ABI's arrow form: every
+    /// `[E] T` computation, at any argument or result position, is the
+    /// `Unit -> [E] T` arrow it is at the Core level. A computation argument
+    /// is consumed by one call, so its declared `%aff` multiplicity (the
+    /// default for a computation) compares equal to the ABI's plain arrow.
+    #[crate::grows_stack]
+    fn intrinsic_abi_shape(ty: Ty) -> Ty {
+        match ty {
+            Ty::Thunk { eff, inner } => Ty::fun_eff(Ty::Unit, eff, Self::intrinsic_abi_shape(*inner)),
+            Ty::Fun(arg, mult, eff, res) => {
+                let was_comp = matches!(*arg, Ty::Thunk { .. });
+                let mult = if was_comp && mult == Mult::Aff { Mult::Many } else { mult };
+                Ty::Fun(
+                    Box::new(Self::intrinsic_abi_shape(*arg)),
+                    mult,
+                    eff,
+                    Box::new(Self::intrinsic_abi_shape(*res)),
+                )
+            }
             other => other,
         }
     }
@@ -6040,6 +6041,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn collect_ast_type_con_paths(ty: &ast::Type, out: &mut Vec<ast::ConPath>) {
         match ty {
             ast::Type::Con(p, _) => out.push(p.clone()),
@@ -6175,6 +6177,7 @@ impl Checker {
         }
         let mut state: HashMap<(String, String), u8> = HashMap::new();
         let mut stack: Vec<(String, String)> = Vec::new();
+        #[crate::grows_stack]
         fn dfs(
             node: &(String, String),
             adj: &HashMap<(String, String), Vec<(String, String)>>,
@@ -6236,6 +6239,7 @@ impl Checker {
         }
         let mut visited: HashSet<(String, String)> = HashSet::new();
         let mut order: Vec<(String, String)> = Vec::new();
+        #[crate::grows_stack]
         fn topo(
             node: &(String, String),
             adj: &HashMap<(String, String), Vec<(String, String)>>,
@@ -7162,42 +7166,10 @@ impl Checker {
                                     self.pending_rewrite_attrs.push((module.clone(), eq.name.text.clone(), target_opt, a.span));
                                 }
                             }
-                            "invariant" => {
-                                if let Some(mname) = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                                    let tm = ast::Term::Var(ast::VarPath {
-                                        quals: Vec::new(),
-                                        name: ast::Name::new(&eq.name.text, eq.span),
-                                    });
-                                    if !self.pending_machine_invariants.iter().any(|(mm, nn, _, _, _)| mm == &module && nn == &eq.name.text) {
-                                        self.pending_machine_invariants.push((module.clone(), eq.name.text.clone(), mname.to_string(), tm, a.span));
-                                    }
-                                }
-                            }
-                            "liveness" => {
-                                if let Some(mname) = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                                    let tm = ast::Term::Var(ast::VarPath {
-                                        quals: Vec::new(),
-                                        name: ast::Name::new(&eq.name.text, eq.span),
-                                    });
-                                    if !self.pending_machine_liveness.iter().any(|(mm, nn, _, _, _)| mm == &module && nn == &eq.name.text) {
-                                        self.pending_machine_liveness.push((module.clone(), eq.name.text.clone(), mname.to_string(), tm, a.span));
-                                    }
-                                }
-                            }
-                            "refines" => {
-                                if let Some(spec) = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                                    let tm = ast::Term::Var(ast::VarPath {
-                                        quals: Vec::new(),
-                                        name: ast::Name::new(&eq.name.text, eq.span),
-                                    });
-                                    if !self.pending_machine_refines.iter().any(|(mm, nn, _, _, _, _)| mm == &module && nn == &eq.name.text) {
-                                        self.pending_machine_refines.push((module.clone(), eq.name.text.clone(), spec.to_string(), tm, None, a.span));
-                                    }
-                                }
-                            }
                             _ => {}
                         }
                     }
+                    self.record_temporal_attrs(&module, &eq.name.text, decl_attrs)?;
                     match modifier.as_ref().map(|m| m.text.as_str()) {
                         None | Some("spec") | Some("proof") | Some("corec") | Some("corec proof")
                         | Some("stage") | Some("macro") => {}
@@ -7356,7 +7328,7 @@ impl Checker {
                         // section 7.2: `[E] T` is `Unit ->{E} T` at the
                         // Core level, zero cost). Compare through that
                         // equivalence.
-                        let plain = Self::computation_to_arrow(Self::subst_ty(&plain, &rename));
+                        let plain = Self::intrinsic_abi_shape(Self::subst_ty(&plain, &rename));
                         if plain != expected.ty {
                             return Err(Error::at(
                                 f.span,
@@ -9436,13 +9408,24 @@ impl Checker {
             self.validate_attr_site(&c.attrs, AttrSite::Ctor)?;
             let mut vars = params.to_vec();
             let mut rest = &c.ty;
+            let mut ctor_params: Vec<String> = Vec::new();
             while let ast::Type::Forall(binders, body, _) = rest {
                 for b in binders {
                     if !vars.contains(&b.name.text) {
                         vars.push(b.name.text.clone());
+                        ctor_params.push(b.name.text.clone());
                     }
                 }
                 rest = body;
+            }
+            // `forall` is optional (surface syntax v2 section 6.1): a type
+            // variable free in the constructor's signature is quantified by
+            // the constructor, in order of first occurrence.
+            for v in open_ctor_free_type_vars(rest) {
+                if !vars.contains(&v) {
+                    vars.push(v.clone());
+                    ctor_params.push(v);
+                }
             }
             let mut fields: Vec<(String, Ty, Mult, ast::Span)> = Vec::new();
             let mut cur = rest;
@@ -9495,11 +9478,12 @@ impl Checker {
                     Ty::fun_mult(t.clone(), *m, EffRow::pure(), scheme_ty)
                 };
             }
-            let type_params: Vec<String> = params
+            let mut type_params: Vec<String> = params
                 .iter()
                 .zip(param_kinds)
                 .filter_map(|(p, k)| matches!(k, ParamKind::Type | ParamKind::Data(_) | ParamKind::Con(_)).then(|| p.clone()))
                 .collect();
+            type_params.extend(ctor_params.iter().filter(|v| !fields.iter().any(|(b, ..)| b == *v)).cloned());
             let con_params = higher_kinded_parameters(params, param_kinds);
             let scheme = Scheme {
                 quantifiers: Vec::new(),
@@ -9687,6 +9671,7 @@ impl Checker {
     /// are weights), one inline hint, a function-level `#[cold]`, and a
     /// parsed `#[repr(...)]` spec. The family, the argument grammar, the
     /// placement and the duplicate rules are all enforced here.
+    #[crate::grows_stack]
     fn validate_attr_site(
         &self,
         attrs: &[crate::ast::Attribute],
@@ -10136,7 +10121,27 @@ impl Checker {
                     }
                     out.direct = true;
                 }
-                "route" | "codec" | "critical" | "reads-pii" | "rewrite" | "invariant" | "liveness" | "refines" => {
+                "invariant" | "deadlock-free" | "stable" | "liveness" | "refines" | "measure" => {
+                    // A temporal contract attaches to the ordinary typed
+                    // function that states its predicate (or, for
+                    // `#[refines]`, the refinement's view).
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(
+                            a.span,
+                            format!(
+                                "`#[{name}]` attaches to a function declaration: the predicate is an ordinary typed function (design/relational-metaprogramming-proposal.md section 14.1)"
+                            ),
+                        ));
+                    }
+                    if let Some(def) = self.meta_state.attr_defs.get(&name) {
+                        crate::meta_driver::validate_user_attr_attachment(
+                            def,
+                            crate::meta_driver::site_to_meta_target(site.label()),
+                            a,
+                        )?;
+                    }
+                }
+                "route" | "codec" | "critical" | "reads-pii" | "rewrite" => {
                     if let Some(def) = self.meta_state.attr_defs.get(&name) {
                         crate::meta_driver::validate_user_attr_attachment(
                             def,
@@ -10180,11 +10185,114 @@ impl Checker {
         Ok(out)
     }
 
+    /// The fixity table an attribute's argument text resolves against: the
+    /// declaring module's own, since a predicate written in an attribute is
+    /// read exactly as the same expression in a body. When the module's
+    /// table is not available (an isolated check), the language's standard
+    /// operator fixities stand in, as they do for `#[decreases]`.
+    fn attr_fixities(&self, module: &str) -> crate::parser::FixityTable {
+        if let Some(t) = self
+            .fold_scx
+            .as_ref()
+            .and_then(|scx| scx.fixities.get(module))
+        {
+            return t.clone();
+        }
+        let mut fix = crate::parser::FixityTable::default();
+        for (op, assoc, prec) in [
+            ("&&", ast::Assoc::Right, 2u8),
+            ("||", ast::Assoc::Right, 1),
+            ("==", ast::Assoc::None, 3),
+            ("/=", ast::Assoc::None, 3),
+            ("<", ast::Assoc::None, 3),
+            ("<=", ast::Assoc::None, 3),
+            (">", ast::Assoc::None, 3),
+            (">=", ast::Assoc::None, 3),
+            ("+", ast::Assoc::Left, 6),
+            ("-", ast::Assoc::Left, 6),
+            ("*", ast::Assoc::Left, 7),
+            ("/", ast::Assoc::Left, 7),
+            ("%", ast::Assoc::Left, 7),
+        ] {
+            let _ = fix.insert(op, assoc, prec);
+        }
+        fix
+    }
+
+    /// Record the temporal contract attributes on one function declaration.
+    /// `#[measure(g)]` is not a contract of its own: it is the ranking
+    /// function of the `#[refines]` beside it, so a `#[measure]` with no
+    /// `#[refines]` on the same function is refused rather than ignored.
+    fn record_temporal_attrs(
+        &mut self,
+        module: &str,
+        function: &str,
+        decl_attrs: &[crate::ast::Attribute],
+    ) -> Result<()> {
+        let temporal: Vec<&crate::ast::Attribute> = decl_attrs
+            .iter()
+            .filter(|a| {
+                matches!(
+                    a.name().as_str(),
+                    "invariant" | "deadlock-free" | "stable" | "liveness" | "refines" | "measure"
+                )
+            })
+            .collect();
+        if temporal.is_empty() {
+            return Ok(());
+        }
+        let fix = self.attr_fixities(module);
+        let mut records: Vec<PendingTemporalAttr> = Vec::new();
+        let mut measure: Option<(ast::Term, ast::Span)> = None;
+        for a in &temporal {
+            if a.name() == "measure" {
+                let raw = arg_text(a.args.as_deref().unwrap_or(""));
+                if raw.is_empty() {
+                    return Err(Error::at(
+                        a.span,
+                        "`#[measure(g)]` names the stuttering rank function `g` (design/relational-metaprogramming-proposal.md section 14.1)",
+                    ));
+                }
+                let term = parse_attr_term(raw, &fix, a.span, "`#[measure]` rank function")?;
+                measure = Some((term, a.span));
+                continue;
+            }
+            records.push(parse_temporal_attr(a, module, function, &fix)?);
+        }
+        let refines_idx: Vec<usize> = records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r.kind, TemporalAttrKind::Refines { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        if let Some((term, span)) = measure {
+            let Some(&idx) = refines_idx.first() else {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "`#[measure(g)]` on `{module}.{function}` has no `#[refines(A)]`: a stuttering rank measures a refinement's silent steps, so it attaches to the refinement's view function (design/relational-metaprogramming-proposal.md section 14.1)"
+                    ),
+                ));
+            };
+            records[idx].kind = TemporalAttrKind::Refines { measure: Some(term) };
+        }
+        for r in records {
+            let dup = self.pending_temporal_attrs.iter().any(|p| {
+                p.module == r.module && p.function == r.function && p.kind.same_slot(&r.kind)
+            });
+            if !dup {
+                self.pending_temporal_attrs.push(r);
+            }
+        }
+        Ok(())
+    }
+
     /// A declaration's attributes and the declaration they annotate
     /// (attribute annotations specification section 1.1). Validation is
     /// per attachment position and happens where the position's owner is
     /// collected or checked, so macro-emitted attributes revalidate
     /// under ordinary rules (section 6).
+    #[crate::grows_stack]
     fn flatten_attributes(
         &self,
         d: &crate::ast::Decl,
@@ -10991,6 +11099,7 @@ impl Checker {
         self.instance_list.push(info);
     }
 
+    #[crate::grows_stack]
     fn check_instance(&mut self, module: &str, inst: &ast::InstDecl) -> Result<()> {
         let declaration = fn_id(module, &inst_decl_name(inst));
         let saved_declaration = self.enter_declaration(&declaration.0);
@@ -10999,6 +11108,7 @@ impl Checker {
         result
     }
 
+    #[crate::grows_stack]
     fn check_instance_inner(&mut self, module: &str, inst: &ast::InstDecl, declaration: &GlobalId) -> Result<()> {
         let inst_name = inst_decl_name(inst);
         let resolved = self.resolve_instance_header(inst)?;
@@ -11162,6 +11272,7 @@ impl Checker {
             // class's own methods, which exist at the refined type (this
             // instance) and not at the container, and composing them
             // preserves the predicate by construction.
+            #[crate::grows_stack]
             fn ty_has_refinement(checker: &Checker, ty: &Ty) -> bool {
                 if checker.refine_base(ty).is_some() {
                     return true;
@@ -11174,6 +11285,7 @@ impl Checker {
                     _ => false,
                 }
             }
+            #[crate::grows_stack]
             fn term_uses_refinement_ops(checker: &Checker, t: &ast::Term) -> bool {
                 match t {
                     ast::Term::Var(p) => {
@@ -12494,6 +12606,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     pub(crate) fn type_is_uninhabited(&self, ty: &Ty, visited: &mut HashSet<String>) -> bool {
         let tz = self.uni.zonk(ty);
         match &tz {
@@ -12588,6 +12701,132 @@ impl Checker {
         Ok(())
     }
 
+    /// Candidate termination measures read off the comparisons that guard
+    /// a definition's branches: `p < e` / `e > p` suggests `e - p`, `p <= e`
+    /// suggests `e + 1 - p`, and `p > e` / `e < p` suggests `p - e`. Every
+    /// candidate is only a suggestion: `verify_decreases_attribute` proves
+    /// it (well-founded and strictly decreasing at each recursive call)
+    /// before the definition is accepted, exactly as for a written
+    /// `#[decreases(...)]`.
+    fn guard_measure_candidates(eqs: &[&ast::Equation]) -> Vec<ast::Term> {
+        fn param_names(eqs: &[&ast::Equation]) -> HashSet<String> {
+            let mut out = HashSet::new();
+            for eq in eqs {
+                for p in &eq.pats {
+                    if let ast::Pat::Var(n, _) = p {
+                        out.insert(n.text.clone());
+                    }
+                }
+            }
+            out
+        }
+        fn var_name(t: &ast::Term) -> Option<&str> {
+            match t {
+                ast::Term::Var(p) if p.quals.is_empty() => Some(p.name.text.as_str()),
+                _ => None,
+            }
+        }
+        fn sub(lhs: &ast::Term, rhs: &ast::Term, span: ast::Span) -> ast::Term {
+            ast::Term::Infix(vec![lhs.clone(), rhs.clone()], vec![ast::Name::new("-", span)], span)
+        }
+        fn add_one(t: &ast::Term, span: ast::Span) -> ast::Term {
+            ast::Term::Infix(
+                vec![t.clone(), ast::Term::Int("1".into(), span)],
+                vec![ast::Name::new("+", span)],
+                span,
+            )
+        }
+        #[crate::grows_stack]
+        fn visit(t: &ast::Term, params: &HashSet<String>, out: &mut Vec<ast::Term>) {
+            let mut cmp = |a: &ast::Term, op: &str, b: &ast::Term, span: ast::Span| {
+                let (lo, hi, inclusive) = match op {
+                    "<" | "lt" => (a, b, false),
+                    "<=" | "le" => (a, b, true),
+                    ">" | "gt" => (b, a, false),
+                    ">=" | "ge" => (b, a, true),
+                    _ => return,
+                };
+                // `lo < hi`: an ascending `lo` is bounded by `hi`, and a
+                // descending `hi` is bounded below by `lo`.
+                if var_name(lo).is_some_and(|n| params.contains(n)) {
+                    let bound = if inclusive { add_one(hi, span) } else { hi.clone() };
+                    out.push(sub(&bound, lo, span));
+                }
+                if var_name(hi).is_some_and(|n| params.contains(n)) {
+                    out.push(sub(hi, lo, span));
+                }
+            };
+            match t {
+                ast::Term::Infix(terms, ops, span) if terms.len() == 2 && ops.len() == 1 => {
+                    cmp(&terms[0], ops[0].text.as_str(), &terms[1], *span);
+                }
+                ast::Term::App(head, args, span) if args.len() == 2 => {
+                    if let ast::Term::Var(p) = head.as_ref() {
+                        // A resolved operator (`(<) a b`) or a machine
+                        // comparison (`lt-u64 a b`, `ge-i64 a b`, ...).
+                        let f = p.name.text.as_str();
+                        let op = f.split_once('-').map_or(f, |(op, _)| op);
+                        cmp(&args[0], op, &args[1], *span);
+                    }
+                }
+                _ => {}
+            }
+            match t {
+                ast::Term::If { cond, then, els, .. } => {
+                    visit(cond, params, out);
+                    visit(then, params, out);
+                    visit(els, params, out);
+                }
+                ast::Term::Case(scrut, alts, _) => {
+                    visit(scrut, params, out);
+                    for alt in alts {
+                        if let ast::Alt::Arm(arm) = alt {
+                            if let Some(g) = &arm.guard {
+                                visit(g, params, out);
+                            }
+                            visit(&arm.body, params, out);
+                        }
+                    }
+                }
+                ast::Term::Let(decls, body, _) | ast::Term::Letrec(decls, body, _) => {
+                    for d in decls {
+                        match d {
+                            ast::LocalDecl::Eq { body, .. }
+                            | ast::LocalDecl::Bind { body, .. }
+                            | ast::LocalDecl::Lazy { body, .. } => visit(body, params, out),
+                            ast::LocalDecl::Sig { .. } => {}
+                        }
+                    }
+                    visit(body, params, out);
+                }
+                ast::Term::Infix(terms, _, _) | ast::Term::Tuple(terms, _) => {
+                    for x in terms {
+                        visit(x, params, out);
+                    }
+                }
+                ast::Term::App(head, args, _) => {
+                    visit(head, params, out);
+                    for x in args {
+                        visit(x, params, out);
+                    }
+                }
+                ast::Term::Ann(inner, _, _) | ast::Term::Neg(inner, _) => visit(inner, params, out),
+                _ => {}
+            }
+        }
+        let params = param_names(eqs);
+        let mut out = Vec::new();
+        for eq in eqs {
+            if let Some(g) = &eq.guard {
+                visit(g, &params, &mut out);
+            }
+            visit(&eq.body, &params, &mut out);
+        }
+        let mut seen = HashSet::new();
+        out.retain(|t| seen.insert(format!("{t:?}")));
+        out
+    }
+
     /// Genuine verification of `#[decreases(e1, ..., ek)]`:
     /// parses path hypotheses (from `if`, `case`, `guard`, `let`, `Nat >= 0`),
     /// checks measure well-foundedness (`>= 0` or structural ADT), and proves
@@ -12605,6 +12844,7 @@ impl Checker {
         use crate::omega::omega_entails;
         use crate::types::IdxCmp;
 
+        #[crate::grows_stack]
         fn term_to_iterm(t: &ast::Term) -> Option<ITerm> {
             match t {
                 ast::Term::Var(p) if p.quals.is_empty() => Some(ITerm::Var(p.name.text.clone().into())),
@@ -12700,6 +12940,7 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
         fn term_to_pterm(t: &ast::Term) -> Option<PTerm> {
             match t {
                 ast::Term::Infix(terms, ops, _) if terms.len() == 2 && ops.len() == 1 => {
@@ -12806,6 +13047,7 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
         fn push_pterm_hyps(p: &PTerm, hyps: &mut Vec<PTerm>) {
             match p {
                 PTerm::And(a, b) => {
@@ -12891,18 +13133,21 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
         fn iterm_mentions(t: &ITerm, name: &str) -> bool {
             let mut fvs = Vec::new();
             t.free_vars(&mut fvs);
             fvs.iter().any(|v| v == name)
         }
 
+        #[crate::grows_stack]
         fn pterm_mentions(p: &PTerm, name: &str) -> bool {
             let mut fvs = Vec::new();
             p.free_vars(&mut fvs);
             fvs.iter().any(|v| v == name)
         }
 
+        #[crate::grows_stack]
         fn collect_pat_bound_vars(pat: &ast::Pat, out: &mut Vec<String>) {
             match pat {
                 ast::Pat::Var(n, _) => out.push(n.text.clone()),
@@ -12953,6 +13198,7 @@ impl Checker {
         }
 
         impl DecEnv {
+            #[crate::grows_stack]
             fn mentions(&self, name: &str) -> bool {
                 self.measure_struct_vars
                     .iter()
@@ -13112,6 +13358,7 @@ impl Checker {
         }
 
         #[allow(clippy::too_many_arguments)]
+        #[crate::grows_stack]
         fn walk_local_decls_decreases(
             checker: &Checker,
             module: &str,
@@ -13124,6 +13371,24 @@ impl Checker {
             shadow_seq: &mut usize,
             dec_span: ast::Span,
         ) -> Result<()> {
+            fn call_head_and_args<'a>(t: &'a ast::Term) -> Option<(String, Vec<&'a ast::Term>)> {
+                #[crate::grows_stack]
+                fn unwrap_value(t: &ast::Term) -> &ast::Term {
+                    match t {
+                        ast::Term::Ann(inner, _, _) | ast::Term::Proj(inner, _, _) => unwrap_value(inner),
+                        other => other,
+                    }
+                }
+                let ast::Term::App(f, args, _) = unwrap_value(t) else { return None };
+                let ast::Term::Var(p) = unwrap_value(f) else { return None };
+                let mut name = p.name.text.clone();
+                if !p.quals.is_empty() {
+                    let mut parts: Vec<&str> = p.quals.iter().map(|q| q.text.as_str()).collect();
+                    parts.push(p.name.text.as_str());
+                    name = parts.join("/");
+                }
+                Some((name, args.iter().collect()))
+            }
             for l in decls {
                 match l {
                     ast::LocalDecl::Bind { pat, body: rhs, .. } => {
@@ -13166,6 +13431,27 @@ impl Checker {
                                     Box::new(ITerm::Var(vn.text.clone().into())),
                                     Box::new(it),
                                 ));
+                            }
+                            // A call's declared result refinement is a fact
+                            // about the bound value: the callee already
+                            // checked it, so a measure may rely on the
+                            // callee's postcondition.
+                            if let Some((head, call_args)) = call_head_and_args(rhs) {
+                                let mut its = Vec::new();
+                                let mut ok = true;
+                                for a in &call_args {
+                                    match term_to_iterm(a) {
+                                        Some(t) => its.push(t),
+                                        None => { ok = false; break; }
+                                    }
+                                }
+                                if ok {
+                                    if let Some(pred) =
+                                        checker.call_result_refinement(&head, &its, &vn.text)
+                                    {
+                                        env.hyps.push(pred);
+                                    }
+                                }
                             }
                             if let Some(parent) = rhs_vp {
                                 let anc = env.subterms.get(&parent).cloned().unwrap_or(parent);
@@ -13226,6 +13512,7 @@ impl Checker {
         }
 
         #[allow(clippy::too_many_arguments)]
+        #[crate::grows_stack]
         fn walk_decreases(
             checker: &Checker,
             module: &str,
@@ -13530,10 +13817,22 @@ impl Checker {
                         ast::Term::Var(p) if p.quals.is_empty() => Some(p.name.text.as_str()),
                         _ => None,
                     };
+                    // `case c of True -> .. ; False -> ..` on a comparison
+                    // carries `c` (or its negation) into the arm, as `if` does.
+                    let scrut_prop = term_to_pterm(scrut);
                     for a in alts {
                         if let ast::Alt::Arm(arm) = a {
                             let mut alt_env = env.clone();
                             record_pat_constraints(&arm.pat, scrut_name, &mut alt_env, shadow_seq, true);
+                            if let (Some(p), ast::Pat::Con(c, args, _)) = (&scrut_prop, &arm.pat) {
+                                if args.is_empty() {
+                                    match c.parts().last().copied() {
+                                        Some("True") => push_pterm_hyps(p, &mut alt_env.hyps),
+                                        Some("False") => push_pterm_hyps(&PTerm::Not(Box::new(p.clone())), &mut alt_env.hyps),
+                                        _ => {}
+                                    }
+                                }
+                            }
                             if let Some(g) = &arm.guard {
                                 walk_decreases(
                                     checker, module, self_name, group, param_names,
@@ -14405,6 +14704,7 @@ impl Checker {
     /// The guard check's construction layer: a `corec` body must build its
     /// codata type at every step, so each recursion level produces its
     /// observations before the next call (design section 3).
+    #[crate::grows_stack]
     fn construction_layer(&self, t: &ast::Term) -> Result<()> {
         match t {
             ast::Term::Record { con: Some(path), .. } if self.is_codata_path(path) => Ok(()),
@@ -14432,6 +14732,7 @@ impl Checker {
     /// The syntactic guard walk (design section 3): recursive calls are
     /// allowed only inside `delay` thunks that flow to a `Later`-typed
     /// observation.
+    #[crate::grows_stack]
     fn walk_guard(
         &self,
         t: &ast::Term,
@@ -14728,6 +15029,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn walk_handler(
         &self,
         h: &ast::HandlerExpr,
@@ -14803,6 +15105,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn bisim_construction_layer(&self, t: &ast::Term) -> Result<()> {
         match t {
             ast::Term::Record { con: Some(path), .. } if path.parts() == ["Bisim"] => Ok(()),
@@ -14869,6 +15172,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn walk_bisim_guard(
         &self,
         t: &ast::Term,
@@ -15178,6 +15482,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn check_equations(
         &mut self,
         name: &str,
@@ -15236,6 +15541,7 @@ impl Checker {
         result
     }
 
+    #[crate::grows_stack]
     fn check_equations_inner(
         &mut self,
         name: &str,
@@ -15975,7 +16281,18 @@ impl Checker {
                                 let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[]);
                                 let display = format!("{module}.{name}");
                                 let fallback_ok = structural_proof_for(eqs, &doms_safety, &facts, eqs[0].span).is_some()
-                                    || sct_termination_proof_for(eqs, &doms_safety, &facts, &display).is_ok();
+                                    || sct_termination_proof_for(eqs, &doms_safety, &facts, &display).is_ok()
+                                    || Self::guard_measure_candidates(eqs).iter().any(|m| {
+                                        self.verify_decreases_attribute(
+                                            &module,
+                                            name,
+                                            eqs,
+                                            &doms_safety,
+                                            std::slice::from_ref(m),
+                                            eqs[0].span,
+                                        )
+                                        .is_ok()
+                                    });
                                 if !fallback_ok {
                                     return Err(Error::at(
                                         eqs[0].span,
@@ -16222,6 +16539,7 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
         fn ty_returns_nat(checker: &Checker, ty: &Ty) -> bool {
             match checker.uni.zonk(ty) {
                 Ty::Nat => true,
@@ -16384,6 +16702,7 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
         fn extract_nat_guards(
             checker: &Checker,
             cond: &ECore,
@@ -16449,6 +16768,7 @@ impl Checker {
             (pos_then, pos_else)
         }
 
+        #[crate::grows_stack]
         fn term_origins(
             checker: &Checker,
             e: &ECore,
@@ -16545,6 +16865,7 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
         fn arg_matches_field(
             checker: &Checker,
             arg: &ECore,
@@ -16579,6 +16900,7 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
         fn ctor_reconstruction_origins(
             checker: &Checker,
             gid: &GlobalId,
@@ -16665,6 +16987,7 @@ impl Checker {
         }
 
         #[allow(clippy::too_many_arguments)]
+        #[crate::grows_stack]
         fn walk(
             checker: &Checker,
             e: &ECore,
@@ -16999,6 +17322,7 @@ impl Checker {
     /// arguments, hoist lambdas and emit the code generation unit plus its
     /// hoisted lambdas. Logical definitions are checked and erased: they
     /// produce no code (core specification section 3).
+    #[crate::grows_stack]
     fn finish_fn(
         &mut self,
         id: GlobalId,
@@ -17323,6 +17647,7 @@ impl Checker {
     /// (`Effect.Throw.catch`, `ensure`, etc.) whose concrete type arguments
     /// resolve the effect label's type argument, cloning a specialized unit
     /// with the concrete effect label hash baked in.
+    #[crate::grows_stack]
     fn specialize_ev_poly_ecore(&mut self, e: &mut ECore) -> Result<()> {
         match e {
             ECore::Global(g, tys) if self.ev_poly_defs.contains_key(g) => {
@@ -19386,6 +19711,7 @@ impl Checker {
     /// The predicate's truth at a sample value (the preservation check's
     /// and the refinement sampler's decision procedure over values):
     /// `None` where the machinery cannot decide it.
+    #[crate::grows_stack]
     fn pred_value(&self, pred: &PTerm, binder: &str, v: &Value) -> Option<bool> {
         match pred {
             PTerm::Lit(value) => Some(*value),
@@ -19528,6 +19854,7 @@ impl Checker {
     /// (`length` over a list spine or byte buffer, `toNat` over a
     /// machine word) that comparison atoms admit (anything else is not
     /// decided at a sample).
+    #[crate::grows_stack]
     fn itern_value(&self, it: &ITerm, binder: &str, v: &Value) -> Option<i128> {
         match it {
             ITerm::Var(n) if n == binder => value_num(v),
@@ -19572,6 +19899,7 @@ impl Checker {
     /// from their declared index-term heads to the instance's method
     /// units and sub-dictionary values. `None` when a dictionary does
     /// not resolve: the honest boundary.
+    #[crate::grows_stack]
     fn law_collect_methods(
         &self,
         ob: &LawObligation,
@@ -19694,6 +20022,7 @@ impl Checker {
     /// (primitive operations and inline target IR specification section
     /// 5): index values reduce through the staging evaluator over the
     /// instance's real method code.
+    #[crate::grows_stack]
     fn eval_law_index_value(
         &mut self, cx: &mut StageCx, value: &ITerm, carrier: &Ty,
         frame: &LawFrame,
@@ -19708,6 +20037,7 @@ impl Checker {
         self.eval_law_idx(cx, value, frame, methods)
     }
 
+    #[crate::grows_stack]
     fn eval_law_idx(
         &mut self,
         cx: &mut StageCx,
@@ -19816,6 +20146,7 @@ impl Checker {
 
     // Law observations are hashed into interfaces. Render nominal types by
     // defining identity, using the same application syntax as the Cinch writer.
+    #[crate::grows_stack]
     fn law_domain_text(&self, ty: &Ty) -> String {
         let (mut head, args) = match ty {
             Ty::Adt(name, args) if name != "refined" => {
@@ -19854,6 +20185,7 @@ impl Checker {
     /// sample fields, and an unknown carrier at two default words. A
     /// type the machinery cannot sample yields no samples: the honest
     /// boundary.
+    #[crate::grows_stack]
     fn law_samples(&self, ty: &Ty, depth: u8) -> Vec<Value> {
         match ty {
             Ty::Prim(s) => scalar_samples(s),
@@ -20167,6 +20499,7 @@ impl Checker {
         migrate_symbol: Option<String>,
         rollback_symbol: Option<String>,
     ) {
+        #[crate::grows_stack]
         fn short_ty(t: &Ty) -> String {
             match t {
                 Ty::Adt(id, args) => {
@@ -20339,10 +20672,12 @@ impl Checker {
         Ok(vec![format!("{}.{}", v.module, v.name)])
     }
 
+    #[crate::grows_stack]
     fn finish(self, entry_modules: &[String], prelude_name: &str) -> Result<Program> {
         self.finish_source(entry_modules, prelude_name)?.into_program().map_err(Error::plain)
     }
 
+    #[crate::grows_stack]
     fn finish_source(mut self, entry_modules: &[String], prelude_name: &str)
         -> Result<crate::source_carriers::SourceProgramParts> {
         self.check_native_no_byte_debts()?;
@@ -20498,6 +20833,7 @@ impl Checker {
         let mut rewrites = self.rewrites;
         rewrites.extend(self.pending_law_rewrites);
         program.rewrites = rewrites;
+        #[crate::grows_stack]
         fn collect_scheme_effects(ty: &Ty, out: &mut std::collections::BTreeSet<String>) {
             match ty {
                 Ty::Forall(sc) => collect_scheme_effects(&sc.ty, out),
@@ -21825,6 +22161,7 @@ impl Checker {
     /// role asserts of the memory it points at (`None` asserts nothing,
     /// as for `RawPtr`, opaque handles and types without a recorded
     /// layout). The facts feed the LLVM contract surface's `align`,
+    #[crate::grows_stack]
     fn pointee_layout(&self, pointee: &Ty) -> Option<(u64, u64)> {
         match pointee {
             Ty::Prim(s) => Some((s.align_for(self.usize_bits), s.size_for(self.usize_bits))),
@@ -21883,6 +22220,7 @@ impl Checker {
 
     /// One parameter or result's C ABI class and binding contract
     /// (foreign function interface specification sections 2-3).
+    #[crate::grows_stack]
     fn abi_param(&self, ty: &Ty) -> std::result::Result<crate::core::AbiParam, Error> {
         use crate::core::{AbiClass, AbiParam, FieldAccess};
         let mut p = AbiParam {
@@ -22291,6 +22629,7 @@ impl AttrSite {
         }
     }
     /// The named placement rejection of section 1.1.
+    #[crate::grows_stack]
     fn placement_error(self, family: &str) -> String {
         match family {
             "weight" | "likely" | "unlikely" => match self {
@@ -22534,6 +22873,7 @@ fn arg_text(args: &str) -> &str {
 }
 
 /// Parse `#[decreases(e1, e2, ...)]` comma-separated measure expressions.
+#[crate::grows_stack]
 fn parse_decreases_args(a: &crate::ast::Attribute) -> Result<Vec<ast::Term>> {
     let raw = arg_text(a.args.as_deref().unwrap_or(""));
     if raw.is_empty() {
@@ -22600,15 +22940,335 @@ fn parse_decreases_args(a: &crate::ast::Attribute) -> Result<Vec<ast::Term>> {
     Ok(terms)
 }
 
+/// Render a temporal formula's term back to source form, for the manifest
+/// row and the diagnostic text: `\s -> s.live-count == 3` reads as written,
+/// and an operator application reads infix rather than as `App`.
+#[crate::grows_stack]
+fn render_formula_term(t: &ast::Term) -> String {
+    fn arg(t: &ast::Term) -> String {
+        match t {
+            ast::Term::Var(_)
+            | ast::Term::Con(_)
+            | ast::Term::Int(..)
+            | ast::Term::Str(..)
+            | ast::Term::Unit(_)
+            | ast::Term::Proj(..) => render_formula_term(t),
+            // A prefix application binds tighter than the operators.
+            ast::Term::App(f, _, _)
+                if matches!(&**f, ast::Term::Var(p)
+                    if p.quals.is_empty()
+                        && !matches!(
+                            p.name.text.as_str(),
+                            "<" | "<=" | ">" | ">=" | "==" | "=" | "/=" | "!=" | "+" | "-" | "*"
+                        )) =>
+            {
+                render_formula_term(t)
+            }
+            other => format!("({})", render_formula_term(other)),
+        }
+    }
+    match t {
+        ast::Term::Var(p) => {
+            if p.quals.is_empty() {
+                p.name.text.clone()
+            } else {
+                let mut s = p.quals.iter().map(|q| q.text.clone()).collect::<Vec<_>>().join(".");
+                s.push('.');
+                s.push_str(&p.name.text);
+                s
+            }
+        }
+        ast::Term::Con(p) => p.parts().join("."),
+        ast::Term::Int(v, _) => v.clone(),
+        ast::Term::Str(v, _) => format!("{v:?}"),
+        ast::Term::Unit(_) => "()".to_string(),
+        ast::Term::Neg(e, _) => format!("-{}", arg(e)),
+        ast::Term::Ann(e, _, _) => render_formula_term(e),
+        ast::Term::Proj(base, field, _) => format!("{}.{}", arg(base), field.text),
+        ast::Term::Lam(params, body, _) => {
+            let ps: Vec<String> = params
+                .iter()
+                .map(|p| match p {
+                    ast::Pat::Var(n, _) => n.text.clone(),
+                    ast::Pat::Wild(_) => "_".to_string(),
+                    _ => "_".to_string(),
+                })
+                .collect();
+            format!("\\{} -> {}", ps.join(" "), render_formula_term(body))
+        }
+        ast::Term::If { cond, then, els, .. } => {
+            if matches!(&**els, ast::Term::Con(c) if c.parts() == ["False"]) {
+                format!("{} && {}", render_formula_term(cond), render_formula_term(then))
+            } else if matches!(&**then, ast::Term::Con(c) if c.parts() == ["True"]) {
+                format!("{} || {}", render_formula_term(cond), render_formula_term(els))
+            } else {
+                format!(
+                    "if {} then {} else {}",
+                    render_formula_term(cond),
+                    render_formula_term(then),
+                    render_formula_term(els)
+                )
+            }
+        }
+        ast::Term::Tuple(items, _) => {
+            let parts: Vec<String> = items.iter().map(render_formula_term).collect();
+            format!("({})", parts.join(", "))
+        }
+        ast::Term::Case(scrut, _, _) => {
+            format!("case {} of {{ ... }}", render_formula_term(scrut))
+        }
+        ast::Term::App(f, args, _) => {
+            if let ast::Term::Var(p) = &**f {
+                if p.quals.is_empty()
+                    && matches!(
+                        p.name.text.as_str(),
+                        "<" | "<=" | ">" | ">=" | "==" | "=" | "/=" | "!=" | "+" | "-" | "*"
+                    )
+                    && args.len() == 2
+                {
+                    return format!(
+                        "{} {} {}",
+                        arg(&args[0]),
+                        p.name.text,
+                        arg(&args[1])
+                    );
+                }
+            }
+            let mut s = render_formula_term(f);
+            for a in args {
+                s.push(' ');
+                s.push_str(&arg(a));
+            }
+            s
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+/// One comma-separated component of a temporal attribute's argument list,
+/// with the offset of its first character in the raw argument text.
+fn split_attr_args(raw: &str) -> Vec<(usize, String)> {
+    let mut parts: Vec<(usize, String)> = Vec::new();
+    let mut cur = String::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (off, c) in raw.char_indices() {
+        if in_str {
+            cur.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_str = true;
+                cur.push(c);
+            }
+            '(' | '[' | '{' => {
+                depth += 1;
+                cur.push(c);
+            }
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                cur.push(c);
+            }
+            ',' if depth == 0 => {
+                parts.push((start, cur.trim().to_string()));
+                cur = String::new();
+                start = off + c.len_utf8();
+            }
+            _ => cur.push(c),
+        }
+    }
+    parts.push((start, cur.trim().to_string()));
+    parts
+}
+
+/// Parse one attribute argument's expression text into a term, with the
+/// enclosing module's fixities so an operator written in a predicate
+/// (`s.in-flight > 0`, `a && b`) resolves exactly as it does in a body.
+fn parse_attr_term(raw: &str, fix: &crate::parser::FixityTable, span: ast::Span, what: &str) -> Result<ast::Term> {
+    let tokens = crate::lexer::lex(raw)
+        .map_err(|e| Error::at(span, format!("invalid {what}: {}", e.message)))?;
+    crate::parser::parse_term_tokens(&tokens, fix)
+        .map_err(|e| Error::at(span, format!("invalid {what}: {}", e.message)))
+}
+
+/// The machine target named by a temporal attribute's first argument: a bare
+/// or dotted name, never an expression.
+fn attr_machine_target(raw: &str, span: ast::Span, attr: &str) -> Result<String> {
+    let t = raw.trim();
+    let ok = !t.is_empty()
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'' || c == '.' || c == '/');
+    if !ok {
+        return Err(Error::at(
+            span,
+            format!("`#[{attr}(...)]` names the machine it contracts first, then its clauses; `{t}` is not a machine name"),
+        ));
+    }
+    Ok(t.to_string())
+}
+
+/// Parse the name list of a `fair = [a, b]` clause.
+fn attr_action_names(raw: &str, span: ast::Span, attr: &str) -> Result<Vec<ast::Name>> {
+    let t = raw.trim();
+    let inner = t
+        .strip_prefix('[')
+        .and_then(|r| r.strip_suffix(']'))
+        .ok_or_else(|| {
+            Error::at(
+                span,
+                format!("`#[{attr}(...)]`'s fairness clauses list actions: write `fair = [a, b]`"),
+            )
+        })?;
+    let mut out = Vec::new();
+    for piece in inner.split(',') {
+        let name = piece.trim();
+        if name.is_empty() {
+            return Err(Error::at(span, format!("`#[{attr}(...)]`'s fairness list has an empty action name")));
+        }
+        out.push(ast::Name::new(name, span));
+    }
+    Ok(out)
+}
+
+/// Parse `#[invariant(M)]`, `#[deadlock-free(M)]`, `#[liveness(M, ...)]`, and
+/// `#[refines(A)]` / `#[measure(g)]` arguments into their pending records.
+///
+/// Every clause the checker does not understand is refused by name: a
+/// misspelled `asssume = ...` must not silently verify a weaker contract.
+fn parse_temporal_attr(
+    a: &crate::ast::Attribute,
+    module: &str,
+    function: &str,
+    fix: &crate::parser::FixityTable,
+) -> Result<PendingTemporalAttr> {
+    let attr = a.name();
+    let raw = arg_text(a.args.as_deref().unwrap_or(""));
+    let parts = split_attr_args(raw);
+    let Some((_, head)) = parts.first() else {
+        return Err(Error::at(a.span, format!("`#[{attr}]` requires the machine it contracts")));
+    };
+    let target = attr_machine_target(head, a.span, &attr)?;
+    let mut to: Option<ast::Term> = None;
+    let mut assume: Option<ast::Term> = None;
+    let mut measure: Option<ast::Term> = None;
+    let mut fair: Vec<ast::Name> = Vec::new();
+    let mut strong_fair: Vec<ast::Name> = Vec::new();
+    let mut fair_each: Vec<ast::Name> = Vec::new();
+    let mut strong_fair_each: Vec<ast::Name> = Vec::new();
+    for (off, clause) in parts.iter().skip(1) {
+        if clause.is_empty() {
+            return Err(Error::at(a.span, format!("`#[{attr}(...)]` has an empty argument")));
+        }
+        let Some((key, value)) = clause.split_once('=') else {
+            return Err(Error::at(
+                a.span,
+                format!(
+                    "`#[{attr}(...)]` argument `{clause}` is not a clause: write `<name> = <value>` (understood clauses are `to`, `assume`, `fair`, `strong_fair`, `fair_each`, `strong_fair_each`)"
+                ),
+            ));
+        };
+        let key = key.trim();
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(Error::at(a.span, format!("`#[{attr}(...)]`'s `{key}` clause has no value")));
+        }
+        let what = format!("`#[{attr}]` `{key}` clause");
+        let unsupported = |key: &str| -> Error {
+            Error::at(
+                a.span,
+                format!(
+                    "`#[{attr}(...)]` does not understand the clause `{key}` (understood clauses are `to`, `assume`, `fair`, `strong_fair`, `fair_each`, `strong_fair_each`)"
+                ),
+            )
+        };
+        match key {
+            "to" => {
+                if attr != "liveness" {
+                    return Err(unsupported(key));
+                }
+                if to.replace(parse_attr_term(value, fix, a.span, &what)?).is_some() {
+                    return Err(Error::at(a.span, format!("`#[{attr}(...)]` states `to` twice")));
+                }
+            }
+            "assume" => {
+                if attr != "liveness" {
+                    return Err(unsupported(key));
+                }
+                if assume.replace(parse_attr_term(value, fix, a.span, &what)?).is_some() {
+                    return Err(Error::at(a.span, format!("`#[{attr}(...)]` states `assume` twice")));
+                }
+            }
+            "fair" | "strong_fair" | "fair_each" | "strong_fair_each" => {
+                if attr != "liveness" {
+                    return Err(unsupported(key));
+                }
+                let names = attr_action_names(value, a.span, &attr)?;
+                let slot = match key {
+                    "fair" => &mut fair,
+                    "strong_fair" => &mut strong_fair,
+                    "fair_each" => &mut fair_each,
+                    _ => &mut strong_fair_each,
+                };
+                if !slot.is_empty() {
+                    return Err(Error::at(a.span, format!("`#[{attr}(...)]` states `{key}` twice")));
+                }
+                *slot = names;
+            }
+            _ => {
+                let _ = off;
+                return Err(unsupported(key));
+            }
+        }
+    }
+    let kind = match attr.as_str() {
+        "invariant" => TemporalAttrKind::Invariant,
+        "deadlock-free" => TemporalAttrKind::DeadlockFree,
+        "stable" => TemporalAttrKind::Stable,
+        "liveness" => TemporalAttrKind::Liveness {
+            to,
+            assume,
+            fair,
+            strong_fair,
+            fair_each,
+            strong_fair_each,
+        },
+        "refines" => TemporalAttrKind::Refines { measure: None },
+        other => {
+            return Err(Error::at(
+                a.span,
+                format!("`#[{other}]` is not a temporal contract attribute"),
+            ))
+        }
+    };
+    Ok(PendingTemporalAttr {
+        module: module.to_string(),
+        function: function.to_string(),
+        target,
+        kind,
+        span: a.span,
+    })
+}
+
 fn parse_static_align(raw: &str, span: ast::Span) -> Result<u32> {
     let trimmed = raw.trim();
-    let n = trimmed.parse::<u32>().ok().filter(|&n| n > 0 && n.is_power_of_two());
+    let n = trimmed.parse::<u32>().ok().filter(|n| *n > 0 && n.is_power_of_two());
     n.ok_or_else(|| Error::at(span, "static alignment must be a positive power of two"))
 }
 
 /// The weight a weight-family attribute assigns (attribute annotations
 /// specification sections 2 and 3: the wrappers are exactly the manual
 /// weights 2000, 1 and 0).
+#[crate::grows_stack]
 fn weight_value(a: &crate::ast::Attribute) -> Result<u32> {
     let name = a.name();
     let raw = arg_text(a.args.as_deref().unwrap_or(""));
@@ -22961,6 +23621,7 @@ impl SafetySet {
 
     /// Validate one safety assertion's arguments and record it (attribute
     /// annotations specification section 10).
+    #[crate::grows_stack]
     fn fill_from(&mut self, a: &crate::ast::Attribute) -> Result<()> {
         let span = a.span;
         match a.name().as_str() {
@@ -23445,6 +24106,7 @@ fn specialize_arg(a: &crate::ast::Attribute) -> Result<u8> {
 }
 
 /// A no-argument assertion: reject any argument.
+#[crate::grows_stack]
 fn no_arg(a: &crate::ast::Attribute) -> Result<()> {
     if !arg_text(a.args.as_deref().unwrap_or("")).is_empty() {
         return Err(Error::at(
@@ -23600,7 +24262,7 @@ pub(crate) struct AllocRec {
 }
 
 /// Structured per-path allocation expression for `#[alloc("bounded(n)")]`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub(crate) enum AllocExpr {
     Zero,
     /// One local heap allocation site.
@@ -23622,7 +24284,7 @@ pub(crate) enum AllocExpr {
 }
 
 /// Structured branch-wise credit-accounting tree for `#[fip]` (fully in-place).
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub(crate) enum FipNode {
     Zero,
     /// A heap constructor/record/tuple allocation of `arity >= 1` fields
@@ -23645,7 +24307,7 @@ pub(crate) enum FipNode {
 }
 
 /// One branch of a `#[fip]` check.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub(crate) struct FipBranch {
     pub earned_credits: Vec<usize>,
     pub aliased_scrutinee: Option<String>,
@@ -23711,6 +24373,7 @@ pub(crate) struct ForeignMarks {
 }
 
 /// Is this pattern refutable (a check that can fail)?
+#[crate::grows_stack]
 fn pat_refutable(p: &ast::Pat) -> bool {
     match p {
         ast::Pat::Var(..) | ast::Pat::Wild(_) | ast::Pat::Tuple(..) => false,
@@ -23721,6 +24384,7 @@ fn pat_refutable(p: &ast::Pat) -> bool {
 
 /// The variable a pattern binds directly (its `x` in `x@p` or its bare
 /// variable), if any.
+#[crate::grows_stack]
 fn pat_direct(p: &ast::Pat) -> Option<&ast::Name> {
     match p {
         ast::Pat::Var(n, _) => Some(n),
@@ -23794,6 +24458,7 @@ impl<'a> FactWalk<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn bind(&mut self, name: &str) {
         self.frames.push(vec![(name.to_string(), None)]);
     }
@@ -24005,6 +24670,7 @@ impl<'a> FactWalk<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn extract_ast_pos_guards(&self, cond: &ast::Term) -> (Vec<String>, Vec<String>) {
         let c = Self::unwrap_ast_value(cond);
         if let ast::Term::App(f, args, _) = c {
@@ -24159,6 +24825,7 @@ impl<'a> FactWalk<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn walk_term(&mut self, t: &ast::Term) {
         self.note_span(t.span());
         match t {
@@ -24579,6 +25246,7 @@ impl<'a> FactWalk<'a> {
     }
 
     /// A subterm in non-tail position.
+    #[crate::grows_stack]
     fn walk_child(&mut self, t: &ast::Term) {
         let saved = self.tail;
         self.tail = false;
@@ -24586,6 +25254,7 @@ impl<'a> FactWalk<'a> {
         self.tail = saved;
     }
 
+    #[crate::grows_stack]
     fn walk_decls(&mut self, decls: &[ast::LocalDecl], recursive: bool) {
         // A `let` group is sequential: later bindings see earlier ones.
         // A `letrec` group binds every name first, so a body's own name
@@ -24657,6 +25326,7 @@ impl<'a> FactWalk<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn walk_decl_tree(&mut self, d: &ast::Decl) {
         match d {
             ast::Decl::Attributed { inner, .. } => self.walk_decl_tree(inner),
@@ -24671,6 +25341,7 @@ impl<'a> FactWalk<'a> {
     }
 }
 
+#[crate::grows_stack]
 fn collect_pat_names_strict(p: &ast::Pat, under_ctor: bool, out: &mut Vec<(String, bool)>) {
     match p {
         ast::Pat::Var(n, _) => out.push((n.text.clone(), under_ctor)),
@@ -24703,6 +25374,7 @@ fn collect_pat_names_strict(p: &ast::Pat, under_ctor: bool, out: &mut Vec<(Strin
     }
 }
 
+#[crate::grows_stack]
 fn pat_is_zero_int(p: &ast::Pat) -> bool {
     match p {
         ast::Pat::Int(v, _) => v.parse::<i128>().ok() == Some(0),
@@ -24947,6 +25619,7 @@ impl<'a> AllocWalk<'a> {
         self.scopes.push(names);
     }
 
+    #[crate::grows_stack]
     fn walk_decls(&mut self, decls: &[ast::LocalDecl], recursive: bool) -> Vec<AllocExpr> {
         let mut out = Vec::new();
         if recursive {
@@ -25012,6 +25685,7 @@ impl<'a> AllocWalk<'a> {
         out
     }
 
+    #[crate::grows_stack]
     fn walk_term(&mut self, t: &ast::Term) -> AllocExpr {
         match t {
             ast::Term::Var(p) => {
@@ -25408,6 +26082,7 @@ fn build_alloc_expr(
 }
 
 /// Whether `name` appears free in `t` (respecting shadowing by local binders).
+#[crate::grows_stack]
 fn term_uses_var(t: &ast::Term, name: &str) -> bool {
     match t {
         ast::Term::Var(p) => p.quals.is_empty() && p.name.text == name,
@@ -25643,6 +26318,7 @@ fn term_uses_var(t: &ast::Term, name: &str) -> bool {
 
 /// Collect reuse credits (field counts >= 1) earned by destructuring `pat`
 /// when its root cell is uniquely owned (not aliased in `body`).
+#[crate::grows_stack]
 fn collect_pat_credits(
     pat: &ast::Pat,
     body: &ast::Term,
@@ -25705,6 +26381,7 @@ fn collect_pat_credits(
 
 /// Collect all variable names referenced inside `t` (over-approximation safe
 /// for detecting whether a variable was already used/aliased earlier on a path).
+#[crate::grows_stack]
 fn collect_var_uses(t: &ast::Term, out: &mut HashSet<String>) {
     match t {
         ast::Term::Var(p) if p.quals.is_empty() => {
@@ -25866,6 +26543,7 @@ impl<'a> FipWalk<'a> {
         self.scopes.push(names);
     }
 
+    #[crate::grows_stack]
     fn walk_decls(&mut self, decls: &[ast::LocalDecl], recursive: bool) -> Vec<FipNode> {
         let mut out = Vec::new();
         if recursive {
@@ -25913,6 +26591,7 @@ impl<'a> FipWalk<'a> {
         out
     }
 
+    #[crate::grows_stack]
     fn walk_term(&mut self, t: &ast::Term) -> FipNode {
         match t {
             ast::Term::Var(p) => {
@@ -26467,6 +27146,7 @@ pub struct JplSummary {
 
 /// Does the type carry a raw pointer or an opaque type (the
 /// `#[no-raw-ptr]` signature rule)?
+#[crate::grows_stack]
 fn ty_has_raw_ptr(t: &Ty, opaque: &HashSet<String>, out: &mut Option<String>) -> bool {
     match t {
         Ty::Ptr { role, pointee } => {
@@ -26588,6 +27268,7 @@ fn literal_ladder(eqs: &[&ast::Equation], self_calls: &[SelfCallRec]) -> Option<
     }
     // The frames one entry counter reaches: the first equation matching
     // the counter in source order runs, and its calls step strictly down.
+    #[crate::grows_stack]
     fn frames(k: i128, lits: &[Option<i128>], steps: &[Vec<i128>], seen: usize) -> Option<u64> {
         if seen > lits.len() {
             return None;
@@ -26633,6 +27314,7 @@ fn bounded_proof(rec: &SafetyRecord) -> Result<(String, Established)> {
     ))
 }
 
+#[crate::grows_stack]
 fn is_nat_domain(ty: &Ty) -> bool {
     match ty {
         Ty::Nat => true,
@@ -27253,6 +27935,7 @@ impl Checker {
     /// rule, and the offending site. The group claims (`#[recursion]`,
     /// `#[stack]`) verify against the checked program's D104 groups once
     /// every definition is elaborated.
+    #[crate::grows_stack]
     fn verify_definition_safety(
         &mut self,
         key: &str,
@@ -27635,6 +28318,7 @@ impl Checker {
     }
 
     /// Visit every span of a term (the staging-construction guard).
+    #[crate::grows_stack]
     fn for_each_span(&self, t: &ast::Term, f: &mut dyn FnMut(&ast::Span)) {
         match t {
             ast::Term::Var(p) => f(&p.span()),
@@ -27830,6 +28514,7 @@ impl Checker {
     }
 
     /// Visit every span of a staged declaration (the staging guard).
+    #[crate::grows_stack]
     fn for_each_span_decl(&self, d: &ast::Decl, f: &mut dyn FnMut(&ast::Span)) {
         match d {
             ast::Decl::Attributed { inner, .. } => self.for_each_span_decl(inner, f),
@@ -27938,6 +28623,7 @@ fn callee_alloc_bound(facts: &[String]) -> Option<u64> {
 
 /// Evaluate the worst-case allocation site count along any single non-recursive
 /// path of `expr` for `#[alloc("bounded(cap)")]`.
+#[crate::grows_stack]
 fn eval_alloc_bound(
     expr: &AllocExpr,
     cap: u64,
@@ -28053,6 +28739,7 @@ fn intersect_credits(sets: &[Vec<usize>]) -> Vec<usize> {
 
 /// Verify a `#[alloc("in-place")]` node against the branch's available
 /// Perceus reuse-credit multiset.
+#[crate::grows_stack]
 fn verify_fip_node(
     node: &FipNode,
     credits: &mut Vec<usize>,
@@ -28787,6 +29474,7 @@ pub(crate) fn finalize_global_allocator(
 
 /// Does pattern `a` match everything pattern `b` matches (a sufficient
 /// condition for a row to shadow a later one)?
+#[crate::grows_stack]
 fn pats_cover(a: &ast::Pat, b: &ast::Pat) -> bool {
     use ast::Pat;
     match (a, b) {
@@ -28901,6 +29589,7 @@ impl Checker {
     /// complete the pair with the reference base 1 for the false branch,
     /// and the branch-position attributes annotate their branch
     /// directly.
+    #[crate::grows_stack]
     fn if_weights(
         &mut self,
         cond_attrs: &[ast::Attribute],
@@ -29219,6 +29908,7 @@ impl Checker {
         );
     }
 
+    #[crate::grows_stack]
     fn try_auto_niche(
         &mut self,
         module: &str,
@@ -29267,6 +29957,7 @@ impl Checker {
     /// explicitly laid out type resolves through its recipe (nested
     /// layouts recurse; a cycle through explicit layouts is an error),
     /// and everything else is the uniform word.
+    #[crate::grows_stack]
     fn layout_of(
         &mut self,
         module: &str,
@@ -29314,6 +30005,7 @@ impl Checker {
     /// The C layout algorithm over source-order fields (attribute
     /// annotations specification section 4.1), with the representation's
     /// modifiers applied.
+    #[crate::grows_stack]
     fn build_layout(
         &mut self,
         recipe: &LayoutRecipe,
@@ -29517,6 +30209,7 @@ impl Checker {
     /// specification section 2 table for unboxed primitives, the
     /// computed layout of an explicitly laid out type, and the uniform
     /// word for everything boxed. A type parameter has no fixed layout.
+    #[crate::grows_stack]
     fn field_size_align(
         &mut self,
         ty: &Ty,
@@ -29584,6 +30277,7 @@ impl Checker {
     /// `AlignOf`, and `OffsetOf` type-level layout operators). Reads from
     /// `self.type_layouts` when already populated (including imported module
     /// ABI facts) or computes directly from `self.layout_recipes` on demand.
+    #[crate::grows_stack]
     pub(crate) fn query_abi_layout(
         &self,
         module: &str,
@@ -29722,6 +30416,7 @@ impl Checker {
     }
 
     /// Read-only `(size, align)` query for any concrete type, backing `SizeOf` and `AlignOf`.
+    #[crate::grows_stack]
     pub(crate) fn query_type_size_align(
         &self,
         ty: &Ty,
@@ -29774,6 +30469,7 @@ impl Checker {
 
     /// Evaluate a native type-level layout operator (`SizeOf T`, `AlignOf T`,
     /// or `OffsetOf T field`) directly from the compiler's computed ABI layout.
+    #[crate::grows_stack]
     pub(crate) fn eval_layout_index(
         &self,
         op: &str,
@@ -29846,6 +30542,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn refine_niche_domain(
         &mut self,
         base: &Ty,
@@ -29906,6 +30603,7 @@ impl Checker {
         Ok(dom)
     }
 
+    #[crate::grows_stack]
     fn extract_niche_domain(
         &mut self,
         ty: &Ty,
@@ -30023,6 +30721,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn compute_niche_plan(
         &mut self,
         module: &str,
@@ -30913,6 +31612,7 @@ fn interface_arg_binders(s: &Scheme) -> (Ty, Vec<PropOblig>) {
         .map(str::to_owned)
         .collect();
     let mut obligs = s.obligs.clone();
+    #[crate::grows_stack]
     fn bind(t: &Ty, i: usize, used: &mut HashSet<String>, obligs: &mut [PropOblig]) -> Ty {
         let (dom, mult, eff, cod, old) = match t {
             Ty::Fun(a, m, e, b) => (a, m, e, b, None),
@@ -31167,6 +31867,7 @@ fn imports_of(m: &ast::Module) -> Vec<String> {
 /// Does this module carry any `when` clause on an import or a declaration?
 /// The common program has none, and the target's view of it is itself.
 fn module_has_conditions(m: &ast::Module) -> bool {
+    #[crate::grows_stack]
     fn decl_has(d: &ast::Decl) -> bool {
         match d {
             // `#[when(...)] import X` wraps the import as an attributed
@@ -31315,6 +32016,7 @@ fn prune_decl(d: &ast::Decl, profile: &crate::core::TargetProfile) -> Result<Opt
 /// [`prune_decl`], recording the imports a false condition removes so
 /// their re-exports go with them (modules specification section 11's
 /// re-export rule).
+#[crate::grows_stack]
 fn prune_decl_recording(
     d: &ast::Decl,
     profile: &crate::core::TargetProfile,
@@ -31391,6 +32093,7 @@ fn ti_or_di_name(path: &ast::ConPath) -> String {
     path.parts().join("/")
 }
 
+#[crate::grows_stack]
 fn desugar_family_pat_vars(ty: &mut ast::Type, pat_vars: &mut Vec<String>, wild_counter: &mut usize) {
     match ty {
         ast::Type::Var(n, _) => {
@@ -31448,6 +32151,7 @@ fn check_definition_disjointness(m: &ast::Module) -> Result<()> {
     // The clauses come from the attributes, which is the Draft 0.3
     // spelling of the retired `when <clause>` header.
     let mut found: Vec<(String, Vec<ast::Attribute>, ast::Span)> = Vec::new();
+    #[crate::grows_stack]
     fn walk(d: &ast::Decl, clauses: &mut Vec<ast::Attribute>, out: &mut Vec<(String, Vec<ast::Attribute>, ast::Span)>) {
         match d {
             ast::Decl::Attributed { attrs, inner } => {
@@ -31502,6 +32206,7 @@ fn check_definition_disjointness(m: &ast::Module) -> Result<()> {
 
 fn _check_definition_disjointness_unused(m: &ast::Module) -> Result<()> {
     let mut found: Vec<(String, Vec<ast::Term>, ast::Span)> = Vec::new();
+    #[crate::grows_stack]
     fn walk(d: &ast::Decl, clauses: &mut Vec<ast::Term>, out: &mut Vec<(String, Vec<ast::Term>, ast::Span)>) {
         match d {
             ast::Decl::Attributed { inner, .. } => walk(inner, clauses, out),
@@ -31597,6 +32302,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn value(&mut self, depth: usize) -> Result<JsonVal, String> {
         // The converter budget (P9 discipline) bounds recursion too.
         if depth > 64 {
@@ -31691,6 +32397,7 @@ impl<'a> JsonParser<'a> {
         Ok(s)
     }
 
+    #[crate::grows_stack]
     fn string(&mut self) -> Result<String, String> {
         if self.buf.get(self.i) != Some(&b'"') {
             return Err(format!("expected a string at byte {}", self.i));
@@ -32160,6 +32867,7 @@ struct InterfaceMembers<'a> {
     laws: HashMap<&'a str, Vec<&'a crate::core::LawRow>>,
 }
 
+#[crate::grows_stack]
 fn group_interface_rows<'a, T>(
     rows: impl IntoIterator<Item = (&'a str, &'a T)>,
 ) -> HashMap<&'a str, Vec<&'a T>> {
@@ -32171,6 +32879,7 @@ fn group_interface_rows<'a, T>(
 }
 
 impl<'a> InterfaceMembers<'a> {
+    #[crate::grows_stack]
     fn new(checker: &'a Checker) -> Self {
         let mut declared_names = HashMap::<_, HashSet<_>>::new();
         for (owner, name) in checker.declared_name_rows() {
@@ -33506,6 +34215,7 @@ impl PreparedCheck {
     }
 
     /// Elaborate and evaluate one probe against the checked state.
+    #[crate::grows_stack]
     pub(crate) fn probe(&mut self, probe: &ProbeTerm<'_>) -> ProbeResult {
         self.checker.probe_term(&self.scx, probe)
     }
@@ -33541,6 +34251,7 @@ impl PreparedCheck {
     }
 
     /// Fold the checked state into the ordinary program representation.
+    #[crate::grows_stack]
     pub(crate) fn finish(self) -> Result<(Program, Vec<SafetyRecord>)> {
         let (program, safety, _) = self.finish_recorded()?;
         Ok((program, safety))
@@ -33549,6 +34260,7 @@ impl PreparedCheck {
     /// [`PreparedCheck::finish`] with the instance-search rows the checks
     /// recorded (design/compilation-speed.md section 3): the query graph
     /// files them as the negative-lookup dependencies they are.
+    #[crate::grows_stack]
     pub(crate) fn finish_recorded(
         self,
     ) -> Result<(
@@ -33707,6 +34419,7 @@ enum ModuleSlice<'a> {
 }
 
 impl<'a> ModuleSlice<'a> {
+    #[crate::grows_stack]
     fn as_slice(&self) -> &[ast::Module] {
         match self {
             ModuleSlice::Ref(s) => s,
@@ -33714,6 +34427,7 @@ impl<'a> ModuleSlice<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn as_mut_slice(&mut self) -> Option<&mut [ast::Module]> {
         match self {
             ModuleSlice::Ref(_) => None,
@@ -33722,6 +34436,7 @@ impl<'a> ModuleSlice<'a> {
     }
 }
 
+#[crate::grows_stack]
 fn check_program_multi_full_prepared_impl(
     prelude: &[ast::Module],
     modules: &[ast::Module],
@@ -33766,6 +34481,7 @@ impl Drop for IsolatedCheckGuard {
     }
 }
 
+#[crate::grows_stack]
 fn check_program_multi_full_prepared_core(
     mut prelude_buf: ModuleSlice<'_>,
     mut modules_buf: ModuleSlice<'_>,
@@ -33828,6 +34544,7 @@ fn check_program_multi_full_prepared_core(
         return Err(Error::plain("internal error: the prelude family has no facade"));
     };
     let prelude_name = facade.name.text.clone();
+    #[crate::grows_stack]
     fn decl_needs_erasure_bodies(decl: &ast::Decl) -> bool {
         match decl {
             ast::Decl::Attributed { attrs, inner } => {
@@ -33980,6 +34697,7 @@ fn check_program_multi_full_prepared_core(
         let mod_by_name: HashMap<&str, &ast::Module> =
             modules.iter().map(|m| (m.name.text.as_str(), m)).collect();
         let mut visited: HashSet<&str> = HashSet::new();
+        #[crate::grows_stack]
         fn visit_parent_first<'a>(
             m: &'a ast::Module,
             mod_by_name: &HashMap<&str, &'a ast::Module>,
@@ -34027,6 +34745,7 @@ fn check_program_multi_full_prepared_core(
         let mut post_surface_order: Vec<usize> = Vec::with_capacity(states.len());
         let mut surface_visited: HashSet<String> = HashSet::new();
         let mut surface_visiting: HashSet<String> = HashSet::new();
+        #[crate::grows_stack]
         fn finish_surface_dfs(
             c: &mut Checker,
             mname: &str,
@@ -35079,6 +35798,7 @@ pub(crate) fn check_program_multi_full_prepared_with_preludes(
 }
 
 /// Finish a prepared checker into the ordinary program representation.
+#[crate::grows_stack]
 fn check_program_multi_full_impl(
     prelude: &[ast::Module], modules: &[ast::Module], source_hashes: &HashMap<String, String>,
     scx: &StagingCx, wit: &[crate::interface::WitAdapter], profile: &crate::core::TargetProfile,
@@ -35179,6 +35899,7 @@ pub struct MetaTestResult {
 }
 
 impl Default for StagingCx {
+    #[crate::grows_stack]
     fn default() -> Self {
         StagingCx {
             fixities: HashMap::new(),
@@ -35205,6 +35926,7 @@ impl Default for StagingCx {
 }
 
 impl Default for StageMode {
+    #[crate::grows_stack]
     fn default() -> Self {
         StageMode::Refresh
     }
@@ -35318,6 +36040,7 @@ struct StageCx {
 }
 
 impl StageCx {
+    #[crate::grows_stack]
     fn new(scx: &StagingCx) -> StageCx {
         StageCx {
             code_types: StageTypeBindings::default(),
@@ -35584,11 +36307,13 @@ impl Checker {
         // Ordinary functions may be mutually recursive. Condense their
         // strongly connected components before scheduling; every component
         // containing a stage/generator cycle is still refused.
+        #[crate::grows_stack]
         fn finish(key: &UnitKey, edges: &HashMap<UnitKey, Vec<UnitKey>>, seen: &mut HashSet<UnitKey>, out: &mut Vec<UnitKey>) {
             if !seen.insert(key.clone()) { return; }
             for dep in &edges[key] { finish(dep, edges, seen, out); }
             out.push(key.clone());
         }
+        #[crate::grows_stack]
         fn component(key: &UnitKey, reverse: &HashMap<UnitKey, Vec<UnitKey>>, seen: &mut HashSet<UnitKey>, out: &mut Vec<UnitKey>) {
             if !seen.insert(key.clone()) { return; }
             out.push(key.clone());
@@ -35610,6 +36335,7 @@ impl Checker {
             members.sort_by_key(|key| desc[key].clone());
             if members.len() > 1 {
                 if let Some(start) = members.iter().find(|key| !matches!(key, UnitKey::Ord(..))) {
+                    #[crate::grows_stack]
                     fn cycle(key: &UnitKey, start: &UnitKey, members: &[UnitKey], edges: &HashMap<UnitKey, Vec<UnitKey>>, seen: &mut HashSet<UnitKey>, path: &mut Vec<UnitKey>) -> bool {
                         if !seen.insert(key.clone()) { return false; }
                         path.push(key.clone());
@@ -35633,6 +36359,7 @@ impl Checker {
         for (index, members) in components.iter().enumerate() {
             for key in members { owner.insert(key.clone(), index); }
         }
+        #[crate::grows_stack]
         fn schedule(index: usize, components: &[Vec<UnitKey>], owner: &HashMap<UnitKey, usize>, edges: &HashMap<UnitKey, Vec<UnitKey>>, seen: &mut HashSet<usize>, out: &mut Vec<UnitKey>) {
             if !seen.insert(index) { return; }
             for key in &components[index] {
@@ -35892,6 +36619,7 @@ impl Checker {
 
     /// Compile one `stage` definition or macro into its compile-time
     /// function unit.
+    #[crate::grows_stack]
     fn compile_unit(&mut self, cx: &mut StageCx, module: &str, name: &str) -> Result<()> {
         let id = fn_id(module, name);
         if cx.fns.contains_key(id.0.as_str()) {
@@ -36333,6 +37061,7 @@ impl Checker {
     /// local amendments section 11): the `Json`-shaped tree at `Json`, a
     /// decoded value at a declared type (scalars, `String`, `List`,
     /// `Option`, and records decoded field by name).
+    #[crate::grows_stack]
     fn json_const(&mut self, v: &JsonVal, ty: &Ty, span: ast::Span) -> Result<ECore, String> {
         // The constructors resolve through the prelude surface to their
         // Data.* homes (see `prelude_ctor_id`); the map is resolved
@@ -36772,6 +37501,7 @@ impl Checker {
     }
 
     /// Expand the macro calls of one term in place.
+    #[crate::grows_stack]
     fn expand_macros_in_term(
         &mut self,
         cx: &mut StageCx,
@@ -37000,6 +37730,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn expand_macros_in_local(
         &mut self,
         cx: &mut StageCx,
@@ -37014,6 +37745,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn expand_macros_in_decl(
         &mut self,
         cx: &mut StageCx,
@@ -37055,6 +37787,7 @@ impl Checker {
 
     /// Evaluate one macro invocation to its code or syntax value (the
     /// expansion is inserted wherever the value is used).
+    #[crate::grows_stack]
     fn eval_macro_call(
         &mut self,
         cx: &mut StageCx,
@@ -37237,6 +37970,7 @@ fn splice_name_slot(name: &mut ast::Name, terms: &[ast::Term]) -> Result<()> {
     Ok(())
 }
 
+#[crate::grows_stack]
 fn splice_decl_names(d: &mut ast::Decl, terms: &[ast::Term]) -> Result<()> {
     match d {
         ast::Decl::Attributed { inner, .. } => splice_decl_names(inner, terms),
@@ -37364,6 +38098,7 @@ fn syntax_list<'a>(mut value: &'a crate::core::Value, operation: &str) -> Result
 /// Does `t` contain a macro invocation (the staging-work test)?
 fn term_has_macro_call(t: &ast::Term) -> bool {
     let mut found = false;
+    #[crate::grows_stack]
     fn walk(t: &ast::Term, found: &mut bool) {
         if *found {
             return;
@@ -37602,6 +38337,7 @@ fn collect_unit_binders(key: &UnitKey, checker: &Checker, out: &mut HashSet<Stri
 
 /// All names a declaration group introduces. This inventory includes
 /// nominal types and constructors, unlike the value-equation name helper.
+#[crate::grows_stack]
 fn declaration_binding_names(declaration: &ast::Decl, names: &mut Vec<String>) {
     match declaration {
         ast::Decl::Attributed { inner, .. } => declaration_binding_names(inner, names),
@@ -37636,6 +38372,7 @@ fn declaration_binding_names(declaration: &ast::Decl, names: &mut Vec<String>) {
 }
 
 /// The declared name of a declaration, when it has one.
+#[crate::grows_stack]
 fn decl_name(d: &ast::Decl) -> Option<&ast::Name> {
     match d {
         ast::Decl::ValueSig { name, .. } => Some(name),
@@ -37648,6 +38385,7 @@ fn decl_name(d: &ast::Decl) -> Option<&ast::Name> {
 /// Give every span of a generated term the expansion's provenance (modules
 /// specification section 8: source maps retain expansion provenance), so
 /// diagnostics in generated code trace back through the expansion.
+#[crate::grows_stack]
 fn stamp_term_spans(t: &mut ast::Term, site: &crate::lexer::ExpSite) {
     let stamp = |s: &mut ast::Span| {
         *s = crate::lexer::record_expansion(crate::lexer::ExpSite {
@@ -37885,6 +38623,7 @@ fn stamp_term_spans(t: &mut ast::Term, site: &crate::lexer::ExpSite) {
 }
 
 /// Expansion provenance for a generated declaration's terms.
+#[crate::grows_stack]
 fn stamp_decl_spans(d: &mut ast::Decl, site: &crate::lexer::ExpSite) {
     match d {
         ast::Decl::Attributed { inner, .. } => stamp_decl_spans(inner, site),
@@ -38031,12 +38770,14 @@ fn str_of(v: &Value, what: &str) -> Result<String> {
 
 impl Checker {
     /// Evaluate a compiled function at compile time, applied to `args`.
+    #[crate::grows_stack]
     fn eval_fn(&mut self, cx: &mut StageCx, id: &GlobalId, args: Vec<Value>) -> Result<Value> {
         let f = self.global_value(cx, &id.0)?;
         self.apply_value(cx, f, args)
     }
 
     /// The compile-time value of a global name.
+    #[crate::grows_stack]
     fn global_value(&mut self, cx: &mut StageCx, id: &str) -> Result<Value> {
         let call = self.stage_calls.borrow().get(id).cloned();
         if let Some(call) = call {
@@ -38107,6 +38848,7 @@ impl Checker {
     /// Make `id`'s code available to interpretation, compiling it on
     /// demand (modules specification section 9: a prerequisite is compiled
     /// before its use).
+    #[crate::grows_stack]
     fn ensure_fn(&mut self, cx: &mut StageCx, id: &str) -> Result<()> {
         if cx.fns.contains_key(id) {
             return Ok(());
@@ -38151,6 +38893,7 @@ impl Checker {
     /// Compile an ordinary definition for compile-time use: expand its
     /// macro calls, then check it under ordinary rules (modules
     /// specification section 8).
+    #[crate::grows_stack]
     fn compile_ordinary_on_demand(
         &mut self,
         cx: &mut StageCx,
@@ -38205,6 +38948,7 @@ impl Checker {
 
     /// Compile a class instance on demand (its dictionary methods run at
     /// compile time like any other code).
+    #[crate::grows_stack]
     fn ensure_instance(&mut self, cx: &mut StageCx, module: &str, name: &str) -> Result<()> {
         let base = fn_id(module, name);
         if self.instance_defs.iter().any(|i| i.id == base) {
@@ -38234,6 +38978,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn eval_dictionary_projection(
         &mut self,
         cx: &mut StageCx,
@@ -38284,6 +39029,7 @@ impl Checker {
     }
 
     /// Evaluate one core expression in `frame` (locals by id).
+    #[crate::grows_stack]
     fn eval_core(
         &mut self,
         cx: &mut StageCx,
@@ -38301,6 +39047,7 @@ impl Checker {
     /// Only value-preserving children inherit the lexical join environment.
     /// A jump unwinds their bindings before its target body runs; it is not
     /// an ordinary call which could resume an abandoned continuation.
+    #[crate::grows_stack]
     fn eval_core_tail(
         &mut self,
         cx: &mut StageCx,
@@ -38635,6 +39382,7 @@ impl Checker {
     /// Save parameter slots on the stack, not in an allocated join frame.
     /// Every exit (including a jump to an outer join or an error) restores
     /// the caller's bindings before the target handles the transfer.
+    #[crate::grows_stack]
     fn eval_join_body(
         &mut self,
         cx: &mut StageCx,
@@ -38661,6 +39409,7 @@ impl Checker {
     /// A nullary definition is a value: referencing a zero-arity function,
     /// constructor, or primitive runs it (top-level values are 0-ary
     /// thunks in the uniform word model).
+    #[crate::grows_stack]
     fn deref_value(&mut self, cx: &mut StageCx, v: Value) -> Result<Value> {
         let zero = match &v {
             Value::Clos { args, arity, .. } => *arity == 0 && args.is_empty(),
@@ -38677,6 +39426,7 @@ impl Checker {
     }
 
     /// Apply `f` to `args` at compile time, currying.
+    #[crate::grows_stack]
     fn apply_value(&mut self, cx: &mut StageCx, f: Value, mut args: Vec<Value>) -> Result<Value> {
         cx.steps = cx.steps.saturating_sub(1);
         if cx.steps == 0 {
@@ -38874,6 +39624,7 @@ impl Checker {
     }
 
     /// Primitive operation semantics for compile-time evaluation.
+    #[crate::grows_stack]
     fn eval_prim(&mut self, cx: &mut StageCx, op: PrimOp, args: &[Value]) -> Result<Value> {
         use crate::core::{ArithMode, ArithOp, BitOp, CmpOp, IntOp, NatOp, PrimOp, ShiftOp};
         let op = op.resolve_widths(self.usize_bits);
@@ -39677,6 +40428,7 @@ impl Checker {
     /// The compile-time capability API (modules specification section 10):
     /// capabilities determine permitted targets; effects record that I/O
     /// occurs; inputs are captured for the build identity.
+    #[crate::grows_stack]
     fn eval_stage_op(&mut self, cx: &mut StageCx, op: StageOp, args: &[Value]) -> Result<Value> {
         if cx.in_meta_rule
             && matches!(
@@ -40924,6 +41676,7 @@ impl Checker {
     /// definition-site names), then hole substitution (caller syntax keeps
     /// its binding relationships), then macro expansion of spliced calls
     /// (modules specification section 8).
+    #[crate::grows_stack]
     fn construct_quote(
         &mut self,
         cx: &mut StageCx,
@@ -40965,6 +41718,7 @@ impl Checker {
 
     /// Build one `Declarations` value (the same discipline over a
     /// declaration template).
+    #[crate::grows_stack]
     fn construct_decls(
         &mut self,
         cx: &mut StageCx,
@@ -40986,6 +41740,7 @@ impl Checker {
         let owned_declarations = crate::syntax::declarations::bind_group(&mut template);
         let mut own_values = Vec::new();
         let mut own_types = Vec::new();
+        #[crate::grows_stack]
         fn names(declaration: &ast::Decl, values: &mut Vec<String>, types: &mut Vec<String>) {
             match declaration {
                 ast::Decl::ValueSig { name, .. } => values.push(name.text.clone()),
@@ -41039,6 +41794,7 @@ impl Checker {
         Ok(Value::Decls(decls))
     }
 
+    #[crate::grows_stack]
     fn eval_holes(
         &mut self,
         cx: &mut StageCx,
@@ -41054,6 +41810,7 @@ impl Checker {
 
     /// The spliced syntax of each hole, parsed where it belongs. A name
     /// hole (D46) reifies to the name term its value stands for.
+    #[crate::grows_stack]
     fn value_to_captured_term(
         &mut self,
         cx: &mut StageCx,
@@ -41325,6 +42082,7 @@ fn stage_op_arity(op: StageOp) -> usize {
     }
 }
 
+#[crate::grows_stack]
 fn format_ty_for_reify(ty: &Ty) -> String {
     match ty {
         Ty::Int => "Int".to_string(),
@@ -41386,6 +42144,7 @@ fn require_file_write(v: &Value) -> Result<()> {
 /// whose effect rows are all empty (effect honesty makes the declared row
 /// an upper bound on everything the callback performs).
 fn pure_arrow_ty(t: &Ty) -> bool {
+    #[crate::grows_stack]
     fn go(t: &Ty, saw: &mut bool) -> bool {
         match t {
             Ty::Fun(a, _, eff, b) => {
@@ -41675,6 +42434,7 @@ fn llvm_symbols(line: &str) -> Vec<String> {
 /// Structural instance matching for law checks: a type parameter
 /// matches any argument (the coherence rule guarantees at most one
 /// instance matches).
+#[crate::grows_stack]
 fn ty_match(pattern: &Ty, concrete: &Ty) -> bool {
     match (pattern, concrete) {
         (Ty::Param(_), _) | (_, Ty::Param(_)) => true,
@@ -41743,6 +42503,7 @@ enum LawCmp {
     Opaque,
 }
 
+#[crate::grows_stack]
 fn law_value_eq(a: &Value, b: &Value) -> LawCmp {
     use crate::core::Value::*;
     match (a, b) {
@@ -42452,6 +43213,7 @@ impl Checker {
     /// code. Runs after every module's declarations are checked, so all
     /// of the session's definitions are available to interpretation.
     /// Probe failures are reported in the result, never as check errors.
+    #[crate::grows_stack]
     fn probe_term(&mut self, scx: &StagingCx, p: &ProbeTerm<'_>) -> ProbeResult {
         match self.probe_infer(scx, p) {
             Ok(r) => r,
@@ -42464,6 +43226,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn probe_infer(&mut self, scx: &StagingCx, p: &ProbeTerm<'_>) -> Result<ProbeResult> {
         // The REPL is a compile-time context: its expressions elaborate
         // where the D92 evaluator runs them.
@@ -43800,6 +44563,7 @@ impl Checker {
                         cp.parts().join(".")
                     }
                 }
+                #[crate::grows_stack]
                 fn collect_ast_type_vars(ty: &ast::Type, out: &mut HashSet<String>) {
                     match ty {
                         ast::Type::Var(n, _) => {
@@ -43832,6 +44596,7 @@ impl Checker {
                         _ => {}
                     }
                 }
+                #[crate::grows_stack]
                 fn collect_ty_var_ids(ty: &Ty, out: &mut HashSet<(u8, String)>) {
                     match ty {
                         Ty::Param(n) => {
@@ -43960,6 +44725,7 @@ impl Checker {
                     source_inst_needs.entry((sig_s, head_sym)).or_insert(needs);
                 }
 
+                #[crate::grows_stack]
                 fn collect_ty_param_needs(
                     c: &Checker,
                     in_mod: &str,
@@ -44138,6 +44904,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn meta_val_to_core_val(
         &self,
         v: &crate::meta_tables::MetaValue,
@@ -44217,6 +44984,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn core_val_to_meta_val(
         &mut self,
         v: &crate::core::Value,
@@ -44316,6 +45084,7 @@ impl Checker {
         None
     }
 
+    #[crate::grows_stack]
     fn eval_meta_function_by_name(
         &mut self,
         cx: &mut StageCx,
@@ -44456,6 +45225,7 @@ impl Checker {
         Ok(None)
     }
 
+    #[crate::grows_stack]
     fn extend_local_max_line(ld: &ast::LocalDecl, max_l: &mut u32) {
         match ld {
             ast::LocalDecl::Sig { span, .. } => {
@@ -44470,6 +45240,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn extend_term_max_line(t: &ast::Term, max_l: &mut u32) {
         *max_l = (*max_l).max(t.span().line());
         match t {
@@ -46424,6 +47195,7 @@ impl Checker {
     /// Every fully qualified unit head a pattern term names: the
     /// proof-equation side's globals, qualified exactly as the optimizer's
     /// own `iterm_to_core` qualifies them.
+    #[crate::grows_stack]
     fn collect_iterm_unit_heads(
         &self,
         it: &ITerm,
@@ -46472,6 +47244,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn collect_iterm_globals(
         &self,
         it: &ITerm,
@@ -46668,6 +47441,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn core_node_count(c: &crate::core::Core) -> usize {
         use crate::core::Core;
         match c {
@@ -46781,6 +47555,7 @@ impl Checker {
     /// (`top_schemes` entry with a `forall`/`Pi` binder) would let an
     /// instance-specific lemma fire at unrelated instantiations.
     fn pattern_heads_are_monomorphic(checker: &Checker, pattern: &crate::core::Core, module: &str) -> bool {
+        #[crate::grows_stack]
         fn walk(checker: &Checker, e: &crate::core::Core, module: &str) -> bool {
             use crate::core::Core;
             match e {
@@ -46885,6 +47660,7 @@ impl Checker {
             }
         };
 
+        #[crate::grows_stack]
         fn iterm_to_core(
             checker: &Checker,
             it: &ITerm,
@@ -47053,6 +47829,7 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
         fn pterm_to_conds(
             checker: &Checker,
             p: &PTerm,
@@ -47633,6 +48410,7 @@ impl Checker {
             call_span: ast::Span,
         }
         impl<'a, 'b> crate::meta_eval::MetaFnEvaluator for StageMetaBridge<'a, 'b> {
+            #[crate::grows_stack]
             fn eval_fn(
                 &mut self,
                 fn_name: &str,
@@ -48138,6 +48916,7 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
         fn walk_core(cx: &mut WalkCx<'_, '_>, expr: &Core, is_tail: bool) {
             cx.core_nodes += 1;
             let sp = MetaValue::Span(1, 1);
@@ -48517,6 +49296,7 @@ impl Checker {
                 }
                 out
             }
+            #[crate::grows_stack]
             fn eval_expr_taint(
                 e: &Core,
                 env: &HashMap<crate::core::LocalId, Vec<TaintTuple>>,
@@ -48844,6 +49624,7 @@ impl Checker {
 
         // `meta/fn-effects` from checked function schemes
         if let Some(tid) = fn_effects_tid {
+            #[crate::grows_stack]
             fn collect_scheme_effs(ty: &Ty, out: &mut Vec<String>) {
                 match ty {
                     Ty::Fun(arg, _mult, eff, res) => {
@@ -49446,6 +50227,7 @@ impl Checker {
             .collect()
     }
 
+    #[crate::grows_stack]
     fn verify_pending_negative_tests(
         &mut self,
         scx: &StagingCx,
@@ -49522,6 +50304,7 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
         fn scan_term_guards(
             t: &ast::Term,
             mod_idx: usize,
@@ -49708,6 +50491,7 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
         fn apply_guard_op_in_term(t: &mut ast::Term, path: &[usize], op: GuardMutationOp) -> bool {
             if path.is_empty() {
                 match (t, op) {
@@ -50238,6 +51022,7 @@ impl Checker {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn run_meta_step34_pipeline(
         &mut self,
         scx: &StagingCx,
@@ -50516,6 +51301,7 @@ impl Checker {
                 _phantom: std::marker::PhantomData<&'a ()>,
             }
             impl<'a> crate::meta_eval::MetaFnEvaluator for IfdsBridge<'a> {
+                #[crate::grows_stack]
                 fn eval_fn(
                     &mut self,
                     _fn_name: &str,
@@ -50725,6 +51511,7 @@ impl Checker {
                     call_span: ast::Span,
                 }
                 impl<'a, 'b> crate::meta_eval::MetaFnEvaluator for Step34Bridge<'a, 'b> {
+                    #[crate::grows_stack]
                     fn eval_fn(
                         &mut self,
                         fn_name: &str,
@@ -54081,6 +54868,7 @@ main =
   in take-one t2
 ";
         let (prog1, _) = check_d03_m12c(pure_var_src).unwrap();
+        #[crate::grows_stack]
         fn count_delays(c: &crate::core::Core) -> usize {
             match c {
                 crate::core::Core::Prim(crate::core::PrimOp::Delay) => 1,
@@ -54504,6 +55292,7 @@ map f xs = case xs of
         Ok((program, ifaces))
     }
 
+    #[crate::grows_stack]
     fn count_lams(c: &crate::core::Core) -> usize {
         use crate::core::Core;
         match c {
@@ -54518,6 +55307,7 @@ map f xs = case xs of
         }
     }
 
+    #[crate::grows_stack]
     fn count_cases(c: &crate::core::Core) -> usize {
         use crate::core::Core;
         match c {
@@ -57591,4 +58381,49 @@ main = use-dep 1
             .message;
         assert!(hide_err.contains("E-META-HIDDEN-SYMBOL"), "unexpected hide error: {hide_err}");
     }
+}
+
+/// Type variables free in an `open data` constructor signature, in order of
+/// first occurrence. Names bound by a dependent field `(x: T) -> ...` are
+/// value binders, not type variables, and are left out.
+fn open_ctor_free_type_vars(ty: &ast::Type) -> Vec<String> {
+    #[crate::grows_stack]
+    fn dep_binders(ty: &ast::Type, out: &mut HashSet<String>) {
+        if let ast::Type::DepFun(name, _, _, res, _) = ty {
+            out.insert(name.text.clone());
+            dep_binders(res, out);
+        } else if let ast::Type::Fun { res, .. } = ty {
+            dep_binders(res, out);
+        }
+    }
+    #[crate::grows_stack]
+    fn walk(ty: &ast::Type, bound: &HashSet<String>, out: &mut Vec<String>) {
+        match ty {
+            ast::Type::Var(n, _) => {
+                if !bound.contains(&n.text) && !out.contains(&n.text) {
+                    out.push(n.text.clone());
+                }
+            }
+            ast::Type::App(f, a, _) => {
+                walk(f, bound, out);
+                walk(a, bound, out);
+            }
+            ast::Type::Fun { arg, res, .. } | ast::Type::DepFun(_, arg, _, res, _) => {
+                walk(arg, bound, out);
+                walk(res, bound, out);
+            }
+            ast::Type::Tuple(xs, _) | ast::Type::List(xs, _) | ast::Type::Infix(xs, _, _) => {
+                for x in xs {
+                    walk(x, bound, out);
+                }
+            }
+            ast::Type::Comp(_, b, _) | ast::Type::Refine { base: b, .. } => walk(b, bound, out),
+            _ => {}
+        }
+    }
+    let mut bound = HashSet::new();
+    dep_binders(ty, &mut bound);
+    let mut out = Vec::new();
+    walk(ty, &bound, &mut out);
+    out
 }

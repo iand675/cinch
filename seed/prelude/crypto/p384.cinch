@@ -1541,6 +1541,7 @@ sc-inv a =
   else sc-inv-portable ws
 
 -- | Low-192-bit square-and-multiply loop modulo n inside ws (base at slot a, acc at slot acc).
+#[diverges]
 sc-pow-ws: Bytes -> I64 -> I64 -> U128 -> U128 -> U128 -> I64 -> Unit
 sc-pow-ws ws a acc w0 w1 w2 i =
   with (sub = WrappingSubI64) in

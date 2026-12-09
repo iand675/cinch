@@ -275,6 +275,7 @@ impl Context {
     }
 }
 
+#[crate::grows_stack]
 pub fn generate(b: &Bindings) -> Result<Generated> {
     let mut g = Generated::default();
     if b.exports.is_empty() && b.export_classes.is_empty() {

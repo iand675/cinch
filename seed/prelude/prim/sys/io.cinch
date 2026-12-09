@@ -6,9 +6,13 @@
 -- else. Selection is fixed at compile time against the compile target triple,
 -- never the build host.
 
+#[when(target/os == Darwin)]
 import prim/sys/io/darwin
+#[when(target/os == Linux)]
 import prim/sys/io/linux
+#[when(target/libc == Libc)]
 import prim/sys/io/posix
+#[when(!(target/os == Darwin) && !(target/os == Linux) && !(target/libc == Libc))]
 import prim/sys/io/portable
 
 export module prim/sys/io/darwin

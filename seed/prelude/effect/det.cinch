@@ -26,14 +26,17 @@ data DetError
 
 -- | Run two deterministic shared-state computations in parallel, cancelling
 -- the sibling on `DetConflict` / `DetFreezeConflict`.
-det-par-both: forall r a b e. ( [..e] Result DetError a) %1 -> ( [..e] Result DetError b) %1 -> [Async r, Cancel r, ..e] Result DetError (a, b)
+#[diverges]
+det-par-both: forall r a b e. (Concurrent e) => ( [..e] Result DetError a) %1 -> ( [..e] Result DetError b) %1 -> [Async r, IO r, Cancel r, ..e] Result DetError (a, b)
 det-par-both f g = par-both-scope f g
 
 -- | Run a list of deterministic shared-state tasks in parallel across
 -- work-stealing fibers, preserving exact input order.
-det-par-map: forall r a e. List ( [..e] Result DetError a) -> [Async r, Cancel r, ..e] Result DetError (List a)
+#[diverges]
+det-par-map: forall r a e. (Concurrent e) => List ( [..e] Result DetError a) -> [Async r, IO r, Cancel r, ..e] Result DetError (List a)
 det-par-map tasks = par-map-scope tasks
 
 -- | Execute a list of deterministic shared-state actions in parallel.
-det-for-each: forall r e. List ( [..e] Result DetError Unit) -> [Async r, Cancel r, ..e] Result DetError Unit
+#[diverges]
+det-for-each: forall r e. (Concurrent e) => List ( [..e] Result DetError Unit) -> [Async r, IO r, Cancel r, ..e] Result DetError Unit
 det-for-each tasks = par-for-each tasks

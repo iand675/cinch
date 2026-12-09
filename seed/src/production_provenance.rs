@@ -92,6 +92,7 @@ impl ProductionSourceProjection {
     pub(crate) fn restore(&mut self, unit: &GlobalId, saved: Option<UnitProjection>) {
         match saved { Some(saved) => { self.units.insert(unit.clone(), saved); }, None => { self.units.remove(unit); } }
     }
+    #[crate::grows_stack]
     pub(crate) fn remove(&mut self, unit: &GlobalId) { self.units.remove(unit); }
 
     /// Called only at a real unchanged-parameter/body clone, never by name lookup.
@@ -165,6 +166,7 @@ impl ProductionSourceProjection {
 
     /// Remove obsolete body locals. New producer-created locals stay unavailable
     /// unless their creating decision supplied an explicit edge.
+    #[crate::grows_stack]
     pub(crate) fn retain(&mut self, f: &FnDef) {
         if let Some(unit) = self.units.get_mut(&f.id) {
             if unit.arity != f.params.len() {

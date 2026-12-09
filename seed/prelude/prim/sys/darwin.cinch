@@ -114,7 +114,7 @@ sys-create-mode = 438
 -- failed: nothing in this module calls another system function in
 -- between.
 sys-errno: forall r. [IO r] I32
-sys-errno u = load-i32 (c-errno-slot ())
+sys-errno = load-i32 (c-errno-slot)
 
 -- The error number as the named vocabulary. The six numbers are fixed
 -- by POSIX and identical on Linux; anything else is `SysIoError`.
@@ -167,7 +167,7 @@ sys-open-read path =
   let r = sys-held b (c-open (bytes-data b) sys-o-rdonly) in
   case 0 <= r of
     True -> Ok r
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 -- Create or truncate `path` for writing: the descriptor. This is
 -- `creat`, the fixed argument form of the creating open.
@@ -177,7 +177,7 @@ sys-create path =
   let r = sys-held b (c-creat (bytes-data b) sys-create-mode) in
   case 0 <= r of
     True -> Ok r
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 -- Read up to `count` bytes of `fd` into `buf` at `at`: the count read,
 -- which is 0 at the end of the stream. The kernel writes the bytes; the
@@ -188,7 +188,7 @@ sys-read fd buf at count =
   let r = sys-held buf (c-read fd addr count) in
   case 0 <= r of
     True -> Ok r
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 -- Write up to `count` bytes of `buf` from `at` to `fd`: the count
 -- written, which may be short (a caller that wants the whole buffer
@@ -199,7 +199,7 @@ sys-write fd buf at count =
   let r = sys-held buf (c-write fd addr count) in
   case 0 <= r of
     True -> Ok r
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 -- Close `fd`.
 sys-close: forall r. I64 -> [IO r] Result SysError Unit
@@ -207,7 +207,7 @@ sys-close fd =
   let r = c-close fd in
   case 0 <= r of
     True -> Ok ()
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 -- Move `fd`'s offset: the new offset. `whence` is `sys-seek-set` or
 -- `sys-seek-end`.
@@ -216,7 +216,7 @@ sys-lseek fd off whence =
   let r = c-lseek fd off whence in
   case 0 <= r of
     True -> Ok r
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 -- Rename `from` onto `dst`, atomically (POSIX `rename`: the target sees
 -- the whole old or the whole new content, never a partial).
@@ -227,7 +227,7 @@ sys-rename from dst =
   let r = sys-held f (sys-held t (c-rename (bytes-data f) (bytes-data t))) in
   case 0 <= r of
     True -> Ok ()
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 -- Create the directory `path`. One level only: a missing parent is the
 -- OS's own refusal, and `mkdir -p` is a caller's walk.
@@ -237,7 +237,7 @@ sys-mkdir path mode =
   let r = sys-held b (c-mkdir (bytes-data b) mode) in
   case 0 <= r of
     True -> Ok ()
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 -- Remove the name `path`. This is `unlink`, so a directory answers the
 -- OS's refusal; removing one is the separate directory call.
@@ -247,7 +247,7 @@ sys-unlink path =
   let r = sys-held b (c-unlink (bytes-data b)) in
   case 0 <= r of
     True -> Ok ()
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 -- Flush `fd` to the storage device.
 sys-fsync: forall r. I64 -> [IO r] Result SysError Unit
@@ -255,7 +255,7 @@ sys-fsync fd =
   let r = c-fsync fd in
   case 0 <= r of
     True -> Ok ()
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 -- Fill `buf` with the raw `struct stat` of `fd`. The layout belongs to
 -- the caller that reads the fields out of it.
@@ -264,8 +264,8 @@ sys-fstat-into fd buf =
   let r = sys-held buf (c-fstat fd (bytes-data buf)) in
   case 0 <= r of
     True -> Ok ()
-    False -> Err (sys-error-of (sys-errno ()))
+    False -> Err (sys-error-of (sys-errno))
 
 -- This process's own id.
 sys-getpid: forall r. [IO r] I64
-sys-getpid u = c-getpid ()
+sys-getpid = c-getpid

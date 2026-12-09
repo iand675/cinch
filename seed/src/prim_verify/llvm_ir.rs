@@ -35,7 +35,7 @@ impl IrSemantics for LlvmSemantics {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 enum LlvmTy {
     Int(u16),
     Float,
@@ -54,6 +54,7 @@ impl LlvmTy {
         }
     }
 
+    #[crate::grows_stack]
     fn bit_width(&self) -> Option<u16> {
         match self {
             LlvmTy::Int(w) => Some(*w),
@@ -65,7 +66,7 @@ impl LlvmTy {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 enum Operand {
     Reg(String),
     Int(i128),
@@ -694,6 +695,7 @@ fn parse_phi_incoming(s: &str) -> Result<Vec<(String, String)>, SemError> {
     Ok(out)
 }
 
+#[crate::grows_stack]
 fn merge_guarded_semvals(
     g: &mut SemGraph,
     items: &[(NodeId, SemVal)],
@@ -2106,6 +2108,7 @@ fn lower_intrinsic(
     }
 }
 
+#[crate::grows_stack]
 fn eval_operand(
     g: &mut SemGraph,
     env: &HashMap<String, (LlvmTy, SemVal)>,
@@ -2280,6 +2283,7 @@ fn split_head_word(s: &str) -> (&str, &str) {
     }
 }
 
+#[crate::grows_stack]
 fn parse_ty(s: &str) -> Result<(LlvmTy, &str), SemError> {
     let s = s.trim_start();
     if let Some(rest) = s.strip_prefix('<') {
@@ -2421,6 +2425,7 @@ fn parse_call_args(s: &str) -> Result<Vec<(LlvmTy, Operand)>, SemError> {
     Ok(out)
 }
 
+#[crate::grows_stack]
 fn parse_operand(s: &str) -> Result<Operand, SemError> {
     let s = s.trim();
     if s.starts_with('%') {

@@ -23,6 +23,7 @@ pub(crate) fn normalize_modular64(g: &mut SemGraph, node: NodeId,
         SemOp::BvAdd(..) | SemOp::BvSub(..) | SemOp::BvShl(..)) {
         return node;
     }
+    #[crate::grows_stack]
     fn collect(g: &SemGraph, node: NodeId, coefficient: u64,
         terms: &mut std::collections::BTreeMap<NodeId, u64>, constant: &mut u64,
         basis: Option<(NodeId, NodeId, NodeId)>) {
@@ -334,6 +335,7 @@ pub struct SemGraph {
 #[derive(Debug)]
 struct SemArenaIdentity(u64);
 impl Default for SemArenaIdentity {
+    #[crate::grows_stack]
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self(NEXT.fetch_update(std::sync::atomic::Ordering::Relaxed,
@@ -342,6 +344,7 @@ impl Default for SemArenaIdentity {
     }
 }
 impl Clone for SemGraph {
+    #[crate::grows_stack]
     fn clone(&self) -> Self {
         Self { arena: SemArenaIdentity::default(), nodes: self.nodes.clone(), intern: self.intern.clone(),
             natural_witness_required: self.natural_witness_required,
@@ -353,14 +356,17 @@ impl Clone for SemGraph {
 
 impl SemGraph {
     pub(crate) fn arena_identity(&self) -> u64 { self.arena.0 }
+    #[crate::grows_stack]
     pub fn new() -> Self {
         Self::default()
     }
 
+    #[crate::grows_stack]
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
 
+    #[crate::grows_stack]
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
@@ -401,6 +407,7 @@ impl SemGraph {
         }
     }
 
+    #[crate::grows_stack]
     fn push(&mut self, op: SemOp, ty: SemTy) -> NodeId {
         if let Some(&id) = self.intern.get(&op) {
             return id;
@@ -411,6 +418,7 @@ impl SemGraph {
         id
     }
 
+    #[crate::grows_stack]
     pub fn bool_const(&mut self, b: bool) -> NodeId {
         self.push(SemOp::BoolConst(b), SemTy::Bool)
     }
@@ -472,6 +480,7 @@ impl SemGraph {
         self.push(SemOp::And(a, b), SemTy::Bool)
     }
 
+    #[crate::grows_stack]
     pub fn or(&mut self, a: NodeId, b: NodeId) -> NodeId {
         if a == b {
             return a;
@@ -570,6 +579,7 @@ impl SemGraph {
         self.push(SemOp::BvNeg(a), SemTy::Bv(w))
     }
 
+    #[crate::grows_stack]
     pub fn bv_extract(&mut self, x: NodeId, hi: u16, lo: u16) -> NodeId {
         let w = self.bv_width(x);
         debug_assert!(lo <= hi && hi < w);
@@ -604,6 +614,7 @@ impl SemGraph {
 
     /// Memoized O(N) cone-of-influence single-bit extraction pushing through
     /// bitwise and concat/extract/ite operations without DAG blowup.
+    #[crate::grows_stack]
     pub fn bv_extract_bit_sliced(
         &mut self,
         x: NodeId,
@@ -1175,6 +1186,7 @@ impl SemGraph {
 }
 
 impl SemOp {
+    #[crate::grows_stack]
     pub fn children(&self) -> Vec<NodeId> {
         match *self {
             SemOp::BoolConst(_) | SemOp::BvConst { .. } | SemOp::FpConst { .. } | SemOp::Param { .. } => vec![],
@@ -1243,7 +1255,7 @@ impl SemOp {
 
 /// Three-valued LLVM denotation inside `SemGraph`:
 /// every scalar/lane pairs its value expression with a `Bool` poison flag.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum SemVal {
     Scalar { val: NodeId, poison: NodeId },
     Vector { elem_ty: SemTy, lanes: Vec<(NodeId, NodeId)> },
@@ -1252,6 +1264,7 @@ pub enum SemVal {
 
 impl SemVal {
     /// Returns a `Bool` node that is true iff *any* scalar or lane is poison.
+    #[crate::grows_stack]
     pub fn any_poison(&self, g: &mut SemGraph) -> NodeId {
         match self {
             SemVal::Scalar { poison, .. } => *poison,
@@ -1356,6 +1369,7 @@ pub struct Obligation {
 }
 
 impl Obligation {
+    #[crate::grows_stack]
     pub fn new(
         name: impl Into<String>,
         semantics_id: impl Into<String>,
@@ -1404,6 +1418,7 @@ fn is_fp_arith_op(op: &SemOp) -> bool {
     ) || matches!(op, SemOp::FpUnary(u, _) if !matches!(u, FpUnaryOp::Abs))
 }
 
+#[crate::grows_stack]
 fn compute_goal_hash(
     semantics_id: &str,
     params: &[SemParam],
@@ -1413,6 +1428,7 @@ fn compute_goal_hash(
     // Canonical serialization over reachable subgraph from `goal`.
     let mut visited = HashMap::new();
     let mut order = Vec::new();
+    #[crate::grows_stack]
     fn dfs(
         id: NodeId,
         graph: &SemGraph,
@@ -1525,6 +1541,7 @@ fn remap_op_slice(op: &SemOp, map: &[NodeId]) -> SemOp {
     }
 }
 
+#[crate::grows_stack]
 fn remap_op(op: &SemOp, map: &HashMap<NodeId, u32>) -> SemOp {
     let r = |id: NodeId| NodeId(map[&id]);
     match op.clone() {
@@ -1672,6 +1689,7 @@ pub fn eval_node(graph: &SemGraph, target: NodeId, args: &[ConcreteVal]) -> Conc
 
 fn eval_node_cached(graph: &SemGraph, target: NodeId, args: &[ConcreteVal],
     memo: &mut [Option<ConcreteVal>]) -> ConcreteVal {
+    #[crate::grows_stack]
     fn go(
         g: &SemGraph,
         id: NodeId,

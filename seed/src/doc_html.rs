@@ -240,6 +240,7 @@ fn render_doc_markdown(
     html
 }
 
+#[crate::grows_stack]
 fn render_inline(text: &str, symbol_targets: &HashMap<String, String>) -> String {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();

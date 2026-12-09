@@ -183,6 +183,7 @@ impl VectorMemoryPlan {
     pub fn obligations(&self) -> &[Obligation] { &self.inner.obligations }
     pub fn binding(&self) -> &str { &self.inner.binding }
     pub fn cutpoints(&self) -> &[String] { &self.inner.cutpoints }
+    #[crate::grows_stack]
     pub fn certify(&self, evidence: &[Evidence]) -> Result<VerifiedXorRegion> {
         Ok(VerifiedXorRegion { inner: self.inner.certify(evidence)? })
     }
@@ -199,6 +200,7 @@ impl RawVectorMemoryPlan {
     pub fn obligations(&self) -> &[Obligation] { &self.inner.obligations }
     pub fn binding(&self) -> &str { &self.inner.binding }
     pub fn cutpoints(&self) -> &[String] { &self.inner.cutpoints }
+    #[crate::grows_stack]
     pub fn certify(&self, evidence: &[Evidence]) -> Result<VerifiedRawXorRegion> {
         Ok(VerifiedRawXorRegion { inner: self.inner.certify(evidence)? })
     }
@@ -224,6 +226,7 @@ impl VerifiedXorRegion {
         self.inner.domain == MemorySemantics::PhysicalSpan && self.inner.abi == *actual_abi &&
             self.inner.binding == identity(actual_body, actual_abi, MemorySemantics::PhysicalSpan)
     }
+    #[crate::grows_stack]
     pub fn processed_prefix(&self, g: &mut SemGraph, length: NodeId) -> NodeId {
         processed_prefix(g, length, &self.inner.abi)
     }
@@ -270,6 +273,7 @@ impl VerifiedRawXorRegion {
         self.inner.domain == MemorySemantics::RawModular && self.inner.abi == abi &&
             self.inner.binding == identity(actual_body, &abi, MemorySemantics::RawModular)
     }
+    #[crate::grows_stack]
     pub fn processed_prefix(&self, g: &mut SemGraph, length: NodeId) -> NodeId {
         processed_prefix(g, length, &self.inner.abi)
     }
@@ -341,7 +345,7 @@ pub fn valid_span(g: &mut SemGraph, base: NodeId, length: NodeId, capacity: Node
     g.and(fits, no_wrap)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 enum Ty { Int(u16), Ptr, Vector { scalable: bool, lanes: u64, bits: u16 }, Void }
 impl Ty {
     fn vector_bytes(&self) -> Result<(bool, u64)> {
@@ -353,9 +357,9 @@ impl Ty {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 enum Operand { Name(String), Number(i128), Poison, Zero }
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 enum Inst {
     Binary(String, Ty, Operand, Operand),
     Compare(String, Ty, Operand, Operand),
@@ -370,7 +374,7 @@ enum Inst {
     Store(Ty, Operand, Operand),
     Call(Ty, String, Vec<(Ty, Operand)>),
 }
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 enum Term { Branch(Option<Operand>, String, Option<String>), Return(Ty, Operand) }
 #[derive(Clone, Debug)]
 struct Block { name: String, instructions: Vec<(Option<String>, Inst)>, term: Term }
@@ -379,6 +383,7 @@ struct Cfg { blocks: Vec<Block>, labels: BTreeMap<String, usize>, cuts: Vec<usiz
 
 struct Tokens { items: Vec<String>, at: usize }
 impl Tokens {
+    #[crate::grows_stack]
     fn new(line: &str) -> Self {
         let mut items = Vec::new();
         let mut word = String::new();
@@ -406,7 +411,9 @@ impl Tokens {
     fn finish(&self) -> Result<()> {
         if self.at == self.items.len() { Ok(()) } else { Err(format!("unchecked LLVM tokens: {:?}", &self.items[self.at..])) }
     }
+    #[crate::grows_stack]
     fn number(&mut self) -> Result<u64> { self.pop()?.parse().map_err(|_| "expected unsigned LLVM literal".into()) }
+    #[crate::grows_stack]
     fn ty(&mut self) -> Result<Ty> {
         if self.eat("<") {
             let scalable = self.eat("vscale");
@@ -428,6 +435,7 @@ impl Tokens {
             }
         }
     }
+    #[crate::grows_stack]
     fn operand(&mut self) -> Result<Operand> {
         let s = self.pop()?;
         if s.starts_with('%') { Ok(Operand::Name(s)) } else {
@@ -437,18 +445,21 @@ impl Tokens {
             }
         }
     }
+    #[crate::grows_stack]
     fn typed(&mut self) -> Result<(Ty, Operand)> { Ok((self.ty()?, self.operand()?)) }
     fn label(&mut self) -> Result<String> {
         self.need("label")?;
         let label = self.pop()?;
         Ok(label.strip_prefix('%').ok_or("invalid block reference")?.into())
     }
+    #[crate::grows_stack]
     fn alignment(&mut self) -> Result<()> {
         self.need(",")?; self.need("align")?;
         if self.number()? == 1 { Ok(()) } else { Err("only byte-aligned DMA accesses are supported".into()) }
     }
 }
 
+#[crate::grows_stack]
 fn parse_instruction(t: &mut Tokens) -> Result<Inst> {
     let op = t.pop()?;
     Ok(match op.as_str() {
@@ -514,6 +525,7 @@ fn parse_instruction(t: &mut Tokens) -> Result<Inst> {
     })
 }
 
+#[crate::grows_stack]
 fn parse(body: &str) -> Result<Cfg> {
     let mut blocks = Vec::new();
     let mut name = "$entry".to_string();
@@ -585,7 +597,7 @@ fn parse(body: &str) -> Result<Cfg> {
     Ok(Cfg { blocks, labels, cuts })
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 struct Vector { ty: Ty, expr: Arc<VectorExpr> }
 #[derive(Clone, Debug)]
 enum VectorExpr {
@@ -597,9 +609,10 @@ enum VectorExpr {
     Xor(Vector, Vector),
     Load { address: NodeId, byte: NodeId, active: Option<(NodeId, NodeId)> },
 }
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 enum Value { Scalar(Ty, NodeId), Vector(Vector), Mask(Ty, NodeId, NodeId) }
 impl Value {
+    #[crate::grows_stack]
     fn ty(&self) -> &Ty {
         match self { Self::Scalar(ty, _) | Self::Mask(ty, ..) => ty, Self::Vector(v) => &v.ty }
     }
@@ -637,12 +650,14 @@ struct Builder {
     stores: usize,
 }
 impl Builder {
+    #[crate::grows_stack]
     fn param(g: &mut SemGraph, params: &mut Vec<SemParam>, name: &str, bits: u16) -> NodeId {
         let index = params.len();
         let ty = SemTy::Bv(bits);
         params.push(SemParam { index, name: name.into(), ty, signed: false });
         g.param(index, name, ty)
     }
+    #[crate::grows_stack]
     fn new(cfg: Cfg, abi: VectorAbi, binding: String, domain: MemorySemantics) -> Self {
         let mut g = SemGraph::new(); let mut params = Vec::new();
         let base = Self::param(&mut g, &mut params, "base", 64);
@@ -726,6 +741,7 @@ impl Builder {
     fn sub64(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let node = self.g.bv_sub(a, b); self.normalize64(node)
     }
+    #[crate::grows_stack]
     fn operand(&mut self, env: &BTreeMap<String, Value>, ty: &Ty, operand: &Operand) -> Result<Value> {
         let value = match operand {
             Operand::Name(name) => env.get(name).cloned().ok_or_else(|| format!("undefined/non-dominating SSA value {name}"))?,
@@ -745,6 +761,7 @@ impl Builder {
         if value.ty() != ty { return Err("SSA operand type mismatch".into()); }
         Ok(value)
     }
+    #[crate::grows_stack]
     fn scalar(&mut self, state: &State, ty: &Ty, operand: &Operand) -> Result<NodeId> {
         self.operand(&state.env, ty, operand)?.scalar()
     }
@@ -808,6 +825,7 @@ impl Builder {
     }
     /// Returns the byte and its definedness/address-equality premise. The
     /// premise is proved under the actual store hit, never assumed.
+    #[crate::grows_stack]
     fn byte_at(&mut self, vector: &Vector, index: NodeId, watched_address: NodeId) -> Result<(NodeId, NodeId)> {
         let yes = self.g.bool_const(true);
         Ok(match vector.expr.as_ref() {
@@ -1118,6 +1136,7 @@ impl Builder {
         let property = self.g.and(state.checks, property);
         self.record_components(name, state.reach, property);
     }
+    #[crate::grows_stack]
     fn arrive(&mut self, block: usize, predecessor: &str, mut state: State) -> Result<()> {
         if !self.cfg.cuts.contains(&block) { return self.walk(block, state, false); }
         let inst = self.cfg.blocks[block].instructions[0].clone();
@@ -1155,6 +1174,7 @@ impl Builder {
         }
         Ok(())
     }
+    #[crate::grows_stack]
     fn walk(&mut self, block: usize, mut state: State, skip_phi: bool) -> Result<()> {
         if !state.visited.insert(block) { return Err("cycle without an inductive phi cutpoint".into()); }
         self.covered.insert(block);

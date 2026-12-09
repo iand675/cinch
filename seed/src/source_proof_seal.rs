@@ -6,6 +6,7 @@ fn verify_native_source_proofs(
     proofs: &crate::check::NativeSourceProofs,
 ) -> Result<(), String> {
     use crate::prim_verify::{Policy, TrustTier, VerificationStatus, VerifierEngine};
+    #[crate::grows_stack]
     fn visit(
         index: usize, checked: &CheckedSourceProgram,
         proofs: &crate::check::NativeSourceProofs, states: &mut [u8],
@@ -37,6 +38,7 @@ fn verify_native_source_proofs(
 
 /// Move-only erasure of precisely the source roots whose proof obligations
 /// already passed the gate. This is not a simplifier or a body reconstruction.
+#[crate::grows_stack]
 fn erase_native_proof_roots(core: &mut crate::core::Core, roots: &std::collections::HashSet<LocalId>) {
     use crate::core::Core;
     if matches!(core, Core::Let(local, ..) if roots.contains(local)) {

@@ -30,7 +30,7 @@ import algebra/semigroup
 import algebra/monoid
 
 
-export non-zero, non-zero-nat
+export non-zero, non-zero-nat, non-zero-mul, non-zero-one
 
 -- The total constructors (refinement types design: the total API).
 non-zero: Int -> Option (NonZero Int)
@@ -43,18 +43,11 @@ non-zero-nat n = case decide (NonZero n) of
   Yes w -> Some n
   No _ -> None
 
--- The multiplicative semigroup on non-zero integers: preserved
--- (a non-zero product of non-zeros), associative (both checked
--- sample-wise by the law layer). Integer addition does NOT preserve
--- non-zerohood and its transfer is rejected by the preservation law
--- (asserted in seed/tests/refinements.rs).
-instance Semigroup_NonZero: Semigroup (NonZero Int)
-  (<>) p q = p * q
+-- The product of non-zero integers is non-zero. `NonZero Int` is a
+-- refinement of `Int`, so it shares `Int`'s instances; the multiplicative
+-- structure is these functions rather than a competing `Semigroup`.
+non-zero-mul: NonZero Int -> NonZero Int -> NonZero Int
+non-zero-mul p q = p * q
 
--- The multiplicative identity is 1: non-zero, so the transfer
--- preserves the refinement (the contrast with `Monoid (NonEmpty a)`,
--- whose identity violates non-emptiness). `mconcat` is the class
--- default, checked at `NonZero` itself: it composes this instance's
--- own methods, so it preserves the refinement by construction.
-instance Monoid_NonZero: Monoid (NonZero Int)
-  mempty = 1
+non-zero-one: NonZero Int
+non-zero-one = 1

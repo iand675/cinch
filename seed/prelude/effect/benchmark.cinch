@@ -111,16 +111,16 @@ benchmark-elapsed-ns r = case r of
 
 benchmark-measure: forall r a. String -> ( [IO r] a) -> [IO r] (BenchmarkReport, a)
 benchmark-measure label work =
-  let t0 = clock-monotonic-ns () in
-  let x = work () in
-  let t1 = clock-monotonic-ns () in
+  let t0 = clock-monotonic-ns in
+  let x = work in
+  let t1 = clock-monotonic-ns in
   (BenchmarkReport label (saturating-sub-u64 t1 t0), x)
 
 benchmark-realtime: forall r a. ( [IO r] a) -> [IO r] Duration
 benchmark-realtime work =
-  let t0 = clock-monotonic-ns () in
-  let x = work () in
-  let t1 = clock-monotonic-ns () in
+  let t0 = clock-monotonic-ns in
+  let x = work in
+  let t1 = clock-monotonic-ns in
   monotonic-elapsed t0 t1
 
 benchmark-table: List BenchmarkReport -> String
@@ -928,7 +928,7 @@ run-iters-io: forall r a. U64 -> ( [IO r] a) -> [IO r] Unit
 run-iters-io n work =
   if eq-u64 n 0 then ()
   else
-    let v = black-box (work ()) in
+    let v = black-box (work) in
     case v of _ -> run-iters-io (saturating-sub-u64 n 1) work
 
 run-iters-pure: forall a. U64 -> (Unit -> a) -> Unit
@@ -1004,18 +1004,18 @@ run-bencher-with b measure-batch = case b of
 bench-iter: forall r a. Bencher -> ( [IO r] a) -> [IO r] BenchOutcome
 bench-iter b work =
   run-bencher-with b (\iters ->
-    let t0 = clock-monotonic-ns () in
+    let t0 = clock-monotonic-ns in
     let _ = run-iters-io iters work in
-    let t1 = clock-monotonic-ns () in
+    let t1 = clock-monotonic-ns in
     saturating-sub-u64 t1 t0)
 
 -- Time a pure routine using Criterion adaptive sampling.
 bench-iter-pure: forall r a. Bencher -> (Unit -> a) -> [IO r] BenchOutcome
 bench-iter-pure b work =
   run-bencher-with b (\iters ->
-    let t0 = clock-monotonic-ns () in
+    let t0 = clock-monotonic-ns in
     let _ = run-iters-pure iters work in
-    let t1 = clock-monotonic-ns () in
+    let t1 = clock-monotonic-ns in
     saturating-sub-u64 t1 t0)
 
 -- Time a routine with custom user-controlled timing (`iters -> elapsed_ns`).
@@ -1027,7 +1027,7 @@ prepare-inputs-io: forall r i. U64 -> ( [IO r] i) -> List i -> [IO r] List i
 prepare-inputs-io n setup acc =
   if eq-u64 n 0 then reverse acc
   else
-    let inp = setup () in
+    let inp = setup in
     prepare-inputs-io (saturating-sub-u64 n 1) setup (Cons inp acc)
 
 run-batch-io: forall r i o. List i -> (i -> [IO r] o) -> [IO r] Unit
@@ -1041,10 +1041,10 @@ measure-per-iter-io: forall r i o. U64 -> ( [IO r] i) -> (i -> [IO r] o) -> U64 
 measure-per-iter-io rem setup routine acc-ns =
   if eq-u64 rem 0 then acc-ns
   else
-    let inp = setup () in
-    let t0 = clock-monotonic-ns () in
+    let inp = setup in
+    let t0 = clock-monotonic-ns in
     let v = black-box (routine inp) in
-    let t1 = case v of _ -> clock-monotonic-ns () in
+    let t1 = case v of _ -> clock-monotonic-ns in
     measure-per-iter-io (saturating-sub-u64 rem 1) setup routine (saturating-add-u64 acc-ns (saturating-sub-u64 t1 t0))
 
 chunk-size-for: BatchSize -> U64 -> U64
@@ -1065,9 +1065,9 @@ measure-chunked-io rem chunk-sz setup routine acc-ns =
   else
     let take-n = if lt-u64 rem chunk-sz then rem else chunk-sz in
     let batch = prepare-inputs-io take-n setup Nil in
-    let t0 = clock-monotonic-ns () in
+    let t0 = clock-monotonic-ns in
     let _ = run-batch-io batch routine in
-    let t1 = clock-monotonic-ns () in
+    let t1 = clock-monotonic-ns in
     measure-chunked-io (saturating-sub-u64 rem take-n) chunk-sz setup routine (saturating-add-u64 acc-ns (saturating-sub-u64 t1 t0))
 
 -- Time an `IO r` routine where `setup` creates fresh input outside the timer.

@@ -19,6 +19,7 @@ impl Checker {
     /// Internal Code annotations do not turn an operation head into a
     /// first-class value. Validate their full carrier once, then dispatch
     /// with that same instantiation and the ordinary handler machinery.
+    #[crate::grows_stack]
     fn annotated_operation(
         &mut self,
         env: &mut Env,
@@ -94,6 +95,7 @@ impl Checker {
                 arguments,
             },
         );
+        #[crate::grows_stack]
         fn reference(core: ECore, id: &GlobalId) -> ECore {
             match core {
                 ECore::Global(_, types) => ECore::Global(id.clone(), types),
@@ -339,6 +341,7 @@ impl Checker {
     /// Validate the source's universal contract before instantiating the
     /// checked body. Instantiating the signature first would accept a Bool
     /// implementation of `forall a. a -> a` at a Bool-only use site.
+    #[crate::grows_stack]
     fn infer_forall_annotation(
         &mut self, env: &mut Env, body: &ast::Term, annotation: &ast::Type,
     ) -> Result<(ECore, Ty)> {
@@ -402,6 +405,7 @@ impl Checker {
         Ok((core, ty))
     }
 
+    #[crate::grows_stack]
     fn annotation_type(&mut self, env: &Env, annotation: &ast::Type) -> Result<Ty> {
         if let ast::Type::Elaborated(scope, span) = annotation {
             if !scope.ctx.is_empty() || !scope.obligs.is_empty() || !scope.val_params.is_empty() {
@@ -432,6 +436,7 @@ impl Checker {
     /// Carry concrete usage constraints through internal inference arrows.
     /// Other type information stays the annotation's; ordinary subsumption
     /// subsequently checks it against the caller's full expected type.
+    #[crate::grows_stack]
     fn code_usage_hint(actual: &Ty, expected: &Ty) -> Ty {
         let mult = |a, e| if a == Mult::Flex { e } else { a };
         let pair = |a: &Ty, e: &Ty| Box::new(Self::code_usage_hint(a, e));

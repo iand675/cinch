@@ -260,7 +260,7 @@ find ns ks x key =
 -- ------------------------------------------------------------------
 
 btree-new: forall r k v. [Mut r] BTreeMap r k v
-btree-new u =
+btree-new =
   let m = (slots-new 7: Array U64) in
   let z = slots-clear m 0 7 in
   let h = set-meta m 2 1 in
@@ -835,7 +835,7 @@ each-entry kvs act = case kvs of
 
 btree-from-list: forall r k v. (o: Ord k) => List (k, v) -> [Mut r] BTreeMap r k v
 btree-from-list kvs =
-  let t = btree-new () in
+  let t = btree-new in
   let filled = insert-all t kvs in
   t
 

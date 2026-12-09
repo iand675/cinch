@@ -18,7 +18,7 @@ export filepath-abs, filepath-eval-symlinks, filepath-glob
 filepath-abs: forall r. String -> [IO r] Result FsError String
 filepath-abs p =
   if path-is-absolute p then Ok (path-clean p)
-  else case fs-getwd () of
+  else case fs-getwd of
     Err e -> Err e
     Ok wd -> Ok (path-clean (path-join [path-to-string wd, p]))
 

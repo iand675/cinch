@@ -301,7 +301,7 @@ fs-chmod p mode =
 
 -- | Return the current working directory of this process.
 fs-getwd: forall r. [IO r] Result FsError Path
-fs-getwd _ = case raw-fs-getwd () of
+fs-getwd = case raw-fs-getwd () of
   Err c -> Err (fs-err-code c)
   Ok bs -> case string-from-bytes bs of
     Some s -> Ok (path-from-string s)

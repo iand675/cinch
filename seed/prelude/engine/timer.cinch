@@ -602,7 +602,7 @@ ccc-off-buf = 16
 
 -- | Allocate a DMA-backed `CoarseClockCache`.
 coarse-clock-new: [IO, MVar] Option CoarseClockCache
-coarse-clock-new _ =
+coarse-clock-new =
   let base = engine-dma-alloc 4096 4096 in
   if eq-u64 base 0 then None
   else

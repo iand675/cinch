@@ -963,26 +963,26 @@ machine HttpClientMachine
   max_states = 8192
 
 #[invariant(HttpClientMachine)]
-noCredentialLeakOrDowngrade: HttpClientMachine -> Bool
+noCredentialLeakOrDowngrade: ClientModelState -> Bool
 noCredentialLeakOrDowngrade = (\s -> not s.auth-leaked && not s.downgrade-followed && s.redirect-hops <= 2 && not (s.has-auth && s.origin-id /= 0))
 #[invariant(HttpClientMachine)]
-noPoisonedPoolReuse: HttpClientMachine -> Bool
+noPoisonedPoolReuse: ClientModelState -> Bool
 noPoisonedPoolReuse = (\s -> not s.poisoned-reuse && not (s.smuggle-seen && client-phase-eq s.phase CCompleted))
 #[invariant(HttpClientMachine)]
-noNonIdempotentReplay: HttpClientMachine -> Bool
+noNonIdempotentReplay: ClientModelState -> Bool
 noNonIdempotentReplay = (\s -> not s.non-idempotent-replayed && s.retries <= 1)
 #[invariant(HttpClientMachine)]
-slotLeaseDiscipline: HttpClientMachine -> Bool
+slotLeaseDiscipline: ClientModelState -> Bool
 slotLeaseDiscipline = (\s -> hc-slot-lease-ok s)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(HttpClientMachine)]
-terminalAbsorbing: HttpClientMachine -> Bool
+#[stable(HttpClientMachine)]
+terminalAbsorbing: ClientModelState -> Bool
 terminalAbsorbing = (\s -> not s.terminal-entered || (client-phase-terminal s.phase && not s.slot-held && s.pool-active == 0))
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(HttpClientMachine)]
-eventuallyTerminates: HttpClientMachine -> Bool
+#[stable(HttpClientMachine)]
+eventuallyTerminates: ClientModelState -> Bool
 eventuallyTerminates = (\s -> client-phase-terminal s.phase && not s.slot-held && s.pool-active == 0)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(HttpClientMachine, from = (\s -> not (client-phase-eq s.phase CIdle)), to = (\s -> client-phase-terminal s.phase && s.pool-active == 0))]
-requestEventuallyTerminates: HttpClientMachine -> Bool
+#[liveness(HttpClientMachine, to = (\s -> client-phase-terminal s.phase && s.pool-active == 0), fair = [hc-step-send, hc-step-finish-send, hc-step-recv-head, hc-step-read-body, hc-step-reacquire])]
+requestEventuallyTerminates: ClientModelState -> Bool
 requestEventuallyTerminates = (\s -> not (client-phase-eq s.phase CIdle))

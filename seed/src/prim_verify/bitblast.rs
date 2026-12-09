@@ -73,6 +73,7 @@ struct Tseitin {
 }
 
 impl Tseitin {
+    #[crate::grows_stack]
     fn new(max_clauses: usize) -> Self {
         // Variable 1 is fixed to TRUE by unit clause `[1]`.
         let mut t = Self {
@@ -819,6 +820,7 @@ pub fn bitblast_obligation(
         ts.mk_and(ord, nz_lt)
     }
 
+    #[crate::grows_stack]
     fn lower(
         g: &SemGraph,
         id: NodeId,
@@ -1470,6 +1472,7 @@ impl CdclSolver {
         if lit > 0 { v * 2 } else { v * 2 + 1 }
     }
 
+    #[crate::grows_stack]
     fn new(cnf: &CnfFormula) -> Self {
         let n = cnf.num_vars;
         Self {

@@ -33,6 +33,7 @@ impl Op {
         BoolEq, BoolNe, BoolNot, BoolAnd, BoolOr, BytesLen,
     );
 }
+#[crate::grows_stack]
 fn expr_json(expression: &Expr) -> J {
     match expression {
         Expr::Local(slot) => J::obj([("node", "local".into()), ("slot", J::Num(*slot as u64))]),
@@ -59,6 +60,7 @@ fn object<'a>(value: &'a J, fields: &[&str]) -> Result<&'a BTreeMap<String, J>, 
 }
 fn string(value: &J) -> Result<&str, Invalid> { value.as_str().map_err(|e| Invalid(e.to_string())) }
 fn array(value: &J) -> Result<&Vec<J>, Invalid> { value.as_array().map_err(|e| Invalid(e.to_string())) }
+#[crate::grows_stack]
 fn decode_expr(value: &J) -> Result<Expr, Invalid> {
     let initial = value.as_object().map_err(|e| Invalid(e.to_string()))?;
     let node = initial.get("node").ok_or_else(|| Invalid("missing total-body node".into()))?;

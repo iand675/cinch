@@ -57,6 +57,7 @@ hkdf-expand prf key info size = case prf of
     else if bytes-len key < width then Err (KdfShortKey width (bytes-len key))
     else expand-from prf key info (bytes-new size) 0 1 (bytes-new 0)
 
+#[diverges]
 expand-from: (seq: ResultSequencing KdfError) => KdfPrf -> Bytes -> Bytes -> Bytes -> Nat -> Nat -> Bytes -> Result KdfError Bytes
 expand-from prf key info out at block previous =
   if at < bytes-len out then do
@@ -88,6 +89,7 @@ pbkdf2-key prf password salt iterations size = case prf of
     else if size == 0 || size > 4294967295 * width then Err (KdfInvalidLength size)
     else derive-from prf password salt iterations (bytes-new size) 0 1
 
+#[diverges]
 derive-from: (seq: ResultSequencing KdfError) => KdfPrf -> Bytes -> Bytes -> Nat -> Bytes -> Nat -> Nat -> Result KdfError Bytes
 derive-from prf password salt iterations out at block =
   if at < bytes-len out then do
@@ -106,6 +108,7 @@ iterate-block prf password iterations done previous total =
     iterate-block prf password iterations (done + 1) digest total
   else Ok total
 
+#[diverges]
 mix: Bytes -> Bytes -> Nat -> Unit
 mix total digest at =
   if at < bytes-len total && at < bytes-len digest then do

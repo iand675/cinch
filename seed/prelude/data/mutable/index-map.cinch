@@ -286,7 +286,7 @@ place-in ix e d = case ix of
 -- ------------------------------------------------------------------
 
 index-map-new: forall r k v. [Mut r] IndexMap r k v
-index-map-new u =
+index-map-new =
   let m = (slots-new 1: Array U64) in
   let z = slots-write m 0 (0: U64) in
   let d = slots-new 1 in
@@ -640,7 +640,7 @@ seconds kvs = case kvs of
 
 index-map-from-list: forall r k v. (h: Hash k, eq: Eq k) => List (k, v) -> [Mut r] IndexMap r k v
 index-map-from-list kvs =
-  let t = index-map-new () in
+  let t = index-map-new in
   let filled = insert-all t kvs in
   t
 

@@ -6,7 +6,7 @@ pub use crate::lexer::Span;
 use crate::{Error, Result};
 use std::sync::{Arc, OnceLock};
 
-#[derive(Clone, Debug, Default)]
+#[derive(crate::StackClone, Debug, Default)]
 struct NameExtra {
     local: Option<LocalBinding>,
     scoped: Option<Arc<ScopedReference>>,
@@ -15,7 +15,7 @@ struct NameExtra {
     splice_hole: Option<usize>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Name {
     pub text: String,
     pub span: Span,
@@ -48,6 +48,7 @@ impl PartialEq for LocalBinding {
 }
 impl Eq for LocalBinding {}
 impl std::hash::Hash for LocalBinding {
+    #[crate::grows_stack]
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         std::hash::Hash::hash(&Arc::as_ptr(&self.0), state);
     }
@@ -60,6 +61,7 @@ impl std::fmt::Debug for LocalBinding {
 }
 
 impl Name {
+    #[crate::grows_stack]
     pub fn new(text: impl Into<String>, span: Span) -> Self {
         Name { text: text.into(), span, resolved: Arc::new(OnceLock::new()), extra: None }
     }
@@ -176,7 +178,7 @@ impl Name {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub struct ResolvedName {
     kind: RefKind,
     module: String,
@@ -265,7 +267,7 @@ impl ResolvedName {
 }
 
 /// `seg { "/" seg }`: a slash-separated module path (`data/list`, `Crypto/Tls`).
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct ModPath {
     pub segments: Vec<Name>,
 }
@@ -282,7 +284,7 @@ impl ModPath {
 }
 
 /// `{ mod_seg "/" } con_id`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct ConPath {
     pub segments: Vec<Name>,
 }
@@ -299,7 +301,7 @@ impl ConPath {
 }
 
 /// `{ mod_seg "/" } var_id`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct VarPath {
     pub quals: Vec<Name>,
     pub name: Name,
@@ -315,7 +317,7 @@ impl VarPath {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct EffectRow {
     /// Effect labels: a constructor path with at most one region or type argument.
     pub labels: Vec<(ConPath, Vec<Name>)>,
@@ -331,7 +333,7 @@ pub enum Specificity {
     Inferred,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct TypeBinder {
     pub name: Name,
     /// Optional kind or domain annotation, as in `(a: Type)` or `{k: Type}`.
@@ -346,7 +348,7 @@ impl TypeBinder {
 }
 
 /// `Cls t` or `(r: Cls t)` in a `=>` constraint prefix.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Constraint {
     pub name: Option<Name>,
     pub class: ConPath,
@@ -357,7 +359,7 @@ pub struct Constraint {
 /// One item of a `=>` constraint prefix: a class constraint (`Cls t` or
 /// `r: Cls t`), a refinement obligation (`Ordered xs`, `length xs > 1`),
 /// or a preservation obligation (`Preserves (<>) p`).
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum Oblig {
     Class(Constraint),
     Pred(Type),
@@ -366,6 +368,7 @@ pub enum Oblig {
 }
 
 impl Oblig {
+    #[crate::grows_stack]
     pub fn span(&self) -> Span {
         match self {
             Oblig::Class(c) => c.span,
@@ -375,7 +378,7 @@ impl Oblig {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum Type {
     /// A native macro's instantiated `Code` result expectation.
     Elaborated(Box<crate::types::Scheme>, Span),
@@ -471,7 +474,7 @@ impl Type {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum Pat {
     Var(Name, Span),
     Wild(Span),
@@ -504,7 +507,7 @@ pub enum Pat {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum PatRecordField {
     Field(Name, Option<Pat>),
     /// `$(#fields fs)` inside a record pattern quotation.
@@ -550,7 +553,7 @@ pub fn negate_float_literal(raw: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct AltArm {
     /// `#[...]` attributes before the pattern.
     pub attrs: Vec<Attribute>,
@@ -562,7 +565,7 @@ pub struct AltArm {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum Alt {
     Arm(AltArm),
     /// `$(#alts e)` inside a `case` quotation.
@@ -592,7 +595,7 @@ impl Alt {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum LocalDecl {
     /// `name: ty`.
     Sig { name: Name, ty: Type, span: Span },
@@ -608,7 +611,7 @@ pub enum LocalDecl {
 /// (`macro_call = var_path, "!", token_tree` in the grammar). The tokens
 /// run from the opening delimiter through its matching close; the tree is
 /// macro input and only becomes terms or declarations at expansion.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct TokenTree {
     pub tokens: Vec<crate::lexer::Token>,
     pub span: Span,
@@ -683,7 +686,7 @@ impl TokenTree {
 }
 
 /// One `#[name(args)]` or `#![name(args)]` attribute.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Attribute {
     /// The dotted attribute name (`repr`, `meta`, ...).
     pub path: Vec<Name>,
@@ -704,7 +707,7 @@ impl Attribute {
 
 /// One statement of a `do` block: `pat <- term`, `pat <-? term`, `let`
 /// bindings, `$(#stmts e)`, or a bare `term`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum DoStmt {
     Bind { pat: Pat, term: Term, fallible: bool, span: Span },
     /// `let` with a whole local block.
@@ -723,7 +726,7 @@ pub enum SeqKind {
 }
 
 /// One `op pats ... [resume k] -> body` clause of a handler expression.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct OpClause {
     pub op: Name,
     pub pats: Vec<Pat>,
@@ -736,7 +739,7 @@ pub struct OpClause {
 
 /// `handler Effect [r] { [return p -> e;] op ... -> e }` or inline
 /// `handle body with Effect [r] ...`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct HandlerExpr {
     pub effect: ConPath,
     /// The region argument of a label like `Async r`.
@@ -750,7 +753,7 @@ pub struct HandlerExpr {
 
 /// One segment of a native optic literal (`.field`, `.Ctor`, `.[]`, `.[k]`,
 /// or incomplete `.` for IDE completion) or a deep record-update path.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum OpticSeg {
     Field(Name),
     Ctor(Name),
@@ -769,7 +772,7 @@ impl OpticSeg {
 }
 
 /// One entry in a record construction or deep record update (`x`, `x = e`, `a.b = e`, or `$(#fields fs)`).
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum RecordFieldInit {
     Field {
         path: Vec<OpticSeg>,
@@ -790,13 +793,14 @@ impl RecordFieldInit {
 }
 
 /// An explicit type application argument (`@T`, `@_`).
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum TypeArg {
     Ty(Type),
     Wild(Span),
 }
 
 impl TypeArg {
+    #[crate::grows_stack]
     pub fn span(&self) -> Span {
         match self {
             TypeArg::Ty(t) => t.span(),
@@ -808,7 +812,7 @@ impl TypeArg {
 /// A named supply RHS in `@{ x = ... }`: may parse as a capability/value
 /// term, a type/row/region expression, or both when syntactically ambiguous
 /// (e.g. `Int`, `List Int`, `r`, `4`).
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum CapSupplyVal {
     Term(Term),
     Type(Type),
@@ -854,7 +858,7 @@ pub enum QuoteKind {
     Value,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum QuoteBody {
     Decls(Vec<Decl>),
     Type(Box<Type>),
@@ -879,20 +883,20 @@ pub enum TableScope {
     World,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct TableRef {
     pub scope: Option<TableScope>,
     pub path: ConPath,
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum TableQueryKind {
     Keyed(Vec<RecordFieldInit>),
     LatticeIndex(Vec<Term>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum Term {
     Var(VarPath),
     Con(ConPath),
@@ -1004,6 +1008,7 @@ pub enum Term {
 }
 
 impl Term {
+    #[crate::grows_stack]
     pub fn span(&self) -> Span {
         match self {
             Term::Var(p) => p.span(),
@@ -1055,12 +1060,14 @@ impl Term {
 // Structural annotation traversal deliberately leaves names and lexical
 // scopes alone. In particular, copying checked metadata must not run the
 // quotation hygiene walk again and allocate new source binding handles.
+#[crate::grows_stack]
 fn visit_effect_row_types(row: &mut EffectRow, visit: &mut impl FnMut(&mut Type)) {
     for ty in row.label_tys.iter_mut().flatten() {
         ty.visit_mut(visit);
     }
 }
 
+#[crate::grows_stack]
 fn visit_optic_segs_types_mut(segs: &mut [OpticSeg], visit: &mut impl FnMut(&mut Type)) {
     for seg in segs {
         if let OpticSeg::Ix(idx, _) = seg {
@@ -1069,6 +1076,7 @@ fn visit_optic_segs_types_mut(segs: &mut [OpticSeg], visit: &mut impl FnMut(&mut
     }
 }
 
+#[crate::grows_stack]
 fn visit_field_inits_types_mut(fields: &mut [RecordFieldInit], visit: &mut impl FnMut(&mut Type)) {
     for field in fields {
         match field {
@@ -1083,6 +1091,7 @@ fn visit_field_inits_types_mut(fields: &mut [RecordFieldInit], visit: &mut impl 
     }
 }
 
+#[crate::grows_stack]
 fn visit_pat_types_mut(pat: &mut Pat, visit: &mut impl FnMut(&mut Type)) {
     match pat {
         Pat::Con(_, ps, _) | Pat::Tuple(ps, _) | Pat::List(ps, _) => {
@@ -1108,6 +1117,7 @@ fn visit_pat_types_mut(pat: &mut Pat, visit: &mut impl FnMut(&mut Type)) {
     }
 }
 
+#[crate::grows_stack]
 fn visit_field_decls_types_mut(fields: &mut [FieldDecl], visit: &mut impl FnMut(&mut Type)) {
     for field in fields {
         match field {
@@ -1117,6 +1127,7 @@ fn visit_field_decls_types_mut(fields: &mut [FieldDecl], visit: &mut impl FnMut(
     }
 }
 
+#[crate::grows_stack]
 fn visit_deriving_types_mut(deriving: &mut [DerivingItem], visit: &mut impl FnMut(&mut Type)) {
     for item in deriving {
         if let Some(strategy) = &mut item.strategy {
@@ -1126,6 +1137,7 @@ fn visit_deriving_types_mut(deriving: &mut [DerivingItem], visit: &mut impl FnMu
 }
 
 impl Type {
+    #[crate::grows_stack]
     pub fn visit_mut(&mut self, visit: &mut impl FnMut(&mut Type)) {
         match self {
             Type::App(a, b, _) | Type::IndexAnnotated(a, b, _) | Type::DepFun(_, a, _, b, _) | Type::Sigma(_, a, b, _) | Type::Exists(_, a, b, _) => {
@@ -1170,12 +1182,14 @@ impl Type {
     }
 }
 
+#[crate::grows_stack]
 fn visit_binder_types(binders: &mut [TypeBinder], visit: &mut impl FnMut(&mut Type)) {
     for binder in binders {
         if let Some(annotation) = &mut binder.ann { annotation.visit_mut(visit); }
     }
 }
 
+#[crate::grows_stack]
 fn visit_obligation_types(obligations: &mut [Oblig], visit: &mut impl FnMut(&mut Type)) {
     for obligation in obligations {
         match obligation {
@@ -1187,6 +1201,7 @@ fn visit_obligation_types(obligations: &mut [Oblig], visit: &mut impl FnMut(&mut
 }
 
 impl LocalDecl {
+    #[crate::grows_stack]
     fn visit_types_mut(&mut self, visit: &mut impl FnMut(&mut Type)) {
         match self {
             LocalDecl::Sig { ty, .. } => ty.visit_mut(visit),
@@ -1205,6 +1220,7 @@ impl LocalDecl {
 }
 
 impl DoStmt {
+    #[crate::grows_stack]
     fn visit_types_mut(&mut self, visit: &mut impl FnMut(&mut Type)) {
         match self {
             DoStmt::Bind { pat, term, .. } => {
@@ -1219,6 +1235,7 @@ impl DoStmt {
 }
 
 impl Term {
+    #[crate::grows_stack]
     pub fn visit_types_mut(&mut self, visit: &mut impl FnMut(&mut Type)) {
         match self {
             Term::App(head, arguments, _) => {
@@ -1349,12 +1366,14 @@ impl Equation {
         self.guard.iter_mut().chain(std::iter::once(&mut self.body))
     }
 
+    #[crate::grows_stack]
     fn visit_types_mut(&mut self, visit: &mut impl FnMut(&mut Type)) {
         for term in self.terms_mut() { term.visit_types_mut(visit); }
         for declaration in &mut self.locals { declaration.visit_types_mut(visit); }
     }
 }
 
+#[crate::grows_stack]
 fn visit_inst_types_mut(instance: &mut InstDecl, visit: &mut impl FnMut(&mut Type)) {
     visit_binder_types(&mut instance.forall_binders, visit);
     visit_obligation_types(&mut instance.ctx, visit);
@@ -1370,6 +1389,7 @@ fn visit_inst_types_mut(instance: &mut InstDecl, visit: &mut impl FnMut(&mut Typ
 }
 
 impl Decl {
+    #[crate::grows_stack]
     pub fn visit_types_mut(&mut self, visit: &mut impl FnMut(&mut Type)) {
         match self {
             Decl::Module(m) => {
@@ -1502,7 +1522,7 @@ pub enum Assoc {
     None,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct FixityDecl {
     pub assoc: Assoc,
     pub prec: u8,
@@ -1515,7 +1535,7 @@ pub struct FixityDecl {
 /// value, or a literal. Arguments are static, so an instantiation is a
 /// distinct compilation unit with a computed identity rather than a
 /// runtime functor application.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum ModuleArg {
     /// A bare or qualified name: an `instance` (a signature dictionary) or
     /// a top-level value. `quals` is empty for a bare name.
@@ -1534,7 +1554,7 @@ impl ModuleArg {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Import {
     pub path: ModPath,
     pub alias: Option<Name>,
@@ -1545,14 +1565,14 @@ pub struct Import {
 }
 
 /// One selected member of `import x (a as b, c)`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct ImportMember {
     pub name: Name,
     pub as_name: Option<Name>,
 }
 
 /// One `export` item.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum ExportItem {
     Name(Name),
     /// `mod/name`: qualified member export.
@@ -1561,21 +1581,21 @@ pub enum ExportItem {
     Module(ModPath),
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct ExportDecl {
     pub items: Vec<ExportItem>,
     pub span: Span,
 }
 
 /// One typed module parameter (`module (x: T, ...)`).
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct ParamDecl {
     pub name: Name,
     pub ty: Type,
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct SigDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -1587,7 +1607,7 @@ pub struct SigDecl {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Equation {
     pub attrs: Vec<Attribute>,
     pub name: Name,
@@ -1598,7 +1618,7 @@ pub struct Equation {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct ReprBuilder {
     pub ctor: Name,
     pub pats: Vec<Pat>,
@@ -1606,13 +1626,13 @@ pub struct ReprBuilder {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum ReprJustifyTarget {
     Ctor(Name),
     View,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct ReprJustify {
     pub target: ReprJustifyTarget,
     pub pats: Vec<Pat>,
@@ -1620,7 +1640,7 @@ pub struct ReprJustify {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct ReprSpecialize {
     pub target: VarPath,
     pub pats: Vec<Pat>,
@@ -1629,7 +1649,7 @@ pub struct ReprSpecialize {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct InstDecl {
     pub named: bool,
     pub name: Option<Name>,
@@ -1645,7 +1665,7 @@ pub struct InstDecl {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct CtorDecl {
     /// `#[...]` attributes on the constructor declaration (attribute
     /// annotations specification section 1.1).
@@ -1655,14 +1675,14 @@ pub struct CtorDecl {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct DerivingItem {
     pub class: ConPath,
     pub strategy: Option<Term>,
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum DataBody {
     /// Algebraic / GADT constructor list (`| Nil ...`), or empty (`data Void`).
     Ctors(Vec<CtorDecl>),
@@ -1673,7 +1693,7 @@ pub enum DataBody {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct DataDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -1722,7 +1742,7 @@ impl DataDecl {
 }
 
 /// `prop Name (x: T) ... = P`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct PropDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -1731,7 +1751,7 @@ pub struct PropDecl {
 }
 
 /// One `field: T` entry of a record `data`, `codata`, or `meta table`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct FieldItem {
     pub attrs: Vec<Attribute>,
     pub name: Name,
@@ -1740,7 +1760,7 @@ pub struct FieldItem {
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum FieldDecl {
     Field(FieldItem),
     /// `$(#fields fs)` inside a record quotation.
@@ -1771,7 +1791,7 @@ impl FieldDecl {
 }
 
 /// `codata C params = { obs: T, ... }`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct CodataDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -1781,7 +1801,7 @@ pub struct CodataDecl {
 }
 
 /// `type Alias params [: Kind] = Type`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct TypeAliasDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -1798,7 +1818,7 @@ pub enum OpenScope {
 }
 
 /// `open data Con [(scope = package | world)] params [: Kind] [deriving ...] [| ctors ...]`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct OpenDataDecl {
     pub name: Name,
     pub scope: Option<OpenScope>,
@@ -1810,21 +1830,21 @@ pub struct OpenDataDecl {
 }
 
 /// `extend Target | ctors ...`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct ExtendDecl {
     pub target: ConPath,
     pub ctors: Vec<CtorDecl>,
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum FactPayload {
     Row(Vec<RecordFieldInit>),
     LatticeCell { keys: Vec<Term>, value: Term },
 }
 
 /// Relational metaprogramming declarations (`meta ...`, `fact ...`, `use meta ...`, `snapshot ...`).
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum MetaDecl {
     Table {
         name: Name,
@@ -1909,7 +1929,7 @@ impl MetaDecl {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct ForeignDecl {
     pub is_import: bool,
     /// `"ccall"` or `"component"`.
@@ -1924,7 +1944,7 @@ pub struct ForeignDecl {
 /// target IR specification section 4): a full foreign binding contract
 /// for a symbol the inline fragment may reference, recorded like a
 /// foreign import.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct PrimUse {
     pub name: Name,
     pub ty: Type,
@@ -1938,7 +1958,7 @@ pub struct PrimUse {
 /// for round-tripping and provenance; `immarg` lists the parameter
 /// indices (from 0) the body requires as compile-time immediates
 /// (`llvm-contract-attributes.md`: shift amounts, SIMD lane indices).
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct PrimBody {
     /// The target-IR family: `llvm`, `wasm`, `asm`, `clr`, `jvm`, or a
     /// user family name (rejected when unregistered).
@@ -1973,7 +1993,7 @@ pub struct PrimBody {
 /// and inline target IR specification section 2): a primitive
 /// operation with inline target-IR bodies. A `prim` name is a
 /// module-level value like any other.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct PrimDecl {
     pub name: Name,
     pub ty: Type,
@@ -1988,7 +2008,7 @@ pub struct PrimDecl {
 /// (foreign function interface specification section 2). Values of the
 /// type arise only from foreign calls; there are no constructors and no
 /// layout projection.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct OpaqueTypeDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -1999,7 +2019,7 @@ pub struct OpaqueTypeDecl {
 
 
 /// One equation of a closed type family: `Family pat1 ... patN = rhs`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct TypeFamilyEq {
     pub head: Name,
     pub lhs_args: Vec<Type>,
@@ -2011,7 +2031,7 @@ pub struct TypeFamilyEq {
 /// When `closed` is true, equations are tried in declaration order with
 /// apartness checks; when false, the family is open and extended by
 /// `type instance` declarations.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct TypeFamilyDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -2023,7 +2043,7 @@ pub struct TypeFamilyDecl {
 
 /// `type instance Family pat1 ... patN = rhs`: one equation for an open
 /// type family.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct TypeInstanceDecl {
     pub family: ConPath,
     pub lhs_args: Vec<Type>,
@@ -2036,7 +2056,7 @@ pub struct TypeInstanceDecl {
 /// `effect L params where { op :: ty, ... }`: a user-declared effect whose
 /// operations are ordinary functions performing the label (design section
 /// 2). `params` holds the effect's region parameter, if any.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct EffectDecl {
     pub name: Name,
     pub params: Vec<Name>,
@@ -2049,7 +2069,7 @@ pub struct EffectDecl {
 }
 
 /// `machine Name { state = StateTy; init = initExpr; actions = [a1, ...]; ... }`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct MachineDecl {
     pub name: Name,
     pub state: Type,
@@ -2066,14 +2086,14 @@ pub struct MachineDecl {
 }
 
 /// `#[static_mut]` / `#[thread_local]` `static name: Type`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct StaticDecl {
     pub name: Name,
     pub ty: Type,
     pub span: Span,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum Decl {
     Import(Import),
     Export(ExportDecl),
@@ -2108,7 +2128,7 @@ pub enum Decl {
     Machine(MachineDecl),
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Module {
     /// `#![...]` file/module-level inner attributes.
     pub inner_attrs: Vec<Attribute>,
@@ -2164,6 +2184,7 @@ fn ref_of_path(kind: RefKind, segments: &[Name], span: Span) -> RefSite {
     }
 }
 
+#[crate::grows_stack]
 fn collect_pat_refs(p: &Pat, out: &mut Vec<RefSite>) {
     match p {
         Pat::Con(cp, ps, _) => {
@@ -2196,6 +2217,7 @@ fn collect_pat_refs(p: &Pat, out: &mut Vec<RefSite>) {
     }
 }
 
+#[crate::grows_stack]
 fn collect_field_inits_refs(fields: &[RecordFieldInit], out: &mut Vec<RefSite>) {
     for f in fields {
         match f {
@@ -2216,6 +2238,7 @@ fn collect_field_inits_refs(fields: &[RecordFieldInit], out: &mut Vec<RefSite>) 
 
 /// Every top-level name `t` references (module call graph and staging
 /// dependency graph). Local binder occurrences are not references.
+#[crate::grows_stack]
 pub fn collect_term_refs(t: &Term, out: &mut Vec<RefSite>) {
     match t {
         Term::Var(p) => out.push(RefSite {
@@ -2415,6 +2438,7 @@ pub fn collect_term_refs(t: &Term, out: &mut Vec<RefSite>) {
     }
 }
 
+#[crate::grows_stack]
 fn collect_local_refs(d: &LocalDecl, out: &mut Vec<RefSite>) {
     match d {
         LocalDecl::Sig { ty, .. } => collect_type_refs(ty, out),
@@ -2456,6 +2480,7 @@ pub fn splice_sig_members(decls: Vec<Decl>) -> Vec<Decl> {
     out
 }
 
+#[crate::grows_stack]
 fn collect_inst_refs(i: &InstDecl, out: &mut Vec<RefSite>) {
     for b in &i.forall_binders {
         if let Some(ann) = &b.ann {
@@ -2499,6 +2524,7 @@ fn collect_inst_refs(i: &InstDecl, out: &mut Vec<RefSite>) {
 }
 
 /// Every top-level name a declaration references.
+#[crate::grows_stack]
 pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
     match d {
         Decl::Import(_)
@@ -2761,6 +2787,7 @@ pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
     }
 }
 
+#[crate::grows_stack]
 pub(crate) fn collect_equation_refs(eq: &Equation, out: &mut Vec<RefSite>) {
     for p in &eq.pats {
         collect_pat_refs(p, out);
@@ -2774,6 +2801,7 @@ pub(crate) fn collect_equation_refs(eq: &Equation, out: &mut Vec<RefSite>) {
 }
 
 /// Every top-level name a type references.
+#[crate::grows_stack]
 pub fn collect_type_refs(t: &Type, out: &mut Vec<RefSite>) {
     if let Type::Comp(row, _, _) = t {
         for (label, _) in &row.labels {
@@ -3073,12 +3101,14 @@ fn qualify_type_con(cx: &HygCx, path: &ConPath, span: Span) -> Result<ConPath> {
     }
 }
 
+#[crate::grows_stack]
 fn hyg_pat(p: &Pat, cx: &mut HygCx, sc: &mut HygScope) -> Result<Pat> {
     hyg_pat_named(p, cx, sc, &[])
 }
 
 /// Preallocated names tie a local signature to its definition, and make
 /// recursive and memo groups visible before their bodies are traversed.
+#[crate::grows_stack]
 fn hyg_pat_named(p: &Pat, cx: &mut HygCx, sc: &mut HygScope, names: &[(Name, Name)]) -> Result<Pat> {
     let allocate = |cx: &mut HygCx, sc: &HygScope, name: &Name| {
         names.iter().find(|(old, _)| match name.local_binding() {
@@ -3155,6 +3185,7 @@ fn hyg_pat_named(p: &Pat, cx: &mut HygCx, sc: &mut HygScope, names: &[(Name, Nam
     })
 }
 
+#[crate::grows_stack]
 pub fn hyg_type(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> {
     if sc.source { return Ok(t.clone()); }
     sc.scoped(|sc| hyg_type_scoped(t, cx, sc))
@@ -3162,6 +3193,7 @@ pub fn hyg_type(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> {
 
 /// A leading constraint context may name the argument telescope that follows
 /// it. Reuse the body's actual alpha-renamed binders for those references.
+#[crate::grows_stack]
 fn using_telescope_scope(original: &Type, renamed: &Type, scope: &mut HygScope) {
     match (original, renamed) {
         (Type::DepFun(old, _, _, body, _), Type::DepFun(new, _, _, result, _)) => {
@@ -3205,6 +3237,7 @@ fn hyg_effect_path(path: &ConPath, cx: &HygCx, sc: &HygScope) -> Result<ConPath>
     Ok(out)
 }
 
+#[crate::grows_stack]
 fn hyg_effect_row(row: &EffectRow, cx: &mut HygCx, sc: &mut HygScope) -> Result<EffectRow> {
     let mut label_tys = Vec::with_capacity(row.label_tys.len());
     for ty in &row.label_tys {
@@ -3251,6 +3284,7 @@ fn hyg_effect_row(row: &EffectRow, cx: &mut HygCx, sc: &mut HygScope) -> Result<
     })
 }
 
+#[crate::grows_stack]
 fn hyg_type_scoped(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> {
     Ok(match t {
         Type::Elaborated(_, _) | Type::IndexOperand(..) => t.clone(),
@@ -3434,6 +3468,7 @@ fn hyg_type_scoped(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> 
     })
 }
 
+#[crate::grows_stack]
 fn pat_names(p: &Pat, names: &mut Vec<Name>) {
     match p {
         Pat::Var(n, _) => names.push(n.clone()),
@@ -3460,6 +3495,7 @@ fn pat_names(p: &Pat, names: &mut Vec<Name>) {
     }
 }
 
+#[crate::grows_stack]
 fn hyg_locals(decls: &[LocalDecl], recursive: bool, cx: &mut HygCx, sc: &mut HygScope) -> Result<Vec<LocalDecl>> {
     let mut signatures = Vec::new();
     for d in decls {
@@ -3540,10 +3576,12 @@ fn hyg_locals(decls: &[LocalDecl], recursive: bool, cx: &mut HygCx, sc: &mut Hyg
     Ok(output.into_iter().flatten().collect())
 }
 
+#[crate::grows_stack]
 fn hyg_alt(a: &Alt, cx: &mut HygCx, sc: &mut HygScope) -> Result<Alt> {
     sc.scoped(|sc| hyg_alt_scoped(a, cx, sc))
 }
 
+#[crate::grows_stack]
 fn hyg_alt_scoped(a: &Alt, cx: &mut HygCx, sc: &mut HygScope) -> Result<Alt> {
     match a {
         Alt::Arm(arm) => {
@@ -3566,6 +3604,7 @@ fn hyg_alt_scoped(a: &Alt, cx: &mut HygCx, sc: &mut HygScope) -> Result<Alt> {
     }
 }
 
+#[crate::grows_stack]
 fn hyg_do_stmt(s: &DoStmt, cx: &mut HygCx, sc: &mut HygScope) -> Result<DoStmt> {
     Ok(match s {
         DoStmt::Bind { pat, term, fallible, span } => {
@@ -3585,6 +3624,7 @@ fn hyg_do_stmt(s: &DoStmt, cx: &mut HygCx, sc: &mut HygScope) -> Result<DoStmt> 
 /// Alpha-rename one template term and qualify its free top-level names at
 /// the definition site. `SpliceHole`s pass through: substituted syntax is
 /// caller code and keeps its own binding relationships.
+#[crate::grows_stack]
 pub fn hyg_term(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> {
     // A term's lexical bindings never escape into its sibling expressions.
     // Restore stack lengths even on errors, without cloning an increasingly
@@ -3712,6 +3752,7 @@ fn scoped_tokens(args: &TokenTree, sc: &HygScope, cx: &HygCx) -> TokenTree {
     out
 }
 
+#[crate::grows_stack]
 fn hyg_optic_seg(seg: &OpticSeg, cx: &mut HygCx, sc: &mut HygScope) -> Result<OpticSeg> {
     Ok(match seg {
         OpticSeg::Ix(idx, s) => OpticSeg::Ix(Box::new(hyg_term(idx, cx, sc)?), *s),
@@ -3719,6 +3760,7 @@ fn hyg_optic_seg(seg: &OpticSeg, cx: &mut HygCx, sc: &mut HygScope) -> Result<Op
     })
 }
 
+#[crate::grows_stack]
 fn hyg_field_inits(fields: &[RecordFieldInit], cx: &mut HygCx, sc: &mut HygScope) -> Result<Vec<RecordFieldInit>> {
     let mut out = Vec::with_capacity(fields.len());
     for f in fields {
@@ -3742,6 +3784,7 @@ fn hyg_field_inits(fields: &[RecordFieldInit], cx: &mut HygCx, sc: &mut HygScope
     Ok(out)
 }
 
+#[crate::grows_stack]
 fn hyg_inst_decl(i: &InstDecl, cx: &mut HygCx, sc: &mut HygScope) -> Result<InstDecl> {
     let mut i = i.clone();
     let pushed = i.forall_binders.len();
@@ -3792,6 +3835,7 @@ fn hyg_inst_decl(i: &InstDecl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Inst
     Ok(i)
 }
 
+#[crate::grows_stack]
 fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> {
     Ok(match t {
         Term::Var(p) => {
@@ -4089,10 +4133,12 @@ fn hyg_term_scoped(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> 
     })
 }
 
+#[crate::grows_stack]
 fn hyg_equation(eq: &Equation, cx: &mut HygCx, sc: &mut HygScope) -> Result<Equation> {
     sc.scoped(|sc| hyg_equation_scoped(eq, cx, sc))
 }
 
+#[crate::grows_stack]
 fn hyg_equation_scoped(eq: &Equation, cx: &mut HygCx, sc: &mut HygScope) -> Result<Equation> {
     // The equation's own name is a generated declaration's chosen name:
     // it stays as written and binds at the insertion site.
@@ -4115,10 +4161,12 @@ fn hyg_equation_scoped(eq: &Equation, cx: &mut HygCx, sc: &mut HygScope) -> Resu
 }
 
 /// Alpha-rename and definition-site qualify one template declaration.
+#[crate::grows_stack]
 pub fn hyg_decl(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> {
     sc.scoped(|sc| hyg_decl_scoped(d, cx, sc))
 }
 
+#[crate::grows_stack]
 fn hyg_field_decls(fields: &[FieldDecl], cx: &mut HygCx, sc: &mut HygScope) -> Result<Vec<FieldDecl>> {
     let mut out = Vec::with_capacity(fields.len());
     for fd in fields {
@@ -4137,6 +4185,7 @@ fn hyg_field_decls(fields: &[FieldDecl], cx: &mut HygCx, sc: &mut HygScope) -> R
     Ok(out)
 }
 
+#[crate::grows_stack]
 fn hyg_deriving(deriving: &[DerivingItem], cx: &mut HygCx, sc: &mut HygScope) -> Result<Vec<DerivingItem>> {
     let mut out = Vec::with_capacity(deriving.len());
     for d in deriving {
@@ -4149,6 +4198,7 @@ fn hyg_deriving(deriving: &[DerivingItem], cx: &mut HygCx, sc: &mut HygScope) ->
     Ok(out)
 }
 
+#[crate::grows_stack]
 fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> {
     Ok(match d {
         Decl::Import(i) => Decl::Import(i.clone()),
@@ -4546,6 +4596,7 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
     })
 }
 
+#[crate::grows_stack]
 fn subst_holes_optic_seg(seg: &OpticSeg, vals: &[Term]) -> OpticSeg {
     match seg {
         OpticSeg::Ix(idx, s) => OpticSeg::Ix(Box::new(subst_holes(idx, vals)), *s),
@@ -4553,6 +4604,7 @@ fn subst_holes_optic_seg(seg: &OpticSeg, vals: &[Term]) -> OpticSeg {
     }
 }
 
+#[crate::grows_stack]
 fn subst_holes_pat(p: &Pat, vals: &[Term]) -> Pat {
     match p {
         Pat::Con(cp, ps, s) => Pat::Con(
@@ -4641,6 +4693,7 @@ fn term_to_pat(t: &Term) -> Pat {
     }
 }
 
+#[crate::grows_stack]
 fn subst_holes_field_inits(fields: &[RecordFieldInit], vals: &[Term]) -> Vec<RecordFieldInit> {
     let mut out = Vec::with_capacity(fields.len());
     for f in fields {
@@ -4667,6 +4720,7 @@ fn subst_holes_field_inits(fields: &[RecordFieldInit], vals: &[Term]) -> Vec<Rec
     out
 }
 
+#[crate::grows_stack]
 fn term_to_type_syntax(t: Term, span: Span) -> Type {
     match t {
         Term::QuoteBlock {
@@ -4700,6 +4754,7 @@ fn term_to_type_syntax(t: Term, span: Span) -> Type {
     }
 }
 
+#[crate::grows_stack]
 fn term_to_obligs(t: Term, span: Span) -> Option<Vec<Oblig>> {
     match t {
         Term::List(items, _) => {
@@ -4725,6 +4780,7 @@ fn term_to_obligs(t: Term, span: Span) -> Option<Vec<Oblig>> {
             })]),
             Type::App(..) => {
                 // Decompose `(Cls arg1 arg2 ...)`
+                #[crate::grows_stack]
                 fn decompose_app(t: Type, args: &mut Vec<Type>) -> Option<ConPath> {
                     match t {
                         Type::App(h, a, _) => {
@@ -4754,6 +4810,7 @@ fn term_to_obligs(t: Term, span: Span) -> Option<Vec<Oblig>> {
     }
 }
 
+#[crate::grows_stack]
 fn subst_holes_obligs(obligs: &[Oblig], vals: &[Term]) -> Vec<Oblig> {
     let mut out = Vec::with_capacity(obligs.len());
     for ob in obligs {
@@ -4784,6 +4841,7 @@ fn subst_holes_obligs(obligs: &[Oblig], vals: &[Term]) -> Vec<Oblig> {
 }
 
 /// Substitute template holes inside a type syntax tree (`Type::Splice` & `Type::SpliceConstraint`).
+#[crate::grows_stack]
 pub fn subst_holes_type(ty: &Type, vals: &[Term]) -> Type {
     match ty {
         Type::Splice(tm, sp) => {
@@ -4883,6 +4941,7 @@ pub fn subst_holes_type(ty: &Type, vals: &[Term]) -> Type {
     }
 }
 
+#[crate::grows_stack]
 fn subst_holes_inst(i: &InstDecl, vals: &[Term]) -> InstDecl {
     let mut i = i.clone();
     i.ctx = subst_holes_obligs(&i.ctx, vals);
@@ -4914,6 +4973,7 @@ fn subst_holes_inst(i: &InstDecl, vals: &[Term]) -> InstDecl {
 
 /// Substitute template holes with their spliced syntax (already
 /// hygienically prepared): the substituted subtrees keep their own names.
+#[crate::grows_stack]
 pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
     match t {
         Term::SpliceHole { idx, .. } => vals[*idx].clone(),
@@ -5167,6 +5227,7 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
     }
 }
 
+#[crate::grows_stack]
 fn subst_holes_local(d: &LocalDecl, vals: &[Term]) -> LocalDecl {
     match d {
         LocalDecl::Sig { .. } => d.clone(),
@@ -5189,6 +5250,7 @@ fn subst_holes_local(d: &LocalDecl, vals: &[Term]) -> LocalDecl {
     }
 }
 
+#[crate::grows_stack]
 fn subst_holes_fields(fields: &[FieldDecl], vals: &[Term]) -> Vec<FieldDecl> {
     let mut out = Vec::with_capacity(fields.len());
     for f in fields {
@@ -5242,6 +5304,7 @@ fn subst_holes_fields(fields: &[FieldDecl], vals: &[Term]) -> Vec<FieldDecl> {
 }
 
 /// Substitute template holes in a declaration template.
+#[crate::grows_stack]
 pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
     match d {
         Decl::Module(m) => {
@@ -5421,6 +5484,7 @@ pub fn collect_template_holes(t: &mut Term, holes: &mut Vec<HoleExpr>) {
     collect_template_holes_with_macros(t, holes, true)
 }
 
+#[crate::grows_stack]
 fn collect_optic_holes(segs: &mut [OpticSeg], holes: &mut Vec<HoleExpr>, macros: bool) {
     for seg in segs {
         if let OpticSeg::Ix(idx, _) = seg {
@@ -5429,6 +5493,7 @@ fn collect_optic_holes(segs: &mut [OpticSeg], holes: &mut Vec<HoleExpr>, macros:
     }
 }
 
+#[crate::grows_stack]
 fn collect_field_init_holes(fields: &mut [RecordFieldInit], holes: &mut Vec<HoleExpr>, macros: bool) {
     for f in fields {
         match f {
@@ -5447,6 +5512,7 @@ fn collect_field_init_holes(fields: &mut [RecordFieldInit], holes: &mut Vec<Hole
     }
 }
 
+#[crate::grows_stack]
 fn collect_pat_holes(pat: &mut Pat, holes: &mut Vec<HoleExpr>) {
     match pat {
         Pat::Con(_, ps, _) | Pat::Tuple(ps, _) | Pat::List(ps, _) => {
@@ -5476,6 +5542,7 @@ fn collect_pat_holes(pat: &mut Pat, holes: &mut Vec<HoleExpr>) {
     }
 }
 
+#[crate::grows_stack]
 pub fn collect_type_holes(ty: &mut Type, holes: &mut Vec<HoleExpr>) {
     match ty {
         Type::SpliceConstraint(tm, body, _) => {
@@ -5534,6 +5601,7 @@ pub fn collect_type_holes(ty: &mut Type, holes: &mut Vec<HoleExpr>) {
     }
 }
 
+#[crate::grows_stack]
 pub fn collect_inst_holes(i: &mut InstDecl, holes: &mut Vec<HoleExpr>) {
     for c in &mut i.ctx {
         match c {
@@ -5573,6 +5641,7 @@ pub fn collect_inst_holes(i: &mut InstDecl, holes: &mut Vec<HoleExpr>) {
     }
 }
 
+#[crate::grows_stack]
 fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, macros: bool) {
     match t {
         Term::Var(_)
@@ -5796,11 +5865,13 @@ fn collect_template_holes_with_macros(t: &mut Term, holes: &mut Vec<HoleExpr>, m
 }
 
 /// The declaration-template form of [`collect_template_holes`].
+#[crate::grows_stack]
 pub fn collect_decl_template_holes(decls: &mut Vec<Decl>, holes: &mut Vec<HoleExpr>) {
     let mut dummy_names = Vec::new();
     collect_decl_template_holes_with_names(decls, holes, &mut dummy_names);
 }
 
+#[crate::grows_stack]
 pub fn collect_decl_template_holes_with_names(
     decls: &mut Vec<Decl>,
     holes: &mut Vec<HoleExpr>,
@@ -5833,6 +5904,7 @@ fn collect_field_decl_holes(fields: &mut [FieldDecl], holes: &mut Vec<HoleExpr>)
     }
 }
 
+#[crate::grows_stack]
 fn collect_decl_holes_inner(d: &mut Decl, holes: &mut Vec<HoleExpr>, name_holes: &mut Vec<usize>) {
     match d {
         Decl::Import(_)
@@ -6177,7 +6249,7 @@ pub struct WitParam {
 }
 
 /// A WIT value type (the interface type grammar).
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum WitType {
     Bool(Span),
     U8(Span),

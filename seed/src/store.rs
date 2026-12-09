@@ -520,6 +520,7 @@ impl Store {
     /// calls with the interfaces it just produced. The write never fails
     /// over the entry's contents (see the module docs): an entry that is
     /// not this compile's set is rewritten.
+    #[crate::grows_stack]
     pub fn write(
         &self,
         pkg: &Package,
@@ -540,6 +541,7 @@ impl Store {
     ///
     /// `rebuild` forces the rewrite: without it an entry that is intact
     /// and exactly this compile's artifact set is left alone.
+    #[crate::grows_stack]
     pub fn write_with_bodies(
         &self,
         pkg: &Package,
@@ -552,6 +554,7 @@ impl Store {
         self.write_with_hashes(pkg, profile, adapters, ifaces, bodies, rebuild, &BTreeMap::new())
     }
 
+    #[crate::grows_stack]
     pub(crate) fn write_with_hashes(
         &self,
         pkg: &Package,
@@ -1180,6 +1183,7 @@ fn next_sequence() -> u64 {
 /// Write one file of a staged entry. The staged directory belongs to this
 /// writer alone and is swapped into place by the caller, so the swap is
 /// what makes the entry appear and no per-file dance is needed.
+#[crate::grows_stack]
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     std::fs::write(path, bytes).map_err(|e| StoreError::Io {
         path: path.to_path_buf(),

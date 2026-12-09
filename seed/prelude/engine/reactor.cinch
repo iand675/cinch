@@ -7,7 +7,9 @@
 -- programs against `Engine.Types.ReactorOps` / `ClockOps` so the exact same
 -- code executes identically over live reactors and `Engine.Sim`.
 
+#[when(target/os == Darwin)]
 import engine/reactor/darwin
+#[when(target/os == Linux)]
 import engine/reactor/linux
 
 export module engine/reactor/darwin

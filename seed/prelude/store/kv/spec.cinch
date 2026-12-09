@@ -646,22 +646,22 @@ machine KvMeshMachine
 -- | Safety contract: exclusive owner mutation, at-most-once reply, response
 -- consistency, and SPSC ring coherence hold across every reachable state.
 #[invariant(KvMeshMachine)]
-kvMeshSafety: KvMeshMachine -> Bool
+kvMeshSafety: KvMeshState -> Bool
 kvMeshSafety = (\s -> kv-mesh-invariants s)
 -- | Deadlock-freedom contract: the 2-core SPSC request/reply mesh never deadlocks.
 -- | `deadlock_free (True)`: every reachable state has an enabled action.
 #[deadlock-free(KvMeshMachine)]
-kvMeshDeadlockFree: KvMeshMachine -> Bool
+kvMeshDeadlockFree: KvMeshState -> Bool
 kvMeshDeadlockFree = (\s -> True)
 -- | Liveness contract: every submitted local `Core0` request eventually completes
 -- and delivers its reply under `fair_each` scheduling.
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(KvMeshMachine, from = (\s -> not (c0-is-idle s.c0-phase)), to = (\s -> c0-is-idle s.c0-phase))]
-localReqCompletes: KvMeshMachine -> Bool
+#[liveness(KvMeshMachine, to = (\s -> c0-is-idle s.c0-phase), fair_each = [kv-step-owner-exec, kv-step-deliver])]
+localReqCompletes: KvMeshState -> Bool
 localReqCompletes = (\s -> not (c0-is-idle s.c0-phase))
 -- | Liveness contract: every submitted cross-core `Core1` request eventually
 -- forwards over SPSC, executes on `Core0`, and delivers its reply.
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(KvMeshMachine, from = (\s -> not (c1-is-idle s.c1-phase)), to = (\s -> c1-is-idle s.c1-phase))]
-remoteReqCompletes: KvMeshMachine -> Bool
+#[liveness(KvMeshMachine, to = (\s -> c1-is-idle s.c1-phase), fair = [kv-step-forward-req, kv-step-recv-reply], fair_each = [kv-step-owner-exec, kv-step-deliver])]
+remoteReqCompletes: KvMeshState -> Bool
 remoteReqCompletes = (\s -> not (c1-is-idle s.c1-phase))

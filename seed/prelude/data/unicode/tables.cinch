@@ -47,6 +47,7 @@ unicode-data-table-count: U32
 unicode-data-table-count = 259
 
 -- | Find the first complete class run covering a low-byte code-point position.
+#[diverges]
 class-search: U32 -> U32 -> U32 -> U32
 class-search low high byte = if table-lt low high then
   let total = table-add low high in let middle = table-shr total 1 in

@@ -1100,6 +1100,7 @@ pub fn build_meta_registry(state: &MetaState) -> Result<TableRegistry> {
 }
 
 /// Evaluate a pure constant/literal AST term into a `MetaValue` (for `fact` rows & `snapshot` options).
+#[crate::grows_stack]
 pub fn eval_meta_const_term(term: &ast::Term) -> MetaValue {
     match term {
         ast::Term::Ann(inner, _, _) => eval_meta_const_term(inner),
@@ -1576,6 +1577,7 @@ pub fn eval_meta_dsl_builtin(
 }
 
 /// Extract the head type constructor name from an AST `Type` expression for orphan checking.
+#[crate::grows_stack]
 pub fn type_head_name(ty: &ast::Type) -> Option<String> {
     match ty {
         ast::Type::Con(p, _) => p.parts().last().map(|s| (*s).to_string()),
@@ -1717,6 +1719,7 @@ enum ParsedTestAssertion {
     },
 }
 
+#[crate::grows_stack]
 fn flatten_pipe_chain<'a>(term: &'a ast::Term, out: &mut Vec<&'a ast::Term>) {
     match term {
         ast::Term::Infix(terms, ops, _) => {

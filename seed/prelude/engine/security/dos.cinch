@@ -894,8 +894,8 @@ dos-with-hash-seed seed-lo seed-hi p =
 -- | Draw a fresh 128-bit HashDoS SipHash secret from the `EntropyOps r` capability.
 dos-seed-from-entropy: forall (r: Region). (rng: EntropyOps r) => DosPolicy -> [IO r, Mut r] DosPolicy
 dos-seed-from-entropy p =
-  let s0 = engine-entropy-next-u64 () in
-  let s1 = engine-entropy-next-u64 () in
+  let s0 = engine-entropy-next-u64 in
+  let s1 = engine-entropy-next-u64 in
   dos-with-hash-seed s0 s1 p
 
 -- =========================================================================

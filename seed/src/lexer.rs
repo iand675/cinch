@@ -186,7 +186,7 @@ impl fmt::Display for Span {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum Tok {
     // Names.
     VarId(String),
@@ -327,7 +327,7 @@ pub enum Tok {
     Eof,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Token {
     pub tok: Tok,
     pub span: Span,
@@ -712,6 +712,7 @@ impl Lexer {
         Some(c)
     }
 
+    #[crate::grows_stack]
     fn run(mut self) -> Result<Vec<Token>> {
         let mut out = Vec::new();
         loop {
@@ -944,6 +945,7 @@ impl Lexer {
         }
     }
 
+    #[crate::grows_stack]
     fn scan_token(&mut self, c: char, span: Span) -> Result<Tok> {
         match c {
             '.' if self.peek_at(1) == Some('.') => {
@@ -1214,6 +1216,7 @@ impl Lexer {
     /// with no `negate` needed. Any other `-` is the operator, and
     /// identifier glue is decided inside `lex_word`
     /// (surface grammar local amendments section 8).
+    #[crate::grows_stack]
     fn lex_minus(&mut self) -> Result<Tok> {
         let span = self.span();
         if self.at_sign_minus() {
@@ -1241,6 +1244,7 @@ impl Lexer {
         }
     }
 
+    #[crate::grows_stack]
     fn lex_symbol(&mut self) -> Tok {
         let mut s = String::new();
         while let Some(c) = self.peek() {

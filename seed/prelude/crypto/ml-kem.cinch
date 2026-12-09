@@ -147,6 +147,7 @@ mlkem-decapsulation-key p seed =
     in Ok (MlKemDecapsulationKey (copy seed) s (MlKemEncapsulationKey p ek-bytes t a (sha3-sum256 ek-bytes)) (slice seed 32 64))
 
 -- | Compute every row `t[row] = A[row, :] * s + e[row]` in contiguous buffers (`se` holds `s` at `0..k-1` and `e` at `k..2k-1`).
+#[diverges]
 keygen-t-rows: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Unit
 keygen-t-rows a se t k row =
   if row >= k then ()
@@ -181,6 +182,7 @@ encode-ek t rho k =
   in out
 
 -- | Encode `k` contiguous polynomials from `t` into `out` (384 bytes each).
+#[diverges]
 encode12-vec-into: Bytes -> Bytes -> Nat -> Nat -> Unit
 encode12-vec-into t out i k =
   if i >= k then ()
@@ -189,6 +191,7 @@ encode12-vec-into t out i k =
     encode12-vec-into t out (i + 1) k
 
 -- | Decode and range-check `k` 12-bit polynomials from `b` directly into contiguous `t` (`k * 512` bytes).
+#[diverges]
 decode12-vec-into: Bytes -> Bytes -> Nat -> Nat -> Bool
 decode12-vec-into b t i k =
   if i >= k then True
@@ -376,6 +379,7 @@ noise-batch seed start count do-ntt =
   in out
 
 -- | Apply forward NTT in place to slots `i..count-1` of a contiguous polynomial vector `vec`.
+#[diverges]
 ntt-vec-range: Bytes -> Nat -> Nat -> Unit
 ntt-vec-range vec i count =
   if i >= count then ()
@@ -384,6 +388,7 @@ ntt-vec-range vec i count =
     ntt-vec-range vec (i + 1) count
 
 -- | Fill all 32 SIMD lanes (256 coefficients) of `out[out-base..out-base+512)` from 32-bit words of `stream[sbase..]`.
+#[diverges]
 cbd-fill-at: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 cbd-fill-at stream sbase out out-base v = with (add = WrappingAddI64) in
   if v < 32 then
@@ -435,6 +440,7 @@ encrypt ek m r = case ek of
     in ct
 
 -- | Compute u_i = NTT^-1(sum_j A-hat(j, i) * y-hat_j) + e1_i and compress directly into `ct` (reusing one 512-byte scratch `u`).
+#[diverges]
 encrypt-u-into: Bytes -> Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 encrypt-u-into a all-noise u ct k du-bits i =
   if i >= k then ()
@@ -448,6 +454,7 @@ encrypt-u-into a all-noise u ct k du-bits i =
     in encrypt-u-into a all-noise u ct k du-bits (i + 1)
 
 -- | Zero one 512-byte polynomial scratch buffer in place.
+#[diverges]
 zero-poly: Bytes -> I64 -> Unit
 zero-poly buf off = with (add = WrappingAddI64) in
   if off < 512 then
@@ -488,6 +495,7 @@ mlkem-decapsulate dk c = case dk of
         in case constant-copy same chosen key of Ok done -> Ok chosen; Err e -> Ok chosen
 
 -- | Decompress the k polynomials of u directly into contiguous `u-hat` (`k * 512` bytes) and NTT each in place.
+#[diverges]
 decompress-ntt-vec-into: Bytes -> Nat -> Bytes -> Nat -> Nat -> Unit
 decompress-ntt-vec-into c d u-hat i k =
   if i >= k then ()
@@ -522,6 +530,7 @@ put16-at out idx val = with (add = WrappingAddI64) in
   else ()
 
 -- | Fast pure-I64 rejection sampling loop directly into a 512-byte coefficient buffer from a 504-byte stream.
+#[diverges]
 rej-sample-fast: Bytes -> I64 -> Bytes -> I64 -> I64 -> I64
 rej-sample-fast stream slen out i count = with (add = WrappingAddI64) in
   if count >= 256 || i + 3 > slen then count
@@ -557,6 +566,7 @@ sample-ntt seed =
       in out2
 
 -- | Streaming fallback rejection loop when 504 bytes yield fewer than 256 accepted coefficients.
+#[diverges]
 sample-from: Bytes -> ShakeReader -> Bytes -> Nat -> Nat -> Unit
 sample-from stream reader out i count =
   if count >= 256 then ()
@@ -585,6 +595,7 @@ put16 out i v =
   else ()
 
 -- | Encode 32 lanes (12 bytes each) of polynomial `p[p-off..p-off+512)` into `out[out-off..out-off+384)`.
+#[diverges]
 encode12-loop: Bytes -> Nat -> Bytes -> Nat -> Nat -> Unit
 encode12-loop p p-off out out-off v =
   if v < 32 && p-off + 16 * v + 16 <= bytes-len p then
@@ -596,6 +607,7 @@ encode12-loop p p-off out out-off v =
   else ()
 
 -- | Unpack and range-check 32 lanes (12 bytes each) from `b[b-off..]` into `out[out-off..]`.
+#[diverges]
 decode12-loop: Bytes -> Nat -> Bytes -> Nat -> Nat -> Bool
 decode12-loop b b-off out out-off v =
   if v >= 32 then True
@@ -617,6 +629,7 @@ compress-poly-into: Nat -> Bytes -> Bytes -> Nat -> Unit
 compress-poly-into d p out off = compress-loop d p out off 0
 
 -- | Compress 32 lanes (d bytes each) directly into `out`.
+#[diverges]
 compress-loop: Nat -> Bytes -> Bytes -> Nat -> Nat -> Unit
 compress-loop d p out off v =
   if v < 32 && 16 * v + 16 <= bytes-len p then
@@ -693,6 +706,7 @@ decompress-poly d b off =
   in out
 
 -- | Decompress 32 lanes directly into `out[out-off..out-off+512)`.
+#[diverges]
 decompress-loop: Nat -> Bytes -> Nat -> Bytes -> Nat -> Nat -> Unit
 decompress-loop d b off out out-off v =
   if v < 32 && out-off + 16 * v + 16 <= bytes-len out then
@@ -1229,6 +1243,7 @@ poly-ntt-at buf base = with (add = WrappingAddI64) in
 
 -- | Loop over blocks of `2 * stride` bytes for one outer forward NTT layer at `base`.
 #[multiversion]
+#[diverges]
 ntt-outer-blocks: Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> Unit
 ntt-outer-blocks buf base stride zbase start bi = with (add = WrappingAddI64) in
   if start < 512 then
@@ -1240,6 +1255,7 @@ ntt-outer-blocks buf base stride zbase start bi = with (add = WrappingAddI64) in
 
 -- | Butterfly `stride` bytes of 16-byte SIMD lanes in place at `base`.
 #[multiversion]
+#[diverges]
 ntt-bfly-bytes: Bytes -> I64 -> I64 -> I64 -> I64 -> U32 -> Unit
 ntt-bfly-bytes buf base o0 limit stride zp = with (add = WrappingAddI64) in
   if o0 < limit then
@@ -1255,6 +1271,7 @@ ntt-bfly-bytes buf base o0 limit stride zp = with (add = WrappingAddI64) in
 
 -- | Fused forward NTT layers 5 (length 4) and 6 (length 2) plus Barrett + caddq canonicalization at `base`.
 #[multiversion]
+#[diverges]
 ntt-inner-fused: Bytes -> I64 -> I64 -> Unit
 ntt-inner-fused buf base v = with (add = WrappingAddI64) in
   if v < 32 then
@@ -1287,6 +1304,7 @@ poly-inv-ntt-at buf base scale-pack = with (add = WrappingAddI64) in
 
 -- | Fused inverse NTT layers 0 (length 2) and 1 (length 4) in a single pass over 32 lanes at `base`.
 #[multiversion]
+#[diverges]
 inv-inner-fused: Bytes -> I64 -> I64 -> Unit
 inv-inner-fused buf base v = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   if v < 32 then
@@ -1302,6 +1320,7 @@ inv-inner-fused buf base v = with (add = WrappingAddI64) in with (sub = Wrapping
 
 -- | Loop over blocks for one outer inverse NTT layer at `base`.
 #[multiversion]
+#[diverges]
 inv-outer-blocks: Bytes -> I64 -> I64 -> I64 -> Bool -> I64 -> I64 -> Unit
 inv-outer-blocks buf base stride ztop do-barrett start bi = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   if start < 512 then
@@ -1313,6 +1332,7 @@ inv-outer-blocks buf base stride ztop do-barrett start bi = with (add = Wrapping
 
 -- | Gentleman-Sande inverse butterfly loop across `stride` bytes at `base`.
 #[multiversion]
+#[diverges]
 inv-bfly-bytes: Bytes -> I64 -> I64 -> I64 -> I64 -> U32 -> Bool -> Unit
 inv-bfly-bytes buf base o0 limit stride zp do-barrett = with (add = WrappingAddI64) in
   if o0 < limit then
@@ -1330,6 +1350,7 @@ inv-bfly-bytes buf base o0 limit stride zp do-barrett = with (add = WrappingAddI
 
 -- | Fused inverse NTT layer 6 + final scaling + canonicalization at `base`.
 #[multiversion]
+#[diverges]
 inv-final-layer: Bytes -> I64 -> U32 -> I64 -> Unit
 inv-final-layer buf base scale-pack o0 = with (add = WrappingAddI64) in
   if o0 < 256 then
@@ -1355,6 +1376,7 @@ poly-basemul-acc-at acc acc-off a a-off b b-off = with (add = WrappingAddI64) in
 
 -- | Portable 128-bit SIMD basemul-accumulate across 32 lanes at offsets inside contiguous buffers.
 #[multiversion]
+#[diverges]
 poly-basemul-acc-loop: Bytes -> I64 -> Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 poly-basemul-acc-loop acc acc-off a a-off b b-off v = with (add = WrappingAddI64) in
   if v < 32 then
@@ -1372,6 +1394,7 @@ poly-basemul-acc-loop acc acc-off a a-off b b-off v = with (add = WrappingAddI64
 
 -- | Accumulate inner product of contiguous vectors `a[a-base..]` and `b[b-base..]` (length `k`) into `acc[acc-off]`.
 #[multiversion]
+#[diverges]
 dot-vec-into: Bytes -> I64 -> Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> Unit
 dot-vec-into acc acc-off a a-base b b-base k j =
   if j >= k then ()
@@ -1382,6 +1405,7 @@ dot-vec-into acc acc-off a a-base b b-base k j =
 
 -- | Accumulate inner product of matrix row `mat[row, :]` with contiguous vector `vec[vec-base..]` into `acc[acc-off]`.
 #[multiversion]
+#[diverges]
 dot-row-into: Bytes -> I64 -> Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> Unit
 dot-row-into acc acc-off mat row vec vec-base k j =
   if j >= k then ()
@@ -1392,6 +1416,7 @@ dot-row-into acc acc-off mat row vec vec-base k j =
 
 -- | Accumulate inner product of matrix column `mat[:, col]` with contiguous vector `vec[vec-base..]` into `acc[acc-off]`.
 #[multiversion]
+#[diverges]
 dot-col-into: Bytes -> I64 -> Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> Unit
 dot-col-into acc acc-off mat col vec vec-base k j =
   if j >= k then ()
@@ -1402,6 +1427,7 @@ dot-col-into acc acc-off mat col vec vec-base k j =
 
 -- | Scale `acc[acc-off]` by `scale-pack`, add `e[e-off]`, and canonicalize to `[0, q)` in place.
 #[multiversion]
+#[diverges]
 poly-scale-add-at: Bytes -> I64 -> Bytes -> I64 -> U32 -> I64 -> Unit
 poly-scale-add-at acc acc-off e e-off scale-pack off = with (add = WrappingAddI64) in
   if off < 512 then
@@ -1413,6 +1439,7 @@ poly-scale-add-at acc acc-off e e-off scale-pack off = with (add = WrappingAddI6
   else ()
 
 -- | Add `b[b-off]` into `a[a-off]` modulo q in place (both in `[0, q)`).
+#[diverges]
 poly-add-at: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 poly-add-at a a-off b b-off off = with (add = WrappingAddI64) in
   if off < 512 then
@@ -1421,6 +1448,7 @@ poly-add-at a a-off b b-off off = with (add = WrappingAddI64) in
   else ()
 
 -- | Subtract `b[b-off]` from `a[a-off]` modulo q in place (both in `[0, q)`).
+#[diverges]
 poly-sub-at: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 poly-sub-at a a-off b b-off off = with (add = WrappingAddI64) in
   if off < 512 then
@@ -1429,6 +1457,7 @@ poly-sub-at a a-off b b-off off = with (add = WrappingAddI64) in
   else ()
 
 -- | Add `Decompress_1(m)` directly into polynomial `v` in place.
+#[diverges]
 poly-add-message-inplace: Bytes -> Bytes -> I64 -> Unit
 poly-add-message-inplace poly m v = with (add = WrappingAddI64) in
   if v < 32 then

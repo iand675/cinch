@@ -21,17 +21,19 @@ data MemoMap k v
 
 -- | Allocate an empty `MemoMap`.
 memo-map-new: forall k v. [MVar] MemoMap k v
-memo-map-new u = MkMemoMap (cmap-new ())
+memo-map-new = MkMemoMap (cmap-new)
 
 -- | Return the memoized value for `key`, or compute it once via `compute`
 -- outside the shard lock (so sibling keys in the same shard never stall and
 -- nested/recursive queries cannot deadlock on the shard lock).
-memo-map-get-or-compute: forall k v. (h: Hash k, eq: Eq k) => MemoMap k v -> k -> (Unit -> v) -> [MVar] v
+#[diverges]
+memo-map-get-or-compute: forall k v. (h: Hash k, eq: Eq k, Nonempty v) => MemoMap k v -> k -> (Unit -> v) -> [MVar] v
 memo-map-get-or-compute (MkMemoMap tbl) key compute =
-  let cell = cmap-get-or-insert tbl key (\() -> once-cell-new ()) in
-  once-cell-get-or-init cell (\() -> compute ())
+  let cell = cmap-get-or-insert tbl key once-cell-new in
+  once-cell-get-or-init cell (compute ())
 
 -- | Non-blocking lookup of an already-computed entry.
+#[diverges]
 memo-map-lookup: forall k v. (h: Hash k, eq: Eq k) => MemoMap k v -> k -> [MVar] Option v
 memo-map-lookup (MkMemoMap tbl) key =
   case cmap-get tbl key of
@@ -39,5 +41,6 @@ memo-map-lookup (MkMemoMap tbl) key =
     Some cell -> once-cell-get cell
 
 -- | Number of keys registered in the memo table.
+#[diverges]
 memo-map-size: forall k v. MemoMap k v -> [MVar] Nat
 memo-map-size (MkMemoMap tbl) = cmap-size tbl

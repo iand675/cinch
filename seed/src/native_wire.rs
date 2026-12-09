@@ -73,31 +73,6 @@ fn builtin(name: &str) -> bool {
     crate::types::Scalar::parse(name).is_some()
         || matches!(name, "True" | "False" | "Unit" | "Nat" | "Int" | "Bool" | "Bytes" | "String" | "Type" | "Effect" | "Prop" | "b.decide" | "b.Yes" | "b.No" | "b.Io" | "b.Dec" | "b.Fin" | "b.Vec" | "b.Box" | "b.Scope" | "b.Task" | "b.Represent" | "b.represent-to" | "b.represent-from")
 }
-const MAX_WIRE_DEPTH: usize = 1024;
-
-fn bounded(value: &J, start_depth: usize) -> R<()> {
-    let mut stack = vec![(value, start_depth)];
-    while let Some((cur, depth)) = stack.pop() {
-        if depth > MAX_WIRE_DEPTH {
-            return Err(err(&format!("syntax nesting exceeds {MAX_WIRE_DEPTH}")));
-        }
-        match cur {
-            J::Arr(v) => {
-                for child in v {
-                    stack.push((child, depth + 1));
-                }
-            }
-            J::Obj(v) => {
-                for child in v.values() {
-                    stack.push((child, depth + 1));
-                }
-            }
-            J::Null | J::Num(_) | J::Str(_) | J::Bool(_) => {}
-            _ => return Err(err("non-JSON native syntax")),
-        }
-    }
-    Ok(())
-}
 fn spine(tag: &str, end: &str, values: impl IntoIterator<Item = J>) -> J {
     let values: Vec<_> = values.into_iter().collect();
     values.into_iter().rev().fold(node(end, []), |rest, value| node(tag, [value, rest]))
@@ -191,6 +166,7 @@ impl Encoder<'_> {
         Ok(result)
     }
     fn definition(&self, member: &str) -> J { interface::interface_global(&format!("{}.{}", self.home, member)).into() }
+    #[crate::grows_stack]
     fn ty(&self, ty: &Type) -> R<J> {
         if let Type::Var(n, _) = ty {
             if n.local_binding().is_some() || n.declaration_binding().is_some() { return Err(err("nonportable lexical type handle")); }
@@ -261,6 +237,7 @@ impl Encoder<'_> {
             _ => return Err(err("unsupported native source type")),
         })
     }
+    #[crate::grows_stack]
     fn predicate_type(&self, ty: &Type) -> R<J> {
         if let Type::Infix(values, operators, _) = ty {
             if values.len() != operators.len() + 1 || values.is_empty() { return Err(err("invalid predicate infix chain")); }
@@ -310,6 +287,7 @@ impl Encoder<'_> {
         }
         self.ty(ty)
     }
+    #[crate::grows_stack]
     fn row(&self, row: &ast::EffectRow) -> R<J> {
         let mut labels = Vec::new();
         for (index, (label, args)) in row.labels.iter().enumerate() {
@@ -321,6 +299,7 @@ impl Encoder<'_> {
         }
         Ok(node("TRow", [spine("TArg", "TArgsEnd", labels), row.tail.as_ref().map(|n| J::from(&n.text)).unwrap_or(J::Null)]))
     }
+    #[crate::grows_stack]
     fn bounds(&self, bounds: &[ast::Oblig]) -> R<J> {
         let mut rest = node("TBoundsEnd", []);
         for bound in bounds.iter().rev() {
@@ -336,6 +315,7 @@ impl Encoder<'_> {
         }
         Ok(rest)
     }
+    #[crate::grows_stack]
     fn pat(&self, pattern: &Pat, locals: &mut Vec<String>) -> R<J> {
         if let Pat::Var(n, _) | Pat::As(n, _, _) = pattern {
             if n.local_binding().is_some() || n.declaration_binding().is_some() { return Err(err("nonportable lexical pattern handle")); }
@@ -355,6 +335,7 @@ impl Encoder<'_> {
             Pat::Record { .. } => return Err(err("unsupported record pattern")),
         })
     }
+    #[crate::grows_stack]
     fn term(&self, term: &Term, locals: &[String]) -> R<J> {
         if let Term::Var(v) = term {
             if v.name.local_binding().is_some() || v.name.declaration_binding().is_some() { return Err(err("nonportable lexical expression handle")); }
@@ -433,12 +414,14 @@ impl Encoder<'_> {
             _ => return Err(err("unsupported native source expression")),
         })
     }
+    #[crate::grows_stack]
     fn lambda(&self, patterns: &[Pat], body: &Term, outer: &[String]) -> R<J> {
         let mut bound = Vec::new();
         let patterns = patterns.iter().map(|p| self.pat(p, &mut bound)).collect::<R<Vec<_>>>()?;
         bound.extend_from_slice(outer);
         Ok(node("ELam", [J::Arr(patterns), self.term(body, &bound)?]))
     }
+    #[crate::grows_stack]
     fn locals(&self, decls: &[ast::LocalDecl], outer: &[String], recursive: bool) -> R<(J, Vec<String>)> {
         let mut bound = outer.to_vec();
         if recursive {
@@ -501,6 +484,7 @@ impl Encoder<'_> {
 }
 
 impl Encoder<'_> {
+    #[crate::grows_stack]
     fn law(&self, ty: &Type, locals: &[String]) -> R<J> {
         Ok(match ty {
             Type::Forall(params, body, _) => node("LawForall", [self.params(params)?, self.law(body, locals)?]),
@@ -534,6 +518,7 @@ impl Encoder<'_> {
             },
         })
     }
+    #[crate::grows_stack]
     fn operand(&self, ty: &Type, locals: &[String]) -> R<J> {
         Ok(match ty {
             Type::Var(n, _) if locals.contains(&n.text) => node("EVar", [n.text.as_str().into()]),
@@ -552,6 +537,7 @@ impl Encoder<'_> {
             _ => return Err(err("unsupported class law operand")),
         })
     }
+    #[crate::grows_stack]
     fn proof_expression(&self, term: &Term) -> R<J> {
         match term {
             Term::Var(path) if path.quals.is_empty()
@@ -727,6 +713,7 @@ impl Encoder<'_> {
 fn predicate_operator(operator: &str) -> bool {
     matches!(operator, "==" | "/=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "+" | "-" | "*" | "/" | "%" | "^")
 }
+#[crate::grows_stack]
 fn predicate_type_syntax(value: &J) -> R<()> {
     match parts(value)? {
         ("TInfix", [operator, left, right]) => {
@@ -749,6 +736,7 @@ fn predicate_type_syntax(value: &J) -> R<()> {
 }
 fn condition_document(term: &Term) -> R<J> {
     crate::core::WhenAtom::lower(term).map_err(|error| err(&error.message))?;
+    #[crate::grows_stack]
     fn syntax(term: &Term) -> R<J> {
         Ok(match term {
             Term::Var(path) if path.quals.is_empty() => node("EVar", [local(&path.name.text)?.into()]),
@@ -765,6 +753,7 @@ fn condition_document(term: &Term) -> R<J> {
     syntax(term)
 }
 fn condition(value: &J) -> R<()> {
+    #[crate::grows_stack]
     fn syntax(value: &J) -> R<Term> {
         let span = ast::Span::new(1, 1);
         Ok(match parts(value)? {
@@ -789,6 +778,7 @@ fn condition(value: &J) -> R<()> {
     crate::core::WhenAtom::lower(&syntax(value)?).map_err(|error| err(&error.message))?;
     Ok(())
 }
+#[crate::grows_stack]
 fn proof_expression(value: &J) -> R<()> {
     match parts(value)? {
         ("EVar", [label]) if matches!(text(label)?, "verify" | "verify-lrat" | "verify-compiled-lrat") => Ok(()),
@@ -832,6 +822,7 @@ fn primitive_body(value: &J) -> R<()> {
     Ok(())
 }
 
+#[crate::grows_stack]
 fn declaration_member(decl: &Decl) -> Option<&str> {
     Some(match decl {
         Decl::ValueSig { name, .. } => &name.text,
@@ -976,6 +967,7 @@ pub(crate) fn finish_encode(
 /// References in the surviving validated syntax, not literals, declaration
 /// labels or discarded unsupported bodies. Returned identities borrow the table.
 pub(crate) fn referenced_globals(table: &J) -> R<BTreeSet<&str>> {
+    #[crate::grows_stack]
     fn visit<'a>(value: &'a J, references: &mut BTreeSet<&'a str>) {
         if let J::Arr(items) = value {
             if let [J::Str(tag), J::Str(identity), ..] = items.as_slice() {
@@ -999,6 +991,7 @@ fn global_name(value: &J) -> R<()> {
     if !builtin(name) { raw(name)?; }
     Ok(())
 }
+#[crate::grows_stack]
 fn type_syntax(value: &J) -> R<()> {
     match parts(value)? {
         ("TName", [value]) => { let n = text(value)?; if !builtin(n) && !n.starts_with("i.") { local(n)?; } else { global_name(value)?; } },
@@ -1033,6 +1026,7 @@ fn type_syntax(value: &J) -> R<()> {
     }
     Ok(())
 }
+#[crate::grows_stack]
 fn arrow_domain(value: &J) -> R<()> {
     if let ("TBound", [label, ty, rest]) = parts(value)? {
         local(text(label)?)?;
@@ -1040,6 +1034,7 @@ fn arrow_domain(value: &J) -> R<()> {
         type_syntax(ty)
     } else { type_syntax(value) }
 }
+#[crate::grows_stack]
 fn type_bounds(value: &J) -> R<()> {
     let mut cursor = value;
     let mut seen = BTreeSet::new();
@@ -1056,6 +1051,7 @@ fn type_bounds(value: &J) -> R<()> {
         }
     }
 }
+#[crate::grows_stack]
 fn quantifiers(value: &J) -> R<()> {
     let mut cursor = value;
     let mut seen = BTreeSet::new();
@@ -1076,6 +1072,7 @@ fn integer(value: &str) -> bool {
     let digits = value.strip_prefix('-').unwrap_or(value);
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
+#[crate::grows_stack]
 fn pattern(value: &J, bound: &mut BTreeSet<String>) -> R<()> {
     match parts(value)? {
         ("PWild" | "PArgsEnd", []) => {},
@@ -1118,6 +1115,7 @@ fn patterns(values: &J, outer: &BTreeSet<String>) -> R<BTreeSet<String>> {
     bound.extend(outer.iter().cloned());
     Ok(bound)
 }
+#[crate::grows_stack]
 fn decision_argument(value: &J, bound: &BTreeSet<String>) -> R<()> {
     match parts(value)? {
         ("EApp", [head, input]) if matches!(parts(head), Ok(("ECon", [J::Str(identity), end])) if identity == "NonZero" && matches!(parts(end), Ok(("EArgsEnd", [])))) =>
@@ -1126,6 +1124,7 @@ fn decision_argument(value: &J, bound: &BTreeSet<String>) -> R<()> {
     }
 }
 
+#[crate::grows_stack]
 fn expression(value: &J, bound: &BTreeSet<String>) -> R<()> {
     match parts(value)? {
         ("EUnit", []) => {},
@@ -1244,6 +1243,7 @@ fn expression(value: &J, bound: &BTreeSet<String>) -> R<()> {
     }
     Ok(())
 }
+#[crate::grows_stack]
 fn local_group(value: &J, outer: &BTreeSet<String>, recursive: bool) -> R<BTreeSet<String>> {
     let mut scope = outer.clone();
     let items = array(value)?;
@@ -1321,6 +1321,7 @@ fn parameters(value: &J) -> R<()> {
     }
     Ok(())
 }
+#[crate::grows_stack]
 fn law(value: &J, outer: &BTreeSet<String>) -> R<()> {
     match parts(value)? {
         ("LawForall", [params, body]) => {
@@ -1356,6 +1357,7 @@ struct Declarations {
     functions: BTreeSet<String>,
     markers: BTreeSet<String>,
 }
+#[crate::grows_stack]
 fn declarations(value: &J, home: &str, scope: Option<&str>, state: &mut Declarations) -> R<()> {
     let nested = scope.is_some();
     for row in array(value)? {
@@ -1427,7 +1429,6 @@ pub(crate) fn validate_native_module(table: &J, module: &str, source_hash: &str)
     if fields["schema"] != J::Num(1) || text(&fields["module"])? != module || text(&fields["source_hash"])? != source_hash {
         return Err(err("schema, defining module, or source hash mismatch"));
     }
-    bounded(&fields["declarations"], 0)?;
     let mut state = Declarations::default();
     declarations(&fields["declarations"], module, None, &mut state)?;
     let mut unsupported = BTreeSet::new();
@@ -1500,6 +1501,7 @@ mod tests {
             assert!(bindings.iter().any(|row| matches!(row, J::Obj(fields) if fields.get("identity") == Some(&J::from(expected)))),
                 "missing complete actual decision binding {expected}");
         }
+        #[crate::grows_stack]
         fn references(value: &J, identity: &str) -> bool {
             match value {
                 J::Arr(fields) => matches!(fields.as_slice(), [J::Str(tag), J::Str(name), _] if matches!(tag.as_str(), "PCon" | "ECon") && name == identity)

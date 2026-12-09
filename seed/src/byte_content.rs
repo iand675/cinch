@@ -56,7 +56,7 @@ enum Isolation {
     Escaped,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 struct Root {
     length: ITerm,
     contents: ContentId,
@@ -112,6 +112,7 @@ fn minus(left: &ITerm, right: &ITerm) -> ITerm {
 }
 
 impl ByteArena {
+    #[crate::grows_stack]
     pub(crate) fn new() -> Result<Self, ContentError> {
         let scope = NEXT_SCOPE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| ContentError::Exhausted)?;
@@ -153,6 +154,7 @@ impl ByteArena {
         }
     }
 
+    #[crate::grows_stack]
     fn push(&mut self, length: ITerm, value: Contents) -> ContentId {
         let id = ContentId { scope: self.scope, index: self.contents.len() };
         self.contents.push(ContentNode { length, value });

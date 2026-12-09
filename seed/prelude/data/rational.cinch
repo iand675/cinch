@@ -108,7 +108,7 @@ normalise n d =
   case decide (NonZero g) of
     No _ -> Rat n d
     Yes w ->
-      let k = NonZero g w in
+      let k = (g: NonZero Int) in
       if lt-i64 (int-cmp d 0) 0 then Rat (int-div (int-neg n) k) (int-div (int-neg d) k)
       else Rat (int-div n k) (int-div d k)
 

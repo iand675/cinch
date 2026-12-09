@@ -113,6 +113,7 @@ sched-key buf r =
   if off + 16 <= bytes-len buf then bytes-load-u128 buf off else 0
 
 -- | Copy the initial key words into the front of the schedule buffer.
+#[diverges]
 copy-key-words: Bytes -> Bytes -> Nat -> Nat -> Unit
 copy-key-words dst key i nk =
   if i < nk && 4 * i + 4 <= bytes-len key then do
@@ -123,6 +124,7 @@ copy-key-words dst key i nk =
   else ()
 
 -- | Fill schedule words nk .. total - 1 in place with the standard AES recurrence.
+#[diverges]
 expand-words-buf: Bytes -> InRange 4 8 Nat -> Nat -> Nat -> Unit
 expand-words-buf words nk total i =
   if i >= total || i < nk then ()

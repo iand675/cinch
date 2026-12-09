@@ -83,11 +83,13 @@ impl Input {
         self.cursor = self.chars.len();
     }
 
+    #[crate::grows_stack]
     fn clear(&mut self) {
         self.chars.clear();
         self.cursor = 0;
     }
 
+    #[crate::grows_stack]
     fn insert(&mut self, ch: char) {
         self.chars.insert(self.cursor, ch);
         self.cursor += 1;
@@ -194,6 +196,7 @@ struct App {
 }
 
 impl App {
+    #[crate::grows_stack]
     fn new(root: PathBuf) -> App {
         let mut app = App {
             repl: Repl::with_root(&root),
@@ -389,6 +392,7 @@ impl App {
         self.auto_scroll = false;
     }
 
+    #[crate::grows_stack]
     fn complete(&mut self, backwards: bool) {
         if let Some(completion) = &mut self.completion {
             let len = completion.candidates.len();

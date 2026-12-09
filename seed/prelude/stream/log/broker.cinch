@@ -567,7 +567,7 @@ broker-xcore-pool-new num-cores slots-per-core =
       let base = wrapping-u64-to-i64 raw in
       let next-base = wrapping-add-i64 base (wrapping-u64-to-i64 next-off) in
       let _init = init-bxp-all base next-base 0 num-cores slots-per-core in
-      let _f = atomic-fence-release () in
+      let _f = atomic-fence-release in
       Some (BrokerXCorePool base total-bytes next-off slots-off num-cores slots-per-core)
 
 -- | Unmap the DMA slab owned by `pool`.
@@ -1340,7 +1340,7 @@ push-reply-spin mesh src dst reply budget =
   if core-mesh-send mesh src dst reply then bk-true
   else if eq-u32 budget 0 then bk-false
   else
-    let _p = cpu-pause () in
+    let _p = cpu-pause in
     push-reply-spin mesh src dst reply (wrapping-sub-u32 budget 1)
 
 -- | Drain up to `max-per-peer` inbound request envelopes from peer `peer-idx`.
@@ -1410,7 +1410,7 @@ await-remote-step ops b owner-raw expect-seq =
     else 0
   else
     let _in = poll-all-peers-except ops b 0 (u16-to-u32 owner-raw) 4 0 in
-    let _p = cpu-pause () in
+    let _p = cpu-pause in
     0
 
 -- | Tail-recursive deadlock-free waiter for matching `broker-msg-reply` from
@@ -1725,7 +1725,7 @@ await-remote-step-darwin b owner-raw expect-seq =
     else 0
   else
     let _in = poll-all-peers-except-darwin b 0 (u16-to-u32 owner-raw) 4 0 in
-    let _p = cpu-pause () in
+    let _p = cpu-pause in
     0
 
 -- | Tail-recursive deadlock-free reply waiter pumping inbound cross-core requests (`{IO, MVar}`).

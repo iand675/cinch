@@ -614,7 +614,7 @@ build-dfa-states base st =
 -- 4-bit nibble DFA decode tables (once per worker / codec).
 -- Check validity with `hpack-huffman-table-valid`.
 hpack-huffman-table-new: [IO, MVar] HpackHuffmanTable
-hpack-huffman-table-new _ =
+hpack-huffman-table-new =
   let slab-u64 = engine-dma-alloc huff-slab-total-bytes 4096 in
   if eq-u64 slab-u64 0 then HpackHuffmanTable 0 0
   else

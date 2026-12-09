@@ -361,6 +361,7 @@ gen-triple ga gb gc = gen-pair ga (gen-pair gb gc)
 gen-list: forall a. U64 -> Gen a -> Gen (List a)
 gen-list max-len ga = gen-list-loop max-len ga Nil
 
+#[diverges]
 gen-list-loop: forall a. U64 -> Gen a -> List a -> Gen (List a)
 gen-list-loop rem ga acc =
   if eq-u64 rem 0 then gen-pure (reverse acc)
@@ -520,6 +521,7 @@ set-at idx val xs = case xs of
     else Cons x (set-at (sub-sat-u64 idx 1) val rest)
 
 -- Try deleting slices of size `span` across the choice sequence.
+#[diverges]
 shrink-delete-span: (List U64 -> Option (List U64)) -> U64 -> U64 -> List U64 -> U64 -> (List U64, U64, Bool)
 shrink-delete-span test-fail span pos cur steps =
   let n = list-len cur in
@@ -531,6 +533,7 @@ shrink-delete-span test-fail span pos cur steps =
       None -> shrink-delete-span test-fail span (wrapping-add-u64 pos 1) cur steps
 
 -- Shrink one choice position toward `0` via binary search.
+#[diverges]
 shrink-value-bsearch: (List U64 -> Option (List U64)) -> U64 -> U64 -> U64 -> List U64 -> U64 -> (List U64, U64, Bool)
 shrink-value-bsearch test-fail idx lo hi cur steps =
   if ge-u64 lo hi then (cur, steps, False)
@@ -544,6 +547,7 @@ shrink-value-bsearch test-fail idx lo hi cur steps =
           (best, s2, _) -> (best, s2, True)
       None -> shrink-value-bsearch test-fail idx (wrapping-add-u64 mid 1) hi cur steps
 
+#[diverges]
 shrink-values-pass: (List U64 -> Option (List U64)) -> U64 -> List U64 -> U64 -> (List U64, U64, Bool)
 shrink-values-pass test-fail idx cur steps =
   case list-nth idx cur of
@@ -559,6 +563,7 @@ shrink-values-pass test-fail idx cur steps =
             (cur2, s2, True) -> (cur2, s2, True)
             (cur2, s2, False) -> shrink-values-pass test-fail (wrapping-add-u64 idx 1) cur2 s2
 
+#[diverges]
 shrink-loop: (List U64 -> Option (List U64)) -> U64 -> List U64 -> U64 -> (List U64, U64)
 shrink-loop test-fail budget cur steps =
   if eq-u64 budget 0 then (cur, steps)
@@ -633,6 +638,7 @@ prop-check-with cfg gen prop =
     0
     (prop-config-seed cfg)
 
+#[diverges]
 prop-loop: forall a. Gen a -> (a -> Bool) -> U64 -> U64 -> U64 -> U64 -> PropSeed -> Result (PropFailure a) U64
 prop-loop gen prop max-trials max-choices max-shrinks done g =
   if ge-u64 done max-trials then Ok done
@@ -664,6 +670,7 @@ prop-loop gen prop max-trials max-choices max-shrinks done g =
 -- Each step draws `continue? :: Bool` and an action index, then draws the action's parameter(s).
 -- Because choices are recorded linearly, deleting a step slice or shrinking a parameter draw
 -- shrinks the entire failing trace automatically.
+#[diverges]
 gen-trace-loop: forall s. U64 -> List (StepAction s) -> (s -> Bool) -> s -> List (String, s) -> Gen (List (String, s), s, Bool)
 gen-trace-loop rem actions inv cur rev-trace =
   if not (inv cur) then gen-pure (reverse rev-trace, cur, False)
@@ -698,6 +705,7 @@ prop-check-machine-with cfg max-steps init actions inv =
       0
       (prop-config-seed cfg)
 
+#[diverges]
 prop-machine-loop: forall s. Gen (List (String, s), s, Bool) -> U64 -> U64 -> U64 -> U64 -> PropSeed -> Result (MachineFailure s) U64
 prop-machine-loop trace-gen max-trials max-choices max-shrinks done g =
   if ge-u64 done max-trials then Ok done

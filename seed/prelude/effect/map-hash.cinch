@@ -23,7 +23,7 @@ read-seed-hi b = if 16 <= bytes-len-i64 b then bytes-read-le64 b 8 else 0
 
 -- | Draw 128 bits of operating-system entropy to produce an independent MapSeed.
 maphash-make-seed: forall r. [IO r] MapSeed
-maphash-make-seed u =
+maphash-make-seed =
   let b = random-bytes 16 in
   let lo = read-seed-lo b in
   let hi = read-seed-hi b in

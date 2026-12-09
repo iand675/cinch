@@ -52,7 +52,7 @@ pub enum OmegaCitation {
 }
 
 /// A refutation certificate for Integer Presburger Arithmetic.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum OmegaCert {
     /// Positive linear combination of cited rows cancelling all variables to `0 <= c < 0`.
     Farkas(Vec<(i128, OmegaCitation)>),
@@ -82,7 +82,7 @@ pub enum OmegaCert {
 }
 
 /// Top-level checked proof object produced by `omega`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum OmegaProof {
     Trivial,
     Conjunction(Box<OmegaProof>, Box<OmegaProof>),
@@ -100,6 +100,7 @@ impl OmegaProof {
                 }
             }
         }
+        #[crate::grows_stack]
         fn visit_cert(cert: &OmegaCert, out: &mut Vec<usize>) {
             match cert {
                 OmegaCert::Farkas(ws) => {
@@ -124,6 +125,7 @@ impl OmegaProof {
                 }
             }
         }
+        #[crate::grows_stack]
         fn visit_proof(proof: &OmegaProof, out: &mut Vec<usize>) {
             match proof {
                 OmegaProof::Trivial => {}
@@ -144,7 +146,7 @@ impl OmegaProof {
 // Negation Normal Form and linear row reading (shared by search & checker)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 enum NormProp {
     Truth,
     Falsehood,
@@ -155,6 +157,7 @@ enum NormProp {
     Opaque,
 }
 
+#[crate::grows_stack]
 fn normal_cmp(positive: bool, op: IdxCmp, a: ITerm, b: ITerm) -> NormProp {
     match op {
         IdxCmp::Le => {
@@ -190,6 +193,7 @@ fn normal_cmp(positive: bool, op: IdxCmp, a: ITerm, b: ITerm) -> NormProp {
     }
 }
 
+#[crate::grows_stack]
 fn normal(positive: bool, p: &PTerm) -> NormProp {
     match p {
         PTerm::Lit(true) => {
@@ -237,6 +241,7 @@ fn normal(positive: bool, p: &PTerm) -> NormProp {
 }
 
 fn norm_conjuncts(p: &NormProp) -> Vec<NormProp> {
+    #[crate::grows_stack]
     fn go(p: &NormProp, out: &mut Vec<NormProp>) {
         match p {
             NormProp::And(a, b) => {
@@ -286,6 +291,7 @@ impl Affine {
     }
 }
 
+#[crate::grows_stack]
 fn affine_of(t: &ITerm, exact: bool) -> Option<Affine> {
     if let ITerm::Num(d) = t {
         return Some(Affine { terms: Vec::new(), c: d.parse::<i128>().ok()? });
@@ -357,6 +363,7 @@ fn atom_row(p: &NormProp, sorts: &Sorts) -> Option<OmegaRow> {
 }
 
 fn sort_domain_rows(t: &ITerm, sorts: &Sorts) -> Vec<OmegaRow> {
+    #[crate::grows_stack]
     fn has_sub(t: &ITerm) -> bool {
         match t {
             ITerm::Bin(IdxOp::Sub, ..) => true,
@@ -459,6 +466,7 @@ fn sum_weighted_citations(
     Some(OmegaRow { terms: net, c: sum_c })
 }
 
+#[crate::grows_stack]
 fn check_refutation(
     hyps: &[PTerm],
     neg_goal: &NormProp,
@@ -552,6 +560,7 @@ fn check_refutation(
     }
 }
 
+#[crate::grows_stack]
 fn check_norm_proof(
     hyps: &[PTerm],
     pos_goal: &NormProp,
@@ -642,6 +651,7 @@ fn omega_hash_mix(h: u64, x: u64) -> u64 {
     (h ^ x).wrapping_mul(0x517cc1b727220a95)
 }
 
+#[crate::grows_stack]
 fn omega_hash_iterm(t: &ITerm) -> u64 {
     let mut h = 14695981039346656037u64;
     match t {
@@ -911,6 +921,7 @@ fn omega_fm(rows: &[SearchRow], sorts: &Sorts) -> FmOutcome {
     }
 
     impl RowSet {
+        #[crate::grows_stack]
         fn new(limit: usize) -> Self {
             Self {
                 rows: Vec::new(),
@@ -1407,6 +1418,7 @@ fn collect_terms_from_rows(rows: &[SearchRow], out: &mut Vec<ITerm>) {
     }
 }
 
+#[crate::grows_stack]
 fn collect_terms_from_norm(p: &NormProp, sorts: &Sorts, out: &mut Vec<ITerm>) {
     match p {
         NormProp::And(a, b) | NormProp::Or(a, b) => {
@@ -1442,6 +1454,7 @@ fn wrap_cuts(cuts: Vec<PendingCut>, mut cert: OmegaCert) -> OmegaCert {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn omega_refute(
     rows: &[SearchRow],
     disjs: &[(OmegaCitation, NormProp, NormProp)],
@@ -1656,6 +1669,7 @@ fn omega_refute(
     None
 }
 
+#[crate::grows_stack]
 fn search_norm_goal(
     hyps: &[PTerm],
     pos_goal: &NormProp,
@@ -1751,6 +1765,7 @@ mod tests {
     fn var(name: &str) -> ITerm {
         ITerm::Var(name.into())
     }
+    #[crate::grows_stack]
     fn num(n: i128) -> ITerm {
         ITerm::num(n)
     }

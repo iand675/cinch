@@ -227,7 +227,7 @@ first-word b =
 
 -- The zone /etc/timezone names, if it names one the database has.
 from-etc-timezone: forall r. [IO r] Option TimeZone
-from-etc-timezone u = case read-regular (path-from-string "/etc/timezone") of
+from-etc-timezone = case read-regular (path-from-string "/etc/timezone") of
   Err _ -> None
   Ok content -> case first-word content of
     None -> None
@@ -237,7 +237,7 @@ from-etc-timezone u = case read-regular (path-from-string "/etc/timezone") of
 
 -- The zone /etc/localtime holds, under the name "Etc/Unknown".
 from-etc-localtime: forall r. [IO r] Option TimeZone
-from-etc-localtime u = case read-regular (path-from-string "/etc/localtime") of
+from-etc-localtime = case read-regular (path-from-string "/etc/localtime") of
   Err _ -> None
   Ok content -> case parse-tzif "Etc/Unknown" content of
     Err _ -> None
@@ -248,15 +248,15 @@ from-etc-localtime u = case read-regular (path-from-string "/etc/localtime") of
 -- /etc/localtime, else UTC. (`TZ` is not consulted; see NAMED
 -- REFUSALS.)
 system-time-zone-source: forall r. [IO r] SystemZone
-system-time-zone-source u = case from-etc-timezone u of
+system-time-zone-source = case from-etc-timezone of
   Some z -> MkSystemZone z SystemFromEtcTimezone
-  None -> case from-etc-localtime u of
+  None -> case from-etc-localtime of
     Some z -> MkSystemZone z SystemFromEtcLocaltime
     None -> MkSystemZone zone-utc SystemFallbackUtc
 
 -- The system's zone.
 system-time-zone: forall r. [IO r] TimeZone
-system-time-zone u = system-zone-time-zone (system-time-zone-source u)
+system-time-zone = system-zone-time-zone (system-time-zone-source)
 
 -- -----------------------------------------------------------------
 -- Now.
@@ -264,8 +264,8 @@ system-time-zone u = system-zone-time-zone (system-time-zone-source u)
 
 -- The current instant read in a zone.
 zoned-now: forall r. TimeZone -> [IO r] Zoned
-zoned-now z = zoned-from-timestamp z (now ())
+zoned-now z = zoned-from-timestamp z (now)
 
 -- The current instant read in the system's zone.
 zoned-now-system: forall r. [IO r] Zoned
-zoned-now-system u = zoned-from-timestamp (system-time-zone u) (now ())
+zoned-now-system = zoned-from-timestamp (system-time-zone) (now)

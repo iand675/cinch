@@ -2128,65 +2128,65 @@ instance JsonCodec_I64: JsonCodec I64
 
 -- Kernel-verified algebraic rewrite rules (`justify verify`, LRAT-checked).
 #[rewrite]
-proof wrapping-add-u32-zero: forall (x: U32). (wrapping-add-u32 x 0) == x
-wrapping-add-u32-zero = by bv_decide
+proof wrapping-add-u32-zero: (x: U32) -> wrapping-add-u32 x 0 == x
+wrapping-add-u32-zero x = by bv_decide
 
 #[rewrite]
-proof wrapping-add-u32-self: forall (x: U32). (wrapping-add-u32 x x) == (wrapping-shl-u32 x 1)
-wrapping-add-u32-self = by bv_decide
+proof wrapping-add-u32-self: (x: U32) -> wrapping-add-u32 x x == (wrapping-shl-u32 x 1)
+wrapping-add-u32-self x = by bv_decide
 
 #[rewrite]
-proof wrapping-sub-u32-self: forall (x: U32). (wrapping-sub-u32 x x) == 0
-wrapping-sub-u32-self = by bv_decide
+proof wrapping-sub-u32-self: (x: U32) -> wrapping-sub-u32 x x == 0
+wrapping-sub-u32-self x = by bv_decide
 
 #[rewrite]
-proof bit-xor-u32-self: forall (x: U32). (bit-xor-u32 x x) == 0
-bit-xor-u32-self = by bv_decide
+proof bit-xor-u32-self: (x: U32) -> bit-xor-u32 x x == 0
+bit-xor-u32-self x = by bv_decide
 
 #[rewrite]
-proof bit-xor-u32-cancel: forall (x: U32) (y: U32). (bit-xor-u32 (bit-xor-u32 x y) y) == x
-bit-xor-u32-cancel = by bv_decide
+proof bit-xor-u32-cancel: (x: U32) -> (y: U32) -> bit-xor-u32 (bit-xor-u32 x y) y == x
+bit-xor-u32-cancel x y = by bv_decide
 
 #[rewrite]
-proof bit-not-u32-involution: forall (x: U32). (bit-not-u32 (bit-not-u32 x)) == x
-bit-not-u32-involution = by bv_decide
+proof bit-not-u32-involution: (x: U32) -> bit-not-u32 (bit-not-u32 x) == x
+bit-not-u32-involution x = by bv_decide
 
 #[rewrite]
-proof bit-and-u32-zero: forall (x: U32). (bit-and-u32 x 0) == 0
-bit-and-u32-zero = by bv_decide
+proof bit-and-u32-zero: (x: U32) -> bit-and-u32 x 0 == 0
+bit-and-u32-zero x = by bv_decide
 
 #[rewrite]
-proof bit-or-u32-zero: forall (x: U32). (bit-or-u32 x 0) == x
-bit-or-u32-zero = by bv_decide
+proof bit-or-u32-zero: (x: U32) -> bit-or-u32 x 0 == x
+bit-or-u32-zero x = by bv_decide
 
 #[rewrite]
-proof wrapping-add-u64-zero: forall (x: U64). (wrapping-add-u64 x 0) == x
-wrapping-add-u64-zero = by bv_decide
+proof wrapping-add-u64-zero: (x: U64) -> wrapping-add-u64 x 0 == x
+wrapping-add-u64-zero x = by bv_decide
 
 #[rewrite]
-proof wrapping-add-u64-self: forall (x: U64). (wrapping-add-u64 x x) == (wrapping-shl-u64 x 1)
-wrapping-add-u64-self = by bv_decide
+proof wrapping-add-u64-self: (x: U64) -> wrapping-add-u64 x x == (wrapping-shl-u64 x 1)
+wrapping-add-u64-self x = by bv_decide
 
 #[rewrite]
-proof wrapping-sub-u64-self: forall (x: U64). (wrapping-sub-u64 x x) == 0
-wrapping-sub-u64-self = by bv_decide
+proof wrapping-sub-u64-self: (x: U64) -> wrapping-sub-u64 x x == 0
+wrapping-sub-u64-self x = by bv_decide
 
 #[rewrite]
-proof bit-xor-u64-self: forall (x: U64). (bit-xor-u64 x x) == 0
-bit-xor-u64-self = by bv_decide
+proof bit-xor-u64-self: (x: U64) -> bit-xor-u64 x x == 0
+bit-xor-u64-self x = by bv_decide
 
 #[rewrite]
-proof bit-xor-u64-cancel: forall (x: U64) (y: U64). (bit-xor-u64 (bit-xor-u64 x y) y) == x
-bit-xor-u64-cancel = by bv_decide
+proof bit-xor-u64-cancel: (x: U64) -> (y: U64) -> bit-xor-u64 (bit-xor-u64 x y) y == x
+bit-xor-u64-cancel x y = by bv_decide
 
 #[rewrite]
-proof bit-not-u64-involution: forall (x: U64). (bit-not-u64 (bit-not-u64 x)) == x
-bit-not-u64-involution = by bv_decide
+proof bit-not-u64-involution: (x: U64) -> bit-not-u64 (bit-not-u64 x) == x
+bit-not-u64-involution x = by bv_decide
 
 #[rewrite]
-proof bit-and-u64-zero: forall (x: U64). (bit-and-u64 x 0) == 0
-bit-and-u64-zero = by bv_decide
+proof bit-and-u64-zero: (x: U64) -> bit-and-u64 x 0 == 0
+bit-and-u64-zero x = by bv_decide
 
 #[rewrite]
-proof bit-or-u64-zero: forall (x: U64). (bit-or-u64 x 0) == x
-bit-or-u64-zero = by bv_decide
+proof bit-or-u64-zero: (x: U64) -> bit-or-u64 x 0 == x
+bit-or-u64-zero x = by bv_decide

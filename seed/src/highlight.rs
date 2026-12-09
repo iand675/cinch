@@ -52,6 +52,7 @@ fn classify(kind: &str) -> Option<&'static str> {
     })
 }
 
+#[crate::grows_stack]
 fn collect(node: Node<'_>, spans: &mut Vec<Span>) {
     if node.child_count() == 0 {
         if node.end_byte() > node.start_byte() {

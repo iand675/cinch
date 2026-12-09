@@ -116,6 +116,7 @@ impl Poly {
         self.add(&other.neg()?)
     }
 
+    #[crate::grows_stack]
     pub(crate) fn mul(&self, other: &Poly) -> Option<Poly> {
         let mut out = Poly::zero();
         out.merge_atoms(self);
@@ -150,6 +151,7 @@ impl Poly {
         Self::from_iterm_inner(&norm)
     }
 
+    #[crate::grows_stack]
     fn from_iterm_inner(t: &ITerm) -> Option<Poly> {
         match t {
             ITerm::Num(s) => {
@@ -332,6 +334,7 @@ impl Poly {
 
 /// `ring` tactic: proves polynomial equalities (and conjunctions of them) by
 /// canonical multivariate polynomial normalization.
+#[crate::grows_stack]
 pub(crate) fn ring_proves(goal: &PTerm) -> bool {
     match goal {
         PTerm::Lit(true) => true,
@@ -347,6 +350,7 @@ pub(crate) fn ring_proves(goal: &PTerm) -> bool {
 }
 
 /// Normalize every `ITerm` inside a `PTerm` using polynomial expansion (`ring_nf`).
+#[crate::grows_stack]
 pub(crate) fn ring_normalize_prop(p: &PTerm) -> PTerm {
     let norm_it = |t: &ITerm| -> ITerm {
         Poly::from_iterm(t).map(|poly| poly.to_iterm()).unwrap_or_else(|| t.normalize())
@@ -398,6 +402,7 @@ fn merge_deps(a: &[usize], b: &[usize]) -> Vec<usize> {
     out
 }
 
+#[crate::grows_stack]
 fn infer_sign(
     t: &ITerm,
     hyps: &[(Vec<usize>, PTerm)],
@@ -512,6 +517,7 @@ fn nat_atom_keys(nat_vars: &[String], nat_locals: &[LocalId]) -> Vec<AtomKey> {
 /// `positivity` tactic: proves `e >= 0`, `0 <= e`, `e > 0`, `0 < e`, `e /= 0`,
 /// `NonZero e`, and polynomial inequalities `a <= b` whose difference `b - a`
 /// is a sum of squares / nonnegative terms.
+#[crate::grows_stack]
 pub(crate) fn positivity_proves(
     hyps: &[(Vec<usize>, PTerm)],
     goal: &PTerm,
@@ -584,7 +590,9 @@ pub(crate) fn positivity_proves(
 }
 
 /// Collect distinct atomic subterms from a `PTerm` for `nlinarith` square generation.
+#[crate::grows_stack]
 fn collect_poly_atoms(p: &PTerm, out: &mut Vec<ITerm>) {
+    #[crate::grows_stack]
     fn visit_it(t: &ITerm, out: &mut Vec<ITerm>) {
         match t {
             ITerm::Bin(IdxOp::Add | IdxOp::Sub | IdxOp::Mul, a, b) => {
@@ -707,7 +715,9 @@ pub(crate) fn nlinarith_augment(
 }
 
 /// `norm_num`: exact evaluation of ground arithmetic, comparisons, and boolean connectives.
+#[crate::grows_stack]
 pub(crate) fn norm_num_eval(p: &PTerm) -> PTerm {
+    #[crate::grows_stack]
     fn eval_it(t: &ITerm) -> Option<i128> {
         match t.normalize() {
             ITerm::Num(s) => s.as_str().parse::<i128>().ok(),
@@ -783,6 +793,7 @@ pub(crate) enum FalsifyOutcome {
     Unsupported,
 }
 
+#[crate::grows_stack]
 fn collect_eval_vars_iterm(t: &ITerm, out: &mut Vec<String>) -> bool {
     match t.normalize() {
         ITerm::Num(_) => true,
@@ -800,6 +811,7 @@ fn collect_eval_vars_iterm(t: &ITerm, out: &mut Vec<String>) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn collect_eval_vars_prop(p: &PTerm, out: &mut Vec<String>) -> bool {
     match p {
         PTerm::Lit(_) => true,
@@ -815,6 +827,7 @@ fn collect_eval_vars_prop(p: &PTerm, out: &mut Vec<String>) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn eval_iterm_env(t: &ITerm, env: &[(String, i128)]) -> Option<i128> {
     match t.normalize() {
         ITerm::Num(s) => s.as_str().parse::<i128>().ok(),
@@ -826,6 +839,7 @@ fn eval_iterm_env(t: &ITerm, env: &[(String, i128)]) -> Option<i128> {
     }
 }
 
+#[crate::grows_stack]
 fn eval_prop_env(p: &PTerm, env: &[(String, i128)]) -> Option<bool> {
     match p {
         PTerm::Lit(b) => Some(*b),
@@ -885,6 +899,7 @@ pub(crate) fn falsify_prop(
     let mut samples: usize = 0;
     let mut visited: usize = 0;
 
+    #[crate::grows_stack]
     fn search(
         idx: usize,
         domains: &[&[i128]],

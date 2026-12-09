@@ -21,14 +21,15 @@ data Promise a
 
 -- | Allocate an empty `Promise`.
 promise-new: forall a. [MVar] Promise a
-promise-new u =
+promise-new =
   let state = mvar-new None in
-  let gate = mvar-new-empty () in
+  let gate = mvar-new-empty in
   MkPromise state gate
 
 -- | Fulfill `p` with `val`.
 -- Succeeds (`Ok ()`) if `p` was empty or already held an equal value;
 -- returns `Err (DetConflict ...)` if `p` was already fulfilled with a different value.
+#[diverges]
 promise-fulfill: forall a. (eq: Eq a) => Promise a -> a -> [MVar] Result DetError Unit
 promise-fulfill (MkPromise state gate) val =
   case mvar-take state of
@@ -43,9 +44,11 @@ promise-fulfill (MkPromise state gate) val =
           else Err (DetConflict "Data.Det.Promise: conflicting fulfill")
 
 -- | Non-blocking inspection of `p` (`None` if not yet fulfilled).
+#[diverges]
 promise-try-read: forall a. Promise a -> [MVar] Option a
 promise-try-read (MkPromise state _) = mvar-read state
 
 -- | Block the calling fiber until `p` is fulfilled, then return its value.
-promise-await: forall a. Promise a -> [MVar] a
+#[diverges]
+promise-await: forall a. (Nonempty a) => Promise a -> [MVar] a
 promise-await (MkPromise _ gate) = mvar-read gate

@@ -396,8 +396,8 @@ h2-frame-header-abi = by decide
 -- | Universally proved via LRAT KernelCert: masking with `h2-stream-id-mask`
 -- clears the RFC 9113 §4.1 reserved R-bit (bit 31) for all 2^32 raw stream IDs.
 #[rewrite]
-proof h2-stream-id-mask-clears-rbit: forall (sid: U32). (bit-and-u32 (bit-and-u32 sid h2-stream-id-mask) 2147483648) == 0
-h2-stream-id-mask-clears-rbit = by bv_decide
+proof h2-stream-id-mask-clears-rbit: (sid: U32) -> bit-and-u32 (bit-and-u32 sid h2-stream-id-mask) 2147483648 == 0
+h2-stream-id-mask-clears-rbit sid = by bv_decide
 
 #[inline(always)]
 #[no-alloc]

@@ -52,6 +52,7 @@ hmac-key algorithm key = do
   prepare-pads short inner outer 0
   Key algorithm inner outer
 
+#[diverges]
 prepare-pads: Bytes -> Bytes -> Bytes -> Nat -> Unit
 prepare-pads key inner outer at =
   if at < bytes-len inner && at < bytes-len outer then do

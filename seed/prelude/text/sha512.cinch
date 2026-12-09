@@ -510,6 +510,7 @@ blocks-loop-arm input offset len hab hcd hef hgh = with (add = WrappingAddI64) i
       (wrapping-u128-to-u64 hgh) (wrapping-u128-to-u64 (hgh >> 64))
 
 -- | Inner two-round hardware SHA-512 compression loop using `sha512h`/`sha512h2`/`sha512su0`/`sha512su1`.
+#[diverges]
 sha512-rounds-arm: Bytes -> I64 -> I64 -> U32 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Sha512Words
 sha512-rounds-arm input next-off len r hab hcd hef hgh ab cd ef gh g0 g1 g2 g3 g4 g5 g6 g7 = with (add = WrappingAddU32) in
   if r >= 80 then
@@ -561,6 +562,7 @@ blocks-loop input offset len h0 h1 h2 h3 h4 h5 h6 h7 = with (add = WrappingAddI6
   else Words512 h0 h1 h2 h3 h4 h5 h6 h7
 
 -- | Inner two-round compression loop over the sliding SIMD schedule window, returning to blocks-loop.
+#[diverges]
 sha512-rounds: Bytes -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Sha512Words
 sha512-rounds input next-off len r h0 h1 h2 h3 h4 h5 h6 h7 a b c d e f g h g0 g1 g2 g3 g4 g5 g6 g7 = with (add = WrappingAddU64) in with (add = WrappingAddU32) in
   if r >= 80 then

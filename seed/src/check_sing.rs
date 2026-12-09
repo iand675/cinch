@@ -18,6 +18,7 @@ impl Checker {
 
     /// Replace exact occurrences of a rigid singleton target (`Ty::Param`,
     /// `Ty::Idx(ITerm::Var)`, or `Ty::Idx(ITerm::LocalValue)`) inside `ty`.
+    #[crate::grows_stack]
     fn subst_sing_target(ty: &Ty, target: &Ty, replacement: &Ty) -> Ty {
         if ty == target {
             return replacement.clone();
@@ -79,6 +80,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn subst_iterm_exact(it: &ITerm, target: &ITerm, replacement: &ITerm) -> ITerm {
         if it == target {
             return replacement.clone();
@@ -138,6 +140,7 @@ impl Checker {
     /// Uses constants/constructors directly when `val` is concrete, or reuses
     /// in-scope `Sing` witnesses from `env.locals` when `val` contains rigid
     /// promoted variables.
+    #[crate::grows_stack]
     fn synthesize_sing(
         &mut self,
         env: &mut Env,
@@ -280,6 +283,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn synthesize_sing_idx(
         &mut self,
         env: &mut Env,
@@ -360,6 +364,7 @@ impl Checker {
     /// Emit a runtime call to an already-compiled promoted function `pfn` on
     /// `arg_cores` (whose runtime types are `arg_carriers`), resolving any
     /// polymorphic type arguments through `self.infer_variable`.
+    #[crate::grows_stack]
     fn emit_promoted_runtime_call(
         &mut self,
         pfn: &crate::promote::PromotedFn,
@@ -412,6 +417,7 @@ impl Checker {
     /// Emit a runtime binary operator (`+`, `-`, `*`, `==`, `<`, `&&`, etc.)
     /// on two already-elaborated runtime values by checking the synthetic call
     /// through Cinch's own operator/class resolution.
+    #[crate::grows_stack]
     fn emit_sing_binop_runtime(
         &mut self,
         op_name: &str,
@@ -466,6 +472,7 @@ impl Checker {
     /// Emit a runtime boolean equality test `l1 == l2` for ANY carrier type
     /// (works for scalars, `String`, tuples, `List`, `Option`, and user `data`
     /// types even without an explicit `Eq` instance!).
+    #[crate::grows_stack]
     fn emit_sing_eq_bool(
         &mut self,
         l1: LocalId,
@@ -713,6 +720,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn try_emit_eq_class(
         &mut self,
         l1: LocalId,
@@ -794,6 +802,7 @@ impl Checker {
     /// Check a term directly against an expected `Sing carrier val` type.
     /// Returns `Some(Ok(core))` or `Some(Err(e))` if handled, or `None` to fall
     /// back to normal bidirectional checking.
+    #[crate::grows_stack]
     fn try_check_against_sing(
         &mut self,
         env: &mut Env,
@@ -978,6 +987,7 @@ impl Checker {
 
     /// Recursive GADT equality refinement for `Refl :: Same a a` matched
     /// against `Same lhs rhs` (works for types, promoted data, and indices).
+    #[crate::grows_stack]
     fn match_refl_eq(
         &mut self,
         lhs: &Ty,
@@ -1067,6 +1077,7 @@ impl Checker {
     /// - `from-sing s` -> `(s_core, carrier)` (zero instructions!)
     /// - `with-sing v (\s -> body)` -> `let s = v in body` (zero copy, zero closure!)
     /// - `sing-eq s1 s2` -> `Option (Same v1 v2)`
+    #[crate::grows_stack]
     fn try_sing_builtin_app(
         &mut self,
         env: &mut Env,
@@ -1261,6 +1272,7 @@ impl Checker {
 
     /// Cheap syntactic peek to decide if any call argument is clearly a `Sing`
     /// value, so normal non-singleton calls pay zero overhead.
+    #[crate::grows_stack]
     fn term_looks_like_sing(&self, env: &Env, term: &ast::Term) -> bool {
         match term {
             ast::Term::Var(vp) => {
@@ -1336,6 +1348,7 @@ impl Checker {
     }
 
     /// Infer or check one argument of a singleton-lifted call as `Sing carrier val`.
+    #[crate::grows_stack]
     fn check_sing_lifted_arg(
         &mut self,
         env: &mut Env,
@@ -1373,6 +1386,7 @@ impl Checker {
     /// 2. Any promoted binary/unary operator (`+`, `-`, `*`, `==`, `<`, `&&`, `not`)
     ///    on `Sing` arguments.
     /// 3. Any data constructor `C s1 s2 ...` applied to `Sing` arguments.
+    #[crate::grows_stack]
     fn try_infer_sing_lifted_app(
         &mut self,
         env: &mut Env,
@@ -1574,6 +1588,7 @@ impl Checker {
     /// Uses ordinary constructors, booleans, tuples, and literals; refines
     /// `val` in every branch; statically refutes impossible arms; and emits
     /// the exact same runtime `Case`/`If` on `carrier` with zero wrapper unboxing!
+    #[crate::grows_stack]
     fn compile_sing_rows(
         &mut self,
         rows: Vec<Row>,

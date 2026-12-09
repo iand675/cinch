@@ -103,15 +103,15 @@ nat-from-u64 w = case checked-u64-to-i64 w of
 -- forwards when the system clock is set; measure with
 -- `monotonic-now`.
 now: forall r. [IO r] Timestamp
-now u = timestamp-from-unix-nanos (clock-word (Clock/clock-wall-ns u))
+now = timestamp-from-unix-nanos (clock-word (Clock/clock-wall-ns))
 
 -- The monotonic clock: non-decreasing across calls in one process.
 monotonic-now: forall r. [IO r] Monotonic
-monotonic-now u = monotonic-from-raw-nanos (clock-word (Clock/clock-monotonic-ns u))
+monotonic-now = monotonic-from-raw-nanos (clock-word (Clock/clock-monotonic-ns))
 
 -- The time since the reading `start`, read now.
 elapsed-since: forall r. Monotonic -> [IO r] Duration
-elapsed-since start = monotonic-elapsed-between start (monotonic-now ())
+elapsed-since start = monotonic-elapsed-between start (monotonic-now)
 
 -- -----------------------------------------------------------------
 -- Milliseconds, the runtime's sleeping unit.
@@ -168,16 +168,16 @@ deadline-instant dl = case dl of
 -- `I64` range gives the farthest representable deadline (292 years
 -- from the origin), and a negative `d` one that has already passed.
 deadline-after: forall r. Duration -> [IO r] Deadline
-deadline-after d = deadline-at (monotonic-saturating-add (monotonic-now ()) d)
+deadline-after d = deadline-at (monotonic-saturating-add (monotonic-now) d)
 
 -- The time left, read now: positive before the deadline, zero on it,
 -- negative after it (`sleep-for` treats that as zero).
 deadline-remaining: forall r. Deadline -> [IO r] Duration
-deadline-remaining dl = monotonic-elapsed-between (monotonic-now ()) (deadline-instant dl)
+deadline-remaining dl = monotonic-elapsed-between (monotonic-now) (deadline-instant dl)
 
 -- Whether the deadline has been reached, read now.
 deadline-expired: forall r. Deadline -> [IO r] Bool
-deadline-expired dl = monotonic-now () >= deadline-instant dl
+deadline-expired dl = monotonic-now >= deadline-instant dl
 
 -- Suspend until the deadline (not at all, beyond the suspension
 -- point itself, when it has passed).
@@ -192,5 +192,6 @@ sleep-until dl = sleep-for (deadline-remaining dl)
 -- to a millisecond; zero for a negative one). The result type is
 -- `Effect.Clock`'s `Timeout` (`TimedOut`, `Finished`), re-exported
 -- from this module so a caller needs no `Effect.Clock` import.
+#[diverges]
 timeout-after: forall r a. Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r] Clock/Timeout a
 timeout-after d work = Clock/timeout (to-clock-duration d) work

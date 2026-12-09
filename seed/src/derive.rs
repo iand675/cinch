@@ -491,6 +491,7 @@ fn has_repr_transparent(attrs: &[Attribute]) -> bool {
     })
 }
 
+#[crate::grows_stack]
 fn collect_free_type_vars(ty: &Type, bound: &HashSet<String>, out: &mut HashSet<String>) {
     match ty {
         Type::Var(n, _) => {
@@ -574,6 +575,7 @@ fn is_option_type(ty: &Type) -> bool {
     }
 }
 
+#[crate::grows_stack]
 pub(crate) fn format_type_text(ty: &Type) -> String {
     match ty {
         Type::Con(path, _) => path.parts().join("/"),
@@ -609,7 +611,7 @@ pub(crate) fn format_type_text(ty: &Type) -> String {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, crate::StackClone)]
 struct FieldShape {
     name: Option<String>,
     ty: Type,

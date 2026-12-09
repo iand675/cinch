@@ -135,6 +135,7 @@ impl LowerCx {
 /// program contains, reachable from an entry or not, so a caller can
 /// read any unit's body. A whole-program *build* goes through
 /// [`emit_for`], which drops the units no entry point reaches.
+#[crate::grows_stack]
 pub fn emit(program: &Program) -> Result<String> {
     Ok(emit_module(&crate::core::TargetProfile::native(), program, EmissionKind::Executable, &[], false)?.ir)
 }
@@ -427,6 +428,7 @@ struct IrSink<'a> {
 }
 
 impl<'a> IrSink<'a> {
+    #[crate::grows_stack]
     fn new(writer: &'a mut dyn std::io::Write) -> Self {
         Self {
             writer,
@@ -488,6 +490,7 @@ impl<'a> IrSink<'a> {
         s
     }
 
+    #[crate::grows_stack]
     fn flush(&mut self) -> Result<()> {
         self.writer
             .flush()
@@ -586,6 +589,7 @@ impl UnitSpill {
     }
 }
 
+#[crate::grows_stack]
 fn emit_module(
     profile: &crate::core::TargetProfile,
     program: &Program,
@@ -596,6 +600,7 @@ fn emit_module(
     emit_module_cow(profile, std::borrow::Cow::Borrowed(program), kind, emit_modules, prune, None)
 }
 
+#[crate::grows_stack]
 fn emit_module_cow(
     profile: &crate::core::TargetProfile,
     mut program_cow: std::borrow::Cow<'_, Program>,
@@ -5453,6 +5458,7 @@ fn tail_units(p: &Program, reg: &Registry, arch: &str) -> HashSet<String> {
     }
     /// The unit's known tail callees that could be guaranteed, and whether
     /// it makes an unknown tail call.
+    #[crate::grows_stack]
     fn walk(e: &Core, unit: &str, reg: &Registry, blocked: &HashSet<&str>, known: &mut Vec<String>, unknown: &mut bool) {
         match e {
             Core::App(head, args) => match &**head {
@@ -5577,6 +5583,7 @@ fn cpr_units(p: &Program, reg: &Registry) -> HashMap<String, Cpr> {
         Ctor(String),
         Call(String),
     }
+    #[crate::grows_stack]
     fn leaves(e: &Core, unit: &str, reg: &Registry, out: &mut Vec<Leaf>) -> bool {
         match e {
             Core::Let(_, _, _, b) | Core::Dup(_, _, b) | Core::Drop(_, _, b) => leaves(b, unit, reg, out),
@@ -5690,6 +5697,7 @@ fn cpr_units(p: &Program, reg: &Registry) -> HashMap<String, Cpr> {
 /// returning it ([`Registry::cpr`]), a jump to a join inside the value, or
 /// the fault path, and at least one leaf builds or calls.
 fn product_leaves(e: &Core, reg: &Registry) -> Option<Cpr> {
+    #[crate::grows_stack]
     fn go<'r>(e: &Core, reg: &'r Registry, found: &mut Option<&'r Cpr>) -> bool {
         let mut agree = |c: &'r Cpr| match found {
             Some(k) => *k == c,
@@ -5732,6 +5740,7 @@ fn product_uses_only_take_apart(body: &Core, x: LocalId, cpr: &Cpr) -> bool {
     // `inside` is whether `e` is under an alternative of a `case` on `x`: a
     // `Release` of `x` drops the alternative's unused binders, so it is only
     // understood where they are bound.
+    #[crate::grows_stack]
     fn visit(e: &Core, x: LocalId, cpr: &Cpr, inside: bool, allowed: &mut usize, ok: &mut bool) {
         match e {
             Core::Case { scrut, alts } => {
@@ -5831,6 +5840,7 @@ fn csr_units(p: &Program, reg: &Registry) -> HashMap<String, Csr> {
         Ctor(String),
         Call(String),
     }
+    #[crate::grows_stack]
     fn leaves(e: &Core, unit: &str, reg: &Registry, out: &mut Vec<Leaf>) -> bool {
         match e {
             Core::Let(_, _, _, b) | Core::Dup(_, _, b) | Core::Drop(_, _, b) => leaves(b, unit, reg, out),
@@ -5881,6 +5891,7 @@ fn csr_units(p: &Program, reg: &Registry) -> HashMap<String, Csr> {
         // Skip units that call themselves in non-tail position (e.g. recursive
         // list/tree builders like `Cons h (step t)`): returning an unboxed sum
         // would force boxing on every recursive frame.
+        #[crate::grows_stack]
         fn has_nontail_self_call(e: &Core, unit: &str, in_tail: bool) -> bool {
             match e {
                 Core::App(head, args) => {
@@ -6025,6 +6036,7 @@ fn csr_units(p: &Program, reg: &Registry) -> HashMap<String, Csr> {
 
 /// The small sum a value-position expression always builds, when it does.
 fn sum_leaves(e: &Core, reg: &Registry) -> Option<Csr> {
+    #[crate::grows_stack]
     fn go<'r>(
         e: &Core,
         reg: &'r Registry,
@@ -6107,6 +6119,7 @@ fn sum_leaves(e: &Core, reg: &Registry) -> Option<Csr> {
 
 /// Whether `body` uses small-sum local `x` only to take it apart (`Case`, `Release`, `Drop`).
 fn sum_uses_only_take_apart(body: &Core, x: LocalId, csr: &Csr) -> bool {
+    #[crate::grows_stack]
     fn visit(e: &Core, x: LocalId, csr: &Csr, inside: bool, allowed: &mut usize, ok: &mut bool) {
         match e {
             Core::Case { scrut, alts } => {
@@ -6276,6 +6289,7 @@ fn with_linkage(text: &str, linkage: &str) -> String {
 
 /// Build one unit's pieces and the scan of its body (phase one of the
 /// emission: the attributes wait for the call-graph classification).
+#[crate::grows_stack]
 fn build_unit(
     cx: &LowerCx,
     reg: &Registry,
@@ -7116,6 +7130,7 @@ struct NarrowSig {
 }
 
 impl NarrowSig {
+    #[crate::grows_stack]
     fn of(c: &crate::core::FnContract, pointer_bytes: usize) -> NarrowSig {
         NarrowSig {
             params: c.params.iter().map(|p| Cross::of(p.narrow, pointer_bytes)).collect(),
@@ -7123,12 +7138,14 @@ impl NarrowSig {
         }
     }
 
+    #[crate::grows_stack]
     fn is_word(&self) -> bool {
         self.ret.is_word() && self.params.iter().all(|p| p.is_word())
     }
 
     /// Whether any position is wide: such a signature is the unit's own
     /// type, never dropped for a prototype mismatch.
+    #[crate::grows_stack]
     fn is_wide(&self) -> bool {
         self.ret.is_wide() || self.params.iter().any(|p| p.is_wide())
     }
@@ -7909,6 +7926,7 @@ struct Builder {
 }
 
 impl Builder {
+    #[crate::grows_stack]
     fn new() -> Builder {
         Builder {
             allocas: String::new(),
@@ -7971,6 +7989,7 @@ impl Builder {
         format!("bb{n}")
     }
 
+    #[crate::grows_stack]
     fn line(&mut self, s: &str) {
         if !self.ret_drops.is_empty() && s.starts_with("ret ") {
             let drops = std::mem::take(&mut self.ret_drops);
@@ -8201,6 +8220,7 @@ fn refuse_unlowered_wide(program: &Program) -> Result<()> {
 }
 
 /// Every node of `e`, outermost first.
+#[crate::grows_stack]
 fn visit_core(e: &Core, f: &mut impl FnMut(&Core)) {
     f(e);
     if let Core::App(h, _) = e {
@@ -8584,6 +8604,7 @@ fn ret_option_wide_with(b: &mut Builder, reg: &Registry, name: &str, none_if: &s
 /// own width. A result that is a word (a comparison's `Bool`, an
 /// `Option`'s block) returns as the word. The rest of the surface is
 /// phase 2's and is refused by name here.
+#[crate::grows_stack]
 fn wide_prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: PrimOp) -> Result<()> {
     use crate::core::{IntOp, NatOp};
     use PrimOp::*;
@@ -9847,6 +9868,7 @@ fn header_load_mt(b: &mut Builder, hp: &str, concurrent: bool) -> String {
 /// [`TargetProfile::rc_debug`](crate::core::TargetProfile::rc_debug) both
 /// call the out-of-line `cinch_dup`/`cinch_drop` instead, so that
 /// `CINCH_RC_DEBUG=1`'s header checks see every operation.
+#[crate::grows_stack]
 fn rc_op(b: &mut Builder, debug: bool, drop: bool, w: &str, class: Class) {
     if !b.reclaim || !matches!(class, Class::Obj | Class::TObj) {
         return;
@@ -10197,15 +10219,18 @@ pub(crate) struct ConcurrentPrimitiveEmission {
 impl ConcurrentPrimitiveEmission {
     pub(crate) fn operation(self) -> ConcOp { self.operation }
     pub(crate) fn cooperative(self) -> bool { self.cooperative }
+    #[crate::grows_stack]
     pub(crate) fn arity(self) -> std::result::Result<usize, String> {
         match self.operation {
             ConcOp::JoinN(width) => width.checked_add(1).ok_or_else(|| "task join arity overflow".into()),
             operation => Ok(operation.arity()),
         }
     }
+    #[crate::grows_stack]
     pub(crate) fn parameter_class(self, slot: usize) -> Option<Class> {
         (slot < self.arity().ok()?).then(|| self.operation.parameter_class(slot))
     }
+    #[crate::grows_stack]
     pub(crate) fn consumes(self, slot: usize) -> bool {
         self.arity().is_ok_and(|arity| slot < arity) && self.operation.consumes(slot)
     }
@@ -10318,6 +10343,7 @@ pub(crate) fn native_big_literal_emission(caller: &FnDef, site: &Core,
 }
 
 
+#[crate::grows_stack]
 fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: PrimOp) {
     // `Usize`/`Isize` cross as the target's concrete word scalar
     // (primitive types specification section 2).
@@ -12575,6 +12601,7 @@ fn store_field_word(b: &mut Builder, reg: &Registry, payload: &str, fa: &FieldAc
 /// `freeze` marks an untrusted source (a foreign buffer): the loaded
 /// bytes freeze before they enter the safe side (the plan note's poison
 /// containment).
+#[crate::grows_stack]
 fn copy_field_exact(
     b: &mut Builder,
     reg: &Registry,
@@ -13688,6 +13715,7 @@ fn mk_body(b: &mut Builder, reg: &Registry, info: &InstInfo) {
 }
 
 /// widened worker (the trailing parameters unused).
+#[crate::grows_stack]
 fn core_body(b: &mut Builder, reg: &Registry, f: &FnDef, width: usize) -> Result<()> {
     let mut bound: Vec<LocalId> = (0..f.arity()).map(LocalId).collect();
     collect_binders(&f.body, &mut bound);
@@ -13854,6 +13882,7 @@ fn raw_locals(f: &FnDef) -> HashSet<LocalId> {
 }
 
 fn locals_of_class(f: &FnDef, wanted: Class) -> HashSet<LocalId> {
+    #[crate::grows_stack]
     fn walk(e: &Core, wanted: Class, out: &mut HashSet<LocalId>) {
         match e {
             Core::Let(x, c, _, _) if *c == wanted => {
@@ -13916,6 +13945,7 @@ fn collect_prims(e: &Core, out: &mut BTreeSet<PrimOp>, has_view_proxies: &mut bo
 /// Primitive demand and actual occurrence identity share this allocation-free
 /// traversal. `result` denotes only the binding receiving this value, never an
 /// arbitrary ancestor or the type of an argument/container/captured payload.
+#[crate::grows_stack]
 fn visit_primitive_emission_nodes(e: &Core, reified: bool, result: Option<LocalId>,
     visit: &mut impl FnMut(&Core, bool, Option<LocalId>)) {
     visit(e, reified, result);
@@ -13973,6 +14003,7 @@ fn visit_primitive_emission_nodes(e: &Core, reified: bool, result: Option<LocalI
     }
 }
 
+#[crate::grows_stack]
 fn collect_binders(e: &Core, out: &mut Vec<LocalId>) {
     match e {
         Core::Int(_)
@@ -14344,6 +14375,7 @@ impl CoreEmitter<'_, '_> {
 
     /// Whether `e` evaluates to an unboxed POD aggregate (`#[repr(value)]` struct
     /// or `FixedArray n a`), returning its `(size, align)`.
+    #[crate::grows_stack]
     fn expr_val_size_align(&self, e: &Core) -> Option<(u64, u64)> {
         let agg_sa = |lid: u32| {
             let vl = &self.reg.value_layouts[lid as usize];
@@ -14393,6 +14425,7 @@ impl CoreEmitter<'_, '_> {
     /// Emit `e` directly into `dst` knowing only its `(size, align)` — handles
     /// both monomorphic `ValOp` aggregates and specialized polymorphic `Class::Val`
     /// expressions (ADTs, closures, indirect calls, `Case`/`If`/`Join`).
+    #[crate::grows_stack]
     fn emit_val_into_sa(&mut self, e: &Core, dst: &str, sa: (u64, u64)) -> Result<()> {
         let (size, align) = sa;
         match e {
@@ -14508,6 +14541,7 @@ impl CoreEmitter<'_, '_> {
 
     /// Emit `e` directly into the destination buffer `dst` (with interned layout `lid`),
     /// performing direct in-place initialization / NRVO with zero extra stack copies.
+    #[crate::grows_stack]
     fn emit_val_into(&mut self, e: &Core, dst: &str, lid: u32) -> Result<()> {
         use crate::core::{ValOp, ValueLayoutKind};
         let vl = self.reg.value_layouts[lid as usize].clone();
@@ -14751,6 +14785,7 @@ impl CoreEmitter<'_, '_> {
     }
 
     /// Obtain a stack `ptr` to the bytes of an unboxed value expression `e` of `(size, align)`.
+    #[crate::grows_stack]
     fn emit_val_ptr_sa(&mut self, e: &Core, sa: (u64, u64)) -> Result<String> {
         if let Core::Var(x) = e {
             if let Some((p, _)) = self.val_slots.get(x).cloned() {
@@ -14765,6 +14800,7 @@ impl CoreEmitter<'_, '_> {
     }
 
     /// Obtain a stack `ptr` to the bytes of an unboxed value expression `e` of layout `lid`.
+    #[crate::grows_stack]
     fn emit_val_ptr(&mut self, e: &Core, lid: u32) -> Result<String> {
         let vl = &self.reg.value_layouts[lid as usize];
         self.emit_val_ptr_sa(e, (vl.size, vl.align.max(1)))
@@ -14774,6 +14810,7 @@ impl CoreEmitter<'_, '_> {
     /// arguments inline into the stack argument frame (zero heap boxing) and,
     /// when `val_ret` is `Some((dst, (sz, al)))`, passing `dst` as a trailing
     /// out-pointer for multi-word returns.
+    #[crate::grows_stack]
     fn emit_indirect_apply(
         &mut self,
         f: &Core,
@@ -14845,6 +14882,7 @@ impl CoreEmitter<'_, '_> {
     }
 
     /// Call a unit with a `ValueSig`, optionally placing an aggregate return directly into `sret_dst`.
+    #[crate::grows_stack]
     fn call_val_unit_into(
         &mut self,
         unit: &str,
@@ -14960,6 +14998,7 @@ impl CoreEmitter<'_, '_> {
     }
 
     /// Emit an inline `ValOp` returning a scalar/unit word.
+    #[crate::grows_stack]
     fn emit_val_op(&mut self, op: crate::core::ValOp, args: &[Core]) -> Result<String> {
         use crate::core::{ValOp, ValueLayoutKind};
         match op {
@@ -15047,6 +15086,7 @@ impl CoreEmitter<'_, '_> {
 
     /// Emit `e` directly as a native LLVM `ptr`, preserving provenance without
     /// `ptrtoint`/`inttoptr` whenever `e` produces a native pointer.
+    #[crate::grows_stack]
     fn emit_as_ptr(&mut self, e: &Core) -> Result<String> {
         match e {
             Core::Var(x) => {
@@ -15195,6 +15235,7 @@ impl CoreEmitter<'_, '_> {
     /// expression is wide when it is a wide literal, a wide local, a call
     /// of a unit whose result crosses wide, a wide field, or a form that
     /// delivers one of those.
+    #[crate::grows_stack]
     fn rep_wide(&self, e: &Core) -> bool {
         match e {
             Core::Wide(_) => true,
@@ -15231,6 +15272,7 @@ impl CoreEmitter<'_, '_> {
         }
     }
 
+    #[crate::grows_stack]
     fn rep_raw(&self, e: &Core) -> bool {
         match e {
             Core::Int(_) | Core::Bool(_) | Core::Unit => true,
@@ -15397,6 +15439,7 @@ impl CoreEmitter<'_, '_> {
     /// Emit `e`; the result is the name of an `i64`-valued operand (an SSA
     /// register or a constant). The current block is left open and
     /// unterminated.
+    #[crate::grows_stack]
     fn emit_expr(&mut self, e: &Core) -> Result<String> {
         match e {
             // A quotation is a runtime code value: a block over the
@@ -16227,6 +16270,7 @@ impl CoreEmitter<'_, '_> {
     /// word is written here (the reused constructor has the same word
     /// count), so no stale reference survives; the header keeps its count
     /// of one and its kind and takes the new constructor's layout.
+    #[crate::grows_stack]
     fn emit_reuse(
         &mut self,
         token: LocalId,
@@ -16361,6 +16405,7 @@ impl CoreEmitter<'_, '_> {
 
     /// The value of a `let`: its frame allocation lowered into the slot the
     /// pass reserved, or the ordinary expression.
+    #[crate::grows_stack]
     fn emit_let(&mut self, x: LocalId, e: &Core) -> Result<String> {
         let is_immortal = match e {
             Core::Ctor(g, _) => self.reg.ctors.get(g.0.as_str()).is_some_and(|(_, fields)| *fields == 0),
@@ -16383,6 +16428,7 @@ impl CoreEmitter<'_, '_> {
     /// (`block_kinds.rs`), so every count path treats the block as
     /// immortal and the code generator releases the payload at the point
     /// the reference dies ([`CoreEmitter::frame_release`]).
+    #[crate::grows_stack]
     fn emit_frame_alloc(&mut self, site: &crate::stack::Site, e: &Core) -> Result<String> {
         use crate::stack::Shape;
         let (desc, kind) = match &site.shape {
@@ -16523,6 +16569,7 @@ impl CoreEmitter<'_, '_> {
     /// Emit an application: a saturated call of a known unit is a direct
     /// `call`; anything else (a dynamic head, a partial application, an
     /// over-application) goes through the `__apply` stub.
+    #[crate::grows_stack]
     fn emit_view_proxy_op(&mut self, op: PrimOp, args: &[Core]) -> Result<String> {
         match op {
             PrimOp::ViewProxyNew { carrier_class } => {
@@ -16609,6 +16656,7 @@ impl CoreEmitter<'_, '_> {
         }
     }
 
+    #[crate::grows_stack]
     fn emit_app(&mut self, f: &Core, args: &[Core]) -> Result<String> {
         if let Core::Prim(PrimOp::Value(op)) = f {
             return self.emit_val_op(*op, args);
@@ -16796,6 +16844,7 @@ impl CoreEmitter<'_, '_> {
     /// - Anything else is an ordinary call followed by `ret`.
     /// Whether `e` is pure, total, non-allocating, non-faulting, and small
     /// enough to evaluate speculatively inside an LLVM `select`.
+    #[crate::grows_stack]
     fn select_trivial(&self, e: &Core, budget: &mut usize) -> bool {
         if *budget == 0 {
             return false;
@@ -16834,6 +16883,7 @@ impl CoreEmitter<'_, '_> {
     /// into, then the load. Decisions, joins and the count and `let` chains
     /// in front of them deliver through [`CoreEmitter::emit_to`], so a
     /// `Jump` inside them still reaches the one destination of this value.
+    #[crate::grows_stack]
     fn emit_value(&mut self, e: &Core) -> Result<String> {
         if let Core::If(c, t, f) = e {
             if let Some(ty) = self.can_select_if(t, f) {
@@ -16864,6 +16914,7 @@ impl CoreEmitter<'_, '_> {
     /// form evaluates and settles into the destination; a `Jump` closes its
     /// block with a branch to the join's block, which settles into the same
     /// destination, so a value-position jump is not a special case.
+    #[crate::grows_stack]
     fn emit_to(&mut self, e: &Core, dest: &Dest) -> Result<()> {
         if matches!(dest, Dest::Ret) {
             if let Some((sz, al)) = self.val_ret {
@@ -17670,6 +17721,7 @@ impl CoreEmitter<'_, '_> {
         Ok(site)
     }
 
+    #[crate::grows_stack]
     fn emit_self_tail_jump(&mut self, args: &[Core], base: usize) -> Result<()> {
         // The self tail call: arguments first (a
         // cross-assignment like `sum (acc + n) (n - 1)`
@@ -17726,6 +17778,7 @@ impl CoreEmitter<'_, '_> {
         }
     }
 
+    #[crate::grows_stack]
     fn trmc_mentions(e: &Core, id: LocalId) -> bool {
         match e {
             Core::Var(v) => *v == id,
@@ -17765,6 +17818,7 @@ impl CoreEmitter<'_, '_> {
         Some((desc, fields))
     }
 
+    #[crate::grows_stack]
     fn is_trmc_self_call<'x>(&self, e: &'x Core) -> Option<&'x [Core]> {
         // Source lowering shares strict arguments in lets and inserts counted
         // ownership operations before the residual call. These prefixes must
@@ -17919,6 +17973,7 @@ impl CoreEmitter<'_, '_> {
         }
     }
 
+    #[crate::grows_stack]
     fn has_trmc_site(&self, e: &Core) -> bool {
         if self.match_trmc_step(e).is_some() {
             return true;
@@ -17936,6 +17991,7 @@ impl CoreEmitter<'_, '_> {
             _ => false,
         }
     }
+    #[crate::grows_stack]
     fn emit_trmc_arg_prefix(&mut self, expr: &Core) -> Result<()> {
         match expr {
             Core::Let(local, _, value, body) => {
@@ -17953,6 +18009,7 @@ impl CoreEmitter<'_, '_> {
     }
 
 
+    #[crate::grows_stack]
     fn emit_trmc_step(&mut self, step: &TrmcStep<'_>, base: usize) -> Result<()> {
         let Some((root_slot, hole_slot)) = self.trmc.clone() else {
             return err("internal error: TRMC step emitted without TRMC slots");
@@ -18032,6 +18089,7 @@ impl CoreEmitter<'_, '_> {
     }
 
     /// The value a tail position delivers: the function's return.
+    #[crate::grows_stack]
     fn emit_tail(&mut self, e: &Core) -> Result<()> {
         self.emit_to(e, &Dest::Ret)
     }
@@ -18073,6 +18131,7 @@ impl CoreEmitter<'_, '_> {
     }
 
     /// Call small-sum `unit`'s body with `args`, answering the aggregate register.
+    #[crate::grows_stack]
     fn call_sum(&mut self, unit: &str, args: &[Core]) -> Result<String> {
         let mut vals = Vec::with_capacity(args.len());
         for a in args {
@@ -18095,6 +18154,7 @@ impl CoreEmitter<'_, '_> {
     /// `let x = f args in body` where `f` returns a product ([`Cpr`]) or small
     /// sum ([`Csr`]) and `body` only takes `x` apart: call `f`'s body, keep the
     /// field values in slots, and never build the block. Answers whether it did.
+    #[crate::grows_stack]
     fn virtual_let(&mut self, x: LocalId, v: &Core, body: &Core) -> Result<bool> {
         if self.frame_site(x).is_some() {
             return Ok(false);
@@ -18134,6 +18194,7 @@ impl CoreEmitter<'_, '_> {
 
     /// Call product-result `unit`'s body with `args`, answering the
     /// aggregate register.
+    #[crate::grows_stack]
     fn call_product(&mut self, unit: &str, args: &[Core]) -> Result<String> {
         let sig = self.reg.narrow_sigs.get(unit).cloned();
         let mut typed = Vec::with_capacity(args.len());
@@ -18204,6 +18265,7 @@ impl CoreEmitter<'_, '_> {
         Ok(())
     }
 
+    #[crate::grows_stack]
     fn emit_con_arm(
         &mut self,
         sp: &str,
@@ -18238,6 +18300,7 @@ impl CoreEmitter<'_, '_> {
         arm_res
     }
 
+    #[crate::grows_stack]
     fn emit_case_to(&mut self, scrut: &Core, alts: &[CAlt<Core>], dest: &Dest) -> Result<()> {
         // A product result that was never boxed: one alternative, whose
         // binders take the field values ([`CoreEmitter::virtual_let`]
@@ -18596,6 +18659,7 @@ mod tests {
     /// Emit `program`, compile and link the module with clang
     /// (`CINCH_CLANG`, else `clang` on PATH) against the runtime
     /// staticlib, run the binary and return its process exit code.
+    #[crate::grows_stack]
     fn run(name: &str, program: &Program) -> i32 {
         // `emit` compiles for the native profile, which reclaims: the
         // program gets its count operations exactly as a driver build does.
@@ -21274,6 +21338,7 @@ fn reify_unit_value(out: &mut Vec<QWord>, reg: &Registry, name: &str, arity: usi
 /// `0..=2^(csize-1)-1` or an `Int` in `-2^(csize-2)..=2^(csize-2)-1`. The
 /// runtime returns exactly this word for the same value, so a folded
 /// literal is indistinguishable from a computed one.
+#[crate::grows_stack]
 fn immediate_word(pointer_bytes: usize, nat: bool, digits: &str) -> Option<i64> {
     let v: i128 = digits.parse().ok()?;
     if nat {
@@ -21292,6 +21357,7 @@ fn immediate_word(pointer_bytes: usize, nat: bool, digits: &str) -> Option<i64> 
 /// inputs are the captured hole blocks, so it never carries a join point
 /// (join introduction runs after staging, and a jump never crosses a
 /// quotation's retained body).
+#[crate::grows_stack]
 fn reify(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
     match e {
         Core::Join { .. } | Core::Jump { .. } => {
@@ -21623,6 +21689,7 @@ fn reify_unit_arity(e: &Core, reg: &Registry) -> Result<Option<usize>> {
 }
 
 /// A value position: a unit used as a value, or a computed expression.
+#[crate::grows_stack]
 fn reify_value(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
     reify(out, e, reg)
 }
@@ -21633,6 +21700,7 @@ fn reify_value(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
 /// (`seed/runtime/src/eval.rs` documents the layout). The hole
 /// expressions evaluate in the enclosing scope and their words are
 /// captured into the block.
+#[crate::grows_stack]
 fn emit_quote_block(e: &mut CoreEmitter, body: &Core, holes: &[Core]) -> Result<String> {
     let mut words: Vec<QWord> = Vec::new();
     reify(&mut words, body, e.reg)?;
@@ -21773,6 +21841,7 @@ fn canon_word_to_flat(
 }
 
 /// Lift one canonical memory shape back to its safe value word.
+#[crate::grows_stack]
 fn canon_lift_shape(
     b: &mut Builder,
     reg: &Registry,
@@ -21883,6 +21952,7 @@ fn canon_class(shape: &crate::core::CanonShape) -> Class {
 
 /// Store one safe value word into its canonical memory shape (the
 /// `lower` direction over the return area).
+#[crate::grows_stack]
 fn canon_lower_shape(
     b: &mut Builder,
     shape: &crate::core::CanonShape,

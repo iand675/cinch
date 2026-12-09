@@ -356,7 +356,7 @@ uncounted: I64 -> Bool
 uncounted w = if w == 0 then True else bit-and-i64 w 1 == 1
 
 clock-now: [STM] I64
-clock-now u = word-load (rt-state 0) 0
+clock-now = word-load (rt-state 0) 0
 
 -- How long a reader or a committer spins on a cell another thread
 -- holds before it abandons its attempt. A pin is held for a few
@@ -465,6 +465,7 @@ staged-value tv box =
 
 -- Read a variable into an attempt. `spins` counts the times this read
 -- found the cell held or changing.
+#[diverges]
 read-shared: forall a. TVar a -> I64 -> List Seen -> List Staged -> I64 -> I64 -> [STM] Step a
 read-shared tv tx-clock seen staged filter spins =
   let w1 = lock-of tv in
@@ -477,7 +478,7 @@ read-shared tv tx-clock seen staged filter spins =
   else if tx-clock < word-version w1 then
     -- Written since the tx-clock. The read can still stand if nothing
     -- read so far has changed: the tx-clock moves to now.
-    (let now = clock-now () in
+    (let now = clock-now in
      if seen-current seen then read-shared tv now seen staged filter spins else Stale)
   else
     let x = value-of tv in
@@ -524,7 +525,8 @@ read-now tv spins =
          _ -> cell-open tv y)
     else pause-then-read tv spins
 
-pause-then-read: forall a. TVar a -> I64 -> [STM] a
+#[diverges]
+pause-then-read: forall a. (Nonempty a) => TVar a -> I64 -> [STM] a
 pause-then-read tv spins =
   if spins < spin-limit then
     (case cpu-relax spins of
@@ -557,6 +559,7 @@ write-var tv x tx = case tx of
 -- rule of the runtime's `stm.rs`). Marking one value can turn another
 -- written variable from private to shared, so the pass repeats until
 -- it marks nothing.
+#[diverges]
 publish-all: List Staged -> [STM] I64
 publish-all staged = if publish-pass staged 0 == 0 then 0 else publish-all staged
 
@@ -569,6 +572,7 @@ publish-pass staged marked = case staged of
       publish-pass rest (wrapping-add-i64 marked m)
 
 -- Take one variable's write lock: the word must be free of both bits.
+#[diverges]
 lock-cell: TVar Erased -> I64 -> [STM] Bool
 lock-cell c spins =
   let w = lock-of c in
@@ -662,6 +666,7 @@ commit tx = case tx of
 -- Running
 -- ---------------------------------------------------------------------
 
+#[diverges]
 spin-for: I64 -> [STM] I64
 spin-for n = if n < 1 then 0 else case cpu-relax n of
   _ -> spin-for (wrapping-sub-i64 n 1)
@@ -696,9 +701,10 @@ await-change seen cancellable =
       else (case rt-wait-cancel 0 of
               _ -> False)
 
-attempt: forall a. STM a -> I64 -> [STM] a
+#[diverges]
+attempt: forall a. (Nonempty a) => STM a -> I64 -> [STM] a
 attempt m tries =
-  case run-stm m (MkTx (clock-now ()) Nil Nil 0) of
+  case run-stm m (MkTx (clock-now) Nil Nil 0) of
     Done x tx ->
       if commit tx then x
       else (case backoff tries of
@@ -712,12 +718,14 @@ attempt m tries =
 -- Run a transaction: its reads and writes take effect together, at one
 -- instant, or the transaction runs again. Returns when an attempt
 -- commits, which `retry` and contention can postpone without bound.
-atomically: forall a. STM a -> [STM] a
+#[diverges]
+atomically: forall a. (Nonempty a) => STM a -> [STM] a
 atomically m = attempt m 0
 
+#[diverges]
 attempt-or-cancel: forall r a. STM a -> I64 -> [STM, Cancel r] Option a
 attempt-or-cancel m tries =
-  case run-stm m (MkTx (clock-now ()) Nil Nil 0) of
+  case run-stm m (MkTx (clock-now) Nil Nil 0) of
     Done x tx ->
       if commit tx then Some x
       else (case backoff tries of
@@ -734,6 +742,7 @@ attempt-or-cancel m tries =
 -- transaction was waiting in `retry`, with nothing committed. A
 -- request does not interrupt an attempt that is running, and a
 -- transaction that never waits never observes it.
+#[diverges]
 atomically-or-cancel: forall r a. STM a -> [STM, Cancel r] Option a
 atomically-or-cancel m = attempt-or-cancel m 0
 

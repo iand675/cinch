@@ -338,21 +338,21 @@ ws-close-code-is-valid code =
 -- | Universally proved over all 2^8 opcodes via LRAT KernelCert directly
 -- against `ws-opcode-is-control` and `ws-opcode-is-data`: strictly disjoint.
 #[rewrite]
-proof ws-opcode-control-data-disjoint: forall (op: U8). (both (ws-opcode-is-control op) (ws-opcode-is-data op)) == False
-ws-opcode-control-data-disjoint = by bv_decide
+proof ws-opcode-control-data-disjoint: (op: U8) -> both (ws-opcode-is-control op) (ws-opcode-is-data op) == False
+ws-opcode-control-data-disjoint op = by bv_decide
 
 -- | Universally proved over all 2^8 opcodes via LRAT KernelCert: every valid
 -- RFC 6455 opcode is either control or data (no reserved opcode is admitted).
 #[rewrite]
-proof ws-opcode-valid-partition: forall (op: U8). (both (ws-opcode-is-valid op) (not-b (either (ws-opcode-is-control op) (ws-opcode-is-data op)))) == False
-ws-opcode-valid-partition = by bv_decide
+proof ws-opcode-valid-partition: (op: U8) -> both (ws-opcode-is-valid op) (not-b (either (ws-opcode-is-control op) (ws-opcode-is-data op))) == False
+ws-opcode-valid-partition op = by bv_decide
 
 -- | Universally proved over all 2^16 U16 close codes via LRAT KernelCert:
 -- RFC 6455 §7.4.1 out-of-range (< 1000 or >= 5000) and forbidden wire codes
 -- (1005, 1006, 1015) are never accepted by `ws-close-code-is-valid`.
 #[rewrite]
-proof ws-close-code-rejects-forbidden: forall (code: U16). (both (ws-close-code-is-valid code) (either (lt-u16 code 1000) (either (ge-u16 code 5000) (either (eq-u16 code 1005) (either (eq-u16 code 1006) (eq-u16 code 1015)))))) == False
-ws-close-code-rejects-forbidden = by bv_decide
+proof ws-close-code-rejects-forbidden: (code: U16) -> both (ws-close-code-is-valid code) (either (lt-u16 code 1000) (either (ge-u16 code 5000) (either (eq-u16 code 1005) (either (eq-u16 code 1006) (eq-u16 code 1015))))) == False
+ws-close-code-rejects-forbidden code = by bv_decide
 
 -- =========================================================================
 -- 2. RFC 6455 HTTP/1.1 & RFC 8441 HTTP/2 + HTTP/3 Handshake Helpers

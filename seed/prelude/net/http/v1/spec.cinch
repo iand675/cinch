@@ -615,25 +615,25 @@ machine Http1Machine
   max_states = 4096
 
 #[invariant(Http1Machine)]
-noSmugglingAndFifoFraming: Http1Machine -> Bool
+noSmugglingAndFifoFraming: H1ModelState -> Bool
 noSmugglingAndFifoFraming = (\s -> h1-safety-ok s)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(Http1Machine)]
-protocolErrorAbsorbing: Http1Machine -> Bool
+#[stable(Http1Machine)]
+protocolErrorAbsorbing: H1ModelState -> Bool
 protocolErrorAbsorbing = (\s -> not s.err-entered || h1-phase-eq s.phase MProtocolError)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(Http1Machine)]
-closedAbsorbing: Http1Machine -> Bool
+#[stable(Http1Machine)]
+closedAbsorbing: H1ModelState -> Bool
 closedAbsorbing = (\s -> not s.closed-entered || h1-phase-eq s.phase MClosed)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(Http1Machine)]
-eventuallyTerminates: Http1Machine -> Bool
+#[stable(Http1Machine)]
+eventuallyTerminates: H1ModelState -> Bool
 eventuallyTerminates = (\s -> h1-phase-eq s.phase MClosed || h1-phase-eq s.phase MProtocolError)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(Http1Machine, from = (\s -> s.in-flight > 0), to = (\s -> s.in-flight == 0 || h1-phase-eq s.phase MProtocolError || h1-phase-eq s.phase MClosed), assume = (\s -> not (h1-phase-eq s.phase MProtocolError)))]
-requestsYieldResponseOrClose: Http1Machine -> Bool
+#[liveness(Http1Machine, to = (\s -> s.in-flight == 0 || h1-phase-eq s.phase MProtocolError || h1-phase-eq s.phase MClosed), fair = [h1-step-body, h1-step-send-response, h1-step-close])]
+requestsYieldResponseOrClose: H1ModelState -> Bool
 requestsYieldResponseOrClose = (\s -> s.in-flight > 0)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(Http1Machine, from = (\s -> s.in-flight > 0 && not (h1-phase-eq s.phase MProtocolError)), to = (\s -> s.in-flight == 0))]
-honestRequestsDrain: Http1Machine -> Bool
+#[liveness(Http1Machine, to = (\s -> s.in-flight == 0), fair = [h1-step-body, h1-step-send-response], assume = (\s -> not (h1-phase-eq s.phase MProtocolError)))]
+honestRequestsDrain: H1ModelState -> Bool
 honestRequestsDrain = (\s -> s.in-flight > 0 && not (h1-phase-eq s.phase MProtocolError))

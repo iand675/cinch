@@ -101,6 +101,7 @@ mod tests {
         values: HashSet<String>,
     }
 
+    #[crate::grows_stack]
     fn collect(decl: &Decl, owner: &str, out: &mut Declared) {
         let qualify = |name: &str| format!("{owner}.{name}");
         match decl {

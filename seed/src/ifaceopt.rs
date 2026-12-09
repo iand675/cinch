@@ -91,6 +91,7 @@ pub struct Optimisation {
 }
 
 impl Optimisation {
+    #[crate::grows_stack]
     pub fn new(module: impl Into<String>, iface_hash: impl Into<String>) -> Optimisation {
         Optimisation {
             schema: SCHEMA,
@@ -171,6 +172,7 @@ impl Optimisation {
 
     /// The artifact's own identity: the content hash of its canonical bytes.
     /// The package execution interface records it beside the interface hash.
+    #[crate::grows_stack]
     pub fn content_hash(&self) -> String {
         content_hash(&self.to_json())
     }
@@ -189,10 +191,12 @@ impl Optimisation {
         Self::parse(text, true)
     }
 
+    #[crate::grows_stack]
     fn parse(text: &str, skip_undecodable: bool) -> Result<Optimisation, ParseError> {
         Self::from_document(&parse_json(text)?, skip_undecodable)
     }
 
+    #[crate::grows_stack]
     fn from_document(doc: &JsonValue, skip_undecodable: bool) -> Result<Optimisation, ParseError> {
         let o = doc.as_object()?;
         let schema = field_num(o, "schema")?;
@@ -367,10 +371,12 @@ pub struct ModuleBodyIndex<'a> {
 }
 
 impl<'a> ModuleBodyIndex<'a> {
+    #[crate::grows_stack]
     pub fn new(program: &'a crate::core::Program, class: &BTreeSet<String>) -> Self {
         Self::new_with_templates(None, program, class)
     }
 
+    #[crate::grows_stack]
     pub fn new_with_templates(
         checked: Option<&'a crate::core::Program>,
         program: &'a crate::core::Program,
@@ -533,6 +539,7 @@ fn num(value: &JsonValue) -> Result<usize, ParseError> {
     Ok(value.as_num()? as usize)
 }
 
+#[crate::grows_stack]
 fn signed(value: &JsonValue) -> Result<i64, ParseError> {
     let text = value.as_str()?;
     text.parse::<i64>().map_err(|_| ParseError::from(format!("invalid integer {text}")))
@@ -552,6 +559,7 @@ pub fn free_locals(e: &Core) -> Vec<LocalId> {
     free
 }
 
+#[crate::grows_stack]
 fn free_walk(e: &Core, bound: &BTreeSet<usize>, visit: &mut impl FnMut(LocalId)) {
     match e {
         Core::Var(l) => {
@@ -599,6 +607,7 @@ fn free_walk(e: &Core, bound: &BTreeSet<usize>, visit: &mut impl FnMut(LocalId))
     }
 }
 
+#[crate::grows_stack]
 fn global_refs<'a>(e: &'a Core, out: &mut Vec<&'a str>) {
     match e {
         Core::Global(g, _) | Core::Ctor(g, _) => out.push(&g.0),
@@ -638,6 +647,7 @@ pub fn encode_core(e: &Core) -> Option<JsonValue> {
     encode_core_with(e, false)
 }
 
+#[crate::grows_stack]
 pub fn encode_core_with(e: &Core, allow_template_nodes: bool) -> Option<JsonValue> {
     let rec = |sub: &Core| encode_core_with(sub, allow_template_nodes);
     Some(match e {
@@ -784,6 +794,7 @@ fn byte_rows(bytes: &[u8]) -> Vec<JsonValue> {
     bytes.iter().map(|b| (*b as u64).into()).collect()
 }
 
+#[crate::grows_stack]
 fn encode_branch_with(branch: &CBranch<Core>, allow_template_nodes: bool) -> Option<JsonValue> {
     Some(JsonValue::Arr(vec![
         branch.weight.map_or(JsonValue::Null, |w| (w as u64).into()),
@@ -823,6 +834,7 @@ fn encode_access(access: Option<&FieldAccess>) -> JsonValue {
     }
 }
 
+#[crate::grows_stack]
 fn encode_shape(shape: &FieldShape) -> JsonValue {
     match shape {
         FieldShape::Scalar { size, signed } => {
@@ -848,10 +860,12 @@ fn encode_shape(shape: &FieldShape) -> JsonValue {
     }
 }
 
+#[crate::grows_stack]
 pub fn decode_core(value: &JsonValue) -> Result<Core, ParseError> {
     decode_core_with(value, false)
 }
 
+#[crate::grows_stack]
 pub fn decode_core_with(value: &JsonValue, allow_param: bool) -> Result<Core, ParseError> {
     let parts = value.as_array()?;
     let tag = parts
@@ -997,6 +1011,7 @@ pub fn decode_core_with(value: &JsonValue, allow_param: bool) -> Result<Core, Pa
     })
 }
 
+#[crate::grows_stack]
 fn decode_branch_with(value: &JsonValue, allow_param: bool) -> Result<CBranch<Core>, ParseError> {
     let parts = value.as_array()?;
     if parts.len() != 2 {
@@ -1070,6 +1085,7 @@ fn bytes(value: &JsonValue) -> Result<Vec<u8>, ParseError> {
     Ok(out)
 }
 
+#[crate::grows_stack]
 fn decode_access(value: &JsonValue) -> Result<Option<FieldAccess>, ParseError> {
     match value {
         JsonValue::Null => Ok(None),
@@ -1107,6 +1123,7 @@ fn decode_access(value: &JsonValue) -> Result<Option<FieldAccess>, ParseError> {
     }
 }
 
+#[crate::grows_stack]
 fn decode_shape(value: &JsonValue) -> Result<FieldShape, ParseError> {
     let parts = value.as_array()?;
     let tag = parts

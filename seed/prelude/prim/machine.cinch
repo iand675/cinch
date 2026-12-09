@@ -259,12 +259,12 @@ prim ov-mul-i8: I8 -> I8 -> Bool
   } justify verify
 -- Signed division/remainder: precondition rules out LLVM immediate UB
 -- (`%1 == 0` or `%0 == MIN && %1 == -1`), so no `unsafe` trust boundary is needed.
-prim raw-sdiv-i8: (a: I8) -> { r: I8 | r /= 0 && Not (a == -128 && r == -1) }-> I8
+prim raw-sdiv-i8: (a: I8) -> { r: I8 | r /= 0 && Not (a == -128 && r == -1) } -> I8
   llvm {
     %r = sdiv i8 %0, %1
     ret i8 %r
   } justify verify
-prim raw-srem-i8: (a: I8) -> { r: I8 | r /= 0 && Not (a == -128 && r == -1) }-> I8
+prim raw-srem-i8: (a: I8) -> { r: I8 | r /= 0 && Not (a == -128 && r == -1) } -> I8
   llvm {
     %r = srem i8 %0, %1
     ret i8 %r
@@ -441,12 +441,12 @@ prim ov-mul-i16: I16 -> I16 -> Bool
     %r = zext i1 %ov to i8
     ret i8 %r
   } justify verify
-prim raw-sdiv-i16: (a: I16) -> { r: I16 | r /= 0 && Not (a == -32768 && r == -1) }-> I16
+prim raw-sdiv-i16: (a: I16) -> { r: I16 | r /= 0 && Not (a == -32768 && r == -1) } -> I16
   llvm {
     %r = sdiv i16 %0, %1
     ret i16 %r
   } justify verify
-prim raw-srem-i16: (a: I16) -> { r: I16 | r /= 0 && Not (a == -32768 && r == -1) }-> I16
+prim raw-srem-i16: (a: I16) -> { r: I16 | r /= 0 && Not (a == -32768 && r == -1) } -> I16
   llvm {
     %r = srem i16 %0, %1
     ret i16 %r
@@ -628,12 +628,12 @@ prim ov-mul-i32: I32 -> I32 -> Bool
     %r = zext i1 %ov to i8
     ret i8 %r
   } justify verify
-prim raw-sdiv-i32: (a: I32) -> { r: I32 | r /= 0 && Not (a == -2147483648 && r == -1) }-> I32
+prim raw-sdiv-i32: (a: I32) -> { r: I32 | r /= 0 && Not (a == -2147483648 && r == -1) } -> I32
   llvm {
     %r = sdiv i32 %0, %1
     ret i32 %r
   } justify verify
-prim raw-srem-i32: (a: I32) -> { r: I32 | r /= 0 && Not (a == -2147483648 && r == -1) }-> I32
+prim raw-srem-i32: (a: I32) -> { r: I32 | r /= 0 && Not (a == -2147483648 && r == -1) } -> I32
   llvm {
     %r = srem i32 %0, %1
     ret i32 %r
@@ -808,12 +808,12 @@ prim ov-mul-i64: I64 -> I64 -> Bool
     %r = zext i1 %ov to i8
     ret i8 %r
   } justify verify
-prim raw-sdiv-i64: (a: I64) -> { r: I64 | r /= 0 && Not (a == -9223372036854775808 && r == -1) }-> I64
+prim raw-sdiv-i64: (a: I64) -> { r: I64 | r /= 0 && Not (a == -9223372036854775808 && r == -1) } -> I64
   llvm {
     %r = sdiv i64 %0, %1
     ret i64 %r
   } justify verify
-prim raw-srem-i64: (a: I64) -> { r: I64 | r /= 0 && Not (a == -9223372036854775808 && r == -1) }-> I64
+prim raw-srem-i64: (a: I64) -> { r: I64 | r /= 0 && Not (a == -9223372036854775808 && r == -1) } -> I64
   llvm {
     %r = srem i64 %0, %1
     ret i64 %r
@@ -993,12 +993,12 @@ prim ov-mul-u8: U8 -> U8 -> Bool
   } justify verify
 -- Unsigned division/remainder: `refined (r /= 0)` rules out LLVM immediate UB
 -- (`%1 == 0`), so no `unsafe` trust boundary is needed.
-prim raw-div-u8: U8 -> { r: U8 | r /= 0 }-> U8
+prim raw-div-u8: U8 -> { r: U8 | r /= 0 } -> U8
   llvm {
     %r = udiv i8 %0, %1
     ret i8 %r
   } justify verify
-prim raw-rem-u8: U8 -> { r: U8 | r /= 0 }-> U8
+prim raw-rem-u8: U8 -> { r: U8 | r /= 0 } -> U8
   llvm {
     %r = urem i8 %0, %1
     ret i8 %r
@@ -1171,12 +1171,12 @@ prim ov-mul-u16: U16 -> U16 -> Bool
     %r = zext i1 %ov to i8
     ret i8 %r
   } justify verify
-prim raw-div-u16: U16 -> { r: U16 | r /= 0 }-> U16
+prim raw-div-u16: U16 -> { r: U16 | r /= 0 } -> U16
   llvm {
     %r = udiv i16 %0, %1
     ret i16 %r
   } justify verify
-prim raw-rem-u16: U16 -> { r: U16 | r /= 0 }-> U16
+prim raw-rem-u16: U16 -> { r: U16 | r /= 0 } -> U16
   llvm {
     %r = urem i16 %0, %1
     ret i16 %r
@@ -1354,12 +1354,12 @@ prim ov-mul-u32: U32 -> U32 -> Bool
     %r = zext i1 %ov to i8
     ret i8 %r
   } justify verify
-prim raw-div-u32: U32 -> { r: U32 | r /= 0 }-> U32
+prim raw-div-u32: U32 -> { r: U32 | r /= 0 } -> U32
   llvm {
     %r = udiv i32 %0, %1
     ret i32 %r
   } justify verify
-prim raw-rem-u32: U32 -> { r: U32 | r /= 0 }-> U32
+prim raw-rem-u32: U32 -> { r: U32 | r /= 0 } -> U32
   llvm {
     %r = urem i32 %0, %1
     ret i32 %r
@@ -1530,12 +1530,12 @@ prim ov-mul-u64: U64 -> U64 -> Bool
     %r = zext i1 %ov to i8
     ret i8 %r
   } justify verify
-prim raw-div-u64: U64 -> { r: U64 | r /= 0 }-> U64
+prim raw-div-u64: U64 -> { r: U64 | r /= 0 } -> U64
   llvm {
     %r = udiv i64 %0, %1
     ret i64 %r
   } justify verify
-prim raw-rem-u64: U64 -> { r: U64 | r /= 0 }-> U64
+prim raw-rem-u64: U64 -> { r: U64 | r /= 0 } -> U64
   llvm {
     %r = urem i64 %0, %1
     ret i64 %r

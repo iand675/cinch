@@ -166,6 +166,7 @@ extern "C" {
     fn LLVMDisposeErrorMessage(message: *mut c_char);
 }
 
+#[crate::grows_stack]
 fn initialize_llvm() {
     static INIT: Once = Once::new();
     INIT.call_once(|| unsafe {
@@ -220,6 +221,7 @@ pub struct JitEngine {
 impl JitEngine {
     /// Create an engine for the host. `runtime` is a shared runtime library
     /// whose exported `cinch_*` symbols should resolve in JIT'd code.
+    #[crate::grows_stack]
     pub fn new(runtime: Option<&Path>) -> Result<JitEngine> {
         initialize_llvm();
         unsafe {

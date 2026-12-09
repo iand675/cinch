@@ -131,7 +131,7 @@ pub enum ChangeKind {
 
 /// A graph item's identity and hashes. `id` is `tag:Module.name`
 /// (`v:Lib.double`, `t:Lib.Count`, `k:Lib.count-value#f0`, ...).
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Item {
     pub id: String,
     pub kind: ItemKind,
@@ -494,6 +494,7 @@ pub fn instance_head(
 
 /// The declared surface of one declaration: the type/contract references
 /// a change there propagates through.
+#[crate::grows_stack]
 fn surface_refs(d: &Decl, out: &mut Vec<RefSite>) {
     match d {
         Decl::ValueSig { ty, .. } => ast::collect_type_refs(ty, out),
@@ -632,6 +633,7 @@ fn surface_refs(d: &Decl, out: &mut Vec<RefSite>) {
 
 /// The body of one declaration: the term references whose change the
 /// body depends on (calls, constructor uses, value references).
+#[crate::grows_stack]
 fn body_refs(d: &Decl, out: &mut Vec<RefSite>) {
     match d {
         Decl::Equation { eq, .. } => {
@@ -1045,6 +1047,7 @@ impl Session {
     }
 
     /// Re-read every project file from disk and rebuild incrementally.
+    #[crate::grows_stack]
     pub fn rebuild(&mut self) -> Result<SessionReport> {
         let project = load_project(&self.entry)?;
         self.texts = self.install_project(project);
@@ -1166,6 +1169,7 @@ impl Session {
 
     // -------------------------------------------------------- the rebuild
 
+    #[crate::grows_stack]
     fn rebuild_from_texts(&mut self) -> Result<SessionReport> {
         let result = self.rebuild_impl(self.text_hashes.is_empty());
         if result.is_err() {
@@ -1179,6 +1183,7 @@ impl Session {
         result
     }
 
+    #[crate::grows_stack]
     fn rebuild_impl(&mut self, cold: bool) -> Result<SessionReport> {
         let t_total = std::time::Instant::now();
         let mut timings = Timings::default();
@@ -1765,6 +1770,7 @@ impl Session {
     /// absorb the results into the per-module state, and classify
     /// per-item changes against the prior identity. Returns (parse ms,
     /// check ms, loose-unit drift).
+    #[crate::grows_stack]
     fn check_slice(
         &mut self,
         slice: &[String],
@@ -2907,6 +2913,7 @@ fn contract_facts_of(iface: &Iface, id: &str) -> Vec<String> {
 
 /// The graph item a declaration owns (the value or instance its
 /// equations elaborate into).
+#[crate::grows_stack]
 fn decl_item_of(d: &Decl, module: &str) -> Option<String> {
     match d {
         Decl::ValueSig { name, .. } => Some(item_id(ItemKind::Value, module, &name.text)),

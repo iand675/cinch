@@ -41,6 +41,7 @@ impl Checker {
         self.retain_source_context || self.native_source_cohort.contains(id)
     }
 
+    #[crate::grows_stack]
     fn native_type_carries_byte_evidence(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Prp(prop) => self.ev_prop_observes_bytes(prop, &Env::default()),
@@ -158,6 +159,7 @@ impl Checker {
     /// byte-footprint answer is not consumed by an ECore branch producer:
     /// it changes evidence tracking/acceptance and Unit markers only.
     /// Thus these retained branches do not self-certify a deferred answer.
+    #[crate::grows_stack]
     fn native_callable_effect(&self, id: &GlobalId,
         visiting: Option<&NativeEffectPath<'_>>, missing: &mut bool, defer_missing: bool) -> bool {
         if let Some(observes) = self.native_known_leaf_observes_bytes(&id.0) { return observes; }
@@ -182,6 +184,7 @@ impl Checker {
         self.native_core_effect(body, Some(&path), missing, defer_missing)
     }
 
+    #[crate::grows_stack]
     fn native_core_effect(&self, core: &ECore,
         visiting: Option<&NativeEffectPath<'_>>, missing: &mut bool, defer_missing: bool) -> bool {
         match core {
@@ -280,6 +283,7 @@ impl Checker {
             }
             if !changed { break; }
         }
+        #[crate::grows_stack]
         fn prop_heads(prop: &PTerm, heads: &mut Vec<(String, usize)>) {
             match prop {
                 PTerm::Eq(a, b) | PTerm::Cmp(_, a, b) => {
@@ -291,6 +295,7 @@ impl Checker {
                 _ => {}
             }
         }
+        #[crate::grows_stack]
         fn goal_heads(ty: &Ty, heads: &mut Vec<(String, usize)>) {
             match ty {
                 Ty::Fun(domain, _, _, result) | Ty::Pi { dom: domain, cod: result, .. } => {
@@ -344,6 +349,7 @@ impl Checker {
         }
     }
 
+    #[crate::grows_stack]
     fn native_proof_marker_ids(&self, core: &ECore, out: &mut Vec<LocalId>) {
         match core {
             ECore::Let(local, rhs, body) => {

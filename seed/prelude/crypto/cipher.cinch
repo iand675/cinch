@@ -184,6 +184,7 @@ stream-xor stream input =
   (out, next)
 
 -- | Consume buffered keystream bytes, then whole blocks, then retain a partial block.
+#[diverges]
 xor-from: XorStream -> Bytes -> Bytes -> Nat -> XorStream
 xor-from stream input out pos = case stream of
   Keystream cipher mode register key used feedback ->
@@ -210,6 +211,7 @@ gather mode feedback chunk shifted take used =
 
 -- | Whole-block fast path: with no keystream buffered, transform every complete block of the
 -- remaining input directly and return the stream positioned after the last complete block.
+#[diverges]
 xor-blocks: XorStream -> Bytes -> Bytes -> Nat -> XorStream
 xor-blocks stream input out pos = case stream of
   Keystream cipher mode register key used feedback ->
@@ -277,6 +279,7 @@ cbc-crypt-blocks state input =
   else Err (InvalidInputSize (bytes-len input))
 
 -- | Chain each block through the cipher in the state's direction.
+#[diverges]
 cbc-from: CbcState -> Bytes -> Bytes -> Nat -> CbcState
 cbc-from state input out pos = case state of
   Cbc cipher encrypt chain ->

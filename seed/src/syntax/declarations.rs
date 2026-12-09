@@ -4,6 +4,7 @@ use crate::ast::*;
 use crate::{Error, Result};
 use std::collections::HashMap;
 
+#[crate::grows_stack]
 fn binding_sites(decls: &mut [Decl], visit: &mut impl FnMut(&mut Name, &[RefKind])) {
     use RefKind::{Type, Value};
     for decl in decls {
@@ -192,6 +193,7 @@ pub(crate) fn specialize_type(source: &str, replacement: &Type, template: &[Decl
     let instantiated = instantiate_group(&mut result);
     let mut replacement = replacement.clone();
     remap_type(&mut replacement, &instantiated);
+    #[crate::grows_stack]
     fn slots(decls: &[Decl], source: &str, found: &mut Vec<LocalBinding>) -> Result<()> {
         for decl in decls {
             match decl {
@@ -254,6 +256,7 @@ pub(crate) fn member(decls: &[Decl], spelling: &str, kind: RefKind) -> Result<Na
 
 pub(crate) fn signature_type(spelling: &str, group: &[Decl]) -> Result<Type> {
     let selected = member(group, spelling, RefKind::Value)?;
+    #[crate::grows_stack]
     fn find(decls: &[Decl], selected: &Name, result: &mut Option<Type>) -> Result<()> {
         for decl in decls {
             match decl {
@@ -281,6 +284,7 @@ pub(crate) fn add_constructor(data: &str, constructor: Name, ty: &Type, group: &
     let selected = instantiated.get(selected.declaration_binding().unwrap()).unwrap();
     let mut ty = ty.clone();
     remap_type(&mut ty, &instantiated);
+    #[crate::grows_stack]
     fn add(decls: &mut [Decl], selected: &LocalBinding, constructor: &Name, ty: &Type) -> bool {
         for decl in decls {
             match decl {
@@ -318,6 +322,7 @@ pub(crate) fn export_member(spelling: &str, group: &[Decl]) -> Result<Vec<Decl>>
 pub(crate) fn add_equations(source: &str, target: &str, context: &[Decl], addition: &[Decl]) -> Result<Vec<Decl>> {
     let selected = member(addition, source, RefKind::Value)?;
     let destination = member(context, target, RefKind::Value)?;
+    #[crate::grows_stack]
     fn inspect(decls: &[Decl], selected: &Name, equations: &mut usize, signature: &mut bool, other: &mut bool) {
         let same = |name: &Name| name.declaration_binding() == selected.declaration_binding();
         for decl in decls {
@@ -361,6 +366,7 @@ pub(crate) fn add_equations(source: &str, target: &str, context: &[Decl], additi
 /// handle. Other captures and owned-group references retain their identities.
 pub(crate) fn function_code(spelling: &str, group: &[Decl]) -> Result<Term> {
     let selected = member(group, spelling, RefKind::Value)?;
+    #[crate::grows_stack]
     fn collect(decls: &[Decl], selected: &Name, attributed: bool, result: &mut Vec<Decl>) -> Result<()> {
         for decl in decls {
             match decl {
@@ -455,6 +461,7 @@ pub(crate) fn function_code(spelling: &str, group: &[Decl]) -> Result<Term> {
     }
 }
 
+#[crate::grows_stack]
 fn remove_members(decls: &mut Vec<Decl>, selected: &[LocalBinding]) {
     let chosen = |name: &Name| name.declaration_binding().is_some_and(|binding| selected.contains(binding));
     decls.retain_mut(|declaration| {
@@ -509,6 +516,7 @@ fn path(path: &mut ConPath, kind: RefKind, visit: &mut impl FnMut(&mut Name, Ref
     if let Some(name) = path.segments.last_mut() { visit(name, kind); }
 }
 
+#[crate::grows_stack]
 fn type_node(ty: &mut Type, visit: &mut impl FnMut(&mut Name, RefKind)) {
     match ty {
         Type::Comp(row, _, _) => {
@@ -537,6 +545,7 @@ pub(crate) fn visit_names(decls: &mut [Decl], visit: &mut impl FnMut(&mut Name, 
     }
 }
 
+#[crate::grows_stack]
 fn pattern(pat: &mut Pat, visit: &mut impl FnMut(&mut Name, RefKind)) {
     match pat {
         Pat::Con(con, pats, _) => {
@@ -562,6 +571,7 @@ fn pattern(pat: &mut Pat, visit: &mut impl FnMut(&mut Name, RefKind)) {
     }
 }
 
+#[crate::grows_stack]
 fn local(decl: &mut LocalDecl, visit: &mut impl FnMut(&mut Name, RefKind)) {
     match decl {
         LocalDecl::Sig { .. } => {}
@@ -576,6 +586,7 @@ fn local(decl: &mut LocalDecl, visit: &mut impl FnMut(&mut Name, RefKind)) {
     }
 }
 
+#[crate::grows_stack]
 fn statement(stmt: &mut DoStmt, visit: &mut impl FnMut(&mut Name, RefKind)) {
     match stmt {
         DoStmt::Bind { pat, term: body, .. } => { pattern(pat, visit); term(body, visit); }
@@ -584,6 +595,7 @@ fn statement(stmt: &mut DoStmt, visit: &mut impl FnMut(&mut Name, RefKind)) {
     }
 }
 
+#[crate::grows_stack]
 fn equation(eq: &mut Equation, visit: &mut impl FnMut(&mut Name, RefKind)) {
     visit(&mut eq.name, RefKind::Value);
     for pat in &mut eq.pats { pattern(pat, visit); }
@@ -591,6 +603,7 @@ fn equation(eq: &mut Equation, visit: &mut impl FnMut(&mut Name, RefKind)) {
     for expression in eq.terms_mut() { term(expression, visit); }
 }
 
+#[crate::grows_stack]
 fn optic_segs(segs: &mut [OpticSeg], visit: &mut impl FnMut(&mut Name, RefKind)) {
     for seg in segs {
         if let OpticSeg::Ix(idx, _) = seg {
@@ -599,6 +612,7 @@ fn optic_segs(segs: &mut [OpticSeg], visit: &mut impl FnMut(&mut Name, RefKind))
     }
 }
 
+#[crate::grows_stack]
 fn field_inits(fields: &mut [RecordFieldInit], visit: &mut impl FnMut(&mut Name, RefKind)) {
     for f in fields {
         match f {
@@ -613,6 +627,7 @@ fn field_inits(fields: &mut [RecordFieldInit], visit: &mut impl FnMut(&mut Name,
     }
 }
 
+#[crate::grows_stack]
 fn instance_decl(instance: &mut InstDecl, visit: &mut impl FnMut(&mut Name, RefKind)) {
     if let Some(name) = &mut instance.name {
         visit(name, RefKind::Value);
@@ -620,6 +635,7 @@ fn instance_decl(instance: &mut InstDecl, visit: &mut impl FnMut(&mut Name, RefK
     for eq in &mut instance.methods { equation(eq, visit); }
 }
 
+#[crate::grows_stack]
 fn term(body: &mut Term, visit: &mut impl FnMut(&mut Name, RefKind)) {
     match body {
         Term::Var(var) => visit(&mut var.name, RefKind::Value),
@@ -719,6 +735,7 @@ fn term(body: &mut Term, visit: &mut impl FnMut(&mut Name, RefKind)) {
     }
 }
 
+#[crate::grows_stack]
 fn declaration(decl: &mut Decl, visit: &mut impl FnMut(&mut Name, RefKind)) {
     match decl {
         Decl::Attributed { inner, .. } => declaration(inner, visit),

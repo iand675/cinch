@@ -63,7 +63,7 @@ random-bytes n = raw-random-bytes (u64-to-nat n)
 -- one binding keeps the value read identical to the value drawn, and
 -- it preserves the explicit lifetime of the buffer during decoding.
 random-u64: forall r. [IO r] U64
-random-u64 u =
+random-u64 =
   let b = random-bytes 8 in
   if 8 <= bytes-len-i64 b then bytes-load-le64-at b 0 else 0
 

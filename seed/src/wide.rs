@@ -179,6 +179,7 @@ fn prim_sig(op: PrimOp) -> Option<Sig> {
 
 /// The first local id no binder or use in `f` takes.
 fn next_local(f: &FnDef) -> u32 {
+    #[crate::grows_stack]
     fn walk(e: &Core, m: &mut u32) {
         let mut see = |l: LocalId| *m = (*m).max(l.0 as u32 + 1);
         match e {
@@ -256,6 +257,7 @@ impl Cx<'_> {
     }
 
     /// Rewrite `e` for a consumer wanting `want`.
+    #[crate::grows_stack]
     fn go(&mut self, e: Core, want: Rep) -> Core {
         match e {
             Core::Var(x) => {
@@ -441,6 +443,7 @@ impl Cx<'_> {
     }
 
     /// What an expression produces, without rewriting it.
+    #[crate::grows_stack]
     fn produces(&self, e: &Core) -> Rep {
         match e {
             Core::Wide(_) => Rep::Wide,

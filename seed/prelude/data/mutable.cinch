@@ -7,7 +7,7 @@
 --
 --   word-counts :: forall r. List String ->{Mut r} HashTable r String Nat
 --   word-counts ws =
---     let t = hash-table-new () in
+--     let t = hash-table-new in
 --     let counted = count-into t ws in
 --     t
 --

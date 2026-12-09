@@ -121,7 +121,7 @@ install hp fresh = case hp of
 
 -- | Allocate an empty heap in the current mutation region.
 heap-new: forall r a. [Mut r] Heap r a
-heap-new u = heap-with-capacity 0
+heap-new = heap-with-capacity 0
 
 -- An empty heap with room for `n` elements before its first growth.
 -- | Allocate an empty heap with room for the requested number of elements.

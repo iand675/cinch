@@ -36,12 +36,14 @@ data CoreType
   | CTVariable: Nat -> CoreType
   | CTOpaque: Nat -> CoreType
 
+#[diverges]
 type-list-equal: List CoreType -> List CoreType -> Bool
 type-list-equal a b = case (a, b) of
   ([], []) -> True
   (x : xs, y : ys) -> core-type-equal x y && type-list-equal xs ys
   _ -> False
 
+#[diverges]
 core-type-equal: CoreType -> CoreType -> Bool
 core-type-equal a b = case (a, b) of
   (CTBool, CTBool) -> True

@@ -92,6 +92,7 @@ fn concrete(c: Class) -> Class {
 /// ([`crate::core::share_repeated_subterms`]): that needs the final
 /// specialized program and must precede counting, which balances each
 /// unit separately.
+#[crate::grows_stack]
 pub fn insert(program: Program, profile: &crate::core::TargetProfile) -> crate::Result<Program> {
     insert_with(program, profile, None)
 }
@@ -144,6 +145,7 @@ pub fn insert_closed(program: Program, profile: &crate::core::TargetProfile) -> 
 /// `boundary` is `None` for the all-owned convention ([`insert`]); a
 /// closed program is the boundary that defines everything and imports
 /// nothing.
+#[crate::grows_stack]
 fn insert_with(
     program: Program,
     profile: &crate::core::TargetProfile,
@@ -170,6 +172,7 @@ pub fn insert_closed_with_projection(program: Program, profile: &crate::core::Ta
         Some(&Boundary { modules: &[], imported: &none, closed: true }), Some(projection))
 }
 
+#[crate::grows_stack]
 fn insert_with_projection_impl(
     mut program: Program,
     profile: &crate::core::TargetProfile,
@@ -309,6 +312,7 @@ pub(crate) fn verifying() -> bool {
 /// pass that runs after counting and moves or rewrites a body calls this on
 /// what it produced: the certificate has to cover the program code
 /// generation reads, not the one the counting pass handed over.
+#[crate::grows_stack]
 pub fn verify_program(program: &Program) -> crate::Result<()> {
     let modes: Modes = program.borrowed.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let globals: HashMap<&str, &FnDef> = program.fns.iter().map(|f| (f.id.0.as_str(), f)).collect();
@@ -378,6 +382,7 @@ impl BorrowReport {
             details.entry((unit.to_string(), param)).or_insert(detail);
         }
     }
+    #[crate::grows_stack]
     fn reuse_scrutinees(&mut self, body: &Core, ctors: &Ctors) -> Set {
         let mut out = Set::new();
         if self.work_enabled {
@@ -488,6 +493,7 @@ fn computed_call_head(e: &Core) -> Option<&Core> {
 /// reaches the same rule from the other side (`OwnReason.isForced` for a
 /// reset target, `PropagateBorrow`), and without it the two passes cancel:
 /// a borrowed scrutinee never reaches the unique path a reuse needs.
+#[crate::grows_stack]
 fn reuse_scrutinees<const MEASURE: bool>(body: &Core, ctors: &Ctors, out: &mut Set, work: &mut BorrowWork) {
     if MEASURE { work.reuse_nodes += 1; }
     if let Core::Case { scrut, alts } = body {
@@ -509,6 +515,7 @@ fn reuse_scrutinees<const MEASURE: bool>(body: &Core, ctors: &Ctors, out: &mut S
     }
 }
 
+#[crate::grows_stack]
 fn borrow_modes(
     program: &Program,
     ctors: &Ctors,
@@ -710,6 +717,7 @@ fn callee_modes<'m>(modes: &'m Modes, head: &Core, args: usize) -> Option<&'m [b
 /// quotation body names (`quoted`; the runtime evaluator calls it with
 /// the owned convention) and every primitive used other than saturated.
 /// Record the primitive operations `e` calls saturated by symbol.
+#[crate::grows_stack]
 fn value_uses(
     e: &Core,
     quoted: bool,
@@ -766,6 +774,7 @@ fn value_uses(
 
 /// Every direct call head of `e` that may carry modes: a unit or a
 /// primitive symbol.
+#[crate::grows_stack]
 fn direct_callees(e: &Core, out: &mut impl FnMut(String)) {
     if let Core::App(h, _) = e {
         match &**h {
@@ -782,6 +791,7 @@ fn direct_callees(e: &Core, out: &mut impl FnMut(String)) {
 /// Add to `out` the parameters that `e` uses other than in a borrowed
 /// position, for the parameters `names` maps from their names (the
 /// parameter and its [`let_alias`] renamings).
+#[crate::grows_stack]
 fn owned_uses(e: &Core, names: &HashMap<usize, usize>, modes: &Modes, cx: &UnitFacts, out: &mut Set,
     details: &mut Option<HashMap<usize, &'static str>>, context: &'static str) {
     let named = |c: &Core| match c {
@@ -881,6 +891,7 @@ fn owned_uses(e: &Core, names: &HashMap<usize, usize>, modes: &Modes, cx: &UnitF
 /// renamings and the fields of a `case` on any of them. Each callee
 /// whose modes change is pushed to `killed`.
 #[allow(clippy::too_many_arguments)]
+#[crate::grows_stack]
 fn call_sites(
     e: &Core,
     tail: bool,
@@ -1008,7 +1019,9 @@ struct UnitFacts {
 }
 
 impl UnitFacts {
+    #[crate::grows_stack]
     fn of(params: &[Class], body: &Core) -> UnitFacts {
+        #[crate::grows_stack]
         fn walk(e: &Core, out: &mut Set) {
             if let Core::LazyInit(l, _) | Core::BoxInit(l, ..) | Core::RefSet(l, ..) = e {
                 out.insert(l.0);
@@ -1048,7 +1061,9 @@ fn param_classes(f: &FnDef) -> Vec<Class> {
 
 /// Every binder's class: the parameters', and the `let` and pattern
 /// binders' recorded classes.
+#[crate::grows_stack]
 fn binder_classes(params: &[Class], body: &Core) -> HashMap<usize, Class> {
+    #[crate::grows_stack]
     fn walk(e: &Core, out: &mut HashMap<usize, Class>) {
         match e {
             Core::Let(x, c, ..) => {
@@ -1137,6 +1152,7 @@ struct Ctors {
 }
 
 impl Ctors {
+    #[crate::grows_stack]
     fn of(program: &Program) -> Ctors {
         let mut by_unit: HashMap<String, CtorFact> = HashMap::new();
         let mut by_data: HashMap<String, Vec<(usize, CtorFact)>> = HashMap::new();
@@ -1194,6 +1210,7 @@ impl Ctors {
 /// for the whole tail, allocated one per element. Every argument is
 /// evaluated after the `Release` bound the token and before the call, so
 /// the reuse is reached on the same path that reached the `Release`.
+#[crate::grows_stack]
 fn insert_reuse(
     e: &Core,
     token: usize,
@@ -1249,6 +1266,7 @@ fn insert_reuse(
 
 /// The first argument of `args` that a reuse can be written into, with the
 /// rewritten argument.
+#[crate::grows_stack]
 fn insert_reuse_in_args(
     args: &[Core],
     token: usize,
@@ -1302,6 +1320,7 @@ fn insert_reuse_in_args(
 /// it, or the exit that found the token still bound. `Some` only when at
 /// least one arm took a pair, because otherwise the release would bind a
 /// token that no path reads.
+#[crate::grows_stack]
 fn branch_reuse(
     e: &Core,
     token: usize,
@@ -1413,6 +1432,7 @@ fn already_set(args: &[Core], fields: &[LocalId]) -> Vec<u32> {
 /// block of `words` payload words with tag `tag` (the borrow inference's
 /// ownership question, which ignores whether the spine makes the reuse
 /// legal).
+#[crate::grows_stack]
 fn reuse_allocation_anywhere<const MEASURE: bool>(e: &Core, words: usize, tag: usize, ctors: &Ctors, work: &mut BorrowWork) -> bool {
     if MEASURE { work.allocation_nodes += 1; }
     // Both passes are asked, so the forced-ownership rule covers exactly
@@ -1515,7 +1535,9 @@ fn reuse_allocation(
 /// must travel as an owned argument, not as an implicit lexical capture.
 /// Close source-produced joins before borrow inference and counting, just as
 /// the simplifier closes the joins it introduces itself.
+#[crate::grows_stack]
 fn close_join_captures(program: &mut Program, mut projection: Option<&mut crate::production_provenance::ProductionSourceProjection>) {
+    #[crate::grows_stack]
     fn free(e: &Core, classes: &HashMap<usize, Class>) -> Set {
         let mut out = Set::new();
         let mention = |out: &mut Set, local: LocalId| {
@@ -1570,6 +1592,7 @@ fn close_join_captures(program: &mut Program, mut projection: Option<&mut crate:
         out
     }
 
+    #[crate::grows_stack]
     fn rename(e: &mut Core, captures: &HashMap<usize, LocalId>) {
         match e {
             Core::Var(local) | Core::BoxInit(local, ..)
@@ -1588,6 +1611,7 @@ fn close_join_captures(program: &mut Program, mut projection: Option<&mut crate:
         for child in crate::core::child_slots(e) { rename(child, captures); }
     }
 
+    #[crate::grows_stack]
     fn pass_captures(e: &mut Core, target: crate::core::JoinId, captures: &Set) {
         match e {
             Core::Jump { id, args } if *id == target => {
@@ -1610,6 +1634,7 @@ fn close_join_captures(program: &mut Program, mut projection: Option<&mut crate:
         for child in crate::core::child_slots(e) { pass_captures(child, target, captures); }
     }
 
+    #[crate::grows_stack]
     fn close(e: &mut Core, classes: &mut HashMap<usize, Class>, next: &mut usize, unit: &crate::core::GlobalId, mut projection: Option<&mut crate::production_provenance::ProductionSourceProjection>) {
         if let Core::Join { id, params, body, rest } = e {
             let mut captures = free(body, classes);
@@ -1651,6 +1676,7 @@ fn close_join_captures(program: &mut Program, mut projection: Option<&mut crate:
     }
 }
 
+#[crate::grows_stack]
 fn transform(f: &FnDef, modes: &Modes, borrowed: &Set, ctors: &Ctors, results: &HashMap<String, Class>) -> Core {
     transform_body(&param_classes(f), &f.body, true, modes, borrowed, ctors, results)
 }
@@ -1661,6 +1687,7 @@ fn transform(f: &FnDef, modes: &Modes, borrowed: &Set, ctors: &Ctors, results: &
 /// runtime evaluator runs the operations the pass places there exactly
 /// as code generation runs them in a unit, and it has no form for drop
 /// specialisation, so `specialize` is off there.
+#[crate::grows_stack]
 fn transform_body(
     params: &[Class],
     body: &Core,
@@ -1719,6 +1746,7 @@ impl Pass<'_> {
         self.class.get(&x).copied().unwrap_or(Class::Raw)
     }
 
+    #[crate::grows_stack]
     fn counted(&self, x: usize) -> bool {
         counted(self.class_of(x))
     }
@@ -1731,6 +1759,7 @@ impl Pass<'_> {
         x
     }
 
+    #[crate::grows_stack]
     fn fresh(&mut self, c: Class) -> usize {
         let t = self.next;
         self.next += 1;
@@ -1739,6 +1768,7 @@ impl Pass<'_> {
     }
 
     /// The free counted binders of an input node, before aliasing.
+    #[crate::grows_stack]
     fn fv(&mut self, e: &Core) -> Rc<Set> {
         let key = e as *const Core;
         if let Some(s) = self.fv.get(&key) {
@@ -1810,6 +1840,7 @@ impl Pass<'_> {
     }
 
     /// The owned binders an input node needs, through the aliases.
+    #[crate::grows_stack]
     fn need(&mut self, e: &Core) -> Set {
         let fv = self.fv(e);
         fv.iter().map(|x| self.resolve(*x)).collect()
@@ -1826,6 +1857,7 @@ impl Pass<'_> {
 
     /// `e` evaluated while owning `owned`, of which `live` must still be
     /// owned afterwards: everything else is consumed by `e` or dropped.
+    #[crate::grows_stack]
     fn go(&mut self, e: &Core, owned: &Set, live: &Set) -> Core {
         // The fault path never returns: nothing after it runs.
         if matches!(e, Core::Fault) {
@@ -1853,6 +1885,7 @@ impl Pass<'_> {
 
     /// Subexpressions evaluated in order, each owning what the previous
     /// left, with `live` owned after the last.
+    #[crate::grows_stack]
     fn seq(&mut self, es: &[&Core], owned: &Set, live: &Set) -> Vec<Core> {
         let mut after: Vec<Set> = vec![live.clone(); es.len()];
         for i in (0..es.len().saturating_sub(1)).rev() {
@@ -1870,6 +1903,7 @@ impl Pass<'_> {
         out
     }
 
+    #[crate::grows_stack]
     fn node(&mut self, e: &Core, owned: &Set, live: &Set) -> Core {
         match e {
             Core::Var(x) => {
@@ -2074,6 +2108,7 @@ impl Pass<'_> {
         self.expr_class(scrut).unwrap_or(Class::Raw)
     }
 
+    #[crate::grows_stack]
     fn expr_class(&self, e: &Core) -> Option<Class> {
         match e {
             Core::Var(x) => Some(self.class_of(self.resolve(x.0))),
@@ -2089,6 +2124,7 @@ impl Pass<'_> {
     /// more is dropped after the call returns. A borrowed parameter's
     /// computed argument is uncounted by the inference's call-site rule,
     /// so it is evaluated as any other argument.
+    #[crate::grows_stack]
     fn borrowing_call(&mut self, head: &Core, args: &[Core], modes: &[bool], owned: &Set, live: &Set) -> Core {
         let lent = |i: usize| {
             modes[i]
@@ -2154,6 +2190,7 @@ impl Pass<'_> {
 
     /// Emit drop-specialization (`Core::Release`) and optional cell reuse for
     /// a `case` arm body where scrutinee `s` is dead.
+    #[crate::grows_stack]
     fn emit_release_body(
         &mut self,
         s: usize,
@@ -2167,6 +2204,7 @@ impl Pass<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[crate::grows_stack]
     fn emit_release_body_with_sink(
         &mut self,
         s: usize,
@@ -2237,6 +2275,7 @@ impl Pass<'_> {
     /// on at least one reachable branch (allowing `Core::Release` to sink there
     /// while leaving `else s` branches free of premature field dups; Lorenzen
     /// & Leijen, "Reference Counting with Frame Limited Reuse", ICFP 2022).
+    #[crate::grows_stack]
     fn can_sink_release(&mut self, s: usize, fields: &[LocalId], body: &Core) -> bool {
         match body {
             Core::If(c, t, f) => {
@@ -2276,6 +2315,7 @@ impl Pass<'_> {
         }
     }
 
+    #[crate::grows_stack]
     fn sink_release_branch(
         &mut self,
         s: usize,
@@ -2320,6 +2360,7 @@ impl Pass<'_> {
         }
     }
 
+    #[crate::grows_stack]
     fn sink_release_body(
         &mut self,
         s: usize,
@@ -2386,10 +2427,12 @@ impl Pass<'_> {
     }
 
     /// The alternatives of a `case` on the owned-or-raw binder `s`.
+    #[crate::grows_stack]
     fn case_on(&mut self, s: usize, alts: &[CAlt<Core>], owned: &Set, live: &Set) -> Core {
         self.case_on_with_sink(s, alts, owned, live, None)
     }
 
+    #[crate::grows_stack]
     fn case_on_with_sink(
         &mut self,
         s: usize,
@@ -2509,6 +2552,7 @@ impl Pass<'_> {
 
     /// A node that reads its container `d` (borrowed) and yields an owned
     /// result of class `class` (code generation dups the loaded word).
+    #[crate::grows_stack]
     fn borrowed(
         &mut self,
         d: &Core,
@@ -2554,6 +2598,7 @@ impl Pass<'_> {
     /// evaluating `v` (owned). Keep the cell live while `v` runs, even if
     /// the write is the last use of the cell.
     #[allow(clippy::too_many_arguments)]
+    #[crate::grows_stack]
     fn write_through(
         &mut self,
         l: usize,
@@ -2595,6 +2640,7 @@ fn pat_binders(p: &CPat) -> Vec<usize> {
 /// its live scrutinee until a `Dup`), an owned use or `Drop` takes one, a
 /// `Dup` adds one, a borrowed read needs one, and every path that returns
 /// ends with none held.
+#[crate::grows_stack]
 pub fn verify(f: &FnDef, body: &Core, modes: &Modes, borrowed: &Set) -> Result<(), String> {
     verify_body(&param_classes(f), body, modes, borrowed, None, None)
 }
@@ -2602,6 +2648,7 @@ pub fn verify(f: &FnDef, body: &Core, modes: &Modes, borrowed: &Set) -> Result<(
 /// [`verify`] for a body whose parameters have the classes `params`, of
 /// which those in `lent` are borrowed: alive throughout, holding no
 /// reference of their own.
+#[crate::grows_stack]
 fn verify_body(
     params: &[Class],
     body: &Core,
@@ -2644,6 +2691,7 @@ impl Verifier<'_, '_, '_> {
     /// Independent of argument naming: a borrowed computed result may
     /// remain anonymous only when it owns no reference. Static closures
     /// and constructor words are immortal; a zero-arity global executes.
+    #[crate::grows_stack]
     fn safe_borrow_argument(&self, head: &Core, index: usize, arg: &Core) -> bool {
         let globals = self.globals.expect("program verification has unit metadata");
         let raw = |class: Class| matches!(class, Class::Raw | Class::Wide | Class::Val { .. });
@@ -2728,6 +2776,7 @@ impl Verifier<'_, '_, '_> {
         self.class.get(&x).copied().is_some_and(counted)
     }
 
+    #[crate::grows_stack]
     fn alive(&self, st: &State, x: usize) -> bool {
         if self.lent.contains(&x) || st.cnt.get(&x).copied().unwrap_or(0) > 0 {
             return true;
@@ -2790,6 +2839,7 @@ impl Verifier<'_, '_, '_> {
 
     /// Evaluate `e` for its owned value; `Ok(false)` when it never
     /// returns (the fault path).
+    #[crate::grows_stack]
     fn value(&mut self, e: &Core, st: &mut State) -> Result<bool, String> {
         match e {
             Core::Fault => Ok(false),
@@ -3026,6 +3076,7 @@ impl Verifier<'_, '_, '_> {
         }
     }
 
+    #[crate::grows_stack]
     fn all(&mut self, es: &[Core], st: &mut State) -> Result<bool, String> {
         for a in es {
             if !self.value(a, st)? {
@@ -3059,6 +3110,7 @@ fn short(e: &Core) -> String {
 /// right. An argument whose class is not known is left in place, and with
 /// it every argument after it. Values (locals, immediate constants and
 /// static closures of positive-arity units) need no name.
+#[crate::grows_stack]
 fn name_call_arguments(program: &mut Program) {
     let mut results: HashMap<String, Class> = program
         .imported_units
@@ -3171,6 +3223,7 @@ struct Callees<'a> {
     params: &'a HashMap<String, Vec<Class>>,
 }
 
+#[crate::grows_stack]
 fn name_args_in(e: &mut Core, cx: &Callees<'_>, classes: &mut HashMap<usize, Class>, next: &mut usize) {
     if let Core::Let(l, c, _, _) = e {
         classes.insert(l.0, *c);
@@ -3230,6 +3283,7 @@ fn name_args_in(e: &mut Core, cx: &Callees<'_>, classes: &mut HashMap<usize, Cla
     *e = out;
 }
 
+#[crate::grows_stack]
 fn expr_class_in(e: &Core, classes: &HashMap<usize, Class>) -> Option<Class> {
     match e {
         Core::Var(x) => Some(classes.get(&x.0).copied().unwrap_or(Class::Raw)),
@@ -3265,6 +3319,7 @@ fn expr_class_in(e: &Core, classes: &HashMap<usize, Class>) -> Option<Class> {
 /// or because every closed-program call site passes a statically-unique
 /// value), then marks `Core::Release` sites whose `block` is statically
 /// unique in `program.unique_releases`.
+#[crate::grows_stack]
 fn prove_uniqueness(program: &mut Program, closed: bool) {
     program.unique_releases.clear();
     let non_nullary_ctors: HashSet<&str> = program
@@ -3299,6 +3354,7 @@ fn prove_uniqueness(program: &mut Program, closed: bool) {
 
     // Collect every unit that escapes as a first-class value (closure, partial
     // application, or dictionary slot) and every unit with at least one direct call.
+    #[crate::grows_stack]
     fn scan_refs(
         e: &Core,
         arities: &HashMap<&str, usize>,
@@ -3373,6 +3429,7 @@ fn prove_uniqueness(program: &mut Program, closed: bool) {
     // Collect locals that are duplicated or could acquire an external alias
     // before a Release (any Dup, mutable store, or argument to a borrowed
     // primitive/unknown call).
+    #[crate::grows_stack]
     fn collect_aliased(
         e: &Core,
         borrowed_map: &std::collections::BTreeMap<String, Vec<bool>>,
@@ -3473,6 +3530,7 @@ fn prove_uniqueness(program: &mut Program, closed: bool) {
         }
     }
 
+    #[crate::grows_stack]
     fn is_unique_expr(
         e: &Core,
         unique_locals: &HashSet<usize>,
@@ -3532,6 +3590,7 @@ fn prove_uniqueness(program: &mut Program, closed: bool) {
         }
     }
 
+    #[crate::grows_stack]
     fn walk_calls_and_releases(
         e: &Core,
         unique_locals: &mut HashSet<usize>,
@@ -3956,6 +4015,7 @@ mod owned_use_tests {
         let profile = crate::core::TargetProfile { reclaim: true, ..crate::core::TargetProfile::native() };
         let out = insert_closed(program, &profile).expect("rc insert_closed");
         let f = out.fns.iter().find(|f| f.id.0 == "T.upd2").expect("T.upd2");
+        #[crate::grows_stack]
         fn count_reuse(e: &Core) -> usize {
             let mut n = usize::from(matches!(e, Core::Reuse { .. }));
             for c in crate::core::child_slots_imm(e) {

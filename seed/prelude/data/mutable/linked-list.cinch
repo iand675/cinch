@@ -149,7 +149,7 @@ fresh-list capacity =
 
 -- | Create an empty list whose first insertion allocates its arena.
 list-new: forall r a. [Mut r] LinkedList r a
-list-new unit = fresh-list 0
+list-new = fresh-list 0
 
 -- | Create an empty list with a bounded minimum arena capacity.
 list-with-capacity: forall r a. U64 -> [Mut r] Result LinkedListError (LinkedList r a)

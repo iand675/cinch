@@ -317,7 +317,7 @@ move-chunk ks vs into base m =
 -- ------------------------------------------------------------------
 
 hash-table-new: forall r k v. [Mut r] HashTable r k v
-hash-table-new u = hash-table-with-capacity 0
+hash-table-new = hash-table-with-capacity 0
 
 -- An empty table that holds `n` entries before its first growth.
 hash-table-with-capacity: forall r k v. U64 -> [Mut r] HashTable r k v
@@ -573,7 +573,7 @@ hash-table-clear ht = case table-of ht of
 
 hash-table-from-list: forall r k v. (h: Hash k, eq: Eq k) => List (k, v) -> [Mut r] HashTable r k v
 hash-table-from-list kvs =
-  let ht = hash-table-new () in
+  let ht = hash-table-new in
   let filled = insert-all ht kvs in
   ht
 

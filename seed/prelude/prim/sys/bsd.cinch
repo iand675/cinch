@@ -449,4 +449,4 @@ sys-fstat-into path buf flags =
     Ok _ -> Ok ()
 
 sys-getpid: forall r. [IO r] I64
-sys-getpid u = bsd-syscall0 nr-getpid
+sys-getpid = bsd-syscall0 nr-getpid

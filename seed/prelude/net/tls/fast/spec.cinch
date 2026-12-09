@@ -483,22 +483,22 @@ machine Tls13Machine
   max_states = 65536
 
 #[invariant(Tls13Machine)]
-noAuthBypassOrReplay: Tls13Machine -> Bool
+noAuthBypassOrReplay: TlsState -> Bool
 noAuthBypassOrReplay = (\s -> tls-safety-ok s)
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(Tls13Machine)]
-alertAbsorbing: Tls13Machine -> Bool
+#[stable(Tls13Machine)]
+alertAbsorbing: TlsState -> Bool
 alertAbsorbing = (\s -> not s.alert-entered || hs-state-eq s.hs-state HsAlert)
 #[invariant(Tls13Machine)]
-alertNeverExits: Tls13Machine -> Bool
+alertNeverExits: TlsState -> Bool
 alertNeverExits = (\s -> not s.alert-entered || hs-state-eq s.hs-state HsAlert)
 -- | `deadlock_free (True)`: every reachable state has an enabled action.
 #[deadlock-free(Tls13Machine)]
-tlsDeadlockFree: Tls13Machine -> Bool
+tlsDeadlockFree: TlsState -> Bool
 tlsDeadlockFree = (\s -> True)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(Tls13Machine, from = (\s -> s.honest-peer && not (hs-state-eq s.hs-state HsConnected) && not (hs-state-eq s.hs-state HsClosed) && not (hs-state-eq s.hs-state HsAlert)), to = (\s -> hs-state-eq s.hs-state HsConnected), assume = (\s -> s.honest-peer))]
-validHandshakeConnects: Tls13Machine -> Bool
+#[liveness(Tls13Machine, to = (\s -> hs-state-eq s.hs-state HsConnected), assume = (\s -> s.honest-peer))]
+validHandshakeConnects: TlsState -> Bool
 validHandshakeConnects = (\s -> s.honest-peer && not (hs-state-eq s.hs-state HsConnected) && not (hs-state-eq s.hs-state HsClosed) && not (hs-state-eq s.hs-state HsAlert))
 -- =========================================================================
 -- 7. Formal Machine M6b (`Tls13ProtocolMachine`): coupled Client <-> Server
@@ -855,20 +855,20 @@ machine Tls13ProtocolMachine
   max_states = 4096
 
 #[invariant(Tls13ProtocolMachine)]
-protoAuthDowngradeAndNonceSafety: Tls13ProtocolMachine -> Bool
+protoAuthDowngradeAndNonceSafety: TlsProtoState -> Bool
 protoAuthDowngradeAndNonceSafety = (\s -> tls-proto-safety-ok s)
 #[invariant(Tls13ProtocolMachine)]
-protoDowngradeProtected: Tls13ProtocolMachine -> Bool
+protoDowngradeProtected: TlsProtoState -> Bool
 protoDowngradeProtected = (\s -> not s.downgrade-seen || (cli-phase-eq s.cli-phase CliAlert && not (cli-phase-eq s.cli-phase CliEstablished)))
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(Tls13ProtocolMachine)]
-protoAlertAbsorbing: Tls13ProtocolMachine -> Bool
+#[stable(Tls13ProtocolMachine)]
+protoAlertAbsorbing: TlsProtoState -> Bool
 protoAlertAbsorbing = (\s -> not s.alert-sticky || cli-phase-eq s.cli-phase CliAlert)
 -- | `deadlock_free (True)`: every reachable state has an enabled action.
 #[deadlock-free(Tls13ProtocolMachine)]
-protoDeadlockFree: Tls13ProtocolMachine -> Bool
+protoDeadlockFree: TlsProtoState -> Bool
 protoDeadlockFree = (\s -> True)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(Tls13ProtocolMachine, from = (\s -> s.honest-net && not (cli-phase-eq s.cli-phase CliEstablished) && not (cli-phase-eq s.cli-phase CliClosed) && not (cli-phase-eq s.cli-phase CliAlert)), to = (\s -> cli-phase-eq s.cli-phase CliEstablished && hs-state-eq s.srv-phase HsConnected), assume = (\s -> s.honest-net))]
-protoHonestPairConnects: Tls13ProtocolMachine -> Bool
+#[liveness(Tls13ProtocolMachine, to = (\s -> cli-phase-eq s.cli-phase CliEstablished && hs-state-eq s.srv-phase HsConnected), assume = (\s -> s.honest-net))]
+protoHonestPairConnects: TlsProtoState -> Bool
 protoHonestPairConnects = (\s -> s.honest-net && not (cli-phase-eq s.cli-phase CliEstablished) && not (cli-phase-eq s.cli-phase CliClosed) && not (cli-phase-eq s.cli-phase CliAlert))

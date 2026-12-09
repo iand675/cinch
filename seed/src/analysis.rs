@@ -158,7 +158,7 @@ struct Def {
 }
 
 /// A reference site in workspace coordinates.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 struct Ref {
     /// Actual checked owner/name, when the checker supplied this reference.
     target: Option<(String, String)>,
@@ -262,6 +262,7 @@ fn outcome_from_probe(probe: check::ProbeResult) -> ProbeOutcome {
 impl Analysis {
     /// An analysis over `root` (a directory the workspace's paths are
     /// relative to).
+    #[crate::grows_stack]
     pub fn new(root: impl AsRef<std::path::Path>) -> Analysis {
         Analysis {
             root: root.as_ref().to_path_buf(),
@@ -1923,6 +1924,7 @@ fn prelude_file_of(module: &str) -> String {
 }
 
 /// Record the definition sites of one declaration.
+#[crate::grows_stack]
 fn index_defs(
     d: &Decl,
     defs: &mut Vec<Def>,
@@ -2128,6 +2130,7 @@ fn render_type_head(t: &interface::TypeExport) -> String {
 }
 
 /// Render an `ast::Type` as written (hover and `:kind` text).
+#[crate::grows_stack]
 pub fn render_ast_type(t: &ast::Type) -> String {
     use ast::Type;
     match t {
@@ -2274,6 +2277,7 @@ pub(crate) fn render_effect_row(row: &ast::EffectRow) -> String {
 
 /// The D92 evaluator's values, rendered (P21): type-directed where the
 /// value's machine words need their type to be read (`Char`).
+#[crate::grows_stack]
 pub fn render_value(ty: &Ty, v: &Value) -> String {
     match v {
         Value::Word(w) => match ty {

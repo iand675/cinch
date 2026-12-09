@@ -218,7 +218,7 @@ slog-log: forall r. SlogLogger r -> SlogLevel -> String -> List SlogAttr -> [IO 
 slog-log logger level msg attrs =
   if not (slog-enabled logger level) then (Ok (), logger)
   else
-    let now-ns = clock-u64-to-i64 (clock-wall-ns ()) in
+    let now-ns = clock-u64-to-i64 (clock-wall-ns) in
     slog-log-at logger now-ns level msg attrs
 
 -- | Log at `DEBUG` level.
@@ -322,7 +322,7 @@ std-logger-print-at logger unix-ns msg = case logger of
 -- | Format and write a message stamped from the wall clock.
 std-logger-print: forall r. StdLogger r -> String -> [IO r] (Result StreamError Unit, StdLogger r)
 std-logger-print logger msg =
-  let now-ns = clock-u64-to-i64 (clock-wall-ns ()) in
+  let now-ns = clock-u64-to-i64 (clock-wall-ns) in
   std-logger-print-at logger now-ns msg
 
 -- | Format and write a newline-terminated message stamped from the wall clock.

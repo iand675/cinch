@@ -609,7 +609,7 @@ linux-reactor-register-pbuf-ring rx pool bgid ring-entries =
       let filled = dma-pool-fill-pbuf-ring pool ring-addr ring-entries in
       -- Publish `io_uring_buf_ring.tail` (U16 at offset +14) with release barrier.
       -- Entry 0's +12 holds `bid = 0` (U16) and +14 holds `tail` (U16).
-      let _f = atomic-fence-release () in
+      let _f = atomic-fence-release in
       let tail-u32 = wrapping-shl-u32 (bit-and-u32 filled 65535) 16 in
       let _t = raw-store-u32 (wrapping-add-i64 ring-addr 12) tail-u32 in
       -- Populate 40-byte `struct io_uring_buf_reg` in reactor scratch area:
@@ -676,7 +676,7 @@ sq-enqueue rx opcode flags ioprio fd off addr len op-flags user-data buf-idx per
     let head-addr = wrapping-add-i64 rx.sq-ring-ptr (u32-to-i64 rx.sq-head-off) in
     let tail-addr = wrapping-add-i64 rx.sq-ring-ptr (u32-to-i64 rx.sq-tail-off) in
     let head = raw-load-u32 head-addr in
-    let _fa = atomic-fence-acquire () in
+    let _fa = atomic-fence-acquire in
     let tail = raw-load-u32 tail-addr in
     let inflight = wrapping-sub-u32 tail head in
     if ge-u32 inflight rx.sq-entries then False
@@ -689,7 +689,7 @@ sq-enqueue rx opcode flags ioprio fd off addr len op-flags user-data buf-idx per
       let next-tail = wrapping-add-u32 tail 1 in
       -- Release fence before writing the 32-bit kernel SQ tail, plus release-store
       -- of the 64-bit aligned shadow tail in the reactor state slab.
-      let _fr = atomic-fence-release () in
+      let _fr = atomic-fence-release in
       let _t = raw-store-u32 tail-addr next-tail in
       let _ts = atomic-store-release-i64 (wrapping-add-i64 rx.state-ptr st-off-sq-tail-pub) (u32-to-i64 next-tail) in
       let pend-addr = wrapping-add-i64 rx.state-ptr st-off-pending in
@@ -837,12 +837,12 @@ linux-reactor-reap-cqes rx out-cqes-addr max-cqes =
     let tail-addr = wrapping-add-i64 rx.cq-ring-ptr (u32-to-i64 rx.cq-tail-off) in
     let head = raw-load-u32 head-addr in
     let tail = raw-load-u32 tail-addr in
-    let _fa = atomic-fence-acquire () in
+    let _fa = atomic-fence-acquire in
     let reaped = reap-cqe-loop rx head tail out-cqes-addr max-cqes 0 in
     if eq-u32 reaped 0 then 0
     else
       let next-head = wrapping-add-u32 head reaped in
-      let _fr = atomic-fence-release () in
+      let _fr = atomic-fence-release in
       let _h = raw-store-u32 head-addr next-head in
       let _hs = atomic-store-release-i64 (wrapping-add-i64 rx.state-ptr st-off-cq-head-pub) (u32-to-i64 next-head) in
       reaped

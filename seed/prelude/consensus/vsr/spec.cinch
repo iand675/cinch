@@ -656,36 +656,36 @@ machine VsrMachine
 
 -- | Safety contract: Agreement, Log Matching / Commit Prefix, and Quorum Safety.
 #[invariant(VsrMachine)]
-vsrSafety: VsrMachine -> Bool
+vsrSafety: VsrState -> Bool
 vsrSafety = (\s -> vsr-invariants s)
 -- | Stability contract (Prefix Stability): once any command (`ValA` or `ValB`)
 -- is committed at index 1 or index 2, it remains committed at that index forever.
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(VsrMachine)]
-prefixStability: VsrMachine -> Bool
+#[stable(VsrMachine)]
+prefixStability: VsrState -> Bool
 prefixStability = (\s -> (s.hist-c1 == 0 || any-committed1 s.hist-c1 s) && (s.hist-c2 == 0 || (max-commit s >= 2 && any-committed2 s.hist-c2 s)))
 -- | Stability contract (View Monotonicity): replica views never decrease and
 -- `normal-view <= view` holds persistently across every fair execution.
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(VsrMachine)]
-viewMonotonic: VsrMachine -> Bool
+#[stable(VsrMachine)]
+viewMonotonic: VsrState -> Bool
 viewMonotonic = (\s -> s.safety-ok && s.r0-nview <= s.r0-view && s.r1-nview <= s.r1-view && s.r2-nview <= s.r2-view)
 -- | Stability contract (Quorum Stabilization): under fairness, the cluster
 -- eventually settles into a `Normal` quorum in `max-view` and remains stable.
 -- | `stable (P)`: once `P` holds it survives every fair step.
-#[invariant(VsrMachine)]
-quorumNormalStable: VsrMachine -> Bool
+#[stable(VsrMachine)]
+quorumNormalStable: VsrState -> Bool
 quorumNormalStable = (\s -> vsr-quorum-normal-max-view s)
 -- | Liveness contract: under `fair_each` view-change delivery, any view change
 -- eventually converges to a `Normal` quorum in the highest view.
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(VsrMachine, from = (\s -> vsr-any-in-vc s), to = (\s -> vsr-quorum-normal-max-view s))]
-viewChangeConverges: VsrMachine -> Bool
+#[liveness(VsrMachine, to = (\s -> vsr-quorum-normal-max-view s), fair = [vsr-step-heal], fair_each = [vsr-step-start-vc, vsr-step-start-view, vsr-step-install-start-view])]
+viewChangeConverges: VsrState -> Bool
 viewChangeConverges = (\s -> vsr-any-in-vc s)
 -- | Liveness contract: under `fair_each` replication and view-change progress,
 -- any proposed operation eventually commits across a quorum (`>= 2` replicas).
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(VsrMachine, from = (\s -> s.req-active), to = (\s -> vsr-quorum-committed1 s))]
-proposedOpCommits: VsrMachine -> Bool
+#[liveness(VsrMachine, to = (\s -> vsr-quorum-committed1 s), fair = [vsr-step-propose, vsr-step-commit-primary, vsr-step-heal], fair_each = [vsr-step-prepare-recv, vsr-step-commit-backup, vsr-step-start-vc, vsr-step-start-view, vsr-step-install-start-view])]
+proposedOpCommits: VsrState -> Bool
 proposedOpCommits = (\s -> s.req-active)
 -- Checked stuttering refinement proving `VsrMachine` implements `AbstractReplicatedLog`.

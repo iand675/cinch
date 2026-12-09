@@ -62,6 +62,7 @@ pub enum Stage {
 impl Stage {
     /// Parse a `--stage`/`--dump-core` value. `elaborated` and `solved` are
     /// aliases of `checked` because this compiler's checker fuses the two.
+    #[crate::grows_stack]
     pub fn parse(text: &str) -> Option<Stage> {
         match text {
             "checked" | "elaborated" | "solved" => Some(Stage::Checked),
@@ -124,22 +125,27 @@ impl Signatures {
 
     /// The module a unit belongs to: the longest dotted prefix that is a
     /// declared module, falling back to everything before the last dot.
+    #[crate::grows_stack]
     pub fn module_of(&self, unit: &str) -> String {
         module_of(unit, &self.modules)
     }
 
+    #[crate::grows_stack]
     pub fn insert(&mut self, unit: impl Into<String>, ty: impl Into<String>) {
         self.units.insert(unit.into(), canonical_type(&ty.into()));
     }
 
+    #[crate::grows_stack]
     pub fn get(&self, unit: &str) -> Option<&str> {
         self.units.get(unit).map(String::as_str)
     }
 
+    #[crate::grows_stack]
     pub fn len(&self) -> usize {
         self.units.len()
     }
 
+    #[crate::grows_stack]
     pub fn is_empty(&self) -> bool {
         self.units.is_empty()
     }
@@ -225,6 +231,7 @@ pub struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
+    #[crate::grows_stack]
     pub fn new(stage: Stage, profile: &'a TargetProfile, source_digest: &'a str) -> Context<'a> {
         Context {
             stage,
@@ -246,11 +253,13 @@ impl<'a> Context<'a> {
     }
 }
 
+#[crate::grows_stack]
 fn empty_signatures() -> &'static Signatures {
     static EMPTY: std::sync::LazyLock<Signatures> = std::sync::LazyLock::new(Signatures::empty);
     &EMPTY
 }
 
+#[crate::grows_stack]
 fn empty_rewrites() -> &'static BTreeMap<String, Vec<String>> {
     static EMPTY: std::sync::LazyLock<BTreeMap<String, Vec<String>>> = std::sync::LazyLock::new(BTreeMap::new);
     &EMPTY
@@ -376,6 +385,7 @@ enum Record<'a> {
 }
 
 impl<'a> Printer<'a> {
+    #[crate::grows_stack]
     fn new(program: &'a Program, ctx: &'a Context<'a>) -> Self {
         let mut fns = BTreeMap::new();
         for f in &program.fns {
@@ -697,6 +707,7 @@ impl<'a> Printer<'a> {
         out.push_str("end\n");
     }
 
+    #[crate::grows_stack]
     fn expr(&mut self, e: &Core) -> Node {
         match e {
             Core::Int(value) => Node::list("int").child(Node::atom(value.to_string())),
@@ -1291,7 +1302,7 @@ fn outermost(text: &str) -> Option<&str> {
 /// A printed node: an atom, or a bracketed form with a head, its `@` marks
 /// and its children. Marks print after the head and before the children so a
 /// node's annotations never look like arguments.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 enum Node {
     Atom(String),
     List { head: String, marks: Vec<String>, tail: Vec<Node> },
@@ -1324,6 +1335,7 @@ impl Node {
     /// (after the head when it has none), so a form's name and its `@`
     /// annotations never trade places: `(global Data.List.map @classes(TT))`,
     /// `(let n1 @class(owned) value body)`.
+    #[crate::grows_stack]
     fn flat(&self) -> String {
         match self {
             Node::Atom(text) => text.clone(),
@@ -1354,6 +1366,7 @@ impl Node {
 /// The widest a node may print on one line, indentation included.
 const LINE_WIDTH: usize = 100;
 
+#[crate::grows_stack]
 fn render(node: &Node, depth: usize, out: &mut String) {
     let pad = "  ".repeat(depth);
     let flat = node.flat();
@@ -1417,6 +1430,7 @@ fn render_body(node: &Node) -> String {
 
 /// Every top-level unit a body references: globals, constructors, foreign
 /// wrappers, hoisted lambdas and dictionary units.
+#[crate::grows_stack]
 fn walk_units(body: &Core, f: &mut impl FnMut(&str)) {
     match body {
         Core::Global(id, _) | Core::Ctor(id, _) => f(&id.0),
@@ -1551,6 +1565,7 @@ struct Parsed {
 
 /// Read a Core file's structure. Every violation the reader finds becomes an
 /// [`Error`]; `None` means the file was not readable at all.
+#[crate::grows_stack]
 fn parse(text: &str, errors: &mut Vec<Error>) -> Option<Parsed> {
     let lines: Vec<&str> = text.lines().collect();
     // The reader reports the line it rejects, so every finding carries the
@@ -1866,6 +1881,7 @@ fn parse_params(text: &str, unit: &str, errors: &mut Vec<Error>) -> Vec<String> 
     names
 }
 
+#[crate::grows_stack]
 fn parse_statics(text: &str, unit: &str, errors: &mut Vec<Error>) -> Vec<(u64, String)> {
     let text = text.trim();
     let Some(inner) = text.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')) else {
@@ -1966,6 +1982,7 @@ impl Sx {
         self.chars[self.pos.min(self.chars.len())..].iter().collect()
     }
 
+    #[crate::grows_stack]
     fn node(&mut self) -> Result<Node, String> {
         self.skip();
         match self.peek() {
@@ -2243,6 +2260,7 @@ pub struct Error {
 }
 
 impl Error {
+    #[crate::grows_stack]
     fn new(unit: &str, path: &str, message: impl Into<String>) -> Error {
         Error {
             unit: unit.to_string(),
@@ -2465,6 +2483,7 @@ struct JoinScope {
 /// somewhere else is refused. A jump never crosses a lambda or a quotation's
 /// retained body: both are separate code units, and their joins are not in
 /// scope.
+#[crate::grows_stack]
 fn check_joins(
     node: &Node,
     joins: &mut Vec<JoinScope>,
@@ -2614,6 +2633,7 @@ struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
+    #[crate::grows_stack]
     fn expr(&mut self, node: &Node, scope: &mut Vec<String>, unit: &str, path: &str, errors: &mut Vec<Error>) {
         self.report.expressions += 1;
         let Node::List { head, marks, tail } = node else {
@@ -2864,6 +2884,7 @@ impl<'a> Checker<'a> {
     /// A dictionary projection: its dictionary operand, slot and class. When
     /// the operand is a static `instdict`, the slot must exist in that unit's
     /// printed slot table and the class must be the one that unit implements.
+    #[crate::grows_stack]
     fn dictproj(&mut self, tail: &[Node], scope: &mut Vec<String>, unit: &str, path: &str, errors: &mut Vec<Error>) {
         self.report.projections += 1;
         let Some(Node::List { head, tail: dict, .. }) = tail.first() else {
@@ -2958,6 +2979,7 @@ fn atom_at<'a>(
     }
 }
 
+#[crate::grows_stack]
 fn pattern_binders(pattern: &Node, scope: &mut Vec<String>) {
     match pattern {
         Node::Atom(text) if text == "_" => {}
@@ -3135,6 +3157,7 @@ fn diff_body(path: &str, left: Option<&Node>, right: Option<&Node>) -> Option<St
     }
 }
 
+#[crate::grows_stack]
 fn diff_node(left: &Node, right: &Node, path: String) -> Option<String> {
     match (left, right) {
         (Node::Atom(a), Node::Atom(b)) => {
@@ -3211,6 +3234,7 @@ pub struct Rng {
 }
 
 impl Rng {
+    #[crate::grows_stack]
     pub fn new(start: Pos, end: Pos) -> Rng {
         Rng { start, end }
     }
@@ -3259,7 +3283,7 @@ impl HeaderKind {
 }
 
 /// One header line and the value it declares.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct HeaderLine {
     pub kind: HeaderKind,
     pub value: String,
@@ -3296,14 +3320,14 @@ pub struct Atom {
 }
 
 /// A child of a form: a nested form, or an atom.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub enum Item {
     Atom(Atom),
     Form(Box<Form>),
 }
 
 /// One expression node: a form's keyword, its marks and its children.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Form {
     /// The form's keyword (`app`, `let`, `local`, ...); for an atom node, the
     /// atom's text.
@@ -3340,6 +3364,7 @@ impl Form {
     }
 
     /// This node and every nested form, in source order.
+    #[crate::grows_stack]
     pub fn walk<'a>(&'a self, out: &mut Vec<&'a Form>) {
         out.push(self);
         for child in &self.children {
@@ -3395,7 +3420,7 @@ impl RefKind {
 
 /// A `(local x)`, `(global X)`, `(ctor X ...)`, `(prim p)` or
 /// `(foreign "s")` reference.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Ref {
     pub kind: RefKind,
     /// The name the reference prints, quoted atoms unquoted.
@@ -3444,7 +3469,7 @@ impl LiteralKind {
 }
 
 /// A printed literal and its text.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Literal {
     pub kind: LiteralKind,
     /// The printed payload (`1`, `"abc"`, `true`), quotes included.
@@ -3472,7 +3497,7 @@ pub struct ClassOccurrence {
 }
 
 /// A `@params` entry: `name :: type @class`.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Param {
     pub name: String,
     pub name_range: Rng,
@@ -3490,7 +3515,7 @@ pub struct StaticSlot {
 }
 
 /// One `unit NAME :: TYPE` record and the body it prints.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 pub struct Unit {
     pub name: String,
     pub name_range: Rng,
@@ -3532,7 +3557,7 @@ impl Unit {
 }
 
 /// Everything the server reads from one Core file.
-#[derive(Clone, Debug, Default)]
+#[derive(crate::StackClone, Debug, Default)]
 pub struct Syntax {
     pub header: Vec<HeaderLine>,
     pub units: Vec<Unit>,
@@ -3614,6 +3639,7 @@ fn annotation_in(message: &str) -> Option<String> {
 }
 
 /// The range of the form whose structural path is `path`.
+#[crate::grows_stack]
 fn find_path(form: &Form, path: &str) -> Option<Rng> {
     if form.path == path {
         return Some(form.range);
@@ -3639,6 +3665,7 @@ struct Source {
 }
 
 impl Source {
+    #[crate::grows_stack]
     fn new(text: &str) -> Source {
         let chars: Vec<char> = text.chars().collect();
         let mut starts = vec![0usize];
@@ -3745,6 +3772,7 @@ struct Cursor<'a> {
 }
 
 impl<'a> Cursor<'a> {
+    #[crate::grows_stack]
     fn new(src: &'a Source, line: usize, col: usize) -> Cursor<'a> {
         Cursor { src, line, col }
     }
@@ -3770,6 +3798,7 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn offset(&self) -> usize {
         self.src.offset(self.line, self.col)
     }
@@ -3882,6 +3911,7 @@ fn parse_mark(src: &Source, cursor: &mut Cursor) -> Mark {
 
 /// Read one expression node. `path` is the structural path the verifier gives
 /// the node's position.
+#[crate::grows_stack]
 fn parse_form(
     src: &Source,
     syn: &mut Syntax,
@@ -4336,7 +4366,7 @@ pub struct Hover {
 }
 
 /// A local a body binds, with the annotation the printer gave it.
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 struct Binder {
     name: String,
     detail: String,
@@ -4388,6 +4418,7 @@ pub fn hover(text: &str, line: u32, column: u32) -> Option<Hover> {
 }
 
 /// The hover for a node, given the locals its enclosing forms bind.
+#[crate::grows_stack]
 fn hover_form(
     syn: &Syntax,
     unit: &Unit,
@@ -4642,6 +4673,7 @@ fn binder_markdown(name: &str, binder: Option<&Binder>) -> String {
 /// The locals a pattern binds, by the rule the verifier uses: a `con` pattern
 /// binds its fields, an `int`/`nat` pattern binds nothing, and any other list
 /// head is a variable.
+#[crate::grows_stack]
 fn form_pattern_binders(pattern: &Form, unit: &Unit, out: &mut Vec<Binder>) {
     if pattern.atom {
         if pattern.head != "_" {

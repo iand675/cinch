@@ -547,7 +547,7 @@ pub struct QuantifierExport {
 /// A scheme whose nominal occurrences were resolved at the definition site.
 /// `None` on an export means its richer obligations still require a port;
 /// consumers must not infer identities from the display scheme instead.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ResolvedScheme {
     pub measures: Vec<MeasureContract>,
     pub scheme: String,
@@ -556,7 +556,7 @@ pub struct ResolvedScheme {
 }
 
 /// A private defining measure declaration grants no source import names.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MeasureContract {
     pub identity: String,
     pub resolved: Box<ResolvedScheme>,
@@ -683,6 +683,7 @@ fn class_law_json(law: &ClassLawExport) -> JsonValue {
     ])
 }
 
+#[crate::grows_stack]
 fn class_law_syntax_valid(value: &JsonValue) -> bool {
     let JsonValue::Arr(parts) = value else { return false };
     match parts.as_slice() {
@@ -770,7 +771,7 @@ pub struct GuardedNatBody {
     pub parameters: u64,
     pub root: GuardedNatExpr,
 }
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GuardedNatExpr {
     Argument(u64),
     Subtract(Box<GuardedNatExpr>, Box<GuardedNatExpr>),
@@ -1206,6 +1207,7 @@ pub fn read_package(path: &std::path::Path) -> crate::Result<Vec<(Iface, String)
 }
 
 impl Iface {
+    #[crate::grows_stack]
     pub fn new(module: impl Into<String>, source_hash: impl Into<String>) -> Iface {
         Iface {
             schema: SCHEMA_VERSION,
@@ -2399,7 +2401,7 @@ impl From<String> for ParseError {
 /// writer builds before printing it with [`JsonValue::write_canonical`].
 /// Objects are `BTreeMap`s so key order is byte order by construction,
 /// which is the canonical form's order (`Text.Json`'s `string-compare`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, crate::StackClone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum JsonValue {
     Null,
     Num(u64),
@@ -2475,6 +2477,7 @@ impl<T: Into<JsonValue> + Clone> From<&[T]> for JsonValue {
 }
 
 impl<T: Into<JsonValue> + Clone> From<&Vec<T>> for JsonValue {
+    #[crate::grows_stack]
     fn from(v: &Vec<T>) -> JsonValue {
         JsonValue::from(v.as_slice())
     }
@@ -2544,6 +2547,7 @@ impl JsonValue {
             .expect("writing canonical bytes into a String cannot fail");
     }
 
+    #[crate::grows_stack]
     fn write_canonical_to(&self, out: &mut impl fmt::Write) -> fmt::Result {
         match self {
             JsonValue::Null => out.write_str("null"),
@@ -2760,6 +2764,7 @@ fn field_total_body(o: &BTreeMap<String, JsonValue>, resolved: bool, symbol: &st
     Ok(Some(graph))
 }
 
+#[crate::grows_stack]
 fn guarded_nat_expr_json(expression: &GuardedNatExpr) -> JsonValue {
     match expression {
         GuardedNatExpr::Argument(slot) => JsonValue::obj([("node", "argument".into()), ("slot", (*slot).into())]),
@@ -2771,6 +2776,7 @@ fn guarded_nat_expr_json(expression: &GuardedNatExpr) -> JsonValue {
 fn guarded_nat_body_json(body: &GuardedNatBody) -> JsonValue {
     JsonValue::obj([("schema", 1u64.into()), ("parameters", body.parameters.into()), ("root", guarded_nat_expr_json(&body.root))])
 }
+#[crate::grows_stack]
 fn read_guarded_nat_expr(value: &JsonValue, parameters: u64, depth: usize) -> Result<GuardedNatExpr, ParseError> {
     if depth > 64 { return Err(ParseError("guarded body depth".into())) }
     let object = value.as_object()?;
@@ -2844,6 +2850,7 @@ impl BodyDocuments {
     }
 }
 
+#[crate::grows_stack]
 pub(crate) fn serde_json_to_iface_json(v: &serde_json::Value) -> JsonValue {
     match v {
         serde_json::Value::Null => JsonValue::Null,
@@ -2867,6 +2874,7 @@ pub(crate) fn serde_json_to_iface_json(v: &serde_json::Value) -> JsonValue {
     }
 }
 
+#[crate::grows_stack]
 pub(crate) fn iface_json_to_serde_json(v: &JsonValue) -> serde_json::Value {
     match v {
         JsonValue::Null => serde_json::Value::Null,
@@ -3222,6 +3230,7 @@ fn quantifier_json(q: &QuantifierExport) -> JsonValue {
     ])
 }
 
+#[crate::grows_stack]
 fn resolved_scheme_json(scheme: Option<&ResolvedScheme>, bodies: &mut BodyDocuments) -> JsonValue {
     let Some(scheme) = scheme else { return JsonValue::Null };
     let mut nominals = scheme.nominals.clone();
@@ -3249,6 +3258,7 @@ pub(crate) fn native_resolved_from_json(value: &JsonValue) -> Result<ResolvedSch
         .ok_or_else(|| ParseError("native binding needs a resolved scheme".into()))
 }
 
+#[crate::grows_stack]
 fn validate_native_module(
     value: &JsonValue, module: &str, source_hash: &str, exports: &[ValueExport],
 ) -> Result<(), ParseError> {
@@ -3368,6 +3378,7 @@ fn field_nominal_contract(row: &BTreeMap<String, JsonValue>) -> Result<NominalCo
 fn field_resolved_scheme(o: &BTreeMap<String, JsonValue>) -> Result<Option<ResolvedScheme>, ParseError> {
     field_resolved_scheme_depth(o, 0)
 }
+#[crate::grows_stack]
 fn field_resolved_scheme_depth(o: &BTreeMap<String, JsonValue>, depth: usize) -> Result<Option<ResolvedScheme>, ParseError> {
     if depth > 1 { return Err(ParseError("nested defining measure schemes are unsupported".into())) }
     let value = o.get("resolved").ok_or_else(|| ParseError("resolved scheme".into()))?;
@@ -3529,6 +3540,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_value(&mut self) -> Result<JsonValue, ParseError> {
         self.ws();
         match self.b.get(self.i) {
@@ -3654,6 +3666,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_arr(&mut self) -> Result<JsonValue, ParseError> {
         self.i += 1;
         let mut out = Vec::new();
@@ -3678,6 +3691,7 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn parse_obj(&mut self) -> Result<JsonValue, ParseError> {
         self.i += 1;
         let mut map = BTreeMap::new();
@@ -4586,7 +4600,7 @@ pub struct WitParamBind {
 
 /// The surface type of a boundary value (what the generated vocabulary
 /// and the checked binding scheme use).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum SurfaceTy {
     /// A builtin or vocabulary type by name (`Bool`, `U32`, `Bytes`,
     /// `DecodeError`).
@@ -4601,6 +4615,7 @@ pub enum SurfaceTy {
 
 impl SurfaceTy {
     /// The surface spelling in a signature.
+    #[crate::grows_stack]
     pub fn spelling(&self) -> String {
         match self {
             SurfaceTy::Named(n) => n.clone(),
@@ -4736,6 +4751,7 @@ impl<'a> CanonCx<'a> {
     /// The safe word representation of a type: whether it crosses as
     /// words, as a `Bytes` buffer, as a handle, or needs the glue's
     /// aggregate support (which the bootstrap glue refuses).
+    #[crate::grows_stack]
     fn classify(&self, t: &crate::ast::WitType) -> crate::Result<Shape> {
         use crate::ast::WitType as W;
         use Shape as S;
@@ -4779,6 +4795,7 @@ impl<'a> CanonCx<'a> {
     }
 
     /// The canonical alignment of a type (wasm32 pointers).
+    #[crate::grows_stack]
     fn align(&self, t: &crate::ast::WitType) -> crate::Result<u64> {
         use crate::ast::WitType as W;
         Ok(match t {
@@ -4845,6 +4862,7 @@ impl<'a> CanonCx<'a> {
     }
 
     /// The canonical in-memory size of a type (the ABI's `elem_size`).
+    #[crate::grows_stack]
     fn size(&self, t: &crate::ast::WitType) -> crate::Result<u64> {
         use crate::ast::WitType as W;
         Ok(match t {
@@ -4936,6 +4954,7 @@ impl<'a> CanonCx<'a> {
     }
 
     /// The canonical flat types of one value (the ABI's `flatten_type`).
+    #[crate::grows_stack]
     fn flatten(&self, t: &crate::ast::WitType) -> crate::Result<Vec<crate::core::CanonType>> {
         use crate::ast::WitType as W;
         use crate::core::CanonType as C;
@@ -5027,7 +5046,7 @@ impl<'a> CanonCx<'a> {
 /// The glue's value shapes (the bootstrap adapter glue marshals words,
 /// byte buffers and handles; aggregates need recursive glue the
 /// bootstrap refuses with a diagnostic).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 enum Shape {
     Word { bits: u32, signed: bool },
     Bytes,
@@ -5054,6 +5073,7 @@ enum Pos {
 
 impl<'a> CanonCx<'a> {
     /// The surface type of a boundary value.
+    #[crate::grows_stack]
     fn surface(&self, t: &crate::ast::WitType, pos: Pos) -> crate::Result<(SurfaceTy, bool)> {
         use crate::ast::WitType as W;
         Ok(match t {
@@ -5150,6 +5170,7 @@ impl<'a> CanonCx<'a> {
     }
 
     /// The flat conversion steps of one parameter.
+    #[crate::grows_stack]
     fn steps(&self, t: &crate::ast::WitType) -> crate::Result<(Vec<crate::core::CanonStep>, Option<String>)> {
         use crate::ast::WitType as W;
         use crate::core::{CanonStep, CanonType};
@@ -5205,6 +5226,7 @@ impl<'a> CanonCx<'a> {
 }
 
 /// A WIT type's source spelling for diagnostics.
+#[crate::grows_stack]
 fn wit_spelling(t: &crate::ast::WitType) -> String {
     use crate::ast::WitType as W;
     match t {
@@ -5244,6 +5266,7 @@ impl<'a> CanonCx<'a> {
     /// The canonical memory shape of a value stored at `base`, and the
     /// glue gap when the shape needs conversions the bootstrap glue
     /// refuses.
+    #[crate::grows_stack]
     fn shape_at(
         &self,
         t: &crate::ast::WitType,
@@ -5337,6 +5360,7 @@ impl<'a> CanonCx<'a> {
 
     /// The crossing plan of a result type: the return-area layout or the
     /// single flat shape, plus the glue gap if any.
+    #[crate::grows_stack]
     fn ret_plan(
         &self,
         t: &crate::ast::WitType,
@@ -5630,6 +5654,7 @@ fn type_decl_source(
 
 /// Does this WIT type mention a `stream` or `future` (the adapter then
 /// provides the degraded observation vocabulary)?
+#[crate::grows_stack]
 fn mentions_stream(t: &crate::ast::WitType) -> bool {
     use crate::ast::WitType as W;
     match t {
@@ -5645,6 +5670,7 @@ fn mentions_stream(t: &crate::ast::WitType) -> bool {
 }
 
 /// Walk every type reference of a type.
+#[crate::grows_stack]
 fn walk_type_refs(t: &crate::ast::WitType, f: &mut impl FnMut(&str)) {
     use crate::ast::WitType as W;
     match t {

@@ -1204,7 +1204,7 @@ data MultipartForm r e key fileHandle state
 
 -- | Construct an empty form whose later file backings use explicit capability types.
 multipart-form-empty: forall (r: Region) e key fileHandle state. [Mut r] MultipartForm r e key fileHandle state
-multipart-form-empty unit = let cell = var-new (FormState Nil Nil) in Form cell
+multipart-form-empty = let cell = var-new (FormState Nil Nil) in Form cell
 
 -- | Enumerate sorted field keys and fresh ordered raw value snapshots.
 multipart-form-values: forall (r: Region) e key fileHandle state. MultipartForm r e key fileHandle state -> [Mut r] List (Bytes, List Bytes)
@@ -1271,11 +1271,11 @@ multipart-cleanup-retry work = case work of Cleanup error action -> action ()
 
 -- | Close one exact backend handle for explicit cleanup or retry.
 cleanup-close: forall (r: Region) e key fileHandle state. MultipartStorage r e key fileHandle state -> fileHandle -> [IO r, Mut r] Result (MultipartError e) Unit
-cleanup-close storage file unit = case storage-close storage file of Err error -> Err (MultipartCallerFailure error); Ok done -> Ok ()
+cleanup-close storage file = case storage-close storage file of Err error -> Err (MultipartCallerFailure error); Ok done -> Ok ()
 
 -- | Remove one exact key; an already missing object is successful cleanup.
 cleanup-remove: forall (r: Region) e key fileHandle state. MultipartStorage r e key fileHandle state -> key -> [IO r, Mut r] Result (MultipartError e) Unit
-cleanup-remove storage key unit = case storage-remove storage key of Err error -> Err (MultipartCallerFailure error); Ok removed -> Ok ()
+cleanup-remove storage key = case storage-remove storage key of Err error -> Err (MultipartCallerFailure error); Ok removed -> Ok ()
 
 -- | Attempt every current header's unlink, retaining all failed actions in order.
 cleanup-headers: forall (r: Region) e key fileHandle state. List (MultipartFileHeader r e key fileHandle state) -> [IO r, Mut r] List (MultipartCleanup r e)
@@ -1325,7 +1325,7 @@ multipart-file-remove header = case header of
   FileHeader cell -> let value = var-read cell in case value of
     FileHeaderState filename headers size backing -> case backing of
       MemoryBacking content -> Ok ()
-      DiskBacking storage key offset shared -> cleanup-remove storage key ()
+      DiskBacking storage key offset shared -> cleanup-remove storage key
 
 -- | Form and error are independent because deferred close failure can preserve a form.
 data MultipartFormReadOutcome r e key fileHandle state
@@ -1415,7 +1415,7 @@ finish-disk-header form storage work name filename header key file size =
   let state = var-read work in
   case state of
     FormWork memory fileMemory headers parts active offset count combine ->
-      let closed = if combine then Ok () else cleanup-close storage file () in
+      let closed = if combine then Ok () else cleanup-close storage file in
       case closed of
         Err error -> Err error
         Ok unit ->
@@ -1554,12 +1554,12 @@ pending-close storage active closed = case closed of
     Some pair -> case pair of (key, file) -> Cons (Cleanup error (\unit -> cleanup-close storage file unit)) Nil
 
 -- | Close the final active writer, preserve returned-form/error independence and clean failures.
-finalize-form: forall (r: Region) e key fileHandle state. MultipartForm r e key fileHandle state -> MultipartStorage r e key fileHandle state -> Var r (FormWork key fileHandle) -> Result (MultipartError e) [IO r, Mut r] MultipartFormReadOutcome r e key fileHandle state
+finalize-form: forall (r: Region) e key fileHandle state. MultipartForm r e key fileHandle state -> MultipartStorage r e key fileHandle state -> Var r (FormWork key fileHandle) -> Result (MultipartError e) Unit -> [IO r, Mut r] MultipartFormReadOutcome r e key fileHandle state
 finalize-form form storage work result =
   let state = var-read work in
   case state of
     FormWork memory fileMemory headers parts active offset count combine ->
-      let closed = case active of None -> Ok (); Some pair -> case pair of (key, file) -> cleanup-close storage file () in
+      let closed = case active of None -> Ok (); Some pair -> case pair of (key, file) -> cleanup-close storage file in
       let pendingClose = pending-close storage active closed in
       let primary = case result of Err error -> Some error; Ok unit -> case closed of Ok done -> None; Err error -> Some error in
       let returned = case result of Err error -> None; Ok unit -> Some form in
@@ -1582,7 +1582,7 @@ finalize-form form storage work result =
 -- Cleanup always preserves the primary failure and retains retry capabilities.
 multipart-read-form: forall (r: Region) e key fileHandle state. MultipartReader r e -> I64 -> MultipartStorage r e key fileHandle state -> [IO r, Mut r] MultipartFormReadOutcome r e key fileHandle state
 multipart-read-form reader maximum storage =
-  let form = multipart-form-empty () in
+  let form = multipart-form-empty in
   case reader of
     Reader cell ->
       let state = var-read cell in

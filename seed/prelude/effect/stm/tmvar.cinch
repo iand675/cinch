@@ -38,7 +38,7 @@ tmvar-new-io: forall a. a -> [STM] TMVar a
 tmvar-new-io x = MkTMVar (tvar-new-io (Some x))
 
 tmvar-new-empty-io: forall a. [STM] TMVar a
-tmvar-new-empty-io u = MkTMVar (tvar-new-io None)
+tmvar-new-empty-io = MkTMVar (tvar-new-io None)
 
 -- The value, leaving the variable empty. Waits while it is empty.
 tmvar-take: forall a. TMVar a -> STM a

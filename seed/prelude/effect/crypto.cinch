@@ -49,27 +49,27 @@ nat-to-u64 n = case checked-nat-to-i64 n of
 
 -- | A new Ed25519 private key from a fresh 32-byte random seed.
 ed25519-generate: forall r. [IO r] Ed25519PrivateKey
-ed25519-generate unit = case ed25519-private-key (random-bytes 32) of
+ed25519-generate = case ed25519-private-key (random-bytes 32) of
   Ok key -> key
-  Err error -> ed25519-generate ()
+  Err error -> ed25519-generate
 
 -- | A new X25519 private key from 32 fresh random bytes.
 x25519-generate: forall r. [IO r] X25519PrivateKey
-x25519-generate unit = case x25519-private-key (random-bytes 32) of
+x25519-generate = case x25519-private-key (random-bytes 32) of
   Ok key -> key
-  Err error -> x25519-generate ()
+  Err error -> x25519-generate
 
 -- | A new P-256 private key: 32 random bytes, drawn again until they encode a value in [1, n - 1].
 p256-generate: forall r. [IO r] P256PrivateKey
-p256-generate unit = case p256-private-key (random-bytes 32) of
+p256-generate = case p256-private-key (random-bytes 32) of
   Ok key -> key
-  Err error -> p256-generate ()
+  Err error -> p256-generate
 
 -- | A new P-384 private key: 48 random bytes, drawn again until they encode a value in [1, n - 1].
 p384-generate: forall r. [IO r] P384PrivateKey
-p384-generate unit = case p384-private-key (random-bytes 48) of
+p384-generate = case p384-private-key (random-bytes 48) of
   Ok key -> key
-  Err error -> p384-generate ()
+  Err error -> p384-generate
 
 -- | Sign a digest with an RFC 6979 nonce hedged by 32 fresh random bytes (DER encoding).
 ecdsa-sign-random: forall r. P256PrivateKey -> Bytes -> [IO r] Result EcdsaError Bytes

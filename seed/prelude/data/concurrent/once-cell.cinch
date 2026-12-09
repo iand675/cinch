@@ -24,9 +24,9 @@ data OnceCell a
 
 -- | Allocate an empty `OnceCell`.
 once-cell-new: forall a. [MVar] OnceCell a
-once-cell-new u =
+once-cell-new =
   let st = atomic-u64-new once-empty in
-  let slot = mvar-new-empty () in
+  let slot = mvar-new-empty in
   MkOnceCell st slot
 
 -- | Allocate an already-initialized `OnceCell` holding `value`.
@@ -49,6 +49,7 @@ once-cell-get (MkOnceCell st slot) =
 
 -- | Attempt to initialize the cell with `value`. Returns `True` if this call
 -- won initialization, or `False` if another task already claimed or filled it.
+#[diverges]
 once-cell-set: forall a. OnceCell a -> a -> [MVar] Bool
 once-cell-set (MkOnceCell st slot) value =
   let claimed = atomic-u64-cas st once-empty once-computing AcqRel Acquire in
@@ -61,12 +62,13 @@ once-cell-set (MkOnceCell st slot) value =
 -- | Return the initialized value, computing `init ()` at most once across all
 -- concurrent callers. Racing callers park via `MVar` until initialization
 -- completes and receive the same shared value.
-once-cell-get-or-init: forall a. OnceCell a -> ( [MVar] a) -> [MVar] a
+#[diverges]
+once-cell-get-or-init: forall a. (Nonempty a) => OnceCell a -> ( [MVar] a) -> [MVar] a
 once-cell-get-or-init (MkOnceCell st slot) init =
   let cur = atomic-u64-load st Acquire in
   if once-kernel-is-ready cur then mvar-read slot
   else if atomic-u64-cas st once-empty once-computing AcqRel Acquire then
-    let value = init () in
+    let value = init in
     case mvar-put slot value of
       _ -> case atomic-u64-store st once-ready Release of
         _ -> value

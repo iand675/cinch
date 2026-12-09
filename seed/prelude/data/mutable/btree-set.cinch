@@ -28,7 +28,7 @@ key-of o = case o of
     (k, u) -> Some k
 
 btree-set-new: forall r a. [Mut r] BTreeSet r a
-btree-set-new u = MkBTreeSet (btree-new ())
+btree-set-new = MkBTreeSet (btree-new)
 
 btree-set-size: forall r a. BTreeSet r a -> [Mut r] U64
 btree-set-size s = btree-size (tree s)
@@ -85,7 +85,7 @@ btree-set-to-list s = btree-keys (tree s)
 
 btree-set-from-list: forall r a. (o: Ord a) => List a -> [Mut r] BTreeSet r a
 btree-set-from-list xs =
-  let s = btree-set-new () in
+  let s = btree-set-new in
   let added = insert-all s xs in
   s
 

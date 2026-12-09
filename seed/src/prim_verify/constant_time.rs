@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const SEMANTICS_ID: &str = "cinch-llvm-control-address-dependency@2";
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Type {
     Void,
     Int(u16),
@@ -30,7 +30,7 @@ pub enum Type {
     Struct(Vec<Type>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Abi {
     pub result: Type,
     pub params: Vec<Type>,
@@ -86,13 +86,13 @@ pub struct Certificate {
     pub derivations: Vec<Derivation>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 struct Operand {
     ty: Type,
     reg: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 enum Operation {
     Register,
     Select,
@@ -105,7 +105,7 @@ enum Operation {
     Call(String, Abi),
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 struct Instruction {
     result: Option<(String, Type)>,
     operands: Vec<Operand>,
@@ -115,7 +115,7 @@ struct Instruction {
     block: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 struct Function {
     abi: Abi,
     params: Vec<String>,
@@ -124,7 +124,7 @@ struct Function {
     stack_loads: BTreeMap<String, Vec<Operand>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 struct Module {
     functions: BTreeMap<String, Function>,
     declarations: BTreeMap<String, Abi>,
@@ -132,6 +132,7 @@ struct Module {
     layout: String,
 }
 
+#[crate::grows_stack]
 fn digest(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
@@ -349,6 +350,7 @@ fn expect(ts: &[String], index: &mut usize, token: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[crate::grows_stack]
 fn parse_type(ts: &[String], i: &mut usize) -> Result<Type, String> {
     let token = ts.get(*i).ok_or("missing LLVM type")?.as_str();
     *i += 1;
@@ -384,6 +386,7 @@ fn parse_type(ts: &[String], i: &mut usize) -> Result<Type, String> {
     }
 }
 
+#[crate::grows_stack]
 fn parse_value(ts: &[String], i: &mut usize, ty: Type) -> Result<Operand, String> {
     let token = ts.get(*i).ok_or("missing LLVM operand")?;
     if token.starts_with('%') {
@@ -668,6 +671,7 @@ fn parse_instruction(line: &str, block: &str) -> Result<Instruction, String> {
     Ok(Instruction { result: result.map(|r| (r, output_type)), operands, operation, targets, phi_edges, block: block.to_owned() })
 }
 
+#[crate::grows_stack]
 fn type_bits(ty: &Type) -> Option<usize> {
     match ty {
         Type::Int(n) => Some(usize::from(*n)),

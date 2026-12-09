@@ -1755,7 +1755,7 @@ aeron-sub-poll sub out-buf out-cap =
 
 -- | Allocate a local-host Disruptor IPC consumer cursor handle (`AeronIpcSub`).
 aeron-ipc-sub-new: [IO, MVar] AeronIpcSub
-aeron-ipc-sub-new _ =
+aeron-ipc-sub-new =
   let raw = engine-dma-alloc 4096 4096 in
   if eq-u64 raw 0 then AeronIpcSub 0 0
   else

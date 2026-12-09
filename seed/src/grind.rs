@@ -22,6 +22,7 @@ struct BitSet {
 
 impl BitSet {
     #[inline(always)]
+    #[crate::grows_stack]
     fn new() -> Self {
         Self { inline: [0; 16], extra: Vec::new() }
     }
@@ -367,6 +368,7 @@ impl SmallWitness {
     }
 
     #[inline]
+    #[crate::grows_stack]
     fn push(&mut self, a: NodeId, b: NodeId) {
         if a == b {
             return;
@@ -470,6 +472,7 @@ impl GMono {
     }
 
     #[inline(always)]
+    #[crate::grows_stack]
     fn len(&self) -> usize {
         match self {
             Self::Packed(w) => (*w >> 60) as usize,
@@ -478,6 +481,7 @@ impl GMono {
     }
 
     #[inline(always)]
+    #[crate::grows_stack]
     fn is_empty(&self) -> bool {
         match self {
             Self::Packed(w) => (*w >> 60) == 0,
@@ -500,6 +504,7 @@ impl GMono {
     }
 
     #[inline]
+    #[crate::grows_stack]
     fn contains(&self, var: NodeId) -> bool {
         match self {
             Self::Packed(w) => {
@@ -1363,6 +1368,7 @@ fn small_vis_contains(vis: &[u32; 16], len: usize, key: u32) -> bool {
 }
 
 impl<'a> EGraph<'a> {
+    #[crate::grows_stack]
     fn new(ctor_info: &'a dyn Fn(&str) -> Option<CtorInfo>) -> Self {
         Self {
             nodes: Vec::new(),
@@ -1486,6 +1492,7 @@ impl<'a> EGraph<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn flatten_app<'b>(f: &'b ITerm, args: &'b [ITerm]) -> (&'b ITerm, Vec<ITerm>) {
         match f {
             ITerm::App(inner_f, inner_args) => {
@@ -1512,6 +1519,7 @@ impl<'a> EGraph<'a> {
         }
     }
 
+    #[crate::grows_stack]
     fn intern(&mut self, t: &ITerm) -> NodeId {
         let norm = t.normalize();
         if self.nodes.len() >= MAX_NODES {
@@ -3048,6 +3056,7 @@ impl<'a> EGraph<'a> {
     }
 
     /// Look up the already-interned `NodeId` of `t` without mutating the graph.
+    #[crate::grows_stack]
     fn lookup(&self, t: &ITerm) -> Option<NodeId> {
         let norm = t.normalize();
         match &norm {
@@ -3175,6 +3184,7 @@ impl<'a> EGraph<'a> {
     /// Rewrite an `ITerm` to e-graph canonical representatives for linear
     /// arithmetic while preserving linear `Bin` structure (`+`, `-`, `const * x`).
     /// Appends every hypothesis index justifying the rewrites to `used`.
+    #[crate::grows_stack]
     fn rewrite_term_for_la(&self, t: &ITerm, used: &mut Vec<HypId>) -> ITerm {
         let norm = t.normalize();
         match &norm {
@@ -3209,6 +3219,7 @@ impl<'a> EGraph<'a> {
         self.node_terms[rep].clone()
     }
 
+    #[crate::grows_stack]
     fn rewrite_prop_for_la(&self, p: &PTerm, used: &mut Vec<HypId>) -> PTerm {
         match p {
             PTerm::Cmp(op, a, b) => PTerm::Cmp(
@@ -3239,6 +3250,7 @@ impl<'a> EGraph<'a> {
 
     /// Check if two propositions are congruent modulo the E-graph, collecting
     /// the exact explanations for operand equivalences.
+    #[crate::grows_stack]
     fn props_congruent(&self, a: &PTerm, b: &PTerm, used: &mut Vec<HypId>) -> bool {
         if a == b {
             return true;
@@ -3369,6 +3381,7 @@ fn flip_cmp_args(op: IdxCmp) -> IdxCmp {
 
 /// Normalize propositional negations (De Morgan, double negation, comparison
 /// negation) into a clean NNF-like form.
+#[crate::grows_stack]
 fn normalize_prop(p: &PTerm) -> PTerm {
     match p {
         PTerm::Not(inner) => match inner.as_ref() {
@@ -3392,12 +3405,13 @@ fn normalize_prop(p: &PTerm) -> PTerm {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(crate::StackClone, Debug)]
 struct Fact {
     hyp: HypId,
     prop: PTerm,
 }
 
+#[crate::grows_stack]
 fn flatten_fact(hyp: HypId, prop: &PTerm, out: &mut Vec<Fact>) {
     let norm = normalize_prop(prop);
     match &norm {
@@ -3428,6 +3442,7 @@ fn flatten_fact(hyp: HypId, prop: &PTerm, out: &mut Vec<Fact>) {
     }
 }
 
+#[crate::grows_stack]
 fn intern_prop_terms(eg: &mut EGraph, p: &PTerm) {
     match p {
         PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) | PTerm::Bisim(_, a, b) => {
@@ -3504,6 +3519,7 @@ impl Affine {
         out
     }
 
+    #[crate::grows_stack]
     fn of_term(t: &ITerm) -> Self {
         let norm = t.normalize();
         match &norm {
@@ -3634,6 +3650,7 @@ fn check_cc_contradiction(eg: &EGraph, facts: &[Fact]) -> Option<Vec<HypId>> {
     None
 }
 
+#[crate::grows_stack]
 fn check_cc_goal(
     eg: &EGraph,
     facts: &[Fact],
@@ -3741,6 +3758,7 @@ fn grind_hash_bytes(h: u64, bytes: &[u8]) -> u64 {
     grind_mix64(acc)
 }
 
+#[crate::grows_stack]
 fn grind_hash_iterm(t: &ITerm) -> u64 {
     match t {
         ITerm::Var(s) => grind_hash_bytes(0x5641_5201, s.as_str().as_bytes()),
@@ -3808,6 +3826,7 @@ fn grind_hash_iterm(t: &ITerm) -> u64 {
     }
 }
 
+#[crate::grows_stack]
 fn grind_hash_pterm(p: &PTerm) -> u64 {
     match p {
         PTerm::Lit(b) => grind_hash_combine(0x504C_4901, u64::from(*b)),
@@ -3891,6 +3910,7 @@ struct PTermIndex {
 
 impl PTermIndex {
     #[inline]
+    #[crate::grows_stack]
     fn new(_cap: usize) -> Self {
         Self {
             inline_hashes: [0; 16],
@@ -3949,6 +3969,7 @@ struct ITermIndex {
 
 impl ITermIndex {
     #[inline]
+    #[crate::grows_stack]
     fn new(_cap: usize) -> Self {
         Self {
             inline_hashes: [0; 16],
@@ -4141,6 +4162,7 @@ fn extract_term_offset(eg: &EGraph, t: &ITerm) -> Option<(NodeId, i128)> {
     eg.lookup(t).map(|id| (id, 0))
 }
 
+#[crate::grows_stack]
 fn peel_scalar_node(
     eg: &EGraph,
     id: NodeId,
@@ -5053,10 +5075,12 @@ fn emit_product_monotonicity_lemmas(
     }
 }
 
+#[crate::grows_stack]
 fn omega_proof_uses_negated_goal(proof: &OmegaProof) -> bool {
     fn visit_cit(c: &OmegaCitation) -> bool {
         matches!(c, OmegaCitation::NegatedGoal(_))
     }
+    #[crate::grows_stack]
     fn visit_cert(cert: &OmegaCert) -> bool {
         match cert {
             OmegaCert::Farkas(ws) => ws.iter().any(|(_, c)| visit_cit(c)),
@@ -5136,7 +5160,9 @@ fn run_la_probe(
     run_la_omega(hyps, deps, goal, goal_deps, sorts)
 }
 
+#[crate::grows_stack]
 fn collect_prop_terms(p: &PTerm, out: &mut Vec<ITerm>) {
+    #[crate::grows_stack]
     fn visit_idx(t: &ITerm, out: &mut Vec<ITerm>) {
         let n = t.normalize();
         if !out.contains(&n) {
@@ -5283,6 +5309,7 @@ impl Rat {
     }
 
     #[inline]
+    #[crate::grows_stack]
     fn checked_add(self, rhs: Self) -> Option<Self> {
         if self.den == 1 && rhs.den == 1 {
             return Some(Self { num: self.num.checked_add(rhs.num)?, den: 1 });
@@ -5300,6 +5327,7 @@ impl Rat {
     }
 
     #[inline]
+    #[crate::grows_stack]
     fn checked_sub(self, rhs: Self) -> Option<Self> {
         if self.den == 1 && rhs.den == 1 {
             return Some(Self { num: self.num.checked_sub(rhs.num)?, den: 1 });
@@ -5308,6 +5336,7 @@ impl Rat {
     }
 
     #[inline]
+    #[crate::grows_stack]
     fn checked_mul(self, rhs: Self) -> Option<Self> {
         if self.num == 0 || rhs.num == 0 {
             return Some(Self::zero());
@@ -5330,6 +5359,7 @@ impl Rat {
         self.checked_mul(Self::new(rhs.den, rhs.num)?)
     }
 
+    #[crate::grows_stack]
     fn cmp_exact(self, rhs: Self) -> std::cmp::Ordering {
         if self.den == rhs.den {
             return self.num.cmp(&rhs.num);
@@ -5370,6 +5400,7 @@ impl Rat {
 }
 
 impl Ord for Rat {
+    #[crate::grows_stack]
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.cmp_exact(*other)
     }
@@ -5389,6 +5420,7 @@ struct LinConstraint {
     is_eq: bool,
 }
 
+#[crate::grows_stack]
 fn collect_lin_constraints(p: &PTerm, out: &mut Vec<LinConstraint>) {
     match p {
         PTerm::And(a, b) => {
@@ -5556,6 +5588,7 @@ fn extract_diff_scc_equalities(
         sccs: Vec<Vec<usize>>,
     }
     impl<'a> Tarjan<'a> {
+        #[crate::grows_stack]
         fn dfs(&mut self, v: usize) {
             self.indices[v] = self.index;
             self.lowlink[v] = self.index;
@@ -5644,6 +5677,7 @@ struct SimplexModel {
 }
 
 impl SimplexModel {
+    #[crate::grows_stack]
     fn eval_term(&self, t: &ITerm) -> Option<Rat> {
         let norm = t.normalize();
         if let ITerm::Num(s) = &norm {
@@ -6527,6 +6561,7 @@ fn pick_split(
     None
 }
 
+#[crate::grows_stack]
 fn solve_branch(
     facts: &[Fact],
     goal: &PTerm,

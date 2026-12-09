@@ -242,21 +242,21 @@ prim darwin-load-i32: forall r. I64 -> [IO r] I32
 
 -- | Read Darwin's thread-local `errno` immediately after a failed call.
 sys-errno: forall r. [IO r] I32
-sys-errno u = darwin-load-i32 (c-errno-slot ())
+sys-errno = darwin-load-i32 (c-errno-slot)
 
 darwin-neg-errno: forall r. [IO r] I64
-darwin-neg-errno u =
-  let e = i32-to-i64 (sys-errno ()) in
+darwin-neg-errno =
+  let e = i32-to-i64 (sys-errno) in
   if lt-i64 0 e then wrapping-neg-i64 e else -5
 
 darwin-res-i32: forall r. I32 -> [IO r] I64
 darwin-res-i32 r =
   let v = i32-to-i64 r in
-  if lt-i64 v 0 then darwin-neg-errno () else v
+  if lt-i64 v 0 then darwin-neg-errno else v
 
 darwin-res-i64: forall r. I64 -> [IO r] I64
 darwin-res-i64 r =
-  if lt-i64 r 0 then darwin-neg-errno () else r
+  if lt-i64 r 0 then darwin-neg-errno else r
 
 -- | True when a syscall return value encodes a negated Darwin `errno`.
 io-is-err: I64 -> Bool
@@ -283,7 +283,7 @@ io-is-interrupted r = eq-i64 (io-errno r) eintr
 -- ------------------------------------------------------------------
 
 sys-kqueue: forall r. [IO r] I64
-sys-kqueue u = darwin-res-i32 (c-kqueue ())
+sys-kqueue = darwin-res-i32 (c-kqueue)
 
 sys-kevent: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-kevent kq changelist nchanges eventlist nevents timeout =
@@ -373,7 +373,7 @@ sys-sendfile fd s offset len-ptr hdtr flags =
 sys-mmap: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-mmap addr len prot flags fd offset =
   let r = c-mmap addr len (wrapping-i64-to-i32 prot) (wrapping-i64-to-i32 flags) (wrapping-i64-to-i32 fd) offset in
-  if eq-i64 r -1 then darwin-neg-errno () else r
+  if eq-i64 r -1 then darwin-neg-errno else r
 
 sys-munmap: forall r. I64 -> I64 -> [IO r] I64
 sys-munmap addr len = darwin-res-i32 (c-munmap addr len)

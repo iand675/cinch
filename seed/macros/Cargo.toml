@@ -1,0 +1,15 @@
+[package]
+name = "cinch-seed-macros"
+version = "0.1.0"
+edition = "2021"
+description = "Attribute macros for the cinch bootstrap compiler"
+license = "UNLICENSED"
+
+[lib]
+proc-macro = true
+path = "lib.rs"
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }

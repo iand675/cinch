@@ -372,7 +372,7 @@ impl fmt::Display for Mult {
 }
 
 /// One effect label, e.g. `IO`, `Eval r` (region arg), or `Throw ParseErr` (type arg).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub struct EffLabel {
     pub head: Interned,
     pub arg: Option<Interned>,
@@ -392,6 +392,7 @@ impl EffLabel {
         EffLabel { head: head.into(), arg: None, ty_arg: Some(Box::new(ty)) }
     }
 
+    #[crate::grows_stack]
     pub fn free_metas(&self, out: &mut Vec<EitherMeta>) {
         if let Some(t) = &self.ty_arg {
             t.free_metas(out);
@@ -411,6 +412,7 @@ pub fn effect_label_hash(head: &str, ty_arg: Option<&Ty>) -> i64 {
         }
         h
     }
+    #[crate::grows_stack]
     fn canon_ty(ty: &Ty, out: &mut String) {
         match ty {
             Ty::Int => out.push_str("Int"),
@@ -480,7 +482,7 @@ pub enum RowTail {
 }
 
 /// An effect row: a set of labels plus a tail.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(crate::StackClone, Debug, PartialEq, Default)]
 pub struct EffRow {
     pub labels: Vec<EffLabel>,
     pub tail: RowTail,
@@ -499,6 +501,7 @@ impl EffRow {
         EffRow { labels, tail: RowTail::Closed }
     }
 
+    #[crate::grows_stack]
     pub fn contains(&self, label: &EffLabel) -> bool {
         self.labels.contains(label)
     }
@@ -630,7 +633,7 @@ pub(crate) const BYTE_LENGTH_INDEX: &str = "<intrinsic>.bytes-length";
 /// and values), numerals, mathematical arithmetic, and applications of
 /// named total definitions. Inference variables support implicit-argument
 /// solving (design section 2: elaboration is insert-and-solve).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum ITerm {
     Var(Interned),
     /// A checked runtime value, independent of spelling and of the dictionary
@@ -704,7 +707,7 @@ impl IndexSubstitution<'_> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum IndexHead {
     Function(String),
     Dictionary(String),
@@ -714,7 +717,7 @@ pub enum IndexHead {
     DeclarationPending(usize),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub struct IndexInstantiation {
     pub head: IndexHead,
     pub types: Vec<Ty>,
@@ -725,7 +728,7 @@ pub struct IndexInstantiation {
 /// The non-type portion of a checked global's quantified telescope. Value
 /// carriers select their actual runtime representation; erased arguments still
 /// contribute to type identity, substitution and metavariable ownership.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum IndexArgument {
     Value { value: ITerm, carrier: Ty, runtime: bool },
     Proposition(PTerm),
@@ -771,6 +774,7 @@ impl IndexArgument {
         }
     }
 
+    #[crate::grows_stack]
     fn map_types(&self, map: &mut impl FnMut(&Ty) -> Ty) -> Self {
         match self {
             Self::Value { value, carrier, runtime } => {
@@ -789,6 +793,7 @@ impl IndexInstantiation {
             IndexArgument::Value { value, carrier, runtime: true } => Some((value, carrier)), _ => None,
         })
     }
+    #[crate::grows_stack]
     pub fn map(&self, ty: &mut impl FnMut(&Ty) -> Ty, term: &mut impl FnMut(&ITerm) -> ITerm) -> Self {
         Self {
             head: self.head.clone(),
@@ -814,6 +819,7 @@ impl IndexInstantiation {
 }
 
 impl ITerm {
+    #[crate::grows_stack]
     pub fn has_declaration_pending(&self) -> bool {
         match self {
             Self::Inst(call) => matches!(call.head, IndexHead::DeclarationPending(_))
@@ -827,6 +833,7 @@ impl ITerm {
         }
     }
     /// Visit embedded type arguments, including those in nested dictionaries.
+    #[crate::grows_stack]
     pub fn visit_types(&self, visit: &mut impl FnMut(&Ty)) {
         match self {
             ITerm::Inst(call) => {
@@ -845,6 +852,7 @@ impl ITerm {
         }
     }
 
+    #[crate::grows_stack]
     pub fn map_types(&self, map: &mut impl FnMut(&Ty) -> Ty) -> Self {
         match self {
             ITerm::Inst(call) => {
@@ -883,6 +891,7 @@ impl ITerm {
     }
 
     /// Free value names, in first-appearance order.
+    #[crate::grows_stack]
     pub fn free_vars(&self, out: &mut Vec<String>) {
         match self {
             ITerm::Var(n) => {
@@ -934,6 +943,7 @@ impl ITerm {
         out.iter().any(|v| v == name)
     }
 
+    #[crate::grows_stack]
     pub fn free_mvars(&self, out: &mut Vec<usize>) {
         match self {
             ITerm::MVar(m) => {
@@ -973,6 +983,7 @@ impl ITerm {
     /// Substitute a value name (beta at the index level): capture
     /// avoiding under lambdas (a shadowed binder stops the walk; a
     /// binder the substitution would capture renames apart).
+    #[crate::grows_stack]
     pub fn subst(&self, name: &str, by: &ITerm) -> ITerm {
         self.substitute(IndexSubstitution::Value(name, by))
     }
@@ -985,6 +996,7 @@ impl ITerm {
         self.substitute(IndexSubstitution::LocalValues(bindings))
     }
 
+    #[crate::grows_stack]
     pub fn local_values(&self, out: &mut Vec<crate::core::LocalId>) {
         match self {
             Self::LocalValue(local) => { if !out.contains(local) { out.push(*local); } }
@@ -1001,6 +1013,7 @@ impl ITerm {
         }
     }
 
+    #[crate::grows_stack]
     fn substitute(&self, substitution: IndexSubstitution<'_>) -> ITerm {
         if let Some(value) = substitution.replacement(self) { return value; }
         match self {
@@ -1047,6 +1060,7 @@ impl ITerm {
         self.normalize_fuel(64)
     }
 
+    #[crate::grows_stack]
     fn normalize_fuel(&self, fuel: u32) -> ITerm {
         if fuel == 0 {
             return self.clone();
@@ -1123,6 +1137,7 @@ impl ITerm {
     /// elaboration), iota on numerals, alpha for lambdas, and syntactic
     /// equality elsewhere. Stuck terms compare syntactically; conversion
     /// never unfolds user definitions (decision D28).
+    #[crate::grows_stack]
     pub fn eq(&self, other: &ITerm) -> bool {
         match (self.normalize(), other.normalize()) {
             (ITerm::Var(x), ITerm::Var(y)) => x == y,
@@ -1251,7 +1266,7 @@ impl Spell for ITerm {
 /// comparisons and equality over index values, negation, conjunction
 /// and disjunction (the refinement lattice: compound predicates), and
 /// inference variables for implicit solving.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum PTerm {
     /// Logical constants in Prop, distinct from Bool values.
     Lit(bool),
@@ -1430,6 +1445,7 @@ fn neg_cmp(op: IdxCmp) -> IdxCmp {
 /// folded into their positive forms (`Not (x < 5)` is `x >= 5`) so the
 /// interval rows see every bound the predicate carries.
 pub fn pred_conjuncts(p: &PTerm) -> Vec<PTerm> {
+    #[crate::grows_stack]
     fn go(p: &PTerm, out: &mut Vec<PTerm>) {
         match p {
             PTerm::And(a, b) => {
@@ -1487,6 +1503,7 @@ pub fn pred_measure_bounds(p: &PTerm, measure: &ITerm) -> (Option<i128>, Option<
 
 /// Whether `p` mentions any float-exclusive predicate (`NotNaN`, `Finite`,
 /// `Positive`, `NonNegative`).
+#[crate::grows_stack]
 pub fn pred_has_float_pred(p: &PTerm) -> bool {
     match p {
         PTerm::Pred(pf, _) => pf.is_float_only(),
@@ -1619,6 +1636,7 @@ impl FloatInterval {
 /// Flatten conjunctions and double negations WITHOUT flipping `Not(Cmp(..))`
 /// (IEEE-754: `not (x < y)` does not imply `x >= y` without `NotNaN x && NotNaN y`).
 pub fn float_pred_conjuncts(p: &PTerm) -> Vec<PTerm> {
+    #[crate::grows_stack]
     fn go(p: &PTerm, out: &mut Vec<PTerm>) {
         match p {
             PTerm::And(a, b) => {
@@ -1811,6 +1829,7 @@ fn as_ordered_pair(p: &PTerm) -> Option<(bool, ITerm, ITerm)> {
     }
 }
 
+#[crate::grows_stack]
 fn float_atom_implied_by(conj: &[PTerm], qa: &PTerm) -> bool {
     let expanded = float_expand_conj(conj);
     if expanded.iter().any(|pa| pa.eq(qa)) {
@@ -1898,6 +1917,7 @@ fn float_atom_implied_by(conj: &[PTerm], qa: &PTerm) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn float_pred_implies_canon(p: &PTerm, q: &PTerm) -> bool {
     if matches!(q, PTerm::Lit(true)) || matches!(p, PTerm::Lit(false)) || p.eq(q) {
         return true;
@@ -1912,6 +1932,7 @@ fn float_pred_implies_canon(p: &PTerm, q: &PTerm) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn pred_implies_canon(p: &PTerm, q: &PTerm) -> bool {
     if matches!(q, PTerm::Lit(true)) || matches!(p, PTerm::Lit(false)) || p.eq(q) {
         return true;
@@ -1998,6 +2019,7 @@ impl Interval {
 
 /// The numeral value of a bound index term (numerals and arithmetic
 /// over them).
+#[crate::grows_stack]
 fn bound_value(t: &ITerm) -> Option<i128> {
     match t.normalize() {
         ITerm::Num(d) => d.parse::<i128>().ok(),
@@ -2064,6 +2086,7 @@ fn interval_over(conj: &[PTerm], measure: &ITerm) -> Interval {
 
 /// The table rows that justify one atomic consequent from the
 /// hypothesis conjuncts (row 1 is syntactic identity).
+#[crate::grows_stack]
 fn atom_implied_by(conj: &[PTerm], qa: &PTerm) -> bool {
     if conj.iter().any(|pa| pa.eq(qa)) {
         return true;
@@ -2234,6 +2257,7 @@ pub struct Sorts {
 impl Sorts {
     /// A term's sort: a local's, a function result's, or arithmetic's
     /// operands' (both operands of `+` have the result's type).
+    #[crate::grows_stack]
     pub fn term(&self, t: &ITerm) -> Option<IntSort> {
         match t {
             ITerm::Var(n) => self.vars.iter().rev().find(|(m, _)| m == n).map(|(_, s)| *s),
@@ -2307,7 +2331,7 @@ pub struct DiffStep {
 /// goal's negation, checkable without search: a cycle's constraints sum
 /// to `0 <= c` with `c < 0` (every term cancels), and a split refutes
 /// both alternatives of a disequality.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum DiffCert {
     Cycle(Vec<DiffStep>),
     /// The disequality cited by `on` (a hypothesis `l /= r`, or the
@@ -2347,7 +2371,7 @@ pub struct LinStep {
 /// of the cited constraints cancels every term and leaves `0 <= c` with
 /// `c < 0` (a Farkas certificate), or a split of a disequality whose
 /// two strict alternatives are each refuted.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum LinCert {
     Farkas(Vec<(i128, LinStep)>),
     Split { on: DiffWhy, lt: Box<LinCert>, gt: Box<LinCert> },
@@ -2372,6 +2396,7 @@ impl LinearProof {
                 }
             }
         }
+        #[crate::grows_stack]
         fn go(c: &DiffCert, out: &mut Vec<usize>) {
             match c {
                 DiffCert::Cycle(steps) => steps.iter().for_each(|s| why(&s.why, out)),
@@ -2383,6 +2408,7 @@ impl LinearProof {
                 DiffCert::Linear(l) => lin(l, out),
             }
         }
+        #[crate::grows_stack]
         fn lin(c: &LinCert, out: &mut Vec<usize>) {
             match c {
                 LinCert::Farkas(steps) => steps.iter().for_each(|(_, s)| why(&s.why, out)),
@@ -2432,6 +2458,7 @@ impl Lin {
 
 /// A normalized term as a linear form: exact arithmetic linearizes,
 /// anything else (and every compound term of an opaque sort) is a key.
+#[crate::grows_stack]
 fn lin_of(t: &ITerm, exact: bool) -> Option<Lin> {
     if let ITerm::Num(d) = t {
         return Some(Lin { terms: Vec::new(), c: d.parse().ok()? });
@@ -2534,6 +2561,7 @@ fn read_cmp(op: IdxCmp, l: &ITerm, r: &ITerm, sorts: &Sorts) -> DiffReading {
 
 /// An atom as one comparison over normalized terms: `NonZero x` is `x
 /// /= 0`, `NotNull x` is `length x >= 1`, and `Not` flips the operator.
+#[crate::grows_stack]
 fn diff_lit(a: &PTerm) -> Option<(IdxCmp, ITerm, ITerm)> {
     match a {
         PTerm::Lit(true) => Some((IdxCmp::Le, ITerm::num(0), ITerm::num(0))),
@@ -2570,6 +2598,7 @@ fn read_negated(g: &PTerm, sorts: &Sorts) -> DiffReading {
 /// difference, whose exact value may be negative), a machine integer or
 /// `Char` lies in its range.
 fn sort_domain(t: &ITerm, sorts: &Sorts) -> Vec<DiffLe> {
+    #[crate::grows_stack]
     fn has_sub(t: &ITerm) -> bool {
         match t {
             ITerm::Bin(IdxOp::Sub, ..) => true,
@@ -2588,6 +2617,7 @@ fn sort_domain(t: &ITerm, sorts: &Sorts) -> Vec<DiffLe> {
 }
 
 /// A goal's disjuncts when it is a disjunction of atoms.
+#[crate::grows_stack]
 fn goal_disjuncts(g: &PTerm, out: &mut Vec<PTerm>) -> bool {
     match g {
         PTerm::Or(a, b) => goal_disjuncts(a, out) && goal_disjuncts(b, out),
@@ -2605,6 +2635,7 @@ fn goal_disjuncts(g: &PTerm, out: &mut Vec<PTerm>) -> bool {
 /// satisfies every readable hypothesis and violates the goal. Of equal
 /// hypotheses only the last (innermost) is read, so a fact re-derived
 /// after a write is the one a proof cites.
+#[crate::grows_stack]
 pub fn linear_entails(hyps: &[PTerm], goal: &PTerm, sorts: &Sorts) -> Option<Vec<LinearProof>> {
     if let PTerm::And(a, b) = goal {
         let mut p = linear_entails(hyps, a, sorts)?;
@@ -2674,6 +2705,7 @@ pub fn linear_entails(hyps: &[PTerm], goal: &PTerm, sorts: &Sorts) -> Option<Vec
 }
 
 /// Refute `steps` together with one alternative of every disequality.
+#[crate::grows_stack]
 fn diff_refute(
     steps: &mut Vec<DiffStep>,
     diseqs: &[(DiffWhy, DiffLe, DiffLe)],
@@ -2783,6 +2815,7 @@ pub fn check_linear_proof(hyps: &[PTerm], proof: &LinearProof, sorts: &Sorts) ->
             DiffWhy::Case(_) => None,
         }
     };
+    #[crate::grows_stack]
     fn go(
         cert: &DiffCert,
         cited: &dyn Fn(&DiffWhy) -> Option<DiffReading>,
@@ -3028,6 +3061,7 @@ fn lin_prove(hyps: &[PTerm], disjuncts: &[PTerm], sorts: &Sorts) -> Option<LinCe
     lin_refute(&mut rows, &diseqs, 0)
 }
 
+#[crate::grows_stack]
 fn lin_refute(rows: &mut Vec<LinStep>, diseqs: &[(DiffWhy, LinLe, LinLe)], depth: usize) -> Option<LinCert> {
     if let Some(m) = fourier_motzkin(rows) {
         let mut cert: Vec<(i128, LinStep)> = Vec::new();
@@ -3155,6 +3189,7 @@ fn fourier_motzkin(rows: &[LinStep]) -> Option<Vec<(usize, i128)>> {
     }
 
     impl RowSet {
+        #[crate::grows_stack]
         fn new(limit: usize) -> Self {
             Self { rows: Vec::new(), dirs: HashMap::new(), limit }
         }
@@ -3418,6 +3453,7 @@ fn check_lin_cert(hyps: &[PTerm], disjuncts: &[PTerm], cert: &LinCert, sorts: &S
             DiffWhy::Case(_) => None,
         }
     };
+    #[crate::grows_stack]
     fn go(cert: &LinCert, cited: &dyn Fn(&DiffWhy) -> Option<LinReading>, cases: &mut Vec<LinLe>) -> bool {
         match cert {
             LinCert::Farkas(steps) => {
@@ -3468,6 +3504,7 @@ fn check_lin_cert(hyps: &[PTerm], disjuncts: &[PTerm], cert: &LinCert, sorts: &S
 }
 
 impl PTerm {
+    #[crate::grows_stack]
     pub fn has_declaration_pending(&self) -> bool {
         match self {
             Self::Eq(left, right) | Self::Cmp(_, left, right) => left.has_declaration_pending() || right.has_declaration_pending(),
@@ -3484,6 +3521,7 @@ impl PTerm {
             _ => false,
         }
     }
+    #[crate::grows_stack]
     pub fn visit_types(&self, visit: &mut impl FnMut(&Ty)) {
         match self {
             PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => { a.visit_types(visit); b.visit_types(visit); }
@@ -3507,6 +3545,7 @@ impl PTerm {
         }
     }
 
+    #[crate::grows_stack]
     pub fn map_types(&self, map: &mut impl FnMut(&Ty) -> Ty) -> Self {
         match self {
             PTerm::Cmp(op, a, b) => PTerm::Cmp(*op, Box::new(a.map_types(map)), Box::new(b.map_types(map))),
@@ -3525,6 +3564,7 @@ impl PTerm {
         }
     }
 
+    #[crate::grows_stack]
     pub fn free_vars(&self, out: &mut Vec<String>) {
         match self {
             PTerm::Cmp(_, a, b) => {
@@ -3580,6 +3620,7 @@ impl PTerm {
 
     /// Free index metavariables in the proposition's operands. Proposition
     /// metavariables have a separate namespace and are not index variables.
+    #[crate::grows_stack]
     pub fn free_mvars(&self, out: &mut Vec<usize>) {
         match self {
             PTerm::Lit(_) | PTerm::MVar(_) | PTerm::Var(_) => {}
@@ -3610,6 +3651,7 @@ impl PTerm {
         }
     }
 
+    #[crate::grows_stack]
     pub fn subst(&self, name: &str, by: &ITerm) -> PTerm {
         self.substitute(IndexSubstitution::Value(name, by))
     }
@@ -3622,6 +3664,7 @@ impl PTerm {
         self.substitute(IndexSubstitution::LocalValues(bindings))
     }
 
+    #[crate::grows_stack]
     pub fn local_values(&self, out: &mut Vec<crate::core::LocalId>) {
         match self {
             Self::Cmp(_, left, right) | Self::Eq(left, right) => { left.local_values(out); right.local_values(out); }
@@ -3645,6 +3688,7 @@ impl PTerm {
         }
     }
 
+    #[crate::grows_stack]
     fn substitute(&self, substitution: IndexSubstitution<'_>) -> PTerm {
         match self {
             PTerm::Cmp(op, a, b) => PTerm::Cmp(
@@ -3720,6 +3764,7 @@ impl PTerm {
         }
     }
 
+    #[crate::grows_stack]
     pub fn normalize(&self) -> PTerm {
         match self {
             PTerm::Cmp(op, a, b) => PTerm::Cmp(
@@ -3742,6 +3787,7 @@ impl PTerm {
         }
     }
 
+    #[crate::grows_stack]
     pub fn eq(&self, other: &PTerm) -> bool {
         match (self.normalize(), other.normalize()) {
             (PTerm::Cmp(op, a, b), PTerm::Cmp(op2, c, d)) => {
@@ -3902,7 +3948,7 @@ pub fn c_abi_scalar(name: &str) -> Option<Scalar> {
 /// multiplicities, affine thunks, memo cells and borrows, plus the
 /// dependent core: universes, embedded index values, propositions, and
 /// dependent function and pair types.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum Ty {
     /// The mathematical `Int`: a boxed bignum word (sign-magnitude),
     /// distinct from the machine `Prim` scalars (primitive types
@@ -4045,6 +4091,7 @@ impl Former {
 }
 
 impl Ty {
+    #[crate::grows_stack]
     pub fn has_declaration_pending(&self) -> bool {
         match self {
             Self::Idx(index) => index.has_declaration_pending(),
@@ -4062,6 +4109,7 @@ impl Ty {
     }
     /// Free value names inside type arguments. Pi/Sigma bind only their
     /// codomain; they must not hide an outer name in their own domain.
+    #[crate::grows_stack]
     pub fn free_index_vars(&self, out: &mut Vec<String>) {
         match self {
             Ty::Idx(term) => term.free_vars(out),
@@ -4226,6 +4274,7 @@ impl Ty {
     }
 
     /// Count the arrows of a function type.
+    #[crate::grows_stack]
     pub fn arity(&self) -> usize {
         match self {
             Ty::Fun(_, _, _, b) => 1 + b.arity(),
@@ -4273,6 +4322,7 @@ impl Ty {
 
     /// Alpha-rename a dependent binder before an index substitution, when
     /// needed to prevent capture of a free name in the replacement.
+    #[crate::grows_stack]
     fn substituted_codomain(var: &str, dom: &Ty, cod: &Ty, substitution: IndexSubstitution<'_>) -> (String, Ty) {
         if substitution.shadows_value(var) { return (var.to_owned(), cod.clone()); }
         if !substitution.captures_value(var) { return (var.to_owned(), cod.substitute_index(substitution)); }
@@ -4286,6 +4336,7 @@ impl Ty {
 
     /// Substitute the index-level variable `name` by the index term `by`
     /// (beta for dependent application and elimination).
+    #[crate::grows_stack]
     pub fn subst_idx(&self, name: &str, by: &ITerm) -> Ty {
         self.substitute_index(IndexSubstitution::Value(name, by))
     }
@@ -4298,6 +4349,7 @@ impl Ty {
         self.substitute_index(IndexSubstitution::LocalValues(bindings))
     }
 
+    #[crate::grows_stack]
     pub fn local_values(&self, out: &mut Vec<crate::core::LocalId>) {
         match self {
             Self::Idx(value) => value.local_values(out),
@@ -4325,6 +4377,7 @@ impl Ty {
         *self != self.subst_evidence(&HashMap::from([(binding.clone(), ITerm::num(0))]))
     }
 
+    #[crate::grows_stack]
     fn substitute_index(&self, substitution: IndexSubstitution<'_>) -> Ty {
         match self {
             Ty::Idx(t) => Ty::Idx(Box::new(t.substitute(substitution))),
@@ -4397,6 +4450,7 @@ impl Ty {
     }
 
     /// Collect the index metavariables free in this type.
+    #[crate::grows_stack]
     pub fn free_idx_metas(&self, out: &mut Vec<usize>) {
         match self {
             Ty::Idx(t) => t.free_mvars(out),
@@ -4438,6 +4492,7 @@ impl Ty {
     }
 
     /// Collect the metavariables and row metavariables free in this type.
+    #[crate::grows_stack]
     pub fn free_metas(&self, out: &mut Vec<EitherMeta>) {
         match self {
             Ty::Meta(m) => out.push(EitherMeta::Type(*m)),
@@ -4524,6 +4579,7 @@ pub fn default_mult(ty: &Ty) -> Mult {
 /// Whether a type mentions a `Task` handle anywhere inside it (so its
 /// binders default to the handle discipline: consumed exactly once by
 /// joining).
+#[crate::grows_stack]
 pub fn mentions_task(ty: &Ty) -> bool {
     match ty {
         Ty::Adt(n, args) => n == "Task" || args.iter().any(mentions_task),
@@ -4550,6 +4606,7 @@ pub fn mentions_task(ty: &Ty) -> bool {
 /// Whether a type mentions a `Lazy {e} r a` memo cell anywhere inside it.
 /// A memo cell is single-threaded by construction and does not cross its
 /// region's thread (lazy specification, sections 5 and 9).
+#[crate::grows_stack]
 pub fn mentions_memo(ty: &Ty) -> bool {
     match ty {
         Ty::Lazy { .. } => true,
@@ -4579,6 +4636,7 @@ pub enum EitherMeta {
 }
 
 impl EffRow {
+    #[crate::grows_stack]
     pub fn free_metas(&self, out: &mut Vec<EitherMeta>) {
         for l in &self.labels {
             l.free_metas(out);
@@ -4912,6 +4970,7 @@ impl VarRenaming {
         self.regions.get(r.as_str()).cloned().unwrap_or_else(|| r.clone())
     }
 
+    #[crate::grows_stack]
     fn row(&self, row: &EffRow) -> EffRow {
         EffRow {
             labels: row.labels.iter().map(|l| EffLabel {
@@ -4930,6 +4989,7 @@ impl VarRenaming {
 impl Ty {
     /// Whether a polytype occurs anywhere inside this type (the
     /// predicativity check of design/rank-n-polymorphism.md section 3).
+    #[crate::grows_stack]
     pub fn contains_forall(&self) -> bool {
         let mut found = false;
         self.visit_shallow(&mut |t| found |= matches!(t, Ty::Forall(_) | Ty::Qual(_, _)) || t.contains_forall());
@@ -4937,6 +4997,7 @@ impl Ty {
     }
 
     /// Whether a rigid type parameter of this name occurs free.
+    #[crate::grows_stack]
     pub fn mentions_param(&self, name: &str) -> bool {
         match self {
             Ty::Param(p) => p.as_str() == name,
@@ -4950,6 +5011,7 @@ impl Ty {
     }
 
     /// Whether a rigid type or region skolem of this name occurs free.
+    #[crate::grows_stack]
     pub fn mentions_skolem(&self, name: &str) -> bool {
         match self {
             Ty::Param(p) => p.as_str() == name,
@@ -5009,6 +5071,7 @@ impl Ty {
     /// Rename free type parameters, rigid row variables and region names.
     /// A nested quantifier's own binders shadow the renaming. The new
     /// names are always fresh skolems, so no capture can occur.
+    #[crate::grows_stack]
     pub fn rename_vars(&self, r: &VarRenaming) -> Ty {
         let go = |t: &Ty| t.rename_vars(r);
         match self {
@@ -5056,6 +5119,7 @@ impl Ty {
 
 /// Whether an arrow chain's final result mentions a positional argument
 /// name (`$a{i}`) whose index `i` falls within the `depth` arrows traversed.
+#[crate::grows_stack]
 fn mentions_positional_result(t: &Ty, depth: usize) -> bool {
     match t {
         Ty::Fun(_, _, _, c) | Ty::Pi { cod: c, .. } => mentions_positional_result(c, depth + 1),
@@ -5077,6 +5141,7 @@ fn mentions_positional_result(t: &Ty, depth: usize) -> bool {
 
 /// The arrow chain with each positionally named argument (`$a{i}`) bound
 /// by a dependent arrow named `a{i}`, for display.
+#[crate::grows_stack]
 fn name_positional(t: &Ty, i: usize) -> Ty {
     match t {
         Ty::Fun(a, m, e, b) => {
@@ -5107,7 +5172,7 @@ fn name_positional(t: &Ty, i: usize) -> Ty {
 }
 
 /// A class application in a constraint, e.g. `Add a`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub struct ClassApp {
     pub class: String,
     pub args: Vec<Ty>,
@@ -5139,7 +5204,7 @@ impl Spell for ClassApp {
 /// `idx_params` are schema-level index and proposition parameters
 /// (constructor family parameters and constructor-local `forall` binders);
 /// they elaborate to metavariables and take no runtime argument.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum IxParam {
     /// `forall k.` or `forall (n :: Nat).`, with its value type.
     Val(String, Ty),
@@ -5159,7 +5224,7 @@ impl IxParam {
 /// design, "instance heads at refinements"): either a decidable
 /// predicate over the carrier values (`Ordered xs`, `Sorted xs`) or the
 /// generic transfer's preservation obligation (`Preserves (<>) p`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub enum PropOblig {
     /// Every carrier-typed argument must establish the predicate (the
     /// binder is the predicate's own: the obligation names no argument).
@@ -5186,7 +5251,7 @@ pub enum QuantSlot {
 /// A single quantified parameter of a [`Scheme`] in canonical declaration /
 /// first-occurrence order, carrying its source name, per-kind slot, and
 /// positional `@` specificity (`Specified` vs `{Inferred}`).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq, Hash)]
 pub struct QuantParam {
     pub name: String,
     pub slot: QuantSlot,
@@ -5200,7 +5265,7 @@ pub struct QuantParam {
 /// (core specification section 3: witnesses execution needs are retained);
 /// `prop_params` are erased proposition binders. `quantifiers` preserves
 /// exact left-to-right binder order and specificity across all kinds.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(crate::StackClone, Debug, PartialEq)]
 pub struct Scheme {
     pub params: Vec<String>,
     /// Erased dictionary identities quantified by a native Code carrier.
@@ -5320,6 +5385,7 @@ impl Scheme {
 /// runtime identities: `Io r`'s argument and effect label arguments are
 /// regions, so a parameter used in those positions is a region everywhere
 /// it appears in argument position (decision D21).
+#[crate::grows_stack]
 pub fn regionize(t: &Ty, regions: &[String]) -> Ty {
     match t {
         Ty::Idx(term) => Ty::Idx(Box::new(term.map_types(&mut |ty| regionize(ty, regions)))),
@@ -5383,6 +5449,7 @@ pub fn regionize(t: &Ty, regions: &[String]) -> Ty {
 }
 
 /// [`regionize`] for a class application.
+#[crate::grows_stack]
 pub fn regionize_class(c: &ClassApp, regions: &[String]) -> ClassApp {
     ClassApp {
         class: c.class.clone(),
@@ -5392,6 +5459,7 @@ pub fn regionize_class(c: &ClassApp, regions: &[String]) -> ClassApp {
 
 /// Collect the row-variable and region names a type mentions (used to
 /// classify `forall` binders after conversion).
+#[crate::grows_stack]
 pub fn collect_row_names(t: &Ty, rows: &mut Vec<String>, regions: &mut Vec<String>) {
     let note_row = |r: &EffRow, rows: &mut Vec<String>, regions: &mut Vec<String>| {
         for l in &r.labels {
@@ -5625,6 +5693,7 @@ pub fn type_family_patterns_overlap(
     true
 }
 
+#[crate::grows_stack]
 fn tys_disjoint_patterns(
     a: &Ty,
     pv1: &[String],
@@ -5710,6 +5779,7 @@ fn match_row_pat(
     pat == arg
 }
 
+#[crate::grows_stack]
 fn match_ty_pat(
     pat: &Ty,
     arg: &Ty,
@@ -5754,6 +5824,7 @@ fn match_ty_pat(
     }
 }
 
+#[crate::grows_stack]
 fn match_idx_pat(
     pat: &ITerm,
     arg: &ITerm,
@@ -5788,6 +5859,7 @@ fn match_idx_pat(
 
 /// Apartness check for closed type families: returns `true` iff `actual` can
 /// NEVER match `pat` under any instantiation of free parameters or metavariables.
+#[crate::grows_stack]
 fn ty_apart(
     pat: &Ty,
     actual: &Ty,
@@ -5844,6 +5916,7 @@ fn subst_family_row(row: &EffRow, row_env: &HashMap<String, EffRow>) -> EffRow {
     row.clone()
 }
 
+#[crate::grows_stack]
 fn subst_family_ty(
     ty: &Ty,
     ty_env: &HashMap<String, Ty>,
@@ -5915,6 +5988,7 @@ fn subst_family_ty(
     }
 }
 
+#[crate::grows_stack]
 fn subst_family_idx(
     term: &ITerm,
     ty_env: &HashMap<String, Ty>,
@@ -5952,6 +6026,7 @@ fn subst_family_idx(
     }
 }
 
+#[crate::grows_stack]
 fn subst_family_prop(
     prop: &PTerm,
     ty_env: &HashMap<String, Ty>,
@@ -6023,6 +6098,7 @@ struct ChunkVec<T> {
 }
 
 impl<T> Default for ChunkVec<T> {
+    #[crate::grows_stack]
     fn default() -> Self {
         Self { chunks: Vec::new(), len: 0 }
     }
@@ -6037,6 +6113,7 @@ impl<T: Clone> ChunkVec<T> {
         if index < self.len { Some(&self.chunks[index / CHUNK][index % CHUNK]) } else { None }
     }
 
+    #[crate::grows_stack]
     fn push(&mut self, value: T) {
         if self.len % CHUNK == 0 {
             self.chunks.push(std::sync::Arc::new(Vec::with_capacity(CHUNK)));
@@ -6045,6 +6122,7 @@ impl<T: Clone> ChunkVec<T> {
         self.len += 1;
     }
 
+    #[crate::grows_stack]
     fn pop(&mut self) -> Option<T> {
         let last = self.chunks.last_mut()?;
         let value = std::sync::Arc::make_mut(last).pop();
@@ -6055,6 +6133,7 @@ impl<T: Clone> ChunkVec<T> {
         value
     }
 
+    #[crate::grows_stack]
     fn truncate(&mut self, new_len: usize) {
         while self.len > new_len {
             let chunk_start = ((self.len - 1) / CHUNK) * CHUNK;
@@ -6071,6 +6150,7 @@ impl<T: Clone> ChunkVec<T> {
         }
     }
 
+    #[crate::grows_stack]
     fn iter(&self) -> impl Iterator<Item = &T> {
         self.chunks.iter().flat_map(|chunk| chunk.iter())
     }
@@ -6258,6 +6338,7 @@ impl Unifier {
         );
         self.pending_bindings > 0
     }
+    #[crate::grows_stack]
     pub fn new() -> Self {
         Self::default()
     }
@@ -6320,6 +6401,7 @@ impl Unifier {
     }
 
     /// Follow the region-name substitution.
+    #[crate::grows_stack]
     pub fn resolve_region(&self, r: impl Into<Interned>) -> Interned {
         let r = r.into();
         match self.region_subst.get(&r) {
@@ -6565,6 +6647,7 @@ impl Unifier {
         self.resolve_idx_types(t, &mut |ty| self.zonk(ty))
     }
 
+    #[crate::grows_stack]
     fn resolve_idx_types(&self, t: &ITerm, map: &mut dyn FnMut(&Ty) -> Ty) -> ITerm {
         match t {
             ITerm::Inst(call) => {
@@ -6611,6 +6694,7 @@ impl Unifier {
         }
     }
 
+    #[crate::grows_stack]
     fn reduce_idx_family_fuel(
         &self,
         name: &Interned,
@@ -6639,6 +6723,7 @@ impl Unifier {
         ITerm::TyFamily(name.clone(), zargs)
     }
 
+    #[crate::grows_stack]
     fn resolve_idx_types_fuel(
         &self,
         t: &ITerm,
@@ -6678,6 +6763,7 @@ impl Unifier {
         self.resolve_prop_types(p, &mut |ty| self.zonk(ty))
     }
 
+    #[crate::grows_stack]
     fn resolve_prop_types(&self, p: &PTerm, map: &mut dyn FnMut(&Ty) -> Ty) -> PTerm {
         match p {
             PTerm::MVar(m) => match self.prop_subst.get(*m).and_then(|s| s.as_ref()) {
@@ -6733,6 +6819,7 @@ impl Unifier {
         }
     }
 
+    #[crate::grows_stack]
     fn idx_occurs(&self, id: usize, t: &ITerm) -> bool {
         match self.resolve_idx(t) {
             ITerm::Inst(call) => {
@@ -6758,6 +6845,7 @@ impl Unifier {
         }
     }
 
+    #[crate::grows_stack]
     fn prop_occurs(&self, id: usize, p: &PTerm) -> bool {
         match self.resolve_prop(p) {
             PTerm::MVar(m) => m == id,
@@ -6780,12 +6868,14 @@ impl Unifier {
         }
     }
 
+    #[crate::grows_stack]
     fn prop_occurs_index(&self, id: usize, term: &ITerm) -> bool {
         let mut found = false;
         self.resolve_idx(term).visit_types(&mut |ty| found |= self.prop_occurs_type(id, ty));
         found
     }
 
+    #[crate::grows_stack]
     fn prop_occurs_type(&self, id: usize, ty: &Ty) -> bool {
         match self.shallow_ref(ty) {
             Ty::Prp(prop) => self.prop_occurs(id, &prop),
@@ -6840,6 +6930,7 @@ impl Unifier {
     /// structural with definitional-equality validation. Heuristic
     /// bindings (inverting `?k + 1` against a numeral) are guesses that
     /// the final conversion check must confirm.
+    #[crate::grows_stack]
     pub fn unify_idx(&mut self, a: &ITerm, b: &ITerm) -> std::result::Result<(), String> {
         let snapshot = self.snapshot();
         if let Err(error) = self.unify_idx_raw(a, b) {
@@ -6861,6 +6952,7 @@ impl Unifier {
         }
     }
 
+    #[crate::grows_stack]
     fn unify_idx_raw(&mut self, a: &ITerm, b: &ITerm) -> std::result::Result<(), String> {
         let a = self.resolve_idx(a);
         let b = self.resolve_idx(b);
@@ -6929,6 +7021,7 @@ impl Unifier {
     }
 
     /// Unify two propositions (validated like index terms).
+    #[crate::grows_stack]
     pub fn unify_prop(&mut self, a: &PTerm, b: &PTerm) -> std::result::Result<(), String> {
         let snapshot = self.snapshot();
         if let Err(error) = self.unify_prop_raw(a, b) {
@@ -6950,6 +7043,7 @@ impl Unifier {
         }
     }
 
+    #[crate::grows_stack]
     fn unify_prop_raw(&mut self, a: &PTerm, b: &PTerm) -> std::result::Result<(), String> {
         let a = self.resolve_prop(a);
         let b = self.resolve_prop(b);
@@ -7023,6 +7117,7 @@ impl Unifier {
     /// labels a bound tail contributes. Label region arguments follow the
     /// region-name substitution, so two labels of one head and one resolved
     /// identity collapse.
+    #[crate::grows_stack]
     pub fn resolve_row(&self, row: &EffRow) -> EffRow {
         let canon = |l: &EffLabel| EffLabel {
             head: l.head.clone(),
@@ -7114,6 +7209,7 @@ impl Unifier {
         self.owns_type_metas_before(ty, wm) && self.owns_value_metas_in_type_before(ty, wm)
     }
 
+    #[crate::grows_stack]
     fn owns_value_metas_in_type_before(&self, ty: &Ty, wm: &MetaWatermarks) -> bool {
         match ty {
             Ty::Idx(term) => self.owns_index_metas_before(term, wm),
@@ -7130,6 +7226,7 @@ impl Unifier {
         }
     }
 
+    #[crate::grows_stack]
     fn owns_index_metas_before(&self, term: &ITerm, wm: &MetaWatermarks) -> bool {
         match term {
             ITerm::MVar(id) => *id < wm.idx_subst,
@@ -7143,6 +7240,7 @@ impl Unifier {
         }
     }
 
+    #[crate::grows_stack]
     fn owns_proposition_metas_before(&self, prop: &PTerm, wm: &MetaWatermarks) -> bool {
         match prop {
             PTerm::MVar(id) => *id < wm.prop_subst,
@@ -7162,6 +7260,7 @@ impl Unifier {
     }
 
     /// Resolve all metavar bindings.
+    #[crate::grows_stack]
     pub fn zonk(&self, ty: &Ty) -> Ty {
         self.zonk_in(ty, None, TYPE_FAMILY_FUEL)
     }
@@ -7187,6 +7286,7 @@ impl Unifier {
         self.zonk_in(ty, Some(map), TYPE_FAMILY_FUEL)
     }
 
+    #[crate::grows_stack]
     fn zonk_family_fuel(
         &self,
         head: &Interned,
@@ -7203,6 +7303,7 @@ impl Unifier {
         Ty::Adt(head.clone(), zargs)
     }
 
+    #[crate::grows_stack]
     fn zonk_in(&self, ty: &Ty, map: Option<&HashMap<MetaId, Ty>>, fuel: u32) -> Ty {
         let z = |t: &Ty| self.zonk_in(t, map, fuel);
         match self.shallow_ref(ty) {
@@ -7296,6 +7397,7 @@ impl Unifier {
     }
 
     /// The metavariables free in a type after resolution.
+    #[crate::grows_stack]
     pub fn free_metas(&self, ty: &Ty) -> Vec<EitherMeta> {
         let mut out = Vec::new();
         self.zonk(ty).free_metas(&mut out);
@@ -7386,6 +7488,7 @@ impl Unifier {
         (self.gen_ty(ty, &names), parameters, rows)
     }
 
+    #[crate::grows_stack]
     fn gen_ty(&self, ty: &Ty, names: &HashMap<EitherMeta, String>) -> Ty {
         match self.shallow_ref(ty) {
             Ty::Meta(m) => match names.get(&EitherMeta::Type(*m)) {
@@ -7479,6 +7582,7 @@ impl Unifier {
         }
     }
 
+    #[crate::grows_stack]
     fn occurs(&self, id: MetaId, ty: &Ty) -> bool {
         match self.shallow_ref(ty) {
             Ty::Meta(m) => *m == id,
@@ -7580,6 +7684,7 @@ impl Unifier {
     /// Do two labels denote one effect? Heads must agree and the region
     /// identities must be unifiable; a flexible name takes the other side's
     /// identity on success (committed).
+    #[crate::grows_stack]
     fn label_matches(&mut self, a: &EffLabel, b: &EffLabel) -> bool {
         if a.head != b.head {
             return false;
@@ -7613,6 +7718,7 @@ impl Unifier {
     /// Match definite identities first, then solve remaining flexible regions.
     /// Rows are sets: two labels may collapse after a region binding, so a
     /// previously matched label can still constrain a remaining duplicate.
+    #[crate::grows_stack]
     pub fn split_rows(&mut self, ra: &EffRow, rb: &EffRow) -> (Vec<EffLabel>, Vec<EffLabel>) {
         let mut matched_a = vec![false; ra.labels.len()];
         let mut matched_b = vec![false; rb.labels.len()];
@@ -7655,6 +7761,7 @@ impl Unifier {
 
     /// Row unification with extension: the extra labels of each row must be
     /// absorbed by the other row's tail.
+    #[crate::grows_stack]
     pub fn unify_rows(
         &mut self,
         a: &EffRow,
@@ -7745,6 +7852,7 @@ impl Unifier {
     /// `Tuple` decompose onto their type formers (the arrow's
     /// multiplicity and row are re-checked by unifying the reconstructed
     /// image), and anything else is a head with no arguments.
+    #[crate::grows_stack]
     fn spine(&self, ty: &Ty) -> (Ty, Vec<Ty>) {
         match self.shallow(ty) {
             Ty::Adt(n, args) => (Ty::Adt(n, Vec::new()), args),
@@ -7767,6 +7875,7 @@ impl Unifier {
     /// solved image is re-unified with the original side, so a former's
     /// beta image (the pure total arrow) still checks multiplicity and
     /// effect row against the observed shape.
+    #[crate::grows_stack]
     fn unify_spines(
         &mut self,
         a: &Ty,
@@ -7889,6 +7998,7 @@ impl Unifier {
     /// Two polytypes are equal when their binders agree in number, order,
     /// specificity, and kind, and their bodies unify under one shared set of
     /// fresh skolems. Polytypes are invariant: there is no subsumption between them.
+    #[crate::grows_stack]
     fn unify_foralls(&mut self, s1: &Scheme, s2: &Scheme, a: &Ty, b: &Ty) -> std::result::Result<(), String> {
         let arity = |s: &Scheme, p: &String| s.con_params.iter().find(|(n, _)| n == p).map_or(0, |(_, k)| *k);
         let use_quantifiers = !s1.quantifiers.is_empty() || !s2.quantifiers.is_empty();
@@ -7992,6 +8102,7 @@ impl Unifier {
         self.skolem_scopes.truncate(mark);
     }
 
+    #[crate::grows_stack]
     pub fn unify(&mut self, a: &Ty, b: &Ty) -> std::result::Result<(), String> {
         let a = self.shallow(a);
         let b = self.shallow(b);
@@ -8009,11 +8120,25 @@ impl Unifier {
                         return Ok(());
                     }
                 }
-                self.check_predicative(*m, t)?;
-                if self.occurs(*m, t) {
+                // Two unbound variables: bind the newer to the older. A
+                // variable made later joins an existing group directly, so
+                // a chain of fresh variables unified one after another (a
+                // long `let` chain, an operator chain) stays one link deep
+                // instead of growing a link per step for every later
+                // resolution to walk.
+                let older;
+                let (m, t) = match t {
+                    Ty::Meta(m2) if m2.0 > m.0 => {
+                        older = Ty::Meta(*m);
+                        (*m2, &older)
+                    }
+                    _ => (*m, t),
+                };
+                self.check_predicative(m, t)?;
+                if self.occurs(m, t) {
                     return Err(crate::diagnostic!(
                         "cannot construct infinite type: {} in {}",
-                        m_display(*m),
+                        m_display(m),
                         self.zonk(t)
                     ));
                 }
@@ -8257,6 +8382,7 @@ impl Unifier {
     /// Unify two function shapes (plain arrows and dependent Pis) up to
     /// the binder name: the codomains are compared under one fresh
     /// binder.
+    #[crate::grows_stack]
     fn unify_fun_shapes(
         &mut self,
         v1: &str,
@@ -8382,6 +8508,7 @@ fn m_display(MetaId(m): MetaId) -> String {
 /// reduction (iota), and everything else is structural. This procedure is
 /// total by construction: it never unfolds a user definition (decision
 /// D28), so it cannot loop.
+#[crate::grows_stack]
 pub fn ty_eq(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
         (Ty::Idx(x), Ty::Idx(y)) => x.eq(y),

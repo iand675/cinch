@@ -308,7 +308,7 @@ mod-inverse a m =
   else case decide (NonZero m) of
     No _ -> None
     Yes w ->
-      let nz = NonZero m w in
+      let nz = (m: NonZero Nat) in
       eea-loop nz 0 1 (nat-to-int m) (nat-to-int (nat-rem a nz))
 
 -- | Extended Euclidean Algorithm loop computing Bezout coefficient for a mod m.
@@ -369,7 +369,7 @@ modexp base exp m =
   else case decide (NonZero m) of
     No _ -> 0
     Yes w ->
-      let nz = NonZero m w in
+      let nz = (m: NonZero Nat) in
       let b = nat-rem base nz in
       if exp < 1048576 then modexp-binary b exp nz 1
       else

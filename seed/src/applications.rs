@@ -48,6 +48,7 @@ impl Arities {
     }
 
     /// Whether any application needs a boundary, including its head.
+    #[crate::grows_stack]
     fn needed(&self, e: &Core) -> bool {
         if let Core::App(head, args) = e {
             if args.len() > self.stage(head) || self.needed(head) {
@@ -60,6 +61,7 @@ impl Arities {
     }
 
     /// Split a spine after saturation, then stage its unknown result.
+    #[crate::grows_stack]
     fn insert(&self, e: &mut Core) {
         if let Core::App(head, _) = e {
             self.insert(head);

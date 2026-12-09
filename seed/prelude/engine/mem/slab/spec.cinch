@@ -383,13 +383,13 @@ machine SlabMachine
   max_states = 65536
 
 #[invariant(SlabMachine)]
-slabInvariants: SlabMachine -> Bool
+slabInvariants: SlabModelState -> Bool
 slabInvariants = (\s -> slab-model-invariants s)
 -- | `deadlock_free (True)`: every reachable state has an enabled action.
 #[deadlock-free(SlabMachine)]
-slabDeadlockFree: SlabMachine -> Bool
+slabDeadlockFree: SlabModelState -> Bool
 slabDeadlockFree = (\s -> True)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(SlabMachine, from = (\s -> s.live-count == 3), to = (\s -> s.live-count < 3))]
-slabReusable: SlabMachine -> Bool
+#[liveness(SlabMachine, to = (\s -> s.live-count < 3))]
+slabReusable: SlabModelState -> Bool
 slabReusable = (\s -> s.live-count == 3)

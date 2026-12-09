@@ -16,7 +16,7 @@ effect Throw (e: Type)
 -- | Run `body` under a `Throw e` handler, capturing any thrown `e` as `Err e`
 -- and wrapping a normal completion as `Ok x`.
 catch: forall e a (r: Row). ( [Throw e, ..r] a) -> [..r] Result e a
-catch body = handle body () with (handler Throw e
+catch body = handle body with (handler Throw e
   return x -> Ok x
   throw err -> Err err)
 

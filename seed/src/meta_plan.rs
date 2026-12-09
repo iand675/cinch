@@ -50,7 +50,7 @@ pub enum MetaUnaryOp {
     Len,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum MetaPat {
     Wild,
     Var(VarId),
@@ -62,7 +62,7 @@ pub enum MetaPat {
     Con { ctor: String, args: Vec<MetaPat> },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum MetaExpr {
     Var(VarId),
     LitBool(bool),
@@ -126,7 +126,7 @@ pub struct WcojAtom {
     pub var_cols: Vec<(String, VarId)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::StackClone, Debug, PartialEq, Eq)]
 pub enum RelPlan {
     Empty,
     UnitRow,
@@ -384,6 +384,7 @@ struct LowerCx<'a> {
 }
 
 impl<'a> LowerCx<'a> {
+    #[crate::grows_stack]
     fn new(registry: &'a TableRegistry, default_scope: MetaScope) -> Self {
         LowerCx {
             registry,
@@ -549,6 +550,7 @@ fn match_reach_term(term: &Term) -> Option<(bool /* reflexive */, &Term, Option<
     }
 }
 
+#[crate::grows_stack]
 fn peel_parens(term: &Term) -> &Term {
     match term {
         Term::Tuple(xs, _) if xs.len() == 1 => peel_parens(&xs[0]),
@@ -556,6 +558,7 @@ fn peel_parens(term: &Term) -> &Term {
     }
 }
 
+#[crate::grows_stack]
 fn lower_pat_constraints(
     cx: &mut LowerCx<'_>,
     pat: &Pat,
@@ -565,6 +568,7 @@ fn lower_pat_constraints(
     lower_pat_constraints_inner(cx, pat, bound_expr, preds, true);
 }
 
+#[crate::grows_stack]
 fn lower_pat_constraints_inner(
     cx: &mut LowerCx<'_>,
     pat: &Pat,
@@ -652,6 +656,7 @@ fn lower_pat_constraints_inner(
     }
 }
 
+#[crate::grows_stack]
 fn lower_meta_pat(cx: &mut LowerCx<'_>, pat: &Pat) -> MetaPat {
     match pat {
         Pat::Wild(_) => MetaPat::Wild,
@@ -677,6 +682,7 @@ fn lower_meta_pat(cx: &mut LowerCx<'_>, pat: &Pat) -> MetaPat {
     }
 }
 
+#[crate::grows_stack]
 fn lower_expr(cx: &mut LowerCx<'_>, term: &Term) -> Result<MetaExpr, PlanError> {
     let term = peel_parens(term);
     match term {
@@ -1009,6 +1015,7 @@ fn lower_expr(cx: &mut LowerCx<'_>, term: &Term) -> Result<MetaExpr, PlanError> 
                 }
             }
             let _ = span;
+            #[crate::grows_stack]
             fn extract_head_name(t: &Term) -> Option<String> {
                 match peel_parens(t) {
                     Term::Var(vp) => Some(
@@ -1060,6 +1067,7 @@ fn lower_expr(cx: &mut LowerCx<'_>, term: &Term) -> Result<MetaExpr, PlanError> 
     }
 }
 
+#[crate::grows_stack]
 fn lower_keyed_scan_filters(
     cx: &mut LowerCx<'_>,
     tid: TableId,
@@ -1106,6 +1114,7 @@ fn lower_keyed_scan_filters(
     Ok(plan)
 }
 
+#[crate::grows_stack]
 fn lower_query_term(
     cx: &mut LowerCx<'_>,
     term: &Term,
@@ -1199,6 +1208,7 @@ fn bind_pat_name(pat: &Pat) -> &str {
     }
 }
 
+#[crate::grows_stack]
 fn lower_do_stmts(
     cx: &mut LowerCx<'_>,
     stmts: &[DoStmt],
@@ -1946,6 +1956,7 @@ pub fn lower_meta_rule_decl(
                 span,
                 "allow-lint".into(),
             ));
+            #[crate::grows_stack]
             fn wrap_lint_antijoin(
                 plan: RelPlan,
                 allow_id: TableId,
@@ -2047,6 +2058,7 @@ pub fn lower_meta_rule_decl(
     })
 }
 
+#[crate::grows_stack]
 fn plan_uses_world(plan: &RelPlan) -> bool {
     match plan {
         RelPlan::Scan { scope, .. }
@@ -2076,6 +2088,7 @@ fn plan_uses_world(plan: &RelPlan) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn expr_uses_world(e: &MetaExpr) -> bool {
     match e {
         MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) => plan_uses_world(p),
@@ -2103,6 +2116,7 @@ fn expr_uses_world(e: &MetaExpr) -> bool {
 }
 
 /// Pass 1: Split conjunctions (`a && b` and desugared `if a then b else False`) into atomic predicates.
+#[crate::grows_stack]
 fn split_conjunctions(expr: &MetaExpr, out: &mut Vec<MetaExpr>) {
     match expr {
         MetaExpr::BinOp {
@@ -2125,6 +2139,7 @@ fn split_conjunctions(expr: &MetaExpr, out: &mut Vec<MetaExpr>) {
     }
 }
 
+#[crate::grows_stack]
 fn free_vars_expr(e: &MetaExpr, out: &mut BTreeSet<VarId>) {
     match e {
         MetaExpr::Var(v) => {
@@ -2181,6 +2196,7 @@ fn free_vars_expr(e: &MetaExpr, out: &mut BTreeSet<VarId>) {
     }
 }
 
+#[crate::grows_stack]
 fn collect_used_cols_expr(e: &MetaExpr, out: &mut HashMap<VarId, BTreeSet<String>>) {
     match e {
         MetaExpr::FieldProj { base, field } => {
@@ -2248,6 +2264,7 @@ struct ScanAtom {
 
 /// Flatten a join/filter tree of `Scan` atoms + `Filter` predicates when possible,
 /// enabling pushdown, cardinality reordering, WCOJ cycle detection, and `HashJoin` lifting.
+#[crate::grows_stack]
 fn flatten_join_cluster(
     plan: &RelPlan,
     atoms: &mut Vec<ScanAtom>,
@@ -2704,6 +2721,7 @@ fn optimize_join_cluster(
     current
 }
 
+#[crate::grows_stack]
 fn collect_used_cols_plan(plan: &RelPlan, out: &mut HashMap<VarId, BTreeSet<String>>) {
     match plan {
         RelPlan::Filter { input, pred } => {
@@ -2766,6 +2784,7 @@ fn collect_used_cols_plan(plan: &RelPlan, out: &mut HashMap<VarId, BTreeSet<Stri
     }
 }
 
+#[crate::grows_stack]
 fn optimize_node(
     plan: RelPlan,
     stats: &TableStats,
@@ -3220,6 +3239,7 @@ pub fn optimize_plan(
     warnings
 }
 
+#[crate::grows_stack]
 fn plan_contains_sink(plan: &RelPlan) -> bool {
     match plan {
         RelPlan::EmitTable { .. } | RelPlan::JoinLattice { .. } => true,
@@ -3239,6 +3259,7 @@ fn plan_contains_sink(plan: &RelPlan) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn expr_has_call(e: &MetaExpr) -> bool {
     match e {
         MetaExpr::CallFn { .. } => true,
@@ -3265,6 +3286,7 @@ fn expr_has_call(e: &MetaExpr) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn plan_has_call(plan: &RelPlan) -> bool {
     match plan {
         RelPlan::Scan { filters, .. } => filters.iter().any(expr_has_call),
@@ -3309,6 +3331,7 @@ fn plan_has_call(plan: &RelPlan) -> bool {
     }
 }
 
+#[crate::grows_stack]
 fn collect_bound_vars(plan: &RelPlan, out: &mut Vec<VarId>) {
     match plan {
         RelPlan::Scan { bind, .. }
@@ -3570,6 +3593,7 @@ fn pat_from_serde(v: &serde_json::Value) -> Option<MetaPat> {
     }
 }
 
+#[crate::grows_stack]
 fn expr_to_serde(e: &MetaExpr, reg: &TableRegistry) -> serde_json::Value {
     use serde_json::json;
     match e {
@@ -3605,6 +3629,7 @@ fn expr_to_serde(e: &MetaExpr, reg: &TableRegistry) -> serde_json::Value {
     }
 }
 
+#[crate::grows_stack]
 fn expr_from_serde(v: &serde_json::Value, reg: &TableRegistry) -> Option<MetaExpr> {
     match v.get("k")?.as_str()? {
         "Var" => Some(MetaExpr::Var(VarId(v.get("id")?.as_u64()? as u32))),
@@ -3675,6 +3700,7 @@ fn expr_from_serde(v: &serde_json::Value, reg: &TableRegistry) -> Option<MetaExp
     }
 }
 
+#[crate::grows_stack]
 pub fn rel_plan_to_serde(plan: &RelPlan, reg: &TableRegistry) -> serde_json::Value {
     use serde_json::json;
     match plan {
@@ -3775,6 +3801,7 @@ pub fn rel_plan_to_serde(plan: &RelPlan, reg: &TableRegistry) -> serde_json::Val
     }
 }
 
+#[crate::grows_stack]
 pub fn rel_plan_from_serde(v: &serde_json::Value, reg: &TableRegistry) -> Option<RelPlan> {
     let sp = Span::new(1, 1);
     match v.get("op")?.as_str()? {
