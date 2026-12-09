@@ -46,6 +46,11 @@ prod-take: forall s a. Nat -> Producer s a -> Producer (TakeSt s) a
 prod-take n p = case p of
   Producer step s0 -> Producer (prod-take-step step) (TakeSt n s0)
 
+-- The step function chooses the next state, so no measure over `s`
+-- exists. `#[diverges]` is the right admission, but it requires a
+-- `Nonempty b` return witness and the prelude has no `Nonempty` class
+-- with structural instances yet, so this is the remaining open
+-- obligation in this module.
 prod-fold-go: forall s a b. (s -> Step s a) -> (b -> a -> b) -> b -> s -> b
 prod-fold-go step k acc s = case step s of
   Done -> acc

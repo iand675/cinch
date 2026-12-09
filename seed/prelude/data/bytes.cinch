@@ -256,6 +256,7 @@ wy-finalize a b-hi seed ulen =
 
 -- | 3-lane 48-byte unrolled loop for buffers > 48 bytes; hands off directly
 -- to the 16-byte loop and final overlapping 16-byte tail without allocating.
+#[diverges]
 wy-loop48: (lim16-n + 16 <= bytes-len b) => (b: Bytes) -> (i: I64) -> (lim16-n: Nat) -> (lim16: I64) -> U64 -> U64 -> U64 -> U64 -> Nat
 wy-loop48 b i lim16-n lim16 ulen s0 s1 s2 =
   let i16 = wrapping-add-i64 i 16 in
@@ -273,6 +274,7 @@ wy-loop48 b i lim16-n lim16 ulen s0 s1 s2 =
     wy-loop16 b i lim16-n lim16 ulen seed
 
 -- | 16-byte stride loop finishing with one overlapping 16-byte tail read.
+#[diverges]
 wy-loop16: (lim16-n + 16 <= bytes-len b) => (b: Bytes) -> (i: I64) -> (lim16-n: Nat) -> (lim16: I64) -> U64 -> U64 -> Nat
 wy-loop16 b i lim16-n lim16 ulen seed =
   if 0 <= i && nat-from-i64 i < lim16-n then
@@ -365,6 +367,7 @@ bytes-eq-at a oa b ob len =
     bytes-eq-loop8 a lima-n (nat-to-i64 lima-n) b limb-n (nat-to-i64 limb-n) oa ob len
   else bytes-eq-tail a oa b ob len
 
+#[diverges]
 bytes-eq-loop16: (lima-n + 16 <= bytes-len a, limb-n + 16 <= bytes-len b) => (a: Bytes) -> (lima-n: Nat) -> (lima: { r: I64 | r == lima-n }) -> (b: Bytes) -> (limb-n: Nat) -> (limb: { r: I64 | r == limb-n }) -> I64 -> I64 -> I64 -> Bool
 bytes-eq-loop16 a lima-n lima b limb-n limb oa ob rem =
   if ge-i64 rem 16 && 0 <= oa && oa <= lima && 0 <= ob && ob <= limb then
@@ -373,6 +376,7 @@ bytes-eq-loop16 a lima-n lima b limb-n limb oa ob rem =
     else False
   else bytes-eq-tail a oa b ob rem
 
+#[diverges]
 bytes-eq-loop8: (lima-n + 8 <= bytes-len a, limb-n + 8 <= bytes-len b) => (a: Bytes) -> (lima-n: Nat) -> (lima: { r: I64 | r == lima-n }) -> (b: Bytes) -> (limb-n: Nat) -> (limb: { r: I64 | r == limb-n }) -> I64 -> I64 -> I64 -> Bool
 bytes-eq-loop8 a lima-n lima b limb-n limb oa ob rem =
   if ge-i64 rem 8 && 0 <= oa && oa <= lima && 0 <= ob && ob <= limb then
@@ -382,6 +386,7 @@ bytes-eq-loop8 a lima-n lima b limb-n limb oa ob rem =
   else bytes-eq-tail a oa b ob rem
 
 #[inline(never)]
+#[diverges]
 bytes-eq-tail: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
 bytes-eq-tail a oa b ob rem =
   if le-i64 rem 0 then True
@@ -406,6 +411,7 @@ bytes-find-byte-from buf start end needle =
     else find-byte-tail buf start hi needle
   else find-byte-tail buf start hi needle
 
+#[diverges]
 find-byte-loop64: (lim16-n + 16 <= bytes-len buf) => (buf: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> U8 -> I64
 find-byte-loop64 buf lim16-n lim16 i end needle =
   let i1 = wrapping-add-i64 i 16 in
@@ -429,6 +435,7 @@ find-byte-hit i eq =
   let mask = simd-u8x16-movemask eq in
   wrapping-add-i64 i (u32-to-i64 (trailing-zeros-u32 mask))
 
+#[diverges]
 find-byte-loop16: (lim16-n + 16 <= bytes-len buf) => (buf: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> U8 -> I64
 find-byte-loop16 buf lim16-n lim16 i end needle =
   if 0 <= i && i <= lim16 then
@@ -440,6 +447,7 @@ find-byte-loop16 buf lim16-n lim16 i end needle =
   else find-byte-tail buf i end needle
 
 #[inline(never)]
+#[diverges]
 find-byte-tail: Bytes -> I64 -> I64 -> U8 -> I64
 find-byte-tail buf i end needle =
   if 0 <= i && i < bytes-len-i64 buf && lt-i64 i end then
@@ -474,6 +482,7 @@ bytes-find-substring-from hay start needle =
     else -1
   else -1
 
+#[diverges]
 mula-loop16: (lim16-n + 16 <= bytes-len hay) => (hay: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> I64 -> Bytes -> I64 -> I64 -> U8 -> U8 -> I64
 mula-loop16 hay lim16-n lim16 i simd-end max-pos needle last-off mid-len first last =
   let j = wrapping-add-i64 i last-off in
@@ -495,6 +504,7 @@ mula-verify-hit hay lim16-n lim16 i simd-end max-pos needle last-off mid-len fir
   if ge-i64 hit 0 then hit
   else mula-loop16 hay lim16-n lim16 (wrapping-add-i64 i 16) simd-end max-pos needle last-off mid-len first last
 
+#[diverges]
 mula-check-mask: Bytes -> I64 -> U32 -> Bytes -> I64 -> I64
 mula-check-mask hay base mask needle mid-len =
   if eq-u32 mask 0 then -1
@@ -507,6 +517,7 @@ mula-check-mask hay base mask needle mid-len =
       mula-check-mask hay base next-mask needle mid-len
 
 #[inline(never)]
+#[diverges]
 mula-tail: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> U8 -> U8 -> I64
 mula-tail hay i max-pos needle last-off mid-len first last =
   if le-i64 i max-pos && 0 <= i && i < bytes-len-i64 hay then

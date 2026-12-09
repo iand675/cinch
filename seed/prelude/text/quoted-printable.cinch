@@ -107,7 +107,7 @@ good-byte kind byte =
 
 -- | Find the first byte outside one selected class within an explicit bound.
 -- Complete sixteen-byte windows use portable 128-bit SIMD; the exact final fringe is scalar.
-scan-end: (at <= limit, limit <= bytes-len input) => U8 -> (input: Bytes) -> (at: Nat) -> (limit: Nat) -> { at: Nat | at <= r && r <= limit }
+scan-end: (at <= limit, limit <= bytes-len input) => U8 -> (input: Bytes) -> (at: Nat) -> (limit: Nat) -> { r: Nat | at <= r && r <= limit }
 scan-end kind input at limit =
   let start = nat-to-i64 at in
   let bound = nat-to-i64 limit in
@@ -122,7 +122,7 @@ scan-end kind input at limit =
   else at
 
 -- | Find a maximal raw writer batch, including CR/LF only under text policy.
-raw-end: (at <= limit, limit <= bytes-len input) => QuotedPrintableMode -> (input: Bytes) -> (at: Nat) -> (limit: Nat) -> { at: Nat | at <= r && r <= limit }
+raw-end: (at <= limit, limit <= bytes-len input) => QuotedPrintableMode -> (input: Bytes) -> (at: Nat) -> (limit: Nat) -> { r: Nat | at <= r && r <= limit }
 raw-end mode input at limit = scan-end (if binary-mode mode then 1 else 0) input at limit
 
 -- | Snapshot one completed soft line; every write is within the private 78-byte allocation.
@@ -367,7 +367,7 @@ trim-right line count = if count > 0 then
   else count
 
 -- | Skip only horizontal transport padding after a soft marker.
-skip-horizontal: (at <= end, end <= 4096) => DecoderLine -> (at: Nat) -> (end: Nat) -> { at: Nat | at <= r && r <= end }
+skip-horizontal: (at <= end, end <= 4096) => DecoderLine -> (at: Nat) -> (end: Nat) -> { r: Nat | at <= r && r <= end }
 skip-horizontal line at end = if at < end then
   if whitespace (bytes-get line at) then skip-horizontal line (at + 1) end else at
   else at

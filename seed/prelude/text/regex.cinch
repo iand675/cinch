@@ -679,7 +679,7 @@ sat-mul a b = case decide (NonZero a) of
     if b == 0 then 0
     else if a >= size-cap then size-cap
     else if b >= size-cap then size-cap
-    else if b > nat-div size-cap (NonZero a w) then size-cap
+    else if b > nat-div size-cap a then size-cap
     else a * b
 
 prog-size: RegexAst -> Nat
@@ -804,7 +804,7 @@ encode-program instrs = encode-from 0 instrs
 -- bound comes back in the result, so each record's offsets are proven
 -- inside it. The opcode byte is `instr-op i` itself: every opcode is
 -- at most 8, so the `nat-rem` leaves it unchanged.
-encode-from: (pc: Nat) -> List Instr -> { pc: Bytes | 16 * pc <= bytes-len out }
+encode-from: (pc: Nat) -> List Instr -> { out: Bytes | 16 * pc <= bytes-len out }
 encode-from pc instrs = case instrs of
   Nil -> bytes-new (16 * pc)
   Cons i rest ->

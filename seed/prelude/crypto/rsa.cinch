@@ -222,13 +222,13 @@ nat-to-i64-clamped n = if n <= 9223372036854775807 then nat-to-i64 n else 0
 -- | Total remainder modulo m (returns 0 if m == 0).
 mod-nat: Nat -> Nat -> Nat
 mod-nat a m = case decide (NonZero m) of
-  Yes w -> nat-rem a (NonZero m w)
+  Yes w -> nat-rem a m
   No _ -> 0
 
 -- | Total quotient divided by m (returns 0 if m == 0).
 div-nat: Nat -> Nat -> Nat
 div-nat a m = case decide (NonZero m) of
-  Yes w -> nat-div a (NonZero m w)
+  Yes w -> nat-div a m
   No _ -> 0
 
 -- | Convert an unsigned big-endian byte string to a Nat (RFC 8017 OS2IP).
@@ -320,7 +320,7 @@ eea-loop m t newt r newr =
   else case decide (NonZero newr) of
     No _ -> None
     Yes nz ->
-      let q = int-div r (NonZero newr nz) in
+      let q = int-div r newr in
       let next-t = t - q * newt in
       let next-r = r - q * newr in
       eea-loop m newt next-t newr next-r

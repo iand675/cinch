@@ -120,7 +120,7 @@ bytes-slice b i j =
 -- UTF-8 encode the chars into a buffer whose first `pos` bytes are left
 -- for the caller. The buffer is made at the end of the list, so its
 -- size is exactly the encoded width and each encode lands inside it.
-chars-bytes-from: (pos: Nat) -> List Char -> { pos: Bytes | pos <= bytes-len out }
+chars-bytes-from: (pos: Nat) -> List Char -> { out: Bytes | pos <= bytes-len out }
 chars-bytes-from pos cs = case cs of
   Nil -> bytes-new pos
   Cons c rest ->

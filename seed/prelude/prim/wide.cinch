@@ -3105,6 +3105,7 @@ prim wide-xor-mask-dma-hw: I64 -> U64 -> U32 -> [MVar] U64
   }
 
 #[no-alloc]
+#[decreases(len - idx)]
 wide-xor-mask-tail-bytes: I64 -> U64 -> U64 -> U32 -> [MVar] Unit
 wide-xor-mask-tail-bytes addr idx len mask =
   if ge-u64 idx len then ()
@@ -3117,15 +3118,15 @@ wide-xor-mask-tail-bytes addr idx len mask =
     wide-xor-mask-tail-bytes addr (wrapping-add-u64 idx 1) len mask
 
 #[no-alloc]
+#[decreases(len - idx)]
 wide-xor-mask-vec16: I64 -> U64 -> U64 -> U128 -> U32 -> [MVar] Unit
 wide-xor-mask-vec16 addr idx len vmask mask =
-  let next = wrapping-add-u64 idx 16 in
-  if gt-u64 next len then wide-xor-mask-tail-bytes addr idx len mask
+  if gt-u64 (wrapping-add-u64 idx 16) len then wide-xor-mask-tail-bytes addr idx len mask
   else
     let p = wrapping-add-i64 addr (wrapping-u64-to-i64 idx) in
     let v = wide-raw-load-u128 p in
     let _ = wide-raw-store-u128 p (wide-xor-u128 v vmask) in
-    wide-xor-mask-vec16 addr next len vmask mask
+    wide-xor-mask-vec16 addr (wrapping-add-u64 idx 16) len vmask mask
 
 -- | XOR `[addr, addr + len)` in place with repeating little-endian 4-byte `mask`.
 -- Automatically dispatches across SME2 (512-bit), SVE, AVX-512F, AVX2, and 128-bit NEON/SSE2.
@@ -3194,6 +3195,7 @@ prim wide-find-byte-dma-hw: I64 -> U64 -> U8 -> [MVar] U64
   }
 
 #[no-alloc]
+#[decreases(len - idx)]
 wide-find-byte-tail: I64 -> U64 -> U64 -> U8 -> [MVar] U64
 wide-find-byte-tail addr idx len needle =
   if ge-u64 idx len then len
@@ -3203,15 +3205,15 @@ wide-find-byte-tail addr idx len needle =
     else wide-find-byte-tail addr (wrapping-add-u64 idx 1) len needle
 
 #[no-alloc]
+#[decreases(len - idx)]
 wide-find-byte-vec16: I64 -> U64 -> U64 -> U128 -> U8 -> [MVar] U64
 wide-find-byte-vec16 addr idx len vneedle needle =
-  let next = wrapping-add-u64 idx 16 in
-  if gt-u64 next len then wide-find-byte-tail addr idx len needle
+  if gt-u64 (wrapping-add-u64 idx 16) len then wide-find-byte-tail addr idx len needle
   else
     let v = wide-raw-load-u128 (wrapping-add-i64 addr (wrapping-u64-to-i64 idx)) in
     let m = simd-u8x16-movemask (simd-u8x16-cmpeq v vneedle) in
     if ne-u32 m 0 then wrapping-add-u64 idx (u32-to-u64 (trailing-zeros-u32 m))
-    else wide-find-byte-vec16 addr next len vneedle needle
+    else wide-find-byte-vec16 addr (wrapping-add-u64 idx 16) len vneedle needle
 
 -- | Find the first byte equal to `needle` in `[addr, addr + len)`, returning `len` if absent.
 -- Automatically dispatches across SME2 (512-bit), SVE, AVX-512BW, AVX2, and 128-bit NEON/SSE2.
@@ -3314,6 +3316,7 @@ cc-u128-shuf3 v =
   wide-or-u128 lo hi
 
 #[no-alloc]
+#[decreases(rem - off)]
 cc-xor-partial-word: I64 -> U64 -> U64 -> U32 -> [MVar] Unit
 cc-xor-partial-word ptr off rem word =
   if ge-u64 off rem then ()
@@ -3356,6 +3359,7 @@ cc-xor-row-partial ptr rem row =
           cc-xor-partial-word p3 0 r3 w3
 
 #[no-alloc]
+#[decreases(n)]
 cc-block-rounds: U32 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> I64 -> U64 -> [MVar] Unit
 cc-block-rounds n r0 r1 r2 r3 s0 s1 s2 s3 out-ptr rem =
   if eq-u32 n 0 then
@@ -3413,6 +3417,7 @@ cc-block-rounds n r0 r1 r2 r3 s0 s1 s2 s3 out-ptr rem =
     cc-block-rounds (wrapping-sub-u32 n 1) a3 b3u c3u d3u s0 s1 s2 s3 out-ptr rem
 
 #[no-alloc]
+#[decreases(rem)]
 cc-baseline-loop: U128 -> U128 -> U128 -> U32 -> U32 -> U32 -> U32 -> I64 -> U64 -> [MVar] Unit
 cc-baseline-loop s0 s1 s2 ctr n0 n1 n2 buf rem =
   if eq-u64 rem 0 then ()

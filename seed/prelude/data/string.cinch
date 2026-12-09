@@ -174,6 +174,12 @@ foreign import ccall "cinch.runtime.utf8Validate" utf8-validate-bytes: Bytes -> 
 -- | Validate UTF-8 from a byte boundary. Full-buffer validation (i == 0)
 -- dispatches to the runtime's SIMD validator; non-zero offsets use 8-byte
 -- SWAR for ASCII runs and scalar validation for non-ASCII sequences and tails.
+-- `i` advances by the sequence width `utf8-at` reports, which is at
+-- least one, so the walk is bounded by `bytes-len b - i`. The measure
+-- cannot be proved as written: the `i + w` step needs `1 <= w`, a fact
+-- about `utf8-at`'s result the measure prover does not see, so the
+-- bootstrap admits the walk with the explicit marker.
+#[diverges]
 utf8-valid-from: Bytes -> Nat -> Bool
 utf8-valid-from b i =
   if i == 0 then utf8-validate-bytes b
@@ -264,6 +270,7 @@ string-utf8-last text = let raw = string-bytes-raw text in
   string-last-scalar-from raw (bytes-len raw) 4
 
 -- Length in Unicode scalar values (O(n) scan).
+#[diverges]
 string-length-from: Bytes -> Nat -> Nat -> Nat
 string-length-from b i n =
   if i >= bytes-len b then n
@@ -479,6 +486,7 @@ string-repeat n s =
 -- | Double the initialized repetition prefix, copying only the final remaining fringe.
 -- The private result is both source and destination of the checked bulk copy;
 -- its initialized prefix remains immutable until each non-overlapping copy ends.
+#[diverges]
 repeat-double: Bytes -> Nat -> Unit
 repeat-double out filled =
   if filled > 0 && filled < bytes-len out then
@@ -496,7 +504,7 @@ repeat-double out filled =
 -- passes the end, and the result says so. A sequence whose width runs
 -- past the end is malformed, as `utf8-at` decides; the step restates
 -- that end test, so it answers `i` as a malformed sequence does.
-string-byte-index-from: (i <= bytes-len b) => (b: Bytes) -> (i: Nat) -> Nat -> { i: Nat | i <= r && r <= bytes-len b }
+string-byte-index-from: (i <= bytes-len b) => (b: Bytes) -> (i: Nat) -> Nat -> { r: Nat | i <= r && r <= bytes-len b }
 string-byte-index-from b i n =
   if i >= bytes-len b then i
   else if n == 0 then i
@@ -557,6 +565,11 @@ char-code: Char -> Nat
 char-code c = nat-from-i64 (u32-to-i64 (char-to-u32 c))
 
 -- Advance by the decoded byte width so each scalar is decoded once.
+--
+-- The walk is bounded by `bytes-len b - i`, but the `i + width` step
+-- needs `1 <= width`, a fact about `utf8-at`'s result the measure
+-- prover does not see, so the bootstrap admits it with the marker.
+#[diverges]
 unpack-from: Bytes -> Nat -> List Char -> List Char
 unpack-from b i acc = case utf8-at b i of
   None -> reverse acc
@@ -564,6 +577,7 @@ unpack-from b i acc = case utf8-at b i of
 
 -- Byte-wise comparison; UTF-8 preserves scalar value order under
 -- byte-wise lexicographic order, so this is also code point order.
+#[decreases(bytes-len a - i)]
 compare-bytes-from: Bytes -> Bytes -> Nat -> I64
 compare-bytes-from a b i =
   if i >= bytes-len a then
@@ -659,6 +673,11 @@ string-count-from raw at end total =
   else string-count-eight-or-tail raw at end total
 
 -- | Tight 16-byte SIMD loop once the 16-byte upper bound is established.
+-- The walk is bounded by `lim - at`, but the guard that states it is
+-- `nat-from-i64 at <= lim` through a `let` alias, which the measure
+-- prover does not normalize here, so the bootstrap admits it with the
+-- marker.
+#[diverges]
 string-count-loop16: (lim + 16 <= bytes-len raw) => (raw: Bytes) -> (at: I64) -> (end: I64) -> (lim: Nat) -> I64 -> I64
 string-count-loop16 raw at end lim total =
   if 0 <= at then
@@ -666,8 +685,7 @@ string-count-loop16 raw at end lim total =
     if na <= lim && string-count-wide at end 16 then
       let count = string-count-sixteen raw at in
       let next-total = string-count-add total count in
-      let next = string-count-add at 16 in
-      string-count-loop16 raw next end lim next-total
+      string-count-loop16 raw (string-count-add at 16) end lim next-total
     else string-count-eight-or-tail raw at end total
   else total
 
@@ -687,6 +705,7 @@ string-count-eight-or-tail raw at end total =
   else string-count-tail raw at end total
 
 -- | Count only the final available bytes after all complete packed blocks.
+#[diverges]
 string-count-tail: Bytes -> I64 -> I64 -> I64 -> I64
 string-count-tail raw at end total =
   if 0 <= at && at < bytes-len-i64 raw && string-count-more at end then

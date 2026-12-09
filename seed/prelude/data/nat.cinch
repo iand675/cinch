@@ -63,12 +63,12 @@ foreign import ccall "cinch.runtime.intToNat" nat-from-int: (0 <= x) => (x: Int)
 -- divisor's evidence, so the division inside is the total one.
 checked-div: Nat -> Nat -> Option Nat
 checked-div n d = case decide (NonZero d) of
-  Yes w -> Some (nat-div n (NonZero d w))
+  Yes w -> Some (nat-div n d)
   No _ -> None
 
 checked-rem: Nat -> Nat -> Option Nat
 checked-rem n d = case decide (NonZero d) of
-  Yes w -> Some (nat-rem n (NonZero d w))
+  Yes w -> Some (nat-rem n d)
   No _ -> None
 
 -- Subtraction where `b > a` is an ordinary input the caller handles:

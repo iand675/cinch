@@ -373,7 +373,7 @@ grow-push buf v = do
 -- zero arm spells 1 as `cap + 1`, the same number there, because the
 -- result's refinement is read from the expression and a bare literal
 -- cannot carry it.
-double-cap: (cap: Nat) -> { cap: Nat | cap < r }
+double-cap: (cap: Nat) -> { r: Nat | cap < r }
 double-cap cap = if cap == 0 then cap + 1 else cap * 2
 
 -- The written bytes as an exact buffer (the identity when the
@@ -849,7 +849,7 @@ put-length out bit n symbol bases extras = case (bases, extras) of
   _ -> bit
 
 -- | Reserve the final output once and append an optional zlib checksum.
-allocate-stream: (end: Nat) -> Option Nat -> { end: Bytes | end <= bytes-len out }
+allocate-stream: (end: Nat) -> Option Nat -> { out: Bytes | end <= bytes-len out }
 allocate-stream end trailer = case trailer of
   None -> bytes-new end
   Some checksum ->
@@ -868,7 +868,7 @@ allocate-stream end trailer = case trailer of
 -- header bytes at least), so no size is computed apart from the
 -- writes. A block is final exactly when what is left fits in one
 -- (at most 65535 bytes).
-write-blocks: (from <= bytes-len src) => (at: Nat) -> (src: Bytes) -> (from: Nat) -> Option Nat -> { at: Bytes | at + 5 <= bytes-len out }
+write-blocks: (from <= bytes-len src) => (at: Nat) -> (src: Bytes) -> (from: Nat) -> Option Nat -> { out: Bytes | at + 5 <= bytes-len out }
 write-blocks at src from adler =
   if from + 65535 < bytes-len src then
     let

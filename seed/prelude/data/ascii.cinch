@@ -26,7 +26,7 @@ type Ascii = { s: String | Ascii s }
 -- The total constructor (refinement types design: the total API).
 to-ascii: String -> Option Ascii
 to-ascii s = case decide (Ascii s) of
-  Yes w -> Some (Ascii s w)
+  Yes w -> Some s
   No _ -> None
 
 instance Semigroup_Ascii: Semigroup Ascii

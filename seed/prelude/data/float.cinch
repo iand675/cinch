@@ -209,61 +209,61 @@ type NonNegative a = { x: a | NonNegative x }
 -- | Check that an `F64` is not NaN.
 not-nan-f64: F64 -> Option (NotNaN F64)
 not-nan-f64 x = case decide (NotNaN x) of
-  Yes w -> Some (NotNaN x w)
+  Yes w -> Some x
   No _ -> None
 
 -- | Check that an `F64` is finite (neither NaN nor ±Infinity).
 finite-f64: F64 -> Option (Finite F64)
 finite-f64 x = case decide (Finite x) of
-  Yes w -> Some (Finite x w)
+  Yes w -> Some x
   No _ -> None
 
 -- | Check that an `F64` is non-zero (neither NaN nor ±0.0).
 non-zero-f64: F64 -> Option (NonZero F64)
 non-zero-f64 x = case decide (NonZero x) of
-  Yes w -> Some (NonZero x w)
+  Yes w -> Some x
   No _ -> None
 
 -- | Check that an `F64` is strictly positive (`x > 0.0`).
 positive-f64: F64 -> Option (Positive F64)
 positive-f64 x = case decide (Positive x) of
-  Yes w -> Some (Positive x w)
+  Yes w -> Some x
   No _ -> None
 
 -- | Check that an `F64` is non-negative (`x >= 0.0`).
 non-negative-f64: F64 -> Option (NonNegative F64)
 non-negative-f64 x = case decide (NonNegative x) of
-  Yes w -> Some (NonNegative x w)
+  Yes w -> Some x
   No _ -> None
 
 -- | Check that an `F32` is not NaN.
 not-nan-f32: F32 -> Option (NotNaN F32)
 not-nan-f32 x = case decide (NotNaN x) of
-  Yes w -> Some (NotNaN x w)
+  Yes w -> Some x
   No _ -> None
 
 -- | Check that an `F32` is finite (neither NaN nor ±Infinity).
 finite-f32: F32 -> Option (Finite F32)
 finite-f32 x = case decide (Finite x) of
-  Yes w -> Some (Finite x w)
+  Yes w -> Some x
   No _ -> None
 
 -- | Check that an `F32` is non-zero (neither NaN nor ±0.0).
 non-zero-f32: F32 -> Option (NonZero F32)
 non-zero-f32 x = case decide (NonZero x) of
-  Yes w -> Some (NonZero x w)
+  Yes w -> Some x
   No _ -> None
 
 -- | Check that an `F32` is strictly positive (`x > 0.0`).
 positive-f32: F32 -> Option (Positive F32)
 positive-f32 x = case decide (Positive x) of
-  Yes w -> Some (Positive x w)
+  Yes w -> Some x
   No _ -> None
 
 -- | Check that an `F32` is non-negative (`x >= 0.0`).
 non-negative-f32: F32 -> Option (NonNegative F32)
 non-negative-f32 x = case decide (NonNegative x) of
-  Yes w -> Some (NonNegative x w)
+  Yes w -> Some x
   No _ -> None
 
 -- copysign-f64, floor-f64, ceil-f64, trunc-f64, round-f64, round-to-even-f64 are re-exported from Data.Machine.

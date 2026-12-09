@@ -377,12 +377,12 @@ bulk-special input at first extra = if at <= bytes-len input then
   else 0
 
 -- | Seek an exact byte, skipping eight-byte intervals proven to contain no match.
-seek-byte: Bytes -> (at: Nat) -> InRange 0 255 Nat -> { at: Nat | at <= out }
+seek-byte: Bytes -> (at: Nat) -> InRange 0 255 Nat -> { out: Nat | at <= out }
 seek-byte input at wanted =
   if bytes-len input < 128 then seek-byte-small input at wanted else seek-byte-large input at wanted
 
 -- | Preserve the original short-buffer loop without allocating or entering bulk traversal setup.
-seek-byte-small: Bytes -> (at: Nat) -> InRange 0 255 Nat -> { at: Nat | at <= out }
+seek-byte-small: Bytes -> (at: Nat) -> InRange 0 255 Nat -> { out: Nat | at <= out }
 seek-byte-small input at wanted =
   if at + 8 <= bytes-len input && eq-u8 (contains-byte8 (bytes-read-le64 input (nat-to-i64 at)) (wrapping-i64-to-u8 (nat-to-i64 wanted))) 0 then seek-byte-small input (at + 8) wanted
   else if at < bytes-len input then if bytes-get input at == wanted then at else seek-byte-small input (at + 1) wanted
@@ -390,7 +390,7 @@ seek-byte-small input at wanted =
 
 
 -- | Traverse large buffers using retained owners and machine-counter SIMD spans.
-seek-byte-large: Bytes -> (at: Nat) -> InRange 0 255 Nat -> { at: Nat | at <= out }
+seek-byte-large: Bytes -> (at: Nat) -> InRange 0 255 Nat -> { out: Nat | at <= out }
 seek-byte-large input at wanted =
   if at + 8 <= bytes-len input && eq-u8 (contains-byte8 (bytes-read-le64 input (nat-to-i64 at)) (wrapping-i64-to-u8 (nat-to-i64 wanted))) 0 then
     let next = at + 8 in
@@ -400,7 +400,7 @@ seek-byte-large input at wanted =
   else seek-byte-fringe input at wanted
 
 -- | Inspect only the first potentially matching block or final short tail after a bulk traversal.
-seek-byte-fringe: Bytes -> (at: Nat) -> InRange 0 255 Nat -> { at: Nat | at <= out }
+seek-byte-fringe: Bytes -> (at: Nat) -> InRange 0 255 Nat -> { out: Nat | at <= out }
 seek-byte-fringe input at wanted =
   if at < bytes-len input then if bytes-get input at == wanted then at else seek-byte-fringe input (at + 1) wanted
   else at

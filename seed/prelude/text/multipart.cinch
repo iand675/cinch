@@ -283,7 +283,7 @@ multipart-form-content-type boundary = join (Cons (string-to-bytes "multipart/fo
   (if has-special boundary 0 then Cons (string-to-bytes "\"") (Cons boundary (Cons (string-to-bytes "\"") Nil)) else Cons boundary Nil))
 
 -- | Find the next escaping byte through complete portable 128-bit SIMD windows and scalar fringes.
-escape-end: (at <= bytes-len input) => (input: Bytes) -> (at: Nat) -> { at: Nat | at <= r && r <= bytes-len input }
+escape-end: (at <= bytes-len input) => (input: Bytes) -> (at: Nat) -> { r: Nat | at <= r && r <= bytes-len input }
 escape-end input at =
   let found = escape-end-at input (nat-to-i64 at) in
   if 0 <= found then
@@ -375,7 +375,7 @@ find-byte-tail input i needle =
   else bytes-len-i64 input
 
 -- | Scan complete proved windows and then the exact scalar fringe.
-find-byte: (at <= bytes-len input) => (input: Bytes) -> (at: Nat) -> U8 -> { at: Nat | at <= r && r <= bytes-len input }
+find-byte: (at <= bytes-len input) => (input: Bytes) -> (at: Nat) -> U8 -> { r: Nat | at <= r && r <= bytes-len input }
 find-byte input at needle =
   let found = find-byte-at input (nat-to-i64 at) needle in
   if 0 <= found then

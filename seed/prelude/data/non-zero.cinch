@@ -35,12 +35,12 @@ export non-zero, non-zero-nat
 -- The total constructors (refinement types design: the total API).
 non-zero: Int -> Option (NonZero Int)
 non-zero n = case decide (NonZero n) of
-  Yes w -> Some (NonZero n w)
+  Yes w -> Some n
   No _ -> None
 
 non-zero-nat: Nat -> Option (NonZero Nat)
 non-zero-nat n = case decide (NonZero n) of
-  Yes w -> Some (NonZero n w)
+  Yes w -> Some n
   No _ -> None
 
 -- The multiplicative semigroup on non-zero integers: preserved

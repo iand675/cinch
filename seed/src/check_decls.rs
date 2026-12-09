@@ -12555,9 +12555,16 @@ impl Checker {
             cur = self.uni.zonk(&inner);
         }
         if let Ty::Param(p) = &cur {
+            // The return type's parameter may be rigidified (`b#479`)
+            // while the constraint keeps the source spelling (`b`); compare
+            // the names with the rigidity suffix removed.
+            let base = |n: &str| n.split('#').next().unwrap_or(n).to_string();
             let has_nonempty = scheme.ctx.iter().any(|(_, c)| {
                 let short = c.class.rsplit('.').next().unwrap_or(c.class.as_str());
-                short == "Nonempty" && c.args.first().is_some_and(|a| *a == Ty::Param(*p))
+                short == "Nonempty"
+                    && c.args.first().is_some_and(|a| {
+                        matches!(a, Ty::Param(q) if base(q) == base(p))
+                    })
             });
             if !has_nonempty {
                 return Err(Error::at(
@@ -12624,12 +12631,58 @@ impl Checker {
                     Some(acc)
                 }
                 ast::Term::App(f, args, _) => {
+                    // The value-preserving conversions are the identity on
+                    // their operand for a measure: `nat-from-i64 x` is `x`
+                    // under its own guard, and the measure proof supplies
+                    // that guard.
                     if let ast::Term::Var(p) = f.as_ref() {
+                        // The baked length measures are the numeric terms a
+                        // loop over a container states its bound with
+                        // (`#[decreases(bytes-len b - i)]`).
+                        if p.quals.is_empty()
+                            && args.len() == 1
+                            && matches!(
+                                p.name.text.as_str(),
+                                "bytes-len" | "length" | "string-length" | "bytes-length"
+                            )
+                        {
+                            return Some(ITerm::App(
+                                Box::new(ITerm::Fn("<builtin>.length".into())),
+                                vec![term_to_iterm(&args[0])?],
+                            ));
+                        }
+                        if p.quals.is_empty()
+                            && args.len() == 1
+                            && matches!(
+                                p.name.text.as_str(),
+                                "nat-from-i64" | "nat-to-i64" | "nat-from-int" | "nat-to-int"
+                                    | "int-to-i64" | "i64-to-int" | "u32-to-nat" | "nat-to-u32"
+                            )
+                        {
+                            return term_to_iterm(&args[0]);
+                        }
                         if p.quals.is_empty() && args.len() == 2 {
-                            let bin = match p.name.text.as_str() {
+                            // The machine step a bounded loop uses
+                            // (`wrapping-add-u64 idx 1`, `wrapping-add-i64 i
+                            // 16`) is arithmetic on the index: a
+                            // `#[decreases(len - idx)]` measure reads it as
+                            // `idx + k`. Wrapping is exact for a loop that
+                            // stays inside the range, which the loop guard
+                            // proves, so the measure relation holds.
+                            let name = p.name.text.as_str();
+                            let bin = match name {
                                 "+" | "nat-add" | "add" => Some(crate::types::IdxOp::Add),
                                 "-" | "nat-sub" | "sub" => Some(crate::types::IdxOp::Sub),
                                 "*" | "nat-mul" | "mul" => Some(crate::types::IdxOp::Mul),
+                                _ if name.starts_with("wrapping-add-") => Some(crate::types::IdxOp::Add),
+                                _ if name.starts_with("wrapping-sub-") => Some(crate::types::IdxOp::Sub),
+                                _ if name.starts_with("wrapping-mul-") => Some(crate::types::IdxOp::Mul),
+                                // The stdlib's exact-index step names are
+                                // the same arithmetic on a checked
+                                // carrier (`string-count-add at 16`,
+                                // `nat-add n 1`).
+                                _ if name.ends_with("-add") || name == "add" => Some(crate::types::IdxOp::Add),
+                                _ if name.ends_with("-sub") || name == "sub" => Some(crate::types::IdxOp::Sub),
                                 _ => None,
                             };
                             if let Some(op) = bin {
@@ -12651,12 +12704,22 @@ impl Checker {
             match t {
                 ast::Term::Infix(terms, ops, _) if terms.len() == 2 && ops.len() == 1 => {
                     let op = ops[0].text.as_str();
+                    // A conjunction's convertible conjuncts are all
+                    // hypotheses; an unconvertible one (`ascii-block b i`, a
+                    // call the arithmetic world does not model) contributes
+                    // nothing rather than discarding the bound beside it
+                    // (`i + 8 <= bytes-len b && ascii-block b i`).
                     if op == "&&" {
-                        return Some(PTerm::And(
-                            Box::new(term_to_pterm(&terms[0])?),
-                            Box::new(term_to_pterm(&terms[1])?),
-                        ));
+                        let l = term_to_pterm(&terms[0]);
+                        let r = term_to_pterm(&terms[1]);
+                        return match (l, r) {
+                            (Some(a), Some(b)) => Some(PTerm::And(Box::new(a), Box::new(b))),
+                            (Some(a), None) | (None, Some(a)) => Some(a),
+                            (None, None) => None,
+                        };
                     }
+                    // A disjunction needs both sides: neither alternative
+                    // alone is a fact.
                     if op == "||" {
                         return Some(PTerm::Or(
                             Box::new(term_to_pterm(&terms[0])?),
@@ -12683,6 +12746,45 @@ impl Checker {
                         if args.len() == 2 {
                             let l = term_to_iterm(&args[0])?;
                             let r = term_to_iterm(&args[1])?;
+                            // The machine comparison primitives are the
+                            // spellings a loop guard uses
+                            // (`ge-u64 idx len`, `lt-i64 i lim`), so the
+                            // guard's negation is the bound the measure
+                            // proof needs.
+                            // `nat-from-i64 x <= n` states `x <= n` for the
+                            // machine value too: the conversion is total
+                            // under its own guard and preserves the value,
+                            // so a measure over the machine variable reads
+                            // the same bound.
+                            let (l, r) = match (&args[0], &args[1]) {
+                                (ast::Term::App(g, ga, _), _)
+                                    if matches!(&**g, ast::Term::Var(v) if v.quals.is_empty()
+                                        && matches!(v.name.text.as_str(), "nat-from-i64" | "nat-to-i64"))
+                                        && ga.len() == 1 =>
+                                {
+                                    (term_to_iterm(&ga[0]).unwrap_or(l.clone()), r.clone())
+                                }
+                                (_, ast::Term::App(g, ga, _))
+                                    if matches!(&**g, ast::Term::Var(v) if v.quals.is_empty()
+                                        && matches!(v.name.text.as_str(), "nat-from-i64" | "nat-to-i64"))
+                                        && ga.len() == 1 =>
+                                {
+                                    (l.clone(), term_to_iterm(&ga[0]).unwrap_or(r.clone()))
+                                }
+                                _ => (l.clone(), r.clone()),
+                            };
+                            let machine = |name: &str| -> Option<IdxCmp> {
+                                let rest = name
+                                    .strip_prefix("lt-")
+                                    .map(|_| IdxCmp::Lt)
+                                    .or_else(|| name.strip_prefix("le-").map(|_| IdxCmp::Le))
+                                    .or_else(|| name.strip_prefix("gt-").map(|_| IdxCmp::Gt))
+                                    .or_else(|| name.strip_prefix("ge-").map(|_| IdxCmp::Ge))
+                                    .or_else(|| name.strip_prefix("eq-").map(|_| IdxCmp::Eq))
+                                    .or_else(|| name.strip_prefix("ne-").map(|_| IdxCmp::Ne))?;
+                                let _ = rest;
+                                Some(rest)
+                            };
                             return match p.name.text.as_str() {
                                 "==" | "eq" => Some(PTerm::Eq(Box::new(l), Box::new(r))),
                                 "/=" | "!=" => Some(PTerm::Not(Box::new(PTerm::Eq(Box::new(l), Box::new(r))))),
@@ -12690,7 +12792,11 @@ impl Checker {
                                 "<=" => Some(PTerm::Cmp(IdxCmp::Le, Box::new(l), Box::new(r))),
                                 ">" => Some(PTerm::Cmp(IdxCmp::Gt, Box::new(l), Box::new(r))),
                                 ">=" => Some(PTerm::Cmp(IdxCmp::Ge, Box::new(l), Box::new(r))),
-                                _ => None,
+                                other => machine(other).map(|cmp| match cmp {
+                                    IdxCmp::Eq => PTerm::Eq(Box::new(l.clone()), Box::new(r.clone())),
+                                    IdxCmp::Ne => PTerm::Not(Box::new(PTerm::Eq(Box::new(l.clone()), Box::new(r.clone())))),
+                                    cmp => PTerm::Cmp(cmp, Box::new(l.clone()), Box::new(r.clone())),
+                                }),
                             };
                         }
                     }
@@ -12838,6 +12944,9 @@ impl Checker {
         struct DecEnv {
             measure_struct_vars: Vec<Option<String>>,
             measure_iterms: Vec<Option<ITerm>>,
+            /// `let`-bound arithmetic aliases, innermost last: the step a
+            /// bounded loop passes to its recursive call.
+            local_eqs: Vec<(String, ITerm)>,
             hyps: Vec<PTerm>,
             subterms: HashMap<String, String>,
             sorts: crate::types::Sorts,
@@ -13052,6 +13161,7 @@ impl Checker {
                                 rhs_vp = Some(fresh);
                             }
                             if let Some(it) = rhs_it {
+                                env.local_eqs.push((vn.text.clone(), it.clone()));
                                 env.hyps.push(PTerm::Eq(
                                     Box::new(ITerm::Var(vn.text.clone().into())),
                                     Box::new(it),
@@ -13227,7 +13337,25 @@ impl Checker {
                     for (idx, pname_opt) in callee_param_names.iter().enumerate() {
                         if let Some(pname) = pname_opt {
                             arg_by_param.insert(pname.clone(), call_args[idx]);
-                            if let Some(arg_it) = term_to_iterm(call_args[idx]) {
+                            if let Some(mut arg_it) = term_to_iterm(call_args[idx]) {
+                                // A recursive argument may be a `let` alias
+                                // for an arithmetic step (`let next =
+                                // wrapping-add-u64 idx 16 in ... f next`).
+                                // The environment records those equations, so
+                                // resolve the alias: the measure proof needs
+                                // the step itself, not an opaque name.
+                                for _ in 0..8 {
+                                    let mut names = Vec::new();
+                                    arg_it.free_vars(&mut names);
+                                    let mut replaced = false;
+                                    for (name, rhs) in &env.local_eqs {
+                                        if names.iter().any(|n| n == name) {
+                                            arg_it = arg_it.subst(name, rhs);
+                                            replaced = true;
+                                        }
+                                    }
+                                    if !replaced { break; }
+                                }
                                 subst_map.insert(pname.clone(), arg_it);
                             }
                         }
@@ -13268,7 +13396,22 @@ impl Checker {
                             last_reason = format!("recursive argument for measure `{m_callee}` at `{callee_name}` call is not a decidable arithmetic expression");
                             break;
                         }
-                        let m_next = subst_iterm_map(m_callee, &subst_map);
+                        let mut m_next = subst_iterm_map(m_callee, &subst_map);
+                        // The step may name a `let` alias of the argument
+                        // (`let next = idx + 16 in f next`); resolve those
+                        // through the equations the walk recorded.
+                        for _ in 0..8 {
+                            let mut names = Vec::new();
+                            m_next.free_vars(&mut names);
+                            let mut replaced = false;
+                            for (name, rhs) in &env.local_eqs {
+                                if names.iter().any(|n| n == name) {
+                                    m_next = m_next.subst(name, rhs);
+                                    replaced = true;
+                                }
+                            }
+                            if !replaced { break; }
+                        }
                         // Check non-negativity of BOTH current and next measure (well-founded >= 0).
                         let nonneg_cur = PTerm::Cmp(IdxCmp::Ge, Box::new(m_cur.clone()), Box::new(ITerm::Num("0".into())));
                         let nonneg_next = PTerm::Cmp(IdxCmp::Ge, Box::new(m_next.clone()), Box::new(ITerm::Num("0".into())));
@@ -13315,7 +13458,52 @@ impl Checker {
                         checker, module, self_name, group, param_names,
                         measures, cond, env, shadow_seq, dec_span,
                     )?;
-                    let cond_p = term_to_pterm(cond);
+                    // `A && B` desugars to nested `if`s in one of two
+                    // shapes, and either way the then-branch's hypotheses
+                    // are both `A` and `B`:
+                    //   if (if A then B else E) then X else E
+                    //   if A then (if B then X else E) else E
+                    // Without this the guard contributes nothing and a
+                    // measure bound it states cannot be proved.
+                    fn conjuncts<'a>(t: &'a ast::Term, out: &mut Vec<&'a ast::Term>) {
+                        if let ast::Term::If { cond, then, els, .. } = t {
+                            // Shape 1: the condition is itself an `if`.
+                            if let ast::Term::If { cond: c, then: b, els: e, .. } = cond.as_ref() {
+                                if e.span() == els.span() {
+                                    out.push(c.as_ref());
+                                    out.push(b.as_ref());
+                                    return;
+                                }
+                            }
+                            // Shape 2: the then-branch is itself an `if`
+                            // whose else is the outer else.
+                            if let ast::Term::If { cond: c, then: x, els: e, .. } = then.as_ref() {
+                                if e.span() == els.span() {
+                                    out.push(cond.as_ref());
+                                    out.push(c.as_ref());
+                                    let _ = x;
+                                    return;
+                                }
+                            }
+                        }
+                        out.push(t);
+                    }
+                    let mut parts: Vec<&ast::Term> = Vec::new();
+                    conjuncts(cond, &mut parts);
+                    let mut cond_p = if parts.len() > 1 {
+                        let mut acc: Option<PTerm> = None;
+                        for part in &parts {
+                            if let Some(p) = term_to_pterm(part) {
+                                acc = Some(match acc {
+                                    Some(a) => PTerm::And(Box::new(a), Box::new(p)),
+                                    None => p,
+                                });
+                            }
+                        }
+                        acc
+                    } else {
+                        term_to_pterm(cond)
+                    };
                     let mut then_env = env.clone();
                     if let Some(ref cp) = cond_p {
                         push_pterm_hyps(cp, &mut then_env.hyps);
@@ -13857,6 +14045,7 @@ impl Checker {
             let mut env = DecEnv {
                 measure_struct_vars: init_measure_struct_vars.clone(),
                 measure_iterms: init_measure_iterms.clone(),
+                local_eqs: Vec::new(),
                 hyps: Vec::new(),
                 subterms: HashMap::new(),
                 sorts: crate::types::Sorts::default(),
@@ -22381,7 +22570,21 @@ fn parse_decreases_args(a: &crate::ast::Attribute) -> Result<Vec<ast::Term>> {
     if !cur.is_empty() || parts.is_empty() {
         parts.push(cur);
     }
-    let fix = crate::parser::FixityTable::default();
+    // A measure is an arithmetic expression over the parameters
+    // (`n - k`, `len - idx`), so it parses with the arithmetic
+    // operators' standard fixities. The table here is the attribute's
+    // own, not the file's: an attribute's text is read before the
+    // enclosing module's fixities exist.
+    let mut fix = crate::parser::FixityTable::default();
+    for (op, assoc, prec) in [
+        ("+", crate::ast::Assoc::Left, 6u8),
+        ("-", crate::ast::Assoc::Left, 6),
+        ("*", crate::ast::Assoc::Left, 7),
+        ("/", crate::ast::Assoc::Left, 7),
+        ("%", crate::ast::Assoc::Left, 7),
+    ] {
+        let _ = fix.insert(op, assoc, prec);
+    }
     let mut terms = Vec::with_capacity(parts.len());
     for slice in parts {
         if slice.is_empty() {
@@ -31000,7 +31203,10 @@ fn target_view(m: &ast::Module, profile: &crate::core::TargetProfile) -> Result<
     for d in &m.decls {
         match d {
             ast::Decl::Import(_) => decls.push(d.clone()),
-            ast::Decl::Attributed { .. } => {
+            // Only an attributed IMPORT is decided here; every other
+            // attributed declaration is pruned in the second pass, where
+            // it is pushed exactly once.
+            ast::Decl::Attributed { inner, .. } if matches!(inner.as_ref(), ast::Decl::Import(_)) => {
                 if let Some(kept) = prune_decl_recording(d, profile, &mut dropped)? {
                     decls.push(kept);
                 }

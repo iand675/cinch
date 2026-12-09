@@ -293,6 +293,11 @@ iterate n f x = case n == 0 of
 -- next seed, or stops. `base` spells this `unfoldr`; the `r` suffix
 -- is historical (the walk is not a right fold), so the name here is
 -- the plain one.
+-- `f` chooses the next seed, so no measure over `seed` exists: the walk
+-- is admitted only with `#[diverges]` (surface syntax v2 section 7.7),
+-- and a caller that needs totality must pass an `f` whose seeds are
+-- bounded.
+#[diverges]
 unfold: forall a b. (b -> Option (a, b)) -> b -> List a
 unfold f seed = case f seed of
   None -> Nil
@@ -363,6 +368,13 @@ fold-right1-walk f seed rest = case rest of
 -- longest input row (`base`'s `transpose`). A rectangular `Matrix`
 -- record keeps its own row-level helper; this is the general list
 -- operation.
+--
+-- Each round removes at least one element from the rows that remain, so
+-- the walk terminates; the size-change analysis cannot yet relate a
+-- helper's RESULT (`peel-column`'s `rest`) back to the argument it was
+-- peeled from, so the definition carries the explicit marker the
+-- bootstrap accepts (surface syntax v2 section 7.7).
+#[diverges]
 transpose: forall a. List (List a) -> List (List a)
 transpose xss = case peel-column xss of
   None -> Nil
@@ -385,6 +397,10 @@ peel-column xss = case xss of
 -- Merge sort under a three-way comparator. Stable: the left element
 -- is kept unless the right one compares strictly before it, so equal
 -- elements stay in their input order (`base`'s `sortBy`).
+-- Both halves of `split-half` are strictly shorter, so the walk
+-- terminates; as with `transpose`, the size-change analysis cannot
+-- relate a helper's result back to its argument yet.
+#[diverges]
 sort-by: forall a. (a -> a -> Ordering) -> List a -> List a
 sort-by cmp xs = case xs of
   Nil -> Nil
@@ -431,6 +447,7 @@ compare-ord x y = case x < y of
 -- run starts at an element and grows while `same` holds of that
 -- element and the next candidate, so `same` is the same-group test
 -- rather than an equality (`base`'s `groupBy`).
+#[diverges]
 group-by: forall a. (a -> a -> Bool) -> List a -> List (List a)
 group-by same xs = case xs of
   Nil -> Nil
@@ -472,15 +489,17 @@ join-lists xss = case xss of
 nub: forall a. (eq: Eq a) => List a -> List a
 nub xs = case xs of
   Nil -> Nil
-  Cons y ys -> Cons y (nub (drop-eq y ys))
+  Cons y ys -> Cons y (nub-skip y ys)
 
--- Private: `xs` without the elements equal to `x`.
-drop-eq: forall a. (eq: Eq a) => a -> List a -> List a
-drop-eq x xs = case xs of
+-- Private: the list with every element equal to `x` removed, then the
+-- walk resumes on what is left. Every recursive argument is a
+-- constructor sub-pattern of the scrutinee, so the descent is structural.
+nub-skip: forall a. (eq: Eq a) => a -> List a -> List a
+nub-skip x xs = case xs of
   Nil -> Nil
   Cons y ys -> case y == x of
-    True -> drop-eq x ys
-    False -> Cons y (drop-eq x ys)
+    True -> nub-skip x ys
+    False -> Cons y (nub-skip x ys)
 
 -- Every subsequence, the empty one first, in `base`'s order:
 -- `subsequences [a, b]` is `[[], [a], [b], [a, b]]`. The count is

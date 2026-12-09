@@ -329,6 +329,7 @@ bb-prepend-bytes bb src =
       let _ = copy-slice-i64 buf src new-start 0 n in
       MkBytesBuilder buf new-start end cap
 
+#[diverges]
 repeat-fill-small: Bytes -> I64 -> U8 -> I64 -> Unit
 repeat-fill-small buf pos b rem =
   if le-i64 rem 0 then ()
@@ -336,6 +337,7 @@ repeat-fill-small buf pos b rem =
     let _ = set-byte-safe buf pos b in
     repeat-fill-small buf (wrapping-add-i64 pos 1) b (wrapping-sub-i64 rem 1)
 
+#[diverges]
 repeat-double: Bytes -> I64 -> I64 -> I64 -> Unit
 repeat-double buf base filled total =
   if ge-i64 filled total then ()
@@ -465,6 +467,7 @@ write-u32-tail-end buf end-pos r =
     store-le32-safe buf (wrapping-sub-i64 end-pos 4) (pack-four-digits-le32 r)
 
 -- | Inner 4-digit SWAR loop with pre-hoisted `lim4 = bytes-len buf - 4`.
+#[diverges]
 write-u64-dec-loop: (lim4 + 4 <= bytes-len buf) => (buf: Bytes) -> (lim4: Nat) -> I64 -> U64 -> Unit
 write-u64-dec-loop buf lim4 end-pos v =
   if ge-u64 v 10000 then
@@ -491,6 +494,7 @@ write-u64-dec-end buf end-pos v =
     write-u32-tail-end buf end-pos (wrapping-u64-to-u32 v)
 
 -- | Inner padded 4-digit loop with pre-hoisted `lim4 = bytes-len buf - 4`.
+#[diverges]
 write-u64-dec-padded-loop: (lim4 + 4 <= bytes-len buf) => (buf: Bytes) -> (lim4: Nat) -> I64 -> I64 -> U64 -> Unit
 write-u64-dec-padded-loop buf lim4 end-pos count v =
   if ge-i64 count 4 then
@@ -506,6 +510,7 @@ write-u64-dec-padded-loop buf lim4 end-pos count v =
     write-u64-dec-padded-tail buf end-pos count v
 
 -- | Write the remaining 0..3 padded digits one byte at a time.
+#[diverges]
 write-u64-dec-padded-tail: Bytes -> I64 -> I64 -> U64 -> Unit
 write-u64-dec-padded-tail buf end-pos count v =
   if le-i64 count 0 then ()
@@ -592,6 +597,7 @@ u64-hex-len v =
   let lz = u32-to-i64 (leading-zeros-u64 (bit-or-u64 v 1)) in
   wrapping-shr-i64 (wrapping-sub-i64 67 lz) 2
 
+#[diverges]
 write-u64-hex-back: Bytes -> I64 -> U64 -> Unit
 write-u64-hex-back buf pos v =
   let q = wrapping-shr-u64 v 4 in
@@ -755,6 +761,7 @@ bb-sink-push-bytes: forall (r: Region). BytesSink r %1 -> Bytes -> [IO r] BytesS
 bb-sink-push-bytes sink src =
   bb-sink-push-bytes-slice sink src 0 (bytes-len-i64 src)
 
+#[diverges]
 bb-sink-push-repeat: forall (r: Region). BytesSink r %1 -> U8 -> I64 -> [IO r] BytesSink r
 bb-sink-push-repeat sink b count =
   if le-i64 count 0 then sink

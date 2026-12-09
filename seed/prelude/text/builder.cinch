@@ -136,7 +136,7 @@ builder-size-from count b = case b of
 -- the document out in APPEND order. The result refinement is the room
 -- still owed to the newer pieces, so every copy is in range by
 -- construction. Private: callers go through `builder-bytes`.
-builder-fill: (extra: Nat) -> Builder -> { extra: Bytes | extra <= bytes-len out }
+builder-fill: (extra: Nat) -> Builder -> { out: Bytes | extra <= bytes-len out }
 builder-fill extra b = case b of
   BEnd -> bytes-new extra
   BString s rest ->

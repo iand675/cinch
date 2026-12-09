@@ -91,7 +91,7 @@ gcd-int a b = gcd-step (int-mag a) (int-mag b)
 gcd-step: Int -> Int -> Int
 gcd-step a b = case decide (NonZero b) of
   No _ -> a
-  Yes w -> gcd-step b (int-rem a (NonZero b w))
+  Yes w -> gcd-step b (int-rem a b)
 
 -- The normalising core: assumes `d` is non-zero and returns the
 -- unique representative (`gcd` 1, sign on the numerator, positive

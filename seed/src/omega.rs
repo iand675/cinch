@@ -1782,6 +1782,23 @@ mod tests {
     }
 
     #[test]
+    fn probe_length_minus_step_is_linear() {
+        // `i + 8 <= length b` |- `length b - (i + 8) >= 0`
+        let s = Sorts {
+            vars: vec![("i".into(), IntSort::Nat)],
+            fns: vec![("<builtin>.length".into(), 1, IntSort::Nat)],
+            values: Vec::new(),
+        };
+        let len_b = ITerm::App(Box::new(ITerm::Fn("<builtin>.length".into())), vec![var("b")]);
+        let step = add(var("i"), num(8));
+        let hyp = vec![cmp(IdxCmp::Le, step.clone(), len_b.clone())];
+        let goal = cmp(IdxCmp::Ge, sub(len_b.clone(), step), num(0));
+        let got = omega_entails(&hyp, &goal, &s);
+        println!("probe result: {}", got.is_some());
+        assert!(got.is_some(), "linear arithmetic must close the measure obligation");
+    }
+
+    #[test]
     fn gcd_cuts_prove_parity_and_tightening() {
         let s = int_sorts(&["x", "y"]);
         // 2*x == 1 -> False

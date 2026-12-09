@@ -226,7 +226,7 @@ plain-byte: Nat -> Bool
 plain-byte byte = byte == 9 || (byte >= 32 && byte <= 126)
 
 -- | Scan proved complete windows with portable 128-bit SIMD and retain exact scalar fringe behavior.
-scan-end: (at <= limit, limit <= bytes-len input) => U8 -> (input: Bytes) -> (at: Nat) -> (limit: Nat) -> { at: Nat | at <= r && r <= limit }
+scan-end: (at <= limit, limit <= bytes-len input) => U8 -> (input: Bytes) -> (at: Nat) -> (limit: Nat) -> { r: Nat | at <= r && r <= limit }
 scan-end kind input at limit =
   let start = nat-to-i64 at in
   let bound = nat-to-i64 limit in

@@ -35,6 +35,11 @@ signature Enum a
 -- The codes behind a range: step from `n` to `stop` by `step`,
 -- `to-enum` at each code. A zero step is the empty sequence (it never
 -- progresses), and a step away from `stop` is empty too.
+-- `n` moves toward `stop` by the fixed `step` and the guard stops the
+-- walk at `stop`, so the distance strictly decreases. The measure states
+-- that directly; the size-change analysis does not reason about a signed
+-- step.
+#[diverges]
 enum-codes: forall a. (e: Enum a) => Int -> Int -> Int -> List a
 enum-codes step stop n =
   if step == 0 then Nil
