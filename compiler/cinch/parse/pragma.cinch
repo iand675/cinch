@@ -12,12 +12,12 @@ import data/nat
 import data/option (Option, None, Some)
 import data/string
 import algebra/semigroup
-import cinch/parse/type (PBad, POk, Ps, bytes-to-string, is-deriving-arg-start, is-punct-t, join-dots)
+import cinch/parse/type (is-colon-t, is-qual-slash-t, PBad, POk, Ps, bytes-to-string, is-deriving-arg-start, is-punct-t, join-dots)
 import cinch/parse/type (parse-bounds, parse-enclosed-param, parse-params, parse-path, parse-type)
 import cinch/parse/type (parse-type-atom, parse-type-infix, sp-of, starts-type-atom)
 import cinch/parse/token (Fix, LocalSyntax, drop-toks, field-attribute-tail, is-word-t, list-start-span, name-seen, run-span)
 import cinch/parse/token (slice-src, str-nat, take-bal)
-import cinch/parse/pattern (expect-punct-t, expect-word-t, join-strings-with, let-patterns, local-spine, parse-pats)
+import cinch/parse/pattern (expect-colon-t, expect-punct-t, expect-word-t, join-strings-with, let-patterns, local-spine, parse-pats)
 import cinch/parse/pattern (parse-value-name, strict-locals)
 import cinch/parse/expr (MachineDraft, MkMachineDraft, at-boundary, dedup-strs, empty-machine-draft, encode-fair-lists)
 import cinch/parse/expr (finish-machine, parse-atom, parse-bindings, parse-ctor-name, parse-expr, parse-field)
@@ -33,7 +33,7 @@ export parse-type-or-family, parse-upgrade, parse-when-atoms, split-specialize-c
 parse-static: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 parse-static sp toks src fix = case toks of
   name-tok : colon-tok : rest -> case (lt-token name-tok, lt-token colon-tok) of
-    (TVar name, TPunct "::") -> (case parse-type rest src of
+    (TVar name, TColon) -> (case parse-type rest src of
       POk ty tail -> POk (DStatic sp name ty None 0) tail
       PBad -> PBad)
     other -> PBad
@@ -233,14 +233,18 @@ parse-sig-or-eq toks src fix = case parse-value-name toks of
   POk name rest -> parse-named-sig-or-eq name toks rest src fix
   PBad -> PBad
 
+-- A signature is `name: Type` with the tight typing colon. A `::` run
+-- is retired syntax: it is refused here by name (the recovery path keeps
+-- the span), and an old signature can never silently become an equation.
 parse-named-sig-or-eq: String -> List LToken -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 parse-named-sig-or-eq name toks rest src fix = case rest of
   t : rest2 ->
-    if is-punct-t (lt-token t) "::" then
+    if is-colon-t (lt-token t) then
       case parse-type rest2 src of
         POk ty rest3 ->
           if at-boundary rest3 then POk (DSig (list-start-span toks) name ty) rest3 else PBad
         PBad -> PBad
+    else if is-punct-t (lt-token t) "::" then PBad
     else parse-eq name toks rest src fix
   [] -> PBad
 
@@ -362,7 +366,7 @@ parse-type-family sp toks src = case parse-ctor-name toks of
 
 parse-optional-return-kind: List LToken -> Bytes -> Ps (Option TypeExpr)
 parse-optional-return-kind toks src = case toks of
-  colon : rest | is-punct-t (lt-token colon) "::" -> case parse-type rest src of
+  colon : rest | is-colon-t (lt-token colon) -> case parse-type rest src of
     POk kind tail -> POk (Some kind) tail
     PBad -> PBad
   other -> POk None toks
@@ -466,7 +470,7 @@ parse-data toks src fix = case toks of
         POk name rest1 -> case parse-params rest1 src [] of
           POk params rest2 ->
             let rest-after-kind = case rest2 of
-                  colon : ktok : more | is-punct-t (lt-token colon) "::" -> (case lt-token ktok of
+                  colon : ktok : more | is-colon-t (lt-token colon) -> (case lt-token ktok of
                     TCon kname | kname == "Prop" || kname == "Type" -> more
                     other -> rest2)
                   other -> rest2 in
@@ -512,7 +516,7 @@ parse-opaque toks src = case toks of
     POk ignored tail -> case parse-ctor-name tail of
       POk name more -> case parse-params more src [] of
         POk params after -> case after of
-          colon : input -> if is-punct-t (lt-token colon) "::" then
+          colon : input -> if is-colon-t (lt-token colon) then
             (case parse-type input src of
               POk kind done -> POk (DOpaque (sp-of start) name params kind) done
               PBad -> PBad)
@@ -674,7 +678,7 @@ foreign-name: Span -> String -> String -> String -> List LToken -> Bytes -> Ps D
 foreign-name sp direction abi symbol toks src = case parse-value-name toks of
   POk name rest -> case rest of
     c : rest2 ->
-      if is-punct-t (lt-token c) "::" then
+      if is-colon-t (lt-token c) then
         case parse-type rest2 src of
           POk ty rest3 -> POk (DForeign sp direction abi symbol name ty) rest3
           PBad -> PBad
@@ -1105,7 +1109,7 @@ parse-deriving-class toks = case toks of
 parse-deriving-class-rest: List LToken -> List String -> Ps String
 parse-deriving-class-rest toks acc = case toks of
   t : rest ->
-    if is-punct-t (lt-token t) "." then
+    if is-qual-slash-t (lt-token t) then
       case rest of
         t2 : rest2 -> case lt-token t2 of
           TCon s -> parse-deriving-class-rest rest2 (s : acc)

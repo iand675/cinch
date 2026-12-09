@@ -1,0 +1,364 @@
+-- Text.Lex.Token: the token vocabulary and its renderings.
+--
+-- The surface grammar's lexical classes, the located token, the named
+-- refusals, and the canonical rendering the drift tests compare against
+-- the bootstrap compiler's own lexer. Both halves of the tokenization
+-- toolkit (`Text.Lex` scans, `Text.Lex.Layout` inserts the virtual
+-- braces) read this vocabulary, so a new token kind is one edit.
+
+import data/bytes
+import data/char
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/string
+
+export Span, span-start, span-end, span-line, span-col
+export Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TInnerAttr
+export TColon, TQualSlash, TProjDot, TOpticDot, TLArrowOpt, TPrimFrag, TTickName, TTickType, TEOF
+export LToken, mk-ltoken, lt-span, lt-virtual, lt-token
+export LexErrorKind, TabInIndentation, UnterminatedComment, UnterminatedString,
+  UnterminatedChar, BadEscape, MalformedUnicodeEscape, NonScalarEscape, MalformedNumber, UnexpectedChar, MalformedTick,
+  LayoutTooShallow, MismatchedDelimiter, UnclosedDelimiter, InWithoutLet,
+  InCrossesDelimiter, RefusedAttr, RefusedPrim, RefusedTickName, HeaderWhere
+export LexError, lex-error-span, lex-error-kind, lex-error-message
+export Lexed, LexedTokens, LexedFail
+export eq-token, token-kind-name, token-spelling, render-token
+
+-- ---------------------------------------------------------------------------
+-- Spans, tokens, located tokens.
+-- ---------------------------------------------------------------------------
+
+-- A source span: byte offsets [start, end) and the start position as
+-- line and character column (the compiler's `Span` shape).
+data Span
+  | Span: U64 -> U64 -> U64 -> U64 -> Span
+
+span-start: Span -> U64
+span-start s = case s of
+  Span a b l c -> a
+
+span-end: Span -> U64
+span-end s = case s of
+  Span a b l c -> b
+
+span-line: Span -> U64
+span-line s = case s of
+  Span a b l c -> l
+
+span-col: Span -> U64
+span-col s = case s of
+  Span a b l c -> c
+
+-- One token of the surface grammar's tokenization: the lexical
+-- classes of "Layout and lexing" after the local amendments. The
+-- spelling payloads are the canonical forms the compiler's lexer
+-- records: `TInt` is the canonical decimal digit string (hex folded,
+-- underscores dropped, leading zeros stripped, a leading `-` for a
+-- signed literal), `TFloat` the scanned decimal text, `TStr` the
+-- decoded UTF-8 content, `TChar` the decoded scalar.
+data Token
+  | TVar: String -> Token
+  | TCon: String -> Token
+  | TOp: String -> Token
+  | TInt: String -> Token
+  | TFloat: String -> Token
+  | TStr: Bytes -> Token
+  | TChar: U32 -> Token
+  | TWord: String -> Token
+  | TPunct: String -> Token
+  -- One `#[...]` attribute annotation: the inner text between `#[`
+  -- and `]` (the compiler's `Attr`, whose name and raw argument text
+  -- a parser splits out).
+  | TAttr: String -> Token
+  -- One `#![...]` inner module attribute: the inner text between
+  -- `#![` and `]`, read exactly as `TAttr` reads an outer one. Only
+  -- the root module and a nested module header may carry these.
+  | TInnerAttr: String -> Token
+  -- Tight `:` (`x: T`, `Circle: Nat -> Shape`, `(0: U128)`), the
+  -- typing separator. A `:` with whitespace before it, or with a
+  -- symbol run continuing it (`::`, `:=`), is an operator instead:
+  -- `x : xs` is the list cons, and `::` is retired syntax the parser
+  -- names rather than accepts.
+  | TColon: Token
+  -- Tight `/` (`data/list/map`, `semigroup/(<>)`): the module
+  -- qualification separator. A spaced, numeric, or operator `/` is
+  -- `TOp "/"` (division).
+  | TQualSlash: Token
+  -- Tight `.` on the left (`p.x`, `user.address.city`, `.users.[0].name`):
+  -- field projection.
+  | TProjDot: Token
+  -- Leading `.` not tight on the left (`.name`, `.Some`, `.[]`, `.[k]`,
+  -- or a trailing/incomplete `.`): the first-class optic path.
+  | TOpticDot: Token
+  -- `<-?`, the flat short-circuiting bind inside `do`.
+  | TLArrowOpt: Token
+  -- The verbatim inner text of a `prim` body's inline target-IR
+  -- fragment (the compiler's `Fragment`): the balanced `{ ... }`
+  -- region a registered family name opens, captured raw so fragment
+  -- grammars never pass through the surface tokenizer.
+  | TPrimFrag: String -> Token
+  -- `'name`: the tick lexeme's symbol form (amendment section 12),
+  -- the name `lex_word`'s shape, dashes included.
+  | TTickName: String -> Token
+  -- `''T`: the tick lexeme's type-name form (amendment section 12).
+  | TTickType: String -> Token
+  | TEOF: Token
+
+-- A token with its span; the flag marks `{`, `;`, `}` inserted by
+-- the layout pass (the compiler's `Token.virtual_`).
+data LToken
+  | LTok: Span -> Bool -> Token -> LToken
+
+mk-ltoken: Span -> Bool -> Token -> LToken
+mk-ltoken sp v t = LTok sp v t
+
+lt-span: LToken -> Span
+lt-span t = case t of
+  LTok s v k -> s
+
+lt-virtual: LToken -> Bool
+lt-virtual t = case t of
+  LTok s v k -> v
+
+lt-token: LToken -> Token
+lt-token t = case t of
+  LTok s v k -> k
+
+-- Byte equality of two buffers from byte offset `i` on.
+bytes-eq: Bytes -> Bytes -> I64 -> Bool
+bytes-eq x y i =
+  let lx = bytes-len-i64 x in
+  let ly = bytes-len-i64 y in
+  if eq-i64 lx ly && 0 <= i && i < lx && i < ly then
+    if eq-u8 (bytes-get-u8-at x i) (bytes-get-u8-at y i) then bytes-eq x y (wrapping-add-i64 i 1)
+    else False
+  else eq-i64 lx ly && ge-i64 i lx
+
+-- Token equality over the kind and its spelling: `Text.Parse`'s
+-- token matchers compare with this.
+eq-token: Token -> Token -> Bool
+eq-token a b = case a of
+  TVar x -> case b of
+    TVar y -> string-compare x y == 0
+    _ -> False
+  TCon x -> case b of
+    TCon y -> string-compare x y == 0
+    _ -> False
+  TOp x -> case b of
+    TOp y -> string-compare x y == 0
+    _ -> False
+  TInt x -> case b of
+    TInt y -> string-compare x y == 0
+    _ -> False
+  TFloat x -> case b of
+    TFloat y -> string-compare x y == 0
+    _ -> False
+  TStr x -> case b of
+    TStr y -> eq-i64 (bytes-len-i64 x) (bytes-len-i64 y) && bytes-eq x y 0
+    _ -> False
+  TChar x -> case b of
+    TChar y -> eq-u32 x y
+    _ -> False
+  TWord x -> case b of
+    TWord y -> string-compare x y == 0
+    _ -> False
+  TPunct x -> case b of
+    TPunct y -> string-compare x y == 0
+    _ -> False
+  TAttr x -> case b of
+    TAttr y -> string-compare x y == 0
+    _ -> False
+  TInnerAttr x -> case b of
+    TInnerAttr y -> string-compare x y == 0
+    _ -> False
+  TColon -> case b of
+    TColon -> True
+    _ -> False
+  TQualSlash -> case b of
+    TQualSlash -> True
+    _ -> False
+  TProjDot -> case b of
+    TProjDot -> True
+    _ -> False
+  TOpticDot -> case b of
+    TOpticDot -> True
+    _ -> False
+  TLArrowOpt -> case b of
+    TLArrowOpt -> True
+    _ -> False
+  TPrimFrag x -> case b of
+    TPrimFrag y -> string-compare x y == 0
+    _ -> False
+  TTickName x -> case b of
+    TTickName y -> string-compare x y == 0
+    _ -> False
+  TTickType x -> case b of
+    TTickType y -> string-compare x y == 0
+    _ -> False
+  TEOF -> case b of
+    TEOF -> True
+    _ -> False
+
+token-kind-name: Token -> String
+token-kind-name t = case t of
+  TVar _ -> "var"
+  TCon _ -> "con"
+  TOp _ -> "op"
+  TInt _ -> "int"
+  TFloat _ -> "float"
+  TStr _ -> "str"
+  TChar _ -> "char"
+  TWord _ -> "kw"
+  TPunct _ -> "punct"
+  TAttr _ -> "attr"
+  TInnerAttr _ -> "inner-attr"
+  TColon -> "colon"
+  TQualSlash -> "qualslash"
+  TProjDot -> "projdot"
+  TOpticDot -> "opticdot"
+  TLArrowOpt -> "larrowopt"
+  TPrimFrag _ -> "frag"
+  TTickName _ -> "sym"
+  TTickType _ -> "typename"
+  TEOF -> "eof"
+
+token-spelling: Token -> String
+token-spelling t = case t of
+  TVar s -> s
+  TCon s -> s
+  TOp s -> s
+  TInt s -> s
+  TFloat s -> s
+  TStr b -> case string-from-bytes b of Some s -> s; None -> empty-string
+  TChar n -> string-from-u64 (u32-to-u64 n)
+  TWord s -> s
+  TPunct s -> s
+  TAttr s -> s
+  TInnerAttr s -> s
+  TColon -> ":"
+  TQualSlash -> "/"
+  TProjDot -> "."
+  TOpticDot -> "."
+  TLArrowOpt -> "<-?"
+  TPrimFrag s -> s
+  TTickName s -> s
+  TTickType s -> s
+  TEOF -> empty-string
+
+-- The canonical rendering the drift tests compare against the
+-- compiler's lexer: `kind:spelling@line:col`, with `!v` marking a
+-- layout-inserted token. A spelling's `\` and newline characters
+-- render as the two-character escapes `\\` and `\n`, so one token
+-- is always one line of the rendering (the drift tests split on
+-- lines); a `TChar` renders its scalar's UTF-8 text (the compiler
+-- records the decoded char).
+render-token: LToken -> String
+render-token t = case t of
+  LTok s v k ->
+    let base = string-concat (token-kind-name k)
+          (string-concat (":")
+            (string-concat (render-spelling k)
+              (string-concat ("@")
+                (string-concat (string-from-u64 (span-line s))
+                  (string-concat (":") (string-from-u64 (span-col s))))))) in
+    if v then string-concat base ("!v") else base
+
+render-spelling: Token -> String
+render-spelling k = case k of
+  TChar n -> case u32-to-char n of
+    None -> empty-string
+    Some c -> render-escaped (string-to-bytes (char-string c)) 0
+  _ -> render-escaped (string-to-bytes (token-spelling k)) 0
+
+-- One piece per character: the two-character escape, or the character's own
+-- text. The pieces accumulate reversed and flatten once, so a long literal
+-- is linear: a right-nested `string-concat` would be quadratic in the
+-- literal's length.
+render-escaped: Bytes -> U64 -> String
+render-escaped b i = string-concat-all (reverse (render-pieces b i Nil))
+
+render-pieces: Bytes -> U64 -> List String -> List String
+render-pieces b i acc =
+  case checked-u64-to-i64 i of
+    None -> acc
+    Some si ->
+      if si < 0 || eq-i64 si (bytes-len-i64 b) then acc
+      else case utf8-at b (nat-from-i64 si) of
+        None -> acc
+        Some p -> case p of
+          (c, w) ->
+            let piece = if eq-char c '\n' then "\\n"
+                  else if eq-char c '\\' then "\\\\"
+                  else char-string c in
+            render-pieces b (wrapping-add-u64 i (nat-to-u64-clamped w)) (Cons piece acc)
+
+-- ---------------------------------------------------------------------------
+-- Lex errors.
+-- ---------------------------------------------------------------------------
+
+-- Every rejection this module can produce. The layout kinds carry
+-- the columns the compiler's diagnostics name; the refusal kinds are
+-- the named unproductions of the module header.
+data LexErrorKind
+  | TabInIndentation: LexErrorKind
+  | UnterminatedComment: LexErrorKind
+  | UnterminatedString: LexErrorKind
+  | UnterminatedChar: LexErrorKind
+  | BadEscape: LexErrorKind
+  | MalformedUnicodeEscape: LexErrorKind
+  | NonScalarEscape: LexErrorKind
+  | MalformedNumber: LexErrorKind
+  | UnexpectedChar: LexErrorKind
+  | MalformedTick: LexErrorKind
+  | LayoutTooShallow: U64 -> LexErrorKind
+  | MismatchedDelimiter: LexErrorKind
+  | UnclosedDelimiter: LexErrorKind
+  | InWithoutLet: LexErrorKind
+  | InCrossesDelimiter: LexErrorKind
+  | RefusedAttr: LexErrorKind
+  | RefusedPrim: LexErrorKind
+  | RefusedTickName: LexErrorKind
+  -- A `where` on a declaration or handler header: the column of the
+  -- header whose body it was meant to open.
+  | HeaderWhere: U64 -> LexErrorKind
+
+data LexError
+  | LexError: Span -> LexErrorKind -> LexError
+
+lex-error-span: LexError -> Span
+lex-error-span e = case e of
+  LexError s k -> s
+
+lex-error-kind: LexError -> LexErrorKind
+lex-error-kind e = case e of
+  LexError s k -> k
+
+lex-error-message: LexErrorKind -> String
+lex-error-message k = case k of
+  TabInIndentation -> "tabs are rejected in indentation"
+  UnterminatedComment -> "unterminated block comment"
+  UnterminatedString -> "unterminated string literal"
+  UnterminatedChar -> "unterminated character literal"
+  BadEscape -> "unknown escape sequence"
+  MalformedUnicodeEscape -> "malformed \\u escape"
+  NonScalarEscape -> "\\u escape is not a Unicode scalar value"
+  MalformedNumber -> "malformed number literal"
+  UnexpectedChar -> "unexpected character"
+  MalformedTick -> "malformed tick literal"
+  LayoutTooShallow col -> string-concat
+    ("layout block must indent farther than its enclosing block at column ")
+    (string-from-u64 col)
+  MismatchedDelimiter -> "mismatched closing delimiter"
+  UnclosedDelimiter -> "unclosed delimiter"
+  InWithoutLet -> "`in` has no matching implicit `let` block"
+  InCrossesDelimiter -> "`in` must not cross an unmatched explicit delimiter"
+  RefusedAttr -> "refused: malformed attribute annotation"
+  RefusedPrim -> "refused: unterminated `prim` body fragment"
+  RefusedTickName -> "refused: a tick literal needs an identifier name (`'name` is a symbol, `''T` a type name, `'c'` a character)"
+  HeaderWhere col -> "`where` is only a function-local block; a declaration or handler header opens its body by indentation or `{ ... }`"
+
+data Lexed
+  | LexedTokens: List LToken -> Lexed
+  | LexedFail: Span -> LexErrorKind -> Lexed

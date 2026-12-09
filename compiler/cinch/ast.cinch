@@ -30,7 +30,8 @@
 
 
 import text/lex (Span, span-start, span-end, span-line, span-col, LToken, Token, mk-ltoken, lt-span, lt-token, lt-virtual
-  , TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TPrimFrag, TTickName, TTickType, TEOF)
+  , TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TInnerAttr, TColon, TQualSlash
+  , TProjDot, TOpticDot, TLArrowOpt, TPrimFrag, TTickName, TTickType, TEOF)
 import cinch/document (Json, JArr, JArrEnd, JStr, JBool, JNull)
 import data/bytes (bytes-get, bytes-len)
 import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
@@ -49,6 +50,12 @@ data MacroTok
   | MWord: String -> MacroTok
   | MPunct: String -> MacroTok
   | MAttr: String -> MacroTok
+  | MInnerAttr: String -> MacroTok
+  | MColon: MacroTok
+  | MQualSlash: MacroTok
+  | MProjDot: MacroTok
+  | MOpticDot: MacroTok
+  | MLArrowOpt: MacroTok
   | MPrimFrag: String -> MacroTok
   | MTickName: String -> MacroTok
   | MTickType: String -> MacroTok
@@ -72,6 +79,12 @@ freeze-macro-tok t = case t of
   TWord s -> MWord s
   TPunct s -> MPunct s
   TAttr s -> MAttr s
+  TInnerAttr s -> MInnerAttr s
+  TColon -> MColon
+  TQualSlash -> MQualSlash
+  TProjDot -> MProjDot
+  TOpticDot -> MOpticDot
+  TLArrowOpt -> MLArrowOpt
   TPrimFrag s -> MPrimFrag s
   TTickName s -> MTickName s
   TTickType s -> MTickType s
@@ -89,6 +102,12 @@ thaw-macro-tok t = case t of
   MWord s -> TWord s
   MPunct s -> TPunct s
   MAttr s -> TAttr s
+  MInnerAttr s -> TInnerAttr s
+  MColon -> TColon
+  MQualSlash -> TQualSlash
+  MProjDot -> TProjDot
+  MOpticDot -> TOpticDot
+  MLArrowOpt -> TLArrowOpt
   MPrimFrag s -> TPrimFrag s
   MTickName s -> TTickName s
   MTickType s -> TTickType s

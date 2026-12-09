@@ -14,7 +14,7 @@ import data/option (Option, None, Some)
 import data/string
 import text/show (nat-to-string)
 import algebra/semigroup
-import cinch/parse/type (PBad, POk, Ps, is-punct-t, op-name-of)
+import cinch/parse/type (is-colon-t, PBad, POk, Ps, is-punct-t, op-name-of)
 import cinch/parse/type (parse-bounds, parse-params, parse-path, parse-type)
 import cinch/parse/type (parse-type-infix, sp-of)
 import cinch/parse/token (Fix, PTBench, PTBenchOnly, PTErr, PTOGroup, PTOIgnore, PTOMeasurement, PTORetries, PTOSamples)
@@ -22,7 +22,7 @@ import cinch/parse/token (PTOSerial, PTOShouldFail, PTOTag, PTOThroughputBytes, 
 import cinch/parse/token (PTOpt, PTTest, PTTestOnly, ParsedTestItem, ParsedTestOpt, compile-fail-attribute, drop-toks)
 import cinch/parse/token (field-attribute-tail, hotpatch-attribute, is-word-t, list-start-span, run-span, slice-src, str-nat)
 import cinch/parse/token (take-bal, test-attribute)
-import cinch/parse/pattern (attach-bad-target-hints, attach-compile-fail-attrs, attach-hints-for-decl, attach-mutate-attrs)
+import cinch/parse/pattern (expect-colon-t, attach-bad-target-hints, attach-compile-fail-attrs, attach-hints-for-decl, attach-mutate-attrs)
 import cinch/parse/pattern (expect-punct-t, expect-word-t, inline-attribute, inline-subject, mutate-attribute, parse-pats)
 import cinch/parse/pattern (parse-value-name, stage-word-t)
 import cinch/parse/expr (at-boundary, parse-atom, parse-ctor-name, parse-do-statement, parse-expr, parse-prim, parse-splice)
@@ -463,7 +463,7 @@ axiom-pats sp idx n =
 try-parse-axiom: List LToken -> Bytes -> Ps (List Decl)
 try-parse-axiom toks src = case toks of
   kw : v : colon : rest -> case lt-token kw of
-    TVar "axiom" | is-punct-t (lt-token colon) "::" -> (case lt-token v of
+    TVar "axiom" | is-colon-t (lt-token colon) -> (case lt-token v of
       TVar name -> (case parse-type rest src of
         POk ty tail ->
           let sp = sp-of kw in
@@ -484,7 +484,7 @@ try-parse-prop-data toks src = case toks of
     (case parse-ctor-name rest of
       POk name rest1 -> case parse-params rest1 src [] of
         POk params rest2 -> case rest2 of
-          colon : ktok : more | is-punct-t (lt-token colon) "::" -> (case lt-token ktok of
+          colon : ktok : more | is-colon-t (lt-token colon) -> (case lt-token ktok of
             TCon "Prop" -> case expect-word-t more "where" of
               POk _ rest3 -> case parse-fields rest3 src of
                 POk fields rest4 ->
@@ -582,13 +582,11 @@ decl-by-word w toks src fix =
   else if w == "data" then parse-data-or-family toks src fix
   else if w == "type" then parse-type-or-family toks src
   else if w == "opaque" then parse-opaque toks src
-  else if w == "record" then parse-record toks src
   else if w == "codata" then parse-field-declaration False DCodata toks src
   else if w == "effect" then parse-effect toks src fix
   else if w == "foreign" then parse-foreign toks src
   else if w == "prim" then parse-prim False toks src fix
   else if w == "instance" then parse-instance toks src fix False
-  else if w == "implicit" then parse-implicit toks src fix
   else if w == "stage" then parse-compile-time-declaration True toks src fix
   else if w == "macro" then parse-compile-time-declaration False toks src fix
   else if w == "proof" then parse-marked-decl DProof toks src fix
@@ -780,7 +778,7 @@ export-item toks = case toks of
 export-name-parts: List LToken -> List String -> Ps (List String)
 export-name-parts toks acc = case parse-value-name toks of
   POk name rest -> case rest of
-    t : rest1 -> if is-punct-t (lt-token t) "." then export-name-parts rest1 (name : acc)
+    t : rest1 -> if is-qual-slash-t (lt-token t) then export-name-parts rest1 (name : acc)
       else POk (reverse (name : acc)) rest
     [] -> POk (reverse (name : acc)) []
   PBad -> PBad
@@ -843,7 +841,7 @@ parse-signature toks src fix = case toks of
 parse-law: List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 parse-law toks src fix = case expect-word-t toks "law" of
   POk sp rest -> case parse-value-name rest of
-    POk name tail -> case expect-punct-t tail "::" of
+    POk name tail -> case expect-colon-t tail of
       POk separator body -> case law-syntax body src fix of
         POk syntax more -> POk (DLaw sp name syntax) more
         PBad -> PBad
@@ -902,7 +900,7 @@ parse-instance toks src fix is-impl = case toks of
         POk name rest1 -> case parse-params rest1 src [] of
           POk params rest2 -> case rest2 of
             c : rest3 ->
-              if is-punct-t (lt-token c) "::" then
+              if is-colon-t (lt-token c) then
                 case parse-type rest3 src of
                   POk cls rest4 -> case expect-word-t rest4 "where" of
                     POk _ rest5 ->

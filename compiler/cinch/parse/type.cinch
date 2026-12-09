@@ -4,7 +4,8 @@ import cinch/ast/codec (type-unmodeled-count)
 import cinch/report
 import text/lex (Span, span-start, span-end, span-line, span-col,
                  Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TTickName, TTickType, TWord, TPrimFrag,
-                 TPunct, TAttr, TEOF, LToken, mk-ltoken, lt-span, lt-virtual, lt-token,
+                 TPunct, TAttr, TInnerAttr, TColon, TQualSlash, TProjDot, TOpticDot, TLArrowOpt,
+                 TEOF, LToken, mk-ltoken, lt-span, lt-virtual, lt-token,
                  Lexed, LexedTokens, LexedFail, LexErrorKind, lex-error-message,
                  lex-source, lex-source-slice, bytes-slice)
 import text/parse (ParseOutcome, Parsed, Failed, ParseErrorBundle, Bundle,
@@ -35,6 +36,25 @@ sp-of t = lt-span t
 is-punct-t: Token -> String -> Bool
 is-punct-t t s = case t of
   TPunct x -> x == s
+  _ -> False
+
+-- The tight typing separator `:` (a spaced `:` is `TPunct ":"`, the
+-- list cons, and a `::` run is retired syntax the parser refuses).
+is-colon-t: Token -> Bool
+is-colon-t t = case t of
+  TColon -> True
+  _ -> False
+
+-- The tight qualification separator `/`.
+is-qual-slash-t: Token -> Bool
+is-qual-slash-t t = case t of
+  TQualSlash -> True
+  _ -> False
+
+-- The tight field projection `.`.
+is-proj-dot-t: Token -> Bool
+is-proj-dot-t t = case t of
+  TProjDot -> True
   _ -> False
 
 op-name-of: Token -> Option String
@@ -69,6 +89,7 @@ scheme-end toks = case toks of
   [t] -> case lt-token t of TEOF -> True; other -> False
   other -> False
 
+-- A path's segments joined by the qualification separator.
 join-dots: List String -> String
 join-dots rev = string-concat-all (with-dots (reverse rev) True)
 
@@ -76,28 +97,53 @@ with-dots: List String -> Bool -> List String
 with-dots segs first = case segs of
   [] -> []
   s : more -> if first then s : (with-dots more False)
-                 else "." : s : (with-dots more False)
+                 else "/" : s : (with-dots more False)
 
+-- A module path: `data/list/map`, `cinch/type`, `semigroup/(<>)`. A
+-- tight `/` separates the segments, and a segment may be a keyword
+-- spelling (`data`, `type`, `instance`, `export`) because the lexer
+-- reads a keyword followed by a tight `/` as a path segment. A
+-- parenthesized operator is the last segment of a qualified operator
+-- path.
 parse-path: List LToken -> Ps String
 parse-path toks = case toks of
   t : rest -> case lt-token t of
     TCon s -> path-more rest ([s])
     TVar s -> path-more rest ([s])
+    TWord s -> path-more rest ([s])
+    TPunct p ->
+      if p == "(" then path-paren-op rest
+      else PBad
+    _ -> PBad
+  [] -> PBad
+
+-- `(op)` as a path's last segment (`semigroup/(<>)`).
+path-paren-op: List LToken -> Ps String
+path-paren-op toks = case toks of
+  op : rest -> case lt-token op of
+    TOp s -> case rest of
+      close : rest2 -> if is-punct-t (lt-token close) ")" then POk (string-concat-all ["(", s, ")"]) rest2 else PBad
+      [] -> PBad
+    TPunct s -> case rest of
+      close : rest2 -> if is-punct-t (lt-token close) ")" then POk (string-concat-all ["(", s, ")"]) rest2 else PBad
+      [] -> PBad
     _ -> PBad
   [] -> PBad
 
 path-more: List LToken -> List String -> Ps String
 path-more toks acc = case toks of
   t : rest -> case lt-token t of
-    TPunct p ->
-      if p == "." then
-        case rest of
-          t2 : rest2 -> case lt-token t2 of
-            TCon s -> path-more rest2 (s : acc)
-            TVar s -> path-more rest2 (s : acc)
-            _ -> POk (join-dots acc) toks
-          [] -> POk (join-dots acc) toks
-      else POk (join-dots acc) toks
+    TQualSlash -> case rest of
+      t2 : rest2 -> case lt-token t2 of
+        TCon s -> path-more rest2 (s : acc)
+        TVar s -> path-more rest2 (s : acc)
+        TWord s -> path-more rest2 (s : acc)
+        TPunct p -> if p == "(" then (case path-paren-op rest2 of
+              POk op tail -> POk (join-dots (op : acc)) tail
+              PBad -> PBad)
+          else POk (join-dots acc) toks
+        _ -> POk (join-dots acc) toks
+      [] -> POk (join-dots acc) toks
     _ -> POk (join-dots acc) toks
   [] -> POk (join-dots acc) []
 
@@ -134,7 +180,7 @@ parse-enclosed-param sp toks src close is-implicit = case toks of
 enclosed-param-kind: Span -> String -> List LToken -> Bytes -> String -> Bool -> Ps TypeParam
 enclosed-param-kind sp name toks src close is-implicit = case toks of
   t : rest ->
-    if is-punct-t (lt-token t) "::" then case parse-type rest src of
+    if is-colon-t (lt-token t) then case parse-type rest src of
       POk kind rest2 -> finish-param sp name (Some kind) rest2 close is-implicit
       PBad -> PBad
     else if is-implicit then finish-param sp name None toks close is-implicit
@@ -232,7 +278,7 @@ parse-bound toks src = case toks of
   t : rest -> case lt-token t of
     TVar s -> case rest of
       d : rest2 ->
-        if is-punct-t (lt-token d) "::" then
+        if is-colon-t (lt-token d) then
           case parse-type rest2 src of
             POk ty rest3 -> POk (s, ty) rest3
             PBad -> PBad
@@ -271,7 +317,7 @@ parse-arrow toks src = case toks of
 
 exists-rest: Span -> List LToken -> Bytes -> List (String, TypeExpr) -> Ps TypeExpr
 exists-rest sp toks src acc = case toks of
-  lp : v : colon : rest | is-punct-t (lt-token lp) "(" && is-punct-t (lt-token colon) "::" ->
+  lp : v : colon : rest | is-punct-t (lt-token lp) "(" && is-colon-t (lt-token colon) ->
     case lt-token v of
       TVar name -> case parse-type rest src of
         POk dom rest2 -> case rest2 of
@@ -294,7 +340,7 @@ wrap-exists sp rev-binders body = case rev-binders of
 sigma-rest: Span -> List LToken -> Bytes -> Ps TypeExpr
 sigma-rest sp toks src = case toks of
   lp : v : colon : rest ->
-    if is-punct-t (lt-token lp) "(" && is-punct-t (lt-token colon) "::" then
+    if is-punct-t (lt-token lp) "(" && is-colon-t (lt-token colon) then
       case lt-token v of
         TVar name ->
           case parse-type rest src of
@@ -464,14 +510,14 @@ parse-type-atom toks src = case parse-type-atom-base toks src of
 
 parse-type-projections: TypeExpr -> List LToken -> Ps TypeExpr
 parse-type-projections base toks = case toks of
-  dot : field : rest | is-punct-t (lt-token dot) "." -> case lt-token field of
+  dot : field : rest | is-proj-dot-t (lt-token dot) -> case lt-token field of
     TVar name -> parse-type-projections (TProj (span-join (type-expr-span base) (sp-of field)) base name) rest
     other -> POk base toks
   other -> POk base toks
 
 is-builtin-type-dot: List LToken -> Bool
 is-builtin-type-dot toks = case toks of
-  dot : field : rest | is-punct-t (lt-token dot) "." -> case lt-token field of
+  dot : field : rest | is-proj-dot-t (lt-token dot) -> case lt-token field of
     TCon _ -> True
     TVar name -> name == "bytesLen" || name == "toNat" || name == "length" || name == "represent-to" || name == "represent-from"
     other -> False
@@ -650,7 +696,7 @@ paren-type-head sp toks src = case toks of
   t : rest -> case lt-token t of
     TVar name -> case rest of
       d : rest2 ->
-        if is-punct-t (lt-token d) "::" then
+        if is-colon-t (lt-token d) then
           case parse-type rest2 src of
             POk ty rest3 -> case rest3 of
               e : rest4 ->

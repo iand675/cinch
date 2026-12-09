@@ -14,7 +14,7 @@ import data/option (Option, None, Some)
 import data/string
 import text/show (nat-to-string, char-string)
 import algebra/semigroup
-import cinch/parse/type (PBad, POk, Ps, bytes-to-string, is-punct-t, join-dots, op-name-of)
+import cinch/parse/type (PBad, POk, Ps, bytes-to-string, is-colon-t, is-punct-t, is-qual-slash-t, join-dots, op-name-of)
 import cinch/parse/type (parse-type)
 import cinch/parse/type (sp-of)
 import cinch/parse/token (LocalFunction, LocalMemo, LocalSignature, LocalStrict, LocalSyntax, con-name-p, is-close-tok)
@@ -23,7 +23,7 @@ import cinch/parse/token (strip-attr-quotes)
 
 export ByBuiltIn, ByMacro, ByTacticStep, ByTerm, ByTodo, after-have-assert-body, apply-by-args
 export attach-bad-target-hints, attach-compile-fail-attrs, attach-hints-for-decl, attach-mutate-attrs
-export expect-punct-t, expect-word-t, finish-app, fold-by-terms, forget-atom-types, forget-token-groups
+export expect-colon-t, expect-punct-t, expect-word-t, finish-app, fold-by-terms, forget-atom-types, forget-token-groups
 export group-opens, handler-returns, infix-expression, inline-attribute, inline-subject, is-any-tree-close
 export is-builtin-tactic-name, is-param-builtin-tactic-name, join-strings-with, let-patterns, local-spine
 export lower-by-steps, macro-argument-groups, mark-step-alt, mutate-attribute, name-atom, parse-macro-call
@@ -427,7 +427,7 @@ pat-tail: Pat -> List LToken -> Bytes -> Ps Pat
 pat-tail p toks src = case toks of
   t : rest -> case lt-token t of
     TPunct q ->
-      if q == "::" then
+      if is-colon-t q then
         case parse-type rest src of
           POk ty rest2 -> POk (PAnn (pat-span p) p ty) rest2
           PBad -> POk p toks
@@ -481,10 +481,10 @@ parse-as-atomic toks src = case toks of
 -- belongs to checked elaboration, never to a spelling-based parser sort.
 parse-named-pat: Span -> String -> List LToken -> Bytes -> Bool -> Ps Pat
 parse-named-pat sp name toks src applied = case toks of
-  t : rest -> if is-punct-t (lt-token t) "." then
+  t : rest -> if is-qual-slash-t (lt-token t) then
     (case rest of
       segment : more -> case lt-token segment of
-        TCon part -> parse-named-pat sp (string-concat-all [name, ".", part]) more src applied
+        TCon part -> parse-named-pat sp (string-concat-all [name, "/", part]) more src applied
         other -> PBad
       [] -> PBad)
     else if is-punct-t (lt-token t) "{" then parse-record-pat-fields sp name rest src []
@@ -676,9 +676,9 @@ strip-bracket-tokens toks = case toks of
 
 parse-lemma-qual-name: List String -> List LToken -> Option (String, List LToken)
 parse-lemma-qual-name quals toks = case toks of
-  dot : next : rest | is-punct-t (lt-token dot) "." -> case lt-token next of
+  dot : next : rest | is-qual-slash-t (lt-token dot) -> case lt-token next of
     TCon seg -> parse-lemma-qual-name (seg : quals) rest
-    TVar v -> Some (join-strings-with "." (reverse (v : quals)), rest)
+    TVar v -> Some (join-strings-with "/" (reverse (v : quals)), rest)
     other -> None
   other -> None
 
@@ -747,7 +747,7 @@ starts-tactic-arg-tok tok = case lt-token tok of
 
 parse-tactic-arg-qual-tail: List LToken -> List LToken -> Ps (List LToken)
 parse-tactic-arg-qual-tail acc toks = case toks of
-  dot : next : rest | is-punct-t (lt-token dot) "." -> case lt-token next of
+  dot : next : rest | is-qual-slash-t (lt-token dot) -> case lt-token next of
     TCon _ -> parse-tactic-arg-qual-tail (next : dot : acc) rest
     TVar _ -> POk (reverse (next : dot : acc)) rest
     other -> POk (reverse acc) toks
@@ -772,9 +772,9 @@ parse-tactic-arg-groups step-line toks acc = case toks of
 
 parse-tactic-head-path: List String -> List LToken -> Ps String
 parse-tactic-head-path quals toks = case toks of
-  dot : next : rest | is-punct-t (lt-token dot) "." -> case lt-token next of
+  dot : next : rest | is-qual-slash-t (lt-token dot) -> case lt-token next of
     TCon seg -> parse-tactic-head-path (seg : quals) rest
-    TVar name -> POk (join-strings-with "." (reverse (name : quals))) rest
+    TVar name -> POk (join-strings-with "/" (reverse (name : quals))) rest
     other -> PBad
   other -> PBad
 
@@ -1076,26 +1076,51 @@ expect-punct-t toks punct = case toks of
   t : rest -> if is-punct-t (lt-token t) punct then POk (sp-of t) rest else PBad
   [] -> PBad
 
+-- The tight typing colon, which a signature, a binder, a constraint name
+-- and an ascription all use.
+expect-colon-t: List LToken -> Ps Span
+expect-colon-t toks = case toks of
+  t : rest -> if is-colon-t (lt-token t) then POk (sp-of t) rest else PBad
+  [] -> PBad
+
 handler-returns: Expr -> Nat
 handler-returns clauses = case clauses of
   EHandlerClause s name pats continuation body rest ->
     if name == "return" then 1 + handler-returns rest else handler-returns rest
   other -> 0
 
+-- A name path (`list/map`, `semigroup/(<>)`) as an expression head: a
+-- tight `/` separates the segments, and a parenthesized operator is the
+-- last segment.
 name-atom: Span -> List LToken -> List String -> Ps Expr
 name-atom sp toks acc = case toks of
   t : rest -> case lt-token t of
-    TPunct p ->
-      if p == "." then
-        case rest of
-          t2 : rest2 -> case lt-token t2 of
-            TVar s2 -> finish-name sp rest2 (join-dots (s2 : acc))
-            TCon s2 -> name-atom sp rest2 (s2 : acc)
-            _ -> finish-name sp toks (join-dots acc)
-          [] -> finish-name sp toks (join-dots acc)
-      else finish-name sp toks (join-dots acc)
+    TQualSlash -> case rest of
+      t2 : rest2 -> case lt-token t2 of
+        TVar s2 -> finish-name sp rest2 (join-dots (s2 : acc))
+        TCon s2 -> name-atom sp rest2 (s2 : acc)
+        TWord s2 -> name-atom sp rest2 (s2 : acc)
+        TPunct p2 -> if p2 == "(" then (case name-atom-paren rest2 of
+              POk op tail -> finish-name sp tail (join-dots (op : acc))
+              PBad -> PBad)
+          else finish-name sp toks (join-dots acc)
+        _ -> finish-name sp toks (join-dots acc)
+      [] -> finish-name sp toks (join-dots acc)
     _ -> finish-name sp toks (join-dots acc)
   [] -> finish-name sp toks (join-dots acc)
+
+-- `(op)` as a path's last segment.
+name-atom-paren: List LToken -> Ps String
+name-atom-paren toks = case toks of
+  op : rest -> case lt-token op of
+    TOp s -> case rest of
+      close : rest2 -> if is-punct-t (lt-token close) ")" then POk (string-concat-all ["(", s, ")"]) rest2 else PBad
+      [] -> PBad
+    TPunct s -> case rest of
+      close : rest2 -> if is-punct-t (lt-token close) ")" then POk (string-concat-all ["(", s, ")"]) rest2 else PBad
+      [] -> PBad
+    _ -> PBad
+  [] -> PBad
 
 finish-name: Span -> List LToken -> String -> Ps Expr
 finish-name sp toks s =

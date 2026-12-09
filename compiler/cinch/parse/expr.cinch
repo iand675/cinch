@@ -13,13 +13,13 @@ import data/option (Option, None, Some)
 import data/string
 import text/show (nat-to-string, char-string)
 import algebra/semigroup
-import cinch/parse/type (PBad, POk, Ps, bytes-to-string, is-punct-t, op-name-of)
+import cinch/parse/type (is-colon-t, is-proj-dot-t, is-qual-slash-t, PBad, POk, Ps, bytes-to-string, is-punct-t, op-name-of)
 import cinch/parse/type (parse-type, parse-type-app)
 import cinch/parse/type (sp-of)
 import cinch/parse/token (Fix, LocalFunction, LocalMemo, LocalSignature, LocalStrict, LocalSyntax, drop-toks, is-close-tok)
 import cinch/parse/token (is-eof-t, is-open-tok, is-word-t, list-start-span, lookup-fix, op-expr-of, run-span, slice-src)
 import cinch/parse/token (take-bal)
-import cinch/parse/pattern (ByBuiltIn, ByMacro, ByTacticStep, ByTerm, ByTodo, after-have-assert-body, apply-by-args)
+import cinch/parse/pattern (expect-colon-t, ByBuiltIn, ByMacro, ByTacticStep, ByTerm, ByTodo, after-have-assert-body, apply-by-args)
 import cinch/parse/pattern (expect-punct-t, expect-word-t, finish-app, fold-by-terms, forget-atom-types, forget-token-groups)
 import cinch/parse/pattern (group-opens, handler-returns, infix-expression, is-any-tree-close, is-builtin-tactic-name)
 import cinch/parse/pattern (is-param-builtin-tactic-name, join-strings-with, let-patterns, local-spine, lower-by-steps)
@@ -85,7 +85,7 @@ parse-prim-spec toks src fix = case toks of
 parse-prim: Bool -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 parse-prim unsafe-declaration toks src fix = case toks of
   start : input -> (case parse-value-name input of
-    POk name rest -> (case expect-punct-t rest "::" of
+    POk name rest -> (case expect-colon-t rest of
       POk at type-tokens -> (case parse-type type-tokens src of
         POk ty after-ty -> (case parse-prim-spec after-ty src fix of
           POk spec-opt after -> (case expect-word-t after "where" of
@@ -214,7 +214,7 @@ parse-field: List LToken -> Bytes -> Ps (String, TypeExpr)
 parse-field toks src = case parse-value-name toks of
   POk name rest -> case rest of
     t : rest2 ->
-      if is-punct-t (lt-token t) "::" then
+      if is-colon-t (lt-token t) then
         case parse-type rest2 src of
           POk ty rest3 -> POk (name, ty) rest3
           PBad -> PBad
@@ -486,7 +486,7 @@ parse-assert-by toks src fix = case toks of
 parse-have-by: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
 parse-have-by toks src fix = case toks of
   kw : v : colon : rest -> case lt-token kw of
-    TVar "have" | is-punct-t (lt-token colon) "::" -> (case lt-token v of
+    TVar "have" | is-colon-t (lt-token colon) -> (case lt-token v of
       TVar name -> (case split-before-by rest 0 [] of
         Some (prop-toks, by-toks) -> case parse-type prop-toks src of
           POk prop [] -> case parse-by-tactic by-toks src fix of
@@ -578,7 +578,7 @@ parse-expr toks src fix = case parse-by-tactic toks src fix of
         PBad -> case parse-chain toks src 0 fix of
           POk e rest -> case rest of
             t : rest2 ->
-              if is-punct-t (lt-token t) "::" then
+              if is-colon-t (lt-token t) then
                 case parse-type rest2 src of
                   POk ty rest3 -> POk (EAnn (expr-span e) e ty) rest3
                   PBad -> POk e rest
@@ -684,7 +684,7 @@ parse-postfix value toks src fix = case toks of
         POk applied more -> parse-postfix applied more src fix
         PBad -> PBad)
       other -> POk value toks)
-    else if is-punct-t (lt-token t) "." then (case rest of
+    else if is-proj-dot-t (lt-token t) then (case rest of
       label : more -> (case lt-token label of
         TVar name -> if name == "_" then PBad else parse-postfix (EProject (span-join (expr-span value) (sp-of label)) value name) more src fix
         other -> PBad)
@@ -1061,7 +1061,7 @@ parse-local toks src fix = case expect-punct-t toks "~" of
       other -> PBad)
     [] -> PBad)
   PBad -> (case parse-value-name toks of
-    POk name rest -> (case expect-punct-t rest "::" of
+    POk name rest -> (case expect-colon-t rest of
       POk annotation input -> (case parse-type input src of
         POk ty remaining -> POk (LocalSignature (list-start-span toks) name ty) remaining
         PBad -> PBad)

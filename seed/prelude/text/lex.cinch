@@ -59,6 +59,16 @@
 -- carrying tokens, so a refusal means malformed input, not a form
 -- this module has not learned.
 
+import text/lex/token (Span, span-start, span-end, span-line, span-col
+  , Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TInnerAttr
+  , TColon, TQualSlash, TProjDot, TOpticDot, TLArrowOpt, TPrimFrag, TTickName, TTickType, TEOF
+  , LToken, mk-ltoken, lt-span, lt-virtual, lt-token
+  , LexErrorKind, TabInIndentation, UnterminatedComment, UnterminatedString, UnterminatedChar
+  , BadEscape, MalformedUnicodeEscape, NonScalarEscape, MalformedNumber, UnexpectedChar, MalformedTick
+  , LayoutTooShallow, MismatchedDelimiter, UnclosedDelimiter, InWithoutLet, InCrossesDelimiter
+  , RefusedAttr, RefusedPrim, RefusedTickName, HeaderWhere
+  , LexError, lex-error-span, lex-error-kind, lex-error-message
+  , Lexed, LexedTokens, LexedFail, eq-token, token-kind-name, token-spelling, render-token)
 import data/bool
 import data/bytes
 import data/char
@@ -68,13 +78,16 @@ import data/nat
 import data/option
 import data/string
 
+-- The vocabulary is re-exported so a caller imports one module for both
+-- the token kind and the scanner.
 export Span, span-start, span-end, span-line, span-col
-export Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TPrimFrag, TTickName, TTickType, TEOF
+export Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TInnerAttr
+export TColon, TQualSlash, TProjDot, TOpticDot, TLArrowOpt, TPrimFrag, TTickName, TTickType, TEOF
 export LToken, mk-ltoken, lt-span, lt-virtual, lt-token
 export LexErrorKind, TabInIndentation, UnterminatedComment, UnterminatedString,
   UnterminatedChar, BadEscape, MalformedUnicodeEscape, NonScalarEscape, MalformedNumber, UnexpectedChar, MalformedTick,
   LayoutTooShallow, MismatchedDelimiter, UnclosedDelimiter, InWithoutLet,
-  InCrossesDelimiter, RefusedAttr, RefusedPrim, RefusedTickName
+  InCrossesDelimiter, RefusedAttr, RefusedPrim, RefusedTickName, HeaderWhere
 export LexError, lex-error-span, lex-error-kind, lex-error-message
 export Lexed, LexedTokens, LexedFail
 export eq-token, token-kind-name, render-token, chars-bytes, bytes-slice
@@ -131,287 +144,6 @@ chars-bytes-from pos cs = case cs of
 
 chars-bytes: List Char -> Bytes
 chars-bytes cs = chars-bytes-from 0 cs
-
--- ---------------------------------------------------------------------------
--- Spans, tokens, located tokens.
--- ---------------------------------------------------------------------------
-
--- A source span: byte offsets [start, end) and the start position as
--- line and character column (the compiler's `Span` shape).
-data Span
-  | Span: U64 -> U64 -> U64 -> U64 -> Span
-
-span-start: Span -> U64
-span-start s = case s of
-  Span a b l c -> a
-
-span-end: Span -> U64
-span-end s = case s of
-  Span a b l c -> b
-
-span-line: Span -> U64
-span-line s = case s of
-  Span a b l c -> l
-
-span-col: Span -> U64
-span-col s = case s of
-  Span a b l c -> c
-
--- One token of the surface grammar's tokenization: the lexical
--- classes of "Layout and lexing" after the local amendments. The
--- spelling payloads are the canonical forms the compiler's lexer
--- records: `TInt` is the canonical decimal digit string (hex folded,
--- underscores dropped, leading zeros stripped, a leading `-` for a
--- signed literal), `TFloat` the scanned decimal text, `TStr` the
--- decoded UTF-8 content, `TChar` the decoded scalar.
-data Token
-  | TVar: String -> Token
-  | TCon: String -> Token
-  | TOp: String -> Token
-  | TInt: String -> Token
-  | TFloat: String -> Token
-  | TStr: Bytes -> Token
-  | TChar: U32 -> Token
-  | TWord: String -> Token
-  | TPunct: String -> Token
-  -- One `#[...]` attribute annotation: the inner text between `#[`
-  -- and `]` (the compiler's `Attr`, whose name and raw argument text
-  -- a parser splits out).
-  | TAttr: String -> Token
-  -- The verbatim inner text of a `prim` body's inline target-IR
-  -- fragment (the compiler's `Fragment`): the balanced `{ ... }`
-  -- region a registered family name opens, captured raw so fragment
-  -- grammars never pass through the surface tokenizer.
-  | TPrimFrag: String -> Token
-  -- `'name`: the tick lexeme's symbol form (amendment section 12),
-  -- the name `lex_word`'s shape, dashes included.
-  | TTickName: String -> Token
-  -- `''T`: the tick lexeme's type-name form (amendment section 12).
-  | TTickType: String -> Token
-  | TEOF: Token
-
--- A token with its span; the flag marks `{`, `;`, `}` inserted by
--- the layout pass (the compiler's `Token.virtual_`).
-data LToken
-  | LTok: Span -> Bool -> Token -> LToken
-
-mk-ltoken: Span -> Bool -> Token -> LToken
-mk-ltoken sp v t = LTok sp v t
-
-lt-span: LToken -> Span
-lt-span t = case t of
-  LTok s v k -> s
-
-lt-virtual: LToken -> Bool
-lt-virtual t = case t of
-  LTok s v k -> v
-
-lt-token: LToken -> Token
-lt-token t = case t of
-  LTok s v k -> k
-
--- Byte equality of two buffers from byte offset `i` on.
-bytes-eq: Bytes -> Bytes -> I64 -> Bool
-bytes-eq x y i =
-  let lx = bytes-len-i64 x in
-  let ly = bytes-len-i64 y in
-  if eq-i64 lx ly && 0 <= i && i < lx && i < ly then
-    if eq-u8 (bytes-get-u8-at x i) (bytes-get-u8-at y i) then bytes-eq x y (wrapping-add-i64 i 1)
-    else False
-  else eq-i64 lx ly && ge-i64 i lx
-
--- Token equality over the kind and its spelling: `Text.Parse`'s
--- token matchers compare with this.
-eq-token: Token -> Token -> Bool
-eq-token a b = case a of
-  TVar x -> case b of
-    TVar y -> string-compare x y == 0
-    _ -> False
-  TCon x -> case b of
-    TCon y -> string-compare x y == 0
-    _ -> False
-  TOp x -> case b of
-    TOp y -> string-compare x y == 0
-    _ -> False
-  TInt x -> case b of
-    TInt y -> string-compare x y == 0
-    _ -> False
-  TFloat x -> case b of
-    TFloat y -> string-compare x y == 0
-    _ -> False
-  TStr x -> case b of
-    TStr y -> eq-i64 (bytes-len-i64 x) (bytes-len-i64 y) && bytes-eq x y 0
-    _ -> False
-  TChar x -> case b of
-    TChar y -> eq-u32 x y
-    _ -> False
-  TWord x -> case b of
-    TWord y -> string-compare x y == 0
-    _ -> False
-  TPunct x -> case b of
-    TPunct y -> string-compare x y == 0
-    _ -> False
-  TAttr x -> case b of
-    TAttr y -> string-compare x y == 0
-    _ -> False
-  TPrimFrag x -> case b of
-    TPrimFrag y -> string-compare x y == 0
-    _ -> False
-  TTickName x -> case b of
-    TTickName y -> string-compare x y == 0
-    _ -> False
-  TTickType x -> case b of
-    TTickType y -> string-compare x y == 0
-    _ -> False
-  TEOF -> case b of
-    TEOF -> True
-    _ -> False
-
-token-kind-name: Token -> String
-token-kind-name t = case t of
-  TVar _ -> "var"
-  TCon _ -> "con"
-  TOp _ -> "op"
-  TInt _ -> "int"
-  TFloat _ -> "float"
-  TStr _ -> "str"
-  TChar _ -> "char"
-  TWord _ -> "kw"
-  TPunct _ -> "punct"
-  TAttr _ -> "attr"
-  TPrimFrag _ -> "frag"
-  TTickName _ -> "sym"
-  TTickType _ -> "typename"
-  TEOF -> "eof"
-
-token-spelling: Token -> String
-token-spelling t = case t of
-  TVar s -> s
-  TCon s -> s
-  TOp s -> s
-  TInt s -> s
-  TFloat s -> s
-  TStr b -> case string-from-bytes b of Some s -> s; None -> empty-string
-  TChar n -> string-from-u64 (u32-to-u64 n)
-  TWord s -> s
-  TPunct s -> s
-  TAttr s -> s
-  TPrimFrag s -> s
-  TTickName s -> s
-  TTickType s -> s
-  TEOF -> empty-string
-
--- The canonical rendering the drift tests compare against the
--- compiler's lexer: `kind:spelling@line:col`, with `!v` marking a
--- layout-inserted token. A spelling's `\` and newline characters
--- render as the two-character escapes `\\` and `\n`, so one token
--- is always one line of the rendering (the drift tests split on
--- lines); a `TChar` renders its scalar's UTF-8 text (the compiler
--- records the decoded char).
-render-token: LToken -> String
-render-token t = case t of
-  LTok s v k ->
-    let base = string-concat (token-kind-name k)
-          (string-concat (":")
-            (string-concat (render-spelling k)
-              (string-concat ("@")
-                (string-concat (string-from-u64 (span-line s))
-                  (string-concat (":") (string-from-u64 (span-col s))))))) in
-    if v then string-concat base ("!v") else base
-
-render-spelling: Token -> String
-render-spelling k = case k of
-  TChar n -> case u32-to-char n of
-    None -> empty-string
-    Some c -> render-escaped (string-to-bytes (char-string c)) 0
-  _ -> render-escaped (string-to-bytes (token-spelling k)) 0
-
--- One piece per character: the two-character escape, or the character's own
--- text. The pieces accumulate reversed and flatten once, so a long literal
--- is linear: a right-nested `string-concat` would be quadratic in the
--- literal's length.
-render-escaped: Bytes -> U64 -> String
-render-escaped b i = string-concat-all (reverse (render-pieces b i Nil))
-
-render-pieces: Bytes -> U64 -> List String -> List String
-render-pieces b i acc =
-  case checked-u64-to-i64 i of
-    None -> acc
-    Some si ->
-      if si < 0 || eq-i64 si (bytes-len-i64 b) then acc
-      else case utf8-at b (nat-from-i64 si) of
-        None -> acc
-        Some p -> case p of
-          (c, w) ->
-            let piece = if eq-char c '\n' then "\\n"
-                  else if eq-char c '\\' then "\\\\"
-                  else char-string c in
-            render-pieces b (wrapping-add-u64 i (nat-to-u64-clamped w)) (Cons piece acc)
-
--- ---------------------------------------------------------------------------
--- Lex errors.
--- ---------------------------------------------------------------------------
-
--- Every rejection this module can produce. The layout kinds carry
--- the columns the compiler's diagnostics name; the refusal kinds are
--- the named unproductions of the module header.
-data LexErrorKind
-  | TabInIndentation: LexErrorKind
-  | UnterminatedComment: LexErrorKind
-  | UnterminatedString: LexErrorKind
-  | UnterminatedChar: LexErrorKind
-  | BadEscape: LexErrorKind
-  | MalformedUnicodeEscape: LexErrorKind
-  | NonScalarEscape: LexErrorKind
-  | MalformedNumber: LexErrorKind
-  | UnexpectedChar: LexErrorKind
-  | MalformedTick: LexErrorKind
-  | LayoutTooShallow: U64 -> LexErrorKind
-  | MismatchedDelimiter: LexErrorKind
-  | UnclosedDelimiter: LexErrorKind
-  | InWithoutLet: LexErrorKind
-  | InCrossesDelimiter: LexErrorKind
-  | RefusedAttr: LexErrorKind
-  | RefusedPrim: LexErrorKind
-  | RefusedTickName: LexErrorKind
-
-data LexError
-  | LexError: Span -> LexErrorKind -> LexError
-
-lex-error-span: LexError -> Span
-lex-error-span e = case e of
-  LexError s k -> s
-
-lex-error-kind: LexError -> LexErrorKind
-lex-error-kind e = case e of
-  LexError s k -> k
-
-lex-error-message: LexErrorKind -> String
-lex-error-message k = case k of
-  TabInIndentation -> "tabs are rejected in indentation"
-  UnterminatedComment -> "unterminated block comment"
-  UnterminatedString -> "unterminated string literal"
-  UnterminatedChar -> "unterminated character literal"
-  BadEscape -> "unknown escape sequence"
-  MalformedUnicodeEscape -> "malformed \\u escape"
-  NonScalarEscape -> "\\u escape is not a Unicode scalar value"
-  MalformedNumber -> "malformed number literal"
-  UnexpectedChar -> "unexpected character"
-  MalformedTick -> "malformed tick literal"
-  LayoutTooShallow col -> string-concat
-    ("layout block must indent farther than its enclosing block at column ")
-    (string-from-u64 col)
-  MismatchedDelimiter -> "mismatched closing delimiter"
-  UnclosedDelimiter -> "unclosed delimiter"
-  InWithoutLet -> "`in` has no matching implicit `let` block"
-  InCrossesDelimiter -> "`in` must not cross an unmatched explicit delimiter"
-  RefusedAttr -> "refused: malformed attribute annotation"
-  RefusedPrim -> "refused: unterminated `prim` body fragment"
-  RefusedTickName -> "refused: a tick literal needs an identifier name (`'name` is a symbol, `''T` a type name, `'c'` a character)"
-
-data Lexed
-  | LexedTokens: List LToken -> Lexed
-  | LexedFail: Span -> LexErrorKind -> Lexed
 
 -- ---------------------------------------------------------------------------
 -- The scanner.
@@ -693,6 +425,13 @@ keyword-token w =
     None -> None
 
 -- Is `w`, of byte length `n`, one of the keywords of that length?
+-- The set is the EBNF's quoted alphabetic terminals after the
+-- retirement of `record`, `implicit`, `using`, `rewrite`, `target`,
+-- `justify`, `match`, `replace`, `require`, `upgrade`, `contract`,
+-- `to`, `generate`, `quoteDecls`, `stage` and `macro`: each retired
+-- spelling is now an ordinary identifier, so a program that used one
+-- reaches a diagnostic naming the replacement rather than silently
+-- binding a keyword.
 keyword-of-length: I64 -> String -> Bool
 keyword-of-length n w =
   if eq-i64 n 2 then keywords-two w
@@ -703,7 +442,6 @@ keyword-of-length n w =
   else if eq-i64 n 7 then keywords-seven w
   else if eq-i64 n 8 then keywords-eight w
   else if eq-i64 n 9 then keywords-nine w
-  else if eq-i64 n 10 then is-spelled w "quoteDecls"
   else False
 
 -- `w` is exactly the spelling `s` (an in-place byte comparison).
@@ -713,7 +451,7 @@ is-spelled w s = eq-i64 (string-compare w s) 0
 keywords-two: String -> Bool
 keywords-two w =
   is-spelled w "as" || is-spelled w "in" || is-spelled w "if"
-  || is-spelled w "of" || is-spelled w "do" || is-spelled w "to"
+  || is-spelled w "of" || is-spelled w "do"
 
 keywords-three: String -> Bool
 keywords-three w = is-spelled w "let" || is-spelled w "law" || is-spelled w "own"
@@ -722,33 +460,27 @@ keywords-four: String -> Bool
 keywords-four w =
   is-spelled w "data" || is-spelled w "type" || is-spelled w "then"
   || is-spelled w "else" || is-spelled w "case" || is-spelled w "with"
-  || is-spelled w "prim" || is-spelled w "spec"
+  || is-spelled w "prim" || is-spelled w "spec" || is-spelled w "meta"
+  || is-spelled w "fact"
 
 keywords-five: String -> Bool
 keywords-five w =
-  is-spelled w "where" || is-spelled w "Sigma" || is-spelled w "using"
-  || is-spelled w "match" || is-spelled w "proof" || is-spelled w "stage"
-  || is-spelled w "corec" || is-spelled w "macro" || is-spelled w "infix"
-  || is-spelled w "ccall"
+  is-spelled w "where" || is-spelled w "Sigma" || is-spelled w "proof"
+  || is-spelled w "corec" || is-spelled w "infix" || is-spelled w "ccall"
 
 keywords-six: String -> Bool
 keywords-six w =
-  is-spelled w "module" || is-spelled w "record" || is-spelled w "codata"
-  || is-spelled w "effect" || is-spelled w "import" || is-spelled w "opaque"
-  || is-spelled w "forall" || is-spelled w "letrec" || is-spelled w "handle"
-  || is-spelled w "target" || is-spelled w "export" || is-spelled w "infixl"
-  || is-spelled w "infixr" || is-spelled w "erased" || is-spelled w "return"
-  || is-spelled w "resume"
+  is-spelled w "module" || is-spelled w "codata" || is-spelled w "effect"
+  || is-spelled w "import" || is-spelled w "opaque" || is-spelled w "forall"
+  || is-spelled w "letrec" || is-spelled w "handle" || is-spelled w "export"
+  || is-spelled w "infixl" || is-spelled w "infixr" || is-spelled w "erased"
+  || is-spelled w "return" || is-spelled w "resume"
 
 keywords-seven: String -> Bool
-keywords-seven w =
-  is-spelled w "rewrite" || is-spelled w "justify" || is-spelled w "replace"
-  || is-spelled w "require" || is-spelled w "upgrade" || is-spelled w "foreign"
+keywords-seven w = is-spelled w "foreign"
 
 keywords-eight: String -> Bool
-keywords-eight w =
-  is-spelled w "implicit" || is-spelled w "contract" || is-spelled w "generate"
-  || is-spelled w "instance"
+keywords-eight w = is-spelled w "instance"
 
 keywords-nine: String -> Bool
 keywords-nine w = is-spelled w "signature" || is-spelled w "component"
@@ -757,39 +489,61 @@ keywords-nine w = is-spelled w "signature" || is-spelled w "component"
 -- `letrec` scans as the pair the compiler emits (`letrec` then
 -- `let`, sharing one span). `prim` is an ordinary keyword here; its
 -- inline body fragments are captured by the scan loop.
-lex-word: Scan -> TokenStep
-lex-word s = case scan-ident s of
+lex-word: Bool -> Scan -> TokenStep
+lex-word after-qual s = case scan-ident s of
   Pair s2 cs ->
     let str = case string-from-bytes (chars-bytes cs) of Some s -> s; None -> empty-string in
-    if string-compare str ("letrec") == 0 then
+    let followed-by-qual = (case peek-char s2 of
+          Some d | eq-char d '/' -> is-qual-slash-rhs s2
+          _ -> False) in
+    if string-compare str ("letrec") == 0 && not after-qual && not followed-by-qual then
       Tok2 s2 (TWord str) (TWord ("let"))
+    else if after-qual || followed-by-qual then ident-token s2 str cs
     else case keyword-token str of
       Some t -> Tok1 s2 t
-      None ->
-        case cs of
-          Nil -> ErrAt (scan-span s) UnexpectedChar
-          Cons c rest ->
-            if is-upper-char c then Tok1 s2 (TCon str) else Tok1 s2 (TVar str)
+      None -> ident-token s2 str cs
+
+-- A var or con identifier, spelled by its first character. The empty
+-- run cannot happen: `lex-word` is only dispatched on a letter or `_`,
+-- and `scan-ident` consumes at least that character.
+ident-token: Scan -> String -> List Char -> TokenStep
+ident-token s2 str cs = case cs of
+  Nil -> ErrAt (scan-span s2) UnexpectedChar
+  Cons c rest ->
+    if is-upper-char c then Tok1 s2 (TCon str) else Tok1 s2 (TVar str)
 
 -- Reserved punctuation from a symbol run: the multi-character forms
 -- and the bare reserved symbols. Anything else is an operator. Every
 -- reserved form is one or two bytes, so a longer run is an operator
 -- without a comparison.
 symbol-token: String -> Token
-symbol-token s =
-  case checked-nat-to-i64 (string-byte-length s) of
-    Some n -> if reserved-symbol n s then TPunct s else TOp s
-    None -> TOp s
+symbol-token s = symbol-run-token s
 
--- Is the run `s`, of byte length `n`, a reserved symbol?
+-- Is the run `s`, of byte length `n`, a reserved symbol? The
+-- single-character reserved forms are the bare punctuation, and
+-- `<-?` is the flat short-circuiting bind. `->`, `<-` and `=>` are
+-- one- and two-character reserved forms; a `::` run stays an operator
+-- so the parser can name it as retired syntax rather than accept it as
+-- the old typing separator.
 reserved-symbol: I64 -> String -> Bool
 reserved-symbol n s =
   if eq-i64 n 1 then
     is-spelled s "!" || is-spelled s "@" || is-spelled s "="
     || is-spelled s "|" || is-spelled s "~"
   else if eq-i64 n 2 then
-    is-spelled s "::" || is-spelled s "->" || is-spelled s "<-" || is-spelled s "=>"
+    is-spelled s "->" || is-spelled s "<-" || is-spelled s "=>"
+  else if eq-i64 n 3 then is-spelled s "<-?"
   else False
+
+-- A symbol run's token: the reserved forms above keep their `TPunct`
+-- identity; `<-?` is its own constructor so the parser reads the bind
+-- without comparing spellings.
+symbol-run-token: String -> Token
+symbol-run-token s =
+  if string-compare s "<-?" == 0 then TLArrowOpt
+  else case checked-nat-to-i64 (string-byte-length s) of
+    Some n -> if reserved-symbol n s then TPunct s else TOp s
+    None -> TOp s
 
 is-nil-chars: List Char -> Bool
 is-nil-chars xs = case xs of
@@ -1165,17 +919,18 @@ is-attr-space c = eq-u8 c 32 || eq-u8 c 9 || eq-u8 c 13 || eq-u8 c 10
 -- `]` with the `= value` text trimmed as the compiler trims it. A
 -- missing or malformed name, or an unterminated group, is
 -- `RefusedAttr`.
-lex-attr: Scan -> TokenStep
-lex-attr s0 =
-  let s = skip-char (skip-char s0) in
+lex-attr: Scan -> Bool -> TokenStep
+lex-attr s0 is-inner =
+  -- Skip `#`, an inner form's `!`, and `[`.
+  let s = if is-inner then skip-char (skip-char (skip-char s0)) else skip-char (skip-char s0) in
   let start = scan-off s in
   let s1 = scan-attr-name s in
   case bytes-to-string-at (scan-src s1) start (scan-off s1) of
     None -> ErrAt (scan-span s0) RefusedAttr
-    Some name -> lex-attr-tail s0 s1 start name
+    Some name -> lex-attr-tail is-inner s0 s1 start name
 
-lex-attr-tail: Scan -> Scan -> U64 -> String -> TokenStep
-lex-attr-tail s0 s1 start name =
+lex-attr-tail: Bool -> Scan -> Scan -> U64 -> String -> TokenStep
+lex-attr-tail is-inner s0 s1 start name =
   if not (attr-name-valid name) then ErrAt (scan-span s0) RefusedAttr
   else case peek-char s1 of
     None -> ErrAt (scan-span s0) RefusedAttr
@@ -1187,7 +942,7 @@ lex-attr-tail s0 s1 start name =
             if is-close-bracket s2
             then case bytes-to-string-at (scan-src s2) start (scan-off s2) of
               None -> ErrAt (scan-span s0) RefusedAttr
-              Some t -> Tok1 (skip-char s2) (TAttr t)
+              Some t -> Tok1 (skip-char s2) (attr-token is-inner t)
             else ErrAt (scan-span s0) RefusedAttr
       else if eq-char c '=' then
         let s2 = scan-attr-to-bracket s1 in
@@ -1199,7 +954,7 @@ lex-attr-tail s0 s1 start name =
             let stop = trim-attr-end src off in
             case bytes-to-string-at src start stop of
               None -> ErrAt (scan-span s0) RefusedAttr
-              Some t -> Tok1 (skip-char s2) (TAttr t)
+              Some t -> Tok1 (skip-char s2) (attr-token is-inner t)
           else ErrAt (scan-span s0) RefusedAttr
         else ErrAt (scan-span s0) RefusedAttr
       else if eq-char c ' ' || eq-char c '\t' then
@@ -1210,11 +965,16 @@ lex-attr-tail s0 s1 start name =
             if is-close-bracket s2
             then case bytes-to-string-at (scan-src s2) start (scan-off s2) of
               None -> ErrAt (scan-span s0) RefusedAttr
-              Some t -> Tok1 (skip-char s2) (TAttr t)
+              Some t -> Tok1 (skip-char s2) (attr-token is-inner t)
             else ErrAt (scan-span s0) RefusedAttr
           _ -> ErrAt (scan-span s0) RefusedAttr
-      else if eq-char c ']' then Tok1 (skip-char s1) (TAttr name)
+      else if eq-char c ']' then Tok1 (skip-char s1) (attr-token is-inner name)
       else ErrAt (scan-span s0) RefusedAttr
+
+-- An attribute token of the outer (`#[...]`) or inner (`#![...]`)
+-- form; the two differ only in which position may carry them.
+attr-token: Bool -> String -> Token
+attr-token is-inner t = if is-inner then TInnerAttr t else TAttr t
 
 data FragmentResult
   | FragOk: String -> Span -> Scan -> FragmentResult
@@ -1252,28 +1012,60 @@ fragment-loop s start depth in-str = case peek-char s of
 -- The scan loop (the compiler's `run`).
 -- ---------------------------------------------------------------------------
 
--- The scan loop's state: the innermost `prim` declaration (its
--- column and whether its `where` has been seen) and the last scanned
--- word, so a `family { ... }` body opener can be recognized (the
--- compiler's `Lexer::note`/`at_prim_fragment`).
-data LexCtx
-  | LexCtx: Option (U64, Bool) -> Option String -> Option U64 -> LexCtx
+-- The innermost `prim` declaration being scanned (primitive
+-- operations and inline target IR specification): its column, whether
+-- its signature's `:` has been seen, whether its body has begun, and
+-- the paren and bracket depths the signature's own tokens have
+-- opened. A body begins at an indented line start after the `:`, or at
+-- an explicit `{` that is not an inline IR family's fragment.
+data PrimState
+  | PState: U64 -> Bool -> Bool -> U64 -> U64 -> PrimState
 
-lex-ctx-prim: LexCtx -> Option (U64, Bool)
-lex-ctx-prim c = case c of
-  LexCtx p l unsafe-column -> p
+pst-col: PrimState -> U64
+pst-col p = case p of PState c sc ib pd bd -> c
+
+pst-seen: PrimState -> Bool
+pst-seen p = case p of PState c sc ib pd bd -> sc
+
+pst-in-body: PrimState -> Bool
+pst-in-body p = case p of PState c sc ib pd bd -> ib
+
+pst-parens: PrimState -> U64
+pst-parens p = case p of PState c sc ib pd bd -> pd
+
+pst-brackets: PrimState -> U64
+pst-brackets p = case p of PState c sc ib pd bd -> bd
+
+-- The scan loop's state: the innermost `prim` declaration, the last
+-- scanned word (so a `family { fragment }` body opener and the
+-- `unsafe prim` column anchor are recognizable), and the two facts the
+-- tightness discipline reads: whether the previous emitted token was a
+-- var or con identifier (so `1/n` and `(a + b)/c` divide), and whether
+-- it was a qualification slash (so a keyword spelling after it is a
+-- path segment rather than a keyword).
+data LexCtx
+  | LexCtx: Option PrimState -> Option String -> Option U64 -> Bool -> Bool -> LexCtx
+
+lex-ctx-prim: LexCtx -> Option PrimState
+lex-ctx-prim c = case c of LexCtx p l u i q -> p
 
 lex-ctx-last: LexCtx -> Option String
-lex-ctx-last c = case c of
-  LexCtx p l unsafe-column -> l
-lex-ctx-unsafe-column: LexCtx -> Option U64
-lex-ctx-unsafe-column c = case c of LexCtx p l unsafe-column -> unsafe-column
+lex-ctx-last c = case c of LexCtx p l u i q -> l
 
-set-lex-prim: LexCtx -> Option (U64, Bool) -> LexCtx
-set-lex-prim c p = LexCtx p (lex-ctx-last c) (lex-ctx-unsafe-column c)
+lex-ctx-unsafe-column: LexCtx -> Option U64
+lex-ctx-unsafe-column c = case c of LexCtx p l u i q -> u
+
+lex-ctx-last-ident: LexCtx -> Bool
+lex-ctx-last-ident c = case c of LexCtx p l u i q -> i
+
+lex-ctx-after-qual: LexCtx -> Bool
+lex-ctx-after-qual c = case c of LexCtx p l u i q -> q
+
+set-lex-prim: LexCtx -> Option PrimState -> LexCtx
+set-lex-prim c p = LexCtx p (lex-ctx-last c) (lex-ctx-unsafe-column c) (lex-ctx-last-ident c) (lex-ctx-after-qual c)
 
 set-lex-last: LexCtx -> Option String -> LexCtx
-set-lex-last c l = LexCtx (lex-ctx-prim c) l (lex-ctx-unsafe-column c)
+set-lex-last c l = LexCtx (lex-ctx-prim c) l (lex-ctx-unsafe-column c) (lex-ctx-last-ident c) (lex-ctx-after-qual c)
 
 -- The registered target-IR family names a `prim` body may open.
 is-family-word: Option String -> Bool
@@ -1286,8 +1078,7 @@ is-family-word w = case w of
 at-prim-fragment: LexCtx -> Bool
 at-prim-fragment c = case lex-ctx-prim c of
   None -> False
-  Some pc -> case pc of
-    (col, seen) -> seen && is-family-word (lex-ctx-last c)
+  Some p -> pst-in-body p && is-family-word (lex-ctx-last c)
 
 note-last: Token -> LexCtx -> LexCtx
 note-last t c = case t of
@@ -1295,25 +1086,109 @@ note-last t c = case t of
   TCon w -> set-lex-last c (Some w)
   _ -> set-lex-last c None
 
+is-prim-word: Token -> Bool
+is-prim-word t = case t of
+  TWord w -> string-compare w "prim" == 0
+  _ -> False
+
+is-unsafe-word: Token -> Bool
+is-unsafe-word t = case t of
+  TVar w -> string-compare w "unsafe" == 0
+  _ -> False
+
+is-ident-tok: Token -> Bool
+is-ident-tok t = case t of
+  TVar w -> True
+  TCon w -> True
+  other -> False
+
+is-colon-tok: Token -> Bool
+is-colon-tok t = case t of
+  TColon -> True
+  _ -> False
+
+is-qual-slash-tok: Token -> Bool
+is-qual-slash-tok t = case t of
+  TQualSlash -> True
+  _ -> False
+
+is-open-brace-tok: Token -> Bool
+is-open-brace-tok t = case t of
+  TPunct sp -> string-compare sp "{" == 0
+  _ -> False
+
+-- The token's kind from a `TPunct` spelling, for the prim depth counters.
+punct-spelled: Token -> String -> Bool
+punct-spelled t sp = case t of
+  TPunct s -> string-compare s sp == 0
+  _ -> False
+
 -- Update the context after a token, as the compiler's `note` does:
--- track the `prim` declaration and the last word, ending the body
--- block at the next line-start token at or outside the `prim`
--- keyword's column.
+-- track the `prim` declaration (its signature `:` and body entry) and
+-- the last word, and record the two tightness facts.
 note-token: Bool -> U64 -> Token -> LexCtx -> LexCtx
 note-token at-line-start col t c =
   let noted = note-last t c in
-  let pending = (case t of TVar w -> if string-compare w "unsafe" == 0 then Some col else None; other -> None) in
-  let c1 = LexCtx (lex-ctx-prim noted) (lex-ctx-last noted) pending in
-  if is-tok-word t ("prim") then
-    let opening = (case lex-ctx-unsafe-column c of Some before -> if at-line-start then col else before; None -> col) in
-    set-lex-prim c1 (Some (opening, False))
+  let was-ident = is-ident-tok t in
+  let unsafe-here = if is-unsafe-word t then Some col else None in
+  let c1 = LexCtx (lex-ctx-prim noted) (lex-ctx-last noted) unsafe-here was-ident (is-qual-slash-tok t) in
+  if is-prim-word t then
+    let opening = case lex-ctx-unsafe-column c of
+          Some before -> if at-line-start then col else before
+          None -> col in
+    set-lex-prim c1 (Some (PState opening False False 0 0))
   else case lex-ctx-prim c1 of
     None -> c1
-    Some pc -> case pc of
-      (prim-col, seen) ->
-        let seen2 = seen || is-tok-word t ("where") in
-        if at-line-start && le-u64 col prim-col then set-lex-prim c1 None
-        else set-lex-prim c1 (Some (prim-col, seen2))
+    Some p ->
+      -- The body block ends at the next token on the `prim` keyword's
+      -- own (or an outer) indentation level.
+      if at-line-start && le-u64 col (pst-col p) then set-lex-prim c1 None
+      else set-lex-prim c1 (Some (advance-prim p t at-line-start col c1))
+
+-- The `prim` state after one token inside the declaration.
+advance-prim: PrimState -> Token -> Bool -> U64 -> LexCtx -> PrimState
+advance-prim p t at-line-start col ctx =
+  let counted = count-prim-delims p t in
+  if not (pst-seen counted) then
+    if is-colon-tok t && eq-u64 (pst-parens counted) 0 && eq-u64 (pst-brackets counted) 0
+    then set-pst-seen counted True
+    else counted
+  else if not (pst-in-body counted) then
+    if (at-line-start && lt-u64 (pst-col counted) col)
+        || (is-open-brace-tok t && not (is-family-word (lex-ctx-last ctx))
+              && eq-u64 (pst-parens counted) 0 && eq-u64 (pst-brackets counted) 0)
+    then set-pst-in-body counted True
+    else counted
+  else counted
+
+count-prim-delims: PrimState -> Token -> PrimState
+count-prim-delims p t =
+  if punct-spelled t "(" then bump-parens p 1
+  else if punct-spelled t ")" then bump-parens p 0
+  else if punct-spelled t "[" then bump-brackets p 1
+  else if punct-spelled t "]" then bump-brackets p 0
+  else p
+
+-- An opening paren or bracket raises its depth; a closing one lowers
+-- it, saturating at zero.
+bump-parens: PrimState -> U64 -> PrimState
+bump-parens p open = case p of
+  PState c sc ib pd bd ->
+    PState c sc ib (if eq-u64 open 1 then wrapping-add-u64 pd 1 else sub-one pd) bd
+
+bump-brackets: PrimState -> U64 -> PrimState
+bump-brackets p open = case p of
+  PState c sc ib pd bd ->
+    PState c sc ib pd (if eq-u64 open 1 then wrapping-add-u64 bd 1 else sub-one bd)
+
+sub-one: U64 -> U64
+sub-one n = if le-u64 n 0 then 0 else wrapping-sub-u64 n 1
+
+set-pst-seen: PrimState -> Bool -> PrimState
+set-pst-seen p v = case p of PState c sc ib pd bd -> PState c v ib pd bd
+
+set-pst-in-body: PrimState -> Bool -> PrimState
+set-pst-in-body p v = case p of PState c sc ib pd bd -> PState c sc v pd bd
 
 -- A token's span runs from its first byte to the scanner position
 -- after its last.
@@ -1322,7 +1197,7 @@ span-end-at sp s = case sp of
   Span a b l c -> Span a (scan-off s) l c
 
 lex-tokens: Bytes -> Lexed
-lex-tokens b = scan-all (LexCtx None None None) (Scan b 0 1 1 True None) Nil
+lex-tokens b = scan-all (LexCtx None None None False False) (Scan b 0 1 1 True None) Nil
 
 scan-all: LexCtx -> Scan -> List LToken -> Lexed
 scan-all ctx s acc = case skip-blank s of
@@ -1347,7 +1222,7 @@ scan-all ctx s acc = case skip-blank s of
           let ctx1 = note-token at-line-start (span-col sp0) (TPunct ("$")) ctx in
           scan-all ctx1 s3 (Cons (LTok sp1 False (TPunct ("(")))
             (Cons (LTok sp1 False (TPunct ("$"))) acc))
-        else case scan-token s2 sp0 of
+        else case scan-token (lex-ctx-after-qual ctx) (lex-ctx-last-ident ctx) s2 sp0 of
           ErrAt sp k -> LexedFail sp k
           Tok1 s3 t ->
             let ctx1 = note-token at-line-start (span-col sp0) t ctx in
@@ -1357,16 +1232,19 @@ scan-all ctx s acc = case skip-blank s of
             let sp1 = span-end-at sp0 s3 in
             scan-all ctx1 s3 (Cons (LTok sp1 False t2) (Cons (LTok sp1 False t1) acc))
 
--- scan_token: the dispatch order is the compiler's exactly.
-scan-token: Scan -> Span -> TokenStep
-scan-token s sp0 =
+-- scan_token: the dispatch order is the compiler's exactly. The two
+-- flags are the tightness inputs: whether the previous token was a
+-- qualification slash (a keyword spelling after one is a path segment)
+-- and whether it was a var or con identifier (a `/` after one, tight on
+-- its right, qualifies rather than divides).
+scan-token: Bool -> Bool -> Scan -> Span -> TokenStep
+scan-token after-qual last-ident s sp0 =
   case peek-char s of
     None -> Tok1 s TEOF
     Some c ->
-      if eq-char c '.' then
-        case peek-at s 1 of
-          Some d | eq-char d '.' -> Tok1 (skip-char (skip-char s)) (TPunct (".."))
-          _ -> Tok1 (skip-char s) (TPunct ("."))
+      if eq-char c '.' then scan-dot s
+      else if eq-char c ':' then scan-colon s
+      else if eq-char c '/' then scan-slash last-ident s
       else if eq-char c '(' then Tok1 (skip-char s) (TPunct ("("))
       else if eq-char c ')' then Tok1 (skip-char s) (TPunct (")"))
       else if eq-char c ']' then Tok1 (skip-char s) (TPunct ("]"))
@@ -1384,7 +1262,11 @@ scan-token s sp0 =
           _ -> lex-symbol s
       else if eq-char c '#' then
         case peek-at s 1 of
-          Some d | eq-char d '[' -> lex-attr s
+          Some d | eq-char d '[' -> lex-attr s False
+          Some d | eq-char d '!' ->
+            case peek-at s 2 of
+              Some e | eq-char e '[' -> lex-attr s True
+              _ -> lex-symbol s
           _ -> lex-symbol s
       else if eq-char c '%' then
         case lex-multiplicity s of
@@ -1396,9 +1278,107 @@ scan-token s sp0 =
       else if eq-char c '"' then lex-string s
       else if eq-char c '\'' then lex-tick s
       else if is-ascii-digit c then lex-number s
-      else if is-alpha-char c || eq-char c '_' then lex-word s
+      else if is-alpha-char c || eq-char c '_' then lex-word after-qual s
       else if is-symbol-char c then lex-symbol s
       else ErrAt sp0 UnexpectedChar
+
+-- A `.`: `..` is the range/open-row/spread separator; a `.` tight on
+-- the left of a projection target is a projection, and one that is not
+-- tight on the left (or is followed by nothing that can start a
+-- projection) is the first-class optic path. A bare `.` before
+-- whitespace is the quantifier dot.
+scan-dot: Scan -> TokenStep
+scan-dot s =
+  case peek-at s 1 of
+    Some d | eq-char d '.' -> Tok1 (skip-char (skip-char s)) (TPunct (".."))
+    _ ->
+      if not (prev-tight s) then
+        -- A leading `.` (after whitespace or an opening delimiter) is
+        -- the first-class optic path.
+        Tok1 (skip-char s) TOpticDot
+      else if starts-projection (peek-at s 1) || is-proj-splice s then
+        Tok1 (skip-char s) TProjDot
+      else
+        -- A `.` tight on the left but followed by nothing a projection
+        -- can start is the quantifier dot (`forall a.`), which keeps
+        -- the bare `.` spelling the parser reads after a binder.
+        Tok1 (skip-char s) (TPunct ("."))
+
+-- Is the `.` at the cursor the `.$(` projection splice?
+is-proj-splice: Scan -> Bool
+is-proj-splice s = case peek-at s 1 of
+  Some d -> if eq-char d '$' then (case peek-at s 2 of
+        Some e -> eq-char e '('
+        None -> False)
+    else False
+  None -> False
+
+-- Can `next` start the target of a projection (`.x`, `.Foo`, `.[0]`)?
+starts-projection: Option Char -> Bool
+starts-projection next = case next of
+  None -> False
+  Some c -> is-alpha-char c || eq-char c '_' || eq-char c '['
+
+-- A `:`: a single colon tight on the left of an identifier or
+-- expression-ending character is the typing separator; anything else
+-- (a longer symbol run, or a colon preceded by space or an opening
+-- delimiter) is the cons operator.
+scan-colon: Scan -> TokenStep
+scan-colon s =
+  case peek-at s 1 of
+    Some d | is-symbol-char d -> lex-symbol s
+    _ ->
+      let tight-left = prev-tight s in
+      if tight-left then Tok1 (skip-char s) TColon
+      else lex-symbol s
+
+-- A `/`: a single slash tight on both sides, after an identifier and
+-- before a path-segment start, is qualification; every other slash
+-- (spaced, numeric, or an operator run) is division.
+scan-slash: Bool -> Scan -> TokenStep
+scan-slash last-ident s =
+  case peek-at s 1 of
+    Some d | is-symbol-char d -> lex-symbol s
+    _ ->
+      if last-ident && prev-is-ident s && is-qual-slash-rhs s then
+        Tok1 (skip-char s) TQualSlash
+      else lex-symbol s
+
+-- Does the character just before the cursor continue an identifier?
+prev-is-ident: Scan -> Bool
+prev-is-ident s = case scan-prev s of
+  None -> False
+  Some c -> is-ident-char c
+
+-- Is the `/` at the cursor followed tightly by a path segment start:
+-- a letter, `_`, or a parenthesized operator `(op)`?
+is-qual-slash-rhs: Scan -> Bool
+is-qual-slash-rhs s = case peek-at s 1 of
+  Some c -> if is-alpha-char c || eq-char c '_' then True
+    else if eq-char c '(' then looks-like-paren-op s
+    else False
+  None -> False
+
+-- Does `(op)` follow the cursor: a `(` whose content is one symbol run
+-- closed by `)`? (`(a + b)` is not an operator, `(<>)` is.)
+looks-like-paren-op: Scan -> Bool
+looks-like-paren-op s = paren-op-loop (skip-char s) 0
+
+paren-op-loop: Scan -> U64 -> Bool
+paren-op-loop s n = case peek-char s of
+  None -> False
+  Some c ->
+    if eq-char c ')' then not (eq-u64 n 0)
+    else if is-symbol-char c || eq-char c '$' then paren-op-loop (skip-char s) (wrapping-add-u64 n 1)
+    else False
+
+-- Is the character just before the cursor an identifier or an
+-- expression-ending character? That is the "tight on the left" test the
+-- `-`, `:`, and `.` rules read (the compiler's `prev_tight`).
+prev-tight: Scan -> Bool
+prev-tight s = case scan-prev s of
+  None -> False
+  Some c -> is-ident-char c || is-expr-end-char c
 
 -- `-` tight only to what follows signs a negative literal; any
 -- other `-` is the operator (amendment section 8).
@@ -1441,391 +1421,7 @@ lex-source-slice b start end start-line =
   else LexedTokens Nil
 
 -- ---------------------------------------------------------------------------
--- The layout pass (the compiler's `layout`).
---
--- "The EBNF consumes explicit `{`, `;` and `}` tokens after a
--- deterministic layout pass. `where`, `of`, `do` and `let` introduce
--- a layout block unless followed by an explicit `{`. The next
--- non-comment token starts the block at its column. At a later
--- logical line start, equal indentation inserts `;`, lower
--- indentation closes nested implicit blocks, and greater indentation
--- continues the current item. The first item receives no inserted
--- separator. An implicit block must indent farther than its
--- enclosing implicit block. An explicit delimiter shields enclosing
--- layout while it is open; layout blocks begun inside it still use
--- their own indentation. Closing `)`, `]` or an explicit `}` first
--- closes implicit blocks opened inside that delimiter. End of file
--- closes remaining implicit blocks. `in` closes the nearest
--- applicable implicit `let` block and any nested implicit blocks;
--- it must not cross an unmatched explicit delimiter. A `let`
--- statement in `do` has no `in` and closes by indentation."
--- (surface syntax and grammar, Layout and lexing; the `with (...)`
--- supply clause of amendment section 7 closes its own `in`).
--- ---------------------------------------------------------------------------
 
-data DelimKind
-  | DParen: DelimKind
-  | DBracket: DelimKind
-  | DBrace: DelimKind
-
-eq-delim: DelimKind -> DelimKind -> Bool
-eq-delim a b = case a of
-  DParen -> case b of
-    DParen -> True
-    _ -> False
-  DBracket -> case b of
-    DBracket -> True
-    _ -> False
-  DBrace -> case b of
-    DBrace -> True
-    _ -> False
-
--- An implicit block (its column and whether `in` may close it) or
--- an explicit delimiter shielding enclosing layout. The flag marks
--- the `(` of a capability supply clause `with (...)`: 1 while open,
--- 2 once it binds names (amendment section 7). Flag 3 marks an
--- explicit `let { ... }` whose closing brace can be followed by `in`.
-data Frame
-  | FImplicit: U64 -> Bool -> Frame
-  | FDelim: DelimKind -> U8 -> Frame
-
-is-implicit: Frame -> Bool
-is-implicit f = case f of
-  FImplicit col islet -> True
-  FDelim k m -> False
-
-frame-col: Frame -> U64
-frame-col f = case f of
-  FImplicit col islet -> col
-  FDelim k m -> 0
-
-frame-is-let: Frame -> Bool
-frame-is-let f = case f of
-  FImplicit col islet -> islet
-  FDelim k m -> False
-
-frame-flag: Frame -> U8
-frame-flag f = case f of
-  FImplicit col islet -> 0
-  FDelim k m -> m
-
--- Layout state: the reversed output, the frame stack (head on
--- top), the previous token's span, the pending block opener
--- (requested by `where`, `of`, `do` or `let`; the flag records a
--- `let` context), and the two `with (...)` supply-clause flags.
-data Lay
-  | Lay: List LToken -> List Frame -> Option Span -> Option Span -> Bool -> Bool -> Bool -> Lay
-  -- fields: out, stack, prev, pending-span, pending-is-let, with-paren-pending,
-  -- supply-close-pending
-
-layout-tokens: List LToken -> Lexed
-layout-tokens toks = layout-run toks (Lay Nil Nil None None False False False)
-
-virtual-tok: Span -> Token -> LToken
-virtual-tok sp t = LTok sp True t
-
-lay-out: Lay -> List LToken
-lay-out lay = case lay of
-  Lay o s p ps pi wp sc -> o
-
-lay-stack: Lay -> List Frame
-lay-stack lay = case lay of
-  Lay o s p ps pi wp sc -> s
-
-lay-prev: Lay -> Option Span
-lay-prev lay = case lay of
-  Lay o s p ps pi wp sc -> p
-
-push-tok: LToken -> Lay -> Lay
-push-tok t lay = case lay of
-  Lay o s p ps pi wp sc -> Lay (Cons t o) s p ps pi wp sc
-
-push-frame: Lay -> Frame -> Lay
-push-frame lay f = case lay of
-  Lay o s p ps pi wp sc -> Lay o (Cons f s) p ps pi wp sc
-
-pop-frame: Lay -> Lay
-pop-frame lay = case lay of
-  Lay o s p ps pi wp sc -> Lay o (tail-frames s) p ps pi wp sc
-
-tail-frames: List Frame -> List Frame
-tail-frames fs = case fs of
-  Cons f rest -> rest
-  Nil -> Nil
-
-set-pend: Lay -> Span -> Bool -> Lay
-set-pend lay sp pi = case lay of
-  Lay o s p old oi wp sc -> Lay o s p (Some sp) pi wp sc
-
-clear-pend: Lay -> Lay
-clear-pend lay = case lay of
-  Lay o s p ps pi wp sc -> Lay o s p None False wp sc
-
-set-prev: Lay -> Span -> Lay
-set-prev lay sp = case lay of
-  Lay o s old ps pi wp sc -> Lay o s (Some sp) ps pi wp sc
-
-set-with: Lay -> Bool -> Lay
-set-with lay b = case lay of
-  Lay o s p ps pi old sc -> Lay o s p ps pi b sc
-
-set-supply: Lay -> Bool -> Lay
-set-supply lay b = case lay of
-  Lay o s p ps pi wp old -> Lay o s p ps pi wp b
-
-is-eof: Token -> Bool
-is-eof k = case k of
-  TEOF -> True
-  _ -> False
-
-is-tok-punct: Token -> String -> Bool
-is-tok-punct k sp = case k of
-  TPunct s -> string-compare s sp == 0
-  _ -> False
-
-is-tok-word: Token -> String -> Bool
-is-tok-word k sp = case k of
-  TWord s -> string-compare s sp == 0
-  _ -> False
-
-is-open-brace: Token -> Bool
-is-open-brace k = is-tok-punct k ("{")
-
-is-open-paren: Token -> Bool
-is-open-paren k = is-tok-punct k ("(")
-
-is-open-delim: Token -> Bool
-is-open-delim k =
-  is-tok-punct k ("(") || is-tok-punct k ("[") || is-tok-punct k ("{")
-
-delim-of: Token -> DelimKind
-delim-of k =
-  if is-tok-punct k ("(") then DParen
-  else if is-tok-punct k ("[") then DBracket
-  else DBrace
-
-is-closer: Token -> Bool
-is-closer k =
-  is-tok-punct k (")") || is-tok-punct k ("]") || is-tok-punct k ("}")
-
-closer-delim: Token -> DelimKind
-closer-delim k =
-  if is-tok-punct k (")") then DParen
-  else if is-tok-punct k ("]") then DBracket
-  else DBrace
-
-is-in-tok: Token -> Bool
-is-in-tok k = is-tok-word k ("in")
-
-is-with-tok: Token -> Bool
-is-with-tok k = is-tok-word k ("with")
-
-is-equals-tok: Token -> Bool
-is-equals-tok k = is-tok-punct k ("=")
-
-is-via-tok: Token -> Bool
-is-via-tok k = case k of
-  TVar s -> is-spelled s "via"
-  _ -> False
-
-is-opener: Token -> Bool
-is-opener k =
-  is-tok-word k ("where")
-  || is-tok-word k ("of")
-  || is-tok-word k ("do")
-  || is-tok-word k ("let")
-
-is-let-tok: Token -> Bool
-is-let-tok k = is-tok-word k ("let")
-
--- The per-token loop. `check` says whether this token is eligible
--- for the line-start `;`/`}` logic (the first item of a block is
--- not).
-layout-run: List LToken -> Lay -> Lexed
-layout-run toks lay = case toks of
-  -- Without an end-of-input token the pass ends as the compiler's
-  -- does: unclosed implicit blocks stay open and the stream passes
-  -- through (end of input is what closes them).
-  Nil -> LexedTokens (reverse (lay-out lay))
-  Cons tok rest -> layout-step rest tok lay
-
-layout-step: List LToken -> LToken -> Lay -> Lexed
-layout-step rest tok lay =
-  let sp-tok = lt-span tok in
-  let kind = lt-token tok in
-  case lay of
-    Lay o s p ps pi wp sc ->
-      let with-group-open = wp && is-open-paren kind in
-      let explicit-in = sc in
-      let base = Lay o s p ps pi False False in
-      case ps of
-        None -> layout-cont rest tok base True with-group-open explicit-in
-        Some psp ->
-          if is-eof kind then
-            let l1 = push-tok (virtual-tok sp-tok (TPunct ("}")))
-                  (push-tok (virtual-tok sp-tok (TPunct ("{"))) (clear-pend base)) in
-            layout-cont rest tok l1 True with-group-open explicit-in
-          else if is-open-brace kind then
-            let l1 = push-tok tok (push-frame (clear-pend base) (FDelim DBrace (if pi then 3 else 0))) in
-            layout-run rest (set-prev l1 sp-tok)
-          else if shallow-top s sp-tok then
-            LexedFail sp-tok (LayoutTooShallow (frame-col (top-frame s)))
-          else
-            let l1 = push-tok (virtual-tok sp-tok (TPunct ("{")))
-                  (push-frame (clear-pend base) (FImplicit (span-col sp-tok) pi)) in
-            layout-cont rest tok l1 False with-group-open explicit-in
-
-top-frame: List Frame -> Frame
-top-frame fs = case fs of
-  Cons f rest -> f
-  Nil -> FImplicit 0 False
-
-shallow-top: List Frame -> Span -> Bool
-shallow-top stack sp = case stack of
-  Cons f fs -> is-implicit f && le-u64 (span-col sp) (frame-col f)
-  Nil -> False
-
--- The tail of the per-token logic after the pending-block handling:
--- the special token kinds, then the line-start logic, then the
--- opener bookkeeping.
-layout-cont: List LToken -> LToken -> Lay -> Bool -> Bool -> Bool -> Lexed
-layout-cont rest tok lay check with-group-open explicit-in =
-  let sp-tok = lt-span tok in
-  let kind = lt-token tok in
-  if is-eof kind then
-    let closed = close-all-implicit lay sp-tok in
-    LexedTokens (reverse (lay-out (push-tok tok closed)))
-  else if is-closer kind then
-    let l1 = close-all-implicit lay sp-tok in
-    case lay-stack l1 of
-      Cons f fs ->
-        if is-implicit f then LexedFail sp-tok MismatchedDelimiter
-        else if not (eq-delim (frame-delim f) (closer-delim kind)) then
-          LexedFail sp-tok MismatchedDelimiter
-        else if eq-u8 (frame-flag f) 2 || eq-u8 (frame-flag f) 3 then
-          layout-run rest
-            (set-prev (set-supply (push-tok tok (pop-frame l1)) True) sp-tok)
-        else layout-run rest (set-prev (push-tok tok (pop-frame l1)) sp-tok)
-      Nil -> LexedFail sp-tok MismatchedDelimiter
-  else if is-in-tok kind && explicit-in then
-    layout-run rest (set-prev (push-tok tok lay) sp-tok)
-  else if is-in-tok kind then
-    case find-let-frame (lay-stack lay) of
-      None -> LexedFail sp-tok (in-error-kind (has-delim (lay-stack lay)))
-      Some let-at ->
-        let l1 = pop-to-let lay let-at sp-tok in
-        layout-run rest (set-prev (push-tok tok l1) sp-tok)
-  else
-    let l1 = mark-tok lay kind in
-    let l2 = if check then line-start l1 sp-tok else l1 in
-    let l3 = push-tok tok l2 in
-    if is-opener kind then
-      layout-run rest (set-prev (set-pend l3 sp-tok (is-let-tok kind)) sp-tok)
-    else if is-open-delim kind then
-      layout-run rest
-        (set-prev (push-frame l3 (FDelim (delim-of kind) (if with-group-open then 1 else 0))) sp-tok)
-    else layout-run rest (set-prev l3 sp-tok)
-
--- `with` arms a supply-clause paren; `=` at a supply group's top
--- level confirms it (amendment section 7).
-mark-tok: Lay -> Token -> Lay
-mark-tok lay kind =
-  if is-with-tok kind then set-with lay True
-  else if is-equals-tok kind || is-via-tok kind then mark-supply-bind lay
-  else lay
-
-frame-delim: Frame -> DelimKind
-frame-delim f = case f of
-  FImplicit col islet -> DBrace
-  FDelim k m -> k
-
-has-delim: List Frame -> Bool
-has-delim fs = case fs of
-  Nil -> False
-  Cons f rest -> if is-implicit f then has-delim rest else True
-
-in-error-kind: Bool -> LexErrorKind
-in-error-kind crossed = if crossed then InCrossesDelimiter else InWithoutLet
-
--- `in` closes the nearest implicit `let` block plus any nested
--- implicit blocks, without crossing an explicit delimiter.
-find-let-frame: List Frame -> Option U64
-find-let-frame fs = find-let-frame-at fs 0
-
-find-let-frame-at: List Frame -> U64 -> Option U64
-find-let-frame-at fs i = case fs of
-  Nil -> None
-  Cons f rest ->
-    if is-implicit f then
-      if frame-is-let f then Some i else find-let-frame-at rest (wrapping-add-u64 i 1)
-    else None
-
--- `in` closes the nearest implicit `let` block plus any nested
--- implicit blocks, without crossing an explicit delimiter. The
--- frame index counts from the top of the stack; the frames to close
--- are the ones down to and including it.
-pop-to-let: Lay -> U64 -> Span -> Lay
--- `let-at` indexes the stack it was found in, so the count of frames
--- that stay is never negative; an index past the stack names no
--- frame, and closes nothing.
-pop-to-let lay let-at sp =
-  let n = list-len (lay-stack lay) in
-  let need = wrapping-add-u64 let-at 1 in
-  if ge-u64 n need then pop-n-frames lay (wrapping-sub-u64 n need) sp
-  else lay
-
-pop-n-frames: Lay -> U64 -> Span -> Lay
-pop-n-frames lay n sp =
-  if le-u64 (list-len (lay-stack lay)) n then lay
-  else pop-n-frames (push-tok (virtual-tok sp (TPunct ("}"))) (pop-frame lay)) n sp
-
-list-len: List Frame -> U64
-list-len xs = case xs of
-  Nil -> 0
-  Cons y ys -> wrapping-add-u64 1 (list-len ys)
-
-close-all-implicit: Lay -> Span -> Lay
-close-all-implicit lay sp = case lay-stack lay of
-  Cons f fs ->
-    if is-implicit f then
-      close-all-implicit (push-tok (virtual-tok sp (TPunct ("}"))) (pop-frame lay)) sp
-    else lay
-  Nil -> lay
-
--- The line-start logic: close implicit blocks the token outdents
--- past, then separate equal indentation.
-line-start: Lay -> Span -> Lay
-line-start lay sp =
-  case lay-prev lay of
-    None -> lay
-    Some p ->
-      if eq-u64 (span-line sp) (span-line p) then lay
-      else
-        let l1 = close-outdented lay sp in
-        case lay-stack l1 of
-          Cons f fs ->
-            if is-implicit f && eq-u64 (span-col sp) (frame-col f) then
-              push-tok (virtual-tok sp (TPunct (";"))) l1
-            else l1
-          Nil -> l1
-
-close-outdented: Lay -> Span -> Lay
-close-outdented lay sp = case lay-stack lay of
-  Cons f fs ->
-    if is-implicit f && lt-u64 (span-col sp) (frame-col f) then
-      close-outdented (push-tok (virtual-tok sp (TPunct ("}"))) (pop-frame lay)) sp
-    else lay
-  Nil -> lay
-
--- A capability supply `with (x = e)` binds names at the group's top
--- level, which confirms the group as a supply (amendment section 7).
-mark-supply-bind: Lay -> Lay
-mark-supply-bind lay = case lay-stack lay of
-  Cons f fs ->
-    if is-implicit f then lay
-    else if eq-u8 (frame-flag f) 1 then
-      case lay of
-        Lay o s p ps pi wp sc ->
-          Lay o (Cons (FDelim (frame-delim f) 2) fs) p ps pi wp sc
-    else lay
-  Nil -> lay
+-- The layout pass lives in its own module (`text/lex/layout`); its entry
+-- point is re-exported here so a caller keeps importing one module.
+import text/lex/layout (layout-tokens)
