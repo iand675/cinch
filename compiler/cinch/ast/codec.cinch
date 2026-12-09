@@ -101,6 +101,10 @@ expr-unmodeled-count e = case e of
   EFamilyCon s fallback candidate args -> exprs-unmodeled (exprs-of args)
   ERecord s name fields -> expr-unmodeled-count fields
   ERecordField s name value rest -> expr-unmodeled-count value + expr-unmodeled-count rest
+  ERecordInit s path value rest -> case value of
+    Some v -> expr-unmodeled-count v + expr-unmodeled-count rest
+    None -> expr-unmodeled-count rest
+  ERecordSpread s spread rest -> expr-unmodeled-count spread + expr-unmodeled-count rest
   EProject s value name -> expr-unmodeled-count value
   ELitInt s text -> 0
   ELitFloat s text -> 0

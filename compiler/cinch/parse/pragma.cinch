@@ -12,6 +12,8 @@ import data/nat
 import data/option (Option, None, Some)
 import data/string
 import algebra/semigroup
+import cinch/parse/data (parse-codata, parse-data-decl, parse-extend, parse-open-data, parse-opaque
+  , parse-refinement-decl, parse-type-alias)
 import cinch/parse/type (is-colon-t, is-qual-slash-t, PBad, POk, Ps, bytes-to-string, is-deriving-arg-start, is-punct-t, join-dots)
 import cinch/parse/type (parse-bounds, parse-enclosed-param, parse-params, parse-path, parse-type)
 import cinch/parse/type (parse-type-atom, parse-type-infix, sp-of, starts-type-atom)
@@ -298,17 +300,7 @@ named-equation-locals bindings = case bindings of
 -- signature Name params where { members }
 parse-refinement: List LToken -> Bytes -> Ps Decl
 parse-refinement toks src = case toks of
-  t : rest -> case parse-ctor-name rest of
-    POk name rest1 -> case parse-params rest1 src [] of
-      POk params rest2 -> case rest2 of
-        eq : rest3 -> if is-punct-t (lt-token eq) "=" then
-          case parse-ctor-name rest3 of
-            POk former rest4 -> if former == "refine" then refinement-binder (sp-of t) name params rest4 src else PBad
-            PBad -> PBad
-          else PBad
-        [] -> PBad
-      PBad -> PBad
-    PBad -> PBad
+  t : rest -> parse-refinement-decl (sp-of t) rest src
   [] -> PBad
 
 refinement-binder: Span -> String -> List TypeParam -> List LToken -> Bytes -> Ps Decl
@@ -332,13 +324,24 @@ parse-data-or-family toks src fix = case toks of
     other -> parse-data toks src fix
   other -> parse-data toks src fix
 
+-- `type Name params = Type` is a real alias; `type Name params =
+-- { x: T | P }` is a refinement. `type family` and `type instance` are
+-- retired, so they read as aliases named by those words and the
+-- declaration's shape refuses them.
 parse-type-or-family: List LToken -> Bytes -> Ps Decl
 parse-type-or-family toks src = case toks of
-  t : next : rest -> case lt-token next of
-    TVar w | (w == "family") -> parse-type-family (sp-of t) rest src
-    TWord w | (w == "instance") -> parse-type-instance (sp-of t) rest src
-    other -> parse-refinement toks src
-  other -> parse-refinement toks src
+  t : rest -> parse-type-or-alias (sp-of t) rest src
+  [] -> PBad
+
+parse-type-or-alias: Span -> List LToken -> Bytes -> Ps Decl
+parse-type-or-alias sp toks src = case toks of
+  open : rest | is-punct-t (lt-token open) "{" ->
+    -- An anonymous refinement has no declaration name; the named form
+    -- is `type Name params = { ... }`, handled below.
+    PBad
+  other -> case parse-type-alias sp toks src of
+    POk d tail -> POk d tail
+    PBad -> parse-refinement-decl sp toks src
 
 parse-type-atom-list: List LToken -> Bytes -> List TypeExpr -> Ps (List TypeExpr)
 parse-type-atom-list toks src acc = case toks of
@@ -461,33 +464,11 @@ parse-prop-decl-rest sp name toks src = case parse-params toks src [] of
     other -> PBad
   PBad -> PBad
 
--- data Name params [:: Type | :: Prop] [deriving (...)] where { Ctor :: Type ; ... [deriving (...)] } [deriving (...)]
+-- `data` arrives with its keyword as the first token; the unified body
+-- forms (`= { ... }`, `| C ...`, empty) live in `cinch/parse/data`.
 parse-data: List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 parse-data toks src fix = case toks of
-  t : rest ->
-    if is-word-t (lt-token t) "data" then
-      case parse-ctor-name rest of
-        POk name rest1 -> case parse-params rest1 src [] of
-          POk params rest2 ->
-            let rest-after-kind = case rest2 of
-                  colon : ktok : more | is-colon-t (lt-token colon) -> (case lt-token ktok of
-                    TCon kname | kname == "Prop" || kname == "Type" -> more
-                    other -> rest2)
-                  other -> rest2 in
-            case parse-deriving-clauses rest-after-kind [] of
-              POk pre-derives rest2b -> case expect-word-t rest2b "where" of
-                POk _ rest3 -> case parse-fields-deriving False rest3 src of
-                  POk (fields, in-derives) rest4 -> case parse-trailing-deriving rest4 of
-                    POk post-derives rest5 ->
-                      let all-derives = pre-derives <> in-derives <> post-derives in
-                      POk (wrap-derive-decl (sp-of t) all-derives (DData (sp-of t) name params fields)) rest5
-                    PBad -> PBad
-                  PBad -> PBad
-                PBad -> PBad
-              PBad -> PBad
-          PBad -> PBad
-        PBad -> PBad
-    else PBad
+  t : rest -> if is-word-t (lt-token t) "data" then parse-data-decl (sp-of t) rest src else PBad
   [] -> PBad
 
 -- record Name params [deriving (...)] where { field :: Type ; ... [deriving (...)] } [deriving (...)]

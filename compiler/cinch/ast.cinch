@@ -374,6 +374,13 @@ data Expr
   | EFamilyCon: Span -> String -> String -> Expr -> Expr
   | ERecord: Span -> String -> Expr -> Expr
   | ERecordField: Span -> String -> Expr -> Expr -> Expr
+  -- One record field initializer: a possibly nested update path
+  -- (`a.b.c`) and its value. A one-segment path with no value is field
+  -- punning (`R { x }`), which reads the local `x`.
+  | ERecordInit: Span -> List String -> Option Expr -> Expr -> Expr
+  -- `R { ..spread, ... }`: the spread expression followed by the field
+  -- spine.
+  | ERecordSpread: Span -> Expr -> Expr -> Expr
   | EProject: Span -> Expr -> String -> Expr
   | ELitInt: Span -> String -> Expr
   | ELitFloat: Span -> String -> Expr
@@ -489,6 +496,8 @@ expr-span e = case e of
   EFamilyCon s fallback candidate args -> s
   ERecord s name fields -> s
   ERecordField s name value rest -> s
+  ERecordInit s path value rest -> s
+  ERecordSpread s spread rest -> s
   EProject s value name -> s
   ELitInt s text -> s
   ELitFloat s text -> s

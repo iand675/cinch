@@ -28,6 +28,8 @@ import cinch/parse/pattern (parse-value-name, stage-word-t)
 import cinch/parse/expr (at-boundary, parse-atom, parse-ctor-name, parse-do-statement, parse-expr, parse-prim, parse-splice)
 import cinch/parse/expr (prim-word)
 import cinch/parse/pragma (derive-marker-owner, hiding-items, import-alias, import-hiding-tail, import-items, import-mods)
+import cinch/parse/data (parse-codata, parse-data-decl, parse-extend, parse-open-data, parse-opaque
+  , parse-refinement-decl, parse-type-alias)
 import cinch/parse/pragma (is-represent-type-head, json-marker-owner, parse-contract, parse-csv-nonempty, parse-data-or-family)
 import cinch/parse/pragma (parse-effect, parse-emitted-value, parse-field-declaration, parse-fields, parse-foreign, parse-machine)
 import cinch/parse/pragma (parse-marked-decl, parse-named-sig-or-eq, parse-opaque, parse-prop-decl, parse-record, parse-refines)
@@ -527,7 +529,19 @@ parse-decl toks src fix = case toks of
   t : rest -> case lt-token t of
     TWord w -> if w == "when" then parse-conditional-decl toks src fix
       else decl-by-word w toks src fix
-    TVar s -> if s == "when" then
+    TVar s -> if s == "open" then
+      (case rest of
+        kw : more -> if is-word-t (lt-token kw) "data" then
+            (case parse-open-data (sp-of t) (kw : more) src of
+              POk d tail -> POk d tail
+              PBad -> parse-sig-or-eq toks src fix)
+          else parse-sig-or-eq toks src fix
+        [] -> parse-sig-or-eq toks src fix)
+      else if s == "extend" then
+      (case parse-extend (sp-of t) rest src of
+        POk d tail -> POk d tail
+        PBad -> parse-sig-or-eq toks src fix)
+      else if s == "when" then
       (case parse-conditional-decl toks src fix of
         POk decl tail -> POk decl tail
         PBad -> parse-sig-or-eq toks src fix)
@@ -561,6 +575,13 @@ parse-decl toks src fix = case toks of
     _ -> PBad
   [] -> PBad
 
+-- `codata` arrives with its keyword as the first token (the dispatch
+-- matched the word), so the span is the keyword's.
+parse-codata-decl: List LToken -> Bytes -> Ps Decl
+parse-codata-decl toks src = case toks of
+  t : rest -> parse-codata (sp-of t) rest src
+  [] -> PBad
+
 parse-conditional-decl: List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 parse-conditional-decl toks src fix = case parse-when-atoms toks [] of
   POk [] rest -> PBad
@@ -582,7 +603,7 @@ decl-by-word w toks src fix =
   else if w == "data" then parse-data-or-family toks src fix
   else if w == "type" then parse-type-or-family toks src
   else if w == "opaque" then parse-opaque toks src
-  else if w == "codata" then parse-field-declaration False DCodata toks src
+  else if w == "codata" then parse-codata-decl toks src
   else if w == "effect" then parse-effect toks src fix
   else if w == "foreign" then parse-foreign toks src
   else if w == "prim" then parse-prim False toks src fix

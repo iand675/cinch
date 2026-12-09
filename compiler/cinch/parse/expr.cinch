@@ -636,25 +636,69 @@ app-args head toks src fix acc = case toks of
     else finish-app head toks acc
   [] -> finish-app head toks acc
 
-parse-record-expr-fields: Span -> (Span -> Expr -> Expr) -> List LToken -> Bytes -> List (String, Fix) -> List (String, Expr) -> Ps Expr
+-- `{ ..spread, a.b = e, x, ... }`: the field initializers of a record
+-- construction or deep update. A field is a possibly nested path
+-- (`a.b.c`) with a value, or a single name with none (punning, which
+-- reads the local of that name). The spread comes first and is the
+-- record whose fields the initializers update.
+parse-record-expr-fields: Span -> (Span -> Expr -> Expr) -> List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps Expr
 parse-record-expr-fields sp build toks src fix acc = case toks of
-  t : rest -> if is-punct-t (lt-token t) "}" then
-    POk (build (span-join sp (sp-of t)) (record-expr-spine sp (reverse acc))) rest
-    else (case record-field-label toks of
-      POk label (equals : input) -> if is-punct-t (lt-token equals) "=" then
+  t : rest ->
+    if is-punct-t (lt-token t) "}" then
+      POk (build (span-join sp (sp-of t)) (record-init-spine sp (reverse acc))) rest
+    else if is-punct-t (lt-token t) ".." then
+      (case parse-expr rest src fix of
+        POk spread remaining -> record-init-separator sp build remaining src fix ((ERecordSpread (sp-of t) spread (EArgsEnd (sp-of t))) : acc)
+        PBad -> PBad)
+    else record-init-step sp build toks src fix acc
+  [] -> PBad
+
+-- One field initializer: a path of names separated by tight `.`, then
+-- `= value` or (for a single segment) nothing.
+record-init-step: Span -> (Span -> Expr -> Expr) -> List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps Expr
+record-init-step sp build toks src fix acc = case record-field-label toks of
+  POk label rest1 -> case record-init-path rest1 [label] of
+    POk path rest2 -> case rest2 of
+      equals : input | is-punct-t (lt-token equals) "=" ->
         (case parse-expr input src fix of
-          POk value remaining -> record-expr-separator sp build remaining src fix ((label, value) : acc)
+          POk value remaining ->
+            record-init-separator sp build remaining src fix ((ERecordInit (sp-of equals) path (Some value) (EArgsEnd (sp-of equals))) : acc)
           PBad -> PBad)
+      other ->
+        if list-length path == 1 then
+          record-init-separator sp build other src fix ((ERecordInit (sp-of other) path None (EArgsEnd (sp-of other))) : acc)
         else PBad
-      other -> PBad)
+    PBad -> PBad
+  other -> PBad
+
+-- The rest of an update path: `a.b.c` continues while a tight `.` is
+-- followed by a field name.
+record-init-path: List LToken -> List String -> Ps (List String)
+record-init-path toks acc = case toks of
+  t : rest ->
+    if is-proj-dot-t (lt-token t) then
+      (case record-field-label rest of
+        POk name more -> record-init-path more (acc <> [name])
+        PBad -> POk acc toks)
+    else POk acc toks
+  [] -> POk acc []
+
+record-init-separator: Span -> (Span -> Expr -> Expr) -> List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps Expr
+record-init-separator sp build toks src fix acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "," then
+      (case rest of
+        next : more -> if is-punct-t (lt-token next) "}" then PBad else parse-record-expr-fields sp build rest src fix acc
+        [] -> PBad)
+    else if is-punct-t (lt-token t) "}" then parse-record-expr-fields sp build toks src fix acc
+    else PBad
   [] -> PBad
-record-expr-separator: Span -> (Span -> Expr -> Expr) -> List LToken -> Bytes -> List (String, Fix) -> List (String, Expr) -> Ps Expr
-record-expr-separator sp build toks src fix acc = case toks of
-  t : rest -> if is-punct-t (lt-token t) "," then (case rest of
-    next : more -> if is-punct-t (lt-token next) "}" then PBad else parse-record-expr-fields sp build rest src fix acc
-    [] -> PBad)
-    else if is-punct-t (lt-token t) "}" then parse-record-expr-fields sp build toks src fix acc else PBad
-  [] -> PBad
+
+-- The initializers as a spine, in written order.
+record-init-spine: Span -> List Expr -> Expr
+record-init-spine sp fields = case fields of
+  [] -> EArgsEnd sp
+  f : rest -> ERecordField (expr-span f) "" f (record-init-spine sp rest)
 
 parse-prefix: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
 parse-prefix toks src fix = case toks of

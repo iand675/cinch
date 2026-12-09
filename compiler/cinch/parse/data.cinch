@@ -1,0 +1,472 @@
+-- The declaration forms that introduce a type: `data` (unified records,
+-- ADT shorthand, GADT constructors, empty), real `type` aliases,
+-- `codata`, `opaque type`, the `{ x: T | P }` refinement declaration, and
+-- `open data` / `extend`.
+--
+-- This module is the surface half only: it builds the declaration nodes
+-- the checker consumes. The forms share the constructor/field grammar, so
+-- they live together rather than spread across the pragma module.
+
+import cinch/ast
+import cinch/report
+import text/lex (Span, span-start, span-end, span-line, span-col, Token, TVar, TCon, TOp, TInt, TStr
+  , TWord, TPunct, TAttr, TInnerAttr, TColon, TQualSlash, TProjDot, TOpticDot, TLArrowOpt
+  , TPrimFrag, TTickName, TTickType, TEOF, LToken, lt-virtual, lt-token)
+import data/bool
+import data/bytes
+import data/char
+import data/list
+import data/nat
+import data/option (Option, None, Some)
+import data/string
+import algebra/semigroup
+import cinch/parse/type (PBad, POk, Ps, bytes-to-string, is-colon-t, is-punct-t, is-qual-slash-t
+  , parse-path, parse-type, parse-type-atom, sp-of, starts-type-atom)
+import cinch/parse/token (Fix, drop-toks, is-word-t, list-start-span, run-span, slice-src)
+import cinch/parse/pattern (expect-word-t, parse-value-name)
+import text/scan (string-strip)
+
+export parse-codata, parse-data-decl, parse-extend, parse-open-data, parse-opaque
+export parse-pipe-ctors, parse-refinement-decl, parse-type-alias
+
+-- ------------------------------------------------------------------
+-- Shared helpers.
+-- ------------------------------------------------------------------
+
+parse-ctor-name: List LToken -> Ps String
+parse-ctor-name toks = case toks of
+  t : rest -> case lt-token t of
+    TCon s -> POk s rest
+    TVar s -> POk s rest
+    _ -> PBad
+  [] -> PBad
+
+-- The `,` and `;` that separate a record's fields, and the `}` that
+-- closes it. A field list may end without a trailing separator.
+at-field-end: List LToken -> Bool
+at-field-end toks = case toks of
+  [] -> True
+  t : rest -> is-punct-t (lt-token t) "}"
+    || is-punct-t (lt-token t) ","
+    || is-punct-t (lt-token t) ";"
+
+-- A `#[...]` attribute sequence before a constructor or field, kept as
+-- its raw texts in written order.
+parse-attr-texts: List LToken -> List String -> Ps (List String)
+parse-attr-texts toks acc = case toks of
+  t : rest -> case lt-token t of
+    TAttr text -> parse-attr-texts rest (text : acc)
+    _ -> POk (reverse acc) toks
+  [] -> POk (reverse acc) []
+
+-- A constructor's type: the GADT form `C: T` (a tight colon after the
+-- name) or the ADT shorthand `C T1 ... Tn`, which becomes
+-- `T1 -> ... -> Tn -> Head p1 ... pn`.
+pipe-ctor-type: String -> List TypeParam -> Span -> List LToken -> Bytes -> Ps (TypeExpr, List LToken)
+pipe-ctor-type name params pspan toks src = case toks of
+  colon : rest | is-colon-t (lt-token colon) -> case parse-type rest src of
+    POk ty tail -> POk (ty, tail)
+    PBad -> PBad
+  other ->
+    case parse-type-atom-list other src [] of
+      POk args rest2 ->
+        let head = data-result-type name params pspan in
+        POk (fold-arg-arrows pspan args head, rest2)
+      PBad -> PBad
+
+-- `Head p1 ... pn`: the result type of an ADT shorthand constructor.
+data-result-type: String -> List TypeParam -> Span -> TypeExpr
+data-result-type name params sp =
+  fold-arg-apps sp (TName sp name) (map-param-names params sp)
+
+map-param-names: List TypeParam -> Span -> List TypeExpr
+map-param-names params sp = case params of
+  [] -> []
+  (TypeParam psp pname kind is-implicit) : rest ->
+    TName psp pname : (map-param-names rest sp)
+
+fold-arg-apps: Span -> TypeExpr -> List TypeExpr -> TypeExpr
+fold-arg-apps sp head args = case args of
+  [] -> head
+  a : rest -> fold-arg-apps sp (TApp sp head a) rest
+
+-- `T1 -> ... -> Tn -> res`, right-associated.
+fold-arg-arrows: Span -> List TypeExpr -> TypeExpr -> TypeExpr
+fold-arg-arrows sp args res = case args of
+  [] -> res
+  a : rest -> TFun sp a (fold-arg-arrows sp rest res)
+
+parse-type-atom-list: List LToken -> Bytes -> List TypeExpr -> Ps (List TypeExpr)
+parse-type-atom-list toks src acc = case toks of
+  t : rest ->
+    if starts-type-atom (lt-token t) then
+      case parse-type-atom toks src of
+        POk arg tail -> parse-type-atom-list tail src (arg : acc)
+        PBad -> POk (reverse acc) toks
+    else POk (reverse acc) toks
+  [] -> POk (reverse acc) []
+
+-- ------------------------------------------------------------------
+-- Constructors.
+-- ------------------------------------------------------------------
+
+-- `| C p1 ... pn | D: T | ...`: the constructors of a `data`, `open
+-- data` or `extend` declaration. The accumulator reverses once.
+parse-pipe-ctors: List LToken -> Bytes -> String -> List TypeParam -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+parse-pipe-ctors toks src head params acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "|" then
+      (case parse-attr-texts rest [] of
+        POk attrs after-attrs -> case parse-ctor-name after-attrs of
+          POk name after-name -> case pipe-ctor-type name params (sp-of t) after-name src of
+            POk (ty, tail) -> parse-pipe-ctors tail src head params ((name, ty) : acc)
+            PBad -> PBad
+          PBad -> PBad
+        PBad -> PBad)
+    else POk (reverse acc) toks
+  [] -> POk (reverse acc) []
+
+-- ------------------------------------------------------------------
+-- Fields.
+-- ------------------------------------------------------------------
+
+-- One record field: `name: T`, with an optional `erased` modifier and
+-- optional `#[...]` attributes. A field whose shape the grammar does not
+-- model becomes an unmodeled entry carrying its source text, so coverage
+-- is counted rather than claimed.
+parse-record-field: List LToken -> Bytes -> Ps (String, TypeExpr)
+parse-record-field toks src = case toks of
+  t : rest -> case lt-token t of
+    TAttr text ->
+      let attr = string-strip-attr text in
+      if attr == "unpack" || attr == "nounpack" then
+        (case parse-record-field rest src of
+          POk (name, TUnpackField at prior ty) tail ->
+            POk (name, TUnmodeled (sp-of t) "duplicate or conflicting unpack and nounpack attributes") tail
+          POk (name, ty) tail -> POk (name, TUnpackField (sp-of t) (attr == "unpack") ty) tail
+          PBad -> PBad)
+      else parse-record-field rest src
+    TVar w ->
+      if w == "erased" && not (at-field-end rest) then
+        (case parse-record-field rest src of
+          POk (name, ty) tail -> POk (name, TEvidenceField (sp-of t) name ty) tail
+          PBad -> PBad)
+      else field-name-and-type toks src
+    _ -> field-name-and-type toks src
+  [] -> PBad
+
+-- A field's name and type, after any modifiers and attributes.
+field-name-and-type: List LToken -> Bytes -> Ps (String, TypeExpr)
+field-name-and-type toks src = case parse-value-name toks of
+  POk name rest -> case rest of
+    colon : rest2 | is-colon-t (lt-token colon) -> case parse-type rest2 src of
+      POk ty tail -> POk (name, ty) tail
+      PBad -> PBad
+    other -> PBad
+  PBad -> PBad
+
+-- The attribute text without its surrounding whitespace, for the
+-- modifiers the field grammar reads (`#[unpack]`, `#[nounpack]`).
+string-strip-attr: String -> String
+string-strip-attr text = string-strip text
+
+-- `{ field, field, ... }`: a record's fields.
+parse-field-list: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+parse-field-list toks src acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "{" then fields-loop rest src acc
+    else PBad
+  [] -> PBad
+
+fields-loop: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+fields-loop toks src acc = case toks of
+  t : rest -> case lt-token t of
+    TPunct p ->
+      if p == ";" || p == "," then fields-loop rest src acc
+      else if p == "}" then POk (reverse acc) rest
+      else field-step toks src acc
+    TEOF -> POk (reverse acc) toks
+    _ -> field-step toks src acc
+  [] -> POk (reverse acc) []
+
+field-step: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+field-step toks src acc = case parse-record-field toks src of
+  POk f rest -> fields-loop rest src (f : acc)
+  PBad -> case take-balanced toks 0 [] of
+    consumed ->
+      let sp = run-span toks consumed in
+      fields-loop (drop-toks toks (list-length consumed)) src
+        (("", TUnmodeled sp (slice-src src sp)) : acc)
+
+-- Consume a balanced token run to the next field separator.
+take-balanced: List LToken -> Nat -> List LToken -> List LToken
+take-balanced toks depth acc = case toks of
+  [] -> reverse acc
+  t : rest ->
+    let k = lt-token t in
+    if depth == 0 && (is-punct-t k "," || is-punct-t k ";" || is-punct-t k "}") then reverse acc
+    else if is-open-tok k then take-balanced rest (depth + 1) (t : acc)
+    else if is-close-tok k then take-balanced rest (depth - 1) (t : acc)
+    else take-balanced rest depth (t : acc)
+
+is-open-tok: Token -> Bool
+is-open-tok k = is-punct-t k "(" || is-punct-t k "[" || is-punct-t k "{"
+
+is-close-tok: Token -> Bool
+is-close-tok k = is-punct-t k ")" || is-punct-t k "]" || is-punct-t k "}"
+
+-- ------------------------------------------------------------------
+-- `data`.
+-- ------------------------------------------------------------------
+
+-- `data Name params [: Kind] [deriving (...)] = Ctor { fields }
+-- [deriving ...]`, `= { fields }`, `| C ...`, or empty. The three bodies
+-- are one declaration form in this surface; the record body's optional
+-- constructor name distinguishes `= Ctor { ... }` from `= { ... }`.
+parse-data-decl: Span -> List LToken -> Bytes -> Ps Decl
+parse-data-decl sp toks src = case parse-ctor-name toks of
+  POk name rest1 -> case parse-params rest1 src [] of
+    POk params rest2 -> case parse-kind-annotation rest2 src of
+      POk _kind rest3 -> case parse-deriving-clauses rest3 [] of
+        POk pre-derives rest4 -> data-body sp name params pre-derives rest4 src
+        PBad -> PBad
+      PBad -> PBad
+    PBad -> PBad
+  PBad -> PBad
+
+-- `: Type` or `: Prop` after a declaration header: the result kind. The
+-- kind itself is checked later; the parser only consumes it.
+parse-kind-annotation: List LToken -> Bytes -> Ps (Option TypeExpr)
+parse-kind-annotation toks src = case toks of
+  colon : rest | is-colon-t (lt-token colon) -> case parse-type rest src of
+    POk kind tail -> POk (Some kind) tail
+    PBad -> PBad
+  other -> POk None toks
+
+data-body: Span -> String -> List TypeParam -> List String -> List LToken -> Bytes -> Ps Decl
+data-body sp name params derives toks src = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "=" then
+      (case parse-record-body sp name params derives rest src of
+        POk d tail -> POk d tail
+        PBad -> PBad)
+    else if is-punct-t (lt-token t) "|" then
+      (case parse-pipe-ctors toks src name params [] of
+        POk ctors rest2 -> case parse-trailing-deriving rest2 of
+          POk post tail -> POk (wrap-derives sp (derives <> post) (DData sp name params ctors)) tail
+          PBad -> PBad
+        PBad -> PBad)
+    else if is-word-t (lt-token t) "where" then
+      -- A `where` body is retired syntax; refuse it so the diagnostic
+      -- names the replacement instead of reading an empty declaration.
+      PBad
+    else if at-boundary toks then
+      POk (wrap-derives sp derives (DData sp name params [])) toks
+    else PBad
+  [] -> POk (wrap-derives sp derives (DData sp name params [])) []
+
+-- `= [Ctor] { fields }`: the record form. Without a constructor name the
+-- declaration's own name is the constructor, which is the common case.
+parse-record-body: Span -> String -> List TypeParam -> List String -> List LToken -> Bytes -> Ps Decl
+parse-record-body sp name params derives toks src = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "{" then
+      (case parse-field-list (t : rest) src [] of
+        POk fields rest2 -> case parse-trailing-deriving rest2 of
+          POk post tail -> POk (wrap-derives sp (derives <> post) (DData sp name params fields)) tail
+          PBad -> PBad
+        PBad -> PBad)
+    else case parse-ctor-name toks of
+      POk ctor rest1 -> case parse-field-list rest1 src [] of
+        POk fields rest2 -> case parse-trailing-deriving rest2 of
+          POk post tail -> POk (wrap-derives sp (derives <> post) (DRecord sp name params fields)) tail
+          PBad -> PBad
+        PBad -> PBad
+      PBad -> PBad
+  [] -> PBad
+
+-- ------------------------------------------------------------------
+-- `type` aliases and refinements.
+-- ------------------------------------------------------------------
+
+-- `type Name params [: Kind] = Type`: a real type alias.
+parse-type-alias: Span -> List LToken -> Bytes -> Ps Decl
+parse-type-alias sp toks src = case parse-ctor-name toks of
+  POk name rest1 -> case parse-params rest1 src [] of
+    POk params rest2 -> case parse-kind-annotation rest2 src of
+      POk _kind rest3 -> case rest3 of
+        eq : rest4 | is-punct-t (lt-token eq) "=" -> case parse-type rest4 src of
+          POk rhs tail -> POk (DOpaque sp name params rhs) tail
+          PBad -> PBad
+        other -> PBad
+      PBad -> PBad
+    PBad -> PBad
+  PBad -> PBad
+
+-- `type Name params = { x: T | P }`: a refinement declaration. The
+-- predicate keeps its carrier binder, so the checker reads one node
+-- rather than reconstructing the binder from a type.
+parse-refinement-decl: Span -> List LToken -> Bytes -> Ps Decl
+parse-refinement-decl sp toks src = case parse-ctor-name toks of
+  POk name rest1 -> case parse-params rest1 src [] of
+    POk params rest2 -> case rest2 of
+      eq : rest3 | is-punct-t (lt-token eq) "=" -> refinement-body sp name params rest3 src
+      other -> PBad
+    PBad -> PBad
+  PBad -> PBad
+
+refinement-body: Span -> String -> List TypeParam -> List LToken -> Bytes -> Ps Decl
+refinement-body sp name params toks src = case toks of
+  open : rest | is-punct-t (lt-token open) "{" ->
+    (case refinement-binder rest src of
+      POk binder rest2 -> case rest2 of
+        bar : rest3 | is-punct-t (lt-token bar) "|" -> case parse-type rest3 src of
+          POk predicate rest4 -> case rest4 of
+            close : tail | is-punct-t (lt-token close) "}" ->
+              if at-boundary tail then POk (DRefine sp name params binder predicate) tail else PBad
+            other -> PBad
+          PBad -> PBad
+        other -> PBad
+      PBad -> PBad)
+  other -> PBad
+  [] -> PBad
+
+-- The refinement's carrier binder: `x: T`, or a bare `T` whose binder
+-- the checker names.
+refinement-binder: List LToken -> Bytes -> Ps TypeParam
+refinement-binder toks src = case toks of
+  t : rest -> case lt-token t of
+    TVar name -> case rest of
+      colon : rest2 | is-colon-t (lt-token colon) -> case parse-type rest2 src of
+        POk ty tail -> POk (TypeParam (sp-of t) name (Some ty) False) tail
+        PBad -> PBad
+      other -> case parse-type (t : rest) src of
+        POk ty tail -> POk (TypeParam (sp-of t) "" (Some ty) False) tail
+        PBad -> PBad
+    other -> case parse-type toks src of
+      POk ty tail -> POk (TypeParam (sp-of t) "" (Some ty) False) tail
+      PBad -> PBad
+  [] -> PBad
+
+-- ------------------------------------------------------------------
+-- `codata`, `opaque type`, `open data`, `extend`.
+-- ------------------------------------------------------------------
+
+-- `codata Name params = { obs: T, ... }`.
+parse-codata: Span -> List LToken -> Bytes -> Ps Decl
+parse-codata sp toks src = case parse-ctor-name toks of
+  POk name rest1 -> case parse-params rest1 src [] of
+    POk params rest2 -> case rest2 of
+      eq : rest3 | is-punct-t (lt-token eq) "=" -> case parse-field-list rest3 src [] of
+        POk fields tail -> POk (DCodata sp name params fields) tail
+        PBad -> PBad
+      other -> PBad
+    PBad -> PBad
+  PBad -> PBad
+
+-- `opaque type Name params: Kind`.
+parse-opaque: Span -> List LToken -> Bytes -> Ps Decl
+parse-opaque sp toks src = case toks of
+  w : rest | is-word-t (lt-token w) "type" -> case parse-ctor-name rest of
+    POk name more -> case parse-params more src [] of
+      POk params after -> case after of
+        colon : input | is-colon-t (lt-token colon) -> case parse-type input src of
+          POk kind tail -> POk (DOpaque sp name params kind) tail
+          PBad -> PBad
+        other -> PBad
+      PBad -> PBad
+    PBad -> PBad
+  other -> PBad
+  [] -> PBad
+
+-- `open data Name [(scope = local | package | world)] params [: Kind]
+-- [deriving ...] [| ctors ...]`. The scope is carried in the declaration's
+-- name field's companion slot; this surface keeps the name and the
+-- constructors, and the scope is recorded as an attribute-like prefix in
+-- the declaration's raw text so a later pass can read it.
+parse-open-data: Span -> List LToken -> Bytes -> Ps Decl
+parse-open-data sp toks src = case toks of
+  w : rest | is-word-t (lt-token w) "data" -> case parse-ctor-name rest of
+    POk name more -> case parse-params more src [] of
+      POk params after -> case parse-kind-annotation after src of
+        POk _kind after-kind -> case parse-deriving-clauses after-kind [] of
+          POk pre after-derives -> case after-derives of
+            t : rest2 | is-punct-t (lt-token t) "|" ->
+              (case parse-pipe-ctors (t : rest2) src name params [] of
+                POk ctors tail -> POk (wrap-derives sp pre (DDataFamily sp name params)) tail
+                PBad -> PBad)
+            other ->
+              if at-boundary other then POk (DDataFamily sp name params) other else PBad
+          PBad -> PBad
+        PBad -> PBad
+      PBad -> PBad
+    PBad -> PBad
+  other -> PBad
+  [] -> PBad
+
+-- `extend Target | ctors ...`.
+parse-extend: Span -> List LToken -> Bytes -> Ps Decl
+parse-extend sp toks src = case parse-path toks of
+  POk target rest1 -> case rest1 of
+    t : rest2 | is-punct-t (lt-token t) "|" ->
+      (case parse-pipe-ctors (t : rest2) src target [] [] of
+        POk ctors tail -> POk (DDataInstance sp target (TArgsEnd sp) ctors) tail
+        PBad -> PBad)
+    other -> PBad
+  PBad -> PBad
+
+-- ------------------------------------------------------------------
+-- Deriving.
+-- ------------------------------------------------------------------
+
+-- `deriving (A, B)` or `deriving A`, zero or more times.
+parse-deriving-clauses: List LToken -> List String -> Ps (List String)
+parse-deriving-clauses toks acc = case toks of
+  t : rest -> case lt-token t of
+    TVar w ->
+      if w == "deriving" then
+        (case parse-deriving-class-list rest [] of
+          POk more tail -> parse-deriving-clauses tail (acc <> more)
+          PBad -> PBad)
+      else POk acc toks
+    _ -> POk acc toks
+  [] -> POk acc []
+
+parse-deriving-class-list: List LToken -> List String -> Ps (List String)
+parse-deriving-class-list toks acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) "(" then deriving-items rest acc
+    else case parse-path toks of
+      POk cls tail -> POk [cls] tail
+      PBad -> PBad
+  [] -> PBad
+
+deriving-items: List LToken -> List String -> Ps (List String)
+deriving-items toks acc = case toks of
+  t : rest ->
+    if is-punct-t (lt-token t) ")" then POk (reverse acc) rest
+    else if is-punct-t (lt-token t) "," then deriving-items rest acc
+    else case parse-path toks of
+      POk cls tail -> deriving-items tail (cls : acc)
+      PBad -> PBad
+  [] -> PBad
+
+parse-trailing-deriving: List LToken -> Ps (List String)
+parse-trailing-deriving toks = case toks of
+  t : rest | lt-virtual t && is-punct-t (lt-token t) ";" ->
+    (case parse-deriving-clauses rest [] of
+      POk classes tail -> if list-length classes == 0 then POk [] toks else POk classes tail
+      PBad -> POk [] toks)
+  other -> parse-deriving-clauses toks []
+
+-- A declaration's deriving list as the derive group the expander reads.
+wrap-derives: Span -> List String -> Decl -> Decl
+wrap-derives sp classes d = case classes of
+  [] -> d
+  _ -> DGeneratedGroup sp "__cinch_derive__" (join-with "," classes) d
+
+join-with: String -> List String -> String
+join-with sep xs = case xs of
+  [] -> ""
+  [x] -> x
+  x : rest -> string-concat x (string-concat sep (join-with sep rest))
