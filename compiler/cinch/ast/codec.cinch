@@ -147,6 +147,8 @@ expr-unmodeled-count e = case e of
   EWithRepr s ty inst body -> type-unmodeled-count ty + expr-unmodeled-count body
   EArg s x rest -> expr-unmodeled-count x + expr-unmodeled-count rest
   ETypeApp s fn ty -> expr-unmodeled-count fn
+  EOptic s seg rest -> optic-seg-unmodeled seg + expr-unmodeled-count rest
+  EOpticEnd s -> 0
   EArgsEnd s -> 0
   EBinding s name rhs rest -> expr-unmodeled-count rhs + expr-unmodeled-count rest
   EBindingsEnd s -> 0
@@ -1141,3 +1143,10 @@ source-expression-children expression = case expression of
   EQuote sp body -> [body]; ESplice sp body -> [body]
   -- Closed mutation quotations carry a citation, not a source child.
   other -> []
+
+optic-seg-unmodeled: OpticSeg -> Nat
+optic-seg-unmodeled seg = case seg of
+  OpticField name -> 0
+  OpticCtor name -> 0
+  OpticEach -> 0
+  OpticIx index -> expr-unmodeled-count index

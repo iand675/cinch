@@ -749,6 +749,7 @@ parse-postfix value toks src fix = case toks of
 parse-atom-base: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
 parse-atom-base toks src fix = case toks of
   t : rest -> case lt-token t of
+    TOpticDot -> parse-optic-literal (sp-of t) rest src fix
     TInt s -> POk (ELitInt (sp-of t) s) rest
     TFloat s -> POk (ELitFloat (sp-of t) s) rest
     TTickType name -> POk (EUnmodeled (sp-of t) "a type name quote belongs in a staging or macro name position") rest
@@ -1314,3 +1315,47 @@ type-arg-of toks src = case toks of
       else parse-type-atom toks src
     _ -> parse-type-atom toks src
   [] -> PBad
+
+-- `.a.b.[0].Ctor`: a first-class optic literal. A segment is a field
+-- name, a constructor, `[]` (every element) or `[k]` (the element at
+-- index `k`); a trailing `.` recovers as an incomplete segment so an
+-- editor's completion stays live while a path is typed.
+parse-optic-literal: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+parse-optic-literal sp toks src fix = case parse-optic-segment toks src fix of
+  POk seg rest -> optic-segments sp rest src fix [seg]
+  PBad -> PBad
+
+optic-segments: Span -> List LToken -> Bytes -> List (String, Fix) -> List OpticSeg -> Ps Expr
+optic-segments sp toks src fix acc = case toks of
+  t : rest ->
+    if is-proj-dot-t (lt-token t) then
+      (case parse-optic-segment rest src fix of
+        POk seg more -> optic-segments sp more src fix (seg : acc)
+        PBad -> POk (optic-spine sp (reverse acc)) toks)
+    else POk (optic-spine sp (reverse acc)) toks
+  [] -> POk (optic-spine sp (reverse acc)) []
+
+-- One optic segment, after its leading `.`.
+parse-optic-segment: List LToken -> Bytes -> List (String, Fix) -> Ps OpticSeg
+parse-optic-segment toks src fix = case toks of
+  t : rest -> case lt-token t of
+    TVar name -> if name == "_" then PBad else POk (OpticField name) rest
+    TWord name -> POk (OpticField name) rest
+    TCon name -> POk (OpticCtor name) rest
+    TPunct p ->
+      if p == "[" then
+        (case rest of
+          close : more | is-punct-t (lt-token close) "]" -> POk OpticEach more
+          other -> (case parse-expr rest src fix of
+            POk index more -> case more of
+              close : tail | is-punct-t (lt-token close) "]" -> POk (OpticIx index) tail
+              _ -> PBad
+            PBad -> PBad))
+      else PBad
+    other -> PBad
+  [] -> PBad
+
+optic-spine: Span -> List OpticSeg -> Expr
+optic-spine sp segs = case segs of
+  [] -> EOpticEnd sp
+  seg : rest -> EOptic sp seg (optic-spine sp rest)
