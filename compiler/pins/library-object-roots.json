@@ -2730,6 +2730,18 @@
       "symbol": "effect/clock.timeout"
     },
     {
+      "classes": "RRR",
+      "symbol": "effect/concurrent.par-both-scope"
+    },
+    {
+      "classes": "OO",
+      "symbol": "effect/concurrent.par-map-scope"
+    },
+    {
+      "classes": "TO",
+      "symbol": "effect/concurrent.par-map-scope"
+    },
+    {
       "classes": "R",
       "symbol": "effect/concurrent/atomic.atomic-update"
     },
@@ -2770,18 +2782,6 @@
       "symbol": "effect/concurrent/mvar.mvar-take"
     },
     {
-      "classes": "RRR",
-      "symbol": "effect/concurrent.par-both-scope"
-    },
-    {
-      "classes": "OO",
-      "symbol": "effect/concurrent.par-map-scope"
-    },
-    {
-      "classes": "TO",
-      "symbol": "effect/concurrent.par-map-scope"
-    },
-    {
       "classes": "RR",
       "symbol": "effect/det.det-par-both"
     },
@@ -2792,102 +2792,6 @@
     {
       "classes": "TT",
       "symbol": "effect/det.det-par-both"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tbqueue.tbqueue-is-empty"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tbqueue.tbqueue-length"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tbqueue.tbqueue-new-io"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tbqueue.tbqueue-read"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tbqueue.tbqueue-write"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tmvar.tmvar-new-empty-io"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tmvar.tmvar-put"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tmvar.tmvar-take"
-    },
-    {
-      "classes": "OT",
-      "symbol": "effect/stm/tmap.tmap-await-key"
-    },
-    {
-      "classes": "OT",
-      "symbol": "effect/stm/tmap.tmap-insert"
-    },
-    {
-      "classes": "TT",
-      "symbol": "effect/stm/tmap.tmap-insert"
-    },
-    {
-      "classes": "OT",
-      "symbol": "effect/stm/tmap.tmap-lookup"
-    },
-    {
-      "classes": "OT",
-      "symbol": "effect/stm/tmap.tmap-modify"
-    },
-    {
-      "classes": "OT",
-      "symbol": "effect/stm/tmap.tmap-new-io"
-    },
-    {
-      "classes": "TT",
-      "symbol": "effect/stm/tmap.tmap-new-io"
-    },
-    {
-      "classes": "OT",
-      "symbol": "effect/stm/tmap.tmap-size"
-    },
-    {
-      "classes": "TT",
-      "symbol": "effect/stm/tmap.tmap-size"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tqueue.tqueue-flush"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tqueue.tqueue-is-empty"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tqueue.tqueue-new-io"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tqueue.tqueue-peek"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tqueue.tqueue-read"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tqueue.tqueue-unget"
-    },
-    {
-      "classes": "T",
-      "symbol": "effect/stm/tqueue.tqueue-write"
     },
     {
       "classes": "O",
@@ -3016,6 +2920,102 @@
     {
       "classes": "T",
       "symbol": "effect/stm.tvar-write"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tbqueue.tbqueue-is-empty"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tbqueue.tbqueue-length"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tbqueue.tbqueue-new-io"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tbqueue.tbqueue-read"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tbqueue.tbqueue-write"
+    },
+    {
+      "classes": "OT",
+      "symbol": "effect/stm/tmap.tmap-await-key"
+    },
+    {
+      "classes": "OT",
+      "symbol": "effect/stm/tmap.tmap-insert"
+    },
+    {
+      "classes": "TT",
+      "symbol": "effect/stm/tmap.tmap-insert"
+    },
+    {
+      "classes": "OT",
+      "symbol": "effect/stm/tmap.tmap-lookup"
+    },
+    {
+      "classes": "OT",
+      "symbol": "effect/stm/tmap.tmap-modify"
+    },
+    {
+      "classes": "OT",
+      "symbol": "effect/stm/tmap.tmap-new-io"
+    },
+    {
+      "classes": "TT",
+      "symbol": "effect/stm/tmap.tmap-new-io"
+    },
+    {
+      "classes": "OT",
+      "symbol": "effect/stm/tmap.tmap-size"
+    },
+    {
+      "classes": "TT",
+      "symbol": "effect/stm/tmap.tmap-size"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tmvar.tmvar-new-empty-io"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tmvar.tmvar-put"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tmvar.tmvar-take"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tqueue.tqueue-flush"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tqueue.tqueue-is-empty"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tqueue.tqueue-new-io"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tqueue.tqueue-peek"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tqueue.tqueue-read"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tqueue.tqueue-unget"
+    },
+    {
+      "classes": "T",
+      "symbol": "effect/stm/tqueue.tqueue-write"
     },
     {
       "classes": "OO",

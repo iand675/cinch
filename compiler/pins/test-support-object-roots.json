@@ -5,6 +5,10 @@
       "symbol": "data/list.FromList_List"
     },
     {
+      "classes": "R",
+      "symbol": "data/list.FromList_List"
+    },
+    {
       "classes": "T",
       "symbol": "data/list.FromList_List"
     },
@@ -15,10 +19,6 @@
     {
       "classes": "T",
       "symbol": "data/list.Semigroup_List"
-    },
-    {
-      "classes": "R",
-      "symbol": "data/list.FromList_List"
     }
   ],
   "methods": [],
@@ -63,6 +63,10 @@
     {
       "classes": "",
       "symbol": "data/int.int-sub"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/list.length"
     },
     {
       "classes": "T",
@@ -139,10 +143,6 @@
     {
       "classes": "",
       "symbol": "data/nat.nat-to-int"
-    },
-    {
-      "classes": "T",
-      "symbol": "data/list.length"
     },
     {
       "classes": "O",

@@ -1,32 +1,32 @@
 {
   "dictionaries": [
     {
-      "classes": "O",
-      "symbol": "data/list.FromList_List"
-    },
-    {
-      "classes": "T",
-      "symbol": "data/list.FromList_List"
-    },
-    {
-      "classes": "O",
-      "symbol": "data/list.Semigroup_List"
-    },
-    {
-      "classes": "T",
-      "symbol": "data/list.Semigroup_List"
-    },
-    {
-      "classes": "R",
-      "symbol": "data/list.FromList_List"
-    },
-    {
       "classes": "OO",
       "symbol": "algebra/monoid.Monoid_Function"
     },
     {
       "classes": "OO",
       "symbol": "algebra/semigroup.Semigroup_Function"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/list.FromList_List"
+    },
+    {
+      "classes": "R",
+      "symbol": "data/list.FromList_List"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/list.FromList_List"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/list.Semigroup_List"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/list.Semigroup_List"
     }
   ],
   "methods": [],
@@ -57,6 +57,130 @@
       "symbol": "data/char.eq-char"
     },
     {
+      "classes": "OT",
+      "symbol": "data/hash-map.hash-map-delete"
+    },
+    {
+      "classes": "TT",
+      "symbol": "data/hash-map.hash-map-delete"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/hash-map.hash-map-delete-nat"
+    },
+    {
+      "classes": "R",
+      "symbol": "data/hash-map.hash-map-delete-nat"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/hash-map.hash-map-delete-nat"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/hash-map.hash-map-delete-str"
+    },
+    {
+      "classes": "R",
+      "symbol": "data/hash-map.hash-map-delete-str"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/hash-map.hash-map-delete-str"
+    },
+    {
+      "classes": "OT",
+      "symbol": "data/hash-map.hash-map-empty"
+    },
+    {
+      "classes": "TT",
+      "symbol": "data/hash-map.hash-map-empty"
+    },
+    {
+      "classes": "TT",
+      "symbol": "data/hash-map.hash-map-from-pairs"
+    },
+    {
+      "classes": "OT",
+      "symbol": "data/hash-map.hash-map-insert"
+    },
+    {
+      "classes": "TT",
+      "symbol": "data/hash-map.hash-map-insert"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/hash-map.hash-map-insert-nat"
+    },
+    {
+      "classes": "R",
+      "symbol": "data/hash-map.hash-map-insert-nat"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/hash-map.hash-map-insert-nat"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/hash-map.hash-map-insert-str"
+    },
+    {
+      "classes": "R",
+      "symbol": "data/hash-map.hash-map-insert-str"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/hash-map.hash-map-insert-str"
+    },
+    {
+      "classes": "OT",
+      "symbol": "data/hash-map.hash-map-is-empty"
+    },
+    {
+      "classes": "TT",
+      "symbol": "data/hash-map.hash-map-is-empty"
+    },
+    {
+      "classes": "OT",
+      "symbol": "data/hash-map.hash-map-lookup"
+    },
+    {
+      "classes": "TT",
+      "symbol": "data/hash-map.hash-map-lookup"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/hash-map.hash-map-lookup-nat"
+    },
+    {
+      "classes": "R",
+      "symbol": "data/hash-map.hash-map-lookup-nat"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/hash-map.hash-map-lookup-nat"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/hash-map.hash-map-lookup-str"
+    },
+    {
+      "classes": "R",
+      "symbol": "data/hash-map.hash-map-lookup-str"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/hash-map.hash-map-lookup-str"
+    },
+    {
+      "classes": "OT",
+      "symbol": "data/hash-map.hash-map-size"
+    },
+    {
+      "classes": "TT",
+      "symbol": "data/hash-map.hash-map-size"
+    },
+    {
       "classes": "",
       "symbol": "data/int.int-add"
     },
@@ -71,6 +195,22 @@
     {
       "classes": "",
       "symbol": "data/int.int-sub"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/list.length"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/list.list-length"
+    },
+    {
+      "classes": "OO",
+      "symbol": "data/list.map"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/list.sort-by"
     },
     {
       "classes": "",
@@ -138,151 +278,11 @@
     },
     {
       "classes": "O",
-      "symbol": "data/hash-map.hash-map-delete-nat"
-    },
-    {
-      "classes": "O",
-      "symbol": "data/hash-map.hash-map-delete-str"
-    },
-    {
-      "classes": "O",
-      "symbol": "data/hash-map.hash-map-insert-nat"
-    },
-    {
-      "classes": "O",
-      "symbol": "data/hash-map.hash-map-insert-str"
-    },
-    {
-      "classes": "O",
-      "symbol": "data/hash-map.hash-map-lookup-nat"
-    },
-    {
-      "classes": "O",
-      "symbol": "data/hash-map.hash-map-lookup-str"
-    },
-    {
-      "classes": "O",
-      "symbol": "data/list.sort-by"
-    },
-    {
-      "classes": "O",
       "symbol": "data/option.is-none"
-    },
-    {
-      "classes": "OO",
-      "symbol": "data/list.map"
-    },
-    {
-      "classes": "OT",
-      "symbol": "data/hash-map.hash-map-delete"
-    },
-    {
-      "classes": "OT",
-      "symbol": "data/hash-map.hash-map-empty"
-    },
-    {
-      "classes": "OT",
-      "symbol": "data/hash-map.hash-map-insert"
-    },
-    {
-      "classes": "OT",
-      "symbol": "data/hash-map.hash-map-is-empty"
-    },
-    {
-      "classes": "OT",
-      "symbol": "data/hash-map.hash-map-lookup"
-    },
-    {
-      "classes": "OT",
-      "symbol": "data/hash-map.hash-map-size"
-    },
-    {
-      "classes": "R",
-      "symbol": "data/hash-map.hash-map-delete-nat"
-    },
-    {
-      "classes": "R",
-      "symbol": "data/hash-map.hash-map-delete-str"
-    },
-    {
-      "classes": "R",
-      "symbol": "data/hash-map.hash-map-insert-nat"
-    },
-    {
-      "classes": "R",
-      "symbol": "data/hash-map.hash-map-insert-str"
-    },
-    {
-      "classes": "R",
-      "symbol": "data/hash-map.hash-map-lookup-nat"
-    },
-    {
-      "classes": "R",
-      "symbol": "data/hash-map.hash-map-lookup-str"
-    },
-    {
-      "classes": "T",
-      "symbol": "data/hash-map.hash-map-delete-nat"
-    },
-    {
-      "classes": "T",
-      "symbol": "data/hash-map.hash-map-delete-str"
-    },
-    {
-      "classes": "T",
-      "symbol": "data/hash-map.hash-map-insert-nat"
-    },
-    {
-      "classes": "T",
-      "symbol": "data/hash-map.hash-map-insert-str"
-    },
-    {
-      "classes": "T",
-      "symbol": "data/hash-map.hash-map-lookup-nat"
-    },
-    {
-      "classes": "T",
-      "symbol": "data/hash-map.hash-map-lookup-str"
-    },
-    {
-      "classes": "T",
-      "symbol": "data/list.length"
-    },
-    {
-      "classes": "T",
-      "symbol": "data/list.list-length"
     },
     {
       "classes": "T",
       "symbol": "data/option.is-none"
-    },
-    {
-      "classes": "TT",
-      "symbol": "data/hash-map.hash-map-delete"
-    },
-    {
-      "classes": "TT",
-      "symbol": "data/hash-map.hash-map-empty"
-    },
-    {
-      "classes": "TT",
-      "symbol": "data/hash-map.hash-map-from-pairs"
-    },
-    {
-      "classes": "TT",
-      "symbol": "data/hash-map.hash-map-insert"
-    },
-    {
-      "classes": "TT",
-      "symbol": "data/hash-map.hash-map-is-empty"
-    },
-    {
-      "classes": "TT",
-      "symbol": "data/hash-map.hash-map-lookup"
-    },
-    {
-      "classes": "TT",
-      "symbol": "data/hash-map.hash-map-size"
     }
   ]
 }
