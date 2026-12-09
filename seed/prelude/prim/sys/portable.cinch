@@ -52,20 +52,20 @@ sys-seek-set = 0
 sys-seek-end: I64
 sys-seek-end = 2
 
-sys-open-read: forall r. (io: Io r) => String -> [IO r] Result SysError I64
+sys-open-read: forall r. String -> [IO r] Result SysError I64
 sys-open-read path = Err SysIoError
 
-sys-create: forall r. (io: Io r) => String -> [IO r] Result SysError I64
+sys-create: forall r. String -> [IO r] Result SysError I64
 sys-create path = Err SysIoError
 
-sys-read: forall r. (io: Io r) => I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
+sys-read: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
 sys-read fd buf at count = Err SysIoError
 
-sys-write: forall r. (io: Io r) => I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
+sys-write: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
 sys-write fd buf at count = Err SysIoError
 
-sys-close: forall r. (io: Io r) => I64 -> [IO r] Result SysError Unit
+sys-close: forall r. I64 -> [IO r] Result SysError Unit
 sys-close fd = Err SysIoError
 
-sys-lseek: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] Result SysError I64
+sys-lseek: forall r. I64 -> I64 -> I64 -> [IO r] Result SysError I64
 sys-lseek fd off whence = Err SysIoError

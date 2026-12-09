@@ -20,7 +20,7 @@ writer-at step = WriteAt step
 
 -- | Submit bytes at an absolute offset. Empty writes preserve the sink, and
 -- an invalid reported count returns an error together with the advanced sink.
-stream-write-at: forall (r: Region). (io: Io r) => ByteWriterAt r -> U64 -> Bytes -> [IO r] (Result StreamError U64, ByteWriterAt r)
+stream-write-at: forall (r: Region). ByteWriterAt r -> U64 -> Bytes -> [IO r] (Result StreamError U64, ByteWriterAt r)
 stream-write-at sink at bytes =
   let blen = wrapping-i64-to-u64 (bytes-len-i64 bytes) in
   if eq-u64 blen 0 then (Ok 0, sink) else case sink of
@@ -62,7 +62,7 @@ offset-seek-current writer delta = case checked-add-u64-i64 (offset-position wri
   None -> None
 
 -- | Write at a relative offset, preserving the cursor and retaining the advanced sink.
-offset-write-at: forall (r: Region). (io: Io r) => OffsetWriter r -> U64 -> Bytes -> [IO r] (Result StreamError U64, OffsetWriter r)
+offset-write-at: forall (r: Region). OffsetWriter r -> U64 -> Bytes -> [IO r] (Result StreamError U64, OffsetWriter r)
 offset-write-at writer at bytes = case writer of
   Offset sink base pos -> case checked-add-u64 base at of
     None -> (Err (StreamInvalidCount base at), writer)
@@ -71,7 +71,7 @@ offset-write-at writer at bytes = case writer of
 
 -- | Advance the cursor by the accepted count. On an error the cursor stays at
 -- the last confirmed position while the sink continues from its returned state.
-offset-write: forall (r: Region). (io: Io r) => OffsetWriter r -> Bytes -> [IO r] (Result StreamError U64, OffsetWriter r)
+offset-write: forall (r: Region). OffsetWriter r -> Bytes -> [IO r] (Result StreamError U64, OffsetWriter r)
 offset-write writer bytes =
   let pos = offset-position writer in case offset-write-at writer pos bytes of
     (Err error, next) -> (Err error, next)
@@ -80,6 +80,6 @@ offset-write writer bytes =
       Some next-pos -> (Ok n, offset-seek-start next next-pos)
 
 -- | Adapt an offset writer to generic streaming and full-write retry operations.
-offset-stream-writer: forall (r: Region). (io: Io r) => OffsetWriter r -> ByteWriter r
+offset-stream-writer: forall (r: Region). OffsetWriter r -> ByteWriter r
 offset-stream-writer writer = stream-writer (\bytes -> case offset-write writer bytes of
   (result, next) -> (result, offset-stream-writer next))

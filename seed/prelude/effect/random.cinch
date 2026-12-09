@@ -1,6 +1,6 @@
 -- | Cryptographic random bytes, uniform integer draws, and hexadecimal tokens.
 --
--- Every public draw requires an explicit `Io r` capability. Successful byte
+-- Every public draw requires an explicit `[IO r]`. Successful byte
 -- requests return a fresh owned buffer of exactly the requested length.
 -- Independent draws may have equal contents; buffer ownership is independent.
 --
@@ -54,7 +54,7 @@ u64-to-nat w = case checked-u64-to-i64 w of
 -- `n = 0` is the
 -- legal empty request. Every draw here names this call; nothing holds
 -- state between calls.
-random-bytes: forall r. (io: Io r) => U64 -> [IO r] Bytes
+random-bytes: forall r. U64 -> [IO r] Bytes
 random-bytes n = raw-random-bytes (u64-to-nat n)
 
 -- | Draw one full machine word of entropy as a `U64`, uniform over
@@ -62,7 +62,7 @@ random-bytes n = raw-random-bytes (u64-to-nat n)
 -- The draw is bound before it is read (the `draw-below-u64` shape below):
 -- one binding keeps the value read identical to the value drawn, and
 -- it preserves the explicit lifetime of the buffer during decoding.
-random-u64: forall r. (io: Io r) => [IO r] U64
+random-u64: forall r. [IO r] U64
 random-u64 u =
   let b = random-bytes 8 in
   if 8 <= bytes-len-i64 b then bytes-load-le64-at b 0 else 0
@@ -71,7 +71,7 @@ random-u64 u =
 -- `byte-width-u64 bound` bytes, accepting only a whole multiple of the bound.
 -- `bound = 0` is `Err EmptyBound`; bound one makes an empty provider
 -- request and returns zero.
-random-u64-below: forall r. (io: Io r) => U64 -> [IO r] Result RandomError U64
+random-u64-below: forall r. U64 -> [IO r] Result RandomError U64
 random-u64-below bound =
   if eq-u64 bound 0 then Err EmptyBound
   else if eq-u64 bound 1 then
@@ -83,7 +83,7 @@ random-u64-below bound =
 -- upper): the offset draw shifted by `lo`. An empty range (`hi <= lo`,
 -- which also covers an inverted one) is `Err EmptyRange`; `hi - lo` is
 -- only formed after that guard, so the subtraction cannot underflow.
-random-u64-in-range: forall r. (io: Io r) => U64 -> U64 -> [IO r] Result RandomError U64
+random-u64-in-range: forall r. U64 -> U64 -> [IO r] Result RandomError U64
 random-u64-in-range lo hi =
   if le-u64 hi lo then Err EmptyRange
   else case random-u64-below (wrapping-sub-u64 hi lo) of
@@ -105,12 +105,12 @@ hex-of-bytes b =
     None -> empty-string
 
 -- | Request `n` entropy bytes and render them as `2 * n` lowercase hex characters.
-random-hex: forall r. (io: Io r) => U64 -> [IO r] String
+random-hex: forall r. U64 -> [IO r] String
 random-hex n = hex-of-bytes (random-bytes n)
 
 -- | Repeat draws until one lies below the largest whole multiple of `bound`.
 -- Each residue then has the same number of accepted inputs.
-draw-below-u64: forall r. (io: Io r) => U64 -> U64 -> [IO r] Result RandomError U64
+draw-below-u64: forall r. U64 -> U64 -> [IO r] Result RandomError U64
 draw-below-u64 bound w =
   let buf = random-bytes w in
   let v = bytes-to-u64 buf 0 (bytes-len-i64 buf) 0 in

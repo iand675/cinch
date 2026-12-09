@@ -161,7 +161,7 @@ sys-held b x = case bytes-len b of
   _ -> x
 
 -- Open `path` for reading: the descriptor.
-sys-open-read: forall r. (io: Io r) => String -> [IO r] Result SysError I64
+sys-open-read: forall r. String -> [IO r] Result SysError I64
 sys-open-read path =
   let b = sys-cpath path in
   let r = sys-held b (c-open (bytes-data b) sys-o-rdonly) in
@@ -171,7 +171,7 @@ sys-open-read path =
 
 -- Create or truncate `path` for writing: the descriptor. This is
 -- `creat`, the fixed argument form of the creating open.
-sys-create: forall r. (io: Io r) => String -> [IO r] Result SysError I64
+sys-create: forall r. String -> [IO r] Result SysError I64
 sys-create path =
   let b = sys-cpath path in
   let r = sys-held b (c-creat (bytes-data b) sys-create-mode) in
@@ -182,7 +182,7 @@ sys-create path =
 -- Read up to `count` bytes of `fd` into `buf` at `at`: the count read,
 -- which is 0 at the end of the stream. The kernel writes the bytes; the
 -- address it writes to is the buffer's own.
-sys-read: forall r. (io: Io r) => I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
+sys-read: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
 sys-read fd buf at count =
   let addr = wrapping-add-i64 (bytes-data buf) at in
   let r = sys-held buf (c-read fd addr count) in
@@ -193,7 +193,7 @@ sys-read fd buf at count =
 -- Write up to `count` bytes of `buf` from `at` to `fd`: the count
 -- written, which may be short (a caller that wants the whole buffer
 -- written loops).
-sys-write: forall r. (io: Io r) => I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
+sys-write: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
 sys-write fd buf at count =
   let addr = wrapping-add-i64 (bytes-data buf) at in
   let r = sys-held buf (c-write fd addr count) in
@@ -202,7 +202,7 @@ sys-write fd buf at count =
     False -> Err (sys-error-of (sys-errno ()))
 
 -- Close `fd`.
-sys-close: forall r. (io: Io r) => I64 -> [IO r] Result SysError Unit
+sys-close: forall r. I64 -> [IO r] Result SysError Unit
 sys-close fd =
   let r = c-close fd in
   case 0 <= r of
@@ -211,7 +211,7 @@ sys-close fd =
 
 -- Move `fd`'s offset: the new offset. `whence` is `sys-seek-set` or
 -- `sys-seek-end`.
-sys-lseek: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] Result SysError I64
+sys-lseek: forall r. I64 -> I64 -> I64 -> [IO r] Result SysError I64
 sys-lseek fd off whence =
   let r = c-lseek fd off whence in
   case 0 <= r of
@@ -220,7 +220,7 @@ sys-lseek fd off whence =
 
 -- Rename `from` onto `dst`, atomically (POSIX `rename`: the target sees
 -- the whole old or the whole new content, never a partial).
-sys-rename: forall r. (io: Io r) => String -> String -> [IO r] Result SysError Unit
+sys-rename: forall r. String -> String -> [IO r] Result SysError Unit
 sys-rename from dst =
   let f = sys-cpath from in
   let t = sys-cpath dst in
@@ -231,7 +231,7 @@ sys-rename from dst =
 
 -- Create the directory `path`. One level only: a missing parent is the
 -- OS's own refusal, and `mkdir -p` is a caller's walk.
-sys-mkdir: forall r. (io: Io r) => String -> I64 -> [IO r] Result SysError Unit
+sys-mkdir: forall r. String -> I64 -> [IO r] Result SysError Unit
 sys-mkdir path mode =
   let b = sys-cpath path in
   let r = sys-held b (c-mkdir (bytes-data b) mode) in
@@ -241,7 +241,7 @@ sys-mkdir path mode =
 
 -- Remove the name `path`. This is `unlink`, so a directory answers the
 -- OS's refusal; removing one is the separate directory call.
-sys-unlink: forall r. (io: Io r) => String -> [IO r] Result SysError Unit
+sys-unlink: forall r. String -> [IO r] Result SysError Unit
 sys-unlink path =
   let b = sys-cpath path in
   let r = sys-held b (c-unlink (bytes-data b)) in
@@ -250,7 +250,7 @@ sys-unlink path =
     False -> Err (sys-error-of (sys-errno ()))
 
 -- Flush `fd` to the storage device.
-sys-fsync: forall r. (io: Io r) => I64 -> [IO r] Result SysError Unit
+sys-fsync: forall r. I64 -> [IO r] Result SysError Unit
 sys-fsync fd =
   let r = c-fsync fd in
   case 0 <= r of
@@ -259,7 +259,7 @@ sys-fsync fd =
 
 -- Fill `buf` with the raw `struct stat` of `fd`. The layout belongs to
 -- the caller that reads the fields out of it.
-sys-fstat-into: forall r. (io: Io r) => I64 -> Bytes -> [IO r] Result SysError Unit
+sys-fstat-into: forall r. I64 -> Bytes -> [IO r] Result SysError Unit
 sys-fstat-into fd buf =
   let r = sys-held buf (c-fstat fd (bytes-data buf)) in
   case 0 <= r of
@@ -267,5 +267,5 @@ sys-fstat-into fd buf =
     False -> Err (sys-error-of (sys-errno ()))
 
 -- This process's own id.
-sys-getpid: forall r. (io: Io r) => [IO r] I64
+sys-getpid: forall r. [IO r] I64
 sys-getpid u = c-getpid ()

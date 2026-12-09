@@ -14,7 +14,7 @@
 -- (`Effect.Process`) recorded because the runtime had no
 -- pseudo-terminal support.
 --
--- The operations run under the `Io r` capability (decision D45's
+-- The operations run under `[IO r]` (decision D45's
 -- determinism rule: a terminal is consulted when a program with the
 -- capability calls it, never ambient at compile time). Every failure is
 -- a NAMED `PtyError` value in a `Result` (the house style), never a
@@ -192,7 +192,7 @@ pty-error-code c = case c of
 -- Open a pseudo-terminal pair: the master and slave ends in a handle,
 -- or the named error. The slave belongs to the handle until a spawn
 -- hands it to the child.
-pty-open: forall r. (io: Io r) => [IO r] Result PtyError Pty
+pty-open: forall r. [IO r] Result PtyError Pty
 pty-open u = case raw-pty-open u of
   Err c -> Err (pty-error-code c)
   Ok h -> Ok (Pty h)
@@ -208,7 +208,7 @@ pty-open u = case raw-pty-open u of
 -- closed rather than left live with a consumed slave, which is why the
 -- error path carries no handle: it is already freed, and handing back
 -- a closed one would be a trap for the caller.
-pty-spawn: forall r. (io: Io r) => Pty %1 -> Option Path -> PtyCommand -> [IO r] Result PtyError Pty
+pty-spawn: forall r. Pty %1 -> Option Path -> PtyCommand -> [IO r] Result PtyError Pty
 pty-spawn p dir cmd = case p of
   Pty h -> case cmd of
     PtyCommand prog args env ->
@@ -225,7 +225,7 @@ pty-spawn p dir cmd = case p of
 -- that never started. The close's own result is dropped, because the
 -- spawn's failure is the answer the caller asked for; the one leak
 -- this module can produce is a spawn failure whose close also fails.
-pty-spawn-fail: forall r. (io: Io r) => Pty %1 -> I64 -> [IO r] Result PtyError Pty
+pty-spawn-fail: forall r. Pty %1 -> I64 -> [IO r] Result PtyError Pty
 pty-spawn-fail p c = case p of
   Pty h -> case raw-pty-close h of
     _ -> Err (pty-error-code c)
@@ -257,7 +257,7 @@ nat-to-u64 n = case checked-nat-to-i64 n of
 -- the handle and the named error. The handle comes back because a
 -- failed write is a failed write, not a dead terminal: the caller
 -- keeps the session.
-pty-write: forall r. (io: Io r) => Pty %1 -> Bytes -> [IO r] (Pty, Result PtyError U64)
+pty-write: forall r. Pty %1 -> Bytes -> [IO r] (Pty, Result PtyError U64)
 pty-write p bs = case p of
   Pty h -> (Pty h, case raw-pty-write h bs of
     Err c -> Err (pty-error-code c)
@@ -268,7 +268,7 @@ pty-write p bs = case p of
 -- input): the handle and `Ok` of what one platform call produced, or
 -- the handle and the named error. A failed read leaves the session
 -- live, so the handle is handed back rather than dropped.
-pty-read: forall r. (io: Io r) => Pty %1 -> U64 -> [IO r] (Pty, Result PtyError Bytes)
+pty-read: forall r. Pty %1 -> U64 -> [IO r] (Pty, Result PtyError Bytes)
 pty-read p max = case p of
   Pty h -> (Pty h, case raw-pty-read h (u64-to-nat max) of
     Err c -> Err (pty-error-code c)
@@ -278,7 +278,7 @@ pty-read p max = case p of
 -- number for a signal death, the shell convention), or the handle and
 -- the named error. A second wait answers the same code, so waiting is
 -- not what ends the handle's life; `pty-close` is.
-pty-wait: forall r. (io: Io r) => Pty %1 -> [IO r] (Pty, Result PtyError U64)
+pty-wait: forall r. Pty %1 -> [IO r] (Pty, Result PtyError U64)
 pty-wait p = case p of
   Pty h -> (Pty h, case raw-pty-wait h of
     Err c -> Err (pty-error-code c)
@@ -290,7 +290,7 @@ pty-wait p = case p of
 -- there is no value to read from or to close a second time, so those
 -- programs cannot be written. The named error is the boundary's
 -- answer for a handle word that was never live.
-pty-close: forall r. (io: Io r) => Pty %1 -> [IO r] Result PtyError Unit
+pty-close: forall r. Pty %1 -> [IO r] Result PtyError Unit
 pty-close p = case p of
   Pty h -> case raw-pty-close h of
     Err c -> Err (pty-error-code c)
@@ -299,7 +299,7 @@ pty-close p = case p of
 -- Set the terminal's window size to `cols` columns by `rows` rows:
 -- the handle and the unit, or the handle and the named error (the
 -- handle comes back for the same reason as `pty-write`'s).
-pty-resize: forall r. (io: Io r) => Pty %1 -> U64 -> U64 -> [IO r] (Pty, Result PtyError Unit)
+pty-resize: forall r. Pty %1 -> U64 -> U64 -> [IO r] (Pty, Result PtyError Unit)
 pty-resize p cols rows = case p of
   Pty h -> (Pty h, case raw-pty-resize h (u64-to-nat cols) (u64-to-nat rows) of
     Err c -> Err (pty-error-code c)
@@ -330,7 +330,7 @@ nul-words xs = words-from 0 xs
 -- made once, at the end of the list, sized to the words and their
 -- separators, and the result's refinement (`i <= bytes-len out`) is
 -- the bound each copy and separator proves.
-words-from: (i: Nat) -> List String -> { i: Bytes | i <= bytes-len out }
+words-from: (i: Nat) -> List String -> { out: Bytes | i <= bytes-len out }
 words-from i xs = case xs of
   Nil -> bytes-new i
   Cons s rest ->

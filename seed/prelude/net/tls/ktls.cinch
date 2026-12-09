@@ -268,7 +268,7 @@ ktls-errno-to-io-error r =
   else if eq-i64 e 2 || eq-i64 e 38 || eq-i64 e 92 || eq-i64 e 95 then IoUnsupported
   else IoOther
 
-ktls-apply-setsockopt-raw: forall r. (io: Io r) => I32 -> I64 -> Bytes -> [IO r] IoError
+ktls-apply-setsockopt-raw: forall r. I32 -> I64 -> Bytes -> [IO r] IoError
 #[when(target/os == Linux)]
 ktls-apply-setsockopt-raw fd-raw dir-opt payload =
   if lt-i32 fd-raw 0 then IoBadFd
@@ -290,13 +290,13 @@ ktls-apply-setsockopt-raw fd-raw dir-opt payload =
   IoUnsupported
 
 #[inline(never)]
-ktls-apply-setsockopt: forall r. (io: Io r) => I32 -> I64 -> Bytes -> [IO r] Result IoError Unit
+ktls-apply-setsockopt: forall r. I32 -> I64 -> Bytes -> [IO r] Result IoError Unit
 ktls-apply-setsockopt fd-raw dir-opt payload =
   let err = ktls-apply-setsockopt-raw fd-raw dir-opt payload in
   if io-error-is-ok err then Ok () else Err err
 
 #[inline(never)]
-ktls-enable-aes128-raw: forall r. (io: Io r) => I32 -> I64 -> Bytes -> Bytes -> U64 -> [IO r] Result IoError Unit
+ktls-enable-aes128-raw: forall r. I32 -> I64 -> Bytes -> Bytes -> U64 -> [IO r] Result IoError Unit
 ktls-enable-aes128-raw fd-raw dir-opt key iv seq =
   case ktls-pack-aes128-gcm key iv seq of
     Err e -> Err e
@@ -304,13 +304,13 @@ ktls-enable-aes128-raw fd-raw dir-opt key iv seq =
 
 -- | Enable Linux kTLS TX offload for AES-128-GCM on `fd`.
 -- Returns `Err IoUnsupported` cleanly on Darwin and non-Linux hosts.
-ktls-enable-tx: forall r. (io: Io r) => Fd -> Bytes -> Bytes -> U64 -> [IO r] Result IoError Unit
+ktls-enable-tx: forall r. Fd -> Bytes -> Bytes -> U64 -> [IO r] Result IoError Unit
 ktls-enable-tx fd key iv seq =
   ktls-enable-aes128-raw (fd-value fd) ktls-tls-tx key iv seq
 
 -- | Enable Linux kTLS RX offload for AES-128-GCM on `fd`.
 -- Returns `Err IoUnsupported` cleanly on Darwin and non-Linux hosts.
-ktls-enable-rx: forall r. (io: Io r) => Fd -> Bytes -> Bytes -> U64 -> [IO r] Result IoError Unit
+ktls-enable-rx: forall r. Fd -> Bytes -> Bytes -> U64 -> [IO r] Result IoError Unit
 ktls-enable-rx fd key iv seq =
   ktls-enable-aes128-raw (fd-value fd) ktls-tls-rx key iv seq
 
@@ -327,18 +327,18 @@ ktls-pack-for-suite suite key iv seq = case suite of
   TlsEcdheRsaWithChacha20Poly1305Sha256 -> ktls-pack-chacha20-poly1305 key iv seq
 
 #[inline(never)]
-ktls-enable-suite-raw: forall r. (io: Io r) => I32 -> I64 -> TlsCipherSuite -> Bytes -> Bytes -> U64 -> [IO r] Result IoError Unit
+ktls-enable-suite-raw: forall r. I32 -> I64 -> TlsCipherSuite -> Bytes -> Bytes -> U64 -> [IO r] Result IoError Unit
 ktls-enable-suite-raw fd-raw dir-opt suite key iv seq =
   case ktls-pack-for-suite suite key iv seq of
     Err e -> Err e
     Ok payload -> ktls-apply-setsockopt fd-raw dir-opt payload
 
 -- | Enable Linux kTLS TX offload for any RFC 8446 TLS 1.3 cipher suite.
-ktls-enable-suite-tx: forall r. (io: Io r) => Fd -> TlsCipherSuite -> Bytes -> Bytes -> U64 -> [IO r] Result IoError Unit
+ktls-enable-suite-tx: forall r. Fd -> TlsCipherSuite -> Bytes -> Bytes -> U64 -> [IO r] Result IoError Unit
 ktls-enable-suite-tx fd suite key iv seq =
   ktls-enable-suite-raw (fd-value fd) ktls-tls-tx suite key iv seq
 
 -- | Enable Linux kTLS RX offload for any RFC 8446 TLS 1.3 cipher suite.
-ktls-enable-suite-rx: forall r. (io: Io r) => Fd -> TlsCipherSuite -> Bytes -> Bytes -> U64 -> [IO r] Result IoError Unit
+ktls-enable-suite-rx: forall r. Fd -> TlsCipherSuite -> Bytes -> Bytes -> U64 -> [IO r] Result IoError Unit
 ktls-enable-suite-rx fd suite key iv seq =
   ktls-enable-suite-raw (fd-value fd) ktls-tls-rx suite key iv seq

@@ -6,7 +6,7 @@
 -- dirname, normalize: text in, text out, no I/O), this home carries the
 -- operations that WRITE to the disk: `mkdir-p`, `rm`/`rm-r`, `cp`,
 -- `mv`, `touch`, and the two temp-name constructors `temp-file` and
--- `temp-dir`. Every one takes the `Io r` capability and performs
+-- `temp-dir`. Every one takes `[IO r]` and performs
 -- `IO r` (decision D45: the filesystem is consulted at runtime through
 -- the capability, never ambient at compile time; a `stage` body cannot
 -- reach it), and every failure is a NAMED `FileUtilsError` value in a
@@ -107,7 +107,7 @@ file-utils-of-fs e = case e of
 -- `mkdir-p p`: create `p` and every missing parent, like `mkdir -p`.
 -- An existing directory is success (idempotent); a non-directory at
 -- `p` is `FileUtilsAlreadyExists`.
-mkdir-p: forall r. (io: Io r) => Path -> [IO r] Result FileUtilsError Unit
+mkdir-p: forall r. Path -> [IO r] Result FileUtilsError Unit
 mkdir-p p = case raw-mkdir (path-bytes p) True of
   0 -> Ok ()
   c -> Err (file-utils-code c)
@@ -118,7 +118,7 @@ mkdir-p p = case raw-mkdir (path-bytes p) True of
 -- directory. A non-empty directory is the OS's refusal
 -- (`FileUtilsIoError`; `rm-r` is the recursive form) and a missing
 -- path is `FileUtilsNotFound`.
-rm: forall r. (io: Io r) => Path -> [IO r] Result FileUtilsError Unit
+rm: forall r. Path -> [IO r] Result FileUtilsError Unit
 rm p = case raw-remove (path-bytes p) False of
   0 -> Ok ()
   c -> Err (file-utils-code c)
@@ -127,7 +127,7 @@ rm p = case raw-remove (path-bytes p) False of
 -- a whole directory subtree. A symlink is removed as the LINK (the
 -- runtime resolves it through `symlink_metadata` and its recursive
 -- walk does not follow links), so the target is never touched.
-rm-r: forall r. (io: Io r) => Path -> [IO r] Result FileUtilsError Unit
+rm-r: forall r. Path -> [IO r] Result FileUtilsError Unit
 rm-r p = case raw-remove (path-bytes p) True of
   0 -> Ok ()
   c -> Err (file-utils-code c)
@@ -138,7 +138,7 @@ rm-r p = case raw-remove (path-bytes p) True of
 -- is not a directory is `FileUtilsNotADirectory`. The write is
 -- `fs-write`: it creates or truncates `dst` and is NOT atomic (the
 -- atomic replacement is write-then-`fs-rename`, which `mv` uses).
-cp: forall r. (io: Io r) => Path -> Path -> [IO r] Result FileUtilsError Unit
+cp: forall r. Path -> Path -> [IO r] Result FileUtilsError Unit
 cp src dst = case fs-metadata src of
   Err e -> Err (file-utils-of-fs e)
   Ok metadata -> case file-meta-kind metadata of
@@ -157,7 +157,7 @@ cp src dst = case fs-metadata src of
 -- state, never a partial) and it preserves the object's identity; the
 -- price is the OS's own rule that a rename cannot cross a filesystem
 -- (that failure surfaces as `FileUtilsIoError`).
-mv: forall r. (io: Io r) => Path -> Path -> [IO r] Result FileUtilsError Unit
+mv: forall r. Path -> Path -> [IO r] Result FileUtilsError Unit
 mv src dst = case fs-rename src dst of
   Err e -> Err (file-utils-of-fs e)
   Ok u -> Ok u
@@ -166,7 +166,7 @@ mv src dst = case fs-rename src dst of
 -- leave an existing file's contents unchanged (the cheap touch; it
 -- does NOT bump a timestamp, see the refusals). The create is
 -- `fs-write` of no bytes, so a missing parent is reported.
-touch: forall r. (io: Io r) => Path -> [IO r] Result FileUtilsError Unit
+touch: forall r. Path -> [IO r] Result FileUtilsError Unit
 touch p = case fs-metadata p of
   Ok _ -> Ok ()
   Err e -> case e of
@@ -191,7 +191,7 @@ temp-base = case string-from-bytes (raw-temp-dir ()) of
 -- form is the shape a capability-constrained function applies a pure
 -- function to an intrinsic's result in, which miscompiles today (a
 -- compiler-side bug, reported; the bound form is verified good).
-temp-name: forall r. (io: Io r) => [IO r] String
+temp-name: forall r. [IO r] String
 temp-name u =
   let b = random-bytes 16 in
   string-concat "cinch-" (hex-of-bytes b)
@@ -201,12 +201,12 @@ temp-name u =
 -- directory is created with a bare `mkdir` (no parents), so a name
 -- the OS already knows is reported as `FileUtilsAlreadyExists`
 -- rather than reused.
-temp-dir: forall r. (io: Io r) => [IO r] Result FileUtilsError Path
+temp-dir: forall r. [IO r] Result FileUtilsError Path
 temp-dir u = case temp-base of
   Err e -> Err e
   Ok base -> temp-dir-under base
 
-temp-dir-under: forall r. (io: Io r) => Path -> [IO r] Result FileUtilsError Path
+temp-dir-under: forall r. Path -> [IO r] Result FileUtilsError Path
 temp-dir-under base =
   let p = path-normalize (path-join base (path-from-string (temp-name ()))) in
   case raw-mkdir (path-bytes p) False of
@@ -223,12 +223,12 @@ temp-dir-under base =
 -- check and the create are not one atomic step; the entropy, not the
 -- check, is what makes a collision negligible, and the refusal is
 -- named rather than guessed away by a retry loop.
-temp-file: forall r. (io: Io r) => [IO r] Result FileUtilsError Path
+temp-file: forall r. [IO r] Result FileUtilsError Path
 temp-file u = case temp-base of
   Err e -> Err e
   Ok base -> temp-file-under base
 
-temp-file-under: forall r. (io: Io r) => Path -> [IO r] Result FileUtilsError Path
+temp-file-under: forall r. Path -> [IO r] Result FileUtilsError Path
 temp-file-under base =
   let p = path-normalize (path-join base (path-from-string (temp-name ()))) in
   case fs-metadata p of

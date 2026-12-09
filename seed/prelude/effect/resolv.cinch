@@ -8,7 +8,7 @@
 --
 -- Module scheme (design/base-library.md): `Effect.*` is the effect
 -- system's vocabulary, and a resolution is a runtime capability
--- consulted under the `Io r` row, so its home is an `Effect.*` module.
+-- consulted under the `[IO r]` row, so its home is an `Effect.*` module.
 -- This is the DNS half design/stdlib-parity-ruby.md's networking
 -- family names (Ruby's `Resolv`), the piece D363 leaves open beside
 -- `Net::HTTP` ("a DNS home over `net-resolve`'s lines remain"): the
@@ -101,7 +101,7 @@ resolv-error-of e = case e of
 -- the parser cannot read is `ResolvMalformedAnswer` rather than a
 -- dropped answer, so the well-formedness of the result is a checked
 -- property and never a silent filter.
-resolve: forall r. (io: Io r) => String -> U64 -> [IO r] Result ResolvError (List (IpAddr, U64))
+resolve: forall r. String -> U64 -> [IO r] Result ResolvError (List (IpAddr, U64))
 resolve host port = case net-resolve host port of
   Err e -> Err (resolv-error-of e)
   Ok b -> parse-answer b
@@ -111,7 +111,7 @@ resolve host port = case net-resolve host port of
 -- `Resolv.getaddresses`) reads no port it does not use. The port is
 -- 0 because resolution is port-independent (the port is only echoed
 -- onto each line); the addresses are the same for every port.
-resolve-addresses: forall r. (io: Io r) => String -> [IO r] Result ResolvError (List IpAddr)
+resolve-addresses: forall r. String -> [IO r] Result ResolvError (List IpAddr)
 resolve-addresses host = case resolve host 0 of
   Err e -> Err e
   Ok answers -> Ok (answer-addresses answers)

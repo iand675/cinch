@@ -23,7 +23,7 @@ reader-at: forall (r: Region). (U64 -> U64 -> [IO r] Result StreamError Bytes) -
 reader-at step = At step
 
 -- | Read a bounded prefix. Zero-length reads skip the callback.
-stream-read-at: forall (r: Region). (io: Io r) => ByteReaderAt r -> U64 -> U64 -> [IO r] Result StreamError Bytes
+stream-read-at: forall (r: Region). ByteReaderAt r -> U64 -> U64 -> [IO r] Result StreamError Bytes
 stream-read-at source offset count =
   if eq-u64 count 0 then Ok (bytes-new 0) else case source of
     MemoryAt bytes -> Ok (copy-from bytes offset count)
@@ -101,7 +101,7 @@ section-seek section origin delta = case section of
       None -> None
 
 -- | Read at a section-relative offset without changing its cursor or crossing its end.
-section-read-at: forall (r: Region). (io: Io r) => ByteSection r -> U64 -> U64 -> [IO r] Result StreamError Bytes
+section-read-at: forall (r: Region). ByteSection r -> U64 -> U64 -> [IO r] Result StreamError Bytes
 section-read-at section offset count = case section of
   Section source start size pos -> if lt-u64 offset size then
     let remaining = wrapping-sub-u64 size offset in
@@ -112,7 +112,7 @@ section-read-at section offset count = case section of
     else Ok (bytes-new 0)
 
 -- | Advance only by the number of bytes returned. Errors preserve the cursor.
-section-read: forall (r: Region). (io: Io r) => ByteSection r -> U64 -> [IO r] (Result StreamError Bytes, ByteSection r)
+section-read: forall (r: Region). ByteSection r -> U64 -> [IO r] (Result StreamError Bytes, ByteSection r)
 section-read section count = case section of
   Section source start size pos -> case section-read-at section pos count of
     Err error -> (Err error, section)
@@ -123,6 +123,6 @@ section-read section count = case section of
         Some next-pos -> (Ok bytes, Section source start size next-pos)
 
 -- | Consume a section through the generic sequential reader protocol.
-section-reader: forall (r: Region). (io: Io r) => ByteSection r -> ByteReader r
+section-reader: forall (r: Region). ByteSection r -> ByteReader r
 section-reader section = stream-reader (\count -> case section-read section count of
   (result, next) -> (result, section-reader next))

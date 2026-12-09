@@ -616,7 +616,7 @@ pem-encode-bytes block = case block of
       let h = put out g (string-to-bytes "-----\n") in Ok out
 
 -- | Completely offer a fresh encoded chunk, retaining the advanced sink on every outcome.
-send: forall r. (io: Io r) => ByteWriter r -> Bytes -> [IO r] (Result PemError Unit, ByteWriter r)
+send: forall r. ByteWriter r -> Bytes -> [IO r] (Result PemError Unit, ByteWriter r)
 send sink output = case stream-write-all sink output of
   (Err error, next) -> (Err (PemOutputError error), next)
   (Ok count, next) -> (Ok (), next)
@@ -628,7 +628,7 @@ header-bytes header = case header of
     let end = put-header out 0 header in out
 
 -- | Write sorted ordinary metadata after any separately emitted priority header.
-write-ordinary: forall r. (io: Io r) => ByteWriter r -> List PemHeader -> [IO r] (Result PemError Unit, ByteWriter r)
+write-ordinary: forall r. ByteWriter r -> List PemHeader -> [IO r] (Result PemError Unit, ByteWriter r)
 write-ordinary sink headers = case headers of
   Nil -> (Ok (), sink)
   Cons header rest -> if proc-type header then write-ordinary sink rest
@@ -637,7 +637,7 @@ write-ordinary sink headers = case headers of
       (Ok unit, next) -> write-ordinary next rest
 
 -- | Emit metadata with deterministic priority and terminate it with a single blank line.
-write-headers: forall r. (io: Io r) => ByteWriter r -> List PemHeader -> [IO r] (Result PemError Unit, ByteWriter r)
+write-headers: forall r. ByteWriter r -> List PemHeader -> [IO r] (Result PemError Unit, ByteWriter r)
 write-headers sink headers = case headers of
   Nil -> (Ok (), sink)
   Cons first rest -> case proc-header headers of
@@ -647,13 +647,13 @@ write-headers sink headers = case headers of
       (Ok unit, next) -> write-header-tail next headers
 
 -- | Preserve the advanced metadata sink if writing the separator fails.
-write-header-tail: forall r. (io: Io r) => ByteWriter r -> List PemHeader -> [IO r] (Result PemError Unit, ByteWriter r)
+write-header-tail: forall r. ByteWriter r -> List PemHeader -> [IO r] (Result PemError Unit, ByteWriter r)
 write-header-tail sink headers = case write-ordinary sink headers of
   (Err error, next) -> (Err error, next)
   (Ok unit, next) -> send next (string-to-bytes "\n")
 
 -- | Stream encoded payload in bounded 64-column chunks without exposing private block storage.
-write-body: forall r. (io: Io r) => ByteWriter r -> Bytes -> Nat -> [IO r] (Result PemError Unit, ByteWriter r)
+write-body: forall r. ByteWriter r -> Bytes -> Nat -> [IO r] (Result PemError Unit, ByteWriter r)
 write-body sink source at = if at < bytes-len source then
   let remaining = bytes-len source - at in let size = if remaining < 768 then remaining else 768 in
   let input = part source at size in let encoded = base64-encode-bytes base64-standard-encoding input in
@@ -672,7 +672,7 @@ boundary prefix label = let out = bytes-new (bytes-len prefix + bytes-len label 
 -- Validate all keys before any callback. Positive short writes are retried; zero progress,
 -- invalid counts and sink errors preserve the advanced writer and never replay accepted
 -- output. Chunk boundaries are unspecified. This operation never flushes or closes its sink.
-pem-write: forall r. (io: Io r) => ByteWriter r -> PemBlock -> [IO r] (Result PemError Unit, ByteWriter r)
+pem-write: forall r. ByteWriter r -> PemBlock -> [IO r] (Result PemError Unit, ByteWriter r)
 pem-write sink block = case block of
   OwnedBlock label headers payload -> case invalid-header headers 0 of
     Some index -> (Err (PemInvalidHeaderKey index), sink)

@@ -132,12 +132,12 @@ foreign import ccall "cinch.runtime.channelNew" rt-channel-new: forall a. I64 ->
 foreign import ccall "cinch.runtime.channelClose" rt-channel-close: forall a. ChannelCell a -> [Channel] Unit
 foreign import ccall "cinch.runtime.channelLen" rt-channel-len: forall a. ChannelCell a -> [Channel] I64
 foreign import ccall "cinch.runtime.channelIsClosed" rt-channel-is-closed: forall a. ChannelCell a -> [Channel] Bool
-foreign import ccall "cinch.runtime.channelSend" rt-channel-send: forall a. ChannelCell a -> a %1 -> [Channel, Diverge] Option a
-foreign import ccall "cinch.runtime.channelRecv" rt-channel-recv: forall a. ChannelCell a -> [Channel, Diverge] Option a
+foreign import ccall "cinch.runtime.channelSend" rt-channel-send: forall a. ChannelCell a -> a %1 -> [Channel] Option a
+foreign import ccall "cinch.runtime.channelRecv" rt-channel-recv: forall a. ChannelCell a -> [Channel] Option a
 foreign import ccall "cinch.runtime.selectNew" rt-select-new: [Channel] SelectCell
 foreign import ccall "cinch.runtime.selectAddRecv" rt-select-add-recv: forall a. SelectCell -> ChannelCell a -> [Channel] I64
 foreign import ccall "cinch.runtime.selectAddSend" rt-select-add-send: forall a. SelectCell -> ChannelCell a -> a %1 -> [Channel] I64
-foreign import ccall "cinch.runtime.selectWait" rt-select-wait: SelectCell -> I64 -> I64 -> [Channel, Diverge] I64
+foreign import ccall "cinch.runtime.selectWait" rt-select-wait: SelectCell -> I64 -> I64 -> [Channel] I64
 foreign import ccall "cinch.runtime.selectTryWait" rt-select-try-wait: SelectCell -> [Channel] I64
 foreign import ccall "cinch.runtime.selectTakeRecv" rt-select-take-recv: forall a. SelectCell -> I64 -> ChannelCell a -> [Channel] Option a
 foreign import ccall "cinch.runtime.selectTakeSend" rt-select-take-send: forall a. SelectCell -> I64 -> ChannelCell a -> [Channel] Option a
@@ -195,7 +195,7 @@ channel-is-closed (MkChannel _ cell) = rt-channel-is-closed cell
 -- ---------------------------------------------------------------------------
 
 -- | Send a message, blocking in FIFO order while full. Returns `Err (SendClosed msg)` if closed before commit.
-channel-send: forall a. Channel a -> a %1 -> [Channel, Diverge] Result (SendError a) Unit
+channel-send: forall a. Channel a -> a %1 -> [Channel] Result (SendError a) Unit
 channel-send (MkChannel _ cell) x = case rt-channel-send cell x of
   None -> Ok ()
   Some returned -> Err (SendClosed returned)
@@ -213,7 +213,7 @@ channel-try-send (MkChannel _ cell) x =
             else Err (SendFull returned)
 
 -- | Send a message with cooperative cancellation. A committed send wins a cancellation race; otherwise `msg` is returned in `SendCancelled` or `SendClosed`.
-channel-send-or-cancel: forall r a. (io: Io r) => Channel a -> a %1 -> [Channel, Cancel r, Diverge] Result (SendError a) Unit
+channel-send-or-cancel: forall r a. Channel a -> a %1 -> [Channel, Cancel r] Result (SendError a) Unit
 channel-send-or-cancel (MkChannel _ cell) x =
   case rt-select-new () of
     sel -> case rt-select-add-send sel cell x of
@@ -225,7 +225,7 @@ channel-send-or-cancel (MkChannel _ cell) x =
             else Err (SendCancelled returned)
 
 -- | Send a message with a millisecond timeout and cooperative cancellation.
-channel-send-timeout: forall r a. (io: Io r) => U64 -> Channel a -> a %1 -> [Channel, Cancel r, Diverge] Result (SendError a) Unit
+channel-send-timeout: forall r a. U64 -> Channel a -> a %1 -> [Channel, Cancel r] Result (SendError a) Unit
 channel-send-timeout timeout-ms (MkChannel _ cell) x =
   case rt-select-new () of
     sel -> case rt-select-add-send sel cell x of
@@ -238,7 +238,7 @@ channel-send-timeout timeout-ms (MkChannel _ cell) x =
             else Err (SendFull returned)
 
 -- | Receive the next message in FIFO order, blocking while empty. Returns `Err RecvClosed` once closed and drained.
-channel-recv: forall a. Channel a -> [Channel, Diverge] Result RecvError a
+channel-recv: forall a. Channel a -> [Channel] Result RecvError a
 channel-recv (MkChannel _ cell) = case rt-channel-recv cell of
   Some v -> Ok v
   None -> Err RecvClosed
@@ -257,7 +257,7 @@ channel-try-recv (MkChannel _ cell) =
           else Err RecvEmpty
 
 -- | Receive a message with cooperative cancellation. A committed handoff wins a cancellation race.
-channel-recv-or-cancel: forall r a. (io: Io r) => Channel a -> [Channel, Cancel r, Diverge] Result RecvError a
+channel-recv-or-cancel: forall r a. Channel a -> [Channel, Cancel r] Result RecvError a
 channel-recv-or-cancel (MkChannel _ cell) =
   case rt-select-new () of
     sel -> case rt-select-add-recv sel cell of
@@ -270,7 +270,7 @@ channel-recv-or-cancel (MkChannel _ cell) =
           else Err RecvCancelled
 
 -- | Receive a message with a millisecond timeout and cooperative cancellation.
-channel-recv-timeout: forall r a. (io: Io r) => U64 -> Channel a -> [Channel, Cancel r, Diverge] SelectWait (Result RecvError a)
+channel-recv-timeout: forall r a. U64 -> Channel a -> [Channel, Cancel r] SelectWait (Result RecvError a)
 channel-recv-timeout timeout-ms (MkChannel _ cell) =
   case rt-select-new () of
     sel -> case rt-select-add-recv sel cell of
@@ -284,22 +284,22 @@ channel-recv-timeout timeout-ms (MkChannel _ cell) =
           else SelectTimedOut
 
 -- | Non-blocking drain of all currently available items in FIFO order.
-channel-drain-go: forall a. Channel a -> List a -> [Channel, Diverge] List a
+channel-drain-go: forall a. Channel a -> List a -> [Channel] List a
 channel-drain-go ch acc = case channel-try-recv ch of
   Ok v -> channel-drain-go ch (Cons v acc)
   Err _ -> reverse acc
 
 -- | Non-blocking drain of all currently buffered items in FIFO order.
-channel-drain: forall a. Channel a -> [Channel, Diverge] List a
+channel-drain: forall a. Channel a -> [Channel] List a
 channel-drain ch = channel-drain-go ch Nil
 
-channel-recv-all-go: forall a. Channel a -> List a -> [Channel, Diverge] List a
+channel-recv-all-go: forall a. Channel a -> List a -> [Channel] List a
 channel-recv-all-go ch acc = case channel-recv ch of
   Ok v -> channel-recv-all-go ch (Cons v acc)
   Err _ -> reverse acc
 
 -- | Receive all items from the channel in FIFO order until it closes and drains.
-channel-recv-all: forall a. Channel a -> [Channel, Diverge] List a
+channel-recv-all: forall a. Channel a -> [Channel] List a
 channel-recv-all ch = channel-recv-all-go ch Nil
 
 -- ---------------------------------------------------------------------------
@@ -314,16 +314,16 @@ channel-split (MkChannel cap cell) = (MkSender cap cell, MkReceiver cap cell)
 channel-pair: forall a. U64 -> [Channel] (Sender a, Receiver a)
 channel-pair cap = channel-split (channel-new cap)
 
-sender-send: forall a. Sender a -> a %1 -> [Channel, Diverge] Result (SendError a) Unit
+sender-send: forall a. Sender a -> a %1 -> [Channel] Result (SendError a) Unit
 sender-send (MkSender cap cell) x = channel-send (MkChannel cap cell) x
 
 sender-try-send: forall a. Sender a -> a %1 -> [Channel] Result (SendError a) Unit
 sender-try-send (MkSender cap cell) x = channel-try-send (MkChannel cap cell) x
 
-sender-send-or-cancel: forall r a. (io: Io r) => Sender a -> a %1 -> [Channel, Cancel r, Diverge] Result (SendError a) Unit
+sender-send-or-cancel: forall r a. Sender a -> a %1 -> [Channel, Cancel r] Result (SendError a) Unit
 sender-send-or-cancel (MkSender cap cell) x = channel-send-or-cancel (MkChannel cap cell) x
 
-sender-send-timeout: forall r a. (io: Io r) => U64 -> Sender a -> a %1 -> [Channel, Cancel r, Diverge] Result (SendError a) Unit
+sender-send-timeout: forall r a. U64 -> Sender a -> a %1 -> [Channel, Cancel r] Result (SendError a) Unit
 sender-send-timeout timeout-ms (MkSender cap cell) x = channel-send-timeout timeout-ms (MkChannel cap cell) x
 
 sender-close: forall a. Sender a -> [Channel] Unit
@@ -335,16 +335,16 @@ sender-is-closed (MkSender _ cell) = rt-channel-is-closed cell
 sender-capacity: forall a. Sender a -> U64
 sender-capacity (MkSender cap _) = cap
 
-receiver-recv: forall a. Receiver a -> [Channel, Diverge] Result RecvError a
+receiver-recv: forall a. Receiver a -> [Channel] Result RecvError a
 receiver-recv (MkReceiver cap cell) = channel-recv (MkChannel cap cell)
 
 receiver-try-recv: forall a. Receiver a -> [Channel] Result RecvError a
 receiver-try-recv (MkReceiver cap cell) = channel-try-recv (MkChannel cap cell)
 
-receiver-recv-or-cancel: forall r a. (io: Io r) => Receiver a -> [Channel, Cancel r, Diverge] Result RecvError a
+receiver-recv-or-cancel: forall r a. Receiver a -> [Channel, Cancel r] Result RecvError a
 receiver-recv-or-cancel (MkReceiver cap cell) = channel-recv-or-cancel (MkChannel cap cell)
 
-receiver-recv-timeout: forall r a. (io: Io r) => U64 -> Receiver a -> [Channel, Cancel r, Diverge] SelectWait (Result RecvError a)
+receiver-recv-timeout: forall r a. U64 -> Receiver a -> [Channel, Cancel r] SelectWait (Result RecvError a)
 receiver-recv-timeout timeout-ms (MkReceiver cap cell) = channel-recv-timeout timeout-ms (MkChannel cap cell)
 
 receiver-is-closed: forall a. Receiver a -> [Channel] Bool
@@ -363,7 +363,7 @@ take-recv-result sel idx cell = case rt-select-take-recv sel idx cell of
   None -> Err RecvClosed
 
 -- | Atomically wait to receive from either of two heterogeneous channels.
-select-recv2: forall a b. Channel a -> Channel b -> [Channel, Diverge] Select2 (Result RecvError a) (Result RecvError b)
+select-recv2: forall a b. Channel a -> Channel b -> [Channel] Select2 (Result RecvError a) (Result RecvError b)
 select-recv2 (MkChannel _ c1) (MkChannel _ c2) =
   case rt-select-new () of
     sel -> case rt-select-add-recv sel c1 of
@@ -386,7 +386,7 @@ try-select-recv2 (MkChannel _ c1) (MkChannel _ c2) =
             else None
 
 -- | Cancellable atomic receive over two heterogeneous channels.
-select-recv2-or-cancel: forall r a b. (io: Io r) => Channel a -> Channel b -> [Channel, Cancel r, Diverge] Option (Select2 (Result RecvError a) (Result RecvError b))
+select-recv2-or-cancel: forall r a b. Channel a -> Channel b -> [Channel, Cancel r] Option (Select2 (Result RecvError a) (Result RecvError b))
 select-recv2-or-cancel (MkChannel _ c1) (MkChannel _ c2) =
   case rt-select-new () of
     sel -> case rt-select-add-recv sel c1 of
@@ -398,7 +398,7 @@ select-recv2-or-cancel (MkChannel _ c1) (MkChannel _ c2) =
             else None
 
 -- | Timed and cancellable atomic receive over two heterogeneous channels.
-select-recv2-timeout: forall r a b. (io: Io r) => U64 -> Channel a -> Channel b -> [Channel, Cancel r, Diverge] SelectWait (Select2 (Result RecvError a) (Result RecvError b))
+select-recv2-timeout: forall r a b. U64 -> Channel a -> Channel b -> [Channel, Cancel r] SelectWait (Select2 (Result RecvError a) (Result RecvError b))
 select-recv2-timeout timeout-ms (MkChannel _ c1) (MkChannel _ c2) =
   case rt-select-new () of
     sel -> case rt-select-add-recv sel c1 of
@@ -411,7 +411,7 @@ select-recv2-timeout timeout-ms (MkChannel _ c1) (MkChannel _ c2) =
             else SelectTimedOut
 
 -- | Atomically wait to receive from any of three heterogeneous channels.
-select-recv3: forall a b c. Channel a -> Channel b -> Channel c -> [Channel, Diverge] Select3 (Result RecvError a) (Result RecvError b) (Result RecvError c)
+select-recv3: forall a b c. Channel a -> Channel b -> Channel c -> [Channel] Select3 (Result RecvError a) (Result RecvError b) (Result RecvError c)
 select-recv3 (MkChannel _ c1) (MkChannel _ c2) (MkChannel _ c3) =
   case rt-select-new () of
     sel -> case rt-select-add-recv sel c1 of
@@ -438,7 +438,7 @@ try-select-recv3 (MkChannel _ c1) (MkChannel _ c2) (MkChannel _ c3) =
               else None
 
 -- | Cancellable atomic receive over three heterogeneous channels.
-select-recv3-or-cancel: forall r a b c. (io: Io r) => Channel a -> Channel b -> Channel c -> [Channel, Cancel r, Diverge] Option (Select3 (Result RecvError a) (Result RecvError b) (Result RecvError c))
+select-recv3-or-cancel: forall r a b c. Channel a -> Channel b -> Channel c -> [Channel, Cancel r] Option (Select3 (Result RecvError a) (Result RecvError b) (Result RecvError c))
 select-recv3-or-cancel (MkChannel _ c1) (MkChannel _ c2) (MkChannel _ c3) =
   case rt-select-new () of
     sel -> case rt-select-add-recv sel c1 of
@@ -452,7 +452,7 @@ select-recv3-or-cancel (MkChannel _ c1) (MkChannel _ c2) (MkChannel _ c3) =
               else None
 
 -- | Timed and cancellable atomic receive over three heterogeneous channels.
-select-recv3-timeout: forall r a b c. (io: Io r) => U64 -> Channel a -> Channel b -> Channel c -> [Channel, Cancel r, Diverge] SelectWait (Select3 (Result RecvError a) (Result RecvError b) (Result RecvError c))
+select-recv3-timeout: forall r a b c. U64 -> Channel a -> Channel b -> Channel c -> [Channel, Cancel r] SelectWait (Select3 (Result RecvError a) (Result RecvError b) (Result RecvError c))
 select-recv3-timeout timeout-ms (MkChannel _ c1) (MkChannel _ c2) (MkChannel _ c3) =
   case rt-select-new () of
     sel -> case rt-select-add-recv sel c1 of
@@ -477,7 +477,7 @@ finish-send-recv sel winner i0 i1 tx rx = case rt-select-take-send sel i0 tx of
     else SendRecvTimedOut returned
 
 -- | Atomically select between sending `msg` on `tx` and receiving from `rx`. Unsent `msg` is always returned on non-send outcomes.
-select-send-recv: forall a b. Channel a -> a %1 -> Channel b -> [Channel, Diverge] SendRecvOutcome a b
+select-send-recv: forall a b. Channel a -> a %1 -> Channel b -> [Channel] SendRecvOutcome a b
 select-send-recv (MkChannel _ tx) msg (MkChannel _ rx) =
   case rt-select-new () of
     sel -> case rt-select-add-send sel tx msg of
@@ -495,7 +495,7 @@ try-select-send-recv (MkChannel _ tx) msg (MkChannel _ rx) =
           winner -> finish-send-recv sel winner i0 i1 tx rx
 
 -- | Cancellable select between sending `msg` on `tx` and receiving from `rx`.
-select-send-recv-or-cancel: forall r a b. (io: Io r) => Channel a -> a %1 -> Channel b -> [Channel, Cancel r, Diverge] SendRecvOutcome a b
+select-send-recv-or-cancel: forall r a b. Channel a -> a %1 -> Channel b -> [Channel, Cancel r] SendRecvOutcome a b
 select-send-recv-or-cancel (MkChannel _ tx) msg (MkChannel _ rx) =
   case rt-select-new () of
     sel -> case rt-select-add-send sel tx msg of
@@ -504,7 +504,7 @@ select-send-recv-or-cancel (MkChannel _ tx) msg (MkChannel _ rx) =
           winner -> finish-send-recv sel winner i0 i1 tx rx
 
 -- | Timed and cancellable select between sending `msg` on `tx` and receiving from `rx`.
-select-send-recv-timeout: forall r a b. (io: Io r) => U64 -> Channel a -> a %1 -> Channel b -> [Channel, Cancel r, Diverge] SendRecvOutcome a b
+select-send-recv-timeout: forall r a b. U64 -> Channel a -> a %1 -> Channel b -> [Channel, Cancel r] SendRecvOutcome a b
 select-send-recv-timeout timeout-ms (MkChannel _ tx) msg (MkChannel _ rx) =
   case rt-select-new () of
     sel -> case rt-select-add-send sel tx msg of
@@ -530,7 +530,7 @@ finish-send2 sel winner i0 i1 tx1 tx2 =
     else Send2TimedOut r1 r2
 
 -- | Atomically select between sending `msg1` on `tx1` and `msg2` on `tx2`. Every uncommitted message is returned intact.
-select-send2: forall a b. Channel a -> a %1 -> Channel b -> b %1 -> [Channel, Diverge] Send2Outcome a b
+select-send2: forall a b. Channel a -> a %1 -> Channel b -> b %1 -> [Channel] Send2Outcome a b
 select-send2 (MkChannel _ tx1) msg1 (MkChannel _ tx2) msg2 =
   case rt-select-new () of
     sel -> case rt-select-add-send sel tx1 msg1 of
@@ -548,7 +548,7 @@ try-select-send2 (MkChannel _ tx1) msg1 (MkChannel _ tx2) msg2 =
           winner -> finish-send2 sel winner i0 i1 tx1 tx2
 
 -- | Cancellable select between sending `msg1` on `tx1` and `msg2` on `tx2`.
-select-send2-or-cancel: forall r a b. (io: Io r) => Channel a -> a %1 -> Channel b -> b %1 -> [Channel, Cancel r, Diverge] Send2Outcome a b
+select-send2-or-cancel: forall r a b. Channel a -> a %1 -> Channel b -> b %1 -> [Channel, Cancel r] Send2Outcome a b
 select-send2-or-cancel (MkChannel _ tx1) msg1 (MkChannel _ tx2) msg2 =
   case rt-select-new () of
     sel -> case rt-select-add-send sel tx1 msg1 of
@@ -557,7 +557,7 @@ select-send2-or-cancel (MkChannel _ tx1) msg1 (MkChannel _ tx2) msg2 =
           winner -> finish-send2 sel winner i0 i1 tx1 tx2
 
 -- | Timed and cancellable select between sending `msg1` on `tx1` and `msg2` on `tx2`.
-select-send2-timeout: forall r a b. (io: Io r) => U64 -> Channel a -> a %1 -> Channel b -> b %1 -> [Channel, Cancel r, Diverge] Send2Outcome a b
+select-send2-timeout: forall r a b. U64 -> Channel a -> a %1 -> Channel b -> b %1 -> [Channel, Cancel r] Send2Outcome a b
 select-send2-timeout timeout-ms (MkChannel _ tx1) msg1 (MkChannel _ tx2) msg2 =
   case rt-select-new () of
     sel -> case rt-select-add-send sel tx1 msg1 of
@@ -588,7 +588,7 @@ extract-recv-any sel winner chs =
         Some (MkChannel _ cell) -> Some (idx, take-recv-result sel winner cell)
 
 -- | Atomically wait to receive from any channel in a list, returning `Some (index, result)` (or `None` if the list is empty).
-select-recv-any: forall a. List (Channel a) -> [Channel, Diverge] Option (U64, Result RecvError a)
+select-recv-any: forall a. List (Channel a) -> [Channel] Option (U64, Result RecvError a)
 select-recv-any chs = case chs of
   Nil -> None
   Cons _ _ ->
@@ -608,7 +608,7 @@ try-select-recv-any chs = case chs of
           winner -> extract-recv-any sel winner chs
 
 -- | Cancellable atomic receive over a list of channels.
-select-recv-any-or-cancel: forall r a. (io: Io r) => List (Channel a) -> [Channel, Cancel r, Diverge] Option (U64, Result RecvError a)
+select-recv-any-or-cancel: forall r a. List (Channel a) -> [Channel, Cancel r] Option (U64, Result RecvError a)
 select-recv-any-or-cancel chs = case chs of
   Nil -> None
   Cons _ _ ->
@@ -618,7 +618,7 @@ select-recv-any-or-cancel chs = case chs of
           winner -> extract-recv-any sel winner chs
 
 -- | Timed and cancellable atomic receive over a list of channels.
-select-recv-any-timeout: forall r a. (io: Io r) => U64 -> List (Channel a) -> [Channel, Cancel r, Diverge] SelectWait (U64, Result RecvError a)
+select-recv-any-timeout: forall r a. U64 -> List (Channel a) -> [Channel, Cancel r] SelectWait (U64, Result RecvError a)
 select-recv-any-timeout timeout-ms chs = case chs of
   Nil -> SelectTimedOut
   Cons _ _ ->
@@ -637,19 +637,19 @@ select-recv-any-timeout timeout-ms chs = case chs of
 -- Structured task `race` and concurrency combinators
 -- ---------------------------------------------------------------------------
 
-run-race2: forall r a b e. (io: Io r) => ( [..e] a) %1 -> ( [..e] b) %1 -> [Async r, Cancel r, Diverge, ..e] Result (Select2 a b) (Select2 a b, Select2 a b)
+run-race2: forall r a b e. ( [..e] a) %1 -> ( [..e] b) %1 -> [Async r, Cancel r, ..e] Result (Select2 a b) (Select2 a b, Select2 a b)
 run-race2 left right = withScope $ \s -> do
   h1 <- spawn s (\() -> Err (SelectFirst (left ())))
   h2 <- spawn s (\() -> Err (SelectSecond (right ())))
   joinAllOrCancel s h1 h2
 
 -- | Race two computations in a structured scope. The first to finish wins; the loser is cooperatively cancelled and awaited to cleanup completion.
-race: forall r a b e. (io: Io r) => ( [..e] a) %1 -> ( [..e] b) %1 -> [Async r, Cancel r, Diverge, ..e] Select2 a b
+race: forall r a b e. ( [..e] a) %1 -> ( [..e] b) %1 -> [Async r, Cancel r, ..e] Select2 a b
 race left right = case run-race2 left right of
   Err winner -> winner
   Ok (winner, _) -> winner
 
-run-race3: forall r a b c e. (io: Io r) => ( [..e] a) %1 -> ( [..e] b) %1 -> ( [..e] c) %1 -> [Async r, Cancel r, Diverge, ..e] Result (Select3 a b c) (Select3 a b c, Select3 a b c, Select3 a b c)
+run-race3: forall r a b c e. ( [..e] a) %1 -> ( [..e] b) %1 -> ( [..e] c) %1 -> [Async r, Cancel r, ..e] Result (Select3 a b c) (Select3 a b c, Select3 a b c, Select3 a b c)
 run-race3 first second third = withScope $ \s -> do
   h1 <- spawn s (\() -> Err (Select3First (first ())))
   h2 <- spawn s (\() -> Err (Select3Second (second ())))
@@ -657,7 +657,7 @@ run-race3 first second third = withScope $ \s -> do
   joinAllOrCancel s h1 h2 h3
 
 -- | Race three computations in a structured scope. The first to finish wins; both losers are cooperatively cancelled and awaited to cleanup completion.
-race3: forall r a b c e. (io: Io r) => ( [..e] a) %1 -> ( [..e] b) %1 -> ( [..e] c) %1 -> [Async r, Cancel r, Diverge, ..e] Select3 a b c
+race3: forall r a b c e. ( [..e] a) %1 -> ( [..e] b) %1 -> ( [..e] c) %1 -> [Async r, Cancel r, ..e] Select3 a b c
 race3 first second third = case run-race3 first second third of
   Err winner -> winner
   Ok (winner, _, _) -> winner
@@ -672,14 +672,14 @@ invert-second res = case res of
   Ok v -> Err (SelectSecond v)
   Err e -> Ok e
 
-run-race-ok2: forall r x a b e. (io: Io r) => ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> [Async r, Cancel r, Diverge, ..e] Result (Select2 a b) (x, x)
+run-race-ok2: forall r x a b e. ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> [Async r, Cancel r, ..e] Result (Select2 a b) (x, x)
 run-race-ok2 left right = withScope $ \s -> do
   h1 <- spawn s (\() -> invert-first (left ()))
   h2 <- spawn s (\() -> invert-second (right ()))
   joinAllOrCancel s h1 h2
 
 -- | Hedged/fallback race: the first `Ok` cancels the sibling, awaits its cleanup, and returns `Ok (SelectFirst a)` or `Ok (SelectSecond b)`. Fails with `Err (e1, e2)` only if both fail.
-race-ok: forall r x a b e. (io: Io r) => ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> [Async r, Cancel r, Diverge, ..e] Result (x, x) (Select2 a b)
+race-ok: forall r x a b e. ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> [Async r, Cancel r, ..e] Result (x, x) (Select2 a b)
 race-ok left right = case run-race-ok2 left right of
   Err winner -> Ok winner
   Ok errs -> Err errs
@@ -699,7 +699,7 @@ invert-three-third res = case res of
   Ok v -> Err (Select3Third v)
   Err e -> Ok e
 
-run-race-ok3: forall r x a b c e. (io: Io r) => ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> ( [..e] Result x c) %1 -> [Async r, Cancel r, Diverge, ..e] Result (Select3 a b c) (x, x, x)
+run-race-ok3: forall r x a b c e. ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> ( [..e] Result x c) %1 -> [Async r, Cancel r, ..e] Result (Select3 a b c) (x, x, x)
 run-race-ok3 first second third = withScope $ \s -> do
   h1 <- spawn s (\() -> invert-three-first (first ()))
   h2 <- spawn s (\() -> invert-three-second (second ()))
@@ -707,16 +707,16 @@ run-race-ok3 first second third = withScope $ \s -> do
   joinAllOrCancel s h1 h2 h3
 
 -- | Three-way hedged/fallback race: the first `Ok` cancels both siblings and awaits their cleanup; returns `Err (e1, e2, e3)` only if all three fail.
-race-ok3: forall r x a b c e. (io: Io r) => ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> ( [..e] Result x c) %1 -> [Async r, Cancel r, Diverge, ..e] Result (x, x, x) (Select3 a b c)
+race-ok3: forall r x a b c e. ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> ( [..e] Result x c) %1 -> [Async r, Cancel r, ..e] Result (x, x, x) (Select3 a b c)
 race-ok3 first second third = case run-race-ok3 first second third of
   Err winner -> Ok winner
   Ok errs -> Err errs
 
 -- | Race two fallible computations; the first to finish (whether `Ok` or `Err`) cancels the sibling, awaits cleanup, and returns its result.
-race-first: forall r x a b e. (io: Io r) => ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> [Async r, Cancel r, Diverge, ..e] Select2 (Result x a) (Result x b)
+race-first: forall r x a b e. ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> [Async r, Cancel r, ..e] Select2 (Result x a) (Result x b)
 race-first left right = race left right
 
-run-race-timeout: forall r a e. (io: Io r) => U64 -> ( [IO r, Cancel r, ..e] a) %1 -> [Async r, IO r, Cancel r, Diverge, ..e] Result (Option a) (Unit, Unit)
+run-race-timeout: forall r a e. U64 -> ( [IO r, Cancel r, ..e] a) %1 -> [Async r, IO r, Cancel r, ..e] Result (Option a) (Unit, Unit)
 run-race-timeout ms work = withScope $ \s -> do
   h1 <- spawn s (\() -> case work () of
     val -> case pollCancel () of
@@ -726,13 +726,13 @@ run-race-timeout ms work = withScope $ \s -> do
   joinAllOrCancel s h1 h2
 
 -- | Race a computation against a millisecond deadline. If the deadline fires first, the computation is cooperatively cancelled and awaited to cleanup completion before returning `None`.
-race-timeout: forall r a e. (io: Io r) => U64 -> ( [IO r, Cancel r, ..e] a) %1 -> [Async r, IO r, Cancel r, Diverge, ..e] Option a
+race-timeout: forall r a e. U64 -> ( [IO r, Cancel r, ..e] a) %1 -> [Async r, IO r, Cancel r, ..e] Option a
 race-timeout ms work = case run-race-timeout ms work of
   Err outcome -> outcome
   Ok _ -> None
 
 -- | Run two fallible computations concurrently; returns `Ok (a, b)` when both succeed, or cancels the sibling, awaits cleanup, and returns the first `Err`.
-concurrently-or-cancel: forall r x a b e. (io: Io r) => ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> [Async r, Cancel r, Diverge, ..e] Result x (a, b)
+concurrently-or-cancel: forall r x a b e. ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> [Async r, Cancel r, ..e] Result x (a, b)
 concurrently-or-cancel left right = withScope $ \s -> do
   h1 <- spawn s (\() -> left ())
   h2 <- spawn s (\() -> right ())

@@ -4,13 +4,13 @@
 --
 -- Module scheme (design/base-library.md): `Effect.*` is the effect
 -- system's vocabulary. The observability story is two families in the
--- `Io r` mold (the runtime capabilities, effects and sequencing
+-- `[IO r]` mold (the runtime capabilities, effects and sequencing
 -- amendments, D21/D81): region-parameterized effect labels over the
 -- runtime identity `r`, so a signature quantifies `forall r.` and its
 -- body row carries `{Log r}` (here) and `{Trace r}` (Effect.Trace).
 -- The operations are ordinary functions performing their label; a
 -- handler interprets them (the P6 story), and the emitting evidence is
--- the ordinary `Io r` capability the handler holds. Unhandled, the
+-- the ordinary `[IO r]` the handler holds. Unhandled, the
 -- operations are just their effect rows and `main`'s boundary refuses
 -- them; that is the whole capability story.
 --

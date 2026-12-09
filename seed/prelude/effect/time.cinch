@@ -6,7 +6,7 @@
 -- same two clocks with the machine-time types: the wall clock reads a
 -- `Timestamp` ("when did that happen?"), the monotonic clock reads a
 -- `Monotonic` ("how long did that take?"), and everything between is
--- a signed, nanosecond `Duration`. Every reading requires the `Io r`
+-- a signed, nanosecond `Duration`. Every reading requires the `[IO r]`
 -- capability and performs `IO r`, exactly as `Effect.Clock`'s do, so
 -- nothing ambient exists and no reading can enter a build product
 -- (D45; a `stage` body cannot call a foreign reader).
@@ -102,15 +102,15 @@ nat-from-u64 w = case checked-u64-to-i64 w of
 -- The wall clock: the current instant. It can step backwards or
 -- forwards when the system clock is set; measure with
 -- `monotonic-now`.
-now: forall r. (io: Io r) => [IO r] Timestamp
+now: forall r. [IO r] Timestamp
 now u = timestamp-from-unix-nanos (clock-word (Clock/clock-wall-ns u))
 
 -- The monotonic clock: non-decreasing across calls in one process.
-monotonic-now: forall r. (io: Io r) => [IO r] Monotonic
+monotonic-now: forall r. [IO r] Monotonic
 monotonic-now u = monotonic-from-raw-nanos (clock-word (Clock/clock-monotonic-ns u))
 
 -- The time since the reading `start`, read now.
-elapsed-since: forall r. (io: Io r) => Monotonic -> [IO r] Duration
+elapsed-since: forall r. Monotonic -> [IO r] Duration
 elapsed-since start = monotonic-elapsed-between start (monotonic-now ())
 
 -- -----------------------------------------------------------------
@@ -141,7 +141,7 @@ from-clock-duration c = duration-from-millis (clock-word (Clock/duration-millis 
 -- Suspend for at least `d`: rounded up to a whole millisecond, and
 -- zero milliseconds for a zero or negative `d` (never an error and
 -- never a negative sleep). Always a suspension point.
-sleep-for: forall r. (io: Io r) => Duration -> [IO r, Cancel r] Unit
+sleep-for: forall r. Duration -> [IO r, Cancel r] Unit
 sleep-for d = ioSleep (nat-from-u64 (ceil-millis d))
 
 -- -----------------------------------------------------------------
@@ -167,21 +167,21 @@ deadline-instant dl = case dl of
 -- The deadline `d` from now. Saturating: a `d` past the clock's
 -- `I64` range gives the farthest representable deadline (292 years
 -- from the origin), and a negative `d` one that has already passed.
-deadline-after: forall r. (io: Io r) => Duration -> [IO r] Deadline
+deadline-after: forall r. Duration -> [IO r] Deadline
 deadline-after d = deadline-at (monotonic-saturating-add (monotonic-now ()) d)
 
 -- The time left, read now: positive before the deadline, zero on it,
 -- negative after it (`sleep-for` treats that as zero).
-deadline-remaining: forall r. (io: Io r) => Deadline -> [IO r] Duration
+deadline-remaining: forall r. Deadline -> [IO r] Duration
 deadline-remaining dl = monotonic-elapsed-between (monotonic-now ()) (deadline-instant dl)
 
 -- Whether the deadline has been reached, read now.
-deadline-expired: forall r. (io: Io r) => Deadline -> [IO r] Bool
+deadline-expired: forall r. Deadline -> [IO r] Bool
 deadline-expired dl = monotonic-now () >= deadline-instant dl
 
 -- Suspend until the deadline (not at all, beyond the suspension
 -- point itself, when it has passed).
-sleep-until: forall r. (io: Io r) => Deadline -> [IO r, Cancel r] Unit
+sleep-until: forall r. Deadline -> [IO r, Cancel r] Unit
 sleep-until dl = sleep-for (deadline-remaining dl)
 
 -- -----------------------------------------------------------------
@@ -192,5 +192,5 @@ sleep-until dl = sleep-for (deadline-remaining dl)
 -- to a millisecond; zero for a negative one). The result type is
 -- `Effect.Clock`'s `Timeout` (`TimedOut`, `Finished`), re-exported
 -- from this module so a caller needs no `Effect.Clock` import.
-timeout-after: forall r a. (io: Io r) => Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r, Diverge] Clock/Timeout a
+timeout-after: forall r a. Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r] Clock/Timeout a
 timeout-after d work = Clock/timeout (to-clock-duration d) work

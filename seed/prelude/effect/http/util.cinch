@@ -570,11 +570,11 @@ finalize-proxy-response proxy eff-resp = case proxy of
 -- | Forward an incoming `HttpWireRequest` to the configured upstream (HTTP or TLS 1.3 HTTPS),
 -- stripping hop-by-hop headers in both directions, applying rewrite and response-modifier hooks,
 -- and returning a 502 Bad Gateway (or custom error-handler) response on upstream failure.
-reverse-proxy-forward: forall r. (io: Io r) => ReverseProxy r -> HttpWireRequest -> [IO r] HttpWireResponse
+reverse-proxy-forward: forall r. ReverseProxy r -> HttpWireRequest -> [IO r] HttpWireResponse
 reverse-proxy-forward proxy req = reverse-proxy-forward-tls proxy req
 
 -- | Forward an incoming `HttpWireRequest` to an HTTP or TLS 1.3 HTTPS upstream target.
-reverse-proxy-forward-tls: forall r. (io: Io r) => ReverseProxy r -> HttpWireRequest -> [IO r] HttpWireResponse
+reverse-proxy-forward-tls: forall r. ReverseProxy r -> HttpWireRequest -> [IO r] HttpWireResponse
 reverse-proxy-forward-tls proxy req = case proxy of
   ReverseProxy dest _ _ _ tls-opt _ ->
     let scheme = proxy-target-scheme dest in
@@ -598,5 +598,5 @@ reverse-proxy-forward-tls proxy req = case proxy of
     else proxy-error-response proxy (string-concat "reverse proxy: unsupported target scheme: " scheme)
 
 -- | Adapt a `ReverseProxy` into an `HttpHandler` that plugs directly into `Effect.Http.Server` and `ServeMux`.
-reverse-proxy-handler: forall r. (io: Io r) => ReverseProxy r -> HttpHandler r
+reverse-proxy-handler: forall r. ReverseProxy r -> HttpHandler r
 reverse-proxy-handler proxy = HttpHandler (\req -> reverse-proxy-forward proxy req)

@@ -127,7 +127,7 @@ u64-to-nat-exact w = case checked-u64-to-i64 w of
 
 -- | Adapt an ordinary stream explicitly; positive empty success means EOF.
 -- The underlying stream retains its documented inert zero-read policy.
-multipart-source-from-stream: forall (r: Region) e. (io: Io r) => (StreamError -> e) -> ByteReader r -> MultipartSource r e
+multipart-source-from-stream: forall (r: Region) e. (StreamError -> e) -> ByteReader r -> MultipartSource r e
 multipart-source-from-stream mapError reader = multipart-source (\wanted -> case stream-read reader (nat-to-u64-clamped wanted) of
   (Err error, next) -> ((bytes-new 0, MultipartReadFailure (mapError error)), multipart-source-from-stream mapError next)
   (Ok output, next) -> ((output, if wanted > 0 && bytes-len output == 0 then MultipartEnd else MultipartMore), multipart-source-from-stream mapError next))
@@ -135,7 +135,7 @@ multipart-source-from-stream mapError reader = multipart-source (\wanted -> case
 -- | Adapt a stream sink with explicit caller interpretation of error progress.
 -- Error recovery supplies both the confirmed prefix and the original typed
 -- failure; the engine validates that prefix against its actual offered bytes.
-multipart-sink-from-stream: forall (r: Region) e. (io: Io r) => (StreamError -> (Nat, e)) -> ByteWriter r -> MultipartSink r e
+multipart-sink-from-stream: forall (r: Region) e. (StreamError -> (Nat, e)) -> ByteWriter r -> MultipartSink r e
 multipart-sink-from-stream recover sink = multipart-sink (\input -> case stream-write sink input of
   (Ok count, next) -> ((u64-to-nat-exact count, None), multipart-sink-from-stream recover next)
   (Err error, next) -> case recover error of (count, failure) -> ((count, Some failure), multipart-sink-from-stream recover next))

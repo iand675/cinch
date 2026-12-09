@@ -14,9 +14,9 @@ data RwLock a
   | MkRwLock: RwLockCell a -> RwLock a
 
 foreign import ccall "cinch.runtime.rwlockNew" cell-new: forall a. a -> [MVar] RwLockCell a
-foreign import ccall "cinch.runtime.rwlockRead" cell-read: forall a. RwLockCell a -> [MVar, Diverge] a
-foreign import ccall "cinch.runtime.rwlockWrite" cell-write: forall a. RwLockCell a -> a -> [MVar, Diverge] Unit
-foreign import ccall "cinch.runtime.rwlockSwap" cell-swap: forall a. RwLockCell a -> a -> [MVar, Diverge] a
+foreign import ccall "cinch.runtime.rwlockRead" cell-read: forall a. RwLockCell a -> [MVar] a
+foreign import ccall "cinch.runtime.rwlockWrite" cell-write: forall a. RwLockCell a -> a -> [MVar] Unit
+foreign import ccall "cinch.runtime.rwlockSwap" cell-swap: forall a. RwLockCell a -> a -> [MVar] a
 foreign import ccall "cinch.runtime.rwlockTryRead" cell-try-read: forall a. RwLockCell a -> [MVar] Option a
 foreign import ccall "cinch.runtime.rwlockTryWrite" cell-try-write: forall a. RwLockCell a -> a -> [MVar] Bool
 
@@ -25,15 +25,15 @@ rwlock-new: forall a. a -> [MVar] RwLock a
 rwlock-new x = MkRwLock (cell-new x)
 
 -- | Acquire shared read access and return a caller-owned reference to the stored value.
-rwlock-read: forall a. RwLock a -> [MVar, Diverge] a
+rwlock-read: forall a. RwLock a -> [MVar] a
 rwlock-read (MkRwLock cell) = cell-read cell
 
 -- | Acquire exclusive write access and replace the stored value.
-rwlock-write: forall a. RwLock a -> a -> [MVar, Diverge] Unit
+rwlock-write: forall a. RwLock a -> a -> [MVar] Unit
 rwlock-write (MkRwLock cell) x = cell-write cell x
 
 -- | Acquire exclusive write access, replace the stored value, and return the previous value.
-rwlock-swap: forall a. RwLock a -> a -> [MVar, Diverge] a
+rwlock-swap: forall a. RwLock a -> a -> [MVar] a
 rwlock-swap (MkRwLock cell) x = cell-swap cell x
 
 -- | Non-blocking shared read: returns `Some value` if not write-locked, or `None` if contended.

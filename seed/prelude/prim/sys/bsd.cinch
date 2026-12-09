@@ -384,35 +384,35 @@ sys-held: forall a. Bytes -> a -> a
 sys-held b x = case bytes-len b of
   _ -> x
 
-sys-open-read: forall r. (io: Io r) => String -> [IO r] Result SysError I64
+sys-open-read: forall r. String -> [IO r] Result SysError I64
 sys-open-read path =
   let b = sys-cpath path in
   bsd-result (sys-held b (bsd-syscall4 nr-openat sys-at-fdcwd (bytes-data b) sys-o-rdonly 0))
 
-sys-create: forall r. (io: Io r) => String -> [IO r] Result SysError I64
+sys-create: forall r. String -> [IO r] Result SysError I64
 sys-create path =
   let b = sys-cpath path in
   bsd-result (sys-held b (bsd-syscall4 nr-openat sys-at-fdcwd (bytes-data b) sys-o-create sys-create-mode))
 
-sys-read: forall r. (io: Io r) => I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
+sys-read: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
 sys-read fd buf at count =
   let addr = wrapping-add-i64 (bytes-data buf) at in
   bsd-result (sys-held buf (bsd-syscall3 nr-read fd addr count))
 
-sys-write: forall r. (io: Io r) => I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
+sys-write: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
 sys-write fd buf at count =
   let addr = wrapping-add-i64 (bytes-data buf) at in
   bsd-result (sys-held buf (bsd-syscall3 nr-write fd addr count))
 
-sys-close: forall r. (io: Io r) => I64 -> [IO r] Result SysError Unit
+sys-close: forall r. I64 -> [IO r] Result SysError Unit
 sys-close fd = case bsd-result (bsd-syscall1 nr-close fd) of
   Err e -> Err e
   Ok _ -> Ok ()
 
-sys-lseek: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] Result SysError I64
+sys-lseek: forall r. I64 -> I64 -> I64 -> [IO r] Result SysError I64
 sys-lseek fd offset whence = bsd-result (bsd-syscall3 nr-lseek fd offset whence)
 
-sys-rename: forall r. (io: Io r) => String -> String -> [IO r] Result SysError Unit
+sys-rename: forall r. String -> String -> [IO r] Result SysError Unit
 sys-rename old new =
   let ob = sys-cpath old in
   let nb = sys-cpath new in
@@ -421,26 +421,26 @@ sys-rename old new =
     Err e -> Err e
     Ok _ -> Ok ()
 
-sys-mkdir: forall r. (io: Io r) => String -> I64 -> [IO r] Result SysError Unit
+sys-mkdir: forall r. String -> I64 -> [IO r] Result SysError Unit
 sys-mkdir path mode =
   let b = sys-cpath path in
   case bsd-result (sys-held b (bsd-syscall2 nr-mkdir (bytes-data b) mode)) of
     Err e -> Err e
     Ok _ -> Ok ()
 
-sys-unlink: forall r. (io: Io r) => String -> I64 -> [IO r] Result SysError Unit
+sys-unlink: forall r. String -> I64 -> [IO r] Result SysError Unit
 sys-unlink path flags =
   let b = sys-cpath path in
   case bsd-result (sys-held b (bsd-syscall3 nr-unlinkat sys-at-fdcwd (bytes-data b) flags)) of
     Err e -> Err e
     Ok _ -> Ok ()
 
-sys-fsync: forall r. (io: Io r) => I64 -> [IO r] Result SysError Unit
+sys-fsync: forall r. I64 -> [IO r] Result SysError Unit
 sys-fsync fd = case bsd-result (bsd-syscall1 nr-fsync fd) of
   Err e -> Err e
   Ok _ -> Ok ()
 
-sys-fstat-into: forall r. (io: Io r) => String -> Bytes -> I64 -> [IO r] Result SysError Unit
+sys-fstat-into: forall r. String -> Bytes -> I64 -> [IO r] Result SysError Unit
 sys-fstat-into path buf flags =
   let b = sys-cpath path in
   let r = sys-held b (sys-held buf (bsd-syscall4 nr-fstatat sys-at-fdcwd (bytes-data b) (bytes-data buf) flags)) in
@@ -448,5 +448,5 @@ sys-fstat-into path buf flags =
     Err e -> Err e
     Ok _ -> Ok ()
 
-sys-getpid: forall r. (io: Io r) => [IO r] I64
+sys-getpid: forall r. [IO r] I64
 sys-getpid u = bsd-syscall0 nr-getpid

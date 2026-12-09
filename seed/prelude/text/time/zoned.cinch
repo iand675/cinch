@@ -233,30 +233,30 @@ broken-down-to-zoned zone b = case zone of
 
 -- The zone a text's annotation names: a database lookup for a name,
 -- `zone-fixed` (no lookup) for an offset.
-zoned-text-lookup: forall r. (io: Io r) => TzDb -> ZonedText -> [IO r] Result TzLookupError TimeZone
+zoned-text-lookup: forall r. TzDb -> ZonedText -> [IO r] Result TzLookupError TimeZone
 zoned-text-lookup db t = case zoned-text-zone t of
   ZoneAnnotationOffset o -> Ok (zone-fixed o)
   ZoneAnnotationName name -> tzdb-lookup db name
 
 -- Parse (strict), look the zone up, resolve with `OffsetReject` and
 -- the compatible strategy.
-zoned-from-string: forall r. (io: Io r) => TzDb -> String -> [IO r] Result ZonedTextError Zoned
+zoned-from-string: forall r. TzDb -> String -> [IO r] Result ZonedTextError Zoned
 zoned-from-string db s = zoned-from-string-with OffsetReject Compatible db s
 
 -- The same with the lenient grammar (a date with no time is the
 -- first instant of that day in the zone).
-zoned-from-string-lenient: forall r. (io: Io r) => TzDb -> String -> [IO r] Result ZonedTextError Zoned
+zoned-from-string-lenient: forall r. TzDb -> String -> [IO r] Result ZonedTextError Zoned
 zoned-from-string-lenient db s = case parse-zoned-text-lenient s of
   Err e -> Err (ZonedTextRfc9557 e)
   Ok t -> resolve-looked-up OffsetReject Compatible db t
 
 -- Strict, with the conflict policy and the strategy chosen.
-zoned-from-string-with: forall r. (io: Io r) => OffsetConflict -> Disambiguation -> TzDb -> String -> [IO r] Result ZonedTextError Zoned
+zoned-from-string-with: forall r. OffsetConflict -> Disambiguation -> TzDb -> String -> [IO r] Result ZonedTextError Zoned
 zoned-from-string-with conflict strategy db s = case parse-zoned-text s of
   Err e -> Err (ZonedTextRfc9557 e)
   Ok t -> resolve-looked-up conflict strategy db t
 
-resolve-looked-up: forall r. (io: Io r) => OffsetConflict -> Disambiguation -> TzDb -> ZonedText -> [IO r] Result ZonedTextError Zoned
+resolve-looked-up: forall r. OffsetConflict -> Disambiguation -> TzDb -> ZonedText -> [IO r] Result ZonedTextError Zoned
 resolve-looked-up conflict strategy db t = case zoned-text-lookup db t of
   Err e -> Err (ZonedTextLookup e)
   Ok z -> case zoned-text-resolve conflict strategy z t of
@@ -267,7 +267,7 @@ resolve-looked-up conflict strategy db t = case zoned-text-lookup db t of
 -- one was read, otherwise the `%z` offset as a fixed zone, otherwise
 -- `ZonedTextMissingZone`. (`%Q` also reads a numeric offset, which
 -- arrives here as the offset field.)
-zoned-strptime: forall r. (io: Io r) => TzDb -> String -> String -> [IO r] Result ZonedTextError Zoned
+zoned-strptime: forall r. TzDb -> String -> String -> [IO r] Result ZonedTextError Zoned
 zoned-strptime db fmt input = case strptime fmt input of
   Err e -> Err (ZonedTextStrtime e)
   Ok b -> case broken-down-zone-name b of

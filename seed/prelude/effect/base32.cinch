@@ -34,7 +34,7 @@ base32-writer-sink writer = case writer of
 
 -- | Accept a chunk, retrying short output writes and copying the unfinished input fringe.
 -- Success reports the complete input byte count. Failure returns a sticky advanced handle.
-base32-write: forall r. (io: Io r) => Base32Writer r -> Bytes -> [IO r] (Result StreamError Nat, Base32Writer r)
+base32-write: forall r. Base32Writer r -> Bytes -> [IO r] (Result StreamError Nat, Base32Writer r)
 base32-write writer input = case writer of
   EncodingFailed error sink -> (Err error, writer)
   EncodingWriter state sink -> case base32-encoder-feed state input of
@@ -44,7 +44,7 @@ base32-write writer input = case writer of
 
 -- | Emit the final short quantum and configured padding, returning the advanced sink on either outcome.
 -- This finalizes the adapter's encoding only; the borrowed sink is not closed or flushed.
-base32-finish: forall r. (io: Io r) => Base32Writer r -> [IO r] (Result StreamError Unit, ByteWriter r)
+base32-finish: forall r. Base32Writer r -> [IO r] (Result StreamError Unit, ByteWriter r)
 base32-finish writer = case writer of
   EncodingFailed error sink -> (Err error, sink)
   EncodingWriter state sink -> case stream-write-all sink (base32-encoder-finish state) of
@@ -77,7 +77,7 @@ u64-to-nat-exact w = case checked-u64-to-i64 w of
     nat-add (nat-mul hi 4294967296) lo
 
 -- | Retain a terminal failure without rereading the underlying input.
-failed-reader: forall r. (io: Io r) => StreamError -> ByteReader r
+failed-reader: forall r. StreamError -> ByteReader r
 failed-reader error = stream-reader (\n -> (Err error, failed-reader error))
 
 -- | Translate truncated quanta to unexpected EOF and invalid bytes to positioned encoding errors.
@@ -87,15 +87,15 @@ stream-error error = case error of
   other -> StreamEncodingError "base32" (nat-to-u64-clamped (base32-input-error-offset error)) (base32-input-error-message error)
 
 -- | Begin strict configurable decoding. Zero reads preserve both source and decoder state.
-base32-reader: forall r. (io: Io r) => Base32Encoding -> ByteReader r -> ByteReader r
+base32-reader: forall r. Base32Encoding -> ByteReader r -> ByteReader r
 base32-reader encoding source = decoding-reader source (base32-decoder encoding) (bytes-new 0) 0 None False
 
 -- | Preserve the advanced source, unfinished quantum and private surplus buffer/cursor without recopying it.
-decoding-reader: forall r. (io: Io r) => ByteReader r -> Base32Decoder -> Bytes -> Nat -> Option StreamError -> Bool -> ByteReader r
+decoding-reader: forall r. ByteReader r -> Base32Decoder -> Bytes -> Nat -> Option StreamError -> Bool -> ByteReader r
 decoding-reader source state pending cursor error ended = stream-reader (\n -> read-decoded source state pending cursor error ended (u64-to-nat-exact n))
 
 -- | Drain completed output before a sticky failure or EOF, fetching only bounded 4096-byte chunks.
-read-decoded: forall r. (io: Io r) => ByteReader r -> Base32Decoder -> Bytes -> Nat -> Option StreamError -> Bool -> Nat -> [IO r] (Result StreamError Bytes, ByteReader r)
+read-decoded: forall r. ByteReader r -> Base32Decoder -> Bytes -> Nat -> Option StreamError -> Bool -> Nat -> [IO r] (Result StreamError Bytes, ByteReader r)
 read-decoded source state pending cursor error ended n =
   if n == 0 then (Ok (bytes-new 0), decoding-reader source state pending cursor error ended)
   else if cursor < bytes-len pending then

@@ -3146,7 +3146,7 @@ http-client-parse-resolved-addrs pol raw =
 -- | Resolve `host:port` (literal IPv4, literal IPv6, or DNS via `Effect.Net.net-resolve`)
 -- and enforce `SsrfPolicy` on BOTH the hostname AND EVERY resolved IPv4/IPv6 address
 -- before any socket connection is attempted.
-http-client-resolve-addr: forall r. (io: Io r) => SsrfPolicy -> String -> U16 -> [IO r] Result U8 ClientIpAddr
+http-client-resolve-addr: forall r. SsrfPolicy -> String -> U16 -> [IO r] Result U8 ClientIpAddr
 http-client-resolve-addr pol host port =
   if not (ssrf-check-host-ip pol host) then wrap-err-ip client-err-ssrf-blocked
   else case ssrf-parse-ipv4 host of
@@ -3163,7 +3163,7 @@ http-client-resolve-addr pol host port =
 
 -- | Resolve `host:port` to an SSRF-validated IPv4 address (`U32`).
 -- Still validates EVERY resolved IPv4 AND IPv6 record against `SsrfPolicy`.
-http-client-resolve-ipv4: forall r. (io: Io r) => SsrfPolicy -> String -> U16 -> [IO r] Result U8 U32
+http-client-resolve-ipv4: forall r. SsrfPolicy -> String -> U16 -> [IO r] Result U8 U32
 http-client-resolve-ipv4 pol host port =
   case http-client-resolve-addr pol host port of
     Err e -> wrap-err-u32 e
@@ -3396,7 +3396,7 @@ intersect-tls-versions preferred allowed = case preferred of
 
 -- Populate default TLS versions (`tls-config-client-default` + `hc.hc-config.tls-versions`),
 -- SNI, wall clock, and ALPN list on a `TlsConfig`, preserving explicit caller kill-switches.
-prepare-client-tls-config: forall r. (io: Io r) => HttpClient -> Option TlsConfig -> String -> [IO r, MVar] TlsConfig
+prepare-client-tls-config: forall r. HttpClient -> Option TlsConfig -> String -> [IO r, MVar] TlsConfig
 prepare-client-tls-config hc cfg-opt host =
   let cfg-vers = hc.hc-config.tls-versions in
   let c0 = (
@@ -3540,8 +3540,7 @@ drive-tls-handshake-coop hc fd hs pending-app peer-eof rx-tmp deadline-ns peer-t
 -- complete an RFC 8446 TLS 1.3 handshake with SNI + ALPN (`h2` / `http/1.1`),
 -- and hand off real 1-RTT traffic keys directly into `Net.Tls.Fast` hardware
 -- AES-GCM / ChaCha20-Poly1305 record offload.
-http-client-tls-connect-addr-coop: forall r ef. (io: Io r) =>
-     HttpClient -> Option TlsConfig -> ClientIpAddr -> U16 -> String
+http-client-tls-connect-addr-coop: forall r ef. HttpClient -> Option TlsConfig -> ClientIpAddr -> U16 -> String
   -> ( [..ef] Unit) -> Bool
   -> [IO r, IO, MVar, ..ef] Result U8 ClientTlsConn
 http-client-tls-connect-addr-coop hc tls-cfg-opt ip port host peer-tick use-coop =
@@ -3576,21 +3575,18 @@ http-client-tls-connect-addr-coop hc tls-cfg-opt ip port host peer-tick use-coop
                 let rx-tmp = addr-at hc.hc-slab c-off-h1-rx in
                 drive-tls-handshake-coop hc fd hs0 (bytes-new 0) False rx-tmp tls-dl peer-tick use-coop
 
-http-client-tls-connect-addr: forall r. (io: Io r) =>
-     HttpClient -> Option TlsConfig -> ClientIpAddr -> U16 -> String
+http-client-tls-connect-addr: forall r. HttpClient -> Option TlsConfig -> ClientIpAddr -> U16 -> String
   -> [IO r, IO, MVar] Result U8 ClientTlsConn
 http-client-tls-connect-addr hc tls-cfg-opt ip port host =
   http-client-tls-connect-addr-coop hc tls-cfg-opt ip port host noop-peer-tick-pure False
 
-http-client-tls-connect-coop: forall r ef. (io: Io r) =>
-     HttpClient -> Option TlsConfig -> U32 -> U16 -> String
+http-client-tls-connect-coop: forall r ef. HttpClient -> Option TlsConfig -> U32 -> U16 -> String
   -> ( [..ef] Unit) -> Bool
   -> [IO r, IO, MVar, ..ef] Result U8 ClientTlsConn
 http-client-tls-connect-coop hc tls-cfg-opt ipv4 port host peer-tick use-coop =
   http-client-tls-connect-addr-coop hc tls-cfg-opt (client-ip-v4 ipv4) port host peer-tick use-coop
 
-http-client-tls-connect: forall r. (io: Io r) =>
-     HttpClient -> Option TlsConfig -> U32 -> U16 -> String
+http-client-tls-connect: forall r. HttpClient -> Option TlsConfig -> U32 -> U16 -> String
   -> [IO r, IO, MVar] Result U8 ClientTlsConn
 http-client-tls-connect hc tls-cfg-opt ipv4 port host =
   http-client-tls-connect-addr-coop hc tls-cfg-opt (client-ip-v4 ipv4) port host noop-peer-tick-pure False
@@ -4567,8 +4563,7 @@ run-https-h2-on-slot hc slot ctls reused url method headers body total-dl peer-t
 -- | Pooled HTTPS exchange over live TCP + TLS 1.3 (`Net.Tls.Fast` hardware offload)
 -- with strict `(ip-family, ip, port, host, SNI)` pool isolation and automatic ALPN
 -- dispatch (`"h2"` -> `Net.Http.V2.Conn`, `"http/1.1"` / none -> `Net.Http.V1.Conn`).
-http-client-https-exchange-coop: forall r ef. (io: Io r) =>
-     HttpClient -> Option TlsConfig -> ClientUrl -> ClientIpAddr -> U8
+http-client-https-exchange-coop: forall r ef. HttpClient -> Option TlsConfig -> ClientUrl -> ClientIpAddr -> U8
   -> List (String, String) -> Bytes -> U64
   -> ( [..ef] Unit) -> Bool
   -> [IO r, IO, MVar, ..ef] UnifiedExchangeOut
@@ -4626,8 +4621,7 @@ http-client-https-exchange-coop hc tls-cfg-opt url ip method headers body total-
           else
             run-https-h1-on-slot hc slot ctls False url ip method headers body total-dl peer-tick use-coop
 
-http-client-https-exchange: forall r. (io: Io r) =>
-     HttpClient -> Option TlsConfig -> ClientUrl -> ClientIpAddr -> U8
+http-client-https-exchange: forall r. HttpClient -> Option TlsConfig -> ClientUrl -> ClientIpAddr -> U8
   -> List (String, String) -> Bytes -> U64
   -> [IO r, IO, MVar] UnifiedExchangeOut
 http-client-https-exchange hc tls-cfg-opt url ip method headers body total-dl =
@@ -4776,8 +4770,7 @@ wrap-ok-cresp r = id-res (Ok r)
 wrap-err-cresp: U8 -> Result U8 ClientResponse
 wrap-err-cresp e = id-res (Err e)
 
-fetch-url-policy-loop: forall r ef. (io: Io r) =>
-     HttpClient -> Option TlsConfig -> ClientUrl -> U8
+fetch-url-policy-loop: forall r ef. HttpClient -> Option TlsConfig -> ClientUrl -> U8
   -> List (String, String) -> Bytes
   -> U8 -> U8 -> U64
   -> ( [..ef] Unit) -> Bool
@@ -4840,8 +4833,7 @@ fetch-url-policy-loop hc tls-cfg-opt url method headers body hops retries total-
 
 -- | Cooperative-tick variant of `http-client-fetch-url` for single-threaded
 -- loopback testing against in-process TLS 1.3 + HTTP/1.1 / HTTP/2 servers.
-http-client-fetch-url-coop: forall r ef. (io: Io r) =>
-     HttpClient -> Option TlsConfig -> String -> String -> List (String, String) -> Option Bytes
+http-client-fetch-url-coop: forall r ef. HttpClient -> Option TlsConfig -> String -> String -> List (String, String) -> Option Bytes
   -> ( [..ef] Unit) -> Bool
   -> [IO r, IO, MVar, ..ef] Result U8 ClientResponse
 http-client-fetch-url-coop hc tls-cfg-opt method-str url-str headers body-opt peer-tick use-coop =
@@ -4863,8 +4855,7 @@ http-client-fetch-url-coop hc tls-cfg-opt method-str url-str headers body-opt pe
 -- (stripping `Authorization`/`Cookie` cross-origin and blocking `https -> http`
 -- downgrades), retries idempotent methods per `RetryPolicy`, and auto-dispatches
 -- HTTP/2 whenever ALPN negotiates `"h2"`.
-http-client-fetch-url: forall r. (io: Io r) =>
-     HttpClient -> Option TlsConfig -> String -> String -> List (String, String) -> Option Bytes
+http-client-fetch-url: forall r. HttpClient -> Option TlsConfig -> String -> String -> List (String, String) -> Option Bytes
   -> [IO r, IO, MVar] Result U8 ClientResponse
 http-client-fetch-url hc tls-cfg-opt method-str url-str headers body-opt =
   http-client-fetch-url-coop hc tls-cfg-opt method-str url-str headers body-opt noop-peer-tick-pure False

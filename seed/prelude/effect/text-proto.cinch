@@ -73,7 +73,7 @@ find-lf b i =
   else find-lf b (i + 1)
 
 -- | Refill unread buffer with up to 4096 bytes from the underlying `ByteReader`.
-refill-tp: forall r. (io: Io r) => TextProtoReader r -> [IO r] (Result TextProtoStreamError Bool, TextProtoReader r)
+refill-tp: forall r. TextProtoReader r -> [IO r] (Result TextProtoStreamError Bool, TextProtoReader r)
 refill-tp rdr = case rdr of
   TextProtoReader src buf pos eof ->
     if eof then (Ok False, rdr)
@@ -85,7 +85,7 @@ refill-tp rdr = case rdr of
         else (Ok True, TextProtoReader next-s (concat2 tail more) 0 False)
 
 -- | Read a single `\r\n`- or `\n`-terminated line (stripping the line ending).
-tp-read-line: forall r. (io: Io r) => TextProtoReader r -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
+tp-read-line: forall r. TextProtoReader r -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
 tp-read-line rdr = case rdr of
   TextProtoReader src buf pos eof ->
     case find-lf buf pos of
@@ -104,7 +104,7 @@ tp-read-line rdr = case rdr of
           (Ok _, next-r) -> tp-read-line next-r
 
 -- | Peek the next unread byte without consuming it (`None` at EOF).
-peek-byte: forall r. (io: Io r) => TextProtoReader r -> [IO r] (Result TextProtoStreamError (Option Nat), TextProtoReader r)
+peek-byte: forall r. TextProtoReader r -> [IO r] (Result TextProtoStreamError (Option Nat), TextProtoReader r)
 peek-byte rdr = case rdr of
   TextProtoReader src buf pos eof ->
     if pos < bytes-len buf then (Ok (Some (bytes-get buf pos)), rdr)
@@ -114,7 +114,7 @@ peek-byte rdr = case rdr of
       (Ok got, next-r) -> if got then peek-byte next-r else (Ok None, next-r)
 
 -- | Read a possibly folded (continuation-indented) line matching `textproto.Reader.ReadContinuedLine`.
-tp-read-continued-line: forall r. (io: Io r) => TextProtoReader r -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
+tp-read-continued-line: forall r. TextProtoReader r -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
 tp-read-continued-line rdr = case tp-read-line rdr of
   (Err e, r1) -> (Err e, r1)
   (Ok first, r1) ->
@@ -122,7 +122,7 @@ tp-read-continued-line rdr = case tp-read-line rdr of
     else read-continuations r1 (trim-bytes first)
 
 -- | Consume any subsequent lines starting with space (32) or tab (9), joining with one space.
-read-continuations: forall r. (io: Io r) => TextProtoReader r -> Bytes -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
+read-continuations: forall r. TextProtoReader r -> Bytes -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
 read-continuations rdr acc = case peek-byte rdr of
   (Err e, r1) -> (Err e, r1)
   (Ok (Some b), r1) ->
@@ -137,11 +137,11 @@ read-continuations rdr acc = case peek-byte rdr of
   (Ok None, r1) -> (Ok acc, r1)
 
 -- | Read a MIME header block terminated by an empty line.
-tp-read-mime-header: forall r. (io: Io r) => TextProtoReader r -> [IO r] (Result TextProtoStreamError MimeHeader, TextProtoReader r)
+tp-read-mime-header: forall r. TextProtoReader r -> [IO r] (Result TextProtoStreamError MimeHeader, TextProtoReader r)
 tp-read-mime-header rdr = read-header-lines rdr Nil
 
 -- | Accumulate raw header block lines until an empty line, then parse via `Text.TextProto.read-mime-header`.
-read-header-lines: forall r. (io: Io r) => TextProtoReader r -> List Bytes -> [IO r] (Result TextProtoStreamError MimeHeader, TextProtoReader r)
+read-header-lines: forall r. TextProtoReader r -> List Bytes -> [IO r] (Result TextProtoStreamError MimeHeader, TextProtoReader r)
 read-header-lines rdr acc = case tp-read-line rdr of
   (Err e, r1) -> (Err e, r1)
   (Ok line, r1) ->
@@ -159,7 +159,7 @@ join-crlf lines = case lines of
   Cons l rest -> concat2 l (concat2 (string-to-bytes "\r\n") (join-crlf rest))
 
 -- | Parse a single-line status response `NNN message` checking `expect-code` (0 accepts any 3-digit code).
-tp-read-code-line: forall r. (io: Io r) => TextProtoReader r -> Nat -> [IO r] (Result TextProtoStreamError (Nat, Bytes), TextProtoReader r)
+tp-read-code-line: forall r. TextProtoReader r -> Nat -> [IO r] (Result TextProtoStreamError (Nat, Bytes), TextProtoReader r)
 tp-read-code-line rdr expect-code = case tp-read-line rdr of
   (Err e, r1) -> (Err e, r1)
   (Ok line, r1) ->
@@ -169,11 +169,11 @@ tp-read-code-line rdr expect-code = case tp-read-line rdr of
       Ok (code, msg, _) -> (Ok (code, msg), r1)
 
 -- | Read a single- or multi-line response (`NNN-...\r\nNNN ...`) checking `expect-code` (0 accepts any).
-tp-read-response: forall r. (io: Io r) => TextProtoReader r -> Nat -> [IO r] (Result TextProtoStreamError (Nat, Bytes), TextProtoReader r)
+tp-read-response: forall r. TextProtoReader r -> Nat -> [IO r] (Result TextProtoStreamError (Nat, Bytes), TextProtoReader r)
 tp-read-response rdr expect-code = read-response-lines rdr expect-code Nil
 
 -- | Collect response lines until the terminating `NNN ` line, then validate with `Text.TextProto.read-response`.
-read-response-lines: forall r. (io: Io r) => TextProtoReader r -> Nat -> List Bytes -> [IO r] (Result TextProtoStreamError (Nat, Bytes), TextProtoReader r)
+read-response-lines: forall r. TextProtoReader r -> Nat -> List Bytes -> [IO r] (Result TextProtoStreamError (Nat, Bytes), TextProtoReader r)
 read-response-lines rdr expect-code acc = case tp-read-line rdr of
   (Err e, r1) -> (Err e, r1)
   (Ok line, r1) ->
@@ -193,11 +193,11 @@ join-lines-only lines = case lines of
   Cons l rest -> concat2 l (concat2 (string-to-bytes "\r\n") (join-lines-only rest))
 
 -- | Read a dot-encoded block terminated by a line containing only `.`, unstuffing leading `..`.
-tp-read-dot-bytes: forall r. (io: Io r) => TextProtoReader r -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
+tp-read-dot-bytes: forall r. TextProtoReader r -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
 tp-read-dot-bytes rdr = read-dot-loop rdr Nil
 
 -- | Collect dot-encoded lines until `.` then decode with `Text.TextProto.read-dot-bytes`.
-read-dot-loop: forall r. (io: Io r) => TextProtoReader r -> List Bytes -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
+read-dot-loop: forall r. TextProtoReader r -> List Bytes -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
 read-dot-loop rdr acc = case tp-read-line rdr of
   (Err e, r1) -> (Err e, r1)
   (Ok line, r1) ->
@@ -223,7 +223,7 @@ tp-writer-sink: forall r. TextProtoWriter r -> ByteWriter r
 tp-writer-sink tw = case tw of TextProtoWriter w -> w
 
 -- | Write a single line followed by `\r\n`.
-tp-write-line: forall r. (io: Io r) => TextProtoWriter r -> String -> [IO r] (Result TextProtoStreamError Unit, TextProtoWriter r)
+tp-write-line: forall r. TextProtoWriter r -> String -> [IO r] (Result TextProtoStreamError Unit, TextProtoWriter r)
 tp-write-line tw line = case tw of
   TextProtoWriter w ->
     let wire = concat2 (string-to-bytes line) (string-to-bytes "\r\n") in
@@ -232,7 +232,7 @@ tp-write-line tw line = case tw of
       (Ok _, next-w) -> (Ok (), TextProtoWriter next-w)
 
 -- | Dot-encode `body` (byte-stuffing leading dots and appending `.\r\n`) and write it to the stream.
-tp-write-dot-bytes: forall r. (io: Io r) => TextProtoWriter r -> Bytes -> [IO r] (Result TextProtoStreamError Unit, TextProtoWriter r)
+tp-write-dot-bytes: forall r. TextProtoWriter r -> Bytes -> [IO r] (Result TextProtoStreamError Unit, TextProtoWriter r)
 tp-write-dot-bytes tw body = case tw of
   TextProtoWriter w ->
     case stream-write-all w (dot-encode body) of
@@ -255,25 +255,25 @@ nat-to-u64-clamped n = case checked-nat-to-i64 n of
       None -> max-bound-u64
 
 -- | Wrap an `Effect.Net.Socket` as a `ByteReader r`.
-socket-byte-reader: forall r. (io: Io r) => Socket -> ByteReader r
+socket-byte-reader: forall r. Socket -> ByteReader r
 socket-byte-reader sock = stream-reader (\n ->
   case net-read sock n of
     Err _ -> (Err (StreamClosed "net-socket"), socket-byte-reader sock)
     Ok chunk -> (Ok chunk, socket-byte-reader sock))
 
 -- | Wrap an `Effect.Net.Socket` as a `ByteWriter r`.
-socket-byte-writer: forall r. (io: Io r) => Socket -> ByteWriter r
+socket-byte-writer: forall r. Socket -> ByteWriter r
 socket-byte-writer sock = stream-writer (\chunk ->
   case net-write sock chunk of
     Err _ -> (Err (StreamClosed "net-socket"), socket-byte-writer sock)
     Ok n -> (Ok n, socket-byte-writer sock))
 
 -- | Wrap an already-connected `Effect.Net.Socket` in a `TextProtoConn`.
-tp-conn-from-socket: forall r. (io: Io r) => Socket -> TextProtoConn r
+tp-conn-from-socket: forall r. Socket -> TextProtoConn r
 tp-conn-from-socket sock = TextProtoConn sock (tp-reader (socket-byte-reader sock)) (tp-writer (socket-byte-writer sock))
 
 -- | Connect over TCP to `(host, port)` and return a `TextProtoConn`.
-tp-dial: forall r. (io: Io r) => String -> Nat -> [IO r] Result TextProtoStreamError (TextProtoConn r)
+tp-dial: forall r. String -> Nat -> [IO r] Result TextProtoStreamError (TextProtoConn r)
 tp-dial host port = case net-connect host (nat-to-u64-clamped port) of
   Err ne -> Err (TpNetError ne)
   Ok sock -> Ok (tp-conn-from-socket sock)
@@ -287,7 +287,7 @@ tp-conn-writer: forall r. TextProtoConn r -> TextProtoWriter r
 tp-conn-writer c = case c of TextProtoConn _ _ w -> w
 
 -- | Send a command line and read a response expecting `expect-code` (0 accepts any code).
-tp-conn-cmd: forall r. (io: Io r) => TextProtoConn r -> String -> Nat -> [IO r] (Result TextProtoStreamError (Nat, Bytes), TextProtoConn r)
+tp-conn-cmd: forall r. TextProtoConn r -> String -> Nat -> [IO r] (Result TextProtoStreamError (Nat, Bytes), TextProtoConn r)
 tp-conn-cmd conn cmd expect-code = case conn of
   TextProtoConn sock rdr wr ->
     case tp-write-line wr cmd of
@@ -297,7 +297,7 @@ tp-conn-cmd conn cmd expect-code = case conn of
           (res, rdr1) -> (res, TextProtoConn sock rdr1 wr1)
 
 -- | Close the underlying socket of a `TextProtoConn`.
-tp-conn-close: forall r. (io: Io r) => TextProtoConn r -> [IO r] Result TextProtoStreamError Unit
+tp-conn-close: forall r. TextProtoConn r -> [IO r] Result TextProtoStreamError Unit
 tp-conn-close conn = case conn of
   TextProtoConn sock _ _ -> case net-close sock of
     Err ne -> Err (TpNetError ne)

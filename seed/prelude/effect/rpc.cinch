@@ -182,14 +182,14 @@ rpc-methods srv = case srv of
 -- ---------------------------------------------------------------------
 
 -- | Invoke a JSON-compatible RpcHandler on JSON parameters.
-run-json-handler: forall r. (io: Io r) => RpcHandler r -> Json -> [IO r] Result RpcError Json
+run-json-handler: forall r. RpcHandler r -> Json -> [IO r] Result RpcError Json
 run-json-handler hdl params = case hdl of
   RpcJsonHandler fn -> fn params
   RpcJsonPureHandler fn -> fn params
   _ -> Err (rpc-internal-error "registered handler is not a JSON-RPC handler")
 
 -- | Invoke a gob-compatible RpcHandler on a GobValue argument.
-run-gob-handler: forall r. (io: Io r) => RpcHandler r -> GobValue -> [IO r] Result RpcError GobValue
+run-gob-handler: forall r. RpcHandler r -> GobValue -> [IO r] Result RpcError GobValue
 run-gob-handler hdl arg = case hdl of
   RpcGobHandler fn -> fn arg
   RpcGobPureHandler fn -> fn arg
@@ -197,7 +197,7 @@ run-gob-handler hdl arg = case hdl of
 
 -- | Dispatch a single decoded RpcRequest against an RpcServer.
 -- Returns None for notifications (requests with no correlation id), after executing the method.
-rpc-dispatch-json: forall r. (io: Io r) => RpcServer r -> RpcRequest -> [IO r] Option RpcResponse
+rpc-dispatch-json: forall r. RpcServer r -> RpcRequest -> [IO r] Option RpcResponse
 rpc-dispatch-json srv req = case srv of
   RpcServer json-tbl _ _ ->
     let method = rpc-request-method req in
@@ -214,7 +214,7 @@ rpc-dispatch-json srv req = case srv of
           Some rid -> Some (RpcResponse rid outcome)
 
 -- | Dispatch each item in a decoded JSON-RPC 2.0 batch, collecting non-notification responses in order.
-dispatch-batch-loop: forall r. (io: Io r) => RpcServer r -> List (Result RpcError RpcRequest) -> List RpcResponse -> [IO r] List RpcResponse
+dispatch-batch-loop: forall r. RpcServer r -> List (Result RpcError RpcRequest) -> List RpcResponse -> [IO r] List RpcResponse
 dispatch-batch-loop srv items acc = case items of
   Nil -> reverse acc
   Cons item rest -> case item of
@@ -225,7 +225,7 @@ dispatch-batch-loop srv items acc = case items of
 
 -- | Dispatch raw UTF-8 JSON-RPC bytes (single JSON-RPC 1.0/2.0 request OR JSON-RPC 2.0 batch array).
 -- Returns None when the request or entire batch consists solely of notifications.
-rpc-dispatch-json-bytes: forall r. (io: Io r) => RpcServer r -> Bytes -> [IO r] Option Bytes
+rpc-dispatch-json-bytes: forall r. RpcServer r -> Bytes -> [IO r] Option Bytes
 rpc-dispatch-json-bytes srv payload =
   if jsonrpc-is-batch payload then
     case jsonrpc-decode-batch-items payload of
@@ -243,7 +243,7 @@ rpc-dispatch-json-bytes srv payload =
         Some resp -> Some (jsonrpc-encode-response-with (rpc-request-codec req) resp)
 
 -- | Dispatch a single decoded GobRpcRequest against an RpcServer's gob method table.
-rpc-dispatch-gob: forall r. (io: Io r) => RpcServer r -> GobRpcRequest -> [IO r] GobRpcResponse
+rpc-dispatch-gob: forall r. RpcServer r -> GobRpcRequest -> [IO r] GobRpcResponse
 rpc-dispatch-gob srv req = case srv of
   RpcServer _ gob-tbl _ ->
     let method = gobrpc-request-method req in
@@ -282,7 +282,7 @@ slice-bytes buf start stop =
   else bytes-new 0
 
 -- | Write an entire byte buffer to a TCP socket, looping until every byte is transmitted.
-write-all-bytes: forall r. (io: Io r) => Socket -> Bytes -> [IO r] Result RpcCallError Unit
+write-all-bytes: forall r. Socket -> Bytes -> [IO r] Result RpcCallError Unit
 write-all-bytes sock bs =
   if bytes-len bs == 0 then Ok ()
   else case net-write sock bs of
@@ -319,7 +319,7 @@ is-blank-bytes buf pos =
 
 -- | Read one newline-delimited message line from a socket and pending read buffer, enforcing max-size.
 -- Returns Ok (None, empty) on clean EOF with no buffered trailing bytes.
-read-json-line: forall r. (io: Io r) => Socket -> Bytes -> Nat -> [IO r] Result RpcCallError (Option Bytes, Bytes)
+read-json-line: forall r. Socket -> Bytes -> Nat -> [IO r] Result RpcCallError (Option Bytes, Bytes)
 read-json-line sock buf max-size = case find-lf buf 0 of
   Some idx ->
     let line = strip-trailing-cr (slice-bytes buf 0 idx) in
@@ -342,7 +342,7 @@ read-json-line sock buf max-size = case find-lf buf 0 of
 
 -- | Read one 4-byte length-prefixed binary frame from a socket and pending buffer, enforcing max-size.
 -- Returns Ok (None, empty) on clean EOF between frames.
-read-binary-frame: forall r. (io: Io r) => Socket -> Bytes -> Nat -> [IO r] Result RpcCallError (Option Bytes, Bytes)
+read-binary-frame: forall r. Socket -> Bytes -> Nat -> [IO r] Result RpcCallError (Option Bytes, Bytes)
 read-binary-frame sock buf max-size =
   if bytes-len buf > 0 then
     case rpc-frame-decode max-size buf of
@@ -352,7 +352,7 @@ read-binary-frame sock buf max-size =
   else pull-binary-frame sock buf max-size
 
 -- | Read the next socket chunk into a binary frame buffer and retry frame decoding.
-pull-binary-frame: forall r. (io: Io r) => Socket -> Bytes -> Nat -> [IO r] Result RpcCallError (Option Bytes, Bytes)
+pull-binary-frame: forall r. Socket -> Bytes -> Nat -> [IO r] Result RpcCallError (Option Bytes, Bytes)
 pull-binary-frame sock buf max-size = case net-read sock 4096 of
   Err ne -> Err (RpcNetError ne)
   Ok chunk ->
@@ -368,7 +368,7 @@ pull-binary-frame sock buf max-size = case net-read sock 4096 of
 -- ---------------------------------------------------------------------
 
 -- | Tail-recursive newline-delimited JSON-RPC 1.0/2.0 connection loop.
-serve-jsonrpc-loop: forall r. (io: Io r) => RpcServer r -> Socket -> Bytes -> Nat -> [IO r] Result RpcCallError Nat
+serve-jsonrpc-loop: forall r. RpcServer r -> Socket -> Bytes -> Nat -> [IO r] Result RpcCallError Nat
 serve-jsonrpc-loop srv sock pending served =
   case read-json-line sock pending (server-max-frame srv) of
     Err err -> Err err
@@ -383,11 +383,11 @@ serve-jsonrpc-loop srv sock pending served =
 
 -- | Serve newline-delimited JSON-RPC 1.0 and 2.0 requests (including batches and notifications) over a TCP socket until EOF.
 -- Returns the total number of dispatched request lines.
-rpc-serve-jsonrpc-socket: forall r. (io: Io r) => RpcServer r -> Socket -> [IO r] Result RpcCallError Nat
+rpc-serve-jsonrpc-socket: forall r. RpcServer r -> Socket -> [IO r] Result RpcCallError Nat
 rpc-serve-jsonrpc-socket srv sock = serve-jsonrpc-loop srv sock (bytes-new 0) 0
 
 -- | Tail-recursive JSON-RPC listener accept loop bounded by max-conns.
-serve-jsonrpc-accept-loop: forall r. (io: Io r) => RpcServer r -> Listener -> Nat -> Nat -> Nat -> [IO r] Result RpcCallError Nat
+serve-jsonrpc-accept-loop: forall r. RpcServer r -> Listener -> Nat -> Nat -> Nat -> [IO r] Result RpcCallError Nat
 serve-jsonrpc-accept-loop srv listener max-conns conns total =
   if conns >= max-conns then Ok total
   else case net-accept listener of
@@ -402,11 +402,11 @@ serve-jsonrpc-accept-loop srv listener max-conns conns total =
 
 -- | Accept up to max-conns TCP connections on a Listener and serve JSON-RPC 1.0/2.0 on each.
 -- Closes each accepted socket on completion and returns total served request lines.
-rpc-serve-jsonrpc-listener: forall r. (io: Io r) => RpcServer r -> Listener -> Nat -> [IO r] Result RpcCallError Nat
+rpc-serve-jsonrpc-listener: forall r. RpcServer r -> Listener -> Nat -> [IO r] Result RpcCallError Nat
 rpc-serve-jsonrpc-listener srv listener max-conns = serve-jsonrpc-accept-loop srv listener max-conns 0 0
 
 -- | Tail-recursive length-prefixed gob-RPC connection loop.
-serve-gob-loop: forall r. (io: Io r) => RpcServer r -> Socket -> Bytes -> Nat -> [IO r] Result RpcCallError Nat
+serve-gob-loop: forall r. RpcServer r -> Socket -> Bytes -> Nat -> [IO r] Result RpcCallError Nat
 serve-gob-loop srv sock pending served =
   let limit = server-max-frame srv in
   case read-binary-frame sock pending limit of
@@ -425,11 +425,11 @@ serve-gob-loop srv sock pending served =
 
 -- | Serve length-prefixed binary gob-RPC requests over a TCP socket until clean EOF.
 -- Returns the total number of served RPC calls.
-rpc-serve-gob-socket: forall r. (io: Io r) => RpcServer r -> Socket -> [IO r] Result RpcCallError Nat
+rpc-serve-gob-socket: forall r. RpcServer r -> Socket -> [IO r] Result RpcCallError Nat
 rpc-serve-gob-socket srv sock = serve-gob-loop srv sock (bytes-new 0) 0
 
 -- | Tail-recursive gob-RPC listener accept loop bounded by max-conns.
-serve-gob-accept-loop: forall r. (io: Io r) => RpcServer r -> Listener -> Nat -> Nat -> Nat -> [IO r] Result RpcCallError Nat
+serve-gob-accept-loop: forall r. RpcServer r -> Listener -> Nat -> Nat -> Nat -> [IO r] Result RpcCallError Nat
 serve-gob-accept-loop srv listener max-conns conns total =
   if conns >= max-conns then Ok total
   else case net-accept listener of
@@ -444,11 +444,11 @@ serve-gob-accept-loop srv listener max-conns conns total =
 
 -- | Accept up to max-conns TCP connections on a Listener and serve gob-RPC on each.
 -- Closes each accepted socket on completion and returns total served RPC calls.
-rpc-serve-gob-listener: forall r. (io: Io r) => RpcServer r -> Listener -> Nat -> [IO r] Result RpcCallError Nat
+rpc-serve-gob-listener: forall r. RpcServer r -> Listener -> Nat -> [IO r] Result RpcCallError Nat
 rpc-serve-gob-listener srv listener max-conns = serve-gob-accept-loop srv listener max-conns 0 0
 
 -- | Handle a single HTTP wire request as a JSON-RPC 2.0 POST endpoint.
-handle-http-rpc: forall r. (io: Io r) => RpcServer r -> HttpWireRequest -> [IO r] HttpWireResponse
+handle-http-rpc: forall r. RpcServer r -> HttpWireRequest -> [IO r] HttpWireResponse
 handle-http-rpc srv req =
   if not (req-method req == method-post) then
     resp-with-header (http-response-error status-method-not-allowed "405 method not allowed") "Allow" "POST"
@@ -458,7 +458,7 @@ handle-http-rpc srv req =
 
 -- | Adapt an RpcServer into an Effect.Http.Server HttpHandler serving HTTP POST JSON-RPC 2.0 requests.
 -- Responds with Content-Type application/json (200 OK) for calls and 204 No Content for notifications.
-rpc-http-handler: forall r. (io: Io r) => RpcServer r -> HttpHandler r
+rpc-http-handler: forall r. RpcServer r -> HttpHandler r
 rpc-http-handler srv = http-handler-func (\req -> handle-http-rpc srv req)
 
 -- ---------------------------------------------------------------------
@@ -489,25 +489,25 @@ rpc-client-seq: RpcClient -> I64
 rpc-client-seq client = case client of RpcClient _ _ _ seq _ _ -> seq
 
 -- | Dial a TCP endpoint and wrap the connected socket with the given RPC codec.
-dial-with-codec: forall r. (io: Io r) => RpcCodecKind -> String -> Nat -> [IO r] Result RpcCallError RpcClient
+dial-with-codec: forall r. RpcCodecKind -> String -> Nat -> [IO r] Result RpcCallError RpcClient
 dial-with-codec codec host port = case net-connect host (nat-to-u64-clamped port) of
   Err ne -> Err (RpcNetError ne)
   Ok sock -> Ok (rpc-client-from-socket sock codec)
 
 -- | Connect to a binary gob-RPC server at (host, port) over TCP.
-rpc-dial: forall r. (io: Io r) => String -> Nat -> [IO r] Result RpcCallError RpcClient
+rpc-dial: forall r. String -> Nat -> [IO r] Result RpcCallError RpcClient
 rpc-dial host port = dial-with-codec RpcCodecGob host port
 
 -- | Connect to a newline-delimited JSON-RPC 2.0 server at (host, port) over TCP.
-rpc-dial-jsonrpc: forall r. (io: Io r) => String -> Nat -> [IO r] Result RpcCallError RpcClient
+rpc-dial-jsonrpc: forall r. String -> Nat -> [IO r] Result RpcCallError RpcClient
 rpc-dial-jsonrpc host port = dial-with-codec RpcCodecJson2 host port
 
 -- | Connect to a newline-delimited JSON-RPC 1.0 server at (host, port) over TCP.
-rpc-dial-jsonrpc1: forall r. (io: Io r) => String -> Nat -> [IO r] Result RpcCallError RpcClient
+rpc-dial-jsonrpc1: forall r. String -> Nat -> [IO r] Result RpcCallError RpcClient
 rpc-dial-jsonrpc1 host port = dial-with-codec RpcCodecJson1 host port
 
 -- | Read the next non-blank newline-delimited JSON response line from a socket.
-read-nonblank-json-line: forall r. (io: Io r) => Socket -> Bytes -> Nat -> [IO r] Result RpcCallError (Option Bytes, Bytes)
+read-nonblank-json-line: forall r. Socket -> Bytes -> Nat -> [IO r] Result RpcCallError (Option Bytes, Bytes)
 read-nonblank-json-line sock buf limit = case read-json-line sock buf limit of
   Err err -> Err err
   Ok (None, rest) -> Ok (None, rest)
@@ -517,7 +517,7 @@ read-nonblank-json-line sock buf limit = case read-json-line sock buf limit of
 
 -- | Invoke a JSON-RPC 1.0 or 2.0 method on an RpcClient and await its correlated response.
 -- Returns the call outcome paired with the updated RpcClient carrying incremented sequence and buffer state.
-rpc-call-json: forall r. (io: Io r) => RpcClient -> String -> Json -> [IO r] (Result RpcCallError Json, RpcClient)
+rpc-call-json: forall r. RpcClient -> String -> Json -> [IO r] (Result RpcCallError Json, RpcClient)
 rpc-call-json client method params = case client of
   RpcClient sock codec buf seq limit closed ->
     if closed then (Err RpcClosed, client)
@@ -551,7 +551,7 @@ rpc-call-json client method params = case client of
                   else (Err (RpcProtocolError "JSON-RPC response id mismatch"), next-client)
 
 -- | Send a JSON-RPC notification (no response expected) over an RpcClient.
-rpc-notify-json: forall r. (io: Io r) => RpcClient -> String -> Json -> [IO r] (Result RpcCallError Unit, RpcClient)
+rpc-notify-json: forall r. RpcClient -> String -> Json -> [IO r] (Result RpcCallError Unit, RpcClient)
 rpc-notify-json client method params = case client of
   RpcClient sock codec buf seq limit closed ->
     if closed then (Err RpcClosed, client)
@@ -574,7 +574,7 @@ batch-has-non-notification reqs = case reqs of
 
 -- | Send a JSON-RPC 2.0 batch array over an RpcClient and decode the batch response array.
 -- If every request in the batch is a notification, sends the batch and returns Ok Nil without awaiting a reply.
-rpc-call-json-batch: forall r. (io: Io r) => RpcClient -> List RpcRequest -> [IO r] (Result RpcCallError (List RpcResponse), RpcClient)
+rpc-call-json-batch: forall r. RpcClient -> List RpcRequest -> [IO r] (Result RpcCallError (List RpcResponse), RpcClient)
 rpc-call-json-batch client reqs = case client of
   RpcClient sock codec buf seq limit closed ->
     if closed then (Err RpcClosed, client)
@@ -596,7 +596,7 @@ rpc-call-json-batch client reqs = case client of
                   Ok resps -> (Ok resps, next-client)
 
 -- | Invoke a binary gob-RPC method on an RpcClient and await its length-prefixed gob response.
-rpc-call-gob: forall r. (io: Io r) => RpcClient -> String -> GobValue -> [IO r] (Result RpcCallError GobValue, RpcClient)
+rpc-call-gob: forall r. RpcClient -> String -> GobValue -> [IO r] (Result RpcCallError GobValue, RpcClient)
 rpc-call-gob client method arg = case client of
   RpcClient sock codec buf seq limit closed ->
     if closed then (Err RpcClosed, client)
@@ -624,7 +624,7 @@ rpc-call-gob client method arg = case client of
       _ -> (Err (RpcProtocolError "cannot invoke gob-RPC method on a JSON-RPC client"), client)
 
 -- | Close the underlying TCP socket of an RpcClient.
-rpc-close: forall r. (io: Io r) => RpcClient -> [IO r] Result RpcCallError Unit
+rpc-close: forall r. RpcClient -> [IO r] Result RpcCallError Unit
 rpc-close client = case client of
   RpcClient sock _ _ _ _ closed ->
     if closed then Ok ()

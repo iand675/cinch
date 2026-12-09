@@ -239,8 +239,7 @@ compat-adapt-handler hdl =
 
 -- | Adapt an effectful `Effect.Http.Server.HttpHandler r` into a
 -- `Net.Http.Server` Tier-2 callback under `{IO r, MVar}`.
-compat-adapt-http-handler: forall r. (io: Io r)
-  => HttpHandler r
+compat-adapt-http-handler: forall r. HttpHandler r
   -> (HttpServer -> I64 -> I64 -> I64 -> U32 -> U32 -> U8 -> [IO r, MVar] U32)
 compat-adapt-http-handler hdl =
   (\srv rv-addr rx-base tx-base tx-pos tx-cap ka-u8 ->

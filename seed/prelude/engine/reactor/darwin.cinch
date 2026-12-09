@@ -1166,14 +1166,14 @@ make-ops-kevent ident-v flt-v flg-v udata-v =
   b
 
 -- | Register a one-shot edge-triggered kqueue watch for a parked `IoSqe`.
-ops-arm-fd: forall r. (io: Io r) => I32 -> I32 -> I64 -> U64 -> [IO r] Unit
+ops-arm-fd: forall r. I32 -> I32 -> I64 -> U64 -> [IO r] Unit
 ops-arm-fd kq fd flt tok =
   let chg = make-ops-kevent (u32-to-u64 (wrapping-i32-to-u32 fd)) flt (bit-or-i64 (bit-or-i64 ev-add ev-enable) ev-clear) tok in
   let _ = sys-held chg (sys-kevent (i32-to-i64 kq) (bytes-data chg) 1 0 0 0) in
   ()
 
 -- | Execute one `IoSqe` against live Darwin descriptors, parking on `EAGAIN`.
-ops-exec-sqe: forall r. (io: Io r) => DarwinOpsState r -> IoSqe -> [IO r, Mut r] Unit
+ops-exec-sqe: forall r. DarwinOpsState r -> IoSqe -> [IO r, Mut r] Unit
 ops-exec-sqe st sqe =
   let op = io-sqe-op-kind sqe in
   let tok = io-sqe-token-id sqe in
@@ -1253,7 +1253,7 @@ ops-exec-sqe st sqe =
       deque-push-back st.ops-cqes (DarwinBoxedCqe (completion-make tok (neg-io-err-i32 IoUnsupported) 0))
 
 -- | Drain all queued SQEs and return the flushed count.
-ops-flush-loop: forall r. (io: Io r) => DarwinOpsState r -> I32 -> [IO r, Mut r] I32
+ops-flush-loop: forall r. DarwinOpsState r -> I32 -> [IO r, Mut r] I32
 ops-flush-loop st count =
   case rx-dq-pop st.ops-sqes of
     None -> count
@@ -1264,7 +1264,7 @@ ops-flush-loop st count =
           ops-flush-loop st (wrapping-add-i32 count 1)
 
 -- | Retry all parked `EAGAIN` SQEs once `kevent` reports readiness.
-ops-retry-parked: forall r. (io: Io r) => DarwinOpsState r -> U64 -> [IO r, Mut r] Unit
+ops-retry-parked: forall r. DarwinOpsState r -> U64 -> [IO r, Mut r] Unit
 ops-retry-parked st remaining =
   if eq-u64 remaining 0 then ()
   else
@@ -1293,7 +1293,7 @@ ops-pop-cqe-impl st =
 
 -- | Wait on `kqueue` until at least one parked SQE produces a completion or
 -- the monotonic deadline `deadline-ns` expires.
-ops-wait-loop: forall r. (io: Io r) => DarwinOpsState r -> U64 -> [IO r, Mut r] I32
+ops-wait-loop: forall r. DarwinOpsState r -> U64 -> [IO r, Mut r] I32
 ops-wait-loop st deadline-ns =
   if not (deque-is-empty st.ops-cqes) then
     wrapping-u32-to-i32 (ops-u64-to-u32 (deque-length st.ops-cqes))
@@ -1332,11 +1332,10 @@ darwin-reactor-ops rx =
         IoOk),
     reactor-flush = (\_ ->
       if var-read st.ops-closed then neg-io-err-i32 IoBadFd
-      else with (io = newIO ()) in ops-flush-loop st 0),
+      else ops-flush-loop st 0),
     reactor-wait = (\timeout-ns ->
       if var-read st.ops-closed then neg-io-err-i32 IoBadFd
-      else with (io = newIO ()) in
-        let _f = ops-flush-loop st 0 in
+      else let _f = ops-flush-loop st 0 in
         if not (deque-is-empty st.ops-cqes) then
           wrapping-u32-to-i32 (ops-u64-to-u32 (deque-length st.ops-cqes))
         else

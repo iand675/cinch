@@ -173,7 +173,7 @@ shm-ring-attach base region-bytes =
 -- either initialize (`create = True`) or attach (`create = False`) an SHM
 -- ring of capacity `cap` (ignored when `create = False`). On validation
 -- failure, unmaps the region cleanly before returning `None`.
-shm-ring-map-fd: forall r. (io: Io r) => Fd -> U64 -> U64 -> Bool -> [IO r, MVar] Option ShmRing
+shm-ring-map-fd: forall r. Fd -> U64 -> U64 -> Bool -> [IO r, MVar] Option ShmRing
 shm-ring-map-fd fd region-bytes cap create =
   if not (fd-is-valid fd) then None
   else if lt-u64 region-bytes shm-header-bytes then None
@@ -190,7 +190,7 @@ shm-ring-map-fd fd region-bytes cap create =
         Some ring -> Some ring
 
 -- | Unmap the shared-memory region mapped for `ring`.
-shm-ring-detach: forall r. (io: Io r) => ShmRing -> [IO r] IoError
+shm-ring-detach: forall r. ShmRing -> [IO r] IoError
 shm-ring-detach ring =
   let rc = sys-munmap ring.shm-base (wrapping-u64-to-i64 ring.shm-bytes) in
   if eq-i64 rc 0 then IoOk else IoOther

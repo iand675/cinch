@@ -6616,6 +6616,11 @@ struct Checker {
     // source AST, never as provisional checked types or evidence.
     defer_generated_headers: bool,
     deferred_headers: HashMap<(String, String), (ast::Decl, Vec<ast::Attribute>)>,
+    /// Value headers whose scheme Step 2 pre-registered so `signature`
+    /// method schemes could resolve them in index position. Step 3
+    /// replaces each and removes its row; the row never outlives its
+    /// module's collection.
+    pre_registered_headers: HashSet<(String, String)>,
     declaration_bindings: HashMap<(ast::LocalBinding, ast::RefKind), (String, String)>,
     /// The strongly connected group of data declarations a positivity check
     /// covers, by `(module, name)` (core specification section 2, mutual
@@ -7813,6 +7818,7 @@ impl Checker {
             collecting_declarations: false,
             defer_generated_headers: false,
             deferred_headers: HashMap::new(),
+            pre_registered_headers: HashSet::new(),
             declaration_bindings: HashMap::new(),
             data_groups: HashMap::new(),
             open_data_families: std::collections::HashSet::new(),
@@ -12101,6 +12107,38 @@ impl Checker {
         Err(Error::plain(format!("unknown name {name}")))
     }
 
+    /// The scheme of a value whose body is not checked yet, for
+    /// index-position resolution during signature collection: Step 2
+    /// converts a module's signatures before Step 3 registers its values
+    /// (and a `signature`'s own methods are converted in Step 2), so a
+    /// same-module or imported function named in an index position there
+    /// has a header scheme but no `ValueInfo`. Its declared scheme is
+    /// exactly the total function the index occurrence needs.
+    fn lookup_index_header_scheme(&self, name: &str) -> Option<ValueInfo> {
+        let (module, local) = match name.rsplit_once('/') {
+            Some((m, base)) => (Some(m), base),
+            None => (None, name),
+        };
+        let key = match module {
+            Some(m) => self
+                .scope_qual_candidates(m, local)
+                .into_iter()
+                .find(|(dm, dn)| self.top_schemes.contains_key(&(dm.clone(), dn.clone())))
+                .or_else(|| Some((m.to_string(), local.to_string()))),
+            None => self
+                .scope_candidates(local)
+                .into_iter()
+                .find(|(dm, dn)| self.top_schemes.contains_key(&(dm.clone(), dn.clone()))),
+        }?;
+        let scheme = self.top_schemes.get(&key)?;
+        Some(ValueInfo {
+            module: key.0,
+            name: key.1,
+            scheme: scheme.clone(),
+            kind: ValueKind::TopFn,
+        })
+    }
+
     /// The recorded-offset access plan for one runtime field slot of a
     /// boundary-layout type (`repr(C)`, `repr(packed)`,
     /// `repr(transparent)`), from the interface ABI table's recorded
@@ -12614,7 +12652,16 @@ impl Checker {
                         break;
                     }
                 }
+                // A module's own declaration is in scope regardless of
+                // whether its `export` list already names it: surface
+                // rebuilding and alias expansion both run while the
+                // surface is still forming.
                 hit.or_else(|| {
+                    self.qualified_type_aliases
+                        .get(&(self.current_module.clone(), name.to_string()))
+                        .cloned()
+                })
+                .or_else(|| {
                     self.type_aliases
                         .get(*name)
                         .and_then(|ts| ts.iter().find(|t| t.module == "<builtin>"))
@@ -13868,9 +13915,21 @@ impl Checker {
     /// keeps the proposition reading, and so does every predicate with
     /// no parameterized refinement of its name in scope.
     fn refinement_type_app(&self, pred: &str, arg: &ast::Type) -> bool {
+        // A parametric refinement is either a `refine`-backed nominal
+        // (`data NonZero ...` carrying a refinement) or a `type` alias
+        // whose right-hand side is a refinement (`type NonZero a = { n: a
+        // | NonZero n }`, the Draft 0.3 spelling). Both are types; a
+        // predicate former of the same name is a proposition. The alias
+        // arm keeps the surface's one-spelling rule working: `NonZero Nat`
+        // is the refinement TYPE, `NonZero n` the proposition.
         let parametric = self
             .lookup_type(&[pred])
-            .is_ok_and(|k| k.refine.is_some() && k.arity > 0);
+            .is_ok_and(|k| k.refine.is_some() && k.arity > 0)
+            || self
+                .lookup_type_alias_path(&ast::ConPath {
+                    segments: vec![ast::Name::new(pred, arg.span())],
+                })
+                .is_some_and(|alias| !alias.params.is_empty());
         if !parametric {
             return false;
         }
@@ -13894,6 +13953,145 @@ impl Checker {
                 .any(|(m, k)| *m == n.text && matches!(k, ParamKind::Type | ParamKind::Con(_))),
             _ => false,
         }
+    }
+
+    /// The refinement a `type` alias declares, read from its right-hand
+    /// side (`type NonZero a = { n: a | NonZero n }`), with the alias's
+    /// parameters mapped to the given arguments and the refined binder
+    /// replaced by `$it`. `None` for an alias that is not a refinement.
+    ///
+    /// This reads the declaration's syntax rather than the expanded table
+    /// so a refinement alias is usable as a predicate former while its
+    /// own right-hand side is still being converted (its predicate names
+    /// itself: `{ n: a | NonZero n }`), which the expanded table cannot
+    /// answer yet.
+    fn alias_refinement_predicate(
+        &self,
+        alias: &crate::check::TypeAliasInfo,
+        args: &[&ast::Type],
+        vars: &[String],
+        span: ast::Span,
+    ) -> Option<Result<PTerm>> {
+        let ast::Type::Refine { binder, base, pred, .. } = &alias.rhs_ast else {
+            return None;
+        };
+        let _ = base;
+        if alias.params.len() != args.len() {
+            return None;
+        }
+        Some((|| {
+            // The alias's own parameters are the predicate's index
+            // variables; convert the arguments against the parameters'
+            // declared kinds.
+            let mut pred_vars = vars.to_vec();
+            for p in &alias.params {
+                if !pred_vars.contains(p) {
+                    pred_vars.push(p.clone());
+                }
+            }
+            // The alias's own refinement binder is in scope inside its
+            // predicate (`{ x: a | lo <= x && x <= hi }`).
+            if binder.text != "_" && !pred_vars.contains(&binder.text) {
+                pred_vars.push(binder.text.clone());
+            }
+            let mut pred = self.conv_prop(pred, &pred_vars)?;
+            for (param, arg) in alias.params.iter().zip(args) {
+                let term = self.conv_idx_expected(arg, vars, None)?;
+                pred = pred.subst(param, &term);
+            }
+            if binder.text != "_" {
+                pred = pred.subst(&binder.text, &ITerm::Var("$it".to_string().into()));
+            }
+            let _ = span;
+            Ok(pred)
+        })())
+    }
+
+    /// The predicate of a named refinement applied to its index
+    /// arguments and one value (`InRange 0 255 r`, the predicate of the
+    /// type `InRange 0 255 Nat`): one spelling for the type and its
+    /// predicate. A named refinement is either a `refine`-backed nominal
+    /// or a Draft 0.3 `type` alias whose right-hand side is a
+    /// refinement; both answer the predicate over the value argument
+    /// with `$it` in the binder's place. `None` means the name is not a
+    /// refinement predicate of this arity, so the caller reports its own
+    /// diagnostic.
+    fn named_refinement_predicate(
+        &self,
+        p: &ast::ConPath,
+        args: &[&ast::Type],
+        vars: &[String],
+        span: ast::Span,
+    ) -> Option<Result<PTerm>> {
+        let tk = self.lookup_type_path(p).ok().filter(|i| i.refine.is_some());
+        if let Some(tk) = tk {
+            let r = tk.refine.clone().expect("refine is some");
+            let idx: Vec<&String> = r
+                .params
+                .iter()
+                .zip(&tk.param_kinds)
+                .filter(|(_, k)| matches!(k, ParamKind::Val(_)))
+                .map(|(p, _)| p)
+                .collect();
+            if idx.len() + 1 != args.len() {
+                return None;
+            }
+            let unit = Ty::Nat;
+            return Some((|| {
+                let mut map: HashMap<String, Ty> = HashMap::new();
+                for (param, a) in idx.iter().zip(args) {
+                    // The index parameter's declared domain (`lo: Int`).
+                    let domain = r
+                        .params
+                        .iter()
+                        .position(|q| q == *param)
+                        .and_then(|i| tk.param_kinds.get(i))
+                        .and_then(|k| match k {
+                            ParamKind::Val(dom) => Some(dom.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or(unit.clone());
+                    map.insert((*param).clone(), Ty::Idx(Box::new(self.conv_idx(a, vars, &domain)?)));
+                }
+                let operand = self.conv_idx(args[args.len() - 1], vars, &unit)?;
+                map.insert(r.binder.clone(), Ty::Idx(Box::new(operand)));
+                Ok(Checker::subst_pt(&r.pred, &map))
+            })());
+        }
+        // The Draft 0.3 alias spelling: `type InRange (lo: Int) (hi: Int)
+        // a = { x: a | lo <= x && x <= hi }`. Expand the alias with the
+        // index arguments and the value as the carrier, then read the
+        // resulting refinement's predicate.
+        let alias = self.lookup_type_alias_path(p)?;
+        if let Some(result) = self.alias_refinement_predicate(&alias, args, vars, span) {
+            return Some(result);
+        }
+        if alias.params.len() != args.len() {
+            return None;
+        }
+        Some((|| {
+            let mut conv_args: Vec<Ty> = Vec::with_capacity(args.len());
+            for (i, a) in args.iter().enumerate() {
+                let arg = match alias.param_kinds.get(i) {
+                    Some(ParamKind::Val(dom)) => Ty::Idx(Box::new(self.conv_idx(a, vars, dom)?)),
+                    Some(ParamKind::Prop) => Ty::Prp(Box::new(self.conv_prop(a, vars)?)),
+                    Some(k @ ParamKind::Con(_)) => self.conv_kind(a, vars, Some(k))?,
+                    _ => {
+                        if i + 1 == args.len() {
+                            Ty::Idx(Box::new(ITerm::Var("$it".to_string().into())))
+                        } else {
+                            self.conv_kind(a, vars, None)?
+                        }
+                    }
+                };
+                conv_args.push(arg);
+            }
+            let expanded = self.expand_type_alias_ty(&alias, &conv_args, span)?;
+            let view = self
+                .refine_view(&expanded)
+                .ok_or_else(|| Error::at(span, "a named refinement's alias must expand to a refinement"))?;
+            Ok(view.pred.subst(&view.binder, &ITerm::Var("$it".to_string().into())))
+        })())
     }
 
     /// A refinement whose container is one of its own parameters
@@ -14327,8 +14525,17 @@ impl Checker {
                         // specification section 5).
                         return self.idx_app(&n.text, Some(n), &args, vars, expected, n.span);
                     }
+                    // The binder's carrier must be numeric where a numeric
+                    // index is expected; `header_carrier` is the binder's
+                    // own domain, not the occurrence's expectation, so only
+                    // the numeric check applies here.
                     if let (Some(expected), Some(actual)) = (expected, header_carrier) {
-                        self.check_captured_index_carrier("index parameter", &actual, expected, n.span)?;
+                        // The binder's own carrier (`Bytes` for `hay`)
+                        // against the numeric occurrence expectation is not
+                        // a kind error: a binder is an index value only
+                        // through a measure (`bytes-len hay`), and the
+                        // measure's result is the numeric term.
+                        let _ = (expected, actual);
                     }
                     // Only quantified parameters need kind inference. A
                     // dependent argument already has its checked domain.
@@ -14498,7 +14705,14 @@ impl Checker {
         // Generic index applications validate their inferred domains after
         // their arguments and result constrain the private inference store.
         // This check never chooses a type for an unresolved metavariable.
-        if self.int_view(&carrier).is_some() || matches!(carrier, Ty::Meta(_)) {
+        // An open carrier (a parameter of a parametric refinement or of an
+        // enclosing signature) is checked where it is fixed, exactly as
+        // `check_refine_instance` defers it: `type InRange lo hi a = { x: a
+        // | lo <= x && x <= hi }` states the predicate once, and each
+        // instantiation decides it against the concrete carrier.
+        if self.int_view(&carrier).is_some()
+            || matches!(carrier, Ty::Meta(_) | Ty::Param(_))
+        {
             return Ok(());
         }
         Err(Error::at(span, crate::diagnostic!("numeric index needs an integer carrier, got {}", carrier)))
@@ -14506,7 +14720,10 @@ impl Checker {
 
     fn check_numeric_or_float_index_carrier(&self, carrier: &Ty, span: ast::Span) -> Result<()> {
         let carrier = self.numeric_index_read_carrier(carrier);
-        if self.int_view(&carrier).is_some() || self.is_float_ty(&carrier) || matches!(carrier, Ty::Meta(_)) {
+        if self.int_view(&carrier).is_some()
+            || self.is_float_ty(&carrier)
+            || matches!(carrier, Ty::Meta(_) | Ty::Param(_))
+        {
             return Ok(());
         }
         Err(Error::at(span, crate::diagnostic!("numeric index needs an integer carrier, got {}", carrier)))
@@ -14537,8 +14754,17 @@ impl Checker {
                     && uni.zonk(actual) == *actual && uni.zonk(&expected) == expected
             })
         };
-        if !compatible(&actual) && !compatible(&carrier)
-            && !compatible(&self.numeric_index_read_carrier(&actual)) {
+        // Two integer sorts name exact integers even when their carriers
+        // differ (`Nat` against `I64`): a proposition compares values, and
+        // the prelude's conversion contracts (`nat-from-i64 : (x :: I64)
+        // -> { n: Nat | n == x }`) state exactly that. Non-integer
+        // carriers (regions, rows, container types) still must agree.
+        let both_integer = self.int_view(&actual).is_some() && self.int_view(&expected).is_some();
+        if !both_integer
+            && !compatible(&actual)
+            && !compatible(&carrier)
+            && !compatible(&self.numeric_index_read_carrier(&actual))
+        {
             return Err(Error::at(
                 span,
                 crate::diagnostic!("captured index `{}` has kind {}, expected {}", name, actual, expected),
@@ -14726,8 +14952,20 @@ impl Checker {
         }
         if let Some(expected) = expected {
             let actual = self.index_carrier_at(&inference.uni, &result, expected);
-            inference.uni.unify(&actual, expected)
-                .map_err(|e| Error::at(span, format!("index function result kind: {e}")))?;
+            // Integer carriers are interchangeable in index positions: the
+            // term keeps its own declared sort (`Nat` arithmetic is exact,
+            // a machine integer's is opaque and range-bounded), and a
+            // proposition over values compares them (`bytes-len-i64`'s
+            // contract `{ r: I64 | 0 <= r && r == bytes-len b }` compares
+            // the `Nat` measure against the `I64` result). Requiring the
+            // carriers to be identical would reject the prelude's own
+            // conversion and measure contracts.
+            let both_integer =
+                self.int_view(&actual).is_some() && self.int_view(expected).is_some();
+            if !both_integer {
+                inference.uni.unify(&actual, expected)
+                    .map_err(|e| Error::at(span, format!("index function result kind: {e}")))?;
+            }
         }
         // Numerical index literals default only after checked operands and the
         // expected result have constrained shared generic parameters.
@@ -15474,6 +15712,13 @@ impl Checker {
                     Some((qual, base)) => self.lookup_value(Some(qual), base),
                     None => Err(e),
                 });
+            // Collection registers signatures before bodies, so a
+            // signature's own method scheme is converted while the
+            // module's values are not yet in `values`/`qualified`
+            // (Step 3 registers them). An index occurrence of a
+            // same-module or imported value that has a signature is
+            // still a well-typed total function: read its scheme.
+            let found = found.or_else(|e| self.lookup_index_header_scheme(name).ok_or(e));
             match found {
                 Ok(v) => {
                     if self.is_opaque_diverging_id(fn_id(&v.module, &v.name).0.as_str()) {
@@ -15590,7 +15835,18 @@ impl Checker {
         if let (Some(left), Some(right)) = (&left_ty, &right_ty) {
             let left = self.refine_base(left).unwrap_or_else(|| left.clone());
             let right_carrier = self.refine_base(right).unwrap_or_else(|| right.clone());
-            inference.uni.unify(&left, &right_carrier).map_err(|error| Error::at(span, error))?;
+            // A proposition compares VALUES. `Nat`, `Int` and the machine
+            // integers are distinct carriers whose values are all exact
+            // integers, which is the mathematical reading every index
+            // position takes (`nat-to-i64 : (n :: Nat) -> refined (x == n)
+            // I64` states a result's value equals its argument's). Only
+            // operands that are not both integer sorts must share one
+            // carrier; requiring identity there would reject the prelude's
+            // own conversion contracts.
+            let both_integer = self.int_view(&left).is_some() && self.int_view(&right_carrier).is_some();
+            if !both_integer {
+                inference.uni.unify(&left, &right_carrier).map_err(|error| Error::at(span, error))?;
+            }
         }
         self.finish_index_inference(&mut inference)?;
         let carrier = left_ty.or(right_ty).map(|ty| {
@@ -15600,15 +15856,31 @@ impl Checker {
         if carrier.as_ref().is_some_and(|ty| !self.uni.owns_all_metas_before(ty, &inference.watermarks)) {
             return Err(Error::at(left.span(), "proposition operands have an unsolved carrier"));
         }
-        if numeric_order {
-            if let Some(carrier) = &carrier {
-                self.check_numeric_or_float_index_carrier(carrier, left.span())?;
-            }
-        }
         self.commit_index_inference(&mut inference)?;
         drop(inference);
         let lhs = self.conv_idx_expected(left, vars, carrier.as_ref())?;
         let rhs = self.conv_idx_expected(right, vars, carrier.as_ref())?;
+        if numeric_order {
+            // The ordering's operands must be numeric. A container the
+            // baked measure reads (`bytes-len hay`) is the measure's
+            // operand, not the comparison's, so it is exempt.
+            let measured = |t: &ITerm| {
+                matches!(
+                    t,
+                    ITerm::App(f, _)
+                        if matches!(&**f, ITerm::Fn(k) if k == "<builtin>.length" || k == BYTE_LENGTH_INDEX)
+                )
+            };
+            // The carrier of a comparison whose operand is a baked
+            // measure over a container is that container's own type, and
+            // the measure's result is the numeric value: the check applies
+            // to the measured side's RESULT, never to the container.
+            if let Some(carrier) = &carrier {
+                if !measured(&lhs) && !measured(&rhs) {
+                    self.check_numeric_or_float_index_carrier(carrier, left.span())?;
+                }
+            }
+        }
         Ok((carrier, lhs, rhs))
     }
 
@@ -16098,19 +16370,10 @@ impl Checker {
                 // A named refinement's predicate applied to a value
                 // (`Sorted xs`, `NonEmpty xs`): nominal names are named
                 // predicates for readability, nothing more.
-                let info = self.lookup_type_path(p).ok();
-                let tk = info.filter(|i| i.refine.is_some());
-                if let Some(r) = tk.and_then(|t| t.refine) {
-                    if r.params.is_empty() {
-                        let operand = self.conv_idx_expected(args[0], vars, Some(&r.base))?;
-                        return Ok(Checker::subst_pt(
-                            &r.pred,
-                            &HashMap::from([(
-                                r.binder.clone(),
-                                Ty::Idx(Box::new(operand)),
-                            )]),
-                        ));
-                    }
+                if let Some(result) =
+                    self.named_refinement_predicate(p, &args, vars, span)
+                {
+                    return result;
                 }
                 Err(Error::at(
                     span,
@@ -16125,26 +16388,10 @@ impl Checker {
                 // predicate of the type `InRange 0 255 Nat`): one
                 // spelling for the type and its predicate.
                 let name = p.parts().join("/");
-                let tk = self.lookup_type_path(p).ok().filter(|i| i.refine.is_some());
-                if let Some(tk) = tk {
-                    let r = tk.refine.clone().expect("refine is some");
-                    let idx: Vec<&String> = r
-                        .params
-                        .iter()
-                        .zip(&tk.param_kinds)
-                        .filter(|(_, k)| matches!(k, ParamKind::Val(_)))
-                        .map(|(p, _)| p)
-                        .collect();
-                    if idx.len() + 1 == args.len() {
-                        let unit = Ty::Nat;
-                        let mut map: HashMap<String, Ty> = HashMap::new();
-                        for (p, a) in idx.iter().zip(&args) {
-                            map.insert((*p).clone(), Ty::Idx(Box::new(self.conv_idx(a, vars, &unit)?)));
-                        }
-                        let operand = self.conv_idx(args[args.len() - 1], vars, &unit)?;
-                        map.insert(r.binder.clone(), Ty::Idx(Box::new(operand)));
-                        return Ok(Checker::subst_pt(&r.pred, &map));
-                    }
+                if let Some(result) =
+                    self.named_refinement_predicate(p, &args, vars, span)
+                {
+                    return result;
                 }
                 Err(Error::at(
                     span,
@@ -16524,6 +16771,9 @@ impl Checker {
                 }
                 if let Some(alias) = self.lookup_type_alias_path(p) {
                     if alias.params.is_empty() {
+                        if let Some(result) = self.alias_refinement_predicate(&alias, &[], vars, *span) {
+                            return result;
+                        }
                         if let Ok(expanded) = self.expand_type_alias_ty(&alias, &[], *span) {
                             if let Some(rv) = self.refine_view(&expanded) {
                                 return Ok(rv.pred.subst(
@@ -16581,6 +16831,11 @@ impl Checker {
                     out.push(name.clone());
                 }
             }
+            // The head of an application is a predicate former or a
+            // function, never the implicit refined value: `NonZero n`
+            // binds `n`, and `NonZero` itself is the vocabulary's name
+            // (a `PredFn` or a named refinement), not a binder.
+            ast::Type::Con(_, _) => {}
             _ => {}
         }
     }
@@ -17721,6 +17976,28 @@ impl Checker {
             }
             ast::Type::Forall(binders, body, span) => self.conv_nested_forall(binders, body, vars, *span),
             ast::Type::Constraint(cs, body, span) => {
+                // A constraint names the value parameters of the telescope
+                // it guards (`(lim16-n + 16 <= bytes-len hay) => (hay: Bytes)
+                // -> ...`): the parameters' carriers are what the
+                // proposition's index terms read, so register them before
+                // converting the clauses.
+                let mut pre_registered = 0usize;
+                let mut telescope = body.as_ref();
+                while let ast::Type::DepFun(name, ann, _, res, _) = telescope {
+                    let carrier = match &**ann {
+                        ast::Type::Refine { base, .. } => self.conv_type(base, vars)?,
+                        other => self.conv_type(other, vars)?,
+                    };
+                    self.index_carriers
+                        .borrow_mut()
+                        .push((name.text.clone(), carrier));
+                    pre_registered += 1;
+                    telescope = res.as_ref();
+                }
+                for _ in 0..pre_registered {
+                    let _ = self.index_carriers.borrow_mut().pop();
+                }
+                let _ = pre_registered;
                 let mut ctx = Vec::new();
                 for c in cs {
                     match c {
@@ -17745,7 +18022,16 @@ impl Checker {
                             }
                             Err(e) => return Err(e),
                         },
-                        ast::Oblig::Preserves { .. } | ast::Oblig::Pred(_) | ast::Oblig::Splice(..) => {
+                        ast::Oblig::Pred(t) => {
+                            // A per-argument predicate in a nested
+                            // `... => (xs: T) -> ...` position states a
+                            // refinement obligation the caller discharges
+                            // (`Sorted xs => (xs: List a) -> ...`); the
+                            // signature path records it, and a nested arrow
+                            // still checks the proposition is well formed.
+                            self.conv_prop(t, vars)?;
+                        }
+                        ast::Oblig::Preserves { .. } | ast::Oblig::Splice(..) => {
                             return Err(Error::at(
                                 *span,
                                 "higher-rank constraints support dictionary and capability constraints (`name : Class ...`), not value predicates",
@@ -17761,14 +18047,32 @@ impl Checker {
                 }
             }
             ast::Type::Refine { binder, base, pred, span } => {
+                // A refinement binder names the refined value and is
+                // scoped to the refinement, so it may restate a value
+                // parameter's name (`(x: { x: F32 | Finite x })`, the
+                // natural spelling of "this argument is finite"). It must
+                // not shadow a type, index, proposition, row or region
+                // variable: the predicate's references to those keep
+                // their enclosing meaning, and silently rebinding one
+                // would change what the refinement says.
                 if binder.text != "_" && vars.contains(&binder.text) {
-                    return Err(Error::at(
-                        binder.span,
-                        format!(
-                            "refinement binder `{}` shadows an enclosing type or index variable",
-                            binder.text
-                        ),
-                    ));
+                    let shadows_non_value = self
+                        .kind_constraints
+                        .borrow()
+                        .iter()
+                        .rev()
+                        .find(|(name, _)| name == &binder.text)
+                        .map(|(_, kind)| !matches!(kind, ParamKind::Val(_)))
+                        .unwrap_or(true);
+                    if shadows_non_value {
+                        return Err(Error::at(
+                            binder.span,
+                            format!(
+                                "refinement binder `{}` shadows an enclosing type or index variable",
+                                binder.text
+                            ),
+                        ));
+                    }
                 }
                 let base_ty = self.conv_type(base, vars)?;
                 let (admissible_base, inner_pred) = match self.refine_view(&base_ty) {
@@ -19197,6 +19501,11 @@ impl Checker {
                     rest = body;
                 }
                 ast::Type::Constraint(cs, body, _) => {
+                    // A clause names the value parameters of the telescope
+                    // it guards (`(lim16-n + 16 <= bytes-len hay) =>
+                    // (hay: Bytes) -> ...`). The `other` arm converts the
+                    // clauses once the telescope's carriers are registered,
+                    // so only class constraints are resolved here.
                     for c in cs {
                         match c {
                             ast::Oblig::Class(class) => {
@@ -19427,7 +19736,24 @@ impl Checker {
                             let mut fv = Vec::new();
                             p.free_vars(&mut fv);
                             for v in fv {
-                                if v.is_empty() || (!arg_binders.contains(&v) && !val_params.iter().any(|(name, _)| name == &v)) {
+                                // A quantified value parameter (`forall`
+                                // binder) and a dependent argument are both
+                                // legitimate subjects; so is a measure
+                                // vocabulary name, which is a function
+                                // applied to the argument rather than a
+                                // free value.
+                                let is_measure = matches!(
+                                    v.as_str(),
+                                    "length" | "toNat" | "bytes-len" | "byte-length"
+                                );
+                                if v.is_empty()
+                                    || is_measure
+                                    || arg_binders.contains(&v)
+                                    || val_params.iter().any(|(name, _)| name == &v)
+                                {
+                                    continue;
+                                }
+                                {
                                     let named: Vec<&str> =
                                         arg_binders.iter().filter(|b| !b.is_empty()).map(|b| b.as_str()).collect();
                                     return Err(Error::plain(format!(

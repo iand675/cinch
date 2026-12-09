@@ -29,7 +29,7 @@ grow-counter-add (MkGrowCounter val frozen) delta =
       _ -> Ok ()
 
 -- | Wait until the counter reaches at least `want`.
-grow-counter-await-at-least: GrowCounter -> U64 -> [MVar, Diverge] Unit
+grow-counter-await-at-least: GrowCounter -> U64 -> [MVar] Unit
 grow-counter-await-at-least (MkGrowCounter val frozen) want =
   if atomic-load val Acquire >= want then ()
   else grow-counter-await-at-least (MkGrowCounter val frozen) want

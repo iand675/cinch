@@ -49,7 +49,7 @@ once-cell-get (MkOnceCell st slot) =
 
 -- | Attempt to initialize the cell with `value`. Returns `True` if this call
 -- won initialization, or `False` if another task already claimed or filled it.
-once-cell-set: forall a. OnceCell a -> a -> [MVar, Diverge] Bool
+once-cell-set: forall a. OnceCell a -> a -> [MVar] Bool
 once-cell-set (MkOnceCell st slot) value =
   let claimed = atomic-u64-cas st once-empty once-computing AcqRel Acquire in
   if claimed then
@@ -61,7 +61,7 @@ once-cell-set (MkOnceCell st slot) value =
 -- | Return the initialized value, computing `init ()` at most once across all
 -- concurrent callers. Racing callers park via `MVar` until initialization
 -- completes and receive the same shared value.
-once-cell-get-or-init: forall a. OnceCell a -> ( [MVar, Diverge] a) -> [MVar, Diverge] a
+once-cell-get-or-init: forall a. OnceCell a -> ( [MVar] a) -> [MVar] a
 once-cell-get-or-init (MkOnceCell st slot) init =
   let cur = atomic-u64-load st Acquire in
   if once-kernel-is-ready cur then mvar-read slot

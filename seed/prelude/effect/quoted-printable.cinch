@@ -50,7 +50,7 @@ quoted-printable-writer-policy writer = case writer of
 
 -- | Write complete line events in order. A failure retains the input checkpoint
 -- associated with that flush, separately from the sink's accepted output prefix.
-write-events: forall r. (io: Io r) => List (Nat, Bytes) -> ByteWriter r -> [IO r] (Result (Nat, StreamError) Unit, ByteWriter r)
+write-events: forall r. List (Nat, Bytes) -> ByteWriter r -> [IO r] (Result (Nat, StreamError) Unit, ByteWriter r)
 write-events events sink = case events of
   Nil -> (Ok (), sink)
   Cons event rest -> case event of
@@ -63,7 +63,7 @@ write-events events sink = case events of
 -- prefix. Printable batches count only after their entire batch succeeds.
 -- Short underlying writes are retried; failures are sticky and never replayed.
 -- An empty input succeeds with zero and leaves even a failed handle untouched.
-quoted-printable-write: forall r. (io: Io r) => QuotedPrintableWriter r -> Bytes -> [IO r] (Result (Nat, StreamError) Nat, QuotedPrintableWriter r)
+quoted-printable-write: forall r. QuotedPrintableWriter r -> Bytes -> [IO r] (Result (Nat, StreamError) Nat, QuotedPrintableWriter r)
 quoted-printable-write writer input =
   if bytes-len input == 0 then (Ok 0, writer)
   else case writer of
@@ -77,7 +77,7 @@ quoted-printable-write writer input =
 -- | Quote the final trailing whitespace, flush retained bytes and return the
 -- advanced sink on either outcome. The borrowed sink is never closed. Use the
 -- returned sink for later unencoded data; the encoder handle is now complete.
-quoted-printable-finish: forall r. (io: Io r) => QuotedPrintableWriter r -> [IO r] (Result StreamError Unit, ByteWriter r)
+quoted-printable-finish: forall r. QuotedPrintableWriter r -> [IO r] (Result StreamError Unit, ByteWriter r)
 quoted-printable-finish writer = case writer of
   FailedWriter mode error sink -> (Err error, sink)
   ActiveWriter state sink -> case write-events (quoted-printable-encoder-finish-events state) sink of
@@ -162,7 +162,7 @@ output-pieces reversed =
 
 -- | Read up to the request while preserving a simultaneous partial prefix and
 -- terminal status. EOF and failures remain sticky; zero reads are always inert.
-quoted-printable-read: forall r. (io: Io r) => QuotedPrintableReader r -> Nat -> [IO r] ((Bytes, QuotedPrintableReadStatus), QuotedPrintableReader r)
+quoted-printable-read: forall r. QuotedPrintableReader r -> Nat -> [IO r] ((Bytes, QuotedPrintableReadStatus), QuotedPrintableReader r)
 quoted-printable-read reader count =
   if count == 0 then ((bytes-new 0, QuotedPrintableReady), reader)
   else read-more reader count Nil
@@ -173,7 +173,7 @@ take-count remaining available = if remaining < available then remaining else av
 
 -- | Drain surplus, then fetch at most the physical-line capacity. Exact fills
 -- return Ready; a delayed EOF/error is surfaced only when more bytes are requested.
-read-more: forall r. (io: Io r) => QuotedPrintableReader r -> Nat -> List Bytes -> [IO r] ((Bytes, QuotedPrintableReadStatus), QuotedPrintableReader r)
+read-more: forall r. QuotedPrintableReader r -> Nat -> List Bytes -> [IO r] ((Bytes, QuotedPrintableReadStatus), QuotedPrintableReader r)
 read-more reader remaining pieces =
   if remaining == 0 then ((output-pieces pieces, QuotedPrintableReady), reader)
   else case reader of
@@ -190,7 +190,7 @@ read-more reader remaining pieces =
 
 -- | Fetch only unused decoder capacity, preserving source read-ahead boundaries.
 -- On source failure, finalize the partial physical line as interrupted rather than EOF.
-fetch-more: forall r. (io: Io r) => ByteReader r -> QuotedPrintableDecoder -> Nat -> List Bytes -> [IO r] ((Bytes, QuotedPrintableReadStatus), QuotedPrintableReader r)
+fetch-more: forall r. ByteReader r -> QuotedPrintableDecoder -> Nat -> List Bytes -> [IO r] ((Bytes, QuotedPrintableReadStatus), QuotedPrintableReader r)
 fetch-more source codec remaining pieces =
   let capacity = quoted-printable-decoder-capacity codec in
   if capacity == 0 then
@@ -216,7 +216,7 @@ fetch-more source codec remaining pieces =
 -- | Adapt explicit read statuses to the generic byte-reader protocol. A
 -- partial prefix is returned first; its error is retained for the next read.
 -- Neither returned chunks nor later calls can mutate codec continuation state.
-quoted-printable-reader-as-stream: forall r. (io: Io r) => QuotedPrintableReader r -> ByteReader r
+quoted-printable-reader-as-stream: forall r. QuotedPrintableReader r -> ByteReader r
 quoted-printable-reader-as-stream reader = stream-reader (\count -> case quoted-printable-read reader (u64-to-nat-exact count) of
   (pair, next) -> case pair of
     (out, status) -> case status of

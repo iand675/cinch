@@ -37,7 +37,7 @@ scanner: forall r. BufferSource r -> Scanner r
 scanner source = Scanning source (scan-split scan-lines) 65536 (Window (bytes-new 0) 0 0) None None 0 False False
 
 -- | Adapt an existing stream reader under its established positive-empty-success end-of-input contract.
-scanner-from-stream: forall r. (io: Io r) => ByteReader r -> Scanner r
+scanner-from-stream: forall r. ByteReader r -> Scanner r
 scanner-from-stream source = scanner (buffer-source-from-stream source)
 
 -- | Configure an initial private buffer length and a signed growth maximum before scanning begins.
@@ -153,7 +153,7 @@ nat-to-u64-clamped n = case checked-nat-to-i64 n of
       _ -> max-bound-u64
 
 -- | Read into fresh private storage and retry exactly 101 empty nonterminal source events before refusing nonprogress.
-read-more: forall r. (io: Io r) => Scanner r -> Nat -> [IO r] Scanner r
+read-more: forall r. Scanner r -> Nat -> [IO r] Scanner r
 read-more current attempts = case current of
   Scanning source split maximum window error token empties started done -> case window of
     Window owner start end ->
@@ -182,7 +182,7 @@ read-more current attempts = case current of
       else failed current ScanTooLong
 
 -- | Request more input only after split processing found no token and no terminal error.
-refill: forall r. (io: Io r) => Scanner r -> [IO r] (Bool, Scanner r)
+refill: forall r. Scanner r -> [IO r] (Bool, Scanner r)
 refill current = let ready = grow (compact current) in
   case ready of
     Scanning source split maximum window error token empties started done -> case error of
@@ -196,7 +196,7 @@ stop-empty current = case current of
     Window owner start end -> Scanning source split maximum (Window owner 0 0) error None empties started done
 
 -- | Apply one legal advance, preserving absent versus empty tokens and terminal nonprogress accounting.
-advance-token: forall r. (io: Io r) => Scanner r -> Int -> Option Bytes -> [IO r] (Bool, Scanner r)
+advance-token: forall r. Scanner r -> Int -> Option Bytes -> [IO r] (Bool, Scanner r)
 advance-token current advance next-token = case current of
   Scanning source split maximum window error token empties started done -> case window of
     Window owner start end -> if advance < 0 then (False, failed current (ScanNegativeAdvance advance))
@@ -217,7 +217,7 @@ advance-token current advance next-token = case current of
       else (False, failed current (ScanAdvanceTooFar advance (if start <= end then end - start else 0)))
 
 -- | Invoke a snapshot-isolated split callback, with final-token precedence over signed advance validation.
-evaluate: forall r. (io: Io r) => Scanner r -> [IO r] (Bool, Scanner r)
+evaluate: forall r. Scanner r -> [IO r] (Bool, Scanner r)
 evaluate current = case current of
   Scanning source split maximum window error token empties started done -> case window of
     Window owner start end -> let terminal = case error of None -> False; Some failure -> True in
@@ -230,7 +230,7 @@ evaluate current = case current of
           None -> advance-token current advance next-token
 
 -- | Continue splitting buffered bytes, offering terminal empty input only when a source has actually terminated.
-scan-loop: forall r. (io: Io r) => Scanner r -> [IO r] (Bool, Scanner r)
+scan-loop: forall r. Scanner r -> [IO r] (Bool, Scanner r)
 scan-loop current = case current of
   Scanning source split maximum window error token empties started done -> case window of
     Window owner start end -> if end > start then evaluate current
@@ -239,7 +239,7 @@ scan-loop current = case current of
 -- | Advance to the next token, returning an explicit authoritative scanner and a Boolean indicating token presence.
 -- Final empty tokens are delivered once. Invalid advances, counts, excessive
 -- terminal empty tokens and later configuration changes are checked named failures.
-scanner-next: forall r. (io: Io r) => Scanner r -> [IO r] (Bool, Scanner r)
+scanner-next: forall r. Scanner r -> [IO r] (Bool, Scanner r)
 scanner-next current = case current of
   Scanning source split maximum window error token empties started done -> if done then (False, current)
     else scan-loop (Scanning source split maximum window error token empties True done)

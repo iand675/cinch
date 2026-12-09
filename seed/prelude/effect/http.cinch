@@ -1119,13 +1119,13 @@ data HttpTransport (r: Region)
   | TransTls: TlsConn r -> HttpTransport r
 
 -- | Close either a TCP or TLS transport.
-transport-close: forall r. (io: Io r) => HttpTransport r -> [IO r] Unit
+transport-close: forall r. HttpTransport r -> [IO r] Unit
 transport-close tr = case tr of
   TransTcp s -> case net-close s of _ -> ()
   TransTls c -> case tls-close c of _ -> ()
 
 -- | Write the entire request buffer over TCP, looping on short writes.
-tcp-write-all: forall r. (io: Io r) => Socket -> Bytes -> I64 -> [IO r] Result HttpError Unit
+tcp-write-all: forall r. Socket -> Bytes -> I64 -> [IO r] Result HttpError Unit
 tcp-write-all s buf pos =
   let total = bytes-len-i64 buf in
   if ge-i64 pos total then Ok ()
@@ -1140,7 +1140,7 @@ tcp-write-all s buf pos =
           None -> Err (HttpNetworkError NetIoError)
 
 -- | Read one chunk (up to 16 KiB) from TCP or TLS transport.
-transport-read: forall r. (io: Io r) => HttpTransport r -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
+transport-read: forall r. HttpTransport r -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
 transport-read tr = case tr of
   TransTcp s -> case net-read s 16384 of
     Err ne -> Err (HttpNetworkError ne, TransTcp s)
@@ -1205,7 +1205,7 @@ drain-chunks rb st pieces decoded-len bound =
 
 -- | Read a `Transfer-Encoding: chunked` body incrementally, stopping the instant
 -- the terminating `0\r\n...\r\n` arrives.
-read-chunked-body: forall r. (io: Io r) => HttpTransport r -> ReadBuf -> ChunkDecodeState -> List Bytes -> Nat -> Nat -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
+read-chunked-body: forall r. HttpTransport r -> ReadBuf -> ChunkDecodeState -> List Bytes -> Nat -> Nat -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
 read-chunked-body tr rb st pieces decoded-len bound =
   case drain-chunks rb st pieces decoded-len bound of
     ChunkDone body -> Ok (body, tr)
@@ -1222,7 +1222,7 @@ read-chunked-body tr rb st pieces decoded-len bound =
 
 -- | Read an exact `Content-Length` body incrementally, stopping immediately once
 -- `need` bytes have arrived (never waiting for peer EOF).
-read-fixed-body: forall r. (io: Io r) => HttpTransport r -> ReadBuf -> Nat -> List Bytes -> Nat -> Nat -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
+read-fixed-body: forall r. HttpTransport r -> ReadBuf -> Nat -> List Bytes -> Nat -> Nat -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
 read-fixed-body tr rb rem pieces acc-len bound =
   let avail-i64 = wrapping-sub-i64 rb.rb-len rb.rb-pos in
   if gt-i64 avail-i64 0 then
@@ -1252,7 +1252,7 @@ read-fixed-body tr rb rem pieces acc-len bound =
 
 -- | Read a close-delimited (no `Content-Length` / no `Transfer-Encoding`) body
 -- until peer EOF, bounded by `bound`.
-read-eof-body: forall r. (io: Io r) => HttpTransport r -> ReadBuf -> List Bytes -> Nat -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
+read-eof-body: forall r. HttpTransport r -> ReadBuf -> List Bytes -> Nat -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
 read-eof-body tr rb pieces bound =
   let avail-i64 = wrapping-sub-i64 rb.rb-len rb.rb-pos in
   let rb1 = if gt-i64 avail-i64 0 then read-buf-advance rb rb.rb-len else rb in
@@ -1277,7 +1277,7 @@ read-eof-body tr rb pieces bound =
 
 -- | Read response head(s) (skipping up to `max-interim-responses` `1xx` interims
 -- except `101 Switching Protocols`) and then read the framed body.
-read-response-framed: forall r. (io: Io r) => HttpTransport r -> ReadBuf -> Nat -> Bool -> Nat -> [IO r] Result (HttpError, HttpTransport r) (HttpResponse, HttpTransport r)
+read-response-framed: forall r. HttpTransport r -> ReadBuf -> Nat -> Bool -> Nat -> [IO r] Result (HttpError, HttpTransport r) (HttpResponse, HttpTransport r)
 read-response-framed tr rb bound is-head interim-count =
   case parse-head-inc rb.rb-buf rb.rb-pos rb.rb-len is-head of
     HeadError e -> Err (e, tr)
@@ -1334,7 +1334,7 @@ data HopOutcome
   | HopErr: HttpError -> Bool -> HopOutcome
 
 -- | Execute one plaintext HTTP/1.1 hop, returning `HopOk` or `HopErr err bytes-sent`.
-execute-tcp-hop: forall r. (io: Io r) => Nat -> HttpRequest -> [IO r] HopOutcome
+execute-tcp-hop: forall r. Nat -> HttpRequest -> [IO r] HopOutcome
 execute-tcp-hop bound q =
   case http-validate-request q of
     Err e -> HopErr e False
@@ -1356,7 +1356,7 @@ execute-tcp-hop bound q =
                 HopOk resp
 
 -- | Execute one TLS 1.3 HTTPS/1.1 hop, returning `HopOk` or `HopErr err bytes-sent`.
-execute-tls-hop: forall r. (io: Io r) => Nat -> TlsConfig -> HttpRequest -> [IO r] HopOutcome
+execute-tls-hop: forall r. Nat -> TlsConfig -> HttpRequest -> [IO r] HopOutcome
 execute-tls-hop bound cfg q =
   case http-validate-request q of
     Err e -> HopErr e False
@@ -1383,21 +1383,21 @@ execute-tls-hop bound cfg q =
 -- -------------------------------------------------------------------
 
 -- | Send `q` on a fresh TCP connection and read the framed reply (default 1 MiB cap).
-http-request: forall r. (io: Io r) => HttpRequest -> [IO r] Result HttpError HttpResponse
+http-request: forall r. HttpRequest -> [IO r] Result HttpError HttpResponse
 http-request q = http-request-max max-response-bytes q
 
 -- | Send `q` on a fresh TCP connection with an explicit bound on received bytes.
-http-request-max: forall r. (io: Io r) => Nat -> HttpRequest -> [IO r] Result HttpError HttpResponse
+http-request-max: forall r. Nat -> HttpRequest -> [IO r] Result HttpError HttpResponse
 http-request-max bound q = case execute-tcp-hop bound q of
   HopOk resp -> Ok resp
   HopErr e _ -> Err e
 
 -- | Send `q` over a fresh TLS 1.3 connection using `cfg` (default 1 MiB cap).
-http-request-tls: forall r. (io: Io r) => TlsConfig -> HttpRequest -> [IO r] Result HttpError HttpResponse
+http-request-tls: forall r. TlsConfig -> HttpRequest -> [IO r] Result HttpError HttpResponse
 http-request-tls cfg q = http-request-tls-max max-response-bytes cfg q
 
 -- | Send `q` over a fresh TLS 1.3 connection using `cfg` with an explicit byte bound.
-http-request-tls-max: forall r. (io: Io r) => Nat -> TlsConfig -> HttpRequest -> [IO r] Result HttpError HttpResponse
+http-request-tls-max: forall r. Nat -> TlsConfig -> HttpRequest -> [IO r] Result HttpError HttpResponse
 http-request-tls-max bound cfg q = case execute-tls-hop bound cfg q of
   HopOk resp -> Ok resp
   HopErr e _ -> Err e
@@ -1419,7 +1419,7 @@ query-part u = case uri-query u of
 
 -- | GET `url` over plaintext HTTP/1.1. Refuses `https://` with `HttpNoTls`
 -- and any other non-`http` scheme with `HttpUnsupportedScheme`.
-http-get: forall r. (io: Io r) => String -> [IO r] Result HttpError HttpResponse
+http-get: forall r. String -> [IO r] Result HttpError HttpResponse
 http-get url = case uri-parse url of
   Err _ -> Err HttpBadUrl
   Ok u -> case uri-scheme u of
@@ -1435,7 +1435,7 @@ http-get url = case uri-parse url of
       else Err HttpUnsupportedScheme
 
 -- | GET `url` over HTTP or HTTPS using `cfg` for TLS 1.3 connections.
-http-get-tls: forall r. (io: Io r) => TlsConfig -> String -> [IO r] Result HttpError HttpResponse
+http-get-tls: forall r. TlsConfig -> String -> [IO r] Result HttpError HttpResponse
 http-get-tls cfg url = case uri-parse url of
   Err _ -> Err HttpBadUrl
   Ok u -> case uri-scheme u of
@@ -1576,7 +1576,7 @@ is-retryable-error e = case e of
 
 -- | Execute one hop with `RetryPolicy` enforcement (never replaying non-idempotent
 -- methods once bytes hit the wire, and honoring total deadline budget).
-send-hop-with-retry: forall r. (io: Io r) => HttpClientOptions -> Bool -> Bool -> HttpRequest -> U8 -> U64 -> U8 -> [IO r] Result HttpError HttpResponse
+send-hop-with-retry: forall r. HttpClientOptions -> Bool -> Bool -> HttpRequest -> U8 -> U64 -> U8 -> [IO r] Result HttpError HttpResponse
 send-hop-with-retry opts is-https force-sni req method-code total-deadline-ns attempt =
   let outcome = (
     if is-https then
@@ -1616,7 +1616,7 @@ send-hop-with-retry opts is-https force-sni req method-code total-deadline-ns at
       else Err err
 
 -- | Policy-driven redirect + SSRF + retry + decompression execution loop.
-send-policy-loop: forall r. (io: Io r) => HttpClientOptions -> ClientUrl -> Bool -> HttpRequest -> U8 -> U64 -> [IO r] Result HttpError HttpResponse
+send-policy-loop: forall r. HttpClientOptions -> ClientUrl -> Bool -> HttpRequest -> U8 -> U64 -> [IO r] Result HttpError HttpResponse
 send-policy-loop opts cur-url force-sni req hops-done total-deadline-ns =
   if not (ssrf-check-host-ip opts.opt-ssrf cur-url.cu-host) then
     Err HttpSsrfBlocked
@@ -1664,7 +1664,7 @@ send-policy-loop opts cur-url force-sni req hops-done total-deadline-ns =
 -- redirects (with cross-origin credential stripping & downgrade blocking),
 -- TLS auto-SNI/ALPN, and bounded gzip/deflate decompression.
 -- Uses HTTPS when `opts.opt-tls` is `Some _`, else plaintext HTTP.
-http-send: forall r. (io: Io r) => HttpClientOptions -> HttpRequest -> [IO r] Result HttpError HttpResponse
+http-send: forall r. HttpClientOptions -> HttpRequest -> [IO r] Result HttpError HttpResponse
 http-send opts req =
   case http-validate-request req of
     Err e -> Err e
@@ -1687,7 +1687,7 @@ http-send opts req =
 -- | Send an HTTP or HTTPS request to `url` with `HttpClientOptions`, custom method,
 -- headers, and optional body. Seamlessly selects plaintext TCP for `http://` and
 -- TLS 1.3 for `https://` (returning `Err HttpNoTls` if `opts.opt-tls` is `None`).
-http-send-url: forall r. (io: Io r) => HttpClientOptions -> String -> String -> List (String, String) -> Option Bytes -> [IO r] Result HttpError HttpResponse
+http-send-url: forall r. HttpClientOptions -> String -> String -> List (String, String) -> Option Bytes -> [IO r] Result HttpError HttpResponse
 http-send-url opts method url headers body =
   case client-parse-url url of
     None ->
@@ -1713,23 +1713,23 @@ http-send-url opts method url headers body =
             send-policy-loop opts parsed False req 0 total-deadline-ns
 
 -- | Perform a policy-driven `GET` request to `url`.
-http-get-with: forall r. (io: Io r) => HttpClientOptions -> String -> [IO r] Result HttpError HttpResponse
+http-get-with: forall r. HttpClientOptions -> String -> [IO r] Result HttpError HttpResponse
 http-get-with opts url = http-send-url opts "GET" url Nil None
 
 -- | Perform a policy-driven `POST` request to `url` with `content-type` and `body`.
-http-post: forall r. (io: Io r) => HttpClientOptions -> String -> String -> Bytes -> [IO r] Result HttpError HttpResponse
+http-post: forall r. HttpClientOptions -> String -> String -> Bytes -> [IO r] Result HttpError HttpResponse
 http-post opts url content-type body =
   http-send-url opts "POST" url [("Content-Type", content-type)] (Some body)
 
 -- | Perform a policy-driven `PUT` request to `url` with `content-type` and `body`.
-http-put: forall r. (io: Io r) => HttpClientOptions -> String -> String -> Bytes -> [IO r] Result HttpError HttpResponse
+http-put: forall r. HttpClientOptions -> String -> String -> Bytes -> [IO r] Result HttpError HttpResponse
 http-put opts url content-type body =
   http-send-url opts "PUT" url [("Content-Type", content-type)] (Some body)
 
 -- | Perform a policy-driven `DELETE` request to `url`.
-http-delete: forall r. (io: Io r) => HttpClientOptions -> String -> [IO r] Result HttpError HttpResponse
+http-delete: forall r. HttpClientOptions -> String -> [IO r] Result HttpError HttpResponse
 http-delete opts url = http-send-url opts "DELETE" url Nil None
 
 -- | Perform a policy-driven `HEAD` request to `url` (bodyless response).
-http-head: forall r. (io: Io r) => HttpClientOptions -> String -> [IO r] Result HttpError HttpResponse
+http-head: forall r. HttpClientOptions -> String -> [IO r] Result HttpError HttpResponse
 http-head opts url = http-send-url opts "HEAD" url Nil None

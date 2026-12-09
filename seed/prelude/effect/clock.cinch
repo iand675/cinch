@@ -1,7 +1,7 @@
 -- Effect.Clock: the runtime clocks, durations and timeouts (P34).
 --
--- The clock is a runtime capability in the `Io r` mold (decision D45's
--- determinism rule): every reading requires the `Io r` capability and
+-- The clock is a runtime capability (decision D45's determinism
+-- rule): every reading carries the `[IO r]` effect and
 -- performs `IO r`, so nothing ambient exists and a program's build
 -- output cannot depend on when it compiles. Staging use is refused
 -- outright rather than recorded: a `stage` body's row is pure and the
@@ -11,7 +11,7 @@
 -- declared inputs; the clock records nothing because it cannot
 -- participate).
 --
--- Durations are milliseconds (`Duration`), the unit the `Io r`
+-- Durations are milliseconds (`Duration`), the unit the `IO r`
 -- suspension (`ioSleep`) takes. `timeout` runs a delayed computation
 -- under the P12 structured machinery and cancels it at the deadline:
 -- the computation is watched by a sibling task whose failure at the
@@ -77,11 +77,11 @@ foreign import ccall "cinch_clock_wall_ns" raw-wall-ns: forall r. [IO r] InRange
 
 -- Nanoseconds since an arbitrary origin: non-decreasing across
 -- calls (two readings never go backwards).
-clock-monotonic-ns: forall r. (io: Io r) => [IO r] U64
+clock-monotonic-ns: forall r. [IO r] U64
 clock-monotonic-ns u = wrapping-i64-to-u64 (raw-monotonic-ns u)
 
 -- Nanoseconds since the Unix epoch (the clamped range above).
-clock-wall-ns: forall r. (io: Io r) => [IO r] U64
+clock-wall-ns: forall r. [IO r] U64
 clock-wall-ns u = wrapping-i64-to-u64 (raw-wall-ns u)
 
 -- Exact private conversion from `U64` to `Nat` for Stage-0 `ioSleep`.
@@ -105,7 +105,7 @@ data Timeout a
 -- is what cancels the watchdog sibling); if cancellation was
 -- observed during the run, the value is discarded and the timeout
 -- is reported instead.
-worker-body: forall r a. (io: Io r) => ( [IO r, Cancel r] a) %1 -> [IO r, Cancel r, Diverge] Result (Timeout a) Unit
+worker-body: forall r a. ( [IO r, Cancel r] a) %1 -> [IO r, Cancel r] Result (Timeout a) Unit
 worker-body work u = case work () of
   x -> case pollCancel () of
     True -> Err TimedOut
@@ -116,14 +116,14 @@ worker-body work u = case work () of
 -- failure policy). A sibling that finished first has already
 -- cancelled this task, so its early return is never observed as a
 -- completion.
-watchdog-body: forall r a. (io: Io r) => Duration -> [IO r, Cancel r] Result (Timeout a) Unit
+watchdog-body: forall r a. Duration -> [IO r, Cancel r] Result (Timeout a) Unit
 watchdog-body d u = case ioSleep (nat-from-u64 (duration-millis d)) of
   _ -> Err TimedOut
 
 -- Both task bodies end in `Err`, so the join can only report the
 -- first one observed: the computation's `Finished` or the watchdog's
 -- `TimedOut`.
-run-timeout: forall r a. (io: Io r) => Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r, Diverge] Result (Timeout a) (Unit, Unit)
+run-timeout: forall r a. Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r] Result (Timeout a) (Unit, Unit)
 run-timeout d work = withScope $ \s -> do
   h <- spawn s (\() -> worker-body work ())
   h2 <- spawn s (\() -> watchdog-body d ())
@@ -132,7 +132,7 @@ run-timeout d work = withScope $ \s -> do
 -- Run `work` under the deadline `d`: `Finished` its value when it
 -- ran first, `TimedOut` when the deadline fired first and cancelled
 -- it (the worked shape and its boundary above).
-timeout: forall r a. (io: Io r) => Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r, Diverge] Timeout a
+timeout: forall r a. Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r] Timeout a
 timeout d work = case run-timeout d work of
   Ok _ -> TimedOut
   Err o -> o

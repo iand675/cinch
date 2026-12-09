@@ -465,7 +465,7 @@ data SyslogWriter (r: Region)
   | MkSyslogWriter: SyslogFacility -> SyslogFormat -> String -> String -> U64 -> String -> SyslogTransport r -> SyslogWriter r
 
 -- | Create a UDP syslog writer sending one datagram per message to `(host, port)`.
-syslog-dial-udp: forall (r: Region). (io: Io r) => String -> U64 -> SyslogFacility -> String -> [IO r] Result SyslogError (SyslogWriter r)
+syslog-dial-udp: forall (r: Region). String -> U64 -> SyslogFacility -> String -> [IO r] Result SyslogError (SyslogWriter r)
 syslog-dial-udp host port fac tag =
   if host == "" || eq-u64 port 0 || gt-u64 port 65535 then
     Err (SyslogNetError NetInvalidArgument)
@@ -473,7 +473,7 @@ syslog-dial-udp host port fac tag =
     Ok (MkSyslogWriter fac SyslogRfc3164 "localhost" tag 0 "-" (TransportUdp host port))
 
 -- | Open a TCP connection to `(host, port)` and return a newline-framed syslog writer.
-syslog-dial-tcp: forall (r: Region). (io: Io r) => String -> U64 -> SyslogFacility -> String -> [IO r] Result SyslogError (SyslogWriter r)
+syslog-dial-tcp: forall (r: Region). String -> U64 -> SyslogFacility -> String -> [IO r] Result SyslogError (SyslogWriter r)
 syslog-dial-tcp host port fac tag =
   if host == "" || eq-u64 port 0 || gt-u64 port 65535 then
     Err (SyslogNetError NetInvalidArgument)
@@ -482,7 +482,7 @@ syslog-dial-tcp host port fac tag =
     Ok sock -> Ok (MkSyslogWriter fac SyslogRfc3164 "localhost" tag 0 "-" (TransportTcp sock))
 
 -- | Create a Unix domain datagram syslog writer targeting `socket-path` (e.g. `"/dev/log"`).
-syslog-dial-unix: forall (r: Region). (io: Io r) => String -> SyslogFacility -> String -> [IO r] Result SyslogError (SyslogWriter r)
+syslog-dial-unix: forall (r: Region). String -> SyslogFacility -> String -> [IO r] Result SyslogError (SyslogWriter r)
 syslog-dial-unix socket-path fac tag =
   if socket-path == "" then
     Err (SyslogNetError NetInvalidArgument)
@@ -490,7 +490,7 @@ syslog-dial-unix socket-path fac tag =
     Ok (MkSyslogWriter fac SyslogRfc3164 "localhost" tag 0 "-" (TransportUnixDgram socket-path))
 
 -- | Open a Unix domain stream connection to `socket-path` and return a newline-framed syslog writer.
-syslog-dial-unix-stream: forall (r: Region). (io: Io r) => String -> SyslogFacility -> String -> [IO r] Result SyslogError (SyslogWriter r)
+syslog-dial-unix-stream: forall (r: Region). String -> SyslogFacility -> String -> [IO r] Result SyslogError (SyslogWriter r)
 syslog-dial-unix-stream socket-path fac tag =
   if socket-path == "" then
     Err (SyslogNetError NetInvalidArgument)
@@ -534,7 +534,7 @@ format-for-writer w sev now-ns msg = case w of
       syslog-format-rfc5424 fac sev (syslog-timestamp-rfc5424 now-ns) host tag proc-str msgid msg
 
 -- | Format and deliver a message at the given severity through a syslog writer.
-syslog-write: forall (r: Region). (io: Io r) => SyslogWriter r -> SyslogSeverity -> String -> [IO r] Result SyslogError Unit
+syslog-write: forall (r: Region). SyslogWriter r -> SyslogSeverity -> String -> [IO r] Result SyslogError Unit
 syslog-write w sev msg =
   let now-ns = clock-wall-ns () in
   let line = format-for-writer w sev now-ns msg in
@@ -556,7 +556,7 @@ syslog-write w sev msg =
       TransportSink sink -> sink line
 
 -- | Close the underlying transport of a syslog writer (closing the TCP/Unix stream socket when applicable).
-syslog-close: forall (r: Region). (io: Io r) => SyslogWriter r -> [IO r] Result SyslogError Unit
+syslog-close: forall (r: Region). SyslogWriter r -> [IO r] Result SyslogError Unit
 syslog-close w = case w of
   MkSyslogWriter _ _ _ _ _ _ tr -> case tr of
     TransportClosed -> Err SyslogClosed
@@ -573,35 +573,35 @@ syslog-close w = case w of
 -- ---------------------------------------------------------------------
 
 -- | Emit an emergency-severity (LogEmerg) syslog message.
-syslog-emerg: forall (r: Region). (io: Io r) => SyslogWriter r -> String -> [IO r] Result SyslogError Unit
+syslog-emerg: forall (r: Region). SyslogWriter r -> String -> [IO r] Result SyslogError Unit
 syslog-emerg w msg = syslog-write w LogEmerg msg
 
 -- | Emit an alert-severity (LogAlert) syslog message.
-syslog-alert: forall (r: Region). (io: Io r) => SyslogWriter r -> String -> [IO r] Result SyslogError Unit
+syslog-alert: forall (r: Region). SyslogWriter r -> String -> [IO r] Result SyslogError Unit
 syslog-alert w msg = syslog-write w LogAlert msg
 
 -- | Emit a critical-severity (LogCrit) syslog message.
-syslog-crit: forall (r: Region). (io: Io r) => SyslogWriter r -> String -> [IO r] Result SyslogError Unit
+syslog-crit: forall (r: Region). SyslogWriter r -> String -> [IO r] Result SyslogError Unit
 syslog-crit w msg = syslog-write w LogCrit msg
 
 -- | Emit an error-severity (LogErr) syslog message.
-syslog-err: forall (r: Region). (io: Io r) => SyslogWriter r -> String -> [IO r] Result SyslogError Unit
+syslog-err: forall (r: Region). SyslogWriter r -> String -> [IO r] Result SyslogError Unit
 syslog-err w msg = syslog-write w LogErr msg
 
 -- | Emit a warning-severity (LogWarning) syslog message.
-syslog-warning: forall (r: Region). (io: Io r) => SyslogWriter r -> String -> [IO r] Result SyslogError Unit
+syslog-warning: forall (r: Region). SyslogWriter r -> String -> [IO r] Result SyslogError Unit
 syslog-warning w msg = syslog-write w LogWarning msg
 
 -- | Emit a notice-severity (LogNotice) syslog message.
-syslog-notice: forall (r: Region). (io: Io r) => SyslogWriter r -> String -> [IO r] Result SyslogError Unit
+syslog-notice: forall (r: Region). SyslogWriter r -> String -> [IO r] Result SyslogError Unit
 syslog-notice w msg = syslog-write w LogNotice msg
 
 -- | Emit an informational-severity (LogInfo) syslog message.
-syslog-info: forall (r: Region). (io: Io r) => SyslogWriter r -> String -> [IO r] Result SyslogError Unit
+syslog-info: forall (r: Region). SyslogWriter r -> String -> [IO r] Result SyslogError Unit
 syslog-info w msg = syslog-write w LogInfo msg
 
 -- | Emit a debug-severity (LogDebug) syslog message.
-syslog-debug: forall (r: Region). (io: Io r) => SyslogWriter r -> String -> [IO r] Result SyslogError Unit
+syslog-debug: forall (r: Region). SyslogWriter r -> String -> [IO r] Result SyslogError Unit
 syslog-debug w msg = syslog-write w LogDebug msg
 
 -- ---------------------------------------------------------------------
@@ -617,7 +617,7 @@ syslog-level-from-log lvl = case lvl of
   Error -> LogErr
 
 -- | Emit a structured Effect.Log record as canonical JSON over a syslog writer at the mapped severity.
-syslog-emit-log-record: forall (r: Region). (io: Io r) => SyslogWriter r -> LogLevel -> String -> Json -> [IO r] Result SyslogError Unit
+syslog-emit-log-record: forall (r: Region). SyslogWriter r -> LogLevel -> String -> Json -> [IO r] Result SyslogError Unit
 syslog-emit-log-record w lvl msg payload =
   let sev = syslog-level-from-log lvl in
   let body = canonical-json (log-record lvl msg payload) in

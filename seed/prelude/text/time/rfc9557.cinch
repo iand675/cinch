@@ -43,7 +43,7 @@
 --      `Zoned`, given the zone the caller looked up for
 --      `zoned-text-zone-name` (an offset annotation needs no lookup:
 --      `zoned-text-fixed-zone`). The lookup-and-resolve convenience
---      under the `Io r` capability is `Text.Time.Zoned.zoned-from-string`.
+--      under `[IO r]` is `Text.Time.Zoned.zoned-from-string`.
 --      `zoned-resolve-datetime` applies the same rules to a civil
 --      reading and an offset that did not come from this parser.
 --

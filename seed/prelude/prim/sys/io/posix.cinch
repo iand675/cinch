@@ -335,78 +335,78 @@ io-is-in-progress r = eq-i64 (io-errno r) einprogress
 io-is-interrupted: I64 -> Bool
 io-is-interrupted r = eq-i64 (io-errno r) eintr
 
-sys-socket: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-socket: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-socket domain ty proto = wrap-ret (c-socket domain ty proto)
 
-sys-bind: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-bind: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-bind fd addr addrlen = wrap-ret (c-bind fd addr addrlen)
 
-sys-listen: forall r. (io: Io r) => I64 -> I64 -> [IO r] I64
+sys-listen: forall r. I64 -> I64 -> [IO r] I64
 sys-listen fd backlog = wrap-ret (c-listen fd backlog)
 
-sys-accept: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-accept: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-accept fd addr addrlen = wrap-ret (c-accept fd addr addrlen)
 
-sys-connect: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-connect: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-connect fd addr addrlen = wrap-ret (c-connect fd addr addrlen)
 
-sys-setsockopt: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-setsockopt: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-setsockopt fd level optname optval optlen = wrap-ret (c-setsockopt fd level optname optval optlen)
 
-sys-getsockopt: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-getsockopt: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-getsockopt fd level optname optval optlen = wrap-ret (c-getsockopt fd level optname optval optlen)
 
-sys-getsockname: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-getsockname: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-getsockname fd addr addrlen = wrap-ret (c-getsockname fd addr addrlen)
 
-sys-close: forall r. (io: Io r) => I64 -> [IO r] I64
+sys-close: forall r. I64 -> [IO r] I64
 sys-close fd = wrap-ret (c-close fd)
 
-sys-fcntl: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-fcntl: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-fcntl fd cmd arg = wrap-ret (c-fcntl fd cmd arg)
 
-sys-read: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-read: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-read fd buf count = wrap-ret (c-read fd buf count)
 
-sys-write: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-write: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-write fd buf count = wrap-ret (c-write fd buf count)
 
-sys-readv: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-readv: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-readv fd iov iovcnt = wrap-ret (c-readv fd iov iovcnt)
 
-sys-writev: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-writev: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-writev fd iov iovcnt = wrap-ret (c-writev fd iov iovcnt)
 
-sys-pread: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-pread: forall r. I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-pread fd buf count offset = wrap-ret (c-pread fd buf count offset)
 
-sys-pwrite: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-pwrite: forall r. I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-pwrite fd buf count offset = wrap-ret (c-pwrite fd buf count offset)
 
-sys-sendto: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-sendto: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-sendto fd buf len flags dest-addr addrlen = wrap-ret (c-sendto fd buf len flags dest-addr addrlen)
 
-sys-recvfrom: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-recvfrom: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-recvfrom fd buf len flags src-addr addrlen = wrap-ret (c-recvfrom fd buf len flags src-addr addrlen)
 
-sys-sendmsg: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-sendmsg: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-sendmsg fd msg flags = wrap-ret (c-sendmsg fd msg flags)
 
-sys-recvmsg: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-recvmsg: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-recvmsg fd msg flags = wrap-ret (c-recvmsg fd msg flags)
 
-sys-mmap: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-mmap: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-mmap addr len prot flags fd offset =
   let r = c-mmap addr len prot flags fd offset in
   if eq-i64 r -1 then wrapping-neg-i64 (sys-errno ()) else r
 
-sys-munmap: forall r. (io: Io r) => I64 -> I64 -> [IO r] I64
+sys-munmap: forall r. I64 -> I64 -> [IO r] I64
 sys-munmap addr len = wrap-ret (c-munmap addr len)
 
-sys-clock-gettime: forall r. (io: Io r) => I64 -> I64 -> [IO r] I64
+sys-clock-gettime: forall r. I64 -> I64 -> [IO r] I64
 sys-clock-gettime clock-id tp = wrap-ret (c-clock-gettime clock-id tp)
 
-sys-set-nonblocking: forall r. (io: Io r) => I64 -> [IO r] I64
+sys-set-nonblocking: forall r. I64 -> [IO r] I64
 sys-set-nonblocking fd =
   let flags = sys-fcntl fd f-getfl 0 in
   if io-is-err flags then flags
@@ -492,9 +492,9 @@ c-kevent: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 #[when(!(target/os == Freebsd) && !(target/os == Openbsd) && !(target/os == Netbsd) && !(target/os == Dragonfly))]
 c-kevent kq ch nch ev nev ts = -1
 
-sys-kqueue: forall r. (io: Io r) => [IO r] I64
+sys-kqueue: forall r. [IO r] I64
 sys-kqueue u = wrap-ret (c-kqueue ())
 
-sys-kevent: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-kevent: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-kevent kq changelist nchanges eventlist nevents timeout =
   wrap-ret (c-kevent kq changelist nchanges eventlist nevents timeout)

@@ -6,8 +6,8 @@
 -- captures its stdout and reports its exit code, and `process-spawn`
 -- starts a LIVE `Child` whose three stdio pipes the caller drives
 -- (`child-write-stdin`, `child-close-stdin`, `child-read`,
--- `child-wait`, `child-close`), all under the `Io r` capability in the
--- mold of the runtime's `Io r` operations (decision D45: subprocesses
+-- `child-wait`, `child-close`), all under `[IO r]` in the
+-- mold of the runtime's `IO r` operations (decision D45: subprocesses
 -- run at runtime through the capability, never ambient at compile
 -- time; a `stage` body reaches a subprocess only through staging's own
 -- recorded `StageProcess` capability, and this home has no staging
@@ -198,7 +198,7 @@ nat-to-u64 n = case checked-nat-to-i64 n of
 
 -- Run `cmd` with `input` on its stdin: the child's exit code and
 -- its captured stdout (raw bytes), or the named error.
-process-run: forall r. (io: Io r) => Command -> String -> [IO r, Diverge] Result ProcessError (U64, Bytes)
+process-run: forall r. Command -> String -> [IO r] Result ProcessError (U64, Bytes)
 process-run cmd input = case cmd of
   Command prog args env ->
     let ph = path-buf prog in
@@ -208,7 +208,7 @@ process-run cmd input = case cmd of
           True -> process-started h args env input
           False -> Err (proc-error-code h)
 
-process-started: forall r. (io: Io r) => I64 -> List String -> List (String, String) -> String -> [IO r, Diverge] Result ProcessError (U64, Bytes)
+process-started: forall r. I64 -> List String -> List (String, String) -> String -> [IO r] Result ProcessError (U64, Bytes)
 process-started h args env input = case add-args h args of
   0 -> case add-env h env of
     0 -> let ib = buf-from-bytes (string-to-bytes input) in
@@ -223,13 +223,13 @@ process-started h args env input = case add-args h args of
   c -> process-fail h c
 
 -- Free the handle and report the negated code.
-process-fail: forall r. (io: Io r) => I64 -> I64 -> [IO r] Result ProcessError (U64, Bytes)
+process-fail: forall r. I64 -> I64 -> [IO r] Result ProcessError (U64, Bytes)
 process-fail h c = case raw-proc-free h of
   _ -> Err (proc-error-code c)
 
 -- Drain the stdout pipe to its end, reap the child and release the
 -- handle (the one-shot shape).
-process-collect: forall r. (io: Io r) => I64 -> [IO r, Diverge] Result ProcessError (U64, Bytes)
+process-collect: forall r. I64 -> [IO r] Result ProcessError (U64, Bytes)
 process-collect h =
   let out = buf-new () in
   case raw-proc-read-out h out of
@@ -308,7 +308,7 @@ foreign import ccall "cinch.runtime.processArg" raw-arg: (i < arg-count) => (i: 
 -- `process-args` is an effectful computation, so it takes the `Unit`
 -- an effectful value always takes in this tree (`main :: Unit ->{IO
 -- r} Int`'s shape): `process-args ()`.
-process-args: forall r. (io: Io r) => [IO r] Result ProcessError (List String)
+process-args: forall r. [IO r] Result ProcessError (List String)
 process-args u = case arg-count == 0 of
   True -> Ok Nil
   False -> args-down (arg-count - 1) Nil
@@ -370,7 +370,7 @@ pipe-error-code c = case c of
 -- inherits this process's own directory): the live child, or the
 -- named error. The child inherits this process's environment plus
 -- `cmd`'s additions.
-process-spawn: forall r. (io: Io r) => Option Path -> Command -> [IO r] Result ProcessError Child
+process-spawn: forall r. Option Path -> Command -> [IO r] Result ProcessError Child
 process-spawn dir cmd = case cmd of
   Command prog args env ->
     let program = string-to-bytes (path-to-string prog) in
@@ -406,7 +406,7 @@ nul-words xs = words-from 0 xs
 -- made once, at the end of the list, sized to the words and their
 -- separators, and the result's refinement (`i <= bytes-len out`) is
 -- the bound each copy and separator proves.
-words-from: (i: Nat) -> List String -> { i: Bytes | i <= bytes-len out }
+words-from: (i: Nat) -> List String -> { out: Bytes | i <= bytes-len out }
 words-from i xs = case xs of
   Nil -> bytes-new i
   Cons s rest ->
@@ -418,7 +418,7 @@ words-from i xs = case xs of
 
 -- Write `bs` to the child's stdin: the byte count, or the named
 -- error.
-child-write-stdin: forall r. (io: Io r) => Child -> Bytes -> [IO r] Result ProcessError U64
+child-write-stdin: forall r. Child -> Bytes -> [IO r] Result ProcessError U64
 child-write-stdin c bs = case c of
   Child h -> case raw-process-write-stdin h bs of
     Err e -> Err (pipe-error-code e)
@@ -426,7 +426,7 @@ child-write-stdin c bs = case c of
 
 -- Close the child's stdin, which is how it sees the end of its
 -- input: the unit, or the named error.
-child-close-stdin: forall r. (io: Io r) => Child -> [IO r] Result ProcessError Unit
+child-close-stdin: forall r. Child -> [IO r] Result ProcessError Unit
 child-close-stdin c = case c of
   Child h -> case raw-process-close-stdin h of
     Err e -> Err (pipe-error-code e)
@@ -435,7 +435,7 @@ child-close-stdin c = case c of
 -- Read up to `max` bytes of one of the child's output pipes: `Ok` of
 -- what one platform call produced (empty at that pipe's end), or the
 -- named error.
-child-read: forall r. (io: Io r) => Child -> Stream -> U64 -> [IO r] Result ProcessError Bytes
+child-read: forall r. Child -> Stream -> U64 -> [IO r] Result ProcessError Bytes
 child-read c s max = case c of
   Child h -> case raw-process-read h (stream-word s) (u64-to-nat max) of
     Err e -> Err (pipe-error-code e)
@@ -449,7 +449,7 @@ stream-word s = case s of
 
 -- Wait for the child: its exit code (128 + the signal number for a
 -- signal death, the shell convention), or the named error.
-child-wait: forall r. (io: Io r) => Child -> [IO r] Result ProcessError U64
+child-wait: forall r. Child -> [IO r] Result ProcessError U64
 child-wait c = case c of
   Child h -> case raw-process-wait h of
     Err e -> Err (pipe-error-code e)
@@ -458,14 +458,14 @@ child-wait c = case c of
 -- Close the child: a child no wait reaped is killed and reaped
 -- first, and the handle is gone afterwards (a second close is the
 -- named error).
-child-close: forall r. (io: Io r) => Child -> [IO r] Result ProcessError Unit
+child-close: forall r. Child -> [IO r] Result ProcessError Unit
 child-close c = case c of
   Child h -> case raw-process-close h of
     Err e -> Err (pipe-error-code e)
     Ok u -> Ok u
 
 -- | Return the OS process ID of a live child process.
-child-pid: forall r. (io: Io r) => Child -> [IO r] Result ProcessError U64
+child-pid: forall r. Child -> [IO r] Result ProcessError U64
 child-pid c = case c of
   Child h -> case raw-process-pid h of
     Err e -> Err (pipe-error-code e)
@@ -474,7 +474,7 @@ child-pid c = case c of
       None -> Err ProcessIoError
 
 -- | Send a POSIX signal number (e.g. `9` for SIGKILL, `15` for SIGTERM) to a live child process.
-child-kill: forall r. (io: Io r) => Child -> U64 -> [IO r] Result ProcessError Unit
+child-kill: forall r. Child -> U64 -> [IO r] Result ProcessError Unit
 child-kill c sig = case c of
   Child h -> case checked-u64-to-i64 sig of
     None -> Err ProcessInvalidArgument

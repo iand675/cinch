@@ -141,7 +141,7 @@ instance Monoid_StringDoc: Monoid StringDoc
 
 -- Write `count` bytes from `buf` starting at `off` directly to OS `fd`,
 -- looping cleanly over short writes. Zero heap copy of the staging buffer.
-fd-write-all-span: forall (r: Region). (io: Io r) => I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError Unit
+fd-write-all-span: forall (r: Region). I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError Unit
 fd-write-all-span fd buf off rem =
   if le-i64 rem 0 then Ok ()
   else case sys-write fd buf off rem of
@@ -152,19 +152,19 @@ fd-write-all-span fd buf off rem =
 
 -- Stream a linear `BytesSink` directly to an open OS file descriptor in
 -- bounded `chunk-size` writes (reusing one staging buffer).
-with-bytes-sink-fd: forall (r: Region). (io: Io r) => I64 -> I64 -> (BytesSink r %1 -> [IO r] BytesSink r) -> [IO r] Unit
+with-bytes-sink-fd: forall (r: Region). I64 -> I64 -> (BytesSink r %1 -> [IO r] BytesSink r) -> [IO r] Unit
 with-bytes-sink-fd fd chunk-size body =
   with-bytes-span-sink chunk-size (\buf off n -> case fd-write-all-span fd buf off n of Ok _ -> (); Err _ -> ()) body
 
 -- Stream a linear `StringSink` directly to an open OS file descriptor in
 -- bounded `chunk-size` writes (reusing one staging buffer).
-with-string-sink-fd: forall (r: Region). (io: Io r) => I64 -> I64 -> (StringSink r %1 -> [IO r] StringSink r) -> [IO r] Unit
+with-string-sink-fd: forall (r: Region). I64 -> I64 -> (StringSink r %1 -> [IO r] StringSink r) -> [IO r] Unit
 with-string-sink-fd fd chunk-size body =
   with-string-span-sink chunk-size (\buf off n -> case fd-write-all-span fd buf off n of Ok _ -> (); Err _ -> ()) body
 
 -- Create/truncate `path`, stream a linear `BytesSink` directly to the OS fd
 -- in `chunk-size` chunks without building the output in memory, and close it.
-with-bytes-sink-file: forall (r: Region). (io: Io r) => String -> I64 -> (BytesSink r %1 -> [IO r] BytesSink r) -> [IO r] Result SysError Unit
+with-bytes-sink-file: forall (r: Region). String -> I64 -> (BytesSink r %1 -> [IO r] BytesSink r) -> [IO r] Result SysError Unit
 with-bytes-sink-file path chunk-size body =
   case sys-create path of
     Err e -> Err e
@@ -174,7 +174,7 @@ with-bytes-sink-file path chunk-size body =
 
 -- Create/truncate `path`, stream a linear `StringSink` directly to the OS fd
 -- in `chunk-size` chunks without building the output in memory, and close it.
-with-string-sink-file: forall (r: Region). (io: Io r) => String -> I64 -> (StringSink r %1 -> [IO r] StringSink r) -> [IO r] Result SysError Unit
+with-string-sink-file: forall (r: Region). String -> I64 -> (StringSink r %1 -> [IO r] StringSink r) -> [IO r] Result SysError Unit
 with-string-sink-file path chunk-size body =
   case sys-create path of
     Err e -> Err e

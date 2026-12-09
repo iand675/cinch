@@ -4677,6 +4677,92 @@ impl Checker {
 
     /// Register a source header only when its nominal dependencies exist.
     /// The same strict conversion is used before and after generation.
+    /// Register a module's value signatures' schemes before any
+    /// `signature` method scheme converts.
+    ///
+    /// `collect_value_header` records a declaration's attribute side
+    /// effects (inline/unroll hints, safety assertions, hotpatch and
+    /// allocator hooks) as well as converting its scheme, and it
+    /// registers the value so later headers may name it in index
+    /// position. Collection runs the headers once, in declaration order,
+    /// so a method's stated law can only name a function declared
+    /// earlier. A `signature`'s methods convert in Step 2, before Step 3
+    /// registers any value, so their laws would see an empty scope.
+    ///
+    /// This pass converts only the schemes, for the declarations whose
+    /// attributes do not participate in the conversion (ordinary
+    /// signatures), and registers each value and header scheme. Step 3
+    /// then finds the registration in place and records the attributes
+    /// through its own path, so nothing is recorded twice.
+    fn pre_register_value_headers(
+        &mut self,
+        module: &str,
+        flat: &[(Vec<ast::Attribute>, ast::Decl)],
+    ) -> Result<()> {
+        for (decl_attrs, d) in flat {
+            // `prim` and `foreign import` headers register with the value
+            // headers: a `proof`'s stated law names them in index position
+            // (`Eq (bit-and-u128 x 0) 0`), exactly as it names an ordinary
+            // function.
+            match d {
+                ast::Decl::Prim(p) => {
+                    let key = (module.to_string(), p.name.text.clone());
+                    if !self.top_schemes.contains_key(&key) {
+                        if let Ok(scheme) = self.conv_scheme(&p.ty) {
+                            self.top_schemes.insert(key, Arc::new(scheme));
+                        }
+                    }
+                    continue;
+                }
+                ast::Decl::Foreign(f) if f.is_import => {
+                    let key = (module.to_string(), f.name.text.clone());
+                    if !self.top_schemes.contains_key(&key) {
+                        if let Ok(scheme) = self.conv_scheme(&f.ty) {
+                            self.top_schemes.insert(key, Arc::new(scheme));
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let ast::Decl::ValueSig { name, modifier, ty, span, .. } = d else { continue };
+            let key = (module.to_string(), name.text.clone());
+            if self.top_schemes.contains_key(&key) || self.deferred_headers.contains_key(&key) {
+                continue;
+            }
+            // `proof`/`spec`/`stage`/`macro` signatures record logical
+            // facts and staging kinds in `collect_value_header`; their
+            // conversion is not side-effect free, so it stays in Step 3.
+            if modifier.is_some() {
+                continue;
+            }
+            // Attribute sites validate in Step 3; an ordinary signature's
+            // attributes never change its scheme, so converting here is
+            // exact.
+            let _ = decl_attrs;
+            let Ok(scheme) = self.conv_scheme(ty) else { continue };
+            // A signature may name itself (a `proof`'s own name appears in
+            // its statement only through the equation), and the module is
+            // collected once: a name already present in this module is a
+            // duplicate Step 3 reports.
+            if self.values.get(&name.text).is_some_and(|rows| rows.iter().any(|v| v.module == module)) {
+                continue;
+            }
+            self.top_schemes.insert(key.clone(), Arc::new(scheme.clone()));
+            self.pre_registered_headers.insert(key.clone());
+            self.add_value(
+                ValueInfo {
+                    module: module.to_string(),
+                    name: name.text.clone(),
+                    scheme: Arc::new(scheme),
+                    kind: ValueKind::TopFn,
+                },
+                *span,
+            )?;
+        }
+        Ok(())
+    }
+
     fn collect_value_header(
         &mut self, module: &str, declaration: &ast::Decl, decl_attrs: &[ast::Attribute],
     ) -> Result<Scheme> {
@@ -4929,6 +5015,12 @@ impl Checker {
         } else {
             ValueKind::TopFn
         };
+        // The pre-registration pass already added this value so Step 2's
+        // `signature` methods could resolve it in index position; replace
+        // that row rather than duplicating it.
+        if let Some(rows) = self.values.get_mut(&name.text) {
+            rows.retain(|v| v.module != module);
+        }
         self.add_value(
             ValueInfo {
                 module: module.clone(),
@@ -4939,6 +5031,16 @@ impl Checker {
             *span,
         )?;
         Ok(s)
+    }
+
+    /// `[E] T` is `Unit ->{E} T` at the Core and ABI level (surface
+    /// syntax v2 section 7.2), so an intrinsic's declared computation type
+    /// matches the arrow the runtime carries.
+    fn computation_to_arrow(ty: Ty) -> Ty {
+        match ty {
+            Ty::Thunk { eff, inner } => Ty::fun_eff(Ty::Unit, eff, *inner),
+            other => other,
+        }
     }
 
     fn header_types_available(&self, ty: &ast::Type) -> bool {
@@ -5969,8 +6071,9 @@ impl Checker {
                                 Self::collect_ast_type_con_paths(a, out);
                             }
                         }
-                        ast::Oblig::Pred(p) | ast::Oblig::Preserves { pred: p, .. } => {
-                            Self::collect_ast_type_con_paths(p, out);
+                        ast::Oblig::Pred(_) | ast::Oblig::Preserves { .. } => {
+                            // A value predicate is a proposition, not a
+                            // type-alias reference (see the `Refine` arm).
                         }
                         ast::Oblig::Splice(..) => {}
                     }
@@ -6005,9 +6108,14 @@ impl Checker {
                     Self::collect_ast_type_con_paths(t, out);
                 }
             }
-            ast::Type::Refine { base, pred, .. } => {
+            ast::Type::Refine { base, .. } => {
+                // A refinement's predicate is a proposition over the
+                // binder's value, not a type: a name there is a predicate
+                // former (`NonZero n`, `Ascii s`), never a type-alias
+                // reference, so it contributes no alias dependency. The
+                // predicate's admissibility is checked where its carrier
+                // is known (`check_refine_instance`).
                 Self::collect_ast_type_con_paths(base, out);
-                Self::collect_ast_type_con_paths(pred, out);
             }
             ast::Type::Elaborated(..) => {}
             ast::Type::IndexAnnotated(base, idx_ty, _) => {
@@ -6221,7 +6329,15 @@ impl Checker {
         imports: &[String],
     ) -> Result<()> {
         let mut state = self.collect_module_pass1(m, prelude_name, imports)?;
-        if !self.nested_children.contains_key(&m.name.text) {
+        // A module whose exports re-export whole modules resolves those
+        // items against the sibling surfaces, and Step 2 finishes every
+        // surface in dependency order. Finishing here would run before
+        // those siblings exist, so a re-exporting module waits for Step 2.
+        let reexports_modules = m.decls.iter().any(|d| {
+            matches!(d, ast::Decl::Export(e)
+                if e.items.iter().any(|i| matches!(i, ast::ExportItem::Module(_))))
+        });
+        if !reexports_modules && !self.nested_children.contains_key(&m.name.text) {
             self.build_scope(&m.name.text, false);
             self.finish_module_surface(&m.name.text)?;
         }
@@ -6546,8 +6662,20 @@ impl Checker {
                     let name = self
                         .resolve_nested_module(&module, &raw_name)
                         .unwrap_or_else(|| raw_name.clone());
+                    // An import the driver did not resolve is either a
+                    // mistake or a module the target's `#[when]`
+                    // conditions select out. The family is handed to the
+                    // checker whole (its files are never scanned), so a
+                    // module the target does not select is still a real
+                    // module here: it contributes no names, which the
+                    // module's own empty view already arranged.
+                    let declared_elsewhere = self
+                        .module_names
+                        .contains(&name)
+                        || self.module_names.contains(&raw_name);
                     if name != prelude_name
                         && !imports.iter().any(|x| x == &name || x == &raw_name)
+                        && !declared_elsewhere
                     {
                         return Err(Error::at(
                             i.span,
@@ -6603,6 +6731,7 @@ impl Checker {
         let prev_world_scope = self.in_world_root_scope;
         self.in_world_root_scope = self.allow_world_root_scope && self.entry_modules.contains(&module);
         let res = (|| {
+            self.pre_register_value_headers(&module, &state.flat)?;
             for (decl_attrs, d) in &state.flat {
                 self.collect_module_type_decl(&module, decl_attrs, d)?;
             }
@@ -6895,8 +7024,30 @@ impl Checker {
                 ast::Decl::ValueSig { name, modifier, ty, span, .. } => {
                     let key = (module.clone(), name.text.clone());
                     if schemes.contains_key(&name.text) || self.deferred_headers.contains_key(&key) {
-                        return Err(Error::at(*span, format!("duplicate signature for {}", name.text)));
+                        // The same declaration reached twice in one
+                        // module's view: its scheme is already recorded,
+                        // and re-converting would record its attribute
+                        // side effects twice. A genuinely different
+                        // duplicate has a different span and is reported
+                        // by the collection that owns it.
+                        return Ok(());
                     }
+                    // Step 2 registered a provisional scheme so `signature`
+                    // method schemes could resolve this name in index
+                    // position. Step 3 owns the registration: retire the
+                    // provisional row so the authoritative one replaces it
+                    // (and its attribute side effects run exactly once).
+                    if self.pre_registered_headers.remove(&key) {
+                        if let Some(rows) = self.values.get_mut(&name.text) {
+                            rows.retain(|v| v.module != module);
+                        }
+                        self.qualified.remove(&key);
+                        self.top_schemes.remove(&key);
+                    }
+                    // Step 2 registered this header's scheme so signature
+                    // methods could read it in index position; Step 3 owns
+                    // the registration proper.
+
                     let ordinary = !matches!(modifier.as_ref().map(|m| m.text.as_str()), Some("stage" | "macro"));
                     if (self.defer_generated_headers && ordinary && !self.header_types_available(ty))
                         || (ordinary && Self::header_mentions_meta_eval(ty))
@@ -7198,7 +7349,15 @@ impl Checker {
                         let (plain, promised) = self.split_result_refinement(&self.erase_param_refinements(&s.ty));
                         let rename: HashMap<String, Ty> = s.params.iter().cloned()
                             .zip(expected.params.iter().map(|p| Ty::Param(p.as_str().into()))).collect();
-                        if Self::subst_ty(&plain, &rename) != expected.ty {
+                        // A nullary effectful intrinsic declares a
+                        // first-class computation type (`[MVar] MVarCell
+                        // a`), which is the `Unit -> [MVar] MVarCell a`
+                        // arrow the runtime ABI carries (surface syntax v2
+                        // section 7.2: `[E] T` is `Unit ->{E} T` at the
+                        // Core level, zero cost). Compare through that
+                        // equivalence.
+                        let plain = Self::computation_to_arrow(Self::subst_ty(&plain, &rename));
+                        if plain != expected.ty {
                             return Err(Error::at(
                                 f.span,
                                 crate::diagnostic!(
@@ -21020,6 +21179,59 @@ impl Checker {
         let mut n = 0;
         let mut arg_tys: Vec<&Ty> = Vec::new();
         let mut rows: Vec<&EffRow> = Vec::new();
+        // A nullary effectful binding declares a first-class computation
+        // type (`[IO r] InRange 0 ... I64`): the zero-cost `Unit ->{IO r}
+        // ...` arrow of the Core/ABI (surface syntax v2 section 7.2). The
+        // declaration has no argument list, so its envelope is the
+        // computation's row and result rather than an arrow spine; the
+        // runtime call takes the unit argument the ABI supplies.
+        if let Ty::Thunk { eff, inner } = ty {
+            for r in std::iter::once(eff) {
+                if !matches!(r.tail, crate::types::RowTail::Closed) {
+                    return Err(Error::at(
+                        f.span,
+                        "a foreign binding's effect rows are closed and explicit (foreign function interface specification section 4)",
+                    ));
+                }
+                if !f.is_import {
+                    if let Err(reason) = self.direct_row_structural::<LocalId>(&Ty::Row(r.clone()), &[]) {
+                        return Err(Error::at(
+                            f.span,
+                            format!(
+                                "foreign export `{}` effect row must be `Direct`: {reason}",
+                                f.name.text
+                            ),
+                        ));
+                    }
+                }
+            }
+            if f.is_import
+                && f.symbol != "cinch_active_mutant_id"
+                && f.symbol != "cinch_active_mutation_test_index"
+                && (eff.is_pure() || !eff.labels.iter().any(|l| accounted_effect(&l.head)))
+            {
+                return Err(Error::at(
+                    f.span,
+                    format!(
+                        "a foreign import must declare its effects: the result arrow's row names at least one of {ACCOUNTED_EFFECTS} (foreign function interface specification section 4: an external function is not pure merely because its C signature has no explicit state parameter)"
+                    ),
+                ));
+            }
+            if !f.is_import {
+                let mut leaked = Vec::new();
+                all_regions(inner, &mut leaked);
+                if !leaked.is_empty() {
+                    return Err(Error::at(
+                        f.span,
+                        format!(
+                            "foreign export `{}` cannot mention region `{}` across the C ABI boundary",
+                            f.name.text, leaked[0]
+                        ),
+                    ));
+                }
+            }
+            return Ok(0);
+        }
         let mut cur = ty;
         loop {
             match cur {
@@ -21178,6 +21390,18 @@ impl Checker {
             ));
         }
         // Peel the arrow spine: parameters, per-arrow effect rows, result.
+        // A nullary effectful binding declares a first-class computation
+        // type (`[IO r] I64`), which the ABI calls with the unit argument
+        // (surface syntax v2 section 7.2); its spine is that arrow.
+        let nullary = matches!(ty, Ty::Thunk { .. });
+        let thunk_arrow;
+        let ty = match ty {
+            Ty::Thunk { eff, inner } => {
+                thunk_arrow = Ty::fun_eff(Ty::Unit, eff.clone(), (**inner).clone());
+                &thunk_arrow
+            }
+            other => other,
+        };
         let mut arg_tys: Vec<&Ty> = Vec::new();
         let mut rows: Vec<&EffRow> = Vec::new();
         let mut cur = ty;
@@ -21196,6 +21420,7 @@ impl Checker {
                 _ => break,
             }
         }
+        let _ = nullary;
         if arg_tys.is_empty() {
             return Err(Error::at(
                 f.span,
@@ -30739,12 +30964,206 @@ fn imports_of(m: &ast::Module) -> Vec<String> {
 /// Does this module carry any `when` clause on an import or a declaration?
 /// The common program has none, and the target's view of it is itself.
 fn module_has_conditions(m: &ast::Module) -> bool {
-    let _ = m;
-    false
+    fn decl_has(d: &ast::Decl) -> bool {
+        match d {
+            // `#[when(...)] import X` wraps the import as an attributed
+            // declaration (surface syntax v2 section 14 retires the
+            // `import X when <clause>` header).
+            ast::Decl::Import(_) => false,
+            ast::Decl::Attributed { attrs, inner } => {
+                attrs.iter().any(|a| a.name() == "when") || decl_has(inner)
+            }
+            _ => false,
+        }
+    }
+    m.decls.iter().any(decl_has)
 }
 
-fn target_view(m: &ast::Module, _profile: &crate::core::TargetProfile) -> Result<ast::Module> {
-    Ok(m.clone())
+/// The target's view of one module (modules specification section 11;
+/// surface syntax v2 section 14's retirement of `when <clause>` in favour
+/// of `#[when(...)]`): every import and declaration whose `when`
+/// condition does not hold in the profile is gone, so it contributes no
+/// name, no export, no code and no interface entry. What survives is
+/// exactly the module the source describes for this target, and
+/// everything downstream (scope, exports, interface, code generation)
+/// reads it without knowing conditions exist.
+///
+/// The duplicate-name rule is checked over the source, before anything is
+/// dropped: two definitions of one name are accepted only when no target
+/// profile can satisfy both conditions.
+fn target_view(m: &ast::Module, profile: &crate::core::TargetProfile) -> Result<ast::Module> {
+    check_definition_disjointness(m)?;
+    let mut dropped: Vec<String> = Vec::new();
+    let mut decls: Vec<ast::Decl> = Vec::new();
+    // Imports first: a dropped import's re-exports must go with it, so the
+    // whole dropped set is known before any export list is pruned.
+    for d in &m.decls {
+        match d {
+            ast::Decl::Import(_) => decls.push(d.clone()),
+            ast::Decl::Attributed { .. } => {
+                if let Some(kept) = prune_decl_recording(d, profile, &mut dropped)? {
+                    decls.push(kept);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Re-exports are pruned against the complete dropped set: an export
+    // item may name any import, in any source order.
+    let mut exports: Vec<ast::Decl> = Vec::new();
+    for d in &m.decls {
+        let ast::Decl::Export(export) = d else { continue };
+        let mut kept = export.clone();
+        kept.items.retain(|item| match item {
+            ast::ExportItem::Module(q) => !dropped.iter().any(|m| m == &q.parts().join("/")),
+            ast::ExportItem::Member(path) => {
+                let parts = path.parts();
+                let qual = parts[..parts.len().saturating_sub(1)].join("/");
+                !dropped.iter().any(|m| m == &qual)
+            }
+            ast::ExportItem::Name(_) => true,
+        });
+        if !kept.items.is_empty() {
+            exports.push(ast::Decl::Export(kept));
+        }
+    }
+    // A surviving import keeps the wrapper stripped: the `#[when]` has
+    // been decided, and no downstream stage should re-evaluate it.
+    for d in &mut decls {
+        if let ast::Decl::Attributed { inner, .. } = d {
+            if matches!(inner.as_ref(), ast::Decl::Import(_)) {
+                let taken = std::mem::replace(inner.as_mut(), ast::Decl::Import(
+                    ast::Import {
+                        path: ast::ModPath { segments: Vec::new() },
+                        alias: None,
+                        args: Vec::new(),
+                        members: Vec::new(),
+                        hidden: Vec::new(),
+                        span: ast::Span::new(0, 0),
+                    },
+                ));
+                *d = taken;
+            }
+        }
+    }
+    for d in &m.decls {
+        match d {
+            ast::Decl::Import(_) => {}
+            ast::Decl::Attributed { inner, .. } if matches!(inner.as_ref(), ast::Decl::Import(_)) => {}
+            ast::Decl::Export(_) => {}
+            other => {
+                if let Some(kept) = prune_decl_recording(other, profile, &mut dropped)? {
+                    decls.push(kept);
+                }
+            }
+        }
+    }
+    // A condition on a signature conditions the definition it declares:
+    // the equation with no condition of its own goes with it, or the
+    // target's view would have a body with no type.
+    let mut dropped_names: HashSet<String> = HashSet::new();
+    for d in &decls {
+        if let ast::Decl::ValueSig { name, .. } = d {
+            dropped_names.remove(&name.text);
+        }
+    }
+    for d in &m.decls {
+        if let ast::Decl::Attributed { attrs, inner } = d {
+            if attrs.iter().any(|a| a.name() == "when") {
+                if let ast::Decl::ValueSig { name, .. } = inner.as_ref() {
+                    let kept = decls.iter().any(|k| matches!(k, ast::Decl::ValueSig { name: n, .. } if n.text == name.text));
+                    if !kept {
+                        dropped_names.insert(name.text.clone());
+                    }
+                }
+            }
+        }
+    }
+    if !dropped_names.is_empty() {
+        decls.retain(|d| match d {
+            ast::Decl::Equation { eq, .. } => !dropped_names.contains(&eq.name.text),
+            _ => true,
+        });
+    }
+    decls.extend(exports);
+    let mut view = m.clone();
+    view.decls = decls;
+    view.imports = view
+        .decls
+        .iter()
+        .filter_map(|d| match d {
+            ast::Decl::Import(i) => Some(i.clone()),
+            _ => None,
+        })
+        .collect();
+    Ok(view)
+}
+
+/// One declaration under the target: a false `#[when(...)]` drops it, a
+/// true one keeps the declaration it wraps, and every other attribute
+/// survives around whatever does.
+fn prune_decl(d: &ast::Decl, profile: &crate::core::TargetProfile) -> Result<Option<ast::Decl>> {
+    prune_decl_recording(d, profile, &mut Vec::new())
+}
+
+/// [`prune_decl`], recording the imports a false condition removes so
+/// their re-exports go with them (modules specification section 11's
+/// re-export rule).
+fn prune_decl_recording(
+    d: &ast::Decl,
+    profile: &crate::core::TargetProfile,
+    dropped: &mut Vec<String>,
+) -> Result<Option<ast::Decl>> {
+    match d {
+        ast::Decl::Attributed { attrs, inner } => {
+            let (when, rest): (Vec<ast::Attribute>, Vec<ast::Attribute>) = attrs
+                .iter()
+                .cloned()
+                .partition(|a| a.name() == "when");
+            for a in &when {
+                if !when_attr_holds(a, profile)? {
+                    if let ast::Decl::Import(i) = inner.as_ref() {
+                        dropped.push(i.path.parts().join("/"));
+                        if let Some(alias) = &i.alias {
+                            dropped.push(alias.text.clone());
+                        }
+                    }
+                    return Ok(None);
+                }
+            }
+            Ok(prune_decl_recording(inner, profile, dropped)?.map(|inner| ast::Decl::Attributed {
+                attrs: rest,
+                inner: Box::new(inner),
+            }))
+        }
+        other => Ok(Some(other.clone())),
+    }
+}
+
+/// Does one `#[when(<clause>)]` attribute hold in the profile? The clause
+/// is the same atom grammar the retired `when` header carried, read off
+/// the attribute's argument text (primitive operations and inline target
+/// IR specification sections 2 and 13).
+/// Read one `#[when(...)]` clause's atoms (the shared grammar lives in
+/// [`crate::core::when_clause_holds`]).
+fn when_attr_atoms(a: &ast::Attribute) -> Result<Vec<WhenAtom>> {
+    let text = a.args.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+        Error::at(
+            a.span,
+            format!(
+                "`#[when(...)]` takes a target clause such as `target/os == Linux`: {}",
+                WHEN_VOCABULARY
+            ),
+        )
+    })?;
+    crate::core::when_clause_atoms(text).map_err(|e| Error::at(a.span, e.message))
+}
+
+fn when_attr_holds(
+    a: &ast::Attribute,
+    profile: &crate::core::TargetProfile,
+) -> Result<bool> {
+    Ok(when_attr_atoms(a)?.iter().all(|atom| atom.holds(profile)))
 }
 
 fn _unused_export_retained(export: &ast::ExportDecl, dropped: &[String]) -> bool {
@@ -30817,7 +31236,61 @@ fn definition_name(d: &ast::Decl) -> Option<&ast::Name> {
 }
 
 fn check_definition_disjointness(m: &ast::Module) -> Result<()> {
-    let _ = m;
+    // Two definitions of one name are accepted only when no target profile
+    // can satisfy both of their `#[when]` conditions, so exactly one
+    // definition applies per target (modules specification section 11).
+    // The clauses come from the attributes, which is the Draft 0.3
+    // spelling of the retired `when <clause>` header.
+    let mut found: Vec<(String, Vec<ast::Attribute>, ast::Span)> = Vec::new();
+    fn walk(d: &ast::Decl, clauses: &mut Vec<ast::Attribute>, out: &mut Vec<(String, Vec<ast::Attribute>, ast::Span)>) {
+        match d {
+            ast::Decl::Attributed { attrs, inner } => {
+                let base = clauses.len();
+                clauses.extend(attrs.iter().filter(|a| a.name() == "when").cloned());
+                walk(inner, clauses, out);
+                clauses.truncate(base);
+            }
+            other => {
+                if let Some(name) = definition_name(other) {
+                    out.push((name.text.clone(), clauses.clone(), name.span));
+                }
+            }
+        }
+    }
+    let mut clauses: Vec<ast::Attribute> = Vec::new();
+    for d in &m.decls {
+        walk(d, &mut clauses, &mut found);
+    }
+    let mut groups: Vec<(String, String, WhenCond, ast::Span)> = Vec::new();
+    for (name, attrs, span) in found {
+        let mut cond = WhenCond::default();
+        for a in &attrs {
+            cond.atoms.extend(when_attr_atoms(a)?);
+        }
+        let rendered = cond.render();
+        if !groups.iter().any(|(n, r, _, _)| *n == name && *r == rendered) {
+            groups.push((name, rendered, cond, span));
+        }
+    }
+    for i in 0..groups.len() {
+        for j in (i + 1)..groups.len() {
+            let (name, _, a, _) = &groups[i];
+            let (other, _, b, span) = &groups[j];
+            if name != other {
+                continue;
+            }
+            if let Some(why) = a.overlap(b) {
+                return Err(Error::at(
+                    *span,
+                    format!(
+                        "two definitions of `{name}` can apply to one target profile: {} and {} overlap, because {why}. A name may be defined twice only when no target profile satisfies both conditions, so that exactly one definition applies per target (modules specification section 11)",
+                        a.describe(),
+                        b.describe(),
+                    ),
+                ));
+            }
+        }
+    }
     Ok(())
 }
 

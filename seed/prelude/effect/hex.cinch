@@ -37,7 +37,7 @@ hex-writer-sink writer = case writer of
 
 -- | Write all encoded output, retrying short writes, and report accepted input bytes.
 -- On error the returned writer preserves the advanced sink and will not replay output.
-hex-write: forall r. (io: Io r) => HexWriter r -> Bytes -> [IO r] (Result StreamError Nat, HexWriter r)
+hex-write: forall r. HexWriter r -> Bytes -> [IO r] (Result StreamError Nat, HexWriter r)
 hex-write writer input = case writer of
   EncodingFailed error sink -> (Err error, writer)
   EncodingSink sink -> case stream-write-all sink (hex-encode-bytes input) of
@@ -46,7 +46,7 @@ hex-write writer input = case writer of
 
 -- | Expose an encoding sink through the generic byte-writer protocol for composition.
 -- Use the explicit HexWriter interface when the advanced underlying sink must be inspected.
-hex-encoding-writer: forall r. (io: Io r) => ByteWriter r -> ByteWriter r
+hex-encoding-writer: forall r. ByteWriter r -> ByteWriter r
 hex-encoding-writer sink = encoding-adapter (hex-writer sink)
 
 -- | Convert a Nat to U64, clamping above max-bound-u64.
@@ -69,7 +69,7 @@ u64-to-nat-exact w = case checked-u64-to-i64 w of
     nat-add (nat-mul hi 4294967296) lo
 
 -- | Carry encoding state through a generic writer callback without losing failures.
-encoding-adapter: forall r. (io: Io r) => HexWriter r -> ByteWriter r
+encoding-adapter: forall r. HexWriter r -> ByteWriter r
 encoding-adapter writer = stream-writer (\input -> case hex-write writer input of
   (result, next) ->
     let mapped = (case result of Ok c -> Ok (nat-to-u64-clamped c); Err e -> Err e) in
@@ -91,7 +91,7 @@ join first last =
   let b = bytes-copy-range out last n 0 (bytes-len last) in out
 
 -- | Preserve an underlying or decoding failure across every later positive read.
-failed-reader: forall r. (io: Io r) => StreamError -> ByteReader r
+failed-reader: forall r. StreamError -> ByteReader r
 failed-reader error = stream-reader (\n -> (Err error, failed-reader error))
 
 -- | Translate a local codec error to the stream's original byte position and failure vocabulary.
@@ -104,16 +104,16 @@ decoder-error base error = case error of
 -- | Decode a source in bounded 4096-byte input chunks, accepting either hexadecimal case.
 -- Completed bytes precede any error. Zero reads do not advance the source; an unmatched
 -- final digit reports StreamUnexpectedEnd 2 1. Invalid offsets count original input bytes.
-hex-reader: forall r. (io: Io r) => ByteReader r -> ByteReader r
+hex-reader: forall r. ByteReader r -> ByteReader r
 hex-reader source = decoding-reader source (bytes-new 0) (bytes-new 0) 0 0 None
 
 -- | Retain one unfinished digit, an output buffer and cursor, and a delayed terminal error.
 -- Only returned intervals are copied; unread surplus is not recopied on each small read.
-decoding-reader: forall r. (io: Io r) => ByteReader r -> Bytes -> Bytes -> Nat -> Nat -> Option StreamError -> ByteReader r
+decoding-reader: forall r. ByteReader r -> Bytes -> Bytes -> Nat -> Nat -> Option StreamError -> ByteReader r
 decoding-reader source tail pending cursor offset failure = stream-reader (\n -> read-decoded source tail pending cursor offset failure (u64-to-nat-exact n))
 
 -- | Drain completed output before a delayed error or a bounded fetch of more source bytes.
-read-decoded: forall r. (io: Io r) => ByteReader r -> Bytes -> Bytes -> Nat -> Nat -> Option StreamError -> Nat -> [IO r] (Result StreamError Bytes, ByteReader r)
+read-decoded: forall r. ByteReader r -> Bytes -> Bytes -> Nat -> Nat -> Option StreamError -> Nat -> [IO r] (Result StreamError Bytes, ByteReader r)
 read-decoded source tail pending cursor offset failure n =
   if n == 0 then (Ok (bytes-new 0), decoding-reader source tail pending cursor offset failure)
   else if cursor < bytes-len pending then
@@ -161,7 +161,7 @@ hex-dumper-sink dumper = case dumper of
 
 -- | Emit completed rows and snapshot the unfinished tail. Report accepted input bytes on success.
 -- Finished handles reject writes with StreamClosed; output failures preserve their advanced sink.
-hex-dump-write: forall r. (io: Io r) => HexDumper r -> Bytes -> [IO r] (Result StreamError Nat, HexDumper r)
+hex-dump-write: forall r. HexDumper r -> Bytes -> [IO r] (Result StreamError Nat, HexDumper r)
 hex-dump-write dumper input = case dumper of
   DumpFailed error sink -> (Err error, dumper)
   DumpFinished sink -> (Err (StreamClosed "hex-dump"), dumper)
@@ -184,7 +184,7 @@ count-word n =
 
 -- | Flush the final partial row and retain a finished handle. This operation is idempotent.
 -- It does not flush or close the underlying sink; inspect that sink separately when needed.
-hex-dump-finish: forall r. (io: Io r) => HexDumper r -> [IO r] (Result StreamError Unit, HexDumper r)
+hex-dump-finish: forall r. HexDumper r -> [IO r] (Result StreamError Unit, HexDumper r)
 hex-dump-finish dumper = case dumper of
   DumpFailed error sink -> (Err error, dumper)
   DumpFinished sink -> (Ok (), dumper)

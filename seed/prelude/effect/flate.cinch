@@ -146,7 +146,7 @@ flate-writer-reset writer new-sink = case writer of
 
 -- | Buffer input bytes and emit complete non-final DEFLATE blocks whenever the
 -- pending buffer reaches 32 KiB. Reports accepted input bytes on success.
-flate-write: forall r. (io: Io r) => FlateWriter r -> Bytes -> [IO r] (Result StreamError Nat, FlateWriter r)
+flate-write: forall r. FlateWriter r -> Bytes -> [IO r] (Result StreamError Nat, FlateWriter r)
 flate-write writer input =
   if bytes-len input == 0 then (Ok 0, writer)
   else case writer of
@@ -157,7 +157,7 @@ flate-write writer input =
       drain-full-blocks level init-dict window combined bitbuf nbits sink (bytes-len input)
 
 -- | Emit full 32 KiB non-final blocks while pending input meets the block threshold.
-drain-full-blocks: forall r. (io: Io r) => FlateCompression -> Bytes -> Bytes -> Bytes -> U64 -> Nat -> ByteWriter r -> Nat -> [IO r] (Result StreamError Nat, FlateWriter r)
+drain-full-blocks: forall r. FlateCompression -> Bytes -> Bytes -> Bytes -> U64 -> Nat -> ByteWriter r -> Nat -> [IO r] (Result StreamError Nat, FlateWriter r)
 drain-full-blocks level init-dict window pending bitbuf nbits sink accepted =
   if bytes-len pending < flate-window-size then
     (Ok accepted, ActiveWriter level init-dict window pending bitbuf nbits sink)
@@ -175,7 +175,7 @@ drain-full-blocks level init-dict window pending bitbuf nbits sink accepted =
 
 -- | Compress all pending buffered input as a non-final block and emit an RFC 1951
 -- byte-aligned sync flush so a reader can immediately decode everything written so far.
-flate-flush: forall r. (io: Io r) => FlateWriter r -> [IO r] (Result StreamError Unit, FlateWriter r)
+flate-flush: forall r. FlateWriter r -> [IO r] (Result StreamError Unit, FlateWriter r)
 flate-flush writer = case writer of
   FinishedWriter _ _ _ -> (Err (StreamClosed "flate"), writer)
   FailedWriter _ _ err _ -> (Err err, writer)
@@ -199,7 +199,7 @@ flate-flush writer = case writer of
 -- | Compress any remaining buffered input as the final DEFLATE block (BFINAL=1),
 -- pad to a byte boundary, write it to the sink, and transition to finished state.
 -- Calling flate-finish on an already finished writer succeeds without writing.
-flate-finish: forall r. (io: Io r) => FlateWriter r -> [IO r] (Result StreamError Unit, FlateWriter r)
+flate-finish: forall r. FlateWriter r -> [IO r] (Result StreamError Unit, FlateWriter r)
 flate-finish writer = case writer of
   FinishedWriter _ _ _ -> (Ok (), writer)
   FailedWriter _ _ err _ -> (Err err, writer)
@@ -218,36 +218,36 @@ flate-finish writer = case writer of
 -- ---------------------------------------------------------------------
 
 -- | Retain a sticky terminal failure across all subsequent positive reads.
-failed-flate-reader: forall r. (io: Io r) => StreamError -> ByteReader r
+failed-flate-reader: forall r. StreamError -> ByteReader r
 failed-flate-reader err = stream-reader (\n -> (Err err, failed-flate-reader err))
 
 -- | An exhausted reader returning EOF on all subsequent reads.
-eof-flate-reader: forall r. (io: Io r) => ByteReader r
+eof-flate-reader: forall r. ByteReader r
 eof-flate-reader = stream-reader (\n -> (Ok (bytes-new 0), eof-flate-reader))
 
 -- | Decompress a raw DEFLATE byte stream incrementally without a preset dictionary.
-flate-reader: forall r. (io: Io r) => ByteReader r -> ByteReader r
+flate-reader: forall r. ByteReader r -> ByteReader r
 flate-reader source = flate-reader-limit flate-default-limit (bytes-new 0) source
 
 -- | Decompress a raw DEFLATE byte stream incrementally using a preset dictionary.
-flate-reader-dict: forall r. (io: Io r) => Bytes -> ByteReader r -> ByteReader r
+flate-reader-dict: forall r. Bytes -> ByteReader r -> ByteReader r
 flate-reader-dict dict source = flate-reader-limit flate-default-limit dict source
 
 -- | Decompress a raw DEFLATE byte stream incrementally with an explicit output
 -- byte bound and preset dictionary (up to its last 32 KiB).
-flate-reader-limit: forall r. (io: Io r) => Nat -> Bytes -> ByteReader r -> ByteReader r
+flate-reader-limit: forall r. Nat -> Bytes -> ByteReader r -> ByteReader r
 flate-reader-limit limit dict source =
   decoding-flate-reader source (bytes-new 0) 0 False (tail-window dict) (bytes-new 0) 0 limit False 0
 
 -- | Internal incremental reader continuation holding buffered compressed input,
 -- current bit cursor, EOF status, 32 KiB sliding window, decoded surplus, and limit.
-decoding-flate-reader: forall r. (io: Io r) => ByteReader r -> Bytes -> Nat -> Bool -> Bytes -> Bytes -> Nat -> Nat -> Bool -> Nat -> ByteReader r
+decoding-flate-reader: forall r. ByteReader r -> Bytes -> Nat -> Bool -> Bytes -> Bytes -> Nat -> Nat -> Bool -> Nat -> ByteReader r
 decoding-flate-reader source in-buf in-bit in-eof window pending ppos rem-limit done in-base =
   stream-reader (\n -> read-flate-step source in-buf in-bit in-eof window pending ppos rem-limit done in-base (u64-to-nat-exact n))
 
 -- | Serve pending decoded bytes first; otherwise decode the next DEFLATE block,
 -- pulling more input from the source only when the buffered block is incomplete.
-read-flate-step: forall r. (io: Io r) => ByteReader r -> Bytes -> Nat -> Bool -> Bytes -> Bytes -> Nat -> Nat -> Bool -> Nat -> Nat -> [IO r] (Result StreamError Bytes, ByteReader r)
+read-flate-step: forall r. ByteReader r -> Bytes -> Nat -> Bool -> Bytes -> Bytes -> Nat -> Nat -> Bool -> Nat -> Nat -> [IO r] (Result StreamError Bytes, ByteReader r)
 read-flate-step source in-buf in-bit in-eof window pending ppos rem-limit done in-base n =
   if n == 0 then
     (Ok (bytes-new 0), decoding-flate-reader source in-buf in-bit in-eof window pending ppos rem-limit done in-base)
@@ -294,7 +294,7 @@ read-flate-step source in-buf in-bit in-eof window pending ppos rem-limit done i
       (Err err, failed-flate-reader err)
 
 -- | Pull up to 16 KiB from the underlying source and resume block decoding.
-pull-more-input: forall r. (io: Io r) => ByteReader r -> Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> [IO r] (Result StreamError Bytes, ByteReader r)
+pull-more-input: forall r. ByteReader r -> Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> [IO r] (Result StreamError Bytes, ByteReader r)
 pull-more-input source in-buf in-bit window rem-limit in-base n =
   case stream-read source 16384 of
     (Err se, _) -> (Err se, failed-flate-reader se)

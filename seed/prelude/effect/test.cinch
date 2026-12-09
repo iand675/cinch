@@ -17,11 +17,11 @@
 -- system's vocabulary, and the runner is here rather than in a
 -- `Data.*` home because its one effectful operation IS the report.
 -- REPORTING is `Effect.Io`'s capability: each case's line goes to the
--- runtime's output sink through the `Io r` capability's `ioWrite`
+-- runtime's output sink through `[IO r]`'s `ioWrite`
 -- (the runtime's own operation, D81; capabilities are lexical and
 -- never ambient, D21), so the suite's row is exactly the reporting
 -- row `{IO r}` and the caller must hold the capability (`with (io =
--- newIO ()) in`). The choice is stated against the alternative this
+-- a scoped test runtime). The choice is stated against the alternative this
 -- repo has: `Effect.Log`'s `log` carries structured `Json` records
 -- for the P32 observability story and lives outside the embedded
 -- prelude family, while a runner's output is plain text lines, one
@@ -53,8 +53,8 @@
 --     (division by zero, a byte write out of range) takes the
 --     runtime's fault path, so there is no Minitest `errors` count;
 --     catching the fault would need a handler over it, and no effect
---     label here carries a catchable failure (the `Diverge` label is
---     productivity, not an exception).
+--     label here carries a catchable failure (divergence is a totality
+--     property, not an exception).
 --   no abort. A body's checks are a strict `List`, so the body
 --     evaluates all of them before the runner sees the first `Fail`;
 --     the runner OBSERVES the prefix (law 3) and cannot stop the
@@ -225,14 +225,14 @@ report-ok r = all-ok (report-outcomes r)
 -- Running a suite.
 -- ------------------------------------------------------------------
 
--- Run every case, reporting each one through the `Io r` capability
+-- Run every case, reporting each one through `[IO r]`
 -- as it finishes (one line: `<name>` prefixed by its verdict), and
 -- return the report. The progress lines are what a caller watches
 -- while the suite runs; `render-report` is the summary after it.
-run-suite: forall r. (io: Io r) => List TestCase -> [IO r] Report
+run-suite: forall r. List TestCase -> [IO r] Report
 run-suite cases = Report (reverse (run-cases cases Nil))
 
-run-cases: forall r. (io: Io r) => List TestCase -> List CaseOutcome -> [IO r] List CaseOutcome
+run-cases: forall r. List TestCase -> List CaseOutcome -> [IO r] List CaseOutcome
 run-cases cases acc = case cases of
   Nil -> acc
   Cons c rest -> case run-case c of

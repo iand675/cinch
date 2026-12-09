@@ -1607,7 +1607,7 @@ fn scan_source_tokens_opts(
     tokens: &[lexer::Token],
     default_root: &str,
     allow_multi_wrapper: bool,
-    _profile: &crate::core::TargetProfile,
+    profile: &crate::core::TargetProfile,
 ) -> ScannedFile {
     struct ScannedBlock {
         local_path: String,
@@ -1675,6 +1675,13 @@ fn scan_source_tokens_opts(
     let mut root_imports: Vec<(String, bool)> = Vec::new();
     let mut module_blocks: Vec<ScannedBlock> = Vec::new();
     let mut block_stack: Vec<(usize, usize)> = Vec::new();
+    // The `#[when(...)]` conditions of the attributes immediately
+    // preceding the declaration at the cursor. A false one means the
+    // declaration is not part of this target's module, so an import it
+    // wraps loads no module and contributes no dependency (modules
+    // specification section 11; surface syntax v2 section 14 spells the
+    // condition as an attribute).
+    let mut pending_when: Option<bool> = None;
     let mut i = 0usize;
 
     while i < tokens.len() {
@@ -1775,7 +1782,12 @@ fn scan_source_tokens_opts(
                 if brace_depth == 1 && block_stack.is_empty() {
                     has_top_level_non_module = true;
                 }
+                let condition = pending_when.take().unwrap_or(true);
                 i += 1;
+                if !condition {
+                    let _ = path_at(&mut i);
+                    continue;
+                }
                 let Some(name) = path_at(&mut i) else {
                     continue;
                 };
@@ -1792,6 +1804,14 @@ fn scan_source_tokens_opts(
                 if in_export.is_some_and(|d| brace_depth == d) {
                     in_export = None;
                 }
+                i += 1;
+            }
+            lexer::Tok::Attr { name, args } if name == "when" => {
+                let holds = args
+                    .as_deref()
+                    .map(|text| crate::core::when_clause_holds(text, profile).unwrap_or(true))
+                    .unwrap_or(false);
+                pending_when = Some(pending_when.unwrap_or(true) && holds);
                 i += 1;
             }
             lexer::Tok::Attr { .. }

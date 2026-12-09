@@ -38,7 +38,7 @@
 -- No fairness and no bound on attempts. A long transaction can be
 -- overtaken indefinitely by short ones that write what it reads, and a
 -- `retry` whose variables nobody writes waits forever, which is why
--- `atomically` carries `Diverge`. A transaction may run many times, so
+-- `atomically` is marked `#[diverges]`. A transaction may run many times, so
 -- what it allocates on an abandoned attempt is released and nothing an
 -- attempt does is visible unless it commits.
 --
@@ -696,7 +696,7 @@ await-change seen cancellable =
       else (case rt-wait-cancel 0 of
               _ -> False)
 
-attempt: forall a. STM a -> I64 -> [STM, Diverge] a
+attempt: forall a. STM a -> I64 -> [STM] a
 attempt m tries =
   case run-stm m (MkTx (clock-now ()) Nil Nil 0) of
     Done x tx ->
@@ -712,10 +712,10 @@ attempt m tries =
 -- Run a transaction: its reads and writes take effect together, at one
 -- instant, or the transaction runs again. Returns when an attempt
 -- commits, which `retry` and contention can postpone without bound.
-atomically: forall a. STM a -> [STM, Diverge] a
+atomically: forall a. STM a -> [STM] a
 atomically m = attempt m 0
 
-attempt-or-cancel: forall r a. (io: Io r) => STM a -> I64 -> [STM, Cancel r, Diverge] Option a
+attempt-or-cancel: forall r a. STM a -> I64 -> [STM, Cancel r] Option a
 attempt-or-cancel m tries =
   case run-stm m (MkTx (clock-now ()) Nil Nil 0) of
     Done x tx ->
@@ -734,7 +734,7 @@ attempt-or-cancel m tries =
 -- transaction was waiting in `retry`, with nothing committed. A
 -- request does not interrupt an attempt that is running, and a
 -- transaction that never waits never observes it.
-atomically-or-cancel: forall r a. (io: Io r) => STM a -> [STM, Cancel r, Diverge] Option a
+atomically-or-cancel: forall r a. STM a -> [STM, Cancel r] Option a
 atomically-or-cancel m = attempt-or-cancel m 0
 
 -- ---------------------------------------------------------------------

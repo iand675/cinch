@@ -80,11 +80,11 @@ buffered-writer-sized: forall r. I64 -> BufferSink r -> BufferedWriter r
 buffered-writer-sized requested sink = if gt-i64 requested 0 then BufferedOutput (wrapping-i64-to-u64 requested) Nil 0 sink None else buffered-writer sink
 
 -- | Buffer a stream sink while preserving its original failure and short-count event semantics.
-buffered-writer-from-stream: forall r. (io: Io r) => ByteWriter r -> BufferedWriter r
+buffered-writer-from-stream: forall r. ByteWriter r -> BufferedWriter r
 buffered-writer-from-stream sink = buffered-writer (buffer-sink-from-stream sink)
 
 -- | Select explicit output capacity while adapting an existing stream sink.
-buffered-writer-from-stream-sized: forall r. (io: Io r) => I64 -> ByteWriter r -> BufferedWriter r
+buffered-writer-from-stream-sized: forall r. I64 -> ByteWriter r -> BufferedWriter r
 buffered-writer-from-stream-sized requested sink = buffered-writer-sized requested (buffer-sink-from-stream sink)
 
 -- | Observe the fixed output buffer capacity without invoking a sink.
@@ -123,7 +123,7 @@ fail-writer writer failure = case writer of BufferedOutput capacity pieces used 
 
 -- | Offer all pending bytes once, converting unexplained short writes into sticky BufferShortWrite failures.
 -- A partial failure retains exactly the unaccepted suffix in fresh private storage.
-buffered-flush: forall r. (io: Io r) => BufferedWriter r -> [IO r] (Option BufferError, BufferedWriter r)
+buffered-flush: forall r. BufferedWriter r -> [IO r] (Option BufferError, BufferedWriter r)
 buffered-flush writer = case writer of
   BufferedOutput capacity pieces used sink error -> case error of
     Some failure -> (error, writer)
@@ -155,7 +155,7 @@ write-failure: forall r. BufferedWriter r -> U64 -> BufferError -> (WriteEvent, 
 write-failure writer count failure = (WriteEvent (u64-to-i64-clamped count) (Some failure), fail-writer writer failure)
 
 -- | Process a caller span with direct large writes only for the raw-byte path.
-write-from: forall r. (io: Io r) => BufferedWriter r -> Bytes -> U64 -> U64 -> Bool -> [IO r] (WriteEvent, BufferedWriter r)
+write-from: forall r. BufferedWriter r -> Bytes -> U64 -> U64 -> Bool -> [IO r] (WriteEvent, BufferedWriter r)
 write-from writer input at done direct = case writer of
   BufferedOutput capacity pieces used sink error -> case error of
     Some failure -> (WriteEvent (u64-to-i64-clamped done) error, writer)
@@ -191,19 +191,19 @@ write-from writer input at done direct = case writer of
       else write-failure writer done (BufferCustomError "invalid caller write interval")
 
 -- | Write arbitrary bytes, directly forwarding a large input when the buffer is empty and retaining smaller suffixes.
-buffered-write: forall r. (io: Io r) => BufferedWriter r -> Bytes -> [IO r] (WriteEvent, BufferedWriter r)
+buffered-write: forall r. BufferedWriter r -> Bytes -> [IO r] (WriteEvent, BufferedWriter r)
 buffered-write writer input = write-from writer input 0 0 True
 
 -- | Write arbitrary text bytes through fixed-buffer string semantics without requiring UTF-8 validity.
-buffered-write-text-bytes: forall r. (io: Io r) => BufferedWriter r -> Bytes -> [IO r] (WriteEvent, BufferedWriter r)
+buffered-write-text-bytes: forall r. BufferedWriter r -> Bytes -> [IO r] (WriteEvent, BufferedWriter r)
 buffered-write-text-bytes writer input = write-from writer input 0 0 False
 
 -- | Write a valid immutable string and report accepted encoded bytes, preserving sticky write failure semantics.
-buffered-write-text: forall r. (io: Io r) => BufferedWriter r -> String -> [IO r] (WriteEvent, BufferedWriter r)
+buffered-write-text: forall r. BufferedWriter r -> String -> [IO r] (WriteEvent, BufferedWriter r)
 buffered-write-text writer input = buffered-write-text-bytes writer (string-to-bytes input)
 
 -- | Buffer one byte, flushing a full buffer first; a preceding sticky error accepts no byte.
-buffered-write-byte: forall r. (io: Io r) => BufferedWriter r -> U8 -> [IO r] (Option BufferError, BufferedWriter r)
+buffered-write-byte: forall r. BufferedWriter r -> U8 -> [IO r] (Option BufferError, BufferedWriter r)
 buffered-write-byte writer value = case writer of
   BufferedOutput capacity pieces used sink error -> case error of
     Some failure -> (error, writer)
@@ -216,7 +216,7 @@ buffered-write-byte writer value = case writer of
         (None, retain writer payload)
 
 -- | Write one non-ASCII scalar after reserving four bytes or falling back to the small-buffer text path.
-write-nonascii: forall r. (io: Io r) => BufferedWriter r -> I32 -> [IO r] (WriteEvent, BufferedWriter r)
+write-nonascii: forall r. BufferedWriter r -> I32 -> [IO r] (WriteEvent, BufferedWriter r)
 write-nonascii writer value = case writer of
   BufferedOutput capacity pieces used sink error -> case error of
     Some failure -> (WriteEvent 0 error, writer)
@@ -229,7 +229,7 @@ write-nonascii writer value = case writer of
       else let payload = Utf8/utf8-encode-rune value in (WriteEvent (bytes-len-i64 payload) None, retain writer payload)
 
 -- | Write a numeric Unicode scalar; invalid, negative and surrogate values encode one replacement scalar.
-buffered-write-rune: forall r. (io: Io r) => BufferedWriter r -> I32 -> [IO r] (WriteEvent, BufferedWriter r)
+buffered-write-rune: forall r. BufferedWriter r -> I32 -> [IO r] (WriteEvent, BufferedWriter r)
 buffered-write-rune writer value = if ge-i32 value 0 && lt-i32 value 128 then
   let byte = wrapping-i32-to-u8 value in
   case buffered-write-byte writer byte of
@@ -238,7 +238,7 @@ buffered-write-rune writer value = if ge-i32 value 0 && lt-i32 value 128 then
   else write-nonascii writer value
 
 -- | Write a scalar character using its exact shortest UTF-8 encoding.
-buffered-write-char: forall r. (io: Io r) => BufferedWriter r -> Char -> [IO r] (WriteEvent, BufferedWriter r)
+buffered-write-char: forall r. BufferedWriter r -> Char -> [IO r] (WriteEvent, BufferedWriter r)
 buffered-write-char writer value = let code = char-to-u32 value in let scalar = wrapping-u32-to-i32 code in buffered-write-rune writer scalar
 
 -- | Obtain a fresh empty bounded reservation advertising the writer's currently unused capacity.
@@ -267,11 +267,11 @@ buffer-space-bytes: BufferSpace -> Bytes
 buffer-space-bytes space = case space of Space capacity pieces used -> bytes-concat (reverse pieces)
 
 -- | Commit a reservation through the ordinary checked writer, even if another write advanced the original writer meanwhile.
-buffered-write-space: forall r. (io: Io r) => BufferedWriter r -> BufferSpace -> [IO r] (WriteEvent, BufferedWriter r)
+buffered-write-space: forall r. BufferedWriter r -> BufferSpace -> [IO r] (WriteEvent, BufferedWriter r)
 buffered-write-space writer space = buffered-write writer (buffer-space-bytes space)
 
 -- | Forward a buffered writer as a raw sink with both direct-read and arbitrary-byte text-write capabilities.
-buffered-writer-as-sink: forall r. (io: Io r) => BufferedWriter r -> BufferSink r
+buffered-writer-as-sink: forall r. BufferedWriter r -> BufferSink r
 buffered-writer-as-sink writer = let plain = buffer-sink (\input -> case buffered-write writer input of
   (event, next) -> (event, buffered-writer-as-sink next)) in
   let transfer = buffer-sink-with-transfer plain (\read -> writer-transfer writer read) in
@@ -279,27 +279,27 @@ buffered-writer-as-sink writer = let plain = buffer-sink (\input -> case buffere
   buffer-sink-with-flush text (\unit -> writer-flush-step writer)
 
 -- | Preserve fixed-buffer text semantics and both optional capabilities when an outer writer delegates a text operation.
-writer-text-step: forall r. (io: Io r) => BufferedWriter r -> Bytes -> [IO r] (WriteEvent, BufferSink r)
+writer-text-step: forall r. BufferedWriter r -> Bytes -> [IO r] (WriteEvent, BufferSink r)
 writer-text-step writer input = case buffered-write-text-bytes writer input of
   (event, next) -> (event, buffered-writer-as-sink next)
 
 -- | Wrap an effectful read operation supplied by a transfer without hiding its continuation cell.
-callback-source: forall r. (io: Io r) => (U64 -> [IO r] ReadEvent) -> BufferSource r
+callback-source: forall r. (U64 -> [IO r] ReadEvent) -> BufferSource r
 callback-source read = buffer-source (\wanted -> let event = read wanted in (event, callback-source read))
 
 -- | Preserve the advanced writer across a delegated transfer whose read callback may remain retained.
-writer-transfer: forall r. (io: Io r) => BufferedWriter r -> (U64 -> [IO r] ReadEvent) -> [IO r] (TransferEvent, BufferSink r)
+writer-transfer: forall r. BufferedWriter r -> (U64 -> [IO r] ReadEvent) -> [IO r] (TransferEvent, BufferSink r)
 writer-transfer writer read = case buffered-read-from writer (callback-source read) of
   (event, next, source) -> (event, buffered-writer-as-sink next)
 
 -- | Reuse a sufficiently large writer; otherwise add an independent outer buffer around its advancing sink.
-buffered-writer-rebuffer: forall r. (io: Io r) => I64 -> BufferedWriter r -> BufferedWriter r
+buffered-writer-rebuffer: forall r. I64 -> BufferedWriter r -> BufferedWriter r
 buffered-writer-rebuffer requested writer =
   if le-i64 requested 0 || le-u64 (wrapping-i64-to-u64 requested) (buffered-writer-size writer) then writer
   else buffered-writer-sized requested (buffered-writer-as-sink writer)
 
 -- | Retry at most 100 empty source reads while preserving every authoritative continuation and validating all signed counts.
-read-source: forall r. (io: Io r) => BufferSource r -> U64 -> U64 -> [IO r] (ReadEvent, BufferSource r)
+read-source: forall r. BufferSource r -> U64 -> U64 -> [IO r] (ReadEvent, BufferSource r)
 read-source source wanted attempts = case buffer-source-read source wanted of
   (event, next) -> case buffer-read-accepted wanted event of
     Err failure -> (ReadEvent 0 (bytes-new 0) (Some failure), next)
@@ -311,7 +311,7 @@ read-source source wanted attempts = case buffer-source-read source wanted of
             else (ReadEvent 0 (bytes-new 0) (Some BufferNoProgress), next)
 
 -- | Read one source event into private chunks and preserve partial progress independently of source failure.
-read-from-step: forall r. (io: Io r) => BufferedWriter r -> BufferSource r -> I64 -> [IO r] (TransferEvent, BufferedWriter r, BufferSource r)
+read-from-step: forall r. BufferedWriter r -> BufferSource r -> I64 -> [IO r] (TransferEvent, BufferedWriter r, BufferSource r)
 read-from-step writer source total = let available = buffered-writer-available writer in
   case read-source source available 0 of
     (event, next-source) -> case event of
@@ -329,7 +329,7 @@ read-from-step writer source total = let available = buffered-writer-available w
           None -> (TransferEvent total (Some (BufferInvalidReadCount available actual (bytes-len-u64 payload))), writer, next-source)
 
 -- | Delegate to an underlying direct-read sink only with an empty buffer; otherwise fill and flush in order.
-read-from-loop: forall r. (io: Io r) => BufferedWriter r -> BufferSource r -> I64 -> [IO r] (TransferEvent, BufferedWriter r, BufferSource r)
+read-from-loop: forall r. BufferedWriter r -> BufferSource r -> I64 -> [IO r] (TransferEvent, BufferedWriter r, BufferSource r)
 read-from-loop writer source total = if eq-u64 (buffered-writer-available writer) 0 then
   case buffered-flush writer of
     (Some failure, next) -> (TransferEvent total (Some failure), next, source)
@@ -346,14 +346,14 @@ read-from-loop writer source total = if eq-u64 (buffered-writer-available writer
 -- | Buffer a complete source, dispatching an underlying sink's optional direct-read capability only after pending output is flushed.
 -- End-of-input succeeds and flushes an exactly full final buffer; a partially full
 -- final buffer remains pending. Source failures retain their accepted prefix without becoming sticky sink failures.
-buffered-read-from: forall r. (io: Io r) => BufferedWriter r -> BufferSource r -> [IO r] (TransferEvent, BufferedWriter r, BufferSource r)
+buffered-read-from: forall r. BufferedWriter r -> BufferSource r -> [IO r] (TransferEvent, BufferedWriter r, BufferSource r)
 buffered-read-from writer source = case writer of
   BufferedOutput capacity pieces used sink error -> case error of
     Some failure -> (TransferEvent 0 error, writer, source)
     None -> read-from-loop writer source 0
 
 -- | Select the advertised large-write operation without confusing raw bytes with a valid-text conversion.
-offer-direct: forall r. (io: Io r) => BufferSink r -> Bytes -> Bool -> [IO r] (WriteEvent, BufferSink r)
+offer-direct: forall r. BufferSink r -> Bytes -> Bool -> [IO r] (WriteEvent, BufferSink r)
 offer-direct sink payload raw = if raw then buffer-sink-write sink payload
   else case buffer-sink-write-text sink payload of
     (Some event, next) -> (event, next)
@@ -373,7 +373,7 @@ buffered-writer-sink writer = case writer of BufferedOutput capacity pieces used
 -- | Flush this buffer and then any optional underlying flush capability, retaining advanced handles and failures at every layer.
 -- Ordinary buffered-flush remains a single-layer operation. This explicit
 -- operation drains nested buffered-writer adapters all the way to their transport.
-buffered-flush-through: forall r. (io: Io r) => BufferedWriter r -> [IO r] (Option BufferError, BufferedWriter r)
+buffered-flush-through: forall r. BufferedWriter r -> [IO r] (Option BufferError, BufferedWriter r)
 buffered-flush-through writer = case buffered-flush writer of
   (Some failure, next) -> (Some failure, next)
   (None, next) -> case next of
@@ -383,11 +383,11 @@ buffered-flush-through writer = case buffered-flush writer of
       (Some (Some failure), advanced) -> (Some failure, BufferedOutput capacity pieces used advanced (Some failure))
 
 -- | Finish buffered output through owned sink layers and return their advanced transport capability without private buffer exposure.
-buffered-writer-finish: forall r. (io: Io r) => BufferedWriter r -> [IO r] (Option BufferError, BufferSink r)
+buffered-writer-finish: forall r. BufferedWriter r -> [IO r] (Option BufferError, BufferSink r)
 buffered-writer-finish writer = case buffered-flush-through writer of
   (status, next) -> (status, buffered-writer-sink next)
 
 -- | Advertise deep flushing on a raw sink adapter while preserving ordinary single-layer flush as its separate writer operation.
-writer-flush-step: forall r. (io: Io r) => BufferedWriter r -> [IO r] (Option BufferError, BufferSink r)
+writer-flush-step: forall r. BufferedWriter r -> [IO r] (Option BufferError, BufferSink r)
 writer-flush-step writer = case buffered-flush-through writer of
   (status, next) -> (status, buffered-writer-as-sink next)

@@ -466,7 +466,7 @@ linux-reactor-from-raw-rings fd sq-ptr sq-h-off sq-t-off sq-cnt sq-arr-off sqes 
   LinuxReactor fd sq-ptr sq-h-off sq-t-off sq-m sq-cnt sq-arr-off sqes cq-ptr cq-h-off cq-t-off cq-m cq-cnt cqes-o 0 0 0 st-ptr
 
 -- Internal helper: attempt `io_uring_setup` with progressive flag fallback on `-EINVAL`.
-try-io-uring-setup: forall r. (io: Io r) => U32 -> I64 -> [IO r, MVar] I64
+try-io-uring-setup: forall r. U32 -> I64 -> [IO r, MVar] I64
 try-io-uring-setup entries params-addr =
   let _z0 = zero-u64-words params-addr 15 in
   let preferred = wrapping-i64-to-u32 (bit-or-i64 (bit-or-i64 ioring-setup-single-issuer ioring-setup-defer-taskrun) ioring-setup-coop-taskrun) in
@@ -500,8 +500,7 @@ linux-reactor-new entries =
     else
       let state-ptr = wrapping-u64-to-i64 state-u64 in
       let params-addr = wrapping-add-i64 state-ptr st-off-scratch in
-      with (io = newIO ()) in
-        let fd-rc = try-io-uring-setup entries params-addr in
+      let fd-rc = try-io-uring-setup entries params-addr in
         if io-is-err fd-rc then
           let _ = engine-dma-free state-u64 state-slab-bytes in
           Err (linux-errno-to-io-error fd-rc)
@@ -569,8 +568,7 @@ linux-reactor-destroy rx =
     else
       let single-mmap = ne-u32 (raw-load-u32 (wrapping-add-i64 rx.state-ptr st-off-single-mmap)) 0 in
       let _m = raw-store-u32 (wrapping-add-i64 rx.state-ptr st-off-destroyed) 1 in
-      let _u = (with (io = newIO ()) in
-        let _u1 = if ne-i64 rx.sqes-ptr 0 && gt-u64 rx.sqes-size 0 then sys-munmap rx.sqes-ptr (wrapping-u64-to-i64 rx.sqes-size) else 0 in
+      let _u = (let _u1 = if ne-i64 rx.sqes-ptr 0 && gt-u64 rx.sqes-size 0 then sys-munmap rx.sqes-ptr (wrapping-u64-to-i64 rx.sqes-size) else 0 in
         let _u2 = if not single-mmap && ne-i64 rx.cq-ring-ptr 0 && gt-u64 rx.cq-ring-size 0 then sys-munmap rx.cq-ring-ptr (wrapping-u64-to-i64 rx.cq-ring-size) else 0 in
         let _u3 = if ne-i64 rx.sq-ring-ptr 0 && gt-u64 rx.sq-ring-size 0 then sys-munmap rx.sq-ring-ptr (wrapping-u64-to-i64 rx.sq-ring-size) else 0 in
         let _c = if ge-i32 rx.ring-fd 0 then sys-close (i32-to-i64 rx.ring-fd) else 0 in
@@ -588,8 +586,7 @@ linux-reactor-register-files: forall r. LinuxReactor -> I64 -> U32 -> [IO r] IoE
 linux-reactor-register-files rx fds-ptr nr-fds =
   if lt-i32 rx.ring-fd 0 || eq-i64 fds-ptr 0 || eq-u32 nr-fds 0 then IoOther
   else
-    with (io = newIO ()) in
-      let rc = sys-io-uring-register (i32-to-i64 rx.ring-fd) ioring-register-files fds-ptr (u32-to-i64 nr-fds) in
+    let rc = sys-io-uring-register (i32-to-i64 rx.ring-fd) ioring-register-files fds-ptr (u32-to-i64 nr-fds) in
       linux-errno-to-io-error rc
 
 -- | Allocate a page-aligned `io_uring_buf_ring` of `ring-entries` 16-byte
@@ -624,7 +621,7 @@ linux-reactor-register-pbuf-ring rx pool bgid ring-entries =
       let _r3 = raw-store-u64 (wrapping-add-i64 reg-addr 16) 0 in
       let _r4 = raw-store-u64 (wrapping-add-i64 reg-addr 24) 0 in
       let _r5 = raw-store-u64 (wrapping-add-i64 reg-addr 32) 0 in
-      let rc = (with (io = newIO ()) in sys-io-uring-register (i32-to-i64 rx.ring-fd) ioring-register-pbuf-ring reg-addr 1) in
+      let rc = (sys-io-uring-register (i32-to-i64 rx.ring-fd) ioring-register-pbuf-ring reg-addr 1) in
       if io-is-err rc then
         let _free = engine-dma-free ring-u64 ring-bytes in
         Err (linux-errno-to-io-error rc)
@@ -643,7 +640,7 @@ linux-reactor-unregister-pbuf-ring rx ring-addr bgid ring-entries =
     let _r3 = raw-store-u64 (wrapping-add-i64 reg-addr 16) 0 in
     let _r4 = raw-store-u64 (wrapping-add-i64 reg-addr 24) 0 in
     let _r5 = raw-store-u64 (wrapping-add-i64 reg-addr 32) 0 in
-    let rc = (with (io = newIO ()) in sys-io-uring-register (i32-to-i64 rx.ring-fd) ioring-unregister-pbuf-ring reg-addr 1) in
+    let rc = (sys-io-uring-register (i32-to-i64 rx.ring-fd) ioring-unregister-pbuf-ring reg-addr 1) in
     let ring-bytes0 = wrapping-shl-u64 (u32-to-u64 ring-entries) 4 in
     let ring-bytes = if lt-u64 ring-bytes0 4096 then 4096 else ring-bytes0 in
     let _fr = if ne-i64 ring-addr 0 then engine-dma-free (wrapping-i64-to-u64 ring-addr) ring-bytes else IoOk in
@@ -863,8 +860,7 @@ linux-reactor-tick rx min-complete out-cqes-addr max-cqes =
     let need-enter = gt-u32 pending 0 || gt-u32 min-complete 0 in
     let enter-rc = (if need-enter then
       let flags = if gt-u32 min-complete 0 then ioring-enter-getevents else 0 in
-      with (io = newIO ()) in
-        sys-io-uring-enter (i32-to-i64 rx.ring-fd) (u32-to-i64 pending) (u32-to-i64 min-complete) flags 0 0
+      sys-io-uring-enter (i32-to-i64 rx.ring-fd) (u32-to-i64 pending) (u32-to-i64 min-complete) flags 0 0
     else 0) in
     if io-is-err enter-rc && not (io-is-interrupted enter-rc) then
       wrapping-i64-to-i32 enter-rc
@@ -888,8 +884,7 @@ linux-tcp-listen-reuseport port backlog =
     let sa-addr = wrapping-add-i64 scratch 16 in
     let _o = raw-store-u32 one-addr 1 in
     let _sa = linux-write-sockaddr-in-any sa-addr port in
-    let res = (with (io = newIO ()) in
-      let stype = bit-or-i64 (bit-or-i64 sock-stream sock-nonblock) sock-cloexec in
+    let res = (let stype = bit-or-i64 (bit-or-i64 sock-stream sock-nonblock) sock-cloexec in
       let fd = sys-socket af-inet stype 0 in
       if io-is-err fd then Err (linux-errno-to-io-error fd)
       else
@@ -918,8 +913,7 @@ linux-udp-bind-reuseport-gro port =
     let sa-addr = wrapping-add-i64 scratch 16 in
     let _o = raw-store-u32 one-addr 1 in
     let _sa = linux-write-sockaddr-in-any sa-addr port in
-    let res = (with (io = newIO ()) in
-      let stype = bit-or-i64 (bit-or-i64 sock-dgram sock-nonblock) sock-cloexec in
+    let res = (let stype = bit-or-i64 (bit-or-i64 sock-dgram sock-nonblock) sock-cloexec in
       let fd = sys-socket af-inet stype 0 in
       if io-is-err fd then Err (linux-errno-to-io-error fd)
       else
@@ -983,7 +977,7 @@ linux-attach-quic-cid-ebpf sock-fd num-cores =
       -- 16-byte Linux `struct sock_fprog { u16 len; u8 pad[6]; struct sock_filter *filter; }`
       let _p0 = raw-store-u64 scratch (u32-to-u64 insns) in
       let _p1 = raw-store-u64 (wrapping-add-i64 scratch 8) (wrapping-i64-to-u64 prog-addr) in
-      let rc = (with (io = newIO ()) in sys-setsockopt (i32-to-i64 sock-fd.fd-raw) sol-socket so-attach-reuseport-cbpf scratch 16) in
+      let rc = (sys-setsockopt (i32-to-i64 sock-fd.fd-raw) sol-socket so-attach-reuseport-cbpf scratch 16) in
       let _fr = engine-dma-free scratch-u64 4096 in
       linux-errno-to-io-error rc
 
@@ -998,6 +992,6 @@ linux-attach-reuseport-ebpf-fd sock-fd bpf-prog-fd =
     else
       let scratch = wrapping-u64-to-i64 scratch-u64 in
       let _v = raw-store-u32 scratch (wrapping-i32-to-u32 bpf-prog-fd.fd-raw) in
-      let rc = (with (io = newIO ()) in sys-setsockopt (i32-to-i64 sock-fd.fd-raw) sol-socket so-attach-reuseport-ebpf scratch 4) in
+      let rc = (sys-setsockopt (i32-to-i64 sock-fd.fd-raw) sol-socket so-attach-reuseport-ebpf scratch 4) in
       let _fr = engine-dma-free scratch-u64 4096 in
       linux-errno-to-io-error rc

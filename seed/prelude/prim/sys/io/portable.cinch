@@ -151,61 +151,61 @@ io-is-in-progress r = eq-i64 (io-errno r) einprogress
 io-is-interrupted: I64 -> Bool
 io-is-interrupted r = eq-i64 (io-errno r) eintr
 
-sys-socket: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-socket: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-socket domain ty proto = -38
 
-sys-bind: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-bind: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-bind fd addr addrlen = -38
 
-sys-listen: forall r. (io: Io r) => I64 -> I64 -> [IO r] I64
+sys-listen: forall r. I64 -> I64 -> [IO r] I64
 sys-listen fd backlog = -38
 
-sys-setsockopt: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-setsockopt: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-setsockopt fd level optname optval optlen = -38
 
-sys-getsockopt: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-getsockopt: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-getsockopt fd level optname optval optlen = -38
 
-sys-close: forall r. (io: Io r) => I64 -> [IO r] I64
+sys-close: forall r. I64 -> [IO r] I64
 sys-close fd = -38
 
-sys-fcntl: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-fcntl: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-fcntl fd cmd arg = -38
 
-sys-read: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-read: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-read fd buf count = -38
 
-sys-write: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-write: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-write fd buf count = -38
 
-sys-pread: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-pread: forall r. I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-pread fd buf count offset = -38
 
-sys-pwrite: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-pwrite: forall r. I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-pwrite fd buf count offset = -38
 
-sys-sendto: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-sendto: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-sendto fd buf len flags dest-addr addrlen = -38
 
-sys-recvfrom: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-recvfrom: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-recvfrom fd buf len flags src-addr addrlen = -38
 
-sys-sendmsg: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-sendmsg: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-sendmsg fd msg flags = -38
 
-sys-recvmsg: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-recvmsg: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-recvmsg fd msg flags = -38
 
-sys-mmap: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-mmap: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-mmap addr len prot flags fd offset = -38
 
-sys-munmap: forall r. (io: Io r) => I64 -> I64 -> [IO r] I64
+sys-munmap: forall r. I64 -> I64 -> [IO r] I64
 sys-munmap addr len = -38
 
-sys-clock-gettime: forall r. (io: Io r) => I64 -> I64 -> [IO r] I64
+sys-clock-gettime: forall r. I64 -> I64 -> [IO r] I64
 sys-clock-gettime clock-id tp = -38
 
-sys-set-nonblocking: forall r. (io: Io r) => I64 -> [IO r] I64
+sys-set-nonblocking: forall r. I64 -> [IO r] I64
 sys-set-nonblocking fd = -38
 
 sys-sockaddr-in-loopback: U16 -> Bytes

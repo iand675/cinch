@@ -17,24 +17,24 @@ bytes-len-u64: Bytes -> U64
 bytes-len-u64 b = wrapping-i64-to-u64 (bytes-len-i64 b)
 
 -- | Hash a whole chunk, returning its accepted count and the advanced immutable state.
-sha256-write: forall r. (io: Io r) => Sha256State -> Bytes -> [IO r] (U64, Sha256State)
+sha256-write: forall r. Sha256State -> Bytes -> [IO r] (U64, Sha256State)
 sha256-write state input = (bytes-len-u64 input, sha256-state-update state input)
 
 -- | Adapt a digest state to the generic byte-writer protocol.
 -- Use the explicit state or sha256-copy when the advanced digest must be inspected.
-sha256-hashing-writer: forall r. (io: Io r) => Sha256State -> ByteWriter r
+sha256-hashing-writer: forall r. Sha256State -> ByteWriter r
 sha256-hashing-writer state = stream-writer (\input -> case sha256-write state input of
   (count, next) -> (Ok count, sha256-hashing-writer next))
 
 -- | Hash successful reader chunks through EOF, preserving both advanced handles on errors.
 -- A zero chunk size is rejected before reading. Invalid source counts do not enter the digest.
-sha256-copy: forall r. (io: Io r) => U64 -> ByteReader r -> Sha256State -> [IO r] (Result StreamError U64, (ByteReader r, Sha256State))
+sha256-copy: forall r. U64 -> ByteReader r -> Sha256State -> [IO r] (Result StreamError U64, (ByteReader r, Sha256State))
 sha256-copy chunk source state =
   if eq-u64 chunk 0 then (Err StreamInvalidChunkSize, (source, state))
   else copy-from chunk source state 0
 
 -- | Carry only the opaque digest state and accepted byte count through the bounded copying loop.
-copy-from: forall r. (io: Io r) => U64 -> ByteReader r -> Sha256State -> U64 -> [IO r] (Result StreamError U64, (ByteReader r, Sha256State))
+copy-from: forall r. U64 -> ByteReader r -> Sha256State -> U64 -> [IO r] (Result StreamError U64, (ByteReader r, Sha256State))
 copy-from chunk source state count = case stream-read source chunk of
   (Err error, next) -> (Err error, (next, state))
   (Ok input, next) ->

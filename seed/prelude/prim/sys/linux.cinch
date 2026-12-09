@@ -955,42 +955,42 @@ sys-held b x = case bytes-len b of
   _ -> x
 
 -- Open `path` for reading: the descriptor.
-sys-open-read: forall r. (io: Io r) => String -> [IO r] Result SysError I64
+sys-open-read: forall r. String -> [IO r] Result SysError I64
 sys-open-read path =
   let b = sys-cpath path in
   linux-result (sys-held b (linux-openat sys-at-fdcwd (bytes-data b) sys-o-rdonly 0))
 
 -- Create or truncate `path` for writing: the descriptor.
-sys-create: forall r. (io: Io r) => String -> [IO r] Result SysError I64
+sys-create: forall r. String -> [IO r] Result SysError I64
 sys-create path =
   let b = sys-cpath path in
   linux-result (sys-held b (linux-openat sys-at-fdcwd (bytes-data b) sys-o-create sys-create-mode))
 
 -- Read up to `count` bytes of `fd` into `buf` at `at`: the count read.
-sys-read: forall r. (io: Io r) => I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
+sys-read: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
 sys-read fd buf at count =
   let addr = wrapping-add-i64 (bytes-data buf) at in
   linux-result (sys-held buf (linux-read fd addr count))
 
 -- Write up to `count` bytes of `buf` from `at` to `fd`: the count
 -- written.
-sys-write: forall r. (io: Io r) => I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
+sys-write: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError I64
 sys-write fd buf at count =
   let addr = wrapping-add-i64 (bytes-data buf) at in
   linux-result (sys-held buf (linux-write fd addr count))
 
 -- Close `fd`.
-sys-close: forall r. (io: Io r) => I64 -> [IO r] Result SysError Unit
+sys-close: forall r. I64 -> [IO r] Result SysError Unit
 sys-close fd = case linux-result (linux-close fd) of
   Err e -> Err e
   Ok _ -> Ok ()
 
 -- Move `fd`'s offset.
-sys-lseek: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] Result SysError I64
+sys-lseek: forall r. I64 -> I64 -> I64 -> [IO r] Result SysError I64
 sys-lseek fd off whence = linux-result (linux-lseek fd off whence)
 
 -- Rename `from` onto `dst`, atomically.
-sys-rename: forall r. (io: Io r) => String -> String -> [IO r] Result SysError Unit
+sys-rename: forall r. String -> String -> [IO r] Result SysError Unit
 sys-rename from dst =
   let f = sys-cpath from in
   let t = sys-cpath dst in
@@ -1000,7 +1000,7 @@ sys-rename from dst =
     Ok _ -> Ok ()
 
 -- Create the directory `path`, one level.
-sys-mkdir: forall r. (io: Io r) => String -> I64 -> [IO r] Result SysError Unit
+sys-mkdir: forall r. String -> I64 -> [IO r] Result SysError Unit
 sys-mkdir path mode =
   let b = sys-cpath path in
   case linux-result (sys-held b (linux-mkdirat sys-at-fdcwd (bytes-data b) mode)) of
@@ -1010,7 +1010,7 @@ sys-mkdir path mode =
 -- Remove the name `path` with `unlinkat`'s flag word: 0 removes a file
 -- or a link, `sys-at-removedir` (0x200) an empty directory. The flag is
 -- spelled out so the caller owns the choice.
-sys-unlink: forall r. (io: Io r) => String -> I64 -> [IO r] Result SysError Unit
+sys-unlink: forall r. String -> I64 -> [IO r] Result SysError Unit
 sys-unlink path flags =
   let b = sys-cpath path in
   case linux-result (sys-held b (linux-unlinkat sys-at-fdcwd (bytes-data b) flags)) of
@@ -1018,14 +1018,14 @@ sys-unlink path flags =
     Ok _ -> Ok ()
 
 -- Flush `fd` to the storage device.
-sys-fsync: forall r. (io: Io r) => I64 -> [IO r] Result SysError Unit
+sys-fsync: forall r. I64 -> [IO r] Result SysError Unit
 sys-fsync fd = case linux-result (linux-fsync fd) of
   Err e -> Err e
   Ok _ -> Ok ()
 
 -- Fill `buf` with the raw `struct stat` of `path`. The layout belongs
 -- to the caller that reads the fields out of it.
-sys-fstat-into: forall r. (io: Io r) => String -> Bytes -> I64 -> [IO r] Result SysError Unit
+sys-fstat-into: forall r. String -> Bytes -> I64 -> [IO r] Result SysError Unit
 sys-fstat-into path buf flags =
   let b = sys-cpath path in
   let r = sys-held b (sys-held buf (linux-newfstatat sys-at-fdcwd (bytes-data b) (bytes-data buf) flags)) in
@@ -1034,5 +1034,5 @@ sys-fstat-into path buf flags =
     Ok _ -> Ok ()
 
 -- This process's own id.
-sys-getpid: forall r. (io: Io r) => [IO r] I64
+sys-getpid: forall r. [IO r] I64
 sys-getpid u = linux-getpid 0

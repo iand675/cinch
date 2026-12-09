@@ -58,7 +58,7 @@ zip-stream-set-comment zw comment = case zw of
   ZipStreamWriter w off dir _ closed -> ZipStreamWriter w off dir comment closed
 
 -- | Encode one `ZipFile` and stream its local header, payload, and data descriptor immediately to the `ByteWriter r`.
-zip-stream-write-file: forall r. (io: Io r) => ZipStreamWriter r -> ZipFile -> [IO r] (Result ZipStreamError Unit, ZipStreamWriter r)
+zip-stream-write-file: forall r. ZipStreamWriter r -> ZipFile -> [IO r] (Result ZipStreamError Unit, ZipStreamWriter r)
 zip-stream-write-file zw file = case zw of
   ZipStreamWriter w off dir comment closed ->
     if closed then (Err ZipStreamClosed, zw)
@@ -70,7 +70,7 @@ zip-stream-write-file zw file = case zw of
           (Ok _, w1) -> (Ok (), ZipStreamWriter w1 (off + bytes-len local-bytes) (Cons central-rec dir) comment False)
 
 -- | Write the central directory and EOCD/Zip64 trailer records to finish the zip archive.
-zip-stream-close: forall r. (io: Io r) => ZipStreamWriter r -> [IO r] (Result ZipStreamError Unit, ZipStreamWriter r)
+zip-stream-close: forall r. ZipStreamWriter r -> [IO r] (Result ZipStreamError Unit, ZipStreamWriter r)
 zip-stream-close zw = case zw of
   ZipStreamWriter w off dir comment closed ->
     if closed then (Ok (), zw)
@@ -126,7 +126,7 @@ slice-bytes b start stop =
   else bytes-new 0
 
 -- | Read exactly `count` bytes from `source` at `offset` (retrying short positional reads).
-read-at-exact: forall r. (io: Io r) => ByteReaderAt r -> Nat -> Nat -> [IO r] Result ZipStreamError Bytes
+read-at-exact: forall r. ByteReaderAt r -> Nat -> Nat -> [IO r] Result ZipStreamError Bytes
 read-at-exact source offset count = read-at-loop source offset count Nil
 
 -- | Convert a Nat to U64, clamping above max-bound-u64.
@@ -140,7 +140,7 @@ nat-to-u64-clamped n = case checked-nat-to-i64 n of
       None -> max-bound-u64
 
 -- | Positional read loop accumulating chunks until `rem == 0`.
-read-at-loop: forall r. (io: Io r) => ByteReaderAt r -> Nat -> Nat -> List Bytes -> [IO r] Result ZipStreamError Bytes
+read-at-loop: forall r. ByteReaderAt r -> Nat -> Nat -> List Bytes -> [IO r] Result ZipStreamError Bytes
 read-at-loop source offset rem acc =
   if rem == 0 then Ok (concat-list (reverse acc))
   else case stream-read-at source (nat-to-u64-clamped offset) (nat-to-u64-clamped rem) of
@@ -159,7 +159,7 @@ find-eocd tail i =
   else find-eocd tail (i - 1)
 
 -- | Open a zip archive over a positional `ByteReaderAt r` of known `total-size`, reading only the EOCD and central directory.
-zip-stream-open: forall r. (io: Io r) => ByteReaderAt r -> Nat -> [IO r] Result ZipStreamError (ZipStreamReader r)
+zip-stream-open: forall r. ByteReaderAt r -> Nat -> [IO r] Result ZipStreamError (ZipStreamReader r)
 zip-stream-open source total-size =
   if total-size < 22 then Err (ZipStreamFormat ZipNotFound)
   else
@@ -192,7 +192,7 @@ zip-stream-open source total-size =
             else load-zip-directory source total-size offset32 size32 count32 comment
 
 -- | Read and parse the central directory slice at `(dir-off, dir-size)`.
-load-zip-directory: forall r. (io: Io r) => ByteReaderAt r -> Nat -> Nat -> Nat -> Nat -> Bytes -> [IO r] Result ZipStreamError (ZipStreamReader r)
+load-zip-directory: forall r. ByteReaderAt r -> Nat -> Nat -> Nat -> Nat -> Bytes -> [IO r] Result ZipStreamError (ZipStreamReader r)
 load-zip-directory source total-size dir-off dir-size count comment =
   case read-at-exact source dir-off dir-size of
     Err e -> Err e
@@ -201,7 +201,7 @@ load-zip-directory source total-size dir-off dir-size count comment =
       Ok entries -> Ok (ZipStreamReader source total-size entries comment)
 
 -- | Read, decompress, and verify a single `ZipEntry` on demand using only positional reads for that entry.
-zip-stream-open-entry: forall r. (io: Io r) => ZipStreamReader r -> ZipEntry -> [IO r] Result ZipStreamError Bytes
+zip-stream-open-entry: forall r. ZipStreamReader r -> ZipEntry -> [IO r] Result ZipStreamError Bytes
 zip-stream-open-entry zr entry = case zr of
   ZipStreamReader source _ _ _ ->
     let local = zip-entry-local-offset entry in

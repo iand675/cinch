@@ -282,118 +282,118 @@ io-is-interrupted r = eq-i64 (io-errno r) eintr
 -- Effectful Darwin syscall wrappers
 -- ------------------------------------------------------------------
 
-sys-kqueue: forall r. (io: Io r) => [IO r] I64
+sys-kqueue: forall r. [IO r] I64
 sys-kqueue u = darwin-res-i32 (c-kqueue ())
 
-sys-kevent: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-kevent: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-kevent kq changelist nchanges eventlist nevents timeout =
   darwin-res-i32 (c-kevent (wrapping-i64-to-i32 kq) changelist (wrapping-i64-to-i32 nchanges) eventlist (wrapping-i64-to-i32 nevents) timeout)
 
-sys-socket: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-socket: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-socket domain ty proto =
   darwin-res-i32 (c-socket (wrapping-i64-to-i32 domain) (wrapping-i64-to-i32 ty) (wrapping-i64-to-i32 proto))
 
-sys-bind: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-bind: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-bind fd addr addrlen =
   darwin-res-i32 (c-bind (wrapping-i64-to-i32 fd) addr (wrapping-i64-to-u32 addrlen))
 
-sys-listen: forall r. (io: Io r) => I64 -> I64 -> [IO r] I64
+sys-listen: forall r. I64 -> I64 -> [IO r] I64
 sys-listen fd backlog =
   darwin-res-i32 (c-listen (wrapping-i64-to-i32 fd) (wrapping-i64-to-i32 backlog))
 
-sys-accept: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-accept: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-accept fd addr addrlen =
   darwin-res-i32 (c-accept (wrapping-i64-to-i32 fd) addr addrlen)
 
-sys-connect: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-connect: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-connect fd addr addrlen =
   darwin-res-i32 (c-connect (wrapping-i64-to-i32 fd) addr (wrapping-i64-to-u32 addrlen))
 
-sys-setsockopt: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-setsockopt: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-setsockopt fd level optname optval optlen =
   darwin-res-i32 (c-setsockopt (wrapping-i64-to-i32 fd) (wrapping-i64-to-i32 level) (wrapping-i64-to-i32 optname) optval (wrapping-i64-to-u32 optlen))
 
-sys-getsockopt: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-getsockopt: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-getsockopt fd level optname optval optlen =
   darwin-res-i32 (c-getsockopt (wrapping-i64-to-i32 fd) (wrapping-i64-to-i32 level) (wrapping-i64-to-i32 optname) optval optlen)
 
-sys-getsockname: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-getsockname: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-getsockname fd addr addrlen =
   darwin-res-i32 (c-getsockname (wrapping-i64-to-i32 fd) addr addrlen)
 
-sys-close: forall r. (io: Io r) => I64 -> [IO r] I64
+sys-close: forall r. I64 -> [IO r] I64
 sys-close fd = darwin-res-i32 (c-close (wrapping-i64-to-i32 fd))
 
-sys-fcntl: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-fcntl: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-fcntl fd cmd arg =
   darwin-res-i32 (c-fcntl (wrapping-i64-to-i32 fd) (wrapping-i64-to-i32 cmd) arg)
 
-sys-read: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-read: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-read fd buf count = darwin-res-i64 (c-read (wrapping-i64-to-i32 fd) buf count)
 
-sys-write: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-write: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-write fd buf count = darwin-res-i64 (c-write (wrapping-i64-to-i32 fd) buf count)
 
-sys-readv: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-readv: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-readv fd iov iovcnt =
   darwin-res-i64 (c-readv (wrapping-i64-to-i32 fd) iov (wrapping-i64-to-i32 iovcnt))
 
-sys-writev: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-writev: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-writev fd iov iovcnt =
   darwin-res-i64 (c-writev (wrapping-i64-to-i32 fd) iov (wrapping-i64-to-i32 iovcnt))
 
-sys-sendto: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-sendto: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-sendto fd buf len flags dest-addr addrlen =
   darwin-res-i64 (c-sendto (wrapping-i64-to-i32 fd) buf len (wrapping-i64-to-i32 flags) dest-addr (wrapping-i64-to-u32 addrlen))
 
-sys-recvfrom: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-recvfrom: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-recvfrom fd buf len flags src-addr addrlen =
   darwin-res-i64 (c-recvfrom (wrapping-i64-to-i32 fd) buf len (wrapping-i64-to-i32 flags) src-addr addrlen)
 
-sys-sendmsg: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-sendmsg: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-sendmsg fd msg flags =
   darwin-res-i64 (c-sendmsg (wrapping-i64-to-i32 fd) msg (wrapping-i64-to-i32 flags))
 
-sys-recvmsg: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-recvmsg: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-recvmsg fd msg flags =
   darwin-res-i64 (c-recvmsg (wrapping-i64-to-i32 fd) msg (wrapping-i64-to-i32 flags))
 
-sys-pread: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-pread: forall r. I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-pread fd buf count offset =
   darwin-res-i64 (c-pread (wrapping-i64-to-i32 fd) buf count offset)
 
-sys-pwrite: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-pwrite: forall r. I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-pwrite fd buf count offset =
   darwin-res-i64 (c-pwrite (wrapping-i64-to-i32 fd) buf count offset)
 
-sys-sendfile: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-sendfile: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-sendfile fd s offset len-ptr hdtr flags =
   darwin-res-i32 (c-sendfile (wrapping-i64-to-i32 fd) (wrapping-i64-to-i32 s) offset len-ptr hdtr (wrapping-i64-to-i32 flags))
 
-sys-mmap: forall r. (io: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
+sys-mmap: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [IO r] I64
 sys-mmap addr len prot flags fd offset =
   let r = c-mmap addr len (wrapping-i64-to-i32 prot) (wrapping-i64-to-i32 flags) (wrapping-i64-to-i32 fd) offset in
   if eq-i64 r -1 then darwin-neg-errno () else r
 
-sys-munmap: forall r. (io: Io r) => I64 -> I64 -> [IO r] I64
+sys-munmap: forall r. I64 -> I64 -> [IO r] I64
 sys-munmap addr len = darwin-res-i32 (c-munmap addr len)
 
-sys-open: forall r. (io: Io r) => I64 -> I64 -> I64 -> [IO r] I64
+sys-open: forall r. I64 -> I64 -> I64 -> [IO r] I64
 sys-open path flags mode =
   darwin-res-i32 (c-open path (wrapping-i64-to-i32 flags) (wrapping-i64-to-i32 mode))
 
-sys-ftruncate: forall r. (io: Io r) => I64 -> I64 -> [IO r] I64
+sys-ftruncate: forall r. I64 -> I64 -> [IO r] I64
 sys-ftruncate fd len = darwin-res-i32 (c-ftruncate (wrapping-i64-to-i32 fd) len)
 
-sys-fsync: forall r. (io: Io r) => I64 -> [IO r] I64
+sys-fsync: forall r. I64 -> [IO r] I64
 sys-fsync fd = darwin-res-i32 (c-fsync (wrapping-i64-to-i32 fd))
 
-sys-clock-gettime: forall r. (io: Io r) => I64 -> I64 -> [IO r] I64
+sys-clock-gettime: forall r. I64 -> I64 -> [IO r] I64
 sys-clock-gettime clock-id tp =
   darwin-res-i32 (c-clock-gettime (wrapping-i64-to-i32 clock-id) tp)
 
 -- | Set `O_NONBLOCK` on an open descriptor using `F_GETFL` + `F_SETFL`.
-sys-set-nonblocking: forall r. (io: Io r) => I64 -> [IO r] I64
+sys-set-nonblocking: forall r. I64 -> [IO r] I64
 sys-set-nonblocking fd =
   let flags = sys-fcntl fd f-getfl 0 in
   if io-is-err flags then flags

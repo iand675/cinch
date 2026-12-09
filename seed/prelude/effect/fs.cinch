@@ -1,8 +1,8 @@
 -- Effect.Fs: the filesystem capability (P34, the platform layer).
 --
 -- The operations read, write, list, stat and atomically rename
--- filesystem bytes, under the `Io r` capability in the mold of the
--- runtime's `Io r` operations (decision D45: the filesystem is
+-- filesystem bytes, under `[IO r]` in the mold of the
+-- runtime's `IO r` operations (decision D45: the filesystem is
 -- consulted at runtime through the capability, never ambient at
 -- compile time; a `stage` body cannot reach it, see Effect.Clock's
 -- header). Paths are `Data.Path` values; content is `Bytes`; every
@@ -183,7 +183,7 @@ fs-error-of-sys e = case e of
 -- while it is being read is read to that length; a file that shrank is
 -- read a second time at its new length, so the answer is exactly what
 -- the kernel produced either way.
-fs-read: forall r. (io: Io r) => Path -> [IO r] Result FsError Bytes
+fs-read: forall r. Path -> [IO r] Result FsError Bytes
 fs-read p =
   case sys-open-read (path-to-string p) of
     Err e -> Err (fs-error-of-sys e)
@@ -191,7 +191,7 @@ fs-read p =
       r -> case sys-close fd of
         _ -> r
 
-file-bytes: forall r. (io: Io r) => I64 -> [IO r] Result FsError Bytes
+file-bytes: forall r. I64 -> [IO r] Result FsError Bytes
 file-bytes fd = case sys-lseek fd 0 sys-seek-end of
   Err e -> Err (fs-error-of-sys e)
   Ok size -> case bytes-of size of
@@ -218,13 +218,13 @@ bytes-of n = case 0 <= n of
   False -> None
 
 -- Back to the start of the file.
-rewind: forall r. (io: Io r) => I64 -> [IO r] Result FsError Unit
+rewind: forall r. I64 -> [IO r] Result FsError Unit
 rewind fd = case sys-lseek fd 0 sys-seek-set of
   Err e -> Err (fs-error-of-sys e)
   Ok _ -> Ok ()
 
 -- Fill `buf` from `i` to its end, answering how far the reads got.
-read-fill: forall r. (io: Io r) => I64 -> Bytes -> I64 -> [IO r] Result FsError I64
+read-fill: forall r. I64 -> Bytes -> I64 -> [IO r] Result FsError I64
 read-fill fd buf i =
   let len = nat-to-i64 (bytes-len buf) in
   case i < len of
@@ -238,7 +238,7 @@ read-fill fd buf i =
 -- atomic replacement is `fs-rename`). The calls are `Prim.Sys`'s:
 -- `creat` (the fixed argument form of the creating open), a write loop
 -- (a write may be short), then close.
-fs-write: forall r. (io: Io r) => Path -> Bytes -> [IO r] Result FsError Unit
+fs-write: forall r. Path -> Bytes -> [IO r] Result FsError Unit
 fs-write p content =
   case sys-create (path-to-string p) of
     Err e -> Err (fs-error-of-sys e)
@@ -246,7 +246,7 @@ fs-write p content =
       r -> case sys-close fd of
         _ -> r
 
-write-fill: forall r. (io: Io r) => I64 -> Bytes -> I64 -> [IO r] Result FsError Unit
+write-fill: forall r. I64 -> Bytes -> I64 -> [IO r] Result FsError Unit
 write-fill fd buf i =
   let len = nat-to-i64 (bytes-len buf) in
   case i < len of
@@ -258,7 +258,7 @@ write-fill fd buf i =
 
 -- Atomically rename `from` to `to` (POSIX `rename`: the target sees
 -- the whole old or the whole new content, never a partial).
-fs-rename: forall r. (io: Io r) => Path -> Path -> [IO r] Result FsError Unit
+fs-rename: forall r. Path -> Path -> [IO r] Result FsError Unit
 fs-rename src dst =
   let fh = path-buf src in
   let th = path-buf dst in
@@ -271,7 +271,7 @@ fs-rename src dst =
         _ -> Err (fs-error-code c)
 
 -- The kind and size of what `p` names.
-fs-metadata: forall r. (io: Io r) => Path -> [IO r] Result FsError FileMeta
+fs-metadata: forall r. Path -> [IO r] Result FsError FileMeta
 fs-metadata p =
   let ph = path-buf p in
   case raw-fs-meta-kind ph of
@@ -297,7 +297,7 @@ fs-kind k = case k of
 -- The names in the directory `p`, sorted ascending (the OS listing
 -- order is not specified; the sorted listing is this home's
 -- observable order).
-fs-list: forall r. (io: Io r) => Path -> [IO r] Result FsError (List String)
+fs-list: forall r. Path -> [IO r] Result FsError (List String)
 fs-list p =
   let ph = path-buf p in
   case raw-fs-dir-open ph of

@@ -46,7 +46,7 @@ mime-charset-reader: forall r e. (Nat -> [IO r] ((Bytes, MimeCharsetStatus e), M
 mime-charset-reader step = CharsetStep step
 
 -- | Read one converted prefix; always continue with the returned handle.
-mime-charset-reader-read: forall r e. (io: Io r) => MimeCharsetReader r e -> Nat -> [IO r] ((Bytes, MimeCharsetStatus e), MimeCharsetReader r e)
+mime-charset-reader-read: forall r e. MimeCharsetReader r e -> Nat -> [IO r] ((Bytes, MimeCharsetStatus e), MimeCharsetReader r e)
 mime-charset-reader-read reader count = if count == 0 then ((bytes-new 0, MimeCharsetMore), reader)
   else case reader of
     CharsetStep step -> step count
@@ -73,11 +73,11 @@ snap-bytes input = part input 0 (bytes-len input)
 
 -- | Construct a reader over privately copied bytes; positive reads deliver
 -- data with More and a later empty read delivers End.
-mime-charset-reader-from-bytes: forall r e. (io: Io r) => Bytes -> MimeCharsetReader r e
+mime-charset-reader-from-bytes: forall r e. Bytes -> MimeCharsetReader r e
 mime-charset-reader-from-bytes input = converted-bytes (snap-bytes input) 0
 
 -- | Advance one private byte reader while preserving original snapshots.
-converted-bytes: forall r e. (io: Io r) => Bytes -> Nat -> MimeCharsetReader r e
+converted-bytes: forall r e. Bytes -> Nat -> MimeCharsetReader r e
 converted-bytes input at = CharsetStep (\request ->
   if at < bytes-len input then
     let remaining = bytes-len input - at in
@@ -106,7 +106,7 @@ u64-to-nat-exact w = case checked-u64-to-i64 w of
 
 -- | Bridge ordinary streams by explicitly mapping their error vocabulary into
 -- the caller's error type. Empty positive stream reads mean EOF.
-mime-charset-reader-from-stream: forall r e. (io: Io r) => (StreamError -> e) -> ByteReader r -> MimeCharsetReader r e
+mime-charset-reader-from-stream: forall r e. (StreamError -> e) -> ByteReader r -> MimeCharsetReader r e
 mime-charset-reader-from-stream inject source = CharsetStep (\request -> case stream-read source (nat-to-u64-clamped request) of
   (Err error, next) -> ((bytes-new 0, MimeCharsetFailure (inject error)), mime-charset-reader-from-stream inject next)
   (Ok bytes, next) -> ((bytes, if bytes-len bytes == 0 then MimeCharsetEnd else MimeCharsetMore), mime-charset-reader-from-stream inject next))
@@ -121,7 +121,7 @@ mime-word-decoder: forall r e. Option (String -> ByteReader r -> [IO r] Result e
 mime-word-decoder reader = WordDecoder reader
 
 -- | Select only the built-in UTF-8, Latin-1 and US-ASCII conversions.
-mime-default-word-decoder: forall r. (io: Io r) => Unit -> MimeWordDecoder r Unit
+mime-default-word-decoder: forall r. Unit -> MimeWordDecoder r Unit
 mime-default-word-decoder unit = WordDecoder None
 
 -- | Observe the exact optional callback, preserving its arbitrary caller error type.
@@ -165,7 +165,7 @@ finish-pieces reversed = let pieces = reverse reversed in
 
 -- | Drain a converted reader with the conventional 32768-byte request size.
 -- Prefixes accompanying failure are consumed but no decoded output is returned on error.
-drain-converted: forall r e. (io: Io r) => MimeCharsetReader r e -> List Bytes -> [IO r] Result (MimeDecodeFailure e) Bytes
+drain-converted: forall r e. MimeCharsetReader r e -> List Bytes -> [IO r] Result (MimeDecodeFailure e) Bytes
 drain-converted reader pieces = case mime-charset-reader-read reader 32768 of
   (pair, next) -> case pair of
     (bytes, status) ->
@@ -178,7 +178,7 @@ drain-converted reader pieces = case mime-charset-reader-read reader 32768 of
 
 -- | Use a complete-copy capability once when supplied; otherwise preserve
 -- every ordered pull-read observation. Caller-owned output is always copied.
-collect-converted: forall r e. (io: Io r) => MimeCharsetReader r e -> [IO r] Result (MimeDecodeFailure e) Bytes
+collect-converted: forall r e. MimeCharsetReader r e -> [IO r] Result (MimeDecodeFailure e) Bytes
 collect-converted reader = case mime-charset-reader-copy reader of
   None -> drain-converted reader Nil
   Some copy -> case copy () of
@@ -187,7 +187,7 @@ collect-converted reader = case mime-charset-reader-copy reader of
 
 -- | Convert one transfer-decoded token. Built-ins bypass callbacks; custom
 -- callbacks receive a lowercase label and an independent input byte reader.
-convert-token: forall r e. (io: Io r) => MimeWordDecoder r e -> MimeWordToken -> [IO r] Result (MimeDecodeFailure e) Bytes
+convert-token: forall r e. MimeWordDecoder r e -> MimeWordToken -> [IO r] Result (MimeDecodeFailure e) Bytes
 convert-token decoder token =
   let charset = mime-word-token-charset token in
   let content = mime-word-token-content token in
@@ -201,7 +201,7 @@ convert-token decoder token =
 
 -- | Decode one complete encoded word to fresh arbitrary bytes, preserving typed
 -- caller errors. Any failure discards the returned decoded output completely.
-mime-word-decode: forall r e. (io: Io r) => MimeWordDecoder r e -> Bytes -> [IO r] Result (MimeDecodeFailure e) Bytes
+mime-word-decode: forall r e. MimeWordDecoder r e -> Bytes -> [IO r] Result (MimeDecodeFailure e) Bytes
 mime-word-decode decoder input = case mime-word-token (snap-bytes input) of
   Err error -> Err (MimeWordSyntaxFailure error)
   Ok token -> convert-token decoder token
@@ -215,7 +215,7 @@ linear-space input at = if at < bytes-len input then
 
 -- | Decode header candidates in order. Structurally incomplete syntax stops
 -- scanning; malformed transfer bodies remain literal and reset adjacency.
-header-pieces: forall r e. (io: Io r) => MimeWordDecoder r e -> Bytes -> Nat -> Bool -> List Bytes -> [IO r] Result (MimeDecodeFailure e) Bytes
+header-pieces: forall r e. MimeWordDecoder r e -> Bytes -> Nat -> Bool -> List Bytes -> [IO r] Result (MimeDecodeFailure e) Bytes
 header-pieces decoder input at between pieces = case mime-header-step input at of
   MimeHeaderEnd suffix -> Ok (finish-pieces (Cons suffix pieces))
   MimeHeaderWord prefix spelling next result -> case result of
@@ -227,7 +227,7 @@ header-pieces decoder input at between pieces = case mime-header-step input at o
 
 -- | Decode all header words from one retained input snap-bytes. Linear whitespace
 -- between successful words is removed. Callback/read failure discards all output.
-mime-header-decode: forall r e. (io: Io r) => MimeWordDecoder r e -> Bytes -> [IO r] Result (MimeDecodeFailure e) Bytes
+mime-header-decode: forall r e. MimeWordDecoder r e -> Bytes -> [IO r] Result (MimeDecodeFailure e) Bytes
 mime-header-decode decoder input = header-pieces decoder (snap-bytes input) 0 False Nil
 
 -- | Validate a complete decoded byte result before exposing an immutable String.
@@ -239,23 +239,23 @@ decoded-text result = case result of
     None -> case utf8-first-invalid bytes of Some at -> Err (MimeWordSyntaxFailure (MimeInvalidUtf8 at)); None -> Err (MimeWordSyntaxFailure (MimeInvalidUtf8 0))
 
 -- | Checked String convenience; raw UTF-8-labelled payloads are never silently repaired.
-mime-word-decode-text: forall r e. (io: Io r) => MimeWordDecoder r e -> String -> [IO r] Result (MimeDecodeFailure e) String
+mime-word-decode-text: forall r e. MimeWordDecoder r e -> String -> [IO r] Result (MimeDecodeFailure e) String
 mime-word-decode-text decoder input = decoded-text (mime-word-decode decoder (string-to-bytes input))
 
 -- | Checked header String convenience preserving callback and converted-reader errors.
-mime-header-decode-text: forall r e. (io: Io r) => MimeWordDecoder r e -> String -> [IO r] Result (MimeDecodeFailure e) String
+mime-header-decode-text: forall r e. MimeWordDecoder r e -> String -> [IO r] Result (MimeDecodeFailure e) String
 mime-header-decode-text decoder input = decoded-text (mime-header-decode decoder (string-to-bytes input))
 
 -- | Encode complete bytes, drain short writes through the shared stream helper,
 -- and return the exact advanced borrowed sink on either outcome.
-mime-word-write: forall r. (io: Io r) => MimeWordEncoder -> Bytes -> Bytes -> ByteWriter r -> [IO r] (Result StreamError Nat, ByteWriter r)
+mime-word-write: forall r. MimeWordEncoder -> Bytes -> Bytes -> ByteWriter r -> [IO r] (Result StreamError Nat, ByteWriter r)
 mime-word-write encoder charset input sink = case stream-write-all sink (mime-word-encode-bytes encoder charset input) of
   (Ok count, next) -> (Ok (u64-to-nat-exact count), next)
   (Err error, next) -> (Err error, next)
 
 -- | Decode the complete header before touching the borrowed sink; callback
 -- failure leaves it untouched. Successful output uses ordinary exact stream progress.
-mime-header-write: forall r e. (io: Io r) => MimeWordDecoder r e -> Bytes -> ByteWriter r -> [IO r] (Result (MimeDecodeFailure e) Nat, ByteWriter r)
+mime-header-write: forall r e. MimeWordDecoder r e -> Bytes -> ByteWriter r -> [IO r] (Result (MimeDecodeFailure e) Nat, ByteWriter r)
 mime-header-write decoder input sink = case mime-header-decode decoder input of
   Err error -> (Err error, sink)
   Ok bytes -> case stream-write-all sink bytes of

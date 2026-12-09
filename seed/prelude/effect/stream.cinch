@@ -92,7 +92,7 @@ read-within-limit blen n = le-u64 blen n
 
 -- | Execute one positive byte read (n > 0) against a reader handle.
 #[inline(never)]
-stream-read-positive: forall r. (io: Io r) => ByteReader r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
+stream-read-positive: forall r. ByteReader r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 stream-read-positive reader n = case reader of
   TeeSource source sink -> tee-read source sink n
   ReaderStep step -> case step n of
@@ -104,7 +104,7 @@ stream-read-positive reader n = case reader of
 
 -- | Read at most n bytes and always return the advanced reader. An empty
 -- successful positive read means EOF. A zero request leaves the reader alone.
-stream-read: forall r. (io: Io r) => ByteReader r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
+stream-read: forall r. ByteReader r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 stream-read reader n =
   if eq-u64 n 0 then (Ok (bytes-new 0), reader)
   else stream-read-positive reader n
@@ -117,19 +117,19 @@ snap-bytes input =
   out
 
 -- | Snapshot a byte buffer and start reading at its beginning.
-reader-from-bytes: forall r. (io: Io r) => Bytes -> ByteReader r
+reader-from-bytes: forall r. Bytes -> ByteReader r
 reader-from-bytes b = memory-reader (snap-bytes b) 0
 
 -- | Read UTF-8 bytes of text, starting at its beginning.
-reader-from-string: forall r. (io: Io r) => String -> ByteReader r
+reader-from-string: forall r. String -> ByteReader r
 reader-from-string text = memory-reader (string-to-bytes text) 0
 
 -- | Build a memory-source continuation whose cursor stays within the buffer.
-memory-reader: forall r. (io: Io r) => Bytes -> Nat -> ByteReader r
+memory-reader: forall r. Bytes -> Nat -> ByteReader r
 memory-reader b pos = ReaderStep (\n -> memory-read b pos n)
 
 -- | Copy the requested available prefix and advance by exactly its length.
-memory-read: forall r. (io: Io r) => Bytes -> Nat -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
+memory-read: forall r. Bytes -> Nat -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 memory-read b pos n = case checked-u64-to-i64 n of
   None ->
     if pos < bytes-len b then memory-span b pos (bytes-len b - pos)
@@ -143,7 +143,7 @@ memory-read b pos n = case checked-u64-to-i64 n of
     else (Ok (bytes-new 0), memory-reader b pos)
 
 -- | Copy a proved source range and retain the exact advanced cursor.
-memory-span: forall r. (io: Io r, pos + count <= bytes-len b) => (b: Bytes) -> (pos: Nat) -> (count: Nat) -> [IO r] (Result StreamError Bytes, ByteReader r)
+memory-span: forall r. (pos + count <= bytes-len b) => (b: Bytes) -> (pos: Nat) -> (count: Nat) -> [IO r] (Result StreamError Bytes, ByteReader r)
 memory-span b pos count =
   let out = bytes-new count in
   let copied = bytes-copy-range out b 0 pos count in
@@ -151,11 +151,11 @@ memory-span b pos count =
 
 -- | Borrow a descriptor at its current position. Reads advance its OS cursor;
 -- duplicating this reader shares that cursor. This adapter never closes it.
-reader-from-fd: forall r. (io: Io r) => I64 -> ByteReader r
+reader-from-fd: forall r. I64 -> ByteReader r
 reader-from-fd fd = ReaderStep (\n -> descriptor-read fd n)
 
 -- | Read a bounded OS-sized chunk and trim a short read without exposing slack.
-descriptor-read: forall r. (io: Io r) => I64 -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
+descriptor-read: forall r. I64 -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 descriptor-read fd n =
   let count = bounded-chunk n in
   let count-u64 = wrapping-i64-to-u64 (nat-to-i64 count) in
@@ -174,11 +174,11 @@ descriptor-read fd n =
           (Ok trimmed, reader-from-fd fd)
 
 -- | Expose at most limit more bytes without reading beyond that limit.
-reader-limit: forall r. (io: Io r) => U64 -> ByteReader r -> ByteReader r
+reader-limit: forall r. U64 -> ByteReader r -> ByteReader r
 reader-limit limit source = ReaderStep (\n -> limited-read limit source n)
 
 -- | Retain the source continuation while reducing the remaining byte allowance.
-limited-read: forall r. (io: Io r) => U64 -> ByteReader r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
+limited-read: forall r. U64 -> ByteReader r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 limited-read limit source n =
   if eq-u64 limit 0 then (Ok (bytes-new 0), reader-limit 0 source)
   else case stream-read source (if lt-u64 n limit then n else limit) of
@@ -189,11 +189,11 @@ limited-read limit source n =
       else (Err (StreamInvalidCount limit blen), reader-limit limit next)
 
 -- | Read sources in order, skipping exhausted sources. An empty list is EOF.
-reader-concat: forall r. (io: Io r) => List (ByteReader r) -> ByteReader r
+reader-concat: forall r. List (ByteReader r) -> ByteReader r
 reader-concat sources = ReaderStep (\n -> concatenated-read sources n)
 
 -- | Advance only the current source, then remove it at EOF.
-concatenated-read: forall r. (io: Io r) => List (ByteReader r) -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
+concatenated-read: forall r. List (ByteReader r) -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 concatenated-read sources n = case sources of
   Nil -> (Ok (bytes-new 0), reader-concat Nil)
   Cons source rest -> case stream-read source n of
@@ -211,11 +211,11 @@ writer-discard: forall r. ByteWriter r
 writer-discard = DiscardSink
 
 -- | Borrow a descriptor for writing; the caller retains close responsibility.
-writer-from-fd: forall r. (io: Io r) => I64 -> ByteWriter r
+writer-from-fd: forall r. I64 -> ByteWriter r
 writer-from-fd fd = WriterStep (\b -> descriptor-write fd b)
 
 -- | Write a bounded prefix, preserving short-write counts for the caller.
-descriptor-write: forall r. (io: Io r) => I64 -> Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
+descriptor-write: forall r. I64 -> Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
 descriptor-write fd b =
   let count = bounded-chunk (bytes-len-u64 b) in
   let count-u64 = wrapping-i64-to-u64 (nat-to-i64 count) in
@@ -236,7 +236,7 @@ bounded-chunk n = case checked-u64-to-i64 n of
 
 -- | Attempt one write and return the advanced sink. Empty input does not invoke
 -- callbacks. Counts larger than the input are rejected as protocol errors.
-stream-write: forall r. (io: Io r) => ByteWriter r -> Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
+stream-write: forall r. ByteWriter r -> Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
 stream-write sink b =
   let blen = bytes-len-u64 b in
   if eq-u64 blen 0 then (Ok 0, sink)
@@ -291,7 +291,7 @@ copy-chunks out pos chunks = case chunks of
 -- | Write a full chunk despite short writes. Zero progress becomes a named
 -- short-write error. The first offer borrows the original input; after a
 -- short write, private backing and fresh adaptive windows keep copying linear.
-stream-write-all: forall r. (io: Io r) => ByteWriter r -> Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
+stream-write-all: forall r. ByteWriter r -> Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
 stream-write-all sink b = write-rest sink b 0
 
 -- | Copy one checked interval into storage that has never been offered to a sink.
@@ -319,7 +319,7 @@ write-window-grow size = if lt-u64 size 2048 then wrapping-mul-u64 size 2 else 4
 
 -- | Offer the original input once, then snap-bytes its unwritten suffix before another callback.
 -- Error handles remain advanced; zero progress reports the original total and confirmed prefix.
-write-rest: forall r. (io: Io r) => ByteWriter r -> Bytes -> U64 -> [IO r] (Result StreamError U64, ByteWriter r)
+write-rest: forall r. ByteWriter r -> Bytes -> U64 -> [IO r] (Result StreamError U64, ByteWriter r)
 write-rest sink input sent =
   let total = bytes-len-u64 input in
   if lt-u64 sent total then
@@ -339,7 +339,7 @@ write-rest sink input sent =
 
 -- | Drain fresh windows from private backing; earlier offers are never mutated or offered again.
 -- Each window is at most twice the preceding accepted count, bounding aggregate copies by input size.
-write-windows: forall r. (io: Io r) => ByteWriter r -> Bytes -> U64 -> U64 -> U64 -> U64 -> [IO r] (Result StreamError U64, ByteWriter r)
+write-windows: forall r. ByteWriter r -> Bytes -> U64 -> U64 -> U64 -> U64 -> [IO r] (Result StreamError U64, ByteWriter r)
 write-windows sink backing total sent at window =
   let blen = bytes-len-u64 backing in
   if lt-u64 at blen then
@@ -355,12 +355,12 @@ write-windows sink backing total sent at window =
   else (Ok sent, sink)
 
 -- | Encode text as UTF-8 and completely write the resulting bytes.
-stream-write-string: forall r. (io: Io r) => ByteWriter r -> String -> [IO r] (Result StreamError U64, ByteWriter r)
+stream-write-string: forall r. ByteWriter r -> String -> [IO r] (Result StreamError U64, ByteWriter r)
 stream-write-string sink text = stream-write-all sink (string-to-bytes text)
 
 -- | Broadcast each chunk in list order. Empty lists accept and discard it.
 -- An error stops before subsequent sinks, retaining already advanced sinks.
-writer-concat: forall r. (io: Io r) => List (ByteWriter r) -> ByteWriter r
+writer-concat: forall r. List (ByteWriter r) -> ByteWriter r
 writer-concat sinks = BroadcastSink (writer-chain sinks)
 
 -- | Store ordered children in the direct recursive representation.
@@ -382,7 +382,7 @@ writer-components sink = case sink of
   _ -> None
 
 -- | Rebuild a broadcaster with the advanced prefix after success or failure.
-broadcast-write: forall r. (io: Io r) => List (ByteWriter r) -> Bytes -> List (ByteWriter r) -> [IO r] (Result StreamError U64, ByteWriter r)
+broadcast-write: forall r. List (ByteWriter r) -> Bytes -> List (ByteWriter r) -> [IO r] (Result StreamError U64, ByteWriter r)
 broadcast-write sinks b done = case sinks of
   Nil -> (Ok (bytes-len-u64 b), writer-concat (reverse done))
   Cons sink rest -> case stream-write-all sink b of
@@ -390,18 +390,18 @@ broadcast-write sinks b done = case sinks of
     (Ok _, next) -> broadcast-write rest b (Cons next done)
 
 -- | Read exactly n bytes or report how many were obtained before EOF.
-stream-read-exact: forall r. (io: Io r) => ByteReader r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
+stream-read-exact: forall r. ByteReader r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 stream-read-exact source n = read-minimum source n n 0 Nil
 
 -- | Read a minimum into a maximum-sized result. A minimum greater than the
 -- maximum is rejected before invoking the reader.
-stream-read-at-least: forall r. (io: Io r) => ByteReader r -> U64 -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
+stream-read-at-least: forall r. ByteReader r -> U64 -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 stream-read-at-least source minimum maximum =
   if gt-u64 minimum maximum then (Err (StreamInvalidCount maximum minimum), source)
   else read-minimum source minimum maximum 0 Nil
 
 -- | Accumulate only until the requested minimum is reached; never overread maximum.
-read-minimum: forall r. (io: Io r) => ByteReader r -> U64 -> U64 -> U64 -> List Bytes -> [IO r] (Result StreamError Bytes, ByteReader r)
+read-minimum: forall r. ByteReader r -> U64 -> U64 -> U64 -> List Bytes -> [IO r] (Result StreamError Bytes, ByteReader r)
 read-minimum source minimum maximum got chunks =
   if ge-u64 got minimum then (Ok (join-chunks got (reverse chunks)), source)
   else if le-u64 got maximum then case stream-read source (wrapping-sub-u64 maximum got) of
@@ -416,13 +416,13 @@ read-minimum source minimum maximum got chunks =
 
 -- | Read until EOF using positive-sized chunks. Every chunk is copied once
 -- into the final output; failures still return the advanced reader.
-stream-read-all: forall r. (io: Io r) => U64 -> ByteReader r -> [IO r] (Result StreamError Bytes, ByteReader r)
+stream-read-all: forall r. U64 -> ByteReader r -> [IO r] (Result StreamError Bytes, ByteReader r)
 stream-read-all chunk source =
   if eq-u64 chunk 0 then (Err StreamInvalidChunkSize, source)
   else read-all-chunks chunk source 0 Nil
 
 -- | Collect sequential chunks without repeatedly copying the existing prefix.
-read-all-chunks: forall r. (io: Io r) => U64 -> ByteReader r -> U64 -> List Bytes -> [IO r] (Result StreamError Bytes, ByteReader r)
+read-all-chunks: forall r. U64 -> ByteReader r -> U64 -> List Bytes -> [IO r] (Result StreamError Bytes, ByteReader r)
 read-all-chunks chunk source total chunks = case stream-read source chunk of
   (Err e, next) -> (Err e, next)
   (Ok b, next) ->
@@ -434,13 +434,13 @@ read-all-chunks chunk source total chunks = case stream-read source chunk of
 
 -- | Copy until EOF with a positive chunk size. Return bytes transferred and
 -- both advanced handles; failures preserve those handles as well.
-stream-copy: forall r. (io: Io r) => U64 -> ByteReader r -> ByteWriter r -> [IO r] (Result StreamError U64, (ByteReader r, ByteWriter r))
+stream-copy: forall r. U64 -> ByteReader r -> ByteWriter r -> [IO r] (Result StreamError U64, (ByteReader r, ByteWriter r))
 stream-copy chunk source sink =
   if eq-u64 chunk 0 then (Err StreamInvalidChunkSize, (source, sink))
   else copy-chunks-to chunk source sink 0
 
 -- | Transfer one chunk completely before asking the source for the next one.
-copy-chunks-to: forall r. (io: Io r) => U64 -> ByteReader r -> ByteWriter r -> U64 -> [IO r] (Result StreamError U64, (ByteReader r, ByteWriter r))
+copy-chunks-to: forall r. U64 -> ByteReader r -> ByteWriter r -> U64 -> [IO r] (Result StreamError U64, (ByteReader r, ByteWriter r))
 copy-chunks-to chunk source sink transferred = case stream-read source chunk of
   (Err e, next) -> (Err e, (next, sink))
   (Ok b, next) ->
@@ -453,13 +453,13 @@ copy-chunks-to chunk source sink transferred = case stream-read source chunk of
 
 -- | Copy exactly count bytes without reading beyond that boundary. An early
 -- EOF is a named error. Both returned handles reflect completed operations.
-stream-copy-n: forall r. (io: Io r) => U64 -> U64 -> ByteReader r -> ByteWriter r -> [IO r] (Result StreamError U64, (ByteReader r, ByteWriter r))
+stream-copy-n: forall r. U64 -> U64 -> ByteReader r -> ByteWriter r -> [IO r] (Result StreamError U64, (ByteReader r, ByteWriter r))
 stream-copy-n chunk count source sink =
   if eq-u64 chunk 0 then (Err StreamInvalidChunkSize, (source, sink))
   else copy-count chunk count source sink 0
 
 -- | Bound each source request by the remaining transfer allowance.
-copy-count: forall r. (io: Io r) => U64 -> U64 -> ByteReader r -> ByteWriter r -> U64 -> [IO r] (Result StreamError U64, (ByteReader r, ByteWriter r))
+copy-count: forall r. U64 -> U64 -> ByteReader r -> ByteWriter r -> U64 -> [IO r] (Result StreamError U64, (ByteReader r, ByteWriter r))
 copy-count chunk count source sink transferred =
   if ge-u64 transferred count then (Ok transferred, (source, sink))
   else
@@ -476,7 +476,7 @@ copy-count chunk count source sink transferred =
 
 -- | Mirror every returned chunk to a sink before delivering it to the reader.
 -- No buffering occurs; a sink failure is returned with both continuations advanced.
-reader-tee: forall r. (io: Io r) => ByteReader r -> ByteWriter r -> ByteReader r
+reader-tee: forall r. ByteReader r -> ByteWriter r -> ByteReader r
 reader-tee source sink = TeeSource source sink
 
 -- | Inspect a tee reader's advanced mirror sink, including after read failures.
@@ -487,7 +487,7 @@ reader-tee-writer source = case source of
   _ -> None
 
 -- | Finish the mirror write before exposing the chunk to the consumer.
-tee-read: forall r. (io: Io r) => ByteReader r -> ByteWriter r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
+tee-read: forall r. ByteReader r -> ByteWriter r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 tee-read source sink n = case stream-read-positive source n of
   (Err e, next) -> (Err e, reader-tee next sink)
   (Ok b, next) -> case stream-write-all sink b of

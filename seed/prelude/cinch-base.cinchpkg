@@ -41,6 +41,10 @@
       "embedded": true
     },
     {
+      "path": "effect/sequencing.cinch",
+      "embedded": true
+    },
+    {
       "path": "data/option.cinch",
       "embedded": true
     },
@@ -106,10 +110,6 @@
     },
     {
       "path": "data/path.cinch",
-      "embedded": true
-    },
-    {
-      "path": "effect/sequencing.cinch",
       "embedded": true
     },
     {
@@ -405,6 +405,7 @@
     "function/combinators",
     "data/nat",
     "data/int",
+    "effect/sequencing",
     "data/option",
     "data/result",
     "data/list",
@@ -422,7 +423,6 @@
     "data/producer",
     "data/target",
     "data/path",
-    "effect/sequencing",
     "effect/concurrent",
     "effect/concurrent/mvar",
     "effect/concurrent/atomic",

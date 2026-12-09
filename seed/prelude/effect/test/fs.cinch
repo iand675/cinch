@@ -309,7 +309,7 @@ map-fs-read-file fs path =
           else Err (FsNotFound path)
 
 -- | Open a regular file in a MapFs as an Effect.Stream ByteReader.
-map-fs-open-reader: forall r. (io: Io r) => MapFs -> String -> Result MapFsError (ByteReader r)
+map-fs-open-reader: forall r. MapFs -> String -> Result MapFsError (ByteReader r)
 map-fs-open-reader fs path = case map-fs-read-file fs path of
   Err e -> Err e
   Ok content -> Ok (reader-from-bytes content)

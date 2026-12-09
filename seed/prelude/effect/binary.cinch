@@ -72,13 +72,13 @@ part input start count = if start + count <= bytes-len input then
 
 -- | Read one fixed layout, returning the advanced source on success, EOF or any failure.
 -- Zero-sized layouts do not invoke the source. A reused callback buffer is copied before advancing.
-binary-read: forall r a. (io: Io r) => BinaryLayout a -> BinaryOrder -> ByteReader r -> [IO r] (Result BinaryStreamError a, ByteReader r)
+binary-read: forall r a. BinaryLayout a -> BinaryOrder -> ByteReader r -> [IO r] (Result BinaryStreamError a, ByteReader r)
 binary-read layout order source =
   let size = binary-size layout in let frame = bytes-new size in
   read-frame layout order source frame size 0
 
 -- | Fill one private frame directly, retaining no mutable source chunk across reads.
-read-frame: forall r a. (io: Io r) => BinaryLayout a -> BinaryOrder -> ByteReader r -> Bytes -> Nat -> Nat -> [IO r] (Result BinaryStreamError a, ByteReader r)
+read-frame: forall r a. BinaryLayout a -> BinaryOrder -> ByteReader r -> Bytes -> Nat -> Nat -> [IO r] (Result BinaryStreamError a, ByteReader r)
 read-frame layout order source frame required got =
   if got >= required then case binary-decode layout order frame of
     Err error -> (Err (BinaryFormatFailure error), source)
@@ -96,14 +96,14 @@ read-frame layout order source frame required got =
 
 -- | Write a whole private encoding, returning accepted wire bytes and the advanced writer.
 -- Invalid values fail before touching the writer; zero-sized values do not invoke it.
-binary-write: forall r a. (io: Io r) => BinaryLayout a -> BinaryOrder -> ByteWriter r -> a -> [IO r] (Result BinaryStreamError Nat, ByteWriter r)
+binary-write: forall r a. BinaryLayout a -> BinaryOrder -> ByteWriter r -> a -> [IO r] (Result BinaryStreamError Nat, ByteWriter r)
 binary-write layout order sink value = case binary-encode layout order value of
   Err error -> (Err (BinaryFormatFailure error), sink)
   Ok bytes -> write-frame sink bytes
 
 -- | Offer an independent complete frame once, then adapt retries to actual accepted counts.
 -- Callback mutation cannot corrupt bytes retained privately for a later short-write retry.
-write-frame: forall r. (io: Io r) => ByteWriter r -> Bytes -> [IO r] (Result BinaryStreamError Nat, ByteWriter r)
+write-frame: forall r. ByteWriter r -> Bytes -> [IO r] (Result BinaryStreamError Nat, ByteWriter r)
 write-frame sink bytes =
   if bytes-len bytes == 0 then (Ok 0, sink)
   else let offered = part bytes 0 (bytes-len bytes) in case stream-write sink offered of
@@ -116,7 +116,7 @@ write-frame sink bytes =
 
 -- | Retry at most twice the last successful chunk size; copied retry bytes stay linear in total progress.
 -- An error reports guaranteed earlier acceptance, since callbacks cannot return simultaneous data and failure.
-write-retries: forall r. (io: Io r) => ByteWriter r -> Bytes -> Nat -> Nat -> [IO r] (Result BinaryStreamError Nat, ByteWriter r)
+write-retries: forall r. ByteWriter r -> Bytes -> Nat -> Nat -> [IO r] (Result BinaryStreamError Nat, ByteWriter r)
 write-retries sink bytes offset hint =
   if offset >= bytes-len bytes then (Ok offset, sink)
   else
@@ -133,11 +133,11 @@ write-retries sink bytes offset hint =
 
 -- | Read one unsigned base-128 integer, stopping at its terminator or after ten consumed bytes.
 -- Empty EOF is BinaryEndOfInput; partial EOF preserves its count in BinaryInputFailure.
-binary-read-uvarint: forall r. (io: Io r) => ByteReader r -> [IO r] (Result BinaryStreamError (U64, Nat), ByteReader r)
+binary-read-uvarint: forall r. ByteReader r -> [IO r] (Result BinaryStreamError (U64, Nat), ByteReader r)
 binary-read-uvarint source = read-varint-prefix source 0 0 0
 
 -- | Carry the exact bounded varint prefix through one-byte stream requests without overreading.
-read-varint-prefix: forall r. (io: Io r) => ByteReader r -> Nat -> U32 -> U64 -> [IO r] (Result BinaryStreamError (U64, Nat), ByteReader r)
+read-varint-prefix: forall r. ByteReader r -> Nat -> U32 -> U64 -> [IO r] (Result BinaryStreamError (U64, Nat), ByteReader r)
 read-varint-prefix source used shift acc =
   if used == 10 then (Err (BinaryFormatFailure (BinaryVarintOverflow 10)), source)
   else case stream-read source 1 of
@@ -159,7 +159,7 @@ read-varint-prefix source used shift acc =
       else (Err BinaryEndOfInput, advanced)
 
 -- | Read and inverse-zigzag one signed integer without reading bytes from the following frame.
-binary-read-varint: forall r. (io: Io r) => ByteReader r -> [IO r] (Result BinaryStreamError (I64, Nat), ByteReader r)
+binary-read-varint: forall r. ByteReader r -> [IO r] (Result BinaryStreamError (I64, Nat), ByteReader r)
 binary-read-varint source = case binary-read-uvarint source of
   (Err error, advanced) -> (Err error, advanced)
   (Ok pair, advanced) -> case pair of
@@ -168,9 +168,9 @@ binary-read-varint source = case binary-read-uvarint source of
       (Ok ((if eq-u64 (bit-and-u64 word 1) 1 then bit-not-i64 value else value), count), advanced)
 
 -- | Write one minimal unsigned varint, preserving accepted-byte progress and the advanced sink.
-binary-write-uvarint: forall r. (io: Io r) => ByteWriter r -> U64 -> [IO r] (Result BinaryStreamError Nat, ByteWriter r)
+binary-write-uvarint: forall r. ByteWriter r -> U64 -> [IO r] (Result BinaryStreamError Nat, ByteWriter r)
 binary-write-uvarint sink value = write-frame sink (binary-encode-uvarint value)
 
 -- | Write one minimal signed zigzag varint, preserving accepted-byte progress and the advanced sink.
-binary-write-varint: forall r. (io: Io r) => ByteWriter r -> I64 -> [IO r] (Result BinaryStreamError Nat, ByteWriter r)
+binary-write-varint: forall r. ByteWriter r -> I64 -> [IO r] (Result BinaryStreamError Nat, ByteWriter r)
 binary-write-varint sink value = write-frame sink (binary-encode-varint value)

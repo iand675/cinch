@@ -5,7 +5,7 @@
 -- A `Signal` names a signal this module will send; `signal-number`
 -- reads its POSIX number and `signal-send` delivers it to a pid
 -- through the `cinch.runtime.signalSend` intrinsic (POSIX `kill(2)`)
--- under the `Io r` capability in the mold of the runtime's `Io r`
+-- under `[IO r]` in the mold of the runtime's `[IO r]`
 -- operations (decision D45: signals are sent at runtime through the
 -- capability, never ambient at compile time; a `stage` body cannot
 -- reach the boundary, see Effect.Clock's header). Every failure is a
@@ -128,7 +128,7 @@ signal-error c = case c of
 
 -- Deliver `sig` to `pid` (pid first, then the signal): the named
 -- error on any failure, `Ok ()` when the kernel accepted it.
-signal-send: forall r. (io: Io r) => I64 -> Signal -> [IO r] Result SignalError Unit
+signal-send: forall r. I64 -> Signal -> [IO r] Result SignalError Unit
 signal-send pid sig = case raw-signal-send pid (signal-number sig) of
   0 -> Ok ()
   c -> Err (signal-error c)
@@ -137,5 +137,5 @@ signal-send pid sig = case raw-signal-send pid (signal-number sig) of
 -- when the process exists and the caller may signal it, the named
 -- error otherwise. This is the one form that earns its place: it is
 -- how a caller checks the target before a real delivery.
-signal-probe: forall r. (io: Io r) => I64 -> [IO r] Result SignalError Unit
+signal-probe: forall r. I64 -> [IO r] Result SignalError Unit
 signal-probe pid = signal-send pid SigNone

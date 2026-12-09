@@ -28,11 +28,17 @@
 -- facade's surface is never empty and the prelude family checks for every
 -- profile.
 
+#[when(target/os == Darwin)]
 import prim/sys/darwin
+#[when(target/os == Linux)]
 import prim/sys/linux
+#[when(target/os == Freebsd)]
 import prim/sys/bsd
+#[when(!(target/os == Darwin) && !(target/os == Linux) && !(target/os == Freebsd) && !(target/os == Netbsd) && !(target/os == Dragonfly) && !(target/os == Windows))]
 import prim/sys/posix
+#[when(target/os == Windows)]
 import prim/sys/windows
+#[when(!(target/os == Darwin) && !(target/os == Linux) && !(target/os == Windows) && !(target/os == Freebsd) && !(target/os == Netbsd) && !(target/os == Dragonfly))]
 import prim/sys/portable
 
 export module prim/sys/darwin

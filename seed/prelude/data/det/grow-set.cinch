@@ -26,7 +26,7 @@ grow-set-new u = MkGrowSet (cmap-new ()) (atomic-new False)
 
 -- | Insert `elem` into the set. Returns `Ok True` if newly inserted, `Ok False`
 -- if already present, or `Err (DetFreezeConflict ...)` if already frozen.
-grow-set-insert: forall a. (h: Hash a, eq: Eq a) => GrowSet a -> a -> [MVar, Diverge] Result DetError Bool
+grow-set-insert: forall a. (h: Hash a, eq: Eq a) => GrowSet a -> a -> [MVar] Result DetError Bool
 grow-set-insert (MkGrowSet tbl frozen) elem =
   if atomic-load frozen Acquire then
     Err (DetFreezeConflict "Data.Det.GrowSet: insert after freeze")
@@ -36,11 +36,11 @@ grow-set-insert (MkGrowSet tbl frozen) elem =
       Some () -> Ok False
 
 -- | Return `True` if `elem` is currently in the set.
-grow-set-member: forall a. (h: Hash a, eq: Eq a) => GrowSet a -> a -> [MVar, Diverge] Bool
+grow-set-member: forall a. (h: Hash a, eq: Eq a) => GrowSet a -> a -> [MVar] Bool
 grow-set-member (MkGrowSet tbl _) elem = cmap-contains tbl elem
 
 -- | Return the number of elements currently in the set.
-grow-set-size: forall a. GrowSet a -> [MVar, Diverge] Nat
+grow-set-size: forall a. GrowSet a -> [MVar] Nat
 grow-set-size (MkGrowSet tbl _) = cmap-size tbl
 
 fst-list: forall a b. List (a, b) -> List a
@@ -49,7 +49,7 @@ fst-list xs = case xs of
   Cons (k, _) rest -> Cons k (fst-list rest)
 
 -- | Freeze the set (rejecting future inserts) and return its elements.
-grow-set-freeze: forall a. GrowSet a -> [MVar, Diverge] List a
+grow-set-freeze: forall a. GrowSet a -> [MVar] List a
 grow-set-freeze (MkGrowSet tbl frozen) =
   case atomic-store frozen True SeqCst of
     _ -> fst-list (cmap-to-list tbl)

@@ -6591,14 +6591,19 @@ impl WhenKind {
     /// Does the atom name what the target profile is?
     pub(crate) fn holds(&self, target: &TargetProfile) -> bool {
         match self {
+            // The profile's components are the toolchain's canonical
+            // spellings (`darwin`, `aarch64`, `libSystem`); the surface
+            // writes them as type-like names (`Darwin`, `Aarch64`). The
+            // comparison is therefore case-insensitive, which is what
+            // makes `target/os == Darwin` select the Darwin profile.
             WhenKind::Capability(c) => target.required.iter().any(|x| x == c)
                 || target.features.iter().any(|x| x == c),
-            WhenKind::Arch(a) => *a == target.arch,
-            WhenKind::Os(o) => *o == target.os,
-            WhenKind::Libc(l) => *l == target.libc,
-            WhenKind::Endian(e) => *e == target.endian,
+            WhenKind::Arch(a) => a.eq_ignore_ascii_case(&target.arch),
+            WhenKind::Os(o) => o.eq_ignore_ascii_case(&target.os),
+            WhenKind::Libc(l) => l.eq_ignore_ascii_case(&target.libc),
+            WhenKind::Endian(e) => e.eq_ignore_ascii_case(&target.endian),
             WhenKind::WordSize(b) => *b == target.word_size,
-            WhenKind::Target(t) => *t == target.triple,
+            WhenKind::Target(t) => t.eq_ignore_ascii_case(&target.triple),
         }
     }
 
@@ -6748,6 +6753,189 @@ impl WhenAtom {
         match (self.kind.value(), other.kind.value()) {
             (Some(a), Some(b)) if a != b => !self.negated && !other.negated,
             _ => self.negated != other.negated,
+        }
+    }
+}
+
+/// Does one `#[when(...)]` clause hold in the profile?
+///
+/// Draft 0.3 spells a target condition as an attribute over the Step-1
+/// `meta/target` components (surface syntax v2 sections 4 and 14):
+/// `target/os == Linux`, `target/arch == Aarch64`, `target/endian ==
+/// Little`, `target/libc == Glibc`, `target/word-size == 64`,
+/// `target/triple == ...`, and `Available <cap>`; atoms combine with
+/// `&&`, `||` and `!`. The reader is a small recursive descent over the
+/// clause text so both the import scanner (which decides the file set)
+/// and the checker (which prunes declarations) read the same grammar.
+pub fn when_clause_holds(text: &str, profile: &TargetProfile) -> Result<bool> {
+    Ok(when_clause_atoms(text)?.iter().all(|atom| atom.holds(profile)))
+}
+
+/// The atoms one `#[when(...)]` clause names, for a caller that also needs
+/// them structurally (the disjointness rule compares conditions).
+pub fn when_clause_atoms(text: &str) -> Result<Vec<WhenAtom>> {
+    let tokens = crate::lexer::lex(text)?;
+    let mut reader = WhenClauseReader { tokens: &tokens, pos: 0, text };
+    let atoms = reader.read_disjunction()?;
+    reader.expect_end()?;
+    if atoms.is_empty() {
+        return Err(Error::plain(format!(
+            "`#[when({text})]` names no atom: {WHEN_VOCABULARY}"
+        )));
+    }
+    let _ = reader.position();
+    Ok(atoms)
+}
+
+/// The token cursor of one `#[when(...)]` clause.
+struct WhenClauseReader<'a> {
+    tokens: &'a [crate::lexer::Token],
+    pos: usize,
+    text: &'a str,
+}
+
+impl WhenClauseReader<'_> {
+    fn peek(&self) -> Option<&crate::lexer::Tok> {
+        self.tokens.get(self.pos).map(|t| &t.tok)
+    }
+
+    fn bump(&mut self) -> Option<&crate::lexer::Tok> {
+        let t = self.tokens.get(self.pos).map(|t| &t.tok);
+        if t.is_some() {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn err(&self, what: &str) -> Error {
+        Error::plain(format!(
+            "`#[when({})]`: {what}: {WHEN_VOCABULARY}",
+            self.text
+        ))
+    }
+
+    fn at_op(&self, op: &str) -> bool {
+        matches!(self.peek(), Some(crate::lexer::Tok::Op(s)) if s == op)
+    }
+
+    fn expect_end(&self) -> Result<()> {
+        match self.peek() {
+            None | Some(crate::lexer::Tok::Eof) => Ok(()),
+            Some(_) => Err(self.err("trailing tokens after the clause")),
+        }
+    }
+
+    /// The number of atoms read, for the caller's non-vacuity check: a
+    /// clause that consumed only part of its text would otherwise report
+    /// a condition the source never stated.
+    fn position(&self) -> usize {
+        self.pos
+    }
+
+    fn read_disjunction(&mut self) -> Result<Vec<WhenAtom>> {
+        let out = self.read_conjunction()?;
+        if self.at_op("||") {
+            return Err(self.err(
+                "a `#[when]` clause is a conjunction of atoms; write the alternatives as separate declarations, one per condition",
+            ));
+        }
+        Ok(out)
+    }
+
+    fn read_conjunction(&mut self) -> Result<Vec<WhenAtom>> {
+        let mut out = self.read_unary()?;
+        while self.at_op("&&") {
+            let _ = self.bump();
+            out.extend(self.read_unary()?);
+        }
+        Ok(out)
+    }
+
+    fn read_unary(&mut self) -> Result<Vec<WhenAtom>> {
+        if matches!(self.peek(), Some(crate::lexer::Tok::Bang)) {
+            let _ = self.bump();
+            let mut inner = self.read_unary()?;
+            if inner.len() != 1 {
+                return Err(self.err("`!` applies to one atom, not to a conjunction"));
+            }
+            let mut atom = inner.pop().expect("one atom");
+            atom.negated = !atom.negated;
+            return Ok(vec![atom]);
+        }
+        if matches!(self.peek(), Some(crate::lexer::Tok::LParen)) {
+            let _ = self.bump();
+            let inner = self.read_conjunction()?;
+            match self.bump() {
+                Some(crate::lexer::Tok::RParen) => {}
+                _ => return Err(self.err("expected `)`")),
+            }
+            return Ok(inner);
+        }
+        Ok(vec![self.read_atom()?])
+    }
+
+    fn read_atom(&mut self) -> Result<WhenAtom> {
+        if let Some(crate::lexer::Tok::ConId(word) | crate::lexer::Tok::VarId(word)) = self.peek() {
+            if word == "Available" {
+                let _ = self.bump();
+                let cap = self.read_name("a capability name")?;
+                return Ok(WhenAtom {
+                    negated: false,
+                    kind: WhenKind::Capability(cap),
+                });
+            }
+        }
+        let head = self.read_name("`target/<component>`")?;
+        if head != "target" {
+            return Err(self.err("an atom is `target/<component> == <value>` or `Available <cap>`"));
+        }
+        if !matches!(self.peek(), Some(crate::lexer::Tok::QualSlash)) {
+            return Err(self.err("an atom is `target/<component> == <value>`"));
+        }
+        let _ = self.bump();
+        let component = self.read_name("a target component")?;
+        if !self.at_op("==") {
+            return Err(self.err("expected `==` between the target component and its value"));
+        }
+        let _ = self.bump();
+        let value = self.read_value()?;
+        let kind = match component.as_str() {
+            "os" => WhenKind::Os(value),
+            "arch" => WhenKind::Arch(value),
+            "libc" => WhenKind::Libc(value),
+            "endian" => {
+                if value != "Little" && value != "Big" {
+                    return Err(self.err("`target/endian` is `Little` or `Big`"));
+                }
+                WhenKind::Endian(value)
+            }
+            "word-size" => match value.parse::<u32>() {
+                Ok(bits) => WhenKind::WordSize(bits),
+                Err(_) => return Err(self.err("`target/word-size` is a bit width")),
+            },
+            "triple" => WhenKind::Target(value),
+            other => {
+                return Err(self.err(&format!(
+                    "`{other}` is not a target component (os, arch, libc, endian, word-size, triple)"
+                )))
+            }
+        };
+        Ok(WhenAtom { negated: false, kind })
+    }
+
+    fn read_name(&mut self, what: &str) -> Result<String> {
+        match self.bump() {
+            Some(crate::lexer::Tok::VarId(s) | crate::lexer::Tok::ConId(s)) => Ok(s.clone()),
+            _ => Err(self.err(&format!("expected {what}"))),
+        }
+    }
+
+    fn read_value(&mut self) -> Result<String> {
+        match self.bump() {
+            Some(crate::lexer::Tok::VarId(s) | crate::lexer::Tok::ConId(s)) => Ok(s.clone()),
+            Some(crate::lexer::Tok::Int(digits)) => Ok(digits.clone()),
+            Some(crate::lexer::Tok::StrLit(s)) => Ok(s.clone()),
+            _ => Err(self.err("expected a value")),
         }
     }
 }

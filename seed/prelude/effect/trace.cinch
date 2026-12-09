@@ -5,7 +5,7 @@
 -- Module scheme (design/base-library.md): `Effect.*` is the effect
 -- system's vocabulary; this family is the scope signals beside
 -- `Effect.Log`'s point signals. `span`/`end-span` are ordinary
--- operations in the `Io r` mold (D21/D81): `{Trace r}` on the row of
+-- operations in the `[IO r]` mold (D21/D81): `{Trace r}` on the row of
 -- `forall r.` signatures, interpreted by a handler, refused at
 -- `main`'s boundary when unhandled.
 --

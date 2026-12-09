@@ -588,6 +588,25 @@ fn parse_prim_sig(
 }
 
 fn unwrap_refined(ty: &Type) -> (&Type, Option<Type>) {
+    // `{ x: T | P }` is the Draft 0.3 refinement form (surface syntax v2
+    // section 5.4): the refined value is its container at runtime, so the
+    // ABI class is the container's and the predicate is the refinement's.
+    if let Type::Refine { binder, base, pred, .. } = ty {
+        // Rebind the predicate's binder to the formal the verifier uses
+        // for a parameter's value.
+        let mut pred = (**pred).clone();
+        if binder.text != "r" {
+            let from = binder.text.clone();
+            pred.visit_mut(&mut |t| {
+                if let Type::Var(n, _) = t {
+                    if n.text == from {
+                        n.text = "r".to_string();
+                    }
+                }
+            });
+        }
+        return (base.as_ref(), Some(pred));
+    }
     // `refined (pred) Base` parses as `App(App(Var("refined"), pred), Base)`.
     if let Type::App(f, base, _) = ty {
         if let Type::App(head, pred, _) = f.as_ref() {

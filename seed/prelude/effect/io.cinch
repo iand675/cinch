@@ -1,4 +1,4 @@
--- Effect.Io: the `Io r` worked vocabulary.
+-- Effect.Io: the `[IO r]` worked vocabulary.
 --
 -- The worked vocabulary of the sequencing chapter's `loadConfig`
 -- sketch (runtime capabilities, effects and sequencing
@@ -6,7 +6,7 @@
 -- operations. A `Path` (Data.Path, the platform layer's real path
 -- type: this module's placeholder `Path :: Nat -> Path` over the
 -- runtime's input source is replaced by it) names bytes to read;
--- `read-config-bytes` performs the read under the `Io r` capability
+-- `read-config-bytes` performs the read under `[IO r]`
 -- and reports a missing or unreadable file as a `ConfigError`.
 -- `parse-config` is pure over the read bytes: the bootstrap's config
 -- document is the payload, and an empty document is not a config.
@@ -21,7 +21,7 @@ export Path, ConfigError, BadConfig, Config, read-config-bytes, parse-config
 -- sketch (runtime capabilities, effects and sequencing
 -- specification), provided over the filesystem like Effect.Fs's
 -- operations. A `Path` (Data.Path) names bytes to read;
--- `read-config-bytes` performs the read under the `Io r`
+-- `read-config-bytes` performs the read under the `[IO r]`
 -- capability and reports a missing or unreadable file as a
 -- `ConfigError`. `parse-config` is pure over the read bytes: the
 -- bootstrap's config document is the payload, and an empty
@@ -32,7 +32,7 @@ data ConfigError
 data Config
   | Config: Bytes -> Config
 
-read-config-bytes: forall r. (io: Io r) => Path -> [IO r] Result ConfigError Bytes
+read-config-bytes: forall r. Path -> [IO r] Result ConfigError Bytes
 read-config-bytes p = case fs-read p of
   Err e -> Err BadConfig
   Ok b -> Ok b

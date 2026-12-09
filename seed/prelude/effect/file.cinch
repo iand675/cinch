@@ -1,6 +1,6 @@
 -- | Streaming file handles, extended file metadata (stat/lstat), symbolic links,
 -- permissions (`chmod`), working directory (`getwd`/`chdir`), and `Effect.Stream`
--- / `Effect.Stream.Section` adapters under the `Io r` capability.
+-- / `Effect.Stream.Section` adapters under `[IO r]`.
 
 import data/bool
 import data/bytes
@@ -152,22 +152,22 @@ sys-err-of-fs e = case e of
   IoError -> SysIoError
 
 -- | Open a file with explicit bitmask `flags` and Unix creation `mode` (0 uses OS default 0o666 masked by umask).
-file-open-flags: forall r. (io: Io r) => Path -> I64 -> U32 -> [IO r] Result FsError File
+file-open-flags: forall r. Path -> I64 -> U32 -> [IO r] Result FsError File
 file-open-flags p flags mode =
   case raw-fs-open (string-to-bytes (path-to-string p)) flags (u32-to-i64 mode) of
     Err c -> Err (fs-err-code c)
     Ok h -> Ok (File h)
 
 -- | Open an existing file for reading.
-file-open: forall r. (io: Io r) => Path -> [IO r] Result FsError File
+file-open: forall r. Path -> [IO r] Result FsError File
 file-open p = file-open-flags p open-flag-read 0
 
 -- | Create or truncate a file for reading and writing (mode `0o644`).
-file-create: forall r. (io: Io r) => Path -> [IO r] Result FsError File
+file-create: forall r. Path -> [IO r] Result FsError File
 file-create p = file-open-flags p (wrapping-add-i64 (wrapping-add-i64 (wrapping-add-i64 open-flag-read open-flag-write) open-flag-create) open-flag-truncate) 420
 
 -- | Read up to `max-bytes` from an open file (empty `Bytes` indicates EOF).
-file-read: forall r. (io: Io r) => File -> U64 -> [IO r] Result FsError Bytes
+file-read: forall r. File -> U64 -> [IO r] Result FsError Bytes
 file-read f max-bytes = case f of
   File h -> case checked-u64-to-i64 max-bytes of
     None -> Err InvalidName
@@ -179,7 +179,7 @@ file-read f max-bytes = case f of
       else Err InvalidName
 
 -- | Write `bs` to an open file, returning the number of bytes written.
-file-write: forall r. (io: Io r) => File -> Bytes -> [IO r] Result FsError U64
+file-write: forall r. File -> Bytes -> [IO r] Result FsError U64
 file-write f bs = case f of
   File h -> case raw-fs-file-write h bs of
     Err c -> Err (fs-err-code c)
@@ -188,7 +188,7 @@ file-write f bs = case f of
       Some n64 -> Ok (wrapping-i64-to-u64 n64)
 
 -- | Seek an open file relative to `SeekStart`, `SeekCurrent`, or `SeekEnd`, returning the new offset.
-file-seek: forall r. (io: Io r) => File -> SeekOrigin -> I64 -> [IO r] Result FsError U64
+file-seek: forall r. File -> SeekOrigin -> I64 -> [IO r] Result FsError U64
 file-seek f origin offset = case f of
   File h ->
     let whence = (case origin of SeekStart -> (0: I64); SeekCurrent -> 1; SeekEnd -> 2) in
@@ -197,7 +197,7 @@ file-seek f origin offset = case f of
       Ok pos -> if 0 <= pos then Ok (wrapping-i64-to-u64 pos) else Err IoError
 
 -- | Read up to `max-bytes` starting at absolute byte `offset` without moving the file cursor.
-file-read-at: forall r. (io: Io r) => File -> U64 -> U64 -> [IO r] Result FsError Bytes
+file-read-at: forall r. File -> U64 -> U64 -> [IO r] Result FsError Bytes
 file-read-at f offset max-bytes = case f of
   File h -> case checked-u64-to-i64 offset of
     None -> Err InvalidName
@@ -211,14 +211,14 @@ file-read-at f offset max-bytes = case f of
         else Err InvalidName
 
 -- | Flush and sync buffered data to storage.
-file-flush: forall r. (io: Io r) => File -> [IO r] Result FsError Unit
+file-flush: forall r. File -> [IO r] Result FsError Unit
 file-flush f = case f of
   File h -> case raw-fs-file-flush h of
     Err c -> Err (fs-err-code c)
     Ok u -> Ok u
 
 -- | Truncate or extend an open file to `size` bytes.
-file-truncate: forall r. (io: Io r) => File -> U64 -> [IO r] Result FsError Unit
+file-truncate: forall r. File -> U64 -> [IO r] Result FsError Unit
 file-truncate f size = case f of
   File h -> case checked-u64-to-i64 size of
     None -> Err InvalidName
@@ -227,28 +227,28 @@ file-truncate f size = case f of
       Ok u -> Ok u
 
 -- | Close an open file handle. Subsequent calls on the handle return `Err InvalidName`.
-file-close: forall r. (io: Io r) => File -> [IO r] Result FsError Unit
+file-close: forall r. File -> [IO r] Result FsError Unit
 file-close f = case f of
   File h -> case raw-fs-file-close h of
     Err c -> Err (fs-err-code c)
     Ok u -> Ok u
 
 -- | Adapt an open `File` as an `Effect.Stream.ByteReader r` (borrows handle; caller closes it).
-file-reader: forall r. (io: Io r) => File -> ByteReader r
+file-reader: forall r. File -> ByteReader r
 file-reader f = stream-reader (\n ->
   case file-read f n of
     Err e -> (Err (StreamSystemError (sys-err-of-fs e)), file-reader f)
     Ok chunk -> (Ok chunk, file-reader f))
 
 -- | Adapt an open `File` as an `Effect.Stream.ByteWriter r` (borrows handle; caller closes it).
-file-writer: forall r. (io: Io r) => File -> ByteWriter r
+file-writer: forall r. File -> ByteWriter r
 file-writer f = stream-writer (\chunk ->
   case file-write f chunk of
     Err e -> (Err (StreamSystemError (sys-err-of-fs e)), file-writer f)
     Ok n -> (Ok n, file-writer f))
 
 -- | Adapt an open `File` as an `Effect.Stream.Section.ByteReaderAt r` for random-access streaming (e.g. `Effect.Zip`).
-file-reader-at: forall r. (io: Io r) => File -> ByteReaderAt r
+file-reader-at: forall r. File -> ByteReaderAt r
 file-reader-at f = reader-at (\offset count ->
   case file-read-at f offset count of
     Err e -> Err (StreamSystemError (sys-err-of-fs e))
@@ -267,25 +267,25 @@ decode-stat raw =
     Ok (FileStat kind sz mode mtime)
 
 -- | Query extended metadata following symbolic links (`stat`).
-fs-stat: forall r. (io: Io r) => Path -> [IO r] Result FsError FileStat
+fs-stat: forall r. Path -> [IO r] Result FsError FileStat
 fs-stat p = case raw-fs-stat-ext (string-to-bytes (path-to-string p)) True of
   Err c -> Err (fs-err-code c)
   Ok raw -> decode-stat raw
 
 -- | Query extended metadata without following a final symbolic link (`lstat`).
-fs-lstat: forall r. (io: Io r) => Path -> [IO r] Result FsError FileStat
+fs-lstat: forall r. Path -> [IO r] Result FsError FileStat
 fs-lstat p = case raw-fs-stat-ext (string-to-bytes (path-to-string p)) False of
   Err c -> Err (fs-err-code c)
   Ok raw -> decode-stat raw
 
 -- | Create a symbolic link at `link-path` pointing to `dest`.
-fs-symlink: forall r. (io: Io r) => Path -> Path -> [IO r] Result FsError Unit
+fs-symlink: forall r. Path -> Path -> [IO r] Result FsError Unit
 fs-symlink dest link-path = case raw-fs-symlink (string-to-bytes (path-to-string dest)) (string-to-bytes (path-to-string link-path)) of
   Err c -> Err (fs-err-code c)
   Ok u -> Ok u
 
 -- | Read the target of the symbolic link at `p`.
-fs-readlink: forall r. (io: Io r) => Path -> [IO r] Result FsError Path
+fs-readlink: forall r. Path -> [IO r] Result FsError Path
 fs-readlink p = case raw-fs-readlink (string-to-bytes (path-to-string p)) of
   Err c -> Err (fs-err-code c)
   Ok bs -> case string-from-bytes bs of
@@ -293,14 +293,14 @@ fs-readlink p = case raw-fs-readlink (string-to-bytes (path-to-string p)) of
     None -> Err InvalidName
 
 -- | Change POSIX permission bits on `p`.
-fs-chmod: forall r. (io: Io r) => Path -> U32 -> [IO r] Result FsError Unit
+fs-chmod: forall r. Path -> U32 -> [IO r] Result FsError Unit
 fs-chmod p mode =
   case raw-fs-chmod (string-to-bytes (path-to-string p)) (u32-to-i64 mode) of
     Err c -> Err (fs-err-code c)
     Ok u -> Ok u
 
 -- | Return the current working directory of this process.
-fs-getwd: forall r. (io: Io r) => [IO r] Result FsError Path
+fs-getwd: forall r. [IO r] Result FsError Path
 fs-getwd _ = case raw-fs-getwd () of
   Err c -> Err (fs-err-code c)
   Ok bs -> case string-from-bytes bs of
@@ -308,13 +308,13 @@ fs-getwd _ = case raw-fs-getwd () of
     None -> Err InvalidName
 
 -- | Change the current working directory of this process.
-fs-chdir: forall r. (io: Io r) => Path -> [IO r] Result FsError Unit
+fs-chdir: forall r. Path -> [IO r] Result FsError Unit
 fs-chdir p = case raw-fs-chdir (string-to-bytes (path-to-string p)) of
   Err c -> Err (fs-err-code c)
   Ok u -> Ok u
 
 -- | Resolve all symbolic links and relative components to a canonical absolute path.
-fs-canonicalize: forall r. (io: Io r) => Path -> [IO r] Result FsError Path
+fs-canonicalize: forall r. Path -> [IO r] Result FsError Path
 fs-canonicalize p = case raw-fs-canonicalize (string-to-bytes (path-to-string p)) of
   Err c -> Err (fs-err-code c)
   Ok bs -> case string-from-bytes bs of
