@@ -13219,9 +13219,14 @@ impl Checker {
             && matches!(
                 name,
                 "Copy" | "Share" | "Kernel" | "Boxed" | "Runtime" | "Direct" | "Concurrent" | "ParSafe"
+                    // `Nonempty a` is the inhabitedness obligation
+                    // `#[diverges]` requires of its return type (surface
+                    // syntax v2 section 7.7).
+                    | "Nonempty"
             )
         {
             let (name, parameter, param_kind) = match name {
+                "Nonempty" => ("Nonempty", "a", ParamKind::Type),
                 "Runtime" => ("Runtime", "r", ParamKind::Type),
                 "Kernel" => ("Kernel", "a", ParamKind::Type),
                 "Boxed" => ("Boxed", "a", ParamKind::Type),
@@ -13281,6 +13286,7 @@ impl Checker {
                     *name,
                     "Copy" | "Share" | "Kernel" | "Boxed" | "Runtime" | "Direct" | "Concurrent"
                         | "ParSafe" | "Represent" | "Is" | "Compose" | "Each" | "Ix"
+                        | "Nonempty"
                 ) {
                     return Ok(self.signature_at("<builtin>", name).unwrap());
                 }

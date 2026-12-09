@@ -196,6 +196,32 @@ impl DictionaryResolver<'_> {
                 crate::diagnostic!("Share expects exactly one type argument, got {}", wanted_z),
             ));
         }
+        // `Nonempty a` is compiler-known with structural instances: a type
+        // is inhabited when one of its constructors has every field
+        // inhabited (surface syntax v2 section 7.7). `#[diverges]` states
+        // it of its return type so `#[diverges] loop: False` is rejected.
+        if class == "Nonempty" {
+            if let [t] = wanted_z.args.as_slice() {
+                if !self.uni.free_metas(t).is_empty() {
+                    return Ok(Ambiguous);
+                }
+                return if !self.checker.type_is_uninhabited(t, &mut std::collections::HashSet::new()) {
+                    Ok(Solved(DictExpr::Marker))
+                } else {
+                    Err(Error::at(
+                        span,
+                        crate::diagnostic!(
+                            "no Nonempty evidence for {} (a `#[diverges]` return type must be provably inhabited)",
+                            t
+                        ),
+                    ))
+                };
+            }
+            return Err(Error::at(
+                span,
+                crate::diagnostic!("Nonempty expects exactly one type argument, got {}", wanted_z),
+            ));
+        }
         if class == "Kernel" {
             if let [t] = wanted_z.args.as_slice() {
                 if !self.uni.free_metas(t).is_empty() {

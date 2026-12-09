@@ -47,17 +47,17 @@ prod-take n p = case p of
   Producer step s0 -> Producer (prod-take-step step) (TakeSt n s0)
 
 -- The step function chooses the next state, so no measure over `s`
--- exists. `#[diverges]` is the right admission, but it requires a
--- `Nonempty b` return witness and the prelude has no `Nonempty` class
--- with structural instances yet, so this is the remaining open
--- obligation in this module.
-prod-fold-go: forall s a b. (s -> Step s a) -> (b -> a -> b) -> b -> s -> b
+-- exists: the walk is admitted only with `#[diverges]` (surface syntax v2
+-- section 7.7), and its return type's inhabitance is the caller's
+-- `Nonempty b` obligation.
+#[diverges]
+prod-fold-go: forall s a b. (ne: Nonempty b) => (s -> Step s a) -> (b -> a -> b) -> b -> s -> b
 prod-fold-go step k acc s = case step s of
   Done -> acc
   Skip s1 -> prod-fold-go step k acc s1
   Yield x s1 -> prod-fold-go step k (k acc x) s1
 
-prod-fold: forall s a b. b -> (b -> a -> b) -> Producer s a -> b
+prod-fold: forall s a b. (ne: Nonempty b) => b -> (b -> a -> b) -> Producer s a -> b
 prod-fold z k p = case p of
   Producer step s0 -> prod-fold-go step k z s0
 

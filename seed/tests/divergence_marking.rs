@@ -88,3 +88,76 @@ fn a_structural_descent_needs_no_marker() {
          main = 0\n",
     );
 }
+
+#[test]
+fn a_diverging_polymorphic_return_needs_nonempty_evidence() {
+    // `#[diverges]` states that the definition may not return, so its
+    // return type must be inhabited; for a type variable that is the
+    // caller's `Nonempty b` obligation (surface syntax v2 section 7.7).
+    rejects(
+        "diverges-without-nonempty",
+        "#[diverges]\n\
+         spin: forall a. a -> a\n\
+         spin x = spin x\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "Nonempty",
+    );
+    accepts(
+        "diverges-with-nonempty",
+        "#[diverges]\n\
+         spin: forall a. (ne: Nonempty a) => a -> a\n\
+         spin x = spin x\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
+
+#[test]
+fn diverges_on_an_uninhabited_return_is_rejected() {
+    // `#[diverges] loop: False` would prove anything, so the kernel
+    // refuses it outright (surface syntax v2 section 7.7).
+    rejects(
+        "diverges-on-false",
+        "data False\n\
+         \n\
+         #[diverges]\n\
+         boom: False\n\
+         boom = boom\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "inhabited",
+    );
+}
+
+#[test]
+fn nonempty_resolves_structurally() {
+    // Scalars, tuples of inhabited types and ADTs with one inhabited
+    // constructor carry the evidence; an empty data type does not.
+    accepts(
+        "nonempty-inhabited",
+        "data Pair\n\
+         \x20 | MkPair: U32 -> U32 -> Pair\n\
+         \n\
+         need: forall a. (ne: Nonempty a) => a -> a\n\
+         need x = x\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+    rejects(
+        "nonempty-uninhabited",
+        "data Void\n\
+         \n\
+         need: forall a. (ne: Nonempty a) => a -> a\n\
+         bad: Void -> U32\n\
+         bad v = need 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "Nonempty",
+    );
+}

@@ -410,7 +410,13 @@ impl Checker {
                 } else {
                     Ty::Thunk { eff: eb.clone(), inner: Box::new(res_ty) }
                 };
-                let lam = matches!(&args[1], ast::Term::Lam(_, _, _));
+                // A `[E] T` argument is the computation `\() -> e`: the
+                // auto-thunked form and the explicit lambda are the same
+                // closure after thunking (surface syntax v2 section 7.2),
+                // so both take the one-shot task-frame path and the same
+                // capture rules.
+                let lam = matches!(&args[1], ast::Term::Lam(_, _, _))
+                    || matches!(self.uni.zonk(&body_ty), Ty::Thunk { .. });
                 let outer = self
                     .scope_frames
                     .iter()

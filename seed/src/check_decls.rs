@@ -12494,7 +12494,7 @@ impl Checker {
         }
     }
 
-    fn type_is_uninhabited(&self, ty: &Ty, visited: &mut HashSet<String>) -> bool {
+    pub(crate) fn type_is_uninhabited(&self, ty: &Ty, visited: &mut HashSet<String>) -> bool {
         let tz = self.uni.zonk(ty);
         match &tz {
             Ty::Prp(p) => matches!(p.as_ref(), PTerm::Lit(false)),
