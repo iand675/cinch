@@ -105,21 +105,7 @@ fn consensus_vsr_manifest_abi_no_alloc_and_jpl_cleanliness() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos = |name: &str| {
-        pkg.order
-            .iter()
-            .position(|m| m == name)
-            .unwrap_or_else(|| panic!("{name} missing from order"))
-    };
-    assert!(pos("Engine.Simd.Crc32c") < pos("Consensus.Vsr.Protocol"));
-    assert!(pos("Consensus.Vsr.Protocol") < pos("Consensus.Vsr.Replica"));
-    assert!(pos("Store.Wal.Engine") < pos("Consensus.Vsr.Replica"));
 
     common::assert_documented("Consensus.Vsr.Protocol", VSR_PROTOCOL);
     common::assert_documented("Consensus.Vsr.Replica", VSR_REPLICA);

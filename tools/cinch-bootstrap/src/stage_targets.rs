@@ -532,11 +532,11 @@ pub fn test_target_inputs(
     let entry = if current { bootstrap_objects::ARTIFACT_ENTRY } else { bootstrap_objects::ENTRY };
     let (package, producer_base) = if current {
         let base_dir = native.join("base");
-        (checked_toml(&base_dir.join("cinch-base.toml"))?, base_dir)
+        (checked_toml(&base_dir.join("package.toml"))?, base_dir)
     } else {
         let snapshot = bootstrap_objects::source_snapshot(ctx, identity.get("producer").ok_or("missing producer lock")?)?;
         let prelude_dir = bootstrap::seed_source_root(&snapshot).join("prelude");
-        (checked_toml(&prelude_dir.join("cinch-base.toml"))?, prelude_dir)
+        (checked_toml(&prelude_dir.join("package.toml"))?, prelude_dir)
     };
     let clang_name = env::var("CINCH_CLANG").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "clang".into());
     let clang = sys::which(&clang_name).ok_or("missing clang for the requested target")?;

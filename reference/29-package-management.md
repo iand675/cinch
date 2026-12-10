@@ -10,7 +10,7 @@ Keep three components distinct when working with packages:
 
 # The manifest (`package.toml`)
 
-A package manifest is a TOML file named `package.toml` declaring package metadata, module paths, check order, target conditions, link requirements, and dependencies. The standard library itself ships as a `cinch/stdlib` manifest (`seed/prelude/package.toml`, inspectable with `cinch pkg info cinch/stdlib`), and the embedded base prelude manifest is `seed/prelude/cinch-base.toml`:
+A package manifest is a TOML file named `package.toml` declaring package metadata, module paths, target conditions, link requirements, and dependencies. Module check order is derived automatically from `import` declarations rather than listed in the manifest. The standard library itself ships as a regular `cinch/stdlib` package (`seed/prelude/package.toml`, inspectable with `cinch pkg info cinch/stdlib`), with `prelude.cinch` marked `facade = true` and no embedded special case:
 
 ```toml
 schema = 2
@@ -21,11 +21,9 @@ modules = [
   { path = "data/core.cinch" },
   { name = "prelude", path = "prelude.cinch", facade = true },
 ]
-
-order = ["data/core", "prelude"]
 ```
 
-(The full `cinch/stdlib` manifest declares all 507 standard-library modules in topological `order`; `seed/prelude/cinch-base.toml` lists the 97 embedded base modules.)
+(The full `cinch/stdlib` manifest declares all 507 standard-library modules; the compiler loads `prelude.cinch` and its transitive `import` closure automatically, and loads any other stdlib module on demand when imported.)
 
 | Field | Used by | Meaning |
 | --- | --- | --- |
@@ -34,9 +32,8 @@ order = ["data/core", "prelude"]
 | `version` | Compiler, registry | Selection hint and vendor directory name (not package identity). |
 | `modules[].name` | Compiler, registry | Optional module name (defaults to `path` with `.cinch` removed). |
 | `modules[].path` | Compiler, registry | Source path relative to the package root (required). |
-| `modules[].facade` | Compiler | Marks the re-export facade for the check-order split. |
+| `modules[].facade` | Compiler | Marks the re-export facade module for the package. |
 | `modules[].exposed` | Compiler | Whether external packages may import this module (default `true`). |
-| `order` | Compiler | Topological module check order; every resolved module must appear. |
 | `prelude` | Compiler | Implicitly imported prelude module for this package (`"default"`, `"none"`, or a module name). |
 | `select` | Compiler | Target-conditional modules and link requirements. |
 | `link` | Compiler, installer | Semantic (or gated raw) native link requirements. |
@@ -52,7 +49,7 @@ cinch: package manifest: when: unknown condition `ostype` (allowed: os, arch, os
 cinch: package manifest: link: unknown key `librarys` (allowed: libs, frameworks, rpaths, libdirs, dll_dirs, soname, whole_archive, import_libs, system_libs, pkgconfig, raw)
 ```
 
-Although `cinch pkg install` can read a manifest without `order`, always declare `order`: building requires it for fixity resolution and interface splitting.
+Module check order is derived automatically from `import` declarations (topologically sorting dependencies before dependents); manifests do not declare `order` or `embedded` fields.
 
 Local installs parse versions leniently (for example, `1.0` vendors under `vendor/<ns>/<name>/1.0`), whereas the registry strictly requires `major.minor.patch` (with optional prerelease) on publish.
 
@@ -66,7 +63,6 @@ name = "acme/watch"
 version = "0.1.0"
 
 modules = [{ name = "Watch", path = "Watch.cinch" }]
-order = ["Watch"]
 
 [[select]]
 when = { os = ["darwin"] }
@@ -190,7 +186,6 @@ name = "acme/app"
 version = "0.1.0"
 
 modules = [{ name = "Main", path = "Main.cinch" }]
-order = ["Main"]
 
 [dependencies]
 "alice/greet2" = "0.2.0"

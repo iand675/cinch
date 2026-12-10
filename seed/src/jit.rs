@@ -961,7 +961,6 @@ mod tests {
                     "name": "acme/library",
                     "version": "0.1.0",
                     "modules": [{"name": "Library", "path": "Library.cinch"}],
-                    "order": ["Library"],
                 });
                 let package_id = package_identity(&manifest, source);
                 let bundle = json!({
@@ -1022,7 +1021,6 @@ mod tests {
                     "name": "acme/base",
                     "version": "0.1.0",
                     "modules": [{"name": "Base", "path": "Base.cinch"}],
-                    "order": ["Base"],
                 });
                 let base_id =
                     package_identity_files(&base_manifest, &[("Base.cinch", base_source)]);
@@ -1048,7 +1046,6 @@ mod tests {
                     "name": "acme/top",
                     "version": "0.1.0",
                     "modules": [{"name": "Top", "path": "Top.cinch"}],
-                    "order": ["Top"],
                 });
                 let top_id = package_identity_files(&top_manifest, &[("Top.cinch", top_source)]);
                 let top_bundle = json!({

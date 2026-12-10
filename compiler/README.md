@@ -44,7 +44,7 @@ final unified context; this does not add implicit floating-point conversions.
 
 Self-hosting builds progress through four isolated stages under `build/bootstrap/stageN/`:
 
-1. **Stage 0 (pinned Rust seed):** built from the revision, patch, and hashes pinned in `pins/stage0.lock.json`, loading `seed/prelude/cinch-base.toml` from disk at runtime (`CINCH_BASE` / sysroot / repo tree). Local edits to `seed/` do not silently alter Stage 0.
+1. **Stage 0 (pinned Rust seed):** built from the revision, patch, and hashes pinned in `pins/stage0.lock.json`, loading `seed/prelude/package.toml` from disk at runtime (`CINCH_BASE` / sysroot / repo tree). Local edits to `seed/` do not silently alter Stage 0.
 2. **Stage 1 (Cinch built by Stage 0):** compiles the frozen `Cinch.*.cinch` snapshot into per-module LLVM IR (`emit-ir --per-module`) and parallel `.o` files, links against the pinned `--release` `cinchruntime`, and keys its cache on `base_prelude_sha256` as well as compiler sources.
 3. **Stage 2 (Cinch built by Stage 1):** compiles each `Cinch.*.cinch` module in parallel via `--emit-object` (`cinch_bootstrap::module_build`) with decoupled frontend/backend caching, linking with the prebuilt base library object from `pins/library-provider.lock.json` (which provides base library units only, never `Cinch.*`).
 4. **Stage 3 (fixed-point verification):** compiles the frozen snapshot again with Stage 2, asserts byte-identical per-module LLVM IR (`modules.json`), compiled interfaces (`compiler.ll.cpk`), and linked executables between Stage 2 and Stage 3 (failing fast before Clang link on any module divergence), followed by a changed-source diagnostic probe.

@@ -121,27 +121,6 @@ fn engine_runtime_registered_documented_and_checks() {
         .expect("Engine.Runtime listed in seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Engine/Runtime.cinch");
 
-    let pos_of = |name: &str| {
-        pkg.order
-            .iter()
-            .position(|n| n == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml order"))
-    };
-    let pos_rt = pos_of("Engine.Runtime");
-    for dep in [
-        "Engine.Types",
-        "Engine.Mem.Arena",
-        "Engine.Mem.DmaPool",
-        "Engine.Ring.Spsc",
-        "Engine.Timer",
-        "Engine.Reactor",
-    ] {
-        assert!(
-            pos_of(dep) < pos_rt,
-            "{dep} must precede Engine.Runtime in seed/prelude/package.toml order"
-        );
-    }
-
     common::assert_documented("Engine.Runtime", ENGINE_RUNTIME);
 
     let dir = fresh_dir("check-iface");

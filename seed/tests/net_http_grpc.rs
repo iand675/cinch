@@ -84,20 +84,6 @@ fn net_http_grpc_manifest_registration_pod_abi_and_no_alloc_check() {
         .find(|m| m.name == "Net.Http.Grpc")
         .expect("Net.Http.Grpc missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Net/Http/Grpc.cinch");
-    assert!(
-        pkg.order.iter().any(|m| m == "Net.Http.Grpc"),
-        "Net.Http.Grpc missing from seed/prelude/package.toml order"
-    );
-
-    let pos_dma = pkg.order.iter().position(|n| n == "Engine.Mem.DmaPool").unwrap();
-    let pos_types = pkg.order.iter().position(|n| n == "Net.Http.Types").unwrap();
-    let pos_hpack = pkg.order.iter().position(|n| n == "Net.Http.Hpack.Codec").unwrap();
-    let pos_h2_conn = pkg.order.iter().position(|n| n == "Net.Http.V2.Conn").unwrap();
-    let pos_grpc = pkg.order.iter().position(|n| n == "Net.Http.Grpc").unwrap();
-    assert!(pos_dma < pos_grpc);
-    assert!(pos_types < pos_grpc);
-    assert!(pos_hpack < pos_grpc);
-    assert!(pos_h2_conn < pos_grpc);
 
     // Compile-time #[no-alloc] audit across all hot-path Net.Http.Grpc entry points
     let dir = fresh_dir("no-alloc-audit");

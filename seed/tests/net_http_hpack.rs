@@ -84,10 +84,6 @@ fn net_http_hpack_manifest_abi_and_no_alloc_check() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
 
     // Direct stdlib resolution without copying sources into the project directory.

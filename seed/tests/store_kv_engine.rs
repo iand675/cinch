@@ -137,23 +137,7 @@ fn store_kv_engine_manifest_docs_and_no_alloc_check() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
-        assert!(
-            pkg.order.iter().any(|n| n == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos = |name: &str| {
-        pkg.order
-            .iter()
-            .position(|n| n == name)
-            .unwrap_or_else(|| panic!("{name} missing from order"))
-    };
-    assert!(pos("Engine.Timer") < pos("Store.Kv.Engine"));
-    assert!(pos("Store.Wal.Engine") < pos("Store.Kv.Engine"));
-    assert!(pos("Store.Kv.Resp") < pos("Store.Kv.Server"));
-    assert!(pos("Store.Kv.Engine") < pos("Store.Kv.Server"));
-    assert!(pos("Engine.Ring.Spsc") < pos("Store.Kv.Server"));
 
     common::assert_documented("Store.Kv.Engine", STORE_KV_ENGINE);
     common::assert_documented("Store.Kv.Server", STORE_KV_SERVER);

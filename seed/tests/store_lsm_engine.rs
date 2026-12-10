@@ -110,23 +110,7 @@ fn store_lsm_engine_manifest_docs_and_no_alloc_check() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
-        assert!(
-            pkg.order.iter().any(|n| n == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos = |name: &str| {
-        pkg.order
-            .iter()
-            .position(|n| n == name)
-            .unwrap_or_else(|| panic!("{name} missing from order"))
-    };
-    assert!(pos("Store.Lsm.Bloom") < pos("Store.Lsm.Compaction"));
-    assert!(pos("Store.Lsm.BufferPool") < pos("Store.Lsm.Compaction"));
-    assert!(pos("Store.Lsm.MemTable") < pos("Store.Lsm.Compaction"));
-    assert!(pos("Store.Wal.Engine") < pos("Store.Lsm.Compaction"));
-    assert!(pos("Store.Lsm.Compaction") < pos("Store.Lsm.Engine"));
 
     common::assert_documented("Store.Lsm.MemTable", STORE_LSM_MEMTABLE);
     common::assert_documented("Store.Lsm.Compaction", STORE_LSM_COMPACTION);

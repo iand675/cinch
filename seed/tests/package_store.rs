@@ -101,7 +101,6 @@ fn sample_package() -> Package {
                 exposed: true,
             },
         ],
-        order: vec!["Alpha".to_string(), "Beta".to_string(), "Facade".to_string()],
         manifest_hash: content_hash(SAMPLE_MANIFEST),
         schema: 1,
         prelude: cinch::driver::PreludeSpec::Default,
@@ -180,9 +179,9 @@ fn the_package_key_is_stable_and_covers_its_inputs() {
     ));
 
     let mut p = sample_package();
-    p.order = vec!["Beta".to_string(), "Alpha".to_string(), "Facade".to_string()];
+    p.modules.swap(0, 1);
     variants.push((
-        "the manifest order",
+        "the module order",
         package_key_for(&p, &srcs, &profile, &[]),
     ));
 
@@ -204,7 +203,6 @@ fn the_package_key_is_stable_and_covers_its_inputs() {
         facade: false,
         exposed: true,
     });
-    p.order.push("Gamma".to_string());
     variants.push(("the module set", package_key_for(&p, &srcs, &profile, &[])));
 
     let mut s = sample_sources();
@@ -662,11 +660,14 @@ fn the_root_follows_cinch_store_and_has_a_documented_default() {
     let entry = store.entry_dir(base_package(), "a-key");
     assert_eq!(
         entry,
-        dir.join("cinch-base")
+        dir.join(&base_package().name)
             .join(&base_package().version)
             .join("a-key")
     );
-    assert_eq!(store.package_dir(base_package()), dir.join("cinch-base").join(&base_package().version));
+    assert_eq!(
+        store.package_dir(base_package()),
+        dir.join(&base_package().name).join(&base_package().version)
+    );
 }
 
 // ----------------------------------------------------------------- the CLI
@@ -699,7 +700,7 @@ fn the_cli_repairs_a_corrupt_entry_and_accepts_rebuild() {
         "the first check compiles: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let pkg_dir = store_dir.join("cinch-base").join(&base_package().version);
+    let pkg_dir = store_dir.join(&base_package().name).join(&base_package().version);
     let keys: Vec<PathBuf> = std::fs::read_dir(&pkg_dir)
         .expect("the compile filed an entry")
         .map(|e| e.expect("entry").path())

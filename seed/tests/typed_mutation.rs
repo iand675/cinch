@@ -591,7 +591,7 @@ main _ = 0
     std::fs::copy(env!("CARGO_BIN_EXE_cinch"), &compiler).expect("install the actual freshly built seed binary");
     let empty_stdlib = fixture.directory.join("empty-stdlib");
     std::fs::create_dir(&empty_stdlib).expect("create source-free stdlib root");
-    std::fs::write(empty_stdlib.join("package.toml"), "schema = 2\nname = \"test/empty\"\nversion = \"0.0.0\"\nprelude = \"none\"\nmodules = []\norder = []\n")
+    std::fs::write(empty_stdlib.join("package.toml"), "schema = 2\nname = \"test/empty\"\nversion = \"0.0.0\"\nprelude = \"none\"\nmodules = []\n")
         .expect("write real empty source-package manifest to disable checkout fallback");
     let result = Command::new(compiler).current_dir(&fixture.directory)
         .env("CINCH_STDLIB", empty_stdlib)

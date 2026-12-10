@@ -190,23 +190,7 @@ fn http_client_manifest_and_docs() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos_policy = pkg.order.iter().position(|n| n == "Net.Http.Client.Policy").unwrap();
-    let pos_effect = pkg.order.iter().position(|n| n == "Effect.Http").unwrap();
-    let pos_compat = pkg.order.iter().position(|n| n == "Net.Http.Compat").unwrap();
-    let pos_client_compat = pkg.order.iter().position(|n| n == "Net.Http.Client.Compat").unwrap();
-    assert!(pos_policy < pos_effect, "Net.Http.Client.Policy must precede Effect.Http");
-    assert!(pos_effect < pos_client_compat, "Effect.Http must precede Net.Http.Client.Compat");
-    assert_eq!(
-        pos_client_compat,
-        pos_compat + 1,
-        "Net.Http.Client.Compat should sit right next to Net.Http.Compat"
-    );
 
     for (name, src) in [
         ("Effect.Http", include_str!("../prelude/effect/http.cinch")),

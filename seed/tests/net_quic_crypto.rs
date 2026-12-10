@@ -90,10 +90,6 @@ fn net_quic_crypto_modules_registered_and_no_alloc_checked() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
 
     // Type-check a caller that invokes #[no-alloc] entrypoints from all 4 modules inside #[no-alloc].

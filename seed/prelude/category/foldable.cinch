@@ -30,6 +30,8 @@
 -- `Data.List` deliberately carries no concrete twin of them (reported
 -- to the lead with this slice).
 
+import data/core
+import data/ordering
 import relation/eq
 import relation/ord
 import algebra/semigroup

@@ -118,10 +118,6 @@ fn formal_model_m16_http_client_machine_verifies_uncapped_zero_violations() {
         .find(|m| m.name == "Net.Http.Client.Spec")
         .expect("Net.Http.Client.Spec missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Net/Http/Client/Spec.cinch");
-    assert!(
-        pkg.order.iter().any(|m| m == "Net.Http.Client.Spec"),
-        "Net.Http.Client.Spec missing from seed/prelude/package.toml order"
-    );
 
     // 1. Check via `common::drive_with_profile_opts` with `model_fail_on_capped = true`
     let check_src = r#"

@@ -591,7 +591,6 @@ fn host_gated_project(tag: &str, main: &str) -> std::path::PathBuf {
         r#"schema = 2
 name = "acme/app"
 version = "0.1.0"
-order = ["Main"]
 
 [[modules]]
 name = "Main"
@@ -712,7 +711,6 @@ fn compile_time_code_that_reaches_a_target_only_module_names_the_host_context() 
         r#"schema = 2
 name = "acme/app"
 version = "0.1.0"
-order = ["Main"]
 
 [[modules]]
 name = "Main"
@@ -763,7 +761,6 @@ fn one_build_selects_different_modules_for_the_host_and_the_target() {
         r#"schema = 2
 name = "acme/frames"
 version = "0.1.0"
-order = []
 
 [[modules]]
 name = "Main"

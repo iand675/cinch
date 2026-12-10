@@ -234,14 +234,23 @@ pub fn source_closure(
 ) -> (BTreeMap<String, PathBuf>, Vec<String>) {
     let prelude = repo.join("seed/prelude");
     let pkg_text =
-        fs::read_to_string(prelude.join("cinch-base.toml")).expect("read cinch-base.toml");
+        fs::read_to_string(prelude.join("package.toml")).expect("read package.toml");
     let pkg: Value =
-        cinch::manifest::parse_manifest_json(&pkg_text).expect("parse cinch-base.toml");
+        cinch::manifest::parse_manifest_json(&pkg_text).expect("parse package.toml");
     let embedded: HashSet<String> = pkg["modules"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|m| m["name"].as_str().map(str::to_owned))
+        .filter_map(|m| {
+            m["name"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| {
+                    m["path"]
+                        .as_str()
+                        .map(|p| p.strip_suffix(".cinch").unwrap_or(p).to_owned())
+                })
+        })
         .collect();
     let import_re = Regex::new(r"(?m)^\s*import\s+([A-Z][\w.]*)").unwrap();
     let mut found: BTreeMap<String, PathBuf> = BTreeMap::new();

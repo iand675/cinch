@@ -86,23 +86,6 @@ fn store_kv_resp_manifest_pod_abi_and_no_alloc_check() {
         .expect("Store.Kv.Resp missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Store/Kv/Resp.cinch");
 
-    let pos_scan = pkg
-        .order
-        .iter()
-        .position(|n| n == "Engine.Simd.Scan")
-        .expect("Engine.Simd.Scan in order");
-    let pos_types = pkg
-        .order
-        .iter()
-        .position(|n| n == "Engine.Types")
-        .expect("Engine.Types in order");
-    let pos_resp = pkg
-        .order
-        .iter()
-        .position(|n| n == "Store.Kv.Resp")
-        .expect("Store.Kv.Resp in order");
-    assert!(pos_scan < pos_resp && pos_types < pos_resp);
-
     // Compile-time #[no-alloc] audit + runtime POD ABI & enum round-trip check
     let src = r##"
 import data/bool

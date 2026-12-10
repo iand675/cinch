@@ -86,27 +86,6 @@ fn engine_security_dos_manifest_pod_layouts_and_no_alloc_audit() {
         .expect("Engine.Security.Dos missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Engine/Security/Dos.cinch");
 
-    let pos_types = pkg
-        .order
-        .iter()
-        .position(|n| n == "Engine.Types")
-        .expect("Engine.Types in order");
-    let pos_dos = pkg
-        .order
-        .iter()
-        .position(|n| n == "Engine.Security.Dos")
-        .expect("Engine.Security.Dos in order");
-    let pos_server = pkg
-        .order
-        .iter()
-        .position(|n| n == "Net.Http.Server")
-        .expect("Net.Http.Server in order");
-    assert!(pos_types < pos_dos, "Engine.Security.Dos must follow Engine.Types");
-    assert!(
-        pos_dos < pos_server,
-        "Engine.Security.Dos must precede Net.Http.Server"
-    );
-
     // Compile-time #[no-alloc] audit across EVERY hot-path guard function & builder
     let dir = fresh_dir("no-alloc-audit");
     std::fs::write(

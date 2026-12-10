@@ -23,6 +23,8 @@
 -- error vocabulary sits with the class, like `Text.Parse`'s
 -- `ParseError` sits with its parsers.
 
+import data/core
+import data/string
 import data/json
 import data/result
 

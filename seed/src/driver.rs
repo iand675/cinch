@@ -30,20 +30,32 @@ pub enum Mode {
     Run,
 }
 
-/// Locate the `cinch-base` prelude directory on disk (the directory containing
-/// `cinch-base.toml` and the base `.cinch` module tree).
+/// Locate the base prelude directory on disk (the directory containing
+/// `package.toml` and the prelude `.cinch` module tree).
 ///
 /// Search order:
-/// 1. `CINCH_BASE` environment variable when set and containing `cinch-base.toml`.
-/// 2. `CINCH_STDLIB` environment variable when set and containing `cinch-base.toml`.
+/// 1. `CINCH_BASE` environment variable when set and containing a non-empty `package.toml`.
+/// 2. `CINCH_STDLIB` environment variable when set and containing a non-empty `package.toml`.
 /// 3. Toolchain-adjacent sysroot (`<exe>/../share/cinch/base`, `<exe>/../share/cinch/stdlib`,
 ///    `<exe>/base`, `<exe>/stdlib`, `<exe>/../prelude`).
-/// 4. Ancestor search from `current_exe()` and `current_dir()` for `seed/prelude/cinch-base.toml`
-///    or `prelude/cinch-base.toml`.
+/// 4. Ancestor search from `current_exe()` and `current_dir()` for `seed/prelude/package.toml`
+///    or `prelude/package.toml`.
 /// 5. Source-tree fallback (`<CARGO_MANIFEST_DIR>/prelude`) for development builds.
 pub fn base_dir() -> Option<PathBuf> {
     fn has_base_manifest(dir: &Path) -> bool {
-        dir.join(crate::manifest::BASE_MANIFEST).is_file()
+        let manifest_path = dir.join(crate::manifest::PACKAGE_MANIFEST);
+        if !manifest_path.is_file() {
+            return false;
+        }
+        if dir.join("prelude.cinch").is_file() {
+            return true;
+        }
+        let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+            return false;
+        };
+        Package::parse(&text)
+            .map(|pkg| !pkg.modules.is_empty())
+            .unwrap_or(false)
     }
     for var in ["CINCH_BASE", "CINCH_STDLIB"] {
         if let Some(env_dir) = std::env::var_os(var) {
@@ -110,20 +122,62 @@ fn loaded_base() -> &'static LoadedBase {
         let dir = base_dir().unwrap_or_else(|| {
             panic!(
                 "could not locate {} on disk; set CINCH_BASE to the prelude directory",
-                crate::manifest::BASE_MANIFEST
+                crate::manifest::PACKAGE_MANIFEST
             )
         });
-        let manifest_path = dir.join(crate::manifest::BASE_MANIFEST);
+        let manifest_path = dir.join(crate::manifest::PACKAGE_MANIFEST);
         let manifest_text = leak_str(std::fs::read_to_string(&manifest_path).unwrap_or_else(|e| {
             panic!("failed to read {}: {e}", manifest_path.display())
         }));
-        let package = Package::parse(manifest_text).unwrap_or_else(|e| {
+        let mut package = Package::parse(manifest_text).unwrap_or_else(|e| {
             panic!("failed to parse {}: {e}", manifest_path.display())
         });
-        let mut sources = Vec::with_capacity(package.modules.len());
-        let mut by_path = HashMap::with_capacity(package.modules.len());
+        let facade_name = package
+            .modules
+            .iter()
+            .find(|m| m.facade)
+            .or_else(|| package.modules.iter().find(|m| m.name == "prelude"))
+            .or_else(|| (package.modules.len() == 1).then(|| &package.modules[0]))
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| {
+                panic!(
+                    "base package manifest {} has no facade or prelude module",
+                    manifest_path.display()
+                )
+            });
+        let by_name: HashMap<String, PackageModule> = package
+            .modules
+            .iter()
+            .map(|m| (m.name.clone(), m.clone()))
+            .collect();
+
+        let mut visiting: HashSet<String> = HashSet::new();
+        let mut visited: HashSet<String> = HashSet::new();
+        let mut ordered_modules: Vec<PackageModule> = Vec::new();
+        let mut sources: Vec<(&'static str, &'static str)> = Vec::new();
+        let mut by_path: HashMap<&'static str, &'static str> = HashMap::new();
         let mut facade: Option<&'static str> = None;
-        for m in &package.modules {
+
+        #[allow(clippy::too_many_arguments)]
+        fn visit_base(
+            name: &str,
+            facade_name: &str,
+            dir: &Path,
+            by_name: &HashMap<String, PackageModule>,
+            visiting: &mut HashSet<String>,
+            visited: &mut HashSet<String>,
+            ordered_modules: &mut Vec<PackageModule>,
+            sources: &mut Vec<(&'static str, &'static str)>,
+            by_path: &mut HashMap<&'static str, &'static str>,
+            facade: &mut Option<&'static str>,
+        ) {
+            if visited.contains(name) || visiting.contains(name) {
+                return;
+            }
+            let Some(m) = by_name.get(name) else {
+                return;
+            };
+            visiting.insert(name.to_string());
             let file_path = dir.join(&m.path);
             let contents = leak_str(std::fs::read_to_string(&file_path).unwrap_or_else(|e| {
                 panic!(
@@ -132,19 +186,68 @@ fn loaded_base() -> &'static LoadedBase {
                     file_path.display()
                 )
             }));
-            let rel = leak_str(m.path.clone());
-            if m.facade {
-                facade = Some(contents);
+            let scanned = scan_file_all_imports_with_root(contents, &m.path, &m.name)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "failed to scan base package module `{}` at {}: {e}",
+                        m.name,
+                        file_path.display()
+                    )
+                });
+            for (_, imps) in &scanned.modules {
+                for (imp, _) in imps {
+                    if imp == "prelude/generated" {
+                        continue;
+                    }
+                    if by_name.contains_key(imp.as_str()) {
+                        visit_base(
+                            imp,
+                            facade_name,
+                            dir,
+                            by_name,
+                            visiting,
+                            visited,
+                            ordered_modules,
+                            sources,
+                            by_path,
+                            facade,
+                        );
+                    }
+                }
             }
+            visiting.remove(name);
+            visited.insert(name.to_string());
+            let rel = leak_str(m.path.clone());
+            let mut module_entry = m.clone();
+            if name == facade_name {
+                module_entry.facade = true;
+                *facade = Some(contents);
+            }
+            ordered_modules.push(module_entry);
             sources.push((rel, contents));
             by_path.entry(rel).or_insert(contents);
         }
+
+        visit_base(
+            &facade_name,
+            &facade_name,
+            &dir,
+            &by_name,
+            &mut visiting,
+            &mut visited,
+            &mut ordered_modules,
+            &mut sources,
+            &mut by_path,
+            &mut facade,
+        );
+
         let facade = facade.unwrap_or_else(|| {
-            let facade_path = dir.join("prelude.cinch");
-            leak_str(std::fs::read_to_string(&facade_path).unwrap_or_else(|e| {
-                panic!("failed to read {}: {e}", facade_path.display())
-            }))
+            panic!(
+                "base package facade `{facade_name}` was not loaded from {}",
+                manifest_path.display()
+            )
         });
+        package.modules = ordered_modules;
         LoadedBase {
             manifest_text,
             package,
@@ -156,7 +259,7 @@ fn loaded_base() -> &'static LoadedBase {
     &LOADED
 }
 
-/// The base package manifest TOML loaded from `cinch-base.toml` on disk.
+/// The base package manifest TOML loaded from `package.toml` on disk.
 pub fn base_package_manifest() -> &'static str {
     loaded_base().manifest_text
 }
@@ -207,9 +310,9 @@ pub fn family_source_hashes() -> Vec<(String, String)> {
     HASHES.clone()
 }
 
-/// A parsed package manifest (`package.toml`): the module list and the
-/// check ORDER a package ships as data, instead of the compiler
-/// holding either in code (design/base-library.md, "Packages and the
+/// A parsed package manifest (`package.toml`): the module list and
+/// package metadata a package ships as data, instead of the compiler
+/// holding them in code (design/base-library.md, "Packages and the
 /// manifest").
 #[derive(Debug, crate::StackClone)]
 pub struct Package {
@@ -220,7 +323,6 @@ pub struct Package {
     /// a `link` block.
     pub schema: u64,
     pub modules: Vec<PackageModule>,
-    pub order: Vec<String>,
     /// The package's prelude setting (design/base-as-a-package.md
     /// section 3): the compiler's default, no prelude, or a named module
     /// injected as an implicit import into every module of this package.
@@ -241,16 +343,16 @@ pub struct Package {
     pub local_link: LinkSpec,
     /// The manifest bytes' content hash, recorded by [`Package::parse`].
     /// The package store keys on it (see `crate::store::package_key`), so
-    /// an edit to the manifest that changes the module set, the paths or
-    /// the order moves the key even when every source is unchanged.
+    /// an edit to the manifest that changes the module set or paths moves
+    /// the key even when every source is unchanged.
     pub manifest_hash: String,
     /// Explicit compile-time plugin capability grants (`"meta_plugins"`).
     pub meta_plugins: Vec<crate::pkg::MetaPluginGrant>,
 }
 
 impl Package {
-    /// Parse a TOML package manifest (`package.toml` / `cinch-base.toml`)
-    /// into the compiler's `Package` model.
+    /// Parse a TOML package manifest (`package.toml`) into the compiler's
+    /// `Package` model.
     #[crate::grows_stack]
     pub fn parse(text: &str) -> Result<Package> {
         use crate::interface::JsonValue;
@@ -266,12 +368,6 @@ impl Package {
         let mut modules: Vec<PackageModule> = Vec::new();
         for m in field("modules")?.as_array().map_err(wrap)? {
             modules.push(parse_module(m)?);
-        }
-        let mut order: Vec<String> = Vec::new();
-        if let Some(order_val) = obj.get("order") {
-            for n in order_val.as_array().map_err(wrap)? {
-                order.push(str_of(n, "an order entry")?);
-            }
         }
         let schema = match obj.get("schema") {
             None => 1,
@@ -364,7 +460,6 @@ impl Package {
             version,
             schema,
             modules,
-            order,
             prelude,
             select,
             link,
@@ -375,48 +470,20 @@ impl Package {
         })
     }
 
-    /// Effective check order: manifest `order`, with any remaining `modules`
-    /// appended in declaration order (matching `Package::resolve`).
-    pub fn effective_order(&self) -> Vec<String> {
-        let mut order: Vec<String> = self.order.clone();
-        for m in &self.modules {
-            if !order.contains(&m.name) {
-                order.push(m.name.clone());
-            }
-        }
-        order
-    }
-
-    /// The facade's position in the check order: the split between the
+    /// The facade's position in the module list: the split between the
     /// early homes (checked before it) and the late ones.
     pub fn facade_index(&self) -> usize {
-        let facades: HashSet<_> = self.modules.iter()
-            .filter(|module| module.facade)
-            .map(|module| module.name.as_str())
-            .collect();
-        let order = self.effective_order();
-        order
+        self.modules
             .iter()
-            .position(|name| facades.contains(name.as_str()))
-            .unwrap_or(order.len())
+            .position(|module| module.facade)
+            .unwrap_or(self.modules.len())
     }
 
-    /// `(&PackageModule, path, source)` for every embedded module, in effective order.
+    /// `(&PackageModule, path, source)` for every base module, in module order.
     pub fn ordered_module_entries(&self) -> Result<Vec<(&PackageModule, &'static str, &'static str)>> {
-        let mut modules = HashMap::with_capacity(self.modules.len());
-        for module in &self.modules {
-            modules.entry(module.name.as_str()).or_insert(module);
-        }
-        self.effective_order()
-            .into_iter()
-            .map(|name| {
-                let m = *modules
-                    .get(name.as_str())
-                    .ok_or_else(|| {
-                        Error::plain(format!(
-                            "package manifest: `{name}` is in `order` but has no module entry"
-                        ))
-                    })?;
+        self.modules
+            .iter()
+            .map(|m| {
                 let (path, src) = base_source(&m.path).ok_or_else(|| {
                     Error::plain(format!(
                         "package manifest: no base source for `{}`",
@@ -428,7 +495,7 @@ impl Package {
             .collect()
     }
 
-    /// `(path, source)` for every embedded module, in manifest order.
+    /// `(path, source)` for every base module, in module order.
     pub fn ordered_sources(&self) -> Result<Vec<(&'static str, &'static str)>> {
         self.ordered_module_entries().map(|entries| {
             entries
@@ -438,9 +505,9 @@ impl Package {
         })
     }
 
-    /// Every module name, in check order.
+    /// Every module name, in module order.
     pub fn module_names(&self) -> Vec<String> {
-        self.effective_order()
+        self.modules.iter().map(|m| m.name.clone()).collect()
     }
 }
 
@@ -548,7 +615,6 @@ pub struct ResolvedPackage {
     pub name: String,
     pub version: String,
     pub modules: Vec<PackageModule>,
-    pub order: Vec<String>,
     pub link: LinkSpec,
     pub prelude: PreludeSpec,
     /// The indices of the `select` entries that applied, so a report can
@@ -926,8 +992,6 @@ fn parse_module(m: &crate::interface::JsonValue) -> Result<PackageModule> {
         None => None,
     };
     let name = crate::pkg::resolve_module_entry_name(explicit_name.as_deref(), &path)?;
-    // `embedded` is recorded for a reader's benefit; the source table is
-    // what decides whether a path has bytes.
     let facade = matches!(o.get("facade"), Some(crate::interface::JsonValue::Bool(true)));
     let exposed = match o.get("exposed") {
         None => true,
@@ -936,9 +1000,9 @@ fn parse_module(m: &crate::interface::JsonValue) -> Result<PackageModule> {
             .map_err(|_| Error::plain("package manifest: `exposed` takes true or false"))?,
     };
     for key in o.keys() {
-        if !matches!(key.as_str(), "name" | "path" | "embedded" | "facade" | "exposed") {
+        if !matches!(key.as_str(), "name" | "path" | "facade" | "exposed") {
             return Err(Error::plain(format!(
-                "package manifest: unknown module key `{key}` (allowed: name, path, embedded, facade, exposed)"
+                "package manifest: unknown module key `{key}` (allowed: name, path, facade, exposed)"
             )));
         }
     }
@@ -981,32 +1045,10 @@ impl Package {
             }
             link.merge(&entry.link);
         }
-        // The check order: the manifest's own order, filtered to what the
-        // target resolved, with any newly selected module appended in
-        // manifest order. An order entry that the target did not resolve
-        // is a manifest error, because it means the two lists disagree.
-        let mut order: Vec<String> = Vec::new();
-        for name in &self.order {
-            match modules.iter().find(|m| &m.name == name) {
-                Some(_) => order.push(name.clone()),
-                None => {
-                    return Err(Error::plain(format!(
-                        "{}: `order` names `{name}`, which the target {} does not resolve",
-                        self.name, facts.triple
-                    )))
-                }
-            }
-        }
-        for m in &modules {
-            if !order.contains(&m.name) {
-                order.push(m.name.clone());
-            }
-        }
         Ok(ResolvedPackage {
             name: self.name.clone(),
             version: self.version.clone(),
             modules,
-            order,
             link,
             prelude: self.prelude.clone(),
             matched,
@@ -1016,6 +1058,11 @@ impl Package {
 }
 
 impl ResolvedPackage {
+    /// Every resolved module name, in module order.
+    pub fn module_names(&self) -> Vec<String> {
+        self.modules.iter().map(|m| m.name.clone()).collect()
+    }
+
     /// The module names another package may import.
     pub fn exposed_names(&self) -> Vec<String> {
         self.modules
@@ -1189,7 +1236,7 @@ fn str_of(v: &crate::interface::JsonValue, what: &str) -> Result<String> {
         .map_err(|e| Error::plain(format!("package manifest: {what}: {e}")))
 }
 
-/// The disk-loaded `(path, source)` entry for a `cinch-base` manifest path.
+/// The disk-loaded `(path, source)` entry for a base package manifest path.
 pub fn base_source(path: &str) -> Option<(&'static str, &'static str)> {
     loaded_base()
         .by_path
@@ -1197,23 +1244,22 @@ pub fn base_source(path: &str) -> Option<(&'static str, &'static str)> {
         .map(|(&path, &source)| (path, source))
 }
 
-/// The base package, parsed once from `cinch-base.toml` on disk.
+/// The base package, parsed once from `package.toml` on disk with its
+/// `modules` topologically ordered from the prelude facade's imports.
 pub fn base_package() -> &'static Package {
     &loaded_base().package
 }
 
-/// The embedded family's sources in manifest order. Infallible at the
-/// call sites: the manifest is embedded, and `tests/package_manifest.rs`
-/// pins it against the source table.
+/// The base prelude family's sources in derived dependency order.
 pub fn prelude_sources() -> Vec<(&'static str, &'static str)> {
     base_package()
         .ordered_sources()
-        .unwrap_or_else(|e| panic!("the embedded base package manifest is inconsistent: {e}"))
+        .unwrap_or_else(|e| panic!("the base package manifest is inconsistent: {e}"))
 }
 
-/// Every embedded prelude module name (the family's scheme names and
-/// the facade), in manifest order: imports of these resolve to the
-/// embedded sources, never to a file beside the entry unless an
+/// Every base prelude module name (the facade's transitive dependencies and
+/// the facade), in derived dependency order: imports of these resolve to the
+/// loaded prelude sources, never to a file beside the entry unless an
 /// explicit source module shadows the copy.
 pub fn prelude_module_names() -> Vec<String> {
     base_package().module_names()
@@ -1224,36 +1270,66 @@ pub fn prelude_module_names() -> Vec<String> {
 ///
 /// Search order:
 /// 1. `CINCH_STDLIB` environment variable when set and containing `package.toml`.
-/// 2. Toolchain-adjacent sysroot (`<exe>/../share/cinch/stdlib` or `<exe>/stdlib`).
-/// 3. Source-tree fallback (`<CARGO_MANIFEST_DIR>/prelude`) for development builds.
+/// 2. `CINCH_BASE` environment variable when set and containing `package.toml`.
+/// 3. Toolchain-adjacent sysroot (`<exe>/../share/cinch/stdlib`, `<exe>/../share/cinch/base`,
+///    `<exe>/stdlib`, `<exe>/base`, `<exe>/../prelude`).
+/// 4. Ancestor search from `current_exe()` and `current_dir()` for `seed/prelude/package.toml`
+///    or `prelude/package.toml`.
+/// 5. Source-tree fallback (`<CARGO_MANIFEST_DIR>/prelude`) for development builds.
 pub fn stdlib_dir() -> Option<PathBuf> {
-    if let Some(env_dir) = std::env::var_os("CINCH_STDLIB") {
-        let path = PathBuf::from(env_dir);
-        if path.join(crate::manifest::PACKAGE_MANIFEST).is_file() {
-            return Some(path);
+    fn has_pkg_manifest(dir: &Path) -> bool {
+        dir.join(crate::manifest::PACKAGE_MANIFEST).is_file()
+    }
+    for var in ["CINCH_STDLIB", "CINCH_BASE"] {
+        if let Some(env_dir) = std::env::var_os(var) {
+            let path = PathBuf::from(env_dir);
+            if has_pkg_manifest(&path) {
+                return Some(path);
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             for candidate in [
                 exe_dir.join("../share/cinch/stdlib"),
+                exe_dir.join("../share/cinch/base"),
                 exe_dir.join("stdlib"),
+                exe_dir.join("base"),
+                exe_dir.join("../prelude"),
             ] {
-                if candidate.join(crate::manifest::PACKAGE_MANIFEST).is_file() {
+                if has_pkg_manifest(&candidate) {
+                    return Some(candidate);
+                }
+            }
+            for ancestor in exe_dir.ancestors() {
+                for rel in ["seed/prelude", "src/seed/prelude", "prelude"] {
+                    let candidate = ancestor.join(rel);
+                    if has_pkg_manifest(&candidate) {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for ancestor in cwd.ancestors() {
+            for rel in ["seed/prelude", "prelude"] {
+                let candidate = ancestor.join(rel);
+                if has_pkg_manifest(&candidate) {
                     return Some(candidate);
                 }
             }
         }
     }
     let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude");
-    if dev.join(crate::manifest::PACKAGE_MANIFEST).is_file() {
+    if has_pkg_manifest(&dev) {
         return Some(dev);
     }
     None
 }
 
 /// The default `cinch/stdlib` package manifest, parsed once from disk when
-/// `CINCH_STDLIB` is not overriding the sysroot.
+/// `CINCH_STDLIB` and `CINCH_BASE` are not overriding the sysroot.
 fn default_stdlib_package() -> &'static Option<(PathBuf, Package)> {
     static STDLIB: std::sync::LazyLock<Option<(PathBuf, Package)>> =
         std::sync::LazyLock::new(|| {
@@ -1267,9 +1343,9 @@ fn default_stdlib_package() -> &'static Option<(PathBuf, Package)> {
 }
 
 /// The active `cinch/stdlib` package root and parsed `package.toml` manifest, if
-/// present in the toolchain sysroot or `CINCH_STDLIB`.
+/// present in the toolchain sysroot or `CINCH_STDLIB` / `CINCH_BASE`.
 pub fn stdlib_package() -> Result<Option<(PathBuf, Package)>> {
-    if std::env::var_os("CINCH_STDLIB").is_some() {
+    if std::env::var_os("CINCH_STDLIB").is_some() || std::env::var_os("CINCH_BASE").is_some() {
         let Some(dir) = stdlib_dir() else {
             return Ok(None);
         };
@@ -1331,22 +1407,12 @@ fn parse_prelude_package<'a>(
     source_lookup: impl Fn(&str) -> Option<&'a str>,
     facade_override: Option<&str>,
 ) -> Result<PreludeSources> {
-    let mut by_name = HashMap::with_capacity(pkg.modules.len());
-    for module in &pkg.modules {
-        by_name.entry(module.name.as_str()).or_insert(module);
-    }
-    let order = pkg.effective_order();
     let facade_at = pkg.facade_index();
-    let facade_mod = pkg.modules.iter().find(|m| m.facade);
+    let facade_mod = pkg.modules.get(facade_at).filter(|m| m.facade);
     let facade_name = facade_mod.map(|m| m.name.as_str()).unwrap_or("prelude");
     let facade_path = facade_mod.map(|m| m.path.as_str()).unwrap_or("prelude.cinch");
-    let mut files = Vec::with_capacity(order.len());
-    for (i, name) in order.iter().enumerate() {
-        let m = *by_name.get(name.as_str()).ok_or_else(|| {
-            Error::plain(format!(
-                "package manifest: `{name}` is in `order` but has no module entry"
-            ))
-        })?;
+    let mut files = Vec::with_capacity(pkg.modules.len());
+    for (i, m) in pkg.modules.iter().enumerate() {
         let source = if i == facade_at {
             if let Some(ov) = facade_override {
                 ov
@@ -1601,6 +1667,17 @@ pub fn scan_file_with_root_opts(
     ))
 }
 
+/// Scan every import in a manifest-declared module regardless of `#[when(...)]`
+/// target predicates, used to build the target-independent prelude closure.
+fn scan_file_all_imports_with_root(
+    src: &str,
+    file: &str,
+    default_root: &str,
+) -> Result<ScannedFile> {
+    let tokens = source_tokens(src, file)?;
+    Ok(scan_source_tokens_inner(&tokens, default_root, false, None))
+}
+
 fn scan_source_tokens(
     tokens: &[lexer::Token],
     default_root: &str,
@@ -1614,6 +1691,15 @@ fn scan_source_tokens_opts(
     default_root: &str,
     allow_multi_wrapper: bool,
     profile: &crate::core::TargetProfile,
+) -> ScannedFile {
+    scan_source_tokens_inner(tokens, default_root, allow_multi_wrapper, Some(profile))
+}
+
+fn scan_source_tokens_inner(
+    tokens: &[lexer::Token],
+    default_root: &str,
+    allow_multi_wrapper: bool,
+    profile: Option<&crate::core::TargetProfile>,
 ) -> ScannedFile {
     struct ScannedBlock {
         local_path: String,
@@ -1813,10 +1899,13 @@ fn scan_source_tokens_opts(
                 i += 1;
             }
             lexer::Tok::Attr { name, args } if name == "when" => {
-                let holds = args
-                    .as_deref()
-                    .map(|text| crate::core::when_clause_holds(text, profile).unwrap_or(true))
-                    .unwrap_or(false);
+                let holds = match profile {
+                    Some(p) => args
+                        .as_deref()
+                        .map(|text| crate::core::when_clause_holds(text, p).unwrap_or(true))
+                        .unwrap_or(false),
+                    None => true,
+                };
                 pending_when = Some(pending_when.unwrap_or(true) && holds);
                 i += 1;
             }
@@ -4392,7 +4481,13 @@ pub fn run_meta_tests_from_source(
     let adapters = wit_for_source(Path::new(user_file))?;
     let mut scx = StagingCx::default();
     scx.run_meta_tests = true;
-    let (prelude, user, hashes) = parse_family_and_user(&adapters, user_src, user_file, &mut scx)?;
+    let (prelude, user, hashes) = parse_family_and_user(
+        &adapters,
+        user_src,
+        user_file,
+        &mut scx,
+        &crate::core::TargetProfile::native(),
+    )?;
     let (_program, _ifaces, report, _) = check::check_program_multi_full(
         &prelude.modules,
         &user.modules,
@@ -4798,35 +4893,157 @@ pub fn run_fix_for_file(path: &Path, strict: bool) -> Result<FixSummary> {
     Ok(summary)
 }
 
-/// The embedded prelude family and one user source parsed against it:
-/// the family's modules in check order (the facade last), the user
-/// source's modules, and the user modules' staging facts.
+/// The base prelude family and one user source parsed against it:
+/// the prelude modules in dependency order (the facade last), any
+/// on-demand stdlib modules imported by `user_src`, the user source's
+/// modules, and the user modules' staging facts.
 fn parse_family_and_user(
     adapters: &[crate::interface::WitAdapter],
     user_src: &str,
     user_file: &str,
     scx: &mut StagingCx,
+    profile: &crate::core::TargetProfile,
 ) -> Result<(
     PreludeSources,
     crate::parser::ParsedModules,
     HashMap<String, String>,
 )> {
     let prelude = parse_prelude(adapters)?;
+    let mut fixities = prelude.fixities.clone();
+    let mut exported_fixities = prelude.exported_fixities.clone();
+    let mut hashes = HashMap::new();
+    let mut files = HashMap::new();
+    let mut extra_stdlib_modules: Vec<crate::ast::Module> = Vec::new();
+
+    // Load any non-prelude `cinch/stdlib` modules imported by `user_src`
+    // (and their transitive non-prelude stdlib closure) on demand in
+    // deterministic topological order.
+    let user_root = derive_root_module_name(Path::new(user_file), None, None);
+    if let Ok(scanned) = scan_file_with_root(user_src, user_file, &user_root, profile) {
+        let user_declared: HashSet<&str> = scanned
+            .modules
+            .iter()
+            .map(|(m, _)| m.as_str())
+            .collect();
+        let prelude_names: HashSet<&str> = prelude
+            .modules
+            .iter()
+            .map(|m| m.name.text.as_str())
+            .collect();
+        let mut needed: Vec<String> = Vec::new();
+        for (_, imps) in &scanned.modules {
+            for (imp, _) in imps {
+                if !prelude_names.contains(imp.as_str())
+                    && !user_declared.contains(imp.as_str())
+                    && !needed.contains(imp)
+                {
+                    needed.push(imp.clone());
+                }
+            }
+        }
+        if !needed.is_empty() {
+            let stdlib_map = stdlib_module_map(&TargetFacts::of(profile))?;
+            if !stdlib_map.is_empty() {
+                let mut visiting: HashSet<String> = HashSet::new();
+                let mut visited: HashSet<String> = HashSet::new();
+                let mut ordered: Vec<(String, String, String, Vec<lexer::Token>)> = Vec::new();
+
+                #[allow(clippy::too_many_arguments)]
+                fn visit_stdlib(
+                    name: &str,
+                    stdlib_map: &HashMap<String, PathBuf>,
+                    prelude_names: &HashSet<&str>,
+                    user_declared: &HashSet<&str>,
+                    profile: &crate::core::TargetProfile,
+                    visiting: &mut HashSet<String>,
+                    visited: &mut HashSet<String>,
+                    ordered: &mut Vec<(String, String, String, Vec<lexer::Token>)>,
+                ) -> Result<()> {
+                    if visited.contains(name)
+                        || visiting.contains(name)
+                        || prelude_names.contains(name)
+                        || user_declared.contains(name)
+                    {
+                        return Ok(());
+                    }
+                    let Some(path) = stdlib_map.get(name) else {
+                        return Ok(());
+                    };
+                    visiting.insert(name.to_string());
+                    let file_key = path.display().to_string();
+                    let src = std::fs::read_to_string(path)
+                        .map_err(|e| Error::plain(format!("{file_key}: {e}")))?;
+                    let tokens = source_tokens(&src, &file_key)?;
+                    let scanned = scan_source_tokens_opts(&tokens, name, false, profile);
+                    for (_, imps) in &scanned.modules {
+                        for (imp, _) in imps {
+                            visit_stdlib(
+                                imp,
+                                stdlib_map,
+                                prelude_names,
+                                user_declared,
+                                profile,
+                                visiting,
+                                visited,
+                                ordered,
+                            )?;
+                        }
+                    }
+                    visiting.remove(name);
+                    visited.insert(name.to_string());
+                    ordered.push((name.to_string(), file_key, src, tokens));
+                    Ok(())
+                }
+
+                for imp in &needed {
+                    visit_stdlib(
+                        imp,
+                        &stdlib_map,
+                        &prelude_names,
+                        &user_declared,
+                        profile,
+                        &mut visiting,
+                        &mut visited,
+                        &mut ordered,
+                    )?;
+                }
+
+                for (mod_name, file_key, src, tokens) in ordered {
+                    let parsed = parse_source_tokens_with_root_opts(
+                        &tokens,
+                        &file_key,
+                        &mod_name,
+                        false,
+                        &prelude.base,
+                        &exported_fixities,
+                    )?;
+                    let digest = crate::interface::content_hash(&src);
+                    for (m, f) in parsed.fixities {
+                        fixities.insert(m, f);
+                    }
+                    for (m, f) in parsed.exported_fixities {
+                        exported_fixities.insert(m, f);
+                    }
+                    for m in &parsed.modules {
+                        hashes.insert(m.name.text.clone(), digest.clone());
+                        files.insert(m.name.text.clone(), file_key.clone());
+                    }
+                    extra_stdlib_modules.extend(parsed.modules);
+                }
+            }
+        }
+    }
+
     // The user source parses against the facade's base table plus every
-    // embedded family module's own fixity table: an operator's fixity is
-    // part of the module that declares it (the interface fact of
-    // `design/compiled-interface-metadata.md` section 2.1, rule 3), so
-    // `import Algebra.Semigroup` supplies `<>`'s fixity exactly as it
-    // supplies the name, and no consumer redeclares it.
-    let user = parse_source(
+    // loaded prelude and stdlib module's own fixity table: an operator's
+    // fixity is part of the module that declares it, so importing a module
+    // supplies its fixities exactly as it supplies its names.
+    let mut user = parse_source(
         user_src,
         user_file,
         &prelude.base,
-        &prelude.exported_fixities,
+        &exported_fixities,
     )?;
-    let mut hashes = HashMap::new();
-    let mut files = HashMap::new();
-    let mut fixities = prelude.fixities.clone();
     for (m, f) in &user.fixities {
         fixities.insert(m.clone(), f.clone());
     }
@@ -4835,7 +5052,7 @@ fn parse_family_and_user(
         hashes.insert(m.name.text.clone(), user_hash.clone());
         files.insert(m.name.text.clone(), user_file.to_string());
     }
-    // The embedded family witnesses its own sources as well.
+    // The base prelude witnesses its own sources as well.
     for (name, hash) in family_source_hashes() {
         let file = format!("prelude/{name}.cinch");
         hashes.entry(name.clone()).or_insert(hash);
@@ -4844,6 +5061,10 @@ fn parse_family_and_user(
     scx.fixities = fixities;
     scx.files = files;
     scx.entry_modules = user.modules.iter().map(|m| m.name.text.clone()).collect();
+    if !extra_stdlib_modules.is_empty() {
+        extra_stdlib_modules.append(&mut user.modules);
+        user.modules = extra_stdlib_modules;
+    }
     Ok((prelude, user, hashes))
 }
 
@@ -4858,7 +5079,7 @@ pub fn check_sources_profile(
 ) -> Result<crate::core::Program> {
     let adapters = wit_for_source(Path::new(user_file))?;
     let mut scx = StagingCx::default();
-    let (prelude, user, hashes) = parse_family_and_user(&adapters, user_src, user_file, &mut scx)?;
+    let (prelude, user, hashes) = parse_family_and_user(&adapters, user_src, user_file, &mut scx, profile)?;
     let (program, _ifaces, _report, _) = check::check_program_multi_full(
         &prelude.modules,
         &user.modules,
@@ -4930,7 +5151,13 @@ pub fn check_sources_with(
     scx: &mut StagingCx,
 ) -> Result<crate::core::Program> {
     let adapters = wit_for_source(Path::new(user_file))?;
-    let (prelude, user, hashes) = parse_family_and_user(&adapters, user_src, user_file, scx)?;
+    let (prelude, user, hashes) = parse_family_and_user(
+        &adapters,
+        user_src,
+        user_file,
+        scx,
+        &crate::core::TargetProfile::native(),
+    )?;
     let (program, _ifaces, _report, _) = check::check_program_multi_full(
         &prelude.modules,
         &user.modules,
@@ -4952,7 +5179,13 @@ pub fn check_sources_ifaces(
 ) -> Result<(crate::core::Program, Vec<crate::interface::Iface>)> {
     let adapters = wit_for_source(Path::new(user_file))?;
     let mut scx = StagingCx::default();
-    let (prelude, user, hashes) = parse_family_and_user(&adapters, user_src, user_file, &mut scx)?;
+    let (prelude, user, hashes) = parse_family_and_user(
+        &adapters,
+        user_src,
+        user_file,
+        &mut scx,
+        &crate::core::TargetProfile::native(),
+    )?;
     let (program, ifaces, _report, _) = check::check_program_multi_full(
         &prelude.modules,
         &user.modules,
@@ -4975,7 +5208,13 @@ pub fn check_sources_full_report(
 )> {
     let adapters = wit_for_source(Path::new(user_file))?;
     let mut scx = StagingCx::default();
-    let (prelude, user, hashes) = parse_family_and_user(&adapters, user_src, user_file, &mut scx)?;
+    let (prelude, user, hashes) = parse_family_and_user(
+        &adapters,
+        user_src,
+        user_file,
+        &mut scx,
+        &crate::core::TargetProfile::native(),
+    )?;
     let (program, ifaces, report, _) = check::check_program_multi_full(
         &prelude.modules,
         &user.modules,
@@ -5005,7 +5244,7 @@ pub fn check_sources_profile_ifaces(
 ) -> Result<(crate::core::Program, Vec<crate::interface::Iface>)> {
     let adapters = wit_for_source(Path::new(user_file))?;
     let mut scx = StagingCx::default();
-    let (prelude, user, hashes) = parse_family_and_user(&adapters, user_src, user_file, &mut scx)?;
+    let (prelude, user, hashes) = parse_family_and_user(&adapters, user_src, user_file, &mut scx, profile)?;
     let (program, ifaces, _report, _) = check::check_program_multi_full(
         &prelude.modules,
         &user.modules,
@@ -10040,7 +10279,7 @@ facade = true
 "#,
         )
         .unwrap();
-        assert_eq!(pkg.effective_order(), vec!["data/core", "prelude-alt"]);
+        assert_eq!(pkg.module_names(), vec!["data/core", "prelude-alt"]);
         assert_eq!(pkg.facade_index(), 1);
         let core_src = "export core-id\ncore-id: Int -> Int\ncore-id x = x\n";
         let facade_src = "\

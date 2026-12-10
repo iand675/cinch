@@ -74,10 +74,6 @@ fn engine_timer_and_spec_registered_in_stdlib_package_manifest() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} listed in seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} listed in seed/prelude/package.toml order"
-        );
     }
 }
 

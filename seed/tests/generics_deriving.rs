@@ -70,10 +70,6 @@ fn stdlib_manifest_registers_generic_and_aeson_modules() {
             .iter()
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
 }
 

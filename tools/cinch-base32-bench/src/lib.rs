@@ -33,11 +33,12 @@ pub fn frozen_closure(entry: &str, source_root: &Path, overrides: &BTreeMap<Stri
 /// A module is inserted before following imports, so cyclic imports are read once.
 pub fn frozen_closure_with_reader<F>(entry: &str, source_root: &Path, overrides: &BTreeMap<String, PathBuf>, mut read: F) -> Result<FrozenClosure>
 where F: FnMut(&Path) -> io::Result<Vec<u8>> {
-    let manifest = read_toml(&source_root.join("cinch-base.toml"))?;
+    let manifest = read_toml(&source_root.join("package.toml"))?;
     let modules = manifest.get("modules").and_then(Json::as_array).ok_or("base package has no modules array")?;
     let mut embedded = BTreeSet::new();
     for module in modules {
-        embedded.insert(module.get_str("name").ok_or("base package module has no name")?.to_owned());
+        let name = module.get_str("name").or_else(|| module.get_str("path").map(|p| p.strip_suffix(".cinch").unwrap_or(p))).ok_or("base package module has no name")?;
+        embedded.insert(name.to_owned());
     }
     fn visit<F>(imports: Vec<String>, root: &Path, overrides: &BTreeMap<String, PathBuf>, embedded: &BTreeSet<String>, found: &mut FrozenClosure, read: &mut F) -> Result<()>
     where F: FnMut(&Path) -> io::Result<Vec<u8>> {

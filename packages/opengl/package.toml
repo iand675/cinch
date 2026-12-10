@@ -12,16 +12,6 @@ modules = [
   { name = "OpenGL", path = "src/OpenGL.cinch", facade = true },
 ]
 
-order = [
-  "OpenGL.Types",
-  "OpenGL.Enums",
-  "OpenGL.Handles",
-  "OpenGL.Raw",
-  "OpenGL.StateVar",
-  "OpenGL.Draw",
-  "OpenGL",
-]
-
 [[select]]
 when = { os = "linux" }
 link = { libs = ["GL", "EGL"] }

@@ -139,23 +139,7 @@ fn stream_log_manifest_abi_layout_docs_and_no_alloc() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos = |name: &str| {
-        pkg.order
-            .iter()
-            .position(|m| m == name)
-            .unwrap_or_else(|| panic!("{name} missing from order"))
-    };
-    assert!(pos("Store.Wal.Engine") < pos("Stream.Log.Partition"));
-    assert!(pos("Engine.Reactor.Darwin") < pos("Stream.Log.Partition"));
-    assert!(pos("Stream.Log.Partition") < pos("Stream.Log.Broker"));
-    assert!(pos("Engine.Ring.Spsc") < pos("Stream.Log.Broker"));
-    assert!(pos("Engine.Simd.Crc32c") < pos("Stream.Log.Broker"));
 
     common::assert_documented("Stream.Log.Partition", STREAM_LOG_PARTITION);
     common::assert_documented("Stream.Log.Broker", STREAM_LOG_BROKER);

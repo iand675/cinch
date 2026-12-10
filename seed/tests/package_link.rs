@@ -18,7 +18,6 @@ fn resolved(name: &str, link: LinkSpec) -> (PathBuf, ResolvedPackage) {
             name: name.to_string(),
             version: "0.1.0".to_string(),
             modules: Vec::new(),
-            order: Vec::new(),
             link,
             prelude: cinch::driver::PreludeSpec::Default,
             matched: Vec::new(),
@@ -53,7 +52,7 @@ fn linux() -> TargetFacts {
 
 fn spec(link_toml: &str) -> LinkSpec {
     let text = format!(
-        "name = \"acme/x\"\nversion = \"0.1.0\"\nmodules = []\norder = []\nlink = {link_toml}\n"
+        "name = \"acme/x\"\nversion = \"0.1.0\"\nmodules = []\nlink = {link_toml}\n"
     );
     // An empty modules list is legal for this test's purposes: the parser
     // only requires the field.

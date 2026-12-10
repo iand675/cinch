@@ -96,15 +96,24 @@ fn py_json_dumps_sorted(value: &Value) -> String {
 }
 
 fn resolve_stdlib_closure(root: &Path, mut files: BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let manifest_text = std::fs::read_to_string(root.join("seed/prelude/cinch-base.toml"))
-        .expect("read cinch-base.toml");
+    let manifest_text = std::fs::read_to_string(root.join("seed/prelude/package.toml"))
+        .expect("read package.toml");
     let manifest: Value = cinch::manifest::parse_manifest_json(&manifest_text)
-        .expect("parse cinch-base.toml");
+        .expect("parse package.toml");
     let mut base: HashSet<String> = manifest["modules"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|row| row["name"].as_str().map(str::to_owned))
+        .filter_map(|row| {
+            row["name"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| {
+                    row["path"]
+                        .as_str()
+                        .map(|p| p.strip_suffix(".cinch").unwrap_or(p).to_owned())
+                })
+        })
         .collect();
     base.insert("Prelude.Generated".to_owned());
 

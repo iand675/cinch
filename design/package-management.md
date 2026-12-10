@@ -39,12 +39,12 @@ Version strings order candidates and express author intent, but **compatibility 
 
 ---
 
-## 3. Embedded core vs standard library packages
+## 3. Standard library package
 
-The compiler currently embeds `cinch-base` (`seed/prelude/cinch-base.toml`, 97 embedded modules out of 507 total prelude/stdlib modules in `seed/prelude/package.toml`).
+The standard library ships as a regular `package.toml` package (`cinch/stdlib` in `seed/prelude/package.toml`, with `prelude.cinch` marked `facade = true`). There is no separate embedded manifest or `embedded` flag; the compiler loads the prelude facade and its transitive `import` closure on demand from `seed/prelude/package.toml` and derives module check order automatically from `import` declarations.
 
 The target modular split separates:
-1. **Minimal embedded core:** the small set of compiler-known primitive types, classes, and kernel effects required to bootstrap any program (`Data.Core`, `Data.Nat`, `Data.Int`, `Data.Bool`, `Data.String`, `Data.Bytes`, `Effect.Io`, etc.).
+1. **Minimal core prelude:** the small set of compiler-known primitive types, classes, and kernel effects required to bootstrap any program (`Data.Core`, `Data.Nat`, `Data.Int`, `Data.Bool`, `Data.String`, `Data.Bytes`, `Effect.Io`, etc.).
 2. **Official packages:** standard-library domains (crypto, HTTP/TLS, image codecs, formats, datetime, mutable containers) packaged as versioned releases under the official namespace with checked compatibility, reproducible builds, and documented trust/unsafe boundaries.
 
 ---

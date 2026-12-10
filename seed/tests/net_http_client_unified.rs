@@ -87,23 +87,6 @@ fn net_http_client_manifest_and_no_alloc_audit() {
         .expect("Net.Http.Client missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Net/Http/Client.cinch");
 
-    let pos_v1 = pkg.order.iter().position(|n| n == "Net.Http.V1.Conn").unwrap();
-    let pos_v2 = pkg.order.iter().position(|n| n == "Net.Http.V2.Conn").unwrap();
-    let pos_v3 = pkg.order.iter().position(|n| n == "Net.Http.V3.Conn").unwrap();
-    let pos_pool = pkg.order.iter().position(|n| n == "Net.Http.Proxy.Pool").unwrap();
-    let pos_ws = pkg.order.iter().position(|n| n == "Net.Http.WebSocket.Frame").unwrap();
-    let pos_spec = pkg.order.iter().position(|n| n == "Net.Http.Client.Spec").unwrap();
-    let pos_pol = pkg.order.iter().position(|n| n == "Net.Http.Client.Policy").unwrap();
-    let pos_client = pkg.order.iter().position(|n| n == "Net.Http.Client").unwrap();
-
-    assert!(pos_v1 < pos_client);
-    assert!(pos_v2 < pos_client);
-    assert!(pos_v3 < pos_client);
-    assert!(pos_pool < pos_client);
-    assert!(pos_ws < pos_client);
-    assert!(pos_spec < pos_client);
-    assert!(pos_pol < pos_client);
-
     // Compile-time #[no-alloc] verification across every Tier-1 hot-path API in Net.Http.Client
     let dir = fresh_dir("no-alloc-audit");
     std::fs::write(

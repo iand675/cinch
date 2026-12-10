@@ -91,29 +91,7 @@ fn net_http_unified_manifest_no_alloc_audit_and_world_record_example() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos_router = pkg.order.iter().position(|n| n == "Net.Http.Router").unwrap();
-    let pos_v1 = pkg.order.iter().position(|n| n == "Net.Http.V1.Conn").unwrap();
-    let pos_v2 = pkg.order.iter().position(|n| n == "Net.Http.V2.Conn").unwrap();
-    let pos_v3 = pkg.order.iter().position(|n| n == "Net.Http.V3.Conn").unwrap();
-    let pos_static = pkg.order.iter().position(|n| n == "Net.Http.Static").unwrap();
-    let pos_ws = pkg.order.iter().position(|n| n == "Net.Http.WebSocket.Hub").unwrap();
-    let pos_grpc = pkg.order.iter().position(|n| n == "Net.Http.Grpc").unwrap();
-    let pos_server = pkg.order.iter().position(|n| n == "Net.Http.Server").unwrap();
-    let pos_compat = pkg.order.iter().position(|n| n == "Net.Http.Compat").unwrap();
-    assert!(pos_router < pos_server);
-    assert!(pos_v1 < pos_server);
-    assert!(pos_v2 < pos_server);
-    assert!(pos_v3 < pos_server);
-    assert!(pos_static < pos_server);
-    assert!(pos_ws < pos_server);
-    assert!(pos_grpc < pos_server);
-    assert!(pos_server < pos_compat);
 
     // Compile-time #[no-alloc] audit across unified Tier-1 server dispatch APIs
     let dir = fresh_dir("no-alloc-audit");

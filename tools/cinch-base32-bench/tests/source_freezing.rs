@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 fn selected_root_overrides_and_cycles_are_read_once() {
     let dir = TempDir::new("base32-source-test-").unwrap();
     let root = dir.path().join("prelude"); fs::create_dir(&root).unwrap();
-    fs::write(root.join("cinch-base.toml"), "modules = [{ name = \"Data.Bytes\" }]\n").unwrap();
+    fs::write(root.join("package.toml"), "modules = [{ name = \"Data.Bytes\" }]\n").unwrap();
     let original = b"module A where\n  import B\n  import Data.Bytes\n";
     fs::write(root.join("A.cinch"), original).unwrap();
     fs::write(root.join("B.cinch"), "module B where\n").unwrap();
@@ -34,12 +34,12 @@ fn selected_root_overrides_and_cycles_are_read_once() {
 #[test]
 fn unused_overrides_are_rejected_without_reading_missing_file() {
     let dir = TempDir::new("base32-unused-test-").unwrap();
-    fs::write(dir.path().join("cinch-base.toml"), "modules = []\n").unwrap();
+    fs::write(dir.path().join("package.toml"), "modules = []\n").unwrap();
     let overrides = BTreeMap::from([("Unused".to_owned(), dir.path().join("missing.cinch"))]);
     let error = frozen_closure_with_reader("module Main where\n", dir.path(), &overrides, |_| panic!("unused source must not be opened")).unwrap_err();
     assert!(error.contains("Unused"), "{error}");
     // Embedded modules do not count as reachable source-distributed overrides.
-    fs::write(dir.path().join("cinch-base.toml"), "modules = [{ name = \"Unused\" }]\n").unwrap();
+    fs::write(dir.path().join("package.toml"), "modules = [{ name = \"Unused\" }]\n").unwrap();
     assert!(frozen_closure("import Unused\n", dir.path(), &overrides).unwrap_err().contains("Unused"));
 }
 
@@ -87,7 +87,7 @@ fn comparisons_admit_exactly_declared_changes() {
 #[test]
 fn source_import_admission_keeps_former_regex_behavior() {
     let dir = TempDir::new("base32-import-test-").unwrap();
-    fs::write(dir.path().join("cinch-base.toml"), "modules = []\n").unwrap();
+    fs::write(dir.path().join("package.toml"), "modules = []\n").unwrap();
     fs::create_dir(dir.path().join("A")).unwrap();
     fs::write(dir.path().join("A/lower_2.cinch"), "module A.lower_2 where\n").unwrap();
     let found = frozen_closure("-- import Missing\nmodule Main where\n  import\n A.lower_2 as Alias\n", dir.path(), &BTreeMap::new()).unwrap();

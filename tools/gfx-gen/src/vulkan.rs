@@ -1442,19 +1442,6 @@ modules = [
   { name = "Vulkan", path = "src/Vulkan.cinch", facade = true },
 ]
 
-order = [
-  "Vulkan.Types",
-  "Vulkan.Result",
-  "Vulkan.StructureType",
-  "Vulkan.Flags",
-  "Vulkan.Handles",
-  "Vulkan.Structs",
-  "Vulkan.Extends",
-  "Vulkan.Raw",
-  "Vulkan.Scoped",
-  "Vulkan",
-]
-
 [[select]]
 when = { os = "linux" }
 link = { libs = ["vulkan"] }
@@ -1476,8 +1463,6 @@ version = "0.1.0"
 modules = [
   { name = "Main", path = "LavapipeProbe.cinch" },
 ]
-
-order = ["Main"]
 
 [[dependencies]]
 name = "cinch/vulkan"

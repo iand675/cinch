@@ -16,7 +16,7 @@ impl Fixture {
         fs::create_dir_all(root.join("seed/prelude/Data")).unwrap();
         fs::create_dir_all(&directory).unwrap();
         fs::write(
-            root.join("seed/prelude/cinch-base.toml"),
+            root.join("seed/prelude/package.toml"),
             "modules = [{ name = \"Data.String\", path = \"Data/String.cinch\" }]\n",
         )
         .unwrap();
@@ -42,7 +42,7 @@ impl Fixture {
         set(&mut metadata, "interfaces", Json::Array(interfaces));
         set(&mut metadata, "object_content_hash", text(content_hash(b"object")));
         set(&mut metadata, "ir_content_hash", text(content_hash(b"LLVM")));
-        let files: Vec<(&str, Vec<u8>)> = vec![("cinch", b"producer".to_vec()), ("library.o", b"object".to_vec()), ("library.ll", b"LLVM".to_vec()), ("libcinchruntime.a", b"matching runtime".to_vec()), ("base/Data/String.cinch", source.to_vec()), ("base/cinch-base.toml", fs::read(root.join("seed/prelude/cinch-base.toml")).unwrap()), ("roots.json", fs::read(root.join("compiler/pins/library-object-roots.json")).unwrap()), ("library/CinchBaseObject.cinch", ARTIFACT_ENTRY.to_vec())];
+        let files: Vec<(&str, Vec<u8>)> = vec![("cinch", b"producer".to_vec()), ("library.o", b"object".to_vec()), ("library.ll", b"LLVM".to_vec()), ("libcinchruntime.a", b"matching runtime".to_vec()), ("base/Data/String.cinch", source.to_vec()), ("base/package.toml", fs::read(root.join("seed/prelude/package.toml")).unwrap()), ("roots.json", fs::read(root.join("compiler/pins/library-object-roots.json")).unwrap()), ("library/CinchBaseObject.cinch", ARTIFACT_ENTRY.to_vec())];
         for (name, raw) in files { let path = directory.join(name); fs::create_dir_all(path.parent().unwrap()).unwrap(); fs::write(path, raw).unwrap(); }
         sys::set_mode(&directory.join("cinch"), 0o755).unwrap();
         let mut receipt = doc(r#"{"schema":1,"kind":"current-base-artifact","host":{"machine":"x86_64","system":"Linux"},"target":"x86_64-unknown-linux-gnu","runtime_abi":10,"producer":{"mode":"fresh-embedded"},"runtime":{"runtime_abi":10},"sources":{"Data.String":{"path":"base/Data/String.cinch"}}}"#);

@@ -273,6 +273,11 @@ fn is_generated_cpu_probe(unit: &Json, metadata: &Json) -> bool {
             params.len() == 1 && params[0].as_str() == Some("R"))
 }
 
+fn module_name(row: &Json) -> Option<&str> {
+    row.get_str("name")
+        .or_else(|| row.get_str("path").map(|p| p.strip_suffix(".cinch").unwrap_or(p)))
+}
+
 pub fn admitted_interface_identities(
     metadata: &Json,
     package: &Json,
@@ -280,7 +285,7 @@ pub fn admitted_interface_identities(
     let mut allowed: BTreeSet<String> = BTreeSet::new();
     if let Some(mods) = package.get("modules").and_then(|v| v.as_array()) {
         for row in mods {
-            if let Some(name) = row.get_str("name") {
+            if let Some(name) = module_name(row) {
                 allowed.insert(name.to_string());
             }
         }
@@ -504,7 +509,7 @@ fn admit_artifact(
         "library.ll",
         "library.cpk",
         "libcinchruntime.a",
-        "base/cinch-base.toml",
+        "base/package.toml",
         "roots.json",
         "library/CinchBaseObject.cinch",
     ];
@@ -529,7 +534,7 @@ fn admit_artifact(
         return refuse("producer compiler is not executable");
     }
     let packed = directory.join("library.cpk");
-    let package = toml::read_file(&directory.join("base/cinch-base.toml"))
+    let package = toml::read_file(&directory.join("base/package.toml"))
         .map_err(|e| format!("explicit library artifact: invalid receipt or checked metadata: {e}"))?;
     let metadata = packed_provider_metadata(&packed, &package)
         .map_err(|e| format!("explicit library artifact: invalid receipt or checked metadata: {e}"))?;
@@ -579,9 +584,9 @@ fn admit_artifact(
     }
     let seed_prelude = crate::bootstrap::seed_source_root(&ctx.root).join("prelude");
     if selected.is_none() {
-        let live_pkg_hash = sha256::file_hash(&seed_prelude.join("cinch-base.toml"))
+        let live_pkg_hash = sha256::file_hash(&seed_prelude.join("package.toml"))
             .map_err(|e| format!("explicit library artifact: invalid receipt or checked metadata: {e}"))?;
-        if artifacts["base/cinch-base.toml"].as_str() != Some(&live_pkg_hash) {
+        if artifacts["base/package.toml"].as_str() != Some(&live_pkg_hash) {
             return refuse("base package differs from current sources");
         }
     }
@@ -593,7 +598,7 @@ fn admit_artifact(
         .get("sources")
         .and_then(|v| v.as_object())
         .ok_or_else(|| "explicit library artifact: base source manifest is incomplete or duplicated".to_string())?;
-    let mod_names: BTreeSet<&str> = modules.iter().filter_map(|r| r.get_str("name")).collect();
+    let mod_names: BTreeSet<&str> = modules.iter().filter_map(module_name).collect();
     let src_names: BTreeSet<&str> = sources.keys().map(String::as_str).collect();
     if mod_names.len() != modules.len() || src_names != mod_names {
         return refuse("base source manifest is incomplete or duplicated");
@@ -627,7 +632,7 @@ fn admit_artifact(
         return refuse("String construction bodies are absent from the object");
     }
     for module in modules {
-        let name = module.get_str("name").unwrap_or("");
+        let name = module_name(module).unwrap_or("");
         let m_path = module.get_str("path").unwrap_or("");
         let relative = format!("base/{m_path}");
         let expected_src = json::obj([
@@ -912,7 +917,7 @@ fn build_provider(
         ));
     }
 
-    let package = crate::bootstrap::read_toml(&seed_root.join("prelude/cinch-base.toml"));
+    let package = crate::bootstrap::read_toml(&seed_root.join("prelude/package.toml"));
     let metadata = packed_provider_metadata(&directory.join("library.cpk"), &package)
         .map_err(|e| format!("invalid packed library producer output: {e}"))?;
     let expected_abi = lock.get_i64("runtime_abi");

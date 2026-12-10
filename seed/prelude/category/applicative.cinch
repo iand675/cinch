@@ -30,6 +30,8 @@
 -- Each states its own constraint and is reached with an explicit
 -- `import Category.Applicative` (the facade re-exports no class home).
 
+import data/core
+import algebra/arithmetic
 import category/functor
 
 signature Applicative (f: Type -> Type)

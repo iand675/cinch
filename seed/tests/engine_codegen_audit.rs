@@ -98,17 +98,6 @@ fn engine_audit_module_registered_in_stdlib_package_manifest() {
         .find(|m| m.name == "Engine.Audit")
         .expect("Engine.Audit missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Engine/Audit.cinch");
-
-    let pos = |name: &str| {
-        pkg.order
-            .iter()
-            .position(|m| m == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml order"))
-    };
-    let audit_pos = pos("Engine.Audit");
-    assert!(audit_pos > pos("Data.MachO"), "Engine.Audit must appear after Data.MachO");
-    assert!(audit_pos > pos("Data.Elf"), "Engine.Audit must appear after Data.Elf");
-    assert!(audit_pos > pos("Effect.Test"), "Engine.Audit must appear after Effect.Test");
 }
 
 // =========================================================================

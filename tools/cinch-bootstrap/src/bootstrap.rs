@@ -1244,7 +1244,7 @@ impl BootstrapContext {
     fn seed_env(&self, extra: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
         let mut map = extra.cloned().unwrap_or_else(|| environment().unwrap_or_default());
         let prelude_dir = self.root.join("seed/prelude");
-        if prelude_dir.join("cinch-base.toml").is_file() {
+        if prelude_dir.join("package.toml").is_file() {
             map.entry("CINCH_BASE".into())
                 .or_insert_with(|| prelude_dir.to_string_lossy().into_owned());
         }
@@ -2954,12 +2954,12 @@ pub fn source_hash_iter<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>
     h.hexdigest()
 }
 
-/// Content hash of the disk-loaded `cinch-base` prelude directory (`cinch-base.toml`,
-/// every module listed under `"modules"`, and `Prelude.cinch` when present).
+/// Content hash of the disk-loaded `cinch/stdlib` prelude directory (`package.toml`,
+/// every module listed under `"modules"`, and `prelude.cinch` / `Prelude.cinch` when present).
 /// Stage 0 (`seed`) loads these files from disk at runtime rather than embedding them, so
 /// Stage 1's input map includes this hash to invalidate cached `stage1/cinch` on prelude edits.
 pub fn base_prelude_hash_dir(prelude_dir: &Path) -> Result<Option<String>, String> {
-    let manifest_path = prelude_dir.join("cinch-base.toml");
+    let manifest_path = prelude_dir.join("package.toml");
     if !manifest_path.is_file() {
         return Ok(None);
     }
@@ -2977,12 +2977,14 @@ pub fn base_prelude_hash_dir(prelude_dir: &Path) -> Result<Option<String>, Strin
             }
         }
     }
-    let facade_path = prelude_dir.join("Prelude.cinch");
-    if facade_path.is_file() {
-        rel_paths.insert("Prelude.cinch".to_string());
+    for facade_name in ["Prelude.cinch", "prelude.cinch"] {
+        let facade_path = prelude_dir.join(facade_name);
+        if facade_path.is_file() {
+            rel_paths.insert(facade_name.to_string());
+        }
     }
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    files.insert("cinch-base.toml".into(), manifest_bytes);
+    files.insert("package.toml".into(), manifest_bytes);
     for rel in rel_paths {
         let full = prelude_dir.join(&rel);
         let bytes = fs::read(&full).map_err(|e| format!("read {}: {e}", full.display()))?;
@@ -2999,7 +3001,7 @@ fn base_prelude_hash_for_stage1(root: &Path) -> Result<Option<String>, String> {
     for var in ["CINCH_BASE", "CINCH_STDLIB"] {
         if let Some(val) = env::var_os(var) {
             let dir = PathBuf::from(val);
-            if dir.join("cinch-base.toml").is_file() {
+            if dir.join("package.toml").is_file() {
                 return base_prelude_hash_dir(&dir);
             }
         }
@@ -4517,8 +4519,8 @@ mod telemetry_tests {
         let prelude = dir.path().join("seed/prelude");
         fs::create_dir_all(prelude.join("Data")).unwrap();
         fs::write(
-            prelude.join("cinch-base.toml"),
-            "schema = 1\nname = \"cinch-base\"\nmodules = [{ name = \"Data.Core\", path = \"Data/Core.cinch\" }]\n",
+            prelude.join("package.toml"),
+            "schema = 2\nname = \"cinch/stdlib\"\nmodules = [{ name = \"Data.Core\", path = \"Data/Core.cinch\" }]\n",
         )
         .unwrap();
         fs::write(prelude.join("Data/Core.cinch"), "module Data.Core where\n").unwrap();

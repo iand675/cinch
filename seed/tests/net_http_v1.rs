@@ -89,19 +89,7 @@ fn net_http_v1_manifest_registration_and_no_alloc_check() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos_scan = pkg.order.iter().position(|n| n == "Engine.Simd.Scan").unwrap();
-    let pos_types = pkg.order.iter().position(|n| n == "Net.Http.Types").unwrap();
-    let pos_timer = pkg.order.iter().position(|n| n == "Engine.Timer").unwrap();
-    let pos_parser = pkg.order.iter().position(|n| n == "Net.Http.V1.Parser").unwrap();
-    let pos_conn = pkg.order.iter().position(|n| n == "Net.Http.V1.Conn").unwrap();
-    assert!(pos_scan < pos_parser && pos_types < pos_parser);
-    assert!(pos_parser < pos_conn && pos_timer < pos_conn);
 
     // Compile-time #[no-alloc] audit across all hot-path Parser & Conn entry points
     let dir = fresh_dir("no-alloc-check");

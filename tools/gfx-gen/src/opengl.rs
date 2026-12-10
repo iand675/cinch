@@ -957,16 +957,6 @@ modules = [
   { name = "OpenGL", path = "src/OpenGL.cinch", facade = true },
 ]
 
-order = [
-  "OpenGL.Types",
-  "OpenGL.Enums",
-  "OpenGL.Handles",
-  "OpenGL.Raw",
-  "OpenGL.StateVar",
-  "OpenGL.Draw",
-  "OpenGL",
-]
-
 [[select]]
 when = { os = "linux" }
 link = { libs = ["GL", "EGL"] }
@@ -988,8 +978,6 @@ version = "0.1.0"
 modules = [
   { name = "Main", path = "HeadlessClear.cinch" },
 ]
-
-order = ["Main"]
 
 [[dependencies]]
 name = "cinch/opengl"

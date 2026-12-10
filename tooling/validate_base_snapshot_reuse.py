@@ -99,7 +99,7 @@ def main() -> None:
         local = directory / 'lane'
         prelude = local / 'seed/prelude'
         prelude.mkdir(parents=True)
-        package_path = retained_root / 'seed/prelude/cinch-base.toml'
+        package_path = retained_root / 'seed/prelude/package.toml'
         shutil.copy2(package_path, prelude / package_path.name)
         for module in tomllib.loads(package_path.read_text(encoding='utf-8'))['modules']:
             destination = prelude / module['path']
@@ -107,7 +107,7 @@ def main() -> None:
             shutil.copy2(retained_root / 'seed/prelude' / module['path'], destination)
         bootstrap.ROOT = local
         try:
-            for name in ('cinch-base.toml', 'Data/String.cinch'):
+            for name in ('package.toml', 'Data/String.cinch'):
                 path = prelude / name
                 before = path.read_bytes()
                 path.write_bytes(before + b'\n')

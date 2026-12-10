@@ -3,7 +3,7 @@
 //!
 //! The compiler does not embed the P30/P31 toolkit: `Text.Lex`,
 //! `Text.Scan`, `Text.Parse`, `Text.Json` and `Text.Builder` are on disk and absent from
-//! `seed/prelude/cinch-base.toml`, so a project ships them as
+//! `seed/prelude/package.toml`, so a project ships them as
 //! sources beside its entry. That is the rule
 //! `design/stdlib-and-bootstrap.md` states and the pattern
 //! `seed/tests/parsers.rs` and `json.rs` already use. Everything else

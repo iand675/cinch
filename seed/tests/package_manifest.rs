@@ -1,9 +1,9 @@
-//! The base package manifest: the module list and the resolution ORDER
-//! live in `seed/prelude/cinch-base.toml`, not in the driver's
-//! code (design/base-library.md, "Packages and the manifest"). These
-//! tests pin the manifest against the embedded source table, so drift
-//! is caught rather than trusted, and one of them proves the family
-//! still checks end to end with the order coming from the data.
+//! The base package manifest: the module list lives in
+//! `seed/prelude/package.toml`, not in the driver's code
+//! (design/base-library.md, "Packages and the manifest"), and check order
+//! is derived from module imports. These tests pin the manifest against
+//! the loaded source table, so drift is caught rather than trusted, and
+//! one of them proves the family still checks end to end.
 
 use cinch::driver::{
     base_package, base_package_manifest, base_source, base_sources, check_sources,
@@ -18,7 +18,7 @@ const GENERATED: &str = "prelude/generated";
 #[test]
 fn manifest_parses_and_names_match_the_embedded_sources() {
     let pkg = base_package();
-    assert_eq!(pkg.name, "cinch-base");
+    assert_eq!(pkg.name, "cinch/stdlib");
     assert!(!pkg.version.is_empty(), "the manifest names its version");
 
     let listed: BTreeSet<&str> = pkg.modules.iter().map(|m| m.path.as_str()).collect();
@@ -35,17 +35,51 @@ fn manifest_parses_and_names_match_the_embedded_sources() {
 }
 
 #[test]
-fn the_order_is_a_permutation_of_the_modules() {
+fn prelude_modules_are_in_topological_import_order() {
     let pkg = base_package();
-    let names: BTreeSet<&str> = pkg.modules.iter().map(|m| m.name.as_str()).collect();
-    let ordered: Vec<&str> = pkg.order.iter().map(|n| n.as_str()).collect();
+    let names: Vec<&str> = pkg.modules.iter().map(|m| m.name.as_str()).collect();
+    let unique: BTreeSet<&str> = names.iter().copied().collect();
     assert_eq!(
-        ordered.len(),
+        unique.len(),
         names.len(),
-        "the order must name every module exactly once"
+        "every module in the prelude closure must appear once"
     );
-    let ordered_set: BTreeSet<&str> = ordered.iter().copied().collect();
-    assert_eq!(ordered_set, names, "and name nothing else");
+    assert_eq!(
+        names.last().copied(),
+        Some("prelude"),
+        "the prelude facade must sit last in topological order"
+    );
+    let index_of: std::collections::HashMap<&str, usize> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (*n, i))
+        .collect();
+    for (idx, m) in pkg.modules.iter().enumerate() {
+        let (path, src) = base_source(&m.path).expect("a manifest path has source bytes on disk");
+        let scanned = scan_file_with_root(src, path, &m.name, &cinch::core::TargetProfile::native())
+            .expect("the family lexes and lays out");
+        let declared = scanned
+            .modules
+            .iter()
+            .find(|(name, _)| name == &m.name)
+            .unwrap_or_else(|| panic!("{} must declare {}", m.path, m.name));
+        for (import, _stage) in &declared.1 {
+            if import == GENERATED {
+                continue;
+            }
+            let dep_idx = index_of
+                .get(import.as_str())
+                .unwrap_or_else(|| panic!("{} imports unknown prelude module {}", m.name, import));
+            assert!(
+                *dep_idx < idx,
+                "{} (at {}) must follow its dependency {} (at {})",
+                m.name,
+                idx,
+                import,
+                dep_idx
+            );
+        }
+    }
 }
 
 #[test]
@@ -59,12 +93,13 @@ fn exactly_one_facade_splits_the_family() {
         .collect();
     assert_eq!(facades, vec!["prelude"], "one facade, named prelude");
     let at = pkg.facade_index();
-    assert!(
-        at > 0 && at < pkg.order.len() - 1,
-        "the facade sits between the early homes and the late ones, got index {at} of {}",
-        pkg.order.len()
+    assert_eq!(
+        at,
+        pkg.modules.len() - 1,
+        "the facade sits last after its transitive dependencies, got index {at} of {}",
+        pkg.modules.len()
     );
-    assert_eq!(pkg.order[at], "prelude", "and its index names it");
+    assert_eq!(pkg.modules[at].name, "prelude", "and its index names it");
 }
 
 #[test]
@@ -72,17 +107,17 @@ fn the_driver_reads_the_manifest() {
     let pkg = base_package();
     assert_eq!(
         prelude_module_names(),
-        pkg.order,
-        "the driver's module list is the manifest's order, not a copy"
+        pkg.module_names(),
+        "the driver's module list is the derived prelude closure, not a copy"
     );
     let sources = prelude_sources();
-    assert_eq!(sources.len(), pkg.order.len());
+    assert_eq!(sources.len(), pkg.modules.len());
     for (i, (path, src)) in sources.iter().enumerate() {
         let entry = base_source(path).expect("a manifest path has source bytes on disk");
         assert_eq!(*src, entry.1, "entry {i} ({path}) is the manifest's own source");
     }
     // The manifest lists the facade too; its source is the facade file.
-    assert!(pkg.order.iter().any(|n| n == "prelude"));
+    assert!(pkg.modules.iter().any(|m| m.name == "prelude"));
 }
 
 #[test]
@@ -138,7 +173,7 @@ fn the_family_still_checks_with_the_manifest_order() {
         Err(e) => panic!("the manifest-ordered family must still check: {e}"),
     }
     assert!(
-        base_package_manifest().contains("schema = 1"),
+        base_package_manifest().contains("schema = 2"),
         "the base manifest is the TOML document itself"
     );
 }
@@ -169,7 +204,6 @@ schema = 2
 name = "acme/watch"
 version = "0.1.0"
 prelude = "Acme.Prelude"
-order = ["Watch"]
 
 [[modules]]
 name = "Watch"
@@ -234,10 +268,10 @@ fn resolve_selects_one_platform_and_keeps_the_rest_out() {
 }
 
 #[test]
-fn the_order_grows_with_the_selected_modules() {
+fn resolved_modules_grow_with_selected_entries() {
     let pkg = Package::parse(SCHEMA2).expect("parses");
     let darwin = pkg.resolve(&facts("darwin", "aarch64")).expect("resolves");
-    assert_eq!(darwin.order, vec![
+    assert_eq!(darwin.module_names(), vec![
         "Watch".to_string(),
         "Watch.Kqueue".to_string(),
         "Watch.Kevent".to_string(),
@@ -250,7 +284,6 @@ fn an_order_entry_the_target_drops_is_an_error() {
 schema = 2
 name = "acme/oops"
 version = "0.1.0"
-order = ["Keep"]
 
 [[modules]]
 name = "Keep"
@@ -280,7 +313,6 @@ fn an_os_version_condition_refuses_without_a_target_version() {
 schema = 2
 name = "acme/ver"
 version = "0.1.0"
-order = ["V"]
 
 [[modules]]
 name = "V"
@@ -318,7 +350,6 @@ fn duplicate_module_paths_across_entries_are_refused() {
 schema = 2
 name = "acme/dup"
 version = "0.1.0"
-order = ["M"]
 
 [[modules]]
 name = "M"
@@ -339,7 +370,6 @@ fn the_same_module_path_twice_is_additive() {
 schema = 2
 name = "acme/add"
 version = "0.1.0"
-order = ["M"]
 
 [[modules]]
 name = "M"
@@ -362,7 +392,6 @@ fn unknown_condition_and_link_keys_are_refused() {
 schema = 2
 name = "a/b"
 version = "0.1.0"
-order = ["M"]
 modules = [{ name = "M", path = "M.cinch" }]
 select = [{ when = { ostype = ["darwin"] }, link = { libs = ["x"] } }]
 "#;
@@ -373,7 +402,6 @@ select = [{ when = { ostype = ["darwin"] }, link = { libs = ["x"] } }]
 schema = 2
 name = "a/b"
 version = "0.1.0"
-order = ["M"]
 modules = [{ name = "M", path = "M.cinch" }]
 link = { librarys = ["x"] }
 "#;
@@ -382,10 +410,22 @@ link = { librarys = ["x"] }
 }
 
 #[test]
+fn embedded_module_key_is_refused() {
+    let bad = r#"
+schema = 2
+name = "a/b"
+version = "0.1.0"
+modules = [{ name = "M", path = "M.cinch", embedded = true }]
+"#;
+    let err = Package::parse(bad).expect_err("embedded is no longer a valid module key");
+    assert!(format!("{err}").contains("embedded"), "{err}");
+}
+
+#[test]
 fn prelude_takes_a_module_default_or_none() {
     let with = |value: &str| {
         format!(
-            "schema = 2\nname = \"a/b\"\nversion = \"0.1.0\"\nprelude = {value}\nmodules = [{{ name = \"M\", path = \"M.cinch\" }}]\norder = [\"M\"]\n"
+            "schema = 2\nname = \"a/b\"\nversion = \"0.1.0\"\nprelude = {value}\nmodules = [{{ name = \"M\", path = \"M.cinch\" }}]\n"
         )
     };
     assert_eq!(
@@ -402,15 +442,26 @@ fn prelude_takes_a_module_default_or_none() {
 
 #[test]
 fn a_schema_one_manifest_keeps_its_meaning() {
-    let pkg = Package::parse(base_package_manifest()).expect("the base manifest parses");
-    assert_eq!(pkg.schema, 1);
-    assert_eq!(pkg.prelude, PreludeSpec::Default);
-    assert!(pkg.select.is_empty());
+    let schema1 = "schema = 1\nname = \"acme/legacy\"\nversion = \"0.1.0\"\nmodules = [{ name = \"M\", path = \"M.cinch\" }]\n";
+    let legacy = Package::parse(schema1).expect("a schema 1 manifest parses");
+    assert_eq!(legacy.schema, 1);
+    assert_eq!(legacy.prelude, PreludeSpec::Default);
+    assert!(legacy.select.is_empty());
     assert!(LinkSpec::default().is_empty());
-    let resolved = pkg
+    let resolved_legacy = legacy
         .resolve(&facts("darwin", "aarch64"))
         .expect("a schema 1 manifest resolves to itself");
-    assert_eq!(resolved.order, pkg.order);
+    assert_eq!(resolved_legacy.module_names(), legacy.module_names());
+
+    let pkg = Package::parse(base_package_manifest()).expect("the base manifest parses");
+    assert_eq!(pkg.schema, 2);
+    assert_eq!(pkg.name, "cinch/stdlib");
+    assert_eq!(pkg.prelude, PreludeSpec::Default);
+    assert!(pkg.select.is_empty());
+    let resolved = pkg
+        .resolve(&facts("darwin", "aarch64"))
+        .expect("the base manifest resolves to itself");
+    assert_eq!(resolved.module_names(), pkg.module_names());
 }
 
 #[test]
@@ -446,9 +497,7 @@ fn stdlib_manifest_covers_every_module_under_prelude() {
         "every .cinch file in seed/prelude must be declared in seed/prelude/package.toml"
     );
     let names: BTreeSet<&str> = pkg.modules.iter().map(|m| m.name.as_str()).collect();
-    let order: BTreeSet<&str> = pkg.order.iter().map(|n| n.as_str()).collect();
-    assert_eq!(pkg.order.len(), pkg.modules.len());
-    assert_eq!(order, names);
+    assert_eq!(names.len(), pkg.modules.len(), "module names must be unique");
 }
 
 #[test]

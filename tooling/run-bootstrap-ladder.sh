@@ -2,7 +2,7 @@
 # Assemble a bootstrap-ladder project and run it through the real compiler
 # CLI. Rationale: the compiler does not embed the P30/P31 toolkit
 # (Text.Lex, Text.Scan, Text.Parse, Text.Json and Text.Builder are on disk and absent
-# from seed/prelude/cinch-base.toml), and every bootstrap artifact
+# from seed/prelude/package.toml), and every bootstrap artifact
 # imports it, so a rung runs as a PROJECT: the toolkit sources, every
 # compiler/*.cinch module and one program are copied beside each other in
 # a temp directory and the program runs there. This is the assembly

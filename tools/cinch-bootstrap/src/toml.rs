@@ -1,6 +1,6 @@
 //! Pure-std TOML 1.0/1.1 parser returning `crate::json::Json`.
 //!
-//! Designed for package manifests (`package.toml`, `packages.toml`, `cinch-base.toml`)
+//! Designed for package manifests (`package.toml`, `packages.toml`)
 //! with zero external crate dependencies.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

@@ -82,25 +82,7 @@ fn net_http_qpack_registered_in_manifest_and_no_alloc_safe() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-    let st_pos = pkg
-        .order
-        .iter()
-        .position(|m| m == "Net.Http.Qpack.StaticTable")
-        .unwrap();
-    let codec_pos = pkg
-        .order
-        .iter()
-        .position(|m| m == "Net.Http.Qpack.Codec")
-        .unwrap();
-    assert!(
-        st_pos < codec_pos,
-        "Net.Http.Qpack.StaticTable must precede Net.Http.Qpack.Codec in package.toml order"
-    );
 
     // Direct stdlib import without copying sources into the project directory.
     let dir_direct = common::project(

@@ -85,16 +85,6 @@ fn net_http_client_policy_manifest_and_no_alloc_audit() {
         .expect("Net.Http.Client.Policy missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Net/Http/Client/Policy.cinch");
 
-    let pos_types = pkg.order.iter().position(|n| n == "Net.Http.Types").unwrap();
-    let pos_srv = pkg.order.iter().position(|n| n == "Net.Http.Server").unwrap();
-    let pos_pol = pkg
-        .order
-        .iter()
-        .position(|n| n == "Net.Http.Client.Policy")
-        .expect("Net.Http.Client.Policy missing from seed/prelude/package.toml order");
-    assert!(pos_types < pos_pol);
-    assert_eq!(pos_pol, pos_srv + 1, "expected Net.Http.Client.Policy right next to Net.Http.Server");
-
     let dir = fresh_dir("no-alloc-audit");
     std::fs::write(
         dir.join("Main.cinch"),

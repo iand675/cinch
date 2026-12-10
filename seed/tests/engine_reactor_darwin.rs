@@ -76,28 +76,6 @@ fn engine_reactor_darwin_registered_documented_and_checks() {
         .expect("Engine.Reactor.Darwin listed in seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Engine/Reactor/Darwin.cinch");
 
-    let pos_types = pkg
-        .order
-        .iter()
-        .position(|n| n == "Engine.Types")
-        .expect("Engine.Types in order");
-    let pos_dma = pkg
-        .order
-        .iter()
-        .position(|n| n == "Engine.Mem.DmaPool")
-        .expect("Engine.Mem.DmaPool in order");
-    let pos_sys = pkg
-        .order
-        .iter()
-        .position(|n| n == "Prim.Sys.Io.Darwin")
-        .expect("Prim.Sys.Io.Darwin in order");
-    let pos_rx = pkg
-        .order
-        .iter()
-        .position(|n| n == "Engine.Reactor.Darwin")
-        .expect("Engine.Reactor.Darwin in order");
-    assert!(pos_types < pos_rx && pos_dma < pos_rx && pos_sys < pos_rx);
-
     common::assert_documented("Engine.Reactor.Darwin", ENGINE_REACTOR_DARWIN);
 
     let dir = fresh_dir("check-iface");

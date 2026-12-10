@@ -33,7 +33,6 @@ fn check(dir: &Path, entry: &str) -> Result<(), String> {
 const LIB_MANIFEST: &str = r#"schema = 2
 name = "acme/lib"
 version = "0.1.0"
-order = ["Api", "Internal"]
 
 [[modules]]
 name = "Api"
@@ -94,7 +93,6 @@ const PRELUDE_MANIFEST: &str = r#"schema = 2
 name = "acme/app"
 version = "0.1.0"
 prelude = "Acme.Prelude"
-order = ["Acme.Prelude", "Main"]
 
 [[modules]]
 name = "Acme.Prelude"
@@ -193,7 +191,6 @@ fn none_manifest(module: &str, path: &str) -> String {
 name = "acme/bare"
 version = "0.1.0"
 prelude = "none"
-order = ["{module}"]
 
 [[modules]]
 name = "{module}"

@@ -603,7 +603,7 @@ fn test_compiler_sources_keep_main_verbatim_without_synthetic_imports() {
     let array_src = fs::read(ctx.root.join("seed/prelude/data/array.cinch")).unwrap();
     assert_eq!(files["Data.Array.cinch"], array_src);
     let pkg = toml::parse(
-        &fs::read_to_string(ctx.root.join("seed/prelude/cinch-base.toml")).unwrap(),
+        &fs::read_to_string(ctx.root.join("seed/prelude/package.toml")).unwrap(),
     )
     .unwrap();
     let base_names: Vec<&str> = pkg
@@ -612,7 +612,7 @@ fn test_compiler_sources_keep_main_verbatim_without_synthetic_imports() {
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|m| m.get_str("name"))
+        .filter_map(|m| m.get_str("name").or_else(|| m.get_str("path").map(|p| p.strip_suffix(".cinch").unwrap_or(p))))
         .collect();
     assert!(!base_names.contains(&"Data.Array"));
 }
@@ -1300,7 +1300,7 @@ fn test_library_provider_concurrent_build_and_corrupt_rebuild() {
     let snapshot = dir.join("pinned-source");
     fs::create_dir_all(snapshot.join("seed/prelude")).unwrap();
     fs::write(
-        snapshot.join("seed/prelude/cinch-base.toml"),
+        snapshot.join("seed/prelude/package.toml"),
         "modules = [{ name = \"Data.Core\" }]\n",
     )
     .unwrap();

@@ -25,16 +25,16 @@ pub fn build(ctx: &BootstrapContext, output: &Path, cargo_target: &Path) -> Resu
     let arg = |path: &Path| path.to_string_lossy().into_owned();
     execute(vec!["cargo".into(), "build".into(), "--locked".into(), "--release".into(), "--bin".into(), "cinch".into(), "--target-dir".into(), arg(&cargo_target)], &seed, &output.join("compiler-build.log"))?;
     copy(&cargo_target.join("release/cinch"), &output.join("cinch"))?;
-    let package_path = seed.join("prelude/cinch-base.toml");
+    let package_path = seed.join("prelude/package.toml");
     let package = toml::parse(&fs::read_to_string(&package_path).map_err(|e| e.to_string())?).map_err(|e| e.0)?;
     let mut sources = BTreeMap::new();
     for module in package.get("modules").and_then(Json::as_array).ok_or("base package has no modules")? {
-        let name = module.get_str("name").ok_or("base module has no name")?; let path = module.get_str("path").ok_or("base module has no path")?;
+        let path = module.get_str("path").ok_or("base module has no path")?; let name = module.get_str("name").unwrap_or_else(|| path.strip_suffix(".cinch").unwrap_or(path));
         let relative = format!("base/{path}"); let destination = output.join(&relative);
         copy(&package_path.parent().unwrap().join(path), &destination)?;
         sources.insert(name.to_owned(), json::obj([("path", Json::Str(relative)), ("sha256", hash(&destination)?)]));
     }
-    copy(&package_path, &output.join("base/cinch-base.toml"))?;
+    copy(&package_path, &output.join("base/package.toml"))?;
     let roots = output.join("roots.json"); copy(&ctx.root.join("compiler/pins/library-object-roots.json"), &roots)?;
     let library = output.join("library"); fs::create_dir(&library).map_err(|e| e.to_string())?;
     let entry = library.join("CinchBaseObject.cinch"); fs::write(&entry, ARTIFACT_ENTRY).map_err(|e| e.to_string())?;
@@ -46,7 +46,7 @@ pub fn build(ctx: &BootstrapContext, output: &Path, cargo_target: &Path) -> Resu
     let runtime_authority = crate::runtime_build::build_native_runtime(
         &ctx.root, &runtime_sources, &metadata, &output.join("libcinchruntime.a"),
     )?;
-    let mut retained: BTreeSet<String> = ["cinch", "libcinchruntime.a", "library.o", "library.ll", "library.cpk", "base/cinch-base.toml", "roots.json", "library/CinchBaseObject.cinch", "compiler-build.log", "runtime-build.log", "object-build.log"].into_iter().map(str::to_owned).collect();
+    let mut retained: BTreeSet<String> = ["cinch", "libcinchruntime.a", "library.o", "library.ll", "library.cpk", "base/package.toml", "roots.json", "library/CinchBaseObject.cinch", "compiler-build.log", "runtime-build.log", "object-build.log"].into_iter().map(str::to_owned).collect();
     for row in sources.values() { retained.insert(row.get_str("path").unwrap().into()); }
     let mut artifacts = BTreeMap::new(); for name in retained { artifacts.insert(name.clone(), hash(&output.join(name))?); }
     let receipt = json::obj([("schema", Json::Int(1)), ("kind", Json::Str("current-base-artifact".into())), ("host", ctx.host.clone()), ("target", metadata.get("target").cloned().ok_or("metadata has no target")?), ("runtime_abi", metadata.get("runtime_abi").cloned().ok_or("metadata has no runtime ABI")?), ("producer", json::obj([("compiler_sha256", artifacts["cinch"].clone()), ("source_sha256", Json::Str(source_hash.clone())), ("mode", Json::Str("fresh-embedded".into())), ("commands", Json::Array(commands)), ("builder_script_sha256", Json::Str(sha256::digest(include_bytes!("base_artifact.rs"))))])), ("runtime", json::obj([("runtime_abi", metadata.get("runtime_abi").unwrap().clone()), ("sha256", artifacts["libcinchruntime.a"].clone()), ("source_sha256", Json::Str(bootstrap::source_hash(&runtime_sources)))])), ("sources", Json::Object(sources.clone())), ("artifacts", Json::Object(artifacts))]);

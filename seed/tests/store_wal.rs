@@ -94,23 +94,7 @@ fn store_wal_manifest_docs_no_alloc_and_format_tamper_checks() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
-        assert!(
-            pkg.order.iter().any(|n| n == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos = |name: &str| {
-        pkg.order
-            .iter()
-            .position(|n| n == name)
-            .unwrap_or_else(|| panic!("{name} missing from order"))
-    };
-    assert!(pos("Engine.Simd.Crc32c") < pos("Store.Wal.Format"));
-    assert!(pos("Store.Wal.Format") < pos("Store.Wal.Engine"));
-    assert!(pos("Engine.Mem.DmaPool") < pos("Store.Wal.Engine"));
-    assert!(pos("Engine.Sim") < pos("Store.Wal.Engine"));
-    assert!(pos("Engine.Reactor.Darwin") < pos("Store.Wal.Engine"));
 
     common::assert_documented("Store.Wal.Format", STORE_WAL_FORMAT);
     common::assert_documented("Store.Wal.Engine", STORE_WAL_ENGINE);

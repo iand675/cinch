@@ -3527,8 +3527,7 @@ mod tests {
             "schema": 2,
             "name": "acme/library",
             "version": "0.1.0",
-            "modules": [{"name": "library", "path": "library.cinch"}],
-            "order": ["library"]
+            "modules": [{"name": "library", "path": "library.cinch"}]
         });
         let mut decoded = BTreeMap::new();
         decoded.insert("library.cinch".to_string(), source.to_vec());
@@ -3641,8 +3640,7 @@ mod tests {
             "schema": 2,
             "name": name,
             "version": version,
-            "modules": [{"name": module, "path": format!("{module}.cinch")}],
-            "order": [module]
+            "modules": [{"name": module, "path": format!("{module}.cinch")}]
         });
         if !dependencies.as_array().map(Vec::is_empty).unwrap_or(true) {
             manifest["dependencies"] = dependencies;
@@ -4119,7 +4117,6 @@ mod tests {
                 "name": name,
                 "version": "0.1.0",
                 "modules": [{"name": module, "path": format!("{module}.cinch")}],
-                "order": [module],
             });
             let mut files = BTreeMap::new();
             files.insert(format!("{module}.cinch"), source.to_vec());
@@ -4193,7 +4190,6 @@ mod tests {
                 "name": name,
                 "version": "0.1.0",
                 "modules": [{"name": module, "path": format!("{module}.cinch")}],
-                "order": [module],
             });
             let mut files = BTreeMap::new();
             files.insert(format!("{module}.cinch"), source.to_vec());
@@ -4291,7 +4287,6 @@ mod tests {
             "name": "acme/base-ne",
             "version": "0.1.0",
             "modules": [{"name": "base", "path": "base.cinch"}],
-            "order": ["base"],
         });
         let base_src = b"data BoxVal\n  | OneVal: Int -> BoxVal\n  | TwoVal: Int -> Int -> BoxVal\n#[inline(never)]\nsum-box: BoxVal -> Int\nsum-box p = case p of\n  OneVal a -> a\n  TwoVal a b -> a + b\n";
         let mut files = BTreeMap::new();
@@ -4379,7 +4374,6 @@ mod tests {
             "name": "acme/base-lss",
             "version": "0.1.0",
             "modules": [{"name": "base", "path": "base.cinch"}],
-            "order": ["base"],
         });
         let base_src = b"#[inline(never)]\ninc: Int -> Int\ninc x = x + 1\n#[inline(never)]\ndec: Int -> Int\ndec x = x - 1\n#[inline(never)]\npass-fn: (Int -> Int) -> (Int -> Int)\npass-fn f = f\n#[inline(never)]\nchoose-op: Bool -> (Int -> Int)\nchoose-op b = if b then inc else dec\n#[inline(never)]\nmake-adder: Int -> (Int -> Int)\nmake-adder n = \\x -> n + x\n";
         let mut files = BTreeMap::new();
@@ -4505,7 +4499,6 @@ mod tests {
                 "name": name,
                 "version": "0.1.0",
                 "modules": [{"name": module, "path": format!("{module}.cinch")}],
-                "order": [module],
             });
             let mut files = BTreeMap::new();
             files.insert(format!("{module}.cinch"), source.to_vec());
@@ -4620,7 +4613,6 @@ mod tests {
             parsed.modules.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
             vec!["data/list", "prelude/generated"]
         );
-        assert!(parsed.order.is_empty());
     }
 
     #[test]
@@ -4857,7 +4849,6 @@ mod tests {
 schema = 2
 name = "acme/app"
 version = "0.1.0"
-order = ["app"]
 
 [[modules]]
 name = "app"
@@ -4921,7 +4912,6 @@ members = ["packages/*"]
 schema = 2
 name = "acme/b"
 version = "0.2.0"
-order = ["b"]
 
 [[modules]]
 name = "b"
@@ -4943,7 +4933,6 @@ path = "b.cinch"
 schema = 2
 name = "acme/a"
 version = "0.1.0"
-order = ["a"]
 
 [[modules]]
 name = "a"

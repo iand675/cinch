@@ -7,14 +7,14 @@ use std::path::Path;
 use crate::toml;
 
 pub fn base_package_modules(root: &Path) -> Result<BTreeSet<String>, String> {
-    let manifest_path = root.join("seed/prelude/cinch-base.toml");
+    let manifest_path = root.join("seed/prelude/package.toml");
     let text = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
     let doc = toml::parse(&text).map_err(|e| format!("parse {}: {e}", manifest_path.display()))?;
     let mut out = BTreeSet::new();
     if let Some(mods) = doc.get("modules").and_then(|v| v.as_array()) {
         for row in mods {
-            if let Some(name) = row.get_str("name") {
+            if let Some(name) = row.get_str("name").or_else(|| row.get_str("path").map(|p| p.strip_suffix(".cinch").unwrap_or(p))) {
                 out.insert(name.to_string());
             }
         }

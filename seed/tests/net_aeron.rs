@@ -98,22 +98,7 @@ fn net_aeron_manifest_abi_layout_and_no_alloc() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos = |name: &str| {
-        pkg.order
-            .iter()
-            .position(|m| m == name)
-            .unwrap_or_else(|| panic!("{name} missing from order"))
-    };
-    assert!(pos("Engine.Simd.Crc32c") < pos("Net.Aeron.Protocol"));
-    assert!(pos("Net.Aeron.Protocol") < pos("Net.Aeron.Transport"));
-    assert!(pos("Net.Quic.Pacer") < pos("Net.Aeron.Transport"));
-    assert!(pos("Engine.Ring.Disruptor") < pos("Net.Aeron.Transport"));
 
     common::assert_documented("Net.Aeron.Protocol", NET_AERON_PROTOCOL);
     common::assert_documented("Net.Aeron.Transport", NET_AERON_TRANSPORT);

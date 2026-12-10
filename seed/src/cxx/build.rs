@@ -308,7 +308,7 @@ pub fn build(args: &[String]) -> Result<PathBuf> {
     } else {
         "stdc++".into()
     });
-    let manifest = serde_json::json!({"name":"cinch/generated-library", "version":"0.1.0", "modules":[], "order":[], "link":{"libs":libs}});
+    let manifest = serde_json::json!({"name":"cinch/generated-library", "version":"0.1.0", "modules":[], "link":{"libs":libs}});
     let manifest_toml = crate::manifest::manifest_to_toml(&manifest).map_err(|e| fail(e.to_string()))?;
     io(std::fs::write(out.join(crate::manifest::PACKAGE_MANIFEST), manifest_toml))?;
     let library = out.join(format!(

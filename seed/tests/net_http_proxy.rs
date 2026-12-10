@@ -90,21 +90,7 @@ fn net_http_proxy_manifest_registration_and_no_alloc_check() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos_maglev = pkg.order.iter().position(|n| n == "Net.Http.Proxy.Maglev").unwrap();
-    let pos_pool = pkg.order.iter().position(|n| n == "Net.Http.Proxy.Pool").unwrap();
-    let pos_forward = pkg.order.iter().position(|n| n == "Net.Http.Proxy.Forward").unwrap();
-    let pos_h1_conn = pkg.order.iter().position(|n| n == "Net.Http.V1.Conn").unwrap();
-    let pos_darwin = pkg.order.iter().position(|n| n == "Engine.Reactor.Darwin").unwrap();
-    let pos_linux = pkg.order.iter().position(|n| n == "Engine.Reactor.Linux").unwrap();
-    assert!(pos_maglev < pos_pool);
-    assert!(pos_pool < pos_forward);
-    assert!(pos_h1_conn < pos_forward && pos_darwin < pos_forward && pos_linux < pos_forward);
 
     // Compile-time #[no-alloc] audit across all hot-path Maglev, Pool & Forward functions
     let dir = fresh_dir("no-alloc-check");

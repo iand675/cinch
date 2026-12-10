@@ -97,23 +97,6 @@ fn engine_sim_registered_in_stdlib_package_manifest_and_documented() {
         .expect("Engine.Sim listed in seed/prelude/package.toml modules");
     assert_eq!(sim.path, "Engine/Sim.cinch");
 
-    let pos_types = pkg
-        .order
-        .iter()
-        .position(|n| n == "Engine.Types")
-        .expect("Engine.Types in order");
-    let pos_faults = pkg
-        .order
-        .iter()
-        .position(|n| n == "Engine.Sim.Faults")
-        .expect("Engine.Sim.Faults in order");
-    let pos_sim = pkg
-        .order
-        .iter()
-        .position(|n| n == "Engine.Sim")
-        .expect("Engine.Sim in order");
-    assert!(pos_types < pos_faults && pos_faults < pos_sim);
-
     common::assert_documented("Engine.Sim.Faults", ENGINE_SIM_FAULTS);
     // Verify Engine.Sim module & declaration docs (`sim-disk-crash-power-loss!`
     // carries a trailing `!` which cinchdoc's regex scanner does not include in

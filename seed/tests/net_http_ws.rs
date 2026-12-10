@@ -112,22 +112,7 @@ fn net_http_ws_manifest_registration_and_no_alloc_check() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos_mask = pkg.order.iter().position(|n| n == "Engine.Simd.Mask").unwrap();
-    let pos_slab = pkg.order.iter().position(|n| n == "Engine.Mem.Slab").unwrap();
-    let pos_spsc = pkg.order.iter().position(|n| n == "Engine.Ring.Spsc").unwrap();
-    let pos_http = pkg.order.iter().position(|n| n == "Net.Http.Types").unwrap();
-    let pos_sha1 = pkg.order.iter().position(|n| n == "Text.Sha1").unwrap();
-    let pos_b64 = pkg.order.iter().position(|n| n == "Text.Base64").unwrap();
-    let pos_frame = pkg.order.iter().position(|n| n == "Net.Http.WebSocket.Frame").unwrap();
-    let pos_hub = pkg.order.iter().position(|n| n == "Net.Http.WebSocket.Hub").unwrap();
-    assert!(pos_mask < pos_frame && pos_http < pos_frame && pos_sha1 < pos_frame && pos_b64 < pos_frame);
-    assert!(pos_frame < pos_hub && pos_slab < pos_hub && pos_spsc < pos_hub);
 
     // Compile-time #[no-alloc] audit across all hot-path Frame & Hub entry points
     let dir = fresh_dir("no-alloc-check");

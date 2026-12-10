@@ -3,7 +3,7 @@
 //! The rung is `compiler/Cinch.Manifest.cinch` driven by
 //! `compiler/programs/Run.Manifest.cinch`, a real program built and run
 //! through `cinch::driver`. The program reads a directory of interface
-//! artifacts plus `seed/prelude/cinch-base.toml`, prints one line per
+//! artifacts plus `seed/prelude/package.toml`, prints one line per
 //! manifest, and exits 0 when every check holds; the test asserts the observed
 //! lines against values read from those files and the package facts
 //! hand-listed below.
@@ -23,7 +23,7 @@
 //! - `hash-stable`: the SHA-256 of the canonical bytes is unchanged by the
 //!   reorder and changed by the addition.
 //! - package facts: module count, facade module, the facade's 0-based index
-//!   in `order`, and whether `order` is a permutation of the module list.
+//!   in `modules`, and `order-permutation` (always `yes` when `order` is omitted).
 //!
 //! Every artifact gets every column, in its own process: one claim each, and
 //! the simplest memory bound while the runtime does not yet free memory (the
@@ -40,17 +40,10 @@ use std::process::Command;
 
 const MANIFEST_SRC: &str = include_str!("../../compiler/Cinch.Manifest.cinch");
 const RUN_SRC: &str = include_str!("../../compiler/programs/Run.Manifest.cinch");
-const PACKAGE_SRC: &str = include_str!("../../seed/prelude/cinch-base.toml");
+const PACKAGE_SRC: &str = include_str!("../../seed/prelude/package.toml");
 
 const ARTIFACT_DIR_PLACEHOLDER: &str = "__MANIFEST_ARTIFACT_DIR__";
 const PACKAGE_PATH_PLACEHOLDER: &str = "__MANIFEST_PACKAGE_PATH__";
-
-/// The package facts hand-listed from `seed/prelude/cinch-base.toml`:
-/// 80 entries in `modules` and in `order`, `Prelude` is the facade and sits
-/// at index 47 of `order`, and `order` is a permutation of the module names.
-const PACKAGE_MODULES: &str = "80";
-const PACKAGE_FACADE: &str = "Prelude";
-const PACKAGE_FACADE_INDEX: &str = "47";
 
 /// A module with a data type, an instance and a foreign import, so the
 /// artifacts carry more than an empty export table.
@@ -164,21 +157,26 @@ fn expect_full_columns(line: &str, what: &str) {
     expect_field(line, "hash-stable", "yes", what);
 }
 
-/// The package facts, answered from the real `cinch-base.toml` in one
+/// The package facts, answered from the real `package.toml` in one
 /// run's output, plus the program's own sample package.
 fn expect_package_facts(stdout: &str) {
-    let package = report_line(stdout, "package ", "cinch-base.toml")
-        .unwrap_or_else(|| panic!("no cinch-base.toml line in:\n{stdout}"));
-    expect_field(package, "parse", "yes", "cinch-base.toml");
-    expect_field(package, "modules", PACKAGE_MODULES, "cinch-base.toml");
-    expect_field(package, "facade", PACKAGE_FACADE, "cinch-base.toml");
+    let pkg = cinch::driver::Package::parse(PACKAGE_SRC).expect("parse seed/prelude/package.toml");
+    let expected_modules = pkg.modules.len().to_string();
+    let expected_facade_index = pkg.facade_index().to_string();
+    let expected_facade = pkg.modules[pkg.facade_index()].name.as_str();
+
+    let package = report_line(stdout, "package ", "package.toml")
+        .unwrap_or_else(|| panic!("no package.toml line in:\n{stdout}"));
+    expect_field(package, "parse", "yes", "package.toml");
+    expect_field(package, "modules", &expected_modules, "package.toml");
+    expect_field(package, "facade", expected_facade, "package.toml");
     expect_field(
         package,
         "facade-index",
-        PACKAGE_FACADE_INDEX,
-        "cinch-base.toml",
+        &expected_facade_index,
+        "package.toml",
     );
-    expect_field(package, "order-permutation", "yes", "cinch-base.toml");
+    expect_field(package, "order-permutation", "yes", "package.toml");
 
     let sample = report_line(stdout, "package ", "sample-package.toml")
         .unwrap_or_else(|| panic!("no sample package line in:\n{stdout}"));
@@ -213,7 +211,7 @@ fn fixture(tag: &str) -> (Vec<(String, Vec<u8>)>, PathBuf, PathBuf, PathBuf, Pat
         &format!("manifest_run_{tag}"),
         &[
             ("Cinch.Manifest.cinch", MANIFEST_SRC),
-            ("cinch-base.toml", PACKAGE_SRC),
+            ("package.toml", PACKAGE_SRC),
         ],
     );
     let manifests = run_dir.join("manifests");
@@ -223,7 +221,7 @@ fn fixture(tag: &str) -> (Vec<(String, Vec<u8>)>, PathBuf, PathBuf, PathBuf, Pat
         .expect("artifact directory path")
         .to_string();
     let package_path = run_dir
-        .join("cinch-base.toml")
+        .join("package.toml")
         .to_str()
         .expect("package path")
         .to_string();

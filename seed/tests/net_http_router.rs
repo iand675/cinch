@@ -69,10 +69,6 @@ fn net_http_router_registered_in_stdlib_package_manifest() {
         .find(|m| m.name == "Net.Http.Router")
         .expect("Net.Http.Router listed in seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Net/Http/Router.cinch");
-    assert!(
-        pkg.order.iter().any(|m| m == "Net.Http.Router"),
-        "Net.Http.Router listed in seed/prelude/package.toml order"
-    );
 }
 
 #[test]

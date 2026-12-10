@@ -83,10 +83,9 @@ module Main where
   sample-artifact-text :: String
   sample-artifact-text = "{\"a\":1,\"b\":[true,null],\"c\":{\"w\":\"v\",\"x\":\"y\"}}"
 
-  -- A miniature package manifest: two modules, the second a facade, and an
-  -- `order` that lists both.
+  -- A miniature package manifest: two modules, the second a facade.
   sample-package-text :: String
-  sample-package-text = "schema = 1\nname = \"sample\"\nmodules = [\n  { name = \"A\", path = \"A.cinch\", embedded = true },\n  { name = \"Prelude\", path = \"Prelude.cinch\", embedded = true, facade = true },\n]\norder = [\"A\", \"Prelude\"]\n"
+  sample-package-text = "schema = 2\nname = \"sample\"\nmodules = [\n  { name = \"A\", path = \"A.cinch\" },\n  { name = \"Prelude\", path = \"Prelude.cinch\", facade = true },\n]\n"
 
   samples :: List Input
   samples = Cons (MkArtifact "sample-artifact.cinchif" (string-to-bytes sample-artifact-text)) (Cons (MkPackage "sample-package.toml" (string-to-bytes sample-package-text)) Nil)

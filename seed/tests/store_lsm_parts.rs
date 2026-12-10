@@ -112,23 +112,7 @@ fn store_lsm_parts_manifest_pod_abi_and_no_alloc_check() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
-        assert!(
-            pkg.order.iter().any(|n| n == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos = |name: &str| {
-        pkg.order
-            .iter()
-            .position(|n| n == name)
-            .unwrap_or_else(|| panic!("{name} missing from order"))
-    };
-    assert!(pos("Data.Wide") < pos("Store.Lsm.Bloom"));
-    assert!(pos("Engine.Simd.Crc32c") < pos("Store.Lsm.Bloom"));
-    assert!(pos("Engine.Types") < pos("Store.Lsm.Bloom"));
-    assert!(pos("Engine.Simd.Crc32c") < pos("Store.Lsm.BufferPool"));
-    assert!(pos("Engine.Types") < pos("Store.Lsm.BufferPool"));
 
     common::assert_documented("Store.Lsm.Bloom", STORE_LSM_BLOOM);
     common::assert_documented("Store.Lsm.BufferPool", STORE_LSM_BUFFER_POOL);

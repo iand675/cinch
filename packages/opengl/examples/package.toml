@@ -6,8 +6,6 @@ modules = [
   { name = "Main", path = "HeadlessClear.cinch" },
 ]
 
-order = ["Main"]
-
 [[dependencies]]
 name = "cinch/opengl"
 source = "path"

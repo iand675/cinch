@@ -1,5 +1,5 @@
-//! Package and workspace manifest parsing and serialization (`package.toml`,
-//! `packages.toml`, and `cinch-base.toml`).
+//! Package and workspace manifest parsing and serialization (`package.toml`
+//! and `packages.toml`).
 //!
 //! Manifests are authored in TOML and bridged to canonical JSON for
 //! `package_id` hashing, lockfile interoperability, and registry payloads.
@@ -17,9 +17,6 @@ pub const PACKAGE_MANIFEST: &str = "package.toml";
 
 /// Multi-package / workspace manifest filename.
 pub const WORKSPACE_MANIFEST: &str = "packages.toml";
-
-/// Disk-loaded base prelude manifest filename.
-pub const BASE_MANIFEST: &str = "cinch-base.toml";
 
 /// Parse a TOML package manifest into its normalized `serde_json::Value`
 /// representation.
@@ -806,7 +803,6 @@ version = "^1.0"
                 {"path": "data/core.cinch", "exposed": true},
                 {"name": "prelude", "path": "prelude.cinch", "facade": true}
             ],
-            "order": ["data/core", "prelude"],
             "raw_link": ["acme/native"],
             "link": {
                 "libs": ["m", "z"],
@@ -836,7 +832,6 @@ version = "^1.0"
             "name": "cinch/generated-library",
             "version": "0.1.0",
             "modules": [],
-            "order": [],
             "link": {"libs": ["c++"]}
         });
         let empty_toml = manifest_to_toml(&empty_mods).expect("serialize empty modules");

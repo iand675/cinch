@@ -335,18 +335,20 @@ module Cinch.Manifest where
 
   -- -------------------------------------------------------- package facts
 
-  facade-index-of :: Option String -> Option (List String) -> Option Nat
-  facade-index-of facade order = case facade of
+  facade-index-of :: Option String -> Option (List String) -> Option (List String) -> Option Nat
+  facade-index-of facade names order = case facade of
     Some f -> case order of
       Some o -> string-index f o 0
-      None -> None
+      None -> case names of
+        Some ns -> string-index f ns 0
+        None -> None
     None -> None
 
   permutation-of :: Option (List String) -> Option (List String) -> Option Bool
   permutation-of names order = case names of
     Some ns -> case order of
       Some o -> Some (is-permutation ns o)
-      None -> None
+      None -> Some True
     None -> None
 
   count-of :: Option (List String) -> Option Nat
@@ -370,7 +372,7 @@ module Cinch.Manifest where
     let names = module-names-of items in
     let order = order-of v in
     let facade = facade-of items in
-    PackageFacts True (count-of names) facade (facade-index-of facade order) (permutation-of names order)
+    PackageFacts True (count-of names) facade (facade-index-of facade names order) (permutation-of names order)
 
   -- -------------------------------------------------------- TOML manifests
 

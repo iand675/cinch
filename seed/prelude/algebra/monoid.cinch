@@ -28,6 +28,9 @@
 -- of those live in Algebra.Semigroup. `Dual`'s `Group` instance is
 -- here too (it lives with its type): the opposite group of any group.
 
+import data/core
+import relation/eq
+import algebra/arithmetic
 import algebra/semigroup
 import algebra/group
 

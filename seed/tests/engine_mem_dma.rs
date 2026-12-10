@@ -72,10 +72,6 @@ fn engine_mem_dma_registered_in_stdlib_package_manifest() {
         .find(|m| m.name == "Engine.Mem.DmaPool")
         .expect("Engine.Mem.DmaPool listed in seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Engine/Mem/DmaPool.cinch");
-    assert!(
-        pkg.order.iter().any(|name| name == "Engine.Mem.DmaPool"),
-        "Engine.Mem.DmaPool listed in seed/prelude/package.toml order"
-    );
 
     // Also verify direct stdlib resolution via `drive_with_profile` without copying the module.
     let dir = common::project(

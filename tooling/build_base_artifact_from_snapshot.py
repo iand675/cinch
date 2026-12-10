@@ -114,8 +114,8 @@ def verify_snapshot(snapshot: Path, provenance_path: Path, repository: Path, che
     claim_verification = verify_source_claims(provenance, files)
     tree = checkpoint_tree(files)
     working = bootstrap.seed_source_root(bootstrap.ROOT)
-    package_name = f'{tree}/prelude/cinch-base.toml'
-    package_path = working / 'prelude/cinch-base.toml'
+    package_name = f'{tree}/prelude/package.toml'
+    package_path = working / 'prelude/package.toml'
     if files[package_name] != package_path.read_bytes():
         raise bootstrap.BootstrapError('qualified snapshot base package differs from this lane')
     package = tomllib.loads(package_path.read_text(encoding='utf-8'))
@@ -155,7 +155,7 @@ def emit(output: Path, snapshot: Path, provenance_path: Path, repository: Path, 
             raise bootstrap.BootstrapError('copied qualified snapshot changed: ' + name)
     tree = checkpoint_tree(files)
     working = bootstrap.seed_source_root(bootstrap.ROOT)
-    package_path = working / 'prelude/cinch-base.toml'
+    package_path = working / 'prelude/package.toml'
     package = tomllib.loads(package_path.read_text(encoding='utf-8'))
     sources = {}
     for module in package['modules']:
@@ -165,7 +165,7 @@ def emit(output: Path, snapshot: Path, provenance_path: Path, repository: Path, 
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(files[f'{tree}/prelude/' + module['path']])
         sources[mod_name] = {'path': relative, 'sha256': bootstrap.file_hash(destination)}
-    shutil.copy2(package_path, output / 'base/cinch-base.toml')
+    shutil.copy2(package_path, output / 'base/package.toml')
     shutil.copy2(bootstrap.ROOT / 'compiler/pins/library-object-roots.json', output / 'roots.json')
     library = output / 'library'
     library.mkdir()
@@ -182,7 +182,7 @@ def emit(output: Path, snapshot: Path, provenance_path: Path, repository: Path, 
         raise bootstrap.BootstrapError('qualified producer inputs changed during object emission')
     metadata = bootstrap_objects.packed_provider_metadata(bootstrap, output / 'library.cpk', package)
     retained = {'cinch', 'libcinchruntime.a', 'library.o', 'library.ll', 'library.cpk',
-                'base/cinch-base.toml', 'roots.json', 'library/CinchBaseObject.cinch', 'object-build.log',
+                'base/package.toml', 'roots.json', 'library/CinchBaseObject.cinch', 'object-build.log',
                 'producer-provenance.json', 'producer-snapshot-verification.json'}
     retained.update(row['path'] for row in sources.values())
     artifacts = {name: bootstrap.file_hash(output / name) for name in sorted(retained)}

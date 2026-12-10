@@ -91,21 +91,7 @@ fn net_http_v2_manifest_registration_and_no_alloc_check() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos_dma = pkg.order.iter().position(|n| n == "Engine.Mem.DmaPool").unwrap();
-    let pos_prio = pkg.order.iter().position(|n| n == "Net.Http.Priority").unwrap();
-    let pos_hpack = pkg.order.iter().position(|n| n == "Net.Http.Hpack.Codec").unwrap();
-    let pos_frame = pkg.order.iter().position(|n| n == "Net.Http.V2.Frame").unwrap();
-    let pos_stream = pkg.order.iter().position(|n| n == "Net.Http.V2.Stream").unwrap();
-    let pos_conn = pkg.order.iter().position(|n| n == "Net.Http.V2.Conn").unwrap();
-    assert!(pos_dma < pos_frame);
-    assert!(pos_frame < pos_stream && pos_prio < pos_stream);
-    assert!(pos_stream < pos_conn && pos_hpack < pos_conn);
 
     // Compile-time #[no-alloc] audit across all hot-path Frame, Stream & Conn entry points
     let dir = fresh_dir("no-alloc-check");

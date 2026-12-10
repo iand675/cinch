@@ -139,11 +139,50 @@ mod tests {
 
     #[test]
     fn every_known_name_is_declared_by_the_embedded_family() {
-        let family = crate::driver::parse_prelude(&[]).expect("the embedded family parses");
+        let family = crate::driver::parse_prelude(&[]).expect("the base prelude parses");
         let mut declared = Declared::default();
+        let mut seen_modules: HashSet<String> = HashSet::new();
         for module in &family.modules {
+            seen_modules.insert(module.name.text.clone());
             for decl in &module.decls {
                 collect(decl, &module.name.text, &mut declared);
+            }
+        }
+        let extra_owners: HashSet<&str> = TYPES
+            .iter()
+            .chain(CLASSES.iter())
+            .chain(CONSTRUCTORS.iter())
+            .chain(VALUES.iter())
+            .map(|id| split(id).0)
+            .filter(|owner| !seen_modules.contains(*owner))
+            .collect();
+        if !extra_owners.is_empty() {
+            let facts = crate::driver::TargetFacts::of(&crate::core::TargetProfile::native());
+            let stdlib_map =
+                crate::driver::stdlib_module_map(&facts).expect("stdlib module map loads");
+            for owner in extra_owners {
+                if let Some(path) = stdlib_map.get(owner) {
+                    let src = std::fs::read_to_string(path).unwrap_or_else(|e| {
+                        panic!("failed to read stdlib module `{owner}` at {}: {e}", path.display())
+                    });
+                    let toks = crate::layout::layout(
+                        crate::lexer::lex(&src).expect("stdlib module lexes"),
+                    )
+                    .expect("stdlib module lays out");
+                    let parsed = crate::parser::parse_modules_with_root_opts(
+                        &toks,
+                        owner,
+                        false,
+                        &family.base,
+                        &family.exported_fixities,
+                    )
+                    .unwrap_or_else(|e| panic!("stdlib module `{owner}` failed to parse: {e}"));
+                    for module in &parsed.modules {
+                        for decl in &module.decls {
+                            collect(decl, &module.name.text, &mut declared);
+                        }
+                    }
+                }
             }
         }
         let mut missing = Vec::new();
@@ -161,7 +200,7 @@ mod tests {
         }
         assert!(
             missing.is_empty(),
-            "seed/src/known.rs names declarations the embedded family does not declare: {}",
+            "seed/src/known.rs names declarations the stdlib does not declare: {}",
             missing.join(", ")
         );
     }

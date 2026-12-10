@@ -24,25 +24,6 @@ fn draft03_base_dir() -> &'static Path {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(p.join("data")).expect("create temp base dir");
         std::fs::write(
-            p.join("cinch-base.toml"),
-            r#"schema = 1
-name = "cinch-base"
-version = "0.1.0"
-
-[[modules]]
-name = "data/string"
-path = "data/string.cinch"
-embedded = true
-
-[[modules]]
-name = "prelude"
-path = "prelude.cinch"
-facade = true
-embedded = true
-"#,
-        )
-        .unwrap();
-        std::fs::write(
             p.join("package.toml"),
             r#"schema = 2
 name = "cinch/stdlib"
@@ -56,6 +37,7 @@ exposed = true
 [[modules]]
 name = "prelude"
 path = "prelude.cinch"
+facade = true
 exposed = true
 "#,
         )

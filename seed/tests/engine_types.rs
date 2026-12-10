@@ -60,10 +60,6 @@ fn engine_types_registered_in_stdlib_package_manifest() {
         .find(|m| m.name == "Engine.Types")
         .expect("Engine.Types listed in seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Engine/Types.cinch");
-    assert!(
-        pkg.order.iter().any(|name| name == "Engine.Types"),
-        "Engine.Types listed in seed/prelude/package.toml order"
-    );
 }
 
 #[test]

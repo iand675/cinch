@@ -29,18 +29,15 @@ fn fixture_base() -> &'static Path {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).expect("create fixture base dir");
         std::fs::write(
-            p.join("cinch-base.toml"),
-            r#"schema = 1
-name = "cinch-base"
+            p.join("package.toml"),
+            r#"schema = 2
+name = "cinch/stdlib"
 version = "0.1.0"
-source_manifest = "termination fixture"
-order = ["prelude"]
 
 [[modules]]
 name = "prelude"
 path = "prelude.cinch"
 facade = true
-embedded = true
 "#,
         )
         .expect("write fixture manifest");

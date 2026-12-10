@@ -88,20 +88,6 @@ fn net_http_static_manifest_registration_and_no_alloc_check() {
         .find(|m| m.name == "Net.Http.Static")
         .expect("Net.Http.Static missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Net/Http/Static.cinch");
-    assert!(
-        pkg.order.iter().any(|m| m == "Net.Http.Static"),
-        "Net.Http.Static missing from seed/prelude/package.toml order"
-    );
-
-    let pos_types = pkg.order.iter().position(|n| n == "Net.Http.Types").unwrap();
-    let pos_conn = pkg.order.iter().position(|n| n == "Net.Http.V1.Conn").unwrap();
-    let pos_timer = pkg.order.iter().position(|n| n == "Engine.Timer").unwrap();
-    let pos_darwin = pkg.order.iter().position(|n| n == "Engine.Reactor.Darwin").unwrap();
-    let pos_static = pkg.order.iter().position(|n| n == "Net.Http.Static").unwrap();
-    assert!(pos_types < pos_static);
-    assert!(pos_conn < pos_static);
-    assert!(pos_timer < pos_static);
-    assert!(pos_darwin < pos_static);
 
     let dir = fresh_dir("no-alloc-check");
     std::fs::write(

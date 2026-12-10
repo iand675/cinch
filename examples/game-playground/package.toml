@@ -6,8 +6,6 @@ modules = [
   { name = "Main", path = "Host.cinch" },
 ]
 
-order = ["Main"]
-
 [[dependencies]]
 name = "cinch/opengl"
 source = "path"

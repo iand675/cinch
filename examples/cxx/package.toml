@@ -6,8 +6,6 @@ modules = [
   { name = "Main", path = "Main.cinch" },
 ]
 
-order = ["Counter", "Main"]
-
 [link]
 libs = ["counter", "stdc++"]
 

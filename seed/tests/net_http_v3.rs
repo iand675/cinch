@@ -90,22 +90,7 @@ fn net_http_v3_manifest_registration_and_no_alloc_check() {
             .find(|m| m.name == name)
             .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
-        assert!(
-            pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/package.toml order"
-        );
     }
-
-    let pos_varint = pkg.order.iter().position(|n| n == "Net.Quic.Varint").unwrap();
-    let pos_qconn = pkg.order.iter().position(|n| n == "Net.Quic.Conn").unwrap();
-    let pos_qpack = pkg.order.iter().position(|n| n == "Net.Http.Qpack.Codec").unwrap();
-    let pos_prio = pkg.order.iter().position(|n| n == "Net.Http.Priority").unwrap();
-    let pos_frame = pkg.order.iter().position(|n| n == "Net.Http.V3.Frame").unwrap();
-    let pos_conn = pkg.order.iter().position(|n| n == "Net.Http.V3.Conn").unwrap();
-    let pos_spec = pkg.order.iter().position(|n| n == "Net.Http.V3.Spec").unwrap();
-    assert!(pos_varint < pos_frame);
-    assert!(pos_frame < pos_conn && pos_qconn < pos_conn && pos_qpack < pos_conn && pos_prio < pos_conn);
-    assert!(pos_conn < pos_spec);
 
     // Compile-time #[no-alloc] audit across all hot-path Frame & Conn entry points
     let dir = fresh_dir("no-alloc-check");
