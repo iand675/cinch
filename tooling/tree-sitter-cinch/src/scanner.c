@@ -1195,7 +1195,11 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
       out->symbol = DOTDOT;
       return true;
     }
-    bool optic_next = is_alpha(next) || next == '_' || next == '[';
+    /* A tight `.` followed by a name, `[`, or a splice `$(` projects
+       (`.field`, `.[i]`, `.$(expr)`). The splice case takes the `$` and
+       looks past it. */
+    bool optic_next = is_alpha(next) || next == '_' || next == '[' ||
+                      next == '$';
     if (tight && optic_next) {
       mark(s, lexer);
       out->symbol = PROJ_DOT;

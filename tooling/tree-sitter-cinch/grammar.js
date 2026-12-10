@@ -318,7 +318,6 @@ module.exports = grammar({
     [$._unary_expr, $.negation_pattern],
     [$.variable, $.as_pattern],
     [$.variable, $._atomic_pattern],
-    [$._atom, $._atomic_pattern],
     [$.constructor_path],
     [$.constructor_path, $.module_path],
     [$.qualified_variable],
@@ -349,15 +348,9 @@ module.exports = grammar({
     [$.qualified_variable, $.export_item],
     [$.qualified_variable, $.module_path],
     [$.module_segment, $.qualified_variable],
-    [$.constructor_path, $.module_path],
-    [$.qualified_variable],
     [$.constructor_path, $.module_segment],
     [$.export_item, $.module_path],
     [$.constructor_path, $.qualified_variable],
-    [$.constructor_path],
-    [$.constructor_path, $.module_path],
-    [$.qualified_variable],
-    [$.handler_expression, $._atom],
     [$.export_item, $.qualified_variable],
     [$.type_family_equation_block, $.refinement_type],
     [$.meta_lattice, $.meta_attr, $.method_signature],
@@ -1214,7 +1207,15 @@ module.exports = grammar({
         ),
       ),
 
-    projection: ($) => seq($.proj_dot, $._field_name),
+    // `.field`, and the field splice `.$(expr)` (a projection whose field
+    // name is computed; used inside quotations).
+    // `.field`, and the field splice `.$(expr)` (a projection whose field
+    // name is computed; used inside quotations).
+    projection: ($) =>
+      choice(
+        seq($.proj_dot, $._field_name),
+        seq($.proj_dot, $.splice_open, $._term, $.rparen),
+      ),
     type_argument: ($) => seq($.at, $._type_argument_atom),
     capability_supply: ($) =>
       seq($.at, $.lbrace, sepBy($.comma, $._assignment), $.rbrace),
@@ -1253,9 +1254,9 @@ module.exports = grammar({
         $.wildcard,
         $.unit,
         $.tuple_expression,
-        $.parenthesized_expression,
         $.list_literal,
-        $.range_literal,
+        $.map_literal,
+        $.quotation,
         $.quote_block,
         $.splice,
         $.handler_expression,
@@ -1337,24 +1338,32 @@ module.exports = grammar({
 
     unit: ($) => seq($.lparen, $.rparen),
 
+    // `(e)` and the tuple `(e1, e2, ...)`; `()` stays `unit`.
     tuple_expression: ($) =>
-      seq($.lparen, $._term, repeat1(seq($.comma, $._term)), $.rparen),
-
-    parenthesized_expression: ($) => seq($.lparen, $._term, $.rparen),
+      seq($.lparen, $._term, repeat(seq($.comma, $._term)), $.rparen),
 
     operator_value: ($) => seq($.lparen, $._operator_lexeme, $.rparen),
 
-    list_literal: ($) => seq($.lbracket, sepBy($.comma, $._term), $.rbracket),
-
-    range_literal: ($) =>
+    // `[1, 2, 3]`, and the range literal `[a .. b]` / `[a, step .. b]`.
+    list_literal: ($) =>
       seq(
         $.lbracket,
-        $._term,
-        optional(seq($.comma, $._term)),
-        $.dotdot,
-        $._term,
+        optional(
+          choice(
+            seq(sepBy($.comma, $._term), $.dotdot, $._term),
+            sepBy($.comma, $._term),
+          ),
+        ),
         $.rbracket,
       ),
+
+    // `[| e |]` typed quotation (splices are ordinary terms inside).
+    quotation: ($) => seq($.lquote, $._term, $.rquote),
+
+    // `{k => v, ...}` desugars to `from-map`. The key is an atom so the
+    // brace block stays a cheap alternative for the record forms.
+    map_literal: ($) =>
+      seq($.lbrace, sepBy($.comma, seq($._atom, $.darrow, $._term)), $.rbrace),
 
     // `quote-decls { ... }`, `quote-type { ... }`, `quote-instance { ... }`,
     // `quote-value { ... }`. The block's items are declarations; the
@@ -1544,7 +1553,6 @@ module.exports = grammar({
         $.negation_pattern,
         $.unit,
         $.tuple_pattern,
-        $.parenthesized_pattern,
         $.list_pattern,
         $.as_pattern,
       ),
@@ -1571,10 +1579,9 @@ module.exports = grammar({
         seq($._field_name, $.equals, $._pattern),
       ),
 
+    // `(p)` and the tuple pattern `(p1, p2, ...)`.
     tuple_pattern: ($) =>
-      seq($.lparen, $._pattern, repeat1(seq($.comma, $._pattern)), $.rparen),
-
-    parenthesized_pattern: ($) => seq($.lparen, $._pattern, $.rparen),
+      seq($.lparen, $._pattern, repeat(seq($.comma, $._pattern)), $.rparen),
 
     list_pattern: ($) => seq($.lbracket, sepBy($.comma, $._pattern), $.rbracket),
 
@@ -1722,7 +1729,6 @@ module.exports = grammar({
     _type_atom: ($) =>
       choice(
         $.arrow_former,
-        $.tuple_former,
         $.type_projection,
         $.type_variable,
         $.qualified_value,
@@ -1759,11 +1765,8 @@ module.exports = grammar({
     parenthesized_type: ($) =>
       seq($.lparen, choice($.lambda, $._type), $.rparen),
 
-    // `(->)` the pure total arrow family, and `(,)`, `(,,)`, ... the
-    // structural tuple formers.
+    // `(->)` the pure total arrow family.
     arrow_former: ($) => seq($.lparen, $.arrow, $.rparen),
-
-    tuple_former: ($) => seq($.lparen, repeat1($.comma), $.rparen),
 
     // `{ x: T | P }`, optionally followed by `-> R` when it is a
     // signature's domain or codomain.

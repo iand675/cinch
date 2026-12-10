@@ -68,7 +68,7 @@ h = x - 1
         (identifier)
         (equals)
         (application
-          (parenthesized_expression
+          (tuple_expression
             (lparen)
             (application
               (int_literal))

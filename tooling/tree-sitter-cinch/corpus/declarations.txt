@@ -491,7 +491,7 @@ signature Eq a
               (application
                 (variable
                   (identifier))
-                (parenthesized_expression
+                (tuple_expression
                   (lparen)
                   (application
                     (variable
@@ -1045,7 +1045,7 @@ sum-from n acc = go n
                 (application
                   (variable
                     (identifier))
-                  (parenthesized_expression
+                  (tuple_expression
                     (lparen)
                     (application
                       (variable
