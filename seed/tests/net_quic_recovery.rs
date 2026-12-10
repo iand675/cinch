@@ -20,7 +20,7 @@ const NET_QUIC_BBR: &str = include_str!("../prelude/net/quic/bbr.cinch");
 const NET_QUIC_PACER: &str = include_str!("../prelude/net/quic/pacer.cinch");
 const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
 const PRIM_ATOMIC: &str = include_str!("../prelude/prim/atomic.cinch");
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn project_with_quic_recovery(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
@@ -70,7 +70,7 @@ fn run_leak_checked(tag: &str, src: &str, expected: i32) -> (String, String) {
 
 #[test]
 fn net_quic_recovery_manifest_abi_and_no_alloc() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     for (name, path) in [
         ("Net.Quic.AckMap", "Net/Quic/AckMap.cinch"),
         ("Net.Quic.Recovery", "Net/Quic/Recovery.cinch"),
@@ -81,11 +81,11 @@ fn net_quic_recovery_manifest_abi_and_no_alloc() {
             .modules
             .iter()
             .find(|m| m.name == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/.cinchpkg modules"));
+            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
         assert!(
             pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/.cinchpkg order"
+            "{name} missing from seed/prelude/package.toml order"
         );
     }
 

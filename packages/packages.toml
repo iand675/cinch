@@ -1,0 +1,8 @@
+[workspace]
+members = [
+  "kafka-client",
+  "kafka-protocol",
+  "opengl",
+  "terminal-ui",
+  "vulkan",
+]

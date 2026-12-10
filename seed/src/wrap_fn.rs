@@ -52,7 +52,7 @@ impl WrapMode {
         }
     }
 
-    /// The sink's `mode` column spelling, and the `.cinchpkg` capability
+    /// The sink's `mode` column spelling, and the `package.toml` capability
     /// token `required_capability` expects.
     pub fn sink_spelling(self) -> &'static str {
         match self {
@@ -522,7 +522,7 @@ fn wrapper_effect_row(scheme: &Scheme) -> Option<EffRow> {
 /// [`WrapEnv`].
 pub struct WrapCtx<'a> {
     pub env: &'a WrapEnv,
-    /// The `.cinchpkg` capability tokens the writing rule was granted.
+    /// The `package.toml` capability tokens the writing rule was granted.
     /// The sink consumer authorizes a row against them before it reaches
     /// [`validate`] (section 7.1), so they are carried here only for
     /// callers that want to re-check a row.

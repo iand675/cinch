@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn fresh_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -77,12 +77,12 @@ fn build_and_run_leak_checked(tag: &str, src: &str, expected_code: i32) -> (Stri
 
 #[test]
 fn net_http_client_policy_manifest_and_no_alloc_audit() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     let entry = pkg
         .modules
         .iter()
         .find(|m| m.name == "Net.Http.Client.Policy")
-        .expect("Net.Http.Client.Policy missing from seed/prelude/.cinchpkg modules");
+        .expect("Net.Http.Client.Policy missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Net/Http/Client/Policy.cinch");
 
     let pos_types = pkg.order.iter().position(|n| n == "Net.Http.Types").unwrap();
@@ -91,7 +91,7 @@ fn net_http_client_policy_manifest_and_no_alloc_audit() {
         .order
         .iter()
         .position(|n| n == "Net.Http.Client.Policy")
-        .expect("Net.Http.Client.Policy missing from seed/prelude/.cinchpkg order");
+        .expect("Net.Http.Client.Policy missing from seed/prelude/package.toml order");
     assert!(pos_types < pos_pol);
     assert_eq!(pos_pol, pos_srv + 1, "expected Net.Http.Client.Policy right next to Net.Http.Server");
 

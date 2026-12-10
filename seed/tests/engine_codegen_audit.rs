@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn fresh_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -91,19 +91,19 @@ fn cinch_escape_path(p: &Path) -> String {
 
 #[test]
 fn engine_audit_module_registered_in_stdlib_package_manifest() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     let entry = pkg
         .modules
         .iter()
         .find(|m| m.name == "Engine.Audit")
-        .expect("Engine.Audit missing from seed/prelude/.cinchpkg modules");
+        .expect("Engine.Audit missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Engine/Audit.cinch");
 
     let pos = |name: &str| {
         pkg.order
             .iter()
             .position(|m| m == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/.cinchpkg order"))
+            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml order"))
     };
     let audit_pos = pos("Engine.Audit");
     assert!(audit_pos > pos("Data.MachO"), "Engine.Audit must appear after Data.MachO");

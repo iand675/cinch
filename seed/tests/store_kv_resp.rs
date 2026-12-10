@@ -16,7 +16,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn fresh_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -78,12 +78,12 @@ fn build_and_run_leak_checked(tag: &str, src: &str, expected_code: i32) -> (Stri
 
 #[test]
 fn store_kv_resp_manifest_pod_abi_and_no_alloc_check() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     let entry = pkg
         .modules
         .iter()
         .find(|m| m.name == "Store.Kv.Resp")
-        .expect("Store.Kv.Resp missing from seed/prelude/.cinchpkg modules");
+        .expect("Store.Kv.Resp missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Store/Kv/Resp.cinch");
 
     let pos_scan = pkg

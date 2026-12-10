@@ -440,11 +440,7 @@ impl Analysis {
             .parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| self.root.clone());
-        let dir = entry_dir
-            .ancestors()
-            .find(|anc| anc.join(".cinchpkg").is_file())
-            .map(|p| p.to_path_buf())
-            .unwrap_or(entry_dir);
+        let dir = crate::manifest::find_project_root(&entry_dir).unwrap_or(entry_dir);
         self.root = dir.clone();
         let tree_index = self.index_tree(&dir);
         let mut queue = vec![entry_path.clone()];

@@ -37,29 +37,40 @@ fn draft03_base_dir() -> &'static Path {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(p.join("data")).expect("create temp base dir");
         std::fs::write(
-            p.join("cinch-base.cinchpkg"),
-            r#"{
-  "schema": 1,
-  "name": "cinch-base",
-  "version": "0.1.0",
-  "modules": [
-    { "name": "data/string", "path": "data/string.cinch", "embedded": true },
-    { "name": "prelude", "path": "prelude.cinch", "facade": true, "embedded": true }
-  ]
-}"#,
+            p.join("cinch-base.toml"),
+            r#"schema = 1
+name = "cinch-base"
+version = "0.1.0"
+
+[[modules]]
+name = "data/string"
+path = "data/string.cinch"
+embedded = true
+
+[[modules]]
+name = "prelude"
+path = "prelude.cinch"
+facade = true
+embedded = true
+"#,
         )
         .unwrap();
         std::fs::write(
-            p.join(".cinchpkg"),
-            r#"{
-  "schema": 2,
-  "name": "cinch/stdlib",
-  "version": "0.1.0",
-  "modules": [
-    { "name": "data/string", "path": "data/string.cinch", "exposed": true },
-    { "name": "prelude", "path": "prelude.cinch", "exposed": true }
-  ]
-}"#,
+            p.join("package.toml"),
+            r#"schema = 2
+name = "cinch/stdlib"
+version = "0.1.0"
+
+[[modules]]
+name = "data/string"
+path = "data/string.cinch"
+exposed = true
+
+[[modules]]
+name = "prelude"
+path = "prelude.cinch"
+exposed = true
+"#,
         )
         .unwrap();
         std::fs::write(
@@ -116,15 +127,15 @@ fn scratch_dir(tag: &str) -> PathBuf {
 }
 
 fn no_prelude_manifest(name: &str, modules_json: &str) -> String {
-    format!(
-        r#"{{
-  "schema": 2,
-  "name": "{name}",
-  "version": "0.1.0",
-  "prelude": "none",
-  "modules": {modules_json}
-}}"#
-    )
+    let modules: serde_json::Value = serde_json::from_str(modules_json).expect("modules json");
+    let val = serde_json::json!({
+        "schema": 2,
+        "name": name,
+        "version": "0.1.0",
+        "prelude": "none",
+        "modules": modules,
+    });
+    cinch::manifest::manifest_to_toml(&val).expect("serialize manifest to toml")
 }
 
 #[test]
@@ -175,7 +186,7 @@ module Main
     //    must extract Core facts, compute Euler-tour dominance, and record InfoTree rows.
     let demand_dir = scratch_dir("step3_demand");
     std::fs::write(
-        demand_dir.join(".cinchpkg"),
+        demand_dir.join("package.toml"),
         no_prelude_manifest(
             "acme/step3-demand",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -290,7 +301,7 @@ fn m1_3c_parameterized_meta_ifds_taint_field_sensitive_barrier_and_sarif_code_fl
     // Compile `dep_pkg` to `dep.o` + `CINCHPK1` `dep.cpk` containing a pass-through `relay` function
     // whose big-step `FlowSummary` (`Param 0 -> Return`) persists in `.cpk` v11!
     std::fs::write(
-        dir.join("dep_pkg/.cinchpkg"),
+        dir.join("dep_pkg/package.toml"),
         no_prelude_manifest(
             "acme/taint-dep",
             r#"[{ "path": "Relay.cinch", "name": "Relay", "exposed": true }]"#,
@@ -331,13 +342,16 @@ relay x = x
 
     // Also test parameterized `meta` modules + named instances + multiple built-in `meta/taint` instantiations.
     std::fs::write(
-        dir.join("app_pkg/.cinchpkg"),
-        r#"{
-  "schema": 2,
-  "name": "acme/taint-app",
-  "version": "0.1.0",
-  "modules": [{ "path": "App.cinch", "name": "App", "exposed": true }]
-}"#,
+        dir.join("app_pkg/package.toml"),
+        r#"schema = 2
+name = "acme/taint-app"
+version = "0.1.0"
+
+[[modules]]
+path = "App.cinch"
+name = "App"
+exposed = true
+"#,
     )
     .unwrap();
     std::fs::write(
@@ -550,7 +564,7 @@ module Main
     // 3. `compiler/ProofObligation` verified by prover succeeds, and invalid obligation fails with `E-META-PROOF-FAILED`.
     let dir = scratch_dir("proof_ob");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/proof-ob",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -717,7 +731,7 @@ fn m1_3c_open_data_package_and_world_cross_package_native_link_and_meta_count_wi
     //    AND `package`-scoped `open data Tag (scope = package) | TagA` + `extend Tag | TagB`,
     //    plus matcher `handle-event :: Event -> Int` compiled into `dep.o`!
     std::fs::write(
-        dir.join("app_pkg/vendor/open-dep/.cinchpkg"),
+        dir.join("app_pkg/vendor/open-dep/package.toml"),
         no_prelude_manifest(
             "acme/open-dep",
             r#"[{ "path": "Dep.cinch", "name": "Dep", "exposed": true }]"#,
@@ -783,7 +797,7 @@ handle-event ev = case ev of
     //    with `AppKey Int`, constructs BOTH `DepClick 10` and `AppKey 9`, passes them into `dep.o`'s
     //    precompiled `handle-event`, and links WITHOUT recompiling `dep.o`!
     std::fs::write(
-        dir.join("app_pkg/.cinchpkg"),
+        dir.join("app_pkg/package.toml"),
         no_prelude_manifest(
             "acme/open-app",
             r#"[{ "path": "App.cinch", "name": "App", "exposed": true }]"#,
@@ -937,7 +951,7 @@ module Main
     // 2. End-to-end `cinch fix` and `cinch fix --strict` CLI + LSP `textDocument/codeAction`.
     let dir = scratch_dir("verified_fix");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/fix-test",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -1064,7 +1078,7 @@ fn m1_3c_guard_mutation_auto_finite_payload_and_kernel_wiring() {
     let _ = draft03_base_dir();
     let dir = scratch_dir("guard_mut");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/guard-mut",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -1313,7 +1327,7 @@ module Main
     // 2. Unproved lemma in `compiler/RewriteRule` MUST fail `E-REWRITE-UNVERIFIED`.
     let dir = scratch_dir("unverified_rw");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/unverified-rw",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -1413,7 +1427,7 @@ fn m1_3c_bug1_world_open_data_heap_stack_static_trmc() {
     let dir = scratch_dir("bug1_world_all");
     std::fs::create_dir_all(dir.join("app_pkg/vendor/w-dep")).unwrap();
     std::fs::write(
-        dir.join("app_pkg/vendor/w-dep/.cinchpkg"),
+        dir.join("app_pkg/vendor/w-dep/package.toml"),
         no_prelude_manifest(
             "acme/w-dep",
             r#"[{ "path": "WDep.cinch", "name": "WDep", "exposed": true }]"#,
@@ -1452,7 +1466,7 @@ handle-ev e = case e of
     let dep_mtime = std::fs::metadata(&dep_obj).unwrap().modified().unwrap();
 
     std::fs::write(
-        dir.join("app_pkg/.cinchpkg"),
+        dir.join("app_pkg/package.toml"),
         no_prelude_manifest(
             "acme/w-app",
             r#"[{ "path": "WApp.cinch", "name": "WApp", "exposed": true }]"#,
@@ -1524,7 +1538,7 @@ fn m1_3c_bug2_package_open_data_ownership_tags_and_cpk() {
     let dir = scratch_dir("bug2_pkg_open");
     std::fs::create_dir_all(dir.join("pkg_a/vendor/pkg_b")).unwrap();
     std::fs::write(
-        dir.join("pkg_a/vendor/pkg_b/.cinchpkg"),
+        dir.join("pkg_a/vendor/pkg_b/package.toml"),
         no_prelude_manifest(
             "acme/pkg-b",
             r#"[{ "path": "PkgB.cinch", "name": "PkgB", "exposed": true }]"#,
@@ -1565,7 +1579,7 @@ open data PkgTag (scope = package) | PTagA
 
     // Cross-package `extend PkgTag | PTagB` MUST fail `E-OPEN-SEALED-PACKAGE`!
     std::fs::write(
-        dir.join("pkg_a/.cinchpkg"),
+        dir.join("pkg_a/package.toml"),
         no_prelude_manifest(
             "acme/pkg-a",
             r#"[{ "path": "PkgA.cinch", "name": "PkgA", "exposed": true }]"#,
@@ -1593,7 +1607,7 @@ main = 0
     // Multi-module same-package `ModA`/`ModB`/`ModC` gets unique dense tags 0, 1, 2!
     std::fs::create_dir_all(dir.join("multi")).unwrap();
     std::fs::write(
-        dir.join("multi/.cinchpkg"),
+        dir.join("multi/package.toml"),
         no_prelude_manifest(
             "acme/multi-open",
             r#"[
@@ -1666,7 +1680,7 @@ fn m1_3c_bug3_meta_count_and_meta_witness_world_and_package() {
     // 1. Root binary using `meta-count world/...` and `Fin (meta-count world/...)` in top-level signatures!
     std::fs::create_dir_all(dir.join("root_pkg")).unwrap();
     std::fs::write(
-        dir.join("root_pkg/.cinchpkg"),
+        dir.join("root_pkg/package.toml"),
         no_prelude_manifest(
             "acme/root-mc",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -1709,7 +1723,7 @@ main = 0
     // 2. Imported `world` `open data` (`PkgLib.WorldEv`) used with `meta-count` in library `PkgMid` MUST fail `E-META-WORLD-IN-PACKAGE`!
     std::fs::create_dir_all(dir.join("lib_mid/vendor/pkg_lib")).unwrap();
     std::fs::write(
-        dir.join("lib_mid/vendor/pkg_lib/.cinchpkg"),
+        dir.join("lib_mid/vendor/pkg_lib/package.toml"),
         no_prelude_manifest(
             "acme/pkg-lib",
             r#"[{ "path": "PkgLib.cinch", "name": "PkgLib", "exposed": true }]"#,
@@ -1722,15 +1736,20 @@ main = 0
     )
     .unwrap();
     std::fs::write(
-        dir.join("lib_mid/.cinchpkg"),
-        r#"{
-  "schema": 2,
-  "name": "acme/pkg-mid",
-  "version": "0.1.0",
-  "prelude": "none",
-  "targets": { "library": true },
-  "modules": [{ "path": "PkgMid.cinch", "name": "PkgMid", "exposed": true }]
-}"#,
+        dir.join("lib_mid/package.toml"),
+        r#"schema = 2
+name = "acme/pkg-mid"
+version = "0.1.0"
+prelude = "none"
+
+[targets]
+library = true
+
+[[modules]]
+path = "PkgMid.cinch"
+name = "PkgMid"
+exposed = true
+"#,
     )
     .unwrap();
     std::fs::write(
@@ -1762,7 +1781,7 @@ fn m1_3c_bug4_ifds_field_sensitivity_summary_sarif_and_multifile_fix() {
     let _ = draft03_base_dir();
     let dir = scratch_dir("bug4_ifds_fix");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/ifds-fields",
             r#"[{ "path": "AppFields.cinch", "name": "AppFields", "exposed": true }]"#,
@@ -1905,7 +1924,7 @@ module AppFields
     // Multi-file `cinch fix --strict`: atomic valid update across 2 files + atomic rollback on 1 invalid edit!
     let fix_dir = scratch_dir("multifile_fix");
     std::fs::write(
-        fix_dir.join(".cinchpkg"),
+        fix_dir.join("package.toml"),
         no_prelude_manifest(
             "acme/multifile-fix",
             r#"[
@@ -2009,7 +2028,7 @@ fn m1_3c_rewrite_rule_must_match_cited_lemma_equation() {
     let _ = draft03_base_dir();
     let dir = scratch_dir("rw_mismatch");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/rw-mismatch",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -2068,7 +2087,7 @@ fn m1_3c_rewrite_rule_requires_qualified_kernel_proof() {
     let _ = draft03_base_dir();
     let dir = scratch_dir("rw_short_name");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/rw-short-name",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -2122,7 +2141,7 @@ fn m1_3c_rewrite_rule_refuses_polymorphic_head_widening() {
     let _ = draft03_base_dir();
     let dir = scratch_dir("rw_poly_head");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/rw-poly-head",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -2178,7 +2197,7 @@ fn m1_3c_value_decl_sink_rejects_foreign_import() {
     let _ = draft03_base_dir();
     let dir = scratch_dir("sink_foreign");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/sink-foreign",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -2217,7 +2236,7 @@ fn m1_3c_value_decl_sink_rejects_type_decl() {
     let _ = draft03_base_dir();
     let dir = scratch_dir("sink_type_in_value");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/sink-type-in-value",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -2305,7 +2324,7 @@ fn m1_3c_unsupported_test_kind_is_an_error() {
     let _ = draft03_base_dir();
     let dir = scratch_dir("test_kind");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/test-kind",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -2348,7 +2367,7 @@ fn m1_3c_open_variant_rejects_unresolvable_field_type() {
     let _ = draft03_base_dir();
     let dir = scratch_dir("ov_field_ty");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/ov-field-ty",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -2392,7 +2411,7 @@ fn m1_3c_rewrite_rule_rejects_signature_law_identity() {
     let _ = draft03_base_dir();
     let dir = scratch_dir("rw_sig_law_identity");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/rw-sig-law-identity",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,

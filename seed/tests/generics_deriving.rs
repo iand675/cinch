@@ -11,7 +11,7 @@ use cinch::driver::Package;
 use std::path::PathBuf;
 use std::process::Command;
 
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 const GENERIC_SRC: &str = include_str!("../prelude/data/generic.cinch");
 const SCIENTIFIC_SRC: &str = include_str!("../prelude/data/scientific.cinch");
 const ARRAY_SRC: &str = include_str!("../prelude/data/array.cinch");
@@ -58,7 +58,7 @@ fn run_ok(name: &str, files: &[(&str, &str)]) {
 
 #[test]
 fn stdlib_manifest_registers_generic_and_aeson_modules() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     for name in [
         "Data.Generic",
         "Data.Scientific",
@@ -69,10 +69,10 @@ fn stdlib_manifest_registers_generic_and_aeson_modules() {
         pkg.modules
             .iter()
             .find(|m| m.name == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/.cinchpkg modules"));
+            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert!(
             pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/.cinchpkg order"
+            "{name} missing from seed/prelude/package.toml order"
         );
     }
 }

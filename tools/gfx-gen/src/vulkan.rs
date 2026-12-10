@@ -1425,124 +1425,66 @@ pub fn generate_vulkan_package(vk_xml: &Path, out_dir: &Path) -> Result<(), Stri
     write_file(&out_dir.join("src").join("Vulkan.cinch"), emit_facade_module())?;
     write_file(&ex_dir.join("LavapipeProbe.cinch"), emit_lavapipe_example())?;
 
-    let manifest = r#"{
-  "schema": 2,
-  "name": "cinch/vulkan",
-  "version": "1.3.0",
-  "modules": [
-    {
-      "name": "Vulkan.Types",
-      "path": "src/Vulkan/Types.cinch"
-    },
-    {
-      "name": "Vulkan.Result",
-      "path": "src/Vulkan/Result.cinch"
-    },
-    {
-      "name": "Vulkan.StructureType",
-      "path": "src/Vulkan/StructureType.cinch"
-    },
-    {
-      "name": "Vulkan.Flags",
-      "path": "src/Vulkan/Flags.cinch"
-    },
-    {
-      "name": "Vulkan.Handles",
-      "path": "src/Vulkan/Handles.cinch"
-    },
-    {
-      "name": "Vulkan.Structs",
-      "path": "src/Vulkan/Structs.cinch"
-    },
-    {
-      "name": "Vulkan.Extends",
-      "path": "src/Vulkan/Extends.cinch"
-    },
-    {
-      "name": "Vulkan.Raw",
-      "path": "src/Vulkan/Raw.cinch"
-    },
-    {
-      "name": "Vulkan.Scoped",
-      "path": "src/Vulkan/Scoped.cinch"
-    },
-    {
-      "name": "Vulkan",
-      "path": "src/Vulkan.cinch",
-      "facade": true
-    }
-  ],
-  "order": [
-    "Vulkan.Types",
-    "Vulkan.Result",
-    "Vulkan.StructureType",
-    "Vulkan.Flags",
-    "Vulkan.Handles",
-    "Vulkan.Structs",
-    "Vulkan.Extends",
-    "Vulkan.Raw",
-    "Vulkan.Scoped",
-    "Vulkan"
-  ],
-  "select": [
-    {
-      "when": {
-        "os": "linux"
-      },
-      "link": {
-        "libs": [
-          "vulkan"
-        ]
-      }
-    },
-    {
-      "when": {
-        "os": "darwin"
-      },
-      "link": {
-        "libs": [
-          "vulkan"
-        ]
-      }
-    },
-    {
-      "when": {
-        "os": "windows"
-      },
-      "link": {
-        "libs": [
-          "vulkan-1"
-        ]
-      }
-    }
-  ]
-}
-"#;
-    write_file(&out_dir.join(".cinchpkg"), manifest)?;
+    let manifest = r#"schema = 2
+name = "cinch/vulkan"
+version = "1.3.0"
 
-    let ex_manifest = r#"{
-  "schema": 2,
-  "name": "cinch/vulkan-examples",
-  "version": "0.1.0",
-  "modules": [
-    {
-      "name": "Main",
-      "path": "LavapipeProbe.cinch"
-    }
-  ],
-  "order": [
-    "Main"
-  ],
-  "dependencies": [
-    {
-      "name": "cinch/vulkan",
-      "source": "path",
-      "path": ".."
-    }
-  ]
-}
+modules = [
+  { name = "Vulkan.Types", path = "src/Vulkan/Types.cinch" },
+  { name = "Vulkan.Result", path = "src/Vulkan/Result.cinch" },
+  { name = "Vulkan.StructureType", path = "src/Vulkan/StructureType.cinch" },
+  { name = "Vulkan.Flags", path = "src/Vulkan/Flags.cinch" },
+  { name = "Vulkan.Handles", path = "src/Vulkan/Handles.cinch" },
+  { name = "Vulkan.Structs", path = "src/Vulkan/Structs.cinch" },
+  { name = "Vulkan.Extends", path = "src/Vulkan/Extends.cinch" },
+  { name = "Vulkan.Raw", path = "src/Vulkan/Raw.cinch" },
+  { name = "Vulkan.Scoped", path = "src/Vulkan/Scoped.cinch" },
+  { name = "Vulkan", path = "src/Vulkan.cinch", facade = true },
+]
+
+order = [
+  "Vulkan.Types",
+  "Vulkan.Result",
+  "Vulkan.StructureType",
+  "Vulkan.Flags",
+  "Vulkan.Handles",
+  "Vulkan.Structs",
+  "Vulkan.Extends",
+  "Vulkan.Raw",
+  "Vulkan.Scoped",
+  "Vulkan",
+]
+
+[[select]]
+when = { os = "linux" }
+link = { libs = ["vulkan"] }
+
+[[select]]
+when = { os = "darwin" }
+link = { libs = ["vulkan"] }
+
+[[select]]
+when = { os = "windows" }
+link = { libs = ["vulkan-1"] }
 "#;
-    write_file(&ex_dir.join(".cinchpkg"), ex_manifest)?;
+    write_file(&out_dir.join("package.toml"), manifest)?;
+
+    let ex_manifest = r#"schema = 2
+name = "cinch/vulkan-examples"
+version = "0.1.0"
+
+modules = [
+  { name = "Main", path = "LavapipeProbe.cinch" },
+]
+
+order = ["Main"]
+
+[[dependencies]]
+name = "cinch/vulkan"
+source = "path"
+path = ".."
+"#;
+    write_file(&ex_dir.join("package.toml"), ex_manifest)?;
 
     let readme = format!(
         r#"# `cinch/vulkan`

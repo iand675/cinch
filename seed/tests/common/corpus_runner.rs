@@ -234,8 +234,9 @@ pub fn source_closure(
 ) -> (BTreeMap<String, PathBuf>, Vec<String>) {
     let prelude = repo.join("seed/prelude");
     let pkg_text =
-        fs::read_to_string(prelude.join("cinch-base.cinchpkg")).expect("read cinch-base.cinchpkg");
-    let pkg: Value = serde_json::from_str(&pkg_text).expect("parse cinch-base.cinchpkg");
+        fs::read_to_string(prelude.join("cinch-base.toml")).expect("read cinch-base.toml");
+    let pkg: Value =
+        cinch::manifest::parse_manifest_json(&pkg_text).expect("parse cinch-base.toml");
     let embedded: HashSet<String> = pkg["modules"]
         .as_array()
         .into_iter()

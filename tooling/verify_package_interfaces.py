@@ -727,13 +727,17 @@ def rust(seed, work):
     dependency.mkdir()
     project.mkdir()
     (dependency / "Tiny.cinch").write_text("module Tiny where\n  export answer\n  answer :: Int\n  answer = 42\n")
-    (dependency / ".cinchpkg").write_text(json.dumps(
-        {"schema": 2, "name": "test/tiny", "version": "0.1.0",
-         "modules": [{"name": "Tiny", "path": "Tiny.cinch"}], "order": ["Tiny"]}))
-    (project / ".cinchpkg").write_text(json.dumps(
-        {"schema": 2, "name": "test/client", "version": "0.1.0",
-         "modules": [{"name": "Main", "path": "Main.cinch"}], "order": ["Main"],
-         "dependencies": [{"name": "test/tiny", "source": "path", "path": "../dependency"}]}))
+    (dependency / "package.toml").write_text(
+        'schema = 2\nname = "test/tiny"\nversion = "0.1.0"\n'
+        'modules = [{ name = "Tiny", path = "Tiny.cinch" }]\n'
+        'order = ["Tiny"]\n'
+    )
+    (project / "package.toml").write_text(
+        'schema = 2\nname = "test/client"\nversion = "0.1.0"\n'
+        'modules = [{ name = "Main", path = "Main.cinch" }]\n'
+        'order = ["Main"]\n'
+        '[[dependencies]]\nname = "test/tiny"\nsource = "path"\npath = "../dependency"\n'
+    )
     client = project / "Main.cinch"
     client.write_text("module Main where\n  import Tiny (answer)\n  main :: Int\n  main = answer\n")
     invoke([seed, "pkg", "install"], project)

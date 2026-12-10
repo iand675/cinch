@@ -1,5 +1,5 @@
 //! Read-only source freezing and reproducible public Base32 pipeline measurements.
-use cinch_bootstrap::{json::{self, Json}, sha256::{self, Sha256}, sys::{self, TempDir}};
+use cinch_bootstrap::{json::{self, Json}, sha256::{self, Sha256}, sys::{self, TempDir}, toml};
 use std::{collections::{BTreeMap, BTreeSet}, fs, io::{self, Read}, path::{Path, PathBuf}, process::{Command, Stdio}, thread, time::{Duration, Instant}};
 
 pub const SOURCE: &str = include_str!("driver.cinch");
@@ -33,7 +33,7 @@ pub fn frozen_closure(entry: &str, source_root: &Path, overrides: &BTreeMap<Stri
 /// A module is inserted before following imports, so cyclic imports are read once.
 pub fn frozen_closure_with_reader<F>(entry: &str, source_root: &Path, overrides: &BTreeMap<String, PathBuf>, mut read: F) -> Result<FrozenClosure>
 where F: FnMut(&Path) -> io::Result<Vec<u8>> {
-    let manifest = read_json(&source_root.join("cinch-base.cinchpkg"))?;
+    let manifest = read_toml(&source_root.join("cinch-base.toml"))?;
     let modules = manifest.get("modules").and_then(Json::as_array).ok_or("base package has no modules array")?;
     let mut embedded = BTreeSet::new();
     for module in modules {
@@ -65,6 +65,9 @@ fn number(value: usize) -> Json { Json::Int(value as i128) }
 fn object(pairs: impl IntoIterator<Item = (&'static str, Json)>) -> Json { json::obj(pairs) }
 fn read_json(path: &Path) -> Result<Json> {
     json::parse(&fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?).map_err(|e| format!("parse {}: {e}", path.display()))
+}
+fn read_toml(path: &Path) -> Result<Json> {
+    toml::read_file(path)
 }
 fn hash(path: &Path) -> Result<String> { sha256::file_hash(path).map_err(|e| format!("hash {}: {e}", path.display())) }
 fn write(path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> { fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display())) }

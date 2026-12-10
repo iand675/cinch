@@ -47007,7 +47007,7 @@ impl Checker {
         // 9b. compiler/WrapFn -> the AOP / instrumentation consumer
         //     (design/relational-aop-and-instrumentation-proposal.md).
         //     The rows are validated here, where the provenance and the
-        //     `.cinchpkg` grants are in scope; the package-scope lowering
+        //     `package.toml` grants are in scope; the package-scope lowering
         //     runs once the program is assembled.
         if let Some(tid) = engine.registry.id_of("compiler/WrapFn") {
             let rows = engine.table_rows_decoded(tid);
@@ -47065,7 +47065,7 @@ impl Checker {
                         return Err(Error::at(
                             row.span,
                             format!(
-                                "E-META-CAPABILITY: rule `{}` in `{}` writes a `world`-scoped `compiler/WrapFn` row without the `.cinchpkg` `\"world\"` capability",
+                                "E-META-CAPABILITY: rule `{}` in `{}` writes a `world`-scoped `compiler/WrapFn` row without the `package.toml` `\"world\"` capability",
                                 row.rule_name, row.rule_module
                             ),
                         ));
@@ -47076,7 +47076,7 @@ impl Checker {
                         return Err(Error::at(
                             row.span,
                             format!(
-                                "E-META-CAPABILITY: rule `{}` in `{}` writes a `{}` `compiler/WrapFn` row for `{}` without the `.cinchpkg` `\"{}\"` capability",
+                                "E-META-CAPABILITY: rule `{}` in `{}` writes a `{}` `compiler/WrapFn` row for `{}` without the `package.toml` `\"{}\"` capability",
                                 row.rule_name,
                                 row.rule_module,
                                 row.mode.sink_spelling(),
@@ -56811,7 +56811,7 @@ main = secret-api 5
             .message;
         assert!(hide_err.contains("E-META-HIDDEN-SYMBOL"), "unexpected: {hide_err}");
 
-        // 3. Cross-package capability check => E-META-CAPABILITY with JSON snippet
+        // 3. Cross-package capability check => E-META-CAPABILITY with TOML snippet
         let cap_src_plugin = "\
 meta gen-val: ValueDeclAst
 meta gen-val = quote-value
@@ -56836,7 +56836,7 @@ main = 0
             .map(|_| ())
             .expect_err("cross-package write without manifest grant must fail")
             .message;
-        assert!(cap_err.contains("E-META-CAPABILITY") && cap_err.contains("\"meta_plugins\""), "unexpected: {cap_err}");
+        assert!(cap_err.contains("E-META-CAPABILITY") && cap_err.contains("[[meta_plugins]]"), "unexpected: {cap_err}");
 
         // 4. Orphan instance emitted into external module => E-META-ORPHAN
         let ext_class_src = "\

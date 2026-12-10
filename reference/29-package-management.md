@@ -8,32 +8,32 @@ Keep three components distinct when working with packages:
 - **`registry/`**: a runnable v0 HTTP registry prototype (Node 24 + built-in SQLite + content-addressed blob store).
 - **Planned extensions**: provenance policy enforcement, withdrawal propagation, and release compatibility checks (marked <span class="support-tag support-tag--planned">Coming soon</span> below).
 
-# The manifest (`.cinchpkg`)
+# The manifest (`package.toml`)
 
-A package manifest is a canonical JSON file named `.cinchpkg` declaring package metadata, module paths, check order, target conditions, link requirements, and dependencies. The standard library itself ships as a `cinch/stdlib` manifest (`seed/prelude/.cinchpkg`, inspectable with `cinch pkg info cinch/stdlib`):
+A package manifest is a TOML file named `package.toml` declaring package metadata, module paths, check order, target conditions, link requirements, and dependencies. The standard library itself ships as a `cinch/stdlib` manifest (`seed/prelude/package.toml`, inspectable with `cinch pkg info cinch/stdlib`), and the embedded base prelude manifest is `seed/prelude/cinch-base.toml`:
 
-```json
-{
-  "schema": 2,
-  "name": "cinch/stdlib",
-  "version": "0.1.0",
-  "modules": [
-    { "name": "Data.Core", "path": "Data/Core.cinch" },
-    { "name": "Prelude", "path": "Prelude.cinch", "facade": true }
-  ],
-  "order": ["Data.Core", "Prelude"]
-}
+```toml
+schema = 2
+name = "cinch/stdlib"
+version = "0.1.0"
+
+modules = [
+  { path = "data/core.cinch" },
+  { name = "prelude", path = "prelude.cinch", facade = true },
+]
+
+order = ["data/core", "prelude"]
 ```
 
-(The full `cinch/stdlib` manifest declares all 288 standard-library modules in topological `order`.)
+(The full `cinch/stdlib` manifest declares all 507 standard-library modules in topological `order`; `seed/prelude/cinch-base.toml` lists the 97 embedded base modules.)
 
 | Field | Used by | Meaning |
 | --- | --- | --- |
 | `schema` | Compiler, registry | `1` (default) for a fixed module list; `2` enables `select`, `prelude`, and `link`. |
 | `name` | Compiler, registry | `namespace/name` with exactly one `/` and both segments non-empty. |
 | `version` | Compiler, registry | Selection hint and vendor directory name (not package identity). |
-| `modules[].name` | Compiler, registry | Dotted module name. |
-| `modules[].path` | Compiler, registry | Source path relative to the package root. |
+| `modules[].name` | Compiler, registry | Optional module name (defaults to `path` with `.cinch` removed). |
+| `modules[].path` | Compiler, registry | Source path relative to the package root (required). |
 | `modules[].facade` | Compiler | Marks the re-export facade for the check-order split. |
 | `modules[].exposed` | Compiler | Whether external packages may import this module (default `true`). |
 | `order` | Compiler | Topological module check order; every resolved module must appear. |
@@ -42,7 +42,8 @@ A package manifest is a canonical JSON file named `.cinchpkg` declaring package 
 | `link` | Compiler, installer | Semantic (or gated raw) native link requirements. |
 | `raw_link` | Compiler | Root-manifest allowlist of package names permitted to supply raw link flags. |
 | `local_link` | Compiler | Machine-local link overrides in a root project manifest (never package metadata). |
-| `dependencies` | Installer | Package dependencies (`registry`, `path`, or `git`). |
+| `dependencies` | Installer | Package dependencies (`registry`, `path`, or `git`), as `[[dependencies]]` or `[dependencies]`. |
+| `meta_plugins` | Compiler | Compile-time meta plugin entries (`[[meta_plugins]]` with `module` and `allow` list). |
 
 Unknown keys inside module entries, `when` predicates, or `link` blocks are rejected explicitly rather than silently ignored:
 
@@ -59,22 +60,25 @@ Local installs parse versions leniently (for example, `1.0` vendors under `vendo
 
 Schema 2 manifests use `select` to add platform-specific modules or link requirements based on the **compile target** (never the build host):
 
-```json
-{
-  "schema": 2,
-  "name": "acme/watch",
-  "version": "0.1.0",
-  "modules": [ { "name": "Watch", "path": "Watch.cinch" } ],
-  "order": ["Watch"],
-  "select": [
-    { "when": { "os": ["darwin"] },
-      "modules": [ { "name": "Watch.Kevent", "path": "darwin/kevent.cinch", "exposed": true } ] },
-    { "when": { "os": ["linux"], "libc": ["glibc"] },
-      "modules": [ { "name": "Watch.Inotify", "path": "linux/inotify.cinch", "exposed": false } ] },
-    { "when": { "os_version": ">=14.0" },
-      "link": { "libs": ["dl"] } }
-  ]
-}
+```toml
+schema = 2
+name = "acme/watch"
+version = "0.1.0"
+
+modules = [{ name = "Watch", path = "Watch.cinch" }]
+order = ["Watch"]
+
+[[select]]
+when = { os = ["darwin"] }
+modules = [{ name = "Watch.Kevent", path = "darwin/kevent.cinch", exposed = true }]
+
+[[select]]
+when = { os = ["linux"], libc = ["glibc"] }
+modules = [{ name = "Watch.Inotify", path = "linux/inotify.cinch", exposed = false }]
+
+[[select]]
+when = { os_version = ">=14.0" }
+link = { libs = ["dl"] }
 ```
 
 | Condition key | Accepted values | Meaning |
@@ -102,7 +106,7 @@ The resolved module set feeds into the package store key, so target-specific res
 
 ## Exposed and internal modules
 
-Modules default to `"exposed": true`. Setting `"exposed": false` keeps a module private to its own package—siblings within the package may import it freely, while external importers are rejected:
+Modules default to `exposed = true`. Setting `exposed = false` keeps a module private to its own package: siblings within the package may import it freely, while external importers are rejected:
 
 ```text
 cinch: module Internal is declared by package acme/lib and is not exposed; the package's internal module cannot be imported from Main
@@ -164,10 +168,10 @@ link plan: semantic     acme/native              -Wl,-rpath,@loader_path/lib -lm
 
 The build manifest records the resulting link summary (`"link": { "local": false, "raw": [], "words": [...] }`).
 
-**Raw link gating:** if any dependency asks for `raw.ldflags` or `raw.cflags`, the build fails unless the **root project** explicitly consents either via `"raw_link": ["acme/raw"]` in the root `.cinchpkg` or via `--allow-raw-link acme/raw`:
+**Raw link gating:** if any dependency asks for `raw.ldflags` or `raw.cflags`, the build fails unless the **root project** explicitly consents either via `raw_link = ["acme/raw"]` in the root `package.toml` or via `--allow-raw-link acme/raw`:
 
 ```text
-cinch: acme/raw: the manifest asks for raw link words (-Wl,--as-needed); this project has not consented. Add "raw_link": ["acme/raw"] to the root .cinchpkg, or pass --allow-raw-link acme/raw
+cinch: acme/raw: the manifest asks for raw link words (-Wl,--as-needed); this project has not consented. Add raw_link = ["acme/raw"] to the root package.toml, or pass --allow-raw-link acme/raw
 ```
 
 Even with explicit consent, flags that alter binary structure rather than library lookup are always refused: `-Wl,--script`, `--script`, `-nostdlib`, `-nostartfiles`, `-Wl,-e`, `-Xlinker`, and `@response-file` arguments.
@@ -176,21 +180,42 @@ Even with explicit consent, flags that alter binary structure rather than librar
 
 ## Dependencies
 
-Declare dependencies in the `dependencies` array of `.cinchpkg`:
+Declare dependencies in `package.toml` either as an ergonomic `[dependencies]` table keyed by package name or as a `[[dependencies]]` array of tables.
 
-```json
-{
-  "schema": 2,
-  "name": "acme/app",
-  "version": "0.1.0",
-  "modules": [{ "name": "Main", "path": "Main.cinch" }],
-  "order": ["Main"],
-  "dependencies": [
-    { "name": "alice/greet2", "version": "0.2.0", "source": "registry" },
-    { "name": "acme/greet", "source": "path", "path": "../greet" },
-    { "name": "acme/schema", "source": "git", "url": "https://example.org/acme-schema", "rev": "abc123" }
-  ]
-}
+Table form (normalized to a `name`-sorted dependency list during canonical projection):
+
+```toml
+schema = 2
+name = "acme/app"
+version = "0.1.0"
+
+modules = [{ name = "Main", path = "Main.cinch" }]
+order = ["Main"]
+
+[dependencies]
+"alice/greet2" = "0.2.0"
+"acme/greet" = { path = "../greet" }
+"acme/schema" = { git = "https://example.org/acme-schema", rev = "abc123" }
+```
+
+Array-of-tables form (1:1 with the canonical JSON manifest representation):
+
+```toml
+[[dependencies]]
+name = "alice/greet2"
+version = "0.2.0"
+source = "registry"
+
+[[dependencies]]
+name = "acme/greet"
+source = "path"
+path = "../greet"
+
+[[dependencies]]
+name = "acme/schema"
+source = "git"
+url = "https://example.org/acme-schema"
+rev = "abc123"
 ```
 
 | `source` | Required fields | Resolution |
@@ -202,6 +227,24 @@ Declare dependencies in the `dependencies` array of `.cinchpkg`:
 Optional `version` or `range` fields on `path`/`git` rows act as validation checks against the target manifest's version. `cinch/stdlib`, `stdlib`, `cinch/base`, and `cinch-base` are always satisfied by the toolchain's standard library package.
 
 Registry version constraints are solved to a fixed point so every package name resolves to a single version across the closure, or installation fails atomically without writing a partial `.cinchlock`.
+
+## Workspaces (`packages.toml`)
+
+Multi-package repositories can declare a workspace manifest named `packages.toml` listing member package directories (for example, `packages/packages.toml` in this repository):
+
+```toml
+[workspace]
+members = [
+  "kafka-client",
+  "kafka-protocol",
+  "opengl",
+  "terminal-ui",
+  "vulkan",
+]
+# Optional: exclude = ["experimental"]
+```
+
+Top-level `members = [...]` is also accepted without the `[workspace]` header. When a workspace defines packages inline rather than referencing member directories, it may include `[[packages]]` entries with a `dir` (or `root`) field alongside the standard `package.toml` fields.
 
 # Packaging walkthrough
 
@@ -244,10 +287,10 @@ Resulting project layout:
 ```text
 app/
   .cinchlock
-  .cinchpkg
+  package.toml
   Main.cinch
   vendor/acme/greet/0.1.0/
-    .cinchpkg                  copied manifest
+    package.toml               copied manifest
     Greet.cinch                copied source
     package.o                  compiled native object
     package.ll                 LLVM IR
@@ -270,12 +313,14 @@ Passing bare `Main.cinch` (without `./`) has an empty parent directory path and 
 
 ## Package identity and `.cinchlock`
 
-Package identity is a content-addressed SHA-256 hash over the canonical manifest and sorted source file hashes:
+Package identity is a content-addressed SHA-256 hash over the canonical JSON projection of the parsed `package.toml` manifest and sorted source file hashes (`package.toml` itself is excluded from the source file list):
 
 ```text
 sha256("package\n" + canonicalJson(manifest) + "\n" +
        sorted(path + "\t" + sha256(fileBytes)).join("\n"))
 ```
+
+The canonical JSON projection sorts object keys lexicographically with compact formatting and normalizes table-form `[dependencies]` into a `name`-sorted JSON array, so equivalent TOML formatting produces the exact same `package_id`. The same canonical JSON projection is used for `registry/` HTTP payloads, while `.cinchlock` remains canonical JSON.
 
 Two checkouts with identical version strings but different bytes have different identities. `.cinchlock` pins each installed package to its content identity and authored source reference (never storing auth tokens or machine-specific absolute paths for relative dependencies):
 
@@ -305,13 +350,13 @@ Two checkouts with identical version strings but different bytes have different 
 | Command | Action |
 | --- | --- |
 | `cinch pkg add NAME@VERSION [--registry URL]` | Install a registry release and its transitive registry dependencies |
-| `cinch pkg add PATH_DIR` or `--path DIR` | Install a local directory containing `.cinchpkg` |
+| `cinch pkg add PATH_DIR` or `--path DIR` | Install a local directory containing `package.toml` |
 | `cinch pkg add URL --git-rev REV` or `--git URL --git-rev REV` | Clone `URL` at `REV` and install from the checkout root |
-| `cinch pkg install [--locked]` | Install every dependency declared in the project `.cinchpkg` |
+| `cinch pkg install [--locked]` | Install every dependency declared in the project `package.toml` |
 
 Notes on `add` and `install`:
 
-- CLI `--path` arguments resolve relative to the current working directory; `path` dependencies inside a `.cinchpkg` resolve relative to that manifest's directory.
+- CLI `--path` arguments resolve relative to the current working directory; `path` dependencies inside a `package.toml` resolve relative to that manifest's directory.
 - Git sources shell out to `git` (inheriting your SSH agent and credential helpers) and cache clean checkouts under `<store>/git-packages/<sha256(url\nrev)[:32]>/`. Deleting the git cache is always safe.
 - `cinch pkg install --locked` refuses any lockfile modification, failing cleanly when a path dependency's content hash has changed since the last install:
 
@@ -319,7 +364,7 @@ Notes on `add` and `install`:
 cinch pkg: --locked: path dependency is dirty: .cinchlock records sha256:94762afc... for acme/greet 0.1.0, but path ../greet now has content root sha256:9b9cb772...; run `cinch pkg install` without --locked to update the lock
 ```
 
-- `cinch pkg add` updates `.cinchlock` and `vendor/` without editing `.cinchpkg`. When switching an already-vendored package to a different version, delete `vendor/<namespace>/<name>` first so two versions declaring the same module name do not coexist in `vendor/`.
+- `cinch pkg add` updates `.cinchlock` and `vendor/` without editing `package.toml`. When switching an already-vendored package to a different version, delete `vendor/<namespace>/<name>` first so two versions declaring the same module name do not coexist in `vendor/`.
 
 ## Closure conflict diagnostics
 
@@ -335,7 +380,7 @@ All closure errors are detected before anything is written to `vendor/` or `.cin
 
 # Verifying installs
 
-`cinch pkg verify` rechecks every `.cinchlock` entry against its vendored `.cinchpkg`, source hashes, object hash, and compiled interfaces:
+`cinch pkg verify` rechecks every `.cinchlock` entry against its vendored `package.toml`, source hashes, object hash, and compiled interfaces:
 
 ```text
 $ cinch pkg verify --slsa
@@ -458,19 +503,19 @@ Package-aware compiler flags:
 
 ## Planned commands
 
-<span class="support-tag support-tag--planned">Coming soon</span> Proposed by the package design but not yet implemented: `pkg init`, `remove`, `fetch`, `update`, `audit`, `attest`, `provenance`, `sbom`, `vendor`, `purge`, `yank`, workspaces, `--frozen`, offline mode, client-side L2 builder trust roots, and VSA issuance.
+<span class="support-tag support-tag--planned">Coming soon</span> Proposed by the package design but not yet implemented: `pkg init`, `remove`, `fetch`, `update`, `audit`, `attest`, `provenance`, `sbom`, `vendor`, `purge`, `yank`, `--frozen`, offline mode, client-side L2 builder trust roots, and VSA issuance.
 
 # Feature status
 
 | Surface | Status |
 | --- | --- |
-| Project `.cinchpkg` (schema 1 & 2), target `select`, `prelude`, `exposed` | **Available** |
+| Project `package.toml` (schema 1 & 2), `packages.toml` workspaces, target `select`, `prelude`, `exposed` | **Available** |
 | Semantic link plans, `pkgconfig` locking, gated `raw_link` | **Available** |
 | Registry, `path`, and `git` installs with fixed-point range resolution | **Available** |
 | Vendoring, package object/ABI/interface builds, `.cinchlock` | **Available** |
 | Local integrity and SLSA L1 provenance verification (`pkg verify --slsa`) | **Available** |
 | Publishing to authorized namespaces | **Available** (HTTP error bodies truncated by `curl -f`) |
 | Local HTTP registry prototype (`registry/`) | **Available** |
-| SLSA L2 builder-key verification, VSA issuance, workspaces | **Not implemented** |
+| SLSA L2 builder-key verification, VSA issuance | **Not implemented** |
 
 See [using the compiler](01-using-the-compiler.md) for the full compiler CLI and [artifacts and incremental compilation](18-artifacts-and-incremental.md) for store layout and `.cinchif` artifacts.

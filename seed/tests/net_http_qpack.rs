@@ -21,7 +21,7 @@ const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
 const NET_HTTP_TYPES: &str = include_str!("../prelude/net/http/types.cinch");
 const NET_HTTP_QPACK_STATIC: &str = include_str!("../prelude/net/http/qpack/static-table.cinch");
 const NET_HTTP_QPACK_CODEC: &str = include_str!("../prelude/net/http/qpack/codec.cinch");
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn project_with_qpack(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
@@ -71,7 +71,7 @@ fn run_leak_checked(tag: &str, src: &str, expected: i32) -> (String, std::time::
 
 #[test]
 fn net_http_qpack_registered_in_manifest_and_no_alloc_safe() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     for (name, path) in [
         ("Net.Http.Qpack.StaticTable", "Net/Http/Qpack/StaticTable.cinch"),
         ("Net.Http.Qpack.Codec", "Net/Http/Qpack/Codec.cinch"),
@@ -80,11 +80,11 @@ fn net_http_qpack_registered_in_manifest_and_no_alloc_safe() {
             .modules
             .iter()
             .find(|m| m.name == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/.cinchpkg modules"));
+            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
         assert!(
             pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/.cinchpkg order"
+            "{name} missing from seed/prelude/package.toml order"
         );
     }
     let st_pos = pkg
@@ -99,7 +99,7 @@ fn net_http_qpack_registered_in_manifest_and_no_alloc_safe() {
         .unwrap();
     assert!(
         st_pos < codec_pos,
-        "Net.Http.Qpack.StaticTable must precede Net.Http.Qpack.Codec in .cinchpkg order"
+        "Net.Http.Qpack.StaticTable must precede Net.Http.Qpack.Codec in package.toml order"
     );
 
     // Direct stdlib import without copying sources into the project directory.

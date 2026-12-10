@@ -8,8 +8,8 @@ fn native_kafka_mock_transaction_wire_semantics() {
     let mut sources = Vec::<(String, String)>::new();
     for package in ["kafka-protocol", "kafka-client"] {
         let dir = root.join("packages").join(package);
-        let manifest: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join(".cinchpkg")).unwrap(),
+        let manifest: serde_json::Value = cinch::manifest::parse_manifest_json(
+            &std::fs::read_to_string(dir.join("package.toml")).unwrap(),
         )
         .unwrap();
         for module in manifest["modules"].as_array().unwrap() {

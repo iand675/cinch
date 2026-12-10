@@ -1012,7 +1012,7 @@ fn cli_watch(args: &[String]) -> i32 {
         crate::watch_engine::WatchExpr::Type(crate::watch_engine::EntryType::File),
         crate::watch_engine::WatchExpr::AnyOf(vec![
             crate::watch_engine::WatchExpr::Suffix("cinch".into()),
-            crate::watch_engine::WatchExpr::Suffix("cinchpkg".into()),
+            crate::watch_engine::WatchExpr::Suffix("toml".into()),
         ]),
     ]);
     let mut clock = watcher.clock();

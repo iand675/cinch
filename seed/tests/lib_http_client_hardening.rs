@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn fresh_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -179,7 +179,7 @@ where
 
 #[test]
 fn http_client_manifest_and_docs() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     for (name, rel_path) in [
         ("Effect.Http", "Effect/Http.cinch"),
         ("Net.Http.Client.Compat", "Net/Http/Client/Compat.cinch"),
@@ -188,11 +188,11 @@ fn http_client_manifest_and_docs() {
             .modules
             .iter()
             .find(|m| m.name == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/.cinchpkg modules"));
+            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
         assert!(
             pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/.cinchpkg order"
+            "{name} missing from seed/prelude/package.toml order"
         );
     }
 

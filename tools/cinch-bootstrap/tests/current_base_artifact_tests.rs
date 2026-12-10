@@ -15,8 +15,11 @@ impl Fixture {
         fs::create_dir_all(root.join("compiler/pins")).unwrap();
         fs::create_dir_all(root.join("seed/prelude/Data")).unwrap();
         fs::create_dir_all(&directory).unwrap();
-        let package = doc(r#"{"modules":[{"name":"Data.String","path":"Data/String.cinch"}]}"#);
-        bootstrap::write_json(&root.join("seed/prelude/cinch-base.cinchpkg"), &package).unwrap();
+        fs::write(
+            root.join("seed/prelude/cinch-base.toml"),
+            "modules = [{ name = \"Data.String\", path = \"Data/String.cinch\" }]\n",
+        )
+        .unwrap();
         let source = b"-- | Retain the exact construction source identity.\nmodule Data.String where\n";
         fs::write(root.join("seed/prelude/data/string.cinch"), source).unwrap();
         let lock = json::obj([("schema", Json::Int(1)), ("runtime_abi", Json::Int(10)), ("revision", text("a".repeat(40))), ("source_sha256", text("b".repeat(64)))]);
@@ -39,7 +42,7 @@ impl Fixture {
         set(&mut metadata, "interfaces", Json::Array(interfaces));
         set(&mut metadata, "object_content_hash", text(content_hash(b"object")));
         set(&mut metadata, "ir_content_hash", text(content_hash(b"LLVM")));
-        let files: Vec<(&str, Vec<u8>)> = vec![("cinch", b"producer".to_vec()), ("library.o", b"object".to_vec()), ("library.ll", b"LLVM".to_vec()), ("libcinchruntime.a", b"matching runtime".to_vec()), ("base/Data/String.cinch", source.to_vec()), ("base/cinch-base.cinchpkg", fs::read(root.join("seed/prelude/cinch-base.cinchpkg")).unwrap()), ("roots.json", fs::read(root.join("compiler/pins/library-object-roots.json")).unwrap()), ("library/CinchBaseObject.cinch", ARTIFACT_ENTRY.to_vec())];
+        let files: Vec<(&str, Vec<u8>)> = vec![("cinch", b"producer".to_vec()), ("library.o", b"object".to_vec()), ("library.ll", b"LLVM".to_vec()), ("libcinchruntime.a", b"matching runtime".to_vec()), ("base/Data/String.cinch", source.to_vec()), ("base/cinch-base.toml", fs::read(root.join("seed/prelude/cinch-base.toml")).unwrap()), ("roots.json", fs::read(root.join("compiler/pins/library-object-roots.json")).unwrap()), ("library/CinchBaseObject.cinch", ARTIFACT_ENTRY.to_vec())];
         for (name, raw) in files { let path = directory.join(name); fs::create_dir_all(path.parent().unwrap()).unwrap(); fs::write(path, raw).unwrap(); }
         sys::set_mode(&directory.join("cinch"), 0o755).unwrap();
         let mut receipt = doc(r#"{"schema":1,"kind":"current-base-artifact","host":{"machine":"x86_64","system":"Linux"},"target":"x86_64-unknown-linux-gnu","runtime_abi":10,"producer":{"mode":"fresh-embedded"},"runtime":{"runtime_abi":10},"sources":{"Data.String":{"path":"base/Data/String.cinch"}}}"#);

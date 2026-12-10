@@ -1,6 +1,6 @@
 //! Integration & formal-verification tests for Formal Model M16
 //! (`Net.Http.Client.Spec` / `HttpClientMachine` refines `AbstractHttpExchange`):
-//! 1. Manifest registration in `seed/prelude/.cinchpkg` (`modules` and `order`).
+//! 1. Manifest registration in `seed/prelude/package.toml` (`modules` and `order`).
 //! 2. Exhaustive compile-time model check (`model_fail_on_capped = true`) and
 //!    CLI `cinch model inspect --model-fail-on-capped --json` verification
 //!    asserting `capped == false`, `0` violations across all 7 safety/stability/
@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn fresh_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -111,16 +111,16 @@ fn build_and_run_leak_checked(tag: &str, src: &str, expected_code: i32) -> (Stri
 
 #[test]
 fn formal_model_m16_http_client_machine_verifies_uncapped_zero_violations() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     let entry = pkg
         .modules
         .iter()
         .find(|m| m.name == "Net.Http.Client.Spec")
-        .expect("Net.Http.Client.Spec missing from seed/prelude/.cinchpkg modules");
+        .expect("Net.Http.Client.Spec missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Net/Http/Client/Spec.cinch");
     assert!(
         pkg.order.iter().any(|m| m == "Net.Http.Client.Spec"),
-        "Net.Http.Client.Spec missing from seed/prelude/.cinchpkg order"
+        "Net.Http.Client.Spec missing from seed/prelude/package.toml order"
     );
 
     // 1. Check via `common::drive_with_profile_opts` with `model_fail_on_capped = true`

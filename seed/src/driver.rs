@@ -31,19 +31,19 @@ pub enum Mode {
 }
 
 /// Locate the `cinch-base` prelude directory on disk (the directory containing
-/// `cinch-base.cinchpkg` and the base `.cinch` module tree).
+/// `cinch-base.toml` and the base `.cinch` module tree).
 ///
 /// Search order:
-/// 1. `CINCH_BASE` environment variable when set and containing `cinch-base.cinchpkg`.
-/// 2. `CINCH_STDLIB` environment variable when set and containing `cinch-base.cinchpkg`.
+/// 1. `CINCH_BASE` environment variable when set and containing `cinch-base.toml`.
+/// 2. `CINCH_STDLIB` environment variable when set and containing `cinch-base.toml`.
 /// 3. Toolchain-adjacent sysroot (`<exe>/../share/cinch/base`, `<exe>/../share/cinch/stdlib`,
 ///    `<exe>/base`, `<exe>/stdlib`, `<exe>/../prelude`).
-/// 4. Ancestor search from `current_exe()` and `current_dir()` for `seed/prelude/cinch-base.cinchpkg`
-///    or `prelude/cinch-base.cinchpkg`.
+/// 4. Ancestor search from `current_exe()` and `current_dir()` for `seed/prelude/cinch-base.toml`
+///    or `prelude/cinch-base.toml`.
 /// 5. Source-tree fallback (`<CARGO_MANIFEST_DIR>/prelude`) for development builds.
 pub fn base_dir() -> Option<PathBuf> {
     fn has_base_manifest(dir: &Path) -> bool {
-        dir.join("cinch-base.cinchpkg").is_file()
+        dir.join(crate::manifest::BASE_MANIFEST).is_file()
     }
     for var in ["CINCH_BASE", "CINCH_STDLIB"] {
         if let Some(env_dir) = std::env::var_os(var) {
@@ -109,10 +109,11 @@ fn loaded_base() -> &'static LoadedBase {
     static LOADED: std::sync::LazyLock<LoadedBase> = std::sync::LazyLock::new(|| {
         let dir = base_dir().unwrap_or_else(|| {
             panic!(
-                "could not locate cinch-base.cinchpkg on disk; set CINCH_BASE to the prelude directory"
+                "could not locate {} on disk; set CINCH_BASE to the prelude directory",
+                crate::manifest::BASE_MANIFEST
             )
         });
-        let manifest_path = dir.join("cinch-base.cinchpkg");
+        let manifest_path = dir.join(crate::manifest::BASE_MANIFEST);
         let manifest_text = leak_str(std::fs::read_to_string(&manifest_path).unwrap_or_else(|e| {
             panic!("failed to read {}: {e}", manifest_path.display())
         }));
@@ -155,7 +156,7 @@ fn loaded_base() -> &'static LoadedBase {
     &LOADED
 }
 
-/// The base package manifest JSON loaded from `cinch-base.cinchpkg` on disk.
+/// The base package manifest TOML loaded from `cinch-base.toml` on disk.
 pub fn base_package_manifest() -> &'static str {
     loaded_base().manifest_text
 }
@@ -206,7 +207,7 @@ pub fn family_source_hashes() -> Vec<(String, String)> {
     HASHES.clone()
 }
 
-/// A parsed package manifest (`.cinchpkg`): the module list and the
+/// A parsed package manifest (`package.toml`): the module list and the
 /// check ORDER a package ships as data, instead of the compiler
 /// holding either in code (design/base-library.md, "Packages and the
 /// manifest").
@@ -248,15 +249,13 @@ pub struct Package {
 }
 
 impl Package {
-    /// Parse a manifest: canonical JSON (design/stdlib-and-bootstrap.md),
-    /// read with the parser the `.cinchif` reader uses. The `Num`
-    /// variant is unsigned, so every field is a string, a boolean or an
-    /// array.
+    /// Parse a TOML package manifest (`package.toml` / `cinch-base.toml`)
+    /// into the compiler's `Package` model.
     #[crate::grows_stack]
     pub fn parse(text: &str) -> Result<Package> {
-        use crate::interface::{parse_json, JsonValue};
+        use crate::interface::JsonValue;
         let wrap = |e: crate::interface::ParseError| Error::plain(format!("package manifest: {e}"));
-        let doc = parse_json(text).map_err(wrap)?;
+        let doc = crate::manifest::parse_manifest_interface_json(text)?;
         let obj = doc.as_object().map_err(wrap)?;
         let field = |k: &str| -> Result<&JsonValue> {
             obj.get(k)
@@ -1198,7 +1197,7 @@ pub fn base_source(path: &str) -> Option<(&'static str, &'static str)> {
         .map(|(&path, &source)| (path, source))
 }
 
-/// The base package, parsed once from `cinch-base.cinchpkg` on disk.
+/// The base package, parsed once from `cinch-base.toml` on disk.
 pub fn base_package() -> &'static Package {
     &loaded_base().package
 }
@@ -1221,16 +1220,16 @@ pub fn prelude_module_names() -> Vec<String> {
 }
 
 /// Locate the installed `cinch/stdlib` package root (the directory containing
-/// its `.cinchpkg` manifest and module tree).
+/// its `package.toml` manifest and module tree).
 ///
 /// Search order:
-/// 1. `CINCH_STDLIB` environment variable when set and containing `.cinchpkg`.
+/// 1. `CINCH_STDLIB` environment variable when set and containing `package.toml`.
 /// 2. Toolchain-adjacent sysroot (`<exe>/../share/cinch/stdlib` or `<exe>/stdlib`).
 /// 3. Source-tree fallback (`<CARGO_MANIFEST_DIR>/prelude`) for development builds.
 pub fn stdlib_dir() -> Option<PathBuf> {
     if let Some(env_dir) = std::env::var_os("CINCH_STDLIB") {
         let path = PathBuf::from(env_dir);
-        if path.join(".cinchpkg").is_file() {
+        if path.join(crate::manifest::PACKAGE_MANIFEST).is_file() {
             return Some(path);
         }
     }
@@ -1240,14 +1239,14 @@ pub fn stdlib_dir() -> Option<PathBuf> {
                 exe_dir.join("../share/cinch/stdlib"),
                 exe_dir.join("stdlib"),
             ] {
-                if candidate.join(".cinchpkg").is_file() {
+                if candidate.join(crate::manifest::PACKAGE_MANIFEST).is_file() {
                     return Some(candidate);
                 }
             }
         }
     }
     let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude");
-    if dev.join(".cinchpkg").is_file() {
+    if dev.join(crate::manifest::PACKAGE_MANIFEST).is_file() {
         return Some(dev);
     }
     None
@@ -1256,23 +1255,25 @@ pub fn stdlib_dir() -> Option<PathBuf> {
 /// The default `cinch/stdlib` package manifest, parsed once from disk when
 /// `CINCH_STDLIB` is not overriding the sysroot.
 fn default_stdlib_package() -> &'static Option<(PathBuf, Package)> {
-    static STDLIB: std::sync::OnceLock<Option<(PathBuf, Package)>> = std::sync::OnceLock::new();
-    STDLIB.get_or_init(|| {
-        let dir = stdlib_dir()?;
-        let text = std::fs::read_to_string(dir.join(".cinchpkg")).ok()?;
-        let pkg = Package::parse(&text).ok()?;
-        Some((dir, pkg))
-    })
+    static STDLIB: std::sync::LazyLock<Option<(PathBuf, Package)>> =
+        std::sync::LazyLock::new(|| {
+            let dir = stdlib_dir()?;
+            let text =
+                std::fs::read_to_string(dir.join(crate::manifest::PACKAGE_MANIFEST)).ok()?;
+            let pkg = Package::parse(&text).ok()?;
+            Some((dir, pkg))
+        });
+    &STDLIB
 }
 
-/// The active `cinch/stdlib` package root and parsed `.cinchpkg` manifest, if
+/// The active `cinch/stdlib` package root and parsed `package.toml` manifest, if
 /// present in the toolchain sysroot or `CINCH_STDLIB`.
 pub fn stdlib_package() -> Result<Option<(PathBuf, Package)>> {
     if std::env::var_os("CINCH_STDLIB").is_some() {
         let Some(dir) = stdlib_dir() else {
             return Ok(None);
         };
-        let manifest_path = dir.join(".cinchpkg");
+        let manifest_path = dir.join(crate::manifest::PACKAGE_MANIFEST);
         let text = std::fs::read_to_string(&manifest_path)
             .map_err(|e| Error::plain(format!("{}: {e}", manifest_path.display())))?;
         let pkg = Package::parse(&text)
@@ -1288,9 +1289,12 @@ pub fn stdlib_module_map(facts: &TargetFacts) -> Result<HashMap<String, PathBuf>
     let Some((dir, pkg)) = stdlib_package()? else {
         return Ok(HashMap::new());
     };
-    let resolved = pkg
-        .resolve(facts)
-        .map_err(|e| Error::plain(format!("{}: {e}", dir.join(".cinchpkg").display())))?;
+    let resolved = pkg.resolve(facts).map_err(|e| {
+        Error::plain(format!(
+            "{}: {e}",
+            dir.join(crate::manifest::PACKAGE_MANIFEST).display()
+        ))
+    })?;
     let mut map = HashMap::with_capacity(resolved.modules.len());
     for m in resolved.modules {
         if m.exposed {
@@ -1899,7 +1903,7 @@ struct Project {
     /// Whether a file allows standalone multi-module wrapper collapsing.
     file_allow_multi: HashMap<String, bool>,
     /// Every resolved package the project contains: the root project's
-    /// own `.cinchpkg` and each vendored dependency, resolved for the
+    /// own `package.toml` (or workspace `packages.toml`) and each vendored dependency, resolved for the
     /// target (design/base-as-a-package.md sections 4.1 to 4.4).
     packages: Vec<(PathBuf, Package, ResolvedPackage)>,
     /// Module to the package that declares it. A module outside every
@@ -2116,7 +2120,7 @@ impl LinkPlan {
                 if !consent.iter().any(|c| c == &package.name) {
                     return Err(Error::plain(format!(
                         "{}: the manifest asks for raw link words ({}); this project has not \
-                         consented. Add \"raw_link\": [\"{}\"] to the root .cinchpkg, or pass \
+                         consented. Add raw_link = [\"{}\"] to the root package.toml, or pass \
                          --allow-raw-link {}",
                         package.name,
                         package.link.raw_ldflags.join(" "),
@@ -2295,43 +2299,123 @@ fn lock_native_words(
     out
 }
 
-/// Every package manifest a project contains: the project's own
-/// `.cinchpkg`, then each vendored dependency's. A manifest that sits
-/// under `vendor/` is a dependency; anything else is the project.
-fn discover_manifests(dir: &Path) -> Result<Vec<(PathBuf, String)>> {
-    let mut found: Vec<(PathBuf, String)> = Vec::new();
-    let root = dir.join(".cinchpkg");
-    if root.is_file() {
-        let text = std::fs::read_to_string(&root)
-            .map_err(|e| Error::plain(format!("{}: {e}", root.display())))?;
-        found.push((dir.to_path_buf(), text));
+struct DiscoveredManifest {
+    package_dir: PathBuf,
+    manifest_path: PathBuf,
+    text: String,
+    is_vendor: bool,
+}
+
+fn scan_vendor_manifests(vendor: &Path, out: &mut Vec<DiscoveredManifest>) -> Result<()> {
+    if !vendor.is_dir() {
+        return Ok(());
     }
-    let vendor = dir.join("vendor");
-    if vendor.is_dir() {
-        let mut stack = vec![vendor];
-        while let Some(current) = stack.pop() {
-            let entries = match std::fs::read_dir(&current) {
-                Ok(e) => e,
-                Err(_) => continue,
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.file_name().and_then(|n| n.to_str()) == Some(".cinchpkg") {
-                    let text = std::fs::read_to_string(&path)
-                        .map_err(|e| Error::plain(format!("{}: {e}", path.display())))?;
-                    let package_dir = path
-                        .parent()
-                        .map(|p| p.to_path_buf())
-                        .unwrap_or_else(|| current.clone());
-                    found.push((package_dir, text));
-                }
+    let mut stack = vec![vendor.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let entries = match std::fs::read_dir(&current) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.file_name().and_then(|n| n.to_str())
+                == Some(crate::manifest::PACKAGE_MANIFEST)
+            {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|e| Error::plain(format!("{}: {e}", path.display())))?;
+                let package_dir = path
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| current.clone());
+                out.push(DiscoveredManifest {
+                    package_dir,
+                    manifest_path: path,
+                    text,
+                    is_vendor: true,
+                });
             }
         }
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(found)
+    Ok(())
+}
+
+fn same_dir(left: &Path, right: &Path) -> bool {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => left == right,
+    }
+}
+
+/// Every package manifest a project contains: the project's own
+/// `package.toml` (or workspace `packages.toml` members and inline packages),
+/// then each vendored dependency's `package.toml`. A manifest that sits
+/// under `vendor/` is a dependency; anything else is the project or workspace.
+fn discover_manifests(dir: &Path) -> Result<Vec<DiscoveredManifest>> {
+    let mut non_vendor: Vec<DiscoveredManifest> = Vec::new();
+    let mut vendor_found: Vec<DiscoveredManifest> = Vec::new();
+    let mut seen_non_vendor: Vec<PathBuf> = Vec::new();
+
+    let root = dir.join(crate::manifest::PACKAGE_MANIFEST);
+    if root.is_file() {
+        let text = std::fs::read_to_string(&root)
+            .map_err(|e| Error::plain(format!("{}: {e}", root.display())))?;
+        non_vendor.push(DiscoveredManifest {
+            package_dir: dir.to_path_buf(),
+            manifest_path: root,
+            text,
+            is_vendor: false,
+        });
+        seen_non_vendor.push(dir.to_path_buf());
+    }
+
+    let ws_path = dir.join(crate::manifest::WORKSPACE_MANIFEST);
+    if ws_path.is_file() {
+        let ws_text = std::fs::read_to_string(&ws_path)
+            .map_err(|e| Error::plain(format!("{}: {e}", ws_path.display())))?;
+        let ws = crate::manifest::WorkspaceManifest::parse(&ws_text)
+            .map_err(|e| Error::plain(format!("{}: {e}", ws_path.display())))?;
+        for member_dir in ws.expand_members(dir)? {
+            let member_manifest = member_dir.join(crate::manifest::PACKAGE_MANIFEST);
+            if member_manifest.is_file()
+                && !seen_non_vendor.iter().any(|prev| same_dir(prev, &member_dir))
+            {
+                let text = std::fs::read_to_string(&member_manifest)
+                    .map_err(|e| Error::plain(format!("{}: {e}", member_manifest.display())))?;
+                non_vendor.push(DiscoveredManifest {
+                    package_dir: member_dir.clone(),
+                    manifest_path: member_manifest,
+                    text,
+                    is_vendor: false,
+                });
+                seen_non_vendor.push(member_dir.clone());
+            }
+            scan_vendor_manifests(&member_dir.join("vendor"), &mut vendor_found)?;
+        }
+        for (rel_dir, inline_json) in &ws.inline_packages {
+            let pkg_dir = if rel_dir == Path::new(".") {
+                dir.to_path_buf()
+            } else {
+                dir.join(rel_dir)
+            };
+            let toml_text = crate::manifest::manifest_to_toml(inline_json)
+                .map_err(|e| Error::plain(format!("{}: {e}", ws_path.display())))?;
+            non_vendor.push(DiscoveredManifest {
+                package_dir: pkg_dir,
+                manifest_path: ws_path.clone(),
+                text: toml_text,
+                is_vendor: false,
+            });
+        }
+    }
+
+    scan_vendor_manifests(&dir.join("vendor"), &mut vendor_found)?;
+
+    non_vendor.sort_by(|a, b| a.package_dir.cmp(&b.package_dir));
+    vendor_found.sort_by(|a, b| a.package_dir.cmp(&b.package_dir));
+    non_vendor.extend(vendor_found);
+    Ok(non_vendor)
 }
 
 /// Every manifest a project contains, parsed once. Both profiles of the
@@ -2339,11 +2423,19 @@ fn discover_manifests(dir: &Path) -> Result<Vec<(PathBuf, String)>> {
 /// so the discovery and the parse happen here rather than per profile.
 fn project_manifests(dir: &Path) -> Result<Vec<(PathBuf, Package)>> {
     let mut out: Vec<(PathBuf, Package)> = Vec::new();
-    for (package_dir, text) in discover_manifests(dir)? {
-        let pkg = Package::parse(&text).map_err(|e| {
-            Error::plain(format!("{}: {e}", package_dir.join(".cinchpkg").display()))
+    let mut local_names: HashSet<String> = HashSet::new();
+    for entry in discover_manifests(dir)? {
+        let pkg = Package::parse(&entry.text).map_err(|e| {
+            Error::plain(format!("{}: {e}", entry.manifest_path.display()))
         })?;
-        out.push((package_dir, pkg));
+        if entry.is_vendor {
+            if local_names.contains(&pkg.name) {
+                continue;
+            }
+        } else {
+            local_names.insert(pkg.name.clone());
+        }
+        out.push((entry.package_dir, pkg));
     }
     Ok(out)
 }
@@ -2358,7 +2450,10 @@ fn resolve_project_packages(
     let mut resolved: Vec<(PathBuf, Package, ResolvedPackage)> = Vec::new();
     for (package_dir, pkg) in manifests {
         let package = pkg.resolve(facts).map_err(|e| {
-            Error::plain(format!("{}: {e}", package_dir.join(".cinchpkg").display()))
+            Error::plain(format!(
+                "{}: {e}",
+                package_dir.join(crate::manifest::PACKAGE_MANIFEST).display()
+            ))
         })?;
         for m in &package.modules {
             if let Some((other_dir, _, other)) = resolved
@@ -2440,11 +2535,10 @@ fn load_project_for(
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_default();
-    let dir = entry_dir
-        .ancestors()
-        .find(|anc| anc.join(".cinchpkg").is_file())
-        .map(|p| p.to_path_buf())
+    let dir = crate::manifest::find_project_root(&entry_dir)
         .unwrap_or_else(|| entry_dir.clone());
+    let manifest_root = crate::manifest::find_enclosing_workspace(&dir)
+        .unwrap_or_else(|| dir.clone());
     let mut sources: HashMap<String, String> = HashMap::new();
     let mut module_file: HashMap<String, PathBuf> = HashMap::new();
     let mut file_root: HashMap<String, String> = HashMap::new();
@@ -2462,7 +2556,7 @@ fn load_project_for(
     } else {
         stdlib_module_map(&target_facts)?
     };
-    let manifests = project_manifests(&dir)?;
+    let manifests = project_manifests(&manifest_root)?;
     let packages = resolve_project_packages(&manifests, &target_facts)?;
     let (host, host_os_version_from_target) = host_facts(build);
     let (host_packages, host_unresolved) = match resolve_project_packages(&manifests, &host) {
@@ -7583,10 +7677,14 @@ fn driver_with_profile_opts_impl(
     // words need the root project's consent, and machine-local overrides
     // are applied last and recorded (section 4.3).
     let root_dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let project_root = crate::manifest::find_project_root(&root_dir)
+        .unwrap_or_else(|| root_dir.clone());
+    let workspace_root = crate::manifest::find_enclosing_workspace(&project_root)
+        .unwrap_or_else(|| project_root.clone());
     let root_manifest = project
         .packages
         .iter()
-        .find(|(dir, _, _)| dir == &root_dir)
+        .find(|(dir, _, _)| dir == &project_root || dir == &root_dir)
         .map(|(_, declared, _)| declared);
     let mut consent: Vec<String> = root_manifest
         .map(|declared| declared.raw_link.clone())
@@ -7609,7 +7707,13 @@ fn driver_with_profile_opts_impl(
         &consent,
         &local_link,
         &{
-            let mut words = lock_native_words(&root_dir);
+            let mut words = lock_native_words(&workspace_root);
+            if words.is_empty() && project_root != workspace_root {
+                words = lock_native_words(&project_root);
+            }
+            if words.is_empty() && root_dir != project_root {
+                words = lock_native_words(&root_dir);
+            }
             for (name, resolved) in &opts.native_words {
                 words.insert(name.clone(), resolved.clone());
             }
@@ -9756,22 +9860,26 @@ mod m1_2a_module_tests {
         std::fs::create_dir_all(root.join("data")).unwrap();
         std::fs::create_dir_all(root.join("app")).unwrap();
         std::fs::write(
-            root.join(".cinchpkg"),
-            serde_json::json!({
-                "schema": 2,
-                "name": "acme/m1-2a",
-                "version": "0.1.0",
-                "prelude": "none",
-                "modules": [
-                    {"path": "data/list.cinch"},
-                    {"path": "data/bytes.cinch"},
-                    {"path": "app/main.cinch"}
-                ],
-                "meta_plugins": [
-                    {"module": "data/list", "allow": ["diagnostics", "wrap-observe-pure"]}
-                ]
-            })
-            .to_string(),
+            root.join("package.toml"),
+            r#"
+schema = 2
+name = "acme/m1-2a"
+version = "0.1.0"
+prelude = "none"
+
+[[modules]]
+path = "data/list.cinch"
+
+[[modules]]
+path = "data/bytes.cinch"
+
+[[modules]]
+path = "app/main.cinch"
+
+[[meta_plugins]]
+module = "data/list"
+allow = ["diagnostics", "wrap-observe-pure"]
+"#,
         )
         .unwrap();
         // Omitted root `module` header derives `data/list` from file path.
@@ -9830,19 +9938,18 @@ main = le-val
         let bad_root = bad_dir.path();
         std::fs::create_dir_all(bad_root.join("parent")).unwrap();
         std::fs::write(
-            bad_root.join(".cinchpkg"),
-            serde_json::json!({
-                "schema": 2,
-                "name": "acme/collision",
-                "version": "0.1.0",
-                "prelude": "none",
-                "modules": [
-                    {"path": "entry.cinch"},
-                    {"path": "parent.cinch"},
-                    {"path": "parent/child.cinch"}
-                ]
-            })
-            .to_string(),
+            bad_root.join("package.toml"),
+            r#"
+schema = 2
+name = "acme/collision"
+version = "0.1.0"
+prelude = "none"
+modules = [
+  { path = "entry.cinch" },
+  { path = "parent.cinch" },
+  { path = "parent/child.cinch" },
+]
+"#,
         )
         .unwrap();
         std::fs::write(
@@ -9877,19 +9984,18 @@ main = le-val
         let ok_root = ok_dir.path();
         std::fs::create_dir_all(ok_root.join("parent")).unwrap();
         std::fs::write(
-            ok_root.join(".cinchpkg"),
-            serde_json::json!({
-                "schema": 2,
-                "name": "acme/disjoint",
-                "version": "0.1.0",
-                "prelude": "none",
-                "modules": [
-                    {"path": "entry.cinch"},
-                    {"path": "parent.cinch"},
-                    {"path": "parent/other.cinch"}
-                ]
-            })
-            .to_string(),
+            ok_root.join("package.toml"),
+            r#"
+schema = 2
+name = "acme/disjoint"
+version = "0.1.0"
+prelude = "none"
+modules = [
+  { path = "entry.cinch" },
+  { path = "parent.cinch" },
+  { path = "parent/other.cinch" },
+]
+"#,
         )
         .unwrap();
         std::fs::write(
@@ -9918,16 +10024,20 @@ main = le-val
     #[test]
     fn m1_2a_parse_prelude_handles_omitted_order_and_headerless_custom_facade() {
         let pkg = Package::parse(
-            r#"{
-  "schema": 2,
-  "name": "cinch/base",
-  "version": "0.1.0",
-  "prelude": "none",
-  "modules": [
-    { "path": "data/core.cinch" },
-    { "name": "prelude-alt", "path": "prelude_alt.cinch", "facade": true }
-  ]
-}"#,
+            r#"
+schema = 2
+name = "cinch/base"
+version = "0.1.0"
+prelude = "none"
+
+[[modules]]
+path = "data/core.cinch"
+
+[[modules]]
+name = "prelude-alt"
+path = "prelude_alt.cinch"
+facade = true
+"#,
         )
         .unwrap();
         assert_eq!(pkg.effective_order(), vec!["data/core", "prelude-alt"]);
@@ -9961,18 +10071,17 @@ infixl 6 +
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::write(
-            root.join(".cinchpkg"),
-            serde_json::json!({
-                "schema": 2,
-                "name": "acme/nested-only",
-                "version": "0.1.0",
-                "prelude": "none",
-                "modules": [
-                    {"path": "parent.cinch"},
-                    {"path": "main.cinch"}
-                ]
-            })
-            .to_string(),
+            root.join("package.toml"),
+            r#"
+schema = 2
+name = "acme/nested-only"
+version = "0.1.0"
+prelude = "none"
+modules = [
+  { path = "parent.cinch" },
+  { path = "main.cinch" },
+]
+"#,
         )
         .unwrap();
         // Nested-only `parent.cinch` plus `export x, module word` inside a module.
@@ -10047,19 +10156,18 @@ module child
         let root_a = dir_a.path();
         std::fs::create_dir_all(root_a.join("parent")).unwrap();
         std::fs::write(
-            root_a.join(".cinchpkg"),
-            serde_json::json!({
-                "schema": 2,
-                "name": "acme/rev-col-a",
-                "version": "0.1.0",
-                "prelude": "none",
-                "modules": [
-                    {"path": "entry.cinch"},
-                    {"path": "parent.cinch"},
-                    {"path": "parent/child.cinch"}
-                ]
-            })
-            .to_string(),
+            root_a.join("package.toml"),
+            r#"
+schema = 2
+name = "acme/rev-col-a"
+version = "0.1.0"
+prelude = "none"
+modules = [
+  { path = "entry.cinch" },
+  { path = "parent.cinch" },
+  { path = "parent/child.cinch" },
+]
+"#,
         )
         .unwrap();
         std::fs::write(
@@ -10094,19 +10202,18 @@ module child
         let root_b = dir_b.path();
         std::fs::create_dir_all(root_b.join("a/b")).unwrap();
         std::fs::write(
-            root_b.join(".cinchpkg"),
-            serde_json::json!({
-                "schema": 2,
-                "name": "acme/rev-col-b",
-                "version": "0.1.0",
-                "prelude": "none",
-                "modules": [
-                    {"path": "entry.cinch"},
-                    {"path": "a.cinch"},
-                    {"path": "a/b/c.cinch"}
-                ]
-            })
-            .to_string(),
+            root_b.join("package.toml"),
+            r#"
+schema = 2
+name = "acme/rev-col-b"
+version = "0.1.0"
+prelude = "none"
+modules = [
+  { path = "entry.cinch" },
+  { path = "a.cinch" },
+  { path = "a/b/c.cinch" },
+]
+"#,
         )
         .unwrap();
         std::fs::write(
@@ -10132,13 +10239,13 @@ module child
     #[test]
     fn m1_2a_package_parse_rejects_empty_allow_and_topo_rejects_cross_file_cycles_only() {
         let err = Package::parse(
-            r#"{
-  "schema": 2,
-  "name": "acme/meta-empty",
-  "version": "0.1.0",
-  "modules": [{ "path": "main.cinch" }],
-  "meta_plugins": [{ "module": "meta/plugin", "allow": [] }]
-}"#,
+            r#"
+schema = 2
+name = "acme/meta-empty"
+version = "0.1.0"
+modules = [{ path = "main.cinch" }]
+meta_plugins = [{ module = "meta/plugin", allow = [] }]
+"#,
         )
         .unwrap_err();
         assert!(err.to_string().contains("must not be empty"), "{err}");
@@ -10167,13 +10274,13 @@ module child
         let root_cyc = dir_cyc.path();
         std::fs::create_dir_all(root_cyc.join("vendor/pkg-b")).unwrap();
         std::fs::write(
-            root_cyc.join(".cinchpkg"),
-            r#"{ "schema": 2, "name": "acme/root-pkg", "version": "0.1.0", "modules": [{ "path": "a.cinch", "name": "a" }] }"#,
+            root_cyc.join("package.toml"),
+            "schema = 2\nname = \"acme/root-pkg\"\nversion = \"0.1.0\"\nmodules = [{ path = \"a.cinch\", name = \"a\" }]\n",
         )
         .unwrap();
         std::fs::write(
-            root_cyc.join("vendor/pkg-b/.cinchpkg"),
-            r#"{ "schema": 2, "name": "acme/pkg-b", "version": "0.1.0", "modules": [{ "path": "b.cinch", "name": "b" }] }"#,
+            root_cyc.join("vendor/pkg-b/package.toml"),
+            "schema = 2\nname = \"acme/pkg-b\"\nversion = \"0.1.0\"\nmodules = [{ path = \"b.cinch\", name = \"b\" }]\n",
         )
         .unwrap();
         std::fs::write(root_cyc.join("a.cinch"), "import b\nfa = 1\n").unwrap();
@@ -10230,6 +10337,106 @@ module child
         .unwrap();
         assert!(ok.order.contains(&"parent".to_string()));
         assert!(ok.order.contains(&"parent/word".to_string()));
+    }
+
+    #[test]
+    fn packages_toml_workspace_discovery_and_dependencies_shorthand() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("packages/lib")).unwrap();
+        std::fs::create_dir_all(root.join("packages/app")).unwrap();
+        std::fs::create_dir_all(root.join("packages/ignored")).unwrap();
+        std::fs::write(
+            root.join("packages.toml"),
+            r#"
+[workspace]
+members = ["packages/*"]
+exclude = ["packages/ignored"]
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("packages/lib/package.toml"),
+            r#"
+schema = 2
+name = "acme/lib"
+version = "0.1.0"
+prelude = "none"
+
+[[modules]]
+path = "util.cinch"
+exposed = true
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("packages/lib/util.cinch"),
+            "export answer\nanswer = 42\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("packages/app/package.toml"),
+            r#"
+schema = 2
+name = "acme/app"
+version = "0.1.0"
+prelude = "none"
+
+[[modules]]
+path = "main.cinch"
+
+[dependencies]
+"acme/lib" = { path = "../lib" }
+"reg/extra" = "^1.0"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("packages/app/main.cinch"),
+            "import util\nmain = answer\n",
+        )
+        .unwrap();
+        // Excluded member with colliding module name must not be loaded.
+        std::fs::write(
+            root.join("packages/ignored/package.toml"),
+            "schema = 2\nname = \"acme/ignored\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"util.cinch\" }]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("packages/ignored/util.cinch"),
+            "export answer\nanswer = 99\n",
+        )
+        .unwrap();
+
+        let loaded = load_project_for(
+            &root.join("packages/app/main.cinch"),
+            &crate::core::BuildProfiles::native(),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(loaded.order.contains(&"util".to_string()));
+        assert!(loaded.order.contains(&"main".to_string()));
+        assert_eq!(loaded.packages.len(), 2);
+
+        // `[dependencies]` shorthand also parses cleanly through `Package::parse`.
+        let pkg = Package::parse(
+            r#"
+schema = 2
+name = "acme/shorthand"
+version = "0.1.0"
+modules = [{ path = "main.cinch" }]
+
+[dependencies]
+"ns/one" = "^1.0"
+"ns/two" = { version = "^2.0" }
+"ns/local" = { path = "../local" }
+"ns/git" = { git = "https://example.com/repo.git", rev = "deadbeef" }
+"#,
+        )
+        .unwrap();
+        assert_eq!(pkg.name, "acme/shorthand");
     }
 }
 

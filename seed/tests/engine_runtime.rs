@@ -32,7 +32,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const ENGINE_RUNTIME: &str = include_str!("../prelude/engine/runtime.cinch");
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn fresh_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -113,19 +113,19 @@ fn build_and_run_leak_checked(tag: &str, src: &str, objects: &[PathBuf], expecte
 
 #[test]
 fn engine_runtime_registered_documented_and_checks() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     let entry = pkg
         .modules
         .iter()
         .find(|m| m.name == "Engine.Runtime")
-        .expect("Engine.Runtime listed in seed/prelude/.cinchpkg modules");
+        .expect("Engine.Runtime listed in seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Engine/Runtime.cinch");
 
     let pos_of = |name: &str| {
         pkg.order
             .iter()
             .position(|n| n == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/.cinchpkg order"))
+            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml order"))
     };
     let pos_rt = pos_of("Engine.Runtime");
     for dep in [
@@ -138,7 +138,7 @@ fn engine_runtime_registered_documented_and_checks() {
     ] {
         assert!(
             pos_of(dep) < pos_rt,
-            "{dep} must precede Engine.Runtime in seed/prelude/.cinchpkg order"
+            "{dep} must precede Engine.Runtime in seed/prelude/package.toml order"
         );
     }
 

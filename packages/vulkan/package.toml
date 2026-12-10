@@ -1,0 +1,41 @@
+schema = 2
+name = "cinch/vulkan"
+version = "1.3.0"
+
+modules = [
+  { name = "Vulkan.Types", path = "src/Vulkan/Types.cinch" },
+  { name = "Vulkan.Result", path = "src/Vulkan/Result.cinch" },
+  { name = "Vulkan.StructureType", path = "src/Vulkan/StructureType.cinch" },
+  { name = "Vulkan.Flags", path = "src/Vulkan/Flags.cinch" },
+  { name = "Vulkan.Handles", path = "src/Vulkan/Handles.cinch" },
+  { name = "Vulkan.Structs", path = "src/Vulkan/Structs.cinch" },
+  { name = "Vulkan.Extends", path = "src/Vulkan/Extends.cinch" },
+  { name = "Vulkan.Raw", path = "src/Vulkan/Raw.cinch" },
+  { name = "Vulkan.Scoped", path = "src/Vulkan/Scoped.cinch" },
+  { name = "Vulkan", path = "src/Vulkan.cinch", facade = true },
+]
+
+order = [
+  "Vulkan.Types",
+  "Vulkan.Result",
+  "Vulkan.StructureType",
+  "Vulkan.Flags",
+  "Vulkan.Handles",
+  "Vulkan.Structs",
+  "Vulkan.Extends",
+  "Vulkan.Raw",
+  "Vulkan.Scoped",
+  "Vulkan",
+]
+
+[[select]]
+when = { os = "linux" }
+link = { libs = ["vulkan"] }
+
+[[select]]
+when = { os = "darwin" }
+link = { libs = ["vulkan"] }
+
+[[select]]
+when = { os = "windows" }
+link = { libs = ["vulkan-1"] }

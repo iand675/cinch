@@ -13,6 +13,7 @@ pub mod stage_targets;
 pub mod stdlib_closure;
 pub mod sys;
 pub mod tar;
+pub mod toml;
 pub mod base_artifact;
 pub mod roots_merge;
 pub mod runtime_build;

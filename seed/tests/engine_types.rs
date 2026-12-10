@@ -15,7 +15,7 @@ use cinch::driver::{Mode, Package};
 use std::process::Command;
 
 const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn project_with_engine_types(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
@@ -53,16 +53,16 @@ fn run_leak_checked(tag: &str, src: &str, expected: i32) {
 
 #[test]
 fn engine_types_registered_in_stdlib_package_manifest() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     let entry = pkg
         .modules
         .iter()
         .find(|m| m.name == "Engine.Types")
-        .expect("Engine.Types listed in seed/prelude/.cinchpkg modules");
+        .expect("Engine.Types listed in seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Engine/Types.cinch");
     assert!(
         pkg.order.iter().any(|name| name == "Engine.Types"),
-        "Engine.Types listed in seed/prelude/.cinchpkg order"
+        "Engine.Types listed in seed/prelude/package.toml order"
     );
 }
 

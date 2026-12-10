@@ -1,7 +1,7 @@
 //! Integration tests for Wave 1 `Engine.Mem.Slab`, `Engine.Mem.Arena`, and
 //! compile-time formal TLA+-style model M1 `SlabMachine` (`Engine.Mem.Slab.Spec`):
 //!
-//!   1. Stdlib package manifest registration (`seed/prelude/.cinchpkg`).
+//!   1. Stdlib package manifest registration (`seed/prelude/package.toml`).
 //!   2. Exhaustive compile-time model check of `Engine.Mem.Slab.Spec` under
 //!      `CINCH_MODEL_FAIL_ON_CAPPED=1` / `--model-fail-on-capped`, verifying
 //!      `SlabMachine` & `AbstractSlabMap` pass with `capped: false`, `0 violations`,
@@ -38,7 +38,7 @@ const EFFECT_PROPERTY: &str = include_str!("../prelude/effect/test/property.cinc
 const ENGINE_MEM_SLAB: &str = include_str!("../prelude/engine/mem/slab.cinch");
 const ENGINE_MEM_ARENA: &str = include_str!("../prelude/engine/mem/arena.cinch");
 const ENGINE_MEM_SLAB_SPEC: &str = include_str!("../prelude/engine/mem/slab/spec.cinch");
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn project_with_mem_slab(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
@@ -93,7 +93,7 @@ fn run_leak_checked(tag: &str, dir: &std::path::Path, expected: i32) {
 
 #[test]
 fn engine_mem_modules_registered_in_stdlib_package_manifest() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     for (name, path) in [
         ("Engine.Mem.Slab", "Engine/Mem/Slab.cinch"),
         ("Engine.Mem.Arena", "Engine/Mem/Arena.cinch"),
@@ -103,11 +103,11 @@ fn engine_mem_modules_registered_in_stdlib_package_manifest() {
             .modules
             .iter()
             .find(|m| m.name == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/.cinchpkg modules"));
+            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
         assert!(
             pkg.order.iter().any(|n| n == name),
-            "{name} missing from seed/prelude/.cinchpkg order"
+            "{name} missing from seed/prelude/package.toml order"
         );
     }
 }

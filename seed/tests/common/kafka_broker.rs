@@ -68,10 +68,12 @@ pub fn project(tag: &str, extra: &[(&str, &str)]) -> Result<PathBuf, String> {
 fn load_package(directory: &Path, visited: &mut HashSet<PathBuf>, sources: &mut BTreeMap<String, String>) -> Result<(), String> {
     let directory = directory.canonicalize().map_err(|error| format!("package {}: {error}", directory.display()))?;
     if !visited.insert(directory.clone()) { return Ok(()); }
-    let manifest_path = directory.join(".cinchpkg");
-    let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path)
-        .map_err(|error| format!("read {}: {error}", manifest_path.display()))?)
-        .map_err(|error| format!("parse {}: {error}", manifest_path.display()))?;
+    let manifest_path = directory.join("package.toml");
+    let manifest: serde_json::Value = cinch::manifest::parse_manifest_json(
+        &std::fs::read_to_string(&manifest_path)
+            .map_err(|error| format!("read {}: {error}", manifest_path.display()))?,
+    )
+    .map_err(|error| format!("parse {}: {error}", manifest_path.display()))?;
     if let Some(dependencies) = manifest["dependencies"].as_array() {
         for dependency in dependencies {
             if dependency["source"].as_str() != Some("path") {

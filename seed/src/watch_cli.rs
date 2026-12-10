@@ -31,7 +31,7 @@ options:
   --root <dir>             root directory to watch (default: entry file's directory)
   --settle-ms <N>          debounce settle window in ms (default: 30)
   --max-settle-ms <N>      maximum settle cap in ms (default: 500)
-  --suffix <ext>           watch files with suffix (repeatable; default: cinch,cinchpkg)
+  --suffix <ext>           watch files with suffix (repeatable; default: cinch,toml)
   --glob <pattern>         watch files matching glob (repeatable)
   --dir <rel-dir>          restrict watch query to subdirectory
   --ignore <dir-or-glob>   add extra ignore directory or glob (repeatable)
@@ -253,7 +253,7 @@ fn build_filter_expr(args: &WatchCliArgs, default_cinch_sources: bool) -> WatchE
     } else if args.globs.is_empty() && default_cinch_sources {
         terms.push(WatchExpr::AnyOf(vec![
             WatchExpr::Suffix("cinch".into()),
-            WatchExpr::Suffix("cinchpkg".into()),
+            WatchExpr::Suffix("toml".into()),
         ]));
     }
     if !args.globs.is_empty() {

@@ -68,7 +68,7 @@ pub enum PUnaryOp {
 }
 
 /// Native fast-path prelude functions available even when base modules are
-/// loaded from a precompiled `.cinchpkg` without source ASTs.
+/// loaded from a precompiled `package.toml` without source ASTs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NativeBuiltin {
     Not,

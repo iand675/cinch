@@ -1,0 +1,14 @@
+schema = 2
+name = "cinch/vulkan-examples"
+version = "0.1.0"
+
+modules = [
+  { name = "Main", path = "LavapipeProbe.cinch" },
+]
+
+order = ["Main"]
+
+[[dependencies]]
+name = "cinch/vulkan"
+source = "path"
+path = ".."

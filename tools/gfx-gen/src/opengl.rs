@@ -943,110 +943,60 @@ pub fn generate_opengl_package(gl_header: &Path, out_dir: &Path) -> Result<(), S
     write_file(&native_dir.join("egl_headless.c"), emit_egl_helper_c())?;
     write_file(&ex_dir.join("HeadlessClear.cinch"), emit_headless_example())?;
 
-    let manifest = r#"{
-  "schema": 2,
-  "name": "cinch/opengl",
-  "version": "4.6.0",
-  "modules": [
-    {
-      "name": "OpenGL.Types",
-      "path": "src/OpenGL/Types.cinch"
-    },
-    {
-      "name": "OpenGL.Enums",
-      "path": "src/OpenGL/Enums.cinch"
-    },
-    {
-      "name": "OpenGL.Handles",
-      "path": "src/OpenGL/Handles.cinch"
-    },
-    {
-      "name": "OpenGL.Raw",
-      "path": "src/OpenGL/Raw.cinch"
-    },
-    {
-      "name": "OpenGL.StateVar",
-      "path": "src/OpenGL/StateVar.cinch"
-    },
-    {
-      "name": "OpenGL.Draw",
-      "path": "src/OpenGL/Draw.cinch"
-    },
-    {
-      "name": "OpenGL",
-      "path": "src/OpenGL.cinch",
-      "facade": true
-    }
-  ],
-  "order": [
-    "OpenGL.Types",
-    "OpenGL.Enums",
-    "OpenGL.Handles",
-    "OpenGL.Raw",
-    "OpenGL.StateVar",
-    "OpenGL.Draw",
-    "OpenGL"
-  ],
-  "select": [
-    {
-      "when": {
-        "os": "linux"
-      },
-      "link": {
-        "libs": [
-          "GL",
-          "EGL"
-        ]
-      }
-    },
-    {
-      "when": {
-        "os": "darwin"
-      },
-      "link": {
-        "frameworks": [
-          "OpenGL"
-        ]
-      }
-    },
-    {
-      "when": {
-        "os": "windows"
-      },
-      "link": {
-        "libs": [
-          "opengl32"
-        ]
-      }
-    }
-  ]
-}
-"#;
-    write_file(&out_dir.join(".cinchpkg"), manifest)?;
+    let manifest = r#"schema = 2
+name = "cinch/opengl"
+version = "4.6.0"
 
-    let ex_manifest = r#"{
-  "schema": 2,
-  "name": "cinch/opengl-examples",
-  "version": "0.1.0",
-  "modules": [
-    {
-      "name": "Main",
-      "path": "HeadlessClear.cinch"
-    }
-  ],
-  "order": [
-    "Main"
-  ],
-  "dependencies": [
-    {
-      "name": "cinch/opengl",
-      "source": "path",
-      "path": ".."
-    }
-  ]
-}
+modules = [
+  { name = "OpenGL.Types", path = "src/OpenGL/Types.cinch" },
+  { name = "OpenGL.Enums", path = "src/OpenGL/Enums.cinch" },
+  { name = "OpenGL.Handles", path = "src/OpenGL/Handles.cinch" },
+  { name = "OpenGL.Raw", path = "src/OpenGL/Raw.cinch" },
+  { name = "OpenGL.StateVar", path = "src/OpenGL/StateVar.cinch" },
+  { name = "OpenGL.Draw", path = "src/OpenGL/Draw.cinch" },
+  { name = "OpenGL", path = "src/OpenGL.cinch", facade = true },
+]
+
+order = [
+  "OpenGL.Types",
+  "OpenGL.Enums",
+  "OpenGL.Handles",
+  "OpenGL.Raw",
+  "OpenGL.StateVar",
+  "OpenGL.Draw",
+  "OpenGL",
+]
+
+[[select]]
+when = { os = "linux" }
+link = { libs = ["GL", "EGL"] }
+
+[[select]]
+when = { os = "darwin" }
+link = { frameworks = ["OpenGL"] }
+
+[[select]]
+when = { os = "windows" }
+link = { libs = ["opengl32"] }
 "#;
-    write_file(&ex_dir.join(".cinchpkg"), ex_manifest)?;
+    write_file(&out_dir.join("package.toml"), manifest)?;
+
+    let ex_manifest = r#"schema = 2
+name = "cinch/opengl-examples"
+version = "0.1.0"
+
+modules = [
+  { name = "Main", path = "HeadlessClear.cinch" },
+]
+
+order = ["Main"]
+
+[[dependencies]]
+name = "cinch/opengl"
+source = "path"
+path = ".."
+"#;
+    write_file(&ex_dir.join("package.toml"), ex_manifest)?;
 
     let readme = format!(
         r#"# `cinch/opengl`

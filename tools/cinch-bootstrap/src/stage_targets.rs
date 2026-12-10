@@ -16,6 +16,7 @@ use crate::json::{self, Json};
 use crate::pack_interfaces::{self, PackedInterfaces, STRUCTURED_ABI_MAGIC};
 use crate::sha256;
 use crate::sys::{self, flock_file, LOCK_EX, LOCK_NB, LOCK_SH};
+use crate::toml;
 
 pub const PROFILE_FLAGS: &[&str] = &[
     "--clear-features",
@@ -399,6 +400,10 @@ fn checked_json(path: &Path) -> Result<Json, String> {
     json::parse_unique(&bytes).map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
+fn checked_toml(path: &Path) -> Result<Json, String> {
+    toml::read_file(path)
+}
+
 fn selected_provider_identity(objects: &Path, receipt_path: &Path) -> Result<Json, String> {
     let receipt = checked_json(receipt_path)?;
     if receipt.get_str("status") != Some("built") {
@@ -527,11 +532,11 @@ pub fn test_target_inputs(
     let entry = if current { bootstrap_objects::ARTIFACT_ENTRY } else { bootstrap_objects::ENTRY };
     let (package, producer_base) = if current {
         let base_dir = native.join("base");
-        (checked_json(&base_dir.join("cinch-base.cinchpkg"))?, base_dir)
+        (checked_toml(&base_dir.join("cinch-base.toml"))?, base_dir)
     } else {
         let snapshot = bootstrap_objects::source_snapshot(ctx, identity.get("producer").ok_or("missing producer lock")?)?;
         let prelude_dir = bootstrap::seed_source_root(&snapshot).join("prelude");
-        (checked_json(&prelude_dir.join("cinch-base.cinchpkg"))?, prelude_dir)
+        (checked_toml(&prelude_dir.join("cinch-base.toml"))?, prelude_dir)
     };
     let clang_name = env::var("CINCH_CLANG").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "clang".into());
     let clang = sys::which(&clang_name).ok_or("missing clang for the requested target")?;

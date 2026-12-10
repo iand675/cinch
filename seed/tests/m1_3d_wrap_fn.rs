@@ -9,7 +9,7 @@
 //!   with `E-META-MOCK-IN-PROD`;
 //! * `E-META-WRAP-FORBIDDEN`, `E-META-WRAP-VERIFIED`, `E-META-WRAP-TYPE`,
 //!   `E-META-CONFLICT` and `W-META-WRAP-INLINED`'s sibling world refusal;
-//! * a missing `.cinchpkg` `wrap-*` grant (`E-META-CAPABILITY`);
+//! * a missing `package.toml` `wrap-*` grant (`E-META-CAPABILITY`);
 //! * a `%1` duplication refusal, for both `Observe` and `Around`;
 //! * `#[no-instrument]` honoured and reported;
 //! * the Mach-O / ELF world-wrap link argument construction.
@@ -24,29 +24,40 @@ fn draft03_base_dir() -> &'static Path {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(p.join("data")).expect("create temp base dir");
         std::fs::write(
-            p.join("cinch-base.cinchpkg"),
-            r#"{
-  "schema": 1,
-  "name": "cinch-base",
-  "version": "0.1.0",
-  "modules": [
-    { "name": "data/string", "path": "data/string.cinch", "embedded": true },
-    { "name": "prelude", "path": "prelude.cinch", "facade": true, "embedded": true }
-  ]
-}"#,
+            p.join("cinch-base.toml"),
+            r#"schema = 1
+name = "cinch-base"
+version = "0.1.0"
+
+[[modules]]
+name = "data/string"
+path = "data/string.cinch"
+embedded = true
+
+[[modules]]
+name = "prelude"
+path = "prelude.cinch"
+facade = true
+embedded = true
+"#,
         )
         .unwrap();
         std::fs::write(
-            p.join(".cinchpkg"),
-            r#"{
-  "schema": 2,
-  "name": "cinch/stdlib",
-  "version": "0.1.0",
-  "modules": [
-    { "name": "data/string", "path": "data/string.cinch", "exposed": true },
-    { "name": "prelude", "path": "prelude.cinch", "exposed": true }
-  ]
-}"#,
+            p.join("package.toml"),
+            r#"schema = 2
+name = "cinch/stdlib"
+version = "0.1.0"
+
+[[modules]]
+name = "data/string"
+path = "data/string.cinch"
+exposed = true
+
+[[modules]]
+name = "prelude"
+path = "prelude.cinch"
+exposed = true
+"#,
         )
         .unwrap();
         std::fs::write(
@@ -103,33 +114,34 @@ fn scratch_dir(tag: &str) -> PathBuf {
 }
 
 fn no_prelude_manifest(name: &str, modules_json: &str) -> String {
-    format!(
-        r#"{{
-  "schema": 2,
-  "name": "{name}",
-  "version": "0.1.0",
-  "prelude": "none",
-  "modules": {modules_json}
-}}"#
-    )
+    let modules: serde_json::Value = serde_json::from_str(modules_json).expect("modules json");
+    let val = serde_json::json!({
+        "schema": 2,
+        "name": name,
+        "version": "0.1.0",
+        "prelude": "none",
+        "modules": modules,
+    });
+    cinch::manifest::manifest_to_toml(&val).expect("serialize manifest to toml")
 }
 
 fn manifest_with_plugins(name: &str, modules_json: &str, plugins_json: &str) -> String {
-    format!(
-        r#"{{
-  "schema": 2,
-  "name": "{name}",
-  "version": "0.1.0",
-  "prelude": "none",
-  "modules": {modules_json},
-  "meta_plugins": {plugins_json}
-}}"#
-    )
+    let modules: serde_json::Value = serde_json::from_str(modules_json).expect("modules json");
+    let plugins: serde_json::Value = serde_json::from_str(plugins_json).expect("plugins json");
+    let val = serde_json::json!({
+        "schema": 2,
+        "name": name,
+        "version": "0.1.0",
+        "prelude": "none",
+        "modules": modules,
+        "meta_plugins": plugins,
+    });
+    cinch::manifest::manifest_to_toml(&val).expect("serialize manifest to toml")
 }
 
 fn project(tag: &str, source: &str, manifest: String) -> PathBuf {
     let dir = scratch_dir(tag);
-    std::fs::write(dir.join(".cinchpkg"), manifest).unwrap();
+    std::fs::write(dir.join("package.toml"), manifest).unwrap();
     std::fs::write(dir.join("Main.cinch"), source).unwrap();
     dir
 }
@@ -610,13 +622,13 @@ fn grant_project(tag: &str, plugins_json: &str) -> PathBuf {
     let dir = scratch_dir(tag);
     std::fs::create_dir_all(dir.join("vendor/wp")).unwrap();
     std::fs::write(
-        dir.join("vendor/wp/.cinchpkg"),
+        dir.join("vendor/wp/package.toml"),
         no_prelude_manifest("acme/wp", r#"[{ "path": "Plugin.cinch", "name": "plugin", "exposed": true }]"#),
     )
     .unwrap();
     std::fs::write(dir.join("vendor/wp/Plugin.cinch"), PLUGIN_SOURCE).unwrap();
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         manifest_with_plugins(
             "acme/wrap-grant",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -801,7 +813,7 @@ fn a_world_scoped_row_is_refused_not_silently_dropped() {
     let dir = scratch_dir("world_scope");
     std::fs::create_dir_all(dir.join("vendor/world-wrap")).unwrap();
     std::fs::write(
-        dir.join("vendor/world-wrap/.cinchpkg"),
+        dir.join("vendor/world-wrap/package.toml"),
         no_prelude_manifest(
             "acme/world-wrap",
             r#"[{ "path": "Plugin.cinch", "name": "world-wrap", "exposed": true }]"#,
@@ -829,7 +841,7 @@ meta rule world-wrap = do
     )
     .unwrap();
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         manifest_with_plugins(
             "acme/world-scope",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,

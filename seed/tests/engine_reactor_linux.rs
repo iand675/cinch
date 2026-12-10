@@ -15,7 +15,7 @@ use cinch::driver::{target_profile, DriverOptions, Mode, Package};
 use std::path::Path;
 use std::process::Command;
 
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 const ENGINE_REACTOR_SPEC: &str = include_str!("../prelude/engine/reactor/spec.cinch");
 const ENGINE_REACTOR_LINUX: &str = include_str!("../prelude/engine/reactor/linux.cinch");
 const ENGINE_MEM_DMA: &str = include_str!("../prelude/engine/mem/dma-pool.cinch");
@@ -65,7 +65,7 @@ fn run_leak_checked(tag: &str, files: &[(&str, &str)], expected_code: i32) {
 
 #[test]
 fn engine_reactor_linux_and_spec_registered_in_stdlib_manifest() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     for (name, rel_path) in [
         ("Engine.Reactor.Linux", "Engine/Reactor/Linux.cinch"),
         ("Engine.Reactor.Spec", "Engine/Reactor/Spec.cinch"),
@@ -74,15 +74,15 @@ fn engine_reactor_linux_and_spec_registered_in_stdlib_manifest() {
             .modules
             .iter()
             .find(|m| m.name == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/.cinchpkg modules"));
+            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
         assert!(
             pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/.cinchpkg order"
+            "{name} missing from seed/prelude/package.toml order"
         );
     }
 
-    // Verify direct stdlib resolution through seed/prelude/.cinchpkg (without copying modules).
+    // Verify direct stdlib resolution through seed/prelude/package.toml (without copying modules).
     let dir = common::project(
         "reactor-linux-stdlib-resolve",
         &[(

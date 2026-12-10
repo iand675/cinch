@@ -7,6 +7,7 @@ import copy
 from pathlib import Path
 import shutil
 import tempfile
+import tomllib
 
 import bootstrap
 from build_base_artifact_from_snapshot import verify_snapshot
@@ -98,22 +99,22 @@ def main() -> None:
         local = directory / 'lane'
         prelude = local / 'seed/prelude'
         prelude.mkdir(parents=True)
-        package_path = retained_root / 'seed/prelude/cinch-base.cinchpkg'
+        package_path = retained_root / 'seed/prelude/cinch-base.toml'
         shutil.copy2(package_path, prelude / package_path.name)
-        for module in bootstrap.read_json(package_path)['modules']:
+        for module in tomllib.loads(package_path.read_text(encoding='utf-8'))['modules']:
             destination = prelude / module['path']
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(retained_root / 'seed/prelude' / module['path'], destination)
         bootstrap.ROOT = local
         try:
-            for name in ('cinch-base.cinchpkg', 'Data/String.cinch'):
+            for name in ('cinch-base.toml', 'Data/String.cinch'):
                 path = prelude / name
                 before = path.read_bytes()
                 path.write_bytes(before + b'\n')
                 try:
                     verify_snapshot(args.snapshot, args.provenance, args.repository, args.checkpoint)
                 except bootstrap.BootstrapError as error:
-                    expected = 'base package differs' if name.endswith('.cinchpkg') else 'embedded module differs'
+                    expected = 'base package differs' if name.endswith('.toml') else 'embedded module differs'
                     if expected not in str(error):
                         raise bootstrap.BootstrapError(f'{name}: unexpected source refusal: {error}') from error
                     report['observations'].append({'name': name + '-mismatch', 'accepted': False, 'diagnostic': str(error)})

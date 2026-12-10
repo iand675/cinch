@@ -51,9 +51,9 @@ fn linux() -> TargetFacts {
     }
 }
 
-fn spec(json: &str) -> LinkSpec {
+fn spec(link_toml: &str) -> LinkSpec {
     let text = format!(
-        r#"{{ "name": "acme/x", "version": "0.1.0", "modules": [], "order": [], "link": {json} }}"#
+        "name = \"acme/x\"\nversion = \"0.1.0\"\nmodules = []\norder = []\nlink = {link_toml}\n"
     );
     // An empty modules list is legal for this test's purposes: the parser
     // only requires the field.
@@ -63,8 +63,7 @@ fn spec(json: &str) -> LinkSpec {
 #[test]
 fn semantic_fields_become_linker_words_in_a_stable_order() {
     let link = spec(
-        r#"{ "libdirs": ["/opt/lib"], "rpaths": ["@loader_path/lib"], "libs": ["m", "z"],
-             "frameworks": ["Security"], "whole_archive": ["wa"] }"#,
+        r#"{ libdirs = ["/opt/lib"], rpaths = ["@loader_path/lib"], libs = ["m", "z"], frameworks = ["Security"], whole_archive = ["wa"] }"#,
     );
     let plan = LinkPlan::build(
         &[resolved("acme/x", link)],
@@ -95,7 +94,7 @@ fn semantic_fields_become_linker_words_in_a_stable_order() {
 
 #[test]
 fn the_gnu_soname_is_emitted_on_linux_only() {
-    let link = spec(r#"{ "soname": "libacme.so.1" }"#);
+    let link = spec(r#"{ soname = "libacme.so.1" }"#);
     let plan = LinkPlan::build(
         &[resolved("acme/x", link.clone())],
         &[],
@@ -122,7 +121,7 @@ fn the_gnu_soname_is_emitted_on_linux_only() {
 
 #[test]
 fn a_framework_is_refused_outside_darwin() {
-    let link = spec(r#"{ "frameworks": ["Security"] }"#);
+    let link = spec(r#"{ frameworks = ["Security"] }"#);
     let err = LinkPlan::build(
         &[resolved("acme/x", link)],
         &[],
@@ -136,7 +135,7 @@ fn a_framework_is_refused_outside_darwin() {
 
 #[test]
 fn raw_words_are_refused_without_consent_and_allowed_with_it() {
-    let link = spec(r#"{ "raw": { "ldflags": ["-Wl,--as-needed"] } }"#);
+    let link = spec(r#"{ raw = { ldflags = ["-Wl,--as-needed"] } }"#);
     let packages = [resolved("acme/raw", link)];
     let err = LinkPlan::build(&packages, &[], &LinkSpec::default(), &BTreeMap::new(), &darwin())
         .expect_err("raw words need consent");
@@ -165,7 +164,7 @@ fn the_product_changing_words_stay_refused_even_with_consent() {
         "@response.rsp",
         "-Wl,-e,start",
     ] {
-        let link = spec(&format!(r#"{{ "raw": {{ "ldflags": ["{word}"] }} }}"#));
+        let link = spec(&format!(r#"{{ raw = {{ ldflags = ["{word}"] }} }}"#));
         let err = LinkPlan::build(
             &[resolved("acme/raw", link)],
             &["acme/raw".to_string()],
@@ -183,7 +182,7 @@ fn the_product_changing_words_stay_refused_even_with_consent() {
 
 #[test]
 fn a_local_override_goes_last_and_is_recorded() {
-    let link = spec(r#"{ "libs": ["m"] }"#);
+    let link = spec(r#"{ libs = ["m"] }"#);
     let mut local = LinkSpec::default();
     local.libdirs = vec!["/opt/local/lib".to_string()];
     local.raw_ldflags = vec!["-Wl,-dead_strip".to_string()];
@@ -209,7 +208,7 @@ fn a_local_override_goes_last_and_is_recorded() {
 
 #[test]
 fn a_pkgconfig_package_needs_its_lock_record() {
-    let link = spec(r#"{ "pkgconfig": [ { "name": "gio", "min": "2.70" } ] }"#);
+    let link = spec(r#"{ pkgconfig = [ { name = "gio", min = "2.70" } ] }"#);
     let err = LinkPlan::build(
         &[resolved("acme/gio", link.clone())],
         &[],
@@ -240,7 +239,7 @@ fn a_pkgconfig_package_needs_its_lock_record() {
 #[test]
 fn the_plan_describes_every_contribution_with_its_origin() {
     let plan = LinkPlan::build(
-        &[resolved("acme/x", spec(r#"{ "libs": ["m"] }"#))],
+        &[resolved("acme/x", spec(r#"{ libs = ["m"] }"#))],
         &[],
         &LinkSpec::default(),
         &BTreeMap::new(),

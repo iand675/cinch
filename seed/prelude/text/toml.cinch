@@ -1,69 +1,7 @@
--- Text.Toml: TOML 1.0 text to `Json` values and back, as a subset.
+-- Text.Toml: TOML 1.0 / 1.1 decoder, encoder, and `Json` bridge.
 --
--- Module scheme (design/base-library.md): `Text.*` is conversion to and
--- from String/Bytes. This is the TOML half of the serialization family
--- curated in design/stdlib-parity-ruby.md (the P37 serialization-breadth
--- phase, alongside the P31 JSON family). It maps TOML onto the SAME
--- value family JSON uses (`Data.Json`'s `Json`, decision D148) so the
--- family stays one vocabulary: TOML strings are `JStr`, integers
--- `JNum`, floats `JFloat`, booleans `JBool`, arrays the `JArr` spine,
--- and every table (standard, dotted, inline, and each array-of-tables
--- element) the `JObj` spine. A document is one `JObj`.
---
--- THE LAW SHAPE (parse and print are inverse on emission-order
--- documents): `toml-parse (toml-print v) == Ok v` for a document already
--- written in emission order (below). Printing is a total function of the
--- value alone (every branch is deterministic; the only failure is a
--- value TOML or the `Json` shape cannot carry, named below), so two
--- prints of one value are byte identical.
---
--- EMISSION ORDER (the determinism, stated): within one table the
--- entries of the value's `JObj` spine are emitted in three groups, each
--- preserving the spine order it came from:
---   1. scalar and plain-array values, as `key = value` lines;
---   2. sub-tables, as a `[dotted.key]` header then that table's own
---      entries, recursively;
---   3. arrays whose elements are all tables, as one `[[dotted.key]]`
---      header block per element.
--- Header paths are absolute from the document root. Parsing a printed
--- document rebuilds exactly this spine order (values first, then
--- sub-tables, then arrays of tables), which is why the round-trip law
--- above is stated for emission-order documents; a document whose keys
--- sit in another order prints and re-parses to the same value with its
--- keys reordered into emission order.
---
--- IN SCOPE (the forms this subset parses and prints): bare, quoted and
--- dotted keys; standard tables (`[a.b]`) and arrays of tables
--- (`[[a]]`); basic and literal strings with their escapes and both
--- multi-line forms; decimal integers with underscores and a sign, plus
--- the hexadecimal (`0x`), octal (`0o`) and binary (`0b`) forms;
--- floating-point values with a fraction or exponent and `inf`/`nan`;
--- booleans; arrays (nested, with trailing commas, newlines and
--- comments); inline tables; and `#` comments.
---
--- Named refusals (unproductions this subset deliberately does not
--- implement; each is a named boundary, never a silent gap):
---   offset and local date-times and local times (the four date-time
---     lexical forms of TOML 1.0): refused with `TomlDateTime`. Carrying
---     them would need the civil-time slice's `Date`/`Time` types (the
---     `Json` shape has no date cell) plus TOML's own lexical validation
---     (month lengths, leap years, offset ranges) and a decision about
---     which cell of the value family holds them;
---   `JNull`: TOML 1.0 has no null, so printing refuses it
---     (`TomlNotRepresentable`); parsing never produces it;
---   a non-table document root: printing refuses every root that is not a
---     `JObj`/`JObjEnd` (`TomlNotRepresentable`), since a TOML document
---     is a table;
---   newlines inside an inline table: TOML 1.0 keeps inline tables on one
---     line (the 1.1 relaxation is not adopted), so the parser refuses a
---     newline before `}` as a syntax error;
---   mixed or heterogeneous arrays are accepted (TOML 1.0 permits them)
---     but are printed inline, never as arrays of tables, because only an
---     all-table array has a `[[...]]` spelling.
---
--- Decision records: this module is the TOML analogue of D148's JSON
--- family over the same `Json` shape, and it follows D88's runtime
--- `String` and D106's kebab-case surface.
+-- Ported from `wireform-toml` (`TOML.Value`, `TOML.Decode`, `TOML.Encode`)
+-- with backward-compatible `toml-parse` / `toml-print` over `Data.Json`.
 
 import data/json
 import data/string
@@ -76,26 +14,33 @@ import data/option
 import data/result
 import data/bool
 import data/machine
-import text/scan (string-join as scan-string-join)
 import text/show
 
 import algebra/semigroup
 
 
+export TomlValue, TString, TInteger, TFloat, TBool, TDateTime, TDate, TTime, TArray, TTable
 export TomlError, TomlSyntax, TomlDuplicateKey, TomlDateTime, TomlNotRepresentable
+export toml-decode, toml-decode-bytes, toml-encode, toml-encode-bytes
+export toml-to-json, toml-to-json-lossy, toml-from-json
 export toml-parse, toml-print
 
 
 -- ---------------------------------------------------------------------------
--- The named errors.
+-- Value and error types.
 -- ---------------------------------------------------------------------------
 
--- A lexical or grammatical failure: the source line it stands at plus
--- a human message.
--- A key (or a table header) that names something already defined.
--- An out-of-scope date-time or time value (the line it started on).
--- A value TOML cannot spell: `JNull`, or a non-table document root,
--- with the reason.
+data TomlValue
+  | TString: String -> TomlValue
+  | TInteger: Int -> TomlValue
+  | TFloat: F64 -> TomlValue
+  | TBool: Bool -> TomlValue
+  | TDateTime: String -> TomlValue
+  | TDate: String -> TomlValue
+  | TTime: String -> TomlValue
+  | TArray: List TomlValue -> TomlValue
+  | TTable: List (String, TomlValue) -> TomlValue
+
 data TomlError
   | TomlSyntax: Nat -> String -> TomlError
   | TomlDuplicateKey: String -> TomlError
@@ -104,7 +49,7 @@ data TomlError
 
 
 -- ---------------------------------------------------------------------------
--- Integer helpers over the fixed-width results of `nat-cmp`.
+-- Small arithmetic, string, and Result helpers.
 -- ---------------------------------------------------------------------------
 
 nat-eq: Nat -> Nat -> Bool
@@ -119,24 +64,28 @@ nat-le a b = le-i64 (nat-cmp a b) 0
 nat-ge: Nat -> Nat -> Bool
 nat-ge a b = ge-i64 (nat-cmp a b) 0
 
+str-eq: String -> String -> Bool
+str-eq a b = eq-i64 (string-compare a b) 0
+
 and-then: forall e a b. Result e a -> (a -> Result e b) -> Result e b
 and-then r k = case r of
   Err e -> Err e
   Ok x -> k x
 
+join-strings: String -> List String -> String
+join-strings sep xs = case xs of
+  Nil -> empty-string
+  Cons h t -> join-strings-go sep h t
 
--- ---------------------------------------------------------------------------
--- List plumbing. The shared helpers of Data.List carry the generic
--- shapes: `is-empty` for the emptiness test, `reverse` for reversal,
--- `<>` for append and `replicate` for the repeated prepend. Only the
--- `Json` spine construction is this module's own.
--- ---------------------------------------------------------------------------
+join-strings-go: String -> String -> List String -> String
+join-strings-go sep acc xs = case xs of
+  Nil -> acc
+  Cons h t -> join-strings-go sep (string-concat acc (string-concat sep h)) t
 
--- A `Json` array from a list of values (the `JArr` spine).
-build-arr: List Json -> Json
-build-arr xs = case xs of
-  Nil -> JArrEnd
-  Cons y ys -> JArr y (build-arr ys)
+bytes-to-string: Bytes -> String
+bytes-to-string b = case string-from-bytes b of
+  Some s -> s
+  None -> empty-string
 
 
 -- ---------------------------------------------------------------------------
@@ -146,6 +95,12 @@ build-arr xs = case xs of
 is-digit-b: Nat -> Bool
 is-digit-b c = nat-ge c 48 && nat-lt c 58
 
+is-oct-b: Nat -> Bool
+is-oct-b c = nat-ge c 48 && nat-lt c 56
+
+is-bin-b: Nat -> Bool
+is-bin-b c = nat-eq c 48 || nat-eq c 49
+
 is-hex-b: Nat -> Bool
 is-hex-b c =
   is-digit-b c
@@ -153,14 +108,7 @@ is-hex-b c =
     || (nat-ge c 97 && nat-lt c 103)
 
 hex-val: Nat -> Nat
-hex-val c =
-  -- `c - 48`, `c - 55`, `c - 87` for a digit, an upper and a lower
-  -- letter, written as the low nibble plus nine for a letter: the same
-  -- number on every byte `is-hex-b` admits.
-  c % 16 + 9 * (c / 64)
-
-is-hex-alpha: Nat -> Bool
-is-hex-alpha c = (nat-ge c 65 && nat-lt c 71) || (nat-ge c 97 && nat-lt c 103)
+hex-val c = c % 16 + 9 * (c / 64)
 
 is-bare-key-char: Nat -> Bool
 is-bare-key-char c =
@@ -173,1133 +121,1449 @@ is-bare-key-char c =
 is-space-tab: Nat -> Bool
 is-space-tab c = nat-eq c 32 || nat-eq c 9
 
+is-control-forbidden: Nat -> Bool
+is-control-forbidden c = (nat-lt c 32 && not (nat-eq c 9)) || nat-eq c 127
+
+is-scalar-char: Nat -> Bool
+is-scalar-char c =
+  not
+    (nat-eq c 32
+      || nat-eq c 9
+      || nat-eq c 10
+      || nat-eq c 13
+      || nat-eq c 35
+      || nat-eq c 44
+      || nat-eq c 93
+      || nat-eq c 125)
+
 
 -- ---------------------------------------------------------------------------
--- Parser state and the small parser monad (the character stream).
+-- Parser cursor state.
 -- ---------------------------------------------------------------------------
 
--- The cursor: the source bytes, the byte offset, and the 1-based line
--- (advanced at LF, for error reporting).
 data St
   | St: Bytes -> Nat -> Nat -> St
 
 st-src: St -> Bytes
 st-src s = case s of
-  St b off ln -> b
+  St b _ _ -> b
 
 st-off: St -> Nat
 st-off s = case s of
-  St b off ln -> off
+  St _ off _ -> off
 
 st-line: St -> Nat
 st-line s = case s of
-  St b off ln -> ln
+  St _ _ ln -> ln
+byte-at: Bytes -> Nat -> Nat
+byte-at b i = if i < bytes-len b then bytes-get b i else 0
+nat-sub-sat: Nat -> Nat -> Nat
+nat-sub-sat a b = if b <= a then a - b else 0
+nat-to-byte: Nat -> InRange 0 255 Nat
+nat-to-byte n = if n <= 255 then n else 0
 
--- One byte at the cursor, or `None` at end of input.
+nats-to-bytes-list: List Nat -> List (InRange 0 255 Nat)
+nats-to-bytes-list xs = case xs of
+  Nil -> Nil
+  Cons h t -> Cons (nat-to-byte h) (nats-to-bytes-list t)
+
+nats-to-bytes: List Nat -> Bytes
+nats-to-bytes xs = bytes-from-list (nats-to-bytes-list xs)
+
+
+
+
 peek-b: St -> Option Nat
-peek-b s =
-  if st-off s >= bytes-len (st-src s) then None
-  else Some (bytes-get (st-src s) (st-off s))
+peek-b s = case s of
+  St b off _ ->
+    if off < bytes-len b then Some (bytes-get b off)
+    else None
 
--- One byte at `k` bytes ahead (lookahead without consuming).
-byte-at: St -> Nat -> Option Nat
-byte-at s k =
-  if st-off s + k >= bytes-len (st-src s) then None
-  else Some (bytes-get (st-src s) (st-off s + k))
-
-is-byte: St -> Nat -> Nat -> Bool
-is-byte s k v = case byte-at s k of
-  Some c -> nat-eq c v
-  None -> False
+peek-n: St -> Nat -> Option Nat
+peek-n s k = case s of
+  St b off _ ->
+    let i = off + k in
+    if i < bytes-len b then Some (bytes-get b i)
+    else None
 
 advance1: St -> St
 advance1 s = case s of
   St b off ln ->
-    if off >= bytes-len b then s
-    else
+    if off < bytes-len b then
       if nat-eq (bytes-get b off) 10 then St b (off + 1) (ln + 1)
       else St b (off + 1) ln
+    else s
+advance-n: Nat -> St -> St
+advance-n n s =
+  if 1 <= n then advance-n (n - 1) (advance1 s)
+  else s
 
-advance-n: St -> Nat -> St
-advance-n s k = if k == 0 then s else advance-n (advance1 s) (k - 1)
+syntax-err: forall a. St -> String -> Result TomlError a
+syntax-err s msg = Err (TomlSyntax (st-line s) msg)
 
--- UTF-8 decoding at the cursor (the reference decoder in
--- `Data.String`).
-utf8-decode: St -> Option (Char, Nat)
-utf8-decode s = utf8-at (st-src s) (st-off s)
+expect-b: Nat -> String -> St -> Result TomlError St
+expect-b want msg s = case peek-b s of
+  Some c -> if nat-eq c want then Ok (advance1 s) else syntax-err s msg
+  None -> syntax-err s msg
 
--- A parser: a function from cursor to a value or a named error.
--- Recursive parsers wrap in `MkP` so their references sit under a
--- lambda (the D302 top-level value discipline).
-data P a
-  | MkP: (St -> Result TomlError (a, St)) -> P a
+slice-bytes: St -> Nat -> Nat -> List Nat
+slice-bytes s start end = slice-bytes-go (st-src s) start end Nil
 
-p-run: forall a. P a -> St -> Result TomlError (a, St)
-p-run p s = case p of
-  MkP f -> f s
+#[diverges]
+slice-bytes-go: Bytes -> Nat -> Nat -> List Nat -> List Nat
+slice-bytes-go b i end acc =
+  if nat-ge i end then reverse acc
+  else slice-bytes-go b (i + 1) end (Cons (byte-at b i) acc)
 
-p-pure: forall a. a -> P a
-p-pure x = MkP (\s -> Ok (x, s))
-
-p-bind: forall a b. P a -> (a -> P b) -> P b
-p-bind p k = MkP (\s -> case p-run p s of
-  Err e -> Err e
-  Ok (x, s1) -> p-run (k x) s1)
-
-p-map: forall a b. (a -> b) -> P a -> P b
-p-map f p = p-bind p (\x -> p-pure (f x))
-
-p-err: forall a. String -> P a
-p-err msg = MkP (\s -> Err (TomlSyntax (st-line s) msg))
-
-p-peek: P (Option Nat)
-p-peek = MkP (\s -> Ok (peek-b s, s))
-
-p-consume: P Unit
-p-consume = MkP (\s -> case peek-b s of
-  Some c -> Ok ((), advance1 s)
-  None -> Err (TomlSyntax (st-line s) "unexpected end of input"))
-
-p-skip-spaces: P Unit
-p-skip-spaces = MkP (\s -> Ok ((), skip-spaces s))
-
--- Consume an exact byte string (`true`, `inf`, ...) with a boundary
--- check so `infinity` is not read as `inf` plus `inity`.
-p-word: String -> P Unit
-p-word txt = p-bind (p-word-at (string-to-bytes txt) 0) (\_ ->
-  MkP (\s -> case peek-b s of
-    Some c -> if is-bare-key-char c then Err (TomlSyntax (st-line s) "unexpected characters after a keyword")
-      else Ok ((), s)
-    None -> Ok ((), s)))
-
-p-word-at: Bytes -> Nat -> P Unit
-p-word-at b i =
-  if nat-ge i (bytes-len b) then p-pure ()
-  else p-bind p-consume (\_ -> p-word-at b (i + 1))
+slice-string: St -> Nat -> Nat -> String
+slice-string s start end = bytes-to-string (nats-to-bytes (slice-bytes s start end))
 
 
 -- ---------------------------------------------------------------------------
--- Whitespace, comments, and line structure.
+-- Document IR (collected before BuildState assembly).
 -- ---------------------------------------------------------------------------
 
-skip-spaces: St -> St
-skip-spaces s = case peek-b s of
-  Some c -> if is-space-tab c then skip-spaces (advance1 s) else s
+data TopAction
+  | APair: List String -> TomlValue -> TopAction
+  | ATable: List String -> TopAction
+  | AArrayOf: List String -> TopAction
+
+
+-- ---------------------------------------------------------------------------
+-- Top-level public entry points.
+-- ---------------------------------------------------------------------------
+
+toml-decode: String -> Result TomlError TomlValue
+toml-decode src =
+  let s0 = St (string-to-bytes src) 0 1 in
+  and-then (parse-document s0 Nil) (\acts -> assemble-document acts)
+
+toml-decode-bytes: Bytes -> Result TomlError TomlValue
+toml-decode-bytes bs = case string-from-bytes bs of
+  None -> Err (TomlSyntax 1 "invalid UTF-8")
+  Some s -> toml-decode s
+
+toml-encode: TomlValue -> String
+toml-encode v = case v of
+  TTable kvs -> join-strings "\n" (emit-entries-of Nil kvs)
+  other -> encode-inline-value other
+
+toml-encode-bytes: TomlValue -> Bytes
+toml-encode-bytes v = string-to-bytes (toml-encode v)
+
+toml-parse: String -> Result TomlError Json
+toml-parse src = and-then (toml-decode src) toml-to-json
+
+toml-print: Json -> Result TomlError String
+toml-print v = case v of
+  JObj _ _ _ -> and-then (toml-from-json v) (\tv -> Ok (toml-encode tv))
+  JObjEnd -> Ok empty-string
+  _ -> Err (TomlNotRepresentable "a TOML document must be a table at the root")
+
+
+-- ---------------------------------------------------------------------------
+-- Json bridge.
+-- ---------------------------------------------------------------------------
+
+toml-to-json: TomlValue -> Result TomlError Json
+toml-to-json v = case v of
+  TString s -> Ok (JStr s)
+  TInteger n -> Ok (JNum n)
+  TFloat f -> Ok (JFloat f)
+  TBool b -> Ok (JBool b)
+  TDateTime _ -> Err (TomlDateTime 0)
+  TDate _ -> Err (TomlDateTime 0)
+  TTime _ -> Err (TomlDateTime 0)
+  TArray xs -> and-then (toml-list-to-json xs) (\js -> Ok (build-jarr js))
+  TTable kvs -> and-then (toml-kvs-to-json kvs) (\ps -> Ok (build-jobj ps))
+
+toml-list-to-json: List TomlValue -> Result TomlError (List Json)
+toml-list-to-json xs = case xs of
+  Nil -> Ok Nil
+  Cons h t ->
+    and-then (toml-to-json h) (\jh ->
+      and-then (toml-list-to-json t) (\jt -> Ok (Cons jh jt)))
+
+toml-kvs-to-json: List (String, TomlValue) -> Result TomlError (List (String, Json))
+toml-kvs-to-json kvs = case kvs of
+  Nil -> Ok Nil
+  Cons p rest -> case p of
+    (k, v) ->
+      and-then (toml-to-json v) (\jv ->
+        and-then (toml-kvs-to-json rest) (\jt -> Ok (Cons (k, jv) jt)))
+
+toml-to-json-lossy: TomlValue -> Json
+toml-to-json-lossy v = case v of
+  TString s -> JStr s
+  TInteger n -> JNum n
+  TFloat f -> JFloat f
+  TBool b -> JBool b
+  TDateTime s -> JStr s
+  TDate s -> JStr s
+  TTime s -> JStr s
+  TArray xs -> build-jarr (toml-list-to-json-lossy xs)
+  TTable kvs -> build-jobj (toml-kvs-to-json-lossy kvs)
+
+toml-list-to-json-lossy: List TomlValue -> List Json
+toml-list-to-json-lossy xs = case xs of
+  Nil -> Nil
+  Cons h t -> Cons (toml-to-json-lossy h) (toml-list-to-json-lossy t)
+
+toml-kvs-to-json-lossy: List (String, TomlValue) -> List (String, Json)
+toml-kvs-to-json-lossy kvs = case kvs of
+  Nil -> Nil
+  Cons p rest -> case p of
+    (k, v) -> Cons (k, toml-to-json-lossy v) (toml-kvs-to-json-lossy rest)
+
+toml-from-json: Json -> Result TomlError TomlValue
+toml-from-json v = case v of
+  JNull -> Err (TomlNotRepresentable "null has no TOML spelling")
+  JBool b -> Ok (TBool b)
+  JNum n -> Ok (TInteger n)
+  JFloat f -> Ok (TFloat f)
+  JStr s -> Ok (TString s)
+  JArr h t -> and-then (jarr-to-toml h t) (\xs -> Ok (TArray xs))
+  JArrEnd -> Ok (TArray Nil)
+  JObj k x rest -> and-then (jobj-to-toml k x rest) (\kvs -> Ok (TTable kvs))
+  JObjEnd -> Ok (TTable Nil)
+
+jarr-to-toml: Json -> Json -> Result TomlError (List TomlValue)
+jarr-to-toml h t =
+  and-then (toml-from-json h) (\th ->
+    case t of
+      JArrEnd -> Ok (Cons th Nil)
+      JArr h2 t2 -> and-then (jarr-to-toml h2 t2) (\ts -> Ok (Cons th ts))
+      other -> and-then (toml-from-json other) (\to -> Ok (Cons th (Cons to Nil))))
+
+jobj-to-toml: String -> Json -> Json -> Result TomlError (List (String, TomlValue))
+jobj-to-toml k x rest =
+  and-then (toml-from-json x) (\tx ->
+    case rest of
+      JObjEnd -> Ok (Cons (k, tx) Nil)
+      JObj k2 x2 rest2 -> and-then (jobj-to-toml k2 x2 rest2) (\ks -> Ok (Cons (k, tx) ks))
+      _ -> Err (TomlNotRepresentable "malformed JSON object spine"))
+
+build-jarr: List Json -> Json
+build-jarr xs = case xs of
+  Nil -> JArrEnd
+  Cons y ys -> JArr y (build-jarr ys)
+
+build-jobj: List (String, Json) -> Json
+build-jobj kvs = case kvs of
+  Nil -> JObjEnd
+  Cons p ps -> case p of
+    (k, v) -> JObj k v (build-jobj ps)
+
+
+-- ---------------------------------------------------------------------------
+-- Whitespace, comments, and line endings.
+-- ---------------------------------------------------------------------------
+
+#[diverges]
+skip-inline-ws: St -> St
+skip-inline-ws s = case peek-b s of
+  Some c -> if is-space-tab c then skip-inline-ws (advance1 s) else s
   None -> s
 
--- A `#` comment runs to (but not through) the newline.
-skip-comment: St -> St
-skip-comment s = case peek-b s of
-  Some c -> if nat-eq c 10 then s else skip-comment (advance1 s)
-  None -> s
+#[diverges]
+skip-comment: St -> Result TomlError St
+skip-comment s =
+  and-then (expect-b 35 "expected '#'" s) skip-comment-body
 
--- Trailing spaces and a trailing comment on one line.
-skip-line-trailing: St -> St
-skip-line-trailing s =
-  let s1 = skip-spaces s in
-  case peek-b s1 of
-    Some c -> if nat-eq c 35 then skip-comment s1 else s1
-    None -> s1
-
--- Whitespace, newlines and comments inside an array.
-skip-array-ws: St -> St
-skip-array-ws s =
-  let s1 = skip-spaces s in
-  case peek-b s1 of
-    Some c -> if nat-eq c 10 then skip-array-ws (advance1 s1)
-      else if nat-eq c 13 then skip-array-ws (advance1 s1)
-      else if nat-eq c 35 then skip-array-ws (skip-comment s1)
-      else s1
-    None -> s1
-
--- Whitespace (including newlines) after a line-ending backslash.
-skip-ml-ws: St -> St
-skip-ml-ws s = case peek-b s of
-  Some c -> if is-space-tab c || nat-eq c 10 || nat-eq c 13 then skip-ml-ws (advance1 s) else s
-  None -> s
-
-
--- ---------------------------------------------------------------------------
--- Keys: bare, basic-string, literal-string, dotted.
--- ---------------------------------------------------------------------------
-
-scan-bare-key: St -> St -> List (InRange 0 255 Nat) -> Result TomlError (String, St)
-scan-bare-key start s acc = case peek-b s of
-  -- `c` is a byte the cursor read, so the `nat-rem` leaves it unchanged.
-  Some c -> if is-bare-key-char c then scan-bare-key start (advance1 s) (Cons (nat-rem c 256) acc)
-    else finish-bare-key start s acc
-  None -> finish-bare-key start s acc
-
-finish-bare-key: St -> St -> List (InRange 0 255 Nat) -> Result TomlError (String, St)
-finish-bare-key start s acc =
-  if is-empty acc then Err (TomlSyntax (st-line start) "expected a key")
-  else Ok (bytes-to-string (bytes-from-list (reverse acc)), s)
-
-bytes-to-string: Bytes -> String
-bytes-to-string b = case string-from-bytes b of
-  Some s -> s
-  None -> empty-string
-
-p-simple-key: P String
-p-simple-key = p-bind p-peek (\m -> case m of
+#[diverges]
+skip-comment-body: St -> Result TomlError St
+skip-comment-body s = case peek-b s of
+  None -> Ok s
   Some c ->
-    if nat-eq c 34 then p-basic-string
-    else if nat-eq c 39 then p-literal-string
-    else if is-bare-key-char c then p-bare-key
-    else p-err "expected a key"
-  None -> p-err "expected a key")
+    if nat-eq c 10 then Ok s
+    else if nat-eq c 13 then
+      case peek-n s 1 of
+        Some 10 -> Ok s
+        _ -> syntax-err s "bare carriage return in comment"
+    else if is-control-forbidden c then
+      syntax-err s "control character not allowed in comment"
+    else skip-comment-body (advance1 s)
 
-p-bare-key: P String
-p-bare-key = MkP (\s -> scan-bare-key s s Nil)
+#[diverges]
+skip-ws-and-newlines: St -> Result TomlError St
+skip-ws-and-newlines s = case peek-b s of
+  Some c ->
+    if is-space-tab c || nat-eq c 10 then skip-ws-and-newlines (advance1 s)
+    else if nat-eq c 13 then
+      case peek-n s 1 of
+        Some 10 -> skip-ws-and-newlines (advance-n 2 s)
+        _ -> syntax-err s "bare carriage return outside CRLF"
+    else if nat-eq c 35 then
+      and-then (skip-comment s) skip-ws-and-newlines
+    else Ok s
+  None -> Ok s
 
-p-dotted-key: P (List String)
-p-dotted-key = p-bind p-simple-key (\k -> p-key-rest (Cons k Nil))
+#[diverges]
+skip-line-end: St -> Result TomlError St
+skip-line-end s0 =
+  let s = skip-inline-ws s0 in
+  case peek-b s of
+    None -> Ok s
+    Some c ->
+      if nat-eq c 35 then and-then (skip-comment s) skip-line-end
+      else if nat-eq c 10 then Ok (advance1 s)
+      else if nat-eq c 13 then
+        case peek-n s 1 of
+          Some 10 -> Ok (advance-n 2 s)
+          _ -> syntax-err s "bare carriage return at end of line"
+      else syntax-err s "unexpected character at end of line"
 
-p-key-rest: List String -> P (List String)
-p-key-rest acc = p-bind p-skip-spaces (\_ -> p-bind p-peek (\m -> case m of
-  Some c -> if nat-eq c 46 then p-bind p-consume (\_ ->
-      p-bind p-skip-spaces (\_ -> p-bind p-simple-key (\k -> p-key-rest (Cons k acc))))
-    else p-pure (reverse acc)
-  None -> p-pure (reverse acc)))
+#[diverges]
+skip-flow-ws: St -> Result TomlError St
+skip-flow-ws s = case peek-b s of
+  Some c ->
+    if is-space-tab c || nat-eq c 10 then skip-flow-ws (advance1 s)
+    else if nat-eq c 13 then
+      case peek-n s 1 of
+        Some 10 -> skip-flow-ws (advance-n 2 s)
+        _ -> syntax-err s "bare carriage return outside CRLF"
+    else if nat-eq c 35 then
+      and-then (skip-comment s) skip-flow-ws
+    else Ok s
+  None -> Ok s
 
 
 -- ---------------------------------------------------------------------------
--- Strings: basic, literal, and their multi-line forms.
+-- Document, header, and key-path parser.
 -- ---------------------------------------------------------------------------
 
-p-basic-string: P String
-p-basic-string = MkP (\s -> scan-basic-start s)
+#[diverges]
+parse-document: St -> List TopAction -> Result TomlError (List TopAction)
+parse-document s0 acc =
+  and-then (skip-ws-and-newlines s0) (\s ->
+    case peek-b s of
+      None -> Ok (reverse acc)
+      Some c ->
+        if nat-eq c 91 then
+          case peek-n s 1 of
+            Some 91 ->
+              and-then (parse-array-header s) (\r -> case r of
+                (kp, s1) ->
+                  and-then (skip-line-end s1) (\s2 ->
+                    parse-document s2 (Cons (AArrayOf kp) acc)))
+            _ ->
+              and-then (parse-table-header s) (\r -> case r of
+                (kp, s1) ->
+                  and-then (skip-line-end s1) (\s2 ->
+                    parse-document s2 (Cons (ATable kp) acc)))
+        else
+          and-then (parse-key-value s) (\r -> case r of
+            ((kp, v), s1) ->
+              and-then (skip-line-end s1) (\s2 ->
+                parse-document s2 (Cons (APair kp v) acc))))
 
--- The opening `"` is at the cursor; three quotes open a multi-line
--- basic string, otherwise a single-line one.
-scan-basic-start: St -> Result TomlError (String, St)
-scan-basic-start s =
-  if is-byte s 1 34 && is-byte s 2 34 then scan-ml-basic (advance-n s 3)
-  else scan-basic-body (advance1 s) Nil
+parse-table-header: St -> Result TomlError (List String, St)
+parse-table-header s0 =
+  and-then (expect-b 91 "expected '['" s0) (\s1 ->
+    and-then (parse-key-path (skip-inline-ws s1)) (\r -> case r of
+      (kp, s2) ->
+        and-then (expect-b 93 "expected ']'" (skip-inline-ws s2)) (\s3 ->
+          Ok (kp, s3))))
 
-scan-basic-body: St -> List Char -> Result TomlError (String, St)
-scan-basic-body s acc = case peek-b s of
+parse-array-header: St -> Result TomlError (List String, St)
+parse-array-header s0 =
+  and-then (expect-b 91 "expected '[['" s0) (\s1 ->
+    and-then (expect-b 91 "expected '[['" s1) (\s2 ->
+      and-then (parse-key-path (skip-inline-ws s2)) (\r -> case r of
+        (kp, s3) ->
+          and-then (expect-b 93 "expected ']]'" (skip-inline-ws s3)) (\s4 ->
+            and-then (expect-b 93 "expected ']]'" s4) (\s5 ->
+              Ok (kp, s5))))))
+
+parse-key-path: St -> Result TomlError (List String, St)
+parse-key-path s0 =
+  and-then (parse-key-one s0) (\r -> case r of
+    (k, s1) -> parse-key-path-more s1 (Cons k Nil))
+
+#[diverges]
+parse-key-path-more: St -> List String -> Result TomlError (List String, St)
+parse-key-path-more s0 acc =
+  let s = skip-inline-ws s0 in
+  case peek-b s of
+    Some 46 ->
+      and-then (parse-key-one (skip-inline-ws (advance1 s))) (\r -> case r of
+        (k, s1) -> parse-key-path-more s1 (Cons k acc))
+    _ -> Ok (reverse acc, s)
+
+parse-key-one: St -> Result TomlError (String, St)
+parse-key-one s = case peek-b s of
+  Some 34 -> parse-basic-string-inner (advance1 s) Nil
+  Some 39 -> parse-literal-string-inner (advance1 s) Nil
   Some c ->
-    if nat-eq c 34 then Ok (pack (reverse acc), advance1 s)
-    else if nat-eq c 92 then scan-basic-escape (advance1 s) acc
-    else if nat-eq c 10 then Err (TomlSyntax (st-line s) "newline in a single-line string")
-    else if nat-eq c 13 then Err (TomlSyntax (st-line s) "newline in a single-line string")
-    else if nat-lt c 32 && nat_eq_false c 9 then Err (TomlSyntax (st-line s) "control character in a string")
-    else case utf8-decode s of
-      None -> Err (TomlSyntax (st-line s) "invalid UTF-8 in a string")
-      Some p -> case p of
-        (ch, w) -> scan-basic-body (advance-n s w) (Cons ch acc)
-  None -> Err (TomlSyntax (st-line s) "unterminated string")
+    if is-bare-key-char c then parse-bare-key s (st-off s)
+    else syntax-err s "expected key"
+  None -> syntax-err s "expected key"
 
--- `nat-eq` negated (kept local so the condition reads at a glance).
-nat_eq_false: Nat -> Nat -> Bool
-nat_eq_false a b = not (nat-eq a b)
-
-scan-basic-escape: St -> List Char -> Result TomlError (String, St)
-scan-basic-escape s acc = case peek-b s of
+#[diverges]
+parse-bare-key: St -> Nat -> Result TomlError (String, St)
+parse-bare-key s start = case peek-b s of
   Some c ->
-    if nat-eq c 34 then scan-basic-body (advance1 s) (Cons '"' acc)
-    else if nat-eq c 92 then scan-basic-body (advance1 s) (Cons '\\' acc)
-    else if nat-eq c 98 then scan-basic-body (advance1 s) (Cons '\u{8}' acc)
-    else if nat-eq c 116 then scan-basic-body (advance1 s) (Cons '\t' acc)
-    else if nat-eq c 110 then scan-basic-body (advance1 s) (Cons '\n' acc)
-    else if nat-eq c 102 then scan-basic-body (advance1 s) (Cons '\u{C}' acc)
-    else if nat-eq c 114 then scan-basic-body (advance1 s) (Cons '\r' acc)
-    else if nat-eq c 117 then scan-hex-into 4 (advance1 s) acc
-    else if nat-eq c 85 then scan-hex-into 8 (advance1 s) acc
-    else Err (TomlSyntax (st-line s) "unknown escape in a string")
-  None -> Err (TomlSyntax (st-line s) "unterminated escape")
+    if is-bare-key-char c then parse-bare-key (advance1 s) start
+    else
+      if nat-eq (st-off s) start then syntax-err s "empty bare key"
+      else Ok (slice-string s start (st-off s), s)
+  None ->
+    if nat-eq (st-off s) start then syntax-err s "empty bare key"
+    else Ok (slice-string s start (st-off s), s)
 
-scan-hex-into: Nat -> St -> List Char -> Result TomlError (String, St)
-scan-hex-into n s acc = case scan-hex-scalar s n of
-  Err e -> Err e
-  Ok r -> case r of
-    (ch, s1) -> scan-basic-body s1 (Cons ch acc)
+parse-key-value: St -> Result TomlError ((List String, TomlValue), St)
+parse-key-value s0 =
+  and-then (parse-key-path s0) (\r -> case r of
+    (kp, s1) ->
+      and-then (expect-b 61 "expected '='" (skip-inline-ws s1)) (\s2 ->
+        and-then (parse-value (skip-inline-ws s2)) (\r2 -> case r2 of
+          (v, s3) -> Ok ((kp, v), s3))))
 
--- The scalar value of an `n`-hex-digit escape (`\uXXXX`, `\UXXXXXXXX`).
-scan-hex-scalar: St -> Nat -> Result TomlError (Char, St)
-scan-hex-scalar s n = case scan-hex-digits s n 0 of
-  Err e -> Err e
-  Ok r -> case r of
-    (cp, s1) -> case char-from-code cp of
-      None -> Err (TomlSyntax (st-line s1) "escape is not a Unicode scalar value")
-      Some ch -> Ok (ch, s1)
 
-scan-hex-digits: St -> Nat -> Nat -> Result TomlError (Nat, St)
-scan-hex-digits s n acc =
-  if n == 0 then Ok (acc, s)
+-- ---------------------------------------------------------------------------
+-- Values.
+-- ---------------------------------------------------------------------------
+
+#[diverges]
+parse-value: St -> Result TomlError (TomlValue, St)
+parse-value s = case peek-b s of
+  None -> syntax-err s "expected value, got EOF"
+  Some c ->
+    if nat-eq c 34 then parse-string-value s
+    else if nat-eq c 39 then parse-literal-string-value s
+    else if nat-eq c 91 then parse-array-value s
+    else if nat-eq c 123 then parse-inline-table-value s
+    else if nat-eq c 116 then parse-literal-keyword "true" (TBool True) s
+    else if nat-eq c 102 then parse-literal-keyword "false" (TBool False) s
+    else parse-scalar s
+
+parse-literal-keyword: String -> TomlValue -> St -> Result TomlError (TomlValue, St)
+parse-literal-keyword kw v s =
+  let b = string-to-bytes kw in
+  and-then (consume-exact b 0 s) (\s1 ->
+    case peek-b s1 of
+      Some c ->
+        if is-bare-key-char c || nat-eq c 46 then
+          syntax-err s1 "unexpected continuation after keyword"
+        else Ok (v, s1)
+      None -> Ok (v, s1))
+
+#[diverges]
+consume-exact: Bytes -> Nat -> St -> Result TomlError St
+consume-exact b i s =
+  if nat-ge i (bytes-len b) then Ok s
   else case peek-b s of
-    Some c -> if is-hex-b c then scan-hex-digits (advance1 s) (n - 1) (acc * 16 + hex-val c)
-      else Err (TomlSyntax (st-line s) "expected a hex digit in an escape")
-    None -> Err (TomlSyntax (st-line s) "expected a hex digit in an escape")
+    Some c ->
+      if nat-eq c (byte-at b i) then consume-exact b (i + 1) (advance1 s)
+      else syntax-err s "unexpected keyword"
+    None -> syntax-err s "unexpected EOF"
 
--- Multi-line basic strings: an immediate newline is trimmed, raw
--- newlines are content (CR is dropped so CRLF normalizes to LF), and
--- a backslash before a newline trims following whitespace.
-scan-ml-basic: St -> Result TomlError (String, St)
-scan-ml-basic s0 = scan-ml-basic-body (skip-first-newline s0) Nil
 
-skip-first-newline: St -> St
-skip-first-newline s = case peek-b s of
-  Some c -> if nat-eq c 10 then advance1 s else if nat-eq c 13 then skip-first-newline (advance1 s) else s
+-- ---------------------------------------------------------------------------
+-- String values and escapes (TOML 1.0 + TOML 1.1 \e and \xXX).
+-- ---------------------------------------------------------------------------
+
+parse-string-value: St -> Result TomlError (TomlValue, St)
+parse-string-value s =
+  case (peek-n s 1, peek-n s 2) of
+    (Some 34, Some 34) ->
+      and-then (parse-ml-basic-string (advance-n 3 s)) (\r -> case r of
+        (str, s1) -> Ok (TString str, s1))
+    _ ->
+      and-then (parse-basic-string-inner (advance1 s) Nil) (\r -> case r of
+        (str, s1) -> Ok (TString str, s1))
+
+parse-literal-string-value: St -> Result TomlError (TomlValue, St)
+parse-literal-string-value s =
+  case (peek-n s 1, peek-n s 2) of
+    (Some 39, Some 39) ->
+      and-then (parse-ml-literal-string (advance-n 3 s)) (\r -> case r of
+        (str, s1) -> Ok (TString str, s1))
+    _ ->
+      and-then (parse-literal-string-inner (advance1 s) Nil) (\r -> case r of
+        (str, s1) -> Ok (TString str, s1))
+
+#[diverges]
+parse-basic-string-inner: St -> List Nat -> Result TomlError (String, St)
+parse-basic-string-inner s acc = case peek-b s of
+  None -> syntax-err s "unterminated basic string"
+  Some 34 -> Ok (bytes-to-string (nats-to-bytes (reverse acc)), advance1 s)
+  Some 10 -> syntax-err s "newline in basic string"
+  Some 13 -> syntax-err s "carriage return in basic string"
+  Some 92 ->
+    and-then (decode-basic-escape (advance1 s) acc) (\r -> case r of
+      (acc1, s1) -> parse-basic-string-inner s1 acc1)
+  Some c ->
+    if is-control-forbidden c then syntax-err s "control character in basic string"
+    else parse-basic-string-inner (advance1 s) (Cons c acc)
+
+#[diverges]
+parse-literal-string-inner: St -> List Nat -> Result TomlError (String, St)
+parse-literal-string-inner s acc = case peek-b s of
+  None -> syntax-err s "unterminated literal string"
+  Some 39 -> Ok (bytes-to-string (nats-to-bytes (reverse acc)), advance1 s)
+  Some 10 -> syntax-err s "newline in literal string"
+  Some 13 -> syntax-err s "carriage return in literal string"
+  Some c ->
+    if is-control-forbidden c then syntax-err s "control character in literal string"
+    else parse-literal-string-inner (advance1 s) (Cons c acc)
+
+skip-leading-newline: St -> St
+skip-leading-newline s = case peek-b s of
+  Some 10 -> advance1 s
+  Some 13 ->
+    case peek-n s 1 of
+      Some 10 -> advance-n 2 s
+      _ -> s
+  _ -> s
+
+parse-ml-basic-string: St -> Result TomlError (String, St)
+parse-ml-basic-string s = parse-ml-basic-loop (skip-leading-newline s) Nil
+
+#[diverges]
+parse-ml-basic-loop: St -> List Nat -> Result TomlError (String, St)
+parse-ml-basic-loop s acc = case peek-b s of
+  None -> syntax-err s "unterminated multi-line basic string"
+  Some 34 ->
+    case (peek-n s 1, peek-n s 2, peek-n s 3, peek-n s 4) of
+      (Some 34, Some 34, Some 34, Some 34) ->
+        Ok (bytes-to-string (nats-to-bytes (reverse (Cons 34 (Cons 34 acc)))), advance-n 5 s)
+      (Some 34, Some 34, Some 34, _) ->
+        Ok (bytes-to-string (nats-to-bytes (reverse (Cons 34 acc))), advance-n 4 s)
+      (Some 34, Some 34, _, _) ->
+        Ok (bytes-to-string (nats-to-bytes (reverse acc)), advance-n 3 s)
+      _ -> parse-ml-basic-loop (advance1 s) (Cons 34 acc)
+  Some 92 ->
+    if is-line-end-backslash (advance1 s) then
+      let s1 = trim-ml-ws (skip-trailing-ws-then-nl (advance1 s)) in
+      parse-ml-basic-loop s1 acc
+    else
+      and-then (decode-basic-escape (advance1 s) acc) (\r -> case r of
+        (acc1, s1) -> parse-ml-basic-loop s1 acc1)
+  Some 13 ->
+    case peek-n s 1 of
+      Some 10 -> parse-ml-basic-loop (advance-n 2 s) (Cons 10 acc)
+      _ -> syntax-err s "bare carriage return in multi-line basic string"
+  Some c ->
+    if is-control-forbidden c && not (nat-eq c 10) then
+      syntax-err s "control character in multi-line basic string"
+    else parse-ml-basic-loop (advance1 s) (Cons c acc)
+
+#[diverges]
+is-line-end-backslash: St -> Bool
+is-line-end-backslash s = case peek-b s of
+  Some c ->
+    if is-space-tab c then is-line-end-backslash (advance1 s)
+    else nat-eq c 10 || nat-eq c 13
+  None -> False
+
+#[diverges]
+skip-trailing-ws-then-nl: St -> St
+skip-trailing-ws-then-nl s = case peek-b s of
+  Some c ->
+    if is-space-tab c then skip-trailing-ws-then-nl (advance1 s)
+    else if nat-eq c 10 then advance1 s
+    else if nat-eq c 13 then
+      case peek-n s 1 of
+        Some 10 -> advance-n 2 s
+        _ -> advance1 s
+    else s
   None -> s
 
-scan-ml-basic-body: St -> List Char -> Result TomlError (String, St)
-scan-ml-basic-body s acc = case peek-b s of
+#[diverges]
+trim-ml-ws: St -> St
+trim-ml-ws s = case peek-b s of
   Some c ->
-    if nat-eq c 34 then scan-ml-quotes s acc
-    else if nat-eq c 92 then scan-ml-escape (advance1 s) acc
-    else if nat-eq c 10 then scan-ml-basic-body (advance1 s) (Cons '\n' acc)
-    else if nat-eq c 13 then scan-ml-basic-body (advance1 s) acc
-    else if nat-lt c 32 && nat_eq_false c 9 then Err (TomlSyntax (st-line s) "control character in a string")
-    else case utf8-decode s of
-      None -> Err (TomlSyntax (st-line s) "invalid UTF-8 in a string")
-      Some p -> case p of
-        (ch, w) -> scan-ml-basic-body (advance-n s w) (Cons ch acc)
-  None -> Err (TomlSyntax (st-line s) "unterminated multi-line string")
+    if is-space-tab c || nat-eq c 10 || nat-eq c 13 then trim-ml-ws (advance1 s)
+    else s
+  None -> s
 
--- A run of quotes: three or more close the string (up to two of them
--- trailing content), one or two are content.
-scan-ml-quotes: St -> List Char -> Result TomlError (String, St)
-scan-ml-quotes s acc =
-  let r = count-quotes s 0 in
-  case r of
-    (q, s1) ->
-      if q >= 3 then
-        if nat-le q 5 then Ok (pack (reverse (replicate (q - 3) '"' <> acc)), s1)
-        else Err (TomlSyntax (st-line s) "too many quotation marks at the end of a multi-line string")
-      else scan-ml-basic-body s1 (replicate q '"' <> acc)
+parse-ml-literal-string: St -> Result TomlError (String, St)
+parse-ml-literal-string s = parse-ml-literal-loop (skip-leading-newline s) Nil
 
-count-quotes: St -> Nat -> (Nat, St)
-count-quotes s n = case peek-b s of
-  Some c -> if nat-eq c 34 then count-quotes (advance1 s) (n + 1) else (n, s)
-  None -> (n, s)
-
-scan-ml-escape: St -> List Char -> Result TomlError (String, St)
-scan-ml-escape s acc = case peek-b s of
+#[diverges]
+parse-ml-literal-loop: St -> List Nat -> Result TomlError (String, St)
+parse-ml-literal-loop s acc = case peek-b s of
+  None -> syntax-err s "unterminated multi-line literal string"
+  Some 39 ->
+    case (peek-n s 1, peek-n s 2, peek-n s 3, peek-n s 4) of
+      (Some 39, Some 39, Some 39, Some 39) ->
+        Ok (bytes-to-string (nats-to-bytes (reverse (Cons 39 (Cons 39 acc)))), advance-n 5 s)
+      (Some 39, Some 39, Some 39, _) ->
+        Ok (bytes-to-string (nats-to-bytes (reverse (Cons 39 acc))), advance-n 4 s)
+      (Some 39, Some 39, _, _) ->
+        Ok (bytes-to-string (nats-to-bytes (reverse acc)), advance-n 3 s)
+      _ -> parse-ml-literal-loop (advance1 s) (Cons 39 acc)
+  Some 13 ->
+    case peek-n s 1 of
+      Some 10 -> parse-ml-literal-loop (advance-n 2 s) (Cons 10 acc)
+      _ -> syntax-err s "bare carriage return in multi-line literal string"
   Some c ->
-    if nat-eq c 10 then scan-ml-basic-body (skip-ml-ws (advance1 s)) acc
-    else if nat-eq c 13 then scan-ml-basic-body (skip-ml-ws (advance1 s)) acc
-    else if nat-eq c 34 then scan-ml-basic-body (advance1 s) (Cons '"' acc)
-    else if nat-eq c 92 then scan-ml-basic-body (advance1 s) (Cons '\\' acc)
-    else if nat-eq c 98 then scan-ml-basic-body (advance1 s) (Cons '\u{8}' acc)
-    else if nat-eq c 116 then scan-ml-basic-body (advance1 s) (Cons '\t' acc)
-    else if nat-eq c 110 then scan-ml-basic-body (advance1 s) (Cons '\n' acc)
-    else if nat-eq c 102 then scan-ml-basic-body (advance1 s) (Cons '\u{C}' acc)
-    else if nat-eq c 114 then scan-ml-basic-body (advance1 s) (Cons '\r' acc)
-    else if nat-eq c 117 then scan-ml-hex-into 4 (advance1 s) acc
-    else if nat-eq c 85 then scan-ml-hex-into 8 (advance1 s) acc
-    else Err (TomlSyntax (st-line s) "unknown escape in a string")
-  None -> Err (TomlSyntax (st-line s) "unterminated escape")
+    if is-control-forbidden c && not (nat-eq c 10) then
+      syntax-err s "control character in multi-line literal string"
+    else parse-ml-literal-loop (advance1 s) (Cons c acc)
 
-scan-ml-hex-into: Nat -> St -> List Char -> Result TomlError (String, St)
-scan-ml-hex-into n s acc = case scan-hex-scalar s n of
-  Err e -> Err e
-  Ok r -> case r of
-    (ch, s1) -> scan-ml-basic-body s1 (Cons ch acc)
+decode-basic-escape: St -> List Nat -> Result TomlError (List Nat, St)
+decode-basic-escape s acc = case peek-b s of
+  None -> syntax-err s "unexpected EOF in escape"
+  Some 98 -> Ok (Cons 8 acc, advance1 s)
+  Some 116 -> Ok (Cons 9 acc, advance1 s)
+  Some 110 -> Ok (Cons 10 acc, advance1 s)
+  Some 102 -> Ok (Cons 12 acc, advance1 s)
+  Some 114 -> Ok (Cons 13 acc, advance1 s)
+  Some 34 -> Ok (Cons 34 acc, advance1 s)
+  Some 92 -> Ok (Cons 92 acc, advance1 s)
+  Some 101 -> Ok (Cons 27 acc, advance1 s)
+  Some 120 -> read-hex-escape 2 (advance1 s) acc
+  Some 117 -> read-hex-escape 4 (advance1 s) acc
+  Some 85 -> read-hex-escape 8 (advance1 s) acc
+  Some _ -> syntax-err s "unknown escape sequence"
 
--- Literal strings: no escapes, so their content is verbatim.
-p-literal-string: P String
-p-literal-string = MkP (\s -> scan-literal-start s)
+read-hex-escape: Nat -> St -> List Nat -> Result TomlError (List Nat, St)
+read-hex-escape n s acc =
+  and-then (read-hex-digits n 0 s) (\r -> case r of
+    (cp, s1) ->
+      if nat-le cp 1114111 && not (nat-ge cp 55296 && nat-le cp 57343) then
+        Ok (push-utf8 cp acc, s1)
+      else syntax-err s "hex escape out of unicode scalar range")
 
-scan-literal-start: St -> Result TomlError (String, St)
-scan-literal-start s =
-  if is-byte s 1 39 && is-byte s 2 39 then scan-ml-literal (skip-first-newline (advance-n s 3)) Nil
-  else scan-literal-body (advance1 s) Nil
+read-hex-digits: Nat -> Nat -> St -> Result TomlError (Nat, St)
+read-hex-digits n acc s =
+  if 1 <= n then
+    case peek-b s of
+      Some c ->
+        if is-hex-b c then read-hex-digits (n - 1) (acc * 16 + hex-val c) (advance1 s)
+        else syntax-err s "invalid hex escape"
+      None -> syntax-err s "unexpected EOF in hex escape"
+  else Ok (acc, s)
 
-scan-literal-body: St -> List Char -> Result TomlError (String, St)
-scan-literal-body s acc = case peek-b s of
-  Some c ->
-    if nat-eq c 39 then Ok (pack (reverse acc), advance1 s)
-    else if nat-eq c 10 then Err (TomlSyntax (st-line s) "newline in a single-line string")
-    else if nat-eq c 13 then Err (TomlSyntax (st-line s) "newline in a single-line string")
-    else if nat-lt c 32 && nat_eq_false c 9 then Err (TomlSyntax (st-line s) "control character in a string")
-    else case utf8-decode s of
-      None -> Err (TomlSyntax (st-line s) "invalid UTF-8 in a string")
-      Some p -> case p of
-        (ch, w) -> scan-literal-body (advance-n s w) (Cons ch acc)
-  None -> Err (TomlSyntax (st-line s) "unterminated string")
-
-scan-ml-literal: St -> List Char -> Result TomlError (String, St)
-scan-ml-literal s acc = case peek-b s of
-  Some c ->
-    if nat-eq c 39 then
-      let r = count-single-quotes s 0 in
-      case r of
-        (q, s1) ->
-          if q >= 3 then
-            if nat-le q 5 then Ok (pack (reverse (replicate (q - 3) (case char-from-code 39 of Some x -> x; None -> '"') <> acc)), s1)
-            else Err (TomlSyntax (st-line s) "too many quotation marks at the end of a multi-line string")
-          else scan-ml-literal s1 (replicate q (case char-from-code 39 of Some x -> x; None -> '"') <> acc)
-    else if nat-eq c 10 then scan-ml-literal (advance1 s) (Cons '\n' acc)
-    else if nat-eq c 13 then scan-ml-literal (advance1 s) acc
-    else if nat-lt c 32 && nat_eq_false c 9 then Err (TomlSyntax (st-line s) "control character in a string")
-    else case utf8-decode s of
-      None -> Err (TomlSyntax (st-line s) "invalid UTF-8 in a string")
-      Some p -> case p of
-        (ch, w) -> scan-ml-literal (advance-n s w) (Cons ch acc)
-  None -> Err (TomlSyntax (st-line s) "unterminated multi-line string")
-
-count-single-quotes: St -> Nat -> (Nat, St)
-count-single-quotes s n = case peek-b s of
-  Some c -> if nat-eq c 39 then count-single-quotes (advance1 s) (n + 1) else (n, s)
-  None -> (n, s)
+push-utf8: Nat -> List Nat -> List Nat
+push-utf8 cp acc =
+  if nat-lt cp 128 then Cons cp acc
+  else if nat-lt cp 2048 then
+    let b1 = 192 + nat-div cp 64 in
+    let b2 = 128 + nat-rem cp 64 in
+    Cons b2 (Cons b1 acc)
+  else if nat-lt cp 65536 then
+    let b1 = 224 + nat-div cp 4096 in
+    let b2 = 128 + nat-rem (nat-div cp 64) 64 in
+    let b3 = 128 + nat-rem cp 64 in
+    Cons b3 (Cons b2 (Cons b1 acc))
+  else
+    let b1 = 240 + nat-div cp 262144 in
+    let b2 = 128 + nat-rem (nat-div cp 4096) 64 in
+    let b3 = 128 + nat-rem (nat-div cp 64) 64 in
+    let b4 = 128 + nat-rem cp 64 in
+    Cons b4 (Cons b3 (Cons b2 (Cons b1 acc)))
 
 
 -- ---------------------------------------------------------------------------
--- The tree the parser builds, and path insertion. Each entry keeps the
--- order it appeared in, so a printed-and-reparsed document matches the
--- emission order (the law shape above).
+-- Arrays.
 -- ---------------------------------------------------------------------------
 
--- The tree the parser builds: a table is a spine of `NEntry` nodes ended
--- by `NEntryEnd`; an array of tables is a spine of `NList` nodes ended
--- by `NListEnd`; a scalar, plain array or inline table is `NVal`. The
--- shape mirrors the `Json` family's spines (`JObj`/`JArr`), so no named
--- product type is needed (the checker registers a data type only after
--- its own declaration) and every entry keeps the order it appeared in.
-data Node
-  | NVal: Json -> Node
-  | NEntry: String -> Node -> Node -> Node
-  | NEntryEnd: Node
-  | NList: Node -> Node -> Node
-  | NListEnd: Node
+#[diverges]
+parse-array-value: St -> Result TomlError (TomlValue, St)
+parse-array-value s0 =
+  and-then (expect-b 91 "expected '['" s0) (\s1 ->
+    and-then (parse-array-items s1 Nil) (\r -> case r of
+      (xs, s2) -> Ok (TArray xs, s2)))
 
--- A path segment: a key, or an array-of-tables element index.
-data Seg
-  | SKey: String -> Seg
-  | SIdx: Nat -> Seg
-
-fresh-container: List Seg -> Result TomlError Node
-fresh-container segs = case segs of
-  Nil -> Err (TomlSyntax 0 "internal: empty container path")
-  Cons sg rest -> case sg of
-    SKey _ -> Ok NEntryEnd
-    SIdx _ -> Ok NListEnd
-
--- Insert `value` at `segs`, creating intermediate tables; a value or
--- table already at the final key is a duplicate.
-set-at: List Seg -> Node -> Node -> Result TomlError Node
-set-at segs value container = case segs of
-  Nil -> Ok value
-  Cons sg rest -> case sg of
-    SKey k -> set-in-table k rest value container
-    SIdx i -> set-in-list i rest value container
-
-set-in-table: String -> List Seg -> Node -> Node -> Result TomlError Node
-set-in-table k segs value container = case container of
-  NEntry _ _ _ -> set-in-entries k segs value container
-  NEntryEnd -> set-empty-slot k segs value
-  _ -> Err (TomlDuplicateKey k)
-
-set-in-entries: String -> List Seg -> Node -> Node -> Result TomlError Node
-set-in-entries k segs value node = case node of
-  NEntry k2 child tail ->
-    if string-compare k2 k == 0 then
-      if is-empty segs then Err (TomlDuplicateKey k)
-      else case child of
-        NVal _ -> Err (TomlDuplicateKey k)
-        _ -> and-then (set-at segs value child) (\c2 -> Ok (NEntry k2 c2 tail))
-    else and-then (set-in-entries k segs value tail) (\t2 -> Ok (NEntry k2 child t2))
-  NEntryEnd -> set-empty-slot k segs value
-  _ -> Err (TomlDuplicateKey k)
-
-set-empty-slot: String -> List Seg -> Node -> Result TomlError Node
-set-empty-slot k segs value = case segs of
-  Nil -> Ok (NEntry k value NEntryEnd)
-  _ -> case fresh-container segs of
-    Err e -> Err e
-    Ok c -> and-then (set-at segs value c) (\c2 -> Ok (NEntry k c2 NEntryEnd))
-
-set-in-list: Nat -> List Seg -> Node -> Node -> Result TomlError Node
-set-in-list i segs value container = case container of
-  NList _ _ -> set-list-at i segs value container
-  _ -> Err (TomlDuplicateKey "array")
-
-set-list-at: Nat -> List Seg -> Node -> Node -> Result TomlError Node
-set-list-at i segs value node = case node of
-  NList h tail ->
-    if i == 0 then and-then (set-at segs value h) (\h2 -> Ok (NList h2 tail))
-    else and-then (set-list-at (i - 1) segs value tail) (\t2 -> Ok (NList h t2))
-  NListEnd -> Err (TomlDuplicateKey "array index")
-  _ -> Err (TomlDuplicateKey "array")
-
--- Ensure `segs` names a table (creating the path if absent); an
--- existing non-table there is a duplicate.
-ensure-table: List Seg -> Node -> Result TomlError Node
-ensure-table segs container = case segs of
-  Nil -> Ok container
-  Cons sg rest -> case sg of
-    SKey k -> ensure-in-table k rest container
-    SIdx i -> ensure-in-list i rest container
-
-ensure-in-table: String -> List Seg -> Node -> Result TomlError Node
-ensure-in-table k segs container = case container of
-  NEntry _ _ _ -> ensure-entries k segs container
-  NEntryEnd -> ensure-empty k segs
-  _ -> Err (TomlDuplicateKey k)
-
-ensure-entries: String -> List Seg -> Node -> Result TomlError Node
-ensure-entries k segs node = case node of
-  NEntry k2 child tail ->
-    if string-compare k2 k == 0 then
-      if is-empty segs then
-        case child of
-          NEntry _ _ _ -> Ok (NEntry k2 child tail)
-          NEntryEnd -> Ok (NEntry k2 child tail)
-          _ -> Err (TomlDuplicateKey k)
-      else case child of
-        NVal _ -> Err (TomlDuplicateKey k)
-        NList _ _ -> Err (TomlDuplicateKey k)
-        NListEnd -> Err (TomlDuplicateKey k)
-        _ -> and-then (ensure-table segs child) (\c2 -> Ok (NEntry k2 c2 tail))
-    else and-then (ensure-entries k segs tail) (\t2 -> Ok (NEntry k2 child t2))
-  NEntryEnd -> ensure-empty k segs
-  _ -> Err (TomlDuplicateKey k)
-
-ensure-empty: String -> List Seg -> Result TomlError Node
-ensure-empty k segs = case segs of
-  Nil -> Ok (NEntry k NEntryEnd NEntryEnd)
-  _ -> case fresh-container segs of
-    Err e -> Err e
-    Ok c -> and-then (ensure-table segs c) (\c2 -> Ok (NEntry k c2 NEntryEnd))
-
-ensure-in-list: Nat -> List Seg -> Node -> Result TomlError Node
-ensure-in-list i segs container = case container of
-  NList _ _ -> ensure-list-at i segs container
-  _ -> Err (TomlDuplicateKey "array")
-
-ensure-list-at: Nat -> List Seg -> Node -> Result TomlError Node
-ensure-list-at i segs node = case node of
-  NList h tail ->
-    if i == 0 then and-then (ensure-table segs h) (\h2 -> Ok (NList h2 tail))
-    else and-then (ensure-list-at (i - 1) segs tail) (\t2 -> Ok (NList h t2))
-  NListEnd -> Err (TomlDuplicateKey "array index")
-  _ -> Err (TomlDuplicateKey "array")
-
-aot-count: Node -> Nat
-aot-count node = case node of
-  NList _ tail -> 1 + aot-count tail
-  NListEnd -> 0
-  _ -> 0
-
-aot-append: Node -> Node -> Node
-aot-append node el = case node of
-  NList h tail -> NList h (aot-append tail el)
-  NListEnd -> NList el NListEnd
-  _ -> NList el NListEnd
-
--- Append one fresh empty table at an array of tables, returning the
--- new root and the element's index.
-append-elt: List Seg -> Node -> Result TomlError (Node, Nat)
-append-elt segs container = case segs of
-  Nil -> Err (TomlSyntax 0 "internal: empty container path")
-  Cons sg rest -> case sg of
-    SKey k -> append-in-table k rest container
-    SIdx i -> append-in-list i rest container
-
-append-in-table: String -> List Seg -> Node -> Result TomlError (Node, Nat)
-append-in-table k segs container = case container of
-  NEntry _ _ _ -> append-entries k segs container
-  NEntryEnd -> append-empty k segs
-  _ -> Err (TomlDuplicateKey k)
-
-append-entries: String -> List Seg -> Node -> Result TomlError (Node, Nat)
-append-entries k segs node = case node of
-  NEntry k2 child tail ->
-    if string-compare k2 k == 0 then
-      if is-empty segs then
-        case child of
-          NList _ _ -> Ok (NEntry k2 (aot-append child NEntryEnd) tail, aot-count child)
-          NListEnd -> Ok (NEntry k2 (NList NEntryEnd NListEnd) tail, 0)
-          _ -> Err (TomlDuplicateKey k)
-      else case child of
-        NVal _ -> Err (TomlDuplicateKey k)
-        _ -> and-then (append-elt segs child) (\r -> case r of
-          (c2, i) -> Ok (NEntry k2 c2 tail, i))
-    else and-then (append-entries k segs tail) (\r -> case r of
-      (t2, i) -> Ok (NEntry k2 child t2, i))
-  NEntryEnd -> append-empty k segs
-  _ -> Err (TomlDuplicateKey k)
-
-append-empty: String -> List Seg -> Result TomlError (Node, Nat)
-append-empty k segs = case segs of
-  Nil -> Ok (NEntry k (NList NEntryEnd NListEnd) NEntryEnd, 0)
-  _ -> case fresh-container segs of
-    Err e -> Err e
-    Ok c -> and-then (append-elt segs c) (\r -> case r of
-      (c2, i) -> Ok (NEntry k c2 NEntryEnd, i))
-
-append-in-list: Nat -> List Seg -> Node -> Result TomlError (Node, Nat)
-append-in-list i segs container = case container of
-  NList _ _ -> append-list-at i segs container
-  _ -> Err (TomlDuplicateKey "array")
-
-append-list-at: Nat -> List Seg -> Node -> Result TomlError (Node, Nat)
-append-list-at i segs node = case node of
-  NList h tail ->
-    if i == 0 then and-then (append-elt segs h) (\r -> case r of
-        (h2, j) -> Ok (NList h2 tail, j))
-    else and-then (append-list-at (i - 1) segs tail) (\r -> case r of
-        (t2, j) -> Ok (NList h t2, j))
-  NListEnd -> Err (TomlDuplicateKey "array index")
-  _ -> Err (TomlDuplicateKey "array")
-
-node-to-json: Node -> Json
-node-to-json n = case n of
-  NVal j -> j
-  NEntry _ _ _ -> entries-to-json n
-  NEntryEnd -> JObjEnd
-  NList _ _ -> aot-to-json n
-  NListEnd -> JArrEnd
-
-entries-to-json: Node -> Json
-entries-to-json n = case n of
-  NEntry k v tail -> JObj k (node-to-json v) (entries-to-json tail)
-  NEntryEnd -> JObjEnd
-  _ -> JObjEnd
-
-aot-to-json: Node -> Json
-aot-to-json n = case n of
-  NList h tail -> JArr (node-to-json h) (aot-to-json tail)
-  NListEnd -> JArrEnd
-  _ -> JArrEnd
+#[diverges]
+parse-array-items: St -> List TomlValue -> Result TomlError (List TomlValue, St)
+parse-array-items s0 acc =
+  and-then (skip-flow-ws s0) (\s ->
+    case peek-b s of
+      Some 93 -> Ok (reverse acc, advance1 s)
+      None -> syntax-err s "unterminated array"
+      Some _ ->
+        and-then (parse-value s) (\r -> case r of
+          (v, s1) ->
+            and-then (skip-flow-ws s1) (\s2 ->
+              case peek-b s2 of
+                Some 44 ->
+                  and-then (skip-flow-ws (advance1 s2)) (\s3 ->
+                    case peek-b s3 of
+                      Some 93 -> Ok (reverse (Cons v acc), advance1 s3)
+                      _ -> parse-array-items s3 (Cons v acc))
+                Some 93 -> Ok (reverse (Cons v acc), advance1 s2)
+                _ -> syntax-err s2 "expected ',' or ']' in array")))
 
 
 -- ---------------------------------------------------------------------------
--- Values: numbers, booleans, arrays, inline tables.
+-- Inline tables (TOML 1.0 + TOML 1.1 multiline & trailing comma).
 -- ---------------------------------------------------------------------------
 
-p-value: P Json
-p-value = p-bind p-peek (\m -> case m of
-  None -> p-err "expected a value"
-  Some c ->
-    if nat-eq c 34 then p-map JStr p-basic-string
-    else if nat-eq c 39 then p-map JStr p-literal-string
-    else if nat-eq c 91 then p-array
-    else if nat-eq c 123 then p-inline-table
-    else if nat-eq c 116 then p-bind (p-word "true") (\_ -> p-pure (JBool True))
-    else if nat-eq c 102 then p-bind (p-word "false") (\_ -> p-pure (JBool False))
-    else if is-digit-b c || nat-eq c 43 || nat-eq c 45 || nat-eq c 105 || nat-eq c 110 then p-number
-    else p-err "expected a value")
+#[diverges]
+parse-inline-table-value: St -> Result TomlError (TomlValue, St)
+parse-inline-table-value s0 =
+  and-then (expect-b 123 "expected '{'" s0) (\s1 ->
+    and-then (skip-flow-ws s1) (\s2 ->
+      case peek-b s2 of
+        Some 125 -> Ok (TTable Nil, advance1 s2)
+        _ ->
+          and-then (parse-inline-items s2 Nil) (\r -> case r of
+            (pairs, s3) ->
+              and-then (build-inline-table pairs Nil Nil) (\tbl ->
+                Ok (TTable tbl, s3)))))
 
-p-array: P Json
-p-array = MkP (\s -> scan-array (advance1 s))
+#[diverges]
+parse-inline-items: St -> List (List String, TomlValue) -> Result TomlError (List (List String, TomlValue), St)
+parse-inline-items s0 acc =
+  and-then (skip-flow-ws s0) (\s ->
+    and-then (parse-key-value s) (\r -> case r of
+      (pair, s1) ->
+        and-then (skip-flow-ws s1) (\s2 ->
+          case peek-b s2 of
+            Some 44 ->
+              and-then (skip-flow-ws (advance1 s2)) (\s3 ->
+                case peek-b s3 of
+                  Some 125 -> Ok (reverse (Cons pair acc), advance1 s3)
+                  _ -> parse-inline-items s3 (Cons pair acc))
+            Some 125 -> Ok (reverse (Cons pair acc), advance1 s2)
+            _ -> syntax-err s2 "expected ',' or '}' in inline table")))
 
-p-inline-table: P Json
-p-inline-table = MkP (\s -> scan-inline-table (advance1 s))
+build-inline-table: List (List String, TomlValue) -> List (String, TomlValue) -> List (List String) -> Result TomlError (List (String, TomlValue))
+build-inline-table pairs tbl dotted = case pairs of
+  Nil -> Ok tbl
+  Cons p rest -> case p of
+    (kp, v) ->
+      and-then (insert-path-inline Nil tbl kp v dotted) (\r -> case r of
+        (tbl1, dotted1) -> build-inline-table rest tbl1 dotted1)
 
-p-number: P Json
-p-number = MkP (\s -> number-scan s)
+insert-path-inline: List String -> List (String, TomlValue) -> List String -> TomlValue -> List (List String) -> Result TomlError (List (String, TomlValue), List (List String))
+insert-path-inline pref tbl kp v dotted = case kp of
+  Nil -> Err (TomlSyntax 0 "empty key path")
+  Cons k ks -> case ks of
+    Nil ->
+      case lookup-key k tbl of
+        Some _ -> Err (TomlDuplicateKey k)
+        None -> Ok (snoc-kv tbl (k, v), dotted)
+    _ ->
+      let here = pref <> Cons k Nil in
+      case lookup-key k tbl of
+        None ->
+          and-then (insert-path-inline here Nil ks v (Cons here dotted)) (\r -> case r of
+            (sub, dotted1) -> Ok (snoc-kv tbl (k, TTable sub), dotted1))
+        Some (TTable sub) ->
+          if path-member here dotted then
+            and-then (insert-path-inline here sub ks v dotted) (\r -> case r of
+              (sub1, dotted1) -> Ok (replace-key k (TTable sub1) tbl, dotted1))
+          else Err (TomlDuplicateKey (show-kp here))
+        Some _ -> Err (TomlDuplicateKey (show-kp here))
 
--- The four date-time lexical forms all begin with four digits and a
--- dash, or two digits and a colon; both are out of scope (header).
-looks-like-datetime: St -> Bool
-looks-like-datetime s =
-  (digits-until s 4 && is-byte s 4 45) || (digits-until s 2 && is-byte s 2 58)
 
-digits-until: St -> Nat -> Bool
-digits-until s n = digits-until-from s n 0
+-- ---------------------------------------------------------------------------
+-- Scalars: inf/nan, integers (dec/hex/oct/bin), floats, date/time/datetime.
+-- ---------------------------------------------------------------------------
 
-digits-until-from: St -> Nat -> Nat -> Bool
-digits-until-from s n i =
-  if nat-eq i n then True
-  else case byte-at s i of
-    Some c -> is-digit-b c && digits-until-from s n (i + 1)
-    None -> False
+parse-scalar: St -> Result TomlError (TomlValue, St)
+parse-scalar s0 =
+  let start = st-off s0 in
+  let s1 = scan-scalar-run s0 in
+  let s2 = maybe-absorb-dt-space s1 start in
+  if nat-eq (st-off s2) start then syntax-err s2 "expected value"
+  else
+    let raw-bs = slice-bytes s2 start (st-off s2) in
+    let raw = bytes-to-string (nats-to-bytes raw-bs) in
+    and-then (resolve-scalar s2 raw raw-bs) (\v -> Ok (v, s2))
 
-number-scan: St -> Result TomlError (Json, St)
-number-scan s =
-  if looks-like-datetime s then Err (TomlDateTime (st-line s))
-  else number-start s
+#[diverges]
+scan-scalar-run: St -> St
+scan-scalar-run s = case peek-b s of
+  Some c -> if is-scalar-char c then scan-scalar-run (advance1 s) else s
+  None -> s
 
-number-start: St -> Result TomlError (Json, St)
-number-start s = case peek-b s of
-  Some c -> if nat-eq c 43 then number-int (advance1 s) 1
-    else if nat-eq c 45 then number-int (advance1 s) 2
-    else number-int s 0
-  None -> Err (TomlSyntax (st-line s) "expected a number")
+maybe-absorb-dt-space: St -> Nat -> St
+maybe-absorb-dt-space s start =
+  let len = nat-sub-sat (st-off s) start in
+  if nat-eq len 10 && looks-like-just-date (st-src s) start then
+    case (peek-b s, peek-n s 1, peek-n s 2, peek-n s 3) of
+      (Some 32, Some a, Some b, Some 58) ->
+        if is-digit-b a && is-digit-b b then scan-scalar-run (advance1 s)
+        else s
+      _ -> s
+  else s
 
-number-int: St -> Nat -> Result TomlError (Json, St)
-number-int s sg = case peek-b s of
-  Some c -> if nat-eq c 48 then number-zero s sg
-    else if is-digit-b c then number-frac s sg
-    else if nat-eq c 105 then number-word s sg "inf"
-    else if nat-eq c 110 then number-word s sg "nan"
-    else Err (TomlSyntax (st-line s) "expected a number")
-  None -> Err (TomlSyntax (st-line s) "expected a number")
+looks-like-just-date: Bytes -> Nat -> Bool
+looks-like-just-date b off =
+  nat-eq (byte-at b (off + 4)) 45
+    && nat-eq (byte-at b (off + 7)) 45
+    && digits-at-b b off 4
+    && digits-at-b b (off + 5) 2
+    && digits-at-b b (off + 8) 2
 
-number-zero: St -> Nat -> Result TomlError (Json, St)
-number-zero s sg =
-  let s1 = advance1 s in
-  let s2 = advance1 s1 in
-  case peek-b s1 of
-    Some c -> if nat-eq c 120 then number-radix s2 sg 16
-      else if nat-eq c 111 then number-radix s2 sg 8
-      else if nat-eq c 98 then number-radix s2 sg 2
-      else if is-digit-b c then Err (TomlSyntax (st-line s1) "leading zero in a decimal integer")
-      else number-maybe-frac s1 sg (Cons 48 Nil)
-    None -> number-maybe-frac s1 sg (Cons 48 Nil)
+resolve-scalar: St -> String -> List Nat -> Result TomlError TomlValue
+resolve-scalar s raw raw-bs =
+  if str-eq raw "inf" || str-eq raw "+inf" then Ok (TFloat (f64-from-decimal (string-to-bytes "inf")))
+  else if str-eq raw "-inf" then Ok (TFloat (f64-from-decimal (string-to-bytes "-inf")))
+  else if str-eq raw "nan" || str-eq raw "+nan" then Ok (TFloat (f64-from-decimal (string-to-bytes "nan")))
+  else if str-eq raw "-nan" then Ok (TFloat (f64-from-decimal (string-to-bytes "-nan")))
+  else case raw-bs of
+    Cons 48 (Cons 120 rest) -> parse-radix-int s 16 is-hex-b rest
+    Cons 48 (Cons 111 rest) -> parse-radix-int s 8 is-oct-b rest
+    Cons 48 (Cons 98 rest) -> parse-radix-int s 2 is-bin-b rest
+    _ ->
+      let b = nats-to-bytes raw-bs in
+      case classify-datetime raw b of
+        Some v -> Ok v
+        None ->
+          if looks-like-float raw-bs then parse-float-lit s raw-bs
+          else parse-int-lit s raw-bs
 
--- Decimal integers: collect the digit run, then an optional fraction
--- and exponent.
-number-frac: St -> Nat -> Result TomlError (Json, St)
-number-frac s sg = case collect-digits s Nil 0 False of
-  Err e -> Err e
-  Ok r -> case r of
-    (ids, s1) -> number-maybe-frac s1 sg ids
-
-number-maybe-frac: St -> Nat -> List Nat -> Result TomlError (Json, St)
-number-maybe-frac s sg ids = case peek-b s of
-  Some c -> if nat-eq c 46 then
-      (case collect-digits (advance1 s) Nil 0 False of
-        Err e -> Err e
-        Ok r -> case r of
-          (fds, s1) -> if is-empty fds then Err (TomlSyntax (st-line s1) "expected digits after the decimal point")
-            else number-maybe-exp s1 sg ids fds True)
-    else number-maybe-exp s sg ids Nil False
-  None -> number-maybe-exp s sg ids Nil False
-
-number-maybe-exp: St -> Nat -> List Nat -> List Nat -> Bool -> Result TomlError (Json, St)
-number-maybe-exp s sg ids fds isfrac = case peek-b s of
-  Some c -> if nat-eq c 101 || nat-eq c 69 then
-      (let s1 = advance1 s in
-       case sign-of s1 of
-         (esg, s2) -> case collect-digits s2 Nil 0 False of
-           Err e -> Err e
-           Ok r -> case r of
-             (eds, s3) -> if is-empty eds then Err (TomlSyntax (st-line s2) "expected digits in the exponent")
-               else number-done s3 sg ids fds True esg eds)
-    else number-done s sg ids fds isfrac 0 Nil
-  None -> number-done s sg ids fds isfrac 0 Nil
-
-sign-of: St -> (Nat, St)
-sign-of s = case peek-b s of
-  Some c -> if nat-eq c 43 then (1, advance1 s) else if nat-eq c 45 then (2, advance1 s) else (0, s)
-  None -> (0, s)
-
-number-done: St -> Nat -> List Nat -> List Nat -> Bool -> Nat -> List Nat -> Result TomlError (Json, St)
-number-done s sg ids fds isfloat esg eds =
-  if isfloat then Ok (JFloat (f64-from-decimal (bytes-from-list (float-codes sg ids fds esg eds))), s)
-  else Ok (JNum (int-from-digits sg ids), s)
-
--- A digit run (no underscores kept): underscores must sit between
--- digits, so a leading or trailing one is a syntax error.
-collect-digits: St -> List Nat -> Nat -> Bool -> Result TomlError (List Nat, St)
-collect-digits s acc count prev = case peek-b s of
-  Some c -> if is-digit-b c then collect-digits (advance1 s) (Cons c acc) (count + 1) True
-    else if nat-eq c 95 then
-      (if prev then collect-digits (advance1 s) acc count False
-       else Err (TomlSyntax (st-line s) "misplaced underscore in a number"))
-    else finish-digits s acc count prev
-  None -> finish-digits s acc count prev
-
-finish-digits: St -> List Nat -> Nat -> Bool -> Result TomlError (List Nat, St)
-finish-digits s acc count prev =
-  if prev then Ok (acc, s)
-  else if nat-eq count 0 then Ok (Nil, s)
-  else Err (TomlSyntax (st-line s) "trailing underscore in a number")
-
--- Radix integers (hex/octal/binary): digits with underscores, no
--- sign, at least one digit.
-number-radix: St -> Nat -> Nat -> Result TomlError (Json, St)
-number-radix s sg base =
-  if nat_eq_false sg 0 then Err (TomlSyntax (st-line s) "a sign is not allowed on a non-decimal integer")
-  else case collect-radix base s Nil 0 False of
-    Err e -> Err e
-    Ok r -> case r of
-      (ds, s1) -> if is-empty ds then Err (TomlSyntax (st-line s) "expected digits after the base prefix")
-        else Ok (JNum (radix-to-int base (reverse ds) (int-from-i64 0)), s1)
-
-collect-radix: Nat -> St -> List Nat -> Nat -> Bool -> Result TomlError (List Nat, St)
-collect-radix base s acc count prev = case peek-b s of
-  Some c -> case radix-digit base c of
-    Some v -> collect-radix base (advance1 s) (Cons v acc) (count + 1) True
-    None -> if nat-eq c 95 then
-        (if prev then collect-radix base (advance1 s) acc count False
-         else Err (TomlSyntax (st-line s) "misplaced underscore in a number"))
-      else finish-radix s acc count prev
-  None -> finish-radix s acc count prev
-
-finish-radix: St -> List Nat -> Nat -> Bool -> Result TomlError (List Nat, St)
-finish-radix s acc count prev =
-  if prev then Ok (acc, s)
-  else if nat-eq count 0 then Ok (Nil, s)
-  else Err (TomlSyntax (st-line s) "trailing underscore in a number")
-
-radix-digit: Nat -> Nat -> Option Nat
-radix-digit base c =
-  if c >= 48 && c < 58 then
-    (let v = c - 48 in if nat-lt v base then Some v else None)
-  else if nat-eq base 16 && is-hex-alpha c then Some (hex-val c)
-  else None
+parse-radix-int: St -> Nat -> (Nat -> Bool) -> List Nat -> Result TomlError TomlValue
+parse-radix-int s base ok-digit body =
+  case clean-underscores body ok-digit Nil False True of
+    (clean, ok) ->
+      if ok && not (is-empty clean) then
+        Ok (TInteger (radix-to-int base clean (int-from-i64 0)))
+      else syntax-err s "invalid radix integer"
 
 radix-to-int: Nat -> List Nat -> Int -> Int
 radix-to-int base ds acc = case ds of
   Nil -> acc
-  Cons d rest -> radix-to-int base rest (int-add (int-mul acc (nat-to-int base)) (nat-to-int d))
+  Cons d rest ->
+    radix-to-int base rest (int-add (int-mul acc (nat-to-int base)) (nat-to-int (hex-val d)))
 
-int-from-digits: Nat -> List Nat -> Int
-int-from-digits sg ids =
-  let mag = digits-to-int (reverse ids) (int-from-i64 0) in
-  if nat-eq sg 2 then int-neg mag else mag
+clean-underscores: List Nat -> (Nat -> Bool) -> List Nat -> Bool -> Bool -> (List Nat, Bool)
+clean-underscores xs ok-digit acc last-us at-start = case xs of
+  Nil -> (reverse acc, not last-us && not at-start)
+  Cons c rest ->
+    if nat-eq c 95 then
+      if last-us || at-start then (Nil, False)
+      else clean-underscores rest ok-digit acc True False
+    else if ok-digit c then
+      clean-underscores rest ok-digit (Cons c acc) False False
+    else (Nil, False)
 
-digits-to-int: List Nat -> Int -> Int
-digits-to-int ds acc = case ds of
+parse-int-lit: St -> List Nat -> Result TomlError TomlValue
+parse-int-lit s raw-bs =
+  let pair = case raw-bs of
+        Cons 43 r -> (False, r)
+        Cons 45 r -> (True, r)
+        _ -> (False, raw-bs)
+  in case pair of
+    (is-neg, body) ->
+      case clean-underscores body is-digit-b Nil False True of
+        (clean, ok) ->
+          if not ok || is-empty clean then syntax-err s "invalid integer"
+          else case clean of
+            Cons 48 (Cons _ _) -> syntax-err s "leading zero in integer"
+            _ ->
+              let mag = dec-to-int clean (int-from-i64 0) in
+              Ok (TInteger (if is-neg then int-neg mag else mag))
+
+dec-to-int: List Nat -> Int -> Int
+dec-to-int ds acc = case ds of
   Nil -> acc
-  Cons c rest -> digits-to-int rest (int-add (int-mul acc (int-from-i64 10)) (int-sub (nat-to-int c) (int-from-i64 48)))
+  Cons c rest ->
+    dec-to-int rest (int-add (int-mul acc (int-from-i64 10)) (int-sub (nat-to-int c) (int-from-i64 48)))
 
--- The cleaned decimal spelling for the runtime conversion: sign,
--- integer digits, optional `.` fraction, optional exponent.
-float-codes: Nat -> List Nat -> List Nat -> Nat -> List Nat -> List (InRange 0 255 Nat)
-float-codes sg ids fds esg eds =
-  (sign-code sg)
-    <> ((digit-bytes (reverse ids))
-      <> ((if is-empty fds then Nil else Cons 46 (digit-bytes (reverse fds)))
-        <> (if is-empty eds then Nil else Cons 101 ((sign-code esg) <> (digit-bytes (reverse eds))))))
+looks-like-float: List Nat -> Bool
+looks-like-float bs = case bs of
+  Cons 46 _ -> True
+  _ -> has-float-marker bs && has-any-digit bs
 
-sign-code: Nat -> List (InRange 0 255 Nat)
-sign-code sg = if nat-eq sg 2 then Cons 45 Nil else Nil
+has-float-marker: List Nat -> Bool
+has-float-marker bs = case bs of
+  Nil -> False
+  Cons c rest ->
+    if nat-eq c 46 || nat-eq c 101 || nat-eq c 69 then True
+    else has-float-marker rest
 
--- Collected digit codes as bytes: each is an ASCII digit the cursor
--- read, so the `nat-rem` leaves it unchanged.
-digit-bytes: List Nat -> List (InRange 0 255 Nat)
-digit-bytes ds = case ds of
+has-any-digit: List Nat -> Bool
+has-any-digit bs = case bs of
+  Nil -> False
+  Cons c rest -> if is-digit-b c then True else has-any-digit rest
+
+parse-float-lit: St -> List Nat -> Result TomlError TomlValue
+parse-float-lit s raw-bs =
+  let pair = case raw-bs of
+        Cons 43 r -> (False, r)
+        Cons 45 r -> (True, r)
+        _ -> (False, raw-bs)
+  in case pair of
+    (is-neg, body) ->
+      if not (valid-float-body body) then syntax-err s "invalid float"
+      else
+        let cleaned = strip-underscores body in
+        let signed = if is-neg then Cons 45 cleaned else cleaned in
+        Ok (TFloat (f64-from-decimal (nats-to-bytes signed)))
+
+strip-underscores: List Nat -> List Nat
+strip-underscores bs = case bs of
   Nil -> Nil
-  Cons d rest -> Cons (nat-rem d 256) (digit-bytes rest)
+  Cons c rest -> if nat-eq c 95 then strip-underscores rest else Cons c (strip-underscores rest)
 
--- `inf`/`nan` (with an optional sign) become the runtime float the
--- decimal conversion stands for (`str::parse` accepts these).
-number-word: St -> Nat -> String -> Result TomlError (Json, St)
-number-word s sg word = case consume-word s (string-to-bytes word) 0 of
-  Err e -> Err e
-  Ok s1 ->
-    if word-boundary-ok s1 then Ok (JFloat (f64-from-decimal (word-spelling word sg)), s1)
-    else Err (TomlSyntax (st-line s1) "unexpected characters after a number")
+valid-float-body: List Nat -> Bool
+valid-float-body body =
+  let b = nats-to-bytes body in
+  let len = bytes-len b in
+  if nat-eq len 0 then False
+  else
+    let first = byte-at b 0 in
+    let last = byte-at b (nat-sub-sat len 1) in
+    if nat-eq first 95 || nat-eq last 95 || nat-eq first 46 || nat-eq last 46 then False
+    else if nat-eq first 48 && nat-lt 1 len && not (nat-eq (byte-at b 1) 46) && not (nat-eq (byte-at b 1) 101) && not (nat-eq (byte-at b 1) 69) then False
+    else valid-float-scan b 0 len False False
 
-word-boundary-ok: St -> Bool
-word-boundary-ok s = case peek-b s of
-  Some c -> not (is-bare-key-char c)
-  None -> True
-
-word-spelling: String -> Nat -> Bytes
-word-spelling word sg =
-  if nat-eq sg 2 then string-to-bytes (string-concat "-" word)
-  else string-to-bytes word
-
-consume-word: St -> Bytes -> Nat -> Result TomlError St
-consume-word s b i =
-  if i >= bytes-len b then Ok s
-  else case peek-b s of
-    Some c -> if nat-eq c (bytes-get b i) then consume-word (advance1 s) b (i + 1)
-      else Err (TomlSyntax (st-line s) "unexpected keyword")
-    None -> Err (TomlSyntax (st-line s) "unexpected end of input")
-
--- Arrays: values separated by commas, with trailing whitespace,
--- newlines and comments allowed around them, and a trailing comma.
-scan-array: St -> Result TomlError (Json, St)
-scan-array s0 =
-  let s = skip-array-ws s0 in
-  case peek-b s of
-    Some c -> if nat-eq c 93 then Ok (JArrEnd, advance1 s) else scan-array-items s Nil
-    None -> Err (TomlSyntax (st-line s) "unterminated array")
-
-scan-array-items: St -> List Json -> Result TomlError (Json, St)
-scan-array-items s acc =
-  let s0 = skip-array-ws s in
-  case peek-b s0 of
-    Some c -> if nat-eq c 93 then Ok (build-arr (reverse acc), advance1 s0)
-      else scan-array-value s0 acc
-    None -> Err (TomlSyntax (st-line s0) "unterminated array")
-
-scan-array-value: St -> List Json -> Result TomlError (Json, St)
-scan-array-value s acc = case p-run p-value s of
-  Err e -> Err e
-  Ok r -> case r of
-    (v, s1) ->
-      let s2 = skip-array-ws s1 in
-      case peek-b s2 of
-        Some c -> if nat-eq c 93 then Ok (build-arr (reverse (Cons v acc)), advance1 s2)
-          else if nat-eq c 44 then scan-array-items (advance1 s2) (Cons v acc)
-          else Err (TomlSyntax (st-line s2) "expected , or ] in an array")
-        None -> Err (TomlSyntax (st-line s2) "unterminated array")
-
--- Inline tables: `{ key = value, ... }`, no newlines, no trailing
--- comma, keys unique (built through the same tree as the document).
-scan-inline-table: St -> Result TomlError (Json, St)
-scan-inline-table s0 =
-  let s = skip-spaces s0 in
-  case peek-b s of
-    Some c -> if nat-eq c 125 then Ok (JObjEnd, advance1 s) else scan-inline-entries s NEntryEnd
-    None -> Err (TomlSyntax (st-line s) "unterminated inline table")
-
-scan-inline-entries: St -> Node -> Result TomlError (Json, St)
-scan-inline-entries s node = case p-run p-dotted-key s of
-  Err e -> Err e
-  Ok r -> case r of
-    (keys, s1) ->
-      let s2 = skip-spaces s1 in
-      case peek-b s2 of
-        Some c -> if nat-eq c 61 then
-            (let s3 = skip-spaces (advance1 s2) in
-             case p-run p-value s3 of
-               Err e -> Err e
-               Ok rv -> case rv of
-                 (v, s4) -> and-then (set-at (map SKey keys) (NVal v) node) (\node2 ->
-                   let s5 = skip-spaces s4 in
-                   case peek-b s5 of
-                     Some d -> if nat-eq d 125 then Ok (node-to-json node2, advance1 s5)
-                       else if nat-eq d 44 then scan-inline-entries (skip-spaces (advance1 s5)) node2
-                       else Err (TomlSyntax (st-line s5) "expected , or } in an inline table")
-                     None -> Err (TomlSyntax (st-line s5) "unterminated inline table")))
-          else Err (TomlSyntax (st-line s2) "expected = in an inline table")
-        None -> Err (TomlSyntax (st-line s2) "unterminated inline table")
+#[diverges]
+valid-float-scan: Bytes -> Nat -> Nat -> Bool -> Bool -> Bool
+valid-float-scan b i len seen-dot seen-exp =
+  if nat-ge i len then True
+  else
+    let c = byte-at b i in
+    if is-digit-b c then valid-float-scan b (i + 1) len seen-dot seen-exp
+    else if nat-eq c 95 then
+      if nat-lt 0 i && is-digit-b (byte-at b (nat-sub-sat i 1)) && nat-lt (i + 1) len && is-digit-b (byte-at b (i + 1)) then
+        valid-float-scan b (i + 1) len seen-dot seen-exp
+      else False
+    else if nat-eq c 46 then
+      if seen-dot || seen-exp then False
+      else if nat-lt 0 i && is-digit-b (byte-at b (nat-sub-sat i 1)) && nat-lt (i + 1) len && is-digit-b (byte-at b (i + 1)) then
+        valid-float-scan b (i + 1) len True seen-exp
+      else False
+    else if nat-eq c 101 || nat-eq c 69 then
+      if seen-exp then False
+      else if nat-lt 0 i && is-digit-b (byte-at b (nat-sub-sat i 1)) && nat-lt (i + 1) len then
+        let nxt = byte-at b (i + 1) in
+        if nat-eq nxt 43 || nat-eq nxt 45 then
+          if nat-lt (i + 2) len && is-digit-b (byte-at b (i + 2)) then
+            valid-float-scan b (i + 2) len seen-dot True
+          else False
+        else if is-digit-b nxt then valid-float-scan b (i + 1) len seen-dot True
+        else False
+      else False
+    else False
 
 
 -- ---------------------------------------------------------------------------
--- The document: top-level key-values, `[table]` and `[[array of
--- tables]]` headers, line by line.
+-- RFC 3339 date / time / datetime validation.
 -- ---------------------------------------------------------------------------
 
-parse-doc: List Seg -> Node -> St -> Result TomlError (Node, St)
-parse-doc cur root s0 =
-  let s = skip-line-trailing s0 in
-  case peek-b s of
-    None -> Ok (root, s)
-    Some c -> if nat-eq c 10 then parse-doc cur root (advance1 s)
-      else if nat-eq c 13 then parse-doc cur root (advance1 s)
-      else if nat-eq c 91 then parse-header root s
-      else parse-keyval cur root s
+classify-datetime: String -> Bytes -> Option TomlValue
+classify-datetime raw b =
+  let len = bytes-len b in
+  if has-date-shape b len then
+    if nat-eq len 10 then
+      if valid-date b len then Some (TDate raw) else None
+    else
+      if not (valid-date b len) then None
+      else parse-datetime-val raw b len
+  else if has-time-shape b len then
+    if valid-time-part b 0 len then Some (TTime raw) else None
+  else None
 
-parse-header: Node -> St -> Result TomlError (Node, St)
-parse-header root s =
-  if is-byte s 1 91 then parse-array-header root (advance-n s 2)
-  else parse-std-header root (advance1 s)
+has-date-shape: Bytes -> Nat -> Bool
+has-date-shape b len =
+  nat-ge len 10
+    && nat-eq (byte-at b 4) 45
+    && nat-eq (byte-at b 7) 45
+    && digits-at-b b 0 4
+    && digits-at-b b 5 2
+    && digits-at-b b 8 2
 
-parse-std-header: Node -> St -> Result TomlError (Node, St)
-parse-std-header root s = case p-run p-dotted-key (skip-spaces s) of
-  Err e -> Err e
-  Ok r -> case r of
-    (keys, s1) ->
-      let s2 = skip-spaces s1 in
-      case peek-b s2 of
-        Some c -> if nat-eq c 93 then
-            (let s3 = skip-line-trailing (advance1 s2) in
-             let path = map SKey keys in
-             and-then (ensure-table path root) (\root2 -> parse-doc path root2 s3))
-          else Err (TomlSyntax (st-line s2) "expected ] after a table header")
-        None -> Err (TomlSyntax (st-line s2) "unterminated table header")
+has-time-shape: Bytes -> Nat -> Bool
+has-time-shape b len =
+  nat-ge len 5
+    && digits-at-b b 0 2
+    && nat-eq (byte-at b 2) 58
+    && digits-at-b b 3 2
 
-parse-array-header: Node -> St -> Result TomlError (Node, St)
-parse-array-header root s = case p-run p-dotted-key (skip-spaces s) of
-  Err e -> Err e
-  Ok r -> case r of
-    (keys, s1) ->
-      let s2 = skip-spaces s1 in
-      case peek-b s2 of
-        Some c -> if nat-eq c 93 && is-byte s2 1 93 then
-            (let s3 = skip-line-trailing (advance-n s2 2) in
-             let path = map SKey keys in
-             and-then (append-elt path root) (\r2 -> case r2 of
-               (root2, i) -> parse-doc (path <> Cons (SIdx i) Nil) root2 s3))
-          else Err (TomlSyntax (st-line s2) "expected ]] after an array-of-tables header")
-        None -> Err (TomlSyntax (st-line s2) "unterminated table header")
+parse-datetime-val: String -> Bytes -> Nat -> Option TomlValue
+parse-datetime-val raw b len =
+  if nat-le len 10 then None
+  else
+    let sep = byte-at b 10 in
+    if not (nat-eq sep 84 || nat-eq sep 116 || nat-eq sep 32) then None
+    else
+      let time-end = case find-offset-start b 11 len of
+            Some idx -> idx
+            None -> len
+      in
+      if valid-time-part b 11 time-end && (nat-eq time-end len || valid-offset b time-end len) then
+        Some (TDateTime raw)
+      else None
 
-parse-keyval: List Seg -> Node -> St -> Result TomlError (Node, St)
-parse-keyval cur root s = case p-run p-dotted-key s of
-  Err e -> Err e
-  Ok r -> case r of
-    (keys, s1) ->
-      let s2 = skip-spaces s1 in
-      case peek-b s2 of
-        Some c -> if nat-eq c 61 then
-            (let s3 = skip-spaces (advance1 s2) in
-             case p-run p-value s3 of
-               Err e -> Err e
-               Ok rv -> case rv of
-                 (v, s4) ->
-                   let s5 = skip-line-trailing s4 in
-                   let path = cur <> map SKey keys in
-                   and-then (set-at path (NVal v) root) (\root2 -> parse-doc cur root2 s5))
-          else Err (TomlSyntax (st-line s2) "expected = after a key")
-        None -> Err (TomlSyntax (st-line s2) "unterminated key-value")
+#[diverges]
+find-offset-start: Bytes -> Nat -> Nat -> Option Nat
+find-offset-start b i len =
+  if nat-ge i len then None
+  else
+    let c = byte-at b i in
+    if nat-eq c 90 || nat-eq c 122 || nat-eq c 43 || nat-eq c 45 then Some i
+    else find-offset-start b (i + 1) len
 
-toml-parse: String -> Result TomlError Json
-toml-parse src = case parse-doc Nil NEntryEnd (St (string-to-bytes src) 0 1) of
-  Err e -> Err e
-  Ok r -> case r of
-    (root, s) -> Ok (node-to-json root)
+valid-time-part: Bytes -> Nat -> Nat -> Bool
+valid-time-part b c end =
+  if nat-lt end (c + 5) then False
+  else if not (digits-at-b b c 2 && nat-eq (byte-at b (c + 2)) 58 && digits-at-b b (c + 3) 2) then False
+  else
+    let hh = parse-digits-b b c 2 0 in
+    let mm = parse-digits-b b (c + 3) 2 0 in
+    if nat-lt 23 hh || nat-lt 59 mm then False
+    else if nat-eq end (c + 5) then True
+    else
+      let sec-end = c + 8 in
+      let frac-start = sec-end + 1 in
+      nat-ge end sec-end
+        && nat-eq (byte-at b (c + 5)) 58
+        && digits-at-b b (c + 6) 2
+        && nat-le (parse-digits-b b (c + 6) 2 0) 60
+        && (nat-eq end sec-end
+          || (nat-lt frac-start end && nat-eq (byte-at b sec-end) 46 && digits-at-b b frac-start (nat-sub-sat end frac-start)))
 
-
--- ---------------------------------------------------------------------------
--- Printing (total, deterministic; emission order stated in the
--- header).
--- ---------------------------------------------------------------------------
-
-toml-print: Json -> Result TomlError String
-toml-print v = case v of
-  JObj _ _ _ -> and-then (emit-entries Nil v) (\ls -> Ok (join-lines ls))
-  JObjEnd -> Ok empty-string
-  _ -> Err (TomlNotRepresentable "the document root must be a table")
-
--- | Separate rendered document lines with a single line feed.
-join-lines: List String -> String
-join-lines ls = scan-string-join "\n" ls
-
-emit-entries: List String -> Json -> Result TomlError (List String)
-emit-entries path v = case v of
-  JObj _ _ _ -> emit-entries-of path (entries-of v)
-  JObjEnd -> Ok Nil
-  _ -> Err (TomlNotRepresentable "a table header must name a table")
-
-emit-entries-of: List String -> List (String, Json) -> Result TomlError (List String)
-emit-entries-of path es =
-  and-then (emit-values (filter-values es)) (\l1 ->
-    and-then (emit-tables path (filter-tables es)) (\l2 ->
-      and-then (emit-aots path (filter-aots es)) (\l3 ->
-        Ok (l1 <> (l2 <> l3)))))
-
-entries-of: Json -> List (String, Json)
-entries-of t = case t of
-  JObj k v rest -> Cons (k, v) (entries-of rest)
-  JObjEnd -> Nil
-  _ -> Nil
-
-is-table: Json -> Bool
-is-table v = case v of
-  JObj _ _ _ -> True
-  JObjEnd -> True
-  _ -> False
-
-is-aot: Json -> Bool
-is-aot v = case v of
-  JArr h t -> arr-all-tables h t
-  _ -> False
-
-arr-all-tables: Json -> Json -> Bool
-arr-all-tables h t =
-  if is-table h then
-    (case t of
-      JArr h2 t2 -> arr-all-tables h2 t2
-      JArrEnd -> True
-      _ -> False)
+valid-offset: Bytes -> Nat -> Nat -> Bool
+valid-offset b off len =
+  let rem = nat-sub-sat len off in
+  if nat-eq rem 1 then
+    let c = byte-at b off in
+    nat-eq c 90 || nat-eq c 122
+  else if nat-eq rem 6 then
+    let s = byte-at b off in
+    (nat-eq s 43 || nat-eq s 45)
+      && digits-at-b b (off + 1) 2
+      && nat-eq (byte-at b (off + 3)) 58
+      && digits-at-b b (off + 4) 2
+      && nat-le (parse-digits-b b (off + 1) 2 0) 23
+      && nat-le (parse-digits-b b (off + 4) 2 0) 59
   else False
 
-filter-values: List (String, Json) -> List (String, Json)
+valid-date: Bytes -> Nat -> Bool
+valid-date b len =
+  if nat-lt len 10 then False
+  else if not (digits-at-b b 0 4 && digits-at-b b 5 2 && digits-at-b b 8 2) then False
+  else if not (nat-eq (byte-at b 4) 45 && nat-eq (byte-at b 7) 45) then False
+  else
+    let yy = parse-digits-b b 0 4 0 in
+    let mm = parse-digits-b b 5 2 0 in
+    let dd = parse-digits-b b 8 2 0 in
+    nat-ge mm 1 && nat-le mm 12 && nat-ge dd 1 && nat-le dd (days-in-month yy mm)
+
+days-in-month: Nat -> Nat -> Nat
+days-in-month yy mm =
+  if nat-eq mm 2 then (if is-leap-year yy then 29 else 28)
+  else if nat-eq mm 4 || nat-eq mm 6 || nat-eq mm 9 || nat-eq mm 11 then 30
+  else 31
+
+is-leap-year: Nat -> Bool
+is-leap-year y = (nat-eq (nat-rem y 4) 0 && not (nat-eq (nat-rem y 100) 0)) || nat-eq (nat-rem y 400) 0
+
+digits-at-b: Bytes -> Nat -> Nat -> Bool
+digits-at-b b off count =
+  if 1 <= count then
+    if nat-ge off (bytes-len b) then False
+    else if is-digit-b (byte-at b off) then digits-at-b b (off + 1) (count - 1)
+    else False
+  else True
+
+parse-digits-b: Bytes -> Nat -> Nat -> Nat -> Nat
+parse-digits-b b off count acc =
+  if 1 <= count then parse-digits-b b (off + 1) (count - 1) (acc * 10 + nat-sub-sat (byte-at b off) 48)
+  else acc
+
+
+-- ---------------------------------------------------------------------------
+-- Document assembly (BuildState with full conflict checking).
+-- ---------------------------------------------------------------------------
+
+data BuildState
+  | BuildState:
+      List (String, TomlValue) ->
+      List String ->
+      List (List String, TomlValue) ->
+      List (List String) ->
+      List (List String) ->
+      List (List String) ->
+      List (List String) ->
+      List (List String) ->
+      BuildState
+
+empty-bs: BuildState
+empty-bs = BuildState Nil Nil Nil Nil Nil Nil Nil Nil
+
+assemble-document: List TopAction -> Result TomlError TomlValue
+assemble-document acts =
+  and-then (apply-actions empty-bs acts) (\bs ->
+    and-then (flush-pending bs) (\bs1 -> case bs1 of
+      BuildState root _ _ _ _ _ _ _ -> Ok (TTable root)))
+
+apply-actions: BuildState -> List TopAction -> Result TomlError BuildState
+apply-actions bs acts = case acts of
+  Nil -> Ok bs
+  Cons a rest -> and-then (apply-action bs a) (\bs1 -> apply-actions bs1 rest)
+
+apply-action: BuildState -> TopAction -> Result TomlError BuildState
+apply-action bs act = case bs of
+  BuildState _ owner _ tables arrays inl dotted stat -> case act of
+    ATable kp ->
+      if path-member kp tables then Err (TomlDuplicateKey (show-kp kp))
+      else if path-member kp arrays then Err (TomlDuplicateKey (show-kp kp))
+      else if path-member kp inl then Err (TomlDuplicateKey (show-kp kp))
+      else if path-member kp dotted then Err (TomlDuplicateKey (show-kp kp))
+      else if any-ancestor-in kp inl then Err (TomlDuplicateKey (show-kp kp))
+      else if any-ancestor-in kp stat then Err (TomlDuplicateKey (show-kp kp))
+      else
+        and-then (flush-pending bs) (\bs1 -> case bs1 of
+          BuildState root1 _ _ t1 a1 i1 d1 s1 ->
+            and-then (ensure-table-path kp root1) (\root2 ->
+              Ok (BuildState root2 kp Nil (Cons kp t1) a1 i1 d1 s1)))
+    AArrayOf kp ->
+      if path-member kp tables then Err (TomlDuplicateKey (show-kp kp))
+      else if path-member kp stat then Err (TomlDuplicateKey (show-kp kp))
+      else if any-ancestor-in kp inl then Err (TomlDuplicateKey (show-kp kp))
+      else if any-ancestor-in kp stat then Err (TomlDuplicateKey (show-kp kp))
+      else
+        and-then (flush-pending bs) (\bs1 -> case bs1 of
+          BuildState root1 _ _ t1 a1 i1 d1 s1 ->
+            and-then (append-aot kp root1) (\root2 ->
+              let t2 = prune-descendants kp t1 in
+              let a2 = Cons kp (prune-descendants kp a1) in
+              let i2 = prune-descendants kp i1 in
+              let d2 = prune-descendants kp d1 in
+              Ok (BuildState root2 kp Nil t2 a2 i2 d2 s1)))
+    APair kp v ->
+      let full-path = owner <> kp in
+      let prefixes-below = dotted-prefixes owner kp in
+      if path-member full-path tables then Err (TomlDuplicateKey (show-kp full-path))
+      else if path-member full-path arrays then Err (TomlDuplicateKey (show-kp full-path))
+      else if any-ancestor-in full-path inl then Err (TomlDuplicateKey (show-kp full-path))
+      else if any-path-in prefixes-below tables then Err (TomlDuplicateKey (show-kp full-path))
+      else if any-path-in prefixes-below arrays then Err (TomlDuplicateKey (show-kp full-path))
+      else
+        case bs of
+          BuildState root0 cur0 pend0 t0 a0 i0 d0 s0 ->
+            let i1 = case v of
+                  TTable _ -> Cons full-path i0
+                  _ -> i0
+            in
+            let s1 = case v of
+                  TArray _ -> Cons full-path s0
+                  _ -> s0
+            in
+            Ok (BuildState root0 cur0 (Cons (kp, v) pend0) t0 a0 i1 (prefixes-below <> d0) s1)
+
+flush-pending: BuildState -> Result TomlError BuildState
+flush-pending bs = case bs of
+  BuildState root owner pend t a i d s ->
+    if is-empty pend then Ok bs
+    else
+      and-then (batch-insert-under owner (reverse pend) root) (\root1 ->
+        Ok (BuildState root1 owner Nil t a i d s))
+
+batch-insert-under: List String -> List (List String, TomlValue) -> List (String, TomlValue) -> Result TomlError (List (String, TomlValue))
+batch-insert-under path pairs tbl = case path of
+  Nil -> insert-locals pairs tbl
+  Cons h hs -> case lookup-key h tbl of
+    None ->
+      and-then (batch-insert-under hs pairs Nil) (\sub ->
+        Ok (snoc-kv tbl (h, TTable sub)))
+    Some (TTable sub) ->
+      and-then (batch-insert-under hs pairs sub) (\sub1 ->
+        Ok (replace-key h (TTable sub1) tbl))
+    Some (TArray xs) ->
+      and-then (update-last-aot hs pairs xs h) (\xs1 ->
+        Ok (replace-key h (TArray xs1) tbl))
+    Some _ -> Err (TomlDuplicateKey h)
+
+update-last-aot: List String -> List (List String, TomlValue) -> List TomlValue -> String -> Result TomlError (List TomlValue)
+update-last-aot hs pairs xs h = case xs of
+  Nil -> Err (TomlDuplicateKey h)
+  Cons el rest -> case rest of
+    Nil -> case el of
+      TTable lst ->
+        and-then (batch-insert-under hs pairs lst) (\lst1 -> Ok (Cons (TTable lst1) Nil))
+      _ -> Err (TomlDuplicateKey h)
+    _ ->
+      and-then (update-last-aot hs pairs rest h) (\rest1 -> Ok (Cons el rest1))
+
+insert-locals: List (List String, TomlValue) -> List (String, TomlValue) -> Result TomlError (List (String, TomlValue))
+insert-locals pairs tbl = case pairs of
+  Nil -> Ok tbl
+  Cons p rest -> case p of
+    (kp, v) -> and-then (insert-local kp v tbl) (\tbl1 -> insert-locals rest tbl1)
+
+insert-local: List String -> TomlValue -> List (String, TomlValue) -> Result TomlError (List (String, TomlValue))
+insert-local kp v tbl = case kp of
+  Nil -> Err (TomlSyntax 0 "empty key path")
+  Cons k ks -> case ks of
+    Nil -> case lookup-key k tbl of
+      Some _ -> Err (TomlDuplicateKey k)
+      None -> Ok (snoc-kv tbl (k, v))
+    _ -> case lookup-key k tbl of
+      None ->
+        and-then (insert-local ks v Nil) (\sub ->
+          Ok (snoc-kv tbl (k, TTable sub)))
+      Some (TTable sub) ->
+        and-then (insert-local ks v sub) (\sub1 ->
+          Ok (replace-key k (TTable sub1) tbl))
+      Some _ -> Err (TomlDuplicateKey k)
+
+ensure-table-path: List String -> List (String, TomlValue) -> Result TomlError (List (String, TomlValue))
+ensure-table-path path tbl = case path of
+  Nil -> Ok tbl
+  Cons k ks -> case lookup-key k tbl of
+    None ->
+      and-then (ensure-table-path ks Nil) (\sub ->
+        Ok (snoc-kv tbl (k, TTable sub)))
+    Some (TTable sub) ->
+      and-then (ensure-table-path ks sub) (\sub1 ->
+        Ok (replace-key k (TTable sub1) tbl))
+    Some (TArray xs) ->
+      and-then (ensure-in-last-aot ks xs k) (\xs1 ->
+        Ok (replace-key k (TArray xs1) tbl))
+    Some _ -> Err (TomlDuplicateKey k)
+
+ensure-in-last-aot: List String -> List TomlValue -> String -> Result TomlError (List TomlValue)
+ensure-in-last-aot ks xs k = case xs of
+  Nil -> Err (TomlDuplicateKey k)
+  Cons el rest -> case rest of
+    Nil -> case el of
+      TTable lst ->
+        and-then (ensure-table-path ks lst) (\lst1 -> Ok (Cons (TTable lst1) Nil))
+      _ -> Err (TomlDuplicateKey k)
+    _ ->
+      and-then (ensure-in-last-aot ks rest k) (\rest1 -> Ok (Cons el rest1))
+
+append-aot: List String -> List (String, TomlValue) -> Result TomlError (List (String, TomlValue))
+append-aot path tbl = case path of
+  Nil -> Err (TomlSyntax 0 "empty array-of-tables key")
+  Cons k ks -> case ks of
+    Nil -> case lookup-key k tbl of
+      None -> Ok (snoc-kv tbl (k, TArray (Cons (TTable Nil) Nil)))
+      Some (TArray xs) -> Ok (replace-key k (TArray (snoc-val xs (TTable Nil))) tbl)
+      Some _ -> Err (TomlDuplicateKey k)
+    _ -> case lookup-key k tbl of
+      None ->
+        and-then (append-aot ks Nil) (\sub ->
+          Ok (snoc-kv tbl (k, TTable sub)))
+      Some (TTable sub) ->
+        and-then (append-aot ks sub) (\sub1 ->
+          Ok (replace-key k (TTable sub1) tbl))
+      Some (TArray xs) ->
+        and-then (append-in-last-aot ks xs k) (\xs1 ->
+          Ok (replace-key k (TArray xs1) tbl))
+      Some _ -> Err (TomlDuplicateKey k)
+
+append-in-last-aot: List String -> List TomlValue -> String -> Result TomlError (List TomlValue)
+append-in-last-aot ks xs k = case xs of
+  Nil -> Err (TomlDuplicateKey k)
+  Cons el rest -> case rest of
+    Nil -> case el of
+      TTable lst ->
+        and-then (append-aot ks lst) (\lst1 -> Ok (Cons (TTable lst1) Nil))
+      _ -> Err (TomlDuplicateKey k)
+    _ ->
+      and-then (append-in-last-aot ks rest k) (\rest1 -> Ok (Cons el rest1))
+
+
+-- ---------------------------------------------------------------------------
+-- Path and table lookup helpers.
+-- ---------------------------------------------------------------------------
+
+show-kp: List String -> String
+show-kp kp = join-strings "." kp
+
+path-eq: List String -> List String -> Bool
+path-eq a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons _ _ -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if str-eq x y then path-eq xs ys else False
+
+path-member: List String -> List (List String) -> Bool
+path-member p ps = case ps of
+  Nil -> False
+  Cons h t -> if path-eq p h then True else path-member p t
+
+is-strict-descendant: List String -> List String -> Bool
+is-strict-descendant pref path = case pref of
+  Nil -> case path of
+    Nil -> False
+    Cons _ _ -> True
+  Cons x xs -> case path of
+    Nil -> False
+    Cons y ys -> if str-eq x y then is-strict-descendant xs ys else False
+
+prune-descendants: List String -> List (List String) -> List (List String)
+prune-descendants pref ps = case ps of
+  Nil -> Nil
+  Cons h t ->
+    if is-strict-descendant pref h then prune-descendants pref t
+    else Cons h (prune-descendants pref t)
+
+proper-prefixes: List String -> List (List String)
+proper-prefixes kp = proper-prefixes-go Nil kp
+
+proper-prefixes-go: List String -> List String -> List (List String)
+proper-prefixes-go acc kp = case kp of
+  Nil -> Nil
+  Cons _ Nil -> Nil
+  Cons h t ->
+    let next = acc <> Cons h Nil in
+    Cons next (proper-prefixes-go next t)
+
+dotted-prefixes: List String -> List String -> List (List String)
+dotted-prefixes owner kp = proper-prefixes-go owner kp
+
+any-ancestor-in: List String -> List (List String) -> Bool
+any-ancestor-in kp set = any-path-in (proper-prefixes kp) set
+
+any-path-in: List (List String) -> List (List String) -> Bool
+any-path-in ps set = case ps of
+  Nil -> False
+  Cons h t -> if path-member h set then True else any-path-in t set
+
+lookup-key: String -> List (String, TomlValue) -> Option TomlValue
+lookup-key k tbl = case tbl of
+  Nil -> None
+  Cons p rest -> case p of
+    (k1, v) -> if str-eq k k1 then Some v else lookup-key k rest
+
+replace-key: String -> TomlValue -> List (String, TomlValue) -> List (String, TomlValue)
+replace-key k v tbl = case tbl of
+  Nil -> Nil
+  Cons p rest -> case p of
+    (k1, v1) ->
+      if str-eq k k1 then Cons (k1, v) rest
+      else Cons (k1, v1) (replace-key k v rest)
+
+snoc-kv: List (String, TomlValue) -> (String, TomlValue) -> List (String, TomlValue)
+snoc-kv xs x = xs <> Cons x Nil
+
+snoc-val: List TomlValue -> TomlValue -> List TomlValue
+snoc-val xs x = xs <> Cons x Nil
+
+
+-- ---------------------------------------------------------------------------
+-- Encoder (deterministic 3-group emission order).
+-- ---------------------------------------------------------------------------
+
+#[diverges]
+emit-entries-of: List String -> List (String, TomlValue) -> List String
+emit-entries-of path es =
+  let l1 = emit-values (filter-values es) in
+  let l2 = emit-tables path (filter-tables es) in
+  let l3 = emit-aots path (filter-aots es) in
+  l1 <> (l2 <> l3)
+
+is-table-val: TomlValue -> Bool
+is-table-val v = case v of
+  TTable _ -> True
+  _ -> False
+
+is-aot-val: TomlValue -> Bool
+is-aot-val v = case v of
+  TArray xs -> case xs of
+    Nil -> False
+    Cons _ _ -> all-tables xs
+  _ -> False
+
+all-tables: List TomlValue -> Bool
+all-tables xs = case xs of
+  Nil -> True
+  Cons h t -> if is-table-val h then all-tables t else False
+
+filter-values: List (String, TomlValue) -> List (String, TomlValue)
 filter-values es = case es of
   Nil -> Nil
   Cons e rest -> case e of
-    (k, v) -> if is-table v || is-aot v then filter-values rest
+    (k, v) ->
+      if is-table-val v || is-aot-val v then filter-values rest
       else Cons (k, v) (filter-values rest)
 
-filter-tables: List (String, Json) -> List (String, Json)
+filter-tables: List (String, TomlValue) -> List (String, TomlValue)
 filter-tables es = case es of
   Nil -> Nil
   Cons e rest -> case e of
-    (k, v) -> if is-table v then Cons (k, v) (filter-tables rest) else filter-tables rest
+    (k, v) -> if is-table-val v then Cons (k, v) (filter-tables rest) else filter-tables rest
 
-filter-aots: List (String, Json) -> List (String, Json)
+filter-aots: List (String, TomlValue) -> List (String, TomlValue)
 filter-aots es = case es of
   Nil -> Nil
   Cons e rest -> case e of
-    (k, v) -> if is-aot v then Cons (k, v) (filter-aots rest) else filter-aots rest
+    (k, v) -> if is-aot-val v then Cons (k, v) (filter-aots rest) else filter-aots rest
 
-emit-values: List (String, Json) -> Result TomlError (List String)
+emit-values: List (String, TomlValue) -> List String
 emit-values es = case es of
-  Nil -> Ok Nil
+  Nil -> Nil
   Cons e rest -> case e of
-    (k, v) -> and-then (inline-value v) (\s ->
-      and-then (emit-values rest) (\ls ->
-        Ok (Cons (string-concat (enc-key k) (string-concat " = " s)) ls)))
+    (k, v) ->
+      Cons (string-concat (enc-key k) (string-concat " = " (encode-inline-value v))) (emit-values rest)
 
 header-line: String -> String -> List String -> String
 header-line open close path = string-concat open (string-concat (enc-path path) close)
 
-emit-tables: List String -> List (String, Json) -> Result TomlError (List String)
+#[diverges]
+emit-tables: List String -> List (String, TomlValue) -> List String
 emit-tables path es = case es of
-  Nil -> Ok Nil
+  Nil -> Nil
   Cons e rest -> case e of
     (k, v) ->
       let p2 = path <> Cons k Nil in
-      and-then (emit-entries p2 v) (\body ->
-        and-then (emit-tables path rest) (\more ->
-          Ok (Cons (header-line "[" "]" p2) (body <> more))))
+      let body = case v of
+            TTable kvs -> emit-entries-of p2 kvs
+            _ -> Nil
+      in
+      Cons (header-line "[" "]" p2) (body <> emit-tables path rest)
 
-emit-aots: List String -> List (String, Json) -> Result TomlError (List String)
+#[diverges]
+emit-aots: List String -> List (String, TomlValue) -> List String
 emit-aots path es = case es of
-  Nil -> Ok Nil
+  Nil -> Nil
   Cons e rest -> case e of
     (k, v) ->
       let p2 = path <> Cons k Nil in
-      and-then (emit-aot-elements p2 (arr-elements v)) (\block ->
-        and-then (emit-aots path rest) (\more -> Ok (block <> more)))
+      let block = case v of
+            TArray xs -> emit-aot-elements p2 xs
+            _ -> Nil
+      in
+      block <> emit-aots path rest
 
-emit-aot-elements: List String -> List Json -> Result TomlError (List String)
+#[diverges]
+emit-aot-elements: List String -> List TomlValue -> List String
 emit-aot-elements p es = case es of
-  Nil -> Ok Nil
-  Cons el rest -> and-then (emit-entries p el) (\body ->
-    and-then (emit-aot-elements p rest) (\more ->
-      Ok (Cons (header-line "[[" "]]" p) (body <> more))))
+  Nil -> Nil
+  Cons el rest ->
+    let body = case el of
+          TTable kvs -> emit-entries-of p kvs
+          _ -> Nil
+    in
+    Cons (header-line "[[" "]]" p) (body <> emit-aot-elements p rest)
 
-arr-elements: Json -> List Json
-arr-elements v = case v of
-  JArr h t -> Cons h (arr-elements t)
-  JArrEnd -> Nil
-  other -> Cons other Nil
+encode-inline-value: TomlValue -> String
+encode-inline-value v = case v of
+  TString s -> write-basic-string s
+  TInteger n -> int-to-string n
+  TFloat f -> write-float f
+  TBool b -> if b then "true" else "false"
+  TDateTime s -> s
+  TDate s -> s
+  TTime s -> s
+  TArray xs -> string-concat "[" (string-concat (join-strings ", " (encode-array-elems xs)) "]")
+  TTable kvs ->
+    if is-empty kvs then "{}"
+    else string-concat "{ " (string-concat (join-strings ", " (encode-inline-pairs kvs)) " }")
 
-inline-value: Json -> Result TomlError String
-inline-value v = case v of
-  JNull -> Err (TomlNotRepresentable "null has no TOML spelling")
-  JBool b -> Ok (if b then "true" else "false")
-  JNum n -> Ok (int-to-string n)
-  JFloat f -> Ok (write-float f)
-  JStr s -> Ok (write-basic-string s)
-  JArr h t -> inline-array h t
-  JArrEnd -> Ok "[]"
-  JObj _ _ _ -> inline-table v
-  JObjEnd -> Ok "{}"
+encode-array-elems: List TomlValue -> List String
+encode-array-elems xs = case xs of
+  Nil -> Nil
+  Cons h t -> Cons (encode-inline-value h) (encode-array-elems t)
 
-inline-array: Json -> Json -> Result TomlError String
-inline-array h t = and-then (inline-value h) (\sh ->
-  and-then (inline-array-rest t) (\sr -> Ok (string-concat "[" (string-concat sh sr))))
-
-inline-array-rest: Json -> Result TomlError String
-inline-array-rest t = case t of
-  JArr h t2 -> and-then (inline-value h) (\sh ->
-    and-then (inline-array-rest t2) (\sr -> Ok (string-concat ", " (string-concat sh sr))))
-  JArrEnd -> Ok "]"
-  other -> and-then (inline-value other) (\s -> Ok (string-concat ", " (string-concat s "]")))
-
-inline-table: Json -> Result TomlError String
-inline-table v = and-then (inline-entries (entries-of v)) (\body ->
-  Ok (string-concat "{" (string-concat body "}")))
-
-inline-entries: List (String, Json) -> Result TomlError String
-inline-entries es = case es of
-  Nil -> Ok empty-string
-  Cons e rest -> case e of
-    (k, v) -> and-then (inline-value v) (\s ->
-      and-then (inline-more rest) (\sr ->
-        Ok (string-concat " " (string-concat (enc-key k) (string-concat " = " (string-concat s sr))))))
-
-inline-more: List (String, Json) -> Result TomlError String
-inline-more es = case es of
-  Nil -> Ok " "
-  Cons e rest -> case e of
-    (k, v) -> and-then (inline-value v) (\s ->
-      and-then (inline-more rest) (\sr ->
-        Ok (string-concat ", " (string-concat (enc-key k) (string-concat " = " (string-concat s sr))))))
+encode-inline-pairs: List (String, TomlValue) -> List String
+encode-inline-pairs kvs = case kvs of
+  Nil -> Nil
+  Cons p rest -> case p of
+    (k, v) ->
+      Cons (string-concat (enc-key k) (string-concat " = " (encode-inline-value v))) (encode-inline-pairs rest)
 
 write-float: F64 -> String
 write-float f =
   if is-na-nf64 f then "nan"
   else if is-infinite-f64 f then (if sign-bit-f64 f then "-inf" else "inf")
-  else case string-from-bytes (f64-to-decimal f) of
-    Some s -> s
-    None -> empty-string
+  else bytes-to-string (f64-to-decimal f)
 
--- Bare keys keep their spelling; everything else is a quoted
--- basic-string key.
 enc-key: String -> String
 enc-key k =
   if is-empty (unpack k) then write-basic-string k

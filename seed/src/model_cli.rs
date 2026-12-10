@@ -35,18 +35,7 @@ struct LoadedSources {
 fn load_entry_sources(entry: &Path) -> crate::Result<LoadedSources> {
     let prelude = driver::parse_prelude(&[])?;
     let root = entry.parent().unwrap_or_else(|| Path::new("."));
-    let pkg_root = {
-        let mut cur = Some(root);
-        let mut found = None;
-        while let Some(d) = cur {
-            if d.join(".cinchpkg").is_file() {
-                found = Some(d.to_path_buf());
-                break;
-            }
-            cur = d.parent();
-        }
-        found
-    };
+    let pkg_root = crate::manifest::find_project_root(root);
     let mut visited: HashSet<PathBuf> = HashSet::new();
     let mut ordered_files: Vec<(PathBuf, String)> = Vec::new();
     let mut queue: Vec<PathBuf> = vec![entry.to_path_buf()];

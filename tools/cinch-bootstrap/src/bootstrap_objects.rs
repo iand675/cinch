@@ -10,6 +10,7 @@ use crate::json::{self, Json};
 use crate::pack_interfaces::{self, PackedInterfaces};
 use crate::sha256;
 use crate::sys::{self, flock_file, LOCK_EX, LOCK_SH};
+use crate::toml;
 
 pub const ENTRY: &[u8] =
     b"module CinchBaseObject where\n  export marker\n  marker :: Unit -> Unit\n  marker unit = unit\n";
@@ -503,7 +504,7 @@ fn admit_artifact(
         "library.ll",
         "library.cpk",
         "libcinchruntime.a",
-        "base/cinch-base.cinchpkg",
+        "base/cinch-base.toml",
         "roots.json",
         "library/CinchBaseObject.cinch",
     ];
@@ -528,7 +529,7 @@ fn admit_artifact(
         return refuse("producer compiler is not executable");
     }
     let packed = directory.join("library.cpk");
-    let package = read_document(&directory.join("base/cinch-base.cinchpkg"))
+    let package = toml::read_file(&directory.join("base/cinch-base.toml"))
         .map_err(|e| format!("explicit library artifact: invalid receipt or checked metadata: {e}"))?;
     let metadata = packed_provider_metadata(&packed, &package)
         .map_err(|e| format!("explicit library artifact: invalid receipt or checked metadata: {e}"))?;
@@ -578,9 +579,9 @@ fn admit_artifact(
     }
     let seed_prelude = crate::bootstrap::seed_source_root(&ctx.root).join("prelude");
     if selected.is_none() {
-        let live_pkg_hash = sha256::file_hash(&seed_prelude.join("cinch-base.cinchpkg"))
+        let live_pkg_hash = sha256::file_hash(&seed_prelude.join("cinch-base.toml"))
             .map_err(|e| format!("explicit library artifact: invalid receipt or checked metadata: {e}"))?;
-        if artifacts["base/cinch-base.cinchpkg"].as_str() != Some(&live_pkg_hash) {
+        if artifacts["base/cinch-base.toml"].as_str() != Some(&live_pkg_hash) {
             return refuse("base package differs from current sources");
         }
     }
@@ -911,7 +912,7 @@ fn build_provider(
         ));
     }
 
-    let package = crate::bootstrap::read_json(&seed_root.join("prelude/cinch-base.cinchpkg"));
+    let package = crate::bootstrap::read_toml(&seed_root.join("prelude/cinch-base.toml"));
     let metadata = packed_provider_metadata(&directory.join("library.cpk"), &package)
         .map_err(|e| format!("invalid packed library producer output: {e}"))?;
     let expected_abi = lock.get_i64("runtime_abi");

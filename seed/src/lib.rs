@@ -44,6 +44,7 @@ pub mod layout;
 pub mod lexer;
 pub mod loopmeta;
 pub mod lsp;
+pub mod manifest;
 pub mod meta_dataflow;
 pub mod meta_driver;
 pub mod model_cli;

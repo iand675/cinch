@@ -61,7 +61,7 @@ usage:
                                    install a registry, path, or git package
   cinch pkg add --path DIR | --git URL --git-rev REV
                                    install a local or git source explicitly
-  cinch pkg install [--locked]     install the project .cinchpkg dependencies
+  cinch pkg install [--locked]     install the project package.toml / packages.toml dependencies
 
 flags:
   -o <path>   the output path (emit-ir, emit-object and build)

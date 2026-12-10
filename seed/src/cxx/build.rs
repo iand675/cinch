@@ -112,11 +112,10 @@ pub fn build(args: &[String]) -> Result<PathBuf> {
             "Godot output must be inside the project directory containing bindings.json",
         ));
     }
-    let manifest_path = out.join(".cinchpkg");
+    let manifest_path = out.join(crate::manifest::PACKAGE_MANIFEST);
     if manifest_path.exists() {
-        let old: serde_json::Value =
-            serde_json::from_str(&io(std::fs::read_to_string(&manifest_path))?)
-                .map_err(|e| fail(e.to_string()))?;
+        let old = crate::manifest::parse_manifest_json(&io(std::fs::read_to_string(&manifest_path))?)
+            .map_err(|e| fail(e.to_string()))?;
         if old["name"] != "cinch/generated-library" {
             return Err(fail("output directory contains an authored package manifest; choose a generated build directory"));
         }
@@ -310,7 +309,8 @@ pub fn build(args: &[String]) -> Result<PathBuf> {
         "stdc++".into()
     });
     let manifest = serde_json::json!({"name":"cinch/generated-library", "version":"0.1.0", "modules":[], "order":[], "link":{"libs":libs}});
-    io(std::fs::write(out.join(".cinchpkg"), manifest.to_string()))?;
+    let manifest_toml = crate::manifest::manifest_to_toml(&manifest).map_err(|e| fail(e.to_string()))?;
+    io(std::fs::write(out.join(crate::manifest::PACKAGE_MANIFEST), manifest_toml))?;
     let library = out.join(format!(
         "lib{stem}.{}",
         if cfg!(target_os = "macos") {

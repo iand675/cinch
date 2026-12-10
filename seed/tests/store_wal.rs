@@ -1,7 +1,7 @@
 //! Integration tests for Wave 4 `Store.Wal` (`Store.Wal.Format`,
 //! `Store.Wal.Engine`, and Formal Model M10 `WalMachine` in `Store.Wal.Spec`):
 //!
-//!   1. Stdlib package manifest registration (`seed/prelude/.cinchpkg`),
+//!   1. Stdlib package manifest registration (`seed/prelude/package.toml`),
 //!      canonical documentation, `#[no-alloc]` safety, and format tamper checks.
 //!   2. Exhaustive compile-time formal verification of M10 `WalMachine` and
 //!      `AbstractDurableLog` under `CINCH_MODEL_FAIL_ON_CAPPED=1` via
@@ -38,7 +38,7 @@ use std::time::Instant;
 const STORE_WAL_FORMAT: &str = include_str!("../prelude/store/wal/format.cinch");
 const STORE_WAL_ENGINE: &str = include_str!("../prelude/store/wal/engine.cinch");
 const STORE_WAL_SPEC: &str = include_str!("../prelude/store/wal/spec.cinch");
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn fresh_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -82,7 +82,7 @@ fn build_and_run_leak_checked(tag: &str, src: &str, expected_code: i32) {
 
 #[test]
 fn store_wal_manifest_docs_no_alloc_and_format_tamper_checks() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     for (name, path) in [
         ("Store.Wal.Format", "Store/Wal/Format.cinch"),
         ("Store.Wal.Engine", "Store/Wal/Engine.cinch"),
@@ -92,11 +92,11 @@ fn store_wal_manifest_docs_no_alloc_and_format_tamper_checks() {
             .modules
             .iter()
             .find(|m| m.name == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/.cinchpkg modules"));
+            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
         assert!(
             pkg.order.iter().any(|n| n == name),
-            "{name} missing from seed/prelude/.cinchpkg order"
+            "{name} missing from seed/prelude/package.toml order"
         );
     }
 

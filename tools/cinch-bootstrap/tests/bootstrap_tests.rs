@@ -23,6 +23,7 @@ use cinch_bootstrap::pack_interfaces::{pack, packed_manifest, PackedInterfaces};
 use cinch_bootstrap::sha256;
 use cinch_bootstrap::sys::{self, TempDir};
 use cinch_bootstrap::tar;
+use cinch_bootstrap::toml;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -601,8 +602,8 @@ fn test_compiler_sources_keep_main_verbatim_without_synthetic_imports() {
     assert!(COMPILER_PRELUDE.contains(&"Data.Array"));
     let array_src = fs::read(ctx.root.join("seed/prelude/data/array.cinch")).unwrap();
     assert_eq!(files["Data.Array.cinch"], array_src);
-    let pkg = json::parse(
-        &fs::read_to_string(ctx.root.join("seed/prelude/cinch-base.cinchpkg")).unwrap(),
+    let pkg = toml::parse(
+        &fs::read_to_string(ctx.root.join("seed/prelude/cinch-base.toml")).unwrap(),
     )
     .unwrap();
     let base_names: Vec<&str> = pkg
@@ -1298,9 +1299,9 @@ fn test_library_provider_concurrent_build_and_corrupt_rebuild() {
     .unwrap();
     let snapshot = dir.join("pinned-source");
     fs::create_dir_all(snapshot.join("seed/prelude")).unwrap();
-    write_json(
-        &snapshot.join("seed/prelude/cinch-base.cinchpkg"),
-        &json::obj([("modules", Json::Array(vec![json::obj([("name", Json::Str("Data.Core".into()))])]))]),
+    fs::write(
+        snapshot.join("seed/prelude/cinch-base.toml"),
+        "modules = [{ name = \"Data.Core\" }]\n",
     )
     .unwrap();
 

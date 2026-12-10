@@ -30,21 +30,25 @@ fn check(dir: &Path, entry: &str) -> Result<(), String> {
     common::check(dir, entry)
 }
 
-const LIB_MANIFEST: &str = r#"{
-  "schema": 2,
-  "name": "acme/lib",
-  "version": "0.1.0",
-  "modules": [
-    { "name": "Api", "path": "Api.cinch" },
-    { "name": "Internal", "path": "Internal.cinch", "exposed": false }
-  ],
-  "order": ["Api", "Internal"]
-}"#;
+const LIB_MANIFEST: &str = r#"schema = 2
+name = "acme/lib"
+version = "0.1.0"
+order = ["Api", "Internal"]
+
+[[modules]]
+name = "Api"
+path = "Api.cinch"
+
+[[modules]]
+name = "Internal"
+path = "Internal.cinch"
+exposed = false
+"#;
 
 fn library(dir: &Path) {
     write(dir, &[
         (
-            "vendor/acme/lib/0.1.0/.cinchpkg",
+            "vendor/acme/lib/0.1.0/package.toml",
             LIB_MANIFEST,
         ),
         (
@@ -86,17 +90,20 @@ fn an_exposed_module_is_importable_and_an_internal_one_is_not() {
     assert!(err.contains("acme/lib"), "and the package: {err}");
 }
 
-const PRELUDE_MANIFEST: &str = r#"{
-  "schema": 2,
-  "name": "acme/app",
-  "version": "0.1.0",
-  "prelude": "Acme.Prelude",
-  "modules": [
-    { "name": "Acme.Prelude", "path": "Acme.Prelude.cinch" },
-    { "name": "Main", "path": "Main.cinch" }
-  ],
-  "order": ["Acme.Prelude", "Main"]
-}"#;
+const PRELUDE_MANIFEST: &str = r#"schema = 2
+name = "acme/app"
+version = "0.1.0"
+prelude = "Acme.Prelude"
+order = ["Acme.Prelude", "Main"]
+
+[[modules]]
+name = "Acme.Prelude"
+path = "Acme.Prelude.cinch"
+
+[[modules]]
+name = "Main"
+path = "Main.cinch"
+"#;
 
 #[test]
 fn a_packages_prelude_is_an_implicit_import() {
@@ -104,7 +111,7 @@ fn a_packages_prelude_is_an_implicit_import() {
     write(
         &dir,
         &[
-            (".cinchpkg", PRELUDE_MANIFEST),
+            ("package.toml", PRELUDE_MANIFEST),
             (
                 "Acme.Prelude.cinch",
                 "import prelude\nexport module prelude\n\nexport helper\n\nhelper: Int -> Int\nhelper n = n + 1\n",
@@ -122,13 +129,13 @@ fn a_packages_prelude_is_an_implicit_import() {
 fn an_undeclared_prelude_is_refused_at_load() {
     let dir = scratch("pkg-bad-prelude");
     let manifest = PRELUDE_MANIFEST.replace(
-        "\"prelude\": \"Acme.Prelude\"",
-        "\"prelude\": \"Nope.Missing\"",
+        "prelude = \"Acme.Prelude\"",
+        "prelude = \"Nope.Missing\"",
     );
     write(
         &dir,
         &[
-            (".cinchpkg", manifest.as_str()),
+            ("package.toml", manifest.as_str()),
             (
                 "Acme.Prelude.cinch",
                 "import prelude\nexport module prelude\n",
@@ -182,14 +189,16 @@ fn two_paths_to_one_declaration_are_one_name() {
 
 fn none_manifest(module: &str, path: &str) -> String {
     format!(
-        r#"{{
-  "schema": 2,
-  "name": "acme/bare",
-  "version": "0.1.0",
-  "prelude": "none",
-  "modules": [ {{ "name": "{module}", "path": "{path}" }} ],
-  "order": ["{module}"]
-}}"#
+        r#"schema = 2
+name = "acme/bare"
+version = "0.1.0"
+prelude = "none"
+order = ["{module}"]
+
+[[modules]]
+name = "{module}"
+path = "{path}"
+"#
     )
 }
 
@@ -199,7 +208,7 @@ fn prelude_none_leaves_the_preregistered_types_and_nothing_else() {
     write(
         &dir,
         &[
-            (".cinchpkg", none_manifest("Bare", "Bare.cinch").as_str()),
+            ("package.toml", none_manifest("Bare", "Bare.cinch").as_str()),
             (
                 "Bare.cinch",
                 "\nanswer: Int\nanswer = 42\n",
@@ -212,7 +221,7 @@ fn prelude_none_leaves_the_preregistered_types_and_nothing_else() {
     write(
         &math,
         &[
-            (".cinchpkg", none_manifest("Math", "Math.cinch").as_str()),
+            ("package.toml", none_manifest("Math", "Math.cinch").as_str()),
             (
                 "Math.cinch",
                 "\ntotal: Int\ntotal = 1 + 2\n",

@@ -26,7 +26,7 @@ use std::process::Command;
 const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
 const ENGINE_SIM_FAULTS: &str = include_str!("../prelude/engine/sim/faults.cinch");
 const ENGINE_SIM: &str = include_str!("../prelude/engine/sim.cinch");
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 /// Non-base stdlib source closure needed by `Engine.Sim` & `Engine.Sim.Faults`.
 const SIM_MODULES: &[(&str, &str)] = &[
@@ -81,20 +81,20 @@ fn run_leak_checked(tag: &str, src: &str, expected: i32) {
 
 #[test]
 fn engine_sim_registered_in_stdlib_package_manifest_and_documented() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
 
     let faults = pkg
         .modules
         .iter()
         .find(|m| m.name == "Engine.Sim.Faults")
-        .expect("Engine.Sim.Faults listed in seed/prelude/.cinchpkg modules");
+        .expect("Engine.Sim.Faults listed in seed/prelude/package.toml modules");
     assert_eq!(faults.path, "Engine/Sim/Faults.cinch");
 
     let sim = pkg
         .modules
         .iter()
         .find(|m| m.name == "Engine.Sim")
-        .expect("Engine.Sim listed in seed/prelude/.cinchpkg modules");
+        .expect("Engine.Sim listed in seed/prelude/package.toml modules");
     assert_eq!(sim.path, "Engine/Sim.cinch");
 
     let pos_types = pkg

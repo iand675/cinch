@@ -86,10 +86,10 @@ module Main where
   -- A miniature package manifest: two modules, the second a facade, and an
   -- `order` that lists both.
   sample-package-text :: String
-  sample-package-text = "{\"schema\":1,\"name\":\"sample\",\"modules\":[{\"name\":\"A\",\"path\":\"A.cinch\",\"embedded\":true},{\"name\":\"Prelude\",\"path\":\"Prelude.cinch\",\"embedded\":true,\"facade\":true}],\"order\":[\"A\",\"Prelude\"]}"
+  sample-package-text = "schema = 1\nname = \"sample\"\nmodules = [\n  { name = \"A\", path = \"A.cinch\", embedded = true },\n  { name = \"Prelude\", path = \"Prelude.cinch\", embedded = true, facade = true },\n]\norder = [\"A\", \"Prelude\"]\n"
 
   samples :: List Input
-  samples = Cons (MkArtifact "sample-artifact.cinchif" (string-to-bytes sample-artifact-text)) (Cons (MkPackage "sample-package.cinchpkg" (string-to-bytes sample-package-text)) Nil)
+  samples = Cons (MkArtifact "sample-artifact.cinchif" (string-to-bytes sample-artifact-text)) (Cons (MkPackage "sample-package.toml" (string-to-bytes sample-package-text)) Nil)
 
   -- ---------------------------------------------------------------- output
 

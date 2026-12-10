@@ -19,7 +19,7 @@ const NET_HTTP_TYPES: &str = include_str!("../prelude/net/http/types.cinch");
 const NET_HTTP_PRIORITY: &str = include_str!("../prelude/net/http/priority.cinch");
 const ENGINE_TYPES: &str = include_str!("../prelude/engine/types.cinch");
 const PRIM_ATOMIC: &str = include_str!("../prelude/prim/atomic.cinch");
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn project_with_http_core(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
@@ -65,7 +65,7 @@ fn run_leak_checked(tag: &str, src: &str, expected: i32) {
 
 #[test]
 fn net_http_core_registered_in_stdlib_package_manifest() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     for (name, path) in [
         ("Net.Http.Types", "Net/Http/Types.cinch"),
         ("Net.Http.Priority", "Net/Http/Priority.cinch"),
@@ -74,11 +74,11 @@ fn net_http_core_registered_in_stdlib_package_manifest() {
             .modules
             .iter()
             .find(|m| m.name == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/.cinchpkg modules"));
+            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
         assert!(
             pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/.cinchpkg order"
+            "{name} missing from seed/prelude/package.toml order"
         );
     }
 

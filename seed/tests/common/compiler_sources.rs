@@ -96,9 +96,10 @@ fn py_json_dumps_sorted(value: &Value) -> String {
 }
 
 fn resolve_stdlib_closure(root: &Path, mut files: BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let manifest_text = std::fs::read_to_string(root.join("seed/prelude/cinch-base.cinchpkg"))
-        .expect("read cinch-base.cinchpkg");
-    let manifest: Value = serde_json::from_str(&manifest_text).expect("parse cinch-base.cinchpkg");
+    let manifest_text = std::fs::read_to_string(root.join("seed/prelude/cinch-base.toml"))
+        .expect("read cinch-base.toml");
+    let manifest: Value = cinch::manifest::parse_manifest_json(&manifest_text)
+        .expect("parse cinch-base.toml");
     let mut base: HashSet<String> = manifest["modules"]
         .as_array()
         .into_iter()

@@ -20,7 +20,7 @@ artifact_id      sha256("artifact" | package_id | compiler | profile | adapters 
                         policy | module -> iface_digest | body digests)
 ```
 
-Because the manifest is excluded from the file list before hashing, `package_id` has no self-reference and is self-authenticating regardless of mirror or host.
+Parsed TOML manifests (`package.toml`) are projected to canonical JSON (sorted keys, compact JSON, with table-form `[dependencies]` normalized into a `name`-sorted array) before computing `package_id` and before sending `registry/` HTTP payloads. Because `package.toml` is excluded from the source file list before hashing, `package_id` has no self-reference and is self-authenticating regardless of mirror or host.
 
 ### Checked compatibility
 Version strings order candidates and express author intent, but **compatibility is checked on interfaces**:
@@ -32,15 +32,16 @@ Version strings order candidates and express author intent, but **compatibility 
 
 ## 2. Manifests, resolution, and lockfiles
 
+- **Manifests and workspaces:** single packages declare `package.toml`; multi-package workspaces declare `packages.toml` (listing member directories via `[workspace] members` or top-level `members`, or defining inline `[[packages]]` entries). The lockfile `.cinchlock` remains canonical JSON.
 - **Sources:** `cinch pkg add` and `cinch pkg install` resolve registry releases, local `path` dependencies, and `git` dependencies into a single dependency closure.
 - **One version per package name:** modules share a global namespace across a build closure, so diamond dependencies must resolve to a single compatible release per package name (via fixed-point range intersection; irreconcilable constraints are refused).
-- **Vendoring and prebuilt objects:** `cinch pkg install` vendors sources under `vendor/`, compiles `package.o`, `package.abi.json`, and `build/package.cinchif` (usable via `--package-object`), and pins SHA-256 `package_id` digests in `.cinchlock` (`--locked` refuses drift). Git checkouts cache under `$CINCH_STORE/git-packages/`.
+- **Vendoring and prebuilt objects:** `cinch pkg install` vendors sources under `vendor/` (writing `package.toml` alongside the package sources), compiles `package.o`, `package.abi.json`, and `build/package.cinchif` (usable via `--package-object`), and pins SHA-256 `package_id` digests in `.cinchlock` (`--locked` refuses drift). Git checkouts cache under `$CINCH_STORE/git-packages/`.
 
 ---
 
 ## 3. Embedded core vs standard library packages
 
-The compiler currently embeds `cinch-base` (`seed/prelude/cinch-base.cinchpkg`, 70 embedded modules out of 331 total prelude/stdlib modules in `seed/prelude/`).
+The compiler currently embeds `cinch-base` (`seed/prelude/cinch-base.toml`, 97 embedded modules out of 507 total prelude/stdlib modules in `seed/prelude/package.toml`).
 
 The target modular split separates:
 1. **Minimal embedded core:** the small set of compiler-known primitive types, classes, and kernel effects required to bootstrap any program (`Data.Core`, `Data.Nat`, `Data.Int`, `Data.Bool`, `Data.String`, `Data.Bytes`, `Effect.Io`, etc.).

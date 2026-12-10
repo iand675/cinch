@@ -4,13 +4,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
 
-use crate::json;
+use crate::toml;
 
 pub fn base_package_modules(root: &Path) -> Result<BTreeSet<String>, String> {
-    let manifest_path = root.join("seed/prelude/cinch-base.cinchpkg");
+    let manifest_path = root.join("seed/prelude/cinch-base.toml");
     let text = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
-    let doc = json::parse(&text).map_err(|e| format!("parse {}: {e}", manifest_path.display()))?;
+    let doc = toml::parse(&text).map_err(|e| format!("parse {}: {e}", manifest_path.display()))?;
     let mut out = BTreeSet::new();
     if let Some(mods) = doc.get("modules").and_then(|v| v.as_array()) {
         for row in mods {

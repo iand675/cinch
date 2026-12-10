@@ -44,6 +44,7 @@ module Cinch.Manifest where
 
   import Data.Bool
   import Data.Bytes
+  import Data.Char (char-code)
   import Data.Json
   import Data.List
   import Data.Nat
@@ -155,12 +156,55 @@ module Cinch.Manifest where
     JArrEnd -> Some []
     other -> None
 
+  rev-chars :: List Char -> List Char -> List Char
+  rev-chars xs acc = case xs of
+    [] -> acc
+    c : rest -> rev-chars rest (c : acc)
+
+  strip-cinch-suffix-rev :: List Char -> List Char
+  strip-cinch-suffix-rev rc = case rc of
+    c1 : r1 ->
+      if char-code c1 == 104 then
+        case r1 of
+          c2 : r2 ->
+            if char-code c2 == 99 then
+              case r2 of
+                c3 : r3 ->
+                  if char-code c3 == 110 then
+                    case r3 of
+                      c4 : r4 ->
+                        if char-code c4 == 105 then
+                          case r4 of
+                            c5 : r5 ->
+                              if char-code c5 == 99 then
+                                case r5 of
+                                  c6 : r6 ->
+                                    if char-code c6 == 46 then r6 else rc
+                                  [] -> rc
+                              else rc
+                            [] -> rc
+                        else rc
+                      [] -> rc
+                  else rc
+                [] -> rc
+            else rc
+          [] -> rc
+      else rc
+    [] -> []
+
+  module-name-from-path :: String -> String
+  module-name-from-path p = pack (rev-chars (strip-cinch-suffix-rev (rev-chars (unpack p) [])) [])
+
   name-of-item :: Json -> Option String
   name-of-item item = case manifest-field "name" item of
     Some v -> case v of
       JStr s -> Some s
       other -> None
-    None -> None
+    None -> case manifest-field "path" item of
+      Some v -> case v of
+        JStr p -> Some (module-name-from-path p)
+        other -> None
+      None -> None
 
   module-names-of :: List Json -> Option (List String)
   module-names-of items = case items of
@@ -328,7 +372,445 @@ module Cinch.Manifest where
     let facade = facade-of items in
     PackageFacts True (count-of names) facade (facade-index-of facade order) (permutation-of names order)
 
+  -- -------------------------------------------------------- TOML manifests
+
+  data TomlSection where
+    SecRoot :: TomlSection
+    SecTable :: List String -> TomlSection
+    SecAot :: List String -> TomlSection
+
+  toml-is-ws :: Nat -> Bool
+  toml-is-ws n = (n == 32) || (n == 9)
+
+  toml-is-nl :: Nat -> Bool
+  toml-is-nl n = (n == 10) || (n == 13)
+
+  toml-is-bare-char :: Nat -> Bool
+  toml-is-bare-char n =
+    ((n >= 65) && (n <= 90))
+      || ((n >= 97) && (n <= 122))
+      || ((n >= 48) && (n <= 57))
+      || (n == 95)
+      || (n == 45)
+
+  toml-is-digit :: Nat -> Bool
+  toml-is-digit n = (n >= 48) && (n <= 57)
+
+  toml-digit-int :: Nat -> Int
+  toml-digit-int n = case n of
+    48 -> 0
+    49 -> 1
+    50 -> 2
+    51 -> 3
+    52 -> 4
+    53 -> 5
+    54 -> 6
+    55 -> 7
+    56 -> 8
+    57 -> 9
+    other -> 0
+
+  toml-skip-ws :: List Char -> List Char
+  toml-skip-ws cs = case cs of
+    [] -> []
+    c : rest -> if toml-is-ws (char-code c) then toml-skip-ws rest else cs
+
+  toml-skip-comment :: List Char -> List Char
+  toml-skip-comment cs = case cs of
+    [] -> []
+    c : rest -> if char-code c == 10 then rest else toml-skip-comment rest
+
+  toml-skip-ws-nl :: List Char -> List Char
+  toml-skip-ws-nl cs = case cs of
+    [] -> []
+    c : rest ->
+      let n = char-code c in
+      if toml-is-ws n || toml-is-nl n then toml-skip-ws-nl rest
+      else if n == 35 then toml-skip-ws-nl (toml-skip-comment rest)
+      else cs
+
+  toml-expect-eol :: List Char -> Option (List Char)
+  toml-expect-eol cs =
+    let s = toml-skip-ws cs in
+    case s of
+      [] -> Some []
+      c : rest ->
+        let n = char-code c in
+        if n == 10 then Some rest
+        else if n == 13 then
+          case rest of
+            c2 : rest2 -> if char-code c2 == 10 then Some rest2 else None
+            [] -> None
+        else if n == 35 then Some (toml-skip-comment rest)
+        else None
+
+  toml-escape-char :: Char -> Option Char
+  toml-escape-char c =
+    let n = char-code c in
+    if n == 34 then Some '"'
+    else if n == 92 then Some '\\'
+    else if n == 110 then Some '\n'
+    else if n == 114 then Some '\r'
+    else if n == 116 then Some '\t'
+    else None
+
+  toml-parse-basic-str-loop :: List Char -> List Char -> Option (String, List Char)
+  toml-parse-basic-str-loop cs acc = case cs of
+    [] -> None
+    c : rest ->
+      let n = char-code c in
+      if n == 34 then Some (pack (rev-chars acc []), rest)
+      else if n == 92 then
+        case rest of
+          [] -> None
+          e : rest2 -> case toml-escape-char e of
+            Some ch -> toml-parse-basic-str-loop rest2 (ch : acc)
+            None -> None
+      else if toml-is-nl n then None
+      else toml-parse-basic-str-loop rest (c : acc)
+
+  toml-parse-lit-str-loop :: List Char -> List Char -> Option (String, List Char)
+  toml-parse-lit-str-loop cs acc = case cs of
+    [] -> None
+    c : rest ->
+      let n = char-code c in
+      if n == 39 then Some (pack (rev-chars acc []), rest)
+      else if toml-is-nl n then None
+      else toml-parse-lit-str-loop rest (c : acc)
+
+  toml-parse-bare-loop :: List Char -> List Char -> (String, List Char)
+  toml-parse-bare-loop cs acc = case cs of
+    [] -> (pack (rev-chars acc []), [])
+    c : rest ->
+      if toml-is-bare-char (char-code c) then toml-parse-bare-loop rest (c : acc)
+      else (pack (rev-chars acc []), cs)
+
+  toml-parse-simple-key :: List Char -> Option (String, List Char)
+  toml-parse-simple-key cs = case toml-skip-ws cs of
+    [] -> None
+    c : rest ->
+      let n = char-code c in
+      if n == 34 then toml-parse-basic-str-loop rest []
+      else if n == 39 then toml-parse-lit-str-loop rest []
+      else if toml-is-bare-char n then Some (toml-parse-bare-loop cs [])
+      else None
+
+  toml-parse-key-path-tail :: List Char -> Option (List String, List Char)
+  toml-parse-key-path-tail cs =
+    let s = toml-skip-ws cs in
+    case s of
+      c : rest ->
+        if char-code c == 46 then
+          case toml-parse-simple-key rest of
+            Some pair -> case pair of
+              (k, rest2) -> case toml-parse-key-path-tail rest2 of
+                Some tail -> case tail of
+                  (ks, rest3) -> Some (k : ks, rest3)
+                None -> None
+            None -> None
+        else Some ([], s)
+      [] -> Some ([], [])
+
+  toml-parse-key-path :: List Char -> Option (List String, List Char)
+  toml-parse-key-path cs = case toml-parse-simple-key cs of
+    Some pair -> case pair of
+      (k, rest) -> case toml-parse-key-path-tail rest of
+        Some tail -> case tail of
+          (ks, rest2) -> Some (k : ks, rest2)
+        None -> None
+    None -> None
+
+  toml-parse-int-digits :: List Char -> Int -> Bool -> Option (Int, List Char)
+  toml-parse-int-digits cs acc seen = case cs of
+    [] -> if seen then Some (acc, []) else None
+    c : rest ->
+      let n = char-code c in
+      if toml-is-digit n then
+        toml-parse-int-digits rest ((acc * 10) + (toml-digit-int n)) True
+      else if n == 95 then
+        if seen then toml-parse-int-digits rest acc True else None
+      else if seen then Some (acc, cs)
+      else None
+
+  toml-parse-int :: List Char -> Option (Json, List Char)
+  toml-parse-int cs = case cs of
+    [] -> None
+    c : rest ->
+      let n = char-code c in
+      if n == 45 then
+        case toml-parse-int-digits rest 0 False of
+          Some pair -> case pair of
+            (v, rest2) -> Some (JNum (0 - v), rest2)
+          None -> None
+      else if n == 43 then
+        case toml-parse-int-digits rest 0 False of
+          Some pair -> case pair of
+            (v, rest2) -> Some (JNum v, rest2)
+          None -> None
+      else
+        case toml-parse-int-digits cs 0 False of
+          Some pair -> case pair of
+            (v, rest2) -> Some (JNum v, rest2)
+          None -> None
+
+  toml-parse-word-value :: List Char -> Option (Json, List Char)
+  toml-parse-word-value cs =
+    let pair = toml-parse-bare-loop cs [] in
+    case pair of
+      (w, rest) ->
+        if w == "true" then Some (JBool True, rest)
+        else if w == "false" then Some (JBool False, rest)
+        else None
+
+  toml-obj-set :: String -> Json -> Json -> Json
+  toml-obj-set k v obj = case obj of
+    JObj kk vv rest ->
+      if k == kk then JObj kk v rest
+      else JObj kk vv (toml-obj-set k v rest)
+    JObjEnd -> JObj k v JObjEnd
+    other -> JObj k v JObjEnd
+
+  toml-set-path :: List String -> Json -> Json -> Option Json
+  toml-set-path ks v obj = case ks of
+    [] -> None
+    k : rest -> case rest of
+      [] -> Some (toml-obj-set k v obj)
+      k2 : rest2 ->
+        let child = case manifest-field k obj of
+              Some existing -> existing
+              None -> JObjEnd in
+        case child of
+          JObj ck cv cr -> case toml-set-path (k2 : rest2) v child of
+            Some updated -> Some (toml-obj-set k updated obj)
+            None -> None
+          JObjEnd -> case toml-set-path (k2 : rest2) v JObjEnd of
+            Some updated -> Some (toml-obj-set k updated obj)
+            None -> None
+          other -> None
+
+  toml-arr-append :: Json -> Json -> Option Json
+  toml-arr-append item arr = case arr of
+    JArr h t -> case toml-arr-append item t of
+      Some t2 -> Some (JArr h t2)
+      None -> None
+    JArrEnd -> Some (JArr item JArrEnd)
+    other -> None
+
+  toml-arr-update-last :: List String -> Json -> Json -> Option Json
+  toml-arr-update-last ks v arr = case arr of
+    JArr h t -> case t of
+      JArrEnd -> case toml-set-path ks v h of
+        Some h2 -> Some (JArr h2 JArrEnd)
+        None -> None
+      other -> case toml-arr-update-last ks v t of
+        Some t2 -> Some (JArr h t2)
+        None -> None
+    other -> None
+
+  toml-ensure-table :: List String -> Json -> Option Json
+  toml-ensure-table ks obj = case ks of
+    [] -> Some obj
+    k : rest ->
+      let child = case manifest-field k obj of
+            Some existing -> existing
+            None -> JObjEnd in
+      case child of
+        JObj ck cv cr -> case toml-ensure-table rest child of
+          Some updated -> Some (toml-obj-set k updated obj)
+          None -> None
+        JObjEnd -> case toml-ensure-table rest JObjEnd of
+          Some updated -> Some (toml-obj-set k updated obj)
+          None -> None
+        other -> None
+
+  toml-open-aot :: List String -> Json -> Option Json
+  toml-open-aot ks obj = case ks of
+    [] -> None
+    k : rest -> case rest of
+      [] ->
+        let existing = case manifest-field k obj of
+              Some cur -> cur
+              None -> JArrEnd in
+        case toml-arr-append JObjEnd existing of
+          Some updated -> Some (toml-obj-set k updated obj)
+          None -> None
+      k2 : rest2 ->
+        let child = case manifest-field k obj of
+              Some cur -> cur
+              None -> JObjEnd in
+        case toml-open-aot (k2 : rest2) child of
+          Some updated -> Some (toml-obj-set k updated obj)
+          None -> None
+
+  toml-insert-in-aot :: List String -> List String -> Json -> Json -> Option Json
+  toml-insert-in-aot aot-path ks v obj = case aot-path of
+    [] -> None
+    k : rest -> case rest of
+      [] -> case manifest-field k obj of
+        Some arr -> case toml-arr-update-last ks v arr of
+          Some updated -> Some (toml-obj-set k updated obj)
+          None -> None
+        None -> None
+      k2 : rest2 -> case manifest-field k obj of
+        Some child -> case toml-insert-in-aot (k2 : rest2) ks v child of
+          Some updated -> Some (toml-obj-set k updated obj)
+          None -> None
+        None -> None
+
+  toml-append-strings :: List String -> List String -> List String
+  toml-append-strings xs ys = case xs of
+    [] -> ys
+    x : rest -> x : (toml-append-strings rest ys)
+
+  toml-insert-kv :: TomlSection -> List String -> Json -> Json -> Option Json
+  toml-insert-kv sec ks v root = case sec of
+    SecRoot -> toml-set-path ks v root
+    SecTable path -> toml-set-path (toml-append-strings path ks) v root
+    SecAot path -> toml-insert-in-aot path ks v root
+  toml-parse-array-items :: List Char -> Option (Json, List Char)
+  toml-parse-array-items cs =
+    let s = toml-skip-ws-nl cs in
+    case s of
+      [] -> None
+      c : rest ->
+        if char-code c == 93 then Some (JArrEnd, rest)
+        else case toml-parse-value s of
+          Some pair -> case pair of
+            (val, rest2) ->
+              let s2 = toml-skip-ws-nl rest2 in
+              case s2 of
+                [] -> None
+                d : rest3 ->
+                  let dn = char-code d in
+                  if dn == 93 then Some (JArr val JArrEnd, rest3)
+                  else if dn == 44 then
+                    case toml-parse-array-items rest3 of
+                      Some tail -> case tail of
+                        (arr, rest4) -> Some (JArr val arr, rest4)
+                      None -> None
+                  else None
+          None -> None
+
+  toml-parse-inline-table-items :: List Char -> Json -> Option (Json, List Char)
+  toml-parse-inline-table-items cs obj =
+    let s = toml-skip-ws-nl cs in
+    case s of
+      [] -> None
+      c : rest ->
+        if char-code c == 125 then Some (obj, rest)
+        else case toml-parse-key-path s of
+          Some kpair -> case kpair of
+            (ks, rest2) ->
+              case toml-skip-ws rest2 of
+                [] -> None
+                eq : rest3 ->
+                  if char-code eq == 61 then
+                    case toml-parse-value (toml-skip-ws rest3) of
+                      Some vpair -> case vpair of
+                        (val, rest4) -> case toml-set-path ks val obj of
+                          Some obj2 ->
+                            let s2 = toml-skip-ws-nl rest4 in
+                            case s2 of
+                              [] -> None
+                              d : rest5 ->
+                                let dn = char-code d in
+                                if dn == 125 then Some (obj2, rest5)
+                                else if dn == 44 then toml-parse-inline-table-items rest5 obj2
+                                else None
+                          None -> None
+                      None -> None
+                  else None
+          None -> None
+
+  toml-parse-value :: List Char -> Option (Json, List Char)
+  toml-parse-value cs = case toml-skip-ws cs of
+    [] -> None
+    c : rest ->
+      let n = char-code c in
+      if n == 34 then
+        case toml-parse-basic-str-loop rest [] of
+          Some pair -> case pair of
+            (s, rest2) -> Some (JStr s, rest2)
+          None -> None
+      else if n == 39 then
+        case toml-parse-lit-str-loop rest [] of
+          Some pair -> case pair of
+            (s, rest2) -> Some (JStr s, rest2)
+          None -> None
+      else if n == 91 then toml-parse-array-items rest
+      else if n == 123 then toml-parse-inline-table-items rest JObjEnd
+      else if toml-is-digit n || (n == 45) || (n == 43) then toml-parse-int (c : rest)
+      else toml-parse-word-value (c : rest)
+
+  toml-parse-doc :: List Char -> TomlSection -> Json -> Option Json
+  toml-parse-doc cs sec root =
+    let s = toml-skip-ws-nl cs in
+    case s of
+      [] -> Some root
+      c : rest ->
+        if char-code c == 91 then
+          case rest of
+            c2 : rest2 ->
+              if char-code c2 == 91 then
+                case toml-parse-key-path rest2 of
+                  Some kpair -> case kpair of
+                    (ks, after-k) -> case toml-skip-ws after-k of
+                      r1 : rrest1 ->
+                        if char-code r1 == 93 then
+                          case rrest1 of
+                            r2 : rrest2 ->
+                              if char-code r2 == 93 then
+                                case toml-expect-eol rrest2 of
+                                  Some next -> case toml-open-aot ks root of
+                                    Some root2 -> toml-parse-doc next (SecAot ks) root2
+                                    None -> None
+                                  None -> None
+                              else None
+                            [] -> None
+                        else None
+                      [] -> None
+                  None -> None
+              else
+                case toml-parse-key-path rest of
+                  Some kpair -> case kpair of
+                    (ks, after-k) -> case toml-skip-ws after-k of
+                      r1 : rrest1 ->
+                        if char-code r1 == 93 then
+                          case toml-expect-eol rrest1 of
+                            Some next -> case toml-ensure-table ks root of
+                              Some root2 -> toml-parse-doc next (SecTable ks) root2
+                              None -> None
+                            None -> None
+                        else None
+                      [] -> None
+                  None -> None
+            [] -> None
+        else
+          case toml-parse-key-path s of
+            Some kpair -> case kpair of
+              (ks, rest2) -> case toml-skip-ws rest2 of
+                eq : rest3 ->
+                  if char-code eq == 61 then
+                    case toml-parse-value (toml-skip-ws rest3) of
+                      Some vpair -> case vpair of
+                        (val, rest4) -> case toml-expect-eol rest4 of
+                          Some next -> case toml-insert-kv sec ks val root of
+                            Some root2 -> toml-parse-doc next sec root2
+                            None -> None
+                          None -> None
+                      None -> None
+                  else None
+                [] -> None
+            None -> None
+
+  parse-toml-manifest :: Bytes -> Option Json
+  parse-toml-manifest src = case string-from-bytes src of
+    Some text -> toml-parse-doc (unpack text) SecRoot JObjEnd
+    None -> None
+
   manifest-package-facts :: Bytes -> PackageFacts
   manifest-package-facts src = case parse-json "manifest" src of
     Parsed v soft -> package-facts-of v
-    Failed b -> PackageFacts False None None None None
+    Failed b -> case parse-toml-manifest src of
+      Some v -> package-facts-of v
+      None -> PackageFacts False None None None None

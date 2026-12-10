@@ -19,7 +19,7 @@ const ENGINE_TIMER: &str = include_str!("../prelude/engine/timer.cinch");
 const ENGINE_TIMER_SPEC: &str = include_str!("../prelude/engine/timer/spec.cinch");
 const DATA_FINITE: &str = include_str!("../prelude/data/finite.cinch");
 const EFFECT_TEST_PROPERTY: &str = include_str!("../prelude/effect/test/property.cinch");
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn project_with_timer(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
@@ -63,7 +63,7 @@ fn run_leak_checked(tag: &str, src: &str, expected: i32) {
 
 #[test]
 fn engine_timer_and_spec_registered_in_stdlib_package_manifest() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     for (name, path) in [
         ("Engine.Timer", "Engine/Timer.cinch"),
         ("Engine.Timer.Spec", "Engine/Timer/Spec.cinch"),
@@ -72,11 +72,11 @@ fn engine_timer_and_spec_registered_in_stdlib_package_manifest() {
             .modules
             .iter()
             .find(|m| m.name == name)
-            .unwrap_or_else(|| panic!("{name} listed in seed/prelude/.cinchpkg modules"));
+            .unwrap_or_else(|| panic!("{name} listed in seed/prelude/package.toml modules"));
         assert_eq!(entry.path, path);
         assert!(
             pkg.order.iter().any(|m| m == name),
-            "{name} listed in seed/prelude/.cinchpkg order"
+            "{name} listed in seed/prelude/package.toml order"
         );
     }
 }

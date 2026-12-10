@@ -13,7 +13,7 @@
 //!     unmodeled nodes, and their declaration names, constructor names
 //!     and fixity facts are the hand-listed ones;
 //!   * every corpus module (the 59 of
-//!     `seed/prelude/cinch-base.cinchpkg` plus `examples/source/*.cinch`)
+//!     `seed/prelude/cinch-base.toml` plus `examples/source/*.cinch`)
 //!     is fed through the parser in its OWN process (one module's
 //!     allocation per process, while the runtime frees nothing), and its
 //!     unmodeled count matches the measured table;

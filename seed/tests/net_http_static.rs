@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn fresh_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -81,16 +81,16 @@ fn build_and_run_leak_checked(tag: &str, src: &str, expected_code: i32) -> (Stri
 
 #[test]
 fn net_http_static_manifest_registration_and_no_alloc_check() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     let entry = pkg
         .modules
         .iter()
         .find(|m| m.name == "Net.Http.Static")
-        .expect("Net.Http.Static missing from seed/prelude/.cinchpkg modules");
+        .expect("Net.Http.Static missing from seed/prelude/package.toml modules");
     assert_eq!(entry.path, "Net/Http/Static.cinch");
     assert!(
         pkg.order.iter().any(|m| m == "Net.Http.Static"),
-        "Net.Http.Static missing from seed/prelude/.cinchpkg order"
+        "Net.Http.Static missing from seed/prelude/package.toml order"
     );
 
     let pos_types = pkg.order.iter().position(|n| n == "Net.Http.Types").unwrap();

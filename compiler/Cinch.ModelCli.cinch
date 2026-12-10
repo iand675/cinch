@@ -121,15 +121,19 @@ module Cinch.ModelCli where
   find-pkg-root dir depth =
     if depth == 0 then None
     else
-      let marker = join-path-str dir ".cinchpkg" in
+      let marker = join-path-str dir "package.toml" in
       case fs-read (path-from-string marker) of
         Ok _ -> Some dir
         Err _ ->
-          if dir == "." || dir == "/" || dir == "" then None
-          else
-            let up = parent-dir dir in
-            if up == dir then None
-            else find-pkg-root up (saturating-sub depth 1)
+          let ws-marker = join-path-str dir "packages.toml" in
+          case fs-read (path-from-string ws-marker) of
+            Ok _ -> Some dir
+            Err _ ->
+              if dir == "." || dir == "/" || dir == "" then None
+              else
+                let up = parent-dir dir in
+                if up == dir then None
+                else find-pkg-root up (saturating-sub depth 1)
 
   -- -------------------------------------------------- base.cpk auto-discovery
 

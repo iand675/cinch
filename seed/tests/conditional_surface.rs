@@ -588,22 +588,24 @@ fn other_arch_triple() -> String {
 fn host_gated_project(tag: &str, main: &str) -> std::path::PathBuf {
     let os = host().os;
     let manifest = format!(
-        r#"{{
-  "schema": 2,
-  "name": "acme/app",
-  "version": "0.1.0",
-  "modules": [ {{ "name": "Main", "path": "Main.cinch" }} ],
-  "order": ["Main"],
-  "select": [
-    {{ "when": {{ "os": ["{os}"] }},
-      "modules": [ {{ "name": "Host.Only", "path": "host/Host.cinch" }} ] }}
-  ]
-}}"#
+        r#"schema = 2
+name = "acme/app"
+version = "0.1.0"
+order = ["Main"]
+
+[[modules]]
+name = "Main"
+path = "Main.cinch"
+
+[[select]]
+when = {{ os = ["{os}"] }}
+modules = [{{ name = "Host.Only", path = "host/Host.cinch" }}]
+"#
     );
     project(
         tag,
         &[
-            (".cinchpkg", manifest.as_str()),
+            ("package.toml", manifest.as_str()),
             (
                 "host/Host.cinch",
                 "export host-flavour\n\nhost-flavour: Int\nhost-flavour = 3\n",
@@ -707,23 +709,25 @@ fn compile_time_code_that_reaches_a_target_only_module_names_the_host_context() 
     // the refusal says so rather than reporting an unknown name.
     let other_arch = if host().arch == "aarch64" { "x86_64" } else { "aarch64" };
     let manifest = format!(
-        r#"{{
-  "schema": 2,
-  "name": "acme/app",
-  "version": "0.1.0",
-  "modules": [ {{ "name": "Main", "path": "Main.cinch" }} ],
-  "order": ["Main"],
-  "select": [
-    {{ "when": {{ "arch": ["{other_arch}"] }},
-      "modules": [ {{ "name": "Target.Only", "path": "platform/Target.cinch" }} ] }}
-  ]
-}}"#
+        r#"schema = 2
+name = "acme/app"
+version = "0.1.0"
+order = ["Main"]
+
+[[modules]]
+name = "Main"
+path = "Main.cinch"
+
+[[select]]
+when = {{ arch = ["{other_arch}"] }}
+modules = [{{ name = "Target.Only", path = "platform/Target.cinch" }}]
+"#
     );
     let main = "import target/only\n\nstage flavour: Int\nstage flavour = target-flavour\n\nmain: Int\nmain = 0\n";
     let dir = project(
         "target-only",
         &[
-            (".cinchpkg", manifest.as_str()),
+            ("package.toml", manifest.as_str()),
             (
                 "platform/Target.cinch",
                 "export target-flavour\n\ntarget-flavour: Int\ntarget-flavour = 4\n",
@@ -756,19 +760,23 @@ fn one_build_selects_different_modules_for_the_host_and_the_target() {
     let os = host().os;
     let other = if os == "darwin" { "linux" } else { "darwin" };
     let manifest = format!(
-        r#"{{
-  "schema": 2,
-  "name": "acme/frames",
-  "version": "0.1.0",
-  "modules": [ {{ "name": "Main", "path": "Main.cinch" }} ],
-  "order": [],
-  "select": [
-    {{ "when": {{ "os": ["{os}"] }},
-      "modules": [ {{ "name": "Frame.Host", "path": "host/Frame.cinch" }} ] }},
-    {{ "when": {{ "os": ["{other}"] }},
-      "modules": [ {{ "name": "Frame.Cross", "path": "cross/Frame.cinch" }} ] }}
-  ]
-}}"#
+        r#"schema = 2
+name = "acme/frames"
+version = "0.1.0"
+order = []
+
+[[modules]]
+name = "Main"
+path = "Main.cinch"
+
+[[select]]
+when = {{ os = ["{os}"] }}
+modules = [{{ name = "Frame.Host", path = "host/Frame.cinch" }}]
+
+[[select]]
+when = {{ os = ["{other}"] }}
+modules = [{{ name = "Frame.Cross", path = "cross/Frame.cinch" }}]
+"#
     );
     let main = format!(
         "import frame/host\nimport frame/cross\n\nwhen os {os} main: Int\nwhen os {os} main = frame-name\n\nwhen os {other} main: Int\nwhen os {other} main = frame-name\n"
@@ -776,7 +784,7 @@ fn one_build_selects_different_modules_for_the_host_and_the_target() {
     let dir = project(
         "split",
         &[
-            (".cinchpkg", manifest.as_str()),
+            ("package.toml", manifest.as_str()),
             (
                 "host/Frame.cinch",
                 "export frame-name\n\nframe-name: Int\nframe-name = 1\n",

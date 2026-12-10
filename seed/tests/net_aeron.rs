@@ -1,7 +1,7 @@
 //! Integration tests for Wave 5 `Net.Aeron` (`Net.Aeron.Protocol`,
 //! `Net.Aeron.Transport`):
 //!
-//!   1. Stdlib manifest registration (`seed/prelude/.cinchpkg`), canonical
+//!   1. Stdlib manifest registration (`seed/prelude/package.toml`), canonical
 //!      documentation, exact POD ABI layouts (`AeronDataHeader = 32B`,
 //!      `AeronStatusHeader = 36B`, `AeronNakHeader = 28B`, `AeronSetupHeader = 32B`),
 //!      and transitive `#[no-alloc]` verification across protocol & transport hot paths.
@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const NET_AERON_PROTOCOL: &str = include_str!("../prelude/net/aeron/protocol.cinch");
 const NET_AERON_TRANSPORT: &str = include_str!("../prelude/net/aeron/transport.cinch");
-const STDLIB_PKG: &str = include_str!("../prelude/.cinchpkg");
+const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 fn fresh_dir(tag: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -87,7 +87,7 @@ fn build_and_run_leak_checked(tag: &str, src: &str, expected_code: i32) -> (Stri
 
 #[test]
 fn net_aeron_manifest_abi_layout_and_no_alloc() {
-    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/.cinchpkg");
+    let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     for (name, rel_path) in [
         ("Net.Aeron.Protocol", "Net/Aeron/Protocol.cinch"),
         ("Net.Aeron.Transport", "Net/Aeron/Transport.cinch"),
@@ -96,11 +96,11 @@ fn net_aeron_manifest_abi_layout_and_no_alloc() {
             .modules
             .iter()
             .find(|m| m.name == name)
-            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/.cinchpkg modules"));
+            .unwrap_or_else(|| panic!("{name} missing from seed/prelude/package.toml modules"));
         assert_eq!(entry.path, rel_path);
         assert!(
             pkg.order.iter().any(|m| m == name),
-            "{name} missing from seed/prelude/.cinchpkg order"
+            "{name} missing from seed/prelude/package.toml order"
         );
     }
 

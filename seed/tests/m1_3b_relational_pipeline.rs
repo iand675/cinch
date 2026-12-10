@@ -20,27 +20,30 @@ fn draft03_base_dir() -> &'static Path {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).expect("create temp base dir");
         std::fs::write(
-            p.join("cinch-base.cinchpkg"),
-            r#"{
-  "schema": 1,
-  "name": "cinch-base",
-  "version": "0.1.0",
-  "modules": [
-    { "name": "prelude", "path": "prelude.cinch", "facade": true, "embedded": true }
-  ]
-}"#,
+            p.join("cinch-base.toml"),
+            r#"schema = 1
+name = "cinch-base"
+version = "0.1.0"
+
+[[modules]]
+name = "prelude"
+path = "prelude.cinch"
+facade = true
+embedded = true
+"#,
         )
         .unwrap();
         std::fs::write(
-            p.join(".cinchpkg"),
-            r#"{
-  "schema": 2,
-  "name": "cinch/stdlib",
-  "version": "0.1.0",
-  "modules": [
-    { "name": "prelude", "path": "prelude.cinch", "exposed": true }
-  ]
-}"#,
+            p.join("package.toml"),
+            r#"schema = 2
+name = "cinch/stdlib"
+version = "0.1.0"
+
+[[modules]]
+name = "prelude"
+path = "prelude.cinch"
+exposed = true
+"#,
         )
         .unwrap();
         std::fs::write(
@@ -107,22 +110,22 @@ fn find_files_with_ext(root: &Path, ext: &str) -> Vec<PathBuf> {
 }
 
 fn no_prelude_manifest(name: &str, modules_json: &str) -> String {
-    format!(
-        r#"{{
-  "schema": 2,
-  "name": "{name}",
-  "version": "0.1.0",
-  "prelude": "none",
-  "modules": {modules_json}
-}}"#
-    )
+    let modules: serde_json::Value = serde_json::from_str(modules_json).expect("modules json");
+    let val = serde_json::json!({
+        "schema": 2,
+        "name": name,
+        "version": "0.1.0",
+        "prelude": "none",
+        "modules": modules,
+    });
+    cinch::manifest::manifest_to_toml(&val).expect("serialize manifest to toml")
 }
 
 #[test]
 fn m1_3b_two_module_scc_parallel_object_emission_and_executable_link_and_cross_pkg_cycle_rejected() {
     let dir = scratch_dir("scc_e2e");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/scc-demo",
             r#"[
@@ -173,7 +176,7 @@ main = ping 0
     let lib_dir = dir.join("scc_lib");
     std::fs::create_dir_all(lib_dir.join("build")).unwrap();
     std::fs::write(
-        lib_dir.join(".cinchpkg"),
+        lib_dir.join("package.toml"),
         no_prelude_manifest(
             "acme/scc-lib",
             r#"[
@@ -226,12 +229,12 @@ main = ping 0
     let cyc_dir = scratch_dir("cross_pkg_cycle");
     std::fs::create_dir_all(cyc_dir.join("vendor/dep_pkg")).unwrap();
     std::fs::write(
-        cyc_dir.join(".cinchpkg"),
+        cyc_dir.join("package.toml"),
         no_prelude_manifest("acme/root-pkg", r#"[{ "path": "X.cinch", "name": "X", "exposed": true }]"#),
     )
     .unwrap();
     std::fs::write(
-        cyc_dir.join("vendor/dep_pkg/.cinchpkg"),
+        cyc_dir.join("vendor/dep_pkg/package.toml"),
         no_prelude_manifest("acme/dep-pkg", r#"[{ "path": "Y.cinch", "name": "Y", "exposed": true }]"#),
     )
     .unwrap();
@@ -261,15 +264,18 @@ fn m1_3b_cinchpk1_v11_no_cinchif_and_cross_package_world_union_artifacts_cli() {
 
     // Compile `dep_pkg` (`plugin`) to a closed `.o` + `CINCHPK1` `.cpk` publishing `Step4World` Artifact rule!
     std::fs::write(
-        dir.join("dep_pkg/.cinchpkg"),
-        r#"{
-  "schema": 2,
-  "name": "acme/dep-world",
-  "version": "0.1.0",
-  "prelude": "none",
-  "modules": [{ "path": "plugin.cinch", "name": "plugin", "exposed": true }],
-  "meta_plugins": []
-}"#,
+        dir.join("dep_pkg/package.toml"),
+        r#"schema = 2
+name = "acme/dep-world"
+version = "0.1.0"
+prelude = "none"
+meta_plugins = []
+
+[[modules]]
+path = "plugin.cinch"
+name = "plugin"
+exposed = true
+"#,
     )
     .unwrap();
     std::fs::write(
@@ -326,15 +332,18 @@ main = 0
 
     // 1. Without `"meta_plugins"` grant, must fail with `E-META-CAPABILITY` naming real table (`compiler/Artifact`, not `""`).
     std::fs::write(
-        dir.join("app_pkg/.cinchpkg"),
-        r#"{
-  "schema": 2,
-  "name": "acme/app-world",
-  "version": "0.1.0",
-  "prelude": "none",
-  "modules": [{ "path": "app.cinch", "name": "app", "exposed": true }],
-  "meta_plugins": []
-}"#,
+        dir.join("app_pkg/package.toml"),
+        r#"schema = 2
+name = "acme/app-world"
+version = "0.1.0"
+prelude = "none"
+meta_plugins = []
+
+[[modules]]
+path = "app.cinch"
+name = "app"
+exposed = true
+"#,
     )
     .unwrap();
     let denied_app = cinch_cmd(&dir.join("app_pkg"))
@@ -356,15 +365,21 @@ main = 0
     // 2. With `"meta_plugins"` grant, clean consumer `app.cinch` fires `dep.cpk` `Step4World` rule
     //    and writes strictly to `app_pkg/build/artifacts/manifests/world.txt` (NO double prefix).
     std::fs::write(
-        dir.join("app_pkg/.cinchpkg"),
-        r#"{
-  "schema": 2,
-  "name": "acme/app-world",
-  "version": "0.1.0",
-  "prelude": "none",
-  "modules": [{ "path": "app.cinch", "name": "app", "exposed": true }],
-  "meta_plugins": [{ "module": "plugin", "allow": ["artifacts", "world"] }]
-}"#,
+        dir.join("app_pkg/package.toml"),
+        r#"schema = 2
+name = "acme/app-world"
+version = "0.1.0"
+prelude = "none"
+
+[[modules]]
+path = "app.cinch"
+name = "app"
+exposed = true
+
+[[meta_plugins]]
+module = "plugin"
+allow = ["artifacts", "world"]
+"#,
     )
     .unwrap();
     let out_app = cinch_cmd(&dir.join("app_pkg"))
@@ -403,7 +418,7 @@ main = 0
         std::fs::create_dir_all(&outside_dir).unwrap();
         std::os::unix::fs::symlink(&outside_dir, sym_dir.join("build/artifacts/symdir/escape")).unwrap();
         std::fs::write(
-            sym_dir.join(".cinchpkg"),
+            sym_dir.join("package.toml"),
             no_prelude_manifest(
                 "acme/sym-test",
                 r#"[{ "path": "main.cinch", "name": "main", "exposed": true }]"#,
@@ -444,7 +459,7 @@ main = 0
 fn m1_3b_sarif_codeflows_fixes_and_cinch_meta_graph_diff_cli() {
     let dir = scratch_dir("sarif_cli");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest("acme/sarif-demo", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     )
     .unwrap();
@@ -617,7 +632,7 @@ main = keep-call 1
 
     // 4. Verify `cinch meta diff <old.cpk> <new.cpk>` (library module without `main`)
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest("acme/sarif-demo", r#"[{ "path": "Lib.cinch", "name": "Lib", "exposed": true }]"#),
     )
     .unwrap();
@@ -674,7 +689,7 @@ extra-pub y = y
 fn m1_3b_incremental_session_cinchpk1_no_cinchif_and_salsa_query_memory() {
     let dir = scratch_dir("incr_no_prelude");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest("acme/incr-demo", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     )
     .unwrap();
@@ -764,7 +779,7 @@ fn m1_3b_transitive_hidesymbol_and_param_needs_unconstrained_source_instance_cli
     let dir = scratch_dir("hide_transitive");
     std::fs::create_dir_all(dir.join("vendor/dep")).unwrap();
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/app-hide",
             r#"[{ "path": "app.cinch", "name": "app", "exposed": true }]"#,
@@ -772,7 +787,7 @@ fn m1_3b_transitive_hidesymbol_and_param_needs_unconstrained_source_instance_cli
     )
     .unwrap();
     std::fs::write(
-        dir.join("vendor/dep/.cinchpkg"),
+        dir.join("vendor/dep/package.toml"),
         no_prelude_manifest(
             "acme/dep-hide",
             r#"[{ "path": "dep.cinch", "name": "dep", "exposed": true }]"#,
@@ -819,7 +834,7 @@ main = wrapper-fn 1
     //    while `Rose a = Node a (List (Rose a))` still yields `needed = true`!
     let pn_dir = scratch_dir("param_needs_ptr");
     std::fs::write(
-        pn_dir.join(".cinchpkg"),
+        pn_dir.join("package.toml"),
         no_prelude_manifest(
             "acme/pn-ptr",
             r#"[
@@ -919,7 +934,7 @@ fn m1_3b_multi_insert_meta_lint_and_rule_before_antijoin_hashjoin_cli() {
     //     plus `insert compiler/Diagnostic (diag/error ... |> diag/path ... |> diag/fix ...)` followed by `diag/warn`.
     let dir = scratch_dir("multi_diag_lint");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         no_prelude_manifest(
             "acme/multi-diag",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
@@ -1065,7 +1080,7 @@ main = keep-call 1
     // (b) `meta rule` with `insert (compiler/Artifact ...)` before `guard (none? ...)` and before a keyed scan (`HashJoin`)
     let rdir = scratch_dir("rule_before_none_hashjoin");
     std::fs::write(
-        rdir.join(".cinchpkg"),
+        rdir.join("package.toml"),
         no_prelude_manifest(
             "acme/rule-sink",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
