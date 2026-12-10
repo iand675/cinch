@@ -175,6 +175,7 @@ module.exports = grammar({
     $.kw_own,
     $.kw_return,
     $.kw_resume,
+    $.kw_handler,
     $.kw_meta,
     $.kw_fact,
 
@@ -319,6 +320,7 @@ module.exports = grammar({
     [$.variable, $._atomic_pattern],
     [$._atom, $._atomic_pattern],
     [$.constructor_path],
+    [$.handler_expression, $._atom],
     [$._type_application, $._type_atom],
     [$._atom, $.record_construction],
     [$._atom, $.record_construction, $.record_pattern],
@@ -350,6 +352,7 @@ module.exports = grammar({
     [$.export_item, $.module_path],
     [$.constructor_path, $.qualified_variable],
     [$.constructor_path],
+    [$.handler_expression, $._atom],
     [$.export_item, $.qualified_variable],
 
     [$.type_family_equation_block, $.refinement_type],
@@ -473,16 +476,27 @@ module.exports = grammar({
     export_item: ($) =>
       choice(
         seq($.kw_module, $.module_path),
-        // `export word/read-u32` re-exports a nested module's member: a
-        // slash path whose head is the nested module.
-        seq($.identifier, repeat1(seq($.qual_slash, $.identifier))),
+        // `export word/read-u32`, `export Clock/Timeout`: a slash path
+        // whose head is the nested module.
+        seq(
+          choice($.identifier, $.constructor),
+          repeat1(seq($.qual_slash, choice($.identifier, $.constructor))),
+        ),
         seq($._name, repeat1(seq($.proj_dot, $._name))),
         $._name,
       ),
 
     // One or more slash-separated lowercase segments (`word`, `data/list`).
+    // A nested module path in an export item (`word`, `Clock`); a
+    // capitalized head is a module the stdlib spells that way.
     _slash_path_head: ($) =>
-      prec.right(seq($.identifier, repeat(seq($.qual_slash, $.identifier)))),
+      prec.right(
+        1,
+        seq(
+          choice($.identifier, $.constructor),
+          repeat(seq($.qual_slash, choice($.identifier, $.constructor))),
+        ),
+      ),
 
     // `signature Functor f` + header-triggered block.
     signature_declaration: ($) =>
@@ -1217,11 +1231,11 @@ module.exports = grammar({
         $.tuple_expression,
         $.parenthesized_expression,
         $.list_literal,
-        $.map_literal,
         $.range_literal,
         $.quotation,
         $.quote_block,
         $.splice,
+        $.handler_expression,
         $.optic_literal,
         $.operator_value,
         $.macro_invocation,
@@ -1320,14 +1334,6 @@ module.exports = grammar({
         $.rbracket,
       ),
 
-    // `{k => v, ...}` desugars to `from-map`.
-    map_literal: ($) =>
-      seq(
-        $.lbrace,
-        sepBy($.comma, seq($._term, $.darrow, $._term)),
-        $.rbrace,
-      ),
-
     // `[| e |]` typed quotation.
     quotation: ($) => seq($.lquote, $._term, $.rquote),
 
@@ -1347,6 +1353,17 @@ module.exports = grammar({
 
     // `$(code)`; the scanner emits `splice_open` only for a tight `$(`.
     splice: ($) => seq($.splice_open, $._term, $.rparen),
+
+    // `handler Eff [arg]` + clauses: a first-class handler value. The
+    // argument is the effect's region or type parameter (`Throw e`,
+    // `State s`).
+    handler_expression: ($) =>
+      seq(
+        $.kw_handler,
+        $.constructor_path,
+        optional($.identifier),
+        $.handler_block,
+      ),
 
     // First-class optic: `.a.b.[i]`, `.Some`, `.users.[].name`
     optic_literal: ($) =>

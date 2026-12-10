@@ -592,35 +592,16 @@ m = build!(a b c)
             (token_tree)))))))
 
 ==========================================
-terms: map literal, list and range
+terms: list and range literals
 ==========================================
-m = { "a" => 1, "b" => 2 }
 xs = [1, 2, 3]
 r = [0 .. 10]
+s = [0, 2 .. 10]
 
 ---
 
 (source_file
   (declaration_block
-    (declaration
-      (equation
-        (identifier)
-        (equals)
-        (application
-          (map_literal
-            (lbrace)
-            (application
-              (string_literal))
-            (darrow)
-            (application
-              (int_literal))
-            (comma)
-            (application
-              (string_literal))
-            (darrow)
-            (application
-              (int_literal))
-            (rbrace)))))
     (declaration
       (equation
         (identifier)
@@ -644,6 +625,22 @@ r = [0 .. 10]
         (application
           (range_literal
             (lbracket)
+            (application
+              (int_literal))
+            (dotdot)
+            (application
+              (int_literal))
+            (rbracket)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (range_literal
+            (lbracket)
+            (application
+              (int_literal))
+            (comma)
             (application
               (int_literal))
             (dotdot)

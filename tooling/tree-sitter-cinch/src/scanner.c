@@ -104,6 +104,7 @@ enum TokenType {
   KW_OWN,
   KW_RETURN,
   KW_RESUME,
+  KW_HANDLER,
   KW_META,
   KW_FACT,
   KW_UNSAFE,
@@ -432,7 +433,7 @@ static const struct WordSym RESERVED_WORDS[] = {
 
 /* Contextual words: ordinary identifiers elsewhere. */
 static const struct WordSym CONTEXTUAL_WORDS[] = {
-    {"unsafe", KW_UNSAFE},
+    {"handler", KW_HANDLER},     {"unsafe", KW_UNSAFE},
     {"when", KW_WHEN},           {"uses", KW_USES},
     {"immarg", KW_IMMARG},       {"machine", KW_MACHINE},
     {"open", KW_OPEN},           {"extend", KW_EXTEND},
@@ -1053,6 +1054,14 @@ static int word_symbol(const bool *valid, const char *word,
   int ctx = lookup_word(CONTEXTUAL_WORDS, word);
   if (ctx >= 0) {
     switch (ctx) {
+    case KW_HANDLER:
+      /* `handler Eff` in atom position: only where a term can start and a
+         constructor follows. */
+      if (valid[KW_HANDLER] && next && next->kind == KIND_WORD &&
+          next->word[0] >= 'A' && next->word[0] <= 'Z') {
+        return KW_HANDLER;
+      }
+      break;
     case KW_UNSAFE:
       /* The prefix only appears before `prim` or a registered family. */
       if (valid[KW_UNSAFE] && next && next->kind == KIND_WORD &&
@@ -1833,6 +1842,7 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
   bool is_type_header = false;
   bool is_prim_header = false;
   bool is_named_instance = false;
+  bool is_handler_header = false;
   if (strcmp(w, "module") == 0) {
     /* `export module word` names a nested module in an export list. */
     opens_header = s->prev_was_export == 0;
@@ -1851,7 +1861,11 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
   } else if (strcmp(w, "machine") == 0) {
     opens_header = true;
   } else if (strcmp(w, "handler") == 0) {
+    /* A `handler Eff e` value's clause block is indented past the
+       enclosing block, not past the keyword (`(handler Throw e` + clauses
+       sits mid-expression). */
     opens_header = true;
+    is_handler_header = true;
   } else if (strcmp(w, "data") == 0 || strcmp(w, "codata") == 0 ||
              strcmp(w, "type") == 0) {
     /* Type headers take `=`, `|`, or a body block (a `{` in the header is an
@@ -1874,6 +1888,7 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
         s->header_is_module && next_is_lparen(s, lexer);
     /* `named instance n: ...`: the header starts at `named`. */
     s->header_col = (uint16_t)(is_named_instance ? s->named_col : tok_col);
+    if (is_handler_header) s->header_col = (uint16_t)enclosing_block_col(s);
   }
 
   /* `of`/`do`/`let`/`letrec`/`where`/`quote-*` open their block directly. */
