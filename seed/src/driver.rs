@@ -4350,20 +4350,51 @@ pub fn check_project_for_codegen_verify(
             adapters, profile, module_preludes).map(|(program, _, _, _)| program))
 }
 
-/// One original project resolver/parser for ordinary and retained-source checks.
-/// The callback selects capture before checking; neither path rechecks a body.
-fn check_project_with<T>(
+/// The parsed sources one project checks: the base package family, the
+/// project's modules in dependency order, their source hashes, the
+/// staging context, the generated WIT adapters, the per-package prelude
+/// map, and the target profile the project resolved against.
+///
+/// `cinch check` and every front end that checks the same program more
+/// than once (`cinch mutate` re-checks mutants and schemata, `cinch meta`
+/// inspects the checked result) load through [`load_project_sources`], so
+/// they resolve imports exactly the way the ordinary driver does: from
+/// the project's manifests, the toolchain's `cinch/stdlib` package, and
+/// the files beside the entry, never from a second resolution rule.
+pub struct LoadedProjectSources {
+    pub prelude: PreludeSources,
+    pub modules: Vec<crate::ast::Module>,
+    pub hashes: HashMap<String, String>,
+    pub adapters: Vec<crate::interface::WitAdapter>,
+    pub scx: StagingCx,
+    pub module_preludes: HashMap<String, String>,
+    pub profile: crate::core::TargetProfile,
+    /// The entry's own module closure in dependency order: what the project
+    /// declares and imports, without the toolchain's `cinch/stdlib` modules
+    /// those imports pulled in. A front end that rewrites the user's program
+    /// (`cinch mutate`) works on this set; the stdlib closure is checked with
+    /// it but is the toolchain's code, not the project's.
+    pub project_modules: Vec<String>,
+}
+
+/// Resolve and parse `path`'s project for `profile`, without checking it.
+pub fn load_project_sources(
     path: &Path,
     profile: &crate::core::TargetProfile,
-    edits: Option<&BTreeMap<String, String>>,
-    check: impl FnOnce(&[crate::ast::Module], &[crate::ast::Module],
-        &HashMap<String, String>, &StagingCx, &[crate::interface::WitAdapter],
-        &crate::core::TargetProfile, &HashMap<String, String>) -> Result<T>,
-) -> Result<T> {
+) -> Result<LoadedProjectSources> {
     let build = crate::core::BuildProfiles::of_target(profile);
+    load_project_sources_for(path, &build, None, false)
+}
+
+fn load_project_sources_for(
+    path: &Path,
+    build: &crate::core::BuildProfiles,
+    edits: Option<&BTreeMap<String, String>>,
+    no_stdlib_discovery: bool,
+) -> Result<LoadedProjectSources> {
     let profile = &build.target;
     let mut parse_tokens = HashMap::new();
-    let project = load_project_for(path, &build, Some(&mut parse_tokens), edits, false)?;
+    let project = load_project_for(path, build, Some(&mut parse_tokens), edits, no_stdlib_discovery)?;
     let adapters = wit_for_source(path)?;
     let prelude = parse_prelude(&adapters)?;
     let prelude_fixities = prelude.base.clone();
@@ -4455,7 +4486,7 @@ fn check_project_with<T>(
         machine_inspect_only: false,
         machine_trace_query: None,
         meta_plugins,
-        root_package,
+        root_package: root_package.clone(),
         module_owners: project.owner.clone(),
         is_root_target: true,
         active_meta_uses: HashMap::new(),
@@ -4466,8 +4497,48 @@ fn check_project_with<T>(
         demand_core_tables: Default::default(),
         meta_inspection: None,
     };
-    check(&prelude.modules, &modules, &hashes, &scx, &adapters, profile,
-        &project.module_preludes)
+    // The root project's own modules, in the same dependency order: the
+    // modules it declares, without the toolchain `cinch/stdlib` and vendored
+    // dependency modules its imports pulled in. A module outside every
+    // manifest has no owner and is the project's too (single-file projects).
+    let project_modules: Vec<String> = project
+        .order
+        .iter()
+        .filter(|name| {
+            project
+                .owner
+                .get(*name)
+                .is_none_or(|owner| *owner == root_package)
+        })
+        .cloned()
+        .collect();
+    Ok(LoadedProjectSources {
+        prelude,
+        modules,
+        hashes,
+        adapters,
+        scx,
+        module_preludes: project.module_preludes,
+        profile: profile.clone(),
+        project_modules,
+    })
+}
+
+/// One original project resolver/parser for ordinary and retained-source checks.
+/// The callback selects capture before checking; neither path rechecks a body.
+fn check_project_with<T>(
+    path: &Path,
+    profile: &crate::core::TargetProfile,
+    edits: Option<&BTreeMap<String, String>>,
+    check: impl FnOnce(&[crate::ast::Module], &[crate::ast::Module],
+        &HashMap<String, String>, &StagingCx, &[crate::interface::WitAdapter],
+        &crate::core::TargetProfile, &HashMap<String, String>) -> Result<T>,
+) -> Result<T> {
+    let build = crate::core::BuildProfiles::of_target(profile);
+    let LoadedProjectSources {
+        prelude, modules, hashes, adapters, scx, module_preludes, profile, ..
+    } = load_project_sources_for(path, &build, edits, false)?;
+    check(&prelude.modules, &modules, &hashes, &scx, &adapters, &profile, &module_preludes)
 }
 
 pub fn check_sources(user_src: &str, user_file: &str) -> Result<crate::core::Program> {
