@@ -42,17 +42,18 @@ fn report(output: &Output) -> Value {
 fn count(report: &Value, key: &str) -> u64 { report[key].as_u64().unwrap_or_else(|| panic!("missing {key} counter: {report}")) }
 
 const DROP_PLUGIN: &str = r#"
-import data/bool
-import data/list
-import data/machine
-import effect/test/mutate
-export drop-right
-#[mutator]
-drop-right: MutateCtx -> CoreExpr -> List Mutant
-drop-right _ expression = case (expression, core-value wrapping-add-u8) of
-  (CCall _ (CGlobal _ actual) [a, _], CGlobal _ expected) ->
-    if symbol-equal actual expected then [mutant "drop checked u8 increment" a] else []
-  _ -> []
+module TypedPlugins
+  import data/bool
+  import data/list
+  import data/machine
+  import effect/test/mutate
+  export drop-right
+  #[mutator]
+  drop-right: MutateCtx -> CoreExpr -> List Mutant
+  drop-right _ expression = case (expression, core-value wrapping-add-u8) of
+    (CCall _ (CGlobal _ actual) [a, _], CGlobal _ expected) ->
+      if symbol-equal actual expected then [mutant "drop checked u8 increment" a] else []
+    _ -> []
 "#;
 
 #[test]
@@ -144,43 +145,44 @@ module AliasTarget
 }
 
 const CARRIER_DECLARATIONS: &str = r#"
-import algebra/semigroup
-import algebra/commutative
-import data/bool
-import data/finite
-import data/list
-import effect/test/mutate
-import effect/test/mutate as Laws
-export Choice, Low, High, Other, Left, Right, certified, uncertified, law-sensitive-swap
-data Choice
-  | Low: Choice
-  | High: Choice
-data Other
-  | Left: Other
-  | Right: Other
-instance Finite_Choice: Finite Choice
-  enumerate _ = [Low, High]
-instance Finite_Other: Finite Other
-  enumerate _ = [Left, Right]
-instance Semigroup_Choice: Semigroup Choice
-  (<>) a b = case a of Low -> b; High -> High
-instance Commutative_Choice: Commutative Choice
-  comm-witness _ = ()
-instance Idempotent_Choice: Idempotent Choice
-  idempotent-witness _ = ()
-instance Semigroup_Other: Semigroup Other
-  (<>) a _ = a
-#[mutator]
-law-sensitive-swap: MutateCtx -> CoreExpr -> List Mutant
-law-sensitive-swap ctx expression = case expression of
-  CCall ty fn [a, b] ->
-    if ctx-has-law ctx Laws/commutative-law expression then []
-    else [mutant "no universal law for this carrier and operator" (CCall ty fn [b, a])]
-  _ -> []
-certified: Choice -> Choice -> Choice
-certified a b = a <> b
-uncertified: Other -> Other -> Other
-uncertified a b = a <> b
+module CarrierLaws
+  import algebra/semigroup
+  import algebra/commutative
+  import data/bool
+  import data/finite
+  import data/list
+  import effect/test/mutate
+  import effect/test/mutate as Laws
+  export Choice, Low, High, Other, Left, Right, certified, uncertified, law-sensitive-swap
+  data Choice
+    | Low: Choice
+    | High: Choice
+  data Other
+    | Left: Other
+    | Right: Other
+  instance Finite_Choice: Finite Choice
+    enumerate _ = [Low, High]
+  instance Finite_Other: Finite Other
+    enumerate _ = [Left, Right]
+  instance Semigroup_Choice: Semigroup Choice
+    (<>) a b = case a of Low -> b; High -> High
+  instance Commutative_Choice: Commutative Choice
+    comm-witness _ = ()
+  instance Idempotent_Choice: Idempotent Choice
+    idempotent-witness _ = ()
+  instance Semigroup_Other: Semigroup Other
+    (<>) a _ = a
+  #[mutator]
+  law-sensitive-swap: MutateCtx -> CoreExpr -> List Mutant
+  law-sensitive-swap ctx expression = case expression of
+    CCall ty fn [a, b] ->
+      if ctx-has-law ctx Laws/commutative-law expression then []
+      else [mutant "no universal law for this carrier and operator" (CCall ty fn [b, a])]
+    _ -> []
+  certified: Choice -> Choice -> Choice
+  certified a b = a <> b
+  uncertified: Other -> Other -> Other
+  uncertified a b = a <> b
 "#;
 
 #[test]
@@ -196,10 +198,10 @@ main _ = 0
 "#);
     // Mutate the actual semigroup implementation use, not an unrelated wrapper.
     let fixture = Fixture::new("typed-law-carrier-isolation", &source);
-    let good = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws.law-sensitive-swap"]);
+    let good = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws/law-sensitive-swap"]);
     assert!(good.status.success(), "{}", output_text(&good));
     assert_eq!(count(&report(&good), "total"), 0, "complete finite proof must suppress this exact swap");
-    let bad = fixture.mutate(&["--fn", "CarrierLaws.uncertified", "--mutators", "CarrierLaws.law-sensitive-swap"]);
+    let bad = fixture.mutate(&["--fn", "CarrierLaws.uncertified", "--mutators", "CarrierLaws/law-sensitive-swap"]);
     assert!(!bad.status.success(), "{}", output_text(&bad));
     assert_eq!(count(&report(&bad), "survived"), 1, "Choice's evidence must not certify Other's left projection");
 }
@@ -215,7 +217,7 @@ fn carrier_law_assumption_fixture(tag: &str, witness: &str, declarations: &str) 
 #[test]
 fn selected_proof_todo_is_not_finite_carrier_law_evidence() {
     let fixture = carrier_law_assumption_fixture("typed-law-selected-todo", "by todo \"not a universal law proof\"", "");
-    let output = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws.law-sensitive-swap"]);
+    let output = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws/law-sensitive-swap"]);
     assert!(!output.status.success(), "{}", output_text(&output));
     let report = report(&output);
     assert_eq!(count(&report, "total"), 1, "assumed evidence must not remove the checked swap");
@@ -225,7 +227,7 @@ fn selected_proof_todo_is_not_finite_carrier_law_evidence() {
 #[test]
 fn named_proof_todo_is_not_finite_carrier_law_evidence() {
     let fixture = carrier_law_assumption_fixture("typed-law-named-todo", "pending-proof", "  proof pending-proof: Eq Low High\\n  proof pending-proof = by todo \\\"explicitly assumed, not verified\\\"");
-    let output = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws.law-sensitive-swap"]);
+    let output = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws/law-sensitive-swap"]);
     assert!(!output.status.success(), "{}", output_text(&output));
     let report = report(&output);
     assert_eq!(count(&report, "total"), 1, "resolved erased proof dependencies retain their assumed status");
@@ -236,7 +238,7 @@ fn named_proof_todo_is_not_finite_carrier_law_evidence() {
 fn unrelated_proof_todo_does_not_suppress_finite_carrier_law() {
     let source = format!("{CARRIER_DECLARATIONS}\n  proof unrelated: Eq Low High\n  unrelated = by todo \"not used by the selected dictionary\"\n  main: Unit -> Int\n  main _ = 0\n");
     let fixture = Fixture::new("typed-law-unrelated-todo", &source);
-    let output = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws.law-sensitive-swap"]);
+    let output = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws/law-sensitive-swap"]);
     assert!(output.status.success(), "{}", output_text(&output));
     assert_eq!(count(&report(&output), "total"), 0, "an unrelated assumed proof is not a blanket law ban");
 }
@@ -395,7 +397,7 @@ module ConditionalTarget
   main _ = 0
 "#);
         let fixture = Fixture::new(&format!("typed-effectful-{tag}"), &source);
-        let result = fixture.mutate(&["--fn", "ConditionalTarget.loop", "--mutators", "UnsafeConditional.unsafe"]);
+        let result = fixture.mutate(&["--fn", "ConditionalTarget.loop", "--mutators", "UnsafeConditional/unsafe"]);
         let text = output_text(&result);
         assert!(!result.status.success(), "{text}");
         assert!(text.contains("plugin cannot change evaluation of an effectful or opaque checked site")
@@ -416,7 +418,7 @@ module UnsafeConditionalCall
   export unsafe, probe, keep
   foreign import ccall "getpid" get-pid: [IO] I32
   probe: Bool -> [IO] Bool
-  probe flag = let pid = get-pid () in flag
+  probe flag = let pid = get-pid in flag
   keep: (Bool -> [IO] Bool) -> Bool
   keep _ = True
   #[mutator]
@@ -436,7 +438,7 @@ module ConditionalCallTarget
 "#);
         let fixture = Fixture::new(&format!("typed-effectful-condition-call-{tag}"), &source);
         fixture.check().unwrap_or_else(|error| panic!("{tag} baseline must typecheck: {error}"));
-        let result = fixture.mutate(&["--fn", "ConditionalCallTarget.subject", "--mutators", "UnsafeConditionalCall.unsafe"]);
+        let result = fixture.mutate(&["--fn", "ConditionalCallTarget.subject", "--mutators", "UnsafeConditionalCall/unsafe"]);
         let text = output_text(&result);
         assert!(!result.status.success(), "{tag}: {text}");
         assert!(text.contains("plugin candidate introduces an effectful call into a pure checked site")
@@ -515,7 +517,7 @@ import data/list
 import effect/test/mutate
 #[diverges]
 forever: Int
-forever () = forever ()
+forever = forever
 quoted: CoreExpr
 quoted = core-value (forever ())
 main: Unit -> Int
@@ -527,8 +529,8 @@ main _ = case quoted of CCall _ _ [_] -> 0; COpaque _ _ -> 0; _ -> 1
 #[test]
 fn typed_quotation_rejects_nonclosed_operands_and_first_class_intrinsic_use() {
     for (tag, declaration) in [
-        ("nonclosed", "quote-local: Int -> CoreExpr\n  quote-local value = core-value value"),
-        ("partial", "quote-function: Int -> CoreExpr\n  quote-function = core-value"),
+        ("nonclosed", "quote-local: Int -> CoreExpr\nquote-local value = core-value value"),
+        ("partial", "quote-function: Int -> CoreExpr\nquote-function = core-value"),
     ] {
         let source = format!("import effect/test/mutate\n{declaration}\nmain: Unit -> Int\nmain _ = 0\n");
         let fixture = Fixture::new(&format!("typed-quote-{tag}"), &source);
@@ -662,8 +664,8 @@ main _ = 0
 #[test]
 fn reflection_authority_is_not_a_foreign_marker_or_public_symbol_constructor() {
     for (tag, declaration) in [
-        ("foreign-marker", "foreign import ccall \"cinch.compiler.core-value\" quote: forall a. a -> CoreExpr\n  forged: CoreExpr\n  forged = quote (0: Int)"),
-        ("private-symbol", "forged: CoreSymbol\n  forged = MkCoreSymbol \"Data.Machine.wrapping-add-u8\""),
+        ("foreign-marker", "foreign import ccall \"cinch.compiler.core-value\" quote: forall a. a -> CoreExpr\nforged: CoreExpr\nforged = quote (0: Int)"),
+        ("private-symbol", "forged: CoreSymbol\nforged = MkCoreSymbol \"Data.Machine.wrapping-add-u8\""),
     ] {
         let source = format!("import effect/test/mutate\n{declaration}\nmain: Unit -> Int\nmain _ = 0\n");
         let fixture = Fixture::new(&format!("typed-authority-{tag}"), &source);
