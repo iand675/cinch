@@ -562,7 +562,11 @@ module.exports = grammar({
 
     instance_name: ($) => choice($.identifier, $.constructor),
 
-    instance_block: ($) => block($, $.equation),
+    // Methods and their signatures may interleave (`(-): T` then
+    // `(-) x y = ...`).
+    instance_block: ($) => block($, $.instance_item),
+
+    instance_item: ($) => choice($.method_signature, $.equation),
 
     // `data Shape | Circle Nat | Rect Nat Nat`,
     // `data Vec (n: Nat) a | Nil: Vec 0 a | Cons: a -> Vec k a -> Vec (k+1) a`,

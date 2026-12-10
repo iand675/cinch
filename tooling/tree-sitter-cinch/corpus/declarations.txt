@@ -546,14 +546,15 @@ instance Compare I8
         (constructor_path
           (constructor))
         (instance_block
-          (equation
-            (identifier)
-            (identifier)
-            (identifier)
-            (equals)
-            (application
-              (variable
-                (identifier)))))))))
+          (instance_item
+            (equation
+              (identifier)
+              (identifier)
+              (identifier)
+              (equals)
+              (application
+                (variable
+                  (identifier))))))))))
 
 ==========================================
 instance: named dictionary
@@ -577,18 +578,19 @@ named instance rev-int: Compare Int
         (constructor_path
           (constructor))
         (instance_block
-          (equation
-            (identifier)
-            (identifier)
-            (identifier)
-            (equals)
-            (application
-              (variable
-                (identifier))
-              (variable
-                (identifier))
-              (variable
-                (identifier)))))))))
+          (instance_item
+            (equation
+              (identifier)
+              (identifier)
+              (identifier)
+              (equals)
+              (application
+                (variable
+                  (identifier))
+                (variable
+                  (identifier))
+                (variable
+                  (identifier))))))))))
 
 ==========================================
 instance: constrained head
@@ -634,13 +636,14 @@ instance (Hash k, Eq k) => FromMap (HashMap k v) k v
         (type_variable
           (identifier))
         (instance_block
-          (equation
-            (identifier)
-            (identifier)
-            (equals)
-            (application
-              (variable
-                (identifier)))))))))
+          (instance_item
+            (equation
+              (identifier)
+              (identifier)
+              (equals)
+              (application
+                (variable
+                  (identifier))))))))))
 
 ==========================================
 effect: operations block
