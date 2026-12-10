@@ -1,0 +1,1346 @@
+-- | Pure-Cinch lowering pass from PostgreSQL 19's lossless `PgCst` parse tree
+-- (`postgres/parser/driver`) to the typed semantic AST (`postgres/parser/ast`),
+-- plus top-level `parse-sql`, `parse-sql-with`, `parse-island`, and `parse-type-with`
+-- entry points.
+--
+-- Walks official PostgreSQL 19 `gram.y` nonterminal nodes (`toplevel_stmt`,
+-- `SelectStmt`, `InsertStmt`, `UpdateStmt`, `DeleteStmt`, `CreateStmt`,
+-- `CreateDomainStmt`, `CompositeTypeStmt`, `CreateEnumStmt`,
+-- `CreateRangeStmt`, `CreateExtensionStmt`, `CreateFunctionStmt`, `ViewStmt`,
+-- `IndexStmt`, `AlterTableStmt`, `DropStmt`, `WaitStmt`, `RepackStmt`,
+-- `a_expr`, `b_expr`, `c_expr`, `columnref`, `func_expr`, `Typename`, ...)
+-- and extracts all holes (`${expr}`), parameters (`$1`), target projections,
+-- joins, predicates, `LIMIT`/`OFFSET`, `RETURNING` (including PG19 `OLD`/`NEW`
+-- aliases), and DDL constraints.
+
+import algebra/semigroup ((<>))
+import category/functor ((<$>))
+import data/bool
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result (Result, Ok, Err)
+import data/string
+import postgres/parser/ast
+import postgres/parser/driver
+import postgres/parser/keywords (sym-eof)
+import postgres/parser/lexer
+import postgres/parser/tables (PgParserTables, build-parser-tables)
+import relation/eq ((==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+export collect-cst-holes, collect-cst-params
+export lower-cst-stmts, lower-type-cst
+export parse-sql-with, parse-sql, parse-island-with, parse-island, parse-type-with
+
+-- | Check whether `node` is a `CstRule` for grammar nonterminal `wanted`.
+is-nt: String -> PgCst -> Bool
+is-nt wanted node = case node of
+  CstRule _ _ nm _ _ -> nm == wanted
+  CstToken _ -> False
+
+-- | Extract identifier or keyword string from any identifier-like `CstToken` or single-leaf `PgCst`.
+cst-ident-text: PgCst -> Option String
+cst-ident-text node = case node of
+  CstToken tok -> case tok.payload of
+    IdentPayload s _ -> Some s
+    KeywordPayload w _ -> Some w
+    _ -> None
+  CstRule _ _ _ _ children -> case children of
+    Cons only Nil -> cst-ident-text only
+    _ -> None
+
+-- | Check whether `node` is a specific SQL keyword (lowercase `kw`).
+is-kw: String -> PgCst -> Bool
+is-kw kw node = case node of
+  CstToken tok -> case tok.payload of
+    KeywordPayload w _ -> w == kw
+    IdentPayload s False -> s == kw
+    _ -> False
+  CstRule _ _ _ _ (Cons only Nil) -> is-kw kw only
+  _ -> False
+
+-- | Check whether `node` is a specific punctuation or operator character/string.
+is-punct: String -> PgCst -> Bool
+is-punct p node = case node of
+  CstToken tok -> case tok.payload of
+    PunctPayload s -> s == p
+    OpPayload s -> s == p
+    _ -> False
+  _ -> False
+
+-- | Collect all leaf `PgToken`s inside `node` in left-to-right source order.
+collect-tokens-rev: PgCst -> List PgToken -> List PgToken
+collect-tokens-rev node acc = case node of
+  CstToken t -> if t.sym == sym-eof then acc else t : acc
+  CstRule _ _ _ _ children -> collect-tokens-list children acc
+
+-- | Helper over child list for `collect-tokens-rev`.
+collect-tokens-list: List PgCst -> List PgToken -> List PgToken
+collect-tokens-list xs acc = case xs of
+  Nil -> acc
+  Cons c rest -> collect-tokens-list rest (collect-tokens-rev c acc)
+
+-- | Return all leaf tokens under `node` in source order.
+cst-tokens: PgCst -> List PgToken
+cst-tokens node = reverse (collect-tokens-rev node Nil)
+
+-- | Structural accumulator for `collect-cst-holes`.
+collect-holes-loop: List PgToken -> List (Nat, PgSpan) -> List (Nat, PgSpan)
+collect-holes-loop ts acc = case ts of
+  Nil -> reverse acc
+  Cons t rest -> case t.payload of
+    HolePayload idx -> collect-holes-loop rest ((idx, t.span) : acc)
+    _ -> collect-holes-loop rest acc
+
+-- | Collect all `(hole_index, span)` splices (`${expr}`) inside `node` in source order.
+collect-cst-holes: PgCst -> List (Nat, PgSpan)
+collect-cst-holes node = collect-holes-loop (cst-tokens node) Nil
+
+-- | Structural accumulator for `collect-cst-params`.
+collect-params-loop: List PgToken -> List (I64, PgSpan) -> List (I64, PgSpan)
+collect-params-loop ts acc = case ts of
+  Nil -> reverse acc
+  Cons t rest -> case t.payload of
+    ParamPayload n -> collect-params-loop rest ((n, t.span) : acc)
+    _ -> collect-params-loop rest acc
+
+-- | Collect all 1-based `$n` parameter indices inside `node` in source order.
+collect-cst-params: PgCst -> List (I64, PgSpan)
+collect-cst-params node = collect-params-loop (cst-tokens node) Nil
+
+-- | Find all immediate or nested descendants with nonterminal name `target-nt` (stopping descent at matches).
+find-top-nts: String -> PgCst -> List PgCst
+find-top-nts target-nt node = reverse (find-top-nts-rev target-nt node Nil)
+
+-- | Accumulator helper for `find-top-nts`.
+find-top-nts-rev: String -> PgCst -> List PgCst -> List PgCst
+find-top-nts-rev target-nt node acc = case node of
+  CstToken _ -> acc
+  CstRule _ _ nm _ children ->
+    if nm == target-nt then node : acc
+    else find-top-nts-list target-nt children acc
+
+-- | List helper for `find-top-nts-rev`.
+find-top-nts-list: String -> List PgCst -> List PgCst -> List PgCst
+find-top-nts-list target-nt xs acc = case xs of
+  Nil -> acc
+  Cons c rest -> find-top-nts-list target-nt rest (find-top-nts-rev target-nt c acc)
+
+-- | Find the first descendant matching `target-nt` (stopping at the shallowest hit on each branch).
+find-first-nt: String -> PgCst -> Option PgCst
+find-first-nt target-nt node = case find-top-nts target-nt node of
+  Cons first _ -> Some first
+  Nil -> None
+
+-- | Structural token search for `contains-kw`.
+has-kw-tok: String -> List PgToken -> Bool
+has-kw-tok kw ts = case ts of
+  Nil -> False
+  Cons t rest -> case t.payload of
+    KeywordPayload w _ | w == kw -> True
+    IdentPayload s False | s == kw -> True
+    _ -> has-kw-tok kw rest
+
+-- | Check whether any token in `node` is keyword `kw`.
+contains-kw: String -> PgCst -> Bool
+contains-kw kw node = has-kw-tok kw (cst-tokens node)
+
+-- | Structural accumulator for `collect-idents`.
+collect-idents-loop: List PgToken -> List String -> List String
+collect-idents-loop ts acc = case ts of
+  Nil -> reverse acc
+  Cons t rest -> case t.payload of
+    IdentPayload s _ -> collect-idents-loop rest (s : acc)
+    KeywordPayload w _ -> collect-idents-loop rest (w : acc)
+    _ -> collect-idents-loop rest acc
+
+-- | Collect identifier texts from a subtree (`name_list`, `columnList`, `qualified_name`).
+collect-idents: PgCst -> List String
+collect-idents node = collect-idents-loop (cst-tokens node) Nil
+
+-- | Extract a `PgQualName` from a `qualified_name`, `any_name`, or `RangeVar` subtree.
+extract-qual-name: PgCst -> PgQualName
+extract-qual-name node =
+  let
+    core-node = case find-first-nt "qualified_name" node of
+      Some qn -> qn
+      None -> case find-first-nt "any_name" node of
+        Some an -> an
+        None -> node
+    parts = collect-idents core-node
+  in case parts of
+    Cons sch (Cons nm _) -> PgQualName { schema = Some sch, name = nm }
+    Cons nm Nil -> PgQualName { schema = None, name = nm }
+    Nil -> PgQualName { schema = None, name = "unknown" }
+
+-- | Count `[` tokens inside `opt_array_bounds` to determine array dimensionality.
+count-lbrackets: List PgToken -> Nat -> Nat
+count-lbrackets ts acc = case ts of
+  Nil -> acc
+  Cons t rest ->
+    let inc = case t.payload of { PunctPayload "[" -> 1; _ -> 0 } in
+    count-lbrackets rest (acc + inc)
+
+-- | Structural accumulator extracting type modifiers from `opt_type_modifiers`.
+collect-typmods-loop: List PgToken -> List String -> List String
+collect-typmods-loop ts acc = case ts of
+  Nil -> reverse acc
+  Cons t rest -> case t.payload of
+    IntPayload _ raw -> collect-typmods-loop rest (raw : acc)
+    FloatPayload raw -> collect-typmods-loop rest (raw : acc)
+    IdentPayload s _ -> collect-typmods-loop rest (s : acc)
+    _ -> collect-typmods-loop rest acc
+
+-- | Extract integer precision/length tokens from `SimpleTypename` (`timestamp(3)`, `varchar(255)`).
+collect-int-typmods: List PgToken -> List String -> List String
+collect-int-typmods ts acc = case ts of
+  Nil -> reverse acc
+  Cons t rest -> case t.payload of
+    IntPayload _ raw -> collect-int-typmods rest (raw : acc)
+    _ -> collect-int-typmods rest acc
+
+-- | Lower a `Typename` or `SimpleTypename` CST subtree to `PgTypeRef`.
+lower-type-cst: PgCst -> PgTypeRef
+lower-type-cst node =
+  let
+    arr-dims = case find-first-nt "opt_array_bounds" node of
+      Some ab -> count-lbrackets (cst-tokens ab) 0
+      None -> if contains-kw "array" node then 1 else 0
+    with-tz = contains-kw "with" node && contains-kw "zone" node && not (contains-kw "without" node)
+    typmods = case find-first-nt "opt_type_modifiers" node of
+      Some tm -> collect-typmods-loop (cst-tokens tm) Nil
+      None ->
+        case find-first-nt "SimpleTypename" node of
+          Some stn -> collect-int-typmods (cst-tokens stn) Nil
+          None -> Nil
+    qname =
+      if contains-kw "double" node && contains-kw "precision" node then
+        PgQualName { schema = None, name = "float8" }
+      else if contains-kw "character" node && contains-kw "varying" node then
+        PgQualName { schema = None, name = "varchar" }
+      else if (contains-kw "timestamp" node || contains-kw "time" node) && contains-kw "zone" node then
+        let base = if contains-kw "timestamp" node then "timestamp" else "time" in
+        PgQualName { schema = None, name = if with-tz then base <> "tz" else base }
+      else case find-first-nt "GenericType" node of
+        Some gt ->
+          case collect-idents gt of
+            Cons a (Cons b _) | a /= "pg_catalog" -> PgQualName { schema = Some a, name = b }
+            Cons "pg_catalog" (Cons b _) -> PgQualName { schema = None, name = b }
+            Cons a _ -> PgQualName { schema = None, name = a }
+            Nil -> PgQualName { schema = None, name = "text" }
+        None ->
+          let kws = collect-idents node in
+          case kws of
+            Cons "integer" _ -> PgQualName { schema = None, name = "int4" }
+            Cons "int" _ -> PgQualName { schema = None, name = "int4" }
+            Cons "bigint" _ -> PgQualName { schema = None, name = "int8" }
+            Cons "smallint" _ -> PgQualName { schema = None, name = "int2" }
+            Cons "boolean" _ -> PgQualName { schema = None, name = "bool" }
+            Cons "real" _ -> PgQualName { schema = None, name = "float4" }
+            Cons "decimal" _ -> PgQualName { schema = None, name = "numeric" }
+            Cons w _ -> PgQualName { schema = None, name = w }
+            Nil -> PgQualName { schema = None, name = "unknown" }
+  in PgTypeRef {
+    qual-name = qname,
+    typmods = typmods,
+    array-dims = arr-dims,
+    with-tz = with-tz,
+  }
+
+-- | Unwrap trivial single-child `a_expr -> b_expr -> c_expr` chains to reach the meaningful rule.
+unwrap-expr-chain: PgCst -> PgCst
+unwrap-expr-chain node = case node of
+  CstRule _ _ nm _ (Cons only Nil) ->
+    if nm == "a_expr" || nm == "b_expr" || nm == "c_expr" || nm == "AexprConst" || nm == "in_expr" then
+      unwrap-expr-chain only
+    else node
+  _ -> node
+
+-- | Check if any child token is `*`.
+is-star-present: List PgCst -> Bool
+is-star-present xs = case xs of
+  Nil -> False
+  Cons c rest -> is-punct "*" c || is-star-present rest
+
+-- | Check whether the very first token of `node` is keyword `kw`.
+is-first-kw: String -> PgCst -> Bool
+is-first-kw kw node = case cst-tokens node of
+  Cons tok _ -> case tok.payload of
+    KeywordPayload w _ -> w == kw
+    _ -> False
+  Nil -> False
+
+-- | Extract operator text from a `TokPayload`.
+extract-tok-op: TokPayload -> Option String
+extract-tok-op p = case p of
+  PunctPayload s -> Some s
+  OpPayload op -> Some op
+  KeywordPayload w _ -> Some w
+  _ -> None
+
+-- | Extract operator text from an `a_expr` / `b_expr` middle child (`+`, `=`, `<>`, `AND`, `OR`, `LIKE`, `ILIKE`, `Op`, `qual_Op`).
+extract-op-str: PgCst -> Option String
+extract-op-str c = case c of
+  CstToken tok -> extract-tok-op tok.payload
+  CstRule _ _ nm _ _ ->
+    if nm == "qual_Op" || nm == "subquery_Op" || nm == "MathOp" then
+      case cst-tokens c of
+        Cons tok Nil -> extract-tok-op tok.payload
+        _ -> Some "op"
+    else None
+
+-- | Lower a `PgCst` expression subtree (`a_expr`, `b_expr`, `c_expr`) into `PgExpr`.
+#[diverges]
+lower-expr: PgCst -> PgExpr
+lower-expr raw-node =
+  let
+    node = unwrap-expr-chain raw-node
+    sp = cst-span node
+  in case node of
+    CstToken tok -> case tok.payload of
+      IntPayload v _ -> ExprInt v tok.span
+      FloatPayload raw -> ExprFloat raw tok.span
+      StrPayload s -> ExprStr s tok.span
+      KeywordPayload "true" _ -> ExprBool True tok.span
+      KeywordPayload "false" _ -> ExprBool False tok.span
+      KeywordPayload "null" _ -> ExprNull tok.span
+      ParamPayload p -> ExprParam p tok.span
+      HolePayload h -> ExprHole h tok.span
+      IdentPayload s _ -> ExprColumn None s tok.span
+      _ -> ExprRawCst node
+    CstRule _ _ nm _ children ->
+      if nm == "columnref" then
+        let parts = collect-idents node in
+        case parts of
+          Cons tbl (Cons col _) ->
+            let leaf = if contains-kw "*" node || is-star-present children then "*" else col in
+            ExprColumn (Some tbl) leaf sp
+          Cons col Nil -> ExprColumn None col sp
+          Nil -> ExprRawCst node
+      else if nm == "Iconst" then
+        case cst-tokens node of
+          Cons tok _ -> case tok.payload of
+            IntPayload v _ -> ExprInt v sp
+            _ -> ExprInt 0 sp
+          Nil -> ExprInt 0 sp
+      else if nm == "Sconst" then
+        case cst-tokens node of
+          Cons tok _ -> case tok.payload of
+            StrPayload s -> ExprStr s sp
+            _ -> ExprStr "" sp
+          Nil -> ExprStr "" sp
+      else if nm == "c_expr" then
+        case children of
+          Cons lp (Cons inner (Cons rp _)) | is-punct "(" lp && is-punct ")" rp ->
+            if is-nt "SelectStmt" inner || is-nt "select_with_parens" inner then
+              ExprSubquery (lower-select inner) sp
+            else lower-expr inner
+          Cons swp _ | is-nt "select_with_parens" swp ->
+            ExprSubquery (lower-select swp) sp
+          Cons (CstToken ptok) _ -> case ptok.payload of
+            HolePayload h -> ExprHole h ptok.span
+            ParamPayload p -> ExprParam p ptok.span
+            _ -> lower-c-expr-special node children
+          _ -> lower-c-expr-special node children
+      else if nm == "func_expr" || nm == "func_expr_windowless" then
+        lower-func-expr node
+      else if nm == "case_expr" then
+        lower-case-expr node
+      else if nm == "a_expr" || nm == "b_expr" then
+        lower-ab-expr node children
+      else
+        case children of
+          Cons only Nil -> lower-expr only
+          _ -> ExprRawCst node
+
+-- | Lower `c_expr` special forms (`EXISTS`, `ARRAY[...]`, `CASE`, `func_expr`, `AexprConst`).
+#[diverges]
+lower-c-expr-special: PgCst -> List PgCst -> PgExpr
+lower-c-expr-special node children =
+  let sp = cst-span node in
+  if contains-kw "exists" node then
+    case find-first-nt "select_with_parens" node of
+      Some swp -> ExprExists (lower-select swp) sp
+      None -> ExprRawCst node
+  else if is-kw "array" (case children of { Cons h _ -> h; Nil -> node }) then
+    ExprArray (lower-expr <$> find-top-nts "a_expr" node) sp
+  else case find-first-nt "case_expr" node of
+    Some ce -> lower-case-expr ce
+    None -> case find-first-nt "func_expr" node of
+      Some fe -> lower-func-expr fe
+      None -> case find-first-nt "AexprConst" node of
+        Some ac -> lower-aexpr-const ac
+        None -> ExprRawCst node
+
+-- | Lower `AexprConst` (`ICONST`, `FCONST`, `SCONST`, `TRUE_P`, `FALSE_P`, `NULL_P`, typed string `typename 'lit'`).
+#[diverges]
+lower-aexpr-const: PgCst -> PgExpr
+lower-aexpr-const node =
+  let sp = cst-span node in
+  case find-first-nt "Typename" node of
+    Some tn ->
+      let
+        ty = lower-type-cst tn
+        lit-str = case find-first-nt "Sconst" node of
+          Some sc -> lower-expr sc
+          None -> ExprStr "" sp
+      in ExprCast lit-str ty sp
+    None ->
+      case cst-tokens node of
+        Cons tok _ -> lower-expr (CstToken tok)
+        Nil -> ExprRawCst node
+
+-- | Lower `func_expr` (`COALESCE`, `CAST`, `func_application`, `OVER (...)`, PG19 `IGNORE NULLS`).
+#[diverges]
+lower-func-expr: PgCst -> PgExpr
+lower-func-expr node =
+  let sp = cst-span node in
+  if is-first-kw "coalesce" node then
+    ExprCoalesce (lower-expr <$> find-top-nts "a_expr" node) sp
+  else if is-first-kw "cast" node then
+    case (find-first-nt "a_expr" node, find-first-nt "Typename" node) of
+      (Some e, Some tn) -> ExprCast (lower-expr e) (lower-type-cst tn) sp
+      _ -> ExprRawCst node
+  else
+    let
+      qname = case find-first-nt "func_name" node of
+        Some fn-cst ->
+          case collect-idents fn-cst of
+            Cons s (Cons f _) -> PgQualName { schema = Some s, name = f }
+            Cons f Nil -> PgQualName { schema = None, name = f }
+            Nil -> PgQualName { schema = None, name = "func" }
+        None ->
+          case collect-idents node of
+            Cons f _ -> PgQualName { schema = None, name = f }
+            Nil -> PgQualName { schema = None, name = "func" }
+      app-root = case find-first-nt "func_application" node of { Some fa -> fa; None -> node }
+      is-dist = contains-kw "distinct" app-root
+      has-star = case app-root of
+        CstRule _ _ _ _ ch -> is-star-present ch
+        _ -> False
+      args = lower-expr <$> find-top-nts "func_arg_expr" app-root
+      plain-args =
+        if is-empty args then lower-expr <$> find-top-nts "a_expr" app-root
+        else args
+      has-over = case find-first-nt "over_clause" node of
+        Some (CstRule _ _ _ _ (Cons _ _)) -> True
+        _ -> False
+      ignore-nulls = contains-kw "ignore" node && contains-kw "nulls" node
+    in ExprCall qname is-dist has-star plain-args has-over ignore-nulls sp
+
+-- | Lower `case_expr` (`CASE [arg] WHEN w THEN t ... [ELSE e] END`).
+#[diverges]
+lower-case-expr: PgCst -> PgExpr
+lower-case-expr node =
+  let
+    sp = cst-span node
+    when-nodes = find-top-nts "when_clause" node
+    arms =
+      (\w ->
+        case find-top-nts "a_expr" w of
+          Cons c (Cons t _) -> (lower-expr c, lower-expr t)
+          _ -> (ExprBool True sp, ExprNull sp))
+      <$> when-nodes
+    else-opt = case find-first-nt "case_default" node of
+      None -> None
+      Some cd -> lower-expr <$> find-first-nt "a_expr" cd
+  in ExprCase arms else-opt sp
+
+-- | Lower multi-child `a_expr` and `b_expr` rules (`::` cast, `IS [NOT] NULL`, `NOT`, `AND`/`OR`, binary ops, `ANY`/`ALL`, `IN`).
+#[diverges]
+lower-ab-expr: PgCst -> List PgCst -> PgExpr
+lower-ab-expr node children =
+  let sp = cst-span node in
+  case children of
+    Cons lhs (Cons tc (Cons tn Nil)) | is-punct "::" tc && is-nt "Typename" tn ->
+      ExprCast (lower-expr lhs) (lower-type-cst tn) sp
+    Cons op-node (Cons rhs Nil) ->
+      if is-kw "not" op-node then ExprUnaryOp "NOT" (lower-expr rhs) sp
+      else if is-kw "isnull" rhs then ExprIsNull (lower-expr op-node) False sp
+      else if is-kw "notnull" rhs then ExprIsNull (lower-expr op-node) True sp
+      else case extract-op-str op-node of
+        Some op -> ExprUnaryOp op (lower-expr rhs) sp
+        None -> ExprRawCst node
+    Cons lhs (Cons is-c (Cons n-c Nil)) | is-kw "is" is-c && is-kw "null" n-c ->
+      ExprIsNull (lower-expr lhs) False sp
+    Cons lhs (Cons is-c (Cons not-c (Cons n-c Nil))) | is-kw "is" is-c && is-kw "not" not-c && is-kw "null" n-c ->
+      ExprIsNull (lower-expr lhs) True sp
+    Cons lhs (Cons mid (Cons rhs Nil)) ->
+      case extract-op-str mid of
+        Some op -> ExprBinaryOp op (lower-expr lhs) (lower-expr rhs) sp
+        None -> ExprRawCst node
+    Cons lhs (Cons c2 (Cons c3 (Cons c4 rest))) ->
+      if is-kw "any" c3 || is-kw "some" c3 || is-kw "all" c3 then
+        let
+          op = case extract-op-str c2 of { Some s -> s; None -> "=" }
+          is-all = is-kw "all" c3
+          target = case find-first-nt "a_expr" c4 of
+            Some e -> lower-expr e
+            None -> lower-expr c4
+        in ExprAnyAll op is-all (lower-expr lhs) target sp
+      else if is-kw "in" c2 && is-punct "(" c3 then
+        ExprInList (lower-expr lhs) False (lower-expr <$> find-top-nts "a_expr" c4) sp
+      else if is-kw "not" c2 && is-kw "in" c3 then
+        let list-holder = case rest of { Cons h _ -> h; Nil -> c4 } in
+        ExprInList (lower-expr lhs) True (lower-expr <$> find-top-nts "a_expr" list-holder) sp
+      else if is-kw "not" c2 then
+        case extract-op-str c3 of
+          Some op -> ExprUnaryOp "NOT" (ExprBinaryOp op (lower-expr lhs) (lower-expr c4) sp) sp
+          None -> ExprRawCst node
+      else ExprRawCst node
+    _ -> ExprRawCst node
+
+-- | Lower a `target_el` subtree into `PgTargetItem`.
+#[diverges]
+lower-target-el: PgCst -> PgTargetItem
+lower-target-el node =
+  let sp = cst-span node in
+  case node of
+    CstRule _ _ _ _ children ->
+      if is-star-present children && length children == 1 then
+        PgTargetItem { expr = ExprColumn None "*" sp, alias = None, span = sp }
+      else
+        let
+          expr = case find-first-nt "a_expr" node of
+            Some e -> lower-expr e
+            None -> ExprRawCst node
+          alias = case reverse children of
+            Cons last-c (Cons prev-c _) ->
+              if is-kw "as" prev-c || is-nt "BareColLabel" last-c then cst-ident-text last-c
+              else None
+            _ -> None
+        in PgTargetItem { expr = expr, alias = alias, span = sp }
+    _ -> PgTargetItem { expr = ExprRawCst node, alias = None, span = sp }
+
+-- | Lower `target_list` / `opt_target_list` into `List PgTargetItem`.
+#[diverges]
+lower-targets: PgCst -> List PgTargetItem
+lower-targets root =
+  lower-target-el <$> find-top-nts "target_el" root
+
+-- | Extract optional alias string from `opt_alias_clause` or `alias_clause`.
+extract-alias: PgCst -> Option String
+extract-alias node =
+  case find-first-nt "alias_clause" node of
+    None -> None
+    Some ac ->
+      case collect-idents ac of
+        Cons "as" (Cons nm _) -> Some nm
+        Cons nm _ -> Some nm
+        Nil -> None
+
+-- | Lower a `table_ref` or `joined_table` CST subtree into `PgFromItem`.
+#[diverges]
+lower-from-item: PgCst -> PgFromItem
+lower-from-item node =
+  let
+    unwrapped = case node of
+      CstRule _ _ "table_ref" _ (Cons (CstRule _ _ "joined_table" _ _) Nil) ->
+        case node of { CstRule _ _ _ _ (Cons jt Nil) -> jt; _ -> node }
+      CstRule _ _ "joined_table" _ (Cons lp (Cons inner (Cons rp Nil))) | is-punct "(" lp && is-punct ")" rp ->
+        inner
+      _ -> node
+  in if is-nt "joined_table" unwrapped then
+    let
+      refs = find-top-nts "table_ref" unwrapped
+      (lhs, rhs) = case refs of
+        Cons r1 (Cons r2 _) -> (lower-from-item r1, lower-from-item r2)
+        Cons r1 Nil ->
+          let
+            sub-jts = case unwrapped of
+              CstRule _ _ _ _ ch -> find-top-nts-list "joined_table" ch Nil
+              _ -> Nil
+          in case reverse sub-jts of
+            Cons jt1 _ -> (lower-from-item jt1, lower-from-item r1)
+            Nil -> (lower-from-item r1, FromRawCst unwrapped)
+        Nil -> (FromRawCst unwrapped, FromRawCst unwrapped)
+      jkind =
+        if contains-kw "cross" unwrapped then CrossJoin
+        else if contains-kw "full" unwrapped then FullJoin
+        else if contains-kw "right" unwrapped then RightJoin
+        else if contains-kw "left" unwrapped then LeftJoin
+        else InnerJoin
+      on-expr = case find-first-nt "join_qual" unwrapped of
+        None -> None
+        Some jq ->
+          if contains-kw "on" jq then lower-expr <$> find-first-nt "a_expr" jq
+          else None
+      using-cols = case find-first-nt "join_qual" unwrapped of
+        None -> Nil
+        Some jq ->
+          if contains-kw "using" jq then
+            case find-first-nt "name_list" jq of
+              Some nl -> collect-idents nl
+              None -> Nil
+          else Nil
+    in FromJoin jkind lhs rhs on-expr using-cols
+  else if is-some (find-first-nt "select_with_parens" unwrapped) then
+    let
+      is-lat = contains-kw "lateral" unwrapped
+      swp = case find-first-nt "select_with_parens" unwrapped of { Some s -> s; None -> unwrapped }
+      al = case extract-alias unwrapped of { Some a -> a; None -> "subq" }
+    in FromSubquery is-lat (lower-select swp) al Nil
+  else if is-some (find-first-nt "func_table" unwrapped) then
+    let
+      is-lat = contains-kw "lateral" unwrapped
+      with-ord = contains-kw "ordinality" unwrapped
+      fe = case find-first-nt "func_expr_windowless" unwrapped of
+        Some f -> lower-func-expr f
+        None -> ExprRawCst unwrapped
+    in FromFunction is-lat fe (extract-alias unwrapped) with-ord
+  else if is-some (find-first-nt "relation_expr" unwrapped) then
+    let
+      re = case find-first-nt "relation_expr" unwrapped of { Some r -> r; None -> unwrapped }
+      only = contains-kw "only" re
+    in FromTable (extract-qual-name re) (extract-alias unwrapped) only
+  else FromRawCst unwrapped
+
+-- | Lower `with_clause` into `(recursive_bool, List PgCteItem)`.
+#[diverges]
+lower-with-clause: Option PgCst -> (Bool, List PgCteItem)
+lower-with-clause wc-opt = case wc-opt of
+  None -> (False, Nil)
+  Some wc ->
+    let
+      is-rec = contains-kw "recursive" wc
+      cte-nodes = find-top-nts "common_table_expr" wc
+      ctes =
+        (\cn ->
+          let
+            nm = case collect-idents cn of { Cons h _ -> h; Nil -> "cte" }
+            mat =
+              if contains-kw "materialized" cn then
+                Some (not (contains-kw "not" cn))
+              else None
+            stmt = case find-first-nt "PreparableStmt" cn of
+              Some ps -> lower-stmt ps
+              None -> StmtOther "cte" cn
+          in PgCteItem { name = nm, col-names = Nil, materialized = mat, query = stmt })
+        <$> cte-nodes
+    in (is-rec, ctes)
+
+-- | Lower `sortby` into `PgSortBy`.
+#[diverges]
+lower-sortby: PgCst -> PgSortBy
+lower-sortby sb =
+  let
+    e = case find-first-nt "a_expr" sb of { Some x -> lower-expr x; None -> ExprRawCst sb }
+    dir =
+      if contains-kw "desc" sb then SortDesc
+      else if contains-kw "asc" sb then SortAsc
+      else SortDefault
+    nulls =
+      if contains-kw "first" sb then OrderNullsFirst
+      else if contains-kw "last" sb then OrderNullsLast
+      else OrderNullsDefault
+  in PgSortBy { expr = e, dir = dir, nulls = nulls }
+
+-- | Filter out `with_clause` children so outer `SELECT` extraction never descends into CTE bodies.
+drop-with-children: List PgCst -> List PgCst
+drop-with-children xs = case xs of
+  Nil -> Nil
+  Cons c rest ->
+    if is-nt "with_clause" c then drop-with-children rest
+    else c : drop-with-children rest
+
+-- | Locate the outer `select_no_parens` (or `node`) with any leading `with_clause` removed.
+outer-select-body: PgCst -> PgCst
+outer-select-body node =
+  let snp = case find-first-nt "select_no_parens" node of { Some s -> s; None -> node } in
+  case snp of
+    CstRule rid lhs nm sp ch -> CstRule rid lhs nm sp (drop-with-children ch)
+    CstToken _ -> snp
+
+-- | Lower a `SelectStmt` / `select_no_parens` / `select_with_parens` / `simple_select` CST into `PgSelectAst`.
+#[diverges]
+lower-select: PgCst -> PgSelectAst
+lower-select raw-node =
+  let
+    sp = cst-span raw-node
+    snp-raw = case find-first-nt "select_no_parens" raw-node of { Some s -> s; None -> raw-node }
+    direct-wc = case snp-raw of
+      CstRule _ _ _ _ (Cons first _) | is-nt "with_clause" first -> Some first
+      _ -> None
+    (is-rec, ctes) = lower-with-clause direct-wc
+    node = outer-select-body raw-node
+    values-opt = find-first-nt "values_clause" node
+    vrows = case values-opt of
+      None -> Nil
+      Some vc ->
+        (\el -> lower-expr <$> find-top-nts "a_expr" el)
+          <$> find-top-nts "expr_list" vc
+    ss-list = find-top-nts "simple_select" node
+    core = case ss-list of { Cons first _ -> first; Nil -> node }
+    distinct-node = find-first-nt "opt_distinct" core
+    is-dist = case distinct-node of { Some dn -> contains-kw "distinct" dn; None -> False }
+    dist-on = case distinct-node of
+      Some dn -> lower-expr <$> find-top-nts "a_expr" dn
+      None -> Nil
+    targets = case find-first-nt "opt_target_list" core of
+      Some tl -> lower-targets tl
+      None -> case find-first-nt "target_list" core of
+        Some tl -> lower-targets tl
+        None -> Nil
+    from-items = case find-first-nt "from_clause" core of
+      None -> Nil
+      Some fc ->
+        case find-first-nt "from_list" fc of
+          None -> Nil
+          Some fl -> lower-from-item <$> find-top-nts "table_ref" fl
+    where-e = case find-first-nt "where_clause" core of
+      None -> None
+      Some wc -> lower-expr <$> find-first-nt "a_expr" wc
+    group-es = case find-first-nt "group_clause" core of
+      None -> Nil
+      Some gc -> lower-expr <$> find-top-nts "a_expr" gc
+    having-e = case find-first-nt "having_clause" core of
+      None -> None
+      Some hc -> lower-expr <$> find-first-nt "a_expr" hc
+    order-items = case find-first-nt "sort_clause" node of
+      None -> Nil
+      Some sc -> lower-sortby <$> find-top-nts "sortby" sc
+    limit-e = case find-first-nt "select_limit_value" node of
+      None ->
+        case find-first-nt "select_fetch_first_value" node of
+          None ->
+            if contains-kw "fetch" node && (contains-kw "row" node || contains-kw "rows" node) then
+              Some (ExprInt 1 sp)
+            else None
+          Some fv ->
+            case find-first-nt "a_expr" fv of
+              Some e -> Some (lower-expr e)
+              None -> case cst-tokens fv of
+                Cons t _ -> Some (lower-expr (CstToken t))
+                Nil -> Some (ExprInt 1 sp)
+      Some lv ->
+        if contains-kw "all" lv then None
+        else lower-expr <$> find-first-nt "a_expr" lv
+    offset-e = case find-first-nt "select_offset_value" node of
+      None -> None
+      Some ov -> lower-expr <$> find-first-nt "a_expr" ov
+    has-lock = case find-first-nt "locking_clause" node of
+      Some (CstRule _ _ _ _ (Cons _ _)) -> True
+      _ -> False
+  in PgSelectAst {
+    ctes = ctes,
+    recursive = is-rec,
+    distinct = is-dist,
+    distinct-on = dist-on,
+    targets = targets,
+    from-items = from-items,
+    where-clause = where-e,
+    group-by = group-es,
+    having-clause = having-e,
+    order-by = order-items,
+    limit-count = limit-e,
+    offset-count = offset-e,
+    values-rows = vrows,
+    set-op = None,
+    for-locking = has-lock,
+    span = sp,
+  }
+
+-- | Scan identifier sequence inside `RETURNING WITH (OLD AS o, NEW AS n)`.
+scan-old-new-aliases: List String -> Option String -> Option String -> (Option String, Option String)
+scan-old-new-aliases xs old-acc new-acc = case xs of
+  Cons "old" (Cons "as" (Cons nm rest)) -> scan-old-new-aliases rest (Some nm) new-acc
+  Cons "new" (Cons "as" (Cons nm rest)) -> scan-old-new-aliases rest old-acc (Some nm)
+  Cons _ rest -> scan-old-new-aliases rest old-acc new-acc
+  Nil -> (old-acc, new-acc)
+
+-- | Extract PG19 `RETURNING [WITH (OLD AS o, NEW AS n)] target_list`.
+#[diverges]
+lower-returning: PgCst -> (PgReturningAlias, List PgTargetItem)
+lower-returning node =
+  case find-first-nt "returning_clause" node of
+    None -> (PgReturningAlias { old-alias = None, new-alias = None }, Nil)
+    Some rc ->
+      let
+        targets = case find-first-nt "target_list" rc of
+          Some tl -> lower-targets tl
+          None -> Nil
+        (old-a, new-a) = case find-first-nt "returning_with_clause" rc of
+          None -> (None, None)
+          Some rwc -> scan-old-new-aliases (collect-idents rwc) None None
+      in (PgReturningAlias { old-alias = old-a, new-alias = new-a }, targets)
+
+-- | Lower `(col = expr)` `set_clause_list` assignments used in `UPDATE` and `ON CONFLICT DO UPDATE`.
+#[diverges]
+lower-set-clauses: PgCst -> List (String, PgExpr)
+lower-set-clauses root =
+  (\sc ->
+    let
+      col = case collect-idents sc of { Cons h _ -> h; Nil -> "col" }
+      val = case find-first-nt "a_expr" sc of { Some e -> lower-expr e; None -> ExprRawCst sc }
+    in (col, val))
+  <$> find-top-nts "set_clause" root
+
+-- | Lower `InsertStmt` into `PgInsertAst`.
+#[diverges]
+lower-insert: PgCst -> PgInsertAst
+lower-insert node =
+  let
+    sp = cst-span node
+    (_, ctes) = lower-with-clause (find-first-nt "with_clause" node)
+    itarget = case find-first-nt "insert_target" node of { Some t -> t; None -> node }
+    tbl = extract-qual-name itarget
+    al = case collect-idents itarget of
+      Cons _ (Cons "as" (Cons a _)) -> Some a
+      Cons _ (Cons _ (Cons "as" (Cons a _))) -> Some a
+      _ -> None
+    cols = case find-first-nt "insert_column_list" node of
+      Some icl -> collect-idents icl
+      None -> Nil
+    rest-node = case find-first-nt "insert_rest" node of { Some r -> r; None -> node }
+    src-sel = lower-select <$> find-first-nt "SelectStmt" rest-node
+    vrows = case src-sel of
+      Some s -> s.values-rows
+      None -> Nil
+    on-conf = case find-first-nt "opt_on_conflict" node of
+      None -> None
+      Some oc ->
+        if not (contains-kw "conflict" oc) then None
+        else
+          let
+            tcols = case find-first-nt "index_params" oc of
+              Some ip -> collect-idents ip
+              None -> Nil
+            cname =
+              if contains-kw "constraint" oc then
+                case collect-idents oc of
+                  Cons _ (Cons _ (Cons _ (Cons nm _))) -> Some nm
+                  _ -> None
+              else None
+            act =
+              if contains-kw "nothing" oc then ConflictDoNothing
+              else
+                let
+                  sets = lower-set-clauses oc
+                  wh = case find-first-nt "where_clause" oc of
+                    Some wc -> lower-expr <$> find-first-nt "a_expr" wc
+                    None -> None
+                in ConflictDoUpdate sets wh
+          in Some (PgOnConflictAst { target-cols = tcols, constraint-name = cname, action = act })
+    (ret-with, ret-items) = lower-returning node
+  in PgInsertAst {
+    ctes = ctes,
+    table = tbl,
+    alias = al,
+    columns = cols,
+    values-rows = vrows,
+    source-select = src-sel,
+    on-conflict = on-conf,
+    returning-with = ret-with,
+    returning = ret-items,
+    span = sp,
+  }
+
+-- | Lower `UpdateStmt` into `PgUpdateAst`.
+#[diverges]
+lower-update: PgCst -> PgUpdateAst
+lower-update node =
+  let
+    sp = cst-span node
+    (_, ctes) = lower-with-clause (find-first-nt "with_clause" node)
+    rel = case find-first-nt "relation_expr_opt_alias" node of { Some r -> r; None -> node }
+    tbl = extract-qual-name rel
+    sets = case find-first-nt "set_clause_list" node of
+      Some scl -> lower-set-clauses scl
+      None -> Nil
+    froms = case find-first-nt "from_clause" node of
+      None -> Nil
+      Some fc -> lower-from-item <$> find-top-nts "table_ref" fc
+    wh = case find-first-nt "where_or_current_clause" node of
+      None -> None
+      Some wc -> lower-expr <$> find-first-nt "a_expr" wc
+    (ret-with, ret-items) = lower-returning node
+  in PgUpdateAst {
+    ctes = ctes,
+    table = tbl,
+    alias = None,
+    assignments = sets,
+    from-items = froms,
+    where-clause = wh,
+    returning-with = ret-with,
+    returning = ret-items,
+    span = sp,
+  }
+
+-- | Lower `DeleteStmt` into `PgDeleteAst`.
+#[diverges]
+lower-delete: PgCst -> PgDeleteAst
+lower-delete node =
+  let
+    sp = cst-span node
+    (_, ctes) = lower-with-clause (find-first-nt "with_clause" node)
+    rel = case find-first-nt "relation_expr_opt_alias" node of { Some r -> r; None -> node }
+    tbl = extract-qual-name rel
+    usings = case find-first-nt "using_clause" node of
+      None -> Nil
+      Some uc -> lower-from-item <$> find-top-nts "table_ref" uc
+    wh = case find-first-nt "where_or_current_clause" node of
+      None -> None
+      Some wc -> lower-expr <$> find-first-nt "a_expr" wc
+    (ret-with, ret-items) = lower-returning node
+  in PgDeleteAst {
+    ctes = ctes,
+    table = tbl,
+    alias = None,
+    using-items = usings,
+    where-clause = wh,
+    returning-with = ret-with,
+    returning = ret-items,
+    span = sp,
+  }
+
+-- | Lower one `columnDef` CST node into `PgColumnSpec`.
+#[diverges]
+lower-column-def: PgCst -> PgColumnSpec
+lower-column-def cd =
+  let
+    col-nm = case collect-idents cd of { Cons h _ -> h; Nil -> "col" }
+    ty = case find-first-nt "Typename" cd of
+      Some tn -> lower-type-cst tn
+      None -> PgTypeRef { qual-name = PgQualName { schema = None, name = "text" }, typmods = Nil, array-dims = 0, with-tz = False }
+    c-elems = find-top-nts "ColConstraintElem" cd
+    constraints =
+      (\ce ->
+        let
+          enforced = not (contains-kw "not" ce && contains-kw "enforced" ce)
+        in if contains-kw "not" ce && contains-kw "null" ce then ColNotNull
+        else if contains-kw "primary" ce && contains-kw "key" ce then ColPrimaryKey
+        else if contains-kw "unique" ce then ColUnique
+        else if contains-kw "references" ce then
+          ColReferences (extract-qual-name ce) None
+        else if contains-kw "generated" ce then
+          if contains-kw "identity" ce then
+            ColGenerated (GenIdentity (contains-kw "always" ce))
+          else
+            let gen-e = case find-first-nt "a_expr" ce of { Some e -> lower-expr e; None -> ExprRawCst ce } in
+            if contains-kw "stored" ce then ColGenerated (GenStored gen-e)
+            else ColGenerated (GenVirtual gen-e)
+        else if contains-kw "default" ce then
+          let
+            def-e = case find-first-nt "b_expr" ce of
+              Some e -> lower-expr e
+              None -> case find-first-nt "a_expr" ce of { Some e -> lower-expr e; None -> ExprRawCst ce }
+          in ColDefault def-e
+        else if contains-kw "check" ce then
+          let chk-e = case find-first-nt "a_expr" ce of { Some e -> lower-expr e; None -> ExprRawCst ce } in
+          ColCheck None chk-e enforced
+        else ColNull)
+      <$> c-elems
+  in PgColumnSpec { name = col-nm, col-type = ty, constraints = constraints }
+
+-- | Lower one `TableConstraint` CST node into `PgTableConstraintSpec` (including PG19 `WITHOUT OVERLAPS`).
+#[diverges]
+lower-table-constraint: PgCst -> PgTableConstraintSpec
+lower-table-constraint tc =
+  let
+    cname =
+      if is-first-kw "constraint" tc then
+        case collect-idents tc of
+          Cons "constraint" (Cons nm _) -> Some nm
+          _ -> None
+      else None
+    elem = case find-first-nt "ConstraintElem" tc of { Some ce -> ce; None -> tc }
+    enforced = not (contains-kw "not" elem && contains-kw "enforced" elem)
+    overlaps-col =
+      if contains-kw "without" elem && contains-kw "overlaps" elem then
+        case reverse (collect-idents elem) of
+          Cons "overlaps" (Cons "without" (Cons pcol _)) -> Some pcol
+          _ -> None
+      else None
+  in if contains-kw "primary" elem && contains-kw "key" elem then
+    let cols = case find-first-nt "columnList" elem of { Some cl -> collect-idents cl; None -> Nil } in
+    TblPrimaryKey cname cols overlaps-col
+  else if contains-kw "unique" elem then
+    let cols = case find-first-nt "columnList" elem of { Some cl -> collect-idents cl; None -> Nil } in
+    TblUnique cname cols overlaps-col
+  else if contains-kw "foreign" elem && contains-kw "key" elem then
+    let
+      clists = find-top-nts "columnList" elem
+      src-cols = case clists of { Cons c1 _ -> collect-idents c1; Nil -> Nil }
+      ref-cols = case clists of { Cons _ (Cons c2 _) -> collect-idents c2; _ -> Nil }
+      ref-tbl = case find-first-nt "qualified_name" elem of
+        Some qn -> extract-qual-name qn
+        None -> PgQualName { schema = None, name = "unknown" }
+    in TblForeignKey cname src-cols ref-tbl ref-cols
+  else if contains-kw "check" elem then
+    let chk-e = case find-first-nt "a_expr" elem of { Some e -> lower-expr e; None -> ExprRawCst elem } in
+    TblCheck cname chk-e enforced
+  else
+    TblExclude cname
+
+-- | Lower `CreateStmt` (`CREATE TABLE ...`) into `PgCreateTableAst`.
+#[diverges]
+lower-create-table: PgCst -> PgCreateTableAst
+lower-create-table node =
+  let
+    ine = contains-kw "if" node && contains-kw "not" node && contains-kw "exists" node
+    opt-temp = case find-first-nt "OptTemp" node of { Some t -> t; None -> node }
+    is-unlogged = contains-kw "unlogged" opt-temp
+    is-temp = contains-kw "temp" opt-temp || contains-kw "temporary" opt-temp
+    tbl = extract-qual-name node
+    cols = lower-column-def <$> find-top-nts "columnDef" node
+    tcons = lower-table-constraint <$> find-top-nts "TableConstraint" node
+  in PgCreateTableAst {
+    table = tbl,
+    if-not-exists = ine,
+    unlogged = is-unlogged,
+    temporary = is-temp,
+    columns = cols,
+    constraints = tcons,
+    span = cst-span node,
+  }
+
+-- | Helper checking for `NOT NULL` across `ColConstraintElem` nodes.
+any-has-not-null: List PgCst -> Bool
+any-has-not-null xs = case xs of
+  Nil -> False
+  Cons c rest -> (contains-kw "not" c && contains-kw "null" c && not (contains-kw "check" c)) || any-has-not-null rest
+
+-- | Helper extracting `DEFAULT expr` from `ColConstraintElem` nodes.
+#[diverges]
+first-default-expr: List PgCst -> Option PgExpr
+first-default-expr xs = case xs of
+  Nil -> None
+  Cons c rest ->
+    if contains-kw "default" c then
+      case find-first-nt "b_expr" c of
+        Some e -> Some (lower-expr e)
+        None -> lower-expr <$> find-first-nt "a_expr" c
+    else first-default-expr rest
+
+-- | Helper collecting `CHECK (pred)` clauses from `ColConstraintElem` nodes.
+#[diverges]
+collect-domain-checks: List PgCst -> List (Option String, PgExpr)
+collect-domain-checks xs = case xs of
+  Nil -> Nil
+  Cons c rest ->
+    if contains-kw "check" c then
+      let e = case find-first-nt "a_expr" c of { Some x -> lower-expr x; None -> ExprRawCst c } in
+      (None, e) : collect-domain-checks rest
+    else collect-domain-checks rest
+
+-- | Lower `CreateDomainStmt` into `PgCreateDomainAst`.
+#[diverges]
+lower-create-domain: PgCst -> PgCreateDomainAst
+lower-create-domain node =
+  let
+    dom = case find-first-nt "any_name" node of { Some an -> extract-qual-name an; None -> extract-qual-name node }
+    bty = case find-first-nt "Typename" node of
+      Some tn -> lower-type-cst tn
+      None -> PgTypeRef { qual-name = PgQualName { schema = None, name = "text" }, typmods = Nil, array-dims = 0, with-tz = False }
+    c-elems = find-top-nts "ColConstraintElem" node
+  in PgCreateDomainAst {
+    domain = dom,
+    base-type = bty,
+    not-null = any-has-not-null c-elems,
+    default-expr = first-default-expr c-elems,
+    checks = collect-domain-checks c-elems,
+    span = cst-span node,
+  }
+
+-- | Structural accumulator for `collect-str-lits`.
+collect-strs-loop: List PgToken -> List String -> List String
+collect-strs-loop ts acc = case ts of
+  Nil -> reverse acc
+  Cons t rest -> case t.payload of
+    StrPayload s -> collect-strs-loop rest (s : acc)
+    _ -> collect-strs-loop rest acc
+
+-- | Collect all string literal values (`SCONST`) inside `node` (used for `ENUM ('a', 'b')` and `WAIT FOR LSN '...'`).
+collect-str-lits: PgCst -> List String
+collect-str-lits node = collect-strs-loop (cst-tokens node) Nil
+
+-- | Extract `subtype = ...` from `CREATE TYPE ... AS RANGE (...)` `def_elem` list.
+find-range-subtype: List PgCst -> PgTypeRef
+find-range-subtype defs = case defs of
+  Nil -> PgTypeRef { qual-name = PgQualName { schema = None, name = "anyelement" }, typmods = Nil, array-dims = 0, with-tz = False }
+  Cons d rest ->
+    case collect-idents d of
+      Cons "subtype" (Cons sub _) ->
+        PgTypeRef { qual-name = PgQualName { schema = None, name = sub }, typmods = Nil, array-dims = 0, with-tz = False }
+      _ -> find-range-subtype rest
+
+-- | Extract extension name after `CREATE EXTENSION [IF NOT EXISTS] <name>`.
+extract-ext-name: List String -> String
+extract-ext-name ids = case ids of
+  Cons "create" (Cons "extension" (Cons "if" (Cons "not" (Cons "exists" (Cons nm _))))) -> nm
+  Cons "create" (Cons "extension" (Cons nm _)) -> nm
+  Cons nm _ -> nm
+  Nil -> "unknown"
+
+-- | Lower `CreateFunctionStmt` into `StmtCreateFunction`.
+lower-create-function: PgCst -> PgStmt
+lower-create-function node =
+  let
+    or-rep = contains-kw "replace" node
+    fname = case find-first-nt "func_name" node of
+      Some fn-cst -> extract-qual-name fn-cst
+      None -> extract-qual-name node
+    params =
+      (\fp ->
+        let
+          pty = case find-first-nt "func_type" fp of
+            Some ft -> lower-type-cst ft
+            None -> PgTypeRef { qual-name = PgQualName { schema = None, name = "text" }, typmods = Nil, array-dims = 0, with-tz = False }
+          pnm = case find-first-nt "param_name" fp of
+            Some pn -> cst-ident-text pn
+            None -> None
+        in PgFuncParamAst { name = pnm, param-type = pty, has-default = contains-kw "default" fp })
+      <$> find-top-nts "func_arg_with_default" node
+    ret-setof = contains-kw "setof" node
+    ret-ty = lower-type-cst <$> find-first-nt "func_return" node
+    ret-tbl =
+      (\tc ->
+        let
+          cnm = case collect-idents tc of { Cons h _ -> h; Nil -> "col" }
+          cty = case find-first-nt "func_type" tc of
+            Some ft -> lower-type-cst ft
+            None -> PgTypeRef { qual-name = PgQualName { schema = None, name = "text" }, typmods = Nil, array-dims = 0, with-tz = False }
+        in (cnm, cty))
+      <$> find-top-nts "table_func_column" node
+    vol =
+      if contains-kw "immutable" node then "immutable"
+      else if contains-kw "stable" node then "stable"
+      else "volatile"
+    strict-flag = contains-kw "strict" node || (contains-kw "null" node && contains-kw "input" node && contains-kw "returns" node)
+  in StmtCreateFunction (PgCreateFunctionAst {
+    func-name = fname,
+    or-replace = or-rep,
+    params = params,
+    return-type = ret-ty,
+    returns-setof = ret-setof,
+    returns-table = ret-tbl,
+    language = "sql",
+    is-strict = strict-flag,
+    volatility = vol,
+    span = cst-span node,
+  })
+
+-- | Extract column name from `DROP [COLUMN] [IF EXISTS] col_name [CASCADE|RESTRICT]`.
+extract-drop-col-name: List String -> String
+extract-drop-col-name ids = case ids of
+  Cons "drop" (Cons "column" (Cons "if" (Cons "exists" (Cons col _)))) -> col
+  Cons "drop" (Cons "if" (Cons "exists" (Cons col _))) -> col
+  Cons "drop" (Cons "column" (Cons col _)) -> col
+  Cons "drop" (Cons col _) -> col
+  _ -> "col"
+
+-- | Extract column name from `ALTER [COLUMN] col_name SET/DROP NOT NULL`.
+extract-alter-col-name: List String -> String
+extract-alter-col-name ids = case ids of
+  Cons "alter" (Cons "column" (Cons col _)) -> col
+  Cons "alter" (Cons col _) -> col
+  _ -> "col"
+
+-- | Lower `AlterTableStmt` into `StmtAlterTable`.
+#[diverges]
+lower-alter-table: PgCst -> PgStmt
+lower-alter-table node =
+  let
+    ie = contains-kw "if" node && contains-kw "exists" node
+    tbl = case find-first-nt "relation_expr" node of { Some r -> extract-qual-name r; None -> extract-qual-name node }
+    cmds = find-top-nts "alter_table_cmd" node
+    actions =
+      (\cmd ->
+        if contains-kw "add" cmd && is-some (find-first-nt "columnDef" cmd) then
+          case find-first-nt "columnDef" cmd of
+            Some cd -> AlterAddColumn (lower-column-def cd)
+            None -> AlterOther "add"
+        else if contains-kw "add" cmd && is-some (find-first-nt "TableConstraint" cmd) then
+          case find-first-nt "TableConstraint" cmd of
+            Some tc -> AlterAddConstraint (lower-table-constraint tc)
+            None -> AlterOther "add_constraint"
+        else if contains-kw "drop" cmd && contains-kw "constraint" cmd then
+          let cnm = case reverse (collect-idents cmd) of { Cons h _ -> h; Nil -> "constraint" } in
+          AlterDropConstraint cnm
+        else if contains-kw "drop" cmd then
+          AlterDropColumn (extract-drop-col-name (collect-idents cmd)) (contains-kw "exists" cmd)
+        else if contains-kw "set" cmd && contains-kw "not" cmd && contains-kw "null" cmd then
+          AlterSetNotNull (extract-alter-col-name (collect-idents cmd))
+        else if contains-kw "drop" cmd && contains-kw "not" cmd && contains-kw "null" cmd then
+          AlterDropNotNull (extract-alter-col-name (collect-idents cmd))
+        else AlterOther "alter")
+      <$> cmds
+  in StmtAlterTable (PgAlterTableAst {
+    table = tbl,
+    if-exists = ie,
+    actions = actions,
+    span = cst-span node,
+  })
+
+-- | Lower any top-level statement nonterminal inside `stmt` into `PgStmt`.
+#[diverges]
+lower-stmt: PgCst -> PgStmt
+lower-stmt raw-stmt =
+  let
+    node = case raw-stmt of
+      CstRule _ _ "stmt" _ (Cons inner _) -> inner
+      CstRule _ _ "PreparableStmt" _ (Cons inner _) -> inner
+      _ -> raw-stmt
+    sp = cst-span node
+    nm = case node of { CstRule _ _ n _ _ -> n; CstToken _ -> "token" }
+  in if nm == "SelectStmt" then StmtSelect (lower-select node)
+  else if nm == "InsertStmt" then StmtInsert (lower-insert node)
+  else if nm == "UpdateStmt" then StmtUpdate (lower-update node)
+  else if nm == "DeleteStmt" then StmtDelete (lower-delete node)
+  else if nm == "CreateStmt" then StmtCreateTable (lower-create-table node)
+  else if nm == "CreateDomainStmt" then StmtCreateDomain (lower-create-domain node)
+  else if nm == "CreateEnumStmt" then
+    StmtCreateEnum (PgCreateEnumAst {
+      enum-type = extract-qual-name node,
+      labels = collect-str-lits node,
+      span = sp,
+    })
+  else if nm == "CompositeTypeStmt" then
+    let
+      attrs =
+        (\tf ->
+          let
+            anm = case collect-idents tf of { Cons h _ -> h; Nil -> "field" }
+            aty = case find-first-nt "Typename" tf of
+              Some tn -> lower-type-cst tn
+              None -> PgTypeRef { qual-name = PgQualName { schema = None, name = "text" }, typmods = Nil, array-dims = 0, with-tz = False }
+          in (anm, aty))
+        <$> find-top-nts "TableFuncElement" node
+    in StmtCreateComposite (PgCreateCompositeAst {
+      comp-type = extract-qual-name node,
+      attributes = attrs,
+      span = sp,
+    })
+  else if nm == "CreateRangeStmt" then
+    StmtCreateRange (PgCreateRangeAst {
+      range-type = extract-qual-name node,
+      subtype = find-range-subtype (find-top-nts "def_elem" node),
+      multirange-name = None,
+      span = sp,
+    })
+  else if nm == "CreateExtensionStmt" then
+    StmtCreateExtension (PgCreateExtensionAst {
+      ext-name = extract-ext-name (collect-idents node),
+      if-not-exists = contains-kw "if" node && contains-kw "not" node && contains-kw "exists" node,
+      schema = None,
+      span = sp,
+    })
+  else if nm == "CreateFunctionStmt" then
+    lower-create-function node
+  else if nm == "ViewStmt" || nm == "CreateMatViewStmt" then
+    let
+      is-mat = nm == "CreateMatViewStmt" || contains-kw "materialized" node
+      or-rep = contains-kw "replace" node
+      vname = extract-qual-name node
+      q = case find-first-nt "SelectStmt" node of
+        Some s -> lower-select s
+        None -> lower-select node
+    in StmtCreateView (PgCreateViewAst {
+      view-name = vname,
+      or-replace = or-rep,
+      materialized = is-mat,
+      col-names = Nil,
+      query = q,
+      span = sp,
+    })
+  else if nm == "IndexStmt" then
+    let
+      is-uniq = contains-kw "unique" node
+      is-conc = contains-kw "concurrently" node
+      ine = contains-kw "if" node && contains-kw "not" node && contains-kw "exists" node
+      tbl = case find-first-nt "relation_expr" node of { Some r -> extract-qual-name r; None -> extract-qual-name node }
+      idx-nm = case find-first-nt "opt_index_name" node of
+        Some oin -> case collect-idents oin of { Cons h _ -> Some h; Nil -> None }
+        None -> case find-first-nt "name" node of
+          Some n-cst -> cst-ident-text n-cst
+          None -> None
+      wh = case find-first-nt "where_clause" node of
+        Some wc -> lower-expr <$> find-first-nt "a_expr" wc
+        None -> None
+    in StmtCreateIndex (PgCreateIndexAst {
+      index-name = idx-nm,
+      table = tbl,
+      unique = is-uniq,
+      concurrently = is-conc,
+      if-not-exists = ine,
+      method = "btree",
+      key-exprs = Nil,
+      where-clause = wh,
+      span = sp,
+    })
+  else if nm == "AlterTableStmt" then
+    lower-alter-table node
+  else if nm == "DropStmt" then
+    let
+      ie = contains-kw "if" node && contains-kw "exists" node
+      conc = contains-kw "concurrently" node
+      casc = contains-kw "cascade" node
+      kind = case collect-idents node of
+        Cons "drop" (Cons k _) -> k
+        _ -> "object"
+      targets = extract-qual-name <$> find-top-nts "any_name" node
+    in StmtDrop (PgDropAst {
+      object-kind = kind,
+      if-exists = ie,
+      concurrently = conc,
+      cascade = casc,
+      names = targets,
+      span = sp,
+    })
+  else if nm == "WaitStmt" then
+    let lsn = case collect-str-lits node of { Cons s _ -> s; Nil -> "" } in
+    StmtWaitForLsn lsn sp
+  else if nm == "RepackStmt" then
+    StmtRepack (extract-qual-name <$> find-first-nt "qualified_name" node) sp
+  else
+    StmtOther nm node
+
+-- | Filter out empty semicolon-only `toplevel_stmt` productions.
+filter-nonempty-stmts: List PgCst -> List PgCst
+filter-nonempty-stmts xs = case xs of
+  Nil -> Nil
+  Cons s rest ->
+    case cst-tokens s of
+      Nil -> filter-nonempty-stmts rest
+      Cons _ _ ->
+        let inner = case find-first-nt "stmt" s of { Some st -> st; None -> s } in
+        inner : filter-nonempty-stmts rest
+
+-- | Lower a top-level `stmtblock` `PgCst` into a list of non-empty `PgStmt` statements.
+#[diverges]
+lower-cst-stmts: PgCst -> List PgStmt
+lower-cst-stmts root =
+  let
+    raw-stmts = find-top-nts "toplevel_stmt" root
+    non-empty = filter-nonempty-stmts raw-stmts
+  in lower-stmt <$> non-empty
+
+-- | Parse a PostgreSQL 19 SQL script into `List PgStmt` using pre-decoded `PgParserTables`.
+#[diverges]
+parse-sql-with: PgParserTables -> String -> Result PgParseError (List PgStmt)
+parse-sql-with tbl sql =
+  lower-cst-stmts <$> parse-sql-cst-with tbl sql
+
+-- | Parse a PostgreSQL 19 SQL script into `List PgStmt`.
+#[diverges]
+parse-sql: String -> Result PgParseError (List PgStmt)
+parse-sql sql = parse-sql-with (build-parser-tables ()) sql
+
+-- | Parse `sql!{ ... ${expr} ... }` literal fragments into `(List PgStmt, List (Nat, PgSpan))` using pre-decoded tables.
+#[diverges]
+parse-island-with: PgParserTables -> List String -> Result PgParseError (List PgStmt, List (Nat, PgSpan))
+parse-island-with tbl parts =
+  (\cst -> (lower-cst-stmts cst, collect-cst-holes cst)) <$> parse-island-cst-with tbl parts
+
+-- | Parse `sql!{ ... ${expr} ... }` literal fragments into `(List PgStmt, List (Nat, PgSpan))`.
+#[diverges]
+parse-island: List String -> Result PgParseError (List PgStmt, List (Nat, PgSpan))
+parse-island parts = parse-island-with (build-parser-tables ()) parts
+
+-- | Parse a standalone PostgreSQL 19 SQL type name string (e.g. `"numeric(12, 4)[]"`, `"timestamptz"`) into `PgTypeRef`.
+#[diverges]
+parse-type-with: PgParserTables -> String -> Result PgParseError PgTypeRef
+parse-type-with tbl type-sql =
+  lower-type-cst <$> parse-type-cst-with tbl type-sql

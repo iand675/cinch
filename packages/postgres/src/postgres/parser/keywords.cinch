@@ -1,0 +1,411 @@
+-- | Official PostgreSQL 19 keyword registry, terminal symbol IDs, and O(log N)
+-- binary-search keyword classifier generated from PostgreSQL 19 `kwlist.h` and `gram.y`.
+
+import algebra/semigroup ((<>))
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/option
+import data/ordering
+import data/string
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+export KeywordCategory, UnreservedKeyword, ColNameKeyword, TypeFuncNameKeyword, ReservedKeyword
+export KeywordInfo, PgKeywordTable, build-keyword-table, lookup-keyword, ascii-char-sym
+export decode-b64
+export kw-count
+export sym-eof, sym-ident, sym-uident, sym-fconst, sym-sconst, sym-usconst, sym-bconst, sym-xconst, sym-op, sym-iconst, sym-param, sym-typecast, sym-dot-dot, sym-colon-equals, sym-equals-greater, sym-less-equals, sym-greater-equals, sym-not-equals, sym-format, sym-format-la, sym-json, sym-not, sym-not-la, sym-between, sym-in-p, sym-like, sym-ilike, sym-similar, sym-nulls-p, sym-nulls-la, sym-first-p, sym-last-p, sym-with, sym-with-la, sym-without, sym-without-la, sym-time, sym-ordinality, sym-uescape, sym-mode-type-name, sym-mode-plpgsql-expr
+
+-- | Number of keywords in PostgreSQL 19 `kwlist.h`.
+kw-count: I64
+kw-count = 499
+
+-- | Bison symbol ID for `sym-eof`.
+sym-eof: U16
+sym-eof = 0
+
+-- | Bison symbol ID for `sym-ident`.
+sym-ident: U16
+sym-ident = 3
+
+-- | Bison symbol ID for `sym-uident`.
+sym-uident: U16
+sym-uident = 4
+
+-- | Bison symbol ID for `sym-fconst`.
+sym-fconst: U16
+sym-fconst = 5
+
+-- | Bison symbol ID for `sym-sconst`.
+sym-sconst: U16
+sym-sconst = 6
+
+-- | Bison symbol ID for `sym-usconst`.
+sym-usconst: U16
+sym-usconst = 7
+
+-- | Bison symbol ID for `sym-bconst`.
+sym-bconst: U16
+sym-bconst = 8
+
+-- | Bison symbol ID for `sym-xconst`.
+sym-xconst: U16
+sym-xconst = 9
+
+-- | Bison symbol ID for `sym-op`.
+sym-op: U16
+sym-op = 10
+
+-- | Bison symbol ID for `sym-iconst`.
+sym-iconst: U16
+sym-iconst = 11
+
+-- | Bison symbol ID for `sym-param`.
+sym-param: U16
+sym-param = 12
+
+-- | Bison symbol ID for `sym-typecast`.
+sym-typecast: U16
+sym-typecast = 13
+
+-- | Bison symbol ID for `sym-dot-dot`.
+sym-dot-dot: U16
+sym-dot-dot = 14
+
+-- | Bison symbol ID for `sym-colon-equals`.
+sym-colon-equals: U16
+sym-colon-equals = 15
+
+-- | Bison symbol ID for `sym-equals-greater`.
+sym-equals-greater: U16
+sym-equals-greater = 16
+
+-- | Bison symbol ID for `sym-less-equals`.
+sym-less-equals: U16
+sym-less-equals = 17
+
+-- | Bison symbol ID for `sym-greater-equals`.
+sym-greater-equals: U16
+sym-greater-equals = 18
+
+-- | Bison symbol ID for `sym-not-equals`.
+sym-not-equals: U16
+sym-not-equals = 19
+
+-- | Bison symbol ID for `sym-format`.
+sym-format: U16
+sym-format = 175
+
+-- | Bison symbol ID for `sym-format-la`.
+sym-format-la: U16
+sym-format-la = 519
+
+-- | Bison symbol ID for `sym-json`.
+sym-json: U16
+sym-json = 230
+
+-- | Bison symbol ID for `sym-not`.
+sym-not: U16
+sym-not = 295
+
+-- | Bison symbol ID for `sym-not-la`.
+sym-not-la: U16
+sym-not-la = 520
+
+-- | Bison symbol ID for `sym-between`.
+sym-between: U16
+sym-between = 52
+
+-- | Bison symbol ID for `sym-in-p`.
+sym-in-p: U16
+sym-in-p = 203
+
+-- | Bison symbol ID for `sym-like`.
+sym-like: U16
+sym-like = 254
+
+-- | Bison symbol ID for `sym-ilike`.
+sym-ilike: U16
+sym-ilike = 198
+
+-- | Bison symbol ID for `sym-similar`.
+sym-similar: U16
+sym-similar = 412
+
+-- | Bison symbol ID for `sym-nulls-p`.
+sym-nulls-p: U16
+sym-nulls-p = 302
+
+-- | Bison symbol ID for `sym-nulls-la`.
+sym-nulls-la: U16
+sym-nulls-la = 521
+
+-- | Bison symbol ID for `sym-first-p`.
+sym-first-p: U16
+sym-first-p = 169
+
+-- | Bison symbol ID for `sym-last-p`.
+sym-last-p: U16
+sym-last-p = 247
+
+-- | Bison symbol ID for `sym-with`.
+sym-with: U16
+sym-with = 498
+
+-- | Bison symbol ID for `sym-with-la`.
+sym-with-la: U16
+sym-with-la = 522
+
+-- | Bison symbol ID for `sym-without`.
+sym-without: U16
+sym-without = 500
+
+-- | Bison symbol ID for `sym-without-la`.
+sym-without-la: U16
+sym-without-la = 523
+
+-- | Bison symbol ID for `sym-time`.
+sym-time: U16
+sym-time = 450
+
+-- | Bison symbol ID for `sym-ordinality`.
+sym-ordinality: U16
+sym-ordinality = 319
+
+-- | Bison symbol ID for `sym-uescape`.
+sym-uescape: U16
+sym-uescape = 464
+
+-- | Bison symbol ID for `sym-mode-type-name`.
+sym-mode-type-name: U16
+sym-mode-type-name = 524
+
+-- | Bison symbol ID for `sym-mode-plpgsql-expr`.
+sym-mode-plpgsql-expr: U16
+sym-mode-plpgsql-expr = 525
+
+-- | PostgreSQL 19 lexical keyword category (`src/include/parser/kwlist.h`).
+data KeywordCategory
+  -- | Unreserved keyword usable as any identifier.
+  | UnreservedKeyword
+  -- | Usable as column or type name, not function name.
+  | ColNameKeyword
+  -- | Usable as function or type name, not column name.
+  | TypeFuncNameKeyword
+  -- | Reserved keyword not usable as a bare identifier.
+  | ReservedKeyword
+
+-- | Structural equality for `KeywordCategory`.
+instance Eq KeywordCategory
+  (==) a b = case (a, b) of
+    (UnreservedKeyword, UnreservedKeyword) -> True
+    (ColNameKeyword, ColNameKeyword) -> True
+    (TypeFuncNameKeyword, TypeFuncNameKeyword) -> True
+    (ReservedKeyword, ReservedKeyword) -> True
+    _ -> False
+  (/=) a b = not (a == b)
+
+-- | Resolved PostgreSQL 19 keyword metadata.
+data KeywordInfo = {
+  sym: U16,
+  category: KeywordCategory,
+  is-bare-label: Bool,
+}
+
+-- | Decoded read-only binary tables for O(log N) keyword and ASCII punctuation lookup.
+data PgKeywordTable = {
+  words: Bytes,
+  meta: Bytes,
+  ascii-syms: Bytes,
+}
+
+-- | Map an ASCII base64 character byte to its 6-bit value (`0..63`), or `255` for padding/non-b64.
+b64-sextet: U8 -> U8
+b64-sextet c =
+  if c >= 65 && c <= 90 then wrapping-sub-u8 c 65
+  else if c >= 97 && c <= 122 then wrapping-add-u8 (wrapping-sub-u8 c 97) 26
+  else if c >= 48 && c <= 57 then wrapping-add-u8 (wrapping-sub-u8 c 48) 52
+  else if c == 43 then 62
+  else if c == 47 then 63
+  else 255
+
+-- | Decode base64 `src` quads into `dst`.
+#[diverges]
+b64-decode-loop: Bytes -> I64 -> Bytes -> I64 -> Unit
+b64-decode-loop src si dst di =
+  let slen = bytes-len-i64 src in
+  if wrapping-add-i64 si 3 >= slen then ()
+  else
+    let
+      i0 = si
+      i1 = wrapping-add-i64 si 1
+      i2 = wrapping-add-i64 si 2
+      i3 = wrapping-add-i64 si 3
+    in if 0 <= i0 && i0 < slen && 0 <= i1 && i1 < slen && 0 <= i2 && i2 < slen && 0 <= i3 && i3 < slen then
+      let
+        v0 = u8-to-u32 (b64-sextet (bytes-get-u8-at src i0))
+        v1 = u8-to-u32 (b64-sextet (bytes-get-u8-at src i1))
+        c2 = bytes-get-u8-at src i2
+        c3 = bytes-get-u8-at src i3
+        v2 = if c2 == 61 then 0 else u8-to-u32 (b64-sextet c2)
+        v3 = if c3 == 61 then 0 else u8-to-u32 (b64-sextet c3)
+        triple = bit-or-u32
+          (bit-or-u32 (wrapping-shl-u32 v0 18) (wrapping-shl-u32 v1 12))
+          (bit-or-u32 (wrapping-shl-u32 v2 6) v3)
+        b0 = wrapping-u32-to-u8 (wrapping-shr-u32 triple 16)
+        b1 = wrapping-u32-to-u8 (wrapping-shr-u32 triple 8)
+        b2 = wrapping-u32-to-u8 triple
+        dlen = bytes-len-i64 dst
+        _ = if 0 <= di && di < dlen then bytes-set-u8-at dst di b0 else ()
+        di1 = wrapping-add-i64 di 1
+        _ = if c2 /= 61 && 0 <= di1 && di1 < dlen then bytes-set-u8-at dst di1 b1 else ()
+        di2 = wrapping-add-i64 di 2
+        _ = if c3 /= 61 && 0 <= di2 && di2 < dlen then bytes-set-u8-at dst di2 b2 else ()
+      in b64-decode-loop src (wrapping-add-i64 si 4) dst (wrapping-add-i64 di 3)
+    else ()
+
+-- | Decode a standard base64-encoded ASCII string into a compact `Bytes` buffer.
+decode-b64: String -> Bytes
+decode-b64 s =
+  let
+    src = string-to-bytes s
+    slen = bytes-len-i64 src
+  in if slen < 4 then bytes-new 0
+  else
+    let
+      quads = wrapping-shr-i64 slen 2
+      i1 = wrapping-sub-i64 slen 1
+      i2 = wrapping-sub-i64 slen 2
+      pad1 = if 0 <= i1 && i1 < slen && bytes-get-u8-at src i1 == 61 then 1 else 0
+      pad2 = if 0 <= i2 && i2 < slen && bytes-get-u8-at src i2 == 61 then 1 else 0
+      out-len = wrapping-sub-i64 (wrapping-mul-i64 quads 3) (wrapping-add-i64 pad1 pad2)
+      out-nat = if 0 <= out-len then nat-from-i64 out-len else 0
+      dst = bytes-new out-nat
+      _ = b64-decode-loop src 0 dst 0
+    in dst
+
+-- | Base64 table segment `kw-words-b64-p0`.
+kw-words-b64-p0: String
+kw-words-b64-p0 =
+  "YWJvcnRhYnNlbnRhYnNvbHV0ZWFjY2Vzc2FjdGlvbmFkZGFkbWluYWZ0ZXJhZ2dyZWdhdGVhbGxhbHNvYWx0ZXJhbHdheXNhbmFseXNlYW5hbHl6ZWFuZGFueWFycmF5YXNhc2Nhc2Vuc2l0aXZlYXNzZXJ0aW9uYXNzaWdubWVudGFzeW1tZXRyaWNhdGF0b21pY2F0dGFjaGF0dHJpYnV0ZWF1dGhvcml6YXRpb25iYWNrd2FyZGJlZm9yZWJlZ2luYmV0d2VlbmJpZ2ludGJpbmFyeWJpdGJvb2xlYW5ib3RoYnJlYWR0aGJ5Y2FjaGVjYWxsY2FsbGVkY2FzY2FkZWNhc2NhZGVkY2FzZWNhc3RjYXRhbG9nY2hhaW5jaGFyY2hhcmFjdGVyY2hhcmFjdGVyaXN0aWNzY2hlY2tjaGVja3BvaW50Y2xhc3NjbG9zZWNsdXN0ZXJjb2FsZXNjZWNvbGxhdGVjb2xsYXRpb25jb2x1bW5jb2x1bW5zY29tbWVudGNvbW1lbnRzY29tbWl0Y29tbWl0dGVkY29tcHJl"
+    <> "c3Npb25jb25jdXJyZW50bHljb25kaXRpb25hbGNvbmZpZ3VyYXRpb25jb25mbGljdGNvbm5lY3Rpb25jb25zdHJhaW50Y29uc3RyYWludHNjb250ZW50Y29udGludWVjb252ZXJzaW9uY29weWNvc3RjcmVhdGVjcm9zc2NzdmN1YmVjdXJyZW50Y3VycmVudF9jYXRhbG9nY3VycmVudF9kYXRlY3VycmVudF9yb2xlY3VycmVudF9zY2hlbWFjdXJyZW50X3RpbWVjdXJyZW50X3RpbWVzdGFtcGN1cnJlbnRfdXNlcmN1cnNvcmN5Y2xlZGF0YWRhdGFiYXNlZGF5ZGVhbGxvY2F0ZWRlY2RlY2ltYWxkZWNsYXJlZGVmYXVsdGRlZmF1bHRzZGVmZXJyYWJsZWRlZmVycmVkZGVmaW5lcmRlbGV0ZWRlbGltaXRlcmRlbGltaXRlcnNkZXBlbmRzZGVwdGhkZXNjZGV0YWNoZGljdGlvbmFyeWRpc2FibGVkaXNjYXJkZGlzdGluY3Rkb2RvY3VtZW50ZG9tYWlu"
+    <> "ZG91YmxlZHJvcGVhY2hlbHNlZW1wdHllbmFibGVlbmNvZGluZ2VuY3J5cHRlZGVuZGVuZm9yY2VkZW51bWVycm9yZXNjYXBlZXZlbnRleGNlcHRleGNsdWRlZXhjbHVkaW5nZXhjbHVzaXZlZXhlY3V0ZWV4aXN0c2V4cGxhaW5leHByZXNzaW9uZXh0ZW5zaW9uZXh0ZXJuYWxleHRyYWN0ZmFsc2VmYW1pbHlmZXRjaGZpbHRlcmZpbmFsaXplZmlyc3RmbG9hdGZvbGxvd2luZ2ZvcmZvcmNlZm9yZWlnbmZvcm1hdGZvcndhcmRmcmVlemVmcm9tZnVsbGZ1bmN0aW9uZnVuY3Rpb25zZ2VuZXJhdGVkZ2xvYmFsZ3JhbnRncmFudGVkZ3JlYXRlc3Rncm91cGdyb3VwaW5nZ3JvdXBzaGFuZGxlcmhhdmluZ2hlYWRlcmhvbGRob3VyaWRlbnRpdHlpZmlnbm9yZWlsaWtlaW1tZWRpYXRlaW1tdXRhYmxlaW1wbGljaXRpbXBvcnRpbmluY2x1ZGVpbmNsdWRp"
+    <> "bmdpbmNyZW1lbnRpbmRlbnRpbmRleGluZGV4ZXNpbmhlcml0aW5oZXJpdHNpbml0aWFsbHlpbmxpbmVpbm5lcmlub3V0aW5wdXRpbnNlbnNpdGl2ZWluc2VydGluc3RlYWRpbnRpbnRlZ2VyaW50ZXJzZWN0aW50ZXJ2YWxpbnRvaW52b2tlcmlzaXNudWxsaXNvbGF0aW9uam9pbmpzb25qc29uX2FycmF5anNvbl9hcnJheWFnZ2pzb25fZXhpc3RzanNvbl9vYmplY3Rqc29uX29iamVjdGFnZ2pzb25fcXVlcnlqc29uX3NjYWxhcmpzb25fc2VyaWFsaXplanNvbl90YWJsZWpzb25fdmFsdWVrZWVwa2V5a2V5c2xhYmVsbGFuZ3VhZ2VsYXJnZWxhc3RsYXRlcmFsbGVhZGluZ2xlYWtwcm9vZmxlYXN0bGVmdGxldmVsbGlrZWxpbWl0bGlzdGVubG9hZGxvY2FsbG9jYWx0aW1lbG9jYWx0aW1lc3RhbXBsb2NhdGlvbmxvY2tsb2NrZWRsb2dnZWRsc25t"
+    <> "YXBwaW5nbWF0Y2htYXRjaGVkbWF0ZXJpYWxpemVkbWF4dmFsdWVtZXJnZW1lcmdlX2FjdGlvbm1ldGhvZG1pbnV0ZW1pbnZhbHVlbW9kZW1vbnRobW92ZW5hbWVuYW1lc25hdGlvbmFsbmF0dXJhbG5jaGFybmVzdGVkbmV3bmV4dG5mY25mZG5ma2NuZmtkbm9ub25lbm9ybWFsaXplbm9ybWFsaXplZG5vdG5vdGhpbmdub3RpZnlub3RudWxsbm93YWl0bnVsbG51bGxpZm51bGxzbnVtZXJpY29iamVjdG9iamVjdHNvZm9mZm9mZnNldG9pZHNvbGRvbWl0b25vbmx5b3BlcmF0b3JvcHRpb25vcHRpb25zb3JvcmRlcm9yZGluYWxpdHlvdGhlcnNvdXRvdXRlcm92ZXJvdmVybGFwc292ZXJsYXlvdmVycmlkaW5nb3duZWRvd25lcnBhcmFsbGVscGFyYW1ldGVycGFyc2VycGFydGlhbHBhcnRpdGlvbnBhc3NpbmdwYXNzd29yZHBhdGhwZXJpb2RwbGFj"
+    <> "aW5ncGxhbnBsYW5zcG9saWN5cG9zaXRpb25wcmVjZWRpbmdwcmVjaXNpb25wcmVwYXJlcHJlcGFyZWRwcmVzZXJ2ZXByaW1hcnlwcmlvcnByaXZpbGVnZXNwcm9jZWR1cmFscHJvY2VkdXJlcHJvY2VkdXJlc3Byb2dyYW1wdWJsaWNhdGlvbnF1b3RlcXVvdGVzcmFuZ2VyZWFkcmVhbHJlYXNzaWducmVjdXJzaXZlcmVmcmVmZXJlbmNlc3JlZmVyZW5jaW5ncmVmcmVzaHJlaW5kZXhyZWxhdGl2ZXJlbGVhc2VyZW5hbWVyZXBhY2tyZXBlYXRhYmxlcmVwbGFjZXJlcGxpY2FyZXNldHJlc3BlY3RyZXN0YXJ0cmVzdHJpY3RyZXR1cm5yZXR1cm5pbmdyZXR1cm5zcmV2b2tlcmlnaHRyb2xlcm9sbGJhY2tyb2xsdXByb3V0aW5lcm91dGluZXNyb3dyb3dzcnVsZXNhdmVwb2ludHNjYWxhcnNjaGVtYXNjaGVtYXNzY3JvbGxzZWFyY2hzZWNvbmRzZWN1"
+    <> "cml0eXNlbGVjdHNlcXVlbmNlc2VxdWVuY2Vzc2VyaWFsaXphYmxlc2VydmVyc2Vzc2lvbnNlc3Npb25fdXNlcnNldHNldG9mc2V0c3NoYXJlc2hvd3NpbWlsYXJzaW1wbGVza2lwc21hbGxpbnRzbmFwc2hvdHNvbWVzb3VyY2VzcWxzdGFibGVzdGFuZGFsb25lc3RhcnRzdGF0ZW1lbnRzdGF0aXN0aWNzc3RkaW5zdGRvdXRzdG9yYWdlc3RvcmVkc3RyaWN0c3RyaW5nc3RyaXBzdWJzY3JpcHRpb25zdWJzdHJpbmdzdXBwb3J0c3ltbWV0cmljc3lzaWRzeXN0ZW1zeXN0ZW1fdXNlcnRhYmxldGFibGVzdGFibGVzYW1wbGV0YWJsZXNwYWNldGFyZ2V0dGVtcHRlbXBsYXRldGVtcG9yYXJ5dGV4dHRoZW50aWVzdGltZXRpbWVzdGFtcHRvdHJhaWxpbmd0cmFuc2FjdGlvbnRyYW5zZm9ybXRyZWF0dHJpZ2dlcnRyaW10cnVldHJ1bmNhdGV0cnVzdGVk"
+    <> "dHlwZXR5cGVzdWVzY2FwZXVuYm91bmRlZHVuY29tbWl0dGVkdW5jb25kaXRpb25hbHVuZW5jcnlwdGVkdW5pb251bmlxdWV1bmtub3dudW5saXN0ZW51bmxvZ2dlZHVudGlsdXBkYXRldXNlcnVzaW5ndmFjdXVtdmFsaWR2YWxpZGF0ZXZhbGlkYXRvcnZhbHVldmFsdWVzdmFyY2hhcnZhcmlhZGljdmFyeWluZ3ZlcmJvc2V2ZXJzaW9udmlld3ZpZXdzdmlydHVhbHZvbGF0aWxld2FpdHdoZW53aGVyZXdoaXRlc3BhY2V3aW5kb3d3aXRod2l0aGlud2l0aG91dHdvcmt3cmFwcGVyd3JpdGV4bWx4bWxhdHRyaWJ1dGVzeG1sY29uY2F0eG1sZWxlbWVudHhtbGV4aXN0c3htbGZvcmVzdHhtbG5hbWVzcGFjZXN4bWxwYXJzZXhtbHBpeG1scm9vdHhtbHNlcmlhbGl6ZXhtbHRhYmxleWVhcnllc3pvbmU="
+
+-- | Base64 table segment `kw-meta-b64-p0`.
+kw-meta-b64-p0: String
+kw-meta-b64-p0 =
+  "AAAFEBQABQAGEBUACwAIEBYAEwAGEBcAGQAGEBgAHwADEBkAIgAFEBoAJwAFEBsALAAJEBwANQADEx0AOAAEEB4APAAFEB8AQQAGECAARwAHEyEATgAHEyIAVQADEyMAWAADEyQAWwAFAyUAYAACAyYAYgADEycAZQAKECgAbwAJECkAeAAKECoAggAKEysAjAACEC0AjgAGECwAlAAGEC4AmgAJEC8AowANEjAAsAAIEDEAuAAGEDIAvgAFEDMAwwAHETQAygAGETUA0AAGEjYA1gADETcA2QAHETgA4AAEEzkA5AAHEDoA6wACEDsA7QAFEDwA8gAEED0A9gAGED4A/AAHED8AAwEIEEAACwEEE0EADwEEE0IAEwEHEEMAGgEFEEQAHwEEAUUAIwEJAUYALAEPEEcAOwEFE0gAQAEKEEkASgEFEEoATwEFEEsAVAEHEEwAWwEIEU0AYwEHE04AagEJEk8AcwEGE1AAeQEHEFEAgAEHEFIAhwEIEFMAjwEGEFQAlQEJEFUAngELEFYAqQEMElcAtQELEFgAwAENEFkA"
+    <> "zQEIEFoA1QEKEFsA3wEKE1wA6QELEF0A9AEHEF4A+wEIEF8AAwIKEGAADQIEEGEAEQIEEGIAFQIGA2MAGwIFEmQAIAIDEGUAIwIEEGYAJwIHEGcALgIPE2gAPQIME2kASQIME2oAVQIOEmsAYwIME2wAbwIRE20AgAIME24AjAIGEG8AkgIFEHAAlwIEEHEAmwIIEHIAowIDAHMApgIKEHQAsAIDEXUAswIHEXYAugIHEHcAwQIHE3gAyAIIEHkA0AIKE3oA2gIIEHsA4gIHEHwA6QIGEH0A7wIJEH4A+AIKEH8AAgMHEIAACQMFEIEADgMEE4IAEgMGEIMAGAMKEIQAIgMHEIUAKQMHEIYAMAMIE4cAOAMCE4gAOgMIEIkAQgMGEIoASAMGEIsATgMEEIwAUgMEEI0AVgMEE44AWgMFEI8AXwMGEJAAZQMIEJEAbQMJEJIAdgMDE5MAeQMIEJQAgQMEEJUAhQMFEJYAigMGEJcAkAMFEJgAlQMGA5kAmwMHEJoAogMJEJsAqwMJEJwAtAMHEJ0AuwMGEZ4AwQMHEJ8A"
+    <> "yAMKEKAA0gMJEKEA2wMIEKIA4wMHEaMA6gMFE6QA7wMGEKUA9QMFA6YA+gMGAKcAAAQIEKgACAQFEKkADQQFEaoAEgQJEKsAGwQDA6wAHgQFEK0AIwQHE64AKgQGEK8AMAQHELAANwQGErEAPQQEA7IAQQQEErMARQQIELQATQQJELUAVgQJELYAXwQGELcAZQQFA7gAagQHELkAcQQIEboAeQQFA7sAfgQIEbwAhgQGEL0AjAQHEL4AkwQGA78AmQQGEMAAnwQEEMEAowQEAMIApwQIEMMArwQCEMQAsQQGAMUAtwQFEsYAvAQJEMcAxQQJEMgAzgQIEMkA1gQGEMoA3AQCE8sA3gQHEMwA5QQJEM0A7gQJEM4A9wQGEM8A/QQFENAAAgUHENEACQUHENIAEAUIENMAGAUJE9QAIQUGENUAJwUFEtYALAUFEdcAMQUFENgANgULENkAQQUGENoARwUHENsATgUDEdwAUQUHEd0AWAUJA94AYQUIEd8AaQUEA+AAbQUHEOEAdAUCEuIAdgUGAuMAfAUJEOQAhQUEEuUA"
+    <> "iQUEEeYAjQUKEecAlwUNEegApAULEekArwULEeoAugUOEesAyAUKEewA0gULEe0A3QUOEe4A6wUKEe8A9QUKEfAA/wUEEPEAAwYDEPIABgYEEPMACgYFEPQADwYIEPUAFwYFEPYAHAYEEPcAIAYHE/gAJwYHE/kALgYJEPoANwYFEfsAPAYEEvwAQAYFEP0ARQYEEv4ASQYFA/8ATgYGEAABVAYEEAEBWAYFEAIBXQYJEwMBZgYOEwQBdAYIEAUBfAYEEAYBgAYGEAcBhgYGEAgBjAYDEAkBjwYHEAoBlgYFEAsBmwYHEAwBogYMEA0BrgYIEA4BtgYFEA8BuwYMERABxwYGEBEBzQYGABIB0wYIEBMB2wYEEBQB3wYFABUB5AYEEBYB6AYEEBcB7AYFEBgB8QYIERkB+QYHEhoBAAcFERsBBQcGEBwBCwcDEB0BDgcEEB4BEgcDEB8BFQcDECABGAcEECEBHAcEECIBIAcCECMBIgcEESQBJgcJESUBLwcKECYBOQcDEycBPAcHECgBQwcGECkBSQcHAioBUAcGECsB"
+    <> "VgcEEywBWgcGES0BYAcFEC4BZQcHES8BbAcGEDABcgcHEDEBeQcCEDIBewcDEDMBfgcGAzQBhAcEEDUBiAcDEDYBiwcEEDcBjwcCAzgBkQcEEzkBlQcIEDoBnQcGEDsBowcHEDwBqgcCEz0BrAcFAz4BsQcKED8BuwcGEEABwQcDEUEBxAcFEkIByQcEAEMBzQcIAkQB1QcHEUUB3AcKEEYB5gcFEEcB6wcFEEgB8AcIEEkB+AcJEEoBAQgGEEsBBwgHEEwBDggJEE0BFwgHEE4BHggIEE8BJggEEFABKggGEFEBMAgHE1IBNwgEEFMBOwgFEFQBQAgGEFUBRggIEVYBTggJEFcBVwgJAVgBYAgHEFoBZwgIEFsBbwgIEFkBdwgHE1wBfggFEF0BgwgKEF4BjQgKEF8BlwgJEGABoAgKEGEBqggHEGIBsQgLEGMBvAgFEGQBwQgGEGUBxwgFEGYBzAgEEGcB0AgEEWgB1AgIEGkB3AgJEGoB5QgDEGsB6AgKE2wB8ggLEG0B/QgHEG4BBAkHEG8BCwkIEHABEwkHEHEB"
+    <> "GgkGEHIBIAkGEHMBJgkKEHQBMAkHEHUBNwkHEHYBPgkFEHcBQwkHAHgBSgkHEHkBUQkIEHoBWQkGEHsBXwkJA3wBaAkHEH0BbwkGEH4BdQkFEn8BegkEEIABfgkIEIEBhgkGEIIBjAkHEIMBkwkIEIQBmwkDEYUBngkEEIYBogkEEIcBpgkJEIgBrwkGEIkBtQkGEIoBuwkHEIsBwgkGEIwByAkGEI0BzgkGAI4B1AkIEI8B3AkGE5AB4gkIEJEB6gkJEJIB8wkMEJMB/wkGEJQBBQoHEJUBDAoME5YBGAoDEJcBGwoFEZkBIAoEEJgBJAoFEJoBKQoEEJsBLQoHEpwBNAoGEJ0BOgoEEJ4BPgoIEZ8BRgoIEKABTgoEE6EBUgoGEKIBWAoDEKMBWwoGEKQBYQoKEKUBawoFEKYBcAoJEKcBeQoKEKgBgwoFEKkBiAoGEKoBjgoHEKsBlQoGEKwBmwoGEK0BoQoGEK4BpwoFEK8BrAoMELABuAoJEbEBwQoHELIByAoJE7MB0QoFELQB1goGELUB3AoLE7YB5woFE7cB"
+    <> "7AoGELgB8goLErkB/QoKELoBBwsGELsBDQsEELwBEQsIEL0BGQsJEL4BIgsEEL8BJgsEE8ABKgsEEMEBLgsEEcIBMgsJEcMBOwsCA8QBPQsIE8UBRQsLEMYBUAsJEMcBWQsFEcgBXgsHEMkBZQsEEcoBaQsEE8sBbQsIEMwBdQsHEM0BfAsEEM4BgAsFEM8BhQsHENABjAsJENEBlQsLENMBoAsNENIBrQsLENQBuAsFA9UBvQsGE9YBwwsHENcBygsIENgB0gsIENkB2gsFENoB3wsGENsB5QsEE9wB6QsFE90B7gsGEN4B9AsFEN8B+QsIEOABAQwJEOEBCgwFEOIBDwwGEeMBFQwHEeQBHAwIE+UBJAwHAOYBKwwHEucBMgwHEOgBOQwEEOkBPQwFEOoBQgwHEOsBSQwIEOwBUQwEEO0BVQwEE+4BWQwFA+8BXgwKEPABaAwGA/EBbgwEA/IBcgwGAPMBeAwHAPQBfwwEEPUBgwwHEPYBigwFEPcBjwwDEPgBkgwNEfkBnwwJEfoBqAwKEfsBsgwJEfwBuwwJEf0B"
+    <> "xAwNEf4B0QwIEf8B2QwFEQAC3gwHEQEC5QwMEQIC8QwIEQMC+QwEAAQC/QwDEAUCAA0EEAYC"
+
+-- | Base64 table segment `ascii-sym-b64-p0`.
+ascii-sym-b64-p0: String
+ascii-sym-b64-p0 =
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYAgAAAAAdAh4CFgIUAiECFQIfAhcCAAAAAAAAAAAAAAAAAAAAAAAAAAAiAiACEQITAhICAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAbAgAAHAIZAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+
+
+-- | Decode and construct the immutable PostgreSQL 19 keyword & ASCII symbol table.
+build-keyword-table: Unit -> PgKeywordTable
+build-keyword-table _ = PgKeywordTable {
+  words = decode-b64 kw-words-b64-p0,
+  meta = decode-b64 kw-meta-b64-p0,
+  ascii-syms = decode-b64 ascii-sym-b64-p0,
+}
+
+-- | Read a little-endian `U16` at byte offset `off` in `b`.
+read-u16-le: Bytes -> I64 -> U16
+read-u16-le b off =
+  let
+    n = bytes-len-i64 b
+    off1 = wrapping-add-i64 off 1
+  in if 0 <= off && off < n && 0 <= off1 && off1 < n then
+    let
+      lo = u8-to-u16 (bytes-get-u8-at b off)
+      hi = u8-to-u16 (bytes-get-u8-at b off1)
+    in bit-or-u16 lo (wrapping-shl-u16 hi 8)
+  else 0
+
+-- | Look up the Bison terminal symbol ID for a single ASCII punctuation character (`0` if none).
+ascii-char-sym: PgKeywordTable -> U8 -> U16
+ascii-char-sym tbl ch =
+  if ch >= 128 then 0
+  else read-u16-le tbl.ascii-syms (wrapping-mul-i64 (u8-to-i64 ch) 2)
+
+-- | Lexicographically compare lowercase `ident` against `words[woff .. woff + wlen)`.
+#[diverges]
+cmp-kw-slice: Bytes -> Bytes -> I64 -> I64 -> I64 -> Ordering
+cmp-kw-slice ident words woff wlen idx =
+  let ilen = bytes-len-i64 ident in
+  if idx >= ilen && idx >= wlen then EQ
+  else if idx >= ilen then LT
+  else if idx >= wlen then GT
+  else
+    let
+      wi = wrapping-add-i64 woff idx
+      wmax = bytes-len-i64 words
+    in if 0 <= idx && idx < ilen && 0 <= wi && wi < wmax then
+      let
+        a = bytes-get-u8-at ident idx
+        b = bytes-get-u8-at words wi
+      in if a < b then LT
+      else if a > b then GT
+      else cmp-kw-slice ident words woff wlen (wrapping-add-i64 idx 1)
+    else EQ
+
+-- | Decode `KeywordCategory` from packed flags byte.
+decode-kw-cat: U8 -> KeywordCategory
+decode-kw-cat flags =
+  let low = bit-and-u8 flags 3 in
+  if low == 0 then UnreservedKeyword
+  else if low == 1 then ColNameKeyword
+  else if low == 2 then TypeFuncNameKeyword
+  else ReservedKeyword
+
+-- | Binary-search `[lo .. hi)` in `PgKeywordTable`.
+#[diverges]
+kw-bsearch: PgKeywordTable -> Bytes -> I64 -> I64 -> Option KeywordInfo
+kw-bsearch tbl ident lo hi =
+  if lo >= hi then None
+  else
+    let
+      mid = wrapping-add-i64 lo (wrapping-shr-i64 (wrapping-sub-i64 hi lo) 1)
+      moff = wrapping-mul-i64 mid 6
+      mbytes = tbl.meta
+      mlen = bytes-len-i64 mbytes
+      off2 = wrapping-add-i64 moff 2
+      off3 = wrapping-add-i64 moff 3
+      off4 = wrapping-add-i64 moff 4
+    in if 0 <= off2 && off2 < mlen && 0 <= off3 && off3 < mlen then
+      let
+        woff = u16-to-i64 (read-u16-le mbytes moff)
+        wlen = u8-to-i64 (bytes-get-u8-at mbytes off2)
+        flags = bytes-get-u8-at mbytes off3
+        sym = read-u16-le mbytes off4
+      in case cmp-kw-slice ident tbl.words woff wlen 0 of
+        EQ -> Some (KeywordInfo {
+          sym = sym,
+          category = decode-kw-cat flags,
+          is-bare-label = bit-and-u8 flags 16 /= 0,
+        })
+        LT -> kw-bsearch tbl ident lo mid
+        GT -> kw-bsearch tbl ident (wrapping-add-i64 mid 1) hi
+    else None
+
+-- | Look up an already-lowercased identifier in PostgreSQL 19's keyword table (`O(log N)`).
+lookup-keyword: PgKeywordTable -> String -> Option KeywordInfo
+lookup-keyword tbl lower-ident =
+  let b = string-to-bytes lower-ident in
+  if bytes-len-i64 b > 63 then None
+  else kw-bsearch tbl b 0 kw-count

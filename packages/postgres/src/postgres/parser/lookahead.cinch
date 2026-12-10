@@ -1,0 +1,231 @@
+-- | Pure-Cinch port of PostgreSQL 19 `src/backend/parser/parser.c` (`base_yylex`)
+-- 2-token and 3-token lookahead disambiguation filter.
+--
+-- Keeps PostgreSQL 19's grammar strictly LALR(1) (`%expect 0`) by rewriting:
+--   * `FORMAT` + `JSON` -> `FORMAT_LA`
+--   * `NOT` + (`BETWEEN` | `IN` | `LIKE` | `ILIKE` | `SIMILAR`) -> `NOT_LA`
+--   * `NULLS` + (`FIRST` | `LAST`) -> `NULLS_LA`
+--   * `WITH` + (`TIME` | `ORDINALITY`) -> `WITH_LA`
+--   * `WITHOUT` + `TIME` -> `WITHOUT_LA`
+--   * `UIDENT` / `USCONST` (+ optional `UESCAPE 'c'`) -> `IDENT` / `SCONST`
+
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result (Result, Ok, Err)
+import data/string
+import postgres/parser/keywords
+import postgres/parser/lexer
+import relation/eq ((==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+export apply-lookahead
+
+-- | Validate `UESCAPE` character per PostgreSQL 19 `check_uescapechar` (`parser.c:331`):
+-- rejects hex digits, `+`, `'`, `"`, whitespace, and non-ASCII bytes.
+valid-uescape-byte: U8 -> Bool
+valid-uescape-byte c =
+  if c >= 128 then False
+  else if (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) then False
+  else if c == 43 || c == 39 || c == 34 then False
+  else if c == 32 || c == 9 || c == 10 || c == 13 || c == 12 || c == 11 then False
+  else True
+
+-- | Parse ASCII hex value (`0..15`).
+uhex-digit: U8 -> Option U32
+uhex-digit c =
+  if c >= 48 && c <= 57 then Some (u8-to-u32 (wrapping-sub-u8 c 48))
+  else if c >= 65 && c <= 70 then Some (u8-to-u32 (wrapping-add-u8 (wrapping-sub-u8 c 65) 10))
+  else if c >= 97 && c <= 102 then Some (u8-to-u32 (wrapping-add-u8 (wrapping-sub-u8 c 97) 10))
+  else None
+
+-- | Read `count` hex digits (`4` for `\XXXX` or `6` for `\+XXXXXX`) from `src[pos..]`.
+read-uhex: Bytes -> I64 -> Nat -> U32 -> Option U32
+read-uhex src pos count acc =
+  if count == 0 then Some acc
+  else
+    let n = bytes-len-i64 src in
+    if 0 <= pos && pos < n then
+      case uhex-digit (bytes-get-u8-at src pos) of
+        None -> None
+        Some d -> read-uhex src (wrapping-add-i64 pos 1) (count - 1) (bit-or-u32 (wrapping-shl-u32 acc 4) d)
+    else None
+
+-- | Append UTF-8 encoding of `cp` onto reversed byte accumulator `rev-acc`.
+append-utf8-rev: U32 -> I64 -> List U8 -> Result PgParseError (List U8)
+append-utf8-rev cp off rev-acc =
+  if (cp >= 55296 && cp <= 57343) || cp > 1114111 || cp == 0 then
+    Err (PgParseError { message = "invalid Unicode escape value", offset = off })
+  else if cp <= 127 then
+    Ok (wrapping-u32-to-u8 cp : rev-acc)
+  else if cp <= 2047 then
+    let
+      b0 = bit-or-u8 192 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 6))
+      b1 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 cp) 63)
+    in Ok (b1 : b0 : rev-acc)
+  else if cp <= 65535 then
+    let
+      b0 = bit-or-u8 224 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 12))
+      b1 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 6)) 63)
+      b2 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 cp) 63)
+    in Ok (b2 : b1 : b0 : rev-acc)
+  else
+    let
+      b0 = bit-or-u8 240 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 18))
+      b1 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 12)) 63)
+      b2 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 6)) 63)
+      b3 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 cp) 63)
+    in Ok (b3 : b2 : b1 : b0 : rev-acc)
+
+-- | Write byte list into `Bytes`.
+write-bytes-list: List U8 -> Bytes -> I64 -> Unit
+write-bytes-list xs dst idx = case xs of
+  Nil -> ()
+  Cons b rest ->
+    if 0 <= idx && idx < bytes-len-i64 dst then
+      let _ = bytes-set-u8-at dst idx b in
+      write-bytes-list rest dst (wrapping-add-i64 idx 1)
+    else ()
+
+-- | Structural `Nat` length of a `List U8`.
+nat-len-u8: List U8 -> Nat
+nat-len-u8 xs = case xs of
+  Nil -> 0
+  Cons _ rest -> 1 + nat-len-u8 rest
+
+-- | Decode `U&'...'` / `U&"..."` Unicode escapes (`\XXXX`, `\+XXXXXX`, or doubled escape char) per `str_udeescape` (`parser.c:356`).
+#[diverges]
+udeescape-loop: Bytes -> U8 -> I64 -> I64 -> List U8 -> Result PgParseError String
+udeescape-loop src esc err-off pos rev-acc =
+  let n = bytes-len-i64 src in
+  if pos >= n then
+    let
+      xs = reverse rev-acc
+      dst = bytes-new (nat-len-u8 xs)
+      _ = write-bytes-list xs dst 0
+    in case string-from-bytes dst of
+      Some s -> Ok s
+      None -> Ok ""
+  else if 0 <= pos && pos < n then
+    let c = bytes-get-u8-at src pos in
+    if c /= esc then
+      udeescape-loop src esc err-off (wrapping-add-i64 pos 1) (c : rev-acc)
+    else
+      let p1 = wrapping-add-i64 pos 1 in
+      if 0 <= p1 && p1 < n then
+        let next-c = bytes-get-u8-at src p1 in
+        if next-c == esc then
+          udeescape-loop src esc err-off (wrapping-add-i64 pos 2) (esc : rev-acc)
+        else if next-c == 43 then
+          case read-uhex src (wrapping-add-i64 pos 2) 6 0 of
+            None -> Err (PgParseError { message = "invalid Unicode escape", offset = err-off })
+            Some cp -> case append-utf8-rev cp err-off rev-acc of
+              Err e -> Err e
+              Ok acc2 -> udeescape-loop src esc err-off (wrapping-add-i64 pos 8) acc2
+        else
+          case read-uhex src p1 4 0 of
+            None -> Err (PgParseError { message = "invalid Unicode escape", offset = err-off })
+            Some cp -> case append-utf8-rev cp err-off rev-acc of
+              Err e -> Err e
+              Ok acc2 -> udeescape-loop src esc err-off (wrapping-add-i64 pos 5) acc2
+      else
+        Err (PgParseError { message = "invalid Unicode escape", offset = err-off })
+  else Ok ""
+
+-- | Decode `UIDENT` or `USCONST` string content with escape byte `esc`.
+#[diverges]
+udeescape-string: String -> U8 -> I64 -> Result PgParseError String
+udeescape-string raw esc err-off =
+  udeescape-loop (string-to-bytes raw) esc err-off 0 Nil
+
+-- | Extract raw text payload from `UIDENT` / `USCONST` / `SCONST`.
+extract-tok-str: TokPayload -> String
+extract-tok-str p = case p of
+  IdentPayload s _ -> s
+  StrPayload s -> s
+  _ -> ""
+
+-- | Resolve 2-token `_LA` replacements (`parser.c:195-251`).
+rewrite-la-sym: U16 -> U16 -> U16
+rewrite-la-sym cur-sym next-sym =
+  if cur-sym == sym-format && next-sym == sym-json then
+    sym-format-la
+  else if cur-sym == sym-not
+          && (next-sym == sym-between || next-sym == sym-in-p || next-sym == sym-like
+              || next-sym == sym-ilike || next-sym == sym-similar)
+  then
+    sym-not-la
+  else if cur-sym == sym-nulls-p && (next-sym == sym-first-p || next-sym == sym-last-p) then
+    sym-nulls-la
+  else if cur-sym == sym-with && (next-sym == sym-time || next-sym == sym-ordinality) then
+    sym-with-la
+  else if cur-sym == sym-without && next-sym == sym-time then
+    sym-without-la
+  else
+    cur-sym
+
+-- | Stream lookahead pass over `List PgToken`.
+#[diverges]
+lookahead-loop: List PgToken -> List PgToken -> Result PgParseError (List PgToken)
+lookahead-loop toks rev-out = case toks of
+  Nil -> Ok (reverse rev-out)
+  Cons cur rest ->
+    if cur.sym == sym-uident || cur.sym == sym-usconst then
+      let raw = extract-tok-str cur.payload in
+      case rest of
+        Cons ukw (Cons esc-tok tail) | ukw.sym == sym-uescape ->
+          if esc-tok.sym /= sym-sconst then
+            Err (PgParseError {
+              message = "UESCAPE must be followed by a simple string literal",
+              offset = esc-tok.span.start,
+            })
+          else
+            let eb = string-to-bytes (extract-tok-str esc-tok.payload) in
+            if bytes-len-i64 eb /= 1 || not (0 < bytes-len-i64 eb && valid-uescape-byte (bytes-get-u8-at eb 0)) then
+              Err (PgParseError {
+                message = "invalid Unicode escape character",
+                offset = esc-tok.span.start,
+              })
+            else
+              let esc-byte = if 0 < bytes-len-i64 eb then bytes-get-u8-at eb 0 else 92 in
+              case udeescape-string raw esc-byte cur.span.start of
+                Err e -> Err e
+                Ok decoded ->
+                  let
+                    merged-sp = PgSpan { start = cur.span.start, end = esc-tok.span.end }
+                    out-tok =
+                      if cur.sym == sym-uident then
+                        PgToken { sym = sym-ident, payload = IdentPayload decoded True, span = merged-sp }
+                      else
+                        PgToken { sym = sym-sconst, payload = StrPayload decoded, span = merged-sp }
+                  in lookahead-loop tail (out-tok : rev-out)
+        Cons ukw Nil | ukw.sym == sym-uescape ->
+          Err (PgParseError {
+            message = "UESCAPE must be followed by a simple string literal",
+            offset = ukw.span.end,
+          })
+        _ ->
+          case udeescape-string raw 92 cur.span.start of
+            Err e -> Err e
+            Ok decoded ->
+              let
+                out-tok =
+                  if cur.sym == sym-uident then
+                    PgToken { ..cur, sym = sym-ident, payload = IdentPayload decoded True }
+                  else
+                    PgToken { ..cur, sym = sym-sconst, payload = StrPayload decoded }
+              in lookahead-loop rest (out-tok : rev-out)
+    else
+      case rest of
+        Nil -> Ok (reverse (cur : rev-out))
+        Cons nxt _ ->
+          let new-sym = rewrite-la-sym cur.sym nxt.sym in
+          lookahead-loop rest (PgToken { ..cur, sym = new-sym } : rev-out)
+
+-- | Apply PostgreSQL 19's `base_yylex` lookahead filter to a raw lexed token stream.
+#[diverges]
+apply-lookahead: List PgToken -> Result PgParseError (List PgToken)
+apply-lookahead toks = lookahead-loop toks Nil

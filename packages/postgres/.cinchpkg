@@ -1,0 +1,27 @@
+{
+  "schema": 2,
+  "name": "cinch/postgres",
+  "version": "0.1.0",
+  "modules": [
+    { "name": "postgres/parser/keywords", "path": "src/postgres/parser/keywords.cinch" },
+    { "name": "postgres/parser/tables/yytable", "path": "src/postgres/parser/tables/yytable.cinch" },
+    { "name": "postgres/parser/tables/yycheck", "path": "src/postgres/parser/tables/yycheck.cinch" },
+    { "name": "postgres/parser/tables", "path": "src/postgres/parser/tables.cinch" },
+    { "name": "postgres/parser/lexer", "path": "src/postgres/parser/lexer.cinch" },
+    { "name": "postgres/parser/lookahead", "path": "src/postgres/parser/lookahead.cinch" },
+    { "name": "postgres/parser/driver", "path": "src/postgres/parser/driver.cinch" },
+    { "name": "postgres/parser/ast", "path": "src/postgres/parser/ast.cinch" },
+    { "name": "postgres/parser/lower", "path": "src/postgres/parser/lower.cinch" }
+  ],
+  "order": [
+    "postgres/parser/keywords",
+    "postgres/parser/tables/yytable",
+    "postgres/parser/tables/yycheck",
+    "postgres/parser/tables",
+    "postgres/parser/lexer",
+    "postgres/parser/lookahead",
+    "postgres/parser/driver",
+    "postgres/parser/ast",
+    "postgres/parser/lower"
+  ]
+}

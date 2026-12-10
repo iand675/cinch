@@ -1,0 +1,887 @@
+-- | Pure-Cinch port of PostgreSQL 19 `src/backend/parser/scan.l` extended with
+-- `${idx}` syntax-island hole tokens (`HolePayload`).
+--
+-- Supports full PostgreSQL 19 lexical syntax: nested `/* ... */` comments,
+-- `--` line comments, standard `'...'` strings with SQL newline continuation,
+-- `E'...'` backslash/octal/hex/unicode escape strings, `B'...'` and `X'...'`
+-- bit/hex literals, `N'...'` national strings, `U&'...'` and `U&"..."`
+-- Unicode-escaped literals, `$$...$$` and `$tag$...$tag$` dollar-quoted
+-- strings, `"..."` quoted identifiers, 63-byte `NAMEDATALEN` identifier folding
+-- and keyword classification, PG19 underscore-grouped decimal/`0x`/`0o`/`0b`
+-- numbers (`ICONST` vs `FCONST` overflow promotion and `1..10` range split),
+-- exact `scan.l` multi-character `{operator}` truncation rules, `$1` parameters,
+-- and `${idx}` typed splice holes.
+
+import algebra/semigroup ((<>))
+import data/bool
+import data/bytes
+import data/bytes-builder (format-i64-dec-bytes, format-u64-dec-bytes)
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result (Result, Ok, Err)
+import data/string
+import postgres/parser/keywords
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+import text/show (Show, show)
+
+export PgSpan, PgParseError
+export TokPayload
+export IdentPayload, KeywordPayload, IntPayload, FloatPayload, StrPayload
+export BitPayload, HexPayload, OpPayload, ParamPayload, HolePayload, PunctPayload, EofPayload
+export PgToken
+export lex-sql, lex-island-parts
+
+-- | Byte-offset span `[start .. end)` inside the SQL source text.
+data PgSpan = {
+  start: I64,
+  end: I64,
+}
+
+-- | Structural equality for `PgSpan`.
+instance Eq PgSpan
+  (==) a b = a.start == b.start && a.end == b.end
+  (/=) a b = not (a == b)
+
+-- | Structured PostgreSQL 19 lexical or grammatical error with byte offset.
+data PgParseError = {
+  message: String,
+  offset: I64,
+}
+
+-- | Structural equality for `PgParseError`.
+instance Eq PgParseError
+  (==) a b = a.message == b.message && a.offset == b.offset
+  (/=) a b = not (a == b)
+
+-- | Decimal formatting helper for `I64` offsets.
+fmt-i64: I64 -> String
+fmt-i64 n = case string-from-bytes (format-i64-dec-bytes n) of
+  Some s -> s
+  None -> "0"
+
+-- | Human-readable `Show` instance for `PgParseError`.
+instance Show PgParseError
+  show err = "postgres parse error at byte " <> fmt-i64 err.offset <> ": " <> err.message
+
+-- | Semantic payload carried by a lexed PostgreSQL 19 token.
+data TokPayload
+  -- | Identifier (`text`, `was-quoted`).
+  | IdentPayload String Bool
+  -- | SQL keyword (`lowercase-word`, `category`).
+  | KeywordPayload String KeywordCategory
+  -- | 32-bit signed integer literal (`value`, `raw-text`).
+  | IntPayload I32 String
+  -- | Arbitrary-precision numeric / float / >32-bit integer literal (`raw-text`).
+  | FloatPayload String
+  -- | Unescaped string literal (`SCONST` or `USCONST`).
+  | StrPayload String
+  -- | Bit-string literal (`B'1010'`, payload `"1010"`).
+  | BitPayload String
+  -- | Hex-string literal (`X'deadbeef'`, payload `"deadbeef"`).
+  | HexPayload String
+  -- | Multi-character or custom SQL operator (`Op`, `<=`, `>=`, `<>`, `=>`, `::`, `:=`).
+  | OpPayload String
+  -- | 1-based positional parameter (`$1`, `$2`, ...).
+  | ParamPayload I64
+  -- | 0-based `sql!{ ... ${expr} ... }` syntax-island hole (`${0}`, `${1}`, ...).
+  | HolePayload Nat
+  -- | Single-character self-delimiting punctuation (`(`, `)`, `,`, `;`, `+`, ...).
+  | PunctPayload String
+  -- | End-of-input marker (`$end`).
+  | EofPayload
+
+-- | Lexed PostgreSQL 19 token pairing Bison symbol ID `sym` with payload and byte span.
+data PgToken = {
+  sym: U16,
+  payload: TokPayload,
+  span: PgSpan,
+}
+
+-- | Total byte lookup returning `0` when `idx` is outside `[0 .. bytes-len-i64 b)`.
+byte-at: Bytes -> I64 -> U8
+byte-at b idx =
+  let n = bytes-len-i64 b in
+  if 0 <= idx && idx < n then bytes-get-u8-at b idx else 0
+
+-- | Copy `len` bytes from `src[start..]` into `dst[di..]`.
+#[diverges]
+slice-copy-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
+slice-copy-loop src start dst di len =
+  if di >= len then ()
+  else
+    let
+      si = wrapping-add-i64 start di
+      slen = bytes-len-i64 src
+      dlen = bytes-len-i64 dst
+    in if 0 <= si && si < slen && 0 <= di && di < dlen then
+      let _ = bytes-set-u8-at dst di (bytes-get-u8-at src si) in
+      slice-copy-loop src start dst (wrapping-add-i64 di 1) len
+    else ()
+
+-- | Extract `src[start .. end)` as a `String`.
+#[diverges]
+slice-str: Bytes -> I64 -> I64 -> String
+slice-str src start end =
+  let len = wrapping-sub-i64 end start in
+  if len <= 0 then ""
+  else
+    let
+      n = if 0 <= len then nat-from-i64 len else 0
+      dst = bytes-new n
+      _ = slice-copy-loop src start dst 0 len
+    in case string-from-bytes dst of
+      Some s -> s
+      None -> ""
+
+-- | Write byte list into `dst`.
+u8-rev-to-str-loop: List U8 -> Bytes -> I64 -> Unit
+u8-rev-to-str-loop xs dst idx = case xs of
+  Nil -> ()
+  Cons b rest ->
+    let dlen = bytes-len-i64 dst in
+    if 0 <= idx && idx < dlen then
+      let _ = bytes-set-u8-at dst idx b in
+      u8-rev-to-str-loop rest dst (wrapping-add-i64 idx 1)
+    else ()
+
+-- | Structural `Nat` length of a list.
+u8-list-len: List U8 -> Nat
+u8-list-len xs = case xs of
+  Nil -> 0
+  Cons _ rest -> 1 + u8-list-len rest
+
+-- | Materialize a reversed accumulator `List U8` into a UTF-8 `String`.
+rev-u8s-to-string: List U8 -> String
+rev-u8s-to-string rev-xs =
+  let
+    xs = reverse rev-xs
+    dst = bytes-new (u8-list-len xs)
+    _ = u8-rev-to-str-loop xs dst 0
+  in case string-from-bytes dst of
+    Some s -> s
+    None -> ""
+
+-- | SQL whitespace predicate (`[ \t\n\r\f\v]`).
+is-space: U8 -> Bool
+is-space c = c == 32 || c == 9 || c == 10 || c == 13 || c == 12 || c == 11
+
+-- | SQL newline predicate (`[\n\r]`).
+is-newline: U8 -> Bool
+is-newline c = c == 10 || c == 13
+
+-- | ASCII decimal digit predicate (`0-9`).
+is-digit: U8 -> Bool
+is-digit c = c >= 48 && c <= 57
+
+-- | ASCII hex digit value (`Some 0..15` or `None`).
+hex-val: U8 -> Option U32
+hex-val c =
+  if c >= 48 && c <= 57 then Some (u8-to-u32 (wrapping-sub-u8 c 48))
+  else if c >= 65 && c <= 70 then Some (u8-to-u32 (wrapping-add-u8 (wrapping-sub-u8 c 65) 10))
+  else if c >= 97 && c <= 102 then Some (u8-to-u32 (wrapping-add-u8 (wrapping-sub-u8 c 97) 10))
+  else None
+
+-- | `ident_start` in `scan.l` (`[A-Za-z\200-\377_]`).
+is-ident-start: U8 -> Bool
+is-ident-start c =
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128
+
+-- | `ident_cont` in `scan.l` (`[A-Za-z\200-\377_0-9$]`).
+is-ident-cont: U8 -> Bool
+is-ident-cont c = is-ident-start c || is-digit c || c == 36
+
+-- | `dolq_start` in `scan.l` (`[A-Za-z\200-\377_]`, no `$`).
+is-dolq-start: U8 -> Bool
+is-dolq-start c = is-ident-start c
+
+-- | `dolq_cont` in `scan.l` (`[A-Za-z\200-\377_0-9]`, no `$`).
+is-dolq-cont: U8 -> Bool
+is-dolq-cont c = is-ident-start c || is-digit c
+
+-- | `op_chars` in `scan.l`: `[~!@#^&|`?+\-*/%<>=]`.
+is-op-char: U8 -> Bool
+is-op-char c =
+  c == 126 || c == 33 || c == 64 || c == 35 || c == 94 || c == 38 || c == 124
+  || c == 96 || c == 63 || c == 43 || c == 45 || c == 42 || c == 47 || c == 37
+  || c == 60 || c == 62 || c == 61
+
+-- | Non-SQL operator chars qualifying trailing `+`/`-` (`scan.l:939-942`).
+is-qualifying-op-char: U8 -> Bool
+is-qualifying-op-char c =
+  c == 126 || c == 33 || c == 64 || c == 35 || c == 94 || c == 38 || c == 124
+  || c == 96 || c == 63 || c == 37
+
+-- | `self` in `scan.l`: `[,()\[\].;:+\-*/%^<>=]`.
+is-self-char: U8 -> Bool
+is-self-char c =
+  c == 44 || c == 40 || c == 41 || c == 91 || c == 93 || c == 46 || c == 59 || c == 58
+  || c == 43 || c == 45 || c == 42 || c == 47 || c == 37 || c == 94
+  || c == 60 || c == 62 || c == 61
+
+-- | ASCII lowercase fold (`A-Z` -> `a-z`).
+ascii-lower: U8 -> U8
+ascii-lower c = if c >= 65 && c <= 90 then wrapping-add-u8 c 32 else c
+
+-- | Skip `--` line comment to newline or EOF.
+#[diverges]
+skip-line-comment: Bytes -> I64 -> I64
+skip-line-comment src pos =
+  let n = bytes-len-i64 src in
+  if pos >= n then pos
+  else if is-newline (byte-at src pos) then pos
+  else skip-line-comment src (wrapping-add-i64 pos 1)
+
+-- | Skip nested `/* ... */` block comment (`depth >= 1`).
+#[diverges]
+skip-block-comment: Bytes -> I64 -> I64 -> I64 -> Result PgParseError I64
+skip-block-comment src open-pos pos depth =
+  let n = bytes-len-i64 src in
+  if pos >= n then
+    Err (PgParseError { message = "unterminated /* comment", offset = open-pos })
+  else
+    let
+      c0 = byte-at src pos
+      c1 = byte-at src (wrapping-add-i64 pos 1)
+    in if c0 == 47 && c1 == 42 && wrapping-add-i64 pos 1 < n then
+      skip-block-comment src open-pos (wrapping-add-i64 pos 2) (wrapping-add-i64 depth 1)
+    else if c0 == 42 && c1 == 47 && wrapping-add-i64 pos 1 < n then
+      if depth <= 1 then Ok (wrapping-add-i64 pos 2)
+      else skip-block-comment src open-pos (wrapping-add-i64 pos 2) (wrapping-sub-i64 depth 1)
+    else
+      skip-block-comment src open-pos (wrapping-add-i64 pos 1) depth
+
+-- | Skip whitespace, `--` comments, and nested `/* */` comments.
+#[diverges]
+skip-ws-and-comments: Bytes -> I64 -> Result PgParseError I64
+skip-ws-and-comments src pos =
+  let n = bytes-len-i64 src in
+  if pos >= n then Ok pos
+  else
+    let
+      c0 = byte-at src pos
+      c1 = byte-at src (wrapping-add-i64 pos 1)
+    in if is-space c0 then
+      skip-ws-and-comments src (wrapping-add-i64 pos 1)
+    else if c0 == 45 && c1 == 45 && wrapping-add-i64 pos 1 < n then
+      skip-ws-and-comments src (skip-line-comment src (wrapping-add-i64 pos 2))
+    else if c0 == 47 && c1 == 42 && wrapping-add-i64 pos 1 < n then
+      case skip-block-comment src pos (wrapping-add-i64 pos 2) 1 of
+        Err e -> Err e
+        Ok next-p -> skip-ws-and-comments src next-p
+    else Ok pos
+
+-- | Check SQL-standard `{quotecontinue}`: whitespace + `--` comments containing AT LEAST ONE newline, followed by `'`.
+#[diverges]
+scan-quote-continue: Bytes -> I64 -> Bool -> Option I64
+scan-quote-continue src pos saw-nl =
+  let n = bytes-len-i64 src in
+  if pos >= n then None
+  else
+    let
+      c0 = byte-at src pos
+      c1 = byte-at src (wrapping-add-i64 pos 1)
+    in if c0 == 39 then
+      if saw-nl then Some (wrapping-add-i64 pos 1) else None
+    else if is-newline c0 then
+      scan-quote-continue src (wrapping-add-i64 pos 1) True
+    else if is-space c0 then
+      scan-quote-continue src (wrapping-add-i64 pos 1) saw-nl
+    else if c0 == 45 && c1 == 45 && wrapping-add-i64 pos 1 < n then
+      scan-quote-continue src (skip-line-comment src (wrapping-add-i64 pos 2)) saw-nl
+    else None
+
+-- | Scan `'...'` string literal (`''` and `{quotecontinue}` newline continuation).
+#[diverges]
+scan-std-string: Bytes -> I64 -> I64 -> List U8 -> Result PgParseError (String, I64)
+scan-std-string src open-pos pos rev-acc =
+  let n = bytes-len-i64 src in
+  if pos >= n then
+    Err (PgParseError { message = "unterminated quoted string", offset = open-pos })
+  else
+    let c = byte-at src pos in
+    if c == 39 then
+      let p1 = wrapping-add-i64 pos 1 in
+      if p1 < n && byte-at src p1 == 39 then
+        scan-std-string src open-pos (wrapping-add-i64 pos 2) (39 : rev-acc)
+      else
+        case scan-quote-continue src p1 False of
+          Some cont-pos -> scan-std-string src open-pos cont-pos rev-acc
+          None -> Ok (rev-u8s-to-string rev-acc, p1)
+    else
+      scan-std-string src open-pos (wrapping-add-i64 pos 1) (c : rev-acc)
+
+-- | Push a Unicode scalar value (`0..0x10FFFF`, non-surrogate) onto `rev-acc` in UTF-8.
+push-utf8-cp: U32 -> I64 -> List U8 -> Result PgParseError (List U8)
+push-utf8-cp cp err-off rev-acc =
+  if (cp >= 55296 && cp <= 57343) || cp > 1114111 || cp == 0 then
+    Err (PgParseError { message = "invalid Unicode escape value", offset = err-off })
+  else if cp <= 127 then
+    Ok (wrapping-u32-to-u8 cp : rev-acc)
+  else if cp <= 2047 then
+    let
+      b0 = bit-or-u8 192 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 6))
+      b1 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 cp) 63)
+    in Ok (b1 : b0 : rev-acc)
+  else if cp <= 65535 then
+    let
+      b0 = bit-or-u8 224 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 12))
+      b1 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 6)) 63)
+      b2 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 cp) 63)
+    in Ok (b2 : b1 : b0 : rev-acc)
+  else
+    let
+      b0 = bit-or-u8 240 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 18))
+      b1 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 12)) 63)
+      b2 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 (wrapping-shr-u32 cp 6)) 63)
+      b3 = bit-or-u8 128 (bit-and-u8 (wrapping-u32-to-u8 cp) 63)
+    in Ok (b3 : b2 : b1 : b0 : rev-acc)
+
+-- | Parse exactly `count` (`4` or `8`) hex digits at `src[pos .. pos + count)`.
+read-fixed-hex: Bytes -> I64 -> Nat -> U32 -> Option U32
+read-fixed-hex src pos count acc =
+  if count == 0 then Some acc
+  else
+    let n = bytes-len-i64 src in
+    if pos >= n then None
+    else case hex-val (byte-at src pos) of
+      None -> None
+      Some d -> read-fixed-hex src (wrapping-add-i64 pos 1) (count - 1) (bit-or-u32 (wrapping-shl-u32 acc 4) d)
+
+-- | Scan `E'...'` escape string literal (`scan.l` `<xe>` state).
+#[diverges]
+scan-esc-string: Bytes -> I64 -> I64 -> List U8 -> Result PgParseError (String, I64)
+scan-esc-string src open-pos pos rev-acc =
+  let n = bytes-len-i64 src in
+  if pos >= n then
+    Err (PgParseError { message = "unterminated quoted string", offset = open-pos })
+  else
+    let c = byte-at src pos in
+    if c == 39 then
+      let p1 = wrapping-add-i64 pos 1 in
+      if p1 < n && byte-at src p1 == 39 then
+        scan-esc-string src open-pos (wrapping-add-i64 pos 2) (39 : rev-acc)
+      else
+        case scan-quote-continue src p1 False of
+          Some cont-pos -> scan-esc-string src open-pos cont-pos rev-acc
+          None -> Ok (rev-u8s-to-string rev-acc, p1)
+    else if c == 92 then
+      let p1 = wrapping-add-i64 pos 1 in
+      if p1 >= n then Err (PgParseError { message = "unterminated escape string", offset = open-pos })
+      else
+        let e = byte-at src p1 in
+        if e == 98 then scan-esc-string src open-pos (wrapping-add-i64 pos 2) (8 : rev-acc)
+        else if e == 102 then scan-esc-string src open-pos (wrapping-add-i64 pos 2) (12 : rev-acc)
+        else if e == 110 then scan-esc-string src open-pos (wrapping-add-i64 pos 2) (10 : rev-acc)
+        else if e == 114 then scan-esc-string src open-pos (wrapping-add-i64 pos 2) (13 : rev-acc)
+        else if e == 116 then scan-esc-string src open-pos (wrapping-add-i64 pos 2) (9 : rev-acc)
+        else if e == 118 then scan-esc-string src open-pos (wrapping-add-i64 pos 2) (11 : rev-acc)
+        else if e >= 48 && e <= 55 then
+          let
+            v1 = u8-to-u32 (wrapping-sub-u8 e 48)
+            p2 = wrapping-add-i64 pos 2
+            c2 = byte-at src p2
+          in if p2 < n && c2 >= 48 && c2 <= 55 then
+            let
+              v2 = wrapping-add-u32 (wrapping-mul-u32 v1 8) (u8-to-u32 (wrapping-sub-u8 c2 48))
+              p3 = wrapping-add-i64 pos 3
+              c3 = byte-at src p3
+            in if p3 < n && c3 >= 48 && c3 <= 55 then
+              let v3 = wrapping-add-u32 (wrapping-mul-u32 v2 8) (u8-to-u32 (wrapping-sub-u8 c3 48)) in
+              scan-esc-string src open-pos (wrapping-add-i64 pos 4) (wrapping-u32-to-u8 v3 : rev-acc)
+            else
+              scan-esc-string src open-pos p3 (wrapping-u32-to-u8 v2 : rev-acc)
+          else
+            scan-esc-string src open-pos p2 (wrapping-u32-to-u8 v1 : rev-acc)
+        else if e == 120 then
+          let p2 = wrapping-add-i64 pos 2 in
+          case hex-val (byte-at src p2) of
+            None -> scan-esc-string src open-pos p2 (120 : rev-acc)
+            Some h1 ->
+              let p3 = wrapping-add-i64 pos 3 in
+              case (if p3 < n then hex-val (byte-at src p3) else None) of
+                Some h2 ->
+                  let b = wrapping-u32-to-u8 (bit-or-u32 (wrapping-shl-u32 h1 4) h2) in
+                  scan-esc-string src open-pos (wrapping-add-i64 pos 4) (b : rev-acc)
+                None ->
+                  scan-esc-string src open-pos p3 (wrapping-u32-to-u8 h1 : rev-acc)
+        else if e == 117 then
+          case read-fixed-hex src (wrapping-add-i64 pos 2) 4 0 of
+            None -> Err (PgParseError { message = "invalid Unicode escape", offset = pos })
+            Some cp -> case push-utf8-cp cp pos rev-acc of
+              Err err -> Err err
+              Ok next-acc -> scan-esc-string src open-pos (wrapping-add-i64 pos 6) next-acc
+        else if e == 85 then
+          case read-fixed-hex src (wrapping-add-i64 pos 2) 8 0 of
+            None -> Err (PgParseError { message = "invalid Unicode escape", offset = pos })
+            Some cp -> case push-utf8-cp cp pos rev-acc of
+              Err err -> Err err
+              Ok next-acc -> scan-esc-string src open-pos (wrapping-add-i64 pos 10) next-acc
+        else
+          scan-esc-string src open-pos (wrapping-add-i64 pos 2) (e : rev-acc)
+    else
+      scan-esc-string src open-pos (wrapping-add-i64 pos 1) (c : rev-acc)
+
+-- | Scan `"..."` double-quoted identifier (`""` -> `"`).
+#[diverges]
+scan-dquote-ident: Bytes -> I64 -> I64 -> List U8 -> Result PgParseError (String, I64)
+scan-dquote-ident src open-pos pos rev-acc =
+  let n = bytes-len-i64 src in
+  if pos >= n then
+    Err (PgParseError { message = "unterminated quoted identifier", offset = open-pos })
+  else
+    let c = byte-at src pos in
+    if c == 34 then
+      let p1 = wrapping-add-i64 pos 1 in
+      if p1 < n && byte-at src p1 == 34 then
+        scan-dquote-ident src open-pos (wrapping-add-i64 pos 2) (34 : rev-acc)
+      else
+        let s = rev-u8s-to-string rev-acc in
+        if s == "" then Err (PgParseError { message = "zero-length delimited identifier", offset = open-pos })
+        else Ok (s, p1)
+    else
+      scan-dquote-ident src open-pos (wrapping-add-i64 pos 1) (c : rev-acc)
+
+-- | Scan optional dollar-quote tag after leading `$`: returns `Some tag_end_inclusive` when `$tag$` matches.
+#[diverges]
+scan-dolq-tag-end: Bytes -> I64 -> Option I64
+scan-dolq-tag-end src pos =
+  let n = bytes-len-i64 src in
+  if pos >= n then None
+  else
+    let c = byte-at src pos in
+    if c == 36 then Some (wrapping-add-i64 pos 1)
+    else if is-dolq-cont c then scan-dolq-tag-end src (wrapping-add-i64 pos 1)
+    else None
+
+-- | Check whether `src[pos .. pos + rem_len)` equals `src[tag_start .. tag_start + rem_len)`.
+#[diverges]
+match-slice-at: Bytes -> I64 -> I64 -> I64 -> Bool
+match-slice-at src tag-start pos rem-len =
+  if rem-len <= 0 then True
+  else if wrapping-add-i64 pos rem-len > bytes-len-i64 src then False
+  else if byte-at src tag-start == byte-at src pos then
+    match-slice-at src (wrapping-add-i64 tag-start 1) (wrapping-add-i64 pos 1) (wrapping-sub-i64 rem-len 1)
+  else False
+
+-- | Scan body of `$tag$...$tag$` starting after opening delimiter `[open_pos .. body_start)`.
+#[diverges]
+scan-dolq-body: Bytes -> I64 -> I64 -> I64 -> Result PgParseError (String, I64)
+scan-dolq-body src open-pos body-start pos =
+  let
+    n = bytes-len-i64 src
+    tag-len = wrapping-sub-i64 body-start open-pos
+  in if pos >= n then
+    Err (PgParseError { message = "unterminated dollar-quoted string", offset = open-pos })
+  else if byte-at src pos == 36 && match-slice-at src open-pos pos tag-len then
+    Ok (slice-str src body-start pos, wrapping-add-i64 pos tag-len)
+  else
+    scan-dolq-body src open-pos body-start (wrapping-add-i64 pos 1)
+
+-- | Scan contiguous ASCII decimal digits `[0-9]+` returning end offset.
+#[diverges]
+scan-digits-end: Bytes -> I64 -> I64
+scan-digits-end src pos =
+  let n = bytes-len-i64 src in
+  if pos >= n then pos
+  else if is-digit (byte-at src pos) then scan-digits-end src (wrapping-add-i64 pos 1)
+  else pos
+
+-- | Parse non-negative decimal `I64` across `src[start .. end)`, returning `None` on overflow.
+#[diverges]
+parse-dec-i64: Bytes -> I64 -> I64 -> I64 -> Option I64
+parse-dec-i64 src pos end acc =
+  if pos >= end then Some acc
+  else
+    let d = u8-to-i64 (wrapping-sub-u8 (byte-at src pos) 48) in
+    if acc > 922337203685477580 then None
+    else
+      let next = wrapping-add-i64 (wrapping-mul-i64 acc 10) d in
+      if next < acc then None
+      else parse-dec-i64 src (wrapping-add-i64 pos 1) end next
+
+-- | Digit value in `base` (`2`, `8`, `10`, `16`).
+digit-in-base: U8 -> I64 -> Option I64
+digit-in-base c base =
+  if base == 2 then
+    if c == 48 || c == 49 then Some (u8-to-i64 (wrapping-sub-u8 c 48)) else None
+  else if base == 8 then
+    if c >= 48 && c <= 55 then Some (u8-to-i64 (wrapping-sub-u8 c 48)) else None
+  else if base == 10 then
+    if is-digit c then Some (u8-to-i64 (wrapping-sub-u8 c 48)) else None
+  else
+    case hex-val c of
+      Some v -> Some (u32-to-i64 v)
+      None -> None
+
+-- | Scan underscore-grouped digits `(_?{digit})*` returning `(end_offset, trailing_underscore_error)`.
+#[diverges]
+scan-grouped-digits: Bytes -> I64 -> I64 -> Bool -> (I64, Bool)
+scan-grouped-digits src pos base saw-digit =
+  let n = bytes-len-i64 src in
+  if pos >= n then (pos, not saw-digit)
+  else
+    let c = byte-at src pos in
+    case digit-in-base c base of
+      Some _ -> scan-grouped-digits src (wrapping-add-i64 pos 1) base True
+      None ->
+        if c == 95 then
+          let p1 = wrapping-add-i64 pos 1 in
+          if p1 < n then
+            case digit-in-base (byte-at src p1) base of
+              Some _ -> scan-grouped-digits src (wrapping-add-i64 pos 2) base True
+              None -> (p1, True)
+          else (p1, True)
+        else (pos, not saw-digit)
+
+-- | Parse integer in `base` (`2`, `8`, `10`, `16`) ignoring `_`, returning `Some I32` iff `<= 2147483647`.
+#[diverges]
+parse-i32-in-base: Bytes -> I64 -> I64 -> I64 -> I64 -> Option I32
+parse-i32-in-base src pos end base acc =
+  if pos >= end then Some (wrapping-i64-to-i32 acc)
+  else
+    let c = byte-at src pos in
+    if c == 95 then parse-i32-in-base src (wrapping-add-i64 pos 1) end base acc
+    else case digit-in-base c base of
+      None -> None
+      Some d ->
+        let next = wrapping-add-i64 (wrapping-mul-i64 acc base) d in
+        if next > 2147483647 then None
+        else parse-i32-in-base src (wrapping-add-i64 pos 1) end base next
+
+-- | Classify a scanned integer slice `[start .. end)` into `ICONST` or `FCONST` (`scan.l:1370`).
+#[diverges]
+make-int-token: Bytes -> I64 -> I64 -> I64 -> I64 -> PgToken
+make-int-token src start digit-start end base =
+  let
+    raw = slice-str src start end
+    sp = PgSpan { start = start, end = end }
+  in case parse-i32-in-base src digit-start end base 0 of
+    Some i32v -> PgToken { sym = sym-iconst, payload = IntPayload i32v raw, span = sp }
+    None -> PgToken { sym = sym-fconst, payload = FloatPayload raw, span = sp }
+
+-- | Scan numeric/integer literal starting at `start` (`is-digit (byte-at src start)` or `.digit`).
+#[diverges]
+scan-number: Bytes -> I64 -> Result PgParseError (PgToken, I64)
+scan-number src start =
+  let
+    n = bytes-len-i64 src
+    c0 = byte-at src start
+    c1 = byte-at src (wrapping-add-i64 start 1)
+  in if c0 == 48 && (c1 == 120 || c1 == 88) then
+    let (end, bad) = scan-grouped-digits src (wrapping-add-i64 start 2) 16 False in
+    if bad then Err (PgParseError { message = "invalid hexadecimal integer", offset = start })
+    else if end < n && is-ident-start (byte-at src end) then
+      Err (PgParseError { message = "trailing junk after numeric literal", offset = start })
+    else Ok (make-int-token src start (wrapping-add-i64 start 2) end 16, end)
+  else if c0 == 48 && (c1 == 111 || c1 == 79) then
+    let (end, bad) = scan-grouped-digits src (wrapping-add-i64 start 2) 8 False in
+    if bad then Err (PgParseError { message = "invalid octal integer", offset = start })
+    else if end < n && is-ident-start (byte-at src end) then
+      Err (PgParseError { message = "trailing junk after numeric literal", offset = start })
+    else Ok (make-int-token src start (wrapping-add-i64 start 2) end 8, end)
+  else if c0 == 48 && (c1 == 98 || c1 == 66) then
+    let (end, bad) = scan-grouped-digits src (wrapping-add-i64 start 2) 2 False in
+    if bad then Err (PgParseError { message = "invalid binary integer", offset = start })
+    else if end < n && is-ident-start (byte-at src end) then
+      Err (PgParseError { message = "trailing junk after numeric literal", offset = start })
+    else Ok (make-int-token src start (wrapping-add-i64 start 2) end 2, end)
+  else
+    let
+      (int-end, int-bad) =
+        if c0 == 46 then (start, False)
+        else scan-grouped-digits src start 10 False
+    in if int-bad then
+      Err (PgParseError { message = "trailing junk after numeric literal", offset = start })
+    else
+      let
+        has-dot =
+          int-end < n && byte-at src int-end == 46
+          && not (wrapping-add-i64 int-end 1 < n && byte-at src (wrapping-add-i64 int-end 1) == 46)
+        (frac-end, frac-bad) =
+          if not has-dot then (int-end, False)
+          else
+            let after-dot = wrapping-add-i64 int-end 1 in
+            if after-dot < n && is-digit (byte-at src after-dot) then
+              scan-grouped-digits src after-dot 10 False
+            else (after-dot, False)
+      in if frac-bad then
+        Err (PgParseError { message = "trailing junk after numeric literal", offset = start })
+      else
+        let
+          ec = byte-at src frac-end
+          has-exp = frac-end < n && (ec == 101 || ec == 69)
+        in if has-exp then
+          let
+            ep1 = wrapping-add-i64 frac-end 1
+            sc = byte-at src ep1
+            exp-dig-start = if ep1 < n && (sc == 43 || sc == 45) then wrapping-add-i64 ep1 1 else ep1
+          in if exp-dig-start >= n || not (is-digit (byte-at src exp-dig-start)) then
+            Err (PgParseError { message = "trailing junk after numeric literal", offset = start })
+          else
+            let (exp-end, exp-bad) = scan-grouped-digits src exp-dig-start 10 False in
+            if exp-bad || (exp-end < n && is-ident-start (byte-at src exp-end)) then
+              Err (PgParseError { message = "trailing junk after numeric literal", offset = start })
+            else
+              let raw = slice-str src start exp-end in
+              Ok (PgToken { sym = sym-fconst, payload = FloatPayload raw, span = PgSpan { start = start, end = exp-end } }, exp-end)
+        else if frac-end < n && is-ident-start (byte-at src frac-end) then
+          Err (PgParseError { message = "trailing junk after numeric literal", offset = start })
+        else if has-dot then
+          let raw = slice-str src start frac-end in
+          Ok (PgToken { sym = sym-fconst, payload = FloatPayload raw, span = PgSpan { start = start, end = frac-end } }, frac-end)
+        else
+          Ok (make-int-token src start start int-end 10, int-end)
+
+-- | Scan maximal `op_chars+` stopping before embedded `/*` or `--` (`scan.l:907-920`).
+#[diverges]
+scan-op-raw-end: Bytes -> I64 -> I64
+scan-op-raw-end src pos =
+  let n = bytes-len-i64 src in
+  if pos >= n then pos
+  else
+    let
+      c0 = byte-at src pos
+      c1 = byte-at src (wrapping-add-i64 pos 1)
+    in if not (is-op-char c0) then pos
+    else if (c0 == 47 && c1 == 42 || c0 == 45 && c1 == 45) && wrapping-add-i64 pos 1 < n then pos
+    else scan-op-raw-end src (wrapping-add-i64 pos 1)
+
+-- | Check whether any byte in `src[start .. end)` satisfies `is-qualifying-op-char`.
+#[diverges]
+has-qualifying-op: Bytes -> I64 -> I64 -> Bool
+has-qualifying-op src pos end =
+  if pos >= end then False
+  else if is-qualifying-op-char (byte-at src pos) then True
+  else has-qualifying-op src (wrapping-add-i64 pos 1) end
+
+-- | Strip trailing `+`/`-` down to length 1 (`scan.l:951-955`).
+#[diverges]
+strip-trailing-pm: Bytes -> I64 -> I64 -> I64
+strip-trailing-pm src start end =
+  let len = wrapping-sub-i64 end start in
+  if len <= 1 then end
+  else
+    let last-c = byte-at src (wrapping-sub-i64 end 1) in
+    if last-c == 43 || last-c == 45 then
+      strip-trailing-pm src start (wrapping-sub-i64 end 1)
+    else end
+
+-- | Scan an `{operator}` token at `start` applying exact PostgreSQL 19 `scan.l:900-1006` rules.
+#[diverges]
+scan-operator: PgKeywordTable -> Bytes -> I64 -> Result PgParseError (PgToken, I64)
+scan-operator kw-tbl src start =
+  let
+    raw-end = scan-op-raw-end src start
+    raw-len = wrapping-sub-i64 raw-end start
+    last-raw = byte-at src (wrapping-sub-i64 raw-end 1)
+    end =
+      if raw-len > 1 && (last-raw == 43 || last-raw == 45)
+         && not (has-qualifying-op src start (wrapping-sub-i64 raw-end 1))
+      then strip-trailing-pm src start raw-end
+      else raw-end
+    nchars = wrapping-sub-i64 end start
+    sp = PgSpan { start = start, end = end }
+    c0 = byte-at src start
+    c1 = byte-at src (wrapping-add-i64 start 1)
+    txt = slice-str src start end
+  in if nchars >= 64 then
+    Err (PgParseError { message = "operator too long", offset = start })
+  else if nchars == 1 && is-self-char c0 then
+    Ok (PgToken { sym = ascii-char-sym kw-tbl c0, payload = PunctPayload txt, span = sp }, end)
+  else if nchars == 2 && c0 == 61 && c1 == 62 then
+    Ok (PgToken { sym = sym-equals-greater, payload = OpPayload txt, span = sp }, end)
+  else if nchars == 2 && c0 == 62 && c1 == 61 then
+    Ok (PgToken { sym = sym-greater-equals, payload = OpPayload txt, span = sp }, end)
+  else if nchars == 2 && c0 == 60 && c1 == 61 then
+    Ok (PgToken { sym = sym-less-equals, payload = OpPayload txt, span = sp }, end)
+  else if nchars == 2 && ((c0 == 60 && c1 == 62) || (c0 == 33 && c1 == 61)) then
+    Ok (PgToken { sym = sym-not-equals, payload = OpPayload txt, span = sp }, end)
+  else
+    Ok (PgToken { sym = sym-op, payload = OpPayload txt, span = sp }, end)
+
+-- | Scan an unquoted identifier `[start .. end)`, lowercasing ASCII and truncating at 63 bytes (`NAMEDATALEN - 1` - genuine PG identifier cap, not fuel!).
+#[diverges]
+scan-ident-bytes: Bytes -> I64 -> List U8 -> Nat -> (String, I64)
+scan-ident-bytes src pos rev-acc kept =
+  let n = bytes-len-i64 src in
+  if pos >= n then (rev-u8s-to-string rev-acc, pos)
+  else
+    let c = byte-at src pos in
+    if not (is-ident-cont c) then (rev-u8s-to-string rev-acc, pos)
+    else
+      let
+        next-acc = if kept < 63 then ascii-lower c : rev-acc else rev-acc
+        next-kept = if kept < 63 then kept + 1 else kept
+      in scan-ident-bytes src (wrapping-add-i64 pos 1) next-acc next-kept
+
+-- | Main tail-recursive PostgreSQL 19 token scanner loop.
+#[diverges]
+lex-loop: PgKeywordTable -> Bytes -> I64 -> List PgToken -> Result PgParseError (List PgToken)
+lex-loop kw-tbl src pos rev-toks =
+  case skip-ws-and-comments src pos of
+    Err e -> Err e
+    Ok p ->
+      let n = bytes-len-i64 src in
+      if p >= n then
+        let eof-tok = PgToken { sym = sym-eof, payload = EofPayload, span = PgSpan { start = p, end = p } } in
+        Ok (reverse (eof-tok : rev-toks))
+      else
+        let
+          c0 = byte-at src p
+          c1 = byte-at src (wrapping-add-i64 p 1)
+          c2 = byte-at src (wrapping-add-i64 p 2)
+          p1 = wrapping-add-i64 p 1
+          p2 = wrapping-add-i64 p 2
+        in
+        if (c0 == 69 || c0 == 101) && p1 < n && c1 == 39 then
+          case scan-esc-string src p p2 Nil of
+            Err e -> Err e
+            Ok (s, end) ->
+              let tok = PgToken { sym = sym-sconst, payload = StrPayload s, span = PgSpan { start = p, end = end } } in
+              lex-loop kw-tbl src end (tok : rev-toks)
+        else if (c0 == 66 || c0 == 98) && p1 < n && c1 == 39 then
+          case scan-std-string src p p2 Nil of
+            Err e -> Err e
+            Ok (s, end) ->
+              let tok = PgToken { sym = sym-bconst, payload = BitPayload s, span = PgSpan { start = p, end = end } } in
+              lex-loop kw-tbl src end (tok : rev-toks)
+        else if (c0 == 88 || c0 == 120) && p1 < n && c1 == 39 then
+          case scan-std-string src p p2 Nil of
+            Err e -> Err e
+            Ok (s, end) ->
+              let tok = PgToken { sym = sym-xconst, payload = HexPayload s, span = PgSpan { start = p, end = end } } in
+              lex-loop kw-tbl src end (tok : rev-toks)
+        else if (c0 == 78 || c0 == 110) && p1 < n && c1 == 39 then
+          case scan-std-string src p p2 Nil of
+            Err e -> Err e
+            Ok (s, end) ->
+              let tok = PgToken { sym = sym-sconst, payload = StrPayload s, span = PgSpan { start = p, end = end } } in
+              lex-loop kw-tbl src end (tok : rev-toks)
+        else if (c0 == 85 || c0 == 117) && p1 < n && c1 == 38 && p2 < n && c2 == 39 then
+          case scan-std-string src p (wrapping-add-i64 p 3) Nil of
+            Err e -> Err e
+            Ok (s, end) ->
+              let tok = PgToken { sym = sym-usconst, payload = StrPayload s, span = PgSpan { start = p, end = end } } in
+              lex-loop kw-tbl src end (tok : rev-toks)
+        else if (c0 == 85 || c0 == 117) && p1 < n && c1 == 38 && p2 < n && c2 == 34 then
+          case scan-dquote-ident src p (wrapping-add-i64 p 3) Nil of
+            Err e -> Err e
+            Ok (s, end) ->
+              let tok = PgToken { sym = sym-uident, payload = IdentPayload s True, span = PgSpan { start = p, end = end } } in
+              lex-loop kw-tbl src end (tok : rev-toks)
+        else if c0 == 39 then
+          case scan-std-string src p p1 Nil of
+            Err e -> Err e
+            Ok (s, end) ->
+              let tok = PgToken { sym = sym-sconst, payload = StrPayload s, span = PgSpan { start = p, end = end } } in
+              lex-loop kw-tbl src end (tok : rev-toks)
+        else if c0 == 34 then
+          case scan-dquote-ident src p p1 Nil of
+            Err e -> Err e
+            Ok (s, end) ->
+              let tok = PgToken { sym = sym-ident, payload = IdentPayload s True, span = PgSpan { start = p, end = end } } in
+              lex-loop kw-tbl src end (tok : rev-toks)
+        else if c0 == 36 then
+          if p1 < n && c1 == 123 then
+            let dig-end = scan-digits-end src p2 in
+            if dig-end == p2 || dig-end >= n || byte-at src dig-end /= 125 then
+              Err (PgParseError { message = "malformed ${hole} marker", offset = p })
+            else
+              case parse-dec-i64 src p2 dig-end 0 of
+                None -> Err (PgParseError { message = "hole index overflow", offset = p })
+                Some hidx ->
+                  let
+                    end = wrapping-add-i64 dig-end 1
+                    hnat = if 0 <= hidx then nat-from-i64 hidx else 0
+                    tok = PgToken { sym = sym-param, payload = HolePayload hnat, span = PgSpan { start = p, end = end } }
+                  in lex-loop kw-tbl src end (tok : rev-toks)
+          else if p1 < n && is-digit c1 then
+            let dig-end = scan-digits-end src p1 in
+            if dig-end < n && is-ident-start (byte-at src dig-end) then
+              Err (PgParseError { message = "trailing junk after parameter", offset = p })
+            else
+              case parse-dec-i64 src p1 dig-end 0 of
+                None -> Err (PgParseError { message = "parameter number too large", offset = p })
+                Some pnum ->
+                  if pnum <= 0 || pnum > 2147483647 then
+                    Err (PgParseError { message = "parameter number out of range", offset = p })
+                  else
+                    let tok = PgToken { sym = sym-param, payload = ParamPayload pnum, span = PgSpan { start = p, end = dig-end } } in
+                    lex-loop kw-tbl src dig-end (tok : rev-toks)
+          else if p1 < n && c1 == 36 then
+            case scan-dolq-body src p p2 p2 of
+              Err e -> Err e
+              Ok (s, end) ->
+                let tok = PgToken { sym = sym-sconst, payload = StrPayload s, span = PgSpan { start = p, end = end } } in
+                lex-loop kw-tbl src end (tok : rev-toks)
+          else if p1 < n && is-dolq-start c1 then
+            case scan-dolq-tag-end src p2 of
+              None -> Err (PgParseError { message = "unterminated dollar-quote tag", offset = p })
+              Some body-start ->
+                case scan-dolq-body src p body-start body-start of
+                  Err e -> Err e
+                  Ok (s, end) ->
+                    let tok = PgToken { sym = sym-sconst, payload = StrPayload s, span = PgSpan { start = p, end = end } } in
+                    lex-loop kw-tbl src end (tok : rev-toks)
+          else
+            Err (PgParseError { message = "unexpected '$' character", offset = p })
+        else if c0 == 58 && p1 < n && c1 == 58 then
+          let tok = PgToken { sym = sym-typecast, payload = OpPayload "::", span = PgSpan { start = p, end = p2 } } in
+          lex-loop kw-tbl src p2 (tok : rev-toks)
+        else if c0 == 58 && p1 < n && c1 == 61 then
+          let tok = PgToken { sym = sym-colon-equals, payload = OpPayload ":=", span = PgSpan { start = p, end = p2 } } in
+          lex-loop kw-tbl src p2 (tok : rev-toks)
+        else if c0 == 46 && p1 < n && c1 == 46 then
+          let tok = PgToken { sym = sym-dot-dot, payload = OpPayload "..", span = PgSpan { start = p, end = p2 } } in
+          lex-loop kw-tbl src p2 (tok : rev-toks)
+        else if is-digit c0 || (c0 == 46 && p1 < n && is-digit c1) then
+          case scan-number src p of
+            Err e -> Err e
+            Ok (tok, end) -> lex-loop kw-tbl src end (tok : rev-toks)
+        else if is-op-char c0 then
+          case scan-operator kw-tbl src p of
+            Err e -> Err e
+            Ok (tok, end) -> lex-loop kw-tbl src end (tok : rev-toks)
+        else if is-self-char c0 then
+          let
+            sym = ascii-char-sym kw-tbl c0
+            tok = PgToken { sym = sym, payload = PunctPayload (slice-str src p p1), span = PgSpan { start = p, end = p1 } }
+          in lex-loop kw-tbl src p1 (tok : rev-toks)
+        else if is-ident-start c0 then
+          let
+            (word, end) = scan-ident-bytes src p Nil 0
+            sp = PgSpan { start = p, end = end }
+            tok = case lookup-keyword kw-tbl word of
+              Some kw -> PgToken { sym = kw.sym, payload = KeywordPayload word kw.category, span = sp }
+              None -> PgToken { sym = sym-ident, payload = IdentPayload word False, span = sp }
+          in lex-loop kw-tbl src end (tok : rev-toks)
+        else
+          Err (PgParseError { message = "unexpected character in SQL input", offset = p })
+
+-- | Lex a PostgreSQL 19 SQL string into a `sym-eof`-terminated token stream.
+#[diverges]
+lex-sql: PgKeywordTable -> String -> Result PgParseError (List PgToken)
+lex-sql kw-tbl sql =
+  lex-loop kw-tbl (string-to-bytes sql) 0 Nil
+
+-- | Splice `parts` (`N + 1` literal fragments around `N` `${expr}` syntax-island holes)
+-- with explicit ` ${0} `, ` ${1} `, ... markers.
+join-island-parts: List String -> U64 -> String
+join-island-parts parts idx = case parts of
+  Nil -> ""
+  Cons only Nil -> only
+  Cons first rest ->
+    let
+      idx-str = case string-from-bytes (format-u64-dec-bytes idx) of
+        Some s -> s
+        None -> "0"
+    in first <> " ${" <> idx-str <> "} " <> join-island-parts rest (wrapping-add-u64 idx 1)
+
+-- | Lex `sql!{ ... ${e0} ... }` literal fragments into a PostgreSQL 19 token stream carrying `HolePayload`.
+#[diverges]
+lex-island-parts: PgKeywordTable -> List String -> Result PgParseError (List PgToken)
+lex-island-parts kw-tbl parts =
+  lex-sql kw-tbl (join-island-parts parts 0)

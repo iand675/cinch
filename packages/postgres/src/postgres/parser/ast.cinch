@@ -1,0 +1,511 @@
+-- | Strongly-typed Draft-0.3 semantic AST for PostgreSQL 19 queries, expressions,
+-- `${hole}` syntax-island splices, and DDL declarations.
+--
+-- Lowered from the lossless PostgreSQL 19 `PgCst` parse tree by
+-- `postgres/parser/lower` and consumed by both the `sql!{ ... }` compile-time
+-- static analyzer (`postgres/meta`) and bidirectional DDL schema reflection
+-- (`postgres/ddl`).
+
+import data/bool
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/string
+import postgres/parser/driver (PgCst)
+import postgres/parser/lexer (PgSpan)
+import relation/eq (Eq, (==), (/=))
+
+export PgQualName, qual-name-leaf
+export PgTypeRef
+export PgSetOpKind, SetUnion, SetIntersect, SetExcept
+export PgJoinKind, InnerJoin, LeftJoin, RightJoin, FullJoin, CrossJoin
+export PgSortDir, SortDefault, SortAsc, SortDesc
+export PgNullsOrder, OrderNullsDefault, OrderNullsFirst, OrderNullsLast
+export PgSortBy
+export PgExpr
+export ExprColumn, ExprInt, ExprFloat, ExprStr, ExprBool, ExprNull
+export ExprParam, ExprHole, ExprCast, ExprUnaryOp, ExprBinaryOp
+export ExprIsNull, ExprCoalesce, ExprCase, ExprCall, ExprArray, ExprAnyAll
+export ExprInList, ExprSubquery, ExprExists, ExprRawCst
+export PgTargetItem
+export PgFromItem, FromTable, FromJoin, FromSubquery, FromFunction, FromRawCst
+export PgCteItem
+export PgReturningAlias
+export PgSelectAst
+export PgConflictAction, ConflictDoNothing, ConflictDoUpdate
+export PgOnConflictAst
+export PgInsertAst, PgUpdateAst, PgDeleteAst
+export PgGeneratedKind, GenStored, GenVirtual, GenIdentity
+export PgColConstraint
+export ColNotNull, ColNull, ColPrimaryKey, ColUnique, ColDefault, ColGenerated, ColReferences, ColCheck
+export PgColumnSpec
+export PgTableConstraintSpec
+export TblPrimaryKey, TblUnique, TblForeignKey, TblCheck, TblExclude
+export PgCreateTableAst, PgCreateDomainAst, PgCreateEnumAst
+export PgCreateCompositeAst, PgCreateRangeAst, PgCreateExtensionAst
+export PgFuncParamAst, PgCreateFunctionAst, PgCreateViewAst, PgCreateIndexAst
+export PgAlterAction, AlterAddColumn, AlterDropColumn, AlterSetNotNull, AlterDropNotNull, AlterAddConstraint, AlterDropConstraint, AlterOther
+export PgAlterTableAst, PgDropAst
+export PgStmt
+export StmtSelect, StmtInsert, StmtUpdate, StmtDelete
+export StmtCreateTable, StmtCreateDomain, StmtCreateEnum, StmtCreateComposite
+export StmtCreateRange, StmtCreateExtension, StmtCreateFunction, StmtCreateView
+export StmtCreateIndex, StmtAlterTable, StmtDrop, StmtWaitForLsn, StmtRepack, StmtOther
+
+-- | Possibly schema-qualified SQL object name (`schema`, `name`).
+data PgQualName = {
+  schema: Option String,
+  name: String,
+}
+
+-- | Extract unqualified leaf identifier from `PgQualName`.
+qual-name-leaf: PgQualName -> String
+qual-name-leaf q = q.name
+
+-- | Structural equality for `PgQualName`.
+instance Eq PgQualName
+  (==) a b =
+    let
+      sch-eq = case (a.schema, b.schema) of
+        (None, None) -> True
+        (Some x, Some y) -> x == y
+        _ -> False
+    in sch-eq && a.name == b.name
+  (/=) a b = not (a == b)
+
+-- | Parsed PostgreSQL 19 SQL type reference (e.g. `numeric(12, 4)`, `timestamptz[]`, `public.vector(1536)`).
+data PgTypeRef = {
+  qual-name: PgQualName,
+  typmods: List String,
+  array-dims: Nat,
+  with-tz: Bool,
+}
+
+-- | Set-operation combinator on `SELECT` queries.
+data PgSetOpKind
+  -- | `UNION [ALL]`.
+  | SetUnion Bool
+  -- | `INTERSECT [ALL]`.
+  | SetIntersect Bool
+  -- | `EXCEPT [ALL]`.
+  | SetExcept Bool
+
+-- | Relational `JOIN` polarity (drives outer-join nullability promotion in `sql!{}`).
+data PgJoinKind
+  -- | `INNER JOIN` / `JOIN`.
+  | InnerJoin
+  -- | `LEFT [OUTER] JOIN` (promotes RHS columns to nullable).
+  | LeftJoin
+  -- | `RIGHT [OUTER] JOIN` (promotes LHS columns to nullable).
+  | RightJoin
+  -- | `FULL [OUTER] JOIN` (promotes both sides to nullable).
+  | FullJoin
+  -- | `CROSS JOIN`.
+  | CrossJoin
+
+-- | Structural equality for `PgJoinKind`.
+instance Eq PgJoinKind
+  (==) a b = case (a, b) of
+    (InnerJoin, InnerJoin) -> True
+    (LeftJoin, LeftJoin) -> True
+    (RightJoin, RightJoin) -> True
+    (FullJoin, FullJoin) -> True
+    (CrossJoin, CrossJoin) -> True
+    _ -> False
+  (/=) a b = not (a == b)
+
+-- | `ORDER BY` sort direction.
+data PgSortDir
+  -- | Unspecified direction (PostgreSQL defaults to `ASC`).
+  | SortDefault
+  -- | `ASC`.
+  | SortAsc
+  -- | `DESC`.
+  | SortDesc
+
+-- | `ORDER BY` null placement.
+data PgNullsOrder
+  -- | Default null placement.
+  | OrderNullsDefault
+  -- | `NULLS FIRST`.
+  | OrderNullsFirst
+  -- | `NULLS LAST`.
+  | OrderNullsLast
+
+-- | `ORDER BY` item.
+data PgSortBy = {
+  expr: PgExpr,
+  dir: PgSortDir,
+  nulls: PgNullsOrder,
+}
+
+-- | Semantic PostgreSQL 19 expression AST used for type, nullability, and `${hole}` inference.
+data PgExpr
+  -- | Column reference (`qualifier_opt`, `column_or_star`, `span`).
+  | ExprColumn (Option String) String PgSpan
+  -- | 32-bit integer literal (`value`, `span`).
+  | ExprInt I32 PgSpan
+  -- | Arbitrary-precision numeric or float literal (`raw`, `span`).
+  | ExprFloat String PgSpan
+  -- | String literal (`text`, `span`).
+  | ExprStr String PgSpan
+  -- | Boolean literal (`True` / `False`, `span`).
+  | ExprBool Bool PgSpan
+  -- | Untyped `NULL` literal (`span`).
+  | ExprNull PgSpan
+  -- | 1-based positional parameter `$1`, `$2`, ... (`index1`, `span`).
+  | ExprParam I64 PgSpan
+  -- | 0-based `sql!{ ... ${expr} ... }` splice hole (`hole_index`, `span`).
+  | ExprHole Nat PgSpan
+  -- | Explicit `expr::typename` or `CAST(expr AS typename)`.
+  | ExprCast PgExpr PgTypeRef PgSpan
+  -- | Prefix or postfix unary operator (`op`, `operand`, `span`).
+  | ExprUnaryOp String PgExpr PgSpan
+  -- | Binary operator (`op`, `lhs`, `rhs`, `span`).
+  | ExprBinaryOp String PgExpr PgExpr PgSpan
+  -- | `expr IS NULL` (`negated = False`) or `expr IS NOT NULL` (`negated = True`).
+  | ExprIsNull PgExpr Bool PgSpan
+  -- | `COALESCE(e1, e2, ...)`.
+  | ExprCoalesce (List PgExpr) PgSpan
+  -- | `CASE WHEN cond THEN val ... [ELSE fallback] END`.
+  | ExprCase (List (PgExpr, PgExpr)) (Option PgExpr) PgSpan
+  -- | Function or aggregate/window invocation (`name`, `distinct`, `star`, `args`, `has_over`, `ignore_nulls_pg19`, `span`).
+  | ExprCall PgQualName Bool Bool (List PgExpr) Bool Bool PgSpan
+  -- | `ARRAY[e1, e2, ...]`.
+  | ExprArray (List PgExpr) PgSpan
+  -- | `lhs op ANY(rhs)` (`is_all = False`) or `lhs op ALL(rhs)` (`is_all = True`).
+  | ExprAnyAll String Bool PgExpr PgExpr PgSpan
+  -- | `lhs [NOT] IN (e1, e2, ...)`.
+  | ExprInList PgExpr Bool (List PgExpr) PgSpan
+  -- | Scalar subquery `(SELECT ...)`.
+  | ExprSubquery PgSelectAst PgSpan
+  -- | `EXISTS (SELECT ...)`.
+  | ExprExists PgSelectAst PgSpan
+  -- | Fallback preserving the lossless `PgCst` for exotic SQL/XML/JSON expressions.
+  | ExprRawCst PgCst
+
+-- | One projected `SELECT` or `RETURNING` target item (`expr`, optional `AS alias`).
+data PgTargetItem = {
+  expr: PgExpr,
+  alias: Option String,
+  span: PgSpan,
+}
+
+-- | `FROM` clause relation item (supports `LATERAL`, joins, subqueries, and table functions).
+data PgFromItem
+  -- | Base table or CTE reference (`relation`, `alias_opt`, `only`).
+  | FromTable PgQualName (Option String) Bool
+  -- | Joined relation (`kind`, `lhs`, `rhs`, `on_cond_opt`, `using_cols`).
+  | FromJoin PgJoinKind PgFromItem PgFromItem (Option PgExpr) (List String)
+  -- | Subquery in `FROM` (`is_lateral`, `subquery`, `alias`, `col_aliases`).
+  | FromSubquery Bool PgSelectAst String (List String)
+  -- | Set-returning table function in `FROM` (`is_lateral`, `fn_call`, `alias_opt`, `with_ordinality`).
+  | FromFunction Bool PgExpr (Option String) Bool
+  -- | Exotic `FROM` construct (`JSON_TABLE`, `XMLTABLE`, `TABLESAMPLE`) carrying lossless `PgCst`.
+  | FromRawCst PgCst
+
+-- | Common Table Expression (`WITH [RECURSIVE] name AS [MATERIALIZED] (...)`).
+data PgCteItem = {
+  name: String,
+  col-names: List String,
+  materialized: Option Bool,
+  query: PgStmt,
+}
+
+-- | PostgreSQL 19 `RETURNING WITH (OLD AS old_alias, NEW AS new_alias)` binding.
+data PgReturningAlias = {
+  old-alias: Option String,
+  new-alias: Option String,
+}
+
+-- | Semantic representation of a PostgreSQL 19 `SELECT` / `VALUES` / set-operation query.
+data PgSelectAst = {
+  ctes: List PgCteItem,
+  recursive: Bool,
+  distinct: Bool,
+  distinct-on: List PgExpr,
+  targets: List PgTargetItem,
+  from-items: List PgFromItem,
+  where-clause: Option PgExpr,
+  group-by: List PgExpr,
+  having-clause: Option PgExpr,
+  order-by: List PgSortBy,
+  limit-count: Option PgExpr,
+  offset-count: Option PgExpr,
+  values-rows: List (List PgExpr),
+  set-op: Option (PgSetOpKind, PgSelectAst, PgSelectAst),
+  for-locking: Bool,
+  span: PgSpan,
+}
+
+-- | `ON CONFLICT` resolution action.
+data PgConflictAction
+  -- | `DO NOTHING`.
+  | ConflictDoNothing
+  -- | `DO UPDATE SET col = expr, ... [WHERE pred]`.
+  | ConflictDoUpdate (List (String, PgExpr)) (Option PgExpr)
+
+-- | `INSERT ... ON CONFLICT` specification.
+data PgOnConflictAst = {
+  target-cols: List String,
+  constraint-name: Option String,
+  action: PgConflictAction,
+}
+
+-- | Semantic representation of `INSERT INTO ...`.
+data PgInsertAst = {
+  ctes: List PgCteItem,
+  table: PgQualName,
+  alias: Option String,
+  columns: List String,
+  values-rows: List (List PgExpr),
+  source-select: Option PgSelectAst,
+  on-conflict: Option PgOnConflictAst,
+  returning-with: PgReturningAlias,
+  returning: List PgTargetItem,
+  span: PgSpan,
+}
+
+-- | Semantic representation of `UPDATE ... SET ...`.
+data PgUpdateAst = {
+  ctes: List PgCteItem,
+  table: PgQualName,
+  alias: Option String,
+  assignments: List (String, PgExpr),
+  from-items: List PgFromItem,
+  where-clause: Option PgExpr,
+  returning-with: PgReturningAlias,
+  returning: List PgTargetItem,
+  span: PgSpan,
+}
+
+-- | Semantic representation of `DELETE FROM ...`.
+data PgDeleteAst = {
+  ctes: List PgCteItem,
+  table: PgQualName,
+  alias: Option String,
+  using-items: List PgFromItem,
+  where-clause: Option PgExpr,
+  returning-with: PgReturningAlias,
+  returning: List PgTargetItem,
+  span: PgSpan,
+}
+
+-- | PostgreSQL 19 generated column flavor (`STORED`, PG19 `VIRTUAL`, or `GENERATED ... AS IDENTITY`).
+data PgGeneratedKind
+  -- | `GENERATED ALWAYS AS (expr) STORED`.
+  | GenStored PgExpr
+  -- | PostgreSQL 19 `GENERATED ALWAYS AS (expr) VIRTUAL` (default in PG18/19 when omitted).
+  | GenVirtual PgExpr
+  -- | `GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY`.
+  | GenIdentity Bool
+
+-- | Column-level DDL constraint.
+data PgColConstraint
+  -- | `NOT NULL`.
+  | ColNotNull
+  -- | `NULL`.
+  | ColNull
+  -- | `PRIMARY KEY`.
+  | ColPrimaryKey
+  -- | `UNIQUE`.
+  | ColUnique
+  -- | `DEFAULT expr`.
+  | ColDefault PgExpr
+  -- | `GENERATED ...`.
+  | ColGenerated PgGeneratedKind
+  -- | `REFERENCES target_table (target_col_opt) [ON DELETE action]`.
+  | ColReferences PgQualName (Option String)
+  -- | `CHECK (expr) [NOT ENFORCED]` (PG19 `ENFORCED` / `NOT ENFORCED` flag).
+  | ColCheck (Option String) PgExpr Bool
+
+-- | Column definition inside `CREATE TABLE` or `ALTER TABLE ADD COLUMN`.
+data PgColumnSpec = {
+  name: String,
+  col-type: PgTypeRef,
+  constraints: List PgColConstraint,
+}
+
+-- | Table-level DDL constraint (including PostgreSQL 19 `WITHOUT OVERLAPS` temporal periods).
+data PgTableConstraintSpec
+  -- | `[CONSTRAINT name] PRIMARY KEY (cols..., [period WITHOUT OVERLAPS])`.
+  | TblPrimaryKey (Option String) (List String) (Option String)
+  -- | `[CONSTRAINT name] UNIQUE (cols..., [period WITHOUT OVERLAPS])`.
+  | TblUnique (Option String) (List String) (Option String)
+  -- | `[CONSTRAINT name] FOREIGN KEY (cols) REFERENCES target (ref_cols)`.
+  | TblForeignKey (Option String) (List String) PgQualName (List String)
+  -- | `[CONSTRAINT name] CHECK (expr) [ENFORCED | NOT ENFORCED]`.
+  | TblCheck (Option String) PgExpr Bool
+  -- | `[CONSTRAINT name] EXCLUDE ...`.
+  | TblExclude (Option String)
+
+-- | `CREATE [TEMP | UNLOGGED] TABLE [IF NOT EXISTS] ...`.
+data PgCreateTableAst = {
+  table: PgQualName,
+  if-not-exists: Bool,
+  unlogged: Bool,
+  temporary: Bool,
+  columns: List PgColumnSpec,
+  constraints: List PgTableConstraintSpec,
+  span: PgSpan,
+}
+
+-- | `CREATE DOMAIN name AS base_type [NOT NULL] [DEFAULT expr] [CHECK (pred)]`.
+data PgCreateDomainAst = {
+  domain: PgQualName,
+  base-type: PgTypeRef,
+  not-null: Bool,
+  default-expr: Option PgExpr,
+  checks: List (Option String, PgExpr),
+  span: PgSpan,
+}
+
+-- | `CREATE TYPE name AS ENUM ('a', 'b', ...)`.
+data PgCreateEnumAst = {
+  enum-type: PgQualName,
+  labels: List String,
+  span: PgSpan,
+}
+
+-- | `CREATE TYPE name AS (field1 type1, field2 type2, ...)`.
+data PgCreateCompositeAst = {
+  comp-type: PgQualName,
+  attributes: List (String, PgTypeRef),
+  span: PgSpan,
+}
+
+-- | `CREATE TYPE name AS RANGE (SUBTYPE = subtype, ...)`.
+data PgCreateRangeAst = {
+  range-type: PgQualName,
+  subtype: PgTypeRef,
+  multirange-name: Option String,
+  span: PgSpan,
+}
+
+-- | `CREATE EXTENSION [IF NOT EXISTS] ext_name [WITH SCHEMA schema_name]`.
+data PgCreateExtensionAst = {
+  ext-name: String,
+  if-not-exists: Bool,
+  schema: Option String,
+  span: PgSpan,
+}
+
+-- | Parameter of a `CREATE FUNCTION` declaration.
+data PgFuncParamAst = {
+  name: Option String,
+  param-type: PgTypeRef,
+  has-default: Bool,
+}
+
+-- | `CREATE [OR REPLACE] FUNCTION ... RETURNS [SETOF] ret_type ...`.
+data PgCreateFunctionAst = {
+  func-name: PgQualName,
+  or-replace: Bool,
+  params: List PgFuncParamAst,
+  return-type: Option PgTypeRef,
+  returns-setof: Bool,
+  returns-table: List (String, PgTypeRef),
+  language: String,
+  is-strict: Bool,
+  volatility: String,
+  span: PgSpan,
+}
+
+-- | `CREATE [OR REPLACE] [MATERIALIZED] VIEW name AS SELECT ...`.
+data PgCreateViewAst = {
+  view-name: PgQualName,
+  or-replace: Bool,
+  materialized: Bool,
+  col-names: List String,
+  query: PgSelectAst,
+  span: PgSpan,
+}
+
+-- | `CREATE [UNIQUE] INDEX [CONCURRENTLY] [IF NOT EXISTS] name ON table USING method (...)`.
+data PgCreateIndexAst = {
+  index-name: Option String,
+  table: PgQualName,
+  unique: Bool,
+  concurrently: Bool,
+  if-not-exists: Bool,
+  method: String,
+  key-exprs: List PgExpr,
+  where-clause: Option PgExpr,
+  span: PgSpan,
+}
+
+-- | Action inside `ALTER TABLE` (used by `pg-unsafe-migration` lint and DDL differ).
+data PgAlterAction
+  -- | `ADD [COLUMN] col_spec`.
+  | AlterAddColumn PgColumnSpec
+  -- | `DROP [COLUMN] col_name`.
+  | AlterDropColumn String Bool
+  -- | `ALTER [COLUMN] col_name SET NOT NULL`.
+  | AlterSetNotNull String
+  -- | `ALTER [COLUMN] col_name DROP NOT NULL`.
+  | AlterDropNotNull String
+  -- | `ADD table_constraint`.
+  | AlterAddConstraint PgTableConstraintSpec
+  -- | `DROP CONSTRAINT name`.
+  | AlterDropConstraint String
+  -- | Other `ALTER TABLE` action (`RENAME`, `SET DATA TYPE`, `VALIDATE CONSTRAINT`, ...).
+  | AlterOther String
+
+-- | `ALTER TABLE [IF EXISTS] name actions...`.
+data PgAlterTableAst = {
+  table: PgQualName,
+  if-exists: Bool,
+  actions: List PgAlterAction,
+  span: PgSpan,
+}
+
+-- | `DROP {TABLE | TYPE | DOMAIN | VIEW | INDEX | FUNCTION | EXTENSION} [CONCURRENTLY] [IF EXISTS] ...`.
+data PgDropAst = {
+  object-kind: String,
+  if-exists: Bool,
+  concurrently: Bool,
+  cascade: Bool,
+  names: List PgQualName,
+  span: PgSpan,
+}
+
+-- | Top-level semantic PostgreSQL 19 SQL statement.
+data PgStmt
+  -- | `SELECT` / `VALUES` / `TABLE` / `UNION` / `INTERSECT` / `EXCEPT`.
+  | StmtSelect PgSelectAst
+  -- | `INSERT INTO ...`.
+  | StmtInsert PgInsertAst
+  -- | `UPDATE ...`.
+  | StmtUpdate PgUpdateAst
+  -- | `DELETE FROM ...`.
+  | StmtDelete PgDeleteAst
+  -- | `CREATE TABLE ...`.
+  | StmtCreateTable PgCreateTableAst
+  -- | `CREATE DOMAIN ...`.
+  | StmtCreateDomain PgCreateDomainAst
+  -- | `CREATE TYPE ... AS ENUM (...)`.
+  | StmtCreateEnum PgCreateEnumAst
+  -- | `CREATE TYPE ... AS (...)`.
+  | StmtCreateComposite PgCreateCompositeAst
+  -- | `CREATE TYPE ... AS RANGE (...)`.
+  | StmtCreateRange PgCreateRangeAst
+  -- | `CREATE EXTENSION ...`.
+  | StmtCreateExtension PgCreateExtensionAst
+  -- | `CREATE FUNCTION ...`.
+  | StmtCreateFunction PgCreateFunctionAst
+  -- | `CREATE [MATERIALIZED] VIEW ...`.
+  | StmtCreateView PgCreateViewAst
+  -- | `CREATE [UNIQUE] INDEX ...`.
+  | StmtCreateIndex PgCreateIndexAst
+  -- | `ALTER TABLE ...`.
+  | StmtAlterTable PgAlterTableAst
+  -- | `DROP ...`.
+  | StmtDrop PgDropAst
+  -- | PostgreSQL 19 `WAIT FOR LSN '...' [WITH (...)]` causal read-your-writes barrier.
+  | StmtWaitForLsn String PgSpan
+  -- | PostgreSQL 19 `REPACK [table] [USING INDEX ...]` online compaction command.
+  | StmtRepack (Option PgQualName) PgSpan
+  -- | Any other valid PostgreSQL 19 statement (`MERGE`, `COPY`, `GRANT`, `EXPLAIN`, `DO`, `BEGIN`, ...)
+  -- carrying its official `gram.y` nonterminal tag and lossless `PgCst`.
+  | StmtOther String PgCst
