@@ -318,8 +318,8 @@ main = 0
 ```
 
 ```text
-cinch: 20:1: temporal safety violation in `main.BuggyPool` (invariant `capacity`): `always (capacity)` is falsified at State 3:
-  State 0 (init): Pool { queued = 0, running = 0 } ->   --[accept]-->  (changed: queued: 0 -> 1) ->   State 1: Pool { queued = 1, running = 0 } ->   --[start]-->  (changed: queued: 1 -> 0, running: 0 -> 1) ->   State 2: Pool { queued = 0, running = 1 } ->   --[accept]-->  (changed: queued: 0 -> 1) ->   State 3: Pool { queued = 1, running = 1 }
+cinch: 24:1: temporal safety violation in `main.BuggyPool` (invariant `capacity`): `always (capacity)` is falsified at State 5:
+  State 0 (init): Pool { queued = 0, running = 0 } ->   --[accept]-->  (changed: queued: 0 -> 1) ->   State 1: Pool { queued = 1, running = 0 } ->   --[accept]-->  (changed: queued: 1 -> 2) ->   State 2: Pool { queued = 2, running = 0 } ->   --[start]-->  (changed: queued: 2 -> 1, running: 0 -> 1) ->   State 3: Pool { queued = 1, running = 1 } ->   --[accept]-->  (changed: queued: 1 -> 2) ->   State 4: Pool { queued = 2, running = 1 }
 ```
 
 # The checked temporal fragment

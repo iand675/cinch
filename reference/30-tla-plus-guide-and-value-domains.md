@@ -75,13 +75,15 @@ machine Mutex
   fair = [release]
   symmetry = [Node]
 
-  #[invariant]
-  bounded-done = \s -> s.completed <= 2
+#[invariant(Mutex)]
+bounded-done: LockState -> Bool
+bounded-done s = s.completed <= 2
 
-  #[liveness]
-  always-released =
-    (\s -> case s.owner of { Some _ -> True; None -> False })
-    ~> (\s -> case s.owner of { None -> True; Some _ -> False })
+#[liveness(Mutex, to = (\s -> case s.owner of { None -> True; Some _ -> False }))]
+always-released: LockState -> Bool
+always-released s = case s.owner of
+  Some _ -> True
+  None -> False
 
 main: Int
 main = 0
@@ -212,8 +214,9 @@ machine Router
   init = Net { delivered = 0, last-from = None, priority = False }
   actions = [route]
 
-  #[invariant]
-  cap-delivered = \s -> s.delivered <= 3
+#[invariant(Router)]
+cap-delivered: Net -> Bool
+cap-delivered s = s.delivered <= 3
 
 main: Int
 main = 0
@@ -262,8 +265,9 @@ machine BrokerMachine
   init = Broker { load = 0 }
   actions = [dispatch]
 
-  #[invariant]
-  bounded-load = \s -> s.load <= 3
+#[invariant(BrokerMachine)]
+bounded-load: Broker -> Bool
+bounded-load s = s.load <= 3
 
 main: Int
 main = 0
