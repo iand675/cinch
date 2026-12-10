@@ -477,9 +477,41 @@ fn parse_query_term(source: &str) -> Result<crate::ast::Term> {
     let tokens = lexer::lex(source).map_err(|e| Error::plain(format!("query: {e}")))?;
     let tokens = crate::layout::layout_expr(tokens)
         .map_err(|e| Error::plain(format!("query: {e}")))?;
-    let fixities = crate::parser::FixityTable::new();
-    crate::parser::parse_term_tokens(&tokens, &fixities)
+    crate::parser::parse_term_tokens(&tokens, &query_fixities())
         .map_err(|e| Error::plain(format!("query: {e}")))
+}
+
+/// The operator fixities a one-line query may use.
+///
+/// A query is not inside a module, so it has no `infixl`/`infix` declarations
+/// of its own. The arithmetic and comparison operators every rule body already
+/// relies on are declared here at their conventional precedences; anything
+/// else has to be written prefix.
+fn query_fixities() -> crate::parser::FixityTable {
+    use crate::ast::Assoc;
+    let mut table = crate::parser::FixityTable::new();
+    for (op, assoc, prec) in [
+        ("||", Assoc::Right, 2),
+        ("&&", Assoc::Right, 3),
+        ("==", Assoc::None, 4),
+        ("!=", Assoc::None, 4),
+        ("/=", Assoc::None, 4),
+        ("<", Assoc::None, 4),
+        ("<=", Assoc::None, 4),
+        (">", Assoc::None, 4),
+        (">=", Assoc::None, 4),
+        ("<>", Assoc::Right, 5),
+        ("+", Assoc::Left, 6),
+        ("-", Assoc::Left, 6),
+        ("*", Assoc::Left, 7),
+        ("/", Assoc::Left, 7),
+        ("|>", Assoc::Left, 1),
+    ] {
+        // A redeclaration that disagrees is a bug in the table above, not a
+        // user error, so the result is discarded deliberately.
+        let _ = table.insert(op, assoc, prec);
+    }
+    table
 }
 
 /// Tables the plan writes to, in the order the planner recorded them.
