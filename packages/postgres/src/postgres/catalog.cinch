@@ -1,0 +1,138 @@
+-- | Relational PostgreSQL `pg_catalog` & `information_schema` Snapshot Facts and
+-- Compile-Time Definition Emitters (`postgres/catalog`).
+--
+-- Integrates Cinch's `snapshot` + `meta table` + `meta rule` pipeline directly
+-- with PostgreSQL's system catalogs:
+--   1. `PgTypeFact` (`pg_catalog.pg_type` + `pg_namespace` + `pg_depend` + `pg_extension`):
+--      every builtin, domain (`"d"`), enum (`"e"`), composite (`"c"`), range (`"r"`),
+--      multirange (`"m"`), and relocated extension (`"b"`) type OID and array OID.
+--   2. `PgEnumFact` (`pg_catalog.pg_enum`): ordered enum labels per `type_oid`.
+--   3. `PgColumnFact` (`information_schema.columns` + `pg_attribute.atttypid`):
+--      every table/view column's ordinal, SQL type, live `type_oid`, nullability,
+--      default presence, and generation mode.
+--   4. `PgConstraintFact` (`information_schema.table_constraints` + `pg_constraint`):
+--      `PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`, `CHECK`, and `EXCLUDE` constraints
+--      (including PostgreSQL 19 `conenforced` / `NOT ENFORCED` status).
+--   5. `PgOidDef` & `PgColumnDef`: derived relational fact tables recording every
+--      Cinch OID / column definition synthesized by `meta rule`s from a snapshot.
+--
+-- `packages/postgres` dogfoods this pipeline directly: all builtin PostgreSQL
+-- `oid-*` and `array-oid-*` `U32` definitions are synthesized at compile time from
+-- `snapshots/pg19_catalog_oids.json` (captured from real PostgreSQL 19.0 `pg_catalog`)
+-- with zero hand-coded magic OID numbers in `postgres/types`.
+
+import algebra/semigroup ((<>))
+import data/bool
+import data/int
+import data/machine
+import data/string
+import relation/eq ((==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+-- =========================================================================
+-- 1. Relational Snapshot `meta table` Schemas (`pg_catalog` & `information_schema`)
+-- =========================================================================
+
+#[key(oid)]
+meta table PgTypeFact = {
+  oid: Int,
+  array_oid: Int,
+  base_oid: Int,
+  schema_name: String,
+  type_name: String,
+  type_kind: String,
+  category: String,
+  type_len: Int,
+  extension_name: String,
+}
+
+#[key(type_oid, sort_order)]
+meta table PgEnumFact = {
+  type_oid: Int,
+  schema_name: String,
+  type_name: String,
+  sort_order: Int,
+  label: String,
+}
+
+#[key(table_schema, table_name, ordinal)]
+meta table PgColumnFact = {
+  table_schema: String,
+  table_name: String,
+  ordinal: Int,
+  column_name: String,
+  data_type: String,
+  udt_schema: String,
+  udt_name: String,
+  type_oid: Int,
+  is_nullable: Bool,
+  has_default: Bool,
+  is_generated: Bool,
+  table_type: String,
+}
+
+#[key(table_schema, table_name, constraint_name)]
+meta table PgConstraintFact = {
+  table_schema: String,
+  table_name: String,
+  constraint_name: String,
+  constraint_type: String,
+  check_clause: String,
+  is_enforced: Bool,
+}
+
+-- | Derived fact table recording every Cinch OID constant synthesized from `PgTypeFact`.
+#[key(symbol)]
+meta table PgOidDef = {
+  symbol: Symbol,
+  oid: Int,
+  array_oid: Int,
+  schema_name: String,
+  type_name: String,
+  type_kind: String,
+  extension_name: String,
+}
+
+-- | Derived fact table recording every Cinch column OID constant synthesized from `PgColumnFact`.
+#[key(symbol)]
+meta table PgColumnDef = {
+  symbol: Symbol,
+  table_schema: String,
+  table_name: String,
+  column_name: String,
+  ordinal: Int,
+  type_oid: Int,
+  is_nullable: Bool,
+}
+
+-- =========================================================================
+-- 2. Authoritative PostgreSQL 19 `pg_catalog` Builtin OID Snapshot & Emitters
+-- =========================================================================
+
+snapshot pg-builtin-types into PgTypeFact = "snapshots/pg19_catalog_oids.json"
+
+-- | Synthesize `oid-<type>: U32` definitions and `PgOidDef` facts for every
+-- builtin PostgreSQL `pg_catalog` type in `snapshots/pg19_catalog_oids.json`.
+meta rule emit-pg-builtin-oid-defs = do
+  t <- PgTypeFact
+  guard (t.schema_name == "pg_catalog" && not (str-starts-with t.type_name "_"))
+  let kname = kebab-case t.type_name
+  let fn-name = "oid-" <> kname
+  insert PgOidDef {
+    symbol = sym-to-name fn-name,
+    oid = t.oid,
+    array_oid = t.array_oid,
+    schema_name = t.schema_name,
+    type_name = t.type_name,
+    type_kind = t.type_kind,
+    extension_name = t.extension_name,
+  }
+  insert compiler/ValueDecl (decl/here (fn-name <> ": U32\n" <> fn-name <> " = " <> to-str t.oid))
+
+-- | Synthesize `array-oid-<type>: U32` definitions for every builtin PostgreSQL
+-- `pg_catalog` type that carries a companion 1-D array `typarray` OID (`array_oid > 0`).
+meta rule emit-pg-builtin-array-oid-defs = do
+  t <- PgTypeFact
+  guard (t.schema_name == "pg_catalog" && not (str-starts-with t.type_name "_") && t.array_oid > 0)
+  let arr-fn = "array-oid-" <> kebab-case t.type_name
+  insert compiler/ValueDecl (decl/here (arr-fn <> ": U32\n" <> arr-fn <> " = " <> to-str t.array_oid))

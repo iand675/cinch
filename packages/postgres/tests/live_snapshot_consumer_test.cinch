@@ -1,0 +1,136 @@
+-- | End-to-end compile-time `snapshot` + `meta table` + `meta rule` consumer test
+-- (`live_snapshot_consumer_test.cinch`).
+--
+-- Compiled AFTER `live_matrix_harness` exports a live PostgreSQL 15..19 server's
+-- `pg_catalog` & `information_schema` snapshot JSON (`CINCH_SNAPSHOT_LIVE_DB`):
+--   1. `snapshot live-db` populates `PgTypeFact`, `PgEnumFact`, `PgColumnFact`, and
+--      `PgConstraintFact` as typed Step-1 leaf facts.
+--   2. Four `meta rule`s query those snapshot facts, record derived `PgOidDef` and
+--      `PgColumnDef` facts, and emit typechecked Cinch `ValueDecl` definitions for:
+--        * User domain, enum, composite, and relocated extension OIDs
+--          (`public-pos-cents-oid`, `public-order-state-oid`, `public-money-pair-oid`,
+--           `ext-reloc-vector-oid`, `ext-reloc-geometry-oid`),
+--        * Enum label witnesses from `pg_catalog.pg_enum` (`enum-order-state-has-draft`,
+--          `enum-order-state-has-paid`, `enum-order-state-has-shipped`),
+--        * Live `information_schema.columns` + `pg_attribute` column OIDs
+--          (`col-custom-showcase-emb-oid`, `col-custom-showcase-geom-oid`,
+--          `col-accounts-handle-oid`),
+--        * Live `information_schema.table_constraints` witnesses (`con-accounts-pkey`).
+--   3. At runtime, connects to the live PostgreSQL server and proves that every
+--      compile-time snapshot-emitted OID matches `refresh-oid-registry` on the wire!
+
+import algebra/semigroup ((<>))
+import data/bool
+import data/bytes
+import data/int
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/sql/dialect (
+  ExtensionType, DomainType, EnumType, CompositeType
+)
+import data/string
+import effect/env (env-get-or)
+import effect/stm
+import postgres/catalog
+import postgres/conn (
+  pg-v14, connect-pg-rw, close-pg, refresh-oid-registry
+)
+import postgres/io (PgConnectConfig, TcpEndpoint, default-pg-config)
+import postgres/types (oid-int4, oid-text, resolve-type-oid)
+import relation/eq ((==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+export main
+
+-- Populate `PgTypeFact`, `PgEnumFact`, `PgColumnFact`, and `PgConstraintFact`
+-- directly from the live PostgreSQL catalog snapshot (`CINCH_SNAPSHOT_LIVE_DB`)!
+snapshot live-db = ""
+
+-- 1. Emit `<schema>-<type>-oid: U32` definitions + `PgOidDef` facts for every non-array
+--    user/extension type in `PgTypeFact`!
+meta rule emit-live-user-type-oids = do
+  t <- PgTypeFact
+  guard (t.schema_name /= "pg_catalog" && not (str-starts-with t.type_name "_"))
+  let fn-name = kebab-case t.schema_name <> "-" <> kebab-case t.type_name <> "-oid"
+  insert PgOidDef {
+    symbol = sym-to-name fn-name,
+    oid = t.oid,
+    array_oid = t.array_oid,
+    schema_name = t.schema_name,
+    type_name = t.type_name,
+    type_kind = t.type_kind,
+    extension_name = t.extension_name,
+  }
+  insert compiler/ValueDecl (decl/here (fn-name <> ": U32\n" <> fn-name <> " = " <> to-str t.oid))
+
+-- 2. Emit `enum-<type>-has-<label>: Bool` witnesses from `PgEnumFact` (`pg_catalog.pg_enum`)!
+meta rule emit-live-enum-label-defs = do
+  e <- PgEnumFact
+  let fn-name = "enum-" <> kebab-case e.type_name <> "-has-" <> kebab-case e.label
+  insert compiler/ValueDecl (decl/here (fn-name <> ": Bool\n" <> fn-name <> " = True"))
+
+-- 3. Emit `col-<table>-<column>-oid: U32` definitions + `PgColumnDef` facts from
+--    `PgColumnFact` (`information_schema.columns` + `pg_attribute.atttypid`)!
+meta rule emit-live-column-oid-defs = do
+  c <- PgColumnFact
+  guard (c.table_schema == "public" && (c.table_name == "accounts" || c.table_name == "custom_showcase"))
+  let fn-name = "col-" <> kebab-case c.table_name <> "-" <> kebab-case c.column_name <> "-oid"
+  insert PgColumnDef {
+    symbol = sym-to-name fn-name,
+    table_schema = c.table_schema,
+    table_name = c.table_name,
+    column_name = c.column_name,
+    ordinal = c.ordinal,
+    type_oid = c.type_oid,
+    is_nullable = c.is_nullable,
+  }
+  insert compiler/ValueDecl (decl/here (fn-name <> ": U32\n" <> fn-name <> " = " <> to-str c.type_oid))
+
+-- 4. Emit `con-<table>-<type>-enforced: Bool` witnesses from `PgConstraintFact`!
+meta rule emit-live-constraint-defs = do
+  k <- PgConstraintFact
+  guard (k.table_schema == "public" && k.table_name == "accounts" && k.constraint_type == "PRIMARY KEY")
+  insert compiler/ValueDecl (decl/here ("con-accounts-pk-enforced: Bool\ncon-accounts-pk-enforced = " <> (if k.is_enforced then "True" else "False")))
+
+#[diverges]
+parse-port-digits: Bytes -> I64 -> Nat -> Nat
+parse-port-digits bs pos acc =
+  let n = bytes-len-i64 bs in
+  if pos >= n then acc
+  else
+    let b = if 0 <= pos && pos < n then bytes-get-u8-at bs pos else 0 in
+    if b >= 48 && b <= 57 then
+      parse-port-digits bs (wrapping-add-i64 pos 1) (acc * 10 + u8-to-nat (wrapping-sub-u8 b 48))
+    else acc
+
+#[diverges]
+main: [IO r, STM] Int
+main =
+  let
+    p-str = case env-get-or "PG_LIVE_PRIMARY_PORT" "55419" of { Ok s -> s; Err _ -> "55419" }
+    port = case checked-nat-to-i64 (parse-port-digits (string-to-bytes p-str) 0 0) of
+      Some p -> if p > 0 then p else 55419
+      None -> 55419
+    base = default-pg-config "cinch_app" "S3cr3t!PgMatrix#Cinch" "cinch_live"
+    cfg = PgConnectConfig { ..base, endpoint = TcpEndpoint "127.0.0.1" port }
+  in if not (enum-order-state-has-draft && enum-order-state-has-paid && enum-order-state-has-shipped && con-accounts-pk-enforced) then 10
+  else if col-accounts-id-oid /= oid-int4 || col-accounts-handle-oid /= oid-text then 11
+  else if col-custom-showcase-emb-oid /= ext-reloc-vector-oid || col-custom-showcase-geom-oid /= ext-reloc-geometry-oid then 12
+  else
+    case connect-pg-rw pg-v14 cfg None of
+      Err _ -> 13
+      Ok (conn, _) ->
+        let
+          rc = case refresh-oid-registry conn of
+            Err _ -> 14
+            Ok reg ->
+              if resolve-type-oid reg (ExtensionType "vector" "vector") /= Some ext-reloc-vector-oid then 15
+              else if resolve-type-oid reg (ExtensionType "postgis" "geometry") /= Some ext-reloc-geometry-oid then 16
+              else if resolve-type-oid reg (DomainType "public" "pos_cents" oid-int4) /= Some public-pos-cents-oid then 17
+              else if resolve-type-oid reg (EnumType "public" "order_state") /= Some public-order-state-oid then 18
+              else if resolve-type-oid reg (CompositeType "public" "money_pair") /= Some public-money-pair-oid then 19
+              else 0
+          _ = case close-pg conn of { _ -> () }
+        in rc

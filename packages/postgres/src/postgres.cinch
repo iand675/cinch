@@ -5,6 +5,7 @@
 -- migration runner.
 
 import postgres/auth/scram
+import postgres/catalog
 import postgres/conn
 import postgres/ddl
 import postgres/ext/pgvector
@@ -21,7 +22,7 @@ import postgres/wire
 
 export pg-v14, pg-v15, pg-v16, pg-v17, pg-v18, pg-v19
 export PgReadWrite, PgReadOnly, PgReplica, PgReadable, PgWritable, PgStandby
-export PgConn, connect-pg-rw, connect-pg-ro, connect-pg-replica, connect-pg-any-rw
+export PgConn, conn-actual-version, conn-negotiated-minor, connect-pg-rw, connect-pg-ro, connect-pg-replica, connect-pg-any-rw
 export require-pg-version, as-readonly-conn, close-pg
 export conn-query, conn-query-opt, conn-query-one, conn-exec, conn-simple-exec
 export conn-uuidv7, conn-current-wal-lsn, conn-last-replay-lsn, conn-wait-for-lsn, conn-repack
@@ -38,7 +39,8 @@ export run-query, run-query-opt, run-query-one, run-write, run-write-returning
 export RowCardinality, ZeroRows, ExactlyOne, AtMostOne, ManyRows
 export RequiredAccess, RequiresReadable, RequiresWritable, RequiresStandby
 export PgSchemaCatalog, SqlAnalysis, PgSqlFragment, sql, analyze-sql-island
-export PgSchemaBundle, catalog-from-ddl, emit-cinch-schema-module, diff-schema-catalogs, introspect-live-catalog
+export PgSchemaBundle, catalog-from-ddl, emit-cinch-schema-module, diff-schema-catalogs, introspect-live-catalog, capture-pg-catalog-snapshot
 export PgMigration, mk-migration, mk-non-tx-migration, run-pg-migrations
 export lint-schema-drift, lint-unsafe-migration, lint-n-plus-one
 export SynthesizedIslandDecls, MigrationArtifact, synthesize-sql-island-with, synthesize-migration-artifacts
+export oid-bool, oid-int2, oid-int4, oid-int8, oid-text, oid-bytea, oid-uuid, oid-jsonb, oid-numeric

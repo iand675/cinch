@@ -47,7 +47,7 @@ export PgConnectConfig, default-pg-config
 export PgExecMeta, PgPipelineOp, PgRawConn
 export connect-pg-raw, raw-close-conn
 export raw-conn-tx-phase, raw-conn-is-broken, raw-conn-is-dirty
-export parse-pg-server-version, raw-server-param, raw-server-version-num, raw-is-hot-standby, raw-is-default-read-only
+export parse-pg-server-version, raw-negotiated-minor, raw-server-param, raw-server-version-num, raw-is-hot-standby, raw-is-default-read-only
 export raw-simple-exec, raw-extended-query, raw-extended-exec, raw-pipeline-batch
 export raw-copy-in-binary, raw-copy-out-binary
 export raw-listen, raw-notify, raw-drain-notifications
@@ -314,6 +314,10 @@ raw-conn-is-dirty conn =
   let st = tvar-read-io conn.kstate in
   st.dirty-listen || st.dirty-guc
 
+
+-- | Read the negotiated PostgreSQL wire protocol minor version (`0` for Wire v3.0, `2` for PG18/19 Wire v3.2).
+raw-negotiated-minor: forall (r: Region). PgRawConn r -> [STM] I32
+raw-negotiated-minor conn = tvar-read-io conn.negotiated-minor
 -- | Read the latest `ParameterStatus` value reported by the PostgreSQL server for `key` via `data/list.lookup`.
 raw-server-param: forall (r: Region). PgRawConn r -> String -> [STM] Option String
 raw-server-param conn key =

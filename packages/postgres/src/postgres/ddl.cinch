@@ -28,7 +28,7 @@ import data/string
 import effect/io
 import effect/sql/backend (BackendError, RowDecoder, decode-col)
 import effect/stm
-import postgres/conn (PgConn, PgReadable, conn-query)
+import postgres/conn (PgConn, PgReadable, conn-actual-version, conn-query)
 import postgres/parser/ast
 import postgres/parser/lower (parse-sql-with)
 import postgres/parser/tables (PgParserTables, build-parser-tables)
@@ -37,13 +37,14 @@ import postgres/types (Postgres)
 import postgres/wire (PgServerError)
 import relation/eq (Eq, (==), (/=))
 import relation/ord ((<), (<=), (>), (>=))
+import text/show (show)
 
 export PgDomainSpec, PgEnumSpec, PgCompositeSpec, PgSchemaBundle
 export catalog-from-ddl-with, catalog-from-ddl
 export pg-type-to-cinch-type, snake-to-kebab, snake-to-pascal
 export emit-cinch-schema-module
 export SchemaDiff, diff-schema-catalogs, emit-create-table-ddl
-export introspect-live-catalog
+export introspect-live-catalog, capture-pg-catalog-snapshot
 
 -- =========================================================================
 -- 1. Rich Schema Bundle (Catalog + Domains + Enums + Composites)
@@ -822,3 +823,240 @@ introspect-live-catalog conn =
             tables = group-attr-rows attr-rows Nil,
             extensions = exts,
           })
+
+-- =========================================================================
+-- 7. Live PostgreSQL `pg_catalog` + `information_schema` Meta Snapshot Exporter
+--    (Produces the canonical JSON bundle consumed by `snapshot db = "..."`)
+-- =========================================================================
+
+#[diverges]
+json-esc-bytes: Bytes -> Nat -> List U8 -> List U8
+json-esc-bytes bs idx rev-acc =
+  if idx >= bytes-len bs then rev-acc
+  else
+    let
+      b = bytes-get-u8 bs idx
+      next-acc =
+        if b == 34 then 34 : 92 : rev-acc
+        else if b == 92 then 92 : 92 : rev-acc
+        else if b == 10 then 110 : 92 : rev-acc
+        else if b == 13 then 114 : 92 : rev-acc
+        else if b == 9 then 116 : 92 : rev-acc
+        else if b < 32 then 32 : rev-acc
+        else b : rev-acc
+    in json-esc-bytes bs (idx + 1) next-acc
+
+json-str: String -> String
+json-str s =
+  let
+    body = case string-from-bytes (bytes-from-u8s (reverse (json-esc-bytes (string-to-bytes s) 0 Nil))) of
+      Some out -> out
+      None -> ""
+  in "\"" <> body <> "\""
+
+json-bool: Bool -> String
+json-bool b = if b then "true" else "false"
+
+#[diverges]
+join-json-items: List String -> String
+join-json-items xs = case xs of
+  Nil -> ""
+  [one] -> one
+  h : rest -> h <> ",\n" <> join-json-items rest
+
+data SnapTypeRow = {
+  s-oid: I32,
+  s-arr-oid: I32,
+  s-base-oid: I32,
+  s-schema: String,
+  s-name: String,
+  s-kind: String,
+  s-cat: String,
+  s-len: I32,
+  s-ext: String,
+}
+
+data SnapEnumRow = {
+  e-type-oid: I32,
+  e-schema: String,
+  e-name: String,
+  e-ord: I32,
+  e-label: String,
+}
+
+data SnapColRow = {
+  c-schema: String,
+  c-table: String,
+  c-ord: I32,
+  c-col: String,
+  c-dtype: String,
+  c-udt-schema: String,
+  c-udt-name: String,
+  c-type-oid: I32,
+  c-nullable: Bool,
+  c-has-def: Bool,
+  c-is-gen: Bool,
+  c-ttype: String,
+}
+
+data SnapConRow = {
+  k-schema: String,
+  k-table: String,
+  k-name: String,
+  k-type: String,
+  k-check: String,
+  k-enforced: Bool,
+}
+
+render-snap-type-json: SnapTypeRow -> String
+render-snap-type-json r =
+  "    {\"oid\": " <> show r.s-oid
+    <> ", \"array_oid\": " <> show r.s-arr-oid
+    <> ", \"base_oid\": " <> show r.s-base-oid
+    <> ", \"schema_name\": " <> json-str r.s-schema
+    <> ", \"type_name\": " <> json-str r.s-name
+    <> ", \"type_kind\": " <> json-str r.s-kind
+    <> ", \"category\": " <> json-str r.s-cat
+    <> ", \"type_len\": " <> show r.s-len
+    <> ", \"extension_name\": " <> json-str r.s-ext <> "}"
+
+render-snap-enum-json: SnapEnumRow -> String
+render-snap-enum-json r =
+  "    {\"type_oid\": " <> show r.e-type-oid
+    <> ", \"schema_name\": " <> json-str r.e-schema
+    <> ", \"type_name\": " <> json-str r.e-name
+    <> ", \"sort_order\": " <> show r.e-ord
+    <> ", \"label\": " <> json-str r.e-label <> "}"
+
+render-snap-col-json: SnapColRow -> String
+render-snap-col-json r =
+  "    {\"table_schema\": " <> json-str r.c-schema
+    <> ", \"table_name\": " <> json-str r.c-table
+    <> ", \"ordinal\": " <> show r.c-ord
+    <> ", \"column_name\": " <> json-str r.c-col
+    <> ", \"data_type\": " <> json-str r.c-dtype
+    <> ", \"udt_schema\": " <> json-str r.c-udt-schema
+    <> ", \"udt_name\": " <> json-str r.c-udt-name
+    <> ", \"type_oid\": " <> show r.c-type-oid
+    <> ", \"is_nullable\": " <> json-bool r.c-nullable
+    <> ", \"has_default\": " <> json-bool r.c-has-def
+    <> ", \"is_generated\": " <> json-bool r.c-is-gen
+    <> ", \"table_type\": " <> json-str r.c-ttype <> "}"
+
+render-snap-con-json: SnapConRow -> String
+render-snap-con-json r =
+  "    {\"table_schema\": " <> json-str r.k-schema
+    <> ", \"table_name\": " <> json-str r.k-table
+    <> ", \"constraint_name\": " <> json-str r.k-name
+    <> ", \"constraint_type\": " <> json-str r.k-type
+    <> ", \"check_clause\": " <> json-str r.k-check
+    <> ", \"is_enforced\": " <> json-bool r.k-enforced <> "}"
+
+-- | Pull all user & extension OIDs (`pg_catalog.pg_type` + `pg_extension`), enum labels
+-- (`pg_catalog.pg_enum`), table/view columns (`information_schema.columns` + `pg_attribute` OIDs),
+-- and constraints (`information_schema.table_constraints` + `pg_constraint`) from a live
+-- PostgreSQL 14..19 server into a deterministic JSON bundle ready for `snapshot db = "..."`.
+#[diverges]
+capture-pg-catalog-snapshot:
+  forall (r: Region) (ver: Nat) access.
+  PgReadable access =>
+  PgConn r ver access ->
+  [IO r, STM] Result (BackendError PgServerError) String
+capture-pg-catalog-snapshot conn =
+  let
+    type-sql =
+      "SELECT DISTINCT ON (t.oid) t.oid::int4, t.typarray::int4, t.typbasetype::int4, "
+        <> "n.nspname::text, t.typname::text, t.typtype::text, t.typcategory::text, "
+        <> "t.typlen::int4, COALESCE(e.extname::text, '') "
+        <> "FROM pg_catalog.pg_type t "
+        <> "JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace "
+        <> "LEFT JOIN pg_catalog.pg_class rc ON rc.oid = t.typrelid "
+        <> "LEFT JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e' "
+        <> "LEFT JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid "
+        <> "WHERE n.nspname NOT IN ('pg_toast', 'information_schema') "
+        <> "AND (n.nspname <> 'pg_catalog' OR e.extname IS NOT NULL) "
+        <> "AND (t.typtype <> 'c' OR rc.relkind = 'c') "
+        <> "ORDER BY t.oid ASC"
+    type-dec =
+      ((\o ao bo sc nm kd ct ln ex -> SnapTypeRow {
+        s-oid = o, s-arr-oid = ao, s-base-oid = bo, s-schema = sc, s-name = nm,
+        s-kind = kd, s-cat = ct, s-len = ln, s-ext = ex,
+      })
+        <$> decode-col 0 <*> decode-col 1 <*> decode-col 2 <*> decode-col 3 <*> decode-col 4
+        <*> decode-col 5 <*> decode-col 6 <*> decode-col 7 <*> decode-col 8: RowDecoder Postgres SnapTypeRow)
+    enum-sql =
+      "SELECT t.oid::int4, n.nspname::text, t.typname::text, "
+        <> "ROW_NUMBER() OVER (PARTITION BY t.oid ORDER BY en.enumsortorder ASC)::int4, "
+        <> "en.enumlabel::text "
+        <> "FROM pg_catalog.pg_enum en "
+        <> "JOIN pg_catalog.pg_type t ON t.oid = en.enumtypid "
+        <> "JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace "
+        <> "WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') "
+        <> "ORDER BY t.oid ASC, en.enumsortorder ASC"
+    enum-dec =
+      ((\o sc nm ord lbl -> SnapEnumRow {
+        e-type-oid = o, e-schema = sc, e-name = nm, e-ord = ord, e-label = lbl,
+      })
+        <$> decode-col 0 <*> decode-col 1 <*> decode-col 2 <*> decode-col 3 <*> decode-col 4: RowDecoder Postgres SnapEnumRow)
+    col-sql =
+      "SELECT ic.table_schema::text, ic.table_name::text, ic.ordinal_position::int4, "
+        <> "ic.column_name::text, ic.data_type::text, ic.udt_schema::text, ic.udt_name::text, "
+        <> "a.atttypid::int4, (ic.is_nullable = 'YES'), a.atthasdef, (a.attgenerated <> ''), "
+        <> "it.table_type::text "
+        <> "FROM information_schema.columns ic "
+        <> "JOIN information_schema.tables it ON it.table_schema = ic.table_schema AND it.table_name = ic.table_name "
+        <> "JOIN pg_catalog.pg_namespace n ON n.nspname = ic.table_schema "
+        <> "JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = ic.table_name "
+        <> "JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attname = ic.column_name "
+        <> "WHERE ic.table_schema NOT IN ('pg_catalog', 'information_schema') "
+        <> "AND ic.table_name <> 'spatial_ref_sys' "
+        <> "ORDER BY ic.table_schema ASC, ic.table_name ASC, ic.ordinal_position ASC"
+    col-dec =
+      ((\sc tb ord cn dt us un oid nul hd gn tt -> SnapColRow {
+        c-schema = sc, c-table = tb, c-ord = ord, c-col = cn, c-dtype = dt,
+        c-udt-schema = us, c-udt-name = un, c-type-oid = oid, c-nullable = nul,
+        c-has-def = hd, c-is-gen = gn, c-ttype = tt,
+      })
+        <$> decode-col 0 <*> decode-col 1 <*> decode-col 2 <*> decode-col 3
+        <*> decode-col 4 <*> decode-col 5 <*> decode-col 6 <*> decode-col 7
+        <*> decode-col 8 <*> decode-col 9 <*> decode-col 10 <*> decode-col 11: RowDecoder Postgres SnapColRow)
+    enf-expr = if conn-actual-version conn >= 190000 then "COALESCE(con.conenforced, true)" else "true"
+    con-sql =
+      "SELECT tc.table_schema::text, tc.table_name::text, tc.constraint_name::text, "
+        <> "tc.constraint_type::text, COALESCE(cc.check_clause::text, ''), "
+        <> enf-expr <> " "
+        <> "FROM information_schema.table_constraints tc "
+        <> "JOIN pg_catalog.pg_namespace n ON n.nspname = tc.table_schema "
+        <> "JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = tc.table_name "
+        <> "LEFT JOIN pg_catalog.pg_constraint con ON con.conrelid = c.oid AND con.conname = tc.constraint_name "
+        <> "LEFT JOIN information_schema.check_constraints cc ON cc.constraint_schema = tc.constraint_schema AND cc.constraint_name = tc.constraint_name "
+        <> "WHERE tc.table_schema NOT IN ('pg_catalog', 'information_schema') "
+        <> "AND tc.table_name <> 'spatial_ref_sys' "
+        <> "AND tc.constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY', 'CHECK') "
+        <> "ORDER BY tc.table_schema ASC, tc.table_name ASC, tc.constraint_name ASC"
+    con-dec =
+      ((\sc tb nm tp ck ef -> SnapConRow {
+        k-schema = sc, k-table = tb, k-name = nm, k-type = tp, k-check = ck, k-enforced = ef,
+      })
+        <$> decode-col 0 <*> decode-col 1 <*> decode-col 2 <*> decode-col 3 <*> decode-col 4 <*> decode-col 5: RowDecoder Postgres SnapConRow)
+  in case conn-query conn type-sql Nil type-dec of
+    Err e -> Err e
+    Ok t-rows ->
+      case conn-query conn enum-sql Nil enum-dec of
+        Err e -> Err e
+        Ok e-rows ->
+          case conn-query conn col-sql Nil col-dec of
+            Err e -> Err e
+            Ok c-rows ->
+              case conn-query conn con-sql Nil con-dec of
+                Err e -> Err e
+                Ok k-rows ->
+                  Ok (
+                    "{\n"
+                      <> "  \"server_version_num\": " <> show (conn-actual-version conn) <> ",\n"
+                      <> "  \"PgTypeFact\": [\n" <> join-json-items (render-snap-type-json <$> t-rows) <> "\n  ],\n"
+                      <> "  \"PgEnumFact\": [\n" <> join-json-items (render-snap-enum-json <$> e-rows) <> "\n  ],\n"
+                      <> "  \"PgColumnFact\": [\n" <> join-json-items (render-snap-col-json <$> c-rows) <> "\n  ],\n"
+                      <> "  \"PgConstraintFact\": [\n" <> join-json-items (render-snap-con-json <$> k-rows) <> "\n  ]\n"
+                      <> "}\n"
+                  )

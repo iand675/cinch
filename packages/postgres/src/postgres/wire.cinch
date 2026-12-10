@@ -14,7 +14,7 @@
 --     4-byte keys and PostgreSQL 18/19 v3.2 variable-length (`4..256` byte)
 --     cryptographic cancel keys.
 
-import algebra/bits ((|), (<<))
+import algebra/bits ((&), (|), (<<))
 import algebra/semigroup ((<>))
 import category/functor ((<$>))
 import data/bool
@@ -98,7 +98,7 @@ data PgServerError = {
   column-name: Option String,
   datatype-name: Option String,
   constraint-name: Option String,
-}
+} deriving (Eq)
 
 -- | Check SQLSTATE `40001` (`serialization_failure` / SSI retryable conflict) or `40P01` (`deadlock_detected`).
 is-serialization-failure: PgServerError -> Bool
@@ -731,7 +731,7 @@ decode-frame-body tag src body-start frame-end =
     if body-len < 8 then Err "pg wire: truncated NegotiateProtocolVersion"
     else
       let
-        newest-minor = be-i32 src body-start
+        newest-minor = wrapping-u32-to-i32 (be-u32 src body-start & 65535)
         n-opts = be-i32 src (wrapping-add-i64 body-start 4)
       in (\opts -> MsgNegotiateVersion newest-minor opts)
            <$> decode-neg-opts src (wrapping-add-i64 body-start 8) frame-end n-opts Nil

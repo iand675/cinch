@@ -151,8 +151,8 @@ reset-pg-session conn =
       PgKeepClean -> None
       PgUnlistenAndKeep -> Some "UNLISTEN *"
       PgResetGucAndKeep -> Some "RESET ALL"
-      PgDiscardAllAndKeep -> Some "DISCARD ALL"
-      PgRollbackAndDiscard -> Some "DISCARD ALL"
+      PgDiscardAllAndKeep -> Some "UNLISTEN *; RESET ALL"
+      PgRollbackAndDiscard -> Some "ROLLBACK; UNLISTEN *; RESET ALL"
       PgDestroyConn -> None
   in case sql-opt of
     None -> Ok ()

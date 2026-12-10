@@ -63,7 +63,7 @@ export PgIsolation, PgReadCommitted, PgRepeatableRead, PgSerializable
 export PgTxConfig, default-tx-config, read-only-tx-config, serializable-ro-tx, render-begin-sql
 export PgStmtKey, PgPreparedStmt
 export PgParam, pg-param, pg-null-param, pg-opt-param
-export PgConn, conn-raw, conn-actual-version, conn-oid-registry
+export PgConn, conn-raw, conn-actual-version, conn-negotiated-minor, conn-oid-registry
 export connect-pg-rw, connect-pg-ro, connect-pg-replica, connect-pg-any-rw
 export require-pg-version, widen-pg-version, as-readonly-conn
 export close-pg, refresh-oid-registry, alloc-stmt-name
@@ -272,6 +272,10 @@ conn-actual-version: forall (r: Region) (ver: Nat) access. PgConn r ver access -
 conn-actual-version c = case c of
   MkPgConn _ actual _ _ _ -> actual
 
+
+-- | Return the negotiated PostgreSQL wire protocol minor version (`0` for Wire v3.0 on PG <= 17, `2` for Wire v3.2 on PG >= 18).
+conn-negotiated-minor: forall (r: Region) (ver: Nat) access. PgConn r ver access -> [STM] I32
+conn-negotiated-minor c = raw-negotiated-minor (conn-raw c)
 -- | Read the connection's current `OidRegistry` snapshot.
 conn-oid-registry: forall (r: Region) (ver: Nat) access. PgConn r ver access -> [STM] OidRegistry
 conn-oid-registry c = case c of

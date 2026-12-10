@@ -38,14 +38,17 @@ import effect/sql/backend (
   DecodeError, MalformedPayload, RefinementFailed,
   SqlCodec, codec-type-ident, codec-wire-format, codec-encode, codec-decode
 )
+import postgres/catalog
 import relation/eq (Eq, (==), (/=))
 import relation/ord ((<), (<=), (>), (>=))
 
 export Postgres
-export oid-bool, oid-bytea, oid-int8, oid-int2, oid-int4, oid-text, oid-json, oid-float4, oid-float8
-export oid-varchar, oid-date, oid-time, oid-timestamp, oid-timestamptz, oid-interval
-export oid-numeric, oid-uuid, oid-jsonb, oid-inet, oid-cidr
+export oid-bool, oid-bytea, oid-char, oid-name, oid-int8, oid-int2, oid-int4, oid-text, oid-oid
+export oid-xml, oid-json, oid-float4, oid-float8, oid-varchar, oid-bpchar, oid-date, oid-time
+export oid-timestamp, oid-timestamptz, oid-interval, oid-numeric, oid-void, oid-record, oid-uuid
+export oid-pg-lsn, oid-jsonb, oid-jsonpath, oid-inet, oid-cidr
 export oid-int4range, oid-numrange, oid-tsrange, oid-tstzrange, oid-daterange, oid-int8range
+export array-oid-bool, array-oid-int2, array-oid-int4, array-oid-int8, array-oid-float8, array-oid-text, array-oid-uuid
 export view-u16-be, view-u32-be, view-u64-be, view-i16-be, view-i32-be, view-i64-be
 export Uuid, uuid-from-words, uuid-from-bytes, uuid-to-bytes, uuid-parse, uuid-format, uuid-v7-timestamp-ms
 export PgDate, PgTime, PgTimestamp, PgTimestamptz, pg-epoch-unix-micros, timestamptz-to-unix-micros, timestamptz-from-unix-micros
@@ -109,85 +112,8 @@ instance SupportsXa Postgres
 instance SupportsCausalConsistency Postgres
   supports-causal-tag _ = True
 
--- | Builtin `pg_catalog` OIDs for PostgreSQL 19 core scalar types.
-oid-bool: U32
-oid-bool = 16
-
-oid-bytea: U32
-oid-bytea = 17
-
-oid-int8: U32
-oid-int8 = 20
-
-oid-int2: U32
-oid-int2 = 21
-
-oid-int4: U32
-oid-int4 = 23
-
-oid-text: U32
-oid-text = 25
-
-oid-json: U32
-oid-json = 114
-
-oid-float4: U32
-oid-float4 = 700
-
-oid-float8: U32
-oid-float8 = 701
-
-oid-varchar: U32
-oid-varchar = 1043
-
-oid-date: U32
-oid-date = 1082
-
-oid-time: U32
-oid-time = 1083
-
-oid-timestamp: U32
-oid-timestamp = 1114
-
-oid-timestamptz: U32
-oid-timestamptz = 1184
-
-oid-interval: U32
-oid-interval = 1186
-
-oid-numeric: U32
-oid-numeric = 1700
-
-oid-uuid: U32
-oid-uuid = 2950
-
-oid-jsonb: U32
-oid-jsonb = 3802
-
-oid-inet: U32
-oid-inet = 869
-
-oid-cidr: U32
-oid-cidr = 650
-
-oid-int4range: U32
-oid-int4range = 3904
-
-oid-numrange: U32
-oid-numrange = 3906
-
-oid-tsrange: U32
-oid-tsrange = 3908
-
-oid-tstzrange: U32
-oid-tstzrange = 3910
-
-oid-daterange: U32
-oid-daterange = 3912
-
-oid-int8range: U32
-oid-int8range = 3926
-
+-- Builtin `oid-*` and `array-oid-*` `U32` definitions are synthesized at compile time
+-- by `postgres/catalog` from `snapshots/pg19_catalog_oids.json` (`PgTypeFact` -> `PgOidDef`).
 -- | Zero-copy big-endian `U16` read from a `ByteView` at relative byte offset `off`.
 view-u16-be: ByteView -> I64 -> Option U16
 view-u16-be v off =
@@ -637,7 +563,7 @@ decode-array-elems v pos elem-oid rem col rev-acc =
 -- | Binary `SqlCodec Postgres (PgArray a)` for any `SqlCodec Postgres a`.
 instance SqlCodec Postgres a => SqlCodec Postgres (PgArray a)
   codec-type-ident _ arr =
-    let arr-oid = (if arr.elem-oid == 23 then 1007 else if arr.elem-oid == 20 then 1016 else if arr.elem-oid == 25 then 1009 else if arr.elem-oid == 16 then 1000 else if arr.elem-oid == 701 then 1022 else if arr.elem-oid == 2950 then 2951 else 0: U32) in
+    let arr-oid = (if arr.elem-oid == oid-int4 then array-oid-int4 else if arr.elem-oid == oid-int8 then array-oid-int8 else if arr.elem-oid == oid-text then array-oid-text else if arr.elem-oid == oid-bool then array-oid-bool else if arr.elem-oid == oid-float8 then array-oid-float8 else if arr.elem-oid == oid-uuid then array-oid-uuid else 0: U32) in
     StaticType arr-oid "pg_array"
   codec-wire-format _ _ = BinaryFormat
   codec-encode _ arr bb =

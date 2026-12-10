@@ -17,6 +17,7 @@ modules = [
   { name = "postgres/wire", path = "src/postgres/wire.cinch" },
   { name = "postgres/auth/scram", path = "src/postgres/auth/scram.cinch" },
   { name = "postgres/io", path = "src/postgres/io.cinch" },
+  { name = "postgres/catalog", path = "src/postgres/catalog.cinch" },
   { name = "postgres/types", path = "src/postgres/types.cinch" },
   { name = "postgres/ext/pgvector", path = "src/postgres/ext/pgvector.cinch" },
   { name = "postgres/ext/postgis", path = "src/postgres/ext/postgis.cinch" },
